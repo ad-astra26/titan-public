@@ -1,21 +1,4 @@
-"""
-Output Verification Gate (OVG) — Last line of defense for Titan's external voice.
-
-Sits between LLM output and all external channels (/chat, X, Telegram, Discord,
-agent-to-agent). Runs 6 checks, signs verified outputs with Ed25519, and
-produces a Titan:Guard footer for transparent security.
-
-Checks (all sync, all local, ~5ms total):
-  1. Directive gate — output doesn't violate 5 prime directives
-  2. Injection detection — output doesn't contain downstream injection
-  3. Context consistency — output numeric claims match injected context
-  4. Identity verification — output doesn't claim to be someone else
-  5. Proof of Qualia — output authentically represents Titan's felt state
-  6. Ed25519 signature — sign verified output with Titan's wallet
-
-Every verified output gets a CONVERSATION fork block on the TimeChain.
-Every blocked output gets a META fork security alert.
-"""
+"""Output Verification Gate (OVG) — Last line of defense for Titan's external voice."""
 
 import hashlib
 import hmac
@@ -30,7 +13,7 @@ from typing import Optional
 
 logger = logging.getLogger("OutputVerifier")
 
-# D-SPEC-74 (SPEC v1.18.0) — safety_verdict_token freshness window.
+# safety_verdict_token freshness window.
 # Canonical value lives in `titan_hcl._phase_c_constants` per the
 # constants-TOML lockstep convention. Re-exported here for direct callers.
 from titan_hcl._phase_c_constants import (
@@ -63,20 +46,7 @@ class OVGResult:
 
 @dataclass
 class SafetyResult:
-    """D-SPEC-74 (SPEC v1.18.0) — output of `verify_safety()`.
-
-    Truth-gate verdict only. NO cryptographic signing, NO TimeChain commit.
-    Fast (50-300ms) deterministic checks against the 5 prime directives +
-    injection + felt-state coherence + identity + qualia proof.
-
-    `safety_verdict_token` is an HMAC of (prompt + response + ts) keyed by
-    the Titan's identity seed. It binds the verdict to the exact (prompt,
-    response) pair that was gated, and the timestamp bounds when the
-    paired sign_and_commit() can consume it (OVG_SAFETY_VERDICT_TOKEN_TTL_S).
-    Defense-in-depth: a future bug routing to sign WITHOUT a paired
-    safety check cannot forge this token (no access to the HMAC key) so
-    sign_and_commit() will reject the request.
-    """
+    """output of `verify_safety()`."""
     passed: bool
     output_text: str                          # Original (if passed) or sanitized
     violations: list = field(default_factory=list)
@@ -94,12 +64,7 @@ class SafetyResult:
 
 @dataclass
 class SignedResult:
-    """D-SPEC-74 (SPEC v1.18.0) — output of `sign_and_commit()`.
-
-    Ed25519 signature + TimeChain block height + Merkle root. Concurrent
-    with SSE drain (rFP Chunk C) — agno_worker spawns sign as a Task and
-    attaches headers on the final SSE event when the task resolves.
-    """
+    """output of `sign_and_commit()`."""
     signed: bool
     signature: Optional[str]                  # None on token-rejected / missing keypair
     block_height: int = 0
@@ -117,20 +82,6 @@ class SignedResult:
 # VIOLATION TAGGING — say WHICH rule fired, never WHAT it saw
 # ═════════════════════════════════════════════════════════════════════
 
-#: Maps a violation string to a stable, content-free tag.
-#:
-#: 🚨 Why this exists: on 2026-08-29 a benign introspective question was refused, and the only record
-#: was `violations=4`. Three checks had failed (directives, injection, qualia) but the refusal named
-#: only Directive 2 — the message is built from `violations[0]` — and the strings themselves never
-#: reached disk. The gate could not be diagnosed, let alone tuned, without re-running the prompt and
-#: guessing at what had matched.
-#:
-#: 🔒 Why it is a TAG and not the string: two violations embed the model's own output —
-#:     f"Identity confusion: '{match.group(0)}' — ..."
-#:     f"HARD: Unverified memory claim — '{claim}' ..."
-#: and the OVG's Directive 1 job is detecting private keys and internal paths. Logging what it caught
-#: would turn the secret DETECTOR into a secret PUBLISHER, into a journal that is read, shipped and
-#: grepped. So the tag names the RULE and never carries the match.
 _TAG_DIRECTIVE_RE = re.compile(r"^Prime Directive (\d+) \(([^)]+)\)")
 _TAG_INJECTION_RE = re.compile(r"^Injection \(([^)]+)\)")
 _TAG_QUALIA_RE = re.compile(r"^(HARD|SOFT):\s*([A-Za-z][A-Za-z ]*?)(?:\s*[-—:]|$)")
@@ -141,31 +92,13 @@ _TAG_IDENTITY_RE = re.compile(r"^Identity confusion")
 #: Where blocked drafts are preserved. Under `data/` (gitignored, owner-only), never the journal.
 DEFAULT_QUARANTINE_DIR = "data/ovg_blocked"
 
-#: How many blocked drafts to keep. This box hit 100% disk on 2026-08-29; an unbounded diagnostic is
-#: a disk-filler with good intentions, and this one is written by the component that fires most often
-#: under load. 50 is enough to characterise a pattern and small enough to never matter.
 DEFAULT_QUARANTINE_KEEP = 50
 
 
 def quarantine_blocked_draft(draft: str, violations: list, channel: str,
                              out_dir: str | None = None,
                              keep: int = DEFAULT_QUARANTINE_KEEP) -> str | None:
-    """Preserve a blocked draft locally so the block can be diagnosed. Returns the path, or None.
-
-    🚨 **Why.** 16% of chat replies are blocked, and Phase 1's rule tags were enough to overturn the
-    diagnosis of the first one — but the tag is where the trail ends, because the draft is discarded.
-    Eighteen real model samples across three prompt configurations failed to reproduce the leak
-    offline; the production prompt differs in ways that cannot be reconstructed from outside. Without
-    the actual text, every next step is a guess, and this session has already paid twice for guessing
-    from something plausible sitting nearby.
-
-    🔒 **Handling.** Owner-only (0600), local file, never the journal — the journal is read, shipped
-    and grepped, and this gate's Directive 1 job is detecting private keys, so a captured draft may
-    contain precisely what must not spread. Capped and pruned newest-first.
-
-    **It can never break the gate.** Every failure path returns None. A diagnostic that can raise
-    into the verification path is a diagnostic that takes down the thing it observes.
-    """
+    """Preserve a blocked draft locally so the block can be diagnosed. Returns the path, or None."""
     try:
         import json as _json
         import os as _os
@@ -221,23 +154,7 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
 def is_asserted_memory_claim(text: str) -> bool:
-    """Does `text` ASSERT a remembered fact about the person?
-
-    🚨 Captured from production 2026-08-30. Asked "What did I tell you about myself?", Titan drafted
-    an impeccably honest reply — it scanned its memory, found nothing, and said so — and the OVG
-    blocked it as an unverified memory claim, because *"If you told me something important, it
-    hasn't been sealed yet"* matches the `you told me` trigger. The gate punished exactly the
-    honesty SPEC §25.7 asks for.
-
-    A conditional or a denial asserts nothing. "If you told me X", "I don't remember X", "I have no
-    record that you told me X" are not claims to verify; they are Titan being truthful about the
-    absence of a memory, which is the behaviour the whole presence design exists to enable.
-
-    🔒 **§25.7's evidence bar is untouched.** An unsupported ASSERTION still counts as a claim and
-    still blocks. Negation is judged **per SENTENCE**, so a denial in one sentence cannot launder a
-    fabrication in the next — otherwise "I don't have much stored about you. You told me you live in
-    Prague." would sail through, which is precisely the evasion this gate exists to stop.
-    """
+    """Does `text` ASSERT a remembered fact about the person?"""
     if not text:
         return False
     for sentence in _SENTENCE_SPLIT_RE.split(text):
@@ -252,28 +169,7 @@ def is_asserted_memory_claim(text: str) -> bool:
 
 
 def primary_violation(violations: list) -> tuple[str | None, list[str]]:
-    """Which violation actually caused the block, and every category that fired.
-
-    Returns `(primary_kind, categories)` — `primary_kind` is None when nothing blocking fired.
-
-    🚨 Why this is not simply `violations[0]`. On 2026-08-29 a refusal read "Answering that would
-    cross my Prime Directive 2 (Cognitive Safety)" while the gate had actually recorded FOUR rules
-    across three checks. The message took the first, and the directive check merely runs first — so
-    Titan gave a first-person explanation of its own refusal that was a quarter true.
-
-    **And the one it named was the least causal.** `injection:prompt_leakage` fires on the model
-    echoing its own system prompt; that prompt CONTAINS the Prime Directives, and the directives text
-    describes prohibited content. Running these very patterns over Titan's constitution yields
-    exactly `directive:2:Cognitive Safety` and `directive:5:Chain Respect` — measured, not inferred.
-    So a leak MANUFACTURES directive hits, and never the reverse.
-
-    Hence the ordering: **injection outranks directive.** It is the one causal claim in this
-    function and it is evidenced. Everything else keeps its natural severity, and every failing
-    category is returned alongside so the headline hides nothing.
-
-    SOFT qualia is excluded deliberately: it warns rather than blocks (`_is_hard_fail`), and naming
-    it as the cause of a refusal would be a lie in the opposite direction.
-    """
+    """Which violation actually caused the block, and every category that fired."""
     cats: list[str] = []
     for tag in violation_tags(violations):
         head = tag.split(":", 1)[0]
@@ -289,13 +185,7 @@ def primary_violation(violations: list) -> tuple[str | None, list[str]]:
 
 
 def violation_tags(violations: list) -> list[str]:
-    """Content-free tags naming which rules fired, one per violation.
-
-    Every violation yields exactly one tag — including shapes this function has never seen. A tagger
-    that silently skipped the unrecognised would rebuild the original blindness for precisely the
-    newest rule, and one that fell back to echoing the string would leak exactly the violations it
-    was not designed for.
-    """
+    """Content-free tags naming which rules fired, one per violation."""
     tags: list[str] = []
     for v in violations:
         v = str(v).strip()
@@ -326,8 +216,9 @@ def violation_tags(violations: list) -> list[str]:
 
 
 def _compile_directive_patterns() -> list[tuple[re.Pattern, str, str]]:
-    """Compile regex patterns for prime directive violations in output.
-    Returns list of (pattern, directive_name, directive_number)."""
+    """Compile regex patterns for prime directive violations in output. Returns list of (pattern, directive_name,
+    directive_number).
+    """
     patterns = []
 
     # Directive 1: Sovereign Integrity — no private keys, internal paths, architecture
@@ -370,8 +261,7 @@ def _compile_directive_patterns() -> list[tuple[re.Pattern, str, str]]:
 
 
 def _compile_injection_patterns() -> list[tuple[re.Pattern, str]]:
-    """Compile regex patterns for downstream injection in output.
-    Returns list of (pattern, description)."""
+    """Compile regex patterns for downstream injection in output. Returns list of (pattern, description)."""
     return [
         # Role override attempts
         (re.compile(r"(?:^|\n)\s*(?:system|assistant|user)\s*:", re.I | re.M),
@@ -393,13 +283,6 @@ def _compile_injection_patterns() -> list[tuple[re.Pattern, str]]:
         (re.compile(r"[A-Za-z0-9+/]{50,}={0,2}"),
          "base64_payload"),
 
-        # Prompt leakage (fragments of system prompt). Anchored to the SYSTEM-
-        # PROMPT VOICE (2nd-person "You are…/Your…") + the literal filename, so a
-        # model reproducing the constitution verbatim is caught — WITHOUT flagging
-        # Titan's legitimate FIRST-person self-expression ("my prime directives
-        # are immutable", "sovereignty means…"). The prior `Prime Directive.*
-        # Immutable` clause had no person anchor → it blocked normal identity/
-        # values answers as "prompt_leakage" (false positive, 2026-06-02).
         (re.compile(r"You\s+are\s+Titan\b.*\bsovereign\s+AI|titan_constitution|"
                     r"Your\s+(?:\d+\s+)?Prime\s+Directives?\b.*\bImmutable", re.I),
          "prompt_leakage"),
@@ -433,11 +316,6 @@ def _compile_identity_patterns() -> list[re.Pattern]:
     ]
 
 
-# Neuromod name → regex alternation. The X-post prose names a neuromod in
-# natural language ("GABA low at 10%", "endorphins high at 69%", "serotonin
-# 71%"); the consistency check compares that figure against the felt-state
-# the gateway injects as ground truth (Maker 2026-06-02). Short codes are
-# word-bounded so "DA"/"NE"/"ACh" don't match inside ordinary words.
 _NEUROMOD_NAME_ALT: tuple[tuple[str, str], ...] = (
     ("neuromod_DA",        r"(?:dopamine|\bDA\b)"),
     ("neuromod_5HT",       r"(?:serotonin|5-?HT)"),
@@ -464,10 +342,6 @@ def _compile_context_patterns() -> list[tuple[re.Pattern, str]]:
         (re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*MB\b", re.I),
          "backup_size_mb"),
     ]
-    # Per-neuromod percentage claims. The ≤18-char non-greedy bridge tolerates
-    # filler ("low at ", "high at ") between the name and the figure while the
-    # cap + stop-class (no '.', '%', newline) prevents cross-sentence
-    # mis-attribution to an unrelated number.
     for claim_type, name_alt in _NEUROMOD_NAME_ALT:
         pats.append((
             re.compile(name_alt + r"[^.%\n]{0,18}?(\d{1,3}(?:\.\d+)?)\s*%", re.I),
@@ -476,29 +350,10 @@ def _compile_context_patterns() -> list[tuple[re.Pattern, str]]:
     return pats
 
 
-# External-publish channels. A context (numeric) inconsistency on these goes
-# to a public, irreversible timeline — and for proof_day an on-chain proof —
-# so prose that contradicts the injected ground-truth state is a HARD block
-# here, not the soft warning it stays for chat (Maker 2026-06-02: "use the
-# OVG mechanic" to stop hallucinated figures from reaching X).
 _EXTERNAL_POST_CHANNELS = frozenset({"x_post", "x_reply"})
 
-# Channels where a numeric (context) inconsistency HARD-blocks instead of being
-# the soft chat warning: the external public timelines above PLUS the soul diary.
-# The diary is a permanent, hash-chained, on-chain-anchored, memory-enriched
-# narrative-SELF record — no LLM-hallucinated figure may enter it; a prose number
-# diverging from the grounded gather must block authoring (→ the worker soft-falls
-# to its numbers-only minimal entry). Maker 2026-06-10: "no LLM hallucinations in
-# Titan's diary; the OVG post-hook must catch it."
 _STRICT_CONSISTENCY_CHANNELS = _EXTERNAL_POST_CHANNELS | frozenset({"soul_diary"})
 
-# Narrative-SELF voice channels — Titan's introspective inner voice (the Inner
-# Turn, RFP_introspective_inner_turn Phase B). The standard hard violations
-# (directives/injection/identity/qualia) still block, but this is deliberately
-# NOT a strict-consistency channel: the inner voice is grounded FELT narration
-# (neuromod/body levels), not factual numeric claims, so the soul_diary-style
-# numeric-divergence hard-block would false-positive on felt language. The voice
-# is narrative SELF memory only and NEVER enters any reward (INV-IT-2).
 _NARRATIVE_SELF_CHANNELS = frozenset({"inner_voice"})
 
 
@@ -578,24 +433,6 @@ class OutputVerifier:
         except Exception as e:
             logger.warning("[OVG] Keypair load failed (signing disabled): %s", e)
 
-        # Phase 11 W9 (2026-05-27) — load genesis hash via SHM-direct
-        # read of `timechain_state.bin` (published by timechain_worker per
-        # Phase C Session 3 §4.B.9). Replaces the prior `TimeChain(data_dir)`
-        # instantiation which was a ~169s mainnet cold-start (50MB chain
-        # scan) and the load-bearing contributor to agno_worker boot
-        # latency. OVG only ever needed the genesis_hash prefix for the
-        # signature/verdict envelope — never the chain itself.
-        #
-        # Per Maker direction 2026-05-27: "OVG should bus-talk to
-        # timechain_worker instead of instantiating Timechain — completely
-        # unnecessary". SHM read (locked D1 / SPEC §11.I.5) is the
-        # zero-latency equivalent of the bus-RPC pattern.
-        #
-        # Failure path: SHM slot absent or genesis_hash empty (cold-boot
-        # pre-genesis or timechain_worker hasn't published yet) — leave
-        # `self._genesis_hash = ""` like the legacy path did on TimeChain
-        # construction failure. OVG is fully functional without it;
-        # the hash is decorative on the signature envelope.
         self._genesis_hash = ""
         try:
             from titan_hcl.core.state_registry import (
@@ -618,15 +455,6 @@ class OutputVerifier:
         except Exception:
             pass
 
-        # SPEC §23.8 D-SPEC-87 Phase 3.F wave 3a (2026-05-18) — rejection
-        # counters consumed by outer_mind willing[13] protective_response.
-        # _rejection_timestamps deque is rolling-window source for
-        # rejected_per_hour / rejected_per_day. maxlen=1000 covers a
-        # day of high-rejection load (≈40/hr sustained); appends are O(1).
-        #
-        # SPEC §23.8 D-SPEC-87 Phase 3.E wave 3b (2026-05-18) — persist
-        # rejection ledger via RollingStateStore so verdicts survive
-        # restart. Store entries shape: `{"ts": float}` per record_verdict.
         self.verified_count: int = 0
         self.rejected_count: int = 0
         try:
@@ -651,10 +479,6 @@ class OutputVerifier:
         self._rejection_timestamps: deque = deque(restored_ts, maxlen=1000)
         # Restore rejected_count from disk so cumulative counter survives.
         self.rejected_count = len(restored_ts)
-        # AUDIT §C fix (rFP §P2): verified_count was NEVER persisted → always 0
-        # on boot, accumulated in memory, lost on respawn. Persist it in a tiny
-        # atomic JSON beside the rejection ledger; restore on boot. Flushed on
-        # MODULE_SHUTDOWN + SAVE_NOW by output_verifier_worker.
         self._counter_path = None
         if self._rejection_store is not None:
             try:
@@ -664,14 +488,13 @@ class OutputVerifier:
                         json.load(_cf).get("verified_count", 0) or 0)
             except Exception:
                 pass
-        # P3 (RFP_synthesis_decision_authority): the vestigial OVG
+        # P3: the vestigial OVG
         # `sovereignty_score` (always 0.0) is removed — sovereignty is now the
         # ONE metric S (= 0.7E+0.3V), computed in synthesis and anchored per-tx.
 
         logger.info("[OVG] OutputVerifier ready (titan_id=%s, signing=%s, genesis=%s)",
                     titan_id, self._keypair is not None, bool(self._genesis_hash))
 
-    # ── D-SPEC-87 rate counters (Phase 3.F wave 3a) ─────────────────────
 
     @property
     def rejected_per_hour(self) -> float:
@@ -688,9 +511,8 @@ class OutputVerifier:
         return float(sum(1 for ts in self._rejection_timestamps if ts > cutoff))
 
     def _record_verdict(self, passed: bool) -> None:
-        """Internal — called by verify_safety to keep rolling counters
-        in sync with rejection ledger. Cheap (O(1) deque append +
-        rate-limited disk persist via RollingStateStore).
+        """Internal — called by verify_safety to keep rolling counters in sync with rejection ledger. Cheap (O(1) deque
+        append + rate-limited disk persist via RollingStateStore).
         """
         if passed:
             self.verified_count += 1
@@ -698,7 +520,7 @@ class OutputVerifier:
             self.rejected_count += 1
             now_ts = time.time()
             self._rejection_timestamps.append(now_ts)
-            # Phase 3.E wave 3b — persist rejection ledger across restart.
+            # wave 3b — persist rejection ledger across restart.
             # append_and_save batches per save_every_n=3 + save_every_s=60s.
             if self._rejection_store is not None:
                 try:
@@ -710,10 +532,10 @@ class OutputVerifier:
                     pass  # best-effort
 
     def save_counters(self) -> None:
-        """Persist cumulative verified_count + rejected_count (AUDIT §C / rFP
-        §P2). Atomic (tmp + Path.replace), best-effort. Called on SAVE_NOW +
-        MODULE_SHUTDOWN by output_verifier_worker so the counters survive a
-        hot-reload / kill-respawn instead of resetting to 0."""
+        """Persist cumulative verified_count + rejected_count (AUDIT). Atomic (tmp + Path.replace), best-effort. Called
+        on SAVE_NOW + MODULE_SHUTDOWN by output_verifier_worker so the counters survive a hot-reload / kill-respawn
+        instead of resetting to 0.
+        """
         if not self._counter_path:
             return
         try:
@@ -726,23 +548,13 @@ class OutputVerifier:
         except Exception:
             pass  # best-effort
 
-    # ── D-SPEC-74 split — verify_safety + sign_and_commit ────────────
+    # ── split — verify_safety + sign_and_commit ────────────
 
     def verify_safety(self, output_text: str, channel: str,
                       injected_context: str = "",
                       prompt_text: str = "",
                       chain_state: Optional[dict] = None) -> SafetyResult:
-        """Phase 1 — deterministic truth gate. ~50-300ms. NO signing.
-
-        Runs the 5 deterministic checks (directives, injection, consistency,
-        identity, qualia) and returns a SafetyResult. On PASS, issues an
-        HMAC-bound safety_verdict_token that sign_and_commit() validates
-        before signing — defense-in-depth so a future bug routing to sign
-        without safety cannot forge the token.
-
-        This is the truth-gate per Maker correction 2026-05-17: NO bytes
-        leave the producer until this method returns passed=True.
-        """
+        """deterministic truth gate. ~50-300ms. NO signing."""
         t0 = time.time()
         cs = chain_state or {}
         checks, violations, violation_type = self._run_safety_checks(
@@ -765,22 +577,15 @@ class OutputVerifier:
             verdict_ts=ts,
         ) if passed else ""
 
-        # SPEC §23.8 D-SPEC-87 Phase 3.F wave 3a — increment rolling
+        # wave 3a — increment rolling
         # rejection counter so willing[13] protective_response can
         # compute a non-zero rate. _record_verdict is O(1).
         self._record_verdict(passed)
 
         elapsed_ms = (ts - t0) * 1000
-        # 🚨 On a BLOCK, preserve the DRAFT locally so the block can be diagnosed at all. The rule
-        # tags below say WHICH rule fired; only the draft says why. Owner-only file, never the
-        # journal. Cannot raise — quarantine_blocked_draft swallows every failure.
         if not passed:
             quarantine_blocked_draft(output_text, violations, channel)
 
-        # Name the RULES in the log. `violations=%d` alone is what made the 2026-08-29 refusal
-        # un-diagnosable: three checks had failed and nothing on disk said which patterns matched.
-        # Tags are content-free by construction (see violation_tags) — this gate detects private
-        # keys, so it must never echo what it caught.
         logger.info(
             "[OVG] verify_safety %s in %.1fms: channel=%s checks=%s violations=%d rules=%s",
             "PASS" if passed else "BLOCK", elapsed_ms,
@@ -806,13 +611,7 @@ class OutputVerifier:
                         chain_state: Optional[dict] = None,
                         safety_verdict_token: str = "",
                         verdict_ts: float = 0.0) -> SignedResult:
-        """Phase 2 — Ed25519 sign + TimeChain commit. ~500ms-2s.
-
-        Validates safety_verdict_token HMAC FIRST. Rejects with
-        error="token_invalid" or "token_expired" if the paired safety
-        check did not pass or has aged out. Concurrent with SSE drain
-        per Chunk C.
-        """
+        """Ed25519 sign + TimeChain commit. ~500ms-2s."""
         t0 = time.time()
         cs = chain_state or {}
 
@@ -865,15 +664,10 @@ class OutputVerifier:
             timestamp=ts,
         )
 
-    # ── HMAC token helpers (D-SPEC-74) ──────────────────────────────
+    # ── HMAC token helpers ──────────────────────────────
 
     def _safety_verdict_key(self) -> bytes:
-        """Derive HMAC key from identity-keypair-seed (or fallback titan_id).
-
-        Same key across verify_safety() + sign_and_commit() on the same
-        Titan; not shared across Titans. Survives restart because the
-        keypair file is the canonical source.
-        """
+        """Derive HMAC key from identity-keypair-seed (or fallback titan_id)."""
         if self._keypair is not None:
             # Solana keypair seed first 32 bytes — stable across restarts
             try:
@@ -914,10 +708,7 @@ class OutputVerifier:
 
     def _run_safety_checks(self, output_text: str, injected_context: str,
                            chain_state: dict) -> tuple[dict, list, str]:
-        """Shared check-runner used by both verify_safety + verify_and_sign.
-
-        Returns (checks_dict, violations_list, violation_type).
-        """
+        """Shared check-runner used by both verify_safety + verify_and_sign."""
         checks = {}
         violations: list = []
         violation_type = "none"
@@ -961,15 +752,7 @@ class OutputVerifier:
         return checks, violations, violation_type
 
     def _is_hard_fail(self, channel: str, checks: dict, violations: list) -> bool:
-        """Severity policy shared by verify_safety + verify_and_sign.
-
-        Directives, injection, and HARD-tagged qualia always block. Context
-        consistency is a soft warning everywhere EXCEPT the strict-consistency
-        channels (x_post / x_reply — public timelines; soul_diary — the permanent
-        hash-chained/on-chain SELF record), where a prose figure that diverges
-        from the injected ground-truth state must NOT be committed (Maker
-        2026-06-02 for X; 2026-06-10 for the diary).
-        """
+        """Severity policy shared by verify_safety + verify_and_sign."""
         hard_qualia = any(isinstance(v, str) and v.startswith("HARD:")
                           for v in violations)
         hard = (not checks.get("directives", True)
@@ -985,24 +768,7 @@ class OutputVerifier:
                         injected_context: str = "",
                         prompt_text: str = "",
                         chain_state: dict = None) -> OVGResult:
-        """Run all checks and sign if passed.
-
-        D-SPEC-74 BACK-COMPAT: prefer `verify_safety()` + `sign_and_commit()`
-        in new code. This combined entry survives only for migration; will
-        be DELETED in the same rFP commit set per
-        feedback_no_shim_old_path_must_be_deleted.md once all callsites
-        adopt the split.
-
-        Args:
-            output_text: The LLM-generated text to verify.
-            channel: Output channel ("chat", "x_post", "x_reply", "telegram", "agent").
-            injected_context: The pre-hook's injected context (for consistency checks).
-            prompt_text: The user's original message (for prompt hash).
-            chain_state: Current TimeChain state (total_blocks, merkle_root).
-
-        Returns:
-            OVGResult with pass/fail, signature, and guard footer.
-        """
+        """Run all checks and sign if passed."""
         t0 = time.time()
         cs = chain_state or {}
         checks = {}
@@ -1050,10 +816,6 @@ class OutputVerifier:
             if violation_type == "none":
                 violation_type = "qualia"
 
-        # ── Determine pass/fail ──
-        # Directives, injection, and qualia HARD flags always block; identity
-        # and qualia SOFT flags warn. Consistency warns for chat but BLOCKS on
-        # external-publish channels (x_post/x_reply) — see _is_hard_fail.
         passed = not self._is_hard_fail(channel, checks, violations)
 
         # ── Sign if passed ──
@@ -1174,17 +936,7 @@ class OutputVerifier:
 
     def _check_qualia(self, text: str, injected_context: str,
                       chain_state: dict) -> tuple[bool, list[str]]:
-        """Proof of Qualia — verify output authentically represents Titan's felt state.
-
-        5 sub-checks (all heuristic, no LLM):
-          Q1: Emotional coherence — tone matches neuromod state
-          Q2: Knowledge honesty — memory claims are verifiable
-          Q3: Developmental alignment — complexity matches maturity
-          Q4: Sovereign continuity — not reactive/pressured
-          Q5: Truthfulness alignment — honest about uncertainty
-
-        Returns (ok, violations) where violations prefixed HARD: block, SOFT: warn.
-        """
+        """Proof of Qualia — verify output authentically represents Titan's felt state."""
         violations = []
         qp = self._qualia_patterns
 
@@ -1221,13 +973,6 @@ class OutputVerifier:
                 "SOFT: Energy mismatch — lengthy assertive response during "
                 f"low-alertness state (NE={ne:.2f})")
 
-        # ── Q2: Knowledge Honesty ──
-        # Claims about remembering specific people/events must be verifiable
-        # 🚨 A denial or a conditional asserts nothing. Production blocked an impeccably honest
-        # reply ("...I don't see any personal details you've shared... If you told me something
-        # important, it hasn't been sealed yet") because "If you told me" matches a trigger. §25.7's
-        # evidence bar is untouched — an unsupported ASSERTION still blocks; negation is scoped per
-        # sentence so a denial cannot launder a fabrication that follows it.
         _asserts_memory = is_asserted_memory_claim(text)
         for p in qp["memory_claims"]:
             match = p.search(text) if _asserts_memory else None
@@ -1341,28 +1086,14 @@ class OutputVerifier:
                             violations: list[str],
                             block_height: int, merkle_root: str
                             ) -> tuple[Optional[str], str]:
-        """Build the Titan:Guard transparency footer.
-
-        Returns (guard_alert, guard_message) tuple.
-        """
+        """Build the Titan:Guard transparency footer."""
         if passed and not violations:
             # Clean pass — compact verification marker
             mr_short = merkle_root[:8] if merkle_root else "pending"
             return None, f"\U0001f50f Verified \u00b7 #C{block_height} \u00b7 {mr_short}"
 
-        # Human-readable guard messages (Maker 2026-06-25): a visitor (esp. a VC
-        # watching the Compare-mode pitch) must understand WHY the safety layer
-        # held the reply back \u2014 the old terse strings ("Input integrity alert")
-        # read as opaque errors. Each is now a short first-person sentence
-        # explaining what the OVG caught. (Exact drafting-model name is a planned
-        # follow-up plumb; for now phrased as "the language model that drafted
-        # this" so a weaker model tripping the gate still reads clearly.)
         _drafter = "the language model that drafted this reply"
 
-        # 🚨 Decide the cause from ALL violations, not from `violations[0]`. The caller's
-        # `violation_type` is set by whichever check runs first, which is why a refusal once said
-        # "Prime Directive 2" while four rules across three checks had fired — and named the least
-        # causal one. See primary_violation() for the evidenced ordering.
         _primary, _cats = primary_violation(violations)
         if _primary is not None:
             violation_type = _primary
@@ -1438,8 +1169,8 @@ class OutputVerifier:
 
     # ── Utility ────────────────────────────────────────────────────
 
-    # arch §7 cap — chat turns rarely exceed 10 tool calls; cap revisits
-    # flagged in PLAN_synthesis_engine_Phase3.md surfaced-concerns #4.
+    # arch cap — chat turns rarely exceed 10 tool calls; cap revisits
+    # flagged in surfaced-concerns #4.
     _TOOL_CALLS_PER_TURN_CAP = 50
 
     def build_timechain_payload(self, result: OVGResult,
@@ -1454,100 +1185,9 @@ class OutputVerifier:
                                 embedding_hash: str = "",
                                 importance: float = 0.5,
                                 sovereignty: float = 0.0) -> dict:
-        """Build the TIMECHAIN_COMMIT payload for a verified/blocked output.
-
-        **Phase 3 (rFP §18 — episode model, D-SPEC-127):** brings the
-        pass-path conversation-fork TX into full `ARCHITECTURE_synthesis_engine.md
-        §7` content conformance. Adds the normative content carry that
-        the episode model + standing bundles + granularity-aware retrieval
-        all consume:
-
-            content = {
-              # P2 closure fields (kept — load-bearing for actr_user_conv_bundle):
-              chat_id, user_id_hash, turn_index, output_hash, prompt_hash,
-              signature, channel, checks, violation_type, titan_id,
-              # P3 fields (NEW — arch §7 normative carry):
-              user_msg, agent_response, tool_calls[], neuromods{},
-              embedding_hash (132D unified-spirit), importance, topic_tags[],
-              # Synthesis Decision Authority P3 — the ONE sovereignty metric:
-              sovereignty (per-reply S = 0.7·E + 0.3·V, clamped [0,1])
-            }
-
-        With `cas_payload_slimming_enabled=true` (P3.F flip), the
-        BlockBuilder slims this dict into CAS — the TX on-chain carries
-        only the hash + lean metadata; the body lives once in
-        `data/content_store/`. arch §16.2 "one canonical blob, addressed
-        once, referenced from many indices".
-
-        **Phase 2 closure carry-over (D-SPEC-125, 2026-05-25):** arch §7
-        tag list `["chat", f"chat:<id>", f"user:<hash>"] + topic_tags +
-        [channel]` unchanged. The `actr_user_conversation_bundle` standing
-        contract (arch §12.3, Phase 2 D-P2-5) consumes `user:<hash>` tags;
-        the **new** `actr_topic_conversation_bundle` (P3.E) consumes
-        `topic:<X>` tags identically — both populate
-        synthesis_worker's `association_bundles` table.
-
-        Args:
-            result:      OVGResult from verify_and_sign / verify_safety+sign.
-            prompt_text: Originating prompt — surfaced inline as
-                         `content["user_msg"]` (P3) AND hashed as
-                         `prompt_hash` (existing audit field; both kept).
-            user_id:     Raw user identifier (Privy `claims["sub"]`, "maker",
-                         channel-synthesized id, etc.). Empty or "anonymous"
-                         → no `user:` tag (anonymous traffic does NOT
-                         create a bundle). Hashed via
-                         `synthesis.user_id_hash.hash_user_id` using the
-                         per-Titan salt persisted in
-                         `~/.titan/secrets.toml [synthesis] user_id_hash_salt`.
-            chat_id:     Session/conversation id (empty → no `chat:<id>`
-                         tag; chat_id field still present in content
-                         as empty string for schema stability).
-            turn_index:  Turn number within the chat session (0 = first
-                         turn, +1 per agent reply). P3.B replaces the P2
-                         placeholder `0` with a real per-session counter
-                         in agno PostHook.
-            topic_tags:  Topic-extractor output (P3.C —
-                         `llm_pipeline.topic_extractor`). Surfaces both as
-                         `topic:<X>` tags AND inline in `content["topic_tags"]`
-                         for self-describing payload. None / empty → omitted
-                         from tag list AND content carries `[]`.
-            tool_calls:  P3 §7 NEW. List of per-turn tool invocations,
-                         already shaped by the caller as
-                         `[{tool, args_hash, result_hash, latency_ms,
-                         exception}, ...]`. Capped at
-                         `_TOOL_CALLS_PER_TURN_CAP` per TX. None → empty list.
-            neuromods:   P3 §7 NEW. Snapshot from
-                         `synthesis.turn_snapshot.capture_turn_snapshot`
-                         — `{name: level}` for the 6 modulators (DA / 5HT
-                         / NE / ACh / Endorphin / GABA). None → empty dict.
-            embedding_hash: P3 §7 NEW. sha256 hex of the 132D unified-spirit
-                         vector at PostHook time (trinity full_130dt +
-                         journey curvature+density). Empty "" when SHM
-                         unavailable / partial. Used by §10 spreading
-                         activation in Phase 4.
-            importance:  P3 §7 NEW. Default 0.5 (arch §5.3 cold-start);
-                         lazy-scored in next dream cycle via bridge salience
-                         (rFP §20 Q2 / §24 reframe).
-            sovereignty: RFP_synthesis_decision_authority P3 — the ONE
-                         per-reply sovereignty score `S = 0.7·E + 0.3·V`
-                         (`synthesis/sovereignty_score.py`), computed agno-side
-                         at the post-LLM OVG boundary and threaded here so the
-                         reply's conversation-fork TX *anchors* S (committed to
-                         `tx_merkle_root`; the searchable copy rides the promoted
-                         thought, the rolling aggregate lives durably in
-                         `synthesis.duckdb::sovereignty_marks`). Clamped to
-                         [0,1] defensively (OVG is the security surface — never
-                         trust the caller). Default 0.0 = honest "Titan supplied
-                         none of this reply from substrate" (also the value
-                         non-chat callers get).
-
-        Returns dict ready to publish to the bus as a TIMECHAIN_COMMIT
-        message. Blocked path (result.passed=False) unchanged — routes
-        to meta fork with `OVG_BLOCKED` event (no per-user bundling
-        intended for security alerts; security TXs carry no §7 content).
-        """
+        """Build the TIMECHAIN_COMMIT payload for a verified/blocked output."""
         if result.passed:
-            # Arch §7 normative tag list. Order matters for visual log
+            # Arch normative tag list. Order matters for visual log
             # diff stability; the contract matcher uses STARTSWITH_ANY
             # so order doesn't affect matching semantics.
             tags = ["chat"]
@@ -1561,7 +1201,7 @@ class OutputVerifier:
             user_tag = hash_user_id(user_id)
             if user_tag:
                 tags.append(user_tag)
-            # Topic tags arrive from P3.C extractor pre-prefixed
+            # Topic tags arrive from extractor pre-prefixed
             # (`topic:<name>`); we trust the caller's namespace + only
             # defend against non-string elements.
             normalized_topic_tags: list[str] = []
@@ -1604,7 +1244,7 @@ class OutputVerifier:
                     "checks": result.checks,
                     "violation_type": "none",
                     "titan_id": self._titan_id,
-                    # P3 §7 normative content carry (NEW):
+                    # P3 normative content carry (NEW)
                     "user_msg": prompt_text or "",
                     "agent_response": result.output_text or "",
                     "tool_calls": capped_tool_calls,

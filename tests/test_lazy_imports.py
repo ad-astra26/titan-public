@@ -1,31 +1,4 @@
-"""
-Lazy import enforcement tests.
-
-These tests verify that heavy ML libraries (torch, transformers, faiss) are
-NOT loaded at worker module import time. Each Guardian-managed worker starts
-as its own Python process and must boot quickly with minimal RSS before
-doing any actual cognitive work.
-
-History:
-- Commit 7f01125 (Mar 2026) applied lazy imports to titan_hcl/__init__.py
-  via PEP 562 __getattr__. Saved ~860MB × 9 workers = ~2.3GB.
-- Commit 09fcdf5 (Apr 5 2026) added cgn_consumer_client.py with module-level
-  `import torch` at the top, bypassing the lazy fix. Saved ~200MB lost.
-- Commit b351965 (Apr 8 2026) refactored cgn_consumer_client.py to lazy
-  torch import. Saved 178MB at boot.
-- This test file (Apr 8 2026 audit) locks in the current state so future
-  commits that add eager imports are caught immediately.
-
-If any of these tests fail, you probably added `import torch` (or a heavy
-ML library) at the module level of a file that's imported during worker
-boot. Move the import inside the function/method that uses it, or use
-PEP 562 __getattr__ for module-level exports.
-
-See:
-- memory/feedback_lazy_imports_titan_hcl.md
-- memory/tuning_012_compound_rewards.md (related scaffolding)
-- titan-docs/codebase_audit_08042026.md (Cluster 1)
-"""
+"""Lazy import enforcement tests."""
 import sys
 import pytest
 
@@ -43,7 +16,7 @@ HEAVY_LIBS = [
 WORKERS = [
     ("titan_hcl.modules.body_worker", "body_worker_main", "body_worker"),
     ("titan_hcl.modules.mind_worker", "mind_worker_main", "mind_worker"),
-    # spirit_worker retired (D-SPEC-116) — engines live in cognitive_worker.
+    # spirit_worker retired — engines live in cognitive_worker.
     ("titan_hcl.modules.cognitive_worker", "cognitive_worker_main", "cognitive_worker"),
     ("titan_hcl.modules.language_worker", "language_worker_main", "language_worker"),
     ("titan_hcl.modules.knowledge_worker", "knowledge_worker_main", "knowledge_worker"),
@@ -100,12 +73,7 @@ def test_worker_does_not_leak_heavy_libs(module_path, entry_fn, display_name):
 
 
 def test_cgn_consumer_client_construction_lazy():
-    """CGNConsumerClient construction must not load torch.
-
-    The class __init__ stores config but defers all torch-dependent setup
-    to _ensure_initialized() which runs on first ground()/infer_action() call.
-    This is the Apr 8 2026 fix from commit b351965.
-    """
+    """CGNConsumerClient construction must not load torch."""
     _clear_torch_and_titan()
     from titan_hcl.logic.cgn_consumer_client import CGNConsumerClient
     assert "torch" not in sys.modules, (
@@ -119,11 +87,7 @@ def test_cgn_consumer_client_construction_lazy():
 
 
 def test_titan_hcl_root_import_lazy():
-    """Importing titan_hcl top-level must not load torch.
-
-    This verifies the PEP 562 __getattr__ lazy imports from commit 7f01125
-    are still working.
-    """
+    """Importing titan_hcl top-level must not load torch."""
     _clear_torch_and_titan()
     import titan_hcl
     assert "torch" not in sys.modules, (

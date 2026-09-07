@@ -1,13 +1,4 @@
-"""Tests for emot_cgn_worker + shm-mirror integration (Phase 1.6g).
-
-Covers:
-  - Worker entry fn smoke (boot + MODULE_READY + shutdown)
-  - Bus message handlers (EMOT_CHAIN_EVIDENCE / FELT_CLUSTER_UPDATE /
-    CGN_CROSS_INSIGHT) consume payloads and mutate EmotCGNConsumer state
-  - ShmEmotWriter → ShmEmotReader roundtrip
-  - Worker writes shm after state-changing events
-  - Consumer ShmEmotReader falls back to None when shm absent
-"""
+"""Tests for emot_cgn_worker + shm-mirror integration."""
 from __future__ import annotations
 
 import os
@@ -117,8 +108,9 @@ class _BusQueueMock:
 
 
 def test_worker_main_emits_module_ready_then_exits_on_shutdown(tmp_path):
-    """Smoke: run emot_cgn_worker_main in a thread with mock queues,
-    send MODULE_SHUTDOWN, verify it boots + exits cleanly."""
+    """Smoke: run emot_cgn_worker_main in a thread with mock queues, send MODULE_SHUTDOWN, verify it boots + exits
+    cleanly.
+    """
     from titan_hcl.modules.emot_cgn_worker import emot_cgn_worker_main
     recv = _BusQueueMock()
     send = _BusQueueMock()
@@ -148,9 +140,9 @@ def test_worker_main_emits_module_ready_then_exits_on_shutdown(tmp_path):
 
 
 def test_worker_handles_emot_chain_evidence(tmp_path):
-    """Chain evidence → worker's EmotCGNConsumer β-posterior updated +
-    shm file grows version. Tmp shm paths via config (tests don't touch
-    /dev/shm/titan/ which is shared with real running Titans)."""
+    """Chain evidence → worker's EmotCGNConsumer β-posterior updated + shm file grows version. Tmp shm paths via
+    config (tests don't touch /dev/shm/titan/ which is shared with real running Titans).
+    """
     state_path = str(tmp_path / "state.bin")
     grounding_path = str(tmp_path / "grounding.bin")
 

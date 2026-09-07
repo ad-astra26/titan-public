@@ -1,11 +1,4 @@
-"""SnapshotSpineReader — the chat-path self/concept recall surface (RFP §7.P4).
-
-Proves the chat path (agno) can now run concept- AND self-granularity recall
-WITHOUT the live Kuzu lock, by reading the atomic `spine_snapshot.json`. The
-self-engram set is derived from `domain_hint == "self"` — the SAME predicate the
-live `SELF_HAS_ENGRAM` linker uses (direct_memory.py:828) — so it is faithful to
-the hub. This closes the "chat resolves from the SELF node" gap.
-"""
+"""SnapshotSpineReader — the chat-path self/concept recall surface."""
 from __future__ import annotations
 
 import json
@@ -81,10 +74,10 @@ def test_corrupt_snapshot_soft_fails(tmp_path):
 # ── the chat-path proof: EngineRecall over the snapshot reader ──────────────
 
 def test_chat_path_self_recall_surfaces_self_hub(tmp_path):
-    """The exact chat-path wiring: EngineRecall(kuzu_reader=SnapshotSpineReader)
-    → recall(granularity="self") surfaces the self-engrams (and excludes non-self).
-    This is what makes 'what have I learned about myself' resolve from the SELF
-    node in chat (G5)."""
+    """The exact chat-path wiring: EngineRecall(kuzu_reader=SnapshotSpineReader) → recall(granularity="self")
+    surfaces the self-engrams (and excludes non-self). This is what makes 'what have I learned about myself'
+    resolve from the SELF node in chat.
+    """
     reader = SnapshotSpineReader(snapshot_path=str(_write_snapshot(tmp_path, _CONCEPTS)))
     results = _engine(reader).recall("what have I learned about myself",
                                      granularity="self", k=10)
@@ -99,8 +92,9 @@ def test_chat_path_self_recall_surfaces_self_hub(tmp_path):
 
 
 def test_chat_path_concept_recall_now_works(tmp_path):
-    """The same snapshot reader also un-breaks concept-granularity recall in chat
-    (it was silently None-gated when kuzu_reader=None)."""
+    """The same snapshot reader also un-breaks concept-granularity recall in chat (it was silently None-gated when
+    kuzu_reader=None).
+    """
     reader = SnapshotSpineReader(snapshot_path=str(_write_snapshot(tmp_path, _CONCEPTS)))
     results = _engine(reader).recall("solana", granularity="concept", k=5)
     assert results is not None

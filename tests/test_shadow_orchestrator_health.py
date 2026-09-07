@@ -1,16 +1,4 @@
-"""Tests for the multi-criterion shadow health gate (BUG-B1-WEAK-HEALTH-CHECK fix).
-
-Pre-fix: shadow boot success = HTTP 200 on /health alone. Post-fix: also
-verify module roster / critical workers / no crash-loops / fresh
-heartbeats / dynamic-state advance. Each criterion has a dedicated test
-that simulates it failing in isolation, plus a happy-path test where all
-pass.
-
-We don't spawn a real shadow kernel — that's an integration concern.
-Instead we mock the HTTP layer to return synthetic /v4/state payloads
-shaped like the real endpoint produces, then assert the gate makes the
-right pass/fail decision.
-"""
+"""Tests for the multi-criterion shadow health gate ( fix)."""
 from __future__ import annotations
 
 import io
@@ -57,11 +45,6 @@ def _healthy_modules() -> dict:
 
 class TestMultiCriterionHealth(unittest.TestCase):
     def setUp(self):
-        # Test criteria with smoke disabled by default (smoke is timing-sensitive
-        # and tested separately). Layer 2 shadow_db_integrity_check also disabled
-        # — these tests use mocked HTTP and don't create a real shadow data dir,
-        # so the gate would fail with shadow_dir_missing. Layer 2 has its own
-        # dedicated tests at tests/test_shadow_swap_layer2_db_integrity.py.
         self.criteria = so.HealthCriteria(
             smoke_test_enabled=False,
             shadow_db_integrity_check_enabled=False,

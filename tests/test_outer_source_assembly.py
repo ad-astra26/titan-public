@@ -1,11 +1,7 @@
-"""
-Tests for the Phase C outer-source dissolution (RFP_phase_c_titan_hcl_cleanup §2 Phase C):
-  - outer_source_assembly.assemble_outer_sources — SHM-direct field mapping/transforms
-  - outer_source_assembly.OuterHeavyStatsRefresher — cache shape
-  - outer_sidecar_providers.make_outer_* — breath-key computation (re-homed trackers)
-  - inner_perception_state_publisher.InnerPerceptionStatePublisher — payload
-
-Run: python -m pytest tests/test_outer_source_assembly.py -v -p no:anchorpy
+"""Tests for the outer-source dissolution: - outer_source_assembly.assemble_outer_sources — SHM-direct field
+mapping/transforms - outer_source_assembly.OuterHeavyStatsRefresher — cache shape -
+outer_sidecar_providers.make_outer_* — breath-key computation (re-homed trackers) -
+inner_perception_state_publisher.InnerPerceptionStatePublisher — payload
 """
 from __future__ import annotations
 
@@ -205,9 +201,7 @@ def test_inner_perception_publisher_payload():
 
 
 def test_cgn_publisher_handles_list_consumers():
-    """CGN engine get_stats() can return `consumers` as a LIST (not dict);
-    _compute_payload must not raise (found live on T2 2026-05-22 — the raw
-    .items() left cgn_engine_state empty fleet-wide)."""
+    """"""
     from titan_hcl.logic.cgn_engine_state_publisher import CGNEngineStatePublisher
 
     class FakeCGN:
@@ -226,8 +220,7 @@ def test_cgn_publisher_handles_list_consumers():
 
 
 def test_cgn_publisher_handles_str_list_consumers():
-    """CGN get_stats() can return consumers as a LIST OF STRINGS (names only);
-    _compute_payload must not raise (live T2 2026-05-22 hit str.get())."""
+    """"""
     from titan_hcl.logic.cgn_engine_state_publisher import CGNEngineStatePublisher
 
     class FakeCGN:

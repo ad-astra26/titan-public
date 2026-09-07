@@ -1,14 +1,4 @@
-"""Replay-equivalence + integrity gate for CAS payload slimming (Phase 0 / 0B, D-SPEC-102).
-
-Proves the two non-negotiables agreed with the Maker:
-  (a) a batch block sealed via the CAS path validates through the UNCHANGED
-      `TimeChain.verify_fork` (chain mechanics untouched), and
-  (b) reconstructing tx_summaries from the CAS yields content byte-identical to
-      the old inline path.
-
-Run isolated:
-    python -m pytest tests/test_timechain_v2_cas_slimming.py -v -p no:anchorpy --tb=short
-"""
+"""Replay-equivalence + integrity gate for CAS payload slimming (0B)."""
 import shutil
 import tempfile
 

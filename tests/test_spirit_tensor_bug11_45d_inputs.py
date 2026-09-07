@@ -1,23 +1,17 @@
-"""
-Regression tests for BUG #11: inner_spirit 45D had 19 dead dims because
-collect_spirit_45d() was called from _publish_spirit_state() without
-hormone_levels / hormone_fires / sphere_clocks / unified_spirit_stats /
-memory_stats. The 19 dead dims were 67% of CHIT (15 dims consciousness)
-+ 40% of ANANDA (15 dims fulfillment) + partial SAT.
-
-Pre-fix: spirit_loop.py:2257 had TODO comment "Populated when hormonal
-system wired" — the wiring happened 2026-04-24 as part of the fuller
-EMOT-CGN quality effort.
+"""Regression tests for BUG #11: inner_spirit 45D had 19 dead dims because collect_spirit_45d() was called from
+_publish_spirit_state() without hormone_levels / hormone_fires / sphere_clocks / unified_spirit_stats /
+memory_stats. The 19 dead dims were 67% of CHIT (15 dims consciousness) + 40% of ANANDA (15 dims fulfillment)
++ partial SAT.
 """
 import pytest
 from unittest.mock import MagicMock
 
 
 def test_collect_spirit_45d_with_full_inputs_activates_chit_dims():
-    """When hormone_levels + hormone_fires + sphere_clocks are populated,
-    the CHIT segment (dims 15-29 within 45D inner_spirit) shows non-zero
-    variance across the expected dims (pattern_recognition, truth_seeking,
-    attention_depth, reflective_capacity, temporal_awareness, etc)."""
+    """When hormone_levels + hormone_fires + sphere_clocks are populated, the CHIT segment (dims 15-29 within 45D
+    inner_spirit) shows non-zero variance across the expected dims (pattern_recognition, truth_seeking,
+    attention_depth, reflective_capacity, temporal_awareness, etc).
+    """
     from titan_hcl.logic.spirit_tensor import collect_spirit_45d
 
     # Realistic inputs that mimic what spirit_worker NOW passes
@@ -104,8 +98,9 @@ def test_collect_spirit_45d_ananda_dims_activate():
 
 
 def test_collect_spirit_45d_with_none_inputs_matches_pre_bug11_behavior():
-    """Backwards compat: if the new optional args are None (like pre-fix),
-    the affected dims return 0 as before. Pre-existing behavior preserved."""
+    """Backwards compat: if the new optional args are None (like pre-fix), the affected dims return 0 as before. Pre-
+    existing behavior preserved.
+    """
     from titan_hcl.logic.spirit_tensor import collect_spirit_45d
 
     result = collect_spirit_45d(
@@ -124,18 +119,13 @@ def test_collect_spirit_45d_with_none_inputs_matches_pre_bug11_behavior():
     assert chit_truth_seeking == 0.0
 
 
-# Phase 10D (rFP §3G): _publish_spirit_state DELETED — its 45D input-harvesting
-# (hormone levels/fires, sphere-clock pulses, etc.) is owned by the Rust trinity
-# daemons under l0_rust_enabled (inner_spirit_45d SHM slot). The two tests that
-# exercised that Python producer were removed here; the collect_spirit_45d +
-# _expression_intensity tests (logic/spirit_tensor) remain.
 
 
 def test_expression_intensity_falls_back_to_composites():
-    """`_expression_intensity` should prefer `sovereignty_ratio` when the
-    legacy ExpressionTranslator key is present, but fall back to a
-    composite-level proxy (mean urge/threshold ratio) when only the
-    spirit_worker-visible ExpressionManager stats are available."""
+    """`_expression_intensity` should prefer `sovereignty_ratio` when the legacy ExpressionTranslator key is present,
+    but fall back to a composite-level proxy (mean urge/threshold ratio) when only the spirit_worker-visible
+    ExpressionManager stats are available.
+    """
     from titan_hcl.logic.spirit_tensor import _expression_intensity
 
     # 1. Legacy translator-style stats — sovereignty_ratio wins
@@ -167,9 +157,9 @@ def test_expression_intensity_falls_back_to_composites():
 
 
 def test_collect_spirit_45d_chit13_ananda8_activate_from_composites():
-    """dim 48 (chit[13] causal_understanding) + dim 28+30=58 (ananda[8]
-    expression_quality) must activate when expression_stats carries the
-    ExpressionManager composite shape (no `sovereignty_ratio` field)."""
+    """dim 48 (chit[13] causal_understanding) + dim 28+30=58 (ananda[8] expression_quality) must activate when
+    expression_stats carries the ExpressionManager composite shape (no `sovereignty_ratio` field).
+    """
     from titan_hcl.logic.spirit_tensor import collect_spirit_45d
 
     expression_stats = {
@@ -199,10 +189,9 @@ def test_collect_spirit_45d_chit13_ananda8_activate_from_composites():
 
 
 def test_collect_spirit_45d_reads_trajectory_magnitude_when_trajectory_missing():
-    """Same producer/consumer name-mismatch class as epoch_count/epoch_id:
-    `_run_consciousness_epoch` writes `trajectory_magnitude` but
-    `chit[14]` was reading `trajectory`. Defensive fallback to the
-    producer key."""
+    """Same producer/consumer name-mismatch class as epoch_count/epoch_id: `_run_consciousness_epoch` writes
+    `trajectory_magnitude` but `chit[14]` was reading `trajectory`. Defensive fallback to the producer key.
+    """
     from titan_hcl.logic.spirit_tensor import collect_spirit_45d
 
     result = collect_spirit_45d(
@@ -230,12 +219,9 @@ def test_collect_spirit_45d_reads_trajectory_magnitude_when_trajectory_missing()
 
 
 def test_collect_spirit_45d_reads_epoch_id_when_epoch_count_missing():
-    """Regression for the post-BUG#11 finding (2026-04-26): the producer
-    `_run_consciousness_epoch` writes the epoch counter as `epoch_id`, but
-    `collect_spirit_45d` was reading `epoch_count`. Result: dims 24
-    (sat[4] temporal_continuity) and 35 (chit[0] self_awareness_depth) sat
-    at 0 across all 3 Titans even with millions of epochs accumulated.
-    Fix is a defensive fallback to `epoch_id` so both producer keys work.
+    """Result: dims 24 (sat[4] temporal_continuity) and 35 (chit[0] self_awareness_depth) sat at 0 across all 3
+    Titans even with millions of epochs accumulated. Fix is a defensive fallback to `epoch_id` so both producer
+    keys work.
     """
     from titan_hcl.logic.spirit_tensor import collect_spirit_45d
 
@@ -275,23 +261,15 @@ def test_collect_spirit_45d_reads_epoch_id_when_epoch_count_missing():
         f"explicit epoch_count must override epoch_id fallback; got {result2[4]}"
 
 
-# ─────────────────────────────────────────────────────────────────────────
-# 2026-04-27 follow-up: dims 45 / 47 / 48 still dead post-611fda0f
-# Three more producer/consumer name-mismatches surfaced by live audit:
-#   dim 45 (chit[10]) — dream_quality + fatigue not in latest_epoch
-#   dim 47 (chit[12]) — topology never reached _publish_spirit_state
-#   dim 48 (chit[13]) — _expression_intensity expected `urge`, prod has `last_urge`
-# ─────────────────────────────────────────────────────────────────────────
 
 
 def test_expression_intensity_accepts_last_urge_from_live_em_stats():
-    """Live `expression_manager.get_stats()` emits per-composite dicts with
-    `last_urge` (most recent eval) — NOT `urge`. The 611fda0f helper read
-    `urge` only, so dim 48 stayed dead post-fix on all 3 Titans.
-    Regression: helper must accept both keys."""
+    """Live `expression_manager.get_stats()` emits per-composite dicts with `last_urge` (most recent eval) — NOT
+    `urge`. The 611fda0f helper read `urge` only, so dim 48 stayed dead post-fix on all 3 Titans. Regression:
+    helper must accept both keys.
+    """
     from titan_hcl.logic.spirit_tensor import _expression_intensity
 
-    # Live shape from /v4/inner-trinity expression_composites on T1
     live_em_stats = {
         "total_composites": 6,
         "composites": {
@@ -303,10 +281,6 @@ def test_expression_intensity_accepts_last_urge_from_live_em_stats():
                           "last_urge": 1.0, "peak_urge": 2.26},
         },
     }
-    # SPEAK: 1.0/0.5 → clamped to 1.0
-    # ART:   2.0/2.0 → 1.0
-    # MUSIC: 1.0/2.0 → 0.5
-    # mean = (1.0 + 1.0 + 0.5) / 3 ≈ 0.833
     assert _expression_intensity(live_em_stats) == pytest.approx(0.833, abs=0.01)
 
     # Mixed shapes: explicit `urge` still wins when present
@@ -321,10 +295,11 @@ def test_expression_intensity_accepts_last_urge_from_live_em_stats():
 
 
 def test_collect_spirit_45d_chit10_activates_with_dream_quality_and_fatigue():
-    """dim 45 (chit[10] dream_awareness) reads `dream_quality` (0.7 weight)
-    + `fatigue` (0.3 weight) from consciousness epoch. Both producer-side
-    sources exist (e_mem.get_dream_quality + coordinator.dreaming.last_fatigue)
-    but were never enriched into the dict that flows into `_publish_spirit_state`."""
+    """dim 45 (chit[10] dream_awareness) reads `dream_quality` (0.7 weight) + `fatigue` (0.3 weight) from
+    consciousness epoch. Both producer-side sources exist (e_mem.get_dream_quality +
+    coordinator.dreaming.last_fatigue) but were never enriched into the dict that flows into
+    `_publish_spirit_state`.
+    """
     from titan_hcl.logic.spirit_tensor import collect_spirit_45d
 
     cons = {
@@ -354,13 +329,12 @@ def test_collect_spirit_45d_chit10_activates_with_dream_quality_and_fatigue():
 
 
 def test_collect_spirit_45d_chit12_activates_with_topology_block():
-    """dim 47 (chit[12] spatial_awareness) reads `volume` + `curvature`
-    from the `topology` arg. Live values exist on coordinator
-    (`_last_extended_topology`) but the call site was reading
-    `body_state.get("topology")` — body_state never had that key."""
+    """dim 47 (chit[12] spatial_awareness) reads `volume` + `curvature` from the `topology` arg. Live values exist on
+    coordinator (`_last_extended_topology`) but the call site was reading `body_state.get("topology")` —
+    body_state never had that key.
+    """
     from titan_hcl.logic.spirit_tensor import collect_spirit_45d
 
-    # Live shape from /v4/inner-trinity topology on T1
     topology = {
         "volume": 5.54,
         "curvature": -1.7e-5,
@@ -388,13 +362,6 @@ def test_collect_spirit_45d_chit12_activates_with_topology_block():
     assert result_no_topo[15 + 12] == 0.0
 
 
-# NOTE: test_enrich_spirit_inputs_for_bug11_routes_dream_fatigue_topology
-# RETIRED 2026-05-21 — _enrich_spirit_inputs_for_bug11 deleted with the dead
-# spirit_worker helper block (Phase C; spirit_worker is a heartbeat stub). The
-# invariant it guarded (dream_quality/fatigue/topology routing into the 45D
-# tensor) is preserved by the live collect_spirit_45d tests above
-# (chit10 dream/fatigue @ test_collect_spirit_45d_chit10_*, chit12 topology @
-# test_collect_spirit_45d_chit12_*).
 
 
 if __name__ == "__main__":

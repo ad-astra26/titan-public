@@ -1,14 +1,4 @@
-"""Unit tests for titan_hcl.logic.knowledge_cache (KP-2).
-
-Each test uses a fresh tmp DB path so runs are hermetic. Covers:
-  * resolve_ttl() mapping — success types + failure taxonomy + no-cache
-  * put() + get() round-trip for every query type
-  * TTL expiry → miss + opportunistic deletion
-  * hit counters, bytes-saved telemetry, per-day counter reset
-  * evict_expired() removes only past-TTL rows
-  * evict_lru() enforces size_cap + prefers least-recently-used
-  * stats() shape + derived hit_rate
-"""
+"""Unit tests for titan_hcl.logic.knowledge_cache (KP-2)."""
 
 import json
 import os

@@ -1,13 +1,4 @@
-"""Integration tests for meta_teacher_worker.
-
-Covers rFP §10 integration test: full path META_CHAIN_COMPLETE → teacher →
-META_TEACHER_FEEDBACK + META_TEACHER_GROUNDING, with mock LLM. Also
-exercises:
-  - adoption-signal tracking across subsequent chains
-  - critiques.jsonl persistence + rotation
-  - QUERY response path for /v4 API
-  - enabled=false path produces zero META_TEACHER_* bus traffic
-"""
+"""Integration tests for meta_teacher_worker."""
 import json
 import os
 import queue
@@ -39,10 +30,6 @@ def make_config(tmp_dir, **overrides):
         "task_key": "meta_teacher",
         "data_dir": tmp_dir,
         "inference": {
-            # NB: this no longer disables the LLM by itself — post-D-SPEC-88 the
-            # worker resolves api.internal_key via canonical-config fallback.
-            # Tests that need the LLM-disabled path monkeypatch
-            # _load_meta_teacher_llm_ctx → (None, None, None).
             "ollama_cloud_api_key": "",
         },
     }
@@ -162,13 +149,6 @@ class TestLLMFailurePath:
     """With no API key, LLM returns None → worker emits neutral feedback."""
 
     def test_chain_complete_produces_neutral_feedback(self, monkeypatch):
-        # Force the genuine "no internal_key → LLM noop" path deterministically.
-        # The old disable mechanism (inference.ollama_cloud_api_key="") no longer
-        # works: post-D-SPEC-88 the worker ignores that key and resolves
-        # api.internal_key via the canonical-config fallback (config.toml +
-        # secrets.toml) → a live key + running :7777 makes the critique SUCCEED
-        # (llm_ok=True) in any session where T1's API is up. Patch the loader to
-        # return (None, None, None) — the exact branch this test asserts.
         monkeypatch.setattr(
             mtw, "_load_meta_teacher_llm_ctx", lambda full_config: (None, None, None))
         with tempfile.TemporaryDirectory() as tmp:
@@ -250,16 +230,6 @@ class TestMockedLLMFullPath:
     """With a mocked LLM client, full feedback + grounding flow."""
 
     def test_feedback_and_grounding_emitted(self, monkeypatch):
-        # Mock the LLM-ctx loader + the http-distill helper to return a
-        # fake JSON payload.
-        # v2 (2026-04-24): suggested_primitives must come from NOT-USED set.
-        # The test chain uses {FORMULATE, RECALL, HYPOTHESIZE, EVALUATE}, so
-        # we suggest SYNTHESIZE + BREAK — both absent from the chain — which
-        # is valid under v2's "MISSING primitives only" rule.
-        # Phase 3 Chunk ψ (D-SPEC-88, 2026-05-18) — `_load_ollama_client`
-        # renamed to `_load_meta_teacher_llm_ctx` returning the
-        # (api_base, internal_key, model) tuple consumed by
-        # `_call_llm` → `distill_via_http_async`.
         FAKE_PAYLOAD = (
             '{"quality_score": 0.8, "critique_categories": ["depth"], '
             '"critique_text": "Good decomposition.", '

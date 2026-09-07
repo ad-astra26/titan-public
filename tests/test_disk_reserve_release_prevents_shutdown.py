@@ -1,14 +1,4 @@
-"""The reserve must keep mainnet ALIVE through a zero-disk event — and must not pretend to.
-
-Claim under test: on entering EMERGENCY, `DiskHealthMonitor` releases its `DiskReserve` FIRST,
-re-reads free space, and calls `shutdown_fn` only if the disk is *still* starved after the
-release.
-
-The disk model here is deliberately not a constant: `_fake_usage` computes free space from
-whether the reserve file is actually on disk. So the test cannot pass by asserting that
-`release()` was *called* — the bytes have to genuinely come back, which is the only version of
-this claim worth having (a mock proves nothing; an artefact proves everything).
-"""
+"""The reserve must keep mainnet ALIVE through a zero-disk event — and must not pretend to."""
 import os
 import shutil
 from collections import namedtuple
@@ -79,11 +69,7 @@ def test_emergency_releases_the_reserve_and_mainnet_keeps_running(tmp_path, rese
 
 
 def test_emergency_still_shuts_down_when_the_reserve_cannot_save_it(tmp_path, reserve):
-    """The input that makes the guard FAIL — without this the claim is decoration.
-
-    Baseline free is so low that even handing back the whole reserve leaves the disk under
-    emergency_exit, so the shutdown MUST still fire.
-    """
+    """The input that makes the guard FAIL — without this the claim is decoration."""
     m, fake = _monitor(tmp_path, reserve, baseline_free=-int(3.5 * _MIB))
 
     with patch.object(shutil, "disk_usage", side_effect=fake):

@@ -1,13 +1,4 @@
-"""rFP X-post PART B — B3: high-relevance non-followed eligibility (2026-06-03).
-
-INV-XENG-3: world_mirror engages a NON-followed author only when relevance
-clears HIGH_RELEVANCE (0.8) — via a standalone @mention (no tweet_id /
-quote-tweet; VQ2 confirmed felt_experiences carries no tweet_id and the gateway
-posts standalone when quoted_tweet_id is empty). Followed authors keep their
-full path (bio + quote-tweet). Low-relevance non-followed authors stay excluded.
-
-Run: python -m pytest tests/test_x_world_mirror_b3_nonfollowed_20260603.py -v -p no:anchorpy
-"""
+""""""
 from __future__ import annotations
 
 import sqlite3

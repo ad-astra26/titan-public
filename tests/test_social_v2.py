@@ -1,7 +1,5 @@
-"""
-tests/test_social_v2.py
-Verification suite for the production-grade SocialManager.
-Mocks TwitterAPI.io v2 endpoints and verifies session recovery + media flow.
+"""tests/test_social_v2.py Verification suite for the production-grade SocialManager. Mocks TwitterAPI.io v2
+endpoints and verifies session recovery + media flow.
 """
 import pytest
 import asyncio

@@ -1,19 +1,4 @@
-"""Phase 6 — OracleRouter + OracleSpendStore + OuterMemoryWriter extension tests (§P6.F).
-
-Covers SPEC §25.1 INV-Syn-12 + INV-Syn-13 + INV-4:
-
-- OracleSpendStore: idempotent table create, UPSERT spend, snapshot export
-- OracleRouter registration + can_handle dispatch
-- Standalone path: claim → plug → verdict → anchor on fork per
-  CLAIM_DOMAIN_TO_FORK (hard INV-Syn-12 assertion across all 12 domains)
-- Companion path: parent_tool_call_tx set → buffer → flush_companion_batches
-  produces one OracleVerdictBatch per fork with Merkle root over leaves
-- Gate denial path: still anchors unknown verdict (auditable)
-- Plug.verify raises → unknown verdict with evidence_ref="plug_exception"
-- No-plug-for-domain → unknown verdict with evidence_ref="no_plug_for_domain"
-- OuterMemoryWriter.write_oracle_verdict_standalone + _batch emit correct
-  TIMECHAIN_COMMIT shape (queue captures)
-"""
+"""OracleRouter + OracleSpendStore + OuterMemoryWriter extension tests."""
 from __future__ import annotations
 
 import time
@@ -198,7 +183,7 @@ def test_router_can_handle_dispatches_to_first_matching_plug(default_gate, spend
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Standalone path — INV-Syn-12 fork routing (HARD assertion)
+# Standalone path — fork routing (HARD assertion)
 # ─────────────────────────────────────────────────────────────────────────
 
 
@@ -214,16 +199,14 @@ def test_inv_syn_12_standalone_fork_routing_hard(default_gate, spend_store, writ
 
     res = r.verify(OracleClaim(domain=domain, payload={}))
     assert res.fork == expected_fork, (
-        f"INV-Syn-12 violation: domain {domain!r} routed to {res.fork}, "
-        f"expected {expected_fork}"
+        f"violation: domain {domain!r} routed to {res.fork}, expected {expected_fork}"
     )
     assert res.anchor_tx is not None
     assert len(res.anchor_tx) == 64  # sha256 hex
 
 
 def test_unsupported_domain_rides_meta_fork(default_gate, spend_store, writer):
-    """No plug, unknown domain → anchor on `meta` (default per
-    INV-Syn-9 symmetry with tombstone routing)."""
+    """No plug, unknown domain → anchor on `meta` (default per symmetry with tombstone routing)."""
     r = _make_router(gate=default_gate, spend_store=spend_store, writer=writer)
     res = r.verify(OracleClaim(domain="never_seen_domain", payload={}))
     assert res.fork == "meta"
@@ -253,7 +236,7 @@ def test_standalone_path_emits_oracle_verdict_standalone_tx(default_gate, spend_
 
 
 def test_gate_denied_metered_plug_still_anchors_unknown_verdict(default_gate, spend_store, writer):
-    """INV-Syn-13: gate-denied claims still produce auditable on-chain verdicts."""
+    """gate-denied claims still produce auditable on-chain verdicts."""
     r = _make_router(
         gate=default_gate, spend_store=spend_store, writer=writer,
         balance=0.0,  # broke — admit_score = 0 < threshold
@@ -307,7 +290,6 @@ def test_plug_exception_returns_unknown_verdict(default_gate, spend_store, write
     res = r.verify(OracleClaim(domain="code_correctness", payload={}))
     assert res.verdict.verdict == "unknown"
     assert res.verdict.evidence_ref == "plug_exception"
-    # Anchored anyway (INV-4 single canonical write path)
     assert res.anchor_tx is not None
 
 

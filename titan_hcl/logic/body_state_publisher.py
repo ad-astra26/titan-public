@@ -1,36 +1,4 @@
-"""
-body_state_publisher — Phase C Session 4 §4.B.6.
-
-Publishes body_state.bin from body_worker's _collect_body_tensor() output
-(the `details` half — the tensor itself lives in Rust-owned
-inner_body_5d.bin).
-
-Schema per SPEC §7.1 body_state.bin:
-    {
-        # 5DT body tensor (mirrored from Python compute; T3 readers
-        # may prefer inner_body_5d.bin Rust slot, but this slot retains
-        # the Python computation for T1+T2 + diagnostic comparison)
-        interoception: float,
-        proprioception: float,
-        somatosensation: float,
-        entropy: float,
-        thermal: float,
-
-        # Outer body context (sol balance + timechain) — stable reference
-        # for body_proxy callers that want one-shot body context
-        sol_balance: float,
-        sol_norm: float,
-        block_delta_norm: float,
-        anchor_fresh: float,
-        body_health: float,        # = mean(1 - severity_per_sense)
-
-        # Per-sense urgency breakdown (the "details" payload from
-        # _collect_body_tensor — what get_body_details actually wants)
-        body_details: dict,
-
-        ts: float,
-    }
-"""
+""""""
 from __future__ import annotations
 
 import time
@@ -48,18 +16,9 @@ class BodyStatePublisher(BaseStatePublisher):
     slot_spec = BODY_STATE_SPEC
 
     def _compute_payload(self, body_state: Any) -> dict[str, Any]:
-        """
-        Args:
-          body_state — dict produced by body_worker each tick:
-            {
-              "tensor": [5 floats],
-              "details": {...},
-              "history_size": {...},
-              "severity_multipliers": [...],
-              "focus_nudges": [...],
-              "outer_context": {sol_balance, sol_norm, block_delta_norm,
-                                anchor_fresh},  # optional
-            }
+        """Args: body_state — dict produced by body_worker each tick: { "tensor": [5 floats], "details": {...},
+        "history_size": {...}, "severity_multipliers": [...], "focus_nudges": [...], "outer_context": {sol_balance,
+        sol_norm, block_delta_norm, anchor_fresh},  # optional }
         """
         if not isinstance(body_state, dict):
             return {

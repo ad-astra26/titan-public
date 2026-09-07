@@ -1,19 +1,4 @@
-"""build_recall_reader — in-process read-only EngineRecall for the RECALL operator.
-
-Synthesis Engine Phase 9 (INV-Syn-22). meta_reasoning's `RECALL` sub-modes must
-resolve through the SC-op-backed `EngineRecall`, NOT the legacy per-worker bus
-resolvers — and the resolution must be **in-process** in the host worker
-(cognitive_worker), via a read-only `EngineRecall`, with **no sync `bus.request`
-for recall data** (extends INV-8 / G18–G22; arch §14.2 "<100ms hot-path").
-
-This factory mirrors the synthesis_worker EngineRecall construction but with
-read-only substrate handles and activation served by the watermark-gated
-`BridgeRecall` (cross-process read of `activation_snapshot.json` gated by
-`synth_status.bin`). On a stale/missing watermark, `activation_lookup` returns
-`{}` → composite scoring degrades to cosine-only (no crash). Any construction
-failure returns None → the caller (during the parity-soak window only) falls
-back to the legacy resolver; that fallback is removed at cascade-close.
-"""
+"""build_recall_reader — in-process read-only EngineRecall for the RECALL operator."""
 
 from __future__ import annotations
 
@@ -36,23 +21,7 @@ def build_recall_reader(
     kuzu_reader: Optional[Any] = None,
     procedural_reader: Optional[Any] = None,
 ):
-    """Construct a read-only `EngineRecall` for the cognitive_worker RECALL operator.
-
-    Args:
-        data_dir: the `data/` directory (holds `timechain/index.db`).
-        bridge_recall: a `BridgeRecall` instance — supplies `activation_lookup`
-            (watermark-gated; `{}` on stale → cosine-only fallback).
-        embedder: `(text) -> list[float]`; None disables embedding-dependent
-            granularities (turn/topic/session/archive) — concept/procedural/
-            autobiographical still work.
-        faiss_reader: read-only `.knn(fork, vec, k, min_similarity)` adapter over
-            `memory_vectors`. None → SEARCH ops return no hits (cosine cold).
-        kuzu_reader: read-only Kuzu handle for granularity="concept".
-        procedural_reader: ProceduralSkillReader (or BridgeRecall wrapper) for
-            granularity="procedural".
-
-    Returns an `EngineRecall`, or None on any construction error (caller falls back).
-    """
+    """Construct a read-only `EngineRecall` for the cognitive_worker RECALL operator."""
     try:
         from titan_hcl.synthesis.recall import EngineRecall
         from titan_hcl.logic.timechain_v2 import RuleEvaluator
@@ -69,11 +38,6 @@ def build_recall_reader(
         )
         return None
 
-    # Read-only index.db (URI mode=ro — never writes; INV-Syn-22). THREAD-LOCAL:
-    # one connection per accessing thread — a single shared connection is NOT safe
-    # for concurrent execute() across threads (the agno PreHook runs FORK_READ recall
-    # concurrently → sqlite3.InterfaceError). mode=ro → unlimited concurrent readers,
-    # contention-free. See titan_hcl/synthesis/ro_sqlite.py.
     index_db_conn = None
     try:
         from titan_hcl.synthesis.ro_sqlite import ThreadLocalRoSqlite
@@ -111,8 +75,7 @@ def build_recall_reader(
         return None
 
     logger.info(
-        "[recall_reader] read-only EngineRecall built (INV-Syn-22) — "
-        "index_db=%s faiss=%s kuzu=%s procedural=%s embedder=%s",
+        "[recall_reader] read-only EngineRecall built — index_db=%s faiss=%s kuzu=%s procedural=%s embedder=%s",
         "ro" if index_db_conn is not None else "missing",
         "attached" if faiss_reader is not None else "none",
         "attached" if kuzu_reader is not None else "none",

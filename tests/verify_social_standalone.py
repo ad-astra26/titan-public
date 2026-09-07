@@ -1,7 +1,5 @@
-"""
-tests/verify_social_standalone.py
-Standalone verification script for SocialManager logic.
-Does NOT require pytest.
+"""tests/verify_social_standalone.py Standalone verification script for SocialManager logic. Does NOT require
+pytest.
 """
 import asyncio
 import logging

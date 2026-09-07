@@ -1,7 +1,5 @@
-"""
-Unit tests for DiskHealthMonitor — state machine + hysteresis + edge-
-detected event emission. These run fast (no real disk, no threads) by
-driving _compute_state directly and calling _transition with mocked hooks.
+"""Unit tests for DiskHealthMonitor — state machine + hysteresis + edge- detected event emission. These run fast
+(no real disk, no threads) by driving _compute_state directly and calling _transition with mocked hooks.
 """
 import pytest
 from unittest.mock import MagicMock, patch
@@ -97,14 +95,7 @@ def test_recovery_full_path_emergency_to_healthy():
 # --------------------------------------------------------------------
 
 def test_state_is_published_to_the_shm_slot_every_poll():
-    """D-SPEC-175: state goes to `disk_health_state.bin`, NOT the bus.
-
-    Rewritten from `test_transition_publishes_event`. The four DISK_* bus events it
-    asserted were RETIRED — published and subscribed by nothing in any language. And
-    the assertion moved from TRANSITIONS to EVERY POLL on purpose: a slot that only
-    writes on change cannot express its own staleness, so a dead publisher would be
-    indistinguishable from a healthy disk (the api reports `stale` off `written_at`).
-    """
+    """state goes to `disk_health_state.bin`, NOT the bus."""
     m = _mk(DiskState.HEALTHY)
     m._publish_state(DiskState.WARNING, 4 * _GB, 100 * _GB)
     m._state_writer.update.assert_called_once()
@@ -124,15 +115,10 @@ def test_emergency_entry_triggers_shutdown():
 
 
 def test_emergency_to_emergency_does_not_retrigger_shutdown():
-    """If monitor re-observes EMERGENCY (shouldn't happen via _transition since
-    it's only called on state changes), shutdown must not be re-called.
-    Guard: _transition checks old != new — we verify here that logic stays
-    intact."""
+    """If monitor re-observes EMERGENCY (shouldn't happen via _transition since it's only called on state changes),
+    shutdown must not be re-called. Guard: _transition checks old != new — we verify here that logic stays intact.
+    """
     m = _mk(DiskState.EMERGENCY)
-    # Direct call with old == new would be a bug in caller; the monitor
-    # itself only invokes _transition when state changes (see _loop).
-    # So here we only verify that the state field is used correctly:
-    # transitioning critical -> emergency triggers; staying in emergency does not.
     m._transition(DiskState.CRITICAL, DiskState.EMERGENCY, int(0.3 * _GB))
     assert m._shutdown_fn.call_count == 1
     m._shutdown_fn.reset_mock()
@@ -158,12 +144,7 @@ def test_critical_transition_does_not_shutdown():
 # --------------------------------------------------------------------
 
 def test_a_broken_state_slot_does_not_crash_the_monitor():
-    """Telemetry may never take down the thing it measures.
-
-    A failing SHM write must not stop the monitor observing the disk, and must not
-    stop EMERGENCY reaching shutdown_fn — the write is how we SEE the problem, not
-    how we respond to it.
-    """
+    """Telemetry may never take down the thing it measures."""
     m = _mk(DiskState.CRITICAL)
     m._state_writer = MagicMock()
     m._state_writer.update.side_effect = RuntimeError("shm unwritable")
@@ -199,8 +180,9 @@ def test_assert_disk_bootable_raises_on_critical_disk():
 
 
 def test_assert_disk_bootable_skips_on_unreadable_path():
-    """If shutil.disk_usage itself fails (permissions, ENOENT), the boot
-    check is skipped — we must never block boot on our own helper failing."""
+    """If shutil.disk_usage itself fails (permissions, ENOENT), the boot check is skipped — we must never block boot
+    on our own helper failing.
+    """
     with patch("shutil.disk_usage", side_effect=OSError("no such file")):
         assert_disk_bootable("/definitely/does/not/exist")  # no exception
 

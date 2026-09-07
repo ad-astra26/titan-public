@@ -1,13 +1,4 @@
-"""
-titan_hcl/logic/action_decoder.py — Fast-path action result decoder.
-
-Converts raw action results into outer Trinity dimension deltas.
-Each action type has a specific mapping from its result format to
-outer body/mind dimensions. These are DIRECT SENSORY mappings —
-no LLM involved, millisecond latency.
-
-Part of the Self-Exploration Outer Interface (ACTION→REACTION→OBSERVATION).
-"""
+"""titan_hcl/logic/action_decoder.py — Fast-path action result decoder."""
 import logging
 import math
 import re
@@ -29,10 +20,6 @@ DEFAULT_SPEAK_RICHNESS_THRESHOLD = 5
 # ── Outer Body dims ──
 # [0] interoception  [1] proprioception  [2] somatosensation  [3] entropy  [4] thermal
 
-# ── Outer Mind dims (15D) ──
-# Thinking [0:5]: research_eff, knowledge_retrieval, situational_awareness, problem_solving, communication_clarity
-# Feeling  [5:10]: social_temp, community_resonance, market_awareness, threat_sensing, env_pressure
-# Willing  [10:15]: action_throughput, social_initiative, creative_output, protective_response, exploration_drive
 
 
 class ActionDecoder:
@@ -74,15 +61,7 @@ class ActionDecoder:
         return max(-self._max_delta, min(self._max_delta, d))
 
     def decode(self, action_type: str, result: dict) -> dict:
-        """Convert an action result into outer Trinity dimension deltas.
-
-        Returns: {
-            'outer_body_deltas': {dim_idx: delta_value, ...},
-            'outer_mind_deltas': {dim_idx: delta_value, ...},
-            'features': {name: value, ...},
-            'action_type': str,
-        }
-        """
+        """Convert an action result into outer Trinity dimension deltas."""
         decoder = self._decoders.get(action_type, self._decode_generic)
         try:
             observation = decoder(result)
@@ -363,11 +342,7 @@ class ActionDecoder:
     def decode_text_perception(composition: dict,
                                pre_state: list = None,
                                post_state: list = None) -> dict:
-        """Decode composition into 5 perceptual features for outer_mind Feeling.
-
-        Uses L2 norm for resonance_shift (not cosine — cosine is insensitive
-        to small perturbations on 20D vectors near [0.5, ...]).
-        """
+        """Decode composition into 5 perceptual features for outer_mind Feeling."""
         sentence = composition.get("sentence", "")
         level = composition.get("level", 0)
         confidence = composition.get("confidence", 0.0)

@@ -1,21 +1,5 @@
-"""
-core/memory.py
-Cognee-backed Tiered Persistence with Digital Neuroplasticity.
-V2.1: Gradual Forgetting — sigmoid mempool decay, per-node scoring, lightweight
-      mempool embeddings for pre-meditation semantic recall.
-
-Architecture:
-  - _node_store (dict): Local metadata index for all nodes (weights, decay, status).
-  - Cognee (lancedb + kuzu): Semantic search + knowledge graph for persistent memories.
-  - Mempool: Sigmoid-decayed local nodes with lightweight embedding index for semantic recall.
-  - System nodes (pulses, social metrics, identity): Local-only (structured, not semantic).
-
-Mempool Lifecycle (v2.1):
-  - Nodes enter with mempool_weight=1.0
-  - Sigmoid decay: w(t) = 1 / (1 + e^(k*(t - t_half))) where t_half=12h, k=0.4/hr
-  - Reinforcement: matching topics reset decay clock + boost weight
-  - Meditation: per-node scoring, threshold promotion (>=40), keep (weight>0.3), prune (<0.1)
-  - Hard TTL: 24h maximum regardless of reinforcement
+"""core/memory.py Cognee-backed Tiered Persistence with Digital Neuroplasticity. V2.1: Gradual Forgetting —
+sigmoid mempool decay, per-node scoring, lightweight mempool embeddings for pre-meditation semantic recall.
 """
 import asyncio
 import hashlib
@@ -40,16 +24,13 @@ _MEMPOOL_PRUNE_THRESHOLD = 0.1  # below this weight → prune on next meditation
 _MEMPOOL_KEEP_THRESHOLD = 0.3  # between prune and this → keep but don't promote
 _MEMPOOL_PROMOTE_SCORE = 40.0  # LLM score threshold for promotion (was 50 batch-avg)
 
-# F11 (PROFILING.md 2026-05-30): max interval between full anchor-decay sweeps
-# in get_top_memories. Anchor decay (k=0.0166/day) is negligible over seconds
-# (factor ≈0.999999 over 5 s, ~0.006% over 5 min), so re-decaying every node on
-# every call — n=max(pcount,1000) every 5 s from the publisher — was wasted CPU.
 _DECAY_ALL_INTERVAL_S = 300.0
 
 
 def _eel_confirm_window() -> int:
-    """EEL A2 — the confirm/dispute window length (turns) from
-    `titan_params.toml [eel.confirm]`. Bootstrap default 3 (INV-EEL-4)."""
+    """EEL A2 — the confirm/dispute window length (turns) from `titan_params.toml [eel.confirm]`. Bootstrap default
+    3.
+    """
     try:
         from titan_hcl.params import get_params
         return int(get_params("eel").get("confirm", {}).get("confirm_window_turns", 3))
@@ -57,62 +38,32 @@ def _eel_confirm_window() -> int:
         return 3
 
 
-# PERSISTENCE_BY_DESIGN: TieredMemoryGraph._duckdb is a database-connection
-# object reference rebuilt on boot; _next_id is reloaded from disk via
-# direct DuckDB query (MAX(id)+1) rather than via self-assignment, which
-# the AST scanner doesn't recognize as a load.
 class TieredMemoryGraph:
-    """
-    Manages the memory graph system, implementing tiered persistence (mempool vs persistent)
-    and digital neuroplasticity features like forgetting curves and reinforcement.
-
-    Persistent memories are stored in Cognee for semantic graph search.
-    Mempool and system nodes remain in a local index for fast access.
+    """Manages the memory graph system, implementing tiered persistence (mempool vs persistent) and digital
+    neuroplasticity features like forgetting curves and reinforcement.
     """
 
     def __init__(self, config: dict = None, bus_emit=None):
-        """
-        Args:
-            config: Dict combining [inference] + [memory_and_storage] sections from config.toml.
-            bus_emit: Optional callable (msg_type: str, payload: dict) -> None.
-                When provided AND the synthesis_worker watermark is fresh,
-                _cognee_search re-ranks FAISS hits via the ACT-R composite
-                score (arch §5.3) AND emits MEMORY_RETRIEVAL_USED for each
-                returned item (use-gated reinforcement per INV-Syn-5).
-                When None or watermark stale, retrieval degrades to the
-                pre-Phase-1 FAISS-only behavior — Phase 1 is strictly
-                additive, no regression for callers that don't wire it.
-                D-SPEC-123 (SPEC v1.56.0 §25 / 2026-05-23).
+        """Args: config: Dict combining [inference] + [memory_and_storage] sections from config.toml. bus_emit: Optional
+        callable (msg_type: str, payload: dict) -> None. When provided AND the synthesis_worker watermark is fresh,
+        _cognee_search re-ranks FAISS hits via the ACT-R composite score (arch) AND emits MEMORY_RETRIEVAL_USED for
+        each returned item (use-gated reinforcement). When None or watermark stale, retrieval degrades to the pre-
+        Phase-1 FAISS-only behavior — is strictly additive, no regression for callers that don't wire it.
         """
         config = config or {}
         self._config = config
         self._bus_emit = bus_emit
-        # F11 (PROFILING.md 2026-05-30): timestamp of the last full anchor-decay
-        # sweep across _node_store. get_top_memories used to decay EVERY
-        # persistent node on every call — at n=max(pcount,1000) every 5 s from
-        # the memory publisher that was ~1.5-2% of a core. Anchor decay is
-        # mathematically negligible second-to-second (factor ≈0.999999 over 5 s;
-        # ~0.006% over 5 min), and per-node decay still runs on the
-        # query/reinforcement access paths, so the bulk sweep is gated to at
-        # most once per _DECAY_ALL_INTERVAL_S.
         self._last_bulk_decay_ts = 0.0
         # BridgeRecall is process-local + lazy — only constructed on first
         # _cognee_search call so consumer processes that never recall pay
         # zero cost. The singleton accessor handles thread safety.
         self._bridge_recall = None
         # Composite-score weights — pulled from titan_params.toml
-        # [synthesis] block at first use; defaults match arch §5.3.
+        # [synthesis] block at first use; defaults match arch
         self._synth_w_b = None
         self._synth_w_r = None
         self._synth_w_p = None
 
-        # §7.D-knowledge DK.3 (M1) — volatile research-finding EMERGENT-epoch
-        # decay. A finding tagged `volatile` (the Axis-1 discern gate) decays +
-        # prunes in ~`volatile_lifetime_epochs` emergent epochs (~417 ≈ 1hr),
-        # independent of the 12h/24h wall-clock sigmoid (which stays for the
-        # cosmetic recall weight). The epoch reader is lazy + cold-boot tolerant
-        # (0 → grandfather, no prune): a process without the consciousness_age
-        # SHM slot simply falls back to the wall-clock TTL, never crashes.
         self._epoch_reader = None          # ConsciousnessAgeReader, lazy
         self._epoch_reader_init = False    # one-shot construct guard
         _rcfg = (config.get("synthesis", {}) or {}).get("research", {}) or {}
@@ -124,10 +75,6 @@ class TieredMemoryGraph:
         except Exception:  # noqa: BLE001 — defensive (import/config shape)
             self._volatile_lifetime_epochs = 417.0
 
-        # Data directory. BUG-B1-SHARED-LOCKS: shadow kernels set
-        # TITAN_DATA_DIR pointing at data_shadow_<port>/ so they don't
-        # contend on the original kernel's DuckDB/FAISS exclusive locks.
-        # Original kernel (env unset) sees default `./data` unchanged.
         data_dir = os.environ.get(
             "TITAN_DATA_DIR", config.get("data_dir", "./data"),
         )
@@ -150,11 +97,6 @@ class TieredMemoryGraph:
         self._vectors = TitanVectorIndex(os.path.join(data_dir, "memory_vectors.faiss"))
         self._graph = TitanKnowledgeGraph(os.path.join(data_dir, "knowledge_graph.kuzu"))
 
-        # Phase 3 Chunk χ (D-SPEC-88, 2026-05-18) — direct OllamaCloudProvider
-        # construction REMOVED. TitanCognify now routes entity-extraction
-        # LLM calls through POST /v4/llm-distill so all LLM traffic appears
-        # in llm_state.bin centrally. api_base + internal_key are read from
-        # config and threaded into the engine; no provider object held here.
         _api_port = int(config.get("api", {}).get("port", 7777))
         _api_base = f"http://127.0.0.1:{_api_port}"
         _internal_key = config.get("api", {}).get("internal_key", "") or ""
@@ -271,8 +213,9 @@ class TieredMemoryGraph:
     # Mempool Embedding Index (lightweight, in-memory, llama.cpp)
     # -------------------------------------------------------------------------
     def _ensure_embedding_model(self):
-        """Lazy-bind the fleet-standard llama.cpp embedder singleton for mempool
-        semantic search (Phase 13 §3J.1 — shared bge-small, torch-free)."""
+        """Lazy-bind the fleet-standard llama.cpp embedder singleton for mempool semantic search (shared bge-small,
+        torch-free).
+        """
         if self._embedding_model is not None:
             return True
         try:
@@ -308,12 +251,8 @@ class TieredMemoryGraph:
         self._mempool_embeddings.pop(node_id, None)
 
     def _mempool_semantic_search(self, prompt: str, top_k: int = 5, vec=None) -> List[Dict]:
-        """
-        Semantic search over mempool embeddings using cosine similarity.
-        Returns top-k matching mempool nodes sorted by similarity.
-
-        P4 embed-once: reuse the caller-supplied shared vector ``vec`` when
-        present; self-embed only as a fallback.
+        """Semantic search over mempool embeddings using cosine similarity. Returns top-k matching mempool nodes sorted
+        by similarity.
         """
         if not self._mempool_embeddings:
             return []
@@ -342,10 +281,10 @@ class TieredMemoryGraph:
     # Mempool Sigmoid Decay
     # -------------------------------------------------------------------------
     def _now_age_epochs(self) -> int:
-        """Titan emergent epoch count (consciousness_age.bin::age_epochs) via a
-        lazy, process-local SHM reader. 0 if the slot is unavailable (cold-boot /
-        no producer) — the M0 grandfather signal, which disables the volatile
-        epoch gate (falls back to the wall-clock TTL). Never raises."""
+        """Titan emergent epoch count (consciousness_age.bin::age_epochs) via a lazy, process-local SHM reader. 0 if the
+        slot is unavailable (cold-boot / no producer) — the M0 grandfather signal, which disables the volatile epoch
+        gate (falls back to the wall-clock TTL). Never raises.
+        """
         if not self._epoch_reader_init:
             self._epoch_reader_init = True
             try:
@@ -364,13 +303,12 @@ class TieredMemoryGraph:
             return 0
 
     def mark_node_volatile(self, node_id: int) -> bool:
-        """§7.D-knowledge DK.3 (M0/M1) — tag an existing mempool node `volatile`
-        and stamp its EMERGENT-epoch creation time, so the M1 epoch gate decays +
-        prunes it in ~`volatile_lifetime_epochs` (≈1hr) instead of the 24h
-        wall-clock TTL. Called by the memory_worker RESEARCH_CONFIRMED handler
-        when the Axis-1 classifier returns `volatile` (the value decays; the DK.5
-        research SKILL survives separately). Idempotent; soft → False if the node
-        is gone / not in the mempool."""
+        """DK.3 (M0/M1) — tag an existing mempool node `volatile` and stamp its EMERGENT-epoch creation time, so the M1
+        epoch gate decays + prunes it in ~`volatile_lifetime_epochs` (≈1hr) instead of the 24h wall-clock TTL. Called
+        by the memory_worker RESEARCH_CONFIRMED handler when the Axis-1 classifier returns `volatile` (the value
+        decays; the DK.5 research SKILL survives separately). Idempotent; soft → False if the node is gone / not in
+        the mempool.
+        """
         node = self._node_store.get(node_id)
         if node is None or node.get("status") != "mempool":
             return False
@@ -387,26 +325,7 @@ class TieredMemoryGraph:
         return True
 
     def _compute_mempool_weight(self, node: Dict) -> float:
-        """
-        Sigmoid decay for mempool nodes:
-        w(t) = 1 / (1 + e^(k * (t_hours - t_half)))
-
-        At t=0:  w ≈ 0.99
-        At t=6h: w ≈ 0.88
-        At t=12h: w = 0.50
-        At t=18h: w ≈ 0.12
-        At t=24h: w ≈ 0.01 (hard TTL kicks in)
-
-        Reinforcement shifts the reference time forward (resets decay clock).
-
-        §7.D-knowledge DK.3 (M1): a `volatile`-tagged research finding ALSO
-        decays in Titan EMERGENT epochs — its recall weight is scaled by
-        max(0, 1 − age_epochs/lifetime) and hits 0 (→ pruned by the existing
-        weight<threshold sweep) at `volatile_lifetime_epochs` (~417 ≈ 1hr). The
-        wall-clock sigmoid stays for the cosmetic non-volatile decay; the epoch
-        gate is the REAL volatile cutoff (the Maker-locked emergent-not-wall-clock
-        decision). Grandfathered (created_epoch≤0 / no epoch slot) → gate skipped.
-        """
+        """Sigmoid decay for mempool nodes: w(t) = 1 / (1 + e^(k * (t_hours - t_half)))"""
         now = time.time()
         # Use last_reinforced if available, otherwise created_at
         ref_time = node.get("last_reinforced", node.get("created_at", now))
@@ -425,7 +344,7 @@ class TieredMemoryGraph:
 
         weight = min(1.0, base_weight + reinforcement_bonus)
 
-        # §7.D-knowledge DK.3 (M1) — volatile EMERGENT-epoch decay gate.
+        # DK.3 (M1) — volatile EMERGENT-epoch decay gate.
         if node.get("volatile"):
             created_epoch = float(node.get("created_epoch", 0.0) or 0.0)
             if created_epoch > 0.0:  # 0 → grandfathered, gate skipped
@@ -445,19 +364,8 @@ class TieredMemoryGraph:
         node["mempool_weight"] = self._compute_mempool_weight(node)
 
     def reinforce_mempool_node(self, node_id: int, delta: Optional[float] = None):
-        """
-        Reinforce a mempool node — resets its decay clock and boosts weight.
-        Called when the same topic comes up again before meditation.
-
-        EEL A2 (INV-EEL-6): when `delta` is given it is the signed confirmation
-        signal for a researched node — `+δ` confirm · `+δ_weak` weak-confirm ·
-        `−δ` dispute. It accumulates into `confirmation_score` (the meditation
-        promote gate reads it for acquired:research nodes) and resolves the
-        pending window. The survival bump (decay-clock reset + weight) runs for a
-        positive / no delta — to keep a confirmed node alive long enough to
-        promote; a dispute (negative delta) does NOT bump survival, so the
-        disputed node fades/prunes. `delta=None` = the original
-        topic-reinforcement behavior, unchanged (the 3 legacy callers).
+        """Reinforce a mempool node — resets its decay clock and boosts weight. Called when the same topic comes up again
+        before meditation.
         """
         if node_id not in self._node_store:
             return
@@ -480,10 +388,10 @@ class TieredMemoryGraph:
         )
 
     def find_pending_confirmation_nodes(self, user_identifier: str) -> List[Dict]:
-        """EEL A2: the user's `acquired:research` mempool nodes still awaiting
-        confirm/dispute (`confirm_turns_left > 0`), newest-first. The next user
-        turn is classified against these (the most-recent is the one the user is
-        reacting to; the rest age out via `tick_confirmation_window`)."""
+        """EEL A2: the user's `acquired:research` mempool nodes still awaiting confirm/dispute (`confirm_turns_left >
+        0`), newest-first. The next user turn is classified against these (the most-recent is the one the user is
+        reacting to; the rest age out via `tick_confirmation_window`).
+        """
         sid = f"identity_{user_identifier}"
         pending = [
             v for v in self._node_store.values()
@@ -497,9 +405,8 @@ class TieredMemoryGraph:
         return pending
 
     def tick_confirmation_window(self, node_id: int, weak_delta: float) -> str:
-        """EEL A2: a neutral user turn elapses one turn of a pending node's
-        window. On expiry (reaches 0) it is weak-confirmed (`+weak_delta` →
-        promote; silence ≠ dispute). Returns "expired_weak" | "pending" | "gone".
+        """EEL A2: a neutral user turn elapses one turn of a pending node's window. On expiry (reaches 0) it is weak-
+        confirmed (`+weak_delta` → promote; silence ≠ dispute). Returns "expired_weak" | "pending" | "gone".
         """
         node = self._node_store.get(node_id)
         if not node or node.get("status") != "mempool":
@@ -516,10 +423,8 @@ class TieredMemoryGraph:
         return "pending"
 
     def find_similar_mempool_node(self, text: str, threshold: float = 0.6) -> Optional[int]:
-        """
-        Find a mempool node semantically similar to the given text.
-        Returns node_id if found above threshold, None otherwise.
-        Used for topic-based reinforcement during add_to_mempool.
+        """Find a mempool node semantically similar to the given text. Returns node_id if found above threshold, None
+        otherwise. Used for topic-based reinforcement during add_to_mempool.
         """
         if not self._mempool_embeddings:
             return None
@@ -566,21 +471,9 @@ class TieredMemoryGraph:
     # Query — Semantic search via Cognee + local mempool scan
     # -------------------------------------------------------------------------
     async def query(self, prompt: str, top_k: int = 10, vec=None) -> List[Dict]:
-        """
-        Fetch relevant memories for the pre-prompt.
-        Three-layer search:
-          1. Cognee semantic search (persistent memories)
-          2. Mempool semantic search (lightweight embeddings, pre-meditation recall)
-          3. Local keyword fallback (both tiers)
-
-        P4 (RFP_synthesis_decision_authority) embed-once: ``vec`` is an optional
-        precomputed prompt embedding — the shared ``get_text_embedder()`` vector
-        threaded cross-process from the agno PreHook. When provided it is reused
-        for BOTH the FAISS cosine and the mempool cosine (zero embeds in the
-        worker). When absent it is computed ONCE here and shared between the two
-        sub-searches (collapses the prior 2 internal embeds → 1). All paths bind
-        the same normalising singleton, so the vector is identical regardless of
-        origin → 1 embed/turn fleet-wide (gate G9).
+        """Fetch relevant memories for the pre-prompt. Three-layer search: 1. Cognee semantic search (persistent
+        memories) 2. Mempool semantic search (lightweight embeddings, pre-meditation recall) 3. Local keyword fallback
+        (both tiers)
         """
         results = []
         now = time.time()
@@ -646,10 +539,8 @@ class TieredMemoryGraph:
     async def query_user_memories(
         self, prompt: str, user_id: str, limit: int = 3
     ) -> List[Dict]:
-        """
-        Phase 13: Recall memories specific to a user.
-        Searches both mempool and persistent nodes tagged with this user's identity.
-        Returns the most relevant memories from past conversations with this user.
+        """Recall memories specific to a user. Searches both mempool and persistent nodes tagged with this user's
+        identity. Returns the most relevant memories from past conversations with this user.
         """
         identity_node_id = f"identity_{user_id}"
         user_nodes = []
@@ -689,29 +580,11 @@ class TieredMemoryGraph:
         scored.sort(key=lambda x: x[0], reverse=True)
         results = [node for _, node in scored[:limit]]
 
-        # Operator-closure C1 (W3b): the retrieval-time `used_by_llm=False`
-        # soft emit was DROPPED. Emitting a surfaced signal per RETRIEVED
-        # candidate (most of which are never injected/used) over-counted the
-        # surfaced set and is now redundant — the agno post-LLM CitedUseDetector
-        # emits MEMORY_RETRIEVAL_USED (both true/false) over the items ACTUALLY
-        # surfaced into the prompt (B3's _last_surfaced_items), which is the
-        # honest signal for the per-item reinforcement + per-turn sovereignty.
         return results
 
     async def _cognee_search(self, prompt: str, top_k: int = 10, vec=None) -> list:
-        """
-        FAISS vector search for persistent memories (replaces Cognee search).
-        Returns list of node dicts matching the query semantically.
-
-        D-SPEC-123 (2026-05-23): synthesis-aware re-ranking + use-gated
-        reinforcement emit. When self._bus_emit is wired (memory_worker
-        provides it) AND the synth_status.bin watermark is fresh, the
-        FAISS hits are re-ranked via the ACT-R composite score (arch §5.3)
-        and a MEMORY_RETRIEVAL_USED event is emitted per returned item.
-        When the watermark is stale OR the worker hasn't booted yet,
-        BridgeRecall.activation_lookup returns {} → composite_score gets
-        all cold-start → falls through to cosine-only ordering, IDENTICAL
-        to the pre-Phase-1 behavior (no regression).
+        """FAISS vector search for persistent memories (replaces Cognee search). Returns list of node dicts matching the
+        query semantically.
         """
         if self._vectors.count == 0:
             return []
@@ -732,7 +605,7 @@ class TieredMemoryGraph:
             node = self._node_store.get(node_id)
             if node and node.get("status") == "persistent":
                 # `effective_weight` already carries decay + reinforcement
-                # signal; use it as the per-node importance until Phase 4+
+                # signal; use it as the per-node importance until
                 # bridge salience formula lands.
                 importance = float(node.get("effective_weight", 0.5))
                 candidates.append(Candidate(
@@ -745,27 +618,12 @@ class TieredMemoryGraph:
         if not candidates:
             return []
 
-        # Synthesis-aware re-rank path. Bus emit + activation lookup are
-        # both optional — when either is missing, we degrade to the
-        # pre-Phase-1 cosine-only ordering (which is just the FAISS hit
-        # order, since FAISS already returns sorted by inner product).
         if self._bus_emit is not None:
             try:
-                # WATERMARK gate via BridgeRecall (SHM only — no DuckDB
-                # connection conflict with our own _duckdb._conn since
-                # BridgeRecall lazy-opens DuckDB and we never call its
-                # activation_lookup from in-process). When stale, we
-                # still emit MEMORY_RETRIEVAL_USED (so a booting worker
-                # can backfill from the bus once fresh) but skip the
-                # composite re-rank — fall through to cosine ordering.
                 if self._bridge_recall is None:
                     from titan_hcl.synthesis.bridge_recall import (
                         BridgeRecall,
                     )
-                    # Construct a watermark-only reader (db_path doesn't
-                    # matter since we won't call activation_lookup on it
-                    # from in-process — TieredMemoryGraph's own _duckdb
-                    # _conn handles activation_state SELECT directly).
                     self._bridge_recall = BridgeRecall(
                         titan_id=self._config.get("titan_id"),
                         db_path="/dev/null")    # never opened
@@ -773,11 +631,6 @@ class TieredMemoryGraph:
                     self._synth_w_b, self._synth_w_r, self._synth_w_p = \
                         self._load_synth_weights()
 
-                # IN-PROCESS activation_state SELECT via our own _duckdb
-                # ._conn. Watermark-gated per INV-Syn-4 — when stale,
-                # _in_process_activation_lookup returns {} → composite_
-                # score treats every item as cold-start (same as
-                # cross-process degrade path).
                 def _activation_lookup(item_ids):
                     return self._in_process_activation_lookup(
                         item_ids, self._bridge_recall)
@@ -789,11 +642,6 @@ class TieredMemoryGraph:
                     w_r=self._synth_w_r,
                     w_p=self._synth_w_p,
                 )
-                # Operator-closure C1 (W3b): the retrieval-time `used_by_llm=
-                # False` soft emit was DROPPED (it surfaced every re-ranked
-                # CANDIDATE, over-counting). The agno post-LLM CitedUseDetector
-                # over the ACTUALLY-injected items is the sole emitter now. The
-                # composite re-rank stays — it still orders the results.
                 results = [sc.candidate.payload for sc in scored]
             except Exception as synth_err:
                 logger.debug(
@@ -809,8 +657,9 @@ class TieredMemoryGraph:
         return results
 
     def _load_synth_weights(self) -> tuple[float, float, float]:
-        """Read [synthesis] weights from config; fall back to arch §5.3
-        defaults (all 1.0). Cached at first _cognee_search call."""
+        """Read [synthesis] weights from config; fall back to arch defaults (all 1.0). Cached at first _cognee_search
+        call.
+        """
         from titan_hcl.synthesis.composite_score import (
             DEFAULT_W_B, DEFAULT_W_R, DEFAULT_W_P,
         )
@@ -824,19 +673,8 @@ class TieredMemoryGraph:
     def _in_process_activation_lookup(
         self, item_ids: list, bridge_recall,
     ) -> dict:
-        """Watermark-gated activation lookup via the cross-process JSON
-        snapshot synthesis_worker exports each recompute pass (every 60s).
-
-        DuckDB 1.5+ enforces an exclusive file lock even for read_only
-        opens, so we CAN'T share synthesis.duckdb across worker processes.
-        Workaround: synthesis_worker exports activation_state to
-        data/activation_snapshot.json after each recompute; readers
-        consume the JSON snapshot (no DB lock). Snapshot freshness gated
-        on the same synth_status.bin watermark (INV-Syn-4).
-
-        Soft-fail: returns {} on stale watermark, snapshot-missing, or
-        JSON parse error. composite_score then substitutes cold-start
-        for every item, degrading to cosine-only.
+        """Watermark-gated activation lookup via the cross-process JSON snapshot synthesis_worker exports each recompute
+        pass (every 60s).
         """
         if not item_ids:
             return {}
@@ -877,9 +715,8 @@ class TieredMemoryGraph:
         return out
 
     async def graph_completion_search(self, prompt: str, top_k: int = 3) -> list:
-        """
-        Kuzu graph traversal — find related entities and relationships.
-        No LLM calls needed (unlike Cognee's GRAPH_COMPLETION).
+        """Kuzu graph traversal — find related entities and relationships. No LLM calls needed (unlike Cognee's
+        GRAPH_COMPLETION).
         """
         try:
             # Search entities matching the query
@@ -919,19 +756,7 @@ class TieredMemoryGraph:
         return None
 
     def _local_keyword_search(self, prompt: str, top_k: int = 10) -> List[Dict]:
-        """Fallback keyword search over local node store — bounded to top_k.
-
-        2026-05-31 (rFP_bus_payload_contracts §3.1): previously UNBOUNDED —
-        it appended EVERY node sharing ≥1 meaningful word with the prompt.
-        For a common greeting this matched ~7,100 of ~7,700 nodes, and the
-        `query` work-RPC then shipped all of them (full text) as the reply →
-        a 19.7 MB bus frame that exceeded MAX_FRAME_SIZE (16 MB) → frame
-        dropped → recall silently returned nothing on the chat hot path.
-        FAISS (layer 1) and mempool (layer 2) already cap to top_k; this
-        fallback now does too — scored by meaningful-word overlap (desc) so
-        the strongest keyword matches survive the cap, not arbitrary
-        dict-iteration order.
-        """
+        """Fallback keyword search over local node store — bounded to top_k."""
         prompt_words = set(prompt.lower().split())
         stopwords = {"the", "a", "an", "is", "it", "in", "to", "and", "of",
                      "for", "do", "you", "my"}
@@ -962,16 +787,8 @@ class TieredMemoryGraph:
         neuromod_context: dict = None,
         tags: Optional[List[str]] = None, source: Optional[str] = None,
     ) -> None:
-        """
-        Add a fresh node to the mempool with sigmoid decay tracking.
-        If a semantically similar topic already exists in the mempool,
-        reinforces the existing node instead of creating a duplicate.
-
-        `neuromod_context` (§7.C — RFP_synthesis_engram_grounding): the felt-state
-        snapshot (neuromod levels + emotion) the turn was lived under, stored on
-        the node so a promoted chat thought carries felt into the synthesis felt
-        axis (the crux fix — chat thoughts previously carried NO felt). Optional;
-        the reinforce path keeps the existing node's original lived felt.
+        """Add a fresh node to the mempool with sigmoid decay tracking. If a semantically similar topic already exists in
+        the mempool, reinforces the existing node instead of creating a duplicate.
         """
         now = time.time()
 
@@ -995,7 +812,7 @@ class TieredMemoryGraph:
             # Append the new response context to the existing node
             existing = self._node_store[similar_id]
             existing["agent_response"] = f"{existing.get('agent_response', '')} | {agent_response}"
-            # EEL A1 (INV-EEL-6): a research answer that dedups into an existing
+            # EEL A1: a research answer that dedups into an existing
             # node still carries its provenance — merge the tag(s) + stamp source.
             if tags:
                 _et = existing.get("tags") or []
@@ -1040,8 +857,8 @@ class TieredMemoryGraph:
             "mempool_reinforcements": 0,
             "mempool_weight": 1.0,
             "effective_weight": 1.0,
-            "neuromod_context": neuromod_context,  # felt-at-lived-time (§7.C)
-            "tags": list(tags) if tags else [],     # EEL A1 (INV-EEL-6) provenance
+            "neuromod_context": neuromod_context,  # felt-at-lived-time
+            "tags": list(tags) if tags else [],
             "acquired_source": source,               # e.g. "searxng:<query>"
             "confirmation_score": 0.0,               # EEL A2 — signed confirm signal
             # EEL A2 — open the confirm/dispute window for researched nodes only.
@@ -1064,27 +881,13 @@ class TieredMemoryGraph:
         return [v for v in self._node_store.values() if v.get("status") == "mempool"]
 
     def fetch_mempool_sync(self) -> List[Dict]:
-        """Synchronous mempool fetch — safe to call from non-asyncio threads.
-
-        rFP_meditation_worker_latency Fix #E (2026-05-07): the legacy
-        `fetch_mempool` is `async` only because it shares a method-name
-        convention with truly-async siblings — internally it's a pure
-        in-memory dict comprehension with no I/O or await. The periodic
-        publisher thread in memory_worker calls it via
-        `loop.run_until_complete()` while the main message-handler thread
-        also drives the same asyncio loop, racing on
-        "This event loop is already running" RuntimeError ~5×/min and
-        emitting "coroutine was never awaited" warnings. This sync sibling
-        lets the publisher thread skip asyncio entirely.
-        """
+        """Synchronous mempool fetch — safe to call from non-asyncio threads."""
         return [v for v in self._node_store.values() if v.get("status") == "mempool"]
 
     async def fetch_mempool_classified(self) -> Tuple[List[Dict], List[Dict], List[Dict]]:
-        """
-        Classify mempool nodes by sigmoid weight into three buckets:
-          - candidates: weight >= KEEP_THRESHOLD (eligible for LLM scoring + promotion)
-          - fading: PRUNE_THRESHOLD <= weight < KEEP_THRESHOLD (keep, re-evaluate next epoch)
-          - dead: weight < PRUNE_THRESHOLD or age > 24h (prune immediately)
+        """Classify mempool nodes by sigmoid weight into three buckets: - candidates: weight >= KEEP_THRESHOLD (eligible
+        for LLM scoring + promotion) - fading: PRUNE_THRESHOLD <= weight < KEEP_THRESHOLD (keep, re-evaluate next
+        epoch) - dead: weight < PRUNE_THRESHOLD or age > 24h (prune immediately)
         """
         candidates, fading, dead = [], [], []
         for v in self._node_store.values():
@@ -1115,9 +918,8 @@ class TieredMemoryGraph:
     async def migrate_to_persistent(
         self, node_id: int, on_chain_tx: str, emotional_intensity: int
     ) -> None:
-        """
-        Meditation Epoch action: promote a mempool node to persistent.
-        Updates local metadata, removes mempool embedding, ingests into Cognee.
+        """Meditation Epoch action: promote a mempool node to persistent. Updates local metadata, removes mempool
+        embedding, ingests into Cognee.
         """
         if node_id not in self._node_store:
             return
@@ -1150,12 +952,11 @@ class TieredMemoryGraph:
         self._queue_for_compression(memory_hash)
 
     def set_timechain_tx_hash(self, node_id: int, tx_hash: str) -> None:
-        """Stamp the promotion-anchor Timechain per-TX hash on a node
-        (RFP_synthesis_spine_reads_real_data Phase B). This is the durable
-        chain↔node link: the recall deref resolves this hash → the real thought
-        via the lock-free content sidecar (the chain envelope drops the per-TX
-        content at seal). Sync — a single fast UPDATE; also updates the in-memory
-        node so a same-cycle read is consistent."""
+        """Stamp the promotion-anchor Timechain per-TX hash on a node. This is the durable chain↔node link: the recall
+        deref resolves this hash → the real thought via the lock-free content sidecar (the chain envelope drops the
+        per-TX content at seal). Sync — a single fast UPDATE; also updates the in-memory node so a same-cycle read is
+        consistent.
+        """
         node = self._node_store.get(node_id)
         if node is not None:
             node["timechain_tx_hash"] = tx_hash
@@ -1191,22 +992,8 @@ class TieredMemoryGraph:
 
     async def inject_memory(self, text: str, source: str = "maker", weight: float = 5.0,
                            neuromod_context: dict = None) -> dict:
-        """
-        Direct Memory Injection — bypasses mempool, creates a high-weight
-        persistent node immediately and ingests into Cognee.
-
-        Used by the Maker Console and Dream Bridge to inject memories directly
-        into the Titan's persistent core without waiting for discovery.
-
-        Args:
-            text: The memory content to inject.
-            source: Attribution label (default "maker").
-            weight: Base weight for the memory (default 5.0, much higher than organic 1.0).
-            neuromod_context: Optional felt state snapshot (neuromods + emotion) at injection time.
-                              Stored as JSON in DuckDB. Used by Bridge B for recall perturbation.
-
-        Returns:
-            dict: The created memory node metadata.
+        """Direct Memory Injection — bypasses mempool, creates a high-weight persistent node immediately and ingests into
+        Cognee.
         """
         now = time.time()
         node_id = self._next_id
@@ -1248,10 +1035,8 @@ class TieredMemoryGraph:
     # Consolidation — Batch cognify during meditation
     # -------------------------------------------------------------------------
     async def consolidate(self) -> bool:
-        """
-        With direct backend, cognify happens incrementally at ingest time.
-        This method now just saves the FAISS index to disk (periodic persistence).
-        Called during Meditation Epoch (every 6 hours).
+        """With direct backend, cognify happens incrementally at ingest time. This method now just saves the FAISS index
+        to disk (periodic persistence). Called during Meditation Epoch (every 6 hours).
         """
         try:
             self._vectors.save()
@@ -1312,10 +1097,8 @@ class TieredMemoryGraph:
     # Neuroplasticity — Decay + Reinforcement
     # -------------------------------------------------------------------------
     def _apply_decay(self, node: Dict):
-        """
-        Digital Neuroplasticity calculation:
-        1. Curve of Forgetting: Exponential decay of semantic anchor bonus over time.
-        2. Reinforcement Hardening: Adds bonus weight per query execution.
+        """Digital Neuroplasticity calculation: 1. Curve of Forgetting: Exponential decay of semantic anchor bonus over
+        time. 2. Reinforcement Hardening: Adds bonus weight per query execution.
         """
         now = time.time()
         elapsed_seconds = now - node.get("last_accessed", now)
@@ -1344,19 +1127,14 @@ class TieredMemoryGraph:
         )
 
     def get_top_memories(self, n: int = 3) -> List[Dict]:
-        """
-        Return the top N persistent memories sorted by effective_weight.
-        Used by the Omni-Voice synthesis to give the Titan contextual depth.
+        """Return the top N persistent memories sorted by effective_weight. Used by the Omni-Voice synthesis to give the
+        Titan contextual depth.
         """
         persistent = [
             v
             for v in self._node_store.values()
             if v.get("type") == "MemoryNode" and v.get("status") == "persistent"
         ]
-        # F11 (PROFILING.md): the full anchor-decay sweep is negligible
-        # second-to-second, so apply it at most once per _DECAY_ALL_INTERVAL_S
-        # rather than on every call (per-node decay still runs on
-        # query/reinforcement access paths, keeping accessed nodes current).
         now = time.time()
         if now - self._last_bulk_decay_ts >= _DECAY_ALL_INTERVAL_S:
             for node in persistent:
@@ -1371,10 +1149,7 @@ class TieredMemoryGraph:
     # Social History — Anti-repetition memory for the Omni-Voice
     # -------------------------------------------------------------------------
     def get_recent_social_history(self, limit: int = 3) -> List[str]:
-        """
-        Return the last N posted tweet texts for anti-repetition context.
-        Most recent first.
-        """
+        """Return the last N posted tweet texts for anti-repetition context. Most recent first."""
         posts = [
             v
             for v in self._node_store.values()
@@ -1384,10 +1159,7 @@ class TieredMemoryGraph:
         return [p.get("text", "") for p in posts[:limit]]
 
     def add_social_history(self, tweet_text: str):
-        """
-        Record a posted tweet for anti-repetition tracking.
-        Keeps a rolling window of the 5 most recent posts.
-        """
+        """Record a posted tweet for anti-repetition tracking. Keeps a rolling window of the 5 most recent posts."""
         now = time.time()
         node_id = f"social_post_{int(now * 1000)}"
         self._node_store[node_id] = {
@@ -1495,13 +1267,7 @@ class TieredMemoryGraph:
         mentions_received_inc: int = 0,
         reply_likes_inc: int = 0,
     ):
-        """
-        Atomically increment social metrics.
-
-        Tracks daily engagement counters plus Social Gravity fields:
-          - mentions_received: how many times the Titan was mentioned
-          - reply_likes: likes received on the Titan's replies
-        """
+        """Atomically increment social metrics."""
         defaults = {
             "daily_likes": 0, "daily_replies": 0,
             "mentions_received": 0, "reply_likes": 0,

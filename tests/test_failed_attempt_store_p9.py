@@ -1,9 +1,9 @@
-"""Unified failure-replay store — FailedAttemptStore unit tests (EEL-B2 / mastery
-§7.P9). Covers the durable `failed_attempts` lifecycle: idempotent enqueue, the
-one-at-a-time claim, resolve (with the anchored skill_id), bump→abandon after
-max_revisits, save/resume (in_progress→pending on boot), intent_seed roundtrip,
-and coverage counts. INV-Syn-19 (sole writer) is exercised via the InlineWriter
-(resolve_writer(None) runs submit_sync inline on the calling thread)."""
+"""Unified failure-replay store — FailedAttemptStore unit tests (EEL-B2 / mastery). Covers the durable
+`failed_attempts` lifecycle: idempotent enqueue, the one-at-a-time claim, resolve (with the anchored
+skill_id), bump→abandon after max_revisits, save/resume (in_progress→pending on boot), intent_seed roundtrip,
+and coverage counts. (sole writer) is exercised via the InlineWriter (resolve_writer(None) runs submit_sync
+inline on the calling thread).
+"""
 from __future__ import annotations
 
 import duckdb

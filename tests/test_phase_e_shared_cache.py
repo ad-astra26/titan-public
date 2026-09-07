@@ -1,12 +1,4 @@
-"""Phase E (RFP_research_resilience §7.E) — agno's SHARED knowledge cache+learner.
-
-agno co-mines the same WAL SQLite cache+learner as knowledge_worker (the
-sanctioned INV-RR-1 2-writer exception). Verifies: the config-flag gate, lazy
-single-build, and that agno's Phase-2 sage research is cached under the chain's
-first backend so the next lookup (cross-call / cross-worker) hits it.
-
-Run isolated: python -m pytest tests/test_phase_e_shared_cache.py -v -p no:anchorpy
-"""
+"""agno's SHARED knowledge cache+learner."""
 import os
 import tempfile
 
@@ -41,7 +33,6 @@ def test_explicit_false_is_the_kill_switch(tmp_path):
 
 
 def test_default_on_when_flag_absent(tmp_path):
-    # Maker rule 2026-06-15: NO forgotten default-OFF flags — absent ⇒ ENABLED
     cfg = _enabled_cfg(str(tmp_path))
     del cfg["agno_shared_cache_enabled"]      # key absent entirely
     cache, learner = _get_shared_cache_learner(_Plugin(cfg))

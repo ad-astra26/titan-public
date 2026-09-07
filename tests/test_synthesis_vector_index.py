@@ -1,10 +1,4 @@
-"""Phase A (operator closure) — tx_hash-native FAISS substrate.
-
-Gate A unit coverage: round-trip tx_hash<->vector, knn returns tx_hashes (not
-node_ids), per-fork shard isolation, idempotent add, cross-process reader sees
-the writer's atomic save, fork="auto" merge, and reconstruct-by-tx_hash (the W4
-consolidation path). The "first SEARCH hit ever" is the knn assertion below.
-"""
+"""(operator closure) — tx_hash-native FAISS substrate."""
 import os
 
 import numpy as np
@@ -103,7 +97,7 @@ def test_fork_auto_merges_shards(tmp_path):
 
 
 def test_reconstruct_by_tx_hash(tmp_path):
-    """W4: ConsolidationPass fetches a stored vector by tx_hash to cluster by cosine."""
+    """ConsolidationPass fetches a stored vector by tx_hash to cluster by cosine."""
     store = SynthesisVectorStore(data_dir=str(tmp_path), embedder=_stub_embedder())
     v = _unit(42)
     store.add_vector("declarative", "txR", v)
@@ -116,8 +110,7 @@ def test_reconstruct_by_tx_hash(tmp_path):
 
 
 def test_cross_process_reader_sees_atomic_save(tmp_path):
-    """FaissReader (consumer process) reads the writer's shards + the knn shape
-    the RuleEvaluator SEARCH op consumes."""
+    """FaissReader (consumer process) reads the writer's shards + the knn shape the RuleEvaluator SEARCH op consumes."""
     store = SynthesisVectorStore(data_dir=str(tmp_path), embedder=_stub_embedder())
     store.add_vector("declarative", "txAAA", _unit(1))
     store.save()

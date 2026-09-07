@@ -1,46 +1,5 @@
 #!/usr/bin/env python3
-"""decrypt_backup.py — Maker emergency decryption tool (rFP_backup_worker Phase 7.4).
-
-Use case: Titan is gone (VPS lost, disk destroyed) and the Maker must recover an
-encrypted backup from Arweave (or a rescued local `.tar.gz.enc` file). This tool
-is standalone — it does NOT require a running Titan. It relies only on:
-
-  - A Maker-held pair of Shamir shards (2 of the 3 minted at mainnet birth)
-    OR a pre-reconstructed 64-byte Ed25519 keypair file.
-  - The encrypted tarball bytes.
-  - The encryption manifest stanza captured at upload time (found in the local
-    `data/backup_records/{type}_{ts}.json` record OR in the Arweave tarball's
-    manifest sidecar).
-
-Flow:
-  1. Reconstruct the Titan keypair from 2-of-3 Shamir shards (reuses
-     titan_hcl.utils.shamir).
-  2. Derive the master key (HKDF-SHA256 from Ed25519 seed, salted with titan
-     pubkey).
-  3. Derive the per-backup key (HKDF from master + backup_id + backup_type).
-  4. AES-256-GCM decrypt. Auth tag verifies wrong-key attempts.
-  5. Verify recovered plaintext SHA-256 matches manifest.plaintext_sha256.
-  6. Write plaintext tarball to --output.
-
-Example:
-    python scripts/decrypt_backup.py \\
-        --shard1-file shard1_maker.hex \\
-        --shard2-file shard2.bin \\
-        --ciphertext data/backups/personality_20260501_abc123.tar.gz.enc \\
-        --record data/backup_records/personality_1778000000.json \\
-        --output /tmp/personality_restored.tar.gz
-
-The --record flag accepts a backup record JSON that contains the encryption
-stanza (preferred). Alternatively, use --manifest to pass the JSON stanza
-directly, and --backup-type to specify the type.
-
-Exit codes:
-  0 — plaintext written, verified
-  1 — usage error or user input problem
-  2 — Shamir reconstruction failed
-  3 — decryption failed (wrong key / tampered / malformed manifest)
-  4 — plaintext SHA-256 verification failed after decrypt
-"""
+"""decrypt_backup.py — Maker emergency decryption tool."""
 import argparse
 import hashlib
 import json
@@ -60,11 +19,7 @@ def _info(msg: str):
 
 
 def _load_shard(hex_path_or_literal: str) -> bytes:
-    """Accept either a hex string on the CLI or a file containing hex.
-
-    Uses shamir.parse_maker_envelope first (JSON-over-hex envelope minted at
-    mainnet birth); if that fails, falls back to raw hex → bytes.
-    """
+    """Accept either a hex string on the CLI or a file containing hex."""
     from titan_hcl.utils.shamir import parse_maker_envelope
 
     data = hex_path_or_literal

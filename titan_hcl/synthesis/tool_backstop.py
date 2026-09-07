@@ -1,26 +1,4 @@
-"""titan_hcl.synthesis.tool_backstop — deterministic tool-invocation control plane.
-
-2026-06-01 (Maker-greenlit). Closes the "synthesis oracle coverage = 0" gap:
-the heavy agno chat context steers the LLM into *narrating* fake tool execution
-instead of emitting real `tool_calls`, so `coding_sandbox` was never actually
-invoked. The hooks ARE the Trinity — they decide and act; the LLM narrates.
-
-Pipeline (shared by the PreHook force path and the OVG PostHook backstop):
-
-    regex gate (tool_intent)        ~0ms, $0 — skips ~95% pure-conversation turns
-        │ compute signal
-        ▼
-    fast-model router (tool_router) only on gated turns — emits exact Python
-        │ (falls back to regex/response code extraction if the router is empty)
-        ▼
-    coding_sandbox ToolPlug.invoke   real execution → anchors tool_call_tx
-        │                            (scored_by="oracle") → coverage moves
-        ▼
-    BackstopResult                   verdict text the caller injects / appends
-
-Every path is soft-fail: a router hiccup, missing plug, or sandbox error never
-breaks the chat — it just yields `executed=False` and the chat proceeds.
-"""
+"""titan_hcl.synthesis.tool_backstop — deterministic tool-invocation control plane."""
 from __future__ import annotations
 
 import asyncio
@@ -43,17 +21,13 @@ class BackstopResult:
     result_summary: str = ""       # sandbox stdout / error, truncated
     code: str = ""                 # the code that was run
     reason: str = ""               # why it didn't execute, when applicable
-    cached: bool = False           # §7.E E.2 — served from the PromptSignature cache (no run)
+    cached: bool = False           # served from the PromptSignature cache (no run)
 
     def verdict_block(self, *, corrective: bool = False) -> str:
-        """Render the verified-result block injected into the LLM context
-        (pre) or appended to the response (post).
-
-        `corrective=True` frames it as a backstop catch (PostHook), naming the
-        tool so the UX can explain the extra latency."""
+        """Render the verified-result block injected into the LLM context (pre) or appended to the response (post)."""
         if not self.executed:
             return ""
-        # §7.E (E.2) — a cached literal recall: an identical, durable, prior-verified
+        # a cached literal recall: an identical, durable, prior-verified
         # answer served with NO sandbox run (honest framing — not "executed now").
         if self.cached:
             return (
@@ -78,9 +52,9 @@ class BackstopResult:
         )
 
     def activity(self, *, phase: str) -> Optional[dict]:
-        """Structured tool-activity descriptor for the CHAT_RESPONSE payload so
-        the frontend / comma channel can show 'Titan verified this via its
-        sandbox' (and explain the extra latency). None when nothing executed."""
+        """Structured tool-activity descriptor for the CHAT_RESPONSE payload so the frontend / comma channel can show
+        'Titan verified this via its sandbox' (and explain the extra latency). None when nothing executed.
+        """
         if not self.executed:
             return None
         return {
@@ -121,18 +95,7 @@ def _get_router(plugin: Any, cfg: dict) -> Optional[ToolRouter]:
 
 
 def _e1_recipe_replay(plugin: Any, prompt: str, cfg: dict) -> str:
-    """§7.E (E.1) — symbolic recipe replay BEFORE the LLM router.
-
-    If a high-confidence compute composite matched THIS prompt (stashed by the agno
-    decide via `OuterCompositeReader.match`) and carries a templatized recipe, bind
-    this prompt's numeric params and return runnable code → the router is skipped
-    (zero LLM derivation; the cheap reuse). Any miss / below-floor / non-numeric /
-    ambiguity ⇒ '' ⇒ the caller falls through to the router (the LLM fallback). The
-    oracle re-verify (the synchronous verdict at invoke) is the final safety net.
-
-    SAFE: substitutes ONLY sanitized numeric literals (recipe_template.bind); a
-    literal (non-templatized) recipe is NOT replayed without captured params (→
-    fallback) — we never run a recipe whose params we cannot verify match."""
+    """symbolic recipe replay BEFORE the LLM router."""
     try:
         ecfg = (cfg.get("e_compose", {}) or {})
         if not ecfg.get("enabled", True):
@@ -142,7 +105,7 @@ def _e1_recipe_replay(plugin: Any, prompt: str, cfg: dict) -> str:
         if not match or float(match.get("score", 0.0) or 0.0) < floor:
             return ""
         if str(match.get("action", "")) not in ("tool", "skill_delegate"):
-            return ""  # compute lane only; E.3 (research) is a separate path
+            return ""  # compute lane only; (research) is a separate path
         recipe_raw = str(match.get("recipe_json", "") or "")
         if not recipe_raw:
             return ""
@@ -168,11 +131,11 @@ def _e1_recipe_replay(plugin: Any, prompt: str, cfg: dict) -> str:
 
 
 def _e2_literal_lookup(plugin: Any, prompt: str, cfg: dict) -> Optional[dict]:
-    """§7.E (E.2) — the TOP tier: an identical, durable, prior-verified answer served
-    literally (zero sandbox/LLM-derivation). Lock-free (PromptSignatureReader: faiss
-    FILE + snapshot). Returns `{literal_answer, solved_by, signature_id}` or None
-    (→ fall to E.1). Reuses the agno embed-once `_last_prompt_vec`; the durability /
-    params-identity / staleness discipline lives in the reader (DK.3-shared seam)."""
+    """the TOP tier: an identical, durable, prior-verified answer served literally (zero sandbox/LLM-derivation).
+    Lock-free (PromptSignatureReader: faiss FILE + snapshot). Returns `{literal_answer, solved_by, signature_id}`
+    or None (→ fall to). Reuses the agno embed-once `_last_prompt_vec`; the durability / params-identity /
+    staleness discipline lives in the reader (DK.3-shared seam).
+    """
     try:
         ecfg = (cfg.get("e_prompt_cache", {}) or {})
         if not ecfg.get("enabled", True):
@@ -198,19 +161,9 @@ def _e2_literal_lookup(plugin: Any, prompt: str, cfg: dict) -> Optional[dict]:
 
 def _invoke_sandbox(plug: Any, code: str, parent_goal: Optional[str] = None,
                     decision=None):
-    """Run the coding_sandbox ToolPlug synchronously (called via to_thread).
-    The plug's invoke() anchors the tool_call_tx with scored_by='oracle'.
-
-    EEL B1 (D-SPEC-153 / INV-Syn-29) — `parent_goal` names the goal this
-    AUTONOMOUS tool-use serves so the oracle-verified verdict forms an
-    OUTCOME-keyed (oracle_id, goal_class) skill. WITHOUT it the companion
-    verdict carries parent_goal=None and the OracleRouter flush DROPS it
-    (`if not e.parent_goal: continue`, oracle_router.py:570) → no positive
-    skill ever forms from the backstop path (the dominant autonomous path;
-    the 2026-06-09 soak found 0 promoted despite oracle coverage=1.0). The
-    agent-explicit agno tool (agno_tools.py) already threads this from the
-    `goal` buffer; the backstop sources it from the turn's prompt — the
-    same user request, so both paths key the same goal_class."""
+    """Run the coding_sandbox ToolPlug synchronously (called via to_thread). The plug's invoke() anchors the
+    tool_call_tx with scored_by='oracle'.
+    """
     from titan_hcl.synthesis.plugs import ToolCall
     _feats, _action = (decision if decision else (None, None))
     return plug.invoke(ToolCall(tool_id="coding_sandbox", args={"code": code},
@@ -225,32 +178,11 @@ async def run_tool_backstop(
     response: str = "",
     phase: str,
 ) -> BackstopResult:
-    """Run the gate → router → execute pipeline for one chat turn.
-
-    phase="pre"  — called from the PreHook (response="" — extract from prompt).
-    phase="post" — called from the OVG PostHook (response set — the LLM's text;
-                   used both as a fallback code source and to detect a
-                   hallucinated-execution claim the prompt signal may have missed).
-
-    Returns a BackstopResult; the caller decides how to inject/append the
-    verdict block and emit any UX signal.
-    """
+    """Run the gate → router → execute pipeline for one chat turn."""
     cfg = _cfg(plugin)
     if not cfg.get("enabled", True):
         return BackstopResult(reason="disabled")
 
-    # 1) Gate. When the OuterMetaPolicy is enabled it is the ROUTER — the PRE
-    #    backstop must honor its choice (autonomy/emergence, §24.7): fire tool on
-    #    a pre-LLM turn ONLY if the policy chose tool. The regex `requires_tool`
-    #    no longer FORCES tool over the policy's non-tool choice — that hijacked
-    #    routing + credit (every regex-matched conversational turn became a
-    #    tool-use crediting `tool`) and re-collapsed the policy to always-tool
-    #    (live-verified 2026-06-12). The POST phase is VERIFICATION (OVG salvage
-    #    of numeric claims in the response — correctness), so it still fires on a
-    #    regex/router signal regardless of the policy; the on-policy credit in
-    #    synthesis_worker ensures such a verification does NOT credit `tool` when
-    #    the policy chose a non-tool action. When OML is OFF (no decision), the
-    #    legacy regex gate stands (back-compat).
     intent = detect_tool_intent(prompt, response)
     _dec = getattr(plugin, "_last_outer_decision", None)
     _oml_enabled = _dec is not None and len(_dec) == 2
@@ -268,9 +200,9 @@ async def run_tool_backstop(
     elif not intent.requires_tool and not _policy_wants_tool:
         return BackstopResult(fired=False, reason="no_intent")
 
-    # §7.E (E.2) — TOP tier (pre-phase): an identical, durable, prior-verified answer
-    #    is served literally with NO sandbox run at all (cheaper than E.1's replay).
-    #    Volatile / param-differ / stale ⇒ None ⇒ fall to E.1 below.
+    # TOP tier (pre-phase): an identical, durable, prior-verified answer
+    # is served literally with NO sandbox run at all (cheaper than 's replay).
+    # Volatile / param-differ / stale ⇒ None ⇒ fall to below.
     if phase == "pre":
         _e2 = _e2_literal_lookup(plugin, prompt, cfg)
         if _e2 is not None:
@@ -282,15 +214,11 @@ async def run_tool_backstop(
                 result_summary=str(_e2.get("literal_answer", "")),
                 cached=True, reason="e2_literal")
 
-    # §7.E (E.1) — symbolic recipe REPLAY next (pre-phase only): a matched compute
+    # symbolic recipe REPLAY next (pre-phase only): a matched compute
     #    composite's templatized recipe, bound to this prompt's params, skips the LLM
     #    router entirely (the cheap reuse). '' ⇒ fall through to the router below.
     code = _e1_recipe_replay(plugin, prompt, cfg) if phase == "pre" else ""
 
-    # 2) fast-model router — reliable code on gated turns. The router also
-    #    double-confirms need (suppresses a regex false-positive). Fall back to
-    #    regex / response extraction when the router is unavailable or empty.
-    #    SKIPPED when E.1 already produced code (the reuse win).
     router = _get_router(plugin, cfg) if not code else None
     if router is not None:
         try:

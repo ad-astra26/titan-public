@@ -1,20 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.4 (S5) — flag-aware API path selection.
-
-Validates that the api_process_separation_enabled flag correctly routes
-plugin.boot() to either:
-  - Legacy in-process uvicorn path (flag off, byte-identical pre-S5)
-  - api_subprocess Guardian-spawned path (flag on, S5 architecture)
-
-Tests use stubs to verify the BRANCHING decisions in plugin.boot()
-without actually spawning subprocesses (full integration is covered by
-the deploy verification on T1/T2/T3 — separate from this pytest suite).
-
-Reference:
-  - titan-docs/PLAN_microkernel_phase_a_s5.md §5.1 + §5.2
-  - titan_hcl/core/plugin.py:_register_api_subprocess_module
-  - titan_hcl/core/plugin.py:boot (Phase 5 flag check)
-"""
+"""Tests for Microkernel (S5) — flag-aware API path selection."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock
@@ -22,17 +6,6 @@ from unittest.mock import MagicMock
 import pytest
 
 
-# NOTE (2026-06-02, session/20260602_apireload_drainfix): the two
-# `test_register_api_subprocess_*` tests were REMOVED here. They exercised
-# `TitanHCL._register_api_subprocess_module`, a pre-Phase-6 helper that
-# registered the api as a Guardian-supervised L2 module. Phase 6 (D-SPEC-135)
-# carved the api into a standalone kernel-rs-spawned L3 peer (SPEC §11.B.4 /
-# INV-PROC-5) — that helper was deleted (see the `# Pre-Phase-6` markers at
-# `titan_hcl/core/plugin.py:309,1872`), so the tests had been failing with
-# AttributeError ever since. The api lifecycle is now owned by
-# `kernel_supervisor.rs` (spawn/health-gate/drain/respawn); its socket-activation
-# listen path is covered by `test_adopt_listen_fd_*` below + the kernel-rs
-# `spawn.rs` env-contract tests + the T1 zero-drop E2E.
 
 
 def test_kernel_rpc_skipped_when_flag_off():
@@ -51,8 +24,9 @@ def test_kernel_rpc_skipped_when_flag_off():
 
 
 def test_kernel_rpc_skipped_when_no_plugin_ref():
-    """When flag is on but _plugin_ref isn't set yet, log warning + bail.
-    Prevents crashing on misconfigured boot order."""
+    """When flag is on but _plugin_ref isn't set yet, log warning + bail. Prevents crashing on misconfigured boot
+    order.
+    """
     from titan_hcl.core.kernel import TitanKernel
 
     k = MagicMock(spec=TitanKernel)
@@ -65,8 +39,7 @@ def test_kernel_rpc_skipped_when_no_plugin_ref():
 
 
 def test_exposed_methods_includes_critical_paths():
-    """Smoke check that the EXPOSED_METHODS list covers the most-used
-    plugin paths from the audit (§1.3)."""
+    """Smoke check that the EXPOSED_METHODS list covers the most-used plugin paths from the audit."""
     from titan_hcl.core.kernel import KERNEL_RPC_EXPOSED_METHODS
 
     must_have = {
@@ -90,12 +63,11 @@ def test_exposed_methods_includes_critical_paths():
 
 
 def test_adopt_listen_fd_wraps_inherited_socket():
-    """SPEC §11.B.5 / rFP_kernel_zero_downtime_api_reload — kernel socket
-    activation: _adopt_listen_fd wraps a kernel-handed, already-bound+listening
-    fd WITHOUT rebinding. In production the kernel binds the port once and hands
-    every api child a dup of that fd (dup2→fd3); OLD + NEW serve on dups of the
-    SAME socket (one accept queue → zero-drop handover). Here a stand-in
-    'kernel' socket + an os.dup model that handoff."""
+    """kernel socket activation: _adopt_listen_fd wraps a kernel-handed, already-bound+listening fd WITHOUT
+    rebinding. In production the kernel binds the port once and hands every api child a dup of that fd (dup2→fd3);
+    OLD + NEW serve on dups of the SAME socket (one accept queue → zero-drop handover). Here a stand-in 'kernel'
+    socket + an os.dup model that handoff.
+    """
     import os
     import socket
     from titan_hcl.api.api_subprocess import _adopt_listen_fd
@@ -144,10 +116,10 @@ def test_adopt_listen_fd_ipv6_family():
 
 
 def test_create_app_accepts_proxy_or_plugin():
-    """create_app docstring states it accepts either real plugin or
-    _RPCRemoteRef proxy. Behavior identical because app.state.titan_hcl
-    is opaque to FastAPI — endpoint code does request.app.state.titan_hcl.X
-    and the proxy intercepts."""
+    """create_app docstring states it accepts either real plugin or _RPCRemoteRef proxy. Behavior identical because
+    app.state.titan_hcl is opaque to FastAPI — endpoint code does request.app.state.titan_hcl.X and the proxy
+    intercepts.
+    """
     from titan_hcl.api import create_app
     from titan_hcl.api.events import EventBus
     from titan_hcl.core.kernel_rpc import _RPCRemoteRef

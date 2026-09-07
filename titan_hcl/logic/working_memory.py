@@ -1,13 +1,4 @@
-"""
-titan_hcl/logic/working_memory.py — Short-Term Working Memory Buffer.
-
-Holds ~7 items currently being processed (Miller's Law).
-Items decay over ~5 consciousness epochs unless refreshed.
-Contents influence word selection, tool dispatch, and conversation.
-
-Not persisted — ephemeral by design. Like human working memory,
-it holds what you're thinking about RIGHT NOW.
-"""
+"""titan_hcl/logic/working_memory.py — Short-Term Working Memory Buffer."""
 import logging
 import time
 
@@ -44,19 +35,10 @@ class WorkingMemoryItem:
 
 
 class WorkingMemory:
-    """Short-term active processing buffer.
-
-    Item types:
-    - active_word: Currently learning/using word
-    - active_goal: Current goal from hormonal drive
-    - active_experience: Recalled experience from the experience orchestrator
-    - conversation_context: Who am I talking to?
-    - dominant_emotion: Current strongest hormone
-    - active_dream: Recently recalled dream insight
-    """
+    """Short-term active processing buffer."""
 
     # Process-wide set of item_types already logged once — drives the zero-spam
-    # "first attend of each leg" observability below (RFP_phase_c_actr_memory_
+    # "first attend of each leg" observability below (
     # rehoming). Useful diagnostic that each restored working-memory leg fires.
     _seen_item_types: set = set()
 
@@ -67,11 +49,7 @@ class WorkingMemory:
         self._items: list[WorkingMemoryItem] = []
 
     def attend(self, item_type: str, key: str, content: dict, epoch: int):
-        """Add or refresh item in working memory.
-
-        If item already exists (same type+key), refresh its epoch.
-        If at capacity, evict lowest-strength item.
-        """
+        """Add or refresh item in working memory."""
         # Zero-spam observability: log the FIRST attend of each item_type at INFO
         # (once per process) so the journal shows each working-memory leg activate.
         if item_type not in WorkingMemory._seen_item_types:
@@ -155,10 +133,7 @@ class WorkingMemory:
         return best.to_dict()
 
     def summary_vector(self, slots: int = 8) -> list[float]:
-        """Compact representation: strength per slot (0.0 if empty).
-
-        Used by reasoning policy network as working memory input.
-        """
+        """Compact representation: strength per slot (0.0 if empty)."""
         vec = [0.0] * slots
         for i, item in enumerate(self._items[:slots]):
             vec[i] = item.strength

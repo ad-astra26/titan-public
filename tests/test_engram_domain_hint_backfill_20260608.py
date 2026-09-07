@@ -1,18 +1,4 @@
-"""§7.F backfill — one-time content backfill of `domain_hint` for pre-Phase-F
-Engrams (BUG-ENGRAM-DOMAIN-HINT-NOT-BACKFILLED).
-
-Phase F set `domain_hint` only at consolidation time (the LLM `DOMAIN:` line);
-Engrams that predate Phase F carry "". The fix-plan sanctions "a cheap
-classifier, normalized per consolidation_defaults" as the alternative to
-re-running the LLM, written back via kuzu `SET c.domain_hint`. Covers:
-
-  • `derive_domain_hint` — the cheap deterministic name→domain classifier, over
-    the REAL pre-F blank names observed live (T1 mainnet 2026-06-08); test
-    pollution + low-confidence names stay blank (never fabricated)
-  • `EngramStore.backfill_domain_hints` — labels blanks, NEVER overwrites an
-    existing hint, skips test artifacts, idempotent (round-trips through a real
-    Kuzu spine + export_snapshot)
-"""
+"""backfill — one-time content backfill of `domain_hint` for pre-Phase-F Engrams."""
 from __future__ import annotations
 
 import json
@@ -24,7 +10,6 @@ from titan_hcl.synthesis.engram_store import EngramStore
 from titan_hcl.synthesis.outer_memory_writer import OuterMemoryWriter
 
 
-# ── Classifier — real pre-F blank names (T1 mainnet 2026-06-08) ──────────────
 def test_derive_consciousness_phenomenology_to_philosophy_of_mind():
     for name in ("Dr. Voss Consciousness Inquiry", "Dr. Voss Consciousness Study",
                  "Pre-Conceptual Phenomenology",
@@ -33,7 +18,7 @@ def test_derive_consciousness_phenomenology_to_philosophy_of_mind():
 
 
 def test_derive_self_vs_social_split():
-    # RFP_titan_authored_soul_diary §7.P2 split the former self+social mega-
+    # split the former self+social mega
     # bucket: Titan-about-himself markers (self/introspect/…) → "self"; the
     # interpersonal/social content that was previously mislabeled "self" → "social".
     for name in ("Titan Self Profile Snapshot", "Titan Self-Profile",
@@ -52,7 +37,7 @@ def test_derive_self_vs_social_split():
 
 def test_derive_philosophical_social_resolves_to_social_not_philosophy():
     # The social/reflection cue must win over the bare "philosoph" rule (ordering
-    # contract). Post-§7.P2-split the label is "social" (was "self" while self +
+    # contract). Post- the label is "social" (was "self" while self
     # social shared one bucket).
     for name in ("Philosophical Social Resonance", "Philosophical Social Synthesis",
                  "Philosophical Social Reflections", "Synthetic Philosophical Reflection"):
@@ -139,7 +124,7 @@ def test_backfill_labels_blanks_skips_artifacts_preserves_existing(tmp_path):
     hints = _snapshot_hints(store, tmp_path)
     assert hints["already_hinted"] == "biology"          # untouched
     assert hints["voss"] == "philosophy_of_mind"
-    assert hints["seaside"] == "social"                  # §7.P2 split (was "self")
+    assert hints["seaside"] == "social"                  # split (was "self")
     assert hints["adv"] == "security"
     assert hints["e2e"] == ""                            # test artifact skipped
     assert hints["framework"] == ""                     # low-confidence skipped

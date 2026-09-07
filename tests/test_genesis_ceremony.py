@@ -1,7 +1,6 @@
-"""Offline tests for the production genesis ceremony (RFP_genesis_ceremony_production
-Phase I / §8 gates G1-G2). All on-chain effects are excluded — these cover the
-pure logic: shard math, the shard3_tx≠genesis_tx separation (INV-MBR-3), the
-funding gate (INV-GEN-FUND), record completeness, and the --network branch.
+"""Offline tests for the production genesis ceremony (gates). All on-chain effects are excluded — these cover the
+pure logic: shard math, the shard3_tx≠genesis_tx separation, the funding gate, record completeness, and the
+--network branch.
 """
 import base64
 import importlib
@@ -20,14 +19,13 @@ from titan_hcl.utils.shamir import (  # noqa: E402
 )
 
 
-# ── Shard math (G1) ───────────────────────────────────────────────────────────
 
 def test_shamir_split_verifies_all_combinations():
     key = bytes(range(64))
     shards = split_secret(key, n=3, t=2)
     assert len(shards) == 3
     assert all(len(s) == 65 for s in shards)  # 1 x-coord byte + 64 share bytes
-    # The ceremony aborts unless EVERY 2-of-3 combo reconstructs (INV-MBR-1).
+    # The ceremony aborts unless EVERY 2-of-3 combo reconstructs.
     assert verify_all_combinations(key, shards, t=2) is True
 
 
@@ -38,7 +36,7 @@ def test_shamir_every_pair_reconstructs():
         assert combine_shares([shards[i] for i in combo]) == key
 
 
-# ── shard3_tx ≠ genesis_tx, memo formats (G1 / INV-MBR-3) ─────────────────────
+# ── shard3_tx ≠ genesis_tx, memo formats ─────────────────────
 
 def test_shard3_memo_pipe_format_roundtrips():
     enc = encrypt_shard3(bytes(range(65)), "9xQkTestPubkey1111111111111111111111111111")
@@ -54,7 +52,7 @@ def test_three_memos_have_distinct_prefixes():
     shard3 = gc.build_shard3_memo(enc)
     art = gc.build_art_memo("9xQkPUBKEYabcdef0000", "deadbeefcafe0000")
     genesis = gc.build_genesis_memo("9xQkPUBKEYabcdef0000", "MakerABCD", "NFTaddr12345678", "deadbeefcafe0000")
-    # INV-MBR-3: the Shard-3 anchor and the identity memo are NEVER the same TX —
+    # the Shard-3 anchor and the identity memo are NEVER the same TX
     # which starts with the prefix being distinct so they can't collide.
     assert shard3.startswith("TITAN|SHARD3")
     assert art.startswith("TITAN:ART")
@@ -70,7 +68,6 @@ def test_oversize_shard3_falls_back_to_hash_memo():
     assert len(memo) <= 566
 
 
-# ── Funding gate (G2 / INV-GEN-FUND) ──────────────────────────────────────────
 
 def test_funding_satisfied_threshold():
     assert gc.funding_satisfied(0.0, 0.05) is False
@@ -96,7 +93,6 @@ def test_wait_for_funding_raises_if_never_funded():
             interactive=False, poll_interval=0, max_polls=3)
 
 
-# ── Network branch (G... / INV-GEN-REUSE) ─────────────────────────────────────
 
 def test_resolve_network_config_devnet():
     cfg = gc.resolve_network_config("devnet")
@@ -123,7 +119,7 @@ def test_estimate_funding_sol():
     assert gc.estimate_funding_sol("mainnet") == 0.10
 
 
-# ── Record completeness (G1 / acceptance) ─────────────────────────────────────
+# ── Record completeness (acceptance) ─────────────────────────────────────
 
 def test_genesis_record_schema_complete_and_separated():
     rec = gc.build_genesis_record(
@@ -134,9 +130,8 @@ def test_genesis_record_schema_complete_and_separated():
         shard2_hex="aa", shard3_encrypted_hex="bb", constitution_sha="csha",
         birth_dna_sha="dsha", genesis_art_hash="arthash",
         ceremony_timestamp=123, version="3.0")
-    # Every canonical pointer present (T1's record shape).
     assert set(rec.keys()) == set(gc.GENESIS_RECORD_KEYS)
-    # INV-MBR-3: shard3_tx and genesis_tx are DISTINCT fields with distinct values.
+    # shard3_tx and genesis_tx are DISTINCT fields with distinct values.
     assert rec["shard3_tx"] == "SHARD3sig"
     assert rec["genesis_tx"] == "GENESISsig"
     assert rec["shard3_tx"] != rec["genesis_tx"]
@@ -151,11 +146,6 @@ def test_genesis_record_defaults_fill_missing_keys():
     assert rec["nft_address"] == ""
 
 
-# ── mainnet-readiness SIMULATION (--simulate, #34 / §8 G9) ────────────────────
-# Each spend helper must PREPARE the step but STOP SHORT of any network submit —
-# fail-closed. We make every submit/network seam RAISE; if the helper is truly
-# fail-closed it never touches them, returns the SIMULATED sentinel, and the
-# `raise` is never triggered.
 
 DEPLOYER = "YOUR_DEPLOYER_PUBKEY"  # valid base58 pubkey
 

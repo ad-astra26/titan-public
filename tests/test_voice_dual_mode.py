@@ -1,15 +1,4 @@
-"""Tests for Phase 5C Narrator Evolution — dual-voice grounding gate.
-
-Covers:
-  1. knowledge_gate utility: topic extraction + confidence lookup
-  2. social_x_gateway._check_grounding_appropriateness — observability vs
-     enforcement, empty-topic short-circuit, cooldown per topic
-  3. End-to-end: post() with low-confidence topic suppresses under
-     enforcement, emits telemetry, fires CGN_KNOWLEDGE_REQ via bus shim
-
-All tests use isolated sqlite fixtures + tmp telemetry paths — no network,
-no real X API calls, no LLM.
-"""
+"""Tests for Phase 5C Narrator Evolution — dual-voice grounding gate."""
 from __future__ import annotations
 
 import json
@@ -243,9 +232,8 @@ def test_knowledge_req_cooldown_prevents_spam(tmp_path, monkeypatch):
 
 
 def test_multi_topic_fires_for_first_past_cooldown(tmp_path, monkeypatch):
-    """Design contract: per-call emits at most ONE CGN_KNOWLEDGE_REQ,
-    for the first topic past its cooldown. Different topics in the same
-    catalyst each carry their own cooldown — different signal, not spam.
+    """Design contract: per-call emits at most ONE CGN_KNOWLEDGE_REQ, for the first topic past its cooldown.
+    Different topics in the same catalyst each carry their own cooldown — different signal, not spam.
     """
     db = tmp_path / "inner_memory.db"
     _make_knowledge_db(str(db), [])
@@ -281,8 +269,9 @@ def test_multi_topic_fires_for_first_past_cooldown(tmp_path, monkeypatch):
 
 
 def test_agno_hooks_uses_knowledge_gate_utility():
-    """Regression: §[24] should route through knowledge_gate so both paths
-    share topic semantics. If this fails the shared utility was not wired."""
+    """Regression: §[24] should route through knowledge_gate so both paths share topic semantics. If this fails the
+    shared utility was not wired.
+    """
     import titan_hcl.modules.agno_hooks as ah
     src = Path(ah.__file__).read_text()
     assert "from titan_hcl.logic.knowledge_gate import" in src
@@ -291,14 +280,7 @@ def test_agno_hooks_uses_knowledge_gate_utility():
 
 
 def test_load_config_surfaces_voice_section(tmp_path, monkeypatch):
-    """Regression: gateway._load_config() MUST include the [voice] section
-    in its returned dict, otherwise the grounding gate silently disables
-    itself (caught in production 2026-04-20 after Phase 5C deploy — 3
-    posts fired with zero gate events because voice_cfg was always {}).
-
-    This test writes a minimal config.toml with a [voice] section, points
-    the loader at it, and asserts the dict surfaces the keys.
-    """
+    """"""
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
         '[social_x]\nenabled = true\n\n'
@@ -308,7 +290,7 @@ def test_load_config_surfaces_voice_section(tmp_path, monkeypatch):
         'x_grounding_cooldown_secs = 1800\n'
     )
 
-    # C.5/C.6: _load_config reads each section from SHM via get_params (the
+    # _load_config reads each section from SHM via get_params (the
     # config_loader.load_titan_config whole-config seam is retired). Patch
     # get_params to serve the temp config's sections.
     import tomllib

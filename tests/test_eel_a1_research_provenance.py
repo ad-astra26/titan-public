@@ -1,14 +1,4 @@
-"""EEL Pillar A / Phase A1 — research provenance.
-
-`RFP_emergent_experience_learning.md` §7.A1 / INV-EEL-6: a researched answer's
-persisted memory carries `acquired:research` tag(s) + its source, so promotion
-is provenanced and the fact is auditable. Mechanic (this session, 2026-06-09):
-`memory_nodes` gains `tags` (JSON list) + `acquired_source` columns;
-`add_to_mempool(tags=, source=)` threads them onto the node (and stamps them
-onto an existing node on the semantic-dedup path); they survive reload.
-
-Scope-fence: A1 is provenance ONLY — no scoring, no promotion change (that is A2).
-"""
+"""EEL Pillar A / Phase A1 — research provenance."""
 from __future__ import annotations
 
 import json
@@ -33,8 +23,9 @@ def test_provenance_columns_present(tmp_path):
 
 
 def test_migration_idempotent_on_reopen(tmp_path):
-    """ADD COLUMN IF NOT EXISTS must silent-skip on an existing DB (the
-    `memory_type` / `timechain_tx_hash` precedent)."""
+    """ADD COLUMN IF NOT EXISTS must silent-skip on an existing DB (the `memory_type` / `timechain_tx_hash`
+    precedent).
+    """
     db_path = str(tmp_path / "titan_memory.duckdb")
     TitanDuckDB(db_path)._conn.close()
     db2 = TitanDuckDB(db_path)  # _init_schema runs again → must be a no-op
@@ -91,8 +82,9 @@ async def test_plain_turn_has_no_provenance(tmp_path):
 
 @pytest.mark.asyncio
 async def test_provenance_survives_reload(tmp_path):
-    """The restart-survival contract (the persistence half of EEL-G1): a
-    researched fact's provenance must reload as a list, not a JSON string."""
+    """The restart-survival contract (the persistence half of EEL): a researched fact's provenance must reload as a
+    list, not a JSON string.
+    """
     mem = TieredMemoryGraph(config={"data_dir": str(tmp_path)})
     await mem.add_to_mempool(
         "Jupiter TVL?", "~$X", "user_a",
@@ -111,9 +103,7 @@ async def test_provenance_survives_reload(tmp_path):
 
 @pytest.mark.asyncio
 async def test_dedup_stamps_provenance_on_existing_node(tmp_path):
-    """A research answer that semantically dedups into an existing node must
-    still carry its provenance (Maker-confirmed 2026-06-09). The similarity is
-    monkeypatched so the dedup branch fires deterministically (no embedder)."""
+    """The similarity is monkeypatched so the dedup branch fires deterministically (no embedder)."""
     mem = TieredMemoryGraph(config={"data_dir": str(tmp_path)})
     await mem.add_to_mempool("Jupiter TVL?", "hmm, not sure", "user_a")
     pool = await mem.fetch_mempool()

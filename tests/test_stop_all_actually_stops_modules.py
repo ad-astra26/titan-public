@@ -1,31 +1,4 @@
-"""`stop_all()` must actually stop modules — it published a sentinel nobody consumed.
-
-🚨 **The defect, traced end to end (2026-09-05).** `GuardianHCLClient.stop_all()` publishes
-`MODULE_STOP_REQUEST` with `payload={"name": "__all__"}`. The lifecycle subscriber in
-`scripts/titan_hcl.py` hands that straight to `Orchestrator.stop("__all__")`, whose first act is:
-
-    info = self._modules.get(name)
-    if not info or not info.process:
-        return
-
-There is no module named `__all__`, so it returns — **silently, with no log line and no
-exception**. The sentinel had a PRODUCER and no CONSUMER: the only occurrence of `"__all__"` in
-the whole lifecycle path is where it is created.
-
-**Blast radius — three live callers, all of them silently dead:**
-  · `kernel.py` disk-EMERGENCY shutdown (the 2026-04-14 full-disk cascade defence)
-  · `kernel.py` kernel shutdown path
-  · `shadow_orchestrator.py` post-swap stop — the one that keeps OLD modules from running
-    alongside new ones after a shadow swap
-
-Normal systemd shutdown was never affected — that path calls the real in-process
-`Orchestrator.stop_all()` directly — which is exactly why this stayed invisible for so long.
-
-⚠️ **Why the existing suite did not catch it.** `test_guardian_hcl_client_lifecycle_forwarding.py`
-asserts the client PUBLISHES the right message with the right `dst`. It never asserts that
-anything STOPS. Every one of those tests is green while `stop_all()` does nothing, and there was
-no test for `stop_all` at all. *Assert on the outcome, not the call.*
-"""
+"""`stop_all()` must actually stop modules — it published a sentinel nobody consumed."""
 import importlib.util
 import logging
 import pathlib
@@ -123,12 +96,7 @@ def test_single_module_stop_still_routes_normally(wired):
 
 
 def test_stop_on_an_unknown_module_is_LOUD(caplog):
-    """The shape fix — what makes this CLASS impossible to reintroduce.
-
-    A lifecycle command naming a module that does not exist must never be
-    indistinguishable from success. Without this, the next sentinel mismatch is silent
-    in exactly the same way.
-    """
+    """The shape fix — what makes this CLASS impossible to reintroduce."""
     orch = Orchestrator(DivineBus(), config={}, subscribe_guardian=False)
     with caplog.at_level(logging.WARNING):
         orch.stop("a_module_that_does_not_exist")
@@ -138,11 +106,7 @@ def test_stop_on_an_unknown_module_is_LOUD(caplog):
 
 
 def test_stop_on_a_known_but_idle_module_stays_quiet(caplog):
-    """The other direction, so the warning cannot become noise that gets muted.
-
-    A registered module that simply is not running is a NORMAL state (stop after stop,
-    stop during boot). Only an unknown NAME is a bug.
-    """
+    """The other direction, so the warning cannot become noise that gets muted."""
     from titan_hcl.orchestrator import ModuleSpec
     orch = Orchestrator(DivineBus(), config={}, subscribe_guardian=False)
     orch.register(ModuleSpec("idle_mod", lambda *a, **k: None, autostart=False))

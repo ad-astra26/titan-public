@@ -1,22 +1,4 @@
-"""text_oracle — the deterministic text-extraction oracle (RFP_text_extraction_introspection Phase A).
-
-ONE primitive: ``extract(corpus_text, query) -> ExtractResult``. Pure + deterministic
-(no I/O — the caller hands it the text), so the extract is a *verifiable, re-checkable
-fact*: ``extract(same_text, same_query)`` is byte-identical, and ``corpus_sha`` lets any
-downstream consumer (anchor / OVG / pattern_logic) re-derive and verify it. It is the
-truth-oracle sibling of the coding sandbox — for TEXT instead of computation.
-
-Query kinds (a small typed spec — `query["kind"]`):
-  • ``regex``  — {pattern, flags?, max_matches?}     → matches: list[str]
-  • ``count``  — {pattern, flags?, group_by?}        → counts: {key: n}  (group_by=a capture group name/index → tallies; else total under "_total")
-  • ``window`` — {pattern, flags?, since?, until?, ts_group?} → matches within a [since, until] timestamp band (ts parsed from a named/indexed capture)
-  • ``fields`` — {pattern, flags?}                    → fields: {named_group: first_value} from a named-capture regex
-
-Anti-stub / safety: input + pattern are length-capped, matches are count-capped, and
-the regex is compiled under a complexity guard (reject pathological patterns up front)
-so a hostile/own query can never hang or blow memory. A malformed query raises
-``ExtractError`` (typed) — never a bare crash.
-"""
+"""text_oracle — the deterministic text-extraction oracle."""
 from __future__ import annotations
 
 import hashlib
@@ -30,10 +12,6 @@ MAX_PATTERN_CHARS = 2_000         # a query pattern longer than this is rejected
 MAX_MATCHES_CAP = 10_000          # hard ceiling on returned matches regardless of query
 _VALID_KINDS = ("regex", "count", "window", "fields")
 
-# Heuristic catastrophic-backtrack guard: nested unbounded quantifiers like
-# (a+)+ / (.*)* are the classic blow-up shapes. Reject them up front. This is a
-# conservative screen, not a proof — combined with the length/match caps it keeps
-# the oracle bounded for both Titan's own queries and adversarial input.
 _NESTED_QUANT = re.compile(r"(\([^)]*[+*][^)]*\)\s*[+*])|(\[[^\]]*\][+*]\s*[+*])")
 
 
@@ -118,10 +96,7 @@ def _group_value(m: re.Match, group: Any) -> Optional[str]:
 
 
 def extract(corpus_text: str, query: dict) -> ExtractResult:
-    """Run a deterministic extract over `corpus_text`. Pure (no I/O). Verifiable.
-
-    Raises ExtractError on a malformed/unsafe query. Never hangs (bounded caps).
-    """
+    """Run a deterministic extract over `corpus_text`. Pure (no I/O). Verifiable."""
     if not isinstance(query, dict):
         raise ExtractError("query must be a dict")
     kind = query.get("kind")

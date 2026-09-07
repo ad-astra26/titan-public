@@ -1,12 +1,6 @@
-"""
-tests/test_solana_backbone.py
-Phase 2.4: Solana Backbone Verification — tests the "hot path" Solana primitives
-against a real RPC endpoint (testnet/devnet) to ensure our instruction builders,
-balance queries, and memo TX logic actually work on-chain.
-
-Tests are skipped if no RPC is reachable (offline/CI environments).
-
-Run: python -m pytest tests/test_solana_backbone.py -v -p no:anchorpy
+"""tests/test_solana_backbone.py: Solana Backbone Verification — tests the "hot path" Solana primitives against a
+real RPC endpoint (testnet/devnet) to ensure our instruction builders, balance queries, and memo TX logic
+actually work on-chain.
 """
 import asyncio
 import json
@@ -297,9 +291,8 @@ class TestCryptoSolana:
 # Test 6: Gas Leak Check — Transaction Cost Estimation
 # ---------------------------------------------------------------------------
 class TestGasLeak:
-    """
-    Verify that our transaction building doesn't produce unexpectedly
-    expensive transactions. The Titan's metabolism must stay solvent.
+    """Verify that our transaction building doesn't produce unexpectedly expensive transactions. The Titan's
+    metabolism must stay solvent.
     """
 
     def test_memo_transaction_size_reasonable(self, test_keypair):
@@ -326,17 +319,8 @@ class TestGasLeak:
         assert len(bytes(ix.data)) == 9
 
     def test_epoch_cost_within_metabolic_budget(self):
-        """
-        Estimate the total cost of a Small Epoch (Memo TX + priority fee).
-        Must be well under the 0.05 SOL governance reserve.
-
-        Solana fee structure:
-        - Base fee: 5000 lamports (0.000005 SOL)
-        - Priority: ~50000 microlamports * 200k CU = 10000 lamports
-        - Total: ~15000 lamports = 0.000015 SOL per epoch
-
-        The Titan does 4 meditation epochs per day + 1 rebirth = 5 TXs.
-        Daily cost: ~0.000075 SOL — well within the 0.05 SOL reserve.
+        """Estimate the total cost of a Small Epoch (Memo TX + priority fee). Must be well under the 0.05 SOL governance
+        reserve.
         """
         base_fee_lamports = 5000
         priority_microlamports = 50000

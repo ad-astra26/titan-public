@@ -1,19 +1,4 @@
-"""Concurrent multi-user chat — per-call agno agents, no route lock.
-
-RFP_concurrent_multiuser_chat (umbrella RFP_chat_interface §2 #1). Verifies the
-P1 mechanic:
-  - `make_agent(ctx, tier)` mints a FRESH agent per call (INV-CC-2) sharing the
-    heavy ctx state (INV-CC-3) with a FIXED per-tier model (INV-CC-4).
-  - All THREE per-tier fields are baked at construction — model.id (ζ.5),
-    model.max_tokens (ζ.6), instructions + reply-guidance (ζ.7).
-  - tier=None reproduces the legacy default agent (INV-CC-7 parity).
-  - The agno memory-bypass kwargs flow through per call (INV-CC-5).
-  - Concurrent arun over distinct agents overlaps + never mixes responses
-    (INV-CC-1; agno #3120 absent).
-  - Worker flag/classify/per-call helpers behave (default ON kill-switch).
-
-Run: python -m pytest tests/test_concurrent_chat.py -v -p no:anchorpy
-"""
+"""Concurrent multi-user chat — per-call agno agents, no route lock."""
 import asyncio
 import sys
 import time
@@ -70,8 +55,9 @@ class _Tier:
 
 
 def _install_fake_agno_agent(monkeypatch):
-    """Patch `agno.agent.Agent` (imported lazily inside make_agent) with the
-    recording fake so the bake-in is testable without the real framework."""
+    """Patch `agno.agent.Agent` (imported lazily inside make_agent) with the recording fake so the bake-in is
+    testable without the real framework.
+    """
     mod = types.ModuleType("agno.agent")
     mod.Agent = _RecordingAgent
     monkeypatch.setitem(sys.modules, "agno.agent", mod)
@@ -90,7 +76,7 @@ def _make_ctx(provider):
         skill_context="SKILLS",
         description="desc",
         base_instructions=["base-1", "base-2"],
-        # INV-CC-5: the memory-bypass + lean flags must flow through per call.
+        # the memory-bypass + lean flags must flow through per call.
         agno_kwargs={"name": "Titan", "add_history_to_context": False,
                      "telemetry": False},
     )
@@ -126,20 +112,20 @@ def test_make_agent_shares_heavy_state_and_passes_kwargs(monkeypatch):
     ctx = _make_ctx(_FakeProvider())
     agent = make_agent(ctx, _Tier(model_class="heavy"))
     k = agent.kwargs
-    # INV-CC-3 — heavy state shared from ctx
+    # heavy state shared from ctx
     assert k["db"] == "SHARED_DB"
     assert k["tools"] == ["t1", "t2"]
     assert k["pre_hooks"] == ["GUARD", "PRE"]
     assert k["post_hooks"] == ["POST"]
     assert k["additional_context"] == "SKILLS"
-    # INV-CC-5 — bypass / lean kwargs flow through every per-call agent
+    # bypass / lean kwargs flow through every per-call agent
     assert k["add_history_to_context"] is False
     assert k["telemetry"] is False
     assert k["name"] == "Titan"
 
 
 def test_make_agent_tier_none_is_legacy_default(monkeypatch):
-    """INV-CC-7 — tier=None reproduces the default agent (no swap, no guidance)."""
+    """tier=None reproduces the default agent (no swap, no guidance)."""
     _install_fake_agno_agent(monkeypatch)
     from titan_hcl.modules.agno_agent_factory import make_agent
 
@@ -161,7 +147,7 @@ def test_make_agent_max_tokens_omitted_when_tier_has_none(monkeypatch):
 
 
 def test_make_agent_returns_distinct_instances_and_models(monkeypatch):
-    """INV-CC-2 / INV-CC-4 — own Agent + own model per call (no shared mutable)."""
+    """own Agent + own model per call (no shared mutable)."""
     _install_fake_agno_agent(monkeypatch)
     from titan_hcl.modules.agno_agent_factory import make_agent
 
@@ -179,8 +165,9 @@ def test_make_agent_returns_distinct_instances_and_models(monkeypatch):
 # ── Concurrency: no serialization, no response mixing ────────────────────────
 
 def test_concurrent_arun_overlaps_and_does_not_mix(monkeypatch):
-    """INV-CC-1 — N distinct agents arun concurrently: total ≈ max(single),
-    and each request gets ITS OWN correct answer (agno #3120 absent)."""
+    """N distinct agents arun concurrently: total ≈ max(single), and each request gets ITS OWN correct answer (agno
+    #3120 absent).
+    """
     _install_fake_agno_agent(monkeypatch)
     from titan_hcl.modules.agno_agent_factory import make_agent
 
@@ -242,8 +229,9 @@ def test_make_chat_agent_falls_back_to_shared_on_error():
 # ── agno table-reflection cache (latency tidy, not a memory fix) ─────────────
 
 def test_agno_table_reflection_cache_reuses_table(tmp_path):
-    """The patch caches the reflected session Table so agno stops re-reflecting
-    it on every upsert_session — second turn must reuse the SAME Table object."""
+    """The patch caches the reflected session Table so agno stops re-reflecting it on every upsert_session — second
+    turn must reuse the SAME Table object.
+    """
     from titan_hcl.modules.agno_agent_factory import (
         _install_agno_table_reflection_cache,
     )

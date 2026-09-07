@@ -179,8 +179,8 @@ If you're past 24h and Titan is still quiet:
 
 **Symptoms:** `df -h` shows the disk holding `data/` at >95%.
 
-**Likely cause:** TimeChain + `consciousness.db` accumulate unboundedly
-over time. See the open retention rFP.
+**Likely cause:** TimeChain + `consciousness.db` accumulate unboundedly over
+time. See the open retention plan.
 
 **Short-term:**
 

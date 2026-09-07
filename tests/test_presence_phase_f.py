@@ -1,16 +1,10 @@
-"""Phase F tests — RFP_verifiable_autobiographical_presence_memory §7.F.
-
-Covers: F.1 Kuzu Person-node presence enrichment (migration idempotent + record_presence
-upsert); F.2 hashed identity helping-signal (salted-HMAC, deterministic, IP-from-XFF) +
-cross-handle merge keyed on the DID hash ONLY (shared-IP false-merge guard); F.3 sovereign
-multi-person recall (rank/exclude/skip-opaque) + the honest-by-construction block render.
-"""
+"""tests"""
 import json
 import os
 
 import pytest
 
-# ── F.2 — identity_hash util ────────────────────────────────────────────────
+# ── — identity_hash util ────────────────────────────────────────────────
 from titan_hcl.utils.identity_hash import (
     client_ip_from_xff, derive_salt, identity_hash,
 )
@@ -30,20 +24,13 @@ def test_identity_hash_deterministic_salted_and_empty():
 
 
 def test_client_ip_from_xff_left_most_hop():
-    # 🚨 THE ADDRESSES ARE RFC5737 DOC RANGES ON PURPOSE, AND THIS TEST IS WHY.
-    # `tests/` is published, and the public sanitiser collapses EVERY routable IPv4 to the single
-    # value `203.0.113.10`. With the previous fixture (`"203.0.113.10, 203.0.113.10"` expecting `"203.0.113.10"`)
-    # both hops became the SAME string publicly — so an implementation returning the RIGHT-most hop,
-    # the exact defect this test is named for, passed identically. The test could not fail.
-    # `192.0.2.x` / `198.51.100.x` are in the sanitiser's preserve-list, so they stay DISTINCT in the
-    # published copy and the assertion keeps its teeth. Found 2026-08-26 auditing what `tests/` ships.
     assert client_ip_from_xff("192.0.2.5, 198.51.100.9", "127.0.0.1") == "192.0.2.5"
     assert client_ip_from_xff("  198.51.100.9 , x", "") == "198.51.100.9"
     assert client_ip_from_xff("", "192.0.2.7") == "192.0.2.7"   # no XFF → socket peer
     assert client_ip_from_xff("", "") == ""
 
 
-# ── F.2 / F.3 — recall merge + multi-person (snapshot-driven, no DB) ─────────
+# ── / — recall merge + multi-person (snapshot-driven, no DB) ─────────
 from titan_hcl.logic.presence_recall import (  # noqa: E402
     PresenceRecall, render_recent_presence_block,
 )
@@ -142,7 +129,7 @@ def test_render_recent_presence_block_only_anchored():
     assert render_recent_presence_block(None) == ""
 
 
-# ── F.1 — Kuzu Person-node presence enrichment ──────────────────────────────
+# ── — Kuzu Person-node presence enrichment ──────────────────────────────
 def _fresh_graph(tmp_path, sub):
     kuzu = pytest.importorskip("kuzu")  # noqa: F841
     from titan_hcl.core.direct_memory import TitanKnowledgeGraph

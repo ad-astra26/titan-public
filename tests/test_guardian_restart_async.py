@@ -1,13 +1,4 @@
-"""Tests for Option B — Guardian.restart_async() executor offload.
-
-Pre-fix: monitor_tick called self.restart() synchronously, blocking up
-to 30s per worker on SAVE_NOW wait. Multi-restart bursts cascaded into
-180s+ of monitor_tick blockage → heartbeat starvation → false timeouts
-→ MORE restarts. Option B kicks restart() onto a separate executor
-thread so monitor_tick continues processing the guardian queue.
-
-See BUG-GUARDIAN-STOP-SAVE-NOW-HEARTBEAT-CASCADE-20260502.
-"""
+"""Tests for Option B — Guardian.restart_async() executor offload."""
 from __future__ import annotations
 
 import threading
@@ -46,8 +37,9 @@ def test_restart_async_returns_future_for_known_module():
 
 
 def test_restart_async_idempotent_returns_none_when_in_flight():
-    """Submitting restart_async() for an already-restarting module returns
-    None — prevents queue buildup of duplicate restart submissions."""
+    """Submitting restart_async() for an already-restarting module returns None — prevents queue buildup of duplicate
+    restart submissions.
+    """
     g = Guardian(DivineBus())
     g.register(_spec("slow_worker"))
 
@@ -85,8 +77,7 @@ def test_restart_async_idempotent_returns_none_when_in_flight():
 
 
 def test_restart_async_clears_in_flight_on_exception():
-    """If restart() raises, the in-flight set must still be cleared so
-    subsequent restart_async() calls work."""
+    """If restart() raises, the in-flight set must still be cleared so subsequent restart_async() calls work."""
     g = Guardian(DivineBus())
     g.register(_spec("crashy"))
 
@@ -113,8 +104,7 @@ def test_restart_async_clears_in_flight_on_exception():
 
 
 def test_concurrent_restart_async_for_different_modules():
-    """4 different modules can restart concurrently via the executor
-    (max_workers=4). Each runs in its own thread."""
+    """4 different modules can restart concurrently via the executor (max_workers=4). Each runs in its own thread."""
     g = Guardian(DivineBus())
     for n in ["a", "b", "c", "d"]:
         g.register(_spec(n))
@@ -153,11 +143,11 @@ def test_concurrent_restart_async_for_different_modules():
 
 
 def test_monitor_tick_does_not_call_restart_synchronously():
-    """Inspect monitor_tick source — it must NOT call self.restart()
-    synchronously (which would block the tick on SAVE_NOW), but instead emit a
-    restart REQUEST asynchronously. Post Phase-11 split (§11.I.1) monitor_tick
-    lives on Supervisor and publishes MODULE_RESTART_REQUEST via
-    `publish_module_restart_request` rather than calling restart() inline."""
+    """Inspect monitor_tick source — it must NOT call self.restart() synchronously (which would block the tick on
+    SAVE_NOW), but instead emit a restart REQUEST asynchronously. Post Phase-11 split monitor_tick lives on
+    Supervisor and publishes MODULE_RESTART_REQUEST via `publish_module_restart_request` rather than calling
+    restart() inline.
+    """
     import inspect
     from titan_hcl.supervisor import Supervisor
 
@@ -176,8 +166,9 @@ def test_monitor_tick_does_not_call_restart_synchronously():
 
 
 def test_bus_peer_died_handler_uses_restart_async():
-    """The BUS_PEER_DIED handler in _process_guardian_messages must also
-    use restart_async (it runs inside monitor_tick → same starvation risk)."""
+    """The BUS_PEER_DIED handler in _process_guardian_messages must also use restart_async (it runs inside
+    monitor_tick → same starvation risk).
+    """
     import inspect
     from titan_hcl import guardian_hcl as g_mod
 
@@ -190,8 +181,7 @@ def test_bus_peer_died_handler_uses_restart_async():
 
 
 def test_stop_all_shuts_down_restart_executor():
-    """stop_all() must shut down the restart executor so threads don't
-    leak across kernel restarts."""
+    """stop_all() must shut down the restart executor so threads don't leak across kernel restarts."""
     g = Guardian(DivineBus())
     g.register(_spec("x"))
     g.restart = MagicMock(return_value=True)

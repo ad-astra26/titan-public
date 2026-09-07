@@ -1,26 +1,4 @@
-"""
-titan_hcl/logic/arc/goal_detector.py — ARC goal-signal inference.
-
-Per rFP_arc_training_fix.md (2026-04-13): ARC-AGI-3 SDK does not expose a goal
-grid — discovering it IS the challenge. This module provides three goal-signal
-strategies:
-
-  G1 EMPIRICAL CAPTURE (all games)
-    On state=WIN, snapshot final grid as goal template per game. After first win,
-    subsequent episodes use similarity-to-goal as a dense reward gradient.
-
-  G2 ls20 CHARACTER-TARGET HEURISTIC (ls20-first MVP)
-    ls20 is navigation (21-step L1 baseline):
-      character = cell whose position changes step-to-step with identity preserved
-      target    = static distinctive (rare-color) cell
-    Reward = change in manhattan(character, target)
-
-  G3/G4 (ft09, vc33) — deferred post-MVP; G1 empirical capture unblocks them
-    once a first win on each game occurs.
-
-Design: pure numpy, no torch/heavy deps. Persists to data/arc_agi_3/goal_grids.json
-for cross-episode + cross-session continuity. Fails soft on all persistence errors.
-"""
+"""titan_hcl/logic/arc/goal_detector.py — ARC goal-signal inference."""
 from __future__ import annotations
 
 import json
@@ -38,11 +16,7 @@ logger = logging.getLogger(__name__)
 # rebuilt from ARC game replay on boot — detecting goals from scratch each
 # run is safer than trusting stale goal inferences across sessions.
 class GoalDetector:
-    """Per-game goal-signal state + detection helpers.
-
-    Thread-safety note: accessed from single-threaded ArcSession.play_game loop.
-    Not designed for concurrent per-game updates.
-    """
+    """Per-game goal-signal state + detection helpers."""
 
     def __init__(self, persist_dir: str = "data/arc_agi_3"):
         self._persist_dir = persist_dir
@@ -94,7 +68,6 @@ class GoalDetector:
         except Exception as e:
             logger.warning("[GoalDetector] Save failed: %s", e)
 
-    # ── G1 empirical capture ──────────────────────────────────────────
 
     def get_goal(self, game_id: str) -> Optional[np.ndarray]:
         return self._goals.get(game_id)
@@ -106,13 +79,7 @@ class GoalDetector:
         self, game_id: str, final_state: str, final_grid: np.ndarray,
         source_titan_id: Optional[str] = None,
     ) -> None:
-        """Called by ArcSession at episode end. Captures goal on WIN only.
-
-        If `source_titan_id` is provided (meaning: this Titan just won), the
-        new goal is also broadcast to kin Titans via HTTP (rFP Step C). If
-        None (e.g. called from kin-ingest path), skip broadcast to avoid
-        ping-pong loops.
-        """
+        """Called by ArcSession at episode end. Captures goal on WIN only."""
         if final_state != "WIN":
             return
         if final_grid is None or final_grid.size == 0:
@@ -130,7 +97,7 @@ class GoalDetector:
             "[GoalDetector] Captured goal for %s (shape=%s, %d non-zero cells)",
             game_id, grid.shape, int((grid != 0).sum()),
         )
-        # rFP Step C: broadcast to kin. Best-effort; failure never blocks local path.
+        # Step C: broadcast to kin. Best-effort; failure never blocks local path.
         if source_titan_id:
             try:
                 from titan_hcl.logic.arc.kin_broadcast import broadcast_goal
@@ -146,9 +113,9 @@ class GoalDetector:
         self, game_id: str, grid: np.ndarray, source_titan_id: str,
         captured_at_utc: Optional[str] = None,
     ) -> bool:
-        """Receive goal broadcast from kin Titan. Writes locally without
-        triggering another broadcast (ping-pong guard). Returns True if
-        ingested, False if rejected (e.g. self-broadcast)."""
+        """Receive goal broadcast from kin Titan. Writes locally without triggering another broadcast (ping-pong guard).
+        Returns True if ingested, False if rejected (e.g. self-broadcast).
+        """
         if grid is None or grid.size == 0:
             return False
         grid_arr = np.asarray(grid, dtype=np.int8)
@@ -172,8 +139,7 @@ class GoalDetector:
 
     @staticmethod
     def similarity(a: np.ndarray, b: np.ndarray) -> float:
-        """Fraction of cells matching between two grids of the same shape.
-        Returns 0.0 on shape mismatch (defensive)."""
+        """Fraction of cells matching between two grids of the same shape. Returns 0.0 on shape mismatch (defensive)."""
         a = np.asarray(a, dtype=np.int8)
         b = np.asarray(b, dtype=np.int8)
         if a.shape != b.shape or a.size == 0:
@@ -183,24 +149,20 @@ class GoalDetector:
     def goal_distance_delta(
         self, prev_grid: np.ndarray, new_grid: np.ndarray, goal_grid: np.ndarray,
     ) -> float:
-        """Return similarity_new - similarity_prev.
-        Positive = moved closer to goal; negative = moved away; 0 = no change."""
+        """Return similarity_new - similarity_prev. Positive = moved closer to goal; negative = moved away; 0 = no
+        change.
+        """
         sim_prev = self.similarity(prev_grid, goal_grid)
         sim_new = self.similarity(new_grid, goal_grid)
         return sim_new - sim_prev
 
-    # ── G2 ls20 character-target heuristics ──────────────────────────
+    # ── ls20 character-target heuristics ──────────────────────────
 
     @staticmethod
     def detect_character(
         prev_grid: np.ndarray, curr_grid: np.ndarray,
     ) -> Optional[tuple[int, int]]:
-        """Detect character position by finding cell that changed between frames.
-
-        Simple heuristic: returns the position of the FIRST non-background cell
-        in curr_grid that differs from prev_grid. For ls20-style 1-cell character,
-        this cleanly identifies the new position. Returns None if no change.
-        """
+        """Detect character position by finding cell that changed between frames."""
         prev = np.asarray(prev_grid, dtype=np.int8)
         curr = np.asarray(curr_grid, dtype=np.int8)
         if prev.shape != curr.shape:
@@ -219,12 +181,7 @@ class GoalDetector:
     def detect_target(
         grid: np.ndarray, background: int = 0,
     ) -> Optional[tuple[int, int]]:
-        """Detect target as the rarest non-background cell.
-
-        For ls20: target is typically a single distinctive-colored cell that
-        remains static across frames. Rarity heuristic picks it out from the
-        common-colored terrain.
-        """
+        """Detect target as the rarest non-background cell."""
         grid = np.asarray(grid, dtype=np.int8)
         if grid.size == 0:
             return None
@@ -250,17 +207,7 @@ class GoalDetector:
         character_color: int, target: tuple[int, int],
         normalize_by_grid: bool = False,
     ) -> float:
-        """Manhattan-distance reward for ls20-style navigation.
-
-        Returns: prev_distance - new_distance (positive = character moved toward target).
-        If character color not found in either grid, returns 0 (signal absent).
-
-        `normalize_by_grid` (iter-3, 2026-04-20, default False): dividing by
-        (width+height) shrank the signal to ~0.017/step on 30×30 grids, which
-        novelty reward (~0.15-0.41/step) dominated ~40×. Unnormalized returns
-        ~1.0/step per cell of progress — cleanly larger than iter-3 novelty
-        cap (0.05). Pass True to restore iter-2 normalization for A/B testing.
-        """
+        """Manhattan-distance reward for ls20-style navigation."""
         prev = np.asarray(prev_grid, dtype=np.int8)
         curr = np.asarray(curr_grid, dtype=np.int8)
         if prev.shape != curr.shape:

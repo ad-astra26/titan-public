@@ -1,11 +1,4 @@
-"""Unit tests for the single-writer-thread persistence discipline (Option C).
-
-Covers the SynthesisWriter / InlineWriter / guard_conn / @on_writer primitives
-that close the synthesis crash-loop (AUDIT_synthesis_engine_crashloop_
-concurrency_20260602.md): all DuckDB/Kuzu/FAISS handle ops serialize on one
-writer thread, so concurrent .execute() (the SIGSEGV cause) is impossible by
-construction, and the guard makes a forgotten submit() fail loudly.
-"""
+"""Unit tests for the single-writer-thread persistence discipline (Option C)."""
 import threading
 import time
 
@@ -121,8 +114,9 @@ def test_resolve_writer_defaults_to_inline():
 
 
 def test_on_writer_decorator_routes_and_is_reentrant(writer):
-    """A @on_writer method runs on the writer thread; a decorated method
-    calling another decorated method runs inline (no deadlock)."""
+    """A @on_writer method runs on the writer thread; a decorated method calling another decorated method runs inline
+    (no deadlock).
+    """
     class Store:
         def __init__(self, w):
             self._writer = w
@@ -146,8 +140,9 @@ def test_on_writer_decorator_routes_and_is_reentrant(writer):
 
 
 def test_on_writer_prefers_db_writer_attr(writer):
-    """When a store already uses self._writer for something else, the decorator
-    falls back to self._db_writer (HypothesisForkStore / EngramStore case)."""
+    """When a store already uses self._writer for something else, the decorator falls back to self._db_writer
+    (HypothesisForkStore / EngramStore case).
+    """
     class Store:
         def __init__(self, w):
             self._writer = object()       # NOT a writer (e.g. OuterMemoryWriter)

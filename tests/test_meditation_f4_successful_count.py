@@ -1,14 +1,4 @@
-"""Falsifier for D2 fix (1) — F4_BACKUP_LAG must compare LIKE-FOR-LIKE.
-
-Root (traced): meditation `count` increments on EVERY completed cycle incl.
-success=False (publisher.record_completion), while backup `meditation_count`
-counts only successful meditations (backup.py skips success=False). Comparing
-them in F4 is apples-to-oranges → constant false 5411-lag noise.
-
-Fix: publisher tracks `successful_count` (increment only on success); F4 compares
-THAT vs backup (fallback to `count` when the field is absent → old states + old
-tests unchanged).
-"""
+"""Falsifier for fix (1) — F4_BACKUP_LAG must compare LIKE-FOR-LIKE."""
 from __future__ import annotations
 
 import time
@@ -52,8 +42,7 @@ def _tracker(*, count, successful_count=None, last_ts=None):
 
 
 def test_f4_no_false_lag_when_successful_count_matches_backup():
-    """The 2026-07-24 incident condition: count=6163 (all cycles) but
-    successful_count=752 == backup=752 → NO F4 (old code fired lag=5411)."""
+    """"""
     wd = MeditationWatchdog("T1")
     now = time.time()
     tracker = _tracker(count=6163, successful_count=752, last_ts=now - 60)
@@ -74,8 +63,9 @@ def test_f4_still_fires_on_real_backup_lag():
 
 
 def test_f4_falls_back_to_count_when_successful_count_absent():
-    """Backward-compat: a tracker without successful_count uses `count`
-    (old states + existing F4 tests keep working)."""
+    """Backward-compat: a tracker without successful_count uses `count` (old states + existing F4 tests keep
+    working).
+    """
     wd = MeditationWatchdog("T1")
     now = time.time()
     tracker = _tracker(count=10, last_ts=now - 60)  # no successful_count

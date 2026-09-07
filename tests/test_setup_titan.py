@@ -1,10 +1,4 @@
-"""Tests for the setup_titan install wizard (W1).
-
-Pure-logic coverage — no live network, no systemd, no real config files
-(config.toml carries live secrets; every fixture here is synthetic). Run:
-
-    python -m pytest tests/test_setup_titan.py -v -p no:anchorpy
-"""
+"""Tests for the setup_titan install wizard."""
 from __future__ import annotations
 
 import sys
@@ -13,10 +7,6 @@ from pathlib import Path
 
 import pytest
 
-# The wizard is invoked as `python -m scripts.setup_titan`; put scripts/ on path.
-# Append (not insert-at-0): scripts/ contains a titan_hcl.py that would
-# otherwise shadow the real titan_hcl *package* (conftest's autouse fixture
-# imports titan_hcl.persistence), breaking this suite when run in isolation.
 _REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(_REPO / "scripts"))
 
@@ -227,7 +217,7 @@ def test_run_inference_phase_headless_missing_key_fails(tmp_path: Path):
     assert res[0].severity == "fail" and "needs a key" in res[0].detail
 
 
-# ── --simulate install wiring (mainnet-readiness rehearsal, #34/G7) ───────────
+# ── --simulate install wiring (mainnet-readiness rehearsal, #34) ───────────
 
 def test_genesis_phase_simulate_builds_ceremony_simulate_cmd(tmp_path: Path, monkeypatch):
     (tmp_path / "scripts").mkdir()
@@ -341,7 +331,7 @@ def test_materialize_bootable_identity_from_authority(tmp_path: Path):
     assert res[0].severity == "ok"
     kp = genesis_runner.keypair_path(tmp_path)
     assert kp.exists() and json.loads(kp.read_text()) == key_arr   # 64-int array
-    assert oct(kp.stat().st_mode)[-3:] == "600"          # 0600 like T2/T3
+    assert oct(kp.stat().st_mode)[-3:] == "600"
     assert not (tmp_path / "authority.json").exists()     # stray root copy wiped
     ident = json.loads(genesis_runner.identity_path(tmp_path).read_text())
     # DEFAULT_TITAN_ID = "titan" (fresh-install default; fleet sets TITAN_ID explicitly)
@@ -353,7 +343,7 @@ def test_materialize_fails_without_keypair(tmp_path: Path):
     assert res[0].severity == "fail" and "no plaintext keypair" in res[0].detail
 
 
-# ── setup_titan restore — the W1.5 resurrection wrapper ──────────────────────
+# ── setup_titan restore — the resurrection wrapper ──────────────────────
 
 
 def test_restore_subcommand_parses():
@@ -378,8 +368,7 @@ def test_run_restore_aborts_on_empty_shard(tmp_path, monkeypatch):
 
 
 def test_run_restore_threads_through_to_resurrection_phases(tmp_path, monkeypatch):
-    """The wrapper must call phase_1 → phase_2_3 → phase_4 with the resolved
-    identity, never logging the shard."""
+    """The wrapper must call phase_1 → phase_2_3 → phase_4 with the resolved identity, never logging the shard."""
     calls = []
 
     class _FakeResurrection:
@@ -439,10 +428,6 @@ def test_resolve_titan_id_falls_back_to_T1(tmp_path: Path):
     assert systemd_runner.resolve_install_titan_id(tmp_path) == "T7"
 
 
-# ── Observatory retirement guard (2026-05-30) ────────────────────────────────
-# The heavy Observatory no longer ships to users — TC² (titan-console) is the sole
-# front-end installed by setup_titan. The phase module must be gone, and no install
-# surface (comms phase / TUI) may set the legacy observatory_enabled flag.
 
 
 def test_observatory_phase_module_is_retired():
@@ -487,7 +472,7 @@ def test_mode_specs_consistent():
     assert spec_for(Mode.DEVNET).needs_anchor is True
 
 
-# ── W1.b.2 — Prompter seam (shared by CLI stdin + Textual TUI) ──────────────
+# ──.2 — Prompter seam (shared by CLI stdin + Textual TUI) ──────────────
 
 from setup_titan import comms, prompts  # noqa: E402
 from setup_titan.prompts import Prompter, ScriptedPrompter, StdinPrompter  # noqa: E402
@@ -581,7 +566,7 @@ def test_comms_phase_via_scripted_full_optins(monkeypatch):
     assert ("twitter_social", "webshare_static_url", _WEBSHARE) in rec
 
 
-# ── backup-config phase (W1.5 / §24.4.B — D-SPEC-147) ────────────────────
+# ── backup-config phase ────────────────────
 from setup_titan.backup_config import run_backup_config_phase  # noqa: E402
 
 
@@ -629,7 +614,7 @@ def test_backup_config_skipped_off_mainnet(tmp_path):
     assert "encryption_enabled = false" in (root / "titan_hcl" / "config.toml").read_text()
 
 
-# ── D1 — setup_titan --resurrect (sovereign on-chain recovery) ───────────
+# ── — setup_titan --resurrect (sovereign on-chain recovery) ───────────
 from setup_titan.resurrect import run_resurrect_phase  # noqa: E402
 
 
@@ -692,9 +677,10 @@ def test_resurrect_best_effort_threads_to_engine(tmp_path, monkeypatch):
 
 
 def test_resurrect_prompted_rpc_threads_to_both_chain_and_das(tmp_path, monkeypatch):
-    """#32 — when no --rpc-url is passed, the phase PROMPTS; one supplied endpoint
-    drives BOTH the chain walk (--rpc-url) and GenesisNFT identity discovery
-    (--das-rpc-url), so a fresh-box resurrection actually uses the user's DAS RPC."""
+    """#32 — when no --rpc-url is passed, the phase PROMPTS; one supplied endpoint drives BOTH the chain walk (--rpc-
+    url) and GenesisNFT identity discovery (--das-rpc-url), so a fresh-box resurrection actually uses the user's
+    DAS RPC.
+    """
     venv_python = _fake_resurrect_tree(tmp_path)
     (tmp_path / "titan_hcl" / "config.toml").write_text("[api]\n")
     cap = {}
@@ -710,9 +696,9 @@ def test_resurrect_prompted_rpc_threads_to_both_chain_and_das(tmp_path, monkeypa
 
 
 def test_resurrect_no_tty_falls_back_to_default_rpc(tmp_path, monkeypatch):
-    """#32 — a non-interactive context (input() raises OSError under captured stdin)
-    must NOT abort: the optional RPC silently falls back to the engine default
-    (neither --rpc-url nor --das-rpc-url appears on the cmd)."""
+    """#32 — a non-interactive context (input() raises OSError under captured stdin) must NOT abort: the optional RPC
+    silently falls back to the engine default (neither --rpc-url nor --das-rpc-url appears on the cmd).
+    """
     venv_python = _fake_resurrect_tree(tmp_path)
     (tmp_path / "titan_hcl" / "config.toml").write_text("[api]\n")
     cap = {}
@@ -765,9 +751,10 @@ def test_install_accepts_no_tui_flag():
 
 
 def test_preflight_checks_xdelta3_dependency(tmp_path):
-    """#35 — the installer surfaces the xdelta3 system dependency up front (it
-    powers incremental backup diffs + sovereign restore; applying an incremental
-    on resurrection hard-fails without it). Warn-severity: the Titan still boots."""
+    """#35 — the installer surfaces the xdelta3 system dependency up front (it powers incremental backup diffs +
+    sovereign restore; applying an incremental on resurrection hard-fails without it). Warn-severity: the Titan
+    still boots.
+    """
     results = preflight_mod.run_preflight(tmp_path, mode=None)
     xd = [r for r in results if r.name == "xdelta3"]
     assert len(xd) == 1, [r.name for r in results]
@@ -776,18 +763,13 @@ def test_preflight_checks_xdelta3_dependency(tmp_path):
         assert "xdelta3" in (xd[0].remediation or "")
 
 
-# ── W1.b.2 — Textual wizard headless pilot (collect-then-execute front-end) ──
+# ──.2 — Textual wizard headless pilot (collect-then-execute front-end) ──
 
 import asyncio  # noqa: E402
 
 
 def _drive_wizard(mode_id: str, fills: dict):
-    """Mount the wizard headless, select a mode, fill inputs, press Begin.
-
-    Returns the App.return_value: (mode, answers, state_seed) or None if the
-    submit was blocked by validation. Robust to whether a local Ollama is up
-    (inf_key is filled with a valid hosted-key shape but ignored when hidden).
-    """
+    """Mount the wizard headless, select a mode, fill inputs, press Begin."""
     from textual.widgets import Input, RadioButton, Button
     from setup_titan.tui import InstallWizard
 
@@ -837,7 +819,7 @@ def test_wizard_devnet_blocks_without_wallet():
     assert res is None
 
 
-# ── console phase (W8 — TC² install) ────────────────────────────────────────
+# ── console phase (TC² install) ────────────────────────────────────────
 
 
 def test_console_render_unit_fills_all_placeholders(tmp_path: Path):
@@ -854,7 +836,7 @@ def test_console_render_unit_fills_all_placeholders(tmp_path: Path):
 def test_console_default_bind_is_all_interfaces():
     # Out-of-the-box reachability: a fresh install must bind 0.0.0.0 so the Maker
     # can open TC² over the network AND pair the mobile app (security floor held by
-    # AD-5 device-sig + AG-TLS pinned TLS, not the bind). Regression guard.
+    # AD-5 device-sig + pinned TLS, not the bind). Regression guard.
     import inspect
     sig = inspect.signature(console_phase.run_console_phase)
     assert sig.parameters["bind_host"].default == "0.0.0.0"

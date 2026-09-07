@@ -1,13 +1,4 @@
-"""The synthesis writer queue must be OBSERVABLE.
-
-BUG-SYNTHESIS-WRITER-QUEUE-STARVATION-20260822: the queue is unbounded and
-had no depth metric, so a backlog was invisible until it surfaced as ~1.8 GB
-of RSS. Worse, `Future.result(timeout=)` raises a bare `TimeoutError` whose
-`str()` is EMPTY — so every one of these logged as `TimeoutError (no message)`
-and carried none of the state that would have explained it.
-
-These tests pin the observable, not one call site.
-"""
+"""The synthesis writer queue must be OBSERVABLE."""
 import functools
 import threading
 
@@ -42,8 +33,7 @@ def test_depth_is_observable_while_ops_are_queued(writer):
 
 
 def test_timeout_message_carries_queue_state(writer):
-    """The anti-'(no message)' guard: this exact blankness is what hid the
-    root cause for weeks."""
+    """The anti-'(no message)' guard: this exact blankness is what hid the root cause for weeks."""
     release, entered = threading.Event(), threading.Event()
     _block(writer, release, entered)
     with pytest.raises(WriterQueueTimeout) as ei:
@@ -56,8 +46,9 @@ def test_timeout_message_carries_queue_state(writer):
 
 
 def test_abandoned_op_still_runs_and_is_counted(writer):
-    """Defect #2, made empirical: a timed-out submit_sync does NOT cancel its
-    op. The caller believes it failed; the work still lands."""
+    """Defect #2, made empirical: a timed-out submit_sync does NOT cancel its op. The caller believes it failed; the
+    work still lands.
+    """
     release, entered = threading.Event(), threading.Event()
     _block(writer, release, entered)
     ran = threading.Event()
@@ -73,8 +64,9 @@ def test_abandoned_op_still_runs_and_is_counted(writer):
 
 
 def test_op_raising_timeouterror_is_not_reported_as_queue_starvation(writer):
-    """An op whose OWN body raises TimeoutError must propagate unchanged —
-    reporting it as a backlog would invent a queue depth that never existed."""
+    """An op whose OWN body raises TimeoutError must propagate unchanged — reporting it as a backlog would invent a
+    queue depth that never existed.
+    """
     def boom():
         raise TimeoutError("upstream call timed out")
     with pytest.raises(TimeoutError) as ei:
@@ -99,13 +91,7 @@ def test_peak_depth_survives_the_drain(writer):
 
 
 def test_on_writer_decorator_surfaces_the_queue_state(writer, monkeypatch):
-    """The production path from the 2026-08-22 traceback is the @on_writer
-    wrapper (writer.py:256) -> submit_sync -> Future.result, NOT a direct
-    submit_sync call. Exercise the decorator itself.
-
-    The decorator takes no timeout argument (it uses DEFAULT_SYNC_TIMEOUT_S =
-    30s), so the default is shortened here rather than waiting 30s.
-    """
+    """Exercise the decorator itself."""
     monkeypatch.setattr(
         SynthesisWriter, "submit_sync",
         functools.partialmethod(SynthesisWriter.submit_sync, timeout=0.2))
@@ -130,9 +116,7 @@ def test_on_writer_decorator_surfaces_the_queue_state(writer, monkeypatch):
 
 
 def test_inline_writer_has_stats_parity(writer):
-    """Parity is measured against the REAL writer, not a hardcoded key list —
-    otherwise adding an observable to SynthesisWriter silently breaks the
-    contract InlineWriter is supposed to honour."""
+    """"""
     inline, real = InlineWriter().stats(), writer.stats()
     assert set(inline) == set(real), (
         f"InlineWriter.stats() drifted from SynthesisWriter.stats(): "
@@ -148,13 +132,9 @@ def test_inline_writer_has_stats_parity(writer):
 
 
 def test_inline_writer_has_submit_batch_parity(writer):
-    """`resolve_writer()` hands back an InlineWriter whenever no threaded
-    writer is injected, so a missing method here does NOT fail loudly — the
-    caller's `except` swallows it and the batch writes nothing.
-
-    That is how test_recompute_uses_combiner_when_active started returning 0.5
-    instead of 0.982: a silent no-write presenting as a wrong value rather than
-    a missing method. Parity is a correctness property, not tidiness."""
+    """`resolve_writer()` hands back an InlineWriter whenever no threaded writer is injected, so a missing method
+    here does NOT fail loudly — the caller's `except` swallows it and the batch writes nothing.
+    """
     from titan_hcl.synthesis.writer import WRITE
     inline = InlineWriter()
     seen = []
@@ -171,22 +151,7 @@ def test_inline_writer_has_submit_batch_parity(writer):
 
 
 def test_InlineWriter_implements_the_WHOLE_SynthesisWriter_interface():
-    """Close the CLASS, not the instance.
-
-    InlineWriter drifted from SynthesisWriter TWICE on 2026-08-23:
-      1. `stats()` gained four keys and InlineWriter did not — caught, because
-         a parity test compared stats KEYS.
-      2. `submit_batch` was added and InlineWriter did not get it — NOT caught,
-         because nothing compared the METHOD SURFACE.
-
-    (2) is the dangerous shape: `resolve_writer()` hands back an InlineWriter
-    whenever no threaded writer is injected, so the missing method did not
-    raise loudly — the caller's `except` swallowed it and the batch wrote
-    NOTHING, surfacing as a wrong VALUE (0.5 instead of 0.982) rather than a
-    missing method.
-
-    This asserts the whole public surface and its parameter names, so the next
-    method added to SynthesisWriter cannot silently skip the fallback."""
+    """Close the CLASS, not the instance."""
     import inspect
 
     public = {n for n, _ in inspect.getmembers(
@@ -205,8 +170,5 @@ def test_InlineWriter_implements_the_WHOLE_SynthesisWriter_interface():
         rp = [p for p in real.parameters if p != "self"]
         fp = [p for p in fake.parameters if p != "self"]
         assert rp == fp, (
-            f"InlineWriter.{name}{fake} does not match "
-            f"SynthesisWriter.{name}{real} — a caller passing a keyword the "
-            f"fallback lacks fails with a TypeError that reads like a product "
-            f"bug (that is exactly how the stale _InlineWriter test double "
-            f"presented on 2026-08-23)")
+            f"InlineWriter.{name}{fake} does not match SynthesisWriter.{name}{real} — a caller passing a keyword the fallback lacks "
+            f"fails with a TypeError that reads like a product bug")

@@ -1,21 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.4 (S5) — kernel_rpc wire protocol.
-
-Covers:
-  - Length-prefixed msgpack frame roundtrip (small, max, malformed)
-  - HMAC challenge-response auth (correct passes, wrong rejected)
-  - Server resolves dotted method paths via getattr chain
-  - EXPOSED_METHODS enforcement (non-exposed paths return MethodNotExposed)
-  - Exception forwarding (server raises, client gets RuntimeError with msg)
-  - Per-call latency (<2ms target)
-  - Socket file permissions (chmod 0600)
-  - Authkey file permissions (chmod 0600)
-  - Transparent proxy chains attribute access correctly
-
-Reference:
-  - titan-docs/PLAN_microkernel_phase_a_s5.md §5.0
-  - titan_hcl/core/kernel_rpc.py
-"""
+"""Tests for Microkernel (S5) — kernel_rpc wire protocol."""
 from __future__ import annotations
 
 import os

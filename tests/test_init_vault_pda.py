@@ -1,14 +1,4 @@
-"""
-Tests for scripts/init_vault_pda.py — idempotent vault PDA initializer.
-
-Mocks the Solana RPC client + the keypair load so we can exercise:
-  * Idempotency (PDA already exists → exit 0, no TX)
-  * Mainnet guard (refuses without explicit override flag)
-  * Dry-run + missing --confirm (no TX submitted)
-  * Bad keypair file (clean error, exit 1)
-  * Successful init path (TX submitted + confirmed + verified)
-  * Failed confirmation (timeout / on-chain error → exit 1)
-"""
+"""Tests for scripts/init_vault_pda.py — idempotent vault PDA initializer."""
 from __future__ import annotations
 
 import json

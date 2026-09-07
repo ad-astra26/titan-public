@@ -1,32 +1,4 @@
-//! focus_input — read the §G12 FOCUS cascade nudge slot.
-//!
-//! Per SPEC §G5.2 item 2 + §G12 (D-SPEC-112) + PLAN §1.4: FOCUS enters every
-//! trinity-part daemon via a read-only SHM sidecar `focus_input.bin`, written
-//! by the Python L2 `FocusPIDPublisher` (single-writer per G21). The slot is
-//! a **fixed-layout** float32 LE payload — daemons need only their layer's
-//! slice + the `stale_focus_multiplier` (the §G12 SPIRIT→Lower-Spirit→Mind→Body
-//! cascade amplifier when `unified_spirit` reports the layer is STALE).
-//!
-//! Each daemon reads its own slice, scales by `stale_focus_multiplier`, and
-//! composes the result into the per-tick `enrichment_force` it passes to the
-//! §G5.2 [`crate::homeostasis::stateful_update`] kernel — so FOCUS lands as a
-//! SEPARATE full-weight additive term per the §G5.2 equation, NOT folded into
-//! drive (preserving G5.2-enrichment-separate semantics).
-//!
-//! ## Byte layout (528 bytes, all `f32` little-endian)
-//!
-//! | Offset | Size | Field |
-//! |--------|------|-------|
-//! | 0      | 4    | `ts` (Python `time.time()`) |
-//! | 4      | 4    | `stale_focus_multiplier` ≥ 1.0 |
-//! | 8      | 20   | `inner_body` 5×f32   |
-//! | 28     | 60   | `inner_mind` 15×f32  |
-//! | 88     | 180  | `inner_spirit` 45×f32 |
-//! | 268    | 20   | `outer_body` 5×f32   |
-//! | 288    | 60   | `outer_mind` 15×f32  |
-//! | 348    | 180  | `outer_spirit` 45×f32 |
-//!
-//! G21/INV-4 preserved: daemons NEVER write this slot — they only read.
+//! focus_input — read the FOCUS cascade nudge slot.
 
 use std::path::Path;
 
@@ -96,17 +68,16 @@ impl FocusPart {
 /// One layer's FOCUS nudge read out of `focus_input.bin`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FocusNudge<const N: usize> {
-    /// The `stale_focus_multiplier` (≥ 1.0). When `unified_spirit` reports the
-    /// matching layer is STALE, this multiplies the nudge amplifying the
-    /// SPIRIT→Lower-Spirit→Mind→Body cascade per §G12.
+    /// The `stale_focus_multiplier` (≥ 1.0). When `unified_spirit` reports the matching layer is STALE, this
+    /// multiplies the nudge amplifying the SPIRIT→Lower-Spirit→Mind→Body cascade
     pub stale_focus_multiplier: f32,
     /// Per-dim signed nudge (positive = push up, negative = push down).
     pub nudge: [f32; N],
 }
 
 impl<const N: usize> FocusNudge<N> {
-    /// Neutral nudge — baseline multiplier `1.0` (no cascade amplification),
-    /// zeros for every dim. Returned by [`read_nudge`] on absent / short-read.
+    /// Neutral nudge — baseline multiplier `1.0` (no cascade amplification), zeros for every dim. Returned by
+    /// [`read_nudge`] on absent / short-read.
     pub const fn neutral() -> Self {
         Self {
             stale_focus_multiplier: 1.0,
@@ -115,16 +86,14 @@ impl<const N: usize> FocusNudge<N> {
     }
 }
 
-/// Open `focus_input.bin` under `shm_dir/` if present. Returns `None` when
-/// the slot is absent (Python publisher hadn't written it yet at boot —
-/// retry at tick cadence).
+/// Open `focus_input.bin` under `shm_dir/` if present. Returns `None` when the slot is absent (Python publisher
+/// hadn't written it yet at boot — retry at tick cadence).
 pub fn open_if_present(shm_dir: &Path) -> Option<Slot> {
     Slot::open(shm_dir.join(FOCUS_INPUT_SIDECAR)).ok()
 }
 
-/// Read this daemon's [`FocusNudge`] from `focus_input.bin`. Returns a
-/// neutral nudge (multiplier `1.0`, zeros) on absent / short / errored
-/// read — substrate continues per §11.B.
+/// Read this daemon's [`FocusNudge`] from `focus_input.bin`. Returns a neutral nudge (multiplier `1.0`, zeros) on
+/// absent / short / errored read — substrate continues
 pub fn read_nudge<const N: usize>(slot: Option<&Slot>, part: FocusPart) -> FocusNudge<N> {
     debug_assert_eq!(part.dims(), N, "FocusPart dims mismatch");
     let neutral = FocusNudge::<N>::neutral();
@@ -175,12 +144,8 @@ pub fn read_nudge<const N: usize>(slot: Option<&Slot>, part: FocusPart) -> Focus
     }
 }
 
-/// Compose the cascade-amplified FOCUS nudge into an existing
-/// `enrichment_force` vector in place — element-wise add of
-/// `nudge[i] * stale_focus_multiplier`. The daemon calls this AFTER
-/// computing its filter_down/ground_up enrichment delta so the §G5.2
-/// kernel sees one unified `enrichment_force` term (still SEPARATE from
-/// drive per G5.2-enrichment-separate).
+/// The daemon calls this AFTER computing its filter_down/ground_up enrichment delta so the kernel sees one
+/// unified `enrichment_force` term (still SEPARATE from drive.2-enrichment-separate).
 pub fn compose_into<const N: usize>(enrichment: &mut [f32; N], focus: &FocusNudge<N>) {
     for i in 0..N {
         enrichment[i] += focus.nudge[i] * focus.stale_focus_multiplier;

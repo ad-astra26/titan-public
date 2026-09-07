@@ -1,17 +1,4 @@
-"""W1.5 resurrection unit tests — the offline-testable pieces (steps 1-2 of
-PLAN_w1_5_resurrection.md).
-
-Covers:
-  - backup_restore.build_arc_to_target — the production inverse-map that
-    restores reconstructed component files back into a live install tree.
-  - genesis_runner.write_bootable_identity — the shared kernel-boot identity
-    writer (also exercised end-to-end through a real SSS 2-of-3 round-trip,
-    proving a fresh-box resurrection reconstructs the SAME pubkey).
-
-No network, no Solana, no Arweave. The Arweave manifest-chain walk itself is
-covered by test_backup_restore.py; resurrection delegates to that engine, so
-here we only test the two new restore-into-live-tree primitives.
-"""
+"""resurrection unit tests — the offline-testable pieces (steps 1-2)."""
 
 from __future__ import annotations
 
@@ -47,8 +34,9 @@ def test_arc_to_target_personality_exact_file(tmp_path):
 
 
 def test_arc_to_target_personality_renamed_dir_arc(tmp_path):
-    """The arc 'neural_ns' maps to data/neural_nervous_system/ — proving the
-    map inverts the real tuples, NOT a naive 'data/' + arc heuristic."""
+    """The arc 'neural_ns' maps to data/neural_nervous_system/ — proving the map inverts the real tuples, NOT a naive
+    'data/' + arc heuristic.
+    """
     arc = build_arc_to_target(str(tmp_path))
     # Bare-dir exact match returns src verbatim (with its trailing slash) —
     # mirrors RebirthBackup._archive_name_to_path. Not a production input
@@ -142,10 +130,10 @@ def test_write_bootable_identity_rejects_wrong_length(tmp_path):
 
 
 def test_resurrection_sss_2of3_reconstructs_bootable_identity(tmp_path):
-    """End-to-end of the identity half of resurrection: split a real keypair
-    3-of-which-2, then reconstruct from shards 1+3 (the fresh-box combo:
-    Maker shard + on-chain shard) and materialize a bootable identity that
-    loads back to the SAME pubkey."""
+    """End-to-end of the identity half of resurrection: split a real keypair 3-of-which-2, then reconstruct from
+    shards 1+3 (the fresh-box combo: Maker shard + on-chain shard) and materialize a bootable identity that loads
+    back to the SAME pubkey.
+    """
     from solders.keypair import Keypair
     key_bytes, pubkey = _new_keypair_bytes()
 
@@ -189,9 +177,9 @@ class _DictArweave:
 
 
 def test_resurrection_restore_lands_real_arc_names_in_live_tree(tmp_path):
-    """The novel restore-into-live-tree piece: restore_full + the production
-    build_arc_to_target must write each component file to its REAL on-disk
-    location under install_root (data/… and the root-level chronicle)."""
+    """The novel restore-into-live-tree piece: restore_full + the production build_arc_to_target must write each
+    component file to its REAL on-disk location under install_root (data/… and the root-level chronicle).
+    """
     import asyncio
     from titan_hcl.logic.backup_event_tarball import FileDiffSpec, pack_event_tarball
     from titan_hcl.logic.backup_restore import restore_full

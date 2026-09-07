@@ -1,8 +1,5 @@
-"""
-Tests for V5 Neural NervousSystem — NeuralReflexNet, ObservationSpace,
-NervousTransitionBuffer, and NeuralNervousSystem registry.
-
-Covers phases N1 + N2 + N3 of the V5 implementation plan.
+"""Tests for V5 Neural NervousSystem — NeuralReflexNet, ObservationSpace, NervousTransitionBuffer, and
+NeuralNervousSystem registry.
 """
 import json
 import math

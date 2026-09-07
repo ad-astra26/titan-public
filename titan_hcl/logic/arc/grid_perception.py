@@ -1,17 +1,4 @@
-"""
-titan_hcl/logic/arc/grid_perception.py — ARC-AGI-3 Grid Perception Engine.
-
-Encodes ARC-AGI-3 game frames (numpy int8 arrays, typically 64×64, values 0-12)
-into Titan-compatible Trinity tensor features using pure NumPy.
-
-No CNN needed — grids are small enough for direct mathematical feature extraction.
-Same philosophy as Titan's Vision Sense: pure math on raw data, no pretrained models.
-
-Grid → Trinity Mapping:
-  Inner Body (5D): Physical grid features (density, entropy, symmetry, edges, frequency)
-  Inner Mind (5D): Pattern features (repetition, objects, variance, delta, progress)
-  Inner Spirit (5D): Episode state (exploration, reward trend, stuck, confidence, progress)
-"""
+"""titan_hcl/logic/arc/grid_perception.py — ARC-AGI-3 Grid Perception Engine."""
 import math
 import logging
 from typing import Optional
@@ -22,12 +9,7 @@ logger = logging.getLogger(__name__)
 
 
 class GridPerception:
-    """
-    Encode ARC-AGI-3 grid frames into Titan Trinity tensor format.
-
-    All features are normalized to [0, 1] for direct tensor injection.
-    Maintains episode state for delta/progress tracking.
-    """
+    """Encode ARC-AGI-3 grid frames into Titan Trinity tensor format."""
 
     def __init__(self, max_steps: int = 200):
         self._max_steps = max_steps
@@ -43,21 +25,7 @@ class GridPerception:
                  available_actions: int = 0,
                  step: int = -1,
                  **kwargs) -> dict:
-        """
-        Convert a game frame to Titan Trinity tensor updates.
-
-        Args:
-            grid: numpy ndarray (64x64 int8, values 0-12) or 2D list of ints
-            reward: Reward from last action (0.0 if first frame)
-            available_actions: Number of available actions
-            step: Current step number (-1 = auto-increment)
-
-        Returns: {
-            "inner_body": [5 floats],
-            "inner_mind": [5 floats],
-            "inner_spirit": [5 floats],
-        }
-        """
+        """Convert a game frame to Titan Trinity tensor updates."""
         g = np.asarray(grid, dtype=np.float64)
         if step >= 0:
             self._step_count = step
@@ -116,15 +84,7 @@ class GridPerception:
     # ── Inner Body (5D): Physical Grid Features ────────────────────
 
     def _extract_body(self, grid: np.ndarray) -> list[float]:
-        """
-        Physical grid properties — what the grid LOOKS like.
-
-        [0] density:       fraction of non-zero cells
-        [1] color_entropy: Shannon entropy of color distribution
-        [2] symmetry:      horizontal + vertical mirror correlation
-        [3] edge_density:  fraction of cell boundaries with different values
-        [4] spatial_freq:  mean FFT magnitude (busy vs calm)
-        """
+        """Physical grid properties — what the grid LOOKS like."""
         rows, cols = grid.shape
         total = rows * cols
 
@@ -150,15 +110,7 @@ class GridPerception:
     # ── Inner Mind (5D): Pattern Features ──────────────────────────
 
     def _extract_mind(self, grid: np.ndarray) -> list[float]:
-        """
-        Pattern recognition features — what the grid MEANS.
-
-        [0] object_count:   number of connected components (normalized)
-        [1] size_variance:  variance in object sizes
-        [2] color_count:    number of distinct colors used (normalized)
-        [3] delta_from_prev: change from previous frame
-        [4] pattern_score:  regularity / repeating pattern detection
-        """
+        """Pattern recognition features — what the grid MEANS."""
         # Downsample large grids for BFS performance
         small = self._downsample(grid.astype(np.int16), target=16) if grid.shape[0] > 16 else grid.astype(np.int16)
 
@@ -193,15 +145,7 @@ class GridPerception:
 
     def _extract_spirit(self, reward: float, is_new_state: bool,
                         available_actions: int) -> list[float]:
-        """
-        Episode-level state — how the JOURNEY is going.
-
-        [0] exploration_rate:  unique states / total steps
-        [1] reward_trend:      recent reward trajectory (slope)
-        [2] stuck_indicator:   steps since last progress / max
-        [3] action_diversity:  available actions / expected
-        [4] episode_progress:  current step / max steps
-        """
+        """Episode-level state — how the JOURNEY is going."""
         # [0] Exploration rate
         total_steps = max(1, self._step_count)
         exploration_rate = min(1.0, len(self._unique_states) / total_steps)
@@ -234,16 +178,7 @@ class GridPerception:
     # art self-assessment, visual sense, environment understanding.
 
     def _extract_spatial(self, grid: np.ndarray) -> list[float]:
-        """
-        Spatial cause-effect features — WHERE and HOW the grid changed.
-
-        These are general perceptual primitives, not game-specific:
-        [0] change_centroid_x: horizontal center of changes (0=left, 1=right)
-        [1] change_centroid_y: vertical center of changes (0=top, 1=bottom)
-        [2] change_dispersion: clustered (0) vs scattered (1) changes
-        [3] change_direction: dominant movement direction (0=left/up, 1=right/down)
-        [4] new_colors_ratio: fraction of novel colors introduced
-        """
+        """Spatial cause-effect features — WHERE and HOW the grid changed."""
         if self._prev_grid is None or self._prev_grid.shape != grid.shape:
             return [0.5, 0.5, 0.0, 0.5, 0.0]  # neutral on first frame
 
@@ -289,11 +224,7 @@ class GridPerception:
 
     @staticmethod
     def _downsample(grid: np.ndarray, target: int = 16) -> np.ndarray:
-        """Downsample grid to target size via block-mode for BFS performance.
-
-        For 64x64 → 16x16: each 4x4 block takes the most common non-zero value
-        (or 0 if all zeros). Preserves object structure better than averaging.
-        """
+        """Downsample grid to target size via block-mode for BFS performance."""
         rows, cols = grid.shape
         if rows <= target and cols <= target:
             return grid
@@ -438,15 +369,7 @@ class GridPerception:
 
     def _extract_semantic(self, grid: np.ndarray,
                           body: list[float], mind: list[float]) -> list[float]:
-        """
-        Higher-order meaning features — derived from body+mind primitives.
-
-        [0] complexity_score:   cognitive load (objects × color × edges)
-        [1] beauty_score:       harmony × symmetry (felt beauty)
-        [2] emotional_warmth:   color warmth proxy (density × entropy balance)
-        [3] structural_order:   regularity × symmetry (ordered vs chaotic)
-        [4] narrative_weight:   delta magnitude (how much this frame matters)
-        """
+        """Higher-order meaning features — derived from body+mind primitives."""
         # [0] Complexity: product of object count, color diversity, edge density
         complexity = min(1.0, mind[0] * mind[2] * body[3] * 8.0)
 
@@ -468,15 +391,7 @@ class GridPerception:
 
     def _extract_resonance(self, body: list[float], mind: list[float],
                            spirit: list[float]) -> list[float]:
-        """
-        Cross-layer resonance — how body/mind/spirit features harmonize.
-
-        [0] body_mind_coherence:  correlation between physical and pattern features
-        [1] exploration_reward:   spirit exploration × mind novelty
-        [2] stuck_frustration:    spirit stuck × low mind delta (nothing changing)
-        [3] progress_confidence:  spirit progress × mind pattern clarity
-        [4] overall_harmony:      mean deviation from 0.5 across all layers
-        """
+        """Cross-layer resonance — how body/mind/spirit features harmonize."""
         # [0] Body-mind coherence: do physical and pattern features align?
         bm_diff = sum(abs(b - m) for b, m in zip(body, mind)) / 5.0
         coherence = 1.0 - min(1.0, bm_diff)
@@ -501,15 +416,7 @@ class GridPerception:
 
     def _extract_focused_features(self, grid: np.ndarray,
                                   ach_level: float = 0.5) -> tuple:
-        """ACh-gated quadrant focus (Phase A5).
-
-        High ACh (>0.6) = focus on the most-changed quadrant.
-        Low ACh (<0.4) = global average of all quadrants.
-        In between = weighted blend.
-
-        Returns:
-            (focused_body: list[5], focused_mind: list[5])
-        """
+        """ACh-gated quadrant focus (Phase A5)."""
         rows, cols = grid.shape
         if rows < 4 or cols < 4:
             # Grid too small for quadrant split — return global features
@@ -544,10 +451,7 @@ class GridPerception:
 
     def _find_focus_quadrant(self, grid: np.ndarray,
                              mid_r: int, mid_c: int) -> int:
-        """Find the quadrant with the most change from previous frame.
-
-        Returns 0-3 (quadrant index). Falls back to 0 if no previous frame.
-        """
+        """Find the quadrant with the most change from previous frame."""
         if self._prev_grid is None or self._prev_grid.shape != grid.shape:
             return 0
 

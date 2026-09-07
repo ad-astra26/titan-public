@@ -1,13 +1,4 @@
-"""
-Tests for titan_hcl/core/_frame.py — shared framing + HMAC primitives.
-
-Covers:
-- Length-prefixed frame roundtrip (empty, small, MAX_FRAME_SIZE-1, malformed)
-- recv_exact behavior on full read, partial read with peer close, n=0
-- HMAC compute determinism + per-key isolation
-- constant_time_eq behavior on equal/unequal/different-length bytes
-- Edge cases: oversize frame raises before sendall; oversize incoming raises after prefix
-"""
+"""Tests for titan_hcl/core/_frame.py — shared framing + HMAC primitives."""
 from __future__ import annotations
 
 import os
@@ -47,7 +38,7 @@ def sock_pair() -> tuple[socket.socket, socket.socket]:
 
 
 def test_constants_are_locked():
-    """Wire constants must not drift — Phase C Rust impl must use identical values."""
+    """Wire constants must not drift — Rust impl must use identical values."""
     assert CHALLENGE_SIZE == 32
     assert AUTH_TAG_SIZE == 32
     assert LENGTH_PREFIX_SIZE == 4
@@ -80,11 +71,7 @@ def test_send_recv_binary_frame(sock_pair):
 
 
 def test_send_recv_large_frame(sock_pair):
-    """1 MB payload — well below MAX_FRAME_SIZE; verifies multi-recv path in recv_exact.
-
-    Uses a sender thread because socketpair OS buffer (~256KB) is smaller than
-    1MB; single-threaded sendall would deadlock waiting for the recv to drain.
-    """
+    """1 MB payload — well below MAX_FRAME_SIZE; verifies multi-recv path in recv_exact."""
     a, b = sock_pair
     payload = os.urandom(1 * 1024 * 1024)
     send_err: list[BaseException] = []
@@ -111,8 +98,9 @@ def test_send_frame_rejects_oversize(sock_pair):
 
 
 def test_recv_frame_rejects_oversize_prefix(sock_pair):
-    """If a peer sends a length prefix announcing > MAX_FRAME_SIZE, we abort
-    BEFORE allocating that buffer (defense against malicious/buggy peer)."""
+    """If a peer sends a length prefix announcing > MAX_FRAME_SIZE, we abort BEFORE allocating that buffer (defense
+    against malicious/buggy peer).
+    """
     a, b = sock_pair
     # Send raw oversize length prefix — bypass send_frame's own check
     a.sendall((MAX_FRAME_SIZE + 1).to_bytes(4, "little"))

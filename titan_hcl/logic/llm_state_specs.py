@@ -1,33 +1,4 @@
-"""
-llm_state_specs — shared RegistrySpec for llm_state.bin SHM slot.
-
-Phase C v1.10.0 SPEC bump (D-SPEC-71) per rFP_phase_c_state_read_unification
-Phase A.4. Single source of truth shared by:
-
-  - producer: llm_worker (G21 single-writer)
-  - consumers:
-      * api_subprocess StateAccessor.llm (replaces llm.stats bus-cache)
-      * dashboard /v4/llm-status endpoints
-
-Slot is variable-size msgpack per the established Phase C Python L2 pattern.
-
-Payload schema (msgpack):
-  {
-    "provider":             str,        # "venice", "openrouter", "ollama_cloud", ...
-    "model":                str,        # active model id
-    "total_completions":    int,
-    "completions_this_hour": int,
-    "avg_latency_ms":       float,
-    "p99_latency_ms":       float,
-    "total_input_tokens":   int,
-    "total_output_tokens":  int,
-    "last_completion_ts":   float,
-    "last_error":           str,
-    "error_rate":           float,
-    "schema_version":       int,
-    "ts":                   float,
-  }
-"""
+"""llm_state_specs — shared RegistrySpec for llm_state.bin SHM slot."""
 from __future__ import annotations
 
 import numpy as np

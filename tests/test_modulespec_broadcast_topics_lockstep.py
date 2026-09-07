@@ -1,29 +1,4 @@
-"""Lockstep tests for ModuleSpec.broadcast_topics declarations.
-
-Per rFP_worker_broadcast_topics_completion.md §5.A — every flood-receiving
-worker MUST declare `broadcast_topics=[...]` matching its drain elif chain.
-Workers consuming only targeted messages MUST declare `reply_only=True`.
-
-Catches drift in BOTH directions:
-  (a) Drain handler adds `if msg_type == "FOO":` but ModuleSpec.broadcast_topics
-      doesn't list FOO → broker drops FOO at publish, worker never sees it.
-  (b) ModuleSpec.broadcast_topics lists "FOO" but drain has no handler →
-      silent log/drop noise, plus arch_map dead-wiring will flag.
-
-Mechanism reminder (titan_hcl/core/bus_socket.py:761-832):
-  - `subscribed_topics` (set on broker subscriber) — populated from
-    ModuleSpec.broadcast_topics via Guardian → setup_worker_bus.
-  - On publish() with dst="all": if subscribed_topics is non-empty,
-    broker filters before enqueue. Empty list = legacy subscribe-all
-    fallback (will become loud-WARN-and-drop after §4.C stopgap retirement).
-  - Targeted msgs (dst="<worker_name>") bypass the filter — MODULE_*,
-    QUERY, SAVE_NOW, etc. don't need declaration.
-
-These tests parse the live source files to validate declarations.
-Per `feedback_specs_need_enforcement_automation.md`: rules need test
-gates, not just human discipline. If a future change drifts these,
-the test fails at commit time (pre-commit hook runs pytest).
-"""
+"""Lockstep tests for ModuleSpec.broadcast_topics declarations."""
 from __future__ import annotations
 
 import ast
@@ -33,16 +8,6 @@ from typing import Optional
 
 import pytest
 
-# ─────────────────────────────────────────────────────────────────────
-# Targeted message types — these bypass the broadcast filter regardless.
-# Workers don't need to declare them in broadcast_topics.
-#
-# MODULE_HEARTBEAT/READY/SHUTDOWN/CRASHED — Guardian lifecycle (always targeted)
-# QUERY — RPC pattern (caller publishes dst="<worker_name>")
-# SAVE_NOW — Phase B.2.1 swap (Guardian sends dst="<worker_name>")
-# RELOAD — config reload (typically targeted dst="<worker_name>")
-# BUS_PEER_DIED, BUS_WORKER_ADOPT_REQUEST — Phase B.2 supervision
-# ─────────────────────────────────────────────────────────────────────
 TARGETED_LIFECYCLE_TYPES = frozenset({
     "MODULE_HEARTBEAT",
     "MODULE_READY",
@@ -60,8 +25,6 @@ TARGETED_LIFECYCLE_TYPES = frozenset({
 # Worker → drain-source-file mapping (the source-of-truth files).
 # ─────────────────────────────────────────────────────────────────────
 WORKER_DRAIN_FILE = {
-    # outer_{body,mind,spirit} workers RETIRED (Phase C dissolution C.8) — the
-    # Rust outer daemons own the tensor slots; source data is SHM-direct.
     "body":             "titan_hcl/modules/body_worker.py",
     "mind":             "titan_hcl/modules/mind_worker.py",
     "recorder":               "titan_hcl/modules/recorder_worker.py",
@@ -73,7 +36,7 @@ WORKER_DRAIN_FILE = {
     "cgn":              "titan_hcl/modules/cgn_worker.py",
     "knowledge":        "titan_hcl/modules/knowledge_worker.py",
     "timechain":        "titan_hcl/modules/timechain_worker.py",
-    # spirit_worker RETIRED (D-SPEC-116) — engines live in cognitive_worker.
+    # spirit_worker RETIRED — engines live in cognitive_worker.
     "cognitive_worker": "titan_hcl/modules/cognitive_worker.py",
     "backup":           "titan_hcl/modules/backup_orchestrator.py",
 }
@@ -96,10 +59,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _extract_modulespec_kwargs(path: Path) -> dict[str, dict]:
-    """Parse all `ModuleSpec(name=..., ...)` calls in `path`.
-
-    Returns: {worker_name: {kwarg_name: ast.AST or literal value, ...}}
-    """
+    """Parse all `ModuleSpec(name=..., ...)` calls in `path`."""
     src = path.read_text()
     tree = ast.parse(src)
     out: dict[str, dict] = {}
@@ -116,8 +76,9 @@ def _extract_modulespec_kwargs(path: Path) -> dict[str, dict]:
 
 
 def _resolve_attr_or_name(node: ast.AST) -> Optional[str]:
-    """Resolve an AST node like `bus.FOO` or `"FOO"` or a `Name` to its
-    string value. Returns None if can't resolve statically."""
+    """Resolve an AST node like `bus.FOO` or `"FOO"` or a `Name` to its string value. Returns None if can't resolve
+    statically.
+    """
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
@@ -129,10 +90,10 @@ def _resolve_attr_or_name(node: ast.AST) -> Optional[str]:
 
 
 def _extract_broadcast_topics(spec_kwargs: dict) -> Optional[set[str]]:
-    """Extract the broadcast_topics list (resolved to constant names or
-    literal strings) from a ModuleSpec kwargs dict. Returns None if the
-    list isn't a static List node (e.g., name reference like
-    `_SPIRIT_BROADCAST_TOPICS` — caller must resolve)."""
+    """Extract the broadcast_topics list (resolved to constant names or literal strings) from a ModuleSpec kwargs
+    dict. Returns None if the list isn't a static List node (e.g., name reference like `_SPIRIT_BROADCAST_TOPICS`
+    — caller must resolve).
+    """
     bt = spec_kwargs.get("broadcast_topics")
     if bt is None:
         return None
@@ -151,20 +112,7 @@ def _extract_broadcast_topics(spec_kwargs: dict) -> Optional[set[str]]:
 
 
 def _resolve_module_constant(path: Path, var_name: str) -> set[str]:
-    """Find a module-level assignment `<var_name> = [bus.X, bus.Y, ...]`.
-
-    Looks first in `path`. If not found, walks `from titan_hcl.X.Y import
-    <var_name>` statements in the same file to find the source module, then
-    looks there. This handles patterns like:
-
-        from titan_hcl.modules.cognitive_worker import (
-            cognitive_worker_main, _COGNITIVE_WORKER_SUBSCRIBE_TOPICS,
-        )
-        ...broadcast_topics=_COGNITIVE_WORKER_SUBSCRIBE_TOPICS,
-
-    where the constant is defined in cognitive_worker.py but referenced
-    from core/plugin.py.
-    """
+    """Find a module-level assignment `<var_name> = [bus.X, bus.Y, ...]`."""
     if not path.exists():
         return set()
     src = path.read_text()
@@ -209,8 +157,9 @@ DISPATCHER_PATTERNS = [
 
 
 def _extract_drain_types(path: Path) -> set[str]:
-    """Extract all msg_type comparison values from the drain dispatcher
-    in `path`. Returns the set of bus.* constant names + string literals."""
+    """Extract all msg_type comparison values from the drain dispatcher in `path`. Returns the set of bus.* constant
+    names + string literals.
+    """
     src = path.read_text()
     out: set[str] = set()
     # Single-value patterns
@@ -230,11 +179,6 @@ def _extract_drain_types(path: Path) -> set[str]:
     return out
 
 
-# ─────────────────────────────────────────────────────────────────────
-# ModuleSpec lookup — core/plugin.py is the SOLE registration site.
-# (legacy_core.py / TitanCore retired 2026-05-21, D-SPEC-106; the old
-# dual-site merge collapsed to single-source.)
-# ─────────────────────────────────────────────────────────────────────
 
 
 def _all_modulespecs() -> dict[str, dict[str, dict]]:
@@ -258,12 +202,8 @@ def all_specs() -> dict[str, dict[str, dict]]:
 
 
 def test_all_workers_have_explicit_filter_or_reply_only(all_specs):
-    """Every flood-receiving ModuleSpec must declare broadcast_topics OR
-    reply_only=True. No subscribe-all (legacy fallback) workers may exist
-    after rFP_worker_broadcast_topics_completion lands.
-
-    Catches: someone adds a new ModuleSpec(name="newworker", ...) without
-    declaring filter → falls into legacy subscribe-all → gets flooded.
+    """Every flood-receiving ModuleSpec must declare broadcast_topics OR reply_only=True. No subscribe-all (legacy
+    fallback) workers may exist after lands.
     """
     failures: list[str] = []
     for worker, sites in all_specs.items():
@@ -285,7 +225,7 @@ def test_all_workers_have_explicit_filter_or_reply_only(all_specs):
                     f"subscribe-all path → flood-receiving."
                 )
     assert not failures, (
-        "rFP_worker_broadcast_topics_completion §6 acceptance #1 violated:\n"
+        "acceptance #1 violated\n"
         + "\n".join(failures)
         + "\n\nFix: declare broadcast_topics=[<types>] matching the worker's "
         "drain elif chain, OR set reply_only=True if the worker only "
@@ -294,16 +234,8 @@ def test_all_workers_have_explicit_filter_or_reply_only(all_specs):
 
 
 def test_worker_filter_intersects_drain_chain(all_specs):
-    """For each migrated worker (broadcast_topics declared), its declared
-    types must be a subset of types its drain handler actually checks.
-    Catches: filter declares "FOO" but drain has no handler.
-
-    NOTE: this is a SUBSET check, not equality, because:
-      - broadcast filter is producer-side; over-declaring is harmless
-        (just delivers msg the drain may ignore via final `else:`)
-      - some drain checks use bus.* constants we may have missed in the
-        regex (cross-module imports, dynamic dispatch). Subset = safe.
-    Equality is a STRONGER property tested separately for well-known workers.
+    """For each migrated worker (broadcast_topics declared), its declared types must be a subset of types its drain
+    handler actually checks. Catches: filter declares "FOO" but drain has no handler.
     """
     failures: list[str] = []
     for worker, sites in all_specs.items():
@@ -337,12 +269,6 @@ def test_worker_filter_intersects_drain_chain(all_specs):
                     f"msgs the worker silently drops via else-branch). Either "
                     f"add handlers OR remove from broadcast_topics."
                 )
-    # NOTE: This is a SOFT assertion — log warnings but don't fail the test
-    # by default. Some workers may legitimately list types they only handle
-    # via dispatchers in imported helper modules (not visible to our regex).
-    # The HARD subset failure mode would be:
-    #   `if extra and worker in STRICT_LOCKSTEP_WORKERS: failures.append(...)`
-    # but we keep it informational for the initial migration.
     if failures:
         # Print as warnings; don't fail.
         import sys
@@ -351,19 +277,11 @@ def test_worker_filter_intersects_drain_chain(all_specs):
             print(f, file=sys.stderr)
 
 
-# test_dual_registered_workers_have_consistent_filters RETIRED 2026-05-21
-# (D-SPEC-106): it policed broadcast_topics drift between the legacy_core.py
-# and core/plugin.py ModuleSpec registration sites. legacy_core.py is gone —
-# core/plugin.py is the SOLE registration site, so dual-site drift is
-# structurally impossible. Single-site filter correctness is still covered by
-# test_all_workers_have_explicit_filter_or_reply_only +
-# test_worker_filter_intersects_drain_chain above.
 
 
 def test_rpc_reply_only_workers_are_marked():
-    """Workers that consume NO broadcasts (RPC-reply pattern) must declare
-    reply_only=True. Catches: someone leaves an old reply_only=False on a
-    worker whose drain only handles QUERY/SHUTDOWN.
+    """Workers that consume NO broadcasts (RPC-reply pattern) must declare reply_only=True. Catches: someone leaves
+    an old reply_only=False on a worker whose drain only handles QUERY/SHUTDOWN.
     """
     specs = _all_modulespecs()
     failures: list[str] = []
@@ -386,15 +304,13 @@ def test_rpc_reply_only_workers_are_marked():
 
 
 def test_filter_count_baseline():
-    """Baseline regression: known-good filter sizes from
-    rFP_worker_broadcast_topics_completion §2.1 audit. Catches accidental
-    deletions / wholesale list rewrites.
+    """Baseline regression: known-good filter sizes from audit. Catches accidental deletions / wholesale list
+    rewrites.
     """
     specs = _all_modulespecs()
     expected_min_counts = {
-        # outer_{body,mind,spirit} RETIRED (Phase C dissolution C.8).
         "body":             4,
-        "mind":             6,   # was 7 — OUTER_SOURCES_SNAPSHOT dropped (C.7/C.8)
+        "mind":             6,   # was 7 — OUTER_SOURCES_SNAPSHOT dropped
         "recorder":               1,
         "llm":              1,
         "warning_monitor":  1,
@@ -404,7 +320,7 @@ def test_filter_count_baseline():
         "cgn":              7,
         "knowledge":        10,
         "timechain":        23,
-        # spirit RETIRED (D-SPEC-116). cognitive_worker now hosts the re-homed
+        # spirit RETIRED. cognitive_worker now hosts the re-homed
         # MEMORY_RECALL_PERTURBATION + TEACHER_SIGNALS + OUTER_OBSERVATION flows.
         "cognitive_worker": 8,
         "backup":           2,

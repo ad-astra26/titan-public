@@ -1,12 +1,4 @@
-"""
-guardian_state_publisher — GuardianStatePublisher writes
-guardian_state.bin SHM slot.
-
-Producer for guardian_state slot per SPEC §7.1 (D-SPEC-71 v1.10.0). G21
-single-writer contract: only guardian (Python L1 supervisor) publishes here.
-
-Closes the guardian.status bus-cache state-lookup per Preamble G18.
-"""
+"""guardian_state_publisher — GuardianStatePublisher writes guardian_state.bin SHM slot."""
 from __future__ import annotations
 
 import time

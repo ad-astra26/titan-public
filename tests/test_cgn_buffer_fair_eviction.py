@@ -1,11 +1,4 @@
-"""§7.D-A2 formation-layer — TransitionBuffer fair eviction.
-
-Global-FIFO eviction let a high-rate consumer (meta) crowd low-rate ones
-(emotional/language/self_model) out of the shared buffer, dropping them below
-detect_impasse's >=10 threshold (dormancy no per-consumer wiring could fix).
-Fair eviction drops the oldest transition of the MOST-represented consumer, so
-every consumer keeps its recent history.
-"""
+"""formation-layer — TransitionBuffer fair eviction."""
 import numpy as np
 
 from titan_hcl.logic.cgn import TransitionBuffer

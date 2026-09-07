@@ -1,13 +1,5 @@
-"""Tests for /v4/warning-monitor — endpoint that surfaces the
-warning_monitor_worker's rolling state.json to arch_map runtime audits.
-
-Bug surfaced 2026-04-25: `arch_map silent-swallows --runtime` probed
-http://<titan>:7777/v4/warning-monitor and got HTTP 404 on all 3 Titans.
-The worker was correctly persisting state.json but no API endpoint
-exposed it.
-
-Fix: dashboard.py now serves the snapshot, mirroring the file-based
-read pattern used by /v4/imw-health.
+"""Tests for /v4/warning-monitor — endpoint that surfaces the warning_monitor_worker's rolling state.json to
+arch_map runtime audits.
 """
 import json
 import os
@@ -57,15 +49,16 @@ def fake_state_file():
 
 @pytest.fixture
 def app_client():
-    """Build a minimal FastAPI app + TestClient that mounts the
-    dashboard router. Avoids spinning up the full TitanHCL."""
+    """Build a minimal FastAPI app + TestClient that mounts the dashboard router. Avoids spinning up the full
+    TitanHCL.
+    """
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from titan_hcl.api import dashboard
 
     app = FastAPI()
     app.include_router(dashboard.router)
-    # Phase E: mount the v6 roof + legacy /v3,/v4→/v6 redirects so
+    # mount the v6 roof + legacy /v3,/v4→/v6 redirects so
     # deprecated paths resolve via 301/308 to the live v6 handler.
     from titan_hcl.api.v6 import router as _v6_router
     from titan_hcl.api.v6_deprecation import router as _v6_dep_router
@@ -90,8 +83,9 @@ def test_warning_monitor_endpoint_returns_state(app_client, fake_state_file):
 
 def test_warning_monitor_endpoint_swallow_keys_passthrough(app_client,
                                                               fake_state_file):
-    """arch_map silent-swallows --runtime filters by `swallow:` prefix —
-    the endpoint must surface those keys without mangling."""
+    """arch_map silent-swallows --runtime filters by `swallow:` prefix — the endpoint must surface those keys without
+    mangling.
+    """
     resp = app_client.get("/v4/warning-monitor")
     body = resp.json()
     swallow_keys = {k: v for k, v in body["data"]["aggregated"].items()
@@ -101,10 +95,10 @@ def test_warning_monitor_endpoint_swallow_keys_passthrough(app_client,
 
 
 def test_warning_monitor_endpoint_error_when_file_missing(app_client):
-    """Worker hasn't started yet (no state.json) → returns the dashboard's
-    error envelope (status_code=500 + status=error) so arch_map's runtime
-    probe surfaces it as PROBE-FAIL rather than silently treating "no
-    swallow keys" as PASS."""
+    """Worker hasn't started yet (no state.json) → returns the dashboard's error envelope (status_code=500 +
+    status=error) so arch_map's runtime probe surfaces it as PROBE-FAIL rather than silently treating "no swallow
+    keys" as PASS.
+    """
     with tempfile.TemporaryDirectory() as td:
         old_cwd = os.getcwd()
         os.chdir(td)

@@ -1,36 +1,4 @@
-"""wiki_lint — DK.3 librarian rhythm: TTL re-verify · contradiction · orphan/decay.
-
-RFP_synthesis_self_learning_meta_reasoning §7.D-knowledge DK.3 (pinned mechanic
-M2–M4, 2026-06-13). A periodic health-check over Titan's declarative `Engram`
-concepts (the sovereign LLM-Wiki) that rides the existing Contemplate/idle pass
-(FC-6 metabolic-gated — the synthesis research-wiki daemon throttles it, NOT the
-chat hot path). Three disciplines, all DURABLE (they move `groundedness`/
-`axis_used`, the rank base the dream population-recompute re-blends from):
-
-  • **M2 TTL re-verify** — a `volatile`-classified declarative concept (legacy
-    over-anchored "current X" facts predate the Axis-1 discern gate) whose
-    EMERGENT age ≥ `lifetime_epochs` is demoted below `recall_known_floor` via
-    `recompute_groundedness` with zero inputs → DK.4 stops routing `direct` →
-    the next ask re-researches (implicit re-verify; no explicit event in v1).
-    Evergreen (durable) concepts are untouched.
-
-  • **M3 contradiction** — same-domain declarative concepts paired by NAME-TOKEN
-    JACCARD (concepts carry NO cosine embeddings — DK.4-proven; recall is
-    groundedness×name-match), pairs over `contradiction_name_overlap` are sent to
-    the LLM-librarian which ADJUDICATES YES/NO (it never rewrites the fact —
-    GD10). On YES the LOWER-grounded concept is proportionally decayed. Capped.
-
-  • **M4 orphan/decay** — a concept past `orphan_window_epochs` with NO recall
-    citation (RecallAttribution `cited_count==0`) AND NO incoming `COMPOSED_FROM`
-    consumer (nothing composes from it) is proportionally decayed. Capped.
-
-PURE orchestration — no bus, no threads, no provider construction. All
-collaborators (`engram_store`, `judge_fn`, recall counts, epoch) are injected, so
-the pass is unit-testable in isolation (test_wiki_lint.py) and the synthesis
-daemon owns the cadence + metabolic gate. Soft throughout: one bad concept never
-aborts the pass. The LLM `judge_fn` is invoked HERE (daemon thread, off the
-writer) — every EngramStore write it triggers auto-routes @on_writer.
-"""
+"""wiki_lint — DK.3 librarian rhythm: TTL re-verify · contradiction · orphan/decay."""
 from __future__ import annotations
 
 import logging
@@ -88,16 +56,9 @@ def run_wiki_lint(
     max_contradiction_pairs: int = 8,
     max_orphans: int = 16,
 ) -> dict:
-    """Run one DK.3 wiki-lint pass. Returns a stats dict:
-    ``{scanned, stale, contradiction, contradiction_pairs_judged, orphan}``.
-
-    `now_epochs` = the live emergent epoch (consciousness_age.bin::age_epochs); 0
-    (cold-boot / no slot) → the TTL/orphan epoch gates are inert this pass (M0
-    grandfather), only the cheap survey runs. `recall_counts` =
-    `RecallAttribution.recall_counts_map()` ({(cid,ver):(surfaced,cited,ts)});
-    None → the orphan pass treats every concept as never-cited but the
-    `concept_has_consumers` + age gates still protect live/young concepts.
-    `judge_fn(name_a,name_b)->bool` = the M3 LLM adjudicator; None → M3 skipped."""
+    """Run one DK.3 wiki-lint pass. Returns a stats dict: ``{scanned, stale, contradiction,
+    contradiction_pairs_judged, orphan}``.
+    """
     stats = {"scanned": 0, "stale": 0, "contradiction": 0,
              "contradiction_pairs_judged": 0, "orphan": 0}
     lifetime = float(lifetime_epochs or DEFAULT_VOLATILE_LIFETIME_EPOCHS)

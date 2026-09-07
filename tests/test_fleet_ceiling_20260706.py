@@ -1,9 +1,4 @@
-"""FX.1 — shared-timeline fleet post-budget ceiling (SPEC §23.15.2 / RFP_social_x §5.FX.1).
-
-Coordination-free: each box counts account-wide tweets on the shared @your_x_handle
-timeline before posting. Tests the pure gate logic via a lightweight fake (no DB /
-no twitterapi.io) so the SOFT-ceiling counting + fail-open semantics are asserted.
-"""
+"""FX.1 — shared-timeline fleet post-budget ceiling."""
 import time
 from datetime import datetime, timezone
 

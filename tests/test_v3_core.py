@@ -1,8 +1,4 @@
-"""
-Tests for V3.0 Microkernel — DivineBus, Guardian, TitanCore.
-
-Runs in isolation (no TorchRL mmap needed).
-"""
+"""Tests for V3.0 Microkernel — DivineBus, Guardian, TitanCore."""
 import time
 import pytest
 
@@ -406,14 +402,7 @@ def test_make_request_has_rid():
 # ── Proxy Wiring Tests ──────────────────────────────────────────────
 
 def test_proxy_creation():
-    """Bus-wired proxies are created and subscribe to the bus.
-
-    Phase C trinity-in-Rust: the body/mind/spirit proxies became Rust-backed
-    SHM readers (BodyProxy/MindProxy construct but do NOT subscribe to the
-    bus; SpiritProxy was removed entirely). The bus-subscribing proxies are
-    memory/llm — those are what this test wires + asserts. (The `rl` proxy
-    RLProxy was retired with the offline-RL subsystem,
-    RFP_synthesis_decision_authority P1.)"""
+    """Bus-wired proxies are created and subscribe to the bus."""
     from titan_hcl.bus import DivineBus
     from titan_hcl.guardian_hcl import Guardian
     from titan_hcl.proxies.memory_proxy import MemoryProxy

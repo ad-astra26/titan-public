@@ -1,20 +1,4 @@
-"""tests/test_social_graph_worker_lifecycle.py — worker lifecycle tests.
-
-Per PLAN_microkernel_phase_c_social_graph_worker_extraction.md §7.4 +
-SPEC v1.7.1 §9.B + D-SPEC-50 + G16 critical-data discipline.
-
-Exercises:
-  - Clean MODULE_SHUTDOWN path (PRAGMA wal_checkpoint(FULL) on exit)
-  - SAVE_NOW handling (B.1 shadow_swap orchestrator hook)
-  - Boot resilience: fresh DB, schema creation
-  - DB integrity check on boot (G16 boot-time check requirement)
-  - ModuleSpec dual-registration parity between plugin.py and legacy_core.py
-
-Full guardian-supervised SIGKILL→respawn flow requires actual guardian
-fixture which is broader than this PLAN's scope; the per-worker pieces
-that the supervisor relies on are tested here. The supervisor itself
-is covered by `tests/test_guardian_adopt_worker.py` + Phase B.2 swap tests.
-"""
+"""tests/test_social_graph_worker_lifecycle.py — worker lifecycle tests."""
 from __future__ import annotations
 
 import os
@@ -41,8 +25,9 @@ def temp_data_dir():
 
 
 def test_worker_checkpoints_wal_on_shutdown(temp_data_dir):
-    """Verify _checkpoint_wal runs PRAGMA wal_checkpoint(FULL) on shutdown.
-    G16 requirement: 'Database checkpoint before close.'"""
+    """Verify _checkpoint_wal runs PRAGMA wal_checkpoint(FULL) on shutdown. requirement: 'Database checkpoint before
+    close.'
+    """
     from titan_hcl.core.social_graph import SocialGraph
     from titan_hcl.modules.social_graph_worker import _checkpoint_wal
 
@@ -57,10 +42,6 @@ def test_worker_checkpoints_wal_on_shutdown(temp_data_dir):
 
     # Run checkpoint
     _checkpoint_wal(sg)
-    # No exception = pass; the checkpoint succeeded
-    # Post-checkpoint, DB is fully written + WAL is empty or absent
-    # (PRAGMA wal_checkpoint(FULL) is best-effort under concurrent reads;
-    # we just assert no exception fired and the DB is queryable)
     with sqlite3.connect(db_path, timeout=5) as conn:
         count = conn.execute(
             "SELECT COUNT(*) FROM user_profiles").fetchone()[0]
@@ -82,8 +63,7 @@ def test_worker_checkpoint_wal_handles_missing_db_gracefully(temp_data_dir):
 
 
 def test_init_social_graph_creates_schema(temp_data_dir):
-    """Fresh DB path → SocialGraph CREATE TABLE IF NOT EXISTS fires +
-    all 9 tables exist."""
+    """Fresh DB path → SocialGraph CREATE TABLE IF NOT EXISTS fires + all 9 tables exist."""
     from titan_hcl.modules.social_graph_worker import _init_social_graph
 
     db_path = os.path.join(temp_data_dir, "fresh.db")
@@ -116,16 +96,12 @@ def test_init_social_graph_returns_none_on_failure(temp_data_dir):
     assert sg is None
 
 
-# ── G16 boot-time integrity check ────────────────────────────────────
+# ── boot-time integrity check ────────────────────────────────────
 
 
 def test_corrupt_db_detected_on_boot(temp_data_dir):
-    """G16 (data integrity): on a corrupt DB file, SocialGraph init
-    raises during _init_db rather than silently using bad data.
-
-    The worker's _init_social_graph catches this and returns None →
-    worker exits non-zero → guardian respawns. Verifies the failure
-    mode is loud, not silent.
+    """(data integrity): on a corrupt DB file, SocialGraph init raises during _init_db rather than silently using bad
+    data.
     """
     from titan_hcl.modules.social_graph_worker import _init_social_graph
 
@@ -134,11 +110,6 @@ def test_corrupt_db_detected_on_boot(temp_data_dir):
     # malformed when CREATE TABLE attempts run
     Path(db_path).write_bytes(b"this is not a valid SQLite database file")
     sg = _init_social_graph(db_path)
-    # Either returns None (loud failure) OR succeeds because sqlite3
-    # treats garbage as new-DB cold start (it overwrites). Either way:
-    # NO silent half-corrupt state must persist.
-    # Per G16: failure must surface to the caller (None) so guardian
-    # can respawn / human can intervene.
     if sg is not None:
         # sqlite3 might have recovered + created fresh schema — verify
         # that fresh state is queryable
@@ -147,23 +118,7 @@ def test_corrupt_db_detected_on_boot(temp_data_dir):
 
 
 def test_corrupt_db_boot_recovery_from_backup(temp_data_dir):
-    """G16 requirement: 'On failure: restore from <file>.bak, emit
-    SUPERVISION_DATA_RESTORE to kernel log.'
-
-    The full restore-from-.bak protocol is implemented at the
-    BackupWorker level (per project_backup_worker_shipped.md) — fleet-
-    wide. social_graph_worker delegates to that infrastructure rather
-    than re-implementing.
-
-    This test exercises the contract that the worker DOES preserve:
-    given a valid .bak alongside a corrupt main DB, the worker must
-    not silently lose data. The expected operator-side recovery is to
-    rename .bak → main + restart the worker (which BackupWorker
-    automates via the existing rFP_backup_worker.md restore flow).
-
-    Acceptance: this test pins the surface that BackupWorker depends on
-    — the worker MUST NOT clobber a .bak file during init.
-    """
+    """requirement: 'On failure: restore from <file>.bak, emit SUPERVISION_DATA_RESTORE to kernel log.'"""
     from titan_hcl.modules.social_graph_worker import _init_social_graph
 
     db_path = os.path.join(temp_data_dir, "social_graph.db")
@@ -185,8 +140,7 @@ def test_corrupt_db_boot_recovery_from_backup(temp_data_dir):
 
     # CRITICAL: the .bak must be UNTOUCHED
     assert os.path.exists(bak_path), (
-        ".bak file was deleted — G16 backup-preservation invariant "
-        "violated by social_graph_worker init.")
+        ".bak file was deleted.")
     assert os.path.getmtime(bak_path) == backup_mtime_before, (
         ".bak file was modified during worker init — operator-recovery "
         "path broken.")
@@ -216,8 +170,9 @@ def test_plugin_py_registers_social_graph_modulespec():
 
 
 def test_module_spec_critical_data_writer_flag():
-    """social_graph ModuleSpec must have critical_data_writer=True
-    (G16 requirement — graceful SIGTERM grace + WAL checkpoint)."""
+    """social_graph ModuleSpec must have critical_data_writer=True ( requirement — graceful SIGTERM grace + WAL
+    checkpoint).
+    """
     # ModuleSpec registration was refactored out of plugin.py into the central
     # module_catalog.py — read it there (the entry_fn + name + flags all live
     # in titan_hcl/module_catalog.py now).
@@ -230,13 +185,11 @@ def test_module_spec_critical_data_writer_flag():
     idx = plugin_py.find('name="social_graph"')
     block = plugin_py[idx:idx + 1500]
     assert "critical_data_writer=True" in block, (
-        "social_graph ModuleSpec missing critical_data_writer=True — "
-        "G16 graceful-shutdown discipline broken.")
+        "social_graph ModuleSpec missing critical_data_writer=True.")
 
 
 def test_module_spec_autostart_no_flag_gate():
-    """social_graph_worker has no flag-gate (always-on per PLAN §6
-    'hard cutover' migration)."""
+    """social_graph_worker has no flag-gate (always-on per PLAN 'hard cutover' migration)."""
     # ModuleSpec registration was refactored out of plugin.py into the central
     # module_catalog.py — read it there (the entry_fn + name + flags all live
     # in titan_hcl/module_catalog.py now).
@@ -250,20 +203,15 @@ def test_module_spec_autostart_no_flag_gate():
     # Should NOT be gated by `if config.get('microkernel', {}).get('social_graph...')`
     # — search the preceding lines for any flag-gate enclosing this registration
     preceding = plugin_py[max(0, idx - 500):idx]
-    # The cognitive_worker and social_worker registrations are inside
-    # `if self._full_config.get("microkernel", {}).get("..._enabled", ...):`
-    # blocks. social_graph_worker should NOT be inside such a block.
-    # The check: the `if ...social_graph...enabled` pattern must NOT
-    # appear within the 500 chars immediately before the registration.
     assert "social_graph_worker_enabled" not in preceding, (
-        "social_graph_worker should be unconditional (no flag-gate) per "
-        "PLAN §6 hard-cutover migration. Found flag-gate immediately "
-        "before ModuleSpec.")
+        "social_graph_worker should be unconditional (no flag-gate) per PLAN hard-cutover migration. Found flag-gate "
+        "immediately before ModuleSpec.")
 
 
 def test_kernel_proxy_aliases_has_social_graph_proxy():
-    """KERNEL_PROXY_ALIASES tuple in kernel.py must contain
-    'social_graph_proxy' so the Rust broker routes RESPONSE messages."""
+    """KERNEL_PROXY_ALIASES tuple in kernel.py must contain 'social_graph_proxy' so the Rust broker routes RESPONSE
+    messages.
+    """
     from titan_hcl.core.kernel import KERNEL_PROXY_ALIASES
     assert "social_graph_proxy" in KERNEL_PROXY_ALIASES
 

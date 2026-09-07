@@ -1,14 +1,4 @@
-"""tests/test_trinity_130d_phase2_5.py — Phase 2.5 closure unit tests.
-
-rFP_trinity_130d_phase2_5_closure §6.
-
-Coverage by chunk:
-  2.5.A — DimFiringTracker + /v4/debug/dim-sources endpoint
-  2.5.B — four-state classifier (arch_map dim-live) — added when chunk B lands
-  2.5.C — creative_tension cold-start regression pin — added when chunk C lands
-  2.5.D — self_recognition / sovereignty / expressive_authenticity pins — D
-  2.5.E — fleet-wide community_connection + expression_reach — E
-"""
+"""tests/test_trinity_130d_phase2_5.py — closure unit tests."""
 from __future__ import annotations
 
 import time
@@ -31,7 +21,6 @@ from titan_hcl.api.dim_registry import (
 )
 
 
-# ── Chunk 2.5.A: tracker ────────────────────────────────────────────────
 
 
 class TestPhase25ATracker:
@@ -179,7 +168,7 @@ class TestPhase25ATracker:
             assert len(_BLOCK_INPUT_NAMES[block]) > 0, f"no inputs listed for {block}"
 
 
-# ── Chunk 2.5.A endpoint integration (requires fastapi TestClient) ────
+# ── endpoint integration (requires fastapi TestClient) ────
 
 
 class TestPhase25AEndpoint:
@@ -187,15 +176,6 @@ class TestPhase25AEndpoint:
 
     def setup_method(self):
         reset_firing_tracker()
-        # SHM-read isolation: dashboard endpoint at line 4387 prefers
-        # `read_all_blocks_from_shm()` over in-process tracker. Without
-        # this, the test reads /dev/shm/titan_T1/*_firing.bin from a
-        # running T1 (or stale slots from prior runs) and fails with
-        # leaked values instead of the [0.1]*5 the test records.
-        # Monkey-patch the dim_registry module-level function so the
-        # dashboard's per-call `from ... import` re-binds to the stub.
-        # Restored in teardown_method so the SHMRoundtrip class below
-        # (which legitimately exercises the real SHM path) is unaffected.
         from titan_hcl.api import dim_registry as _dr
         _dr._SHM_READERS.clear()
         self._orig_read_shm = _dr.read_all_blocks_from_shm
@@ -356,10 +336,6 @@ class TestPhase25ATensorWiring:
     def test_tensor_wiring_does_not_break_on_tracker_failure(self):
         """If the tracker raises, the tensor function must still return."""
         from titan_hcl.logic.mind_tensor import collect_mind_15d
-        # Don't reset; leave singleton in valid state. The exception path
-        # is exercised by the try/except in the tensor wrapper. We just
-        # confirm the function still returns a 15-element list under
-        # ordinary conditions.
         result = collect_mind_15d(
             current_5d=[0.5] * 5,
             hormone_levels={"IMPULSE": 0.5, "EMPATHY": 0.4, "CREATIVITY": 0.3,
@@ -368,17 +344,11 @@ class TestPhase25ATensorWiring:
         assert len(result) == 15
 
 
-# ── Chunk 2.5.B: four-state classifier in arch_map dim-live ───────────
+# ──: four-state classifier in arch_map dim-live ───────────
 
 
 class TestPhase25BFourStateClassifier:
-    """rFP_trinity_130d_phase2_5_closure §3.1 — five-state classifier
-    (ALIVE / PARTIAL / SILENT / CORRUPTED / GHOST).
-
-    Maker directive 2026-05-12: ALIVE_AT_DEFAULT collapsed into PARTIAL.
-    A dim firing the SPEC default sentinel = no real signal = PARTIAL,
-    regardless of input-state reporting. Strict-gate acceptance is now
-    ALIVE-only (no @def credit)."""
+    """five-state classifier (ALIVE / PARTIAL / SILENT / CORRUPTED / GHOST)."""
 
     def _record(self, **overrides):
         # Sensible default record; tests override specific fields.
@@ -405,7 +375,6 @@ class TestPhase25BFourStateClassifier:
         assert _dim_live_classify_v2(rec) == "ALIVE"
 
     def test_partial_when_within_epsilon_and_firing(self):
-        # Maker directive 2026-05-12: was ALIVE_AT_DEFAULT, now PARTIAL.
         from scripts.arch_map import _dim_live_classify_v2
         rec = self._record(
             last_value=0.501, spec_default=0.5,
@@ -466,12 +435,12 @@ class TestPhase25BFourStateClassifier:
     def test_epsilon_default_005(self):
         from scripts.arch_map import _dim_live_classify_v2, _DIM_LIVE_EPSILON
         assert _DIM_LIVE_EPSILON == 0.005, (
-            "rFP §3.1 locked EPSILON=0.005 — do not change without re-locking")
+            "plan locked EPSILON=0.005 — do not change without re-locking")
 
     def test_firing_window_default_300s(self):
         from scripts.arch_map import _DIM_LIVE_FIRING_WINDOW_S
         assert _DIM_LIVE_FIRING_WINDOW_S == 300.0, (
-            "rFP §3.1 locked firing_window=300s — do not change without re-locking")
+            "plan locked firing_window=300s — do not change without re-locking")
 
     def test_zero_default_with_value_above_epsilon_is_alive(self):
         # community_connection / expression_reach / creative_tension all
@@ -484,10 +453,6 @@ class TestPhase25BFourStateClassifier:
         assert _dim_live_classify_v2(rec) == "ALIVE"
 
     def test_zero_default_with_value_zero_and_firing_is_partial(self):
-        # Cold-start of community_connection: value=0.0 (matches default),
-        # producer firing, all inputs real → PARTIAL (was ALIVE_AT_DEFAULT
-        # pre Maker directive 2026-05-12; collapsed because firing the
-        # default sentinel = no real signal = partial coverage).
         from scripts.arch_map import _dim_live_classify_v2
         rec = self._record(
             spec_default=0.0, last_value=0.0,
@@ -505,16 +470,11 @@ class TestPhase25BFourStateClassifier:
         assert _dim_live_state_marker("GHOST") == "▢"
 
 
-# ── Chunk 2.5.C: creative_tension cold-start regression pin ──────────
+# ──: creative_tension cold-start regression pin ──────────
 
 
 class TestPhase25CCreativeTensionFormula:
-    """rFP §4.1 — pin SPEC §23.9 ANANDA[41] formula correctness.
-
-    The wiring fix is deferred until live diagnostic on T1 confirms
-    which call site feeds partial producers. The formula itself is
-    pinned here so any regression on the SPEC formula is caught.
-    """
+    """pin ANANDA[41] formula correctness."""
 
     def _outer_spirit_45d_with_inputs(
             self, hormone_levels=None, history=None,
@@ -530,10 +490,6 @@ class TestPhase25CCreativeTensionFormula:
         )
 
     def test_cold_start_no_create_returns_full_creativity_hormone(self):
-        # SPEC §23.9 ANANDA[41]: cold-start (no creates yet) uses
-        # seconds_since_create=600 → tension = full CREATIVITY hormone.
-        # The history dict's seconds_since_last_create=600 simulates
-        # cold-start (never created yet).
         tensor = self._outer_spirit_45d_with_inputs(
             hormone_levels={"CREATIVITY": 0.7},
             history={"seconds_since_last_create": 600.0},
@@ -561,7 +517,7 @@ class TestPhase25CCreativeTensionFormula:
         assert ananda_41 == pytest.approx(0.0, abs=0.001)
 
     def test_saturates_at_10min(self):
-        # SPEC: min(1, dt/600) saturates at 600s. Beyond → still hormone level.
+        # min(1, dt/600) saturates at 600s. Beyond → still hormone level.
         tensor_at_600 = self._outer_spirit_45d_with_inputs(
             hormone_levels={"CREATIVITY": 0.5},
             history={"seconds_since_last_create": 600.0},
@@ -574,15 +530,12 @@ class TestPhase25CCreativeTensionFormula:
             tensor_beyond[30 + 11], abs=0.001)
 
 
-# ── Chunk 2.5.E: T2/T3 fleet-wide ANANDA[36]+[38] ──────────────────────
 
 
 class TestPhase25ESocialXGatewayPerTitan:
-    """rFP §5 — verify the per-Titan filter on
-    SocialXGateway.get_community_engagement_stats."""
+    """verify the per-Titan filter on SocialXGateway.get_community_engagement_stats."""
 
     def setup_method(self):
-        # Build a tmp DB with rows for T1, T2, T3
         import tempfile, sqlite3, os
         self._tmpdir = tempfile.mkdtemp(prefix="phase2_5e_")
         os.makedirs(os.path.join(self._tmpdir, "data"), exist_ok=True)
@@ -604,7 +557,6 @@ class TestPhase25ESocialXGatewayPerTitan:
             );
         """)
         now = time.time()
-        # T1 has 3 distinct mention authors, T2 has 1, T3 has 0
         for i, (tid, handle) in enumerate([
                 ("T1", "alice"), ("T1", "bob"), ("T1", "carol"),
                 ("T2", "dave")]):
@@ -662,9 +614,6 @@ class TestPhase25ESocialXGatewayPerTitan:
         assert stats["distinct_handles_24h"] == 1
 
     def test_titan_id_filter_t3_returns_zero(self):
-        # T3 has no mentions in this DB — distinct_handles_24h must be 0.
-        # This is "PARTIAL" semantically (real producer, no signal),
-        # NOT silent-by-design. (Pre-2026-05-12 was "ALIVE_AT_DEFAULT".)
         from titan_hcl.logic.social_x_gateway import SocialXGateway
         sxg = SocialXGateway.__new__(SocialXGateway)
         sxg._db_path = self._db_path
@@ -673,7 +622,6 @@ class TestPhase25ESocialXGatewayPerTitan:
         assert stats["distinct_handles_24h"] == 0
 
     def test_signature_includes_titan_id_default_t1(self):
-        # Back-compat: pre-Phase-2.5 callers without titan_id default to T1
         from titan_hcl.logic.social_x_gateway import SocialXGateway
         sxg = SocialXGateway.__new__(SocialXGateway)
         sxg._db_path = self._db_path
@@ -692,27 +640,18 @@ class TestPhase25EDashboardEndpoint:
             "Phase 2.5.E /v6/social/community-engagement-stats not registered")
 
 
-# ── Chunk 2.5.A.2: SHM cross-process roundtrip ────────────────────────
+# ──: SHM cross-process roundtrip ────────────────────────
 
 
 class TestPhase25A2SHMRoundtrip:
-    """rFP §2.5.A.2 — verify per-block SHM slot round-trip (READER side).
-
-    Phase C/D: the Rust trinity daemons are the single-writer of every
-    *_firing.bin slot (G21). The Python API process READS via
-    StateRegistryReader and merges into the /v4/debug/dim-sources payload.
-    These tests seed the slot directly (simulating the Rust FiringSlotWriter)
-    and assert the reader + endpoint + input-state decode — so they need no
-    Rust subprocess. (The legacy Python slot writer was retired in config-shm
-    Phase D; un-skipped here now that the tests self-seed.)
-    """
+    """verify per-block SHM slot round-trip (READER side)."""
 
     @staticmethod
     def _seed_block_slot(block, dims_values, inputs_state,
                          calls_total=1, last_call_ts=12345.0, ts=12345.0):
-        """Write a block's firing slot directly (simulates the Rust
-        FiringSlotWriter) so the reader/endpoint can be tested without a
-        Rust subprocess. Raises if SHM is unavailable (caller skips)."""
+        """Write a block's firing slot directly (simulates the Rust FiringSlotWriter) so the reader/endpoint can be
+        tested without a Rust subprocess. Raises if SHM is unavailable (caller skips).
+        """
         from titan_hcl.core.state_registry import (
             StateRegistryWriter, ensure_shm_root, resolve_titan_id,
         )
@@ -829,14 +768,11 @@ class TestPhase25A2SHMRoundtrip:
         assert states["interaction_quality"] == "default"
 
 
-# ── L4 / SPEC §2.6.A — per-input-to-dim mapping refinement ──────────────
+# ── L4 / — per-input-to-dim mapping refinement ──────────────
 
 
 class TestL4PerInputToDimMapping:
-    """SPEC §2.6.A — closes the false-PARTIAL class where one absent block
-    input flags up to 45 dims (SPEC line 5852). Maker-locked refinement
-    introduced via the 2026-05-26 housekeeping closure.
-    """
+    """closes the false-PARTIAL class where one absent block input flags up to 45 dims ( line 5852)."""
 
     def test_all_block_input_maps_reference_known_inputs(self):
         # Every input name in _BLOCK_INPUT_TO_DIM_INDICES must also exist
@@ -866,7 +802,7 @@ class TestL4PerInputToDimMapping:
                         f"which is out of range [0, {L})")
 
     def test_recovery_stats_maps_only_to_recovery_speed(self):
-        # The canonical example from SPEC line 5852: recovery_stats
+        # The canonical example from line 5852: recovery_stats
         # absence on outer_spirit should ONLY flag SAT[10] recovery_speed,
         # not all 45 dims.
         dims = get_dims_for_block_input("outer_spirit", "recovery_stats")
@@ -879,14 +815,14 @@ class TestL4PerInputToDimMapping:
         assert dims == {0, 1, 2, 3, 4}
 
     def test_inner_mind_audio_state_maps_to_inner_hearing(self):
-        # SPEC §23.5: audio_state feeds inner_hearing (block[5]) + the
+        # audio_state feeds inner_hearing (block[5]) + the
         # perceptual_thinking composite (block[2]).
         dims = get_dims_for_block_input("inner_mind", "audio_state")
         assert 5 in dims  # inner_hearing
         assert dims.issubset({2, 5, 7})  # don't accept stray mappings
 
     def test_inner_mind_hormone_levels_feeds_all_willing_dims(self):
-        # SPEC §23.5: hormone_levels.{IMPULSE,EMPATHY,CREATIVITY,
+        # hormone_levels.{IMPULSE,EMPATHY,CREATIVITY
         # VIGILANCE,CURIOSITY} drives willing[0:5] = block[10:15].
         dims = get_dims_for_block_input("inner_mind", "hormone_levels")
         assert {10, 11, 12, 13, 14}.issubset(dims), (
@@ -904,20 +840,10 @@ class TestL4PerInputToDimMapping:
                         f"{idx}) returned {inputs_for_idx}")
 
     def test_unmapped_dim_returns_empty_set(self):
-        # A dim without a recorded mapping returns empty inputs — caller
-        # falls back to block-level (the conservative behavior).
-        # inner_body[3] entropy: not explicitly excluded by our minimal
-        # map, but for safety, validate that an obviously unmapped block_dim
-        # behaves correctly. Pick a block that doesn't exist:
         assert get_inputs_for_block_dim("nonexistent_block", 0) == set()
         assert get_dims_for_block_input("inner_mind", "nonexistent_input") == set()
 
     def test_filter_inputs_state_subsets_correctly(self):
-        # recovery_stats absent on outer_spirit: only SAT[10] should
-        # surface that input in its filtered state. Pick a non-mapped dim
-        # (say outer_spirit[0] world_recognition) and verify it gets the
-        # full block fallback (conservative — no info loss vs. block-level
-        # classifier).
         block_state = {
             "recovery_stats": "absent",
             "anchor_state": "real",

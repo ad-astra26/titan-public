@@ -1,10 +1,4 @@
-"""
-test_guardian_hcl_client_cache — GuardianHCLClient event-driven cache.
-
-Phase 6 / SPEC §11.B.4 / D-SPEC-135 / v1.62.0. The thin client (no real
-Guardian) serves status reads from a cache populated by bus events. This
-test exercises the dispatcher loop without booting any subprocess.
-"""
+"""test_guardian_hcl_client_cache — GuardianHCLClient event-driven cache."""
 import time
 
 import pytest

@@ -1,18 +1,4 @@
-"""
-expressive/audio.py
-Pure mathematical sonification — no external audio dependencies.
-
-Two generation modes:
-  1. Blockchain sonification — TX hash → pentatonic melody (V1, 3s fixed)
-  2. Trinity sonification — Body/Mind/Spirit tensors → layered musical expression
-
-Body → Rhythm layer (tempo, complexity, noise, density)
-Mind → Melody layer (register, timbre, scale degree, vibrato, dynamics)
-Spirit → Harmony layer (key center, tension, resolution, bass/treble weight)
-Middle Path loss → overall consonance vs dissonance
-
-Uses only stdlib: wave, struct, math. Output: 44100Hz 16-bit PCM mono WAV.
-"""
+"""expressive/audio.py Pure mathematical sonification — no external audio dependencies."""
 
 import logging
 import math
@@ -55,9 +41,7 @@ def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
 
 
 class ProceduralAudioGen:
-    """
-    Pure mathematical audio generation from cryptographic and tensor data.
-    """
+    """Pure mathematical audio generation from cryptographic and tensor data."""
 
     def __init__(self, output_dir: str = "./art_exports", sample_rate: int = 44100):
         self.output_dir = output_dir
@@ -69,16 +53,7 @@ class ProceduralAudioGen:
     # ------------------------------------------------------------------
 
     def generate_blockchain_sonification(self, tx_signature: str, sol_balance: float) -> str:
-        """
-        Translates a Solana TX hash into a pentatonic WAV chime.
-
-        Args:
-            tx_signature: Hash string whose bytes dictate the musical sequence.
-            sol_balance: Agent energy determining audio overtones.
-
-        Returns:
-            Path to the generated .wav file.
-        """
+        """Translates a Solana TX hash into a pentatonic WAV chime."""
         filepath = os.path.join(self.output_dir, f"sonification_{tx_signature[:8]}.wav")
 
         num_samples = self.sample_rate * 5  # 5 seconds (was 3)
@@ -122,24 +97,7 @@ class ProceduralAudioGen:
         middle_path_loss: float = 0.5,
         duration_seconds: int = 15,
     ) -> str:
-        """
-        Translate Inner Trinity tensor state into a layered musical composition.
-
-        Body[0-4] → rhythm layer (tempo, complexity, noise, density, pulse)
-        Mind[0-4] → melody layer (register, timbre, scale, vibrato, dynamics)
-        Spirit[0-4] → harmony layer (key, tension, resolution, bass, treble)
-        Middle Path loss → consonance (low loss) vs dissonance (high loss)
-
-        Args:
-            body: 5-dim Body tensor [interoception, proprioception, somatosensation, entropy, thermal]
-            mind: 5-dim Mind tensor [vision, hearing, taste, smell, touch]
-            spirit: 5-dim Spirit tensor [who, why, what, body_scalar, mind_scalar]
-            middle_path_loss: Combined equilibrium metric (0=perfect balance, 1=severe imbalance)
-            duration_seconds: Output duration in seconds (capped by caller config)
-
-        Returns:
-            Path to the generated .wav file.
-        """
+        """Translate Inner Trinity tensor state into a layered musical composition."""
         # Pad tensors to 5 dims if short
         body = (list(body) + [0.5] * 5)[:5]
         mind = (list(mind) + [0.5] * 5)[:5]

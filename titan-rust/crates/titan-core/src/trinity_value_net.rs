@@ -1,20 +1,4 @@
-//! trinity_value_net — shared const-generic TD(0) value network for the
-//! filter_down family (SPEC §G5.1 + §G7).
-//!
-//! `TrinityValueNet<N>` is an `N → HIDDEN_1 → HIDDEN_2 → 1` ReLU MLP that
-//! predicts expected future middle-path-loss from an `N`-dim state. It is
-//! the SOLE learned-attention engine for both filter_down tiers:
-//! - **Unified GREAT filter_down** (`titan-unified-spirit-rs`) uses
-//!   `TrinityValueNet<162>` over the 162D TITAN_SELF.
-//! - **Small per-trinity-half filter_down** (`titan-{inner,outer}-spirit-rs`,
-//!   Phase 0 chunk 0C) uses `TrinityValueNet<65>` over the half's
-//!   body(5) + mind(15) + spirit(45) state.
-//!
-//! Made const-generic in Phase 0 (D-SPEC-97) so the proven learned formula
-//! is shared, not duplicated. Pure Rust — no PyTorch / autograd / ndarray.
-//! Weight matrices stored row-major as flat `Vec<f64>` for cache friendliness.
-//! Hidden widths are fixed across both instantiations (`HIDDEN_1`/`HIDDEN_2`
-//! from `crate::constants`); only the input dim `N` is parameterized.
+//! trinity_value_net — shared const-generic TD(0) value network for the filter_down family.
 
 use std::path::Path;
 
@@ -30,12 +14,11 @@ use crate::constants::{FILTER_DOWN_HIDDEN_1, FILTER_DOWN_HIDDEN_2};
 pub const HIDDEN_1: usize = FILTER_DOWN_HIDDEN_1 as usize;
 /// Hidden layer 2 width (shared by all instantiations).
 pub const HIDDEN_2: usize = FILTER_DOWN_HIDDEN_2 as usize;
-/// Schema version for persisted weights JSON per SPEC §11.H.4.
+/// Schema version for persisted weights JSON
 pub const TRINITY_VALUE_NET_WEIGHTS_SCHEMA_VERSION: u32 = 1;
 
-/// Errors during value-net persistence + restore (also reused by the
-/// filter_down engines for buffer/state persistence — same Write/Json/Io
-/// surface).
+/// Errors during value-net persistence + restore (also reused by the filter_down engines for buffer/state
+/// persistence — same Write/Json/Io surface).
 #[derive(Debug, Error)]
 pub enum FilterDownError {
     /// weights/state/buffer write failed.
@@ -47,8 +30,7 @@ pub enum FilterDownError {
     /// io error reading a state file.
     #[error("filter_down io: {0}")]
     Io(#[from] std::io::Error),
-    /// Loaded weights have wrong shape — refuse-load (legacy 15D / 162D vs
-    /// 65D, etc.). SPEC §11.H.4 boot integrity check.
+    /// Loaded weights have wrong shape — refuse-load (legacy 15D / 162D vs 65D, etc.). boot integrity check.
     #[error(
         "filter_down weights shape mismatch: layer={layer} expected={expected} actual={actual}"
     )]
@@ -158,9 +140,8 @@ impl<const N: usize> TrinityValueNet<N> {
         states.iter().map(|s| self.forward(s)).collect()
     }
 
-    /// Compute ∂V/∂state via manual backprop through ReLU layers. Returns
-    /// the `N`-dim attention vector (per-dim importance for downstream
-    /// multiplier derivation).
+    /// Compute ∂V/∂state via manual backprop through ReLU layers. Returns the `N`-dim attention vector (per-dim
+    /// importance for downstream multiplier derivation).
     pub fn gradient_wrt_input(&self, state: &[f64; N]) -> [f64; N] {
         let z1 = self.layer1_z(state);
         let a1 = relu_inplace(z1.clone());
@@ -203,7 +184,7 @@ impl<const N: usize> TrinityValueNet<N> {
         ds
     }
 
-    /// Layer 1 pre-activation: `z1[h1] = sum_i(state[i] * w1[i*HIDDEN_1 + h1]) + b1[h1]`.
+    /// Internal.
     fn layer1_z(&self, state: &[f64; N]) -> Vec<f64> {
         let mut z1 = self.b1.clone();
         for (i, &s) in state.iter().enumerate() {
@@ -249,8 +230,7 @@ impl<const N: usize> TrinityValueNet<N> {
         }
     }
 
-    /// Apply weights from nested-list schema. Validates dims; refuses on
-    /// mismatch per SPEC §11.H.4.
+    /// Apply weights from nested-list schema. Validates dims; refuses on mismatch
     pub fn apply_weights(&mut self, w: &TrinityValueNetWeights) -> Result<(), FilterDownError> {
         check_matrix_shape(&w.w1, N, HIDDEN_1, "w1")?;
         check_vec_shape(&w.b1, HIDDEN_1, "b1")?;
@@ -280,8 +260,8 @@ impl<const N: usize> TrinityValueNet<N> {
         Ok(())
     }
 
-    /// Load weights from JSON, falling back to `.bak` then `.bak.prev`.
-    /// Returns `Ok(false)` when no file found (caller keeps fresh-init).
+    /// Load weights from JSON, falling back to `.bak` then `.bak.prev`. Returns `Ok(false)` when no file found
+    /// (caller keeps fresh-init).
     pub fn load(&mut self, path: &Path) -> Result<bool, FilterDownError> {
         let candidates = [
             path.to_path_buf(),
@@ -334,9 +314,8 @@ impl<const N: usize> TrinityValueNet<N> {
         ))))
     }
 
-    /// One TD(0) batch update. Returns mean MSE loss BEFORE the gradient
-    /// descent step. TD target: `target_i = reward_i + γ × V(next_state_i)`
-    /// (target net = self). Empty batch is a no-op (returns 0.0).
+    /// One TD(0) batch update. Returns mean MSE loss BEFORE the gradient descent step. TD target: `target_i =
+    /// reward_i + γ × V(next_state_i)` (target net = self). Empty batch is a no-op (returns 0.0).
     pub fn train_step(
         &mut self,
         states: &[[f64; N]],
@@ -471,7 +450,7 @@ impl<const N: usize> Default for TrinityValueNet<N> {
     }
 }
 
-/// ReLU activation in place: `z[i] = max(0, z[i])`.
+/// Internal.
 fn relu_inplace(mut z: Vec<f64>) -> Vec<f64> {
     for v in z.iter_mut() {
         if *v < 0.0 {

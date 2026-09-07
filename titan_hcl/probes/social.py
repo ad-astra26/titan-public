@@ -1,14 +1,4 @@
-"""titan_hcl.probes.social — social_worker probe (Chunk 11N body).
-
-Phase 11 §11.I.3 contract: returns `ProbeResult.ok_()` IFF social_worker's
-in-process readiness sentinel (`_WORKER_READY`) is True. False ⇒ failing
-probe with a typed `ModuleError` envelope so titan_hcl + observatory
-`/v6/errors` surface the cause.
-
-Lazy import keeps this module orchestrator-side-safe — importing
-`titan_hcl.probes.social` from titan_hcl never pulls in the
-SocialXGateway / tweepy dependency stack.
-"""
+"""titan_hcl.probes.social — social_worker probe ( body)."""
 from __future__ import annotations
 
 import time
@@ -19,13 +9,7 @@ from ..errors import ModuleError, ModuleErrorCode, Severity
 
 
 def social_worker_probe(bus_client: Optional[Any] = None) -> ProbeResult:
-    """Probe social_worker — SocialXGateway gate-status read ≤500ms.
-
-    Returns `ProbeResult.ok_()` only if the module-level `_WORKER_READY`
-    sentinel has been flipped True by the social_worker entry function
-    (which happens AFTER SocialXGateway construction + gate-status
-    initialization completes — including the disabled-path fast bring-up).
-    """
+    """Probe social_worker — SocialXGateway gate-status read ≤500ms."""
     t0 = time.perf_counter()
     try:
         from titan_hcl.modules import social_worker as _soc_mod

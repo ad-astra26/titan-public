@@ -1,18 +1,4 @@
-"""C2-11 / BUG-DUPLICATE-KERNELS-FRAGMENT-BUS-20260428.
-
-Verifies t{2,3}_manage.sh `stop` kills ALL titan_hcl process groups
-whose `cwd` matches the manage script's `TITAN_DIR`, not just the
-PIDFILE PID. Closes the race where services_watchdog spawned a fresh
-titan_hcl between PIDFILE write and stop call, leaving two parents
-fighting for the bus socket.
-
-Per PLAN_microkernel_phase_c_s2_kernel.md §17.3.
-
-Tests run a sandbox version of the stop algorithm (the relevant
-function lifted into a portable shell snippet) against fake
-titan_hcl processes (sleep loops with cd into a sandbox dir).
-The actual scripts wire this same algorithm with the right TITAN_DIR.
-"""
+""""""
 
 from __future__ import annotations
 
@@ -90,13 +76,6 @@ done
 """
 
 
-# Track Popen handles so we can reap zombies before checking liveness.
-# When the test runs `kill -9` (via the algorithm), the spawned bash/sleep
-# becomes a zombie — /proc/<pid> entry persists until the parent (Python
-# in this test) calls wait(). The actual t2/t3_manage.sh has init as the
-# eventual parent (nohup detaches), so init reaps zombies automatically.
-# To match the production observation in this test harness, we
-# explicitly poll Popen handles to reap the zombies.
 _POPENS: dict[int, subprocess.Popen] = {}
 
 
@@ -230,17 +209,14 @@ class TestStopKillsAllCwdMatchedTitanMain:
     def test_stop_does_not_kill_t3_when_run_on_t2_via_ssh(
         self, sandbox_titan_dirs
     ):
-        """Cwd scoping: stopping T2 doesn't touch T3 processes (which
-        share the same VPS + would also match `pgrep -f titan_hcl`)."""
+        """"""
         titan_dir, titan3_dir = sandbox_titan_dirs
         t2_pid = _spawn_fake_titan_hcl(titan_dir)
         t3_pid = _spawn_fake_titan_hcl(titan3_dir)
 
         try:
             _run_stop(titan_dir, pidfile=None)
-            # T2's process is dead
             assert _wait_for_dead([t2_pid], timeout=8) == []
-            # T3's process is still alive
             assert _is_alive(t3_pid), "T3 process must NOT be killed by T2 stop"
         finally:
             for p in (t2_pid, t3_pid):
@@ -248,8 +224,9 @@ class TestStopKillsAllCwdMatchedTitanMain:
                     os.kill(p, signal.SIGKILL)
 
     def test_stop_waits_for_all_pids_to_exit(self, sandbox_titan_dirs):
-        """Verifies the stop returns AFTER all targeted PIDs have exited
-        (i.e. the post-stop state is clean, no follow-up sleep needed)."""
+        """Verifies the stop returns AFTER all targeted PIDs have exited (i.e. the post-stop state is clean, no follow-up
+        sleep needed).
+        """
         titan_dir, _ = sandbox_titan_dirs
         pids = [_spawn_fake_titan_hcl(titan_dir) for _ in range(3)]
 

@@ -1,16 +1,4 @@
-"""
-titan_hcl/logic/audio_perception.py — General-Purpose Audio Perception.
-
-Extracts 15D audio features from sample arrays, mapped to Titan's outer Trinity.
-Pure function: no bus access, no state mutation beyond internal tracking.
-
-Feature groups (3 x 5D = 15D):
-  Physical (5D) → outer_body[0:5]       — what the audio SOUNDS like
-  Pattern  (5D) → oMind Feeling[5:10]   — what musical PATTERNS exist
-  Temporal (5D) → modulates Physical     — HOW the sound evolves over time
-
-Wired to Trinity: 10D (Physical + Pattern). Temporal modulates Physical.
-"""
+"""titan_hcl/logic/audio_perception.py — General-Purpose Audio Perception."""
 import logging
 import math
 
@@ -27,17 +15,7 @@ class AudioPerception:
         self._heard_count: int = 0
 
     def perceive(self, samples: np.ndarray, sr: int = 16000) -> dict:
-        """
-        Extract 15D features from audio samples.
-
-        Args:
-            samples: numpy array of float64, normalized -1.0 to 1.0
-            sr: sample rate (default 16000)
-
-        Returns:
-            Dict with keys: physical, pattern, temporal (each list[5 floats]
-            in [0,1]), and flat_15d (list[15]).
-        """
+        """Extract 15D features from audio samples."""
         if samples is None or len(samples) < sr:
             return self._neutral()
 
@@ -83,12 +61,9 @@ class AudioPerception:
 
     def _extract_physical(self, samples: np.ndarray, spectrum: np.ndarray,
                           freqs: np.ndarray, sr: int) -> list[float]:
-        """
-        [0] spectral_centroid: frequency center of mass (bright vs dark)
-        [1] harmonic_ratio:    consonance/tonality (tonal vs noisy)
-        [2] rhythmic_regularity: onset interval regularity
-        [3] spectral_symmetry: balance across frequency bands
-        [4] harmony:           combined beauty measure
+        """[0] spectral_centroid: frequency center of mass (bright vs dark) [1] harmonic_ratio:    consonance/tonality
+        (tonal vs noisy) [2] rhythmic_regularity: onset interval regularity [3] spectral_symmetry: balance across
+        frequency bands [4] harmony:           combined beauty measure
         """
         centroid = self._spectral_centroid(spectrum, freqs, sr)
         harmonic = self._harmonic_ratio(samples, sr)
@@ -101,12 +76,9 @@ class AudioPerception:
 
     def _extract_pattern(self, samples: np.ndarray, spectrum: np.ndarray,
                          sr: int) -> list[float]:
-        """
-        [0] onset_count:      number of detected onsets (normalized)
-        [1] tempo_variance:   variability of beat intervals
-        [2] key_stability:    how consistent the dominant pitch is
-        [3] melodic_contour:  pitch movement direction (rising vs falling)
-        [4] timbre_diversity: spectral variation over time
+        """[0] onset_count:      number of detected onsets (normalized) [1] tempo_variance:   variability of beat
+        intervals [2] key_stability:    how consistent the dominant pitch is [3] melodic_contour:  pitch movement
+        direction (rising vs falling) [4] timbre_diversity: spectral variation over time
         """
         onset_count = self._onset_count(samples, sr)
         tempo_variance = self._tempo_variance(samples, sr)
@@ -119,12 +91,9 @@ class AudioPerception:
 
     def _extract_temporal(self, samples: np.ndarray, spectrum: np.ndarray,
                           sr: int) -> list[float]:
-        """
-        [0] attack_sharpness: how quickly energy rises at onset
-        [1] decay_rate:       how quickly energy falls after peak
-        [2] dynamic_range:    loudest vs quietest (compressed vs dynamic)
-        [3] spectral_flux:    how much the spectrum changes from prev audio
-        [4] duration_norm:    audio length normalized (0=1s, 1=30s+)
+        """[0] attack_sharpness: how quickly energy rises at onset [1] decay_rate:       how quickly energy falls after
+        peak [2] dynamic_range:    loudest vs quietest (compressed vs dynamic) [3] spectral_flux:    how much the
+        spectrum changes from prev audio [4] duration_norm:    audio length normalized (0=1s, 1=30s+)
         """
         attack = self._attack_sharpness(samples, sr)
         decay = self._decay_rate(samples, sr)

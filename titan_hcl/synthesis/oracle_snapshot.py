@@ -1,28 +1,4 @@
-"""Phase 6 — Oracle snapshot exporter (§P6.K).
-
-Writes ``data/oracles_snapshot.json`` for the api process to read.
-Mirrors the P4 ``spine_snapshot.json`` + P5 ``forks_snapshot.json``
-patterns: synthesis_worker is the sole writer (INV-Syn-3 / G21);
-cross-process readers (Observatory endpoints) consume an atomic JSON
-snapshot, never the live in-memory state.
-
-Snapshot schema (version 1):
-    {
-      "version": 1,
-      "exported_at": <wall-clock seconds>,
-      "router": [{oracle_id, cost_class}, ...],
-      "budget": {date: <YYYY-MM-DD>, per_oracle: [{oracle_id,
-                 spent_sol, n_calls, daily_budget_sol, remaining_sol}, ...]},
-      "coverage": {window_seconds, total_tool_call_txs, scored_by_oracle,
-                   scored_by_llm, unscored, coverage_ratio, a6_gate_passes},
-      "recent_verdicts": [{tx_hash, ts, oracle_id, verdict,
-                            claim_domain, evidence_ref, cost, fork}, ...],
-      "recent_proofs": [{ts, strategy, commitment_hex, payload_ref, cost}, ...]
-    }
-
-Synthesis_worker calls ``export(...)`` from its 60s recompute loop +
-on demand after any router state change.
-"""
+"""Oracle snapshot exporter."""
 from __future__ import annotations
 
 import json
@@ -50,13 +26,7 @@ def resolve_snapshot_path() -> str:
 
 
 class OracleSnapshotExporter:
-    """Atomic JSON writer for ``oracles_snapshot.json``.
-
-    Constructed by synthesis_worker at boot with the router + spend
-    store + gate config + coverage analyzer. ``export()`` writes a
-    fresh snapshot to disk via tmp+rename so cross-process readers
-    never see a partial file.
-    """
+    """Atomic JSON writer for ``oracles_snapshot.json``."""
 
     def __init__(
         self,
@@ -83,8 +53,9 @@ class OracleSnapshotExporter:
         self._max_recent = int(max_recent)
 
     def build_payload(self, *, now: Optional[float] = None) -> dict:
-        """Construct the snapshot payload in-memory. Pure (no disk I/O)
-        so unit tests can assert shape without filesystem fixtures."""
+        """Construct the snapshot payload in-memory. Pure (no disk I/O) so unit tests can assert shape without filesystem
+        fixtures.
+        """
         now = now or time.time()
         # Router registry
         router_listing = list(self._router.registered_oracles())
@@ -119,7 +90,6 @@ class OracleSnapshotExporter:
                 "remaining_sol": budget,
             })
 
-        # Coverage (§A.6)
         coverage: dict = {}
         if self._coverage is not None:
             try:
@@ -142,9 +112,9 @@ class OracleSnapshotExporter:
         }
 
     def export(self, *, now: Optional[float] = None) -> bool:
-        """Atomic tmp+rename write. Returns True on success, False on
-        any failure (logs WARN; synthesis_worker continues — snapshot
-        export is best-effort by design)."""
+        """Atomic tmp+rename write. Returns True on success, False on any failure (logs WARN; synthesis_worker continues
+        — snapshot export is best-effort by design).
+        """
         try:
             payload = self.build_payload(now=now)
         except Exception:
@@ -186,9 +156,9 @@ class OracleSnapshotExporter:
         fork: str,
         ts: Optional[float] = None,
     ) -> None:
-        """Append a verdict to the recent-verdicts ring (synthesis_worker
-        calls this after each OracleRouter.verify() that anchored a
-        standalone verdict). Keeps last ``max_recent`` entries."""
+        """Append a verdict to the recent-verdicts ring (synthesis_worker calls this after each OracleRouter.verify()
+        that anchored a standalone verdict). Keeps last ``max_recent`` entries.
+        """
         self._recent_verdicts.append({
             "tx_hash": tx_hash,
             "ts": ts or time.time(),

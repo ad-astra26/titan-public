@@ -1,8 +1,4 @@
-"""Integration tests for dispatch() + HealthTracker (KP-4).
-
-Verifies that health-wired dispatch() respects the circuit breaker,
-honors budgets, writes decision-log entries, and records telemetry.
-"""
+"""Integration tests for dispatch() + HealthTracker (KP-4)."""
 
 import json
 import os

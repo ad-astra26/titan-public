@@ -1,6 +1,4 @@
 //! generator — `SchumannGenerator` + `TickEvent` + role-specific aliases.
-//!
-//! Per PLAN §8 implementation contract.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -14,10 +12,6 @@ use tracing::{debug, warn};
 use titan_core::constants::{SCHUMANN_BODY_HZ, SCHUMANN_MIND_HZ, SCHUMANN_SPIRIT_HZ};
 
 /// Schumann role — biological constant, NOT a runtime parameter.
-///
-/// Per Preamble G13: 7.83 Hz body / 23.49 Hz mind (×3) / 70.47 Hz spirit (×9).
-/// Phase relationships are exact small-integer ratios; per-tick frequency
-/// values are the locked LOCKED-BY-BIOLOGY constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SchumannRole {
     /// Body cadence — 7.83 Hz fundamental.
@@ -38,8 +32,7 @@ impl SchumannRole {
         }
     }
 
-    /// Frequency in Hz — read from `titan_core::constants` (auto-generated
-    /// from SPEC TOML). NOT a parameter.
+    /// Frequency in Hz — read from `titan_core::constants` (auto-generated from TOML). NOT a parameter.
     pub fn hz(&self) -> f64 {
         match self {
             SchumannRole::Body => SCHUMANN_BODY_HZ,
@@ -49,12 +42,8 @@ impl SchumannRole {
     }
 }
 
-/// Period in nanoseconds for a given role. `period_ns = floor(1e9 / hz)` —
-/// truncation toward integer ns. Verified by parity vectors:
-///
-/// - body   ≈ 127_713_921 ns
-/// - mind   ≈  42_571_307 ns
-/// - spirit ≈  14_190_435 ns
+/// Period in nanoseconds for a given role. `period_ns = floor(1e9 / hz)` — truncation toward integer ns. Verified
+/// by parity vectors:
 pub const fn period_ns_for_role(role: SchumannRole) -> u64 {
     let hz = match role {
         SchumannRole::Body => SCHUMANN_BODY_HZ,
@@ -67,15 +56,12 @@ pub const fn period_ns_for_role(role: SchumannRole) -> u64 {
 /// One emitted tick event from a [`SchumannGenerator`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TickEvent {
-    /// Monotonic tick counter; resets on substrate boot. Survives within a
-    /// single substrate boot generation.
+    /// Monotonic tick counter; resets on substrate boot. Survives within a single substrate boot generation.
     pub epoch: u64,
-    /// Wall-clock nanoseconds since the shared `epoch_t0` when this tick was
-    /// SCHEDULED to fire (`epoch * period_ns`).
+    /// Wall-clock nanoseconds since the shared `epoch_t0` when this tick was SCHEDULED to fire (`epoch * period_ns`).
     pub scheduled_ns: u64,
-    /// Wall-clock nanoseconds since `epoch_t0` when this tick ACTUALLY fired.
-    /// Jitter = `observed_ns - scheduled_ns` (always ≥ 0 by tokio guarantee
-    /// when the timer fires after its deadline).
+    /// Wall-clock nanoseconds since `epoch_t0` when this tick ACTUALLY fired. Jitter = `observed_ns - scheduled_ns`
+    /// (always ≥ 0 by tokio guarantee when the timer fires after its deadline).
     pub observed_ns: u64,
     /// Period of this generator in nanoseconds.
     pub period_ns: u64,
@@ -93,17 +79,14 @@ impl TickEvent {
 /// Errors during generator setup / spawn.
 #[derive(Debug, Error)]
 pub enum SchumannError {
-    /// Caller attempted to override the locked Schumann frequency. Per G13
-    /// LOCKED: frequencies are biological, NOT tunable.
-    #[error("Schumann frequency is LOCKED (Preamble G13) — overriding is forbidden")]
+    /// Caller attempted to override the locked Schumann frequency. Per LOCKED: frequencies are biological, NOT
+    /// tunable.
+    #[error("Schumann frequency is LOCKED — overriding is forbidden")]
     FrequencyOverrideForbidden,
 }
 
-/// A Schumann tick generator — wraps a tokio interval pinned to a shared
-/// `epoch_t0` for cross-generator phase alignment.
-///
-/// Use [`SchumannGenerator::new`] to construct, then [`SchumannGenerator::spawn`]
-/// to start emitting ticks on a returned mpsc receiver.
+/// A Schumann tick generator — wraps a tokio interval pinned to a shared `epoch_t0` for cross-generator phase
+/// alignment.
 #[derive(Debug)]
 pub struct SchumannGenerator {
     role: SchumannRole,
@@ -113,9 +96,8 @@ pub struct SchumannGenerator {
 }
 
 impl SchumannGenerator {
-    /// Create a generator for a given role pinned to `epoch_t0` (typically the
-    /// substrate's boot instant — shared across all 3 role generators so
-    /// phases are aligned).
+    /// Create a generator for a given role pinned to `epoch_t0` (typically the substrate's boot instant — shared
+    /// across all 3 role generators so phases are aligned).
     pub fn new(role: SchumannRole, epoch_t0: Instant) -> Self {
         Self {
             role,
@@ -135,19 +117,14 @@ impl SchumannGenerator {
         self.period_ns
     }
 
-    /// Reference to the shared epoch counter. Useful for cross-generator
-    /// inspection (e.g., asserting phase alignment in tests).
+    /// Reference to the shared epoch counter. Useful for cross-generator inspection (e.g., asserting phase alignment
+    /// in tests).
     pub fn epoch_counter(&self) -> Arc<AtomicU64> {
         self.epoch.clone()
     }
 
-    /// Spawn the generator as a tokio task. Returns the receiver for
-    /// [`TickEvent`]s. The task exits when `shutdown` is notified.
-    ///
-    /// Per PLAN §8.3:
-    /// - `MissedTickBehavior::Skip` — under runtime stress, advance to next
-    ///   scheduled tick rather than burst-catch-up. Bounds peak load.
-    /// - bounded `mpsc::channel(64)` — backpressure if consumer falls behind.
+    /// Spawn the generator as a tokio task. Returns the receiver for [`TickEvent`]s. The task exits when `shutdown`
+    /// is notified.
     pub fn spawn(self, shutdown: Arc<Notify>) -> mpsc::Receiver<TickEvent> {
         let (tx, rx) = mpsc::channel::<TickEvent>(64);
         let role = self.role;
@@ -318,10 +295,6 @@ mod tests {
             let period_ns = g.period_ns();
             let mut rx = g.spawn(shutdown.clone());
 
-            // With MissedTickBehavior::Skip, advancing N periods at once
-            // collapses to a single tick. Advance one period at a time so we
-            // actually observe each tick. Yield between to let the spawned
-            // generator task get scheduled.
             let mut events = Vec::with_capacity(5);
             for _ in 0..5 {
                 tokio::time::advance(StdDuration::from_nanos(period_ns)).await;
@@ -388,10 +361,6 @@ mod tests {
             tokio::task::yield_now().await;
             tokio::task::yield_now().await;
 
-            // After shutdown, sender side is dropped → recv returns None eventually
-            // when the generator's tx goes out of scope. With paused time + yields
-            // we expect this within a couple of yields.
-            // Drain any pending events first
             while rx.try_recv().is_ok() {}
             // Advance further; shutdown should keep generator from emitting more
             tokio::time::advance(StdDuration::from_secs(10)).await;
@@ -416,7 +385,7 @@ mod tests {
             let spirit_period = spirit_g.period_ns();
 
             // Phase ratio invariants — body:mind:spirit = 1:3:9 by construction
-            // (these are the SPEC-locked frequencies; ratio rounding tolerance ~1ns/period)
+            // (these are the -locked frequencies; ratio rounding tolerance ~1ns/period)
             let mind_to_body_ratio = mind_period as f64 / body_period as f64;
             let spirit_to_body_ratio = spirit_period as f64 / body_period as f64;
             // mind 23.49/7.83 ≈ 0.333... (= 1/3)
@@ -439,10 +408,6 @@ mod tests {
 
     #[test]
     fn scheduled_ns_is_monotonic_and_period_aligned() {
-        // In paused-time + MissedTickBehavior::Skip mode, `scheduled_ns` is
-        // NOT necessarily `epoch * period_ns` (ticks may be skipped under
-        // delay), but it MUST be monotonically increasing AND a multiple of
-        // period_ns (Schumann timer wheel never fires off-grid).
         let rt = paused_runtime();
         rt.block_on(async {
             let epoch_t0 = Instant::now();
@@ -487,11 +452,6 @@ mod tests {
 
     #[test]
     fn observed_ns_never_precedes_scheduled_ns() {
-        // tokio guarantees a tick fires AT or AFTER its deadline. In paused-time
-        // mode, the runtime may add a small bookkeeping epsilon to observed_ns
-        // (e.g., 1ms wheel granularity) — but observed_ns >= scheduled_ns must
-        // always hold. This is the precondition for `jitter_ns()` to be
-        // non-negative without saturation.
         let rt = paused_runtime();
         rt.block_on(async {
             let epoch_t0 = Instant::now();
@@ -515,11 +475,8 @@ mod tests {
         });
     }
 
-    /// Real wall-clock drift soak — IGNORED by default. Runs ~5 s of real
-    /// time at body cadence (≈40 ticks). Enforces drift target ratio per
-    /// SCHUMANN_DRIFT_TARGET_PCT.
-    ///
-    /// Run with: `cargo test -p titan-schumann -- --ignored drift_soak`
+    /// Real wall-clock drift soak — IGNORED by default. Runs ~5 s of real time at body cadence (≈40 ticks). Enforces
+    /// drift target ratio per SCHUMANN_DRIFT_TARGET_PCT.
     #[test]
     #[ignore]
     fn real_wall_clock_drift_soak_5s() {

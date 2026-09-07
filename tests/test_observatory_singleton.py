@@ -1,11 +1,4 @@
-"""rFP_universal_sqlite_writer Phase 2 — singleton accessor tests.
-
-`get_observatory_db()` is the per-process singleton entry point that closes
-BUG-TRINITY-SNAPSHOT-DB-LOCKED's structural cause: multiple in-process
-ObservatoryDB constructions creating parallel SQLite connections + parallel
-writer clients. Cross-process contention is handled by canonical mode in
-the writer daemon; this test only covers the in-process invariant.
-"""
+"""singleton accessor tests."""
 
 from __future__ import annotations
 
@@ -60,8 +53,9 @@ def test_singleton_under_concurrent_access():
 
 
 def test_explicit_db_path_does_not_poison_singleton():
-    """Passing an explicit db_path returns a separate instance for test
-    isolation — must NOT replace the production singleton."""
+    """Passing an explicit db_path returns a separate instance for test isolation — must NOT replace the production
+    singleton.
+    """
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
         custom_path = f.name
     custom = get_observatory_db(db_path=custom_path)
@@ -77,8 +71,9 @@ def test_explicit_db_path_does_not_poison_singleton():
 
 
 def test_explicit_db_path_matching_existing_returns_singleton():
-    """If the existing singleton happens to live at the requested path,
-    reuse it rather than constructing a duplicate."""
+    """If the existing singleton happens to live at the requested path, reuse it rather than constructing a
+    duplicate.
+    """
     first = get_observatory_db()
     second = get_observatory_db(db_path=first._db_path)
     assert first is second, (
@@ -98,17 +93,9 @@ def test_reset_helper_for_tests():
 def test_production_construct_does_not_skip_writer_due_to_relative_path(
     monkeypatch, tmp_path,
 ):
-    """Hot-fix regression test (2026-04-27 ~16:00 UTC): production
-    ObservatoryDB() must construct the writer client. The pre-fix bug was
-    that cfg.db_path = "data/observatory.db" (relative) never equaled
-    self._db_path = "/abs/path/data/observatory.db" (absolute, derived
-    from __file__), so the path-isolation guard wrongly tripped in
-    production → writer skipped → all writes went direct → BUG-TRINITY-
-    SNAPSHOT-DB-LOCKED kept firing post-Phase 2 deploy.
-
-    Reproducer: cwd-relative cfg.db_path that, via realpath, points at
-    the SAME inode as the absolute self._db_path. The fix must accept
-    them as equivalent and proceed with writer construction.
+    """The pre-fix bug was that cfg.db_path = "data/observatory.db" (relative) never equaled self._db_path =
+    "/abs/path/data/observatory.db" (absolute, derived from __file__), so the path-isolation guard wrongly tripped
+    in production → writer skipped → all writes went direct → SNAPSHOT-DB-LOCKED kept firing post- deploy.
     """
     # Arrange: a fake cfg whose db_path is RELATIVE (production reality).
     from titan_hcl.persistence import config as cfg_mod

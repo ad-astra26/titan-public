@@ -1,11 +1,4 @@
-"""Tests for SomaticChannel — Tier 2 dispatch layer for Maker responses.
-
-Verifies that:
-  - emit_proposal_created publishes MAKER_PROPOSAL_CREATED via the bus
-  - emit_response_received publishes MAKER_RESPONSE_RECEIVED for both
-    approve and decline
-  - Bus failures are caught and logged (no crash)
-"""
+"""Tests for SomaticChannel — Tier 2 dispatch layer for Maker responses."""
 from titan_hcl.maker.schemas import (
     ProposalRecord, ProposalStatus, ProposalType,
 )

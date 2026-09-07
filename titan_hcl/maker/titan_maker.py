@@ -1,21 +1,4 @@
-"""TitanMaker — orchestration layer for the Maker-Titan bond substrate.
-
-Responsibilities:
-  - Lifecycle management of Proposal records (create / approve / decline / expire)
-  - Signature verification for proposals that require it (Ed25519 via PyNaCl)
-  - Auto-seeding of system proposals at boot (e.g., Phase C contract bundle for R8)
-  - Maker profile queries (recent responses, alignment score)
-  - Bus message dispatch via SomaticChannel (Tier 2) and NarrativeChannel (Tier 3)
-  - Persistent storage via composed ProposalStore + MakerProfile
-
-This class holds NO long-running threads. It is hot-reloadable: workers consume
-it via dependency injection (passed in from titan_hcl / TitanCore at startup),
-or via the get_titan_maker() singleton accessor in __init__.py.
-
-The iron rule: every approve OR decline propagates through both channels
-(somatic + narrative) when those channels are wired. Stub channels are
-no-op so Tier 1 works without Tier 2/3 being implemented.
-"""
+"""TitanMaker — orchestration layer for the Maker-Titan bond substrate."""
 import json
 import logging
 import os
@@ -92,12 +75,7 @@ class TitanMaker:
         signature_b58: Optional[str] = None,
         signer_pubkey_b58: Optional[str] = None,
     ) -> MakerResponse:
-        """Approve a proposal. Verifies signature if required.
-
-        The iron rule: approval reason is required (≥10 chars). Maker telling
-        Titan WHY a proposal is good propagates through the same dialogic
-        channels as decline-with-reason.
-        """
+        """Approve a proposal. Verifies signature if required."""
         record = self._store.get(proposal_id)
         if not record:
             return MakerResponse(success=False, proposal_id=proposal_id,
@@ -230,11 +208,7 @@ class TitanMaker:
         return self._store.list_recent_responses(limit=n)
 
     def get_maker_alignment_score(self) -> float:
-        """Recency-weighted approve/decline ratio over last 20 responses.
-
-        Returns float in [0, 1]: 1.0 = full alignment (all approve), 0.0 = full
-        misalignment (all decline). 0.5 = neutral / no data.
-        """
+        """Recency-weighted approve/decline ratio over last 20 responses."""
         recent = self.get_recent_responses(n=20)
         if not recent:
             return 0.5
@@ -265,12 +239,7 @@ class TitanMaker:
         self, bundle_hash: str, contract_count: int, contract_names: list[str],
         epoch: int = 0
     ) -> Optional[ProposalRecord]:
-        """Auto-create a contract_bundle proposal if none pending for this hash.
-
-        Called from TitanCore boot after load_meta_cognitive_contracts() if
-        bundle_verified == False. Idempotent — duplicate seeds with same hash
-        are coalesced by ProposalStore.create.
-        """
+        """Auto-create a contract_bundle proposal if none pending for this hash."""
         description = (
             "I have a bundle of cognitive contracts that govern how my "
             "meta-reasoning evolves. Before they take full effect, I need "
@@ -293,14 +262,7 @@ class TitanMaker:
 
     def _verify_ed25519(self, message: str, signature_b58: str,
                          pubkey_b58: str) -> bool:
-        """Verify a Solana wallet signature over a message string.
-
-        Uses solders (Rust-backed Ed25519) which is already a project
-        dependency via the solana SDK. The message is the bundle's
-        payload_hash hex string, encoded as UTF-8 bytes — same encoding
-        the frontend uses with TextEncoder before calling Privy
-        signMessage().
-        """
+        """Verify a Solana wallet signature over a message string."""
         try:
             from solders.pubkey import Pubkey
             from solders.signature import Signature
@@ -315,8 +277,9 @@ class TitanMaker:
         self, record: ProposalRecord, signature_b58: Optional[str],
         signer_pubkey_b58: Optional[str]
     ) -> None:
-        """Write .bundle_signature.json so ContractStore.load_meta_cognitive_contracts
-        verifies on next boot. This is the R8 ceremony completion."""
+        """Write .bundle_signature.json so ContractStore.load_meta_cognitive_contracts verifies on next boot. This is the
+        R8 ceremony completion.
+        """
         payload = json.loads(record.payload_json)
         bundle_hash = payload["bundle_hash"]
         # Path: titan_hcl/contracts/meta_cognitive/.bundle_signature.json

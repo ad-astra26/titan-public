@@ -1,11 +1,7 @@
-"""DK.2 (RFP §7.D-knowledge) — concept-of-concepts (the "wiki index"). The
-consolidation/curation survey composes related declarative `Engram` concepts
-(grouped by domain_hint) into a SUMMARY `Engram` whose composed_from = the child
-concepts. Idempotent via the `summary::` id convention (existing → bump); summary
-concepts are excluded from the base set (no infinite re-summarization); the LLM
-only names (never authors). Covers GD7 + the GD10 librarian gate.
-
-Run: python -m pytest tests/test_concept_of_concepts.py -v -p no:anchorpy
+"""DK.2 — concept-of-concepts (the "wiki index"). The consolidation/curation survey composes related declarative
+`Engram` concepts (grouped by domain_hint) into a SUMMARY `Engram` whose composed_from = the child concepts.
+Idempotent via the `summary::` id convention (existing → bump); summary concepts are excluded from the base
+set (no infinite re-summarization); the LLM only names (never authors). Covers + the librarian gate.
 """
 from __future__ import annotations
 
@@ -55,8 +51,7 @@ def _c(cid, ver, domain, ground=0.5, anchor="tx"):
 
 
 def test_two_base_concepts_in_domain_compose_summary():
-    """GD7: ≥2 declarative concepts sharing a domain → a summary Engram
-    composed_from them."""
+    """≥2 declarative concepts sharing a domain → a summary Engram composed_from them."""
     store = _FakeEngramStore([
         _c("solana_consensus", 1, "blockchain", anchor="tx_a"),
         _c("solana_validators", 1, "blockchain", anchor="tx_b"),
@@ -71,8 +66,7 @@ def test_two_base_concepts_in_domain_compose_summary():
 
 
 def test_existing_summary_is_bumped_not_recreated():
-    """INV-OML-5: a domain that already has a summary refreshes it via bump
-    (children may have grown), never a duplicate create."""
+    """a domain that already has a summary refreshes it via bump (children may have grown), never a duplicate create."""
     store = _FakeEngramStore(
         concepts=[_c("a", 1, "bio"), _c("b", 1, "bio"), _c("d", 2, "bio")],
         existing_summaries={"summary::bio": {"concept_id": "summary::bio",
@@ -84,8 +78,9 @@ def test_existing_summary_is_bumped_not_recreated():
 
 
 def test_summary_concepts_excluded_from_base_no_recursion():
-    """A `summary::` concept is itself declarative but must NOT be treated as a
-    base concept (else summaries-of-summaries spiral)."""
+    """A `summary::` concept is itself declarative but must NOT be treated as a base concept (else summaries-of-
+    summaries spiral).
+    """
     store = _FakeEngramStore([
         _c("summary::blockchain", 1, "blockchain"),  # an existing summary
         _c("solana_consensus", 1, "blockchain"),
@@ -119,8 +114,9 @@ def test_max_summaries_per_pass_caps_work():
 
 
 def test_llm_librarian_names_summary_when_provided():
-    """The LLM may NAME the summary (curation); it never authors the facts (the
-    children are already-verified concepts)."""
+    """The LLM may NAME the summary (curation); it never authors the facts (the children are already-verified
+    concepts).
+    """
     def _name_fn(_text):
         return ("ignored_id", "Blockchain Fundamentals", "blockchain")
 

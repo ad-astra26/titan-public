@@ -1,41 +1,17 @@
-//! polarity_homeostat — PolarityHomeostat per body / mind daemon implementing
-//! §6.6.3 three-layer self-regulation (P0.6-C / D-SPEC-132 / PLAN §6.6.3).
-//!
-//! Per Maker design call 2026-05-25 + the neuromod self-regulation pattern
-//! (`titan_hcl/logic/neuromodulator.py:100-145`):
-//!
-//! - **Layer 1 (FAST)**: current observable |polarity| — already computed by
-//!   the §G5.2 [`crate::homeostasis::observe`] each tick.
-//! - **Layer 2 (MEDIUM — homeostatic, lr ≈ 0.002, ~30 min EMA at body 7.83 Hz)**:
-//!   `polarity_baseline = EMA(|polarity|)`,
-//!   `polarity_variance_ema = EMA((|polarity| − baseline)²)`.
-//! - **Layer 3 (SLOW — allostatic, lr ≈ 0.0002, ~24 h drift)**:
-//!   `sigma_multiplier` (kσ) drifts based on the extreme-event rate
-//!   (too many → σ↑ permissive, too few → σ↓ sensitive),
-//!   `duration_baseline_ticks` = EMA of how long extremes typically last.
-//!
-//! Middle Path = 0.5 stays INVARIANT (per the Maker philosophical anchor);
-//! ONLY the detection machinery around it is adaptive. Per-titan personality
-//! emerges from the allostatic σ + duration trajectory — a volatile Titan
-//! settles at high σ + frequent events; a quiet one settles low + few.
-//!
-//! **No hardcoded thresholds.** Only BOUNDS + learning rates are tunable
-//! via `[trinity_polarity_homeostat]` in `titan_params.toml`. Per
-//! `feedback_no_hardcoded_values_emergence_over_determinism` + `directive_emergence_over_determinism`.
+//! polarity_homeostat — PolarityHomeostat per body / mind daemon implementing three-layer self-regulation (C /
+//! PLAN).
 
-/// Tunable bounds + learning rates for the three-layer self-regulation.
-/// Sourced from `titan_params.toml [trinity_polarity_homeostat]` and passed
-/// via the same sidecar protocol used by [`crate::restoring_cfg`]; daemons
-/// load once at boot + refresh every ~1 s.
+/// Tunable bounds + learning rates for the three-layer self-regulation. Sourced from `titan_params.toml
+/// [trinity_polarity_homeostat]` and passed via the same sidecar protocol used by [`crate::restoring_cfg`];
+/// daemons load once at boot + refresh every ~1 s.
 #[derive(Debug, Clone, Copy)]
 pub struct PolarityHomeostatCfg {
-    /// Layer-2 baseline EMA rate (per-tick α). Default 0.002 ≈ ~500-tick
-    /// half-life ≈ 60 s at body 7.83 Hz.
+    /// Layer-2 baseline EMA rate (per-tick α). Default 0.002 ≈ ~500-tick half-life ≈ 60 s at body 7.83 Hz.
     pub baseline_lr: f32,
     /// Layer-2 variance EMA rate. Default 0.002.
     pub variance_lr: f32,
-    /// Layer-3 sigma (σ) drift rate. Default 0.0002 ≈ ~5000-tick half-life
-    /// ≈ 10 min at body 7.83 Hz; ≈ 24 h overall trajectory.
+    /// Layer-3 sigma (σ) drift rate. Default 0.0002 ≈ ~5000-tick half-life ≈ 10 min at body 7.83 Hz; ≈ 24 h overall
+    /// trajectory.
     pub sigma_lr: f32,
     /// Lower bound on the kσ multiplier (allostatic clamp).
     pub sigma_min: f32,
@@ -43,21 +19,19 @@ pub struct PolarityHomeostatCfg {
     pub sigma_max: f32,
     /// Starting σ at boot (drifts within [σ_min, σ_max]).
     pub sigma_init: f32,
-    /// Floor on the streak-duration threshold. Per Maker call 2026-05-25:
-    /// ≈ 5–10 s minimum (body 7.83 Hz → 40–80 ticks; mind 23.49 Hz →
-    /// 120–235 ticks). Prevents transient spikes from firing the corrective.
+    /// Floor on the streak-duration threshold. Prevents transient spikes from firing the corrective.
     pub min_dur_ticks: u32,
-    /// Multiplier over the LEARNED `duration_baseline_ticks` EMA.
-    /// `duration_threshold = max(min_dur_ticks, k_dur × duration_baseline)`.
+    /// Multiplier over the LEARNED `duration_baseline_ticks` EMA. `duration_threshold = max(min_dur_ticks, k_dur ×
+    /// duration_baseline)`.
     pub k_dur: f32,
-    /// Target lower bound of EXTREME_IMBALANCE_DETECTED rate (events/day).
-    /// rate < lower → σ↓ (more sensitive). Default 1.
+    /// Target lower bound of EXTREME_IMBALANCE_DETECTED rate (events/day). rate < lower → σ↓ (more sensitive).
+    /// Default 1.
     pub rate_target_lower_per_day: f32,
-    /// Target upper bound of EXTREME_IMBALANCE_DETECTED rate (events/day).
-    /// rate > upper → σ↑ (more permissive). Default 50.
+    /// Target upper bound of EXTREME_IMBALANCE_DETECTED rate (events/day). rate > upper → σ↑ (more permissive).
+    /// Default 50.
     pub rate_target_upper_per_day: f32,
-    /// Tick rate (Hz) of the host daemon — used to convert event timestamps
-    /// to "events per day" for the allostatic feedback. Body=7.83, Mind=23.49.
+    /// Tick rate (Hz) of the host daemon — used to convert event timestamps to "events per day" for the allostatic
+    /// feedback. Body=7.83, Mind=23.49.
     pub tick_hz: f32,
 }
 
@@ -97,13 +71,11 @@ impl PolarityHomeostatCfg {
     }
 }
 
-/// One detected extreme-imbalance event — emitted on the bus as
-/// `EXTREME_IMBALANCE_DETECTED` by the body/mind daemon, consumed by the
-/// sovereign-half spirit daemon (PLAN §6.6.5).
+/// One detected extreme-imbalance event — emitted on the bus as `EXTREME_IMBALANCE_DETECTED` by the body/mind
+/// daemon, consumed by the sovereign-half spirit daemon (PLAN).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtremeImbalanceEvent {
-    /// The dim index that was the protagonist of the imbalance — chosen
-    /// as `argmax_i |x[i] − 0.5|` at fire time (PLAN §6.6.3).
+    /// Internal.
     pub dominant_dim_idx: usize,
     /// Tensor position at fire time on the dominant dim (in [0, 1]).
     pub dominant_dim_value: f32,
@@ -119,11 +91,9 @@ pub struct ExtremeImbalanceEvent {
     pub extreme_event_count_lifetime: u64,
 }
 
-/// Three-layer self-regulating polarity homeostat. One per body / mind
-/// daemon (4 instances fleet-wide: inner_body, inner_mind, outer_body,
-/// outer_mind). Spirit daemons consume events but do not host their own
-/// homeostat (their polarity is observed transitively via the body+mind
-/// they witness).
+/// Three-layer self-regulating polarity homeostat. One per body / mind daemon (4 instances fleet-wide:
+/// inner_body, inner_mind, outer_body, outer_mind). Spirit daemons consume events but do not host their own
+/// homeostat (their polarity is observed transitively via the body+mind they witness).
 #[derive(Debug, Clone)]
 pub struct PolarityHomeostat<const N: usize> {
     cfg: PolarityHomeostatCfg,
@@ -139,21 +109,18 @@ pub struct PolarityHomeostat<const N: usize> {
     // Detection state.
     consecutive_extreme_ticks: u32,
     extreme_event_count_lifetime: u64,
-    /// Sliding rate-EMA over the last ~24 h, expressed in events / day.
-    /// Decays per-tick toward 0 at the configured tick rate; spikes up
-    /// by `tick_hz · 86_400` on each fire (so one fire ≈ one event/day).
+    /// Sliding rate-EMA over the last ~24 h, expressed in events / day. Decays per-tick toward 0 at the configured
+    /// tick rate; spikes up by `tick_hz · 86_400` on each fire (so one fire ≈ one event/day).
     extreme_event_rate_24h_ema: f32,
-    /// Per-tick decay factor for the rate EMA — pre-computed so the
-    /// `tick()` hot path stays branchless.
+    /// Per-tick decay factor for the rate EMA — pre-computed so the `tick()` hot path stays branchless.
     rate_decay_per_tick: f32,
     /// Per-fire rate increment.
     rate_fire_increment: f32,
 }
 
 impl<const N: usize> PolarityHomeostat<N> {
-    /// Cold-start at the homeostat-neutral state. `polarity_baseline` starts
-    /// at 0 (matches "no past observations"), variance at a tiny positive
-    /// floor so the very first threshold isn't divide-by-zero, σ at init.
+    /// Cold-start at the homeostat-neutral state. `polarity_baseline` starts at 0 (matches "no past observations"),
+    /// variance at a tiny positive floor so the very first threshold isn't divide-by-zero, σ at init.
     pub fn new(cfg: PolarityHomeostatCfg) -> Self {
         // 24 h rate EMA decay: half-life ~12 h → α ≈ ln(2) / (12·3600 · tick_hz).
         // Simpler: pick decay so that with NO fires the EMA halves in 12 h.
@@ -168,11 +135,6 @@ impl<const N: usize> PolarityHomeostat<N> {
         Self {
             cfg,
             polarity_baseline: 0.0,
-            // Cold-start at the typical-|polarity| variance scale (~0.25² =
-            // 0.0625) so the very first threshold (σ·std ≈ 2.5·0.25 ≈ 0.625)
-            // is permissive — a fresh daemon does NOT insta-fire on its first
-            // real |polarity|. The EMA tightens toward the observed variance
-            // over the natural baseline_lr half-life.
             polarity_variance_ema: 0.0625,
             sigma_multiplier: cfg.sigma_init.clamp(cfg.sigma_min, cfg.sigma_max),
             duration_baseline_ticks: cfg.min_dur_ticks as f32,
@@ -184,14 +146,8 @@ impl<const N: usize> PolarityHomeostat<N> {
         }
     }
 
-    /// Per-Schumann-tick update. Returns `Some(event)` when a fire condition
-    /// is met (one event per qualifying tick, with streak reset). Caller
-    /// publishes the event to the bus + advances its tick counter.
-    ///
-    /// `polarity` = `obs.polarity` ∈ [-1, +1] from the same per-tick
-    /// `observe(prev, prev2)` already feeding §G5.2. `x` is the post-§G5.2
-    /// traveling tensor (`body_state` / `mind_state`) — used to pick the
-    /// dominant dim at fire time.
+    /// Per-Schumann-tick update. Returns `Some(event)` when a fire condition is met (one event per qualifying tick,
+    /// with streak reset). Caller publishes the event to the bus + advances its tick counter.
     pub fn tick(&mut self, polarity: f32, x: &[f32; N]) -> Option<ExtremeImbalanceEvent> {
         let pol_abs = polarity.abs().clamp(0.0, 1.0);
         let baseline_prev = self.polarity_baseline;
@@ -200,20 +156,10 @@ impl<const N: usize> PolarityHomeostat<N> {
         // Per-tick rate EMA decay (continuous decay regardless of fire).
         self.extreme_event_rate_24h_ema *= self.rate_decay_per_tick;
 
-        // ── Detection — read PRIOR baseline + variance (do not let this
-        // tick's sample bias the test it is being measured against). ──
         let std_dev = self.polarity_variance_ema.max(0.0).sqrt();
         let threshold = self.sigma_multiplier * std_dev;
         let is_extreme = (pol_abs - baseline_prev) > threshold;
 
-        // ── Layer 2 EMA updates. Always update OUTSIDE an active streak;
-        // FREEZE during a streak so the outlier doesn't chase the baseline
-        // (which would self-mute the detector after a few ticks). Mirrors
-        // the neuromod self-regulation pattern: layer-2 EMAs absorb normal
-        // variation but pause while an extreme excursion is being witnessed.
-        // After the fire (streak resets), updates resume on the next normal
-        // sample — so the post-extreme baseline catches up to the new
-        // equilibrium, not to the spike itself.
         let in_streak = self.consecutive_extreme_ticks > 0 && is_extreme;
         if !in_streak {
             let lr_b = self.cfg.baseline_lr;
@@ -286,8 +232,7 @@ impl<const N: usize> PolarityHomeostat<N> {
         })
     }
 
-    /// Read-only telemetry for the `/v6/trinity/polarity_homeostat` endpoint
-    /// and Observatory visualisation (PLAN §6.6.6).
+    /// Read-only telemetry for the `/v6/trinity/polarity_homeostat` endpoint and Observatory visualisation (PLAN).
     pub fn telemetry(&self) -> PolarityHomeostatTelemetry {
         PolarityHomeostatTelemetry {
             polarity_baseline: self.polarity_baseline,
@@ -302,8 +247,8 @@ impl<const N: usize> PolarityHomeostat<N> {
     }
 }
 
-/// Telemetry snapshot of one PolarityHomeostat instance, suitable for
-/// observatory serialisation + the `/v6/trinity/polarity_homeostat` endpoint.
+/// Telemetry snapshot of one PolarityHomeostat instance, suitable for observatory serialisation + the
+/// `/v6/trinity/polarity_homeostat` endpoint.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PolarityHomeostatTelemetry {
     /// Layer-2 EMA of |polarity|.
@@ -502,13 +447,6 @@ mod tests {
         cfg.rate_target_lower_per_day = 1.0;
         let mut h = PolarityHomeostat::<3>::new(cfg);
         let x = ones_x::<3>(0.5);
-        // No fires + drift the σ via repeated rate < lower checks. The σ
-        // drift only happens on a FIRE in the current impl — so we must
-        // ensure a fire-then-rate-low transition. Pin sigma_init high and
-        // confirm σ doesn't escape σ_max bound; the down-drift verifies
-        // via a real (rate < lower) ⇒ fire ⇒ σ down path. Run a controlled
-        // pattern: warm up, fire ONCE, then wait long enough that rate decays
-        // back below lower, then fire again — σ should be lower than before.
         for _ in 0..30 {
             h.tick(0.1, &x);
         }
@@ -568,7 +506,7 @@ mod tests {
         assert_eq!(b.sigma_min, 1.5);
         assert_eq!(b.sigma_max, 4.0);
         assert_eq!(b.sigma_init, 2.5);
-        // Both layers' min_dur_ticks correspond to ~5 s wall-clock per PLAN §6.6.3.
+        // Both layers' min_dur_ticks correspond to ~5 s wall-clock per PLAN
         let b_dur_s = b.min_dur_ticks as f32 / b.tick_hz;
         let m_dur_s = m.min_dur_ticks as f32 / m.tick_hz;
         assert!((b_dur_s - 5.0).abs() < 1.5, "body ~5s (got {} s)", b_dur_s);

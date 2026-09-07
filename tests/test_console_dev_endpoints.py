@@ -1,8 +1,4 @@
-"""Tests for the dev-only Console Agent endpoints (RFP_titan_mobile_app §7.0).
-
-Verifies the dev log-sink + APK-serve behaviour AND the prod-safety gate: with
-`dev_enabled=False` the routes must not exist / must not expose the APK.
-"""
+"""Tests for the dev-only Console Agent endpoints."""
 from titan_console import dev_endpoints
 from titan_console.agent import dispatch
 from titan_console.context import Context

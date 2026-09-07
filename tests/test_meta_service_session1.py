@@ -1,23 +1,4 @@
-"""
-Unit tests for F-phase Session 1 — Meta-Reasoning Consumer Service Layer.
-
-Covers all 8 Session 1 commits end-to-end:
-    1. Bus types + [meta_service_interface] config
-    2. meta_service_client.py — public helper + schema validation
-    3. meta_service.py — queue/rate-limiter/cache/dry-run handler
-    4. meta_recruitment.py — catalog + β-posterior Thompson sampler
-    5. SUB_MODES compositional extension (13 new sub-modes)
-    6. meta_dynamic_rewards.py — signed accumulator + α ramp
-    7. timechain_v2 SIMILAR primitive
-    8. Social consumer wire (§16.1) — end-to-end
-
-Test isolation: each test creates fresh instances; no process-wide state
-bleeds between tests. meta_service_client has process-local handler registry
-— each test that touches it calls _clear_handlers_for_testing first.
-
-Run with:
-    pytest tests/test_meta_service_session1.py -v -p no:anchorpy --tb=short
-"""
+""""""
 from __future__ import annotations
 
 import random
@@ -63,9 +44,9 @@ def test_meta_service_interface_config_loads():
         "cache_ttl_seconds",
         "cache_cosine_match_threshold",
         "alpha_ramp_enabled",
-        "alpha_phase_warmup_end",  # RFP §4.4 Chunk D — NEW α=0.10 warm-up tier
+        "alpha_phase_warmup_end",  # NEW α=0.10 warm-up tier
         "alpha_phase_0_end",
-        "alpha_time_escape_enabled",  # RFP §4.4 Chunk D — time-escape hatch
+        "alpha_time_escape_enabled",  # time-escape hatch
         "alpha_time_escape_seconds_per_step",
         "alpha_time_escape_increment",
         "alpha_time_escape_cap",
@@ -77,8 +58,6 @@ def test_meta_service_interface_config_loads():
         "similar_limit_default",
     ):
         assert k in msi, f"missing config key: {k}"
-    # Chunk D: α ramp ACTIVATED (RFP_meta-reasoning_CGN_FIX.md §4.4).
-    # Was Session 1 hard-wire=False; now true with gentler 5-tier schedule.
     assert msi["alpha_ramp_enabled"] is True, \
         "Chunk D ships with alpha_ramp_enabled=true"
     # Signed outcome bounds
@@ -115,8 +94,8 @@ def test_client_request_happy_path():
     assert len(q.msgs) == 1
     m = q.msgs[0]
     assert m["type"] == "META_REASON_REQUEST"
-    # RFP_meta-reasoning_CGN_FIX.md Chunk B.7b — MetaService relocated to
-    # cognitive_worker (was: spirit_worker, D8 retirement target)
+    # reasoning_CGN_FIX.md — MetaService relocated to
+    # cognitive_worker (was: spirit_worker, retirement target)
     assert m["dst"] == "cognitive_worker"
     assert m["src"] == "spirit"
     assert m["payload"]["request_id"] == rid
@@ -197,7 +176,7 @@ def _make_request_msg(consumer="social", qt="formulate_strategy",
     return {
         "type": "META_REASON_REQUEST",
         "src": "spirit",
-        # RFP_meta-reasoning_CGN_FIX.md Chunk B.7b — MetaService relocated
+        # reasoning_CGN_FIX.md — MetaService relocated
         # to cognitive_worker. Test fixture matches new routing.
         "dst": "cognitive_worker",
         "ts": 0.0,
@@ -288,7 +267,7 @@ def test_service_status_export_shape():
               "cache", "recruitment", "rewards"):
         assert k in status, f"missing status key: {k}"
     assert status["session_phase"] == "session_1_dry_run"
-    # Chunk D (RFP §4.4): alpha_ramp_enabled flipped true at activation.
+    # alpha_ramp_enabled flipped true at activation.
     assert status["alpha_ramp_enabled"] is True
     # Home worker map sanity
     assert status["home_worker_map"]["social"] == "spirit"
@@ -300,10 +279,6 @@ def test_service_status_export_shape():
 
 def test_recruitment_catalog_complete():
     from titan_hcl.logic.meta_recruitment import RECRUITMENT_CATALOG
-    # 50 keys: 47 per F-phase rFP §5.1 (9 primitives × varying sub-modes) +
-    # 3 from rFP_titan_meta_outer_layer (RECALL.topic, EVALUATE.peer_cgn,
-    # DELEGATE.gap_fill — catalog-coverage added 2026-05-15 per
-    # RFP_meta-reasoning_CGN_FIX.md Chunk A drift cleanup).
     assert len(RECRUITMENT_CATALOG) == 50
     # Every key has at least one recruiter
     for k, v in RECRUITMENT_CATALOG.items():
@@ -355,9 +330,6 @@ def test_recruitment_resolver_registration_reduces_stale():
 def test_sub_modes_expanded_to_50():
     from titan_hcl.logic.meta_reasoning import SUB_MODES, STEP_REWARDS
     total = sum(len(v) for v in SUB_MODES.values())
-    # 47 per F-phase rFP §5.1 + 3 from rFP_titan_meta_outer_layer
-    # (catalog-coverage drift closed 2026-05-15 per
-    # RFP_meta-reasoning_CGN_FIX.md Chunk A).
     assert total == 50
     # F-phase new sub-modes
     assert "compose_intersection" in SUB_MODES["FORMULATE"]
@@ -373,8 +345,6 @@ def test_sub_modes_expanded_to_50():
     assert "contrast_with" in SUB_MODES["HYPOTHESIZE"]
     assert "propose_by_inversion" in SUB_MODES["HYPOTHESIZE"]
     assert "extend_pattern" in SUB_MODES["HYPOTHESIZE"]
-    # rFP_titan_meta_outer_layer sub-modes (shipped 2026-04-23,
-    # catalog + STEP_REWARDS coverage closed 2026-05-15)
     assert "topic" in SUB_MODES["RECALL"]
     assert "peer_cgn" in SUB_MODES["EVALUATE"]
     assert "gap_fill" in SUB_MODES["DELEGATE"]
@@ -408,9 +378,9 @@ def test_accumulator_alpha_disabled_forces_zero():
 
 
 def test_accumulator_alpha_ramp_boundaries():
-    """5-tier schedule per RFP_meta-reasoning_CGN_FIX.md §4.4 Chunk D:
-    warm_up (α=0.10) → phase_0 (0.25) → phase_1 (0.50) → phase_2 (0.75) →
-    steady (1.0). Time-escape disabled for predictable count-based path."""
+    """5-tier schedule per -reasoning_CGN_FIX.md: warm_up (α=0.10) → phase_0 (0.25) → phase_1 (0.50) → phase_2 (0.75)
+    → steady (1.0). Time-escape disabled for predictable count-based path.
+    """
     from titan_hcl.logic.meta_dynamic_rewards import DynamicRewardAccumulator
     acc = DynamicRewardAccumulator(
         alpha_ramp_enabled=True,
@@ -441,7 +411,7 @@ def test_accumulator_alpha_ramp_boundaries():
 def test_accumulator_cold_start_returns_static():
     from titan_hcl.logic.meta_dynamic_rewards import DynamicRewardAccumulator
     # Time-escape disabled for predictable count-based path; tight thresholds
-    # so test runs fast. RFP §4.4 5-tier schedule.
+    # so test runs fast. 5-tier schedule.
     acc = DynamicRewardAccumulator(
         alpha_ramp_enabled=True,
         phase_warmup_end=5, phase_0_end=100, phase_1_end=200,
@@ -563,8 +533,9 @@ def test_social_context_builder_defaults_are_valid():
 
 
 def test_end_to_end_social_request_outcome_roundtrip():
-    """Full social flow: build context → send request → service dry-runs →
-    response emitted → outcome sent → counters reflect traffic."""
+    """Full social flow: build context → send request → service dry-runs → response emitted → outcome sent → counters
+    reflect traffic.
+    """
     from titan_hcl.logic import meta_service_client as msc
     from titan_hcl.logic.meta_service import MetaService
     from titan_hcl.logic.social_narrator import build_social_meta_context_30d
@@ -596,7 +567,7 @@ def test_end_to_end_social_request_outcome_roundtrip():
     )
     msc.send_meta_outcome(
         request_id=rid, consumer_id="social",
-        outcome_reward=0.0,  # Session 1: neutral
+        outcome_reward=0.0,
         send_queue=q, src="spirit",
     )
     status = svc.get_status()

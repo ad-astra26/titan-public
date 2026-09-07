@@ -1,23 +1,4 @@
-"""
-metabolism_state_publisher — owns metabolism_state.bin SHM writer.
-
-Phase C v1.7.2 (D-SPEC-51) per rFP_titan_hcl_l2_separation_strategy §4.J.
-
-Invoked from metabolism_worker's periodic publisher thread @ 1 Hz.
-Single-threaded (G21 single-writer-per-slot). Hot-path tier + gates_enforced
-reads (Soul NFT mint gate, memo_inscribe, dashboard /v4/metabolism/*, kernel
-metabolism.get_metabolic_tier proxy) bypass the bus entirely via this slot
-per G18+G20.
-
-Cold-boot safe — if MetabolismController instance is None or a query fails,
-publish a stub payload with HEALTHY tier + zeros + cold-boot ts. Consumers
-treat defaults as "cold" and proceed.
-
-Failure modes mirror MemoryStatePublisher + SocialGraphStatePublisher
-precedents:
-  - encode/oversize/write fails handled per-slot; first WARN with exc_info,
-    subsequent throttled to every 60 ticks.
-"""
+"""metabolism_state_publisher — owns metabolism_state.bin SHM writer."""
 from __future__ import annotations
 
 import logging
@@ -43,7 +24,7 @@ _HEARTBEAT_TICKS = (1, 10, 60, 600, 3600)
 
 
 class MetabolismStatePublisher:
-    """Owns metabolism_state.bin SHM writer (G21 single-writer)."""
+    """Owns metabolism_state.bin SHM writer ( single-writer)."""
 
     def __init__(self, titan_id: str):
         self._titan_id = titan_id
@@ -57,8 +38,7 @@ class MetabolismStatePublisher:
         self._last_published_tier: Optional[str] = None
         self._last_tier_change_ts: float = 0.0
         logger.info(
-            "[MetabolismStatePublisher] initialized — titan_id=%s shm_root=%s "
-            "(slot=%s — SPEC §7.1 v1.7.2 / Preamble G18 + G21)",
+            "[MetabolismStatePublisher] initialized — titan_id=%s shm_root=%s (slot=%s)",
             titan_id, self._shm_root, METABOLISM_STATE_SLOT)
 
     def _writer_attach(self) -> StateRegistryWriter:
@@ -79,20 +59,7 @@ class MetabolismStatePublisher:
         social_gravity_score: float = 0.0,
         last_gate_decision_reason: str = "",
     ) -> None:
-        """Compute payload from MetabolismController + write to SHM slot.
-
-        `metabolism` is the in-process MetabolismController held by
-        metabolism_worker (NOT a proxy — direct access). Cold-boot safe.
-
-        Args:
-            metabolism: MetabolismController instance or None (cold-boot).
-            social_gravity_score: Cached gravity score (0..1) for /status mood ribbon.
-                Computed elsewhere (the math lives in get_social_gravity_score)
-                because it needs SocialGraphProxy stats — the publisher takes
-                the precomputed scalar to avoid double IO.
-            last_gate_decision_reason: Human-readable reason of the last
-                evaluate_gate decision (passed in by the worker dispatcher).
-        """
+        """Compute payload from MetabolismController + write to SHM slot."""
         self._publish_count += 1
         payload = self._compute_payload(
             metabolism, social_gravity_score, last_gate_decision_reason
@@ -210,10 +177,7 @@ class MetabolismStatePublisher:
             self._publish_success += 1
             if self._publish_success == 1:
                 logger.info(
-                    "[MetabolismStatePublisher] FIRST PUBLISH SUCCESS — "
-                    "slot=%s payload_bytes=%d tier=%s "
-                    "(consumers can now read; closes plugin.py:1612 inline-wire "
-                    "per rFP §4.J + D-SPEC-51)",
+                    "[MetabolismStatePublisher] FIRST PUBLISH SUCCESS — slot=%s payload_bytes=%d tier=%s (consumers can now read)",
                     METABOLISM_STATE_SLOT, len(encoded), payload.get("tier"))
         except Exception as e:
             self._write_fails += 1

@@ -1,40 +1,4 @@
-"""
-SocialGraph Proxy — bridge to the supervised social_graph_worker subprocess.
-
-Phase C v1.7.1 (D-SPEC-50) per rFP_titan_hcl_l2_separation_strategy §4.P.
-Replaces the legacy `_proxies["social_graph"] = _proxies["mind"]` alias
-rot (Maker 2026-05-12: *"no right to be in microkernel Phase C
-architecture that must be lean and fast"*) — exposes the full SocialGraph
-public surface as async + sync proxy methods (the MindProxy alias only
-exposed a sync subset and lacked every `*_async` method, surfacing as
-`AttributeError: 'MindProxy' object has no attribute
-'record_interaction_async'` on every chat post-hook).
-
-Classification per SPEC Preamble G18-G22:
-
-  • get_stats / get_stats_async        → SHM read of social_graph_state.bin
-                                          (G18 — state via SHM, never bus).
-                                          Closes G22 violation (formerly
-                                          `mind_worker get_social_stats`
-                                          orphan-handler "full migration
-                                          deferred").
-
-  • get_donation_mood_boost(amount_sol) → pure compute (DONATION_TIERS
-                                          lookup in social_graph.py); no
-                                          IO, no bus.
-
-  • All writes + parameterized reads    → bus.request_async work-RPC
-                                          (G19, timeout ≤5s). Each entry
-                                          documented in
-                                          phase_c_rpc_exemptions.yaml ::
-                                          work_rpc_sites under
-                                          social_graph_proxy:. Sync
-                                          wrappers via _work_rpc_sync
-                                          (asyncio.run if no loop;
-                                          bounded sync fallback if in
-                                          loop) — mirrors MindProxy
-                                          precedent.
-"""
+"""SocialGraph Proxy — bridge to the supervised social_graph_worker subprocess."""
 from __future__ import annotations
 
 import asyncio
@@ -59,11 +23,6 @@ from ..logic.social_graph_state_specs import (
 logger = logging.getLogger(__name__)
 
 
-# DONATION_TIERS mirror titan_hcl/core/social_graph.py so the pure-
-# compute path remains inline without any cross-process call. Single
-# source of truth for the values lives in social_graph.py; this is a
-# small dual-declaration with a one-line cross-reference. If social_graph
-# tiers ever change, update both sites in the same commit.
 _DONATION_TIERS = [
     (0.10, 0.10, 5.0),   # 0.10+ SOL → +0.10 mood, 5.0x memory weight
     (0.05, 0.05, 3.0),
@@ -73,8 +32,9 @@ _DONATION_TIERS = [
 
 
 class _DictProfile:
-    """Lightweight UserProfile wrapper — attribute access over a dict
-    from bus response. Mirrors MindProxy._DictProfile pattern."""
+    """Lightweight UserProfile wrapper — attribute access over a dict from bus response. Mirrors
+    MindProxy._DictProfile pattern.
+    """
 
     def __init__(self, data: dict):
         object.__setattr__(self, "_data", dict(data) if data else {})
@@ -105,15 +65,7 @@ class _DictProfile:
 
 
 class SocialGraphProxy:
-    """Drop-in proxy for the social_graph_worker subprocess.
-
-    Replaces the MindProxy alias rot per rFP_titan_hcl_l2_separation_strategy
-    §4.P + D-SPEC-50. Exposes the full SocialGraph API:
-      - Stats read: SHM (G18) via social_graph_state.bin slot.
-      - Pure compute: get_donation_mood_boost (no IO).
-      - Writes + parameterized reads: bus.request_async work-RPC (G19,
-        timeout ≤5s).
-    """
+    """Drop-in proxy for the social_graph_worker subprocess."""
 
     def __init__(self, bus: DivineBus, guardian: Guardian):
         self._bus = bus
@@ -123,7 +75,6 @@ class SocialGraphProxy:
             "social_graph_proxy", reply_only=True)
         self._started = False
 
-        # SHM-direct reader for stats (G18 path).
         self._titan_id = resolve_titan_id()
         self._shm_root: Path = ensure_shm_root(self._titan_id)
         self._r_state = StateRegistryReader(
@@ -160,12 +111,7 @@ class SocialGraphProxy:
     # ── Pure compute (no IO, no bus) ─────────────────────────────────
 
     def get_donation_mood_boost(self, amount_sol: float) -> tuple[float, float]:
-        """Calculate mood boost and memory weight for a donation.
-
-        Pure compute — does not require the worker. Inline tier lookup
-        mirrors SocialGraph.get_donation_mood_boost (single source of
-        truth for tiers stays in social_graph.py).
-        """
+        """Calculate mood boost and memory weight for a donation."""
         try:
             amount = float(amount_sol)
         except (TypeError, ValueError):
@@ -175,7 +121,6 @@ class SocialGraphProxy:
                 return mood_delta, weight
         return 0.01, 1.5
 
-    # ── SHM stats read (G18 path) ────────────────────────────────────
 
     def _read_state(self) -> Optional[dict]:
         try:
@@ -199,9 +144,7 @@ class SocialGraphProxy:
         return decoded if isinstance(decoded, dict) else None
 
     def get_stats(self) -> dict:
-        """Return social graph stats — SHM-direct read of
-        social_graph_state.bin (G18). Defaults to zeros on cold boot.
-        """
+        """Return social graph stats — SHM-direct read of social_graph_state.bin. Defaults to zeros on cold boot."""
         decoded = self._read_state()
         if decoded is None:
             return {
@@ -218,11 +161,9 @@ class SocialGraphProxy:
         }
 
     async def get_stats_async(self) -> dict:
-        """Async sibling of get_stats — same SHM-direct read, just an
-        async signature for callers in an async context."""
+        """Async sibling of get_stats — same SHM-direct read, just an async signature for callers in an async context."""
         return self.get_stats()
 
-    # ── Work-RPC primitives (G19 ≤5s) ────────────────────────────────
 
     async def _work_rpc_async(self, action: str, extra: dict | None = None,
                               timeout: float = 5.0) -> dict:
@@ -245,9 +186,8 @@ class SocialGraphProxy:
 
     def _work_rpc_sync(self, action: str, extra: dict | None = None,
                        timeout: float = 5.0) -> dict:
-        """Sync wrapper. Mirrors MindProxy._work_rpc_sync rationale:
-        in-loop callers fall back to legacy sync bus.request with
-        bounded timeout (allow-listed in phase_c_rpc_exemptions.yaml).
+        """Sync wrapper. Mirrors MindProxy._work_rpc_sync rationale: in-loop callers fall back to legacy sync bus.request
+        with bounded timeout (allow-listed in phase_c_rpc_exemptions.yaml).
         """
         self._ensure_started()
         try:
@@ -277,12 +217,10 @@ class SocialGraphProxy:
 
     def _publish_fire_and_forget(self, action: str,
                                  extra: dict | None = None) -> None:
-        """One-way bus.publish — for write actions where the caller does
-        not need a result (e.g., record_interaction in legacy MindProxy).
-        Note: most write methods below still go via _work_rpc_*
-        because the worker emits SOCIAL_*_RECORDED bus events after the
-        write — the proxy doesn't need the bus event return, but the
-        round-trip lets us surface DB errors to the caller.
+        """One-way bus.publish — for write actions where the caller does not need a result (e.g., record_interaction in
+        legacy MindProxy). Note: most write methods below still go via _work_rpc_* because the worker emits
+        SOCIAL_*_RECORDED bus events after the write — the proxy doesn't need the bus event return, but the round-trip
+        lets us surface DB errors to the caller.
         """
         self._ensure_started()
         import time as _t
@@ -309,9 +247,9 @@ class SocialGraphProxy:
 
     def record_interaction(self, user_id: str, quality: float = 0.5,
                            **_unused) -> None:
-        """Sync sibling. Legacy fire-and-forget shape preserved for
-        backward compat — MindProxy.record_interaction was fire-and-
-        forget; we now round-trip (still bounded by 5s timeout)."""
+        """Sync sibling. Legacy fire-and-forget shape preserved for backward compat — MindProxy.record_interaction was
+        fire-and- forget; we now round-trip (still bounded by 5s timeout).
+        """
         self._work_rpc_sync("record_interaction", {
             "user_id": user_id, "quality": quality,
         })
@@ -432,13 +370,6 @@ class SocialGraphProxy:
             "tx_signature": tx_signature, "outcome": outcome,
         })
 
-    # set_titan_preference / sync_community / mark_checked / update_last_tweet
-    # — cross-process kin-protocol write proxy methods RETIRED 2026-05-23
-    # (D-SPEC-120, BUG-SOCIAL-GRAPH-WIRING re-triage). Zero external callers
-    # fleet-wide; the in-process `SocialGraph` class methods remain as the
-    # legitimate API for any caller that needs them. If a future cross-process
-    # caller emerges, re-add the proxy/worker pair as a deliberate API exposure
-    # (currently no-op work-RPC roundtrip = dead surface).
 
     async def ledger_record_async(self, tweet_id: str, user_name: str,
                                   action: str,
@@ -486,12 +417,6 @@ class SocialGraphProxy:
         })
         return result.get("connections", []) if result else []
 
-    # get_community / get_titan_favorites / get_accounts_to_check —
-    # cross-process kin-protocol read proxy methods RETIRED 2026-05-23
-    # (D-SPEC-120, BUG-SOCIAL-GRAPH-WIRING re-triage). Zero external callers
-    # fleet-wide; in-process `SocialGraph.get_community()` /
-    # `get_titan_favorites()` / `get_accounts_to_check()` remain as the
-    # legitimate API. See companion comment above for the writes block.
 
     def get_pending_inspirations(self, limit: int = 10) -> list:
         result = self._work_rpc_sync("get_pending_inspirations", {

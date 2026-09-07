@@ -1,36 +1,4 @@
-"""The Console Agent HTTP surface.
-
-`dispatch()` is the pure, side-effect-injected router (fully unit-testable
-without a socket). `ConsoleHandler` + `make_server` are the thin stdlib
-adapter that wires it to http.server.
-
-Routes (all under /console; live cognition is proxied under /console/api):
-  GET  /console/health            agent self-health
-  GET  /console/host              host resources (stdlib)
-  GET  /console/titan-status      liveness + why-down + journal tail
-  GET  /console/journal?lines=N   journal tail
-  GET  /console/backups           local backup records + manifest summary
-  GET  /console/backup/options    mode-aware backup info (mainnet auto / s3 / local)
-  GET  /console/backup/config     off-site convenience-copy config (secrets redacted)
-  GET  /console/config[?section=] settings list (value+help+editable)
-  GET  /console/config/get?key=   one setting
-  GET  /console/pair              operator pairing GUI (stdlib HTML)
-  GET  /console/device/me         signed device self-check (paired? → 200/401)
-  GET  /console/api/<v6 path>     proxied live readout (allow-listed)
-  POST /console/restart           {force}            (token-gated)
-  POST /console/clean-hdd         {confirm}          (token-gated)
-  POST /console/config/set        {key,value}        (token-gated)
-  POST /console/chat              {message,session}  (token-gated)
-  POST /console/backup/config     {enabled,backend,…} off-site copy config (token-gated)
-  GET  /console/ops/processes     dry-run process scan (orphan-helper reapables)  (§7.2b)
-  GET  /console/agent-status      console self-status (uptime/version/reachable)   (§7.2b)
-  POST /console/ops/module/<action>/<name>  L2 reload|restart|enable → kernel admin (§7.2b)
-  POST /console/ops/reload-api    L3 zero-downtime api reload → kernel /v4/reload-api(§7.2b)
-  POST /console/ops/reboot        {confirm_phrase}  VPS reboot (primary device only)(§7.2b)
-  POST /console/ops/processes/reap{pids:[…]}   kill allow-listed orphan helpers     (§7.2b)
-  POST /console/ops/prune-arweave-devnet {keep,confirm}  prune devnet Arweave cache  (§7.2b)
-  GET  /*                         static SPA (dist_dir), index.html fallback
-"""
+"""The Console Agent HTTP surface."""
 from __future__ import annotations
 
 import hmac
@@ -141,8 +109,7 @@ _PAIR_PAGE_HTML = """<!doctype html><html lang=en><head><meta charset=utf-8>
 
 
 def _backup_options(ctx: Context) -> dict:
-    """Mode-aware backup info (decision #15). Config WRITE lands with the
-    System tab; this is the read/info side."""
+    """Mode-aware backup info (decision #15). Config WRITE lands with the System tab; this is the read/info side."""
     # Infer mode from genesis_on_chain-ish signals: presence of soul_keypair.enc
     # / genesis_record implies a born (mainnet/devnet) Titan.
     data = ctx.install_root / "data"
@@ -166,11 +133,9 @@ def _backup_options(ctx: Context) -> dict:
     }
 
 
-# RFP_titan_mobile_app §7.2b — a module name must be a safe identifier AND live in the
+# a module name must be a safe identifier AND live in the
 # kernel roster. The kernel is the source of truth for which modules exist.
 _MODULE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-# action → (kernel path template, method, optional query). reload/restart/enable mirror
-# the verified kernel admin endpoints (RFP §7.2b matrix, 2026-06-20).
 _MODULE_OPS = {
     "reload":  ("/v6/admin/reload-module/{name}", "POST", None),
     "restart": ("/v6/admin/restart-module/{name}", "POST", "spawn=true"),
@@ -179,10 +144,7 @@ _MODULE_OPS = {
 
 
 def _module_in_roster(ctx: Context, name: str) -> bool:
-    """True iff `name` is a live kernel WORKER module (per /v6/readiness `modules[].name`).
-
-    NOTE: the worker roster is /v6/readiness — NOT /v6/nervous-system (that returns the 11
-    cognitive axes REFLEX/FOCUS/… , no workers). Verified live 2026-06-20."""
+    """True iff `name` is a live kernel WORKER module (per /v6/readiness `modules[].name`)."""
     status, payload = proxy.proxy_readout(ctx, "/v6/readiness")
     if status != 200 or not isinstance(payload, dict):
         return False
@@ -191,7 +153,7 @@ def _module_in_roster(ctx: Context, name: str) -> bool:
 
 
 def _handle_module_op(ctx: Context, action: str, name: str) -> tuple:
-    """Validate + proxy an L2 module op (reload/restart/enable) to the kernel (§7.2b)."""
+    """Validate + proxy an L2 module op (reload/restart/enable) to the kernel."""
     if action not in _MODULE_OPS:
         return 404, {"error": f"unknown module action: {action}"}
     if not _MODULE_NAME_RE.match(name or ""):
@@ -207,12 +169,7 @@ def _handle_module_op(ctx: Context, action: str, name: str) -> tuple:
 
 def dispatch(ctx: Context, method: str, path: str, query: dict,
              body: bytes, headers: dict, is_local: bool = True) -> tuple:
-    """Pure router. Returns (status_int, payload) where payload is dict|bytes.
-
-    `is_local` is True when the TCP peer is loopback (computed in `_handle` from
-    `client_address`). It drives AD-5: beyond localhost EVERY route is auth-gated.
-    Default True so localhost behavior + the 6-arg test convention are unchanged.
-    """
+    """Pure router. Returns (status_int, payload) where payload is dict|bytes."""
     # ── auth gate (AG4): operator token OR a paired device's signature ────
     # A signed request from a registered device is authorized like the operator.
     device_authed = bool(headers.get("x-device-id")) and pairing.verify_request_signature(
@@ -232,7 +189,7 @@ def dispatch(ctx: Context, method: str, path: str, query: dict,
         return bool(ctx.token) and (
             (headers.get("x-console-token") or headers.get("X-Console-Token")) == ctx.token)
 
-    # ── AD-5 (AG4/AG-TLS): beyond localhost, EVERY route requires a verified device
+    # ── AD-5 (AG4): beyond localhost, EVERY route requires a verified device
     # signature OR a strictly-valid operator token (reads too). The only exemption is
     # the unauthenticated bootstrap /console/pair/submit (single-use-token-gated in-body).
     if not is_local and path != "/console/pair/submit":
@@ -244,7 +201,7 @@ def dispatch(ctx: Context, method: str, path: str, query: dict,
             return 401, {"error": "operator token required for pairing control"}
     elif method == "POST" and (path in _MUTATIONS or path.startswith("/console/ops/")) \
             and not device_authed:
-        # Every /console/ops/* POST is a privileged §7.2b op — gate it like a mutation
+        # Every /console/ops/* POST is a privileged op — gate it like a mutation
         # even on localhost (the prefix covers the variable /module/<action>/<name> routes).
         if not _operator_ok():
             return 401, {"error": "missing or invalid X-Console-Token (or device signature)"}
@@ -297,7 +254,7 @@ def dispatch(ctx: Context, method: str, path: str, query: dict,
             rec = pairing.device_record(ctx, headers.get("x-device-id", ""))
             return (200, rec) if rec else (404, {"error": "device not registered"})
         if path == "/console/presence":
-            # The Maker's latest uploaded context (RFP_titan_mobile_app Phase 3 / AG6). Device-
+            # The Maker's latest uploaded context (AG6). Device
             # authed (mirrors /console/device/me) — never anonymous. Flat readout, no cognition.
             if not device_authed:
                 return 401, {"error": "valid device signature required"}
@@ -308,9 +265,6 @@ def dispatch(ctx: Context, method: str, path: str, query: dict,
                 return 401, {"error": "valid device signature required"}
             return 200, presence.get_settings(ctx)
         if path == "/console/events":
-            # Device drains its outbound queue (RFP event-channel AG-EVT-6). The non-local
-            # gate already enforces a device signature remotely; require it on localhost too
-            # (mirrors /console/device/me) so the route is never anonymous.
             if not device_authed:
                 return 401, {"error": "valid device signature required"}
             try:
@@ -326,7 +280,7 @@ def dispatch(ctx: Context, method: str, path: str, query: dict,
             return 200, {"events": evs, "cursor": cursor}
         if path == "/console/events/inbox":
             # The co-located kernel consumer drains phone→kernel responses/feedback for a
-            # device (RFP §7.3). Local-only + internal-key, mirroring /console/events/enqueue.
+            # device. Local-only + internal-key, mirroring /console/events/enqueue.
             if not is_local:
                 return 403, {"error": "inbox drain is local-only"}
             expected = alerts.resolve_internal_key(ctx)
@@ -344,13 +298,10 @@ def dispatch(ctx: Context, method: str, path: str, query: dict,
                 return 400, {"error": str(e)}
             return 200, {"items": items, "cursor": cursor}
         if path == "/console/ops/processes":
-            # Advanced ops: ALWAYS-dry-run process scan (§7.2b decision-b). Device-authed.
             if not device_authed:
                 return 401, {"error": "valid device signature required"}
             return 200, ops.scan_processes(ctx)
         if path == "/console/agent-status":
-            # Console self-status — the app polls this to detect the console coming back
-            # after a VPS reboot (§7.2b worked example). Device-authed.
             if not device_authed:
                 return 401, {"error": "valid device signature required"}
             return 200, ops.agent_status(ctx)
@@ -379,11 +330,6 @@ def dispatch(ctx: Context, method: str, path: str, query: dict,
                 return 400, {"error": "missing 'key'"}
             return 200, config_api.set_config(ctx.install_root, key, str(val))
         if path == "/console/chat":
-            # RFP_affective_grounding_loop §7.D (D.2): a `device_authed` chat is a
-            # cryptographically-verified Maker (the phone's pairing-Ed25519 sig was
-            # checked against the maker_pubkey-bound binding) → relay it so the
-            # Titan fires the app-channel maker_bond. A local web-UI owner chat is
-            # NOT device_authed → no bond (honest).
             status, payload = proxy.proxy_chat(ctx, data.get("message", ""),
                                                session=data.get("session"),
                                                maker_verified=device_authed)
@@ -401,9 +347,6 @@ def dispatch(ctx: Context, method: str, path: str, query: dict,
                                           maker_pubkey=data.get("maker_pubkey"),
                                           maker_sig=data.get("maker_sig"))
         if path == "/console/events/enqueue":
-            # Titan's cognition / HealthMonitor push an event to a paired phone. This is an
-            # INTERNAL, co-located call (kernel + console share the box): local-only + the
-            # internal key (RFP decision #1). No remote party — not even the app — enqueues.
             if not is_local:
                 return 403, {"error": "enqueue is local-only"}
             expected = alerts.resolve_internal_key(ctx)
@@ -423,9 +366,9 @@ def dispatch(ctx: Context, method: str, path: str, query: dict,
                 return 400, {"error": str(e)}
             return 200, {"ok": True, "seq": evt["seq"]}
         if path == "/console/events/respond":
-            # Maker taps a Channel-2 action button or a feedback chip (RFP §7.3). Device-authed
+            # Maker taps a Channel-2 action button or a feedback chip. Device-authed
             # (in _MUTATIONS). Lands durably in the per-device inbox; the kernel consumes it when
-            # up (AG-EVT-3 — survives a kernel-down because the Console Agent is the crash domain).
+            # up (survives a kernel-down because the Console Agent is the crash domain).
             if not device_authed:
                 return 401, {"error": "valid device signature required"}
             kind = str(data.get("kind", ""))
@@ -469,7 +412,7 @@ def dispatch(ctx: Context, method: str, path: str, query: dict,
                 return 400, {"error": str(e)}
             return 200, {"ok": True}
         if path == "/console/context":
-            # Phone uploads opt-in-gated context samples (RFP_titan_mobile_app Phase 3 / AG6).
+            # Phone uploads opt-in-gated context samples (AG6).
             # Device-authed (in _MUTATIONS). Each field is gated by its per-sensor flag; nothing
             # un-opted-in is stored. STOPS at persistence — no cognition (AG8).
             if not device_authed:
@@ -486,19 +429,17 @@ def dispatch(ctx: Context, method: str, path: str, query: dict,
                 return 401, {"error": "valid device signature required"}
             return 200, presence.set_settings(ctx, data)
         if path.startswith("/console/ops/module/"):
-            # L2 worker op: /console/ops/module/<action>/<name> (§7.2b matrix). Auth handled
-            # by the /console/ops/ mutation gate above; name is roster-checked in the helper.
             rest = path[len("/console/ops/module/"):].split("/", 1)
             if len(rest) != 2 or not rest[1]:
                 return 400, {"error": "expected /console/ops/module/<action>/<name>"}
             return _handle_module_op(ctx, rest[0], rest[1])
         if path == "/console/ops/reload-api":
-            # L3 api reload (§7.2b). Canonical kernel path is /v6/admin/reload-api
+            # L3 api reload. Canonical kernel path is /v6/admin/reload-api
             # (post_v4_reload_api → commands.reload_api, v6.py:389); the /v4/ alias
             # 308-redirects and a redirected POST silently no-ops the body.
             return proxy.proxy_admin(ctx, "/v6/admin/reload-api", method="POST")
         if path == "/console/ops/reboot":
-            # Host VPS reboot — the most destructive op. §7.2b decision-a: device-authed
+            # Host VPS reboot — the most destructive op. decision-a: device-authed
             # (mutation gate) AND a *primary* device AND a typed confirm phrase. A
             # non-primary or operator-token-only caller is refused here.
             device_id = headers.get("x-device-id", "")
@@ -560,12 +501,7 @@ _CONTENT_TYPES = {".html": "text/html", ".js": "text/javascript",
 
 def _stream_authorize(ctx: Context, path: str, body: bytes, headers: dict,
                       is_local: bool) -> tuple:
-    """AD-5 auth for the SSE chat-stream route — mirrors dispatch()'s AG4 gate.
-
-    Returns (authorized, device_authed). `device_authed` = a valid device-pairing
-    Ed25519 signature → a cryptographically-verified Maker → the app-channel
-    maker_bond (D.2) is relayed. Beyond localhost a device signature OR a valid
-    operator token is required (AD-5); localhost is open (dev convenience)."""
+    """AD-5 auth for the SSE chat-stream route — mirrors dispatch()'s AG4 gate."""
     device_authed = bool(headers.get("x-device-id")) and pairing.verify_request_signature(
         ctx, device_id=headers.get("x-device-id", ""),
         timestamp=headers.get("x-timestamp", ""),
@@ -588,9 +524,6 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         headers = {k.lower(): v for k, v in self.headers.items()}
         peer = self.client_address[0] if self.client_address else ""
         is_local = _is_loopback(peer)
-        # ── SSE chat streaming — bypasses the (status,payload) dispatch model so the
-        # app gets the SAME live progress·reasoning·writing feedback the Observatory
-        # /chat path shows (RFP app-chat-streaming, 2026-07-09). ──
         if method == "POST" and parts.path == "/console/chat/stream":
             self._chat_stream(parts.path, body, headers, is_local)
             return
@@ -623,11 +556,11 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _chat_stream(self, path: str, body: bytes, headers: dict, is_local: bool) -> None:
-        """Relay the Titan's `/chat/stream` SSE (progress·chunk·ovg-headers·meta) to the
-        app. The Titan gate still runs the full pipeline — memory + OVG + Ed25519 sign —
-        so this forwards the SAME verified stream the Observatory shows, nothing raw.
-        Owner-auth (AD-5) + the affective maker_bond (relayed when device-authed) are
-        preserved exactly as the blocking /console/chat path."""
+        """Relay the Titan's `/chat/stream` SSE (progress·chunk·ovg-headers·meta) to the app. The Titan gate still runs
+        the full pipeline — memory + OVG + Ed25519 sign — so this forwards the SAME verified stream the Observatory
+        shows, nothing raw. Owner-auth (AD-5) + the affective maker_bond (relayed when device-authed) are preserved
+        exactly as the blocking /console/chat path.
+        """
         ctx = self.server.ctx
         authorized, device_authed = _stream_authorize(ctx, path, body, headers, is_local)
         if not authorized:
@@ -648,7 +581,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                       "X-Titan-Internal-Key": ctx.internal_key,
                       "X-Titan-User-Id": "maker"}
         if device_authed:
-            # RFP_affective_grounding_loop §7.D (D.2) — a device-authed turn is a
+            # a device-authed turn is a
             # cryptographically-verified Maker → fire the app-channel maker_bond.
             up_headers["X-Titan-Channel"] = "app"
             up_headers["X-Titan-Maker-Verified"] = "1"
@@ -707,9 +640,10 @@ def _is_loopback(host: str) -> bool:
 
 def make_server(ctx: Context, host: str = "127.0.0.1", port: int = 7799,
                 tls: tuple | None = None) -> ThreadingHTTPServer:
-    """Build the agent server. `tls=(cert_path, key_path)` wraps the listening socket
-    in a TLS-server context (AG-TLS/AD-9) so phones reach a confidential, forward-secret,
-    pinned channel on a bare IP. None ⇒ plain HTTP (localhost dev / tests)."""
+    """Build the agent server. `tls=(cert_path, key_path)` wraps the listening socket in a TLS-server context (AD-9)
+    so phones reach a confidential, forward-secret, pinned channel on a bare IP. None ⇒ plain HTTP (localhost dev
+    / tests).
+    """
     httpd = ThreadingHTTPServer((host, port), ConsoleHandler)
     httpd.ctx = ctx
     if tls is not None:

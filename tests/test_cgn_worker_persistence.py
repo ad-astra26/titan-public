@@ -1,19 +1,4 @@
-"""Regression guard for the CRITICAL cgn persistence bug.
-
-cgn_state.pt was observed frozen for 1.5 days fleet-wide because:
-  1. cgn_worker had NO `SAVE_NOW` handler, so the orchestrator's graceful
-     `stop(save_first=True)` checkpoint (SAVE_NOW → SAVE_DONE) was a silent
-     no-op for cgn (every other persistence worker handles SAVE_NOW).
-  2. cgn's only disk-save paths were dream consolidation + MODULE_SHUTDOWN;
-     the periodic online-consolidation path wrote SHM only. Under shm_pid_dead
-     restart churn the worker died before any of those fired → all learning
-     since the last dream was lost on every restart.
-
-The fix adds (a) a SAVE_NOW handler that calls `cgn._save_state()` + emits
-SAVE_DONE, and (b) a periodic time-gated `_maybe_checkpoint_state()` invoked on
-BOTH the idle (Empty) and message paths so persistence is independent of a
-graceful shutdown. These AST guards pin both so they can't silently regress.
-"""
+"""Regression guard for the CRITICAL cgn persistence bug."""
 
 from __future__ import annotations
 
@@ -70,9 +55,9 @@ def test_cgn_worker_handles_save_now_and_saves_state():
 
 
 def test_cgn_worker_has_periodic_state_checkpoint():
-    """A periodic `_maybe_checkpoint_state` must exist (calls _save_state) and
-    be invoked at least twice (idle path + message path) so persistence does
-    not depend on a graceful shutdown."""
+    """A periodic `_maybe_checkpoint_state` must exist (calls _save_state) and be invoked at least twice (idle path +
+    message path) so persistence does not depend on a graceful shutdown.
+    """
     src = _SRC.read_text()
     assert "_maybe_checkpoint_state" in src
 

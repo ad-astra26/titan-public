@@ -1,14 +1,4 @@
-"""
-test_life_force_state_shm_reader — coverage for LifeForceShmReader hot-path.
-
-§4.G chunk G5. Validates the SHM-direct sub-µs reader used by cognitive_worker
-at 5 hot-path sites (MSL static_context, reasoning body_state, hormonal_pressure
-inputs, ground_up_enricher chi_overlay, NN modulation cap).
-
-Pattern mirrors tests/test_metabolism_worker_extraction.py Category 1
-(SHM reader). Uses synthetic titan_ids to avoid colliding with live SHM
-on hosts where a real Titan is running.
-"""
+"""test_life_force_state_shm_reader — coverage for LifeForceShmReader hot-path."""
 from __future__ import annotations
 
 import sys
@@ -74,8 +64,9 @@ def test_cold_boot_is_dreaming_returns_false():
 
 
 def _publish_and_read(titan_id: str, chi_result: dict, is_dreaming: bool = False):
-    """Publish a chi_result via LifeForceStatePublisher + immediately read
-    via LifeForceShmReader on the same SHM root."""
+    """Publish a chi_result via LifeForceStatePublisher + immediately read via LifeForceShmReader on the same SHM
+    root.
+    """
     from titan_hcl.logic.life_force_state_publisher import (
         LifeForceStatePublisher,
     )

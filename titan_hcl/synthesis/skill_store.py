@@ -1,41 +1,5 @@
-"""ProceduralSkillStore — sole writer of `procedural_skills` + `skill_cells` +
-`skill_score_events` + `skills_vectors.faiss`.
-
-INV-Syn-19 (Phase 8, D-SPEC-PHASE8): synthesis_worker is the only process that
-writes the procedural-skill DuckDB tables on `synthesis.duckdb` AND the companion
-FAISS index at `data/skills_vectors.faiss`. Cross-process consumers read
-`data/skills_snapshot.json` (atomic tmp+rename).
-
-EEL Pillar B1 (2026-06-09 / D-SPEC-153 / INV-Syn-29): a skill is keyed on its
-**outcome** `(oracle_id, goal_class)` and is a *policy over the task-shapes* that
-reach it. `skill_id` stays the canonical cross-substrate PK (this table + the
-Kuzu `Production` mirror, arch §3.6 + `parent_skill_id` provenance + INV-Syn-20),
-**re-derived** from the outcome: `skill_id = "skill_"+sha256(oracle_id|goal_class)[:16]`.
-
-Schema (matches SPEC §25.1 INV-Syn-29 + arch §8.1 v0.29.0):
-
-    procedural_skills   — the OUTCOME / skill row (one per (oracle_id, goal_class));
-                          skill_id PK, UNIQUE(oracle_id, goal_class); FAISS embedding per-OUTCOME.
-    skill_cells         — per task-shape CELL carrying the §3.4 triple {b_i, c, time_cost}
-                          (INDEPENDENT — INV-EEL-9), + per-cell recipe + polarity (INV-EEL-5).
-    skill_score_events  — the off-hot-path capture queue (Option C): appended at verdict-time
-                          (synthesis sole-writer), drained by the resource-gated 60s tick → cells.
-
-Scoring: per oracle-verified tool-use (INV-EEL-2; never an LLM self-claim), single
-successes count. Proficiency `time_cost` EMERGES via a synthesis-reduction over
-the cell stats (NOT IQL — INV-EEL-4); `±1` is the bootstrap. **Semantics note:**
-`time_cost` is stored as a normalized **proficiency in [0,1] (HIGH = proficient)**
-so it composes with the existing utility-gated delegate path + the Engram-style
-"high = grounded" reduction; the BRAIN §3.4 `time_cost` is an ACT-R *cost*
-(low = proficient) — BRAIN ingest inverts proficiency→cost. Promote/delegate when
-`time_cost ≥ promote_floor`.
-
-Skills are NEVER deleted (Q4 / arch §8.4 / INV-3); soft-retire via `time_cost`
-decay. The pre-B1 `sha256(sequence,kind)`-keyed table is preserved as
-`procedural_skills_legacy` by a one-time idempotent migration.
-
-INV-Syn-20 first-invocation re-verification is owned by the companion
-SkillVerifier (P8.F) — this store exposes `mark_verified()` / `mark_rejected()`.
+"""ProceduralSkillStore — sole writer of `procedural_skills` + `skill_cells` + `skill_score_events` +
+`skills_vectors.faiss`.
 """
 from __future__ import annotations
 
@@ -58,47 +22,33 @@ logger = logging.getLogger(__name__)
 EMBEDDING_DIM: int = 384
 
 # Promote / delegate floor on the cell `time_cost` proficiency (high=proficient).
-# Conservative bootstrap per RFP §7.B1; emergence (the reduction) refines.
-# A single oracle-verified success yields time_cost=1.0 → promotes (EEL-G2).
+# Conservative bootstrap; emergence (the reduction) refines.
+# A single oracle-verified success yields time_cost=1.0 → promotes (EEL).
 DEFAULT_PROMOTE_FLOOR: float = 0.7
 
 # A cell is delegatable only if success-dominant. success_ratio ≥ this → positive.
 POSITIVE_RATIO_FLOOR: float = 0.5
 
 # time_cost below which a previously-positive cell soft-retires (emits a log +
-# bus event; the row stays per Q4 / INV-3).
+# bus event; the row stays per Q4).
 DEFAULT_SOFT_RETIRE_FLOOR: float = 0.1
 
 # Max events drained per pass (bounds the off-hot-path tick budget).
 DEFAULT_DRAIN_LIMIT: int = 500
 
-# Drained events are marked processed (so the idempotent enqueue can dedup a
-# replayed bus message) then PURGED once older than this window — bounding the
-# queue so a full `WHERE processed=FALSE` scan stays cheap with NO secondary
-# index (D-SPEC-154). Comfortably exceeds any realistic bus redelivery latency.
 PROCESSED_PURGE_WINDOW_S: float = 600.0
 
-# Boot-critical schema bootstrap timeout. _init_schema routes through the
-# SynthesisWriter (single-writer, INV-Syn-19), which at boot can be backed up
-# with the recompute + dream sequence (~30s+ of GIL-held compute). The 30s
-# `submit_sync` default TIMED OUT under load → ProceduralSkillStore construction
-# raised → B1 silently unwired (2026-06-10 soak finding). A generous budget lets
-# the trivial DDL through once the writer drains its boot backlog.
 SCHEMA_INIT_TIMEOUT_S: float = 180.0
 
-# Dream-hardening (2026-06-10): the negative-skill LLM-abstraction queue. The
-# off-hot-path daemon drains up to this many clusters/tick and RETRIES a failed
-# (timed-out / unparseable) LLM abstraction up to MAX_ATTEMPTS before marking it
-# 'failed' (give up gracefully — never retry forever, never silently lose it).
 ABSTRACTION_DRAIN_LIMIT: int = 8
 ABSTRACTION_MAX_ATTEMPTS: int = 5
 
 
 def compute_skill_id(oracle_id: str, goal_class: str) -> str:
-    """Deterministic skill_id from the OUTCOME `(oracle_id, goal_class)` (EEL B1).
-    Same outcome → same skill_id on every call (mirrors the pre-B1
-    `compute_skill_id(sequence_tuple, kind)`; the identity mechanism is unchanged,
-    only its defining content moved from the sequence-shape to the outcome)."""
+    """Deterministic skill_id from the OUTCOME `(oracle_id, goal_class)` (EEL B1). Same outcome → same skill_id on
+    every call (mirrors the pre-B1 `compute_skill_id(sequence_tuple, kind)`; the identity mechanism is unchanged,
+    only its defining content moved from the sequence-shape to the outcome).
+    """
     payload = json.dumps(
         {"oracle_id": oracle_id or "", "goal_class": goal_class or ""},
         sort_keys=True, separators=(",", ":"),
@@ -108,8 +58,7 @@ def compute_skill_id(oracle_id: str, goal_class: str) -> str:
 
 def _event_id(oracle_id: str, goal_class: str, task_shape: str,
               parent_tool_call_tx: str, ts: float) -> str:
-    """Content-hash id for a score event — idempotent enqueue (a replayed bus
-    message never double-counts)."""
+    """Content-hash id for a score event — idempotent enqueue (a replayed bus message never double-counts)."""
     payload = json.dumps(
         {"o": oracle_id or "", "g": goal_class or "", "t": task_shape or "",
          "p": parent_tool_call_tx or "", "ts": round(float(ts), 6)},
@@ -119,15 +68,7 @@ def _event_id(oracle_id: str, goal_class: str, task_shape: str,
 
 
 def reduce_time_cost(success_count: int, failure_count: int, c: float) -> float:
-    """Synthesis-reduction proficiency in [0,1] (HIGH=proficient) — NOT IQL.
-
-    Every counted use is oracle-verified (INV-EEL-2), so the verified-success
-    fraction IS the bootstrap proficiency. A single oracle-verified success
-    (1 success, 0 failure, c=1.0) → 1.0 → promotable (EEL-G2). A failure-dominant
-    cell → low → not delegatable + flips polarity negative. `c` (the verified
-    confidence) carries through as the dominant term; the ±1 / counts are the
-    bootstrap the reduction refines (the §6.2 Engram percentile-blend is the
-    forward enrichment — INV-EEL-4)."""
+    """Synthesis-reduction proficiency in [0,1] (HIGH=proficient) — NOT IQL."""
     total = int(success_count) + int(failure_count)
     if total <= 0:
         return 0.0
@@ -136,8 +77,9 @@ def reduce_time_cost(success_count: int, failure_count: int, c: float) -> float:
 
 
 def _polarity_of(success_count: int, failure_count: int) -> str:
-    """'positive' (success-dominant, delegatable) · 'negative' (failure-dominant,
-    INV-EEL-5 never delegated) · 'neutral' (no evidence yet)."""
+    """'positive' (success-dominant, delegatable) · 'negative' (failure-dominant, never delegated) · 'neutral' (no
+    evidence yet).
+    """
     total = int(success_count) + int(failure_count)
     if total <= 0:
         return "neutral"
@@ -153,12 +95,7 @@ class _DuckDBConnLike:
 
 
 class ProceduralSkillStore:
-    """Sole writer of the procedural-skill substrate. INV-Syn-19 / INV-Syn-29.
-
-    Constructor params (unchanged from Phase 8):
-      duckdb_conn, faiss_path, snapshot_path, embedder, clock, soft_retire_floor,
-      on_soft_retire, writer. See the prior Phase-8 docstring; behaviour preserved.
-    """
+    """Sole writer of the procedural-skill substrate."""
 
     def __init__(
         self,
@@ -203,18 +140,13 @@ class ProceduralSkillStore:
     # ── Schema bootstrap + one-time migration ───────────────────────────
 
     def _init_schema(self) -> None:
-        """Boot-critical schema bootstrap (migration + CREATE + index self-heal).
-        Routed through the writer with a GENEROUS timeout (SCHEMA_INIT_TIMEOUT_S):
-        at boot the SynthesisWriter can be backed up with the recompute/dream
-        sequence, and the 30s @on_writer default TIMED OUT under load → construction
-        raised → B1 silently unwired (2026-06-10 soak finding). submit_sync runs
-        inline if already on the writer thread (tests / InlineWriter)."""
+        """Boot-critical schema bootstrap (migration + CREATE + index self-heal)."""
         self._writer.submit_sync(self._init_schema_body, timeout=SCHEMA_INIT_TIMEOUT_S)
 
     def _init_schema_body(self) -> None:
-        """The actual DDL — ALWAYS runs on the writer thread (via _init_schema's
-        submit_sync). Migrate the pre-B1 table out of the way (never delete —
-        §8.4/INV-3), then CREATE the B1 tables (idempotent)."""
+        """The actual DDL — ALWAYS runs on the writer thread (via _init_schema's submit_sync). Migrate the pre-B1 table
+        out of the way (never delete), then CREATE the B1 tables (idempotent).
+        """
         with self._lock:
             self._migrate_legacy_if_needed()
             self._db.execute(
@@ -228,7 +160,7 @@ class ProceduralSkillStore:
                 "  created_at      DOUBLE  NOT NULL,"
                 "  promoted        BOOLEAN DEFAULT FALSE,"
                 "  promoted_at     DOUBLE,"
-                "  verified_at     DOUBLE,"                        # INV-Syn-20 first-invocation re-verify
+                "  verified_at     DOUBLE,"                        # first-invocation re-verify
                 "  UNIQUE (oracle_id, goal_class)"
                 ")"
             )
@@ -236,17 +168,17 @@ class ProceduralSkillStore:
                 "CREATE TABLE IF NOT EXISTS skill_cells ("
                 "  skill_id        TEXT    NOT NULL,"
                 "  task_shape      TEXT    NOT NULL,"              # (task_type|tool_id|domain_hint)
-                "  b_i             INTEGER DEFAULT 0,"             # §3.4 use count
-                "  c               DOUBLE  DEFAULT 0.0,"           # §3.4 verified-success / confidence
-                "  time_cost       DOUBLE  DEFAULT 0.0,"           # §3.4 proficiency (high=proficient)
+                "  b_i             INTEGER DEFAULT 0,"
+                "  c               DOUBLE  DEFAULT 0.0,"           # verified-success / confidence
+                "  time_cost       DOUBLE  DEFAULT 0.0,"           # proficiency (high=proficient)
                 "  success_count   INTEGER DEFAULT 0,"
                 "  failure_count   INTEGER DEFAULT 0,"
                 "  last_used       DOUBLE,"
                 "  executable_spec TEXT,"
                 "  preconditions   TEXT,"
                 "  postconditions  TEXT,"
-                "  compiled_from   TEXT,"                          # source tx_hashes (INV-Syn-20 re-verifies the CELL)
-                "  polarity        TEXT    DEFAULT 'neutral',"     # 'positive'|'negative'|'neutral' (INV-EEL-5)
+                "  compiled_from   TEXT,"
+                "  polarity        TEXT    DEFAULT 'neutral',"     # 'positive'|'negative'|'neutral'
                 "  PRIMARY KEY (skill_id, task_shape)"
                 ")"
             )
@@ -262,15 +194,6 @@ class ProceduralSkillStore:
                 "  processed           BOOLEAN DEFAULT FALSE"
                 ")"
             )
-            # Dream-hardening (2026-06-10): the negative-skill LLM ABSTRACTION is
-            # decoupled from the dream into this DURABLE queue + an off-hot-path
-            # daemon. The dream's miner ENQUEUES recurrent failure clusters here
-            # (fast, no LLM); the abstraction daemon drains them, making the LLM
-            # call OFF the dream/writer thread, with retry — so a slow/timed-out
-            # LLM never blocks dreaming and the work is never lost. PERSISTENT
-            # across restarts/crashes: the table is durable, entries are marked
-            # 'done' only AFTER the skill persists, and the daemon RESUMES from
-            # status='pending' on every boot (save/resume). PK-only (INV-Syn-30).
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS skill_abstraction_queue ("
                 "  cluster_id   TEXT    PRIMARY KEY,"          # sha256(sequence|kind)
@@ -282,15 +205,6 @@ class ProceduralSkillStore:
                 "  skill_id     TEXT"                          # set on 'done'
                 ")"
             )
-            # Root-cause fix (D-SPEC-154 / INV-Syn-30): NO secondary ART indexes
-            # on these high-churn UPSERT'd tables. DuckDB secondary indexes degrade
-            # pathologically under sustained UPSERT churn (reproduced 2026-06-09:
-            # ~2.5× slowdown over a 6000-cycle stress, while the PK-only path stays
-            # clean + fast) — the precursor to the actr_buffers-class FATAL
-            # crash-loop. These tables are small; the PK index covers every query
-            # (skill_id is the PK prefix; time_cost/promoted sort over dozens of
-            # rows; the events queue is purged-on-drain). DROP IF EXISTS self-heals
-            # fleet DBs that got the indexes from the initial B1 deploy.
             for _idx in ("idx_skill_cells_skill", "idx_skill_cells_time_cost",
                          "idx_skill_events_unprocessed", "idx_procedural_skills_promoted"):
                 try:
@@ -299,10 +213,10 @@ class ProceduralSkillStore:
                     pass
 
     def _migrate_legacy_if_needed(self) -> None:
-        """If a pre-B1 `procedural_skills` (skill_id PK, no `oracle_id` column)
-        exists, rename it → `procedural_skills_legacy` (one-time, idempotent;
-        NEVER drops a canonical skill row — §8.4/INV-3). No-op once migrated or on
-        a fresh install."""
+        """If a pre-B1 `procedural_skills` (skill_id PK, no `oracle_id` column) exists, rename it →
+        `procedural_skills_legacy` (one-time, idempotent; NEVER drops a canonical skill row). No-op once migrated or
+        on a fresh install.
+        """
         try:
             cols = self._db.execute(
                 "SELECT column_name FROM information_schema.columns "
@@ -320,11 +234,6 @@ class ProceduralSkillStore:
             "SELECT column_name FROM information_schema.columns "
             "WHERE table_name = 'procedural_skills_legacy'"
         ).fetchall()
-        # DuckDB refuses `ALTER TABLE … RENAME` while dependent objects (the
-        # pre-B1 secondary indexes) still reference the table — so drop them
-        # first. The legacy table is archival (never queried hot), so it needs
-        # no indexes. (Caught live on T3 2026-06-09: the rename threw "Cannot
-        # alter entry … entries that depend on it" → store init failed.)
         self._drop_pre_b1_indexes()
         if legacy:
             # legacy already exists from a prior migration attempt — leave it
@@ -338,14 +247,14 @@ class ProceduralSkillStore:
                 "ALTER TABLE procedural_skills RENAME TO procedural_skills_legacy_dup")
             return
         logger.info(
-            "[ProceduralSkillStore] EEL B1 migration: preserving pre-B1 "
-            "procedural_skills → procedural_skills_legacy (never-delete §8.4/INV-3)")
+            "[ProceduralSkillStore] EEL B1 migration: preserving pre-B1 procedural_skills → procedural_skills_legacy")
         self._db.execute(
             "ALTER TABLE procedural_skills RENAME TO procedural_skills_legacy")
 
     def _drop_pre_b1_indexes(self) -> None:
-        """Drop the pre-B1 secondary indexes on `procedural_skills` so the table
-        can be renamed (DuckDB blocks RENAME while indexes depend on it)."""
+        """Drop the pre-B1 secondary indexes on `procedural_skills` so the table can be renamed (DuckDB blocks RENAME
+        while indexes depend on it).
+        """
         for idx in ("idx_procedural_skills_utility", "idx_procedural_skills_last_used"):
             try:
                 self._db.execute(f"DROP INDEX IF EXISTS {idx}")
@@ -358,7 +267,7 @@ class ProceduralSkillStore:
     def _ensure_faiss(self) -> None:
         if self._faiss is not None:
             return
-        import faiss  # local import — keeps cold-boot RSS down (Phase 11 D-SPEC-138)
+        import faiss  # local import — keeps cold-boot RSS down
         if os.path.exists(self._faiss_path):
             try:
                 self._faiss = faiss.read_index(self._faiss_path)
@@ -434,9 +343,9 @@ class ProceduralSkillStore:
         nl_description: Optional[str] = None,
         ts: Optional[float] = None,
     ) -> str:
-        """Idempotently create the OUTCOME row for `(oracle_id, goal_class)` and
-        return its `skill_id`. Embeds `nl_description` (per-OUTCOME) on first
-        create. Re-calling preserves promoted/verified/embedding."""
+        """Idempotently create the OUTCOME row for `(oracle_id, goal_class)` and return its `skill_id`. Embeds
+        `nl_description` (per-OUTCOME) on first create. Re-calling preserves promoted/verified/embedding.
+        """
         if not oracle_id or not goal_class:
             raise ValueError("oracle_id and goal_class required")
         skill_id = compute_skill_id(oracle_id, goal_class)
@@ -476,10 +385,10 @@ class ProceduralSkillStore:
         parent_tool_call_tx: str = "",
         ts: Optional[float] = None,
     ) -> str:
-        """Append a per-oracle-verified-use score event (verdict-time, synthesis
-        sole-writer). Idempotent on the content-hash `event_id` (a replayed bus
-        message never double-counts). Returns the event_id. Cheap — the cell
-        upsert happens off-hot-path in `drain_score_events`."""
+        """Append a per-oracle-verified-use score event (verdict-time, synthesis sole-writer). Idempotent on the content-
+        hash `event_id` (a replayed bus message never double-counts). Returns the event_id. Cheap — the cell upsert
+        happens off-hot-path in `drain_score_events`.
+        """
         if not oracle_id or not goal_class or not task_shape:
             raise ValueError("oracle_id, goal_class, task_shape required")
         ts_val = float(ts) if ts is not None else float(self._clock())
@@ -499,13 +408,9 @@ class ProceduralSkillStore:
 
     @on_writer
     def drain_score_events(self, *, limit: int = DEFAULT_DRAIN_LIMIT) -> dict:
-        """Drain unprocessed score events → UPSERT the `(skill_id, task_shape)`
-        cells → recompute `time_cost` + `polarity` → promote outcomes whose best
-        positive cell crosses `promote_floor` → mark events processed.
-
-        OFF-HOT-PATH (INV-EEL-1): the resource-gate (cpu-load back-off) is applied
-        by the *caller* (the 60s tick); this method does the bounded DB work.
-        Returns a summary dict. Snapshot-exported once at the end."""
+        """Drain unprocessed score events → UPSERT the `(skill_id, task_shape)` cells → recompute `time_cost` +
+        `polarity` → promote outcomes whose best positive cell crosses `promote_floor` → mark events processed.
+        """
         with self._lock:
             rows = self._db.execute(
                 "SELECT event_id, oracle_id, goal_class, task_shape, success, "
@@ -520,7 +425,7 @@ class ProceduralSkillStore:
         touched_cells: set[tuple] = set()
         outcomes_seen: set[str] = set()
         drained_ids: list[str] = []
-        # Affective Grounding Loop §7.A: tally this pass's outcomes (only the
+        # Affective Grounding Loop: tally this pass's outcomes (only the
         # ones that applied cleanly) so the caller can derive a competence-delta
         # affective nudge. Purely additive — no effect on cell/promotion logic.
         successes = 0
@@ -546,7 +451,7 @@ class ProceduralSkillStore:
                     "[ProceduralSkillStore] drain: event %s failed: %s", eid, e)
         # Mark drained processed (only the ones that applied cleanly), then purge
         # processed events older than the redelivery window — bounds the queue so
-        # the unindexed `WHERE processed=FALSE` scan stays cheap (D-SPEC-154).
+        # the unindexed `WHERE processed=FALSE` scan stays cheap.
         if drained_ids:
             with self._lock:
                 placeholders = ",".join("?" for _ in drained_ids)
@@ -637,9 +542,9 @@ class ProceduralSkillStore:
 
     @on_writer
     def _reconcile_promotion(self, skill_id: str) -> bool:
-        """Promote the outcome iff its best POSITIVE cell's time_cost ≥
-        promote_floor. Returns True on a fresh promotion. Mirrors the readout the
-        Kuzu `Production` node reflects (utility_score = best-cell time_cost)."""
+        """Promote the outcome iff its best POSITIVE cell's time_cost ≥ promote_floor. Returns True on a fresh promotion.
+        Mirrors the readout the Kuzu `Production` node reflects (utility_score = best-cell time_cost).
+        """
         with self._lock:
             rows = self._db.execute(
                 "SELECT MAX(time_cost) FROM skill_cells "
@@ -669,7 +574,7 @@ class ProceduralSkillStore:
                 )
         return False
 
-    # ── Negative-skill compilation (miner, negative-only — RFP §3) ───────
+    # ── Negative-skill compilation (miner, negative-only) ───────
 
     @on_writer
     def persist_negative_skill(
@@ -686,10 +591,9 @@ class ProceduralSkillStore:
         postconditions: Optional[list] = None,
         ts: Optional[float] = None,
     ) -> str:
-        """The negative-only miner's write surface (RFP §3 — negatives kept as
-        replay fuel + avoidance). Creates the outcome + a `polarity='negative'`
-        cell (never delegated — INV-EEL-5). Idempotent on (skill_id, task_shape).
-        Returns the skill_id."""
+        """The negative-only miner's write surface (negatives kept as replay fuel + avoidance). Creates the outcome + a
+        `polarity='negative'` cell (never delegated). Idempotent on (skill_id, task_shape). Returns the skill_id.
+        """
         if not compiled_from:
             raise ValueError("compiled_from must be non-empty (lineage gate)")
         ts_val = float(ts) if ts is not None else float(self._clock())
@@ -722,20 +626,13 @@ class ProceduralSkillStore:
         self.snapshot_export()
         return skill_id
 
-    # ── Dream-hardening: off-hot-path negative-skill abstraction queue ───
-    # (2026-06-10) The dream ENQUEUES recurrent failure clusters here (fast, no
-    # LLM); the synthesis_worker abstraction daemon FETCHES pending entries,
-    # makes the LLM call OFF the writer/dream thread, then RECORDS the result
-    # (persist + 'done', or attempts++/'failed'). Durable + save/resume: the
-    # daemon resumes from status='pending' on every boot.
 
     @on_writer
     def enqueue_abstraction(self, prepared: dict, ts: Optional[float] = None) -> bool:
-        """Idempotent enqueue of a prepared recurrent cluster (no LLM here).
-        `prepared` = {cluster_id, sequence, occurrence_count, kind,
-        members_summary, compiled_from}. Returns True if NEWLY enqueued (False if
-        already queued/done/failed — ON CONFLICT DO NOTHING keeps it idempotent
-        across re-mines)."""
+        """Idempotent enqueue of a prepared recurrent cluster (no LLM here). `prepared` = {cluster_id, sequence,
+        occurrence_count, kind, members_summary, compiled_from}. Returns True if NEWLY enqueued (False if already
+        queued/done/failed — ON CONFLICT DO NOTHING keeps it idempotent across re-mines).
+        """
         cid = prepared.get("cluster_id")
         if not cid:
             return False
@@ -757,9 +654,9 @@ class ProceduralSkillStore:
         self, *, limit: int = ABSTRACTION_DRAIN_LIMIT,
         max_attempts: int = ABSTRACTION_MAX_ATTEMPTS,
     ) -> list[dict]:
-        """Return up to `limit` pending clusters (attempts < max), oldest first —
-        the daemon then makes the LLM call OFF this thread. Resumes naturally on
-        boot (the table is durable). Returns [{cluster_id, payload(dict)}]."""
+        """Return up to `limit` pending clusters (attempts < max), oldest first — the daemon then makes the LLM call OFF
+        this thread. Resumes naturally on boot (the table is durable). Returns [{cluster_id, payload(dict)}].
+        """
         with self._lock:
             rows = self._db.execute(
                 "SELECT cluster_id, payload, attempts FROM skill_abstraction_queue "
@@ -780,11 +677,11 @@ class ProceduralSkillStore:
         self, cluster_id: str, proposal: Optional[dict], *,
         max_attempts: int = ABSTRACTION_MAX_ATTEMPTS,
     ) -> Optional[str]:
-        """Record the outcome of a daemon LLM-abstraction attempt. On a VALID
-        proposal → derive the outcome + persist the negative skill + mark 'done'
-        (returns skill_id). On failure → attempts++ and mark 'failed' once it hits
-        max_attempts, else leave 'pending' for retry (returns None). The LLM call
-        already happened OFF this thread; this is only the fast DB write."""
+        """Record the outcome of a daemon LLM-abstraction attempt. On a VALID proposal → derive the outcome + persist the
+        negative skill + mark 'done' (returns skill_id). On failure → attempts++ and mark 'failed' once it hits
+        max_attempts, else leave 'pending' for retry (returns None). The LLM call already happened OFF this thread;
+        this is only the fast DB write.
+        """
         row = None
         with self._lock:
             r = self._db.execute(
@@ -843,12 +740,11 @@ class ProceduralSkillStore:
             self._abstractions_compiled += 1
         return skill_id
 
-    # ── INV-Syn-20 verifier mutators (on the outcome row) ────────────────
+    # ── verifier mutators (on the outcome row) ────────────────
 
     @on_writer
     def mark_verified(self, skill_id: str) -> None:
-        """INV-Syn-20: the outcome's cell lineage passed first-invocation
-        chain-resolve + content-hash check."""
+        """the outcome's cell lineage passed first-invocation chain-resolve + content-hash check."""
         now = float(self._clock())
         with self._lock:
             self._db.execute(
@@ -860,9 +756,9 @@ class ProceduralSkillStore:
 
     @on_writer
     def mark_rejected(self, skill_id: str, reason: str) -> None:
-        """INV-Syn-20: first-invocation re-verification failed. Marks the outcome
-        verified_at=now (won't re-enter the verifier) + flips all its cells
-        negative (hard-ineligible for delegation — INV-EEL-5). Row stays (Q4)."""
+        """first-invocation re-verification failed. Marks the outcome verified_at=now (won't re-enter the verifier) +
+        flips all its cells negative (hard-ineligible for delegation). Row stays (Q4).
+        """
         now = float(self._clock())
         with self._lock:
             self._db.execute(
@@ -885,11 +781,10 @@ class ProceduralSkillStore:
 
     @on_writer
     def apply_utility_delta(self, skill_id: str, delta: float) -> Optional[float]:
-        """Phase 9 / INV-Syn-24 Tier-2 user-feedback override (coarse outcome-level
-        nudge). Adjusts the outcome's POSITIVE cells' time_cost by `delta`
-        (clamped [0,1]); re-reconciles promotion. Returns the new best time_cost,
-        or None for an unknown skill_id. (A user override is not an invocation
-        outcome, so b_i/success/failure counts stay untouched.)"""
+        """Tier-2 user-feedback override (coarse outcome-level nudge). Adjusts the outcome's POSITIVE cells' time_cost by
+        `delta` (clamped [0,1]); re-reconciles promotion. Returns the new best time_cost, or None for an unknown
+        skill_id. (A user override is not an invocation outcome, so b_i/success/failure counts stay untouched.)
+        """
         if not skill_id:
             raise ValueError("skill_id must be non-empty")
         with self._lock:
@@ -921,8 +816,7 @@ class ProceduralSkillStore:
 
     @on_writer
     def read_skill(self, skill_id: str) -> Optional[dict]:
-        """Full outcome row + its cells (best positive cell summarized as the
-        delegatable recipe). None if missing."""
+        """Full outcome row + its cells (best positive cell summarized as the delegatable recipe). None if missing."""
         if not skill_id:
             return None
         with self._lock:
@@ -947,15 +841,13 @@ class ProceduralSkillStore:
     def read_for_match(
         self, *, utility_floor: float = 0.3, k: int = 5, verified_only: bool = True,
     ) -> list[dict]:
-        """Outcomes eligible for the agno match path — each joined to its BEST
-        POSITIVE cell whose time_cost ≥ utility_floor. **Polarity guard at the
-        source (INV-EEL-5):** negative/neutral-only outcomes are never returned,
-        so `match_procedural_skill` can never surface a `[negative]` as a recipe.
-        `verified_only` additionally requires the outcome to be promoted OR
-        verified_at IS NOT NULL (a per-use-promoted cell was oracle-verified by
-        construction — INV-EEL-2). Returns rows shaped for ProceduralSkillReader
-        (`utility_score` = best-cell time_cost; `verified_at`/`embedding_id`
-        carried)."""
+        """Outcomes eligible for the agno match path — each joined to its BEST POSITIVE cell whose time_cost ≥
+        utility_floor. **Polarity guard at the source:** negative/neutral-only outcomes are never returned, so
+        `match_procedural_skill` can never surface a `[negative]` as a recipe. `verified_only` additionally requires
+        the outcome to be promoted OR verified_at IS NOT NULL (a per-use-promoted cell was oracle-verified by
+        construction). Returns rows shaped for ProceduralSkillReader (`utility_score` = best-cell time_cost;
+        `verified_at`/`embedding_id` carried).
+        """
         floor = float(utility_floor)
         with self._lock:
             verified_clause = (
@@ -1001,8 +893,9 @@ class ProceduralSkillStore:
 
     @on_writer
     def list_unverified(self, *, limit: int = 500) -> list[str]:
-        """Outcome skill_ids with verified_at IS NULL that have a positive cell —
-        the candidates the dream-cycle SkillVerifier re-verifies (INV-Syn-20)."""
+        """Outcome skill_ids with verified_at IS NULL that have a positive cell — the candidates the dream-cycle
+        SkillVerifier re-verifies.
+        """
         with self._lock:
             rows = self._db.execute(
                 "SELECT DISTINCT s.skill_id FROM procedural_skills s "
@@ -1062,7 +955,7 @@ class ProceduralSkillStore:
         ]
         positives = [c for c in cell_dicts if c["polarity"] == "positive"]
         best = max(positives, key=lambda c: c["time_cost"], default=None)
-        # INV-Syn-20: the SkillVerifier re-verifies the outcome's lineage at first
+        # the SkillVerifier re-verifies the outcome's lineage at first
         # invocation — expose the union of the cells' compiled_from tx_hashes (the
         # real on-chain tool-call TXs that scored the cells) so the check resolves.
         merged_cf: list = []
@@ -1130,7 +1023,7 @@ class ProceduralSkillStore:
                 "COALESCE(SUM(c.success_count), 0) AS succ, "
                 "COALESCE(SUM(c.failure_count), 0) AS fail, "
                 "COUNT(c.task_shape) AS n_cells, "
-                # Break F (RFP_synthesis_reuse_and_routing_revival) — the FAISS row
+                # Break F — the FAISS row
                 # id so the cross-process SnapshotProceduralReader (agno side) can
                 # join skills_vectors.faiss hits back to skill rows.
                 "s.embedding_id "

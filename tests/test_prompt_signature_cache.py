@@ -1,15 +1,4 @@
-"""§7.E (E.2) — the self-verifying prompt→solution cache (store + lock-free reader).
-
-Covers the literal-serve discipline: a hit is served ONLY when durable + params
-identical + semantically-near; volatile / param-differ / far all fall through (None →
-E.1). Durable facts never TTL. Plus mutate-not-update (a conflicting answer → successor).
-
-A template-normalizing fake embedder simulates a real sentence embedder (numeric
-variants of one prompt cluster) so the param-identity logic is exercised independently
-of cosine. The shared research_volatility durability seam decides literal-vs-reverify.
-
-Run: python -m pytest tests/test_prompt_signature_cache.py -v -p no:anchorpy
-"""
+"""the self-verifying prompt→solution cache (store + lock-free reader)."""
 import hashlib
 
 import duckdb
@@ -70,7 +59,7 @@ def test_mutate_not_update_on_conflicting_answer(tmp_path):
                       solved_by="tx1", durability="durable", created_epoch=1.0)
     s.write_signature(prompt="order 8 routes", literal_answer="WRONG",
                       solved_by="tx2", durability="durable", created_epoch=2.0)
-    assert s.count() == 2  # successor minted, prior intact (INV-OML-5)
+    assert s.count() == 2  # successor minted, prior intact
 
 
 # ── reader (the literal-serve discipline) ────────────────────────────────────
@@ -91,7 +80,7 @@ def test_param_differ_falls_through(tmp_path):
     s.write_signature(prompt="order my 8 climbing routes", literal_answer="40320",
                       solved_by="tx", durability="durable", created_epoch=100.0)
     r = _reader(tmp_path)
-    # same template (clusters), different number → params differ → None (→ E.1 replay)
+    # same template (clusters), different number → params differ → None (→ replay)
     assert r.lookup("order my 10 climbing routes",
                     _tmpl_embed("order my 10 climbing routes")) is None
 
@@ -102,12 +91,12 @@ def test_volatile_never_literal(tmp_path):
                       solved_by="tx", durability="volatile", created_epoch=100.0)
     r = _reader(tmp_path)
     assert r.lookup("current sol price",
-                    _tmpl_embed("current sol price")) is None  # volatile → re-fetch (E.3), never cached value
+                    _tmpl_embed("current sol price")) is None  # volatile → re-fetch, never cached value
 
 
 def test_durable_never_ttls(tmp_path):
     # a DURABLE fact is evergreen — it is NEVER TTL-expired (the volatile 417-epoch
-    # lifetime is the volatile class's decay, applied by DK.3/E.3, NOT to durable
+    # lifetime is the volatile class's decay, applied by DK.3/ NOT to durable
     # literal serves — else evergreen answers would wrongly vanish after ~1hr).
     s = _store(tmp_path)
     s.write_signature(prompt="what consensus does solana use", literal_answer="PoH+PoS",

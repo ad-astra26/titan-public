@@ -1,13 +1,4 @@
-"""PROFILING.md F6 — reward audit log: persistent line-buffered handle.
-
-Replaces the per-event ``open(path,"a")`` (firehose cadence, ~4.6% of
-cognitive_worker on-CPU) with a single reused line-buffered handle, and
-truncates only when the tracked line count exceeds the cap (was: a full-file
-``readlines()`` every 1000 events). Verifies:
-  1. Handle is opened once and reused across many events (not per-event).
-  2. Line-buffering keeps read-after-write consistent (audit fidelity).
-  3. Truncation fires only when over the cap, keeping the last N lines.
-"""
+"""PROFILING.md F6 — reward audit log: persistent line-buffered handle."""
 import json
 
 from titan_hcl.logic.neural_nervous_system import NeuralNervousSystem
@@ -73,8 +64,9 @@ def test_truncation_only_when_over_cap_keeps_last_n(tmp_path):
 
 
 def test_count_seeded_from_existing_file(tmp_path):
-    """A restart (handle=None, count=0) seeds the count from the existing file
-    once, so truncation stays accurate without re-reading on a cadence."""
+    """A restart (handle=None, count=0) seeds the count from the existing file once, so truncation stays accurate
+    without re-reading on a cadence.
+    """
     log_path = tmp_path / "reward_log.jsonl"
     log_path.write_text("".join(
         json.dumps({"ts": 0, "program": "X", "reward_raw": 0.0,

@@ -1,14 +1,4 @@
-"""
-Tests for /health warm-cache + /health/light endpoint (2026-05-05 closure).
-
-Coverage:
-- /health/light registered + returns ok with no subsystem checks
-- _build_vault_status_sync handles missing config gracefully
-- _start_vault_warmer + _start_health_warmer are idempotent
-- _get_vault_status_cached + _get_health_summary_cached return cached data
-- /health endpoint falls back to bounded sync builder on cold boot
-- Lazy-start kicks off warmer chain on first /health call
-"""
+""""""
 from __future__ import annotations
 
 import unittest
@@ -23,10 +13,9 @@ class TestHealthLightEndpoint(unittest.TestCase):
         self.assertIn("/health/light", routes)
 
     def test_health_light_does_not_invoke_build_health_snapshot(self):
-        """The whole point of /health/light is to skip subsystem checks.
-        Verify the handler body (post-docstring) doesn't reference heavy
-        builders. Strip docstring before checking — references in docs
-        are explanatory, not invocations.
+        """The whole point of /health/light is to skip subsystem checks. Verify the handler body (post-docstring) doesn't
+        reference heavy builders. Strip docstring before checking — references in docs are explanatory, not
+        invocations.
         """
         import inspect
         src = inspect.getsource(_dash.health_light)
@@ -160,10 +149,6 @@ class TestHealthHandlerCachePath(unittest.TestCase):
         self.assertIn("asyncio.wait_for", src)
 
 
-# TestWatchdogScriptUsesLightProbe retired 2026-05-16 — services_watchdog.sh
-# was removed (cron retired 2026-05-14 Phase C migration; systemd + HCL
-# Guardian own supervision). t{1,2,3}_manage.sh probes /health/light
-# directly without the watchdog-script intermediary.
 
 
 if __name__ == "__main__":

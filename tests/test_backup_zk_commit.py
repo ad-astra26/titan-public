@@ -1,17 +1,4 @@
-"""Tests for SPEC §24.7 — ZK Vault Merkle commit per backup event.
-
-Per rFP §5.2 test coverage:
-  - Deterministic event_merkle_root (sha256 over canonical concat)
-  - v=2 memo format string (event_id, root[:32], prev[:16] / "genesis")
-  - prev-chain linkage round-trip via parse_zk_memo
-  - Length bound: memo stays within Solana memo cap
-
-(The RebirthBackup.commit_event_merkle_to_zk_vault integration tests were removed
-in RFP_backup_redesign_spine Phase E — that v=2 wrapper was subsumed by
-commit_event_v3_chain / ChainProvider.commit_memo and deleted. The v=2 memo
-CRYPTO below — compute_event_merkle_root / build_zk_memo / parse_zk_memo — is
-KEPT, INV-BRS-8.)
-"""
+"""Tests for — ZK Vault Merkle commit per backup event."""
 
 import hashlib
 
@@ -102,7 +89,7 @@ def test_memo_format_matches_spec_24_7():
 
 
 def test_memo_first_event_uses_genesis_prev():
-    """First event in chain → prev='genesis' literal (matches Phase 8 convention)."""
+    """First event in chain → prev='genesis' literal (matches convention)."""
     memo = build_zk_memo("first_ev", "0" * 64, prev_event_merkle_root=None)
     assert "prev=genesis" in memo
 
@@ -118,9 +105,9 @@ def test_memo_short_root_rejected():
 
 
 def test_memo_stays_within_solana_cap():
-    """Memo string must fit comfortably in Solana memo (cap 200 bytes per
-    SPEC §24.7 ZK_COMMIT_MEMO_MAX_BYTES; full Solana cap is 566 — we want
-    headroom)."""
+    """Memo string must fit comfortably in Solana memo (cap 200 bytes per ZK_COMMIT_MEMO_MAX_BYTES; full Solana cap
+    is 566 — we want headroom).
+    """
     memo = build_zk_memo(
         event_id="ev_" + "x" * 32,  # 35 chars — generous event_id
         event_merkle_root="a" * 64,

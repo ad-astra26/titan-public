@@ -1,22 +1,4 @@
-"""§7.E — offline learned grounding combiner.
-
-A thin logistic model over the 4 decomposed grounding axes (used / verified /
-felt / fluent), trained OFFLINE at the dream boundary to predict recall-CITATION
-from `engram_recall_events`. It becomes ACTIVE only when it BEATS the §7.D
-percentile-blend on held-out citation prediction (self-gating); until then (and
-whenever it loses) `EngramStore` falls back to the §7.D blend — so shipping it is
-always safe.
-
-Inference is an O(1) dot-product `sigmoid(w·axes + b)` over the RAW axes — no
-population read, no heavy dependency. Training lazy-imports scikit-learn (idle-
-gated, dream boundary / boot only) and persists ONLY the fitted coefficients as
-plain JSON, so load + score never import it. With the current near-degenerate
-data (citation ≈ constant until the §7.E.0 cited=false events accumulate) the
-guard short-circuits before any sklearn import and the model stays inactive.
-
-Scope-fence (§7.E): offline only; no continuous net; falls back to the blend;
-designed to be subsumed by BRAIN `time_cost`.
-"""
+"""offline learned grounding combiner."""
 from __future__ import annotations
 
 import json
@@ -30,13 +12,13 @@ logger = logging.getLogger(__name__)
 
 # Fixed feature order — MUST match `engram_store._AXIS_NAMES` (the persisted
 # weights are positional). verified is procedural-only (≈0 on thought-Engrams,
-# §6.2.3); the learner naturally assigns it ~0 weight — kept for BRAIN-compat.
+# ); the learner naturally assigns it ~0 weight — kept for BRAIN-compat.
 AXES: tuple[str, ...] = ("used", "verified", "felt", "fluent")
 
 # Self-gating thresholds. A learned model REPLACES a principled population blend,
 # so it must clearly WIN, not tie — conservative on purpose.
 _MIN_SAMPLES = 200      # below this the fit is unstable → keep the blend
-_MIN_PER_CLASS = 30     # need a real negative class (fed by the §7.E.0 fix)
+_MIN_PER_CLASS = 30     # need a real negative class (fed by the fix)
 _MIN_AUC = 0.55         # must beat chance
 _AUC_MARGIN = 0.02      # must beat the blend by a clear margin
 
@@ -49,8 +31,9 @@ def _sigmoid(z: float) -> float:
 
 
 def _axes_vec(axes: Any) -> list[float]:
-    """Coerce an axes record (dict keyed by AXES, or a positional sequence) to a
-    fixed-order [used, verified, felt, fluent] float vector."""
+    """Coerce an axes record (dict keyed by AXES, or a positional sequence) to a fixed-order [used, verified, felt,
+    fluent] float vector.
+    """
     if isinstance(axes, dict):
         return [float(axes.get(k, 0.0) or 0.0) for k in AXES]
     seq = list(axes or [])
@@ -59,8 +42,9 @@ def _axes_vec(axes: Any) -> list[float]:
 
 
 class GroundingCombiner:
-    """Persisted logistic combiner. Inactive (falls back to the §7.D blend) until
-    a train-step ACTIVATES it by beating the blend on held-out citation AUC."""
+    """Persisted logistic combiner. Inactive (falls back to the blend) until a train-step ACTIVATES it by beating the
+    blend on held-out citation AUC.
+    """
 
     def __init__(
         self,
@@ -78,8 +62,9 @@ class GroundingCombiner:
     # ── Persistence ──────────────────────────────────────────────────────
     @classmethod
     def load(cls, path: Optional[str]) -> "GroundingCombiner":
-        """Load from JSON; a missing / corrupt / unset file → inactive default
-        (safe fallback to the blend). Never raises."""
+        """Load from JSON; a missing / corrupt / unset file → inactive default (safe fallback to the blend). Never
+        raises.
+        """
         try:
             if path and os.path.exists(path):
                 with open(path, encoding="utf-8") as f:
@@ -111,8 +96,9 @@ class GroundingCombiner:
         return self._active and self._w is not None
 
     def score(self, axes: Any) -> float:
-        """Learned groundedness ∈ [0,1] = sigmoid(w·axes + b). Inactive → 0.0
-        (the caller branches on is_active() and uses the §7.D blend instead)."""
+        """Learned groundedness ∈ [0,1] = sigmoid(w·axes + b). Inactive → 0.0 (the caller branches on is_active() and
+        uses the blend instead).
+        """
         if not self.is_active():
             return 0.0
         x = _axes_vec(axes)
@@ -127,14 +113,9 @@ class GroundingCombiner:
         blend_scorer: Callable[[list[list[float]]], list[float]],
         clock: Optional[Callable[[], float]] = None,
     ) -> dict:
-        """Fit a logistic over the RAW axes to predict `cited` and ACTIVATE iff it
-        beats the §7.D blend on held-out citation AUC by a margin.
-
-        `events`: iterable of (axes-record, cited-bool). `blend_scorer(axes_list)
-        -> [score]` returns the §7.D percentile-blend score for a list of axes
-        vectors (injected by EngramStore to avoid a circular import — the model
-        must beat the very reduction it would replace). Never raises (soft-fail →
-        keep prior state). Returns a metrics dict."""
+        """Fit a logistic over the RAW axes to predict `cited` and ACTIVATE iff it beats the blend on held-out citation
+        AUC by a margin.
+        """
         ev = [(_axes_vec(a), bool(c)) for (a, c) in (events or [])]
         n = len(ev)
         pos = sum(1 for _, c in ev if c)
@@ -159,7 +140,7 @@ class GroundingCombiner:
             clf = LogisticRegression(class_weight="balanced", C=1.0, max_iter=1000)
             clf.fit(Xtr, ytr)
             auc_learned = float(roc_auc_score(yte, clf.decision_function(Xte)))
-            # Baseline: the §7.D percentile-blend score on the SAME holdout.
+            # Baseline: the percentile-blend score on the SAME holdout.
             try:
                 blend_scores = blend_scorer([list(row) for row in Xte])
                 auc_blend = float(roc_auc_score(yte, blend_scores))
@@ -180,8 +161,6 @@ class GroundingCombiner:
             else:
                 out["reason"] = "did_not_beat_blend"
                 if self._active and auc_learned < auc_blend:
-                    # Previously active but a fresh fit no longer beats the blend
-                    # (data shifted) → fall back to §7.D.
                     self._active = False
                     out["deactivated"] = True
             return out

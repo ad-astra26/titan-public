@@ -1,8 +1,7 @@
-"""P5 — level-adaptive co-adaptive teacher (RFP_emergent_mastery_curriculum §7.P5;
-ARCHITECTURE_mastery_leveling.md §4). Three hooks, all driven by the EMERGENT
-ratcheted level (Q2: no hand-drawn curve) — (a) relative-to-self, (b) level-rubric
-in the TurnJudge; (c) the graduated source-mix in self_learning_worker. "self" is
-NOT a source (Q4 → the Inner Turn). flag-off / unpublished level ⇒ byte-identical.
+"""P5 — level-adaptive co-adaptive teacher. Three hooks, all driven by the EMERGENT ratcheted level (Q2: no hand-
+drawn curve) — (a) relative-to-self, (b) level-rubric in the TurnJudge; (c) the graduated source-mix in
+self_learning_worker. "self" is NOT a source (Q4 → the Inner Turn). flag-off / unpublished level ⇒ byte-
+identical.
 """
 import json
 
@@ -30,8 +29,9 @@ def _judge(verdict, confidence=1.0, sink=None, **kw):
 
 # ── (a) relative-to-self ────────────────────────────────────────────────────
 def test_relative_to_self_diminishes_repeated_competence():
-    """At level>0, a stream of identical 'good' turns earns LESS each time as the
-    self-EMA rises (INV-MC-3 — repeating prior competence can't keep paying full)."""
+    """At level>0, a stream of identical 'good' turns earns LESS each time as the self-EMA rises (repeating prior
+    competence can't keep paying full).
+    """
     j = _judge("good", relself_gain=1.0, ema_alpha=0.5)
     r1 = j.score(prompt="q", action="direct", response="a", level_norm=0.8)["reward"]
     r2 = j.score(prompt="q", action="direct", response="a", level_norm=0.8)["reward"]
@@ -42,8 +42,9 @@ def test_relative_to_self_diminishes_repeated_competence():
 
 
 def test_relative_to_self_scales_with_level():
-    """The relative-to-self subtraction is level-scaled: a HIGHER level demands more
-    (subtracts more of the recent-self EMA) than a lower one for the same history."""
+    """The relative-to-self subtraction is level-scaled: a HIGHER level demands more (subtracts more of the recent-
+    self EMA) than a lower one for the same history.
+    """
     lo = _judge("good", relself_gain=1.0, ema_alpha=0.5)
     hi = _judge("good", relself_gain=1.0, ema_alpha=0.5)
     lo.score(prompt="q", action="direct", response="a", level_norm=0.2)
@@ -70,7 +71,7 @@ def test_rubric_bar_rises_with_level():
     assert "50th-percentile" in _rubric_line(0.5)
 
 
-# ── flag-off / None parity (INV-MC-7 — byte-identical pre-P5) ────────────────
+# ── flag-off / None parity (byte-identical pre-P5) ────────────────
 def test_level_none_is_byte_identical_legacy():
     """level_norm=None ⇒ raw reward, NO EMA mutation, base prompt — the rollback."""
     sink = []

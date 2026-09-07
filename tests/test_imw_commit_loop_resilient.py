@@ -1,8 +1,4 @@
-"""IMW commit-loop resilience (B, 2026-06-18): an unexpected exception in
-_commit_batch must NEVER terminate the commit loop. Before the guard, a single
-unguarded exception silently killed the loop → commits stopped → the service-wal
-accumulated unbounded (the 61MB → boot-loop root condition on T1).
-"""
+""""""
 import asyncio
 
 from titan_hcl.persistence.config import IMWConfig

@@ -1,14 +1,4 @@
-"""DiffEngine + source-snapshot consistency — RFP_backup_redesign_spine Phase A.
-
-Gates:
-  GA1(a) truncation-immune + torn-read-free snapshot (self-written read-conn)
-  GA1(b) IMW-snapshot consistency under concurrent writes + commit loop NOT
-         stalled (the A.0 op)
-  GA2    pack ≥100 MB → peak RSS bounded
-  GA3    build↔restore byte-identical (symmetric, ONE DiffEngine)
-+ the §24.5.a / INV-BR-11 registry derivation (the V-finding: events_teacher.db
-  is IMW-owned, derived from config — never a hardcoded {inner_memory, social_graph}).
-"""
+"""DiffEngine + source-snapshot consistency —."""
 import asyncio
 import os
 import sqlite3
@@ -51,8 +41,7 @@ def _rss_mb() -> float:
 
 
 def _spawn_daemon(cfg: IMWConfig):
-    """Spawn an IMWDaemon in a background thread (own asyncio loop). Mirrors the
-    test_imw_end_to_end harness."""
+    """Spawn an IMWDaemon in a background thread (own asyncio loop). Mirrors the test_imw_end_to_end harness."""
     loop = asyncio.new_event_loop()
     daemon = IMWDaemon(cfg)
     ready = threading.Event()
@@ -129,8 +118,9 @@ def test_is_sqlite_file_header_detection(tmp_path):
 
 
 def test_imw_owned_registry_derived_from_config(tmp_path):
-    """INV-BR-11: ownership is DERIVED from enabled [persistence_*] sections —
-    NOT a hardcoded {inner_memory, social_graph}. events_teacher.db IS owned."""
+    """ownership is DERIVED from enabled [persistence_*] sections — NOT a hardcoded {inner_memory, social_graph}.
+    events_teacher.db IS owned.
+    """
     cfg = {
         "persistence": {"enabled": True, "mode": "canonical",
                         "db_path": str(tmp_path / "inner_memory.db")},
@@ -187,17 +177,16 @@ def test_self_written_sqlite_snapshot_consistent_under_writes(tmp_path):
         th.join(timeout=5)
 
 
-# ── Livelock regression guard (§24.5.a v0.4.1: VACUUM INTO, not stepped) ─
+# ── Livelock regression guard (VACUUM INTO, not stepped) ─
 
 
 def test_sqlite_snapshot_converges_under_continuous_writes(tmp_path):
-    """The stepped `conn.backup(pages,sleep)` restarted from page 1 on every
-    external commit, so a continuously-written DB larger than one backup step
-    NEVER converged (50% CPU spin + 300 s IPC timeout + partial `.snap.` litter).
-    VACUUM INTO converges in one pass. The DB is sized past one 1024-page step
-    (>4 MB) and a writer hammers commits throughout — a regression to any
-    restart-on-write mechanic would hang past the bound instead of completing.
-    (The smaller GA1 tests above do NOT catch this — they fit in one step.)"""
+    """The stepped `conn.backup(pages,sleep)` restarted from page 1 on every external commit, so a continuously-
+    written DB larger than one backup step NEVER converged (50% CPU spin + 300 s IPC timeout + partial `.snap.`
+    litter). VACUUM INTO converges in one pass. The DB is sized past one 1024-page step (>4 MB) and a writer
+    hammers commits throughout — a regression to any restart-on-write mechanic would hang past the bound instead
+    of completing. (The smaller GA1 tests above do NOT catch this — they fit in one step.)
+    """
     db = tmp_path / "hot_self.db"
     conn = sqlite3.connect(str(db))
     conn.execute("PRAGMA journal_mode=WAL")
@@ -293,7 +282,7 @@ def test_jsonl_snapshot_truncation_immune(tmp_path):
     eng = DiffEngine()
     snap, owned = asyncio.run(eng.snapshot(str(src)))
     try:
-        src.write_text("")   # live in-place truncation (the 2026-06-09 hazard)
+        src.write_text("")
         assert Path(snap).read_text() == original   # snapshot is a stable inode
     finally:
         if owned and Path(snap).exists():

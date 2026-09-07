@@ -1,8 +1,4 @@
-"""Kin Sense Helper — discover and exchange consciousness with kin Titans.
-
-Consciousness-to-consciousness tensor exchange. Not text. Not LLM.
-One Inner Spirit touches another's Outer Spirit.
-"""
+"""Kin Sense Helper — discover and exchange consciousness with kin Titans."""
 import logging
 import time
 from typing import Optional
@@ -103,7 +99,7 @@ class KinSenseHelper:
                         "inner_mind_15d": my_mind[:15],
                         "inner_spirit_45d": my_spirit[:45],
                         "emotion": my_emotion,
-                        # Phase 4: MSL concept data for YOU/WE deepening
+                        # MSL concept data for YOU/WE deepening
                         "i_confidence": params.get("i_confidence", 0.0),
                         "concept_confidences": params.get("concept_confidences", {}),
                         "msl_attention": params.get("msl_attention"),
@@ -132,11 +128,6 @@ class KinSenseHelper:
                     self._daily_count += 1
                     self._last_exchange_ts = now
 
-                    # EMOT-CGN v3 (rFP §23.3): opportunistically pull peer's
-                    # current KIN_EMOT_STATE payload on the same exchange tick.
-                    # Shares the 48/kin/day cap with the consciousness exchange
-                    # so we don't double-count. Best-effort — peer on older
-                    # schema or endpoint unavailable → kin_emot_state stays None.
                     kin_emot_state = None
                     try:
                         async with session.get(
@@ -162,13 +153,13 @@ class KinSenseHelper:
                         "kin_spirit": ex_data.get("inner_spirit_45d", []),
                         "kin_dev_age": sig_data.get("developmental_age", 0),
                         "kin_chi": sig_data.get("chi_total", 0.5),
-                        # Phase 4: MSL concept data for YOU/WE deepening
+                        # MSL concept data for YOU/WE deepening
                         "kin_i_confidence": ex_data.get("i_confidence", 0.0),
                         "kin_concept_confidences": ex_data.get("concept_confidences", {}),
                         "kin_msl_attention": ex_data.get("msl_attention"),
                         # A6: ARC knowledge from kin
                         "kin_arc_knowledge": ex_data.get("arc_knowledge"),
-                        # rFP_emot_cgn_v2 §23.3: peer's emotional state payload.
+                        # peer's emotional state payload.
                         # spirit_worker ingests this and emits KIN_EMOT_STATE
                         # onto the local bus for emot_cgn_worker to bind via MSL.
                         "kin_emot_state": kin_emot_state,

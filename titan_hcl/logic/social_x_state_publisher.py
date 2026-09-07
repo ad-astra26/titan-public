@@ -1,33 +1,4 @@
-"""social_x_state_publisher — Phase C-S9 §4.C / PLAN §2.5.
-
-Publishes social_x_state.bin from social_worker context. Single writer per
-G21 (only social_worker mutates this slot — confirmed in PLAN §0.5 +
-SPEC §G1). Consumers:
-  - /v4/social Observatory route (chunk 9H — reads SHM, returns JSON)
-  - dim-live producers (ANANDA[11] willing/social_initiative + ANANDA[36]
-    community_connection + ANANDA[38] expression_reach — Trinity 130D)
-
-Schema (variable msgpack):
-  {
-    titan_id: str,                       # which Titan owns this slot
-    current_urge: float,                 # SocialPressureMeter.urge_accumulator
-    post_threshold: float,               # SocialPressureMeter.post_threshold
-    posts_this_hour: int,                # rate-limit window state
-    posts_today: int,                    # daily budget state
-    next_allowed_post_ts: float,         # 0 if eligible now, else unix epoch
-    catalysts_pending: int,              # len(meter.catalyst_events)
-    last_archetype_fired: str,           # post_type of most recent verified post
-    last_post_ts: float,                 # unix epoch of last verified post
-    recent_posts: list[dict],            # last 5 posts {post_type, tweet_id, ts}
-    is_canonical_poller: bool,           # canonical_poller_titan_id == titan_id
-    boot_grace_remaining_s: float,       # 0 once boot grace expires
-    ts: float,                           # publish timestamp (writer side)
-  }
-
-Inline spec (not bundled into session3_state_specs.py — this is a
-session 9 slot owned by a different worker; future session-9 bundle
-file would group social + per-Titan-polling slots).
-"""
+"""social_x_state_publisher — / PLAN"""
 from __future__ import annotations
 
 import sqlite3
@@ -56,11 +27,7 @@ SOCIAL_X_STATE_SPEC = RegistrySpec(
 
 
 class SocialXStatePublisher(BaseStatePublisher):
-    """Publishes social_x_state.bin at 1 Hz from social_worker.
-
-    Reads from the worker's state_refs dict (gateway, meter, polling-mode
-    flag) + the local social_x.db actions table for recent-posts list.
-    """
+    """Publishes social_x_state.bin at 1 Hz from social_worker."""
 
     slot_name = SOCIAL_X_STATE_SLOT
     slot_spec = SOCIAL_X_STATE_SPEC

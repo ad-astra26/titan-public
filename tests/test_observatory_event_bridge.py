@@ -1,23 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.4 (S5) — OBSERVATORY_EVENT bridge.
-
-Validates that kernel-side bus.publish(OBSERVATORY_EVENT, ...) flows
-correctly to the API subprocess's event_bus.emit() for WebSocket clients.
-
-The actual cross-process bridge involves:
-  - Kernel: publishes OBSERVATORY_EVENT with {"event_type", "data"} payload
-  - Bus: routes to the api subprocess's recv_queue
-  - Subprocess: bus_listener_loop translates to event_bus.emit(type, data)
-
-This test exercises the SUBPROCESS-SIDE translation logic in isolation:
-given an OBSERVATORY_EVENT message, verify event_bus.emit is called with
-the correct (event_type, data) args.
-
-Reference:
-  - titan-docs/PLAN_microkernel_phase_a_s5.md §5.3
-  - titan_hcl/api/api_subprocess.py:_bus_listener_loop
-  - titan_hcl/bus.py:OBSERVATORY_EVENT
-"""
+"""Tests for Microkernel (S5) — OBSERVATORY_EVENT bridge."""
 from __future__ import annotations
 
 import asyncio
@@ -49,8 +30,9 @@ def test_make_msg_with_observatory_event():
 
 
 def test_bridge_translation_logic():
-    """Simulate the api_subprocess bus_listener_loop translation:
-    OBSERVATORY_EVENT bus message → event_bus.emit(type, data)."""
+    """Simulate the api_subprocess bus_listener_loop translation: OBSERVATORY_EVENT bus message →
+    event_bus.emit(type, data).
+    """
     from titan_hcl.api.events import EventBus
 
     event_bus = EventBus()

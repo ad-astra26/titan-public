@@ -1,4 +1,4 @@
-"""Tests for Multisensory Synthesis Layer (MSL) — Phase 1 + Phase 2 + Phase 3."""
+"""Tests for Multisensory Synthesis Layer (MSL) — + +."""
 
 import json
 import os
@@ -273,10 +273,9 @@ class TestMSLRewardComputer:
         assert rc._w_convergence == pytest.approx(0.15 * 0.95, abs=0.01)
 
     def test_msl_balance_pulse_reward_term(self):
-        """G9.5-msl-balance-reward (D-SPEC-112 / PLAN §6): the MSL reward must
-        include a balance + pulse-contribution term + STALE penalty sourced
-        from per-part sphere-clock state. Centering + GREAT pulses raise the
-        reward; STALE drags it down."""
+        """5-msl-balance-reward (PLAN): the MSL reward must include a balance + pulse-contribution term + STALE penalty
+        sourced from per-part sphere-clock state. Centering + GREAT pulses raise the reward; STALE drags it down.
+        """
         rc = MSLRewardComputer()
         preds = np.array([0.5] * 10, dtype=np.float32)
         actuals = np.array([0.5] * 10, dtype=np.float32)
@@ -464,9 +463,6 @@ class TestFrameAssembly:
         assert sum(heads) == DEFAULT_OUTPUT_DIM == 51
 
 
-# ══════════════════════════════════════════════════════════════════════════
-# Phase 2: "I" Grounding Tests
-# ══════════════════════════════════════════════════════════════════════════
 
 
 class TestSelfRelevanceMap:
@@ -750,7 +746,7 @@ class TestSelfActionEcho:
 
 
 class TestPhaseBNeuromodCoupling:
-    """Phase B: Neuromod coupling to homeostatic attention."""
+    """Neuromod coupling to homeostatic attention."""
 
     def test_modulate_changes_params(self):
         """Neuromod levels should modulate homeostatic parameters."""
@@ -796,7 +792,7 @@ class TestPhaseBNeuromodCoupling:
 
 class TestPhase2Integration:
     def test_full_convergence_cycle(self):
-        """Test the complete Phase 2 pipeline."""
+        """Test the complete pipeline."""
         with tempfile.TemporaryDirectory() as tmpdir:
             msl = MultisensorySynthesisLayer(config={
                 "save_dir": tmpdir,
@@ -851,7 +847,7 @@ class TestPhase2Integration:
             assert core_mag > tert_mag
 
     def test_phase2_save_load(self):
-        """Test save/load preserves Phase 2 state."""
+        """Test save/load preserves state."""
         with tempfile.TemporaryDirectory() as tmpdir:
             msl1 = MultisensorySynthesisLayer(config={
                 "save_dir": tmpdir,
@@ -881,7 +877,7 @@ class TestPhase2Integration:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Phase 3: Concept Cascade Tests
+# Concept Cascade Tests
 # ══════════════════════════════════════════════════════════════════════════════
 
 
@@ -975,7 +971,6 @@ class TestConceptGrounder:
         assert cg._trackers["YOU"].confidence > 0.1
         assert cg.is_we_unlocked(i_confidence=0.5)
 
-    # PLAN_msl_phase3 §3g closure — L7 housekeeping 2026-05-26.
 
     def test_compute_shared_attention_identical_vectors(self):
         """Two Titans focused on the same modality → shared_attention = 1.0."""
@@ -1075,7 +1070,7 @@ class TestConceptGrounder:
 
 
 class TestPhase3Integration:
-    """Test Phase 3 integration with MSL orchestrator."""
+    """Test integration with MSL orchestrator."""
 
     def test_msl_with_concept_grounder(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1167,7 +1162,7 @@ class TestPhase3Integration:
             assert msl2.concept_grounder._trackers["YES"]._convergence_count == 1
 
 
-# ── Phase 5: Chi Coherence + "I AM" Event Detection ─────────────────────
+# ──: Chi Coherence + "I AM" Event Detection ─────────────────────
 
 
 class TestChiCoherenceTracker:

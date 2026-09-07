@@ -1,4 +1,4 @@
-"""Phase 9 — POST /v6/synthesis/feedback (INV-Syn-24 Tier-2 producer)."""
+"""POST /v6/synthesis/feedback ( Tier-2 producer)."""
 
 import asyncio
 

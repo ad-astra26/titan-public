@@ -1,13 +1,4 @@
-"""
-titan_hcl/logic/arc/state_memory.py — ARC-AGI-3 State-Action Memory Graph.
-
-Lightweight graph of visited states and transitions that persists across
-episodes. Enables cross-episode learning: Titan remembers which actions
-in which states led to progress, novel states, or level completion.
-
-Maps to INTUITION program: pattern-based replay of successful sequences.
-Maps to Cognee graph memory: structured knowledge from experience.
-"""
+"""titan_hcl/logic/arc/state_memory.py — ARC-AGI-3 State-Action Memory Graph."""
 import hashlib
 import json
 import logging
@@ -20,16 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 class StateActionMemory:
-    """
-    Graph of visited states and their transitions.
-
-    Each state is a hash of the game frame. Each transition records
-    which action led to which next state and what reward was received.
-    Enables:
-      - Suggesting known-good actions (replay successful paths)
-      - Prioritizing unexplored actions (novelty detection)
-      - Counting visits for exploration bonus calculation
-    """
+    """Graph of visited states and their transitions."""
 
     def __init__(self, max_states: int = 50000):
         self._max_states = max_states
@@ -53,11 +35,7 @@ class StateActionMemory:
 
     def record(self, state_hash: str, action: int,
                next_hash: str, reward: float) -> bool:
-        """
-        Record a state transition.
-
-        Returns True if this is a novel transition (new state discovered).
-        """
+        """Record a state transition."""
         # Initialize state if new
         if state_hash not in self._transitions:
             if len(self._transitions) >= self._max_states:
@@ -105,15 +83,7 @@ class StateActionMemory:
 
     def suggest_action(self, state_hash: str,
                        available_actions: list[int]) -> Optional[int]:
-        """
-        Suggest action based on accumulated knowledge.
-
-        Priority:
-        1. Action that previously led to level completion
-        2. Action that led to highest-reward next state
-        3. Action that led to least-visited next state (explore)
-        4. None (let ActionMapper decide)
-        """
+        """Suggest action based on accumulated knowledge."""
         if state_hash not in self._transitions:
             return None
 
@@ -156,16 +126,7 @@ class StateActionMemory:
 
     def suggest_sequence(self, state_hash: str,
                          available_actions: list[int]) -> Optional[list[int]]:
-        """Suggest a full action SEQUENCE when near a winning path start.
-
-        Phase A3: Instead of single actions, replay entire winning sequences
-        when we recognize a state similar to where a winning sequence began.
-
-        Returns:
-            List of actions to replay sequentially, or None if no match.
-            Caller should execute actions one by one and abort if grid
-            diverges significantly from expected trajectory.
-        """
+        """Suggest a full action SEQUENCE when near a winning path start."""
         if not self._winning_sequences:
             return None
 
@@ -236,15 +197,7 @@ class StateActionMemory:
 
     def seed_from_kin(self, winning_sequences: list = None,
                       high_reward_states: list = None) -> int:
-        """Seed memory from kin exchange (Phase A6).
-
-        Args:
-            winning_sequences: List of action sequences from kin's experience
-            high_reward_states: List of {hash, reward} from kin's best states
-
-        Returns:
-            Number of new items seeded.
-        """
+        """Seed memory from kin exchange (Phase A6)."""
         seeded = 0
 
         # Seed winning sequences (deduplicate)

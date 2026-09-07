@@ -1,20 +1,4 @@
-"""Tests for SocialXGateway TTL cache + 3 new public methods.
-
-Closes BUG-X-API-LEAK-FROM-DISCOVER-MENTIONS-20260430:
-fleet-wide ~4500 calls/day projected → ~800-1200/day target via TTL cache
-on user/mentions (300s) + last_tweets (300s) + advanced_search (120s).
-
-Tests:
-  - cache_key stable across payload reorder
-  - GET hits cache on second call within TTL
-  - GET misses cache after TTL expiry
-  - WRITE methods (POST) NEVER cache
-  - LRU eviction at max_size
-  - Failed/error responses NOT cached
-  - 3 new public methods (fetch_user_relationships / fetch_recent_tweets /
-    search_tweets) delegate correctly to _call_x_api
-  - SocialPostHelper init guard fires when _explicit_opt_in=False
-"""
+"""Tests for SocialXGateway TTL cache + 3 new public methods."""
 import time
 from unittest.mock import patch, MagicMock
 
@@ -54,8 +38,7 @@ def _stub_config(g, ttls: dict):
 # ── Cache key stability ────────────────────────────────────────────────
 
 def test_cache_key_filters_auth_fields(gateway):
-    """Cache key must NOT include api_key/proxy/session — same query, different
-    auth must hit the same cache entry."""
+    """Cache key must NOT include api_key/proxy/session — same query, different auth must hit the same cache entry."""
     k1 = gateway._cache_key_for("twitter/user/mentions", "GET",
                                  {"userName": "your_x_handle", "count": 20,
                                   "X-API-Key": "key1"})

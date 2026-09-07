@@ -1,12 +1,4 @@
-"""rFP β Phase 3 — Gut formula redesign tests.
-
-Tests the new primitive-affinity gut formula:
-- Replaces degenerate (1 - abs(conf - mean_urgency)) with semantic alignment
-- Symmetric formula: contribution = urgency × (affinity - 0.5) × 2
-- Time-smoothed via EMA (alpha=0.3)
-- Hormone-augmented urgencies (separate test for NeuralNS method)
-- Backward compat (legacy mode when no primitive passed)
-"""
+"""β — Gut formula redesign tests."""
 import pytest
 
 

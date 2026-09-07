@@ -1,22 +1,4 @@
-"""Tests for Guardian's CPU-aware heartbeat (added 2026-04-21).
-
-Background. On 2026-04-21 we observed cascading media-module restart loops
-on the shared T2/T3 VPS during iter-3 ARC training: arc_competition.py
-ran at 100% CPU for 75 min, load avg hit ~14 on a 4-vCPU box, and the
-media module's heartbeat thread was preempted >180s repeatedly. Guardian
-read this as "deadlocked" and restarted media every 3 min, which made
-the cascade worse.
-
-Fix: when wallclock heartbeat times out, sample /proc/<pid>/stat CPU
-time. If CPU grew ≥ MIN_CPU_DELTA_FOR_ALIVE since last sample, treat
-the module as alive-but-starved and defer restart for up to
-MAX_STARVED_CYCLES wallclock heartbeat windows; then force-restart
-(bounded grace prevents runaway hang on a truly stuck module).
-
-These tests cover the foundation: the CPU-time sampler. End-to-end
-behavior (defer-restart on starvation) is exercised in a slower
-integration test.
-"""
+""""""
 
 from __future__ import annotations
 
@@ -61,11 +43,7 @@ def test_get_cpu_time_seconds_handles_zero_pid():
 
 
 def test_constants_have_sensible_defaults():
-    """MIN_CPU_DELTA_FOR_ALIVE and MAX_STARVED_CYCLES bounds.
-
-    Too low MIN_CPU_DELTA → easy to spoof aliveness with idle wakeups.
-    Too high MAX_STARVED_CYCLES → defer restart of a truly stuck module too long.
-    """
+    """MIN_CPU_DELTA_FOR_ALIVE and MAX_STARVED_CYCLES bounds."""
     assert MIN_CPU_DELTA_FOR_ALIVE >= 0.5, "Threshold should require real CPU work"
     assert MIN_CPU_DELTA_FOR_ALIVE <= 5.0, "Threshold shouldn't gate normal modules"
     assert 1 <= MAX_STARVED_CYCLES <= 10, "Grace window should be bounded"

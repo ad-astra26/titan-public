@@ -1,18 +1,4 @@
-"""Affective Grounding Loop §7.A — Phase A offline tests.
-
-Covers the RFP §8 gates that are verifiable offline:
-  G2  symmetric/honest  — a below-baseline (worse-competence) pass yields a
-                          NEGATIVE-valence nudge; above-baseline a positive one.
-  G3  habituation        — a repeated deviation shrinks the nudge as the baseline
-                          catches up (no hardcoded decay; emerges from the EMA).
-  G4  per-Titan divergence — two independent baselines (separate state files) →
-                          different signal→affect sensitivity for the same probe.
-  G6  composes-not-clobbers / flag-off ≡ baseline — config defaults OFF; the
-                          worker's nudge block is gated on `enabled` (here we
-                          assert the default), so flag-off changes nothing.
-Plus the honest "no real movement → no nudge" cases (no outcomes / cold baseline
-/ exactly-on-baseline) and the drain-tally additivity the loop depends on.
-"""
+"""Affective Grounding Loop — offline tests."""
 import duckdb
 import pytest
 
@@ -69,7 +55,7 @@ def test_exactly_on_baseline_no_nudge(tmp_path):
     assert compute_skill_score_nudge(1, 1, p, cfg=CFG) is None
 
 
-# ── G2: honest + symmetric valence ───────────────────────────────────────────
+# ──: honest + symmetric valence ───────────────────────────────────────────
 
 def test_above_baseline_positive_valence_pulls_DA_up(tmp_path):
     p = _path(tmp_path)
@@ -91,7 +77,7 @@ def test_below_baseline_negative_valence_pulls_DA_down(tmp_path):
     assert n.magnitude > 0.0
 
 
-# ── magnitude is surprise-scaled and capped (INV-AFF-EMERGENT, gentle) ────────
+# ── magnitude is surprise-scaled and capped (gentle) ────────
 
 def test_magnitude_capped_at_max_mag(tmp_path):
     p = _path(tmp_path)
@@ -114,7 +100,7 @@ def test_magnitude_scales_with_surprise(tmp_path):
     assert big.magnitude >= small.magnitude
 
 
-# ── G3: habituation emerges (no hardcoded decay) ─────────────────────────────
+# ──: habituation emerges (no hardcoded decay) ─────────────────────────────
 
 def test_habituation_shrinks_repeated_deviation(tmp_path):
     p = _path(tmp_path)
@@ -129,7 +115,7 @@ def test_habituation_shrinks_repeated_deviation(tmp_path):
     assert mags[-1] < 0.01                                 # effectively habituated
 
 
-# ── G4: per-Titan divergence (independent baselines, no shared weights) ───────
+# ──: per-Titan divergence (independent baselines, no shared weights) ───────
 
 def test_per_titan_divergence(tmp_path):
     # Titan A has lived mostly-success (high μ); Titan B mostly-failure (low μ).
@@ -160,18 +146,14 @@ def test_state_persists_across_calls(tmp_path):
     assert n_after_two == n_after_one + 1                  # folded, not reset
 
 
-# ── G6: config defaults OFF + the modulator mapping is DA ─────────────────────
+# ──: config defaults OFF + the modulator mapping is DA ─────────────────────
 
 def test_config_default_disabled():
-    # The SAFETY invariant (RFP §5) is the in-CODE default — a fresh install must
-    # boot with the loop OFF. The live titan_params.toml is deliberately flipped
-    # ON for the fleet soak (2026-06-13); that's the intended runtime state, not a
-    # regression — so assert the dataclass default, not the live-file value.
     assert AffectiveConfig().enabled is False              # fresh-install OFF until proven
 
 
 def test_skill_score_maps_to_DA():
-    # RFP D4: achievement/competence → DA.
+    # achievement/competence → DA.
     assert SKILL_SCORE_MODULATOR == "DA"
 
 
@@ -216,7 +198,7 @@ def test_empty_drain_tally_zero(tmp_path):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# PHASE B — the emergent AffectiveNudgeNet (RFP §7.B)
+# PHASE B — the emergent AffectiveNudgeNet
 # ═════════════════════════════════════════════════════════════════════════════
 import numpy as np
 
@@ -231,9 +213,9 @@ CFGB = AffectiveConfig(enabled=True, k_surprise=0.04, max_mag=0.06,
 
 
 class _Emot:
-    """Mutable fake emot read_state — set .v / .idx to simulate live emot drift
-    (attribution rides V_blended; see signed_delta_target). Callable like the
-    injected emot_state_reader."""
+    """Mutable fake emot read_state — set .v / .idx to simulate live emot drift (attribution rides V_blended; see
+    signed_delta_target). Callable like the injected emot_state_reader.
+    """
     def __init__(self, v_blended=0.3, dominant_idx=0):
         self.v = v_blended
         self.idx = dominant_idx
@@ -359,7 +341,7 @@ def _runtime(tmp_path, name="r", emot_v=0.3):
 
 def test_runtime_cold_start_uses_formula_magnitude(tmp_path):
     # Untrained net → observe_drain must return the SAME magnitude the Phase-A
-    # formula would (cold-start fallback, no regression vs Phase A).
+    # formula would (cold-start fallback, no regression vs).
     rt = _runtime(tmp_path, "rt")
     direct = _path(tmp_path, "direct.json")
     # warm both baselines identically (n past min_samples)
@@ -413,7 +395,7 @@ def test_runtime_train_no_pending_is_noop(tmp_path):
 
 def test_runtime_train_skips_when_no_emot(tmp_path):
     # emot SHM unavailable → no pre/post valence snapshot → cannot attribute →
-    # skip (never fabricate a delta, INV-AFF-HONEST).
+    # skip (never fabricate a delta).
     rt = AffectiveNudgeRuntime(
         CFGB, str(tmp_path / "s.json"), str(tmp_path / "n.npz"),
         emot_state_reader=lambda: None)
@@ -428,7 +410,7 @@ def test_runtime_train_skips_when_no_emot(tmp_path):
 
 def test_runtime_per_titan_net_divergence(tmp_path):
     # Same nudge stimulus, DIFFERENT emot trajectories → divergent net weights
-    # (INV-AFF-SELF-SOVEREIGN; no shared weights).
+    # (no shared weights).
     ea, eb = _emot(0.1), _emot(0.1)
     a = AffectiveNudgeRuntime(CFGB, str(tmp_path / "A.json"),
                               str(tmp_path / "A.npz"), emot_state_reader=ea)
@@ -447,10 +429,6 @@ def test_runtime_per_titan_net_divergence(tmp_path):
     assert a.net.forward(probe) != b.net.forward(probe)     # diverged
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# §7.C — broadened signals: signal_type one-hot + compute_event_nudge + the
-# generalized runtime observe_signal path. (sol_receipt + maker_bond = Tier 1.)
-# ─────────────────────────────────────────────────────────────────────────────
 
 from titan_hcl.logic.affective_nudge import (   # noqa: E402
     SIGNAL_TYPES, SIGNAL_INDEX, N_SIGNAL_TYPES, SIGNAL_MODULATOR,
@@ -485,7 +463,7 @@ def test_build_features_unknown_signal_no_one_hot():
 
 
 def test_all_signals_map_to_DA_phase_c_v1():
-    # Maker-decided: all Phase C signals → DA in v1 (multi-modulator = C.2).
+    # Maker-decided: all signals → DA in v1 (multi-modulator =).
     assert set(SIGNAL_MODULATOR.values()) == {"DA"}
     assert SIGNAL_MODULATOR["sol_receipt"] == "DA"
     assert SIGNAL_MODULATOR["maker_bond"] == "DA"
@@ -533,11 +511,6 @@ def test_maker_bond_intrinsic_positive(tmp_path):
 
 
 def test_event_signal_habituation_per_signal(tmp_path):
-    # Warm the baseline at a SMALL magnitude, then fire a LARGE receipt repeatedly:
-    # the first deviates strongly (big nudge), and as μ catches up to the large
-    # magnitude the nudge shrinks → habituation emerges per-signal (no hardcoded
-    # decay). A constant-from-cold stream never deviates (μ seeds to it), so the
-    # deviation must come from a baseline shift — exactly the EMA mechanic.
     p = _path(tmp_path)
     for _ in range(2):
         compute_event_nudge(0.001, p, signal_type="sol_receipt", cfg=CFG)  # small
@@ -591,7 +564,7 @@ def test_net_load_dim_guard_discards_incompatible(tmp_path):
 
 
 def test_skill_score_path_byte_identical_after_refactor(tmp_path):
-    # The §7.C refactor must not change skill_score behaviour: a known scenario
+    # The refactor must not change skill_score behaviour: a known scenario
     # yields the same valence/target/sign as the documented Phase-A contract.
     p = _path(tmp_path)
     for _ in range(2):
@@ -601,7 +574,7 @@ def test_skill_score_path_byte_identical_after_refactor(tmp_path):
     assert up.rate == pytest.approx(1.0)
 
 
-# ── §7.C Tier 2: cross-process source readers (events_teacher / inner_memory) ──
+# ── Tier 2: cross-process source readers (events_teacher / inner_memory) ──
 
 from titan_hcl.logic.affective_nudge import (   # noqa: E402
     read_engagement_delta,

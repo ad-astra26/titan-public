@@ -1,8 +1,4 @@
-"""SPEC §24.8 + rFP §3.1 — full crash-recovery restore protocol tests.
-
-Hermetic 5-deep chain end-to-end + halt-on-mismatch coverage. No network,
-no Solana, no Arweave gateway — all I/O stubbed with dict-backed fetchers.
-"""
+"""full crash-recovery restore protocol tests."""
 
 from __future__ import annotations
 
@@ -54,8 +50,7 @@ def _sha256(b: bytes) -> str:
 
 
 class FakeArweave:
-    """Dict-backed Arweave store. Async download_file (callable for
-    arweave_fetch kw of restore_full)."""
+    """Dict-backed Arweave store. Async download_file (callable for arweave_fetch kw of restore_full)."""
 
     def __init__(self):
         self._store: dict[str, bytes] = {}
@@ -76,10 +71,10 @@ class FakeArweave:
         return self._store[tx_id]
 
     async def download_to_file(self, tx_id: str, dest_path: str) -> bool:
-        """Streaming fetch-to-file (arweave_fetch_to_file kw of restore_full).
-        Writes the stored tarball to dest in 1MB chunks — mirrors the real
-        ArweaveStore.fetch_to_file (constant memory; never returns the whole
-        tarball as a bytes object)."""
+        """Streaming fetch-to-file (arweave_fetch_to_file kw of restore_full). Writes the stored tarball to dest in 1MB
+        chunks — mirrors the real ArweaveStore.fetch_to_file (constant memory; never returns the whole tarball as a
+        bytes object).
+        """
         self.fetch_log.append(tx_id)
         if tx_id in self.fail_for:
             return False
@@ -113,8 +108,9 @@ class FakeMemoStore:
 
 
 def _arc_to_target(target_dir: str):
-    """Build the arc_to_target callable for restore_full. Files land at
-    target_dir/<component>/<arc_name> so tests can assert clean separation."""
+    """Build the arc_to_target callable for restore_full. Files land at target_dir/<component>/<arc_name> so tests
+    can assert clean separation.
+    """
     def _map(component: str, arc_name: str) -> str:
         return os.path.join(target_dir, component, arc_name)
     return _map
@@ -135,8 +131,9 @@ def _build_event(
     tmp_path,
     baseline_trigger: Optional[str] = None,
 ) -> dict:
-    """Pack tarballs, upload, build manifest event + ZK memo. Returns the
-    event dict (ready to .append_event() on manifest)."""
+    """Pack tarballs, upload, build manifest event + ZK memo. Returns the event dict (ready to .append_event() on
+    manifest).
+    """
 
     def _pack_component(component: str, files: list[tuple[str, dict]]) -> dict:
         if not files:
@@ -150,11 +147,6 @@ def _build_event(
         )
         tarball_bytes = out.read_bytes()
         tx_id = arweave.upload_sync(tarball_bytes)
-        # Use the file's per-file merkle as component aggregator (simple
-        # sum-of-hashes is overkill — the tarball's own sha256 IS what the
-        # event Merkle should commit to per rFP §24.7. We store
-        # tarball-sha256 in merkle_root because that's what
-        # verify_component_merkle checks).
         return {
             "tx_id": tx_id,
             "merkle_root": info["tarball_sha256"],
@@ -166,7 +158,6 @@ def _build_event(
     timechain_sub = _pack_component("timechain", timechain_files)
     soul_sub = _pack_component("soul", soul_files) if soul_files else None
 
-    # Recompose event_merkle_root per §24.7 (Phase 5 logic)
     event_merkle_root = compute_event_merkle_root(
         personality_merkle_root=personality_sub["merkle_root"],
         timechain_merkle_root=timechain_sub["merkle_root"],
@@ -343,18 +334,14 @@ def test_select_chain_broken_chain_raises(tmp_path):
 
 @pytest.mark.asyncio
 async def test_synthetic_5deep_full_restore_byte_identical(tmp_path):
-    """Hermetic gate test: synth 5-event chain (baseline + 4 incrementals),
-    walk restore_full end-to-end, assert byte-identical reconstruction
-    matches what a direct snapshot at event #5 would have produced."""
+    """Hermetic gate test: synth 5-event chain (baseline + 4 incrementals), walk restore_full end-to-end, assert
+    byte-identical reconstruction matches what a direct snapshot at event #5 would have produced.
+    """
 
     arweave = FakeArweave()
     memos = FakeMemoStore()
     manifest = UnifiedManifest("T1", base_dir=str(tmp_path))
 
-    # ── Event 1: BASELINE ────────────────────────────────────────────
-    # personality has 2 files (a tiny config + a small JSON state)
-    # timechain has 1 file (a chain.bin with 100 bytes)
-    # soul: none (only weekly events have soul)
     p1_config = b"version=1.0\n"
     p1_state = b'{"epoch": 0, "mood": "neutral"}'
     t1_chain = b"BLOCK0" * 16  # 96 bytes
@@ -399,7 +386,7 @@ async def test_synthetic_5deep_full_restore_byte_identical(tmp_path):
     )
     chain_diff["encoder"] = "timechain_tail"
     # config skipped — diff_encoders doesn't have a "skipped" encoding
-    # built in, but the Phase 4 content_hash cache constructs a skipped
+    # built, but the content_hash cache constructs a skipped
     # pointer dict. We mimic the shape the restore engine expects.
     config_skip = {
         "diff_mode": "skipped",
@@ -534,11 +521,6 @@ async def test_synthetic_5deep_full_restore_byte_identical(tmp_path):
     assert len(result.applied_events) == 5
     assert result.applied_events == ["e1", "e2", "e3", "e4", "e5"]
     assert result.bytes_fetched > 0
-    # 2 personality + 1 timechain per event × 5 events = 15 file applies
-    # but config.txt is "skipped" in events 2-5 (no apply), so:
-    # event1: config + state + chain = 3
-    # event2-5: state + chain = 2 × 4 = 8
-    # total: 11
     assert result.restored_files == 11
 
     # ── Byte-identical reconstruction ────────────────────────────────
@@ -546,9 +528,6 @@ async def test_synthetic_5deep_full_restore_byte_identical(tmp_path):
     assert (target_dir / "personality" / "state.json").read_bytes() == p5_state
     assert (target_dir / "timechain" / "chain.bin").read_bytes() == t5_chain
 
-    # ── Memory-bounded staging is cleaned up (2026-06-09 RSS-blowup fix):
-    #    each event stages its components to a sibling .restore_staging dir
-    #    one at a time, then deletes them — no scratch tarballs leak. ──────
     assert not os.path.exists(str(target_dir) + ".restore_staging"), (
         "restore_full leaked its per-event staging dir on success"
     )
@@ -563,21 +542,7 @@ async def test_synthetic_5deep_full_restore_byte_identical(tmp_path):
 
 @pytest.mark.asyncio
 async def test_full_ship_member_is_streamed_not_loaded_whole(tmp_path):
-    """Regression for the 2026-06-09 chained-reconstruction RSS-blowup.
-
-    A FULL-ship member (a baseline DB/FAISS — the live `consciousness.db` is
-    2.2 GB) MUST be streamed member→disk in chunks during restore, NOT
-    `f.read()` into one bytes object. The old `diff_dict_for → get_patch_bytes`
-    path loaded the whole member, peaking the RSS-capped live BackupWorker at
-    2.8 GB on the flag-flip reconstruction → guardian kill-loop. We restore a
-    1-baseline event whose full-ship member is 48 MB of highly COMPRESSIBLE
-    bytes (tiny tarball, big uncompressed member) and assert restore_full's PEAK
-    PYTHON ALLOCATION stays a small fraction of the member size (streaming),
-    while the restored file is byte-identical.
-
-    This is the test that was MISSING — the prior fix's tests used byte-sized
-    files, so a whole-member load passed offline but blew up on live 2.2 GB data.
-    """
+    """"""
     import tracemalloc
 
     arweave = FakeArweave()
@@ -619,14 +584,13 @@ async def test_full_ship_member_is_streamed_not_loaded_whole(tmp_path):
 
 @pytest.mark.asyncio
 async def test_restore_full_streaming_fetch_to_file_path(tmp_path):
-    """The live chained reconstruction passes `arweave_fetch_to_file` so the
-    tarball is STREAMED Arweave→disk (constant memory) — the in-RAM `arweave_fetch`
-    held the whole ~595MB compressed tarball (→ ~960MB worker RSS, over the 500MB
-    rss_limit). This drives restore_full down that streaming branch with a large
-    full-ship member and asserts: byte-identical reconstruction, the bytes-path
-    `download` is NEVER called (streaming only), and restore_full's peak Python
-    allocation stays far below the member size (the whole pipeline — fetch, sha,
-    unpack, member apply — is disk-streamed)."""
+    """The live chained reconstruction passes `arweave_fetch_to_file` so the tarball is STREAMED Arweave→disk
+    (constant memory) — the in-RAM `arweave_fetch` held the whole ~595MB compressed tarball (→ ~960MB worker RSS,
+    over the 500MB rss_limit). This drives restore_full down that streaming branch with a large full-ship member
+    and asserts: byte-identical reconstruction, the bytes-path `download` is NEVER called (streaming only), and
+    restore_full's peak Python allocation stays far below the member size (the whole pipeline — fetch, sha,
+    unpack, member apply — is disk-streamed).
+    """
     import tracemalloc
 
     arweave = FakeArweave()
@@ -674,13 +638,9 @@ async def test_restore_full_streaming_fetch_to_file_path(tmp_path):
 
 @pytest.mark.asyncio
 async def test_restore_full_forwards_verify_patch_hash(tmp_path):
-    """restore_full forwards verify_patch_hash → apply_event_components. The
-    chained in-loop mirror rebuild (`_recover_mirror_to_latest`) passes False:
-    once each component tarball's sha256 is verified vs the manifest merkle_root
-    (INV-MBR-4), a stale pre-ed5f4d0c per-file `patch_bytes_sha256` is a
-    false-positive and must NOT hard-halt the rebuild (same ratified handling as
-    the sovereign restore, mainnet §R4 v0.4.6). Happy-path: the flag is accepted
-    and the restore is byte-identical."""
+    """restore_full forwards verify_patch_hash → apply_event_components. Happy-path: the flag is accepted and the
+    restore is byte-identical.
+    """
     arweave = FakeArweave()
     memos = FakeMemoStore()
     manifest = UnifiedManifest("T1", base_dir=str(tmp_path))
@@ -710,8 +670,9 @@ async def test_restore_full_forwards_verify_patch_hash(tmp_path):
 
 @pytest.mark.asyncio
 async def test_restore_halts_on_tarball_hash_mismatch(tmp_path):
-    """If a tarball's bytes don't match the manifest's recorded merkle_root,
-    restore halts at HALT_TARBALL_HASH_MISMATCH on that event."""
+    """If a tarball's bytes don't match the manifest's recorded merkle_root, restore halts at
+    HALT_TARBALL_HASH_MISMATCH on that event.
+    """
     arweave = FakeArweave()
     memos = FakeMemoStore()
     manifest = UnifiedManifest("T1", base_dir=str(tmp_path))
@@ -750,8 +711,9 @@ async def test_restore_halts_on_tarball_hash_mismatch(tmp_path):
 
 @pytest.mark.asyncio
 async def test_restore_halts_on_zk_memo_event_root_mismatch(tmp_path):
-    """If the on-chain memo's root fragment doesn't match the recomposed
-    event_merkle_root, restore halts at HALT_EVENT_MERKLE_MISMATCH."""
+    """If the on-chain memo's root fragment doesn't match the recomposed event_merkle_root, restore halts at
+    HALT_EVENT_MERKLE_MISMATCH.
+    """
     arweave = FakeArweave()
     memos = FakeMemoStore()
     manifest = UnifiedManifest("T1", base_dir=str(tmp_path))
@@ -790,8 +752,9 @@ async def test_restore_halts_on_zk_memo_event_root_mismatch(tmp_path):
 
 @pytest.mark.asyncio
 async def test_restore_halts_on_zk_disconnect(tmp_path):
-    """If the memo fetcher raises (Solana RPC unavailable), restore halts
-    cleanly at HALT_ZK_DISCONNECT — distinct from MERKLE_MISMATCH."""
+    """If the memo fetcher raises (Solana RPC unavailable), restore halts cleanly at HALT_ZK_DISCONNECT — distinct
+    from MERKLE_MISMATCH.
+    """
     arweave = FakeArweave()
     memos = FakeMemoStore()
     manifest = UnifiedManifest("T1", base_dir=str(tmp_path))
@@ -855,8 +818,9 @@ async def test_restore_halts_on_arweave_fetch_failed(tmp_path):
 
 @pytest.mark.asyncio
 async def test_restore_can_skip_zk_verification(tmp_path):
-    """verify_zk_chain=False bypasses memo round-trip — used by Phase 7
-    single-file restore where outer chain was already verified."""
+    """verify_zk_chain=False bypasses memo round-trip — used by single-file restore where outer chain was already
+    verified.
+    """
     arweave = FakeArweave()
     memos = FakeMemoStore()
     manifest = UnifiedManifest("T1", base_dir=str(tmp_path))
@@ -997,10 +961,10 @@ def test_atomic_swap_missing_target_errors(tmp_path):
 
 
 def test_apply_event_components_best_effort_skips_unreplayable(tmp_path):
-    """An unreplayable per-file diff (a 'tail' with no baseline on disk — the same
-    failure shape as a divergent-baseline xdelta in a damaged chain) HARD-RAISES in
-    strict mode, but is SKIPPED + recorded in best_effort mode (file keeps last-good
-    bytes), recovering the MAXIMUM restorable state."""
+    """An unreplayable per-file diff (a 'tail' with no baseline on disk — the same failure shape as a divergent-
+    baseline xdelta in a damaged chain) HARD-RAISES in strict mode, but is SKIPPED + recorded in best_effort mode
+    (file keeps last-good bytes), recovering the MAXIMUM restorable state.
+    """
     out = tmp_path / "tc.tar.gz"
     tail_dd = {
         "diff_mode": "tail", "patch_bytes": b"APPEND", "prev_offset_bytes": 10,

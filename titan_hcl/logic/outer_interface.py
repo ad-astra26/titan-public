@@ -1,27 +1,4 @@
-"""
-titan_hcl/logic/outer_interface.py — Outer Interface: ACTION→REACTION→OBSERVATION.
-
-Bidirectional interface between Titan's outer Trinity and the physical/digital world.
-Mirrors the inner Interface (InputExtractor + OutputColoring + InterfaceAdvisor)
-but faces OUTWARD toward the world.
-
-Implements the closed loop:
-    INNER URGE → ACTION (on world) → REACTION (world responds) → OBSERVATION (mapped to Trinity)
-
-Three speeds:
-    1. FAST PATH (ActionDecoder): result → numerical dims, milliseconds
-    2. NARRATOR PATH (ActionNarrator): result → words → vocabulary reinforcement, milliseconds
-    3. PASSTHROUGH: external interaction → self-exploration pauses
-
-Two modes:
-    - SELF_EXPLORE: autonomous exploration driven by expression composites
-    - EXTERNAL_PASSTHROUGH: external interaction has priority, exploration paused
-
-Higher cognitive actions (SPEAK, social, research, code) enrich BOTH trinities.
-Simple actions (art, audio, memo) enrich outer Trinity only.
-
-Part of the Self-Exploration Outer Interface.
-"""
+"""titan_hcl/logic/outer_interface.py — Outer Interface: ACTION→REACTION→OBSERVATION."""
 import logging
 import time
 from typing import Optional
@@ -32,21 +9,13 @@ from .self_exploration_advisor import SelfExplorationAdvisor, SCHUMANN_MIND
 
 logger = logging.getLogger(__name__)
 
-# GABA-governed cooldown after external interaction (no human time)
-# Cooldown = SCHUMANN_BODY × cooldown_multiplier × GABA
-# The multiplier 9 = 3³ = Body→Mind→Spirit cycle (Schumann-derived)
-# At GABA=1.0: 3.45 × 9 × 1.0 = 31s. At GABA=0.1: 3.1s.
 SCHUMANN_BODY = SCHUMANN_MIND * 3  # 3.45s
 DEFAULT_COOLDOWN_MULTIPLIER = 9
 DEFAULT_INNER_STRENGTH = 0.5
 
 
 class OuterInterface:
-    """Bidirectional interface between Titan's outer Trinity and the world.
-
-    Orchestrates: ActionDecoder (fast path) + ActionNarrator (words) +
-    SelfExplorationAdvisor (timing) + mode switching (explore vs passthrough).
-    """
+    """Bidirectional interface between Titan's outer Trinity and the world."""
 
     def __init__(self, word_recipe_dir: str = "data",
                  inner_memory=None, dna_params: dict = None,
@@ -94,12 +63,7 @@ class OuterInterface:
         logger.debug("[OuterInterface] External interaction → PASSTHROUGH mode")
 
     def check_resume(self, gaba_level: float = 0.5) -> None:
-        """Check if external cooldown has expired (GABA-governed, no human time).
-
-        Cooldown = SCHUMANN_BODY × 9 × GABA
-        At GABA=0.85: ~26.4s cooldown (calm Titan resumes slowly)
-        At GABA=0.10: ~3.1s cooldown (alert Titan resumes quickly)
-        """
+        """Check if external cooldown has expired (GABA-governed, no human time)."""
         if not self._external_active:
             return
         if self._mode != "EXTERNAL_PASSTHROUGH":
@@ -122,18 +86,7 @@ class OuterInterface:
     # ── OBSERVATION Pipeline ──────────────────────────────────────
 
     def process_action_result(self, action_type: str, result: dict) -> dict:
-        """Full ACTION→REACTION→OBSERVATION pipeline.
-
-        Called after Agency executes a helper. Converts the result into
-        outer Trinity dimension deltas + vocabulary reinforcement.
-
-        Returns observation dict with:
-            outer_body_deltas, outer_mind_deltas (fast path)
-            inner_body_deltas, inner_mind_deltas (higher cognitive only)
-            narration, known_words, unknown_words (narrator path)
-            features (extracted from result)
-            action_type
-        """
+        """Full ACTION→REACTION→OBSERVATION pipeline."""
         # 1. FAST PATH: decode result → sensory dims
         observation = self.decoder.decode(action_type, result)
 
@@ -171,9 +124,6 @@ class OuterInterface:
         self._stats["total_words_reinforced"] += len(vocab_analysis["known_words"])
         self._stats["total_words_unknown"] += len(vocab_analysis["unknown_words"])
 
-        # DEBUG, not INFO: a normal per-action event (every narration) — at INFO
-        # it was a top /var/log filler on the shared box
-        # (BUG-EXPRESSION-OUTER-INFO-LOG-VERBOSITY-20260530).
         logger.debug(
             "[OuterInterface] Processed %s: %d body_deltas, %d mind_deltas, "
             "narration='%s', %d known words, %d unknown",
@@ -189,15 +139,7 @@ class OuterInterface:
 
     def _compute_inner_enrichment(self, action_type: str,
                                    observation: dict) -> dict:
-        """Compute inner Trinity deltas for higher cognitive actions.
-
-        Higher cognitive = SPEAK, social, research, code.
-        These combine thinking + feeling + willing across levels,
-        so enriching BOTH trinities accelerates integration.
-
-        Inner deltas are applied at 50% strength (self-observation is
-        quieter than external stimulus — like bone conduction vs speaker).
-        """
+        """Compute inner Trinity deltas for higher cognitive actions."""
         features = observation.get("features", {})
         inner_mind_deltas = {}
         inner_body_deltas = {}
@@ -235,17 +177,7 @@ class OuterInterface:
                               neuromodulators: dict,
                               chi: dict,
                               hormonal_system: dict = None) -> list:
-        """Called every Tier 2 tick (3.45s). Returns actions to execute.
-
-        Checks if any EXPRESSION composites fired, asks advisor if
-        refractory allows, returns list of actions for Agency dispatch.
-
-        Args:
-            expression_fires: list of fired composites from ExpressionManager
-            neuromodulators: dict with modulator name → {level, ...}
-            chi: dict with 'circulation', 'total', etc.
-            hormonal_system: dict with hormone name → {level, ...} (for CURIOSITY)
-        """
+        """Called every Tier 2 tick (3.45s). Returns actions to execute."""
         self._stats["total_explore_ticks"] += 1
 
         # Check mode
@@ -354,18 +286,11 @@ class OuterInterface:
                     self._mode, self._stats.get("total_actions_processed", 0),
                     self.advisor._total_explorations, self.decoder._total_decodes)
 
-    # ── Durable persistence (data/outer_interface_state.json per §11.H.1) ──
+    # ── Durable persistence (data/outer_interface_state.json) ──
     _STATE_PATH = "data/outer_interface_state.json"
 
     def save_state(self, path: str | None = None) -> None:
-        """Atomically persist get_state() to disk (§11.H.2 tmp+os.replace).
-
-        AUDIT §C fix (rFP §P2): this method DID NOT EXIST — the worker's
-        shutdown `hasattr(outer_interface, "save_state")` guard was therefore
-        always False → a NOP, so advisor refractory + composition + mode/stats
-        were lost on every respawn (and boot never restored them). Pairs with
-        load_state(), now wired on boot. get_state() is JSON-clean.
-        """
+        """Atomically persist get_state() to disk ( tmp+os.replace)."""
         import json
         import os as _os
         p = path or self._STATE_PATH
@@ -379,8 +304,9 @@ class OuterInterface:
             logger.warning("[OuterInterface] save_state failed: %s", e)
 
     def load_state(self, path: str | None = None) -> None:
-        """Restore persisted state on boot (pairs with save_state). No-op if
-        the file is absent (fresh install / first boot)."""
+        """Restore persisted state on boot (pairs with save_state). No-op if the file is absent (fresh install / first
+        boot).
+        """
         import json
         p = path or self._STATE_PATH
         try:

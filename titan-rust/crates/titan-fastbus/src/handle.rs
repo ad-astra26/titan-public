@@ -1,8 +1,4 @@
 //! handle — Typed [`Producer`] / [`Consumer`] handles over the SPSC ring.
-//!
-//! Per PLAN §9.5 memory ordering rules. Handles borrow from the [`Ring`] and
-//! are tied to its lifetime; SPSC discipline (one writer, one reader per
-//! direction) is the caller's responsibility.
 
 use std::sync::atomic::Ordering;
 
@@ -10,10 +6,6 @@ use crate::ring::{FastbusError, RingHeader};
 use crate::FASTBUS_SLOT_BYTES;
 
 /// Single-producer side of the ring. Owns `write_idx` and slot writes.
-///
-/// Per PLAN §9.5: producer does `Acquire` on `read_idx` (sees consumer
-/// commits) and `Release` on `write_idx` (publishes payload before the
-/// consumer can `Acquire` it).
 pub struct Producer<'a> {
     pub(crate) header: &'a RingHeader,
     pub(crate) slots: *mut u8,
@@ -27,12 +19,7 @@ pub struct Producer<'a> {
 unsafe impl Send for Producer<'_> {}
 
 impl<'a> Producer<'a> {
-    /// Publish a 256-byte slot. Returns the index that was written (the
-    /// producer's pre-bump `write_idx`).
-    ///
-    /// Errors:
-    /// - [`FastbusError::QueueFull`] if `write_idx - read_idx >= capacity` —
-    ///   producer must back off / drop / retry.
+    /// Publish a 256-byte slot. Returns the index that was written (the producer's pre-bump `write_idx`).
     pub fn publish(
         &mut self,
         payload: &[u8; FASTBUS_SLOT_BYTES as usize],
@@ -71,16 +58,16 @@ impl<'a> Producer<'a> {
         Ok(write_idx)
     }
 
-    /// Returns the producer's pre-published `write_idx` and the consumer's
-    /// `read_idx` (Acquire) — useful for diagnostics + tests.
+    /// Returns the producer's pre-published `write_idx` and the consumer's `read_idx` (Acquire) — useful for
+    /// diagnostics + tests.
     pub fn indices(&self) -> (u64, u64) {
         let r = self.header.read_idx.load(Ordering::Acquire);
         let w = self.header.write_idx.load(Ordering::Relaxed);
         (r, w)
     }
 
-    /// Free slot count from the producer's view (Acquire on consumer's
-    /// `read_idx`). Useful for slow-consumer-detection logic on producer side.
+    /// Free slot count from the producer's view (Acquire on consumer's `read_idx`). Useful for slow-consumer-
+    /// detection logic on producer side.
     pub fn free_slots(&self) -> u64 {
         let mask = self.header.mask.load(Ordering::Relaxed);
         let capacity = (mask as u64) + 1;
@@ -90,10 +77,6 @@ impl<'a> Producer<'a> {
 }
 
 /// Single-consumer side of the ring. Owns `read_idx` and slot reads.
-///
-/// Per PLAN §9.5: consumer does `Acquire` on `write_idx` (sees producer's
-/// payload before reading the slot) and `Release` on `read_idx` (frees the
-/// slot — happens-before producer's next `Acquire` on `read_idx`).
 pub struct Consumer<'a> {
     pub(crate) header: &'a RingHeader,
     pub(crate) slots: *const u8,
@@ -104,12 +87,7 @@ pub struct Consumer<'a> {
 unsafe impl Send for Consumer<'_> {}
 
 impl<'a> Consumer<'a> {
-    /// Try to receive one slot. Returns `Some(payload)` if the queue has data;
-    /// `None` if empty.
-    ///
-    /// Caller must call [`Consumer::commit`] AFTER reading the payload to free
-    /// the slot. Forgetting to commit means subsequent `try_recv` returns the
-    /// same slot — bounded but undesirable.
+    /// Try to receive one slot. Returns `Some(payload)` if the queue has data; `None` if empty.
     pub fn try_recv(&mut self) -> Option<[u8; FASTBUS_SLOT_BYTES as usize]> {
         let mask = self.header.mask.load(Ordering::Relaxed);
         let read_idx = self.header.read_idx.load(Ordering::Relaxed);
@@ -138,25 +116,22 @@ impl<'a> Consumer<'a> {
         Some(payload)
     }
 
-    /// Commit a single read by bumping `read_idx` (Release barrier — payload
-    /// read happens-before producer sees the freed slot).
-    ///
-    /// Call after each successful `try_recv` that returned `Some`.
+    /// Commit a single read by bumping `read_idx` (Release barrier — payload read happens-before producer sees the
+    /// freed slot).
     pub fn commit(&mut self) {
         let read_idx = self.header.read_idx.load(Ordering::Relaxed);
         self.header.read_idx.store(read_idx + 1, Ordering::Release);
     }
 
-    /// Try-recv-then-commit convenience: returns the payload AND advances
-    /// `read_idx`. Caller doesn't need to call `commit` separately.
+    /// Try-recv-then-commit convenience: returns the payload AND advances `read_idx`. Caller doesn't need to call
+    /// `commit` separately.
     pub fn recv_and_commit(&mut self) -> Option<[u8; FASTBUS_SLOT_BYTES as usize]> {
         let payload = self.try_recv()?;
         self.commit();
         Some(payload)
     }
 
-    /// Used slot count from the consumer's view (Acquire on producer's
-    /// `write_idx`).
+    /// Used slot count from the consumer's view (Acquire on producer's `write_idx`).
     pub fn used_slots(&self) -> u64 {
         let r = self.header.read_idx.load(Ordering::Relaxed);
         let w = self.header.write_idx.load(Ordering::Acquire);

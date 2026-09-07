@@ -1,24 +1,4 @@
-"""
-titan_hcl/logic/language_learning.py — Language Learning Experience Plugin.
-
-Titan's first steps toward autonomous language expression.
-Each word is taught through THREE PASSES (infant analogy):
-
-  1. FEEL:      Strong perturbation + word → embodied association (receptive)
-  2. RECOGNIZE: Word alone → Titan's Trinity shifts to recalled pattern (recognition)
-  3. PRODUCE:   Current state → Titan selects the word himself (expression)
-
-Words are selected based on Titan's current hormonal state:
-  - High CURIOSITY → teach exploration words
-  - High CREATIVITY → teach creative words
-  - Don't fight the hormonal state — ride it
-
-Depends on:
-  - Experience Playground (P1+P2)
-  - 130D Trinity (132D consciousness)
-  - Inner Memory vocabulary table
-  - data/word_resonance.json (40 word recipes)
-"""
+"""titan_hcl/logic/language_learning.py — Language Learning Experience Plugin."""
 import json
 import logging
 import math
@@ -89,14 +69,7 @@ def _flatten_perturbation(perturbation: dict) -> list:
 # from the vocabulary SQLite DB at init (via conn.execute("SELECT ...")
 # followed by dict-mutation). DB is the source of truth.
 class LanguageLearningExperience(ExperiencePlugin):
-    """Titan learns words through felt-meaning association.
-
-    Three-pass learning per word:
-      Feel → Recognize → Produce
-
-    Words are selected based on Titan's current hormonal state
-    to teach what the body is ready to learn.
-    """
+    """Titan learns words through felt-meaning association."""
 
     name = "language"
     description = "Learn words through 130D felt-meaning association"
@@ -133,13 +106,7 @@ class LanguageLearningExperience(ExperiencePlugin):
         logger.info("[LanguageLearning] Loaded %d word recipes", len(self._word_data))
 
     def _select_words_for_session(self, num_words: int = 5) -> list[str]:
-        """Select words to teach based on hormonal state and learning progress.
-
-        Priority:
-        1. Words matching current dominant hormone (ride the state)
-        2. Words not yet learned (unlearned > felt > recognized)
-        3. Lowest confidence first within same phase
-        """
+        """Select words to teach based on hormonal state and learning progress."""
         # Get current dominant hormones
         dominant_hormones = []
         if self._hormonal:
@@ -202,11 +169,7 @@ class LanguageLearningExperience(ExperiencePlugin):
         return selected
 
     async def generate_stimulus(self) -> dict:
-        """Generate next stimulus: word + pass type.
-
-        Cycles through: FEEL → RECOGNIZE → PRODUCE for each word,
-        then moves to next word.
-        """
+        """Generate next stimulus: word + pass type."""
         # Need new word?
         if self._current_word is None or self._pass_cycle >= 3:
             if self._session_words:
@@ -255,12 +218,7 @@ class LanguageLearningExperience(ExperiencePlugin):
         return stimulus
 
     def compute_perturbation(self, stimulus: dict) -> dict:
-        """Compute 130D perturbation based on pass type.
-
-        FEEL:      Full perturbation (strong, from recipe)
-        RECOGNIZE: Reduced perturbation (30% strength, test recall)
-        PRODUCE:   No perturbation (Titan must generate from current state)
-        """
+        """Compute 130D perturbation based on pass type."""
         word = stimulus["content"]
         recipe = self._word_data.get(word, {})
         pass_type = stimulus.get("pass_type", PASS_FEEL)
@@ -302,12 +260,7 @@ class LanguageLearningExperience(ExperiencePlugin):
         return result
 
     async def evaluate_response(self, stimulus: dict, response: dict) -> dict:
-        """Evaluate Titan's response based on pass type.
-
-        FEEL:      Did Trinity shift in the expected direction? (lenient)
-        RECOGNIZE: Does Trinity state resemble the word's pattern? (moderate)
-        PRODUCE:   Can Titan select the correct word from state? (strict)
-        """
+        """Evaluate Titan's response based on pass type."""
         pass_type = stimulus.get("pass_type", PASS_FEEL)
         word = stimulus["content"]
         expected = stimulus.get("expected", {})

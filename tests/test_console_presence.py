@@ -1,10 +1,4 @@
-"""Tests for the phone → Titan context/presence uplink (RFP_titan_mobile_app Phase 3 / AG6).
-
-Proves: per-sensor opt-in flags default OFF (INV-OPT-IN), the field-level gate (un-opted-in
-fields are never stored), settings patch + cadence clamp, the per-device context log + latest,
-read_latest picking the newest across devices, and the dispatch auth gate (device-signed
-/console/context + /console/presence[/settings]). Stops at persistence — no cognition (AG8).
-"""
+"""Tests for the phone → Titan context/presence uplink (AG6)."""
 import base64
 import json
 import time

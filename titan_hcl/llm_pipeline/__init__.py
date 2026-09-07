@@ -1,47 +1,4 @@
-"""
-titan_hcl.llm_pipeline — shared pre/post wrappers for any LLM-touching context.
-
-Companion library to `titan_hcl.inference` (provider abstraction).
-Together the two libraries unify the chat pipeline across every
-LLM-using code path in the fleet:
-
-    /chat, /v4/pitch-chat   → agno_worker (D-SPEC-72)
-    llm_worker              → cross-worker bus.QUERY action=chat/distill
-    social_x_gateway        → X post verification (existing 2 callsites)
-    autonomous_language_pipeline → script-driven composition
-    dashboard /v4/compose-reply → test endpoint
-    future avatars/voice    → same facade
-
-Usage:
-
-    from titan_hcl import inference, llm_pipeline
-
-    provider = inference.get_provider(cfg["provider"], cfg)
-    pre = await llm_pipeline.compose_pre(message, user_id, channel="chat")
-    effective = (pre.pre_text + "\\n\\n" if pre.pre_text else "") + message
-    raw_response = await provider.chat(
-        [{"role": "user", "content": effective}],
-    )
-    verified = llm_pipeline.verify_post(
-        raw_response,
-        channel="chat",
-        prompt=message,
-        output_verifier=plugin._output_verifier,
-        bus=plugin.bus,
-    )
-    # verified.text is final string for the user
-    # verified.ovg_data → ChatResponse.ovg field
-
-Or the convenience all-in-one:
-
-    result = await llm_pipeline.wrap_llm_call(
-        provider, message, channel="chat",
-        user_id=uid, output_verifier=plugin._output_verifier, bus=plugin.bus,
-    )
-    return result.text
-
-Documented in SPEC §9.C.2 (D-SPEC-72).
-"""
+"""titan_hcl.llm_pipeline — shared pre/post wrappers for any LLM-touching context."""
 from __future__ import annotations
 
 import logging
@@ -80,33 +37,7 @@ async def wrap_llm_call(
     temperature: float = 0.7,
     max_tokens: int = 4096,
 ) -> VerifiedResult:
-    """Convenience: compose_pre + provider.chat + verify_post in one call.
-
-    Returns a VerifiedResult whose .text is the final user-facing string
-    (DialogueComposer prefix if composed, LLM response, OVG guard
-    message if blocked).
-
-    Workers and call sites that want fine-grained control over the steps
-    (e.g. agno_worker uses `agent.arun()` inside an Agno Agent rather
-    than direct provider.chat) should compose `compose_pre()` and
-    `verify_post()` themselves.
-
-    Args:
-        provider:      An `InferenceProvider` instance (from titan_hcl.inference).
-        message:       User message.
-        channel:       OVG channel ("chat", "x_post", etc.).
-        user_id:       User identifier for InputExtractor.
-        output_verifier: OutputVerifier or OutputVerifierProxy instance.
-        bus:           Bus client for TIMECHAIN_COMMIT publish.
-        system:        Optional system prompt.
-        coordinator_snapshot / injected_context / chain_state: see
-                       verify_post() documentation.
-        min_confidence: Pre-LLM composition threshold (default 0.3).
-        temperature / max_tokens: provider.chat kwargs.
-
-    Returns:
-        VerifiedResult with .text containing the assembled final string.
-    """
+    """Convenience: compose_pre + provider.chat + verify_post in one call."""
     # 1. Pre-LLM composition
     pre = await compose_pre(
         message,

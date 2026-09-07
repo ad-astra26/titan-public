@@ -1,4 +1,4 @@
-"""Phase 10 — /v6/synthesis/metrics/* handlers (P10.C)."""
+"""v6/synthesis/metrics/* handlers (P10.C)."""
 
 import asyncio
 import json

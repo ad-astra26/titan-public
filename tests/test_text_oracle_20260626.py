@@ -1,7 +1,4 @@
-"""Phase A — the deterministic text-extraction oracle (RFP_text_extraction_introspection §7.A).
-
-Covers G-ORACLE: determinism, each query kind, the safety caps, and typed errors.
-"""
+"""the deterministic text-extraction oracle."""
 import os
 
 os.environ.setdefault("TITAN_CONFIG_SHM_READ", "0")

@@ -1,24 +1,4 @@
-"""
-api/chat.py — Chat endpoint for the Titan Sovereign Agent.
-
-Exposes POST /chat for synchronous agent interactions and
-POST /chat/stream for Server-Sent Events streaming.
-
-Both endpoints require Privy authentication (Bearer token).
-
-Phase C v1.17.0 (D-SPEC-72 / SPEC §4.R — see SPEC §9.B agno_worker block):
-this file is now a THIN ENVELOPE over `agno_proxy.chat()` / `chat_stream()`.
-All chat-pipeline business logic (dream-state gate, DialogueComposer pre,
-Agno agent.arun, OVG verify+sign+TimeChain commit, memory recall, social
-graph hooks) lives in `agno_worker` subprocess; this endpoint only:
-
-  1. Validates the request (auth + payload shape)
-  2. Forwards via CHAT_REQUEST bus event through AgnoProxy
-  3. Maps the run_chat-shaped response → FastAPI JSONResponse / SSE
-
-Replaces the pre-v1.17.0 path `chat.py → plugin.run_chat() → chat_pipeline.run_chat() →
-agent.arun() in-parent`. chat_pipeline.py was DELETED in Chunk H (Q5 LOCKED).
-"""
+"""api/chat.py — Chat endpoint for the Titan Sovereign Agent."""
 from __future__ import annotations
 
 import logging
@@ -39,21 +19,12 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 
 
 # ─────────────────────────────────────────────────────────────────────
-# RFP_affective_grounding_loop §7.D (D.0/D.1/D.2) — verified-Maker presence
+# verified-Maker presence
 # ─────────────────────────────────────────────────────────────────────
 
 def _resolve_chat_presence(request: Request, claims: Optional[dict],
                            user_id: str, channel: str) -> MakerPresence:
-    """Resolve verified-Maker presence for a chat turn (RFP §7.D D.0/D.1).
-
-    • web  — cryptographic proof = a nonce-signed verified-Maker session marker
-             (D.0), bound to this Privy session.
-    • app  — the co-located Console (internal-key authenticated) relays its
-             device pairing-binding (Ed25519) verification via X-Titan-Maker-
-             Verified; a bare internal-key chat-test script does NOT set it.
-    Honest: an unverified "maker" claim (incl. the internal-key chat-test bypass,
-    user_id=="maker") yields is_maker=True (behaviour preserved) but verified=
-    False → no maker_bond (INV-AFF-HONEST / GD3)."""
+    """Resolve verified-Maker presence for a chat turn."""
     ch = (channel or "web").strip().lower()
     claimed = (user_id == "maker")
     crypto_verified = False
@@ -70,8 +41,9 @@ def _resolve_chat_presence(request: Request, claims: Optional[dict],
 
 
 def _emit_maker_presence(request: Request, presence: MakerPresence) -> None:
-    """Fire the cross-platform maker_bond tap on a cryptographically-verified
-    Maker chat turn (RFP §7.D D.2). Only verified presence emits (GD3)."""
+    """Fire the cross-platform maker_bond tap on a cryptographically-verified Maker chat turn. Only verified presence
+    emits.
+    """
     if not presence.verified:
         return
     emit_maker_presence(request, presence.channel)
@@ -105,12 +77,8 @@ class ChatResponse(BaseModel):
     state_narration: Optional[str] = None
     state_snapshot: Optional[dict] = None
     ovg: Optional[OVGData] = None
-    # Non-null when a deterministic tool ran this turn (PreHook force / OVG
-    # PostHook salvage): {tool, phase, executed, success, verdict, summary,
-    # salvaged}. Lets the UI show "Titan verified this via its sandbox" + explain
-    # the extra latency. (2026-06-01 tool-backstop.)
     tool_activity: Optional[dict] = None
-    # §7.B (B.4): non-null on a NON-verifiable turn (direct/research/IDK). The UI
+    # non-null on a NON-verifiable turn (direct/research/IDK). The UI
     # returns it to POST /v6/synthesis/turn_feedback so a user/Maker rating attaches
     # to this turn's stashed decision (the teaching loop). None otherwise.
     reasoning_id: Optional[str] = None
@@ -121,23 +89,7 @@ class ChatResponse(BaseModel):
 # ─────────────────────────────────────────────────────────────────────
 
 def _get_agno_proxy(request: Request):
-    """Resolve the AgnoProxy instance for this request.
-
-    D-SPEC-73 (SPEC v1.18.0) resolution order:
-      1. `app.state.agno_proxy` — installed by api factory at boot with
-         the correct backend (AgnoBridgeClient in api_subprocess, or
-         DivineBus in parent process).
-      2. `app.state.agno_bridge` — present in api_subprocess context;
-         lazy-construct an AgnoProxy(bridge=...) for the first-call
-         transition window.
-      3. `plugin._proxies["agno"]` — parent-process fallback if installed.
-      4. None — no chat path available; /chat returns 503.
-
-    The pre-D-SPEC-73 path that lazy-constructed `AgnoProxy(plugin.bus)`
-    DELETED — that path called `bus.subscribe` via kernel_rpc and 500'd
-    fleet-wide (CHAT-500). Replaced by bridge backend (no shim per
-    feedback_no_shim_old_path_must_be_deleted.md).
-    """
+    """Resolve the AgnoProxy instance for this request."""
     cached = getattr(request.app.state, "agno_proxy", None)
     if cached is not None:
         return cached
@@ -176,11 +128,11 @@ def _result_to_response(result: dict) -> JSONResponse:
 
 
 def _compute_ip_hash(request: Request) -> str:
-    """Presence Memory §7.F (F.2) — hash the client IP at the edge so the RAW IP
-    never leaves this process (never onto the bus, never into a store). Titan is
-    behind its OWN nginx → the left-most X-Forwarded-For hop is the real client.
-    Same per-Titan salt (api.internal_key) as the agno subprocess → consistent
-    with the did_hash computed there. Soft: any failure → '' (no signal)."""
+    """Presence Memory — hash the client IP at the edge so the RAW IP never leaves this process (never onto the bus,
+    never into a store). Titan is behind its OWN nginx → the left-most X-Forwarded-For hop is the real client.
+    Same per-Titan salt (api.internal_key) as the agno subprocess → consistent with the did_hash computed there.
+    Soft: any failure → '' (no signal).
+    """
     try:
         from titan_hcl.params import get_params
         from titan_hcl.utils.identity_hash import (
@@ -198,18 +150,7 @@ def _compute_ip_hash(request: Request) -> str:
 @router.post("", response_model=ChatResponse)
 async def chat(req: ChatRequest, request: Request,
                claims: dict = Depends(verify_privy_token)):
-    """Send a message to the Titan agent and receive a response.
-
-    Requires Privy authentication (Bearer token in Authorization header).
-
-    Pipeline (lives in agno_worker subprocess per D-SPEC-72):
-      1. Dream-state gate (SHM read) — if dreaming, buffer + return dream-mode
-      2. Pre-hook chain (Guardian / memory recall / directive injection /
-         gatekeeper routing / DialogueComposer felt-state sentence)
-      3. agent.arun() — Agno-driven LLM inference with tools
-      4. Post-hook chain (memory logging / RL recording / social graph)
-      5. OVG verify+sign+TimeChain commit (via llm_pipeline.verify_post)
-    """
+    """Send a message to the Titan agent and receive a response."""
     if not req.message or not req.message.strip():
         return JSONResponse(
             status_code=400,
@@ -226,13 +167,13 @@ async def chat(req: ChatRequest, request: Request,
     # Resolve user_id from Privy claims, fall back to request body
     privy_user_id = claims.get("sub", "") if claims else ""
     user_id = privy_user_id or req.user_id or "anonymous"
-    # RFP §7.D D.0/D.1 — is_maker is now "verified-Maker present OR asserted",
+    # is_maker is now "verified-Maker present OR asserted"
     # closing the plaintext gap: a real Privy-logged-in Maker (DID ≠ "maker") is
     # recognized via his nonce-signed session marker, not just claims.sub=="maker".
     channel = request.headers.get("X-Titan-Channel", "web")
     presence = _resolve_chat_presence(request, claims, user_id, channel)
     is_maker = presence.is_maker
-    _emit_maker_presence(request, presence)   # D.2 — verified turn → maker_bond
+    _emit_maker_presence(request, presence)   # verified turn → maker_bond
 
     try:
         result = await agno_proxy.chat(
@@ -261,14 +202,7 @@ async def chat(req: ChatRequest, request: Request,
 @router.post("/stream")
 async def chat_stream(req: ChatRequest, request: Request,
                       claims: dict = Depends(verify_privy_token)):
-    """Stream the Titan agent's response via Server-Sent Events.
-
-    Each SSE event contains a content chunk from the LLM. Final marker is
-    `data: [DONE]\\n\\n` (D-SPEC-72 — agno_worker emits done=True chunk
-    on stream end; this handler maps that to the SSE [DONE] sentinel).
-
-    Requires Privy authentication.
-    """
+    """Stream the Titan agent's response via Server-Sent Events."""
     agno_proxy = _get_agno_proxy(request)
     if agno_proxy is None:
         return JSONResponse(
@@ -280,22 +214,13 @@ async def chat_stream(req: ChatRequest, request: Request,
     user_id = privy_user_id or req.user_id or "anonymous"
     session_id = req.session_id or "default"
     channel = request.headers.get("X-Titan-Channel", "web")
-    # RFP §7.D D.0/D.1/D.2 — verified-Maker presence (see /chat).
+    # verified-Maker presence (see /chat).
     presence = _resolve_chat_presence(request, claims, user_id, channel)
     is_maker = presence.is_maker
     _emit_maker_presence(request, presence)
 
     async def _sse_relay():
-        """SSE relay over CHAT_STREAM_CHUNK payloads.
-
-        D-SPEC-73 (SPEC v1.18.0): AgnoProxy.chat_stream now yields full
-        payload dicts (not bare strings) per the bus contract — each dict
-        contains {chunk: str?, done: bool, ovg_headers: dict?, error: str?}.
-        We emit `data: <chunk>` for content frames and `event: ovg-headers`
-        for the final frame's provenance attachment (D-SPEC-75 will wire
-        the agno_worker side to populate ovg_headers; for Chunk A this is
-        defensive — empty ovg_headers means non-streamed buffered reply).
-        """
+        """SSE relay over CHAT_STREAM_CHUNK payloads."""
         import json as _json
         try:
             async for payload in agno_proxy.chat_stream(
@@ -313,10 +238,6 @@ async def chat_stream(req: ChatRequest, request: Request,
                 if err:
                     yield f"event: error\ndata: {_json.dumps({'error': err, 'detail': payload.get('detail', '')})}\n\n"
                     break
-                # §7.B (B.4) — live progress phase (our-logic metadata, not content):
-                # "thinking" / "reasoning" / "researching" / "running-tool" /
-                # "using-skill" / "writing-reply". The client renders it + a live
-                # timer + an op icon. Carries no chunk → forward + move on.
                 phase = payload.get("phase")
                 if phase:
                     yield (f"event: progress\ndata: "
@@ -329,11 +250,6 @@ async def chat_stream(req: ChatRequest, request: Request,
                 if ovg_headers:
                     yield f"event: ovg-headers\ndata: {_json.dumps(ovg_headers)}\n\n"
                 if payload.get("done"):
-                    # §7.B (B.4) — closing meta frame: the non-verifiable turn's
-                    # reasoning_id (→ the voluntary rating footer posts against it)
-                    # + the execution mode (→ the client picks the per-lane rating
-                    # scale: research3 for the research lane, else stars5). Only
-                    # the done-frame carries these (agno_worker stream path).
                     meta = {}
                     _rid = payload.get("reasoning_id")
                     if _rid:
@@ -356,16 +272,6 @@ async def chat_stream(req: ChatRequest, request: Request,
     )
 
 
-# ─────────────────────────────────────────────────────────────────────
-# RFP_affective_grounding_loop §7.D (D.0) — verified-Maker presence endpoints
-#
-# The Maker (logged in via Privy) proves control of maker_pubkey by Ed25519-
-# signing a one-time server nonce with the same Solana wallet his MakerPanel
-# already uses for proposals. On success a short-lived verified-Maker marker is
-# minted for his Privy session → /chat reads it for is_maker=verified + the
-# maker_bond tap. NON-BREAKING: additive; the MakerPanel proposal sign-flow is
-# untouched. Sovereign: Titan verifies against the maker_pubkey HE holds.
-# ─────────────────────────────────────────────────────────────────────
 
 class VerifyPresenceRequest(BaseModel):
     nonce: str
@@ -375,11 +281,10 @@ class VerifyPresenceRequest(BaseModel):
 @router.post("/maker/presence-nonce")
 async def maker_presence_nonce(request: Request,
                                claims: dict = Depends(verify_privy_token)):
-    """Issue a single-use, short-lived signing challenge bound to this Privy
-    session. The MakerPanel signs the returned `nonce` verbatim and POSTs it to
-    /chat/maker/verify-presence. Any logged-in user may request a nonce; only a
-    signature from the real maker_pubkey mints a marker (the proof, not the ask,
-    is what gates the bond)."""
+    """Issue a single-use, short-lived signing challenge bound to this Privy session. The MakerPanel signs the
+    returned `nonce` verbatim and POSTs it to /chat/maker/verify-presence. Any logged-in user may request a nonce;
+    only a signature from the real maker_pubkey mints a marker (the proof, not the ask, is what gates the bond).
+    """
     store = getattr(request.app.state, "maker_presence_sessions", None)
     if store is None:
         return JSONResponse(status_code=503,
@@ -395,9 +300,10 @@ async def maker_presence_nonce(request: Request,
 @router.post("/maker/verify-presence")
 async def maker_verify_presence(req: VerifyPresenceRequest, request: Request,
                                 claims: dict = Depends(verify_privy_token)):
-    """Verify the Maker's wallet signature over the issued nonce and, on success,
-    mint a verified-Maker session marker. Returns {verified: bool}. Honest-fail
-    (verified=False) on any bad nonce/signature — no marker, no bond."""
+    """Verify the Maker's wallet signature over the issued nonce and, on success, mint a verified-Maker session
+    marker. Returns {verified: bool}. Honest-fail (verified=False) on any bad nonce/signature — no marker, no
+    bond.
+    """
     store = getattr(request.app.state, "maker_presence_sessions", None)
     if store is None:
         return JSONResponse(status_code=503,

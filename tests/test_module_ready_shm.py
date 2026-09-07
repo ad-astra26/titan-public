@@ -1,8 +1,4 @@
-"""Tests for ModuleReadyShmWriter + Reader (D-SPEC-123 follow-up Option B).
-
-Cross-process liveness check via SHM watermark — replaces the tactical
-guardian=None tolerance in proxies/_start_safe.py.
-"""
+"""Tests for ModuleReadyShmWriter + Reader ( follow-up Option B)."""
 from __future__ import annotations
 
 import pytest
@@ -117,8 +113,9 @@ def test_is_running_true_for_alive_states(isolated_shm):
 
 
 def test_is_started_alias_matches_is_running(isolated_shm):
-    """is_started is an alias for is_running — supports the getattr
-    lookup at _start_safe.py:80 which prefers is_started if present."""
+    """is_started is an alias for is_running — supports the getattr lookup at _start_safe.py:80 which prefers
+    is_started if present.
+    """
     w = ModuleReadyShmWriter(titan_id="test")
     try:
         w.publish({"memory": "running"})

@@ -1,15 +1,4 @@
-"""
-experience_stats_publisher — ExperienceStatsPublisher writes
-experience_stats.bin SHM slot.
-
-Producer for experience_stats slot per SPEC §7.1 (§3L Phase 15 chunk 15.1 /
-D-SPEC-PHASE15). G21 single-writer contract: only cognitive_worker publishes
-here (it owns the ExperienceOrchestrator instance).
-
-Replaces the retired ExperienceMemory.get_stats recompute-on-read path per G18:
-the aggregate is sourced from ExperienceOrchestrator's INCREMENTAL action_stats
-(bounded table, O(1)-maintained), never a 142k-row GROUP BY.
-"""
+"""experience_stats_publisher — ExperienceStatsPublisher writes experience_stats.bin SHM slot."""
 from __future__ import annotations
 
 import time

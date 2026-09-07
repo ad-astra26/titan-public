@@ -1,37 +1,4 @@
-"""titan_hcl/modules/soul_diary_worker.py — the Soul-Diary L2 worker.
-
-`RFP_titan_authored_soul_diary` §1.0 (P1). A lean, self-contained L2 worker that
-owns the daily soul-diary mechanic. On the day's last meditation it authors a
-grounded, OVG-verified first-person reflection in Titan's own voice and persists
-it (the narrative SELF). Pipeline (§1.0 ①②④⑤):
-
-    MEDITATION_COMPLETE → ① latch (once/UTC-day) → ② gather grounded bundle (G18)
-    → narrate (OWN LLM call: provider.complete + OutputVerifier.verify_safety —
-    grounded prompt + OVG, NOT a bare distill; INV-SD-14) → ④ persist
-    (core/soul.append_chronicle_entry, single-writer INV-SD-6) → ⑤ hash-chain
-    ledger (core/soul_diary_chain).
-
-Self-contained by design (Maker 2026-06-09 — simpler + debuggable than a
-cross-worker compose round-trip): the worker makes its own LLM call rather than
-delegating to social_worker's gateway.
-
-P2 (§1.0 ⑥⑦) extends the pipeline past persist+hash:
-    ⑥ ENRICH  → MEMORY_MEMPOOL_ADD (dst=memory, one-way) → promoted at the
-                dream boundary into DuckDB+FAISS+Kuzu, classified `domain="self"`
-                → Titan remembers + recalls his narrative path (INV-SD-15).
-    ⑦ ANCHOR  → OuterMemoryWriter.emit(fork="main", cumulative_hash) →
-                TIMECHAIN_COMMIT → main/genesis chain (FORK_MAIN=0, the SELF
-                journey, NOT ACT-R forks) — a hash pointer (INV-SD-17).
-P6 (§1.0 ⑨) opens Pillar B (the gated public expression): the SAME grounded
-compose carries a "---SHARE---" public variant; the entry is split, and a
-fail-closed `sanitize_for_public` backstop produces the privacy-clean public
-projection (X-postable distillation + the archive's sanitized full entry +
-a redaction count) stored alongside the hashes in the ledger row — the private
-chronicle/ledger/self-memory keep the raw detail (INV-SD-3). P7-P10 (art /
-DailyNFT / archive / X post) are downstream phases this same worker fires.
-Every step soft-fails independently to a minimal grounded entry / skipped
-enrich-anchor — never blocks the meditation cascade (INV-SD-13).
-"""
+"""titan_hcl/modules/soul_diary_worker.py — the Soul-Diary L2 worker."""
 import asyncio
 import json
 import logging
@@ -72,31 +39,13 @@ def _day_window_epochs(day: str) -> tuple[float, float]:
 
 
 def _resolve_provider_name(inference_cfg: dict) -> str:
-    """The configured inference provider for the worker's own LLM call.
-
-    Canonical config key = ``inference_provider`` (``config.toml [inference]``);
-    ``provider`` accepted as a legacy alias; ``"ollama_cloud"`` last-resort (the
-    fleet default — Ollama Cloud ``gemma4:31b``, per topic_infra_stack;
-    venice is NOT a current provider).
-    BUGFIX 2026-06-10: previously read only ``provider`` (the WRONG key) and fell
-    back to ``"venice"`` — which is 402-dead on the fleet — so every diary entry
-    soft-fell to the minimal grounded template instead of an authored reflection."""
+    """The configured inference provider for the worker's own LLM call."""
     return (inference_cfg.get("inference_provider")
             or inference_cfg.get("provider") or "ollama_cloud")
 
 
 async def _compose_diary(provider, verifier, prompts: dict) -> tuple[str, bool]:
-    """The worker's OWN grounded-compose + OVG (§1.0 ③, self-contained).
-
-    Grounded: the prompt already carries the real day's facts. OVG: the
-    deterministic ``verify_safety`` truth-gate, run on the **strict
-    ``channel="soul_diary"``** so a numeric claim diverging from the grounded
-    gather is a HARD block (not the soft chat warning) — NO LLM-hallucinated
-    figure enters Titan's permanent narrative-SELF record (Maker 2026-06-10;
-    `_STRICT_CONSISTENCY_CHANNELS`). Returns ``(text, ovg_ok)``; an empty/failed
-    compose or a blocked/erroring OVG → ``ovg_ok=False`` so the caller soft-fails
-    to the numbers-only minimal grounded entry (INV-SD-2/13).
-    """
+    """The worker's OWN grounded-compose + OVG ( ③, self-contained)."""
     if provider is None:
         return "", False
     try:
@@ -111,7 +60,7 @@ async def _compose_diary(provider, verifier, prompts: dict) -> tuple[str, bool]:
     if not text:
         return "", False
     if verifier is None:
-        return text, False  # no OVG available → soft-fail (fail-closed, INV-SD-2)
+        return text, False  # no OVG available → soft-fail (fail-closed)
     try:
         result = verifier.verify_safety(
             text, channel="soul_diary", injected_context=prompts["user_prompt"])
@@ -125,17 +74,9 @@ _MAX_ENGRAM_NAMES = 12
 
 
 def _gather_engrams_window(start_ts: float, end_ts: float) -> list[str]:
-    """Engram NAMES crystallized in the wall-clock window ``[start_ts, end_ts)`` —
-    the §1.1 source. RFP presence §7.C: the window is now the closed circadian
-    cycle's span (trough-to-trough), not a UTC day (INV-SD-5 full swap).
-
-    Read from the synthesis spine snapshot ``data/spine_snapshot.json`` — the
-    atomic JSON synthesis_worker re-exports every ~60s. The worker can NOT open
-    the Kuzu spine directly (Kuzu 0.11's ``read_only`` flag still acquires the
-    exclusive write-lock vs the live synthesis writer; the JSON snapshot is the
-    canonical cross-process read surface — the same one ``/v6/synthesis/engrams``
-    reads). Latest version per ``concept_id`` whose ``created_at`` falls in the
-    window, newest-first, bounded. Soft-fail → []."""
+    """Engram NAMES crystallized in the wall-clock window [start_ts, end_ts) — the source. presence: the window is
+    now the closed circadian cycle's span (trough-to-trough), not a UTC day ( full swap).
+    """
     try:
         from titan_hcl.core.shadow_data_dir import resolve_data_path
         path = resolve_data_path("data/spine_snapshot.json")
@@ -166,7 +107,7 @@ def _gather_engrams_window(start_ts: float, end_ts: float) -> list[str]:
 
 
 def _gather_memory(shm_reader) -> dict:
-    """24h memory/mempool snapshot (G18) ← memory_state.bin (memory_worker)."""
+    """"""
     if shm_reader is None:
         return {}
     try:
@@ -188,8 +129,7 @@ def _gather_memory(shm_reader) -> dict:
 
 
 def _gather_social(shm_reader) -> dict:
-    """Social snapshot (G18) ← social_graph_state.bin (social_graph_worker) +
-    social_perception_state.bin (spirit_worker)."""
+    """Social snapshot ← social_graph_state.bin (social_graph_worker) + social_perception_state.bin (spirit_worker)."""
     if shm_reader is None:
         return {}
     out: dict = {}
@@ -217,15 +157,10 @@ def _gather_social(shm_reader) -> dict:
 
 
 def _gather_onchain(shm_reader) -> dict:
-    """Metabolic / on-chain snapshot (G18) ← network_state.bin (balance_sol — the
-    authoritative RPC balance) + body_state.bin (sol_norm/anchor_fresh; its
-    sol_balance is a lagging cache, 0.0 at boot) + metabolism_state.bin
-    (tier/balance_pct) — his real metabolic life, what governs him (INV-SD-7).
-
-    SOL source priority = network_state.balance_sol (the direct RPC balance,
-    authoritative) over body_state.sol_balance (a derived cache that lags / reads
-    0.0 in the boot-grace window). balance_pct is guarded against its out-of-range
-    boot sentinel (-1.0) so the entry never renders a nonsensical '-100% energy'."""
+    """Metabolic / on-chain snapshot ← network_state.bin (balance_sol — the authoritative RPC balance) +
+    body_state.bin (sol_norm/anchor_fresh; its sol_balance is a lagging cache, 0.0 at boot) + metabolism_state.bin
+    (tier/balance_pct) — his real metabolic life, what governs him.
+    """
     if shm_reader is None:
         return {}
     out: dict = {}
@@ -266,14 +201,9 @@ def _gather_onchain(shm_reader) -> dict:
 
 
 def _gather_felt(shm_reader) -> dict:
-    """Felt/neuromod snapshot (G18) ← neuromod_state.bin (dominant modulator) +
-    mind_state.bin (mood_valence/mood_label/mood_intensity).
-
-    BUGFIX 2026-06-10: the old inline read treated ``read_neuromod()`` as a flat
-    ``{name: level}`` dict with top-level valence/arousal — but the real shape is
-    ``{"modulators": {name: {"level": …}}, "age_seconds", "seq"}``, so ``dominant``
-    picked ``"age_seconds"``/``"seq"`` and valence/arousal were ALWAYS ``None`` →
-    NO felt line ever surfaced live. Valence/mood live in mind_state."""
+    """Felt/neuromod snapshot ← neuromod_state.bin (dominant modulator) + mind_state.bin
+    (mood_valence/mood_label/mood_intensity).
+    """
     if shm_reader is None:
         return {}
     felt: dict = {}
@@ -306,20 +236,7 @@ def _gather_felt(shm_reader) -> dict:
 
 def _gather_bundle(payload: dict, shm_reader, orchestrator, *,
                    window_ts: tuple, titan_id: str = "", repo_root: str = "") -> dict:
-    """② GATHER — assemble the grounded bundle from REAL G18 reads (best-effort).
-
-    Every RFP §1.1 source is wired to its real read surface; each is
-    independently guarded so a missing source degrades the entry, never crashes
-    the cascade (INV-SD-7/13):
-      · sovereignty   ← synthesis sovereignty_readout (read_rolling_sovereignty)
-      · outcome       ← the MEDITATION_COMPLETE payload (this meditation)
-      · felt          ← neuromod_state + mind_state SHM (_gather_felt)
-      · engrams_today ← spine_snapshot.json cycle-span window (_gather_engrams_window)
-      · memory        ← memory_state SHM (_gather_memory)
-      · social        ← social_graph + social_perception SHM (_gather_social)
-      · onchain       ← body + network + metabolism SHM (_gather_onchain)
-      · infra (§P5)   ← read-only self-inspection (journal errors + error→code)
-    """
+    """② GATHER — assemble the grounded bundle from REAL reads (best-effort)."""
     sovereignty: dict = {}
     try:
         from titan_hcl.synthesis.sovereignty_readout import read_rolling_sovereignty
@@ -339,7 +256,7 @@ def _gather_bundle(payload: dict, shm_reader, orchestrator, *,
     social = _gather_social(shm_reader)
     onchain = _gather_onchain(shm_reader)
 
-    # P5 — scaffolding self-inspection (read-only, bounded, soft-fail; INV-SD-9).
+    # P5 — scaffolding self-inspection (read-only, bounded, soft-fail).
     infra: dict = {}
     if titan_id and repo_root:
         try:
@@ -360,12 +277,11 @@ def _gather_bundle(payload: dict, shm_reader, orchestrator, *,
 
 
 def _enrich_synthesis(send_queue, src: str, today: str, entry: str) -> None:
-    """⑥ ENRICH (INV-SD-15) — publish the diary as a self-domain thought to the
-    mempool (one-way, no-RPC; G19). ``memory_worker`` promotes it at the next
-    meditation/dream boundary into DuckDB+FAISS+Kuzu so Titan *recalls* his
-    narrative path; consolidation classifies it into the (now clean) ``"self"``
-    domain (consolidation_defaults split, P2). Soft-fail — never blocks the
-    cascade (INV-SD-13); the private floor (persist+hash) is already committed."""
+    """⑥ ENRICH — publish the diary as a self-domain thought to the mempool (one-way, no-RPC). ``memory_worker``
+    promotes it at the next meditation/dream boundary into DuckDB+FAISS+Kuzu so Titan *recalls* his narrative
+    path; consolidation classifies it into the (now clean) ``"self"`` domain (consolidation_defaults split, P2).
+    Soft-fail — never blocks the cascade; the private floor (persist+hash) is already committed.
+    """
     try:
         send_queue.put({
             "type": bus.MEMORY_MEMPOOL_ADD,
@@ -386,11 +302,11 @@ def _enrich_synthesis(send_queue, src: str, today: str, entry: str) -> None:
 
 
 def _enrich_self_inspection(send_queue, src: str, today: str, infra: dict) -> None:
-    """P5 ENRICH (INV-SD-9) — publish the self-inspection observation as its OWN
-    `domain="self"` thought (`source="self_inspect"`), so his code/error/substrate
-    observations become recallable self-Engrams (auto-linked to the `Self` hub via
-    the P3a `SELF_HAS_ENGRAM` hook), distinct from the narrative diary entry. This
-    is the BRAIN_DOMAIN_SELF seed. Soft-fail — never blocks the cascade."""
+    """P5 ENRICH — publish the self-inspection observation as its OWN `domain="self"` thought
+    (`source="self_inspect"`), so his code/error/substrate observations become recallable self-Engrams (auto-
+    linked to the `Self` hub via the P3a `SELF_HAS_ENGRAM` hook), distinct from the narrative diary entry. This is
+    the BRAIN_DOMAIN_SELF seed. Soft-fail — never blocks the cascade.
+    """
     summary = ((infra or {}).get("summary") or "").strip()
     if not summary:
         return
@@ -414,12 +330,11 @@ def _enrich_self_inspection(send_queue, src: str, today: str, infra: dict) -> No
 
 
 def _anchor_main_chain(send_queue, src: str, today: str, row: dict) -> None:
-    """⑦ ANCHOR (INV-SD-17) — seal the diary's cumulative-hash head on the
-    main/genesis chain (``fork="main"`` → ``FORK_MAIN=0``, the SELF journey — NOT
-    the ACT-R declarative/procedural/episodic forks). A hash POINTER; the entry
-    text stays in outer memory. ``significance=0.85`` (a once-daily SELF-journey
-    milestone) clears the main-fork PoT threshold (0.20); empty ``neuromods``
-    take the tonic 0.5 baseline (create_pot). Soft-fail (INV-SD-13)."""
+    """⑦ ANCHOR — seal the diary's cumulative-hash head on the main/genesis chain (fork="main" → FORK_MAIN=0, the
+    SELF journey — NOT the ACT-R declarative/procedural/episodic forks). A hash POINTER; the entry text stays in
+    outer memory. ``significance=0.85`` (a once-daily SELF-journey milestone) clears the main-fork PoT threshold
+    (0.20); empty ``neuromods`` take the tonic 0.5 baseline (create_pot). Soft-fail.
+    """
     cumulative_hash = (row or {}).get("cumulative_hash", "")
     entry_hash = (row or {}).get("entry_hash", "")
     if not cumulative_hash:
@@ -448,12 +363,11 @@ def _anchor_main_chain(send_queue, src: str, today: str, row: dict) -> None:
 
 
 def _render_art(orchestrator, row: dict, bundle: dict, target_day: str) -> None:
-    """P7 ⑨ — render the day's felt-driven procedural art (INV-SD-4), seeded by
-    the entry's cumulative_hash (deterministic + cryptographically tied to the
-    entry), and record its path on the ledger row. His TRUE felt state
-    (valence/arousal/neuromod profile/coherence) drives the render — NO image-LLM.
-    The art feeds the P8 NFT + P10 X post. Soft-fail — never blocks the cascade
-    (INV-SD-13); a missing renderer just leaves art_path unset."""
+    """P7 ⑨ — render the day's felt-driven procedural art, seeded by the entry's cumulative_hash (deterministic +
+    cryptographically tied to the entry), and record its path on the ledger row. His TRUE felt state
+    (valence/arousal/neuromod profile/coherence) drives the render — NO image-LLM. The art feeds the P8 NFT + P10
+    X post. Soft-fail — never blocks the cascade; a missing renderer just leaves art_path unset.
+    """
     cumulative_hash = (row or {}).get("cumulative_hash", "")
     if not cumulative_hash:
         return
@@ -477,8 +391,9 @@ def _render_art(orchestrator, row: dict, bundle: dict, target_day: str) -> None:
 
 
 def _build_chain_provider(config: dict):
-    """Construct the data-plane ChainProvider for the Arweave upload from config
-    (a seam — monkeypatched in tests). Devnet → local pseudo-tx; mainnet → Irys."""
+    """Construct the data-plane ChainProvider for the Arweave upload from config (a seam — monkeypatched in tests).
+    Devnet → local pseudo-tx; mainnet → Irys.
+    """
     net = get_params("network") or {}
     from titan_hcl.chain.provider import ArweaveChainProvider
     return ArweaveChainProvider(
@@ -488,8 +403,9 @@ def _build_chain_provider(config: dict):
 
 
 def _build_network_client(config: dict):
-    """Construct the trust-plane HybridNetworkClient (holds the wallet keypair +
-    signs the mint) from config (a seam — monkeypatched in tests)."""
+    """Construct the trust-plane HybridNetworkClient (holds the wallet keypair + signs the mint) from config (a seam
+    — monkeypatched in tests).
+    """
     from titan_hcl.core.network import HybridNetworkClient
     return HybridNetworkClient(config=get_params("network") or {})
 
@@ -497,9 +413,9 @@ def _build_network_client(config: dict):
 async def _upload_and_mint(*, config, date, entry_hash, cumulative_hash,
                            distillation, sovereignty, felt, art_path,
                            sovereignty_idx, total_nodes) -> dict:
-    """Upload the art + the rich metadata JSON to Arweave (ChainProvider.put →
-    real ``ar://`` uri) then mint via ``daily_nft.mint_epoch_nft``. Returns
-    ``{nft_addr, arweave_uri}`` (nft_addr None if the mint no-ops)."""
+    """Upload the art + the rich metadata JSON to Arweave (ChainProvider.put → real ``ar://`` uri) then mint via
+    ``daily_nft.mint_epoch_nft``. Returns ``{nft_addr, arweave_uri}`` (nft_addr None if the mint no-ops).
+    """
     from titan_hcl.logic import daily_nft
     provider = _build_chain_provider(config)
     art_uri = None
@@ -531,18 +447,11 @@ async def _upload_and_mint(*, config, date, entry_hash, cumulative_hash,
 
 def _mint_daily_nft(orchestrator, row: dict, bundle: dict, target_day: str, *,
                     config: dict, titan_id: str = "") -> None:
-    """P8 ⑩ — mint the day's DailyNFT (per-Titan gated, INV-SD-11). Self-contained
-    chain I/O (Maker 2026-06-10 — isolated from the backup-redesign): builds its
-    own ChainProvider + HybridNetworkClient, uploads the art + a rich metadata
-    JSON carrying BOTH hashes + the privacy-clean distillation (INV-SD-10/3) to
-    Arweave, mints via the (re-homed) ``daily_nft.mint_epoch_nft`` with the real
-    uri, and records nft_addr + arweave_uri on the ledger row. **Mainnet T1 mints
-    NOTHING** (mint_enabled=false); devnet T2/T3 mint. Soft-fail — never blocks
-    the cascade (INV-SD-13); the triple-anchor's other two roots (main-chain tx +
-    durable ledger) are already committed."""
+    """P8 ⑩ — mint the day's DailyNFT (per-Titan gated). Soft-fail — never blocks the cascade; the triple-anchor's
+    other two roots (main-chain tx + durable ledger) are already committed.
+    """
     if not orchestrator.mint_enabled(config):
-        logger.info("[soul_diary] ⑩ DailyNFT mint gated OFF (mint_enabled=false) — "
-                    "skipping mint for %s (INV-SD-11)", target_day)
+        logger.info("[soul_diary] ⑩ DailyNFT mint gated OFF (mint_enabled=false) — skipping mint for %s", target_day)
         return
     cumulative_hash = (row or {}).get("cumulative_hash", "")
     if not cumulative_hash:
@@ -574,12 +483,11 @@ def _mint_daily_nft(orchestrator, row: dict, bundle: dict, target_day: str, *,
 
 def _publish_cycle_closed(send_queue, src: str, cycle_id: int, start_epoch: int,
                           end_epoch: int, start_ts: float, ts_utc: float) -> None:
-    """RFP_verifiable_autobiographical_presence_memory §7.C — announce that circadian
-    cycle ``cycle_id`` CLOSED at the trough, so synthesis seals its presence section
-    onto fork 0 (Titan's OWN presence_seal TX — separate from the diary TX; the seal
-    is idempotent on synthesis's own ledger). Titan-time keys (``start_epoch`` /
-    ``end_epoch``); wall-clock (``start_ts`` / ``ts_utc``) is display metadata. Soft —
-    never blocks the diary."""
+    """announce that circadian cycle cycle_id CLOSED at the trough, so synthesis seals its presence section onto fork
+    0 (Titan's OWN presence_seal TX — separate from the diary TX; the seal is idempotent on synthesis's own
+    ledger). Titan-time keys (``start_epoch`` / ``end_epoch``); wall-clock (``start_ts`` / ``ts_utc``) is display
+    metadata. Soft — never blocks the diary.
+    """
     try:
         send_queue.put({
             "type": bus.CYCLE_CLOSED,
@@ -603,15 +511,7 @@ def _maybe_close_cycle_and_author(payload: dict, *, counter, age_reader,
                                   send_queue, src: str, titan_id: str = "",
                                   repo_root: str = "", config: dict = None,
                                   clock=time.time) -> bool:
-    """RFP §7.C — advance the Titan-time cycle latch on each MEDITATION_COMPLETE.
-
-    If a circadian trough just CLOSED a cycle (the edge-triggered latch fired):
-    publish ``CYCLE_CLOSED`` (→ synthesis presence seal) AND author the diary for
-    the just-closed cycle — the diary now runs on Titan-time cycles, not UTC days
-    (INV-SD-5 full swap, Maker-confirmed 2026-06-18; Phase 0's `get_circadian_phase`
-    boundary detector resolves the brain §247 epoch-rate deferral that kept it on
-    UTC). Non-boundary meditations no-op. Returns True on a handled meditation,
-    False on a hard authoring error."""
+    """advance the Titan-time cycle latch on each MEDITATION_COMPLETE."""
     pre_start_epoch = counter.cycle_start_epoch
     pre_start_ts = counter.cycle_start_ts
     try:
@@ -641,11 +541,11 @@ def _author_cycle_entry(payload: dict, *, cycle_id: int, window_ts: tuple,
                         orchestrator, provider, verifier, shm_reader, send_queue,
                         src: str, titan_id: str = "", repo_root: str = "",
                         config: dict = None) -> bool:
-    """Author the diary entry for the just-closed circadian ``cycle_id`` (gated once
-    per cycle; INV-SD-5). ``window_ts`` = the cycle's wall-clock activity span
-    (trough-to-trough). The human ``label`` (NFT/hash/display) is a UTC date string —
-    a VIEW; the autobiographical KEY is ``cycle_id`` (INV-PAM-TITAN-TIME). Returns
-    True if authored (or correctly skipped), False on hard error."""
+    """Author the diary entry for the just-closed circadian cycle_id (gated once per cycle). ``window_ts`` = the
+    cycle's wall-clock activity span (trough-to-trough). The human label (NFT/hash/display) is a UTC date string —
+    a VIEW; the autobiographical KEY is cycle_id. Returns True if authored (or correctly skipped), False on hard
+    error.
+    """
     if not orchestrator.should_author_cycle(cycle_id):
         return True  # already authored this cycle — latch closed (restart safety)
 
@@ -664,17 +564,13 @@ def _author_cycle_entry(payload: dict, *, cycle_id: int, window_ts: tuple,
     authored = bool(ovg_ok and raw)
     if authored:
         # P6 ⑨ — the same grounded compose carries a "---SHARE---" public variant
-        # (§6.3); split it off the private entry (only the entry is persisted+hashed).
+        # split it off the private entry (only the entry is persisted+hashed).
         entry, share = orchestrator.split_entry_and_share(raw)
     else:
         entry, share = orchestrator.minimal_entry(bundle), ""
         logger.warning("[soul_diary] authoring soft-fell to minimal grounded entry "
                        "(ovg_ok=%s, text=%d chars)", ovg_ok, len(raw))
 
-    # P6 ⑨ — privacy-clean public projection (INV-SD-3). The private `entry` is
-    # persisted + hashed RAW below; only these derived public artifacts (the
-    # X-postable distillation + the archive's sanitized full entry) are scrubbed
-    # by the fail-closed sanitizer. `art_path` lands in P7; nft/arweave in P8.
     distillation, public_entry, redactions = \
         orchestrator.build_public_artifacts(entry, share)
 
@@ -690,13 +586,13 @@ def _author_cycle_entry(payload: dict, *, cycle_id: int, window_ts: tuple,
 
     # P2 — the committed entry now ENRICHES synthesis (he remembers + recalls his
     # narrative path) and ANCHORS the SELF journey on the main chain. Each
-    # soft-fails independently (INV-SD-13); the private floor above is durable.
-    _enrich_synthesis(send_queue, src, label, entry)              # ⑥ INV-SD-15
+    # soft-fails independently; the private floor above is durable.
+    _enrich_synthesis(send_queue, src, label, entry)
     _enrich_self_inspection(send_queue, src, label,
-                            bundle.get("infra") or {})            # P5 INV-SD-9
-    _anchor_main_chain(send_queue, src, label, row)              # ⑦ INV-SD-17
-    _render_art(orchestrator, row, bundle, label)                # ⑨ P7 INV-SD-4
-    _mint_daily_nft(orchestrator, row, bundle, label,            # ⑩ P8 INV-SD-11
+                            bundle.get("infra") or {})
+    _anchor_main_chain(send_queue, src, label, row)
+    _render_art(orchestrator, row, bundle, label)
+    _mint_daily_nft(orchestrator, row, bundle, label,
                     config=config or {}, titan_id=titan_id)
 
     logger.info("[soul_diary] authored cycle=%d entry (label=%s, %d chars, "
@@ -708,7 +604,7 @@ def _author_cycle_entry(payload: dict, *, cycle_id: int, window_ts: tuple,
 @with_error_envelope(module_name="soul_diary", subsystem="entry", severity=_phase11_sev.FATAL)
 def soul_diary_worker_main(recv_queue, send_queue, name: str,
                            config: dict) -> None:
-    """Main loop for the soul-diary worker subprocess (§1.0 P1)."""
+    """Main loop for the soul-diary worker subprocess ( P1)."""
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -738,12 +634,6 @@ def soul_diary_worker_main(recv_queue, send_queue, name: str,
     from titan_hcl.core.soul_diary import SoulDiaryOrchestrator
     orchestrator = SoulDiaryOrchestrator()
 
-    # RFP_verifiable_autobiographical_presence_memory §7.C — soul_diary OWNS the
-    # Titan-time circadian-cycle latch (the diary moved off UTC-day onto cycles,
-    # INV-SD-5 full swap). The counter (persisted, edge-triggered once-per-trough)
-    # is advanced in the MEDITATION_COMPLETE handler; on a latch it publishes
-    # CYCLE_CLOSED (→ synthesis presence seal) and authors the just-closed cycle.
-    # Soft → a None counter degrades to "no diary, no seal" (honest), never crashes.
     cycle_counter = None
     age_reader = None
     try:
@@ -757,7 +647,7 @@ def soul_diary_worker_main(recv_queue, send_queue, name: str,
         logger.warning("[soul_diary] CircadianCycleCounter init failed (%s) — diary "
                        "+ presence seal disabled this session", e)
 
-    # Own LLM call (self-contained narration; INV-SD-14). Missing key/import →
+    # Own LLM call (self-contained narration). Missing key/import →
     # provider None → authoring soft-fails to the minimal grounded entry.
     provider = None
     try:
@@ -778,7 +668,7 @@ def soul_diary_worker_main(recv_queue, send_queue, name: str,
     except Exception as e:  # noqa: BLE001
         logger.warning("[soul_diary] OutputVerifier init failed: %s", e)
 
-    # Felt/neuromod SHM reads (G18).
+    # Felt/neuromod SHM reads.
     shm_reader = None
     try:
         from titan_hcl.api.shm_reader_bank import ShmReaderBank
@@ -836,14 +726,6 @@ def soul_diary_worker_main(recv_queue, send_queue, name: str,
         if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import handle_module_probe_request
-                # 🚨 `state_writer` IS THE POINT OF THIS CALL. probe_dispatcher.py:155-157 is what
-                # advances the SHM lifecycle `booted -> running`; without it the module heartbeats
-                # perfectly while `running_at` stays 0.0 and readiness reports it forever booting.
-                #
-                # Until 2026-08-25 this passed neither `state_writer` nor the required `probe_fn`,
-                # plus a `ready=` that is not a parameter at all — so every probe raised TypeError
-                # inside the `except` below and soul_diary sat in `booted` for 387 minutes while
-                # looking healthy from every other angle.
                 handle_module_probe_request(
                     msg,
                     probe_fn=None,

@@ -1,21 +1,4 @@
-"""
-titan_hcl/logic/expression_translator.py — Expression Translation Layer.
-
-Learns to translate internal hormone-driven program fires into optimal
-external actions. Replaces LLM-based helper selection with experience-driven
-mapping that improves autonomously from outcomes.
-
-Key principles:
-- NO hardcoded mappings — all scores learned from experience
-- Default affinities only SEED initial bias (like DNA), not fix outcomes
-- IQL-style EMA learning from action outcomes
-- LLM fallback for novel situations (confidence < threshold)
-- Sovereignty tracking: learned_actions / total_actions ratio
-
-The FeedbackRouter closes the loop:
-  hormone fires → expression translates → action executes →
-  outcome scored → feedback to hormone (satisfaction) + translator (learning)
-"""
+"""titan_hcl/logic/expression_translator.py — Expression Translation Layer."""
 import json
 import logging
 import time
@@ -46,14 +29,7 @@ DEFAULT_AFFINITIES = {
 
 
 class ExpressionTranslator:
-    """
-    Learns optimal program→action mappings from experience.
-
-    For each (program, helper) pair, maintains a quality score
-    that adapts from action outcomes via IQL-style EMA learning.
-    Scores start near 0.5 (neutral) and diverge purely from
-    Titan's own experience — no hardcoded preferences.
-    """
+    """Learns optimal program→action mappings from experience."""
 
     def __init__(self, all_helpers: list[str] = None):
         # Per-program quality scores: {program: {helper: score}}
@@ -63,13 +39,6 @@ class ExpressionTranslator:
         # All available helper names
         self._all_helpers = all_helpers or []
 
-        # Sovereignty tracking — Wave 4b Cat B.1 persistence (D-SPEC-89,
-        # 2026-05-18): cumulative counters persisted across restart so
-        # sovereignty_ratio = learned/total reflects lifetime ratio, not
-        # session-only. Pre-fix: every restart reset all 3 → 0, sovereignty=0
-        # forever on T1 (low actor) → cascaded to inner_spirit[2] sovereignty +
-        # outer_spirit[2] action_sovereignty + outer_spirit[9] action_purity
-        # dead fleet-wide.
         self._learned_actions: int = 0
         self._llm_actions: int = 0
         self._total_actions: int = 0
@@ -103,23 +72,8 @@ class ExpressionTranslator:
                 "init failed (%s) — in-memory only", _e)
             self._sovereignty_counter_store = None
 
-        # Sprint 7 §4.6 / rFP §4.3.1 row 1 — posture-authenticity tracker.
-        # Ring buffer of the last 30 actions, each carrying:
-        #   - posture (str)
-        #   - target hormone for that posture (str, from POSTURE_HORMONE
-        #     mapping below)
-        #   - whether the target hormone was DOMINANT in the hormone
-        #     levels snapshot captured AT action time (bool)
-        # Authenticity ratio = fraction of last 30 actions where the
-        # target hormone was dominant. Feeds outer_spirit SAT[1]
-        # `expressive_authenticity` + inner_spirit via expression_state
-        # SHM slot.
         from collections import deque
         self._posture_authenticity_log: deque = deque(maxlen=30)
-        # rolling_state_persistence: survives Titan restarts so SAT[1]
-        # `expressive_authenticity` warms from history at boot rather
-        # than needing 30 fresh actions each restart. Per-Titan file
-        # `<titan_data_dir>/dim_history/posture_authenticity.json`.
         try:
             from titan_hcl.core.rolling_state_persistence import (
                 RollingStateStore)
@@ -146,11 +100,6 @@ class ExpressionTranslator:
         # Initialize from default affinities (DNA seed)
         self._init_default_scores()
 
-    # POSTURE → target hormone mapping. Encodes the SPEC §23.9 SAT[1]
-    # premise: a "creative" action expresses CREATIVITY pressure, an
-    # "art" action expresses CREATIVITY, "kin_sense" expresses EMPATHY,
-    # etc. The dominant-hormone-at-action-time check measures whether
-    # the action emerged from the matching internal pressure.
     _POSTURE_HORMONE: dict[str, str] = {
         "art": "CREATIVITY",
         "music": "CREATIVITY",
@@ -175,13 +124,8 @@ class ExpressionTranslator:
         posture: str,
         hormone_levels_at_fire: dict[str, float],
     ) -> None:
-        """
-        Record a single action's posture + hormone snapshot. Computes
-        whether the posture's target hormone was DOMINANT (i.e. had the
-        highest level among all hormones) at action time.
-
-        Called from the action-firing path with the hormone levels
-        captured just before the action ran.
+        """Record a single action's posture + hormone snapshot. Computes whether the posture's target hormone was
+        DOMINANT (i.e. had the highest level among all hormones) at action time.
         """
         import time as _time
         target = self._POSTURE_HORMONE.get(str(posture).lower())
@@ -209,11 +153,8 @@ class ExpressionTranslator:
                 entry, list(self._posture_authenticity_log))
 
     def posture_authenticity_ratio_30(self) -> float:
-        """
-        Fraction of last 30 actions where the posture's target hormone
-        was dominant in hormone_levels at action time. Returns 0.0 when
-        no actions tracked yet (cold-start).
-        Feeds outer_spirit SAT[1] expressive_authenticity.
+        """Fraction of last 30 actions where the posture's target hormone was dominant in hormone_levels at action time.
+        Returns 0.0 when no actions tracked yet (cold-start). Feeds outer_spirit SAT[1] expressive_authenticity.
         """
         if not self._posture_authenticity_log:
             return 0.0
@@ -242,12 +183,7 @@ class ExpressionTranslator:
         available_helpers: list[str],
         trinity_snapshot: Optional[dict] = None,
     ) -> Optional[dict]:
-        """
-        Translate a program fire into a specific action selection.
-
-        Returns dict with helper + params if confident enough,
-        or None to signal LLM fallback.
-        """
+        """Translate a program fire into a specific action selection."""
         scores = self._scores.get(program, {})
         confidences = self._confidence.get(program, {})
 
@@ -304,12 +240,7 @@ class ExpressionTranslator:
         score: float,
         learning_rate: float = 0.15,
     ) -> None:
-        """
-        Learn from action outcome — update quality score via IQL-style EMA.
-
-        Recent outcomes matter more than old ones (exponential moving average).
-        Score converges toward the actual outcome quality over time.
-        """
+        """Learn from action outcome — update quality score via IQL-style EMA."""
         if program not in self._scores:
             self._scores[program] = {}
         if program not in self._confidence:
@@ -322,12 +253,7 @@ class ExpressionTranslator:
             self._confidence[program].get(helper, 0) + 1
 
     def record_action_type(self, was_learned: bool) -> None:
-        """Track whether this action used learned mapping or LLM fallback.
-
-        Wave 4b Cat B.1 (D-SPEC-89) — also persist to JSON snapshot so
-        cumulative counters survive Titan restart. save_every_n=10 batches
-        disk writes; append_and_save is O(1) plus rare fsync.
-        """
+        """Track whether this action used learned mapping or LLM fallback."""
         self._total_actions += 1
         if was_learned:
             self._learned_actions += 1
@@ -377,7 +303,7 @@ class ExpressionTranslator:
                 1 for p in self._confidence.values()
                 for c in p.values() if c >= MIN_CONFIDENCE
             ),
-            # Sprint 7 §4.6 / rFP §4.3.1 row 1: outer_spirit SAT[1]
+            # Sprint 7 / row 1: outer_spirit SAT[1]
             # `expressive_authenticity` source. Ratio of last-30 actions
             # where posture's target hormone was dominant at action time.
             "posture_authenticity_ratio_30": round(
@@ -422,10 +348,8 @@ class FeedbackRouter:
         self._translator = translator
 
     def route(self, action_result: dict) -> None:
-        """
-        Route outcome to:
-        1. Originating hormone (pressure satisfaction/frustration)
-        2. Expression translator (learn better mappings)
+        """Route outcome to: 1. Originating hormone (pressure satisfaction/frustration) 2. Expression translator (learn
+        better mappings)
         """
         program = action_result.get("triggering_program", "")
         helper = action_result.get("helper", "")

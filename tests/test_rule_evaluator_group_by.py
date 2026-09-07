@@ -1,11 +1,4 @@
-"""GROUP_BY op — Phase 2 D-P2-2 (5th SC op).
-
-Covers happy paths (count/sum/avg/max/min), having filter, $var source
-(consumes a prior FORK_READ result), nested fork-spec source, ordering,
-edge cases (empty source, missing group_by field).
-
-PLAN_synthesis_engine_Phase2.md 2A.4.
-"""
+"""GROUP_BY op — D-P2-2 (5th SC op)."""
 from __future__ import annotations
 
 import sqlite3
@@ -15,8 +8,9 @@ from titan_hcl.logic.timechain_v2 import RuleEvaluator, FORK_IDS
 
 
 def _index_db_with_traces() -> sqlite3.Connection:
-    """Procedural-fork stub: 5 successful + 2 failed events_teacher traces +
-    3 successful coding_sandbox traces. Used by GROUP_BY recurrence tests."""
+    """Procedural-fork stub: 5 successful + 2 failed events_teacher traces + 3 successful coding_sandbox traces. Used
+    by GROUP_BY recurrence tests.
+    """
     conn = sqlite3.connect(":memory:")
     conn.execute(
         "CREATE TABLE block_index ("
@@ -120,16 +114,7 @@ class TestGroupByAggModes(unittest.TestCase):
             {"op": "IF", "field": "$g.length", "cmp": "EQ", "value": 2,
              "then": {"action": "ok"}},
         ]
-        # Pre-bind $traces by submitting it as a no-op FORK_READ result.
-        # Direct ctx-injection isn't supported, so we use a tiny trick:
-        # GROUP_BY accepts an inline dict source — convert to in-memory pass.
-        # Simpler path: use ctx as the source.
         rules[0]["source"] = traces  # exercises raw-list fallback
-        # The op handler resolves source as $var only if str; a list source
-        # is not directly supported by the schema. The fallback path goes
-        # through the `dict` branch, not list. We therefore evaluate
-        # piecewise: seed by writing source list as ctx-resolved $var via
-        # a custom mini fixture.
         ev = RuleEvaluator()
         # Manually invoke the private op for unit-clarity here.
         result = ev._exec_group_by(

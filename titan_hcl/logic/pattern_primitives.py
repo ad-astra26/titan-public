@@ -1,18 +1,4 @@
-"""
-Pattern Primitives Library — General-purpose spatial/geometric pattern detectors.
-
-7 pattern primitives that return 0.0-1.0 scores:
-    symmetry     — mirror symmetry (horizontal + vertical)
-    translation  — repeated pattern shifted by offset
-    alignment    — cells forming lines/columns
-    containment  — shape nesting (bounding box overlap)
-    adjacency    — how connected colored regions are
-    repetition   — same sub-pattern appears multiple times
-    shape        — recognizable geometric shapes (line, rect, L, T)
-
-Produces a PatternProfile (7D vector) — compact structural fingerprint.
-General-purpose: works on any 2D grid, not game-specific.
-"""
+"""Pattern Primitives Library — General-purpose spatial/geometric pattern detectors."""
 import logging
 import numpy as np
 
@@ -32,10 +18,7 @@ class PatternPrimitives:
     _log_interval = 100
 
     def compute_profile(self, grid: np.ndarray) -> dict:
-        """Compute full 7D pattern profile for a grid.
-
-        Returns dict: {pattern_name: score (0.0-1.0)}
-        """
+        """Compute full 7D pattern profile for a grid."""
         g = np.asarray(grid, dtype=np.float64)
         profile = {
             "symmetry": self.symmetry(g),
@@ -69,10 +52,7 @@ class PatternPrimitives:
     # ─── SYMMETRY ───────────────────────────────────────────────
 
     def symmetry(self, grid: np.ndarray) -> float:
-        """Measure mirror symmetry (average of horizontal + vertical).
-
-        Compares each cell to its mirror position. Score = fraction of matching cells.
-        """
+        """Measure mirror symmetry (average of horizontal + vertical)."""
         rows, cols = grid.shape
         if rows == 0 or cols == 0:
             return 0.0
@@ -104,11 +84,7 @@ class PatternPrimitives:
     # ─── TRANSLATION ────────────────────────────────────────────
 
     def translation(self, grid: np.ndarray) -> float:
-        """Detect repeated pattern shifted by offset.
-
-        Checks small offsets (1-4 cells in each direction).
-        Score = best cross-correlation with any shifted version.
-        """
+        """Detect repeated pattern shifted by offset."""
         rows, cols = grid.shape
         if rows < 4 or cols < 4:
             return 0.0
@@ -142,11 +118,7 @@ class PatternPrimitives:
     # ─── ALIGNMENT ──────────────────────────────────────────────
 
     def alignment(self, grid: np.ndarray) -> float:
-        """Measure how well colored cells form lines/columns.
-
-        High score = cells concentrated in few rows or columns.
-        Uses variance of per-row and per-column occupancy.
-        """
+        """Measure how well colored cells form lines/columns."""
         rows, cols = grid.shape
         if rows == 0 or cols == 0:
             return 0.0
@@ -170,11 +142,7 @@ class PatternPrimitives:
     # ─── CONTAINMENT ────────────────────────────────────────────
 
     def containment(self, grid: np.ndarray) -> float:
-        """Measure shape nesting — are smaller shapes inside larger ones?
-
-        Uses bounding box analysis on connected components.
-        Score = fraction of objects that are contained within another.
-        """
+        """Measure shape nesting — are smaller shapes inside larger ones?"""
         from titan_hcl.logic.mini_reasoning import MiniReasoningEngine
         # Use lightweight decompose
         engine = MiniReasoningEngine()
@@ -202,11 +170,7 @@ class PatternPrimitives:
     # ─── ADJACENCY ──────────────────────────────────────────────
 
     def adjacency(self, grid: np.ndarray) -> float:
-        """Measure how connected colored regions are.
-
-        High score = colored cells tend to be next to other colored cells.
-        Low score = colored cells are scattered.
-        """
+        """Measure how connected colored regions are."""
         rows, cols = grid.shape
         mask = grid != 0
         colored_count = int(np.sum(mask))
@@ -233,11 +197,7 @@ class PatternPrimitives:
     # ─── REPETITION ─────────────────────────────────────────────
 
     def repetition(self, grid: np.ndarray) -> float:
-        """Detect if same sub-pattern appears multiple times.
-
-        Checks small NxN blocks for repeated patterns.
-        Score based on how many blocks match each other.
-        """
+        """Detect if same sub-pattern appears multiple times."""
         rows, cols = grid.shape
         block_size = max(2, min(4, rows // 4, cols // 4))
         if rows < block_size * 2 or cols < block_size * 2:
@@ -263,11 +223,7 @@ class PatternPrimitives:
     # ─── SHAPE ──────────────────────────────────────────────────
 
     def shape_score(self, grid: np.ndarray) -> float:
-        """Detect recognizable geometric shapes in the grid.
-
-        Checks for: horizontal lines, vertical lines, rectangles, L-shapes.
-        Score = fraction of colored cells that belong to recognizable shapes.
-        """
+        """Detect recognizable geometric shapes in the grid."""
         rows, cols = grid.shape
         mask = grid != 0
         colored_count = int(np.sum(mask))

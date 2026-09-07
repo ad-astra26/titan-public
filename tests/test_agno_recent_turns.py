@@ -1,12 +1,4 @@
-"""RFP_agno_memory_bypass §1b (D-SPEC-159) — Titan's own recent-conversation store
-replacing agno's `add_history_to_context` (the ~30MB/turn retainer).
-
-Verifies: bounded per-session ring (last N), LRU session cap, TEXT-only context
-block (never the enriched system context — INV-AGN-2), never-raises, and that
-create_agent disables agno's native history by default (the fix) with a kill-switch.
-
-Run isolated: python -m pytest tests/test_agno_recent_turns.py -v -p no:anchorpy
-"""
+"""Titan's own recent-conversation store replacing agno's `add_history_to_context` (the ~30MB/turn retainer)."""
 from titan_hcl.modules.agno_hooks import (
     record_recent_turn, get_recent_turns_context, _recent_turns,
     _RECENT_TURNS_MAX, _RECENT_TURNS_SESSIONS, _RECENT_TURNS_TEXT_CAP)

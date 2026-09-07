@@ -1,11 +1,4 @@
-"""Phase D — decomposed axes + population-percentile reduction (RFP §7.D / G4).
-
-Pure-function coverage of the discrimination engine: compute_axes (the 4 absolute
-axes), the empirical-CDF percentile ranks, and the variance-gated population blend
-that turns the compressed [0.1,0.3] scalar into a discriminating one. The store
-integration (recompute_population_groundedness over Kuzu) is exercised by the
-consolidation suite.
-"""
+"""decomposed axes + population-percentile reduction."""
 import math
 
 import pytest
@@ -53,7 +46,7 @@ def test_percentile_ranks_empty():
     assert _percentile_ranks([]) == []
 
 
-# ── reduce: the G4 discrimination property ──
+# ── reduce: the discrimination property ──
 
 def _rows(used_vals):
     return [{"key": i, "used": u, "verified": 0.0, "felt": 0.0, "fluent": 0.0}
@@ -116,8 +109,8 @@ def test_reduce_empty():
     assert reduce_population_to_scalars([], _BlendParams()) == {}
 
 
-# ── §6.2.3 spine-partition: `verified` is procedural-only → w_verified=0 ──
-# (SPEC v0.27.0 / BUG-ENGRAM-AXIS-VERIFIED — thought-Engrams ground on 3 axes)
+# ── spine-partition: `verified` is procedural-only → w_verified=0 ──
+# (thought-Engrams ground on 3 axes)
 
 def test_blend_default_w_verified_is_zero():
     # The intent-lock: the shipped default excludes verified from the thought

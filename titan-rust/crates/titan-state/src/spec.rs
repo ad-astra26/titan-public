@@ -1,25 +1,15 @@
-//! spec — Declarative slot specifications mirroring SPEC §7.1.
-//!
-//! Each [`SlotSpec`] entry declares a shm slot's name, schema version,
-//! payload size, and creator. The kernel boot path walks `SLOT_SPECS` and
-//! creates every entry whose `creator == SlotCreator::Kernel`. Other entries
-//! are listed for documentation + arch_map cross-checking but created
-//! lazily by their Python writers.
-//!
-//! Per `feedback_phase_c_spec_enforcement.md` Rule 1: every value in this
-//! table comes from `titan-core::constants` (auto-generated from SPEC TOML)
-//! or directly from SPEC §7.1 byte-counted payload sizes.
+//! spec — Declarative slot specifications mirroring
 
 use titan_core::constants::*;
 
 /// Who creates the slot file at boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotCreator {
-    /// `titan-kernel-rs` creates this slot at boot per SPEC §10.A B3 step.
+    /// `titan-kernel-rs` creates this slot at boot per B3 step.
     Kernel,
-    /// `titan-trinity-rs` substrate creates this slot (C-S3 onward).
+    /// `titan-trinity-rs` substrate creates this slot ( onward).
     Substrate,
-    /// `titan-unified-spirit-rs` creates this slot (C-S4 onward).
+    /// `titan-unified-spirit-rs` creates this slot ( onward).
     UnifiedSpirit,
     /// Created lazily by a Python sensor refresh task in `titan_HCL`.
     PythonSensorRefresh,
@@ -32,7 +22,7 @@ pub enum SlotCreator {
 pub struct SlotSpec {
     /// Filename within `/dev/shm/titan_<id>/` (e.g. `"self_162d.bin"`).
     pub name: &'static str,
-    /// Per-slot schema version constant (per SPEC §3.1 D05).
+    /// Per-slot schema version constant.
     pub schema_version: u32,
     /// Payload size in bytes (`0` = variable; `max_payload_bytes` is the cap).
     pub payload_bytes: u32,
@@ -45,32 +35,16 @@ pub struct SlotSpec {
 }
 
 impl SlotSpec {
-    /// Total bytes for the `fastbus.bin` self-contained SPSC ring file.
-    /// Per SPEC §7.1: fastbus.bin is EXCLUDED from the §7.0 universal
-    /// triple-buffer header — it is a flat file with the titan-fastbus
-    /// crate's own ring header at offset 24 + ring slots, sized by
-    /// `FASTBUS_FILE_TOTAL_BYTES` (currently 262232 = 24 legacy prefix +
-    /// 64 ring header + 1024 × 256-byte slots).
-    ///
-    /// This helper is callable on any SlotSpec but only meaningful for
-    /// `name == "fastbus.bin"`.
+    /// Total bytes for the `fastbus.bin` self-contained SPSC ring file. Per: fastbus.bin is EXCLUDED from the
+    /// universal triple-buffer header — it is a flat file with the titan-fastbus crate's own ring header at offset 24
+    /// + ring slots, sized by `FASTBUS_FILE_TOTAL_BYTES` (currently 262232 = 24 legacy prefix + 64 ring header + 1024
+    /// × 256-byte slots).
     pub fn fastbus_total_bytes(&self) -> u64 {
-        // The 24-byte legacy prefix is preserved as unused space ahead of
-        // the fastbus ring header so titan-fastbus's existing offset math
-        // (header_offset = 24) keeps working without changes. The new
-        // §7.0 universal-header format does not apply to fastbus.bin —
-        // see SPEC §7.1 fastbus.bin row note.
         24 + self.payload_bytes as u64
     }
 }
 
-/// All Phase C shm slots per SPEC §7.1 + §9.D sensor caches.
-///
-/// **Total: 19 slots.** The kernel creates 16 of them at boot (every
-/// `SlotCreator::Kernel` row); the other 3 (neuromod_state, titanvm_registers,
-/// 5 sensor caches) are created lazily by their Python writers. The
-/// `cgn_live_weights.bin` slot lives separately in the `titan-cgn` crate's
-/// spec (per SPEC §18.2: kernel creates ONLY this one CGN slot).
+/// All shm slots per + sensor caches.
 pub const SLOT_SPECS: &[SlotSpec] = &[
     // ── Tensor slots (kernel creates; daemons + L2 read+write) ──────────
     SlotSpec {
@@ -145,11 +119,6 @@ pub const SLOT_SPECS: &[SlotSpec] = &[
         creator: SlotCreator::Kernel,
         writer: "titan-unified-spirit-rs",
     },
-    // ── Phase B metadata slots (Rust-owned, Kernel-created at boot) ───────
-    // Per rFP_phase_c_state_read_unification §B + D-SPEC-72. These three
-    // variable-msgpack slots are written by titan-unified-spirit-rs and
-    // replace Python-wrapper drift slots (resonance_state.bin etc.) per
-    // Preamble G15 single-source-of-truth + G18 SHM-canonical state.
     SlotSpec {
         name: "resonance_metadata.bin",
         schema_version: RESONANCE_METADATA_SCHEMA_VERSION as u32,
@@ -302,21 +271,10 @@ pub const SLOT_SPECS: &[SlotSpec] = &[
     },
 ];
 
-/// Number of slots that the kernel creates at boot (per SPEC §10.A B3).
-///
-/// 9 tensor slots (`self_162d` + 6 trinity + `topology_30d` + `unified_spirit_132d`)
-/// plus 3 Phase B metadata slots (`resonance_metadata`, `unified_spirit_metadata`,
-/// `filter_down_state` — Rust-owned per rFP_phase_c_state_read_unification §B)
-/// plus 7 control/state slots (`epoch_counter`, `circadian`, `pi_heartbeat`,
-/// `sphere_clocks`, `chi_state`, `identity`, `fastbus`) = 19 total.
+/// Number of slots that the kernel creates at boot (per B3).
 pub const KERNEL_CREATED_COUNT: usize = 19;
 
 /// Total slot count across all creators.
-///
-/// 19 kernel-created + 3 Python-managed (`neuromod_state`, `titanvm_registers`,
-/// `hormonal_state` — added in SPEC v0.1.4 per master plan §10 D22) plus 5
-/// sensor cache slots (Python sensor refresh tasks) = 27 total.
-/// Note that `cgn_live_weights.bin` lives in `titan-cgn` instead, per SPEC §18.2.
 pub const TOTAL_SLOT_COUNT: usize = 27;
 
 /// Iterate over slots whose creator is `Kernel` — used by `SlotRegistry::create_all`.
@@ -342,7 +300,7 @@ mod tests {
 
     #[test]
     fn self_162d_byte_layout_matches_spec_7_1() {
-        // SPEC §7.1: 162 × float32 LE = 648 payload bytes
+        // 162 × float32 LE = 648 payload bytes
         let spec = SLOT_SPECS
             .iter()
             .find(|s| s.name == "self_162d.bin")
@@ -352,14 +310,14 @@ mod tests {
 
     #[test]
     fn fastbus_size_matches_spec_9_2() {
-        // SPEC §9.2: 64B header + 1024 × 256B = 262208 bytes total payload
+        // 64B header + 1024 × 256B = 262208 bytes total payload
         let spec = SLOT_SPECS.iter().find(|s| s.name == "fastbus.bin").unwrap();
         assert_eq!(spec.payload_bytes, 262208);
     }
 
     #[test]
     fn identity_slot_is_sacred_size() {
-        // SPEC §7.1: identity.bin = 96 bytes (32 titan_id + 32 maker + 32 nonce)
+        // identity.bin = 96 bytes (32 titan_id + 32 maker + 32 nonce)
         let spec = SLOT_SPECS
             .iter()
             .find(|s| s.name == "identity.bin")
@@ -370,7 +328,7 @@ mod tests {
 
     #[test]
     fn cgn_slot_not_in_titan_state_specs() {
-        // Per SPEC §18.2 + PLAN §13.1 chunk C2-3: cgn_live_weights lives in
+        // Per + PLAN chunk C2-3: cgn_live_weights lives
         // titan-cgn, NOT here. Verifies architectural separation.
         assert!(!SLOT_SPECS.iter().any(|s| s.name.contains("cgn")));
     }
@@ -391,15 +349,6 @@ mod tests {
 
     #[test]
     fn schema_versions_started_at_v1_and_only_bump_intentionally() {
-        // Per SPEC §3.1 D05: every per-slot schema version starts at 1; bumps
-        // are intentional and tracked in the SPEC Changelog.
-        //
-        // Known bumped slots (post-v0.1.0, tracked in SPEC Changelog):
-        //   - neuromod_state.bin: v1 → v2 at SPEC v1.8.0 (D-SPEC-54, 2026-05-15)
-        //     per (6,) → (6,4) shape change per §4.Q neuromod_worker migration.
-        //
-        // Adding a slot bump here without updating SPEC Changelog =
-        // arch_map drift; gate enforces parity at constants TOML level.
         const KNOWN_BUMPED: &[(&str, u32)] = &[("neuromod_state.bin", 2)];
         for spec in SLOT_SPECS.iter() {
             let expected = KNOWN_BUMPED
@@ -409,7 +358,7 @@ mod tests {
                 .unwrap_or(1);
             assert_eq!(
                 spec.schema_version, expected,
-                "{} schema_version should be {} (check SPEC Changelog)",
+                "{} schema_version should be {} (check Changelog)",
                 spec.name, expected
             );
         }

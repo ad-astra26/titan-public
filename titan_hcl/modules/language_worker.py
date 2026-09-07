@@ -1,25 +1,4 @@
-"""
-Language Worker — Guardian-managed module for language composition, teaching,
-and vocabulary management.
-
-Owns: CompositionEngine, LanguageTeacher, WordSelector, GrammarValidator,
-      PatternLibrary, vocabulary DB, teacher scheduling, self-hearing deltas.
-
-Bus protocol:
-  SPEAK_REQUEST     (spirit → language)  — compose sentence from felt-state
-  SPEAK_RESULT      (language → spirit)  — sentence + perturbation deltas
-  TEACHER_SIGNALS   (language → cognitive_worker)  — MSL concept signals + vocab updates
-  LLM_TEACHER_REQUEST  (language → llm)  — teacher prompt for inference
-  LLM_TEACHER_RESPONSE (llm → language)  — teacher response
-  LANGUAGE_STATS_UPDATE (language → all)  — periodic stats broadcast
-  QUERY get_language_stats               — on-demand stats for inner-trinity
-
-Entry point: language_worker_main(recv_queue, send_queue, name, config)
-
-Phase 1: Skeleton — initializes engines, handles QUERY, logs other messages.
-         Spirit_worker still does all language work inline.
-Phase 2+: Full SPEAK and teacher path migration.
-"""
+"""Language Worker — Guardian-managed module for language composition, teaching, and vocabulary management."""
 import json
 import logging
 import os
@@ -36,33 +15,10 @@ from titan_hcl.errors import Severity as _phase11_sev
 logger = logging.getLogger(__name__)
 
 
-# Phase 11 §11.I.5 (Chunk 11N) — module-level readiness sentinel; gates
-# SHM-slot heartbeat() (legacy bus heartbeat fires unconditionally for
-# the boot window so guardian_HCL's stale-heartbeat detector doesn't
-# kill a slow boot).
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
 
-# ── CGN reward ceilings ─────────────────────────────────────────────────────
-# 🚨 These MUST exceed `cgn.PROGRESS_REWARD_THRESHOLD`, or a maxed-out outcome on
-# that path is indistinguishable from TOTAL FAILURE: the impasse gate asks
-# `reward > threshold` (STRICT `>`), and `verify_impasse_resolution` asks the very
-# same question when deciding whether an impasse has CLEARED.
-#
-# Before 2026-09-06 meta was `min(0.05, …)` and social was `0.02 + relevance*0.03`
-# — both capped at EXACTLY 0.05. So language fired `stuck` 53× in 3 h and could
-# never exit it: the gate saw no progress, spawned a `language_impasse_stuck`
-# hypothesis, and the verifier then asked "cleared?" with the same comparison that
-# had already been established as unclearable. Every such hypothesis was pre-doomed
-# — the same structural-impossibility shape as the HAOV reward-key bug, one layer up.
-#
-# ⚠️ Kept inside the established 0.02–0.10 family on purpose: reward magnitude feeds
-# IQL learning, so raising a ceiling past the top emitter would change WHAT THE POLICY
-# LEARNS, not merely whether an impasse can clear. Pinned both ways by
-# tests/test_language_rewards_can_clear_the_impasse_gate.py — the floor must stay
-# BELOW the gate too, or "stuck" could never fire at all and we would have traded a
-# permanent impasse for a permanently silent one.
 _CGN_REWARD_META_MAX: float = 0.08        # was min(0.05, …) — capped AT the gate
 _CGN_REWARD_SOCIAL_BASE: float = 0.02     # worst case — deliberately below the gate
 _CGN_REWARD_SOCIAL_SLOPE: float = 0.05    # was 0.03 → best case 0.05, exactly the gate
@@ -71,13 +27,9 @@ _WORKER_READY: bool = False
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 
-# ── Phase D.1 — META_LANGUAGE reward helpers ───────────────────────────
+# ── — META_LANGUAGE reward helpers ───────────────────────────
 def _count_grounded_words(db_path: str) -> int:
-    """Count words with confidence >= 0.3 (grounded threshold).
-
-    Used as a baseline/snapshot measure when registering a pending
-    META_LANGUAGE_REWARD and when computing the delta ~60s later.
-    """
+    """Count words with confidence >= 0.3 (grounded threshold)."""
     try:
         import sqlite3 as _cg_sql
         _cg_db = _cg_sql.connect(db_path, timeout=5.0)
@@ -90,31 +42,13 @@ def _count_grounded_words(db_path: str) -> int:
         return 0
 
 
-# ── Track 2 D2 (v1.2.1) — WORD_PERTURBATION_HINT cache ──────────────────────
-# Per rFP_phase_c_self_improvement_subsystem_migration §2.A.7 + SPEC §8.5
-# D-SPEC-38. outer_interface_worker emits WORD_PERTURBATION_HINT with TTL
-# ≤200ms; language_worker correlates with the corresponding SPEAK_REQUEST
-# (same request_id) and merges the perturbations into the SPEAK payload.
-#
-# Cache shape: {request_id: (received_ts: float, hint_payload: dict)}.
-# TTL enforced on lookup. Periodic cleanup in the message loop sweep drops
-# entries older than TTL × 5 (1s default) to bound memory.
-#
-# Closes deferral D2 from the Phase A+B audit (chain was broken at the
-# consumer end before this commit).
 _word_perturbation_hints: dict = {}
 _WORD_PERTURBATION_HINT_TTL_S = 0.2
 _WORD_PERTURBATION_HINT_GC_THRESHOLD_S = 1.0
 
 
 def _cache_word_perturbation_hint(payload: dict) -> None:
-    """Cache a WORD_PERTURBATION_HINT for the SPEAK_REQUEST consumer to look up.
-
-    Drop the hint if request_id is missing (defensive — outer_interface_worker
-    always sets it per A6 _handle_speak_request_pending). Concurrent-write
-    safety: this runs from the single language_worker dispatch loop, no
-    cross-thread access — dict.set is atomic under the GIL.
-    """
+    """Cache a WORD_PERTURBATION_HINT for the SPEAK_REQUEST consumer to look up."""
     import time as _time
     request_id = payload.get("request_id")
     if not isinstance(request_id, str) or not request_id:
@@ -123,11 +57,7 @@ def _cache_word_perturbation_hint(payload: dict) -> None:
 
 
 def _lookup_word_perturbation_hint(request_id: str) -> dict | None:
-    """Look up a cached hint by request_id, enforcing the ≤200ms TTL.
-
-    Returns the perturbations dict (str → float) if a fresh hint exists,
-    None otherwise. Entry is popped on successful lookup (one-shot consumption).
-    """
+    """Look up a cached hint by request_id, enforcing the ≤200ms TTL."""
     import time as _time
     if not isinstance(request_id, str) or not request_id:
         return None
@@ -143,9 +73,9 @@ def _lookup_word_perturbation_hint(request_id: str) -> dict | None:
 
 
 def _gc_word_perturbation_hints() -> None:
-    """Drop hints older than _WORD_PERTURBATION_HINT_GC_THRESHOLD_S to bound
-    memory. Called from the dispatch loop on each WORD_PERTURBATION_HINT
-    receipt + every 100 iterations (lightweight)."""
+    """Drop hints older than _WORD_PERTURBATION_HINT_GC_THRESHOLD_S to bound memory. Called from the dispatch loop on
+    each WORD_PERTURBATION_HINT receipt + every 100 iterations (lightweight).
+    """
     import time as _time
     now = _time.time()
     expired = [
@@ -159,16 +89,7 @@ def _gc_word_perturbation_hints() -> None:
 def _measure_meta_lang_reward(
     vocab_delta: int, grounded_delta: int, primitives: list
 ) -> float:
-    """Normalize vocab/grounded delta into a reward in [0, 1].
-
-    Heuristic (tuned to reward both new-word acquisition AND deepening
-    of existing-word grounding):
-      - +0.3 per new vocab word (cap at 0.6)
-      - +0.2 per newly grounded word (cap at 0.4)
-      - +0.1 base if chain contained a diversification primitive
-        (RECALL/COMPARE/DECOMPOSE/DISTILL) — encourages the META_LANGUAGE
-        loop to pull the policy out of FORMULATE monoculture.
-    """
+    """Normalize vocab/grounded delta into a reward in [0, 1]."""
     r = 0.0
     if vocab_delta > 0:
         r += min(0.6, 0.3 * vocab_delta)
@@ -182,14 +103,7 @@ def _measure_meta_lang_reward(
 
 @with_error_envelope(module_name="language", subsystem="entry", severity=_phase11_sev.FATAL)
 def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
-    """Main loop for the Language module process.
-
-    Args:
-        recv_queue: receives messages from DivineBus (bus->worker)
-        send_queue: sends messages back to DivineBus (worker->bus)
-        name: module name ("language")
-        config: dict from [language] config section + data_dir
-    """
+    """Main loop for the Language module process."""
     from queue import Empty
 
     global _WORKER_READY, _BOOT_DEADLINE
@@ -204,11 +118,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     logger.info("[LanguageWorker] Initializing language subsystem...")
     init_start = time.time()
 
-    # ── Phase 11 §11.I.5 (Chunk 11N) — SHM state-slot writer ──
-    # Constructed BEFORE the slow CompositionEngine / LanguageTeacher /
-    # PatternLibrary / vocab init so the slot publishes state="starting"
-    # immediately. The heartbeat thread below keeps last_heartbeat fresh
-    # during the cold-boot window.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -270,15 +179,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     except Exception as e:
         logger.warning("[LanguageWorker] GrammarValidator init failed: %s", e)
 
-    # ── ActionNarrator (rFP_meditation_worker_latency follow-up 2026-05-07): ──
-    # cache one instance per worker. Pre-fix: every _handle_teacher_response
-    # and _handle_speak_request call constructed a fresh ActionNarrator
-    # INSIDE per-word loops, reloading 371 word recipes from JSON each time.
-    # Live evidence T1 19:00-19:01: "[ActionNarrator] Loaded 371 word recipes"
-    # logged 6× in 11s. PID 2414807 burning 105% CPU for 81 min sustained,
-    # contributed to T1 host load avg=539 + 7.8GB swap thrashing. Now:
-    # one instance, reused across handler calls. Stats accumulate correctly
-    # (instead of being reset to zero every call).
     narrator = None
     try:
         from titan_hcl.logic.action_narrator import ActionNarrator
@@ -298,7 +198,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     data_dir = config.get("data_dir", "./data")
     db_path = os.path.join(data_dir, "inner_memory.db")
 
-    # ── Auto-migrate vocabulary schema (Phase 4) ────────────────────
+    # ── Auto-migrate vocabulary schema ────────────────────
     try:
         import sqlite3 as _mig_sql
         _mig_db = _mig_sql.connect(db_path, timeout=5.0)
@@ -317,12 +217,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     cached_vocab = load_vocabulary(db_path)
     logger.info("[LanguageWorker] Vocabulary cache: %d words loaded from DB", len(cached_vocab))
 
-    # ── META-CGN Producer #7 EdgeDetector: language.vocab_expanded ──
-    # rFP v3 § 12 row 7. Fires on observe_new_max("vocab_size", n) when
-    # vocab grows. No persistence file needed — the vocab DB IS the
-    # durable source of truth; we prime the detector's _max to current
-    # vocab size at boot so only POST-BOOT growth fires (no false
-    # emission on worker restart).
     try:
         from titan_hcl.logic.meta_cgn import EdgeDetector as _P7EdgeDet
         _vocab_edge_detector = _P7EdgeDet()
@@ -336,13 +230,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             _p7_init_err)
         _vocab_edge_detector = None
 
-    # ── META-CGN Producer #8 EdgeDetector: language.concept_grounded ──
-    # rFP v3 § 12 row 8. Fires per-word when vocabulary confidence crosses
-    # ≥ 0.5 for the first time. Primed at boot with ALL current words ≥ 0.5
-    # so only POST-BOOT groundings fire (no false emissions on restart).
-    # Monoculture-aware weights per rebalance (see SIGNAL_TO_PRIMITIVE comment):
-    # FORMULATE 0.20 (anti — T1/T3 monoculture), SYNTHESIZE 0.70 (boost),
-    # HYPOTHESIZE 0.65 (boost), RECALL 0.30 (anti — T2 RECALL monoculture).
     try:
         _concept_edge_detector = _P7EdgeDet()
         import sqlite3 as _p8_sql
@@ -365,11 +252,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             _p8_init_err)
         _concept_edge_detector = None
 
-    # ── Phase H (RFP_cgn_enhancements §H) EdgeDetector: social.concept_grounded ──
-    # Fires once per first grounding of an events-teacher-derived social concept
-    # (the `social` consumer). NOT primed at boot (social concepts aren't vocab
-    # rows) — recurrence-gating happens producer-side in events_teacher, so the
-    # first time a recurring concept arrives here it should fire.
     try:
         _social_concept_edge_detector = _P7EdgeDet()
     except Exception as _h_init_err:
@@ -381,23 +263,8 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     # ── Language stats (refreshed every 30s, broadcast for inner-trinity) ──
     language_stats = update_language_stats(db_path, cached_vocab)
 
-    # ── Teacher state — Phase 1 fix for I-010 (Language Teacher silent) ──
-    # Persisted state file survives RSS-triggered worker restarts. Without
-    # persistence, teacher_compositions_since reset to 0 on every restart and
-    # could never reach the threshold under high-restart conditions, causing
-    # 33-44h teacher silence on T1/T2 (T3 was lucky due to lower restart rate).
     teacher_state_path = os.path.join(data_dir, "teacher_state.json")
 
-    # 2026-05-17 — BUG-LANGUAGE-TEACHER-QUEUE-RESET-ON-RESTART. Queue was
-    # in-memory only; on every worker restart it reset to []. The fire gate
-    # at line ~597 requires non-empty queue → no fire → 46h teacher silence
-    # observed fleet-wide. Persist the queue alongside the existing
-    # compositions_since/last_fire_time so the time-based fallback can
-    # actually fire after restart.
-    #
-    # Cap saved queue at 50 entries (most recent) to bound disk + load time.
-    # If real queue grows beyond cap, in-memory keeps all entries — only
-    # the persisted snapshot is truncated.
     _PERSISTED_QUEUE_MAX = 50
 
     def _load_teacher_state():
@@ -413,8 +280,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     # immediately on next boot of older saved state.
                     if state.get("last_fire_time", 0.0) <= 0:
                         state["last_fire_time"] = time.time()
-                    # Migrate old format: queue field added 2026-05-17.
-                    # Old state files won't have it — default to empty list.
                     if "queue" not in state:
                         state["queue"] = []
                     return state
@@ -424,16 +289,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 "queue": []}
 
     def _starvation_refill(_db_path, _excluded, _log):
-        """Last-resort queue refill: the lowest-confidence teachable words, exclusion IGNORED.
-
-        This is the escape hatch for the state that actually occurred — queue empty, and the normal
-        consolidation refill returning nothing for 48 h because `_recently_consolidated` had
-        permanently blocklisted all 194 eligible words (it has no expiry despite its name, and the
-        candidate ordering is stable, so the neediest words are the first excluded).
-
-        Re-teaching a word is a small cost. Teaching NOTHING for two days is not, and that is the
-        outcome this replaces.
-        """
+        """Last-resort queue refill: the lowest-confidence teachable words, exclusion IGNORED."""
         try:
             import sqlite3 as _sv_sql
             _db = _sv_sql.connect(_db_path, timeout=5.0)
@@ -500,11 +356,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     teacher_interval = lang_config.get("teacher_interval_compositions", 5)
     teacher_fallback_timeout = lang_config.get("teacher_fallback_timeout_s", 1800)  # 30 min
     teacher_silence_alert_threshold = lang_config.get("teacher_silence_alert_s", 7200)  # 2h
-    # 🚨 The hard liveness ceiling. Past this the teacher teaches UNCONDITIONALLY — empty queue,
-    # exhausted exclusion set, no compositions, does not matter. Measured 2026-08-29: the teacher
-    # sat silent for 195,060 s (54.2 h) because every exit was gated on a queue that nothing could
-    # refill. 4 h is deliberately far above the 30-minute fallback: this is not a second deadline,
-    # it is the invariant that the deadline was supposed to guarantee and did not.
     teacher_starvation_ceiling = lang_config.get("teacher_starvation_ceiling_s", 14400)  # 4h
     teacher_silence_alerted = False  # rate-limited alert flag
     if teacher_compositions_since > 0 or teacher_last_fire_time > 0:
@@ -522,11 +373,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     conversation_stats = {"asked": 0, "answered": 0, "timed_out": 0, "avg_score": 0}
     recent_teacher_questions = []
 
-    # ── F-phase (rFP §16.2): Meta-Reasoning Consumer Service wire ────
-    # Session 2 wire-now-gate-later: hook the teacher-path decision
-    # site. Meta returns failure_mode="not_yet_implemented" (Session 1
-    # dry-run remains); language always falls back to existing static
-    # path. Zero behavioral change until Session 3 flips chain execution.
     _lang_meta_pending: dict = {}   # request_id → (t_sent, context_tag)
     try:
         from titan_hcl.logic.meta_service_client import (
@@ -560,12 +406,12 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             "[LanguageWorker] Meta response handler registration: %s",
             _lmh_err)
 
-    # Word grounding state (Phase 4)
+    # Word grounding state
     _grounding_last_check = 0.0
     _grounding_interval = 300.0  # Check every 5 minutes
     _grounded_words = set()  # Words already grounded (avoid re-triggering)
 
-    # Word consolidation state (Phase 5) — discovers words needing teaching
+    # Word consolidation state — discovers words needing teaching
     _consolidation_last_check = 0.0
     # WORD_ASSOCIATION discovery cadence — its own gate, deliberately not shared with consolidation.
     _word_assoc_gate = PeriodicGate(600.0)
@@ -573,39 +419,16 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     _recently_consolidated = set()  # Avoid re-queuing same words
     _cached_concept_confs = {}  # MSL concept confidences (updated via SPEAK_RESULT)
 
-    # Phase D.1 — META_LANGUAGE_REWARD pending tracking.
-    # chain_id → {vocab_baseline, grounded_baseline, ts, primitives}
-    # On each background tick, any entry older than META_LANG_MEASURE_DELAY_S
-    # gets its vocab/grounded delta measured, normalized to a reward in [0, 1],
-    # and emitted as META_LANGUAGE_REWARD. Entries older than
-    # META_LANG_PENDING_MAX_AGE_S are dropped as orphans.
     meta_lang_pending: dict = {}
     META_LANG_MEASURE_DELAY_S = 60.0
     META_LANG_PENDING_MAX_AGE_S = 300.0
-    # Phase D.1 fix: track grounding EVENTS (not vocab count).
-    # _count_grounded_words() saturates because Phase 4c re-grounds
-    # existing words without changing the count above threshold.
-    # This counter increments on every REASONING_LINKED grounding event.
     _d1_grounding_events: int = 0
 
-    # ── Concept Grounding Network (CGN) — Cognitive Kernel v2 ────────
-    # CGN Worker (Guardian module) owns training, buffer, Sigma, HAOV.
-    # ── CGN Consumer Client (A1 migration) ──────────────────────────
-    # Language worker uses CGNConsumerClient for:
-    #   - ground() forward pass (fast, 0.5ms, from /dev/shm weights)
-    # Vocabulary DB ops (load_concept, apply_grounding_action) use standalone
-    # functions from language_pipeline.py. No local ConceptGroundingNetwork.
-    # All transitions forwarded to CGN Worker via bus.
     cgn = None           # CGNConsumerClient("language") for language grounding
     cgn_social = None    # CGNConsumerClient("social") for social inference
     _cgn_local_groundings = 0
     try:
         from titan_hcl.logic.cgn_consumer_client import CGNConsumerClient
-        # Microkernel v2 §A.2 part 2 (S4): pass titan_id + config so the
-        # dual-mode resolver picks per-titan path + 24B header when the
-        # shm_cgn_format_alignment_enabled flag flips. shm_path=None tells
-        # the resolver to use canonical default (legacy global path off,
-        # per-titan on).
         cgn = CGNConsumerClient(
             "language", send_queue=send_queue, module_name=name,
             state_dir=os.path.join(data_dir, "cgn"),
@@ -628,14 +451,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     )
 
     def _cgn_forward_outcome(consumer, concept_id, reward, outcome_context=None):
-        """Forward a delayed reward to CGN Worker via bus.
-
-        Also broadcasts a CGN_CROSS_INSIGHT peer-publisher event (Upgrade III,
-        audit 2026-04-23 Q2) so emot_cgn + other peer consumers can learn
-        from this consumer's chain outcomes. Rate-gated + informative-only
-        filter inside emit_chain_outcome_insight. Covers both "language"
-        and "social" consumers (same outcome helper).
-        """
+        """Forward a delayed reward to CGN Worker via bus."""
         try:
             _send_msg(send_queue, "CGN_TRANSITION", name, "cgn", {
                 "type": "outcome",
@@ -664,8 +480,8 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 "GV" if grammar_validator else "-",
                 "ON" if cgn else "OFF")
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ──
-    # (legacy boot-signal bus emit deleted per locked D2 / no-shim policy)
+    # ── — slot transition: starting → booted ──
+    # (legacy boot-signal bus emit deleted per / no-shim policy)
     _WORKER_READY = True
     if _state_writer is not None:
         try:
@@ -675,10 +491,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 "[LanguageWorker] Phase 11 write_state(booted) failed: %s",
                 _swb_err)
 
-    # Phase C Session 4 (rFP §4.B.7) — SHM-direct language_state.bin +
-    # events_teacher_state.bin publishers. Closes the LANGUAGE_STATS_UPDATE
-    # bus-event RPC path (mirrors update_language_stats() output) + the
-    # events_teacher RPC path (reads JSON state + DB.get_stats).
     try:
         from titan_hcl.core.state_registry import resolve_titan_id
         from titan_hcl.logic.events_teacher_state_publisher import (
@@ -728,7 +540,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     stats_broadcast_interval = 30.0  # Match spirit_worker's 30s update cycle
 
     # ── Main loop ────────────────────────────────────────────────────
-    # ── Microkernel v2 Phase B.1 §6 — readiness/hibernate reporter ──
+    # ── Microkernel — readiness/hibernate reporter ──
     from titan_hcl.core.readiness_reporter import trivial_reporter
     def _b1_save_state():
         return []
@@ -738,12 +550,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     )
 
     while True:
-        # Heartbeat every iteration (throttled to 3s min in helper).
-        # MUST be at top, NOT only in Empty or per-msg-type, because broadcast
-        # messages (TITAN_SELF_STATE dst="all", etc.) that fall through the
-        # elif chain without matching any explicit msg_type would starve the
-        # Empty path AND skip every explicit per-msg heartbeat call. See
-        # media_worker.py Option A fix 2026-04-15 + worker audit.
         _send_heartbeat(send_queue, name, state_writer=_state_writer)
 
         msg = None
@@ -754,17 +560,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         except (KeyboardInterrupt, SystemExit):
             break
 
-        # === Periodic work — runs every iteration, gated to 1Hz ===
-        # Moved from inside `except Empty:` (2026-05-19) — periodic checks
-        # were silently skipped fleet-wide because `recv_queue` was constantly
-        # busy with EPOCH_TICK / SOCIAL_PERCEPTION / CGN_* / etc., so the 5s
-        # timeout rarely fired and `except Empty:` rarely ran. Teacher trigger,
-        # silence alert, bootstrap, conversation timeout, consolidation,
-        # grounding, HAOV hypothesis, teacher pending-timeout, and
-        # META_LANGUAGE_REWARD drain all lived in that branch and silently
-        # never executed under normal bus load. The 1Hz outer gate prevents
-        # over-execution; inner blocks have their own time gates (30s stats,
-        # teacher_fallback_timeout, etc.) which now actually fire.
         _now_periodic = time.time()
         if _now_periodic - last_periodic_run >= 1.0:
             last_periodic_run = _now_periodic
@@ -778,9 +573,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     _send_msg(send_queue, bus.LANGUAGE_STATS_UPDATE, name, "all", language_stats)
                 except Exception as e:
                     logger.debug("[LanguageWorker] Stats broadcast error: %s", e)
-                # Debug trace (2026-05-19) — log trigger condition vars
-                # alongside every stats broadcast. Removes locals()-based
-                # counter that didn't fire as expected. Fires every 30s.
                 _t_since = max(0.0, now - teacher_last_fire_time)
                 _t_should, _t_reason = should_teach(
                     queue_len=len(teacher_queue),
@@ -801,12 +593,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 )
                 last_stats_broadcast = now
 
-            # Teacher trigger check (Phase 3) — I-010 fix: ALSO fire on
-            # time-based fallback. The original count-based trigger is fragile
-            # because the counter resets on worker restart and SPEAK rate can
-            # be too low to reach the threshold between restarts. The fallback
-            # ensures the teacher fires AT LEAST every teacher_fallback_timeout
-            # (default 30 min) when there's a non-empty queue.
             time_since_last_teach = max(0.0, now - teacher_last_fire_time)
             should_trigger, _trigger_why = should_teach(
                 queue_len=len(teacher_queue),
@@ -841,16 +627,8 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                         "[LanguageWorker] Teacher fired (reason=%s, queue=%d, comp_since=%d)",
                         _trigger_reason, len(teacher_queue), teacher_compositions_since)
                 except Exception as e:
-                    # 2026-05-19: was DEBUG (invisible) — promoted to WARNING
-                    # so the silent-skip root cause surfaces in journalctl.
                     logger.warning("[LanguageWorker] Teacher trigger error: %s", e, exc_info=True)
 
-            # Silence alert: warn if teacher hasn't fired in 2+ hours despite
-            # having a non-empty queue (rate-limited to one alert per silence
-            # period — clears once teacher fires successfully).
-            # 🚨 On TIME ALONE — never on the queue. The previous form was
-            # `teacher_queue and since >= threshold`, which shares the disqualifying condition of
-            # the trigger it watches, so it could not fire in the one state it exists to report.
             if should_alert_teacher_silence(
                     time_since_last_teach, teacher_silence_alert_threshold,
                     teacher_silence_alerted):
@@ -905,10 +683,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                 conversation_pending["question"][:60])
                     conversation_pending = None
 
-            # Word consolidation trigger (Phase 5)
-            # Discovers words that need teaching — feeds the teacher pipeline.
-            # Targets: low-confidence words, recently acquired words, words
-            # with encounters but no teaching sessions.
             if (now - _consolidation_last_check >= _consolidation_interval
                     and teacher_pending_since == 0
                     and len(teacher_queue) < 5):
@@ -917,10 +691,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     import sqlite3 as _cons_sql
                     _cons_db = _cons_sql.connect(db_path, timeout=5.0)
                     _cons_db.row_factory = _cons_sql.Row
-                    # Find words needing consolidation:
-                    # - confidence < 0.4 (undertaught)
-                    # - at least 1 encounter (not brand new)
-                    # - not recently consolidated in this session
                     _cons_candidates = _cons_db.execute(
                         "SELECT word, confidence, times_encountered, times_produced, "
                         "learning_phase, word_type "
@@ -985,7 +755,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 except Exception as _cons_err:
                     logger.debug("[WORD_CONSOLIDATION] Error: %s", _cons_err)
 
-            # Word grounding trigger (Phase 4)
+            # Word grounding trigger
             # Check vocabulary for words crossing encounter thresholds.
             # Fires meta_feedback teaching session for the first eligible word.
             if (now - _grounding_last_check >= _grounding_interval
@@ -1118,15 +888,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 except Exception as _gnd_err:
                     logger.debug("[WORD_GROUNDING] Check error: %s", _gnd_err)
 
-            # ── Phase 5a: WORD_ASSOCIATION discovery (every 10 min) ──────
-            # Find word pairs with high co-occurrence but no typed association.
-            # Sends META_LANGUAGE_REQUEST for meta-reasoning to type them.
-            # 🚨 Its OWN gate. This block used to read `_consolidation_last_check` — a timer owned
-            # and written by the consolidation block above — and never advance it, so for 300 s of
-            # every 600 s cycle the condition was permanently true and it fired on EVERY tick of a
-            # 1 Hz loop: 9,042 requests in six hours, all on the same word pair, until the meta
-            # service rate-limited 7,244 of them. PeriodicGate makes the check itself the advance,
-            # so this cannot silently recur here or anywhere else it is used.
             if (_word_assoc_gate.due(now) and cgn and teacher_pending_since == 0):
                 try:
                     import sqlite3 as _wa_sql
@@ -1149,8 +910,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                 if (isinstance(_wa_assoc, list) and len(_wa_assoc) >= 2
                                         and _wa_assoc[1] == "CO_OCCURRENCE"):
                                     _wa_target = _wa_assoc[0]
-                                    # Legacy META_LANGUAGE_REQUEST (staying parallel
-                                    # in Session 2; Session 3 migrates away).
                                     _send_msg(send_queue, bus.META_LANGUAGE_REQUEST,
                                               name, "spirit", {
                                                   "type": "word_association",
@@ -1158,7 +917,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                                   "word_b": _wa_target,
                                                   "co_occurrence_type": "CO_OCCURRENCE",
                                               })
-                                    # F-phase (rFP §16.2): unified META_REASON_REQUEST
+                                    # F-phase: unified META_REASON_REQUEST
                                     # so the new consumer pathway accumulates traffic
                                     # while existing legacy keeps working.
                                     try:
@@ -1192,8 +951,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                         )
                                         _lang_meta_pending[_lm_req] = (
                                             time.time(), "word_assoc")
-                                        # Session 2 outcome: neutral 0.0 —
-                                        # no advice applied (dry-run).
                                         _lm_out(
                                             request_id=_lm_req,
                                             consumer_id="language",
@@ -1213,7 +970,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 except Exception as _wa_err:
                     logger.debug("[WORD_ASSOCIATION] Discovery error: %s", _wa_err)
 
-            # ── Phase 6a: HAOV language hypothesis formation ──────────
+            # ──: HAOV language hypothesis formation ──────────
             # When teacher introduces a new word, form a hypothesis about its meaning.
             # The hypothesis gets tested in subsequent persona conversations.
             if (cgn and teacher_compositions_since > 0
@@ -1247,10 +1004,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     logger.warning("[LanguageWorker] Teacher timeout (%d consecutive)",
                                    teacher_no_response_count)
 
-            # ── Phase D.1 — Drain pending META_LANGUAGE_REWARD entries ──
-            # For each pending entry older than METRIC_DELAY, measure the
-            # vocab/grounded delta, normalize to a reward in [0, 1], and
-            # emit META_LANGUAGE_REWARD. Drop entries older than MAX_AGE.
             if meta_lang_pending:
                 _mlp_to_drop = []
                 for _cid, _pending in list(meta_lang_pending.items()):
@@ -1296,7 +1049,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
 
         msg_type = msg.get("type", "")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
+        # ── — MODULE_PROBE_REQUEST handler ──
         if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -1316,14 +1069,14 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             continue
 
         # ── Control messages ─────────────────────────────────────────
-        # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────
+        # ── Microkernel — shadow swap dispatch ────
         if _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
             if _b1_reporter.should_exit():
                 break
             continue
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
+        # ── Microkernel — supervision-transfer dispatch ──
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
@@ -1331,11 +1084,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[LanguageWorker] Shutdown requested: %s",
                         msg.get("payload", {}).get("reason", ""))
-            # §P3 polish (rFP_module_hot_reload): flush teacher counters on
-            # shutdown so the sub-composition drift window is zeroed on
-            # hot-reload / kill-respawn. Core state (vocab/associations/journal)
-            # is already DB-direct immediate-commit; this covers the in-memory
-            # teacher_compositions_since / teacher_last_fire_time only.
             try:
                 _save_teacher_state(teacher_compositions_since,
                                     teacher_last_fire_time, teacher_queue)
@@ -1353,17 +1101,12 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                           cached_vocab, teacher_queue, teacher_compositions_since,
                           bootstrap_speak_attempts, conversation_stats)
 
-        # ── WORD_PERTURBATION_HINT (Track 2 D2 v1.2.1) ────────────────
-        # outer_interface_worker emits per SPEAK_REQUEST_PENDING precursor.
-        # Cache by request_id with ≤200ms TTL so the SPEAK_REQUEST handler
-        # (next branch) can merge perturbations into the language pipeline.
-        # Per rFP §2.A.7 + SPEC §8.5 D-SPEC-38.
         elif msg_type == bus.WORD_PERTURBATION_HINT:
             _cache_word_perturbation_hint(msg.get("payload", {}))
             _gc_word_perturbation_hints()
             continue
 
-        # ── SPEAK_REQUEST (Phase 2: full composition pipeline) ────────
+        # ── SPEAK_REQUEST (full composition pipeline) ────────
         elif msg_type == bus.SPEAK_REQUEST:
             _send_heartbeat(send_queue, name)
             _sr_payload = msg.get("payload", {})
@@ -1426,7 +1169,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                                      _cgn_reward,
                                                      {"type": "production",
                                                       "level": _cgn_level,
-                                                      # Fix 2 language effect-delta (RFP_cgn_causal_effect_deltas)
+                                                      # Fix 2 language effect-delta
                                                       "conf_delta": _cgn_action.confidence_delta})
                                 _cgn_grounded += 1
                         if _cgn_grounded > 0:
@@ -1495,10 +1238,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                     len(teacher_queue))
                     except Exception as _tt_err:
                         logger.debug("[TEACHER] Trigger error: %s", _tt_err)
-                # Phase 5b: LANGUAGE_LEARNING quality tracker
-                # Monitor composition quality over a rolling window. If quality
-                # degrades (repetitive patterns, low slot fill), request
-                # meta-reasoning to introspect on language production quality.
                 if teacher_queue and len(teacher_queue) >= 5:
                     _recent_templates = [q.get("template", "") for q in teacher_queue[-5:]]
                     _unique_templates = len(set(_recent_templates))
@@ -1521,7 +1260,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 _send_msg(send_queue, bus.SPEAK_RESULT, name, _sr_src, {
                     "sentence": "", "error": str(_sr_err)})
 
-        # ── LLM_TEACHER_RESPONSE (Phase 3: full teacher pipeline) ────
+        # ── LLM_TEACHER_RESPONSE (full teacher pipeline) ────
         elif msg_type == bus.LLM_TEACHER_RESPONSE:
             _send_heartbeat(send_queue, name)
             _tr_payload = msg.get("payload", {})
@@ -1566,21 +1305,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 _prev_vocab_size = len(cached_vocab)
                 cached_vocab = load_vocabulary(db_path)
                 _new_vocab_size = len(cached_vocab)
-                # ── META-CGN Producer #7: language.vocab_expanded ──
-                # Fires when vocab_size hits new maximum (monotonic assumption:
-                # vocab grows or stays; Memory Preservation directive forbids shrinking).
-                # Intensity scales with batch size: 1 word=0.1 floor, 10+=1.0 ceiling.
-                # DELIBERATE DEVIATION from rFP § 12 row 7 weights:
-                #   FORMULATE 0.20 (anti-reinforce — T1/T3 at 77% FORMULATE monoculture;
-                #     nudge AWAY from more formulation after vocab gained)
-                #   SYNTHESIZE 0.70 (boost — 2-4% current, underserved; integrates new word)
-                #   HYPOTHESIZE 0.60 (keep — exploration of new word meaning)
-                # rFP spec was FORMULATE 0.50/SYNTHESIZE 0.60/HYPOTHESIZE 0.60; empirical
-                # monoculture data justifies the rebalance. See rFP § 17 revision note.
-                # ── META-CGN Producer #8: language.concept_grounded ──
-                # Per-word edge detection: fires for each word whose confidence
-                # crosses ≥ 0.5 for the first time. Iterates new cached_vocab
-                # (top 100 by confidence + 28 explore pool per load_vocabulary).
                 if _concept_edge_detector is not None:
                     try:
                         _p8_fired = 0
@@ -1599,29 +1323,12 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                     domain=_p8_word,
                                     reason=f"word '{_p8_word}' crossed grounding threshold (conf={_p8_conf:.3f})",
                                 )
-                                # ── RFP_phase_c_actr_memory_rehoming §4.1/§4.2 Tier 2 ──
-                                # The dropped word_learned EPISODE + active_word
-                                # working-mem attend (spirit_worker L9049/9056). The
-                                # word is known here but episodic_mem + working_mem
-                                # live in cognitive_worker, so emit one targeted
-                                # WORD_LEARNED frame; cognitive_worker does BOTH on
-                                # receipt. Same EdgeDetector gate (one per first
-                                # grounding); coalesced per-word; never breaks the loop.
                                 try:
                                     from titan_hcl.bus import emit_word_learned
                                     emit_word_learned(send_queue, "language",
                                                       _p8_word, float(_p8_conf))
                                 except Exception:
                                     pass
-                                # ── Phase A (RFP_cgn_enhancements §9.1) ──────────
-                                # Same EdgeDetector gate (one per first-grounding):
-                                # ALSO fire a learning-event chain trigger so the
-                                # meta chain walks THIS concept instead of collapsing
-                                # to FORMULATE.define (§5.3). question_type =
-                                # synthesize_insight (SIGNAL_TO_PRIMITIVE dominant for
-                                # language.concept_grounded → SYNTHESIZE 0.70).
-                                # Wrapped: a meta-request failure must never break the
-                                # producer loop or the META_CGN_SIGNAL above.
                                 try:
                                     from titan_hcl.logic.meta_service_client import (
                                         send_meta_request)
@@ -1638,12 +1345,10 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                         payload_snippet=f"lang.concept_grounded:{_p8_word}",
                                     )
                                     logger.info(
-                                        "[Phase A] language.concept_grounded → "
-                                        "META_REASON_REQUEST (concept=%s)", _p8_word)
+                                        "language.concept_grounded → META_REASON_REQUEST (concept=%s)", _p8_word)
                                 except Exception as _mrq_err:
                                     logger.warning(
-                                        "[Phase A] language concept_grounded "
-                                        "meta-request failed: %s", _mrq_err)
+                                        "language concept_grounded meta-request failed: %s", _mrq_err)
                                 if _p8_sent:
                                     _p8_fired += 1
                                     logger.info(
@@ -1757,7 +1462,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 logger.error("[LanguageWorker] TEACHER_RESPONSE error: %s", _tr_err, exc_info=True)
                 teacher_pending_since = 0.0
 
-        # ── META_LANGUAGE_RESULT (Phase 4c: meta-reasoning → CGN) ────
+        # ── META_LANGUAGE_RESULT (meta-reasoning → CGN) ────
         elif msg_type == bus.META_LANGUAGE_RESULT:
             if cgn:
                 try:
@@ -1863,10 +1568,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 except Exception as _ml_err:
                     logger.debug("[META→CGN] Processing error: %s", _ml_err)
 
-            # ── Phase D.1 — Register pending META_LANGUAGE_REWARD ──────
-            # Unconditional on `cgn` so the reward loop closes even if the
-            # grounding path above was skipped. Measured on next background
-            # tick after META_LANG_MEASURE_DELAY_S (60s by default).
             try:
                 _d1_payload = msg.get("payload", {}) or {}
                 _d1_chain_id = int(_d1_payload.get("chain_id", -1))
@@ -1888,11 +1589,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 logger.debug(
                     "[META_LANGUAGE] Pending register error: %s", _d1_err)
 
-        # ── MAKER_NARRATION_REQUEST — Tier 3 narrative understanding ──
-        # Somatic channel (Tier 2) already fired. Now we:
-        #   1. Ground Maker's words somatically (CGN MAKER_RESPONSE_LINKED)
-        #   2. Queue LLM narration via teacher request
-        #   3. On LLM response, emit MAKER_NARRATION_RESULT to spirit_worker
         elif msg_type == bus.MAKER_NARRATION_REQUEST:
             try:
                 _mnr_p = msg.get("payload", {}) or {}
@@ -1972,11 +1668,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                       {"dream_phase": True})
             logger.info("[CGN] Dream consolidation forwarded to CGN Worker")
 
-        # ── CGN_CROSS_INSIGHT (Plug B, rFP §20) ────────────────────────
-        # Emotional cross-insights from emot_cgn_worker reach us via the
-        # bus's dst="all" broadcast. Forward to each local CGN client so
-        # their EMA of emotional-outcome rewards updates → surfaces in
-        # state_vec slot 18 on next ground() call.
         elif msg_type == bus.CGN_CROSS_INSIGHT:
             try:
                 if cgn is not None:
@@ -2040,7 +1731,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                     "queued from '%s' (conf=%.2f)",
                                     len(_kr_priority), _kr_topic[:40],
                                     _kr_conf)
-                    # G4: Send usage feedback to knowledge worker so it
+                    # Send usage feedback to knowledge worker so it
                     # learns which research topics are useful for language
                     _send_msg(send_queue, bus.CGN_KNOWLEDGE_USAGE,
                               name, "knowledge", {
@@ -2065,12 +1756,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             except Exception as _kr_err:
                 logger.debug("[KNOWLEDGE→LANG] Error: %s", _kr_err)
 
-        # ── QUERY_RESPONSE — CGN cross-insights from dream consolidation ──
-        # API_STUB: handler ready, awaits cross-insights flow to be wired in
-        # CGN-EXTRACT (next session). Tracked I-003.
-        # After CGN_WEIGHTS_MAJOR triggers a QUERY for cross-insights,
-        # cgn_worker replies here with high-value concepts from other consumers
-        # (reasoning, social, coding) that language hasn't grounded yet.
         elif msg_type == bus.QUERY_RESPONSE:
             try:
                 _qr_data = payload.get("result", payload)
@@ -2084,15 +1769,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                         _qr_data.get("insights", [])
                     for _di in insights:
                         _di_source = _di.get("source_consumer", "")
-                        # ── C2 (rFP_haov_efficacy_closure §3E): verified HAOV rules
-                        # from OTHER consumers prioritise vocabulary teaching. C1
-                        # (get_cross_insights) delivers these as source="haov_verified".
-                        # Impasse-type rules carry no teachable concept (effect
-                        # "resolve_*") → skip; concept-grounding verified rules
-                        # contribute their concept token, weighted by confidence.
-                        # Currently inert by data (today's verified rules are all
-                        # impasse-type) but live the moment a concept-grounding rule
-                        # crystallizes — interface-complete per the design.
                         if _di.get("source") == "haov_verified":
                             if str(_di.get("effect", "")).startswith("resolve_"):
                                 continue  # impasse rule — nothing to teach (yet)
@@ -2109,11 +1785,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                         "source_reward": float(
                                             _di.get("confidence", 0.5)),
                                     })
-                                    # RFP_cgn_loop_closure §7.D (C2, INV-LOOP-6):
-                                    # a verified rule from _di_source just drove a
-                                    # teaching action → tell cgn_worker to credit
-                                    # its used_for_action (the learning→behaviour
-                                    # close; cgn owns the tracker, G21).
                                     try:
                                         _send_msg(
                                             send_queue, bus.CGN_HAOV_RULE_APPLIED,
@@ -2148,10 +1819,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             except Exception as _qr_err:
                 logger.debug("[QUERY_RESPONSE] Error: %s", _qr_err)
 
-        # ── SOCIAL_PERCEPTION (Phase 1: CGN social grounding) ────────
-        # Events Teacher → perturbation gate → API → bus → here.
-        # Ground vocabulary words from felt_summary with SOCIAL_LINKED
-        # associations. This creates emergent social-semantic connections.
         elif msg_type == bus.SOCIAL_PERCEPTION:
             if cgn:
                 try:
@@ -2205,11 +1872,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                                })
                             _sp_grounded += 1
 
-                    # Record stage (rFP_experience_distillation_phase_c):
-                    # comprehending an external message is a language experience
-                    # (mirrors deleted spirit_worker.py:8955 source="external").
-                    # outcome = recognized fraction. Distinct coalesce sub-stream
-                    # so it isn't starved by self-composition records.
                     try:
                         _sp_total = max(1, len(_sp_words_raw))
                         _sp_recog = len(_sp_vocab_words)
@@ -2354,16 +2016,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                         _eng_scaled, _eng_user,
                                         _eng_reward.get("post_type", ""))
 
-                    # ── Phase H (RFP_cgn_enhancements §H / Inner Teacher Protocol) ──
-                    # Ground salient RECURRING social concepts (events-teacher,
-                    # producer-side salience-gated) into CGN via the `social`
-                    # consumer — translating narrative event windows into the inner
-                    # Titan's native modality (he is non-linguistic, §11.4). Three
-                    # channels: FELT (felt-weighted encounter), SEMANTIC (co-occurring
-                    # concepts grounded jointly + carried as associations), PROCEDURAL
-                    # (social.concept_grounded META-CGN signal → SIGNAL_TO_PRIMITIVE
-                    # routing). The OUTER narrative path (felt_experiences DB) is
-                    # untouched — H ADDS an inner path (feedback_never_delete_live_logic).
                     _sp_groundings = _sp_p.get("social_ground_concepts") or []
                     if cgn_social and _sp_groundings:
                         for _g in _sp_groundings[:5]:
@@ -2377,10 +2029,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                     str(a).strip().lower()
                                     for a in (_g.get("associations") or [])
                                     if str(a).strip()]
-                                # FELT + SEMANTIC — felt-weighted social encounter
-                                # for the concept AND each co-occurring concept, so
-                                # the relational web grounds jointly (meaning, for a
-                                # non-linguistic mind, IS relation).
                                 _gh_ctx = {"epoch": 0, "neuromods": {},
                                            "concept_confidences": {},
                                            "encounter_type": "social"}
@@ -2390,13 +2038,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                     _gres = cgn_social.ground(_cf, _gh_ctx)
                                     if _gres and _gres.transition:
                                         cgn_social.send_transition(_gres.transition)
-                                # RFP_soar_haov_chunking_loop §7.1 (Phase 1,
-                                # reward foundation): the old 0.02+_grel*0.04
-                                # capped social reward at [0.02,0.06] — mostly
-                                # BELOW the reward>0.05 impasse gate (cgn.py:982)
-                                # → social hovered in false-stuck. _grel is
-                                # already a real felt-relevance in [0,1]; reward
-                                # the social grounding by it directly. INV-SOAR-2.
                                 _g_reward = round(_grel, 4)
                                 _cgn_forward_outcome(
                                     "social", _gid, _g_reward,
@@ -2404,7 +2045,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                      "associations": _gassoc[:5],
                                      "contagion": _gfelt.get("contagion_type", "")})
                                 # PROCEDURAL — social.concept_grounded signal, gated
-                                # so it fires once per first grounding (§11.8).
+                                # so it fires once per first grounding.
                                 if (_social_concept_edge_detector is not None
                                         and _social_concept_edge_detector.observe_first_time(_gid)):
                                     from titan_hcl.bus import emit_meta_cgn_signal
@@ -2435,10 +2076,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     logger.warning("[CGN:Social] SOCIAL_PERCEPTION error: %s",
                                    _sp_err)
 
-        # ── CGN_SOCIAL_TRANSITION: Social IQL learning ────────────────
-        # Record social interaction as CGN transition for the social consumer.
-        # Reward = neuromod delta (felt state improvement from interaction).
-        # Dream consolidation trains V(s) + Q(s,a) → emergent social wisdom.
         elif msg_type == bus.CGN_SOCIAL_TRANSITION:
             if cgn_social:
                 try:
@@ -2448,11 +2085,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     _soc_reward = float(_soc_p.get("reward", 0.0))
                     _soc_nm_before = _soc_p.get("neuromod_before", {})
                     _soc_nm_after = _soc_p.get("neuromod_after", {})
-                    # Fix 2 social effect-delta (RFP_cgn_causal_effect_deltas; D1 pattern):
-                    # signed valence delta = positive-affect composite (DA reward +
-                    # 5HT contentment) after − before. _extract_social reads
-                    # sentiment_delta (abs>=0.05) → reply_warmer/colder. felt_distance
-                    # is magnitude-only, so a signed valence composite is required here.
                     _soc_sentiment_delta = round(
                         ((float(_soc_nm_after.get("DA", 0.5))
                           + float(_soc_nm_after.get("5HT", 0.5)))
@@ -2542,15 +2174,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     except Exception:
                         pass
 
-                    # H.1.a (2026-04-28): removed `or _qual > 0.5` OR-cheat.
-                    # `_qual` is overall vocabulary average confidence, a
-                    # system-wide stat with no relation to whether the
-                    # hypothesis is true. T1 vocab avg ~0.7 → was confirming
-                    # every hypothesis regardless. Honest delta only:
-                    # per-word confidence delta OR production-stage progression.
-                    # Impasse hypotheses (where _hyp_word="") will correctly
-                    # falsify until H.4 ships a cause-effect hypothesis
-                    # generator that produces verifiable rules.
                     _confirmed = (_conf_a > _conf_b + 0.01) or _prod_ok
                     _error = abs(_conf_a - _conf_b)
                     _send_msg(send_queue, bus.CGN_HAOV_VERIFY_RSP, name, "cgn", {
@@ -2566,10 +2189,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             except Exception as _haov_err:
                 logger.debug("[HAOV] Verification error: %s", _haov_err)
 
-        # ── META_REASON_RESPONSE (F-phase rFP §4.3) ──────────────────
-        # Consumer="language" responses are routed here (home_worker
-        # mapping in titan_params.toml). Dispatch to the handler
-        # registered via meta_service_client.register_response_handler.
         elif msg_type == bus.META_REASON_RESPONSE:
             try:
                 from titan_hcl.logic.meta_service_client import (
@@ -2580,9 +2199,9 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 logger.warning(
                     "[LangMeta] response dispatch error: %s", _lm_disp_err)
 
-        # ── EPOCH_TICK (Phase 2+: teacher scheduling) ────────────────
+        # ── EPOCH_TICK (teacher scheduling) ────────────────
         elif msg_type == bus.EPOCH_TICK:
-            # Phase 1: refresh vocab cache periodically
+            # refresh vocab cache periodically
             now = time.time()
             if now - last_stats_broadcast >= stats_broadcast_interval:
                 try:
@@ -2610,13 +2229,6 @@ def _check_teacher_trigger(
     """Fire a teacher request when enough compositions accumulated."""
     from titan_hcl.logic.language_pipeline import build_teacher_request
 
-    # ── CGN Cross-Insight Priority Queue ────────────────────────────
-    # Query other consumers (reasoning, social) for high-value concepts
-    # that language hasn't grounded yet → priority teaching candidates.
-    # CGN cross-insights now flow via P4 Concept Resonance Cascade
-    # (CGN_KNOWLEDGE_RESP → language teaching queue) and are handled
-    # in the CGN_KNOWLEDGE_RESP bus handler. No synchronous query needed.
-    # cgn_instance is a CGNConsumerClient (no get_cross_insights method).
 
     req = build_teacher_request(
         teacher, teacher_queue, cached_vocab,
@@ -2639,14 +2251,7 @@ def _handle_teacher_response(
     recent_questions: list,
     narrator=None,
 ) -> None:
-    """Handle teacher response: comprehension bridge, word acquisition, MSL signals.
-
-    Moved from spirit_worker.py LLM_TEACHER_RESPONSE handler (~416 lines).
-    Sends TEACHER_SIGNALS to cognitive_worker (Phase D D-SPEC-116; was
-    spirit_worker pre-retirement). cognitive restores the MSL concept-grounding
-    + neuromod-nudge legs; other legs are superseded (perturbation→Rust) or
-    covered elsewhere (recipes→vocab DB/narrator, conversation_eval→EXPERIENCE_RECORD).
-    """
+    """Handle teacher response: comprehension bridge, word acquisition, MSL signals."""
     import json as _json
     import numpy as np
     from titan_hcl.logic.language_pipeline import (
@@ -2966,12 +2571,6 @@ def _handle_teacher_response(
                 known_tensors = []
 
                 for raw_w in parsed["text"].split():
-                    # Was a hand-rolled chain of .replace() calls — **, __, *, `, #, …, _, then
-                    # em/en dashes and smart quotes bolted on one at a time. That is the allowlist
-                    # treadmill: it can only ever remove the artefact that already bit us, and the
-                    # next model's formatting is by definition not on the list. `normalize_word`
-                    # inverts it — a word IS letters with internal ' or -, everything else is folded
-                    # into that or rejected.
                     w = normalize_word(raw_w)
                     if w is None or len(w) < 2:
                         continue
@@ -2990,14 +2589,6 @@ def _handle_teacher_response(
                         words_recognized += 1
                         if known_ft:
                             known_tensors.append(known_ft)
-                        # Compute perturbation for this known word.
-                        # rFP_meditation_worker_latency follow-up 2026-05-07:
-                        # use the worker-cached narrator instead of constructing
-                        # a fresh one PER WORD. Pre-fix: per-word loop loaded
-                        # 371 recipes from JSON for every known word in every
-                        # teacher response → 105% CPU sustained, T1 host swap
-                        # thrashing. Fallback construction kept for the
-                        # narrator=None safety net (boot-init failure path).
                         try:
                             if narrator is None:
                                 from titan_hcl.logic.action_narrator import ActionNarrator
@@ -3139,14 +2730,6 @@ def _handle_teacher_response(
             except Exception:
                 pass
 
-            # 4b. Knowledge requests for newly acquired words
-            #      Send CGN_KNOWLEDGE_REQ for words we just learned —
-            #      the Knowledge Worker can research deeper context/meaning.
-            #      2026-04-12 fix: short single-word queries (e.g., "own", "noun")
-            #      return 0 results from SearXNG. Enrich with "meaning definition"
-            #      suffix for short words so SearXNG returns dictionary-style
-            #      results. Preserve original word in `original_word` metadata
-            #      so downstream can attribute correctly.
             if words_acquired > 0 and dynamic_recipes:
                 for _kr_recipe in dynamic_recipes[:3]:  # Max 3 requests per session
                     _kr_word = _kr_recipe.get("word", "")
@@ -3179,24 +2762,13 @@ def _handle_teacher_response(
                 neuromod_gate=payload.get("neuromod_gate", ""),
             )
 
-            # 5b. Reasoning → Language reverse feedback — RETIRED §7.D-A2.
-            # This emitted to the CGN "reasoning" consumer, which is ARC-geometric
-            # (grid ops: rotate/flip/translate/…, reward_source=arc_episode_score)
-            # and read ONLY by the ARC standalone session — NOT the live reasoning
-            # faculty. It was also type="outcome" (the two-phase pattern that never
-            # matched record_outcome → it had been dead, reasoning consumer_freq=0).
-            # Per the repurpose decision, the live reasoning faculty is represented
-            # by `meta` (meta-reasoning chains) + `reasoning_strategy` (now wired
-            # IQL-complete from the chain commits), so this cross-domain, IQL-blind,
-            # never-matching emit is removed rather than re-homed into
-            # reasoning_strategy (which would pollute its 30D chain-state space).
 
             logger.info("[TEACHER] Session complete: mode=%s", mode)
 
         except Exception as e:
             logger.warning("[TEACHER] Response processing error: %s", e)
 
-    # ── Send TEACHER_SIGNALS to cognitive_worker (Phase D D-SPEC-116) ──
+    # ── Send TEACHER_SIGNALS to cognitive_worker ──
     _send_msg(send_queue, bus.TEACHER_SIGNALS, name, "cognitive_worker", {
         "perturbation_deltas": perturbation_deltas,
         "msl_signals": msl_signals,
@@ -3219,15 +2791,7 @@ def _handle_speak_request(
     teacher_queue: list | None = None,
     narrator=None,
 ) -> None:
-    """Handle SPEAK_REQUEST: compose sentence from felt-state.
-
-    Moved from spirit_worker.py SPEAK handler (lines 3965-4316).
-
-    Performs: vocab load, DA-gated exploration, compose, grammar validate,
-    compute perturbation deltas, persist composition, update vocab after speak.
-
-    Sends SPEAK_RESULT back to spirit_worker.
-    """
+    """Handle SPEAK_REQUEST: compose sentence from felt-state."""
     from titan_hcl.logic.language_pipeline import (
         load_vocabulary, compose_sentence, compute_perturbation_deltas,
         update_vocabulary_after_speak, persist_composition,
@@ -3239,19 +2803,6 @@ def _handle_speak_request(
     visual_context = payload.get("visual_context")
     epoch_id = payload.get("epoch_id", 0)
 
-    # Track 2 (v1.2.1) — word_perturbations from outer_interface_worker's
-    # WORD_PERTURBATION_HINT (correlated by request_id with ≤200ms TTL).
-    # Per SPEC §8.5 D-SPEC-38 schema extension + D2 closure (chain wire).
-    #
-    # Lookup precedence:
-    #   1. payload["word_perturbations"] — if cognitive_worker pre-filled
-    #      (legacy / direct path; today cognitive_worker doesn't fill this).
-    #   2. _word_perturbation_hints cache by request_id — populated by the
-    #      WORD_PERTURBATION_HINT dispatch branch immediately above
-    #      _handle_speak_request in the main loop. One-shot consumption
-    #      (entry popped on lookup); ≤200ms TTL enforced.
-    #   3. Fallback empty — _handle_speak_request falls back to per-word
-    #      narrator.get_word_perturbation() (pre-v1.2.1 behavior).
     request_id = payload.get("request_id")
     word_perturbations = payload.get("word_perturbations") or {}
     if not word_perturbations and isinstance(request_id, str):
@@ -3300,7 +2851,7 @@ def _handle_speak_request(
     da_setpoint = da_info.get("setpoint", 0.5)
     max_level = lang_config.get("composition_max_level", 9)
 
-    # Phase 4: L9 reasoning-powered composition when reasoning COMMIT is available
+    # L9 reasoning-powered composition when reasoning COMMIT is available
     reasoning_result = payload.get("reasoning_result")
     result = None
     if (reasoning_result and max_level >= 9
@@ -3329,14 +2880,6 @@ def _handle_speak_request(
             visual_context=visual_context,
             concept_confidences=concept_confidences,
             max_level=max_level,
-            # Track 2 D3 (v1.2.1): pass word_perturbations from
-            # WORD_PERTURBATION_HINT correlation. compose_sentence reorders
-            # vocabulary by perturbation weight (descending) BEFORE calling
-            # composition_engine.compose — high-perturbation words appear
-            # earlier in the selector's candidate list, biasing selection
-            # toward outer_interface_worker's narrator-recommended words.
-            # When word_perturbations is empty/None, this is a no-op (full
-            # backward-compatible behavior).
             word_perturbations=word_perturbations,
         )
 
@@ -3352,10 +2895,6 @@ def _handle_speak_request(
     logger.info('[LanguageWorker] SPEAK: "%s" (L%d, conf=%.2f)',
                 sentence, level, confidence)
 
-    # 4. Compute self-hearing perturbation deltas (NOT applied — spirit does that).
-    # rFP_meditation_worker_latency follow-up 2026-05-07: use the
-    # worker-cached narrator from `language_worker_main`. Fallback
-    # construction kept for the narrator=None safety net.
     perturbation_deltas = []
     try:
         if narrator is None:
@@ -3379,7 +2918,7 @@ def _handle_speak_request(
 
     # 6. Update vocabulary after speak (advance to producible + confidence boost).
     # Pass neuromods + emotion so producible-transition rows record felt-state
-    # at the grounding moment (rFP_x_voice_enrichment §4.5, GROUNDED_TODAY Pool A).
+    # at the grounding moment (GROUNDED_TODAY Pool A).
     vocab_updated, words_reinforced = update_vocabulary_after_speak(
         db_path, None, sentence,
         neuromods=neuromods, emotion=payload.get("emotion", ""),
@@ -3391,7 +2930,7 @@ def _handle_speak_request(
     # 8. Creative journal entry
     _persist_creative_journal(db_path, result, epoch_id)
 
-    # 9. Accumulate to teacher queue (Phase 3: language_worker owns teacher)
+    # 9. Accumulate to teacher queue (language_worker owns teacher)
     if teacher_queue is not None and len(teacher_queue) < 10:
         teacher_queue.append({
             "sentence": sentence,
@@ -3422,11 +2961,6 @@ def _handle_speak_request(
         _speak_result["social_contagion"] = _social_ctx
     _send_msg(send_queue, bus.SPEAK_RESULT, name, dst, _speak_result)
 
-    # Record stage of the ExperienceOrchestrator distillation loop
-    # (rFP_experience_distillation_phase_c) — self-composition is a language
-    # experience (mirrors deleted spirit_worker.py:10920 direct_composition
-    # record). Emit EXPERIENCE_RECORD; cognitive_worker enriches + persists.
-    # Targeted/non-blocking/event-gated per bus-hygiene §3.1.
     try:
         bus.emit_experience_record(
             send_queue, name,
@@ -3554,12 +3088,6 @@ def _handle_query(msg, send_queue, name, language_stats, lang_config,
     src = msg.get("src", "")
 
     try:
-        # Phase C Session 5 (rFP §4.D.4): get_language_stats handler
-        # RETIRED — language consumers read SHM-direct via
-        # language_state.bin (Session 4 §4.B.7 publisher). The
-        # publisher's _state_fetcher calls update_language_stats(...)
-        # at 1Hz, mirroring this handler's payload. get_status
-        # remains as a pre-existing path (allowlisted as orphan).
         if action == "get_status":
             _send_response(send_queue, name, src, {
                 "ready": True,
@@ -3602,17 +3130,12 @@ def _send_response(send_queue, src: str, dst: str,
     _send_msg(send_queue, bus.RESPONSE, src, dst, payload, rid)
 
 
-# Heartbeat throttle (Phase E Fix 2): 3s min interval per process.
 _last_hb_ts: float = 0.0
 
 
 def _send_heartbeat(send_queue, name: str,
                     state_writer: object | None = None) -> None:
-    """Send heartbeat to Guardian with RSS info (throttled to ≤1 per 3s).
-
-    Phase 11 §11.I.5: also publishes state_writer.heartbeat() on the SHM
-    slot once _WORKER_READY is True. SHM writes are best-effort.
-    """
+    """Send heartbeat to Guardian with RSS info (throttled to ≤1 per 3s)."""
     global _last_hb_ts
     now = time.time()
     if now - _last_hb_ts < 3.0:

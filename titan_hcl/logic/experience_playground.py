@@ -1,28 +1,4 @@
-"""
-titan_hcl/logic/experience_playground.py — Experience Playground Framework.
-
-A modular framework for plugging in learning experiences that Titan processes
-through his 130D Trinity bodies. Each experience follows the universal pattern:
-
-    Stimulus → Feel → Record → Learn → Feedback
-
-Experiences are plugins (ExperiencePlugin subclasses) that define:
-  - How to generate stimuli (words, music, puzzles, conversations)
-  - How stimuli perturb the Trinity tensors (130D felt-resonance)
-  - How to evaluate Titan's response (LLM teacher feedback)
-
-Existing experiences (music, persona, ARC) can be migrated as plugins.
-New experiences (language, sacred geometry) plug in naturally.
-
-The Playground runner (ExperiencePlayground) orchestrates sessions:
-  1. Generate stimulus from plugin
-  2. Apply 130D perturbation to Trinity via bus
-  3. Wait for hormonal response + nervous system reaction
-  4. Collect Titan's expression/action
-  5. Teacher evaluates response
-  6. Record full experience chain in inner memory
-  7. Repeat with progressive difficulty
-"""
+"""titan_hcl/logic/experience_playground.py — Experience Playground Framework."""
 import asyncio
 import json
 import logging
@@ -36,13 +12,7 @@ logger = logging.getLogger(__name__)
 # ── Experience Plugin Base Class ──────────────────────────────────────
 
 class ExperiencePlugin:
-    """Base class for all learning experiences.
-
-    Subclasses implement:
-      - generate_stimulus(): what to present to Titan
-      - compute_perturbation(): how it maps to 130D Trinity felt-tensor
-      - evaluate_response(): how LLM teacher scores Titan's response
-    """
+    """Base class for all learning experiences."""
 
     name: str = "base"
     description: str = ""
@@ -59,47 +29,16 @@ class ExperiencePlugin:
         self._session_history: list = []
 
     async def generate_stimulus(self) -> dict:
-        """Generate next stimulus for this experience type.
-
-        Returns:
-            {
-                "content": str,         # The stimulus content (word, image, puzzle, etc.)
-                "type": str,            # Stimulus type (word, music, pattern, conversation)
-                "level": int,           # Current difficulty level
-                "expected": dict|None,  # Expected response (for evaluation)
-                "metadata": dict,       # Plugin-specific metadata
-            }
-        """
+        """Generate next stimulus for this experience type."""
         raise NotImplementedError
 
     def compute_perturbation(self, stimulus: dict) -> dict:
-        """Map stimulus to 130D Trinity tensor perturbation.
-
-        Returns:
-            {
-                "inner_body": [5 floats],      # Physical sensation
-                "inner_mind": [15 floats],     # Cognitive/feeling/willing response
-                "inner_spirit": [45 floats],   # Deep consciousness resonance
-                "outer_body": [5 floats],      # Physical world engagement
-                "outer_mind": [15 floats],     # Practical response
-                "outer_spirit": [45 floats],   # Material observer response
-                "hormone_stimuli": dict,       # {program: activation_delta}
-            }
-        """
+        """Map stimulus to 130D Trinity tensor perturbation."""
         raise NotImplementedError
 
     async def evaluate_response(self, stimulus: dict,
                                 response: dict) -> dict:
-        """LLM teacher evaluates Titan's response.
-
-        Returns:
-            {
-                "score": float,        # 0.0 - 1.0
-                "feedback": str,       # Teacher's feedback
-                "correction": dict|None,  # Correct answer if wrong
-                "reinforcement": dict|None,  # What to strengthen if right
-            }
-        """
+        """LLM teacher evaluates Titan's response."""
         raise NotImplementedError
 
     def should_advance_level(self) -> bool:
@@ -130,16 +69,7 @@ class ExperiencePlugin:
 # ── Experience Playground Runner ──────────────────────────────────────
 
 class ExperiencePlayground:
-    """Runs learning experiences through Titan's 130D Trinity bodies.
-
-    Orchestrates the universal experience pattern:
-    Stimulus → Feel → Record → Learn → Feedback
-
-    Usage:
-        playground = ExperiencePlayground(bus, inner_memory, hormonal_system, llm_fn)
-        playground.register(LanguageLearningExperience(...))
-        result = await playground.run_session("language", num_stimuli=10)
-    """
+    """Runs learning experiences through Titan's 130D Trinity bodies."""
 
     def __init__(self, bus=None, inner_memory=None,
                  hormonal_system=None, llm_fn: Optional[Callable] = None):
@@ -170,17 +100,7 @@ class ExperiencePlayground:
     async def run_session(self, experience_name: str,
                           num_stimuli: int = 10,
                           pause_between: float = 5.0) -> dict:
-        """
-        Run a learning session with the given experience.
-
-        Args:
-            experience_name: Registered plugin name
-            num_stimuli: How many stimuli to present
-            pause_between: Seconds between stimuli (for hormonal response)
-
-        Returns:
-            Session result with accuracy, level, and per-stimulus details
-        """
+        """Run a learning session with the given experience."""
         plugin = self._plugins.get(experience_name)
         if not plugin:
             return {"error": f"Unknown experience: {experience_name}",
@@ -345,11 +265,7 @@ class ExperiencePlayground:
         }
 
     def _collect_response(self, experience_name: str) -> dict:
-        """Collect Titan's response to the latest stimulus.
-
-        Reads from recent inner memory, hormonal state, and nervous system
-        to understand how Titan reacted to the perturbation.
-        """
+        """Collect Titan's response to the latest stimulus."""
         response = {
             "hormonal_state": {},
             "fired_programs": [],

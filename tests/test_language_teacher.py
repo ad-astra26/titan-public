@@ -1,23 +1,9 @@
-"""
-Tests for LanguageTeacher and SentencePatternExtractor.extract_sentence_pattern()
-
-Run: python -m pytest tests/test_language_teacher.py -v -p no:anchorpy
-"""
+"""Tests for LanguageTeacher and SentencePatternExtractor.extract_sentence_pattern()"""
 
 from collections import Counter
 
 import pytest
 
-# select_mode() uses random.choices(weights=...) by design (anti-starvation +
-# cooldown). Tests that probe neurochemistry→preferred-mode bias therefore run
-# the call N=SELECT_MODE_TRIALS times and assert the *expected* mode is the
-# most-frequent one. Each trial creates a fresh teacher state via the fixture
-# (function-scoped), so cooldown/staleness do not cross trials. Threshold
-# rationale: with the +0.30 weight bonus on a target mode vs +0.15 baseline on
-# 5-6 competitors, the target wins ~28-40% of the time individually — over 200
-# trials, that converges to "most common" with high confidence. Bumped to
-# 400 (from 200) on 2026-05-19 after empirical 3% flake rate observed across
-# 30-run loops — doubling N halves the stdev and pushes edge cases past 4σ.
 SELECT_MODE_TRIALS = 400
 
 
@@ -80,24 +66,13 @@ class TestLanguageTeacher:
         assert mode in ALL_MODES
 
     def test_select_mode_high_da_creative(self, teacher_factory, sample_vocab):
-        """High dopamine → creative reinforcement (statistical: most-frequent over N trials).
-
-        Empty queue so queue-analysis bonuses (rare-words→context etc.) do not
-        compete with the neuromod signal under test.
-        """
+        """High dopamine → creative reinforcement (statistical: most-frequent over N trials)."""
         mode = _most_common_mode(teacher_factory, [], sample_vocab,
                                  {"DA": 0.8, "NE": 0.3, "5-HT": 0.5, "GABA": 0.1})
         assert mode == "creative"
 
     def test_select_mode_high_ne_modeling(self, teacher_factory, sample_vocab):
-        """High norepinephrine → modeling (statistical: most-frequent over N trials).
-
-        Uses a high-repetition queue with no rare words so queue-analysis
-        does NOT add the rare-words→context bonus (would dominate the
-        intentionally-reduced NE→modeling weight per line 210 comment).
-        Pattern repetition (most_common_count >= 60%) explicitly adds to
-        modeling, compounding the NE bonus.
-        """
+        """High norepinephrine → modeling (statistical: most-frequent over N trials)."""
         repeated_queue = [
             {"sentence": "I feel curious", "confidence": 0.7, "level": 3,
              "words_used": ["curious"], "template": "L3", "epoch": 100},
@@ -111,24 +86,13 @@ class TestLanguageTeacher:
         assert mode == "modeling"
 
     def test_select_mode_low_sht_meaning(self, teacher_factory, sample_vocab):
-        """Low serotonin → meaning enrichment (statistical: most-frequent over N trials).
-
-        Empty queue so queue-analysis bonuses (rare-words→context etc.) do not
-        compete with the neuromod signal under test.
-        """
+        """Low serotonin → meaning enrichment (statistical: most-frequent over N trials)."""
         mode = _most_common_mode(teacher_factory, [], sample_vocab,
                                  {"DA": 0.3, "NE": 0.3, "5-HT": 0.1, "GABA": 0.1})
         assert mode == "meaning"
 
     def test_select_mode_low_confidence_grammar(self, teacher_factory, sample_vocab):
-        """Low avg confidence → grammar correction (statistical: most-frequent over N trials).
-
-        Uses a queue with low confidence but with each composition using
-        distinct frequent words AND distinct templates — so rare-words bonus
-        and pattern-repetition bonus do not compete with the grammar signal
-        under test. Each word used ≥2 times so word_counts ≤ 1 condition
-        (rare_words) yields < 2 → no context bonus.
-        """
+        """Low avg confidence → grammar correction (statistical: most-frequent over N trials)."""
         low_conf_queue = [
             {"sentence": "I want explore curious", "confidence": 0.2,
              "words_used": ["explore", "curious"], "template": "L4", "level": 4, "epoch": 1},
@@ -192,15 +156,7 @@ class TestLanguageTeacher:
         assert result["is_valid"] is False
 
     def test_compute_interval_scaling(self, teacher):
-        """Interval increases as confidence grows.
-
-        Thresholds lowered in commit `9b0d3a93` (CGN Phase 4b + Language Worker
-        Phase 4+5) to teach early-stage Titans more aggressively — matches
-        rFP_teachers_update.md Phase T3 design intent + memory rule
-        "early-stage Titans need MORE teacher cycles, not fewer".
-        """
-        # Catch-up cadence (2026-05-30): halved for behind Titans (~4/hr) — see
-        # compute_interval. Auto-fades as confidence rises; mature tier unchanged.
+        """Interval increases as confidence grows."""
         assert teacher.compute_interval(0.2) == 2   # <0.4 → intensive
         assert teacher.compute_interval(0.5) == 2   # <0.6 (catch-up: was 3)
         assert teacher.compute_interval(0.7) == 3   # <0.8 (catch-up: was 5)
@@ -208,13 +164,7 @@ class TestLanguageTeacher:
         assert teacher.compute_interval(0.98) == 50  # ≥0.95 graduate-level (unchanged)
 
     def test_select_mode_rich_format_setpoint_relative(self, teacher_factory, sample_vocab):
-        """Rich format uses setpoint-relative deviation (statistical: most-frequent over N trials).
-
-        Intent: verify DA setpoint-deviation (33%) outranks NE setpoint-deviation (19%)
-        purely from neuromod weights. Uses empty queue so queue-analysis bonuses
-        (rare-words→context, pattern-repetition→modeling, L9→reasoning) do not
-        compete with the neuromod signal under test.
-        """
+        """Rich format uses setpoint-relative deviation (statistical: most-frequent over N trials)."""
         # NE=0.83 looks high (absolute > 0.6), but setpoint=0.70 means only +19% deviation
         # DA=0.60 with setpoint=0.45 means +33% deviation — DA should win
         mode = _most_common_mode(teacher_factory, [], sample_vocab, {
@@ -260,14 +210,7 @@ class TestLanguageTeacher:
         assert teacher._neuromod_deviation({}, "DA") == 0.0
 
     def test_empty_queue(self, teacher, sample_vocab):
-        """Empty queue + no neuromod signal → uniform-weighted random across active modes.
-
-        With empty queue, queue-analysis adds no weight; with DA=0.5 → deviation=0,
-        no neuromod weight added. Result: all active modes at baseline 0.15
-        (syntax_advancement gated by vocab<200; conversation gated by vocab<15;
-        embodied_reasoning gated by no cross_priority_words). Returned mode must
-        be a valid active mode.
-        """
+        """Empty queue + no neuromod signal → uniform-weighted random across active modes."""
         from titan_hcl.logic.language_teacher import ALL_MODES
         mode = teacher.select_mode([], sample_vocab, {"DA": 0.5})
         assert mode in ALL_MODES

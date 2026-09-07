@@ -1,24 +1,4 @@
 //! orchestration — body_cycle_loop tokio task driving SELF assembly.
-//!
-//! Per SPEC §10.G ground_up tick ordering step 7: unified-spirit assembles
-//! 162D + writes self_162d + unified_spirit_132d + publishes
-//! `UNIFIED_SPIRIT_SELF_ASSEMBLED` per body cycle.
-//!
-//! C-S4 chunk decomposition:
-//! - **C4-2 (this commit)**: body_cycle_loop SKELETON — ticks at
-//!   `BODY_CYCLE_INTERVAL_MS` (default 1150), reads slots, assembles,
-//!   writes via SeqLock, content-hash-gates duplicate writes. NO bus
-//!   publish yet (bus_client lands in C4-2b1 alongside SPHERE_PULSE
-//!   subscriber). NO ResonanceDetector wiring (C4-2b1). NO V5 publish
-//!   (C4-3c). NO daemon supervision (C4-4). NO substrate handshake
-//!   (C4-5).
-//! - **C4-2b1** wires bus_client + SPHERE_PULSE → ResonanceDetector.
-//! - **C4-2b2** wires UnifiedSpirit.advance() callback on all-3-resonant.
-//! - **C4-3c** wires V5 publish on each tick.
-//! - **C4-7 / C4-6** verify cadence + parity in e2e test.
-//!
-//! Cadence comes from `titan-core::constants::BODY_CYCLE_INTERVAL_MS`
-//! (SPEC v0.1.3 TOML, default 1150ms = Schumann/9 body publish rate).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -44,38 +24,36 @@ pub enum CycleOutcome {
         /// Wall clock nanoseconds at write completion.
         wall_ns: u64,
     },
-    /// SELF unchanged — content hash matched previous tick. Skipped both
-    /// SeqLock writes (per content-hash gate, mirror of Python
-    /// `kernel.py:_writer_loop` `if h != last_hash` pattern).
+    /// SELF unchanged — content hash matched previous tick. Skipped both SeqLock writes (per content-hash gate,
+    /// mirror of Python `kernel.py:_writer_loop` `if h != last_hash` pattern).
     Unchanged {
         /// Reused 16-byte hash from previous tick.
         hash: [u8; 16],
     },
-    /// Cycle skipped due to a transient error. The orchestration loop
-    /// continues (does NOT crash); error is logged at WARN.
+    /// Cycle skipped due to a transient error. The orchestration loop continues (does NOT crash); error is logged at
+    /// WARN.
     Skipped {
         /// Reason category for telemetry.
         reason: SkipReason,
     },
 }
 
-/// Why a body cycle skipped a write attempt. Distinguished from a fatal
-/// error to keep the orchestration loop alive across transient hiccups.
+/// Why a body cycle skipped a write attempt. Distinguished from a fatal error to keep the orchestration loop
+/// alive across transient hiccups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipReason {
-    /// One or more daemon slots returned a transient read error
-    /// (e.g. SeqLock retry budget exhausted under heavy contention).
-    /// Self-healing on next tick.
+    /// One or more daemon slots returned a transient read error (e.g. SeqLock retry budget exhausted under heavy
+    /// contention). Self-healing on next tick.
     SlotReadTransient,
     /// Daemon emitted NaN — refused to publish corrupted SELF tensor.
     NanInput,
-    /// Slot file missing (rare — kernel didn't create it; should not
-    /// reach steady state). Boot integrity check should have caught this.
+    /// Slot file missing (rare — kernel didn't create it; should not reach steady state). Boot integrity check should
+    /// have caught this.
     SlotMissing,
 }
 
-/// Run one body cycle. Pure function over `SlotHandles` (mutable for
-/// writes) + content-hash-gate state. Returns outcome for telemetry.
+/// Run one body cycle. Pure function over `SlotHandles` (mutable for writes) + content-hash-gate state. Returns
+/// outcome for telemetry.
 pub fn run_body_cycle(handles: &mut SlotHandles, last_hash: &mut Option<[u8; 16]>) -> CycleOutcome {
     // Read 6 trinity daemon slots
     let trinity = match handles.read_trinity() {
@@ -106,10 +84,6 @@ pub fn run_body_cycle(handles: &mut SlotHandles, last_hash: &mut Option<[u8; 16]
             };
         }
     };
-    // Fall back to zeros if Journey 2D not yet populated by substrate
-    // (sphere_clocks not yet ticking). Don't skip the whole cycle —
-    // SELF tensor still has 130D felt + 30D topology signal, journey
-    // just defaults to zero for this tick.
     let journey = handles.read_journey().unwrap_or([0.0_f32; JOURNEY_DIMS]);
 
     // Compute 162D + 132D
@@ -169,12 +143,6 @@ pub fn run_body_cycle(handles: &mut SlotHandles, last_hash: &mut Option<[u8; 16]
 }
 
 /// Orchestration entry point — spawns the body_cycle_loop tokio task.
-///
-/// `cadence_ms` defaults to `BODY_CYCLE_INTERVAL_MS` from SPEC; CLI
-/// `--self-assembly-cadence-ms` overrides for tests.
-///
-/// Returns a `JoinHandle` and a shutdown sender. Caller drops the sender
-/// (or sends `()` explicitly) to stop the loop gracefully.
 pub fn spawn_body_cycle_loop(
     shm_dir: PathBuf,
     cadence_ms: u64,
@@ -225,8 +193,7 @@ pub fn spawn_body_cycle_loop(
     Ok((task, shutdown_tx))
 }
 
-/// Default cadence used by the orchestration loop unless overridden by
-/// CLI. Sourced from SPEC v0.1.3 TOML constant.
+/// Default cadence used by the orchestration loop unless overridden by CLI. Sourced from TOML constant.
 pub const fn default_cadence_ms() -> u64 {
     BODY_CYCLE_INTERVAL_MS
 }
@@ -334,7 +301,7 @@ mod tests {
 
     #[test]
     fn default_cadence_matches_spec_constant() {
-        // C4-2 orchestration 9: default cadence = SPEC v0.1.3 BODY_CYCLE_INTERVAL_MS
+        // C4-2 orchestration 9: default cadence = BODY_CYCLE_INTERVAL_MS
         assert_eq!(default_cadence_ms(), BODY_CYCLE_INTERVAL_MS);
         assert_eq!(default_cadence_ms(), 1150);
     }
@@ -376,21 +343,6 @@ mod tests {
 
     #[test]
     fn run_body_cycle_handles_missing_journey_with_zero_fallback() {
-        // C4-2 orchestration 12: sphere_clocks empty (journey unreadable
-        // OR returns garbage) — cycle still proceeds with [0.0, 0.0]
-        // Journey 2D fallback (don't bring down SELF assembly because
-        // substrate clocks aren't ticking yet).
-        //
-        // Setup: sphere_clocks slot exists but payload too short for
-        // journey extraction (< 28 bytes). The fallback should kick in.
-        // BUT — Slot::write() rejects payloads exceeding capacity, and
-        // create_all_slots reserves 168 bytes, so we'd write a short
-        // payload that read returns. Slot::read() returns the 168-byte
-        // mmap region regardless.
-        //
-        // Easier path: Slot::create initializes payload to all-zeros, so
-        // first 28 bytes are also zeros → journey = [0.0, 0.0]. Test that
-        // pre-written zero bytes work.
         let dir = tempdir().unwrap();
         create_all_slots(dir.path());
         let mut handles = SlotHandles::open_all(dir.path()).unwrap();

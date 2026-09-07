@@ -11,10 +11,10 @@ self-improving experience.
 
 > ⚙ **Status: actively shipping.** The substrate (Outer Memory) Phase 0
 > (timechain efficiency audit + content-addressed storage + facade) is
-> shipped. **Phase 2 — standing contracts + smart-contract op set + arch
-> §7 closure — shipped 2026-05-25.** Further phases (skill compilation,
-> proof middleware, full Synthesis Engine arc) are in active development.
-> This page describes the architecture and where it is in flight.
+> shipped. **Phase 2 — standing contracts + smart-contract op set — shipped
+> 2026-05-25.** Further phases (skill compilation, proof middleware, full
+> Synthesis Engine arc) are in active development. This page describes the
+> architecture and where it is in flight.
 
 ---
 
@@ -209,8 +209,8 @@ This page describes architecture, not all-shipped reality. Honest status:
 
 - **Phase 0** (timechain efficiency, content-addressed storage, single
   canonical write path, facade) — **SHIPPED.**
-- **Phase 2** (SC op set: SEARCH / FORK_READ / DIFF / CROSS_REF +
-  standing contracts + arch §7 closure) — **SHIPPED 2026-05-25.**
+- **Phase 2** (SC op set: SEARCH / FORK_READ / DIFF / CROSS_REF + standing
+  contracts) — **SHIPPED 2026-05-25.**
 - **Phase 1** (ACT-R modeling, activation calculus, skill compilation)
   — design ratified, implementation in progress.
 - **Phase 3+** (proof middleware: Merkle default + ZK targeted, full
@@ -225,11 +225,5 @@ The arc bends down as more phases land.
 
 ## Want to read deeper?
 
-- The canonical architecture lives in
-  `titan-docs/specs/ARCHITECTURE_synthesis_engine.md` (internal, not
-  yet in this repo's public mirror — it ships when contracts stabilize).
-- The full implementation rFP is at
-  `titan-docs/rFP_outer_memory_enhancement.md` (v0.2.0,
-  internal — same caveat).
 - Adjacent reading: [Memory and the TimeChain](memory-timechain.md),
   [The Trinity](the-trinity.md), [Why Titan?](../why-titan.md).

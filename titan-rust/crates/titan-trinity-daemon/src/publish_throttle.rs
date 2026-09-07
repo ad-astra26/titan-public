@@ -1,25 +1,8 @@
 //! `PublishThrottle` — time-based gate for outer-trinity bus publishes.
-//!
-//! Outer daemons (post-A.S8 D2 cadence migration) tick at Schumann frequency
-//! (7.83 / 23.49 / 70.47 Hz for body / mind / spirit) but throttle bus
-//! publishes (`STATE` events + `OUTER_*_FILTER_DOWN`) to a slower interval
-//! (45s / 15s / 5s respectively) so consumers see manageable update rates
-//! while the daemon's slot writes remain content-hash gated at full Schumann
-//! cadence.
-//!
-//! Body-slowest G13 invariant at the bus-publish layer:
-//!   `OUTER_BODY_BUS_PUBLISH_INTERVAL_S` (45) > `OUTER_MIND_BUS_PUBLISH_INTERVAL_S` (15) >
-//!   `OUTER_SPIRIT_BUS_PUBLISH_INTERVAL_S` (5)
-//!
-//! Per SPEC §13 G13 LOCKED + post-A.S8 D2 (rFP_phase_c_definitive_runtime_closure §4.2).
 
 use std::time::{Duration, Instant};
 
 /// Time-based throttle for outer-trinity bus publish rate-limiting.
-///
-/// First call to [`PublishThrottle::should_publish`] returns `true` (immediate
-/// initial publish at startup). Subsequent calls return `true` only after
-/// `interval` has elapsed since the last `true` return.
 #[derive(Debug)]
 pub struct PublishThrottle {
     interval: Duration,
@@ -27,8 +10,7 @@ pub struct PublishThrottle {
 }
 
 impl PublishThrottle {
-    /// Create a throttle with a fixed interval (in seconds, from SPEC TOML
-    /// `OUTER_*_BUS_PUBLISH_INTERVAL_S` constant).
+    /// Create a throttle with a fixed interval (in seconds, from TOML `OUTER_*_BUS_PUBLISH_INTERVAL_S` constant).
     pub fn new(interval_s: f64) -> Self {
         debug_assert!(
             interval_s > 0.0,
@@ -40,9 +22,8 @@ impl PublishThrottle {
         }
     }
 
-    /// Returns `true` if a publish should fire NOW. Consumes the slot — calling
-    /// twice in a row without `interval` elapsing between calls will return
-    /// `true, false`.
+    /// Returns `true` if a publish should fire NOW. Consumes the slot — calling twice in a row without `interval`
+    /// elapsing between calls will return `true, false`.
     pub fn should_publish(&mut self) -> bool {
         let now = Instant::now();
         match self.last_publish {
@@ -120,16 +101,11 @@ mod tests {
             OUTER_BODY_BUS_PUBLISH_INTERVAL_S, OUTER_MIND_BUS_PUBLISH_INTERVAL_S,
             OUTER_SPIRIT_BUS_PUBLISH_INTERVAL_S,
         };
-        // SPEC §13 G13 — body slowest at bus publish layer.
-        // Compile-time assertions: clippy 1.95+ flags runtime assertions on
-        // constants (`clippy::assertions_on_constants`); move to const-context
-        // so the invariant is verified at compile time and the test body
-        // remains purely for the canonical-value asserts below.
         const _: () =
             assert!(OUTER_BODY_BUS_PUBLISH_INTERVAL_S > OUTER_MIND_BUS_PUBLISH_INTERVAL_S);
         const _: () =
             assert!(OUTER_MIND_BUS_PUBLISH_INTERVAL_S > OUTER_SPIRIT_BUS_PUBLISH_INTERVAL_S);
-        // Locked values per SPEC TOML
+        // Locked values per TOML
         assert_eq!(OUTER_BODY_BUS_PUBLISH_INTERVAL_S, 45.0);
         assert_eq!(OUTER_MIND_BUS_PUBLISH_INTERVAL_S, 15.0);
         assert_eq!(OUTER_SPIRIT_BUS_PUBLISH_INTERVAL_S, 5.0);

@@ -1,26 +1,4 @@
-"""
-Microkernel v2 Phase B.1 §5+§6 — readiness + hibernate helper.
-
-Reusable module that workers (spirit, api_subprocess, social, backup,
-language, body, mind, etc.) instantiate to handle the four B.1 bus
-messages without each worker re-implementing the protocol:
-
-  - UPGRADE_READINESS_QUERY  → emit UPGRADE_READINESS_REPORT
-  - HIBERNATE                → call save_state callback + emit HIBERNATE_ACK
-  - SYSTEM_UPGRADE_QUEUED    → optional Titan-aware thought callback
-  - SYSTEM_RESUMED           → optional "I am back" thought callback
-
-Workers with HARD/SOFT cognitive activities (spirit reasoning chains,
-api_subprocess /chat, social X posts, backup Irys writes, language
-TestSuite) override `_collect_blockers()` to surface their busy state.
-Workers without cognitive activities (body, mind, llm, knowledge, etc.)
-can use the helper as-is and ALWAYS report ready=True.
-
-This keeps spirit_worker integration to ~50 LOC and trivial workers
-to ~10 LOC each.
-
-PLAN: titan-docs/PLAN_microkernel_phase_b1_shadow_swap.md §5 + §6
-"""
+"""Microkernel + — readiness + hibernate helper."""
 from __future__ import annotations
 
 import logging
@@ -43,24 +21,7 @@ ThoughtCb = Callable[[str, dict], None]  # thought_text, payload
 
 
 class ReadinessReporter:
-    """Per-worker handler for B.1 readiness + hibernate bus messages.
-
-    Usage in a worker's main message loop:
-
-        reporter = ReadinessReporter(
-            worker_name="spirit",
-            layer="L1",
-            send_queue=send_queue,
-            save_state_cb=lambda: save_my_state(),  # returns paths written
-            blocker_cb=lambda: collect_my_blockers(),  # returns (hard, soft)
-        )
-
-        # In the elif chain:
-        elif reporter.handles(msg_type):
-            reporter.handle(msg)
-            if reporter.should_exit():
-                break  # post-HIBERNATE shutdown
-    """
+    """Per-worker handler for readiness + hibernate bus messages."""
 
     # Bus message types this reporter handles
     HANDLED_TYPES = frozenset({
@@ -111,7 +72,7 @@ class ReadinessReporter:
     # ── Dispatch ────────────────────────────────────────────────────
 
     def handle(self, msg: dict) -> None:
-        """Route a B.1 message to its specific handler."""
+        """Route a message to its specific handler."""
         msg_type = msg.get("type")
         try:
             if msg_type == bus.UPGRADE_READINESS_QUERY:
@@ -170,16 +131,7 @@ class ReadinessReporter:
             logger.warning("[%s] readiness report send failed: %s", self.worker_name, e)
 
     def _on_hibernate(self, msg: dict) -> None:
-        """Save state, compute checksum, emit HIBERNATE_ACK, set _hibernating.
-
-        Phase B.2.1 (2026-04-27 PM): SPAWN-mode workers in B.2.1
-        swap_pending state must NOT exit on HIBERNATE — they're going to
-        OUTLIVE the swap via PDEATHSIG strip + bus reattach + adoption.
-        Exiting here would kill them mid-handoff and force shadow's
-        Guardian to respawn fresh copies (defeating the whole point of
-        graduation). Fork-mode workers + workers with no SwapHandlerState
-        (legacy mp.Queue mode) keep the original behaviour: ack + exit.
-        """
+        """Save state, compute checksum, emit HIBERNATE_ACK, set _hibernating."""
         try:
             from titan_hcl.core import worker_swap_handler as _swap
             swap_state = _swap.get_active_swap_state()
@@ -240,12 +192,7 @@ class ReadinessReporter:
         self._hibernating = True
 
     def _on_hibernate_cancel(self, msg: dict) -> None:
-        """Rollback — orchestrator's shadow boot failed; resume normal operation.
-
-        Workers that have already exited can't be canceled; this only helps
-        workers that got the CANCEL before they actually exited (race window
-        between HIBERNATE_ACK send and main-loop break check).
-        """
+        """Rollback — orchestrator's shadow boot failed; resume normal operation."""
         if self._hibernating:
             logger.warning(
                 "[%s] HIBERNATE_CANCEL received but already hibernating — "
@@ -323,12 +270,7 @@ def trivial_reporter(
     *,
     save_state_cb: Optional[SaveStateCb] = None,
 ) -> ReadinessReporter:
-    """Factory for workers that have no cognitive blockers (always ready=True).
-
-    Used by body, mind, llm, knowledge, memory, cgn, emot_cgn, media,
-    meta_teacher, observatory_writer, warning_monitor, imw, timechain,
-    rl. They just save their state on HIBERNATE and acknowledge.
-    """
+    """Factory for workers that have no cognitive blockers (always ready=True)."""
     return ReadinessReporter(
         worker_name=worker_name,
         layer=layer,

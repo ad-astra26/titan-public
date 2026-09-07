@@ -1,66 +1,21 @@
-//! adoption — B.2.1 supervision-transfer ADOPTION_REQUEST/ACK msgpack codec.
-//!
-//! Per SPEC §8.4 + §8.10 + D14 + D18 — locked against Python ground truth
-//! at `titan_hcl/core/worker_swap_handler.py:206-216`:
-//!
-//! ```python
-//! req = bus.make_msg(
-//!     bus.BUS_WORKER_ADOPT_REQUEST,
-//!     state.name,
-//!     "guardian",
-//!     {
-//!         "name": state.name,
-//!         "pid": os.getpid(),
-//!         "start_method": state.start_method,
-//!         "boot_ts": time.time(),
-//!     },
-//!     rid=rid,
-//! )
-//! ```
-//!
-//! **The `rid` field is in the bus ENVELOPE (top-level msg dict), NOT the
-//! payload.** The payload itself has 4 fields:
-//! `{name: str, pid: int, start_method: "spawn"|"fork", boot_ts: float}`.
-//!
-//! Earlier SPEC §8.4 row claimed payload includes rid (5 fields); that was
-//! a documentation error inherited from the legacy
-//! `BUS_WORKER_ADOPT_REQUEST` rename. SPEC v0.1.5 corrects the row + locks
-//! the canonical 60-byte msgpack vector here.
-//!
-//! # Canonical byte-locked vector
-//!
-//! Input (canonical):
-//! ```ignore
-//! {"name": "inner-body", "pid": 12345, "start_method": "spawn", "boot_ts": 1730000000.5}
-//! ```
-//! Output (60 bytes, hex):
-//! ```ignore
-//! 84a46e616d65aa696e6e65722d626f6479a3706964cd3039ac73746172745f
-//! 6d6574686f64a5737061776ea7626f6f745f7473cb41d9c76d20200000
-//! ```
-//! Stored in `tests/parity/vectors.json::adoption_payload.canonical_v1`
-//! for cross-language parity (Python pytest + cargo test both load + assert
-//! byte-identical encode + round-trip decode).
+//! adoption — supervision-transfer ADOPTION_REQUEST/ACK msgpack codec.
 
 use crate::error::{DaemonError, DaemonResult};
 
-/// Total bytes for the canonical ADOPTION_REQUEST payload (`name=inner-body,
-/// pid=12345, start_method=spawn, boot_ts=1730000000.5`). Used by tests.
+/// Total bytes for the canonical ADOPTION_REQUEST payload (`name=inner-body, pid=12345, start_method=spawn,
+/// boot_ts=1730000000.5`). Used by tests.
 pub const CANONICAL_ADOPTION_REQUEST_PAYLOAD_BYTES: usize = 60;
 
-/// Total bytes for the canonical ADOPTION_ACK payload (`rid=00000000-...,
-/// accepted=true, reason=null`). Used by tests. Matches Python wire
-/// format (default `use_bin_type=True` → str8 marker for the 36-char UUID).
+/// Total bytes for the canonical ADOPTION_ACK payload (`rid=00000000-..., accepted=true, reason=null`). Used by
+/// tests. Matches Python wire format (default `use_bin_type=True` → str8 marker for the 36-char UUID).
 pub const CANONICAL_ADOPTION_ACK_PAYLOAD_BYTES: usize = 61;
 
-/// Spawn method for B.2.1 supervision transfer.
+/// Spawn method for supervision transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartMethod {
-    /// SPAWN-mode (Phase C default per D13) — child is brand-new, kernel
-    /// passes env + connects to bus from scratch.
+    /// SPAWN-mode ( default) — child is brand-new, kernel passes env + connects to bus from scratch.
     Spawn,
-    /// FORK-mode (legacy B.1; retired in C-S8) — child copy-on-writes
-    /// from kernel address space.
+    /// FORK-mode (legacy; retired) — child copy-on-writes from kernel address space.
     Fork,
 }
 
@@ -85,8 +40,8 @@ impl StartMethod {
     }
 }
 
-/// Decoded ADOPTION_REQUEST payload (4 fields per Python ground truth —
-/// rid lives in the bus envelope, not the payload).
+/// Decoded ADOPTION_REQUEST payload (4 fields per Python ground truth — rid lives in the bus envelope, not the
+/// payload).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdoptionRequest {
     /// Daemon name (e.g. `"inner-body"`, `"inner-mind"`, etc.).
@@ -99,12 +54,10 @@ pub struct AdoptionRequest {
     pub boot_ts: f64,
 }
 
-/// Decoded ADOPTION_ACK payload — sent by the adopting parent to confirm
-/// or reject the adoption.
+/// Decoded ADOPTION_ACK payload — sent by the adopting parent to confirm or reject the adoption.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdoptionAck {
-    /// Request UUID being acknowledged (echoed from the original request's
-    /// envelope rid).
+    /// Request UUID being acknowledged (echoed from the original request's envelope rid).
     pub rid: String,
     /// True if the new parent accepts the daemon.
     pub accepted: bool,
@@ -113,14 +66,6 @@ pub struct AdoptionAck {
 }
 
 /// Encode an ADOPTION_REQUEST payload to msgpack bytes.
-///
-/// The PAYLOAD-only encoding (4 fields, ~60 bytes for canonical inputs) —
-/// callers wrap this in a bus envelope via [`titan_bus::BusClient::publish`]
-/// which adds type/src/dst/rid/ts at the envelope level.
-///
-/// Field order: `name → pid → start_method → boot_ts` (matches Python
-/// dict-literal order — msgpack preserves insertion order in this Rust
-/// encoder + Python's `msgpack.packb` does the same with a regular dict).
 pub fn encode_adoption_request_payload(req: &AdoptionRequest) -> DaemonResult<Vec<u8>> {
     use rmpv::Value;
     let map = Value::Map(vec![
@@ -266,8 +211,8 @@ mod tests {
         }
     }
 
-    /// Hex of the locked canonical payload (60 bytes).
-    /// Generated via Python `msgpack.packb` against the canonical input.
+    /// Hex of the locked canonical payload (60 bytes). Generated via Python `msgpack.packb` against the canonical
+    /// input.
     const CANONICAL_REQUEST_HEX: &str = "84a46e616d65aa696e6e65722d626f6479a3706964cd3039ac73746172745f6d6574686f64a5737061776ea7626f6f745f7473cb41d9c76d20200000";
 
     fn hex_to_bytes(s: &str) -> Vec<u8> {
@@ -293,8 +238,8 @@ mod tests {
     #[test]
     fn canonical_request_byte_locked_against_python() {
         // PARITY: encode the canonical input + assert byte-identical to
-        // the Python-generated reference. SPEC §8.10 byte-identical
-        // guarantee enforced. Drift = SPEC violation.
+        // the Python-generated reference. byte-identical
+        // guarantee enforced. Drift = violation.
         let bytes = encode_adoption_request_payload(&canonical_request()).unwrap();
         assert_eq!(bytes.len(), CANONICAL_ADOPTION_REQUEST_PAYLOAD_BYTES);
         assert_eq!(bytes, hex_to_bytes(CANONICAL_REQUEST_HEX));
@@ -345,11 +290,6 @@ mod tests {
 
     #[test]
     fn canonical_ack_byte_locked() {
-        // PARITY: locked ack vector matching Python's wire format
-        // (msgpack default use_bin_type=True → str8 `d9` marker for 36-char
-        // UUID, NOT the older str16 `da` marker). Verified via
-        // `python3 -c "import msgpack; ..."` against the canonical input.
-        // SPEC §8.4.1 v0.1.5 D-SPEC-31.
         const HEX: &str =
             "83a3726964d92430303030303030302d303030302d303030302d303030302d303030303030303030303030a86163636570746564c3a6726561736f6ec0";
         let ack = AdoptionAck {

@@ -1,18 +1,4 @@
-"""Phase 7 integration tests — bus-command → persist → snapshot chain
-+ goal-hook helper + agno-tool surface assertions.
-
-Covers:
-- BufferCache.set → SYNTHESIS_BUFFER_COMMAND payload → ActrBufferStore.persist
-  end-to-end (with the same payload shape the bus carries on the wire).
-- ActrBufferStore.buffer_entities returns the agno-set concept_ids — proves
-  the spreading-activation source rewire is wired all the way through
-  (INV-Syn-18).
-- _ground_for_goal_hook helper grounds tokens via plugin.cgn_lexicon when
-  set; soft-fails to [] when missing.
-- agno_tools.create_tools returns the 4 P7 tools when synthesis_buffer_cache
-  is present on the plugin.
-- BufferStub import path is gone (INV-Syn-18 — no shim).
-"""
+"""integration tests — bus-command → persist → snapshot chain + goal-hook helper + agno-tool surface assertions."""
 from __future__ import annotations
 
 import os
@@ -28,9 +14,9 @@ from titan_hcl.synthesis.buffer_store import ActrBufferStore
 
 @pytest.fixture()
 def chain(tmp_path):
-    """A full bus-command → persist chain: agno cache emits payloads, the
-    store consumes them inline (no real bus needed for unit-level reproduction
-    of the wire contract)."""
+    """A full bus-command → persist chain: agno cache emits payloads, the store consumes them inline (no real bus
+    needed for unit-level reproduction of the wire contract).
+    """
     conn = duckdb.connect(":memory:")
     snap = str(tmp_path / "buffers_snapshot.json")
     store = ActrBufferStore(duckdb_conn=conn, snapshot_path=snap)
@@ -65,9 +51,9 @@ def test_agno_cache_set_persists_via_store(chain):
 
 
 def test_buffer_entities_picks_up_agno_writes(chain):
-    """The full P7 round-trip that the spreading-activation source needs:
-    agno LLM writes a buffer → bus event persists → buffer_entities reads
-    the concept_ids back. INV-Syn-18 in one test."""
+    """The full P7 round-trip that the spreading-activation source needs: agno LLM writes a buffer → bus event
+    persists → buffer_entities reads the concept_ids back. in one test.
+    """
     cache, store, _ = chain
     cache.set("alice:s1", "goal", content="g", concept_ids=["rust", "panic"])
     cache.set("alice:s1", "retrieval", content="r", concept_ids=["past_fix"])
@@ -120,8 +106,7 @@ def test_ground_helper_empty_text_returns_empty():
 
 
 def test_agno_tools_register_4_buffer_tools(chain):
-    """Confirms `create_tools(plugin)` returns the 4 P7 tools when the
-    plugin has synthesis_buffer_cache wired."""
+    """Confirms `create_tools(plugin)` returns the 4 P7 tools when the plugin has synthesis_buffer_cache wired."""
     from titan_hcl.modules.agno_tools import create_tools
     cache, _, _ = chain
     plugin = SimpleNamespace(
@@ -136,11 +121,10 @@ def test_agno_tools_register_4_buffer_tools(chain):
             "query_retrieval"} <= names
 
 
-# ── INV-Syn-18: BufferStub gone ───────────────────────────────────────
 
 
 def test_buffer_stub_module_is_gone():
-    """INV-Syn-18 enforcement: importing the old module path must fail."""
+    """enforcement: importing the old module path must fail."""
     # Drop any cached partial import from earlier tests.
     sys.modules.pop("titan_hcl.synthesis.buffer_stub", None)
     with pytest.raises(ImportError):

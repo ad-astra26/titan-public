@@ -48,11 +48,10 @@ firecrawl_api_key = "YOUR_FIRECRAWL_KEY"
 webshare_rotating_url = ""  # http://USER:PASS@rotating.proxy.webshare.io:80/
 
 # --- Local Inference (Ollama) — REMOVED 2026-08-25 ---
-# The local Ollama daemon was uninstalled from the T1 box: it had served ZERO
-# inference in 30 days. Titan's summaries//skill-scoring/haiku all run on Ollama
-# CLOUD (see [inference] ollama_cloud_*), which calls https://ollama.com/v1
-# DIRECTLY — it never proxied through localhost:11434. The keys `ollama_host`
-# and `ollama_model` are deleted rather than blanked: they had no live reader.
+# Titan's summaries//skill-scoring/haiku all run on Ollama CLOUD (see
+# [inference] ollama_cloud_*), which calls https://ollama.com/v1 DIRECTLY — it
+# never proxied through localhost:11434. The keys `ollama_host` and
+# `ollama_model` are deleted rather than blanked: they had no live reader.
 
 # --- Resource Management ---
 # Research Load Limit — Skips deep research when the server is too busy.
@@ -124,13 +123,11 @@ ollama_cloud_light_model = "gemma4:31b"
 # Main Model — Primary model for thoughtful, detailed replies.
 ollama_cloud_heavy_model = "gemma4:31b"
 
-# ── Load-adaptive inference routing (RFP_load_adaptive_inference_routing) ──
+# ── Load-adaptive inference routing ──
 # Keeps multi-user chat responsive under concurrency. (A) keepalive keeps the chat
 # model warm on Ollama Cloud so a concurrency burst never pays the ~60s cold-start
 # tax; (B) the bandit router (Phase B) offloads to fast fallback models under load.
-# Defaults make A active + B inert until Phase B ships. ON for our fleet (T1-T3);
-# a single-user install may set keepalive_enabled = false (low concurrency → no cold
-# bursts → not needed).
+# Defaults make A active + B inert until Phase B ships.
 [inference.autoscale]
 # Phase A — keepalive warmth (LIVE)
 keepalive_enabled       = true
@@ -142,9 +139,8 @@ ladder_warm_cap         = 8              # max concurrent warm pings per tick
 # Phase B — bandit router (NOT YET LIVE — leave false until Phase B ships)
 router_enabled          = false
 model_ladder            = ["gemma4:31b", "gpt-oss:20b"]
-# retired-ok: ministral-3:14b and gemma3:12b were the previous ladder arms; the
-# provider retired both on 2026-07-15 (410 Gone). Named here as history only.
-# composite-reward weights (chat = latency-tight; task = quality-tight)
+# Named here as history only. composite-reward weights (chat = latency-tight;
+# task = quality-tight)
 w_latency_chat = 0.6
 w_quality_chat = 0.3
 w_cost_chat = 0.1
@@ -187,7 +183,7 @@ daily_nft_enabled = false             # MyDay NFT — enable after discussion
 zk_compression_enabled = false        # ZK batch/snapshot — enable after vault fully utilized
 # Permanent Backups — Stores Titan's backups permanently on Arweave.
 # Tip: Adds ongoing storage costs.
-backup_arweave_enabled = true         # Real Arweave uploads — Irys funded 2026-04-06
+backup_arweave_enabled = true         # Real Arweave uploads
 # Transaction Fees — How Titan sets blockchain fees: economy, market, or fixed.
 # Tip: "economy" is cheapest but may confirm slower.
 priority_fee_strategy = "economy"
@@ -202,11 +198,10 @@ mode = ""
 local_dir = "data/backups"
 # Daily Backup Retention — How many days of daily backups to keep.
 local_rolling_days = 30
-# ZK-compressed audit trail (SPEC §B4) — fire a Light-Protocol
-# `append_epoch_snapshot` compressed account on each HEAD backup event, in
-# addition to the commit_state Merkle root. Per-Titan switch; default OFF.
-# Status (switch + last tx + parse-back verify) is surfaced on the health
-# ZK_COMPRESSION readout. See PLAN_zk_vault_proof_completion.md.
+# ZK-compressed audit trail — fire a Light-Protocol `append_epoch_snapshot`
+# compressed account on each HEAD backup event, in addition to the commit_state
+# Merkle root. Per-Titan switch; default OFF. Status (switch + last tx +
+# parse-back verify) is surfaced on the health ZK_COMPRESSION readout.
 zk_compressed_audit_enabled = false
 # Soul Backup Retention — How many days of weekly soul backups to keep.
 soul_local_rolling_days = 90
@@ -234,20 +229,20 @@ encryption_enabled = false
 # Encryption Level — How protected encrypted backups are: private, public, or sealed.
 encryption_tier = "private"
 
-# SPEC §24.4.B (D-SPEC-147) — include titan_hcl/config.toml in the PERSONALITY
-# (daily) backup tier, so a sovereign resurrection restores a FULLY-configured
-# Titan that boots ready (inference/comms/all settings come from the restored
-# config — no re-prompt). Default OFF here (the installer turns it ON for a
-# mainnet install and strongly recommends encryption_enabled=true, so config.toml
-# ships as CIPHERTEXT on Arweave). 🚨 If you enable this WITHOUT encryption, your
-# config.toml — including any credentials you put in it — is uploaded to Arweave in
-# the clear. Leave false to opt out; then keep your own copy of config.toml and
-# supply it (alongside Shard-1) when running the resurrection protocol.
+# include titan_hcl/config.toml in the PERSONALITY (daily) backup tier, so a
+# sovereign resurrection restores a FULLY-configured Titan that boots ready
+# (inference/comms/all settings come from the restored config — no re-prompt).
+# Default OFF here (the installer turns it ON for a mainnet install and strongly
+# recommends encryption_enabled=true, so config.toml ships as CIPHERTEXT on
+# Arweave). 🚨 If you enable this WITHOUT encryption, your config.toml — including
+# any credentials you put in it — is uploaded to Arweave in the clear. Leave false
+# to opt out; then keep your own copy of config.toml and supply it (alongside
+# Shard-1) when running the resurrection protocol.
 backup_config_toml = false
 
-# Irys auto-funding (RFP_chain_provider Phase C) — keeps the Arweave/Irys deposit
-# topped up so on-chain backups never stall for lack of funds. Read via the backup
-# SHM slot (get_params("backup")["fund"]). Bounded + safe: a NO-OP on devnet (the
+# Irys auto-funding — keeps the Arweave/Irys deposit topped up so on-chain backups
+# never stall for lack of funds. Read via the backup SHM slot
+# (get_params("backup")["fund"]). Bounded + safe: a NO-OP on devnet (the
 # ChainProvider devnet guard), and on mainnet every top-up is trimmed to the daily
 # cap and recorded to an audit log. 🚨 On a MAINNET Titan this spends real SOL from
 # the operator wallet when the deposit runway drops below min_runway_days — leave
@@ -266,7 +261,6 @@ avg_uploads_per_day = 3.0
 # fees). Enforced by the BackupOrchestrator wallet-reserve step.
 meditation_reserve_sol = 0.01
 
-# Phase 9 — T1-only off-host mirror from T2/T3. See rFP_backup_worker §5.2.
 [backup.mirror]
 # Off-Host Mirror — Copies other Titans' backups to this one for safety.
 enabled = false
@@ -359,9 +353,8 @@ epoch_retention = 30
 eureka_retention = 20
 # NFT Art — Builds high-res composite art for NFT minting.
 nft_composite_enabled = true
-# Poetry Model — REMOVED 2026-08-25: this key had NO reader anywhere in the
-# codebase (traced: zero hits for expressive.ollama_model). Haiku/reflections
-# resolve their model through [inference] ollama_cloud_* like everything else.
+# Haiku/reflections resolve their model through [inference] ollama_cloud_* like
+# everything else.
 
 [audio]
 # --- Titan Audio Generation ---
@@ -521,7 +514,7 @@ whatsapp_verify_token = ""
 [social_presence]
 # Legacy Social — Old X-posting system; replaced by the newer one.
 # Tip: Leave off; use the Social X settings instead.
-enabled = false                    # DISABLED — replaced by [social_x] gateway (2026-04-02)
+enabled = false                    # DISABLED — replaced by [social_x] gateway
 # Legacy Post Urge — Urge level needed to post (legacy system).
 x_post_threshold = 50.0
 # Legacy Hourly Posts — Max posts per hour (legacy system).
@@ -554,7 +547,7 @@ max_posts_per_hour = 4              # Global hourly cap (T1:2 + T2:1 + T3:1)
 max_posts_per_day = 30              # ~10 per Titan per day
 # Minimum Post Gap — Shortest time between any two posts, in seconds.
 min_post_interval = 1800            # 30 min between any two posts (any Titan)
-# ── Fleet coordination (SPEC §23.15.2 / RFP_social_x §5) — the 3 Titans share ONE
+# ── Fleet coordination — the 3 Titans share ONE
 #    @your_x_handle account but post standalone from separate boxes (no cross-box channel). ──
 # Fleet post budget (SOFT ceiling): each box counts account-wide tweets on the shared
 # timeline before posting → self-limits the account with zero coordination (±small overshoot).
@@ -668,12 +661,11 @@ spam_patterns = [
     "claim your", "limited offer"
 ]
 
-# C3 — conversion-anchored adaptive cycle (rFP_x_post_onchain_provenance_honesty
-# Part C, 2026-06-03). events_teacher scores each paid cycle source
-# (follower/vocab/wide) by POST-CONVERSION over a trailing window (+2 converted
-# / −1 otherwise), then GATES (skip below threshold unless exploration-due) and
-# SCALES (result count) the fetch — a persistent non-converter drifts out
-# emergently. No static cron cut (INV-XEFF-5).
+# C3 — conversion-anchored adaptive cycle. events_teacher scores each paid cycle
+# source (follower/vocab/wide) by POST-CONVERSION over a trailing window (+2
+# converted / −1 otherwise), then GATES (skip below threshold unless
+# exploration-due) and SCALES (result count) the fetch — a persistent
+# non-converter drifts out emergently. No static cron cut.
 [social_x.auto_cycle]
 # Conversion Window — How far back to credit a post for engagement, in seconds.
 attribution_window_s = 172800   # 48h conversion lookback (on POST time, not storage)
@@ -684,12 +676,12 @@ explore_cycles = 3              # re-probe each gated source within N windows (n
 # Probe Result Count — Results fetched when re-probing a paused source.
 scale_floor = 3                 # explore-probe result count (converter gets full topic_search_count)
 
-# rFP X-post PART B4 (INV-XENG-4) — organic auto-follow: grow the CURATED
-# following toward recurring high-relevance voices (so B3's non-followed
-# engagements become followed relationships over time). Every follow goes
-# through SocialXGateway.follow() (audited + metered). 🚨 DISABLED by default —
-# a follow is a NEW OUTWARD MAINNET ACTION; verify the follow endpoint's exact
-# effect (one manual follow, confirm on X) before flipping enabled=true.
+# plan X-post PART B4 — organic auto-follow: grow the CURATED following toward
+# recurring high-relevance voices (so B3's non-followed engagements become
+# followed relationships over time). Every follow goes through
+# SocialXGateway.follow() (audited + metered). 🚨 DISABLED by default — a follow
+# is a NEW OUTWARD MAINNET ACTION; verify the follow endpoint's exact effect
+# (one manual follow, confirm on X) before flipping enabled=true.
 [social_x.auto_follow]
 # Auto-Follow — Lets Titan follow relevant new voices on X.
 # Tip: Off by default; following spends a live X action.
@@ -697,7 +689,7 @@ enabled = false           # master switch — keep false until the endpoint is v
 # Follow Relevance — How relevant an account must be to be followed.
 min_relevance = 0.8       # author must appear at relevance ≥ this (the quality bar) …
 # Follow Recurrence — How often an account must appear before following.
-min_recurrence = 1        # … at least N× in felt_experiences (2026-06-03: was 3 — the hard
+min_recurrence = 1
 # Follow Window — Lookback window for follow candidates, in days.
 window_days = 7           # … within this lookback window
 # Follows Per Day — Most new accounts Titan follows per day.

@@ -1,10 +1,4 @@
-"""
-api/websocket.py
-Real-time WebSocket event stream for the Sovereign Observatory.
-
-Connects browser clients to the EventBus for live updates on mood shifts,
-social posts, epoch transitions, and directive changes.
-"""
+"""api/websocket.py Real-time WebSocket event stream for the Sovereign Observatory."""
 import asyncio
 import json
 import logging
@@ -18,19 +12,7 @@ router = APIRouter(tags=["WebSocket"])
 
 @router.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
-    """
-    WebSocket event stream.
-
-    After connection, sends a JSON event per message:
-    {
-        "type": "mood_update" | "social_post" | "epoch_transition" | "directive_update" | ...,
-        "data": { ... },
-        "timestamp": 1710000000.0
-    }
-
-    Client can send JSON with {"type": "ping"} to keep alive.
-    Server responds with {"type": "pong"}.
-    """
+    """WebSocket event stream."""
     await ws.accept()
 
     # Get event bus from app state

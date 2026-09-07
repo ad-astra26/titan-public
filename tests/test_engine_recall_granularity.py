@@ -1,16 +1,4 @@
-"""EngineRecall — Phase 3 P3.D granularity-aware retrieval tests.
-
-Drives `EngineRecall.recall(..., granularity={turn,topic,session},
-chat_id, topic_tag)` through the real RuleEvaluator + augmented
-actr_episodic_recall_helper rule list. Verifies the granularity-scoped
-FORK_READ fires + the OR-gate now reaches `rank_composite` even when
-$base/$semantic/$threaded are all empty (granularity becomes the
-sole source).
-
-Acceptance gate: arch §7 "{turn, topic, session} as a query-time
-parameter" — verified end-to-end via the augmented rule pipeline,
-NOT a Python post-filter.
-"""
+"""EngineRecall — granularity-aware retrieval tests."""
 from __future__ import annotations
 
 import sqlite3
@@ -44,7 +32,7 @@ def _make_conv_index_db(rows):
         "INSERT INTO block_index VALUES "
         "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
     # Chain-local fork NAME→id registry — RuleEvaluator._resolve_fork_id
-    # resolves FORK_READ targets against this table (INV-Syn-26), NEVER the
+    # resolves FORK_READ targets against this table, NEVER the
     # static FORK_IDS map. Seed it to agree with the ids the rows use.
     conn.execute(
         "CREATE TABLE fork_registry ("
@@ -198,10 +186,6 @@ class TestAugmentOrGate(unittest.TestCase):
 class TestGranularityEndToEnd(unittest.TestCase):
 
     def setUp(self):
-        # Three rows:
-        #   - row A tagged chat:s1   (this session)
-        #   - row B tagged chat:s2   (other session)
-        #   - row C tagged topic:solana
         self.rows = [
             _row(1, epoch=100, tags="chat,chat:s1,user:xyz"),
             _row(2, epoch=101, tags="chat,chat:s2,user:abc"),
@@ -209,8 +193,7 @@ class TestGranularityEndToEnd(unittest.TestCase):
         ]
 
     def test_no_granularity_uses_legacy_p2_behavior(self):
-        """Without granularity, the augmented rule list is NOT appended —
-        the contract behaves byte-identical to P2."""
+        """Without granularity, the augmented rule list is NOT appended — the contract behaves byte-identical to P2."""
         engine, conn = _engine(self.rows)
         try:
             results = engine.recall("ping", current_chat_tx="")
@@ -221,9 +204,9 @@ class TestGranularityEndToEnd(unittest.TestCase):
             conn.close()
 
     def test_turn_granularity_includes_chat_s1_scoped_row(self):
-        """granularity=turn + chat_id=s1 — augmented FORK_READ scoped to
-        chat:s1. Combined with $base (all rows), the chat:s1 row should
-        still appear (de-duped)."""
+        """granularity=turn + chat_id=s1 — augmented FORK_READ scoped to chat:s1. Combined with $base (all rows), the
+        chat:s1 row should still appear (de-duped).
+        """
         engine, conn = _engine(self.rows)
         try:
             results = engine.recall(
@@ -283,20 +266,9 @@ class TestGranularityEndToEnd(unittest.TestCase):
             conn.close()
 
     def test_granularity_when_base_empty_still_returns_results(self):
-        """When $base is empty (no recent TXs) but granularity-scoped
-        FORK_READ finds rows, the OR-gate's new clause fires + ranking
-        proceeds. Without P3.D this would return None (fallback)."""
-        # Pre-aged rows: epoch=1 makes the $base 168h window miss them
-        # (since_hours uses _estimate_since_epoch internally on the
-        # rate-of-epoch heuristic; epoch=1 is "ancient" relative to
-        # today's wall-clock heuristic).
-        # However the granularity FORK_READ has its own since_hours
-        # (24/168/720); we want the granularity rule to match while
-        # $base does not.
-        # Easier path: empty rows entirely → both $base and granularity
-        # are empty → fallback (None). The point of THIS test is the
-        # *positive* case: scoped FORK_READ matches even when other
-        # sources find nothing.
+        """When $base is empty (no recent TXs) but granularity-scoped FORK_READ finds rows, the OR-gate's new clause
+        fires + ranking proceeds. Without this would return None (fallback).
+        """
         only_topic = [_row(7, epoch=999_999, tags="chat,topic:kuzu,u:1")]
         engine, conn = _engine(only_topic)
         try:

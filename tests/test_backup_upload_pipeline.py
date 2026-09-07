@@ -1,10 +1,4 @@
-"""SPEC §24 — Production upload pipeline tests (Phase 5.5 wiring).
-
-Includes the load-bearing end-to-end test: ship 3 events through the
-production upload pipeline → restore them via Phase 6 restore_full →
-assert byte-identical reconstruction. This is the producer/consumer
-contract test that gates Phase 11 flip safety.
-"""
+"""Production upload pipeline tests ( wiring)."""
 
 from __future__ import annotations
 
@@ -58,8 +52,9 @@ _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
 def _fake_base58_sig() -> str:
-    """A realistic base58 Solana-style signature (no 0/O/I/l/_), so the v=3
-    memo's base58 `prev=` parses exactly as a real on-chain sig would."""
+    """A realistic base58 Solana-style signature (no 0/O/I/l/_), so the v=3 memo's base58 `prev=` parses exactly as a
+    real on-chain sig would.
+    """
     import hashlib
     h = hashlib.sha256(uuid.uuid4().bytes).digest()
     return "".join(_B58_ALPHABET[b % 58] for b in h)[:24]
@@ -75,11 +70,11 @@ class FakeSolanaBackend:
     async def commit(self, event_id: str, ts: int, event_type: str,
                      event_root: str, components: list,
                      prev_sig: Optional[str]) -> Optional[dict]:
-        """v=3 chain committer (5J-2 contract): one memo per component,
-        returns {"head_sig", "component_sigs"}. Mode follows the component's iv:
-        an encrypted component (iv set) → Mode B with that iv; a plaintext
-        component → Mode A with a fixed dummy url_key. Exercises the real v=3
-        encoder + per-component emission + the head/prev contract."""
+        """v=3 chain committer (5J-2 contract): one memo per component, returns {"head_sig", "component_sigs"}. Mode
+        follows the component's iv: an encrypted component (iv set) → Mode B with that iv; a plaintext component →
+        Mode A with a fixed dummy url_key. Exercises the real v=3 encoder + per-component emission + the head/prev
+        contract.
+        """
         if self.fail_commits:
             return None
         from titan_hcl.logic.backup_memo_v3 import build_v3_memo
@@ -107,8 +102,7 @@ class FakeSolanaBackend:
 
 
 def _build_source_files(tmp_path, spec: dict[str, bytes]) -> dict[str, str]:
-    """Write each (arc_name → bytes) entry to tmp_path/<arc_name> and
-    return {arc_name → absolute_path}."""
+    """Write each (arc_name → bytes) entry to tmp_path/<arc_name> and return {arc_name → absolute_path}."""
     paths: dict[str, str] = {}
     for arc, data in spec.items():
         full = tmp_path / arc
@@ -168,11 +162,6 @@ async def test_ship_tier_baseline_packs_and_uploads(tmp_path):
 @pytest.mark.asyncio
 async def test_ship_tier_timechain_extracts_block_ranges(tmp_path):
     arweave = FakeArweaveBackend()
-    # Synthetic block-range diff: full payload encoder doesn't set
-    # block_range automatically, so use the timechain_tail encoder by
-    # passing format_hint="timechain_bin" + baseline_path=None which
-    # produces diff_mode="full" with block_range=None. To exercise the
-    # block_range extraction, we need a tail-mode incremental.
     src = tmp_path / "src"
     src.mkdir()
     chain_path = src / "chain_main.bin"
@@ -199,11 +188,6 @@ async def test_ship_tier_timechain_extracts_block_ranges(tmp_path):
     )
     assert result.error is None
     assert result.files_packed == 1
-    # block_ranges populated for fork "main" (no explicit range was set
-    # by the caller, so it stays None even after extraction)
-    # Without an explicit block_range passed to encode_diff, the field
-    # is None, so it should NOT appear in block_ranges. Verify the
-    # extractor handles this gracefully.
     assert isinstance(result.block_ranges, dict)
 
 
@@ -416,13 +400,8 @@ async def test_run_unified_event_zk_failure_aborts(tmp_path):
 
 @pytest.mark.asyncio
 async def test_producer_consumer_contract_ship3_then_restore(tmp_path):
-    """The load-bearing test: ship 3 events through the production
-    upload pipeline, then run Phase 6 restore_full to walk those events,
-    verify byte-identical reconstruction.
-
-    This is the contract gate for Phase 11 flip — proves the producer
-    side (upload pipeline) and consumer side (restore engine) speak the
-    same on-disk tarball/manifest/ZK-memo language.
+    """The load-bearing test: ship 3 events through the production upload pipeline, then run restore_full to walk
+    those events, verify byte-identical reconstruction.
     """
     arweave = FakeArweaveBackend()
     solana = FakeSolanaBackend()

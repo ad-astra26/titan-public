@@ -1,32 +1,4 @@
-"""IMW wire format — length-prefixed msgpack frames.
-
-Frame layout:
-    [4-byte big-endian length][msgpack payload]
-
-Request payload schema (v1):
-    {
-        "v": 1,
-        "req_id": str,         # uuid4 hex
-        "caller": str,         # "<module_name>:<pid>"
-        "op": str,             # "write" | "writemany" | "ping" | "flush" | "snapshot"
-        "sql": str | None,
-        "params": list | tuple | None,
-        "sync": bool,          # caller awaits commit if True
-        "dest_path": str | None,  # "snapshot" op only — online-backup output path
-        "ts": float,           # unix epoch seconds
-    }
-
-Response payload schema (v1):
-    {
-        "v": 1,
-        "req_id": str,
-        "ok": bool,
-        "rowcount": int | None,
-        "last_row_id": int | None,
-        "error": dict | None,  # {"type": str, "msg": str}
-        "committed_at": float | None,
-    }
-"""
+"""IMW wire format — length-prefixed msgpack frames."""
 from __future__ import annotations
 
 import struct
@@ -90,10 +62,9 @@ class WriteRequest:
 
     @classmethod
     def new_snapshot(cls, caller: str, dest_path: str) -> "WriteRequest":
-        """Ask the daemon to write a consistent SQLite online backup of its
-        owned DB to `dest_path` (RFP_backup_redesign_spine Phase A — A.0).
-        Single-writer-owned snapshot; runs off the commit loop, never journaled
-        (a snapshot must not be replayed on reconnect)."""
+        """Ask the daemon to write a consistent SQLite online backup of its owned DB to `dest_path`. Single-writer-owned
+        snapshot; runs off the commit loop, never journaled (a snapshot must not be replayed on reconnect).
+        """
         return cls(req_id=uuid.uuid4().hex, caller=caller, op="snapshot",
                    sync=True, dest_path=dest_path)
 

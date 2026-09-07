@@ -1,31 +1,4 @@
 //! self_assembly — 162D TITAN_SELF tensor builder.
-//!
-//! Per master plan PLAN_microkernel_phase_c_l0_l1_rust.md §5.1 + SPEC §7.1
-//! (slot byte layouts) + SPEC §10.G (ground_up cadence step 7).
-//!
-//! 162D layout (canonical, byte-locked):
-//! ```text
-//! TITAN_SELF (162 × float32 LE = 648 bytes payload)
-//! │
-//! ├─ [0:130]   felt_130 (130D)
-//! │            ├─ [0:5]    inner_body  (5D)   ← inner_body_5d.bin
-//! │            ├─ [5:20]   inner_mind  (15D)  ← inner_mind_15d.bin
-//! │            ├─ [20:65]  inner_spirit (45D) ← inner_spirit_45d.bin
-//! │            ├─ [65:70]  outer_body  (5D)   ← outer_body_5d.bin
-//! │            ├─ [70:85]  outer_mind  (15D)  ← outer_mind_15d.bin
-//! │            └─ [85:130] outer_spirit (45D) ← outer_spirit_45d.bin
-//! ├─ [130:160] topology_30 (30D)              ← topology_30d.bin
-//! └─ [160:162] journey_2  (2D)                ← derived from sphere_clocks.bin
-//! ```
-//!
-//! Intermediate `unified_spirit_132d` = `[0:130]` felt + `[160:162]` journey
-//! (Trinity 130D + Journey 2D — the felt-experience subset BEFORE topology
-//! incorporation). Per SPEC §7.1 unified_spirit_132d.bin slot.
-//!
-//! Byte-identical guarantee: assembly is concatenation of contiguous
-//! float32-LE slices. Both Python `kernel.py:_start_trinity_shm_writer`
-//! and this Rust port emit the same 648-byte payload for identical inputs.
-//! Verified by golden parity vectors in tests.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -57,13 +30,11 @@ pub const UNIFIED_SPIRIT_DIMS: usize = 132;
 /// TITAN_SELF total = felt + topology + journey = 162.
 pub const SELF_DIMS: usize = 162;
 
-/// Bytes per float32 element (LE on x86_64 / aarch64; both Titan deploy
-/// targets are LE so we don't byte-swap).
+/// Bytes per float32 element (LE on x86_64 / aarch64; both Titan deploy targets are LE so we don't byte-swap).
 pub const F32_BYTES: usize = 4;
 
-/// 6-daemon trinity slots feeding SELF assembly. All values are
-/// already-computed per-daemon outputs (not raw sensor data) — this layer
-/// just concatenates them.
+/// 6-daemon trinity slots feeding SELF assembly. All values are already-computed per-daemon outputs (not raw
+/// sensor data) — this layer just concatenates them.
 #[derive(Debug, Clone)]
 pub struct TrinitySlotsRead {
     /// `inner_body_5d.bin` payload as 5 floats.
@@ -80,14 +51,13 @@ pub struct TrinitySlotsRead {
     pub outer_spirit: [f32; OUTER_SPIRIT_DIMS],
 }
 
-/// Errors during 162D assembly. NaN is the only non-trivial rejection —
-/// shape errors are caught by the type system (fixed-size arrays).
+/// Errors during 162D assembly. NaN is the only non-trivial rejection — shape errors are caught by the type
+/// system (fixed-size arrays).
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum AssemblyError {
-    /// One or more input floats was NaN. Per master plan §5.1 — assembly
-    /// is downstream of daemon ticks, which already content-hash-gate
-    /// their slot writes. NaN should never reach this layer; if it does,
-    /// we refuse to propagate corruption to `self_162d.bin`.
+    /// One or more input floats was NaN. Per master plan — assembly is downstream of daemon ticks, which already
+    /// content-hash-gate their slot writes. NaN should never reach this layer; if it does, we refuse to propagate
+    /// corruption to `self_162d.bin`.
     #[error("NaN detected in {layer} slot at index {index}")]
     NanInput {
         /// Which trinity slot's payload contained NaN.
@@ -98,9 +68,6 @@ pub enum AssemblyError {
 }
 
 /// Decode a slot payload (raw bytes from `Slot::read()`) into `[f32; N]`.
-///
-/// Returns `None` if `payload.len() != N * 4`. Caller is responsible for
-/// re-trying / propagating the error to the orchestration layer.
 pub fn decode_f32_slice<const N: usize>(payload: &[u8]) -> Option<[f32; N]> {
     if payload.len() != N * F32_BYTES {
         return None;
@@ -133,8 +100,7 @@ fn check_no_nan(layer: &'static str, values: &[f32]) -> Result<(), AssemblyError
     Ok(())
 }
 
-/// Concatenate 6 trinity daemon outputs into the canonical 130D felt
-/// vector per master plan §5.1.
+/// Concatenate 6 trinity daemon outputs into the canonical 130D felt vector per master plan
 pub fn assemble_felt_130(slots: &TrinitySlotsRead) -> Result<[f32; FELT_DIMS], AssemblyError> {
     check_no_nan("inner_body", &slots.inner_body)?;
     check_no_nan("inner_mind", &slots.inner_mind)?;
@@ -163,8 +129,7 @@ pub fn assemble_felt_130(slots: &TrinitySlotsRead) -> Result<[f32; FELT_DIMS], A
     Ok(felt)
 }
 
-/// Build the 132D unified_spirit intermediate (felt + journey) that
-/// gets written to `unified_spirit_132d.bin` per SPEC §7.1.
+/// Build the 132D unified_spirit intermediate (felt + journey) that gets written to `unified_spirit_132d.bin`
 pub fn assemble_unified_spirit_132d(
     felt: &[f32; FELT_DIMS],
     journey: &[f32; JOURNEY_DIMS],
@@ -176,11 +141,7 @@ pub fn assemble_unified_spirit_132d(
     Ok(out)
 }
 
-/// Build the canonical 162D TITAN_SELF tensor per master plan §5.1.
-///
-/// Layout: `[0:130]` felt + `[130:160]` topology_30 + `[160:162]` journey_2.
-/// Output is byte-identical to current Python `kernel.py:_writer_loop`
-/// for the same inputs.
+/// Build the canonical 162D TITAN_SELF tensor per master plan
 pub fn assemble_162d(
     slots: &TrinitySlotsRead,
     topology: &[f32; TOPOLOGY_DIMS],
@@ -200,21 +161,6 @@ pub fn assemble_162d(
 }
 
 /// Extract Journey 2D = `[epoch_dt, chi_dt]` from sphere_clocks.bin.
-///
-/// Per SPEC §7.1: `sphere_clocks.bin` payload = 6 × 7 × float32 = 168
-/// bytes. The 7 fields per clock are
-/// `[radius, scalar_position, phase, contraction_velocity, pulse_count,
-/// consecutive_balanced, last_pulse_age_s]`. Journey 2D maps to the
-/// FIRST clock's `[phase, contraction_velocity]` per current Python
-/// `state_register.snapshot()['consciousness']` extraction
-/// (see `kernel.py:_writer_loop` lines 815-818 — `curvature` and
-/// `density` from consciousness snapshot are the Python aliases for
-/// `phase` + `contraction_velocity`).
-///
-/// **Note**: this is the C-S4 interpretation. If C-S3 substrate writes
-/// sphere_clocks with a different field order or selects a different
-/// clock as canonical, this function adjusts — flagged for verification
-/// at C4-5 substrate handshake.
 pub fn extract_journey_2(sphere_clocks_payload: &[u8]) -> Option<[f32; JOURNEY_DIMS]> {
     // First clock = first 7 floats = first 28 bytes.
     if sphere_clocks_payload.len() < 7 * F32_BYTES {
@@ -235,9 +181,8 @@ pub fn extract_journey_2(sphere_clocks_payload: &[u8]) -> Option<[f32; JOURNEY_D
     ])
 }
 
-/// Content-hash gate digest. Blake2b-128 over the encoded 162D bytes;
-/// matches Python `kernel.py:_writer_loop` content-hash pattern
-/// (`hashlib.blake2b(payload_bytes, digest_size=16)`).
+/// Content-hash gate digest. Blake2b-128 over the encoded 162D bytes; matches Python `kernel.py:_writer_loop`
+/// content-hash pattern (`hashlib.blake2b(payload_bytes, digest_size=16)`).
 pub fn content_hash(self_162: &[f32; SELF_DIMS]) -> [u8; 16] {
     let bytes = encode_f32_slice(self_162);
     let mut hasher = Blake2b::<U16>::new();
@@ -246,8 +191,7 @@ pub fn content_hash(self_162: &[f32; SELF_DIMS]) -> [u8; 16] {
     result.into()
 }
 
-/// Wall clock nanoseconds since UNIX epoch. Used for slot wall_ns
-/// telemetry.
+/// Wall clock nanoseconds since UNIX epoch. Used for slot wall_ns telemetry.
 pub fn now_ns() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -270,8 +214,7 @@ mod tests {
         }
     }
 
-    /// Build a 162D vector with a unique value per cell (i+1.0/100.0)
-    /// that exercises the layout cleanly.
+    /// Build a 162D vector with a unique value per cell (i+1.0/100.0) that exercises the layout cleanly.
     fn distinct_inputs() -> (TrinitySlotsRead, [f32; TOPOLOGY_DIMS], [f32; JOURNEY_DIMS]) {
         let mut slots = synthetic_slots(0.0);
         let mut idx = 0_f32;
@@ -415,7 +358,7 @@ mod tests {
     fn parity_observer_dim_indices() {
         // C4-2 parity 7: observer dims are at canonical absolute indices
         // [20:25] (inner_spirit start) and [85:90] (outer_spirit start)
-        // per SPEC §10.F G8. Layout cursor proves the indexing.
+        // Layout cursor proves the indexing.
         let (slots, topology, journey) = distinct_inputs();
         let s = assemble_162d(&slots, &topology, &journey).unwrap();
         // inner_spirit absolute indices [20:65] in self_162d;
@@ -497,7 +440,7 @@ mod tests {
 
     #[test]
     fn composition_byte_layout_matches_spec_71() {
-        // C4-2 composition 3: encoded bytes match SPEC §7.1 self_162d.bin
+        // C4-2 composition 3: encoded bytes match self_162d.bin
         // payload size (162 × 4 = 648 bytes)
         let (slots, topology, journey) = distinct_inputs();
         let s = assemble_162d(&slots, &topology, &journey).unwrap();
@@ -559,9 +502,6 @@ mod tests {
         // produces this exact value — locked.
         let zeros = [0.0_f32; SELF_DIMS];
         let h = content_hash(&zeros);
-        // Pre-computed value (verified 2026-04-29):
-        //   python -c "import hashlib;print(hashlib.blake2b(b'\\x00'*648,digest_size=16).hexdigest())"
-        //   → "13b85b072745e2df29a9372eb0aff49b"
         let expected_hex = "13b85b072745e2df29a9372eb0aff49b";
         assert_eq!(hex::encode(h), expected_hex);
     }

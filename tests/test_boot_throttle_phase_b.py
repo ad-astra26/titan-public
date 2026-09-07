@@ -1,10 +1,4 @@
-"""RFP_supervision_lifecycle §7.B — predictive boot back-pressure (boot_throttle).
-
-Proves the SMART throttle decision: read box pressure (MemAvailable/swap/load) vs
-a module's rss_limit, predict whether booting it would starve the box, and if so
-throttle (cgroup memory.high → page to swap) rather than let it OOM-flap → DISABLE.
-cgroup-unavailable falls back to predictive-defer. Everything FAIL-OPEN.
-"""
+"""predictive boot back-pressure (boot_throttle)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -145,8 +139,9 @@ def test_start_hook_throttles_heavy_module_under_pressure(monkeypatch, caplog):
 
 
 def test_start_hook_skips_light_module(monkeypatch, caplog):
-    """A light module (rss_limit below the heavy threshold) is never throttled —
-    evaluate_and_throttle is not even consulted."""
+    """A light module (rss_limit below the heavy threshold) is never throttled — evaluate_and_throttle is not even
+    consulted.
+    """
     g, info = _heavy_guardian("info_banner", rss_limit_mb=100)
     called = []
     monkeypatch.setattr(bt, "evaluate_and_throttle", lambda *a, **k: called.append(1))

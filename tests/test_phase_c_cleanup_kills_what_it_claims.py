@@ -1,31 +1,4 @@
-"""Falsifier: the emergency cleanup must actually match live Titan processes.
-
-THE DEFECT (found 2026-08-21). The three `*_phase_c_cleanup.sh` scripts —
-wired as `ExecStartPre` **and** `ExecStopPost` on every Titan service, i.e. run
-on every single start and stop — kill Python orphans with:
-
-    pkill -9 -f "/projects/titan/.*python.*titan_hcl"
-    pkill -9 -f "/projects/titan/test_env/bin/python"
-
-Both match the process's **argv**. Since D-SPEC-143 every Titan process calls
-`setproctitle()` as its first I/O, which REPLACES argv: the live command lines
-are now `titan_hcl`, `titan_hcl_api`, `titan:<module>`. Verified live — the
-patterns return zero matches while the processes are plainly running. The
-scripts complete successfully having killed nothing, and `exit 0`.
-
-That is worse than failing: it is the emergency path, so it READS as success
-and an operator moves on believing the box is clean.
-
-WHY NOT JUST MATCH ON `comm`. T2 and T3 **share a host**. A bare
-`pkill -x titan_hcl` there would kill the other Titan — the scripts' own header
-depends on per-instance scoping. The discriminator that both survives
-`setproctitle` and preserves scoping is the one the script's own log line
-already claimed to use: **cwd**.
-
-    log "killing T1 Python orphans (cwd=/projects/titan/)"
-
-cwd was always the intent; argv was a proxy for it that stopped being true.
-"""
+"""Falsifier: the emergency cleanup must actually match live Titan processes."""
 from __future__ import annotations
 
 import os
@@ -50,12 +23,7 @@ def _sh(snippet: str) -> subprocess.CompletedProcess:
 
 # ──────────────────────────────────────────────────────── the lister itself ──
 def test_lister_finds_the_live_titan_processes():
-    """WIRING TEST — drives the real function against the real box.
-
-    Skips when T1 is not running, so it is safe in CI; when T1 IS up this is
-    the assertion that would have caught the original defect, because the old
-    argv patterns match nothing while these processes exist.
-    """
+    """WIRING TEST — drives the real function against the real box."""
     if not _sh("titan_hcl_running").returncode == 0:
         pytest.skip("T1 not running locally — nothing to enumerate")
 
@@ -63,8 +31,7 @@ def test_lister_finds_the_live_titan_processes():
     assert r.returncode == 0, r.stderr
     pids = [p for p in r.stdout.split() if p.isdigit()]
     assert pids, (
-        "titan_pids_under_root found NOTHING while T1 is running — this is the "
-        "2026-08-21 defect: the cleanup 'succeeds' having killed nothing")
+        "titan_pids_under_root found NOTHING while T1 is running")
 
     comms = {pathlib.Path(f"/proc/{p}/comm").read_text().strip()
              for p in pids if pathlib.Path(f"/proc/{p}/comm").exists()}
@@ -72,11 +39,7 @@ def test_lister_finds_the_live_titan_processes():
 
 
 def test_lister_never_returns_its_own_shell():
-    """The `pgrep -f` self-match trap, in a KILL context.
-
-    The caller's own command line contains the project root, so an argv-based
-    matcher finds itself — and this script's next act is `kill -9`.
-    """
+    """The `pgrep -f` self-match trap, in a KILL context."""
     r = _sh(f"echo MARKER-{ROOT}; titan_pids_under_root {ROOT}")
     pids = [p for p in r.stdout.split() if p.isdigit()]
     for p in pids:
@@ -89,11 +52,10 @@ def test_lister_never_returns_its_own_shell():
 
 
 def test_lister_is_scoped_to_the_root_it_is_given():
-    """T2 and T3 share a host. Scoping is not optional."""
+    """Scoping is not optional."""
     r = _sh("titan_pids_under_root /nonexistent/project/root")
     assert not [p for p in r.stdout.split() if p.isdigit()], (
-        "the lister returned pids for a root nothing runs under — on the shared "
-        "T2/T3 box that is how one Titan's cleanup kills the other")
+        "the lister returned pids for a root nothing runs under")
 
 
 def test_root_is_required():
@@ -150,17 +112,7 @@ time.sleep(60)
 
 
 def test_the_cleanup_kill_path_actually_kills(tmp_path):
-    """THE END-TO-END PROOF — everything above tests the LISTER.
-
-    A lister that returns the right pids proves nothing about whether the
-    cleanup's shell plumbing passes them to `kill`. This spawns a decoy that
-    looks exactly like a Titan process to the new predicate — `comm=titan_hcl`,
-    cwd under a throwaway root — runs the same two lines the cleanup scripts
-    now run, and asserts the decoy DIES.
-
-    Deliberately scoped to `tmp_path`: the real Titan is never a candidate, so
-    this can run on a live box.
-    """
+    """THE END-TO-END PROOF — everything above tests the LISTER."""
     import signal
     import sys
     import time
@@ -195,11 +147,7 @@ def test_the_cleanup_kill_path_actually_kills(tmp_path):
 
 
 def test_the_decoy_is_safe_from_a_different_root(tmp_path):
-    """Counterweight: the same decoy must SURVIVE a cleanup scoped elsewhere.
-
-    Without this, a kill test passes just as well for an unscoped matcher —
-    which is precisely the T2/T3-shared-host hazard.
-    """
+    """Counterweight: the same decoy must SURVIVE a cleanup scoped elsewhere."""
     import sys
     import time
 
@@ -216,8 +164,7 @@ def test_the_decoy_is_safe_from_a_different_root(tmp_path):
             f'[ -n "${{_orphans}}" ] && kill -9 ${{_orphans}} 2>/dev/null || true')
         time.sleep(0.5)
         assert proc.poll() is None, (
-            "a cleanup scoped to a DIFFERENT root killed this process — on the "
-            "shared T2/T3 box that is one Titan killing the other")
+            "a cleanup scoped to a DIFFERENT root killed this process")
     finally:
         proc.kill()
         proc.wait(timeout=5)

@@ -1,11 +1,4 @@
-"""Tests for the bounded asyncio default-executor pool sizing.
-
-Closes a load-bearing contributor to BUG-PARENT-MEMORY-LEAK-HOST-OOM-20260428:
-pre-V6 hardcoded max_workers=64 → V6 microkernel-aware max_workers=16.
-
-See `_resolve_asyncio_pool_size` in scripts/titan_hcl.py and
-rFP_microkernel_phase_a8_l2_l3_residency_completion §A.8.2 §3.4.
-"""
+"""Tests for the bounded asyncio default-executor pool sizing."""
 import os
 import sys
 

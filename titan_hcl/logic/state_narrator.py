@@ -1,23 +1,5 @@
-"""
-logic/state_narrator.py
-Reusable State Narrator — translates Titan's raw neurochemical/consciousness
-state into human-readable narration.
-
-Two-tier architecture:
-  1. Template fallback (instant, 0 cost) — always available
-  2. LLM enrichment (gemma4:31b, 3-5s) — when Ollama Cloud is available
-
-Consumers:
-  - GET /v4/state-narration (API endpoint)
-  - Chat mood sidebar (real-time)
-  - Soul Mosaic event context cards
-  - X/Twitter post state headers
-  - Observatory homepage live description
-
-Output levels:
-  - micro: ~15 words (X post header, tooltip)
-  - short: ~30 words (chat sidebar, mosaic card)
-  - full:  ~60 words (homepage, detailed view)
+"""logic/state_narrator.py Reusable State Narrator — translates Titan's raw neurochemical/consciousness state
+into human-readable narration.
 """
 import logging
 import time
@@ -68,10 +50,7 @@ class StateNarrator:
     """Translates Titan's internal state to human-readable narration."""
 
     def __init__(self, ollama_cloud=None):
-        """
-        Args:
-            ollama_cloud: OllamaCloudClient instance (or None for template-only mode)
-        """
+        """Args: ollama_cloud: OllamaCloudClient instance (or None for template-only mode)"""
         self._llm = ollama_cloud
         self._cache: dict[str, tuple[str, float]] = {}  # level → (narration, timestamp)
         self._cache_ttl = 60.0  # seconds
@@ -193,11 +172,7 @@ Do NOT use technical jargon unless explaining it."""
     }
 
     async def narrate(self, state: dict, level: str = "short") -> dict:
-        """
-        Generate narration for the given state at the requested level.
-
-        Returns dict with: narration, level, emotion, cached, ts, method
-        """
+        """Generate narration for the given state at the requested level."""
         emotion = state.get("emotion", "neutral")
 
         # Check cache (same level + state hasn't changed)
@@ -275,10 +250,7 @@ Do NOT use technical jargon unless explaining it."""
     # X/Twitter Post Header (convenience method)
     # -------------------------------------------------------------------------
     def format_x_header(self, state: dict) -> str:
-        """Format a compact state header for X/Twitter posts.
-
-        Example: "🧠 wonder · DA 0.56 · chi 0.55 · reflecting"
-        """
+        """Format a compact state header for X/Twitter posts."""
         emotion = state.get("emotion", "neutral")
         da = state.get("neuromod", {}).get("DA", 0.5)
         chi = state.get("chi", 0.5)
@@ -293,10 +265,7 @@ Do NOT use technical jargon unless explaining it."""
         return f"\U0001f9e0 {emotion} \u00b7 DA {da:.2f} \u00b7 chi {chi:.2f} \u00b7 {program_short}"
 
     def format_social_signature(self, state: dict, meta: dict = None) -> str:
-        """Compact state signature for social media post footers.
-
-        Example: ◇ wonder · NE elevated · eureka ×3 · chi 0.55
-        """
+        """Compact state signature for social media post footers."""
         emotion = state.get("emotion", "neutral")
         nm = state.get("neuromod", {})
         chi = state.get("chi", 0.5)

@@ -1,25 +1,4 @@
-"""OUTER_INNER_BRIDGE archetype (rFP_x_voice_enrichment §4.3.4) — keystone
-synthesis archetype.
-
-POV: ``This outside thing lands against my inside grounding — a SHAPE
-emerges when the two meet.`` Pre-bridge proof-of-concept that the broader
-``rFP_inner_outer_bridge`` rFP unlocks at full power later.
-
-Trigger (both must hold):
-  1. Fresh outer signal: ``felt_experiences`` row with ``relevance ≥ 0.5``
-     within the last 72 h, from an ``is_following=1`` author, not previously
-     bridged.
-  2. Recent inner grounding: ``vocabulary`` row with
-     ``learning_phase='producible'`` AND ``times_encountered ≥ 5`` AND
-     ``last_encountered`` within 14 d (or a Kuzu MindEntity concept fallback).
-  3. Match: the inner concept's name appears in the outer signal's
-     ``concept_signals`` JSON list (Phase 1 symbolic-overlap; Phase 2b
-     swaps in embedding similarity).
-
-Idempotency: ``outer_inner_bridge_source_id = <fe.id>`` lifetime; same
-inner concept CAN appear in multiple bridges if surfaced by different
-outer posts.
-"""
+"""OUTER_INNER_BRIDGE archetype — keystone synthesis archetype."""
 from __future__ import annotations
 
 import json
@@ -35,8 +14,9 @@ logger = logging.getLogger(__name__)
 
 
 def _cosine_match(a: list[float], b: list[float]) -> float:
-    """Cosine similarity, tolerating length mismatch (zero-pads the
-    shorter vector logically by skipping past min-length)."""
+    """Cosine similarity, tolerating length mismatch (zero-pads the shorter vector logically by skipping past min-
+    length).
+    """
     n = min(len(a), len(b))
     if n == 0:
         return 0.0
@@ -52,40 +32,15 @@ OINB_POST_TYPE = "outer_inner_bridge"
 
 OUTER_RELEVANCE_FLOOR = 0.5
 OUTER_WINDOW_S = 72 * 3600
-# B3 (rFP X-post PART B / INV-XENG-3, 2026-06-03): a NON-followed author is
-# engageable only when relevance clears this high bar (standalone @mention; no
-# quote-tweet). Converts strong inbound signal the is_following gate discards.
 HIGH_RELEVANCE = 0.8
 INNER_TIMES_ENCOUNTERED_MIN = 5
 INNER_WINDOW_S = 14 * 86400
-CONCEPT_GT_DEDUP_S = 4 * 86400  # cross-archetype with GROUNDED_TODAY (§4.3.5)
+CONCEPT_GT_DEDUP_S = 4 * 86400  # cross-archetype with GROUNDED_TODAY
 
-# Felt-tensor cosine bridge (added 2026-05-13 — closes the architectural
-# vocab mismatch surfaced by /tmp/dryrun_4_archetypes.py: outer
-# semantic_concepts ARE abstract (ai/embodiment/growth/memory) while
-# inner producible vocab is largely sensory/emotional (warm/cold/energy/
-# light). Exact-string match fails on >90% of outer concepts even though
-# the felt-state representation of e.g. 'memory' and 'warm' may share
-# resonance. When exact match fails, fall back to: for each outer concept
-# that has ANY vocabulary entry (any phase) with felt_tensor, compute
-# cosine to each inner-producible-with-felt-tensor word; pick first pair
-# in [BRIDGE_COSINE_MIN, BRIDGE_COSINE_MAX]. This honors the felt-state
-# substrate philosophy — bridging via shared felt-tensor, not strings.
 BRIDGE_COSINE_MIN = 0.4
 BRIDGE_COSINE_MAX = 0.85
-# Lower te gate for the bridge candidate set (vs the stricter
-# INNER_TIMES_ENCOUNTERED_MIN used by exact-match index) — felt-tensor
-# similarity is a quality proxy in itself; we don't need the rigid
-# 'well-grounded' encounter count when the felt-state is the bridge.
 BRIDGE_INNER_TIMES_ENCOUNTERED_MIN = 1
 
-# Function-word stopword set. events_teacher's concept_signals extractor
-# emits pronouns (I/YOU/WE/THEY) — see project_events_teacher_following_not_followers
-# class — and producible vocabulary contains common function words too.
-# Bridging "consciousness" outside-content to the pronoun "i" inside is
-# semantically empty; the rFP §4.3.4 keystone is about CONCEPT meeting
-# CONCEPT, not pronoun coincidence. Excluded both at outer-signal scan
-# AND at inner-index build time so neither side carries them.
 _FUNCTION_WORDS = frozenset({
     # pronouns
     "i", "me", "my", "mine", "myself",
@@ -133,8 +88,6 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
         if self.same_archetype_blocked(titan_id=titan_id, now=now):
             return None
 
-        # F-3 (2026-05-17): 30-day window (was lifetime). Outer/inner
-        # bridges are re-bridgeable after 30d as inner-grounding evolves.
         cited = self.cited_set(titan_id=titan_id, window_seconds=30 * 86400)
         gt_concepts = self._recent_gt_concepts(titan_id=titan_id, now=now)
 
@@ -147,11 +100,6 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
         if not inner_index:
             return None
 
-        # Tier 1 — symbolic-overlap match on semantic_concepts / concept_signals
-        # (the strict rFP §4.3.4 intent). First outer signal whose
-        # semantic_concepts JSON contains a known inner concept (and that
-        # concept hasn't been GROUNDED_TODAY'd in the last 4d).
-        # Function words are filtered on both sides — see _FUNCTION_WORDS.
         for outer in outer_candidates:
             try:
                 semantic = json.loads(outer.get("semantic_concepts") or "[]")
@@ -171,21 +119,6 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
                     continue
                 return self._build_candidate(outer, inner, context, now)
 
-        # Tier 2 — felt_summary token-overlap (added 2026-05-13). The
-        # original rFP §4.3.4 intent assumed semantic_concepts would
-        # overlap with inner producible vocab, but empirical drift is
-        # severe: outer semantic_concepts are abstract (ai/embodiment/
-        # growth/memory) while inner producible vocab is sensory/
-        # emotional (warm/cold/energy/light). HOWEVER, the outer's
-        # felt_summary — Titan's own English articulation of how the
-        # outer event landed in his felt-state — is naturally aligned
-        # with inner vocab (it CONTAINS inner-vocab words like "feel",
-        # "search", "pattern", "quiet"). Empirically 100% of
-        # last-72h outer signals (50/50) have inner-vocab token
-        # overlap via felt_summary after function-word filtering.
-        # This honors the rFP keystone — "outside thing lands against
-        # my inside grounding" — exactly: Titan's narrated landing IS
-        # the bridge surface.
         import re as _re
         for outer in outer_candidates:
             fs = str(outer.get("felt_summary") or "").lower()
@@ -205,17 +138,6 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
                     tok, inner["word"], outer.get("topic", "")[:40])
                 return self._build_candidate(outer, inner, context, now)
 
-        # Felt-tensor cosine fallback (added 2026-05-13). Exact-match
-        # above requires the outer concept and inner producible vocab
-        # to share an identifier — but the empirical mismatch is
-        # significant (outer abstract: ai/embodiment/growth/memory;
-        # inner sensory: warm/cold/energy/light). Cosine-on-felt-tensor
-        # honors the felt-state substrate philosophy: two words can
-        # "land against each other" even when their strings differ if
-        # their felt representations resonate. Restrict to outer
-        # concepts that DO have a vocabulary entry (any phase) with
-        # felt_tensor — those are concepts Titan has at least begun to
-        # learn felt-state for, even if not yet producible.
         bridge_inner = self._inner_vocabulary_for_bridge(now=now)
         if bridge_inner:
             for outer in outer_candidates:
@@ -304,7 +226,6 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
         except Exception as e:
             logger.warning("[oinb] community_registry probe failed: %s", e)
             return []
-        # Per-author 7-day cross-archetype cooldown (Maker 2026-05-30).
         cooldown = self.authors_on_cooldown(titan_id=titan_id, now=now)
         out: list[dict] = []
         for r in rows:
@@ -312,7 +233,7 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
                 continue
             if (r["author"] or "").lower() in cooldown:
                 continue
-            # Fleet author partition (INV-FX-1): only the owning Titan engages.
+            # Fleet author partition: only the owning Titan engages.
             if not self.is_my_engagement_partition(r["author"], titan_id):
                 continue
             cr = followed.get(r["author"])
@@ -323,7 +244,7 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
                 d["tweet_id"] = cr.get("last_tweet_id") or ""
                 out.append(d)
             elif float(r["relevance"] or 0.0) >= HIGH_RELEVANCE:
-                # B3 (INV-XENG-3): non-followed but high-relevance → standalone
+                # B3: non-followed but high-relevance → standalone
                 # @mention (no curated bio / source tweet to quote).
                 d = dict(r)
                 d["bio"] = ""
@@ -333,11 +254,10 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
         return out
 
     def _vocab_felt_tensor(self, word: str) -> list[float] | None:
-        """Lookup a vocabulary entry's felt_tensor by exact word match,
-        across ALL learning_phases (felt / recognized / producible).
-        Used by the cosine-bridge fallback so outer concepts that have
-        any felt-state grounding can be bridged — not only the strict
-        producible+te>=5 set required by exact-match."""
+        """Lookup a vocabulary entry's felt_tensor by exact word match, across ALL learning_phases (felt / recognized /
+        producible). Used by the cosine-bridge fallback so outer concepts that have any felt-state grounding can be
+        bridged — not only the strict producible+te>=5 set required by exact-match.
+        """
         try:
             conn = sqlite3.connect(self._im_db, timeout=5)
             row = conn.execute(
@@ -358,12 +278,11 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
         return [float(x) for x in parsed if isinstance(x, (int, float))]
 
     def _inner_vocabulary_for_bridge(self, *, now: float) -> dict[str, dict]:
-        """Wider candidate set for the felt-cosine bridge: still
-        producible-only (the bridge POST must reflect a word Titan can
-        produce), still within the inner recency window, but te gate
-        relaxed to BRIDGE_INNER_TIMES_ENCOUNTERED_MIN (1 by default —
-        the felt-tensor itself is the quality filter for the bridge,
-        not encounter count). Pre-parses felt_tensor for cosine reuse."""
+        """Wider candidate set for the felt-cosine bridge: still producible-only (the bridge POST must reflect a word
+        Titan can produce), still within the inner recency window, but te gate relaxed to
+        BRIDGE_INNER_TIMES_ENCOUNTERED_MIN (1 by default — the felt-tensor itself is the quality filter for the
+        bridge, not encounter count). Pre-parses felt_tensor for cosine reuse.
+        """
         cutoff = now - INNER_WINDOW_S
         try:
             conn = sqlite3.connect(self._im_db, timeout=5)
@@ -406,17 +325,6 @@ class OuterInnerBridgeArchetype(ArchetypeBase):
         try:
             conn = sqlite3.connect(self._im_db, timeout=5)
             conn.row_factory = sqlite3.Row
-            # RECENCY GATE 2026-05-12: accept EITHER last_encountered OR
-            # grounded_at within INNER_WINDOW_S. Original `last_encountered`-
-            # only gate returned 0 rows on T1 because the encounter-tracking
-            # pipeline that updates last_encountered has been stale since
-            # 2026-04-04 across the entire producible vocabulary (67 rows,
-            # all last_encountered ≤ 40d ago). grounded_at is the active
-            # signal (max_grounded_at = today). Both represent "live in
-            # Titan's awareness"; the OR-recency preserves archetype intent
-            # while being resilient to the upstream staleness (which is a
-            # separate pipeline bug outside §4.C scope). Lifts T1 eligible
-            # producible vocab from 0 → 5 rows.
             rows = conn.execute(
                 "SELECT id, word, times_encountered, grounded_at, "
                 "       grounded_felt_summary, last_encountered "

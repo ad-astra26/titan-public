@@ -1,45 +1,4 @@
-"""
-api/pitch_chat.py — Wallet-less chat endpoint for the /v/<token>/pitch
-VC + hackathon route.
-
-Per rFP_observatory_pitch_route.md §5 + §11 (v2 locked 2026-05-11). This
-is the backend the frontend Pitch page (Compare-mode default + single-
-Titan toggle) calls. Each Titan instance serves only itself — Compare
-mode is fan-out on the frontend across /t2/v6/pitch/chat and
-/t3/v6/pitch/chat (nginx prefix routing).
-
-Phase E migration (D-SPEC-115, 2026-05-26): the legacy `/v4/pitch-chat`
-+ `/v4/pitch-chat/health` paths are 308/301 redirects to `/v6/pitch/chat`
-+ `/v6/pitch/chat/health` (built automatically by v6_deprecation.build()
-from the `replaces=` field of the manifest rows registered at module
-bottom). Old judge/VC share-URLs continue to work — the migration is
-backend-only; the frontend `/v/<TOKEN>/pitch` route is unchanged.
-
-Differences from the wallet-gated /chat endpoint:
-  1. No Privy auth. Visitor identity is the X-Pitch-Token header +
-     a client-generated thread_id. Synthetic claims are constructed
-     `{"sub": f"pitch-visitor-{hash(thread_id)[:16]}"}` so the
-     persona pipeline sees a stable per-thread visitor without us
-     persisting any PII.
-  2. Per-token + per-Titan rate limits (rFP §5).
-  3. Server-side conversation recording to data/pitch_sessions/
-     for Maker review (rFP §5.5 improvement #8).
-  4. Response envelope adds "internal_time" metadata — epoch,
-     dream phase, fatigue, mood — for the "I am here" timestamps
-     (rFP §4 improvement #4).
-  5. Educational failure modes (rFP §5.6 improvement #9): rate-limit
-     and dream-phase rejections return a structured reason the
-     frontend can render as a "why declined" card instead of a
-     generic apology.
-
-NOT implemented this session (deferred to v1.1 per rFP §10):
-  - SSE streaming. v1 returns one JSON envelope per request; the
-    frontend uses optimistic "Titan is thinking…" UX while it waits.
-  - Compare-mode SSE fan-out at the backend. Compare is frontend-side.
-  - /admin/pitch-sessions review route (recording is captured; the
-    review UI ships next session).
-  - Witness mode endpoint.
-"""
+"""api/pitch_chat.py — Wallet-less chat endpoint for the /v/<token>/pitch VC + hackathon route."""
 import asyncio
 import inspect
 import hashlib
@@ -63,34 +22,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v6/pitch", tags=["pitch"])
 
 
-# ── Rate limits (rFP §5) ──────────────────────────────────────────────
-#
-# Per-Titan, fleet-wide cap defends our daily LLM budget from a leaked
-# token. Per-token cap defends from a single visitor monopolizing the
-# fleet cap. Burst cap defends from accidental UI loops.
-#
-# These are intentionally generous for a hackathon — judges + early
-# investors are the audience, not a public launch.
 PITCH_BURST_LIMIT = 4         # messages in the last 60 seconds
 PITCH_HOUR_LIMIT = 60         # messages in the last 60 minutes (per token)
 PITCH_DAY_LIMIT = 200         # messages in the last 24 hours (per token)
 PITCH_FLEET_DAY_LIMIT = 600   # messages per Titan per 24h, fleet-wide
 
 
-# ── Recording (rFP §5.5) ──────────────────────────────────────────────
-#
-# data/pitch_sessions/<thread_id>.jsonl — one line per direction.
-# No PII captured beyond the visitor's own typed messages (no IPs, no
-# headers, no fingerprints). Retained 90 days then purged by an external
-# cleanup script (TODO: cron).
 PITCH_RECORDING_DIR = Path("data/pitch_sessions")
 
 
-# ── In-process rate-limit state ───────────────────────────────────────
-#
-# Two ring buffers per token: short (last 60s) + medium (last hour).
-# Long (24h) is computed on demand from the medium buffer's age.
-# Restart resets the windows — acceptable for a hackathon demo route.
 _token_timestamps: DefaultDict[str, Deque[float]] = defaultdict(deque)
 _fleet_day_counter: Deque[float] = deque()  # this Titan's day counter
 _rate_lock = asyncio.Lock()
@@ -103,11 +43,9 @@ _PITCH_TOKEN_FILE = Path("data/pitch_token")
 
 
 def _expected_pitch_token() -> Optional[str]:
-    """Source of truth for the server-side pitch token. Read order:
-      1. PITCH_TOKEN env var (preferred — set at titan_hcl startup).
-      2. data/pitch_token file (single-line fallback so the token can
-         be installed without restarting; gitignored).
-    Minimum length 24 — anything shorter fails closed.
+    """Source of truth for the server-side pitch token. Read order: 1. PITCH_TOKEN env var (preferred — set at
+    titan_hcl startup). 2. data/pitch_token file (single-line fallback so the token can be installed without
+    restarting; gitignored). Minimum length 24 — anything shorter fails closed.
     """
     tok = os.environ.get("PITCH_TOKEN", "").strip()
     if not tok:
@@ -134,14 +72,13 @@ def _constant_time_equal(a: str, b: str) -> bool:
 
 
 class PitchChatRequest(BaseModel):
-    titan: str = Field(..., description="Titan id the visitor selected (T1/T2/T3); informational — each instance serves only itself.")
+    titan: str = Field(..., description="Titan id the visitor selected; informational — each instance serves only itself.")
     thread_id: str = Field(..., min_length=8, max_length=64, description="Client-generated UUID-ish; scopes the conversation.")
     message: str = Field(..., min_length=1, max_length=500)
 
 
 class InternalTime(BaseModel):
-    """The "I am here" timestamp rendered next to every Titan reply
-    (rFP §4 improvement #4). Demonstrates lived continuity."""
+    """The "I am here" timestamp rendered next to every Titan reply ( improvement #4). Demonstrates lived continuity."""
     epoch: Optional[int] = None
     phase: Optional[str] = None  # "awake" | "dreaming" | "meditating"
     fatigue: Optional[float] = None  # 0..1
@@ -149,16 +86,7 @@ class InternalTime(BaseModel):
 
 
 class PitchChainProof(BaseModel):
-    """Chain-of-evidence proof attached to a pitch reply (rFP §4 #5 Pitch
-    half — chain-proof drawer per reply).
-
-    JSON shape matches the frontend discriminated union in
-    `components/pitch/ChainProofDrawer.tsx` (ChainProof type). v1 only
-    emits the two kinds whose fields are snake_case-compatible across
-    both sides (no alias plumbing): `memo` (Solana tx signature) and
-    `timechain_block` (TimeChain height + merkle root). Adding `arweave`
-    / `titan_identity` later requires camelCase aliases.
-    """
+    """Chain-of-evidence proof attached to a pitch reply ( #5 Pitch half — chain-proof drawer per reply)."""
     kind: str  # "memo" | "timechain_block"
     signature: Optional[str] = None
     height: Optional[int] = None
@@ -172,20 +100,11 @@ class PitchChatResponse(BaseModel):
     thread_id: str
     internal_time: InternalTime
     # When the reply was declined by the persona pipeline, an educational
-    # "why" card is shown instead of a generic apology (rFP §5.6).
+    # "why" card is shown instead of a generic apology.
     declined: bool = False
     decline_reason: Optional[str] = None
     decline_explanation: Optional[str] = None
-    # Chain-proof references attached to successful replies (rFP §4 #5
-    # Pitch half — chain-proof drawer per reply, memory references only).
-    # Empty on decline. Frontend renders each entry as a chevron via
-    # ChainProofDrawer.
     proofs: list[PitchChainProof] = Field(default_factory=list)
-    # §7.B (B.4) — reasoning_id of a NON-verifiable turn (direct/research/IDK).
-    # Present so the wallet-less PitchClient can render the voluntary rating
-    # footer and POST a "teach him" rating to /v6/pitch/rate keyed by this id.
-    # None on a declined turn, a verifiable (tool/skill) turn, or when the OML
-    # router minted no decision.
     reasoning_id: Optional[str] = None
 
 
@@ -256,16 +175,8 @@ async def _check_and_record_rate(token: str, now: float) -> Optional[dict]:
 
 
 def _snapshot_internal_time(plugin, result_body: Optional[dict] = None) -> InternalTime:
-    """Best-effort read of the Titan's current epoch + phase + fatigue +
-    emotion. Failures yield empty fields rather than breaking the reply.
-
-    Reads (in order, first non-empty wins per field):
-      1. `result_body` from a successful run_chat — has mood + state_snapshot
-         already populated by the pipeline.
-      2. plugin._gather_current_state() if available — same source the
-         pipeline uses internally.
-      3. plugin._dream_state for fatigue / is_dreaming.
-      4. epoch from plugin.kernel / plugin._epoch counter.
+    """Best-effort read of the Titan's current epoch + phase + fatigue + emotion. Failures yield empty fields rather
+    than breaking the reply.
     """
     epoch = None
     phase = None
@@ -343,30 +254,10 @@ def _snapshot_internal_time(plugin, result_body: Optional[dict] = None) -> Inter
     return InternalTime(epoch=epoch, phase=phase, fatigue=fatigue, emotion=emotion)
 
 
-# ── Chain-proof annotation (rFP §4 #5 Pitch — memory references) ──────
 
 
 def _compute_pitch_proofs(request: Request) -> list[PitchChainProof]:
-    """Derive 0-1 chain-proof references for a successful pitch reply.
-
-    The Maker direction (Stage 5 design call 2026-05-26) was "memory
-    references only". Every pitch reply is informed by Titan's memory
-    pipeline (agno_worker memory recall), and that memory itself is
-    anchored to the TimeChain on a rolling basis — so the cleanest
-    proof-of-memory each reply can carry is "here's where my memory
-    chain is right now": the most recent Solana memo signature (when
-    the TimeChain has been anchored on-chain) or the local TimeChain
-    block height + merkle root (when only the local chain has
-    advanced past genesis).
-
-    Prefers the Solana memo proof — judges click → Solscan → see
-    on-chain evidence. Falls back to the local block proof so the
-    chevron still has something verifiable when on-chain anchoring is
-    lagging. Returns [] on any read failure so a stale Titan never
-    fails a reply (rFP §8 risk: never lie).
-
-    SHM-direct via TimechainAccessor (G19, no sync bus.request).
-    """
+    """Derive 0-1 chain-proof references for a successful pitch reply."""
     state = getattr(request.app.state, "titan_state", None)
     tc = getattr(state, "timechain", None)
     if tc is None:
@@ -386,10 +277,6 @@ def _compute_pitch_proofs(request: Request) -> list[PitchChainProof]:
         if isinstance(sig, str) and len(sig) >= 32:
             return [PitchChainProof(kind="memo", signature=sig, label="memory chain")]
 
-    # Fallback: local TimeChain tip. `forks["0"]` is the canonical main
-    # fork (timechain_state_publisher.py:Phase C §4.B.9). Height + merkle
-    # gives the visitor a verifiable local-chain pointer even when no
-    # mainnet anchor has landed yet.
     forks = stats.get("forks")
     if isinstance(forks, dict):
         main = forks.get("0") or forks.get(0)
@@ -416,12 +303,6 @@ _DECLINE_PATTERNS = [
     ("persona_reject", re.compile(r"persona.rejected|off.policy|cannot.respond", re.I)),
 ]
 
-# Dream-phase polite-decline pattern. Matches the prefix produced by the
-# chat pipeline when the Titan is asleep — that path returns status_code=200
-# with the dream message embedded in body.response. Without surfacing this
-# as a structured decline, the UI renders the dream text as if it were the
-# Titan's regular answer (confusing in Compare mode where one Titan replies
-# normally and another shows this).
 _DREAM_REPLY_RE = re.compile(
     r"^\s*Titan is currently dreaming|"
     r"^\s*Your message has been queued.*\(position #\d+\)|"
@@ -431,13 +312,7 @@ _DREAM_REPLY_RE = re.compile(
 
 
 def _classify_decline(body: dict) -> Optional[tuple[str, str]]:
-    """If the chat pipeline declined, return (reason_code, explanation)
-    or None if the response is a normal reply.
-
-    Detection is heuristic — the pipeline doesn't expose a structured
-    decline channel today (rFP §10 follow-up). For now we look at HTTP
-    status + error/reason strings.
-    """
+    """If the chat pipeline declined, return (reason_code, explanation) or None if the response is a normal reply."""
     status = body.get("status_code") or 200
     if status == 200:
         return None
@@ -448,10 +323,6 @@ def _classify_decline(body: dict) -> Optional[tuple[str, str]]:
     if status == 503:
         return ("agent_unavailable", err or "Titan is currently unreachable.")
     if status == 504:
-        # chat_pipeline.run_chat returns 504 with error="llm_timeout" when
-        # agent.arun exceeds _AGENT_ARUN_TIMEOUT_S (Layer 1 closure of
-        # BUG-CHAT-AGENT-ARUN-HANG-T3-PHASE-C). The "reason" field carries
-        # a Phase-aware human-readable explanation already.
         if err.lower().startswith("llm_timeout") or "llm_timeout" in (body_inner.get("error") or "").lower():
             return ("llm_timeout", body_inner.get("reason") or err
                     or "Agent reasoning timed out. Try again in a moment.")
@@ -473,20 +344,7 @@ async def pitch_chat(
     x_titan_internal_key: Optional[str] = Header(None, alias="X-Titan-Internal-Key"),
     x_titan_maker_verified: Optional[str] = Header(None, alias="X-Titan-Maker-Verified"),
 ):
-    """Send a message to this Titan.
-
-    Two authenticated callers, no wallet/Privy required for either:
-      • Visitor pitch route — validates X-Pitch-Token against PITCH_TOKEN
-        (bad tokens 404; we never confirm the route exists). Rate-limited.
-      • Owner — the local TC² console authenticates with the api internal_key
-        (X-Titan-Internal-Key matching config api.internal_key). Bypasses the
-        pitch-token gate AND the visitor rate limits so the owner can always
-        chat with their own Titan. Mirrors auth.verify_privy_token's
-        internal-key bypass pattern.
-
-    Per rFP §5. Recording (§5.5) + decline classification (§5.6) are
-    additive layers around the call to plugin.run_chat().
-    """
+    """Send a message to this Titan."""
     # ── Auth: owner internal-key bypass OR visitor pitch-token gate ──
     is_owner = False
     if x_titan_internal_key:
@@ -509,7 +367,7 @@ async def pitch_chat(
     now = time.time()
     rl = None if is_owner else await _check_and_record_rate(expected, now)
     if rl is not None:
-        # Educational failure card (rFP §5.6 / improvement #9).
+        # Educational failure card (improvement #9).
         explanation_map = {
             "daily_cap_fleet": "Daily reflection budget reached fleet-wide. This Titan has spoken extensively today across all visitors. Try tomorrow.",
             "daily_cap_token": "Your pitch session has reached its daily message cap. Try tomorrow.",
@@ -528,12 +386,6 @@ async def pitch_chat(
             decline_explanation=explanation,
         )
 
-    # RFP_affective_grounding_loop §7.D (D.2) — app channel maker_bond tap. The
-    # co-located Console relays a device-pairing-Ed25519-verified Maker chat via
-    # X-Titan-Maker-Verified (set ONLY for a `device_authed` paired-Maker device,
-    # `titan_console/proxy.py`). is_owner confirms the trusted internal-key relay.
-    # An ordinary owner/console chat without the relay header does NOT fire — only
-    # the cryptographic device-pairing path (INV-AFF-HONEST / GD3).
     if is_owner and (x_titan_maker_verified or "").strip() == "1":
         try:
             from titan_hcl.api.maker_presence_session import emit_maker_presence
@@ -561,7 +413,7 @@ async def pitch_chat(
         "titan_requested": req.titan,
     })
 
-    # ── Call agno_proxy (D-SPEC-72 — was plugin.run_chat → chat_pipeline pre-v1.17.0) ──
+    # ── Call agno_proxy (was plugin.run_chat → chat_pipeline pre) ──
     plugin = getattr(request.app.state, "titan_hcl", None)
     if plugin is None:
         raise HTTPException(status_code=503, detail="plugin not initialized")
@@ -619,12 +471,6 @@ async def pitch_chat(
     reply_text = ""
     if decline is None:
         reply_text = body_inner.get("response") or ""
-        # OVG guard messages — pipeline returned 200 with response_text
-        # replaced by "[VERIFICATION UNAVAILABLE — request was not processed]"
-        # or "[VERIFICATION ERROR: …]" when the output_verifier worker
-        # times out / errors via bus. Surface as a substrate-visible
-        # decline card instead of letting the bracket-string render as
-        # the Titan's reply (rFP §5.6 educational failure modes).
         if reply_text.startswith("[VERIFICATION UNAVAILABLE") or reply_text.startswith("[VERIFICATION ERROR"):
             decline = (
                 "verification_unavailable",
@@ -635,13 +481,6 @@ async def pitch_chat(
                 "unverified response. Try again in a moment.",
             )
             reply_text = ""
-        # Dream-phase reply — pipeline returns 200 with a polite "Titan is
-        # currently dreaming" message + queue position when the Titan is
-        # asleep. Without classifying this, the UI renders the dream text
-        # as if it were a normal answer. Surface as decline_reason so the
-        # UI can show a dream-state card (rFP §5.6 educational failure
-        # modes; in Compare mode this is critical so one awake Titan's
-        # answer doesn't sit next to another's dream-text reply).
         elif _DREAM_REPLY_RE.search(reply_text):
             decline = (
                 "dream_phase",
@@ -660,14 +499,11 @@ async def pitch_chat(
     # snapshot helper can read mood + emotion + is_dreaming directly.
     internal = _snapshot_internal_time(plugin, body_inner if isinstance(body_inner, dict) else None)
 
-    # Chain-of-evidence (rFP §4 #5 Pitch). Only attach to non-declined
-    # replies — a "why declined" card already carries its substrate
-    # explanation; chevroning a decline would be visual noise.
     proofs: list[PitchChainProof] = []
     reasoning_id: Optional[str] = None
     if decline is None and reply_text:
         proofs = _compute_pitch_proofs(request)
-        # §7.B (B.4) — the non-verifiable-turn id (agno_proxy._translate_reply
+        # the non-verifiable-turn id (agno_proxy._translate_reply
         # surfaces it from the worker payload). Lets the visitor rate this turn
         # via /v6/pitch/rate. Absent on a verifiable (tool/skill) turn.
         _rid = body_inner.get("reasoning_id") if isinstance(body_inner, dict) else None
@@ -698,8 +534,9 @@ async def pitch_chat(
 
 
 class PitchRateRequest(BaseModel):
-    """A wallet-less visitor rating a non-verifiable pitch turn (§7.B B.4).
-    `reasoning_id` is the one returned by /v6/pitch/chat for this turn."""
+    """A wallet-less visitor rating a non-verifiable pitch turn. `reasoning_id` is the one returned by /v6/pitch/chat
+    for this turn.
+    """
     thread_id: str = Field(..., min_length=8, max_length=64)
     reasoning_id: str = Field(..., min_length=8, max_length=64)
     score: float = Field(..., description="stars5: 1–5 · research3: 1–3")
@@ -718,23 +555,7 @@ async def pitch_rate(
     request: Request,
     x_pitch_token: Optional[str] = Header(None, alias="X-Pitch-Token"),
 ) -> JSONResponse:
-    """Rate a non-verifiable pitch turn → teach the Titan's OuterMetaPolicy.
-
-    The wallet-less twin of POST /v6/synthesis/turn_feedback (§7.B B.3/B.4):
-    a VC/visitor on the /v/<token>/pitch route rates a reply (★1–5 or the
-    research 3-point lane); the reward trains the policy keyed by the turn's
-    `reasoning_id`. Always `source="user"` — a pitch visitor is never the
-    Maker, so this never writes a graphed MakerAssessment bond (that stays
-    exclusive to the authenticated /chat path).
-
-    Security model — the same token-gated island as /v6/pitch/chat:
-      • X-Pitch-Token gate (bad token → 404, route never confirmed).
-      • The reasoning_id must match a decision the self_learning worker
-        actually stashed this session, so a visitor can only rate turns they
-        themselves generated; an unknown id joins nothing in _handle_reward
-        (no-op). The frontend footer disables after one rating per turn.
-    Reuses turn_feedback_reward() so the reward formula can never drift from
-    the wallet-gated rating path. Fire-and-forget; returns {ok, reward}."""
+    """Rate a non-verifiable pitch turn → teach the Titan's OuterMetaPolicy."""
     _validate_pitch_token_or_404(x_pitch_token)
 
     rid = req.reasoning_id.strip()
@@ -766,7 +587,7 @@ async def pitch_rate(
         logger.warning("[PitchChat] rate publish failed: %s", e, exc_info=True)
         return JSONResponse(status_code=500, content={"ok": False, "error": "publish_failed"})
 
-    # Recording (rFP §5.5) — the rating is part of the session transcript.
+    # Recording — the rating is part of the session transcript.
     try:
         _append_recording(_safe_thread_id(req.thread_id), "rating", {
             "reasoning_id": rid, "score": req.score, "scale": req.scale, "reward": reward,
@@ -783,8 +604,8 @@ async def pitch_rate(
 
 @router.get("/chat/health")
 async def pitch_chat_health() -> JSONResponse:
-    """Tiny health probe. Does NOT require X-Pitch-Token so the frontend
-    can use it as a connection-banner signal. Returns no narrative.
+    """Tiny health probe. Does NOT require X-Pitch-Token so the frontend can use it as a connection-banner signal.
+    Returns no narrative.
     """
     return JSONResponse(
         status_code=200,
@@ -800,41 +621,8 @@ async def pitch_chat_health() -> JSONResponse:
     )
 
 
-# ── Pitch tail endpoints (Stage 2 of §4 v2 closeout, 2026-05-26) ──────
-#
-# Three new readouts + two admin endpoints round out the v2 design:
-#   - GET  /witness-tail   — substrate viewer aux signals for Witness mode
-#                            (rFP §4.5 #3). Token-gated. Trinity tensors
-#                            themselves are NOT included here — the
-#                            WitnessPanel reads them via the existing
-#                            /v6/trinity/* surface (useTitanSelf hook), so
-#                            we only ship the supplementary signals: a
-#                            filtered bus-event tail (last 20), a CGN
-#                            snapshot, and the last meditation commit
-#                            (chain-proof linkable).
-#   - GET  /thinking-tail  — minimal event tail for the always-visible
-#                            footer strip on the Pitch page (rFP §4 #7).
-#                            Lighter than witness-tail; the frontend polls
-#                            this at 1Hz and shows the last 3.
-#   - GET  /sessions       — list of recorded JSONLs (rFP §5.5).
-#                            Maker-Ed25519-auth gated via
-#                            api.auth.verify_maker_auth.
-#   - GET  /sessions/{thread_id} — read one JSONL. Maker-auth gated.
-#
-# SPEC compliance (Preamble G18–G22):
-#   - All state reads SHM-direct via TitanStateAccessor (no sync
-#     bus.request for state; G19).
-#   - Event tail reads observatory.db.event_log directly — the same
-#     pattern /v6/system/timeseries + /v6/expression/state-narration use
-#     (producer = observatory_worker, no SHM slot, no kernel-RPC).
-#   - Readouts only — no LLM calls, no bus publishes (INV-9 provably
-#     non-blocking; §8.0.ter satisfied trivially).
 
 
-# High-signal event types we surface in the tail endpoints. The hot ones
-# (sphere_pulse @ 5.7M, expression_fired @ 5M, neuromod_update @ 1.3M)
-# would drown the strip in noise; the curated set below is what judges
-# read as "the Titan is thinking right now."
 _THINKING_TAIL_EVENT_TYPES: tuple[str, ...] = (
     "chat_message", "big_pulse", "great_pulse", "dream_state",
     "reflex_reward", "hormone_fired",
@@ -849,10 +637,9 @@ _TAIL_HARD_MAX = 50
 
 
 def _validate_pitch_token_or_404(x_pitch_token: Optional[str]) -> str:
-    """Shared token gate for the tail readouts. Returns the validated
-    token (callers don't need it but we surface it for symmetry with the
-    rate-limit path on /chat). Raises 404 on miss — never a 401 or 403,
-    we don't confirm the route exists.
+    """Shared token gate for the tail readouts. Returns the validated token (callers don't need it but we surface it
+    for symmetry with the rate-limit path on /chat). Raises 404 on miss — never a 401 or 403, we don't confirm the
+    route exists.
     """
     expected = _expected_pitch_token()
     if not expected:
@@ -863,9 +650,7 @@ def _validate_pitch_token_or_404(x_pitch_token: Optional[str]) -> str:
 
 
 def _resolve_titan_id(request: Request) -> str:
-    """Best-effort read of this Titan's id (T1/T2/T3) for response stamping.
-    Falls back to '?' if identity isn't available — never raises.
-    """
+    """Falls back to '?' if identity isn't available — never raises."""
     state = getattr(request.app.state, "titan_state", None)
     identity = getattr(state, "identity", None)
     if identity is not None:
@@ -884,25 +669,8 @@ def _resolve_titan_id(request: Request) -> str:
 
 
 def _read_event_tail(event_types: tuple[str, ...], limit: int) -> list[dict]:
-    """Pull the last `limit` rows from observatory.db.event_log filtered
-    to the given event_types. Returns [{ts, event_type, summary}] in
-    most-recent-first order.
-
-    Read pattern matches dashboard.py:1130 (direct sqlite3 read against
-    data/observatory.db). The DB is owned by observatory_worker; we open
-    it read-only here so writer contention is impossible. Failures yield
-    an empty list — degraded-but-honest (rFP §8 risk: "DEGRADED state to
-    a VC" → never lie; surface as empty).
-
-    Query shape: UNION ALL of per-event-type subqueries, NOT a single
-    `WHERE event_type IN (...)`. Measured on T1 observatory.db (~4.2 GB,
-    220M rows, 2026-05-26):
-        IN (...) ORDER BY ts DESC LIMIT 5      → ~25,000 ms (SQLite
-            picks idx_event_type and builds a TEMP B-TREE for ORDER BY)
-        UNION ALL of LIMIT-5 subqueries        → ~10 ms (each subquery
-            uses the composite idx_event_type_ts to walk the tail)
-    The shape is preserved by an outer `ORDER BY ts DESC LIMIT N` so
-    callers still get global most-recent-N.
+    """Pull the last `limit` rows from observatory.db.event_log filtered to the given event_types. Returns [{ts,
+    event_type, summary}] in most-recent-first order.
     """
     import os
     import sqlite3
@@ -951,10 +719,9 @@ def _read_event_tail(event_types: tuple[str, ...], limit: int) -> list[dict]:
 
 
 def _read_last_meditation(request: Request) -> Optional[dict]:
-    """Read meditation_state.bin SHM slot via MeditationStateReader — the
-    same path /v6/dreaming/meditation-health uses (dashboard.py:3999).
-    Returns a slim chain-proof dict {ts, signature, arweave, summary} or
-    None if no commit exists or the slot isn't published yet.
+    """Read meditation_state.bin SHM slot via MeditationStateReader — the same path /v6/dreaming/meditation-health
+    uses (dashboard.py:3999). Returns a slim chain-proof dict {ts, signature, arweave, summary} or None if no
+    commit exists or the slot isn't published yet.
     """
     plugin = getattr(request.app.state, "titan_hcl", None)
     try:
@@ -978,9 +745,8 @@ def _read_last_meditation(request: Request) -> Optional[dict]:
 
 
 def _read_cgn_snapshot(request: Request) -> Optional[dict]:
-    """Slim CGN snapshot via the accessor. Returns the most useful fields
-    for Witness mode without dumping the whole stats blob (which can be
-    multiple kilobytes). None if CGN isn't initialized.
+    """Slim CGN snapshot via the accessor. Returns the most useful fields for Witness mode without dumping the whole
+    stats blob (which can be multiple kilobytes). None if CGN isn't initialized.
     """
     state = getattr(request.app.state, "titan_state", None)
     cgn = getattr(state, "cgn", None)
@@ -1048,10 +814,10 @@ class PitchSessionDetailResponse(BaseModel):
 
 
 def _safe_thread_id_strict(s: str) -> str:
-    """Stricter wrapper around _safe_thread_id that raises 400 on the
-    sanitization fallback (used by the admin GET-by-thread_id route so
-    "/sessions/../etc" type attempts surface a clear 400 rather than a
-    silent 'invalid' canonical id)."""
+    """Stricter wrapper around _safe_thread_id that raises 400 on the sanitization fallback (used by the admin GET-
+    by-thread_id route so "/sessions/../etc" type attempts surface a clear 400 rather than a silent 'invalid'
+    canonical id).
+    """
     raw = (s or "").strip()
     if not raw:
         raise HTTPException(status_code=400, detail="empty thread_id")
@@ -1061,8 +827,8 @@ def _safe_thread_id_strict(s: str) -> str:
 
 
 def _scan_sessions(limit: int) -> list[PitchSessionMeta]:
-    """Walk PITCH_RECORDING_DIR and produce session metadata. Sorted by
-    last-modified DESC. Quietly tolerates malformed JSONL lines (skip).
+    """Walk PITCH_RECORDING_DIR and produce session metadata. Sorted by last-modified DESC. Quietly tolerates
+    malformed JSONL lines (skip).
     """
     if not PITCH_RECORDING_DIR.exists():
         return []
@@ -1150,21 +916,8 @@ async def witness_tail(
     x_pitch_token: Optional[str] = Header(None, alias="X-Pitch-Token"),
     events_limit: int = 20,
 ) -> JSONResponse:
-    """Substrate viewer aux signals for Witness mode (rFP §4.5).
-
-    Token-gated. Aggregates a filtered bus-event tail, a slim CGN
-    snapshot, and the last meditation chain-proof. Trinity tensors are
-    NOT included — the frontend reads them via the existing
-    /v6/trinity/* surface (useTitanSelf hook) for visual coherence with
-    the rest of the Observatory.
-    """
+    """Substrate viewer aux signals for Witness mode."""
     _validate_pitch_token_or_404(x_pitch_token)
-    # Blocking I/O wrapped in to_thread per directive
-    # `feedback_observatory_db_nonblocking.md` — observatory.db can be
-    # multi-GB on long-running Titans (T1 ~4.2 GB as of 2026-05-26), so
-    # the sqlite3 query MUST NOT block the asyncio event loop or the
-    # entire API stalls until the SELECT scans / index-seeks. Same
-    # to_thread pattern dashboard.py:3998 uses for MeditationStateReader.
     events, meditation = await asyncio.gather(
         asyncio.to_thread(
             _read_event_tail,
@@ -1190,15 +943,8 @@ async def thinking_tail(
     x_pitch_token: Optional[str] = Header(None, alias="X-Pitch-Token"),
     limit: int = 5,
 ) -> JSONResponse:
-    """Minimal event tail for the Pitch page's always-visible footer
-    strip (rFP §4 #7 — live thinking strip).
-
-    Token-gated. Frontend polls at 1Hz and renders the last 3 to keep the
-    strip readable. We return up to `limit` (default 5; hard-capped 50).
-    """
+    """Minimal event tail for the Pitch page's always-visible footer strip ( #7 — live thinking strip)."""
     _validate_pitch_token_or_404(x_pitch_token)
-    # to_thread per feedback_observatory_db_nonblocking.md (see witness-tail
-    # above for the full reasoning — same DB, same nonblocking invariant).
     events = await asyncio.to_thread(
         _read_event_tail,
         _THINKING_TAIL_EVENT_TYPES,
@@ -1218,14 +964,8 @@ async def thinking_tail(
 @router.get("/sessions", response_model=PitchSessionsResponse,
             dependencies=[Depends(verify_maker_auth)])
 async def list_pitch_sessions(limit: int = 50) -> JSONResponse:
-    """List the most-recently-modified pitch session recordings
-    (rFP §5.5). Maker-Ed25519-auth gated via api.auth.verify_maker_auth
-    — same path as /v6/maker/proposals.
-
-    Filesystem read of PITCH_RECORDING_DIR (data/pitch_sessions/*.jsonl);
-    no DB or bus involvement. Wrapped in to_thread because each JSONL is
-    opened and scanned line-by-line — at limit=500 that's up to 500 file
-    opens which can stall the event loop on slow disk.
+    """List the most-recently-modified pitch session recordings. Maker-Ed25519-auth gated via
+    api.auth.verify_maker_auth — same path as /v6/maker/proposals.
     """
     sessions = await asyncio.to_thread(_scan_sessions, max(1, min(limit, 500)))
     body = PitchSessionsResponse(sessions=sessions, total=len(sessions))
@@ -1235,9 +975,8 @@ async def list_pitch_sessions(limit: int = 50) -> JSONResponse:
 @router.get("/sessions/{thread_id}", response_model=PitchSessionDetailResponse,
             dependencies=[Depends(verify_maker_auth)])
 async def get_pitch_session(thread_id: str) -> JSONResponse:
-    """Read the full JSONL for one pitch session (rFP §5.5). Maker-auth
-    gated. Returns [{ts, direction, titan_id?, message, ...}] in append
-    order — same shape the recording writer in _append_recording emits.
+    """Read the full JSONL for one pitch session. Maker-auth gated. Returns [{ts, direction, titan_id?, message,
+    ...}] in append order — same shape the recording writer in _append_recording emits.
     """
     safe = _safe_thread_id_strict(thread_id)
     # File-system read off the event loop (same reasoning as list_pitch_sessions).
@@ -1246,16 +985,6 @@ async def get_pitch_session(thread_id: str) -> JSONResponse:
     return JSONResponse(content=body.model_dump(), headers={"Cache-Control": "no-store"})
 
 
-# ── v6 manifest registration (Phase E, D-SPEC-115) ────────────────────
-#
-# Each route on this router gets a RouteSpec row in v6_manifest.REGISTRY
-# so the /v6/manifest cross-check stays in_sync and v6_deprecation.build()
-# auto-generates the legacy /v4 → /v6 redirects (308 for POST,
-# 301 for GET) from the `replaces=` field.
-#
-# Loaded at module import; titan_hcl/api/__init__.py guarantees this
-# module loads AFTER v6_manifest in both the create_app and reload paths
-# so REGISTRY isn't wiped after we register.
 from . import v6_manifest as _m
 from .v6_manifest import RouteSpec
 

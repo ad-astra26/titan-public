@@ -1,21 +1,4 @@
-"""Falsifier: an exception must never log as an empty string.
-
-Observed on T1 2026-08-16 — five synthesis subsystems failing at once, all
-five invisible because `str(e)` was empty:
-
-    [presence_rollup] fold read failed ()
-    [autobiography_seal] recall snapshot read failed ()
-    [synthesis_worker] fork_gc sweep crashed:
-    [ConsolidationPass] population groundedness recompute failed:
-    [oracle_snapshot] build_payload failed
-
-The trap these tests exist to catch: a `logging.Filter` attached to a LOGGER is
-not applied to records propagated up from CHILD loggers — only handler filters
-are. Installing on the root logger therefore looks correct and silently does
-nothing for `logging.getLogger("titan.synthesis")`, which is how every real
-call site logs. `test_child_logger_records_are_fixed` is the wiring test that
-catches exactly that.
-"""
+"""Falsifier: an exception must never log as an empty string."""
 import logging
 
 import pytest
@@ -69,10 +52,7 @@ def test_bare_exception_renders_empty_without_the_filter(root_with_handler):
 
 
 def test_child_logger_records_are_fixed(root_with_handler):
-    """THE WIRING TEST — real call sites use child loggers, not the root.
-
-    Fails if the filter is attached somewhere that child records bypass.
-    """
+    """THE WIRING TEST — real call sites use child loggers, not the root."""
     root, cap = root_with_handler
     install()
 
@@ -120,13 +100,7 @@ def test_describe_exception_never_returns_empty():
 
 
 def test_product_setup_logging_installs_it(root_with_handler):
-    """WIRING TEST (RULE 2) — the PRODUCT must install this, not just the test.
-
-    Drives `scripts/titan_hcl.setup_logging()` (the real entrypoint's logging
-    setup) and asserts a handler carries the filter. Delete the install call
-    there and this goes RED. Without it, everything above passes while
-    production stays exactly as broken as it was.
-    """
+    """WIRING TEST (RULE 2) — the PRODUCT must install this, not just the test."""
     import importlib.util
     import pathlib
 
@@ -152,11 +126,7 @@ def test_product_setup_logging_installs_it(root_with_handler):
 
 
 def test_worker_subprocess_path_installs_it():
-    """The workers are where the blank failures were actually observed.
-
-    `orchestrator/core.py::_module_wrapper` configures logging per worker
-    process; assert the install call is present on that path.
-    """
+    """The workers are where the blank failures were actually observed."""
     import pathlib
 
     src = (pathlib.Path(__file__).resolve().parents[1]
@@ -168,8 +138,7 @@ def test_worker_subprocess_path_installs_it():
 
 
 def test_filter_never_drops_a_record():
-    """A logging filter that returns False would SILENCE errors — far worse
-    than the blank rendering it replaces."""
+    """A logging filter that returns False would SILENCE errors — far worse than the blank rendering it replaces."""
     f = BlankExceptionFilter()
     rec = logging.LogRecord("n", logging.ERROR, __file__, 1, "m (%s)",
                             (_Silent(),), None)

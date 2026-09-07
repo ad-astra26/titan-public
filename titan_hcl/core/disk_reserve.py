@@ -1,39 +1,4 @@
-"""A preallocated disk reserve — the capacity T1 keeps for itself.
-
-🚨 **Why this exists.** On 2026-09-05 this box reached **literal zero bytes free** while every
-disk mechanism we own was working correctly: `titan_hygiene.sh` swept on its hourly timer,
-`disk_accountability.py` named the consumers it does not own and exited non-zero,
-`disk_watch.sh` had paged at 18:00, and `DiskHealthMonitor` tracked HEALTHY→…→EMERGENCY exactly
-as designed. Four mechanisms, all green, and the disk still hit 0.
-
-The gap they share is one word: **every one of them OBSERVES; none of them RESERVES.** T1's write
-availability is coupled to free space on a 154 GB filesystem shared with ~9 unrelated projects
-that have no budget and no priority, so any of them can starve mainnet, and the only recovery
-path is a human with a working shell. At 0 bytes that path is also broken — tooling that writes
-a temp file cannot run, which is exactly what happened: the first twenty minutes of the incident
-were spent reading `df` output pasted by hand because nothing else could execute.
-
-**What this changes is the SHAPE, not the vigilance.** A reserve is capacity that is already
-spent, so it cannot be lost to a race with another writer. Releasing it converts
-
-    disk hits zero  →  mainnet shuts down, operator has no shell
-
-into
-
-    disk hits zero  →  N GB appears within one poll  →  mainnet keeps writing  →  loud page
-
-It does not fix over-consumption and is not meant to: `disk_accountability.py` stays read-only
-and human-decided, because the remainder is by definition the stuff nobody has reasoned about
-yet. This buys the hours in which that reasoning can happen, on a box that is still running.
-
-🔑 **The one mechanic that decides whether this is real or theatre: the file must occupy REAL
-BLOCKS.** `truncate()`/seek-write produces a *sparse* file — apparent size N, zero blocks
-allocated, nothing reserved. It would look identical in `ls -l`, pass a naive size assertion, and
-free **nothing** when deleted: a fake green of exactly the kind that makes a full disk invisible.
-So allocation goes through `os.posix_fallocate()`, which commits blocks or fails with ENOSPC, and
-`_blocks_bytes()` measures `st_blocks * 512` — what the filesystem actually gave us — never
-`st_size`, which is what we asked for.
-"""
+""""""
 from __future__ import annotations
 
 import logging
@@ -45,9 +10,6 @@ logger = logging.getLogger(__name__)
 
 _GB = 1024 ** 3
 
-#: Default reserve. Sized to be worth more than the incident it answers: 5 GB is ~10x the
-#: EMERGENCY threshold (0.5 GB), so releasing it moves the state machine cleanly out of
-#: EMERGENCY rather than to its edge, and leaves room for an operator to work.
 DEFAULT_RESERVE_BYTES = 5 * _GB
 
 #: Never arm unless the filesystem would still hold this much free AFTER allocating. Arming is
@@ -57,11 +19,7 @@ DEFAULT_MIN_FREE_AFTER_ARM = 3 * _GB
 
 
 class DiskReserve:
-    """A file whose only purpose is to be deleted at the right moment.
-
-    Not thread-safe by construction and does not need to be: it is driven solely by
-    `DiskHealthMonitor`'s single polling thread.
-    """
+    """A file whose only purpose is to be deleted at the right moment."""
 
     def __init__(
         self,
@@ -85,12 +43,7 @@ class DiskReserve:
     # Measurement — always ACTUAL blocks, never the requested size
     # ------------------------------------------------------------------
     def _blocks_bytes(self) -> int:
-        """Bytes the filesystem has actually allocated to the reserve file.
-
-        `st_blocks` is in 512-byte units by POSIX definition regardless of the filesystem's
-        own block size. This is the number that says whether releasing the file will free
-        anything — `st_size` only says what we asked for, and a sparse file lies with it.
-        """
+        """Bytes the filesystem has actually allocated to the reserve file."""
         try:
             st = os.stat(self._path)
         except (FileNotFoundError, NotADirectoryError):
@@ -101,30 +54,15 @@ class DiskReserve:
         return int(st.st_blocks) * 512
 
     def is_armed(self) -> bool:
-        """True when the reserve holds a materially useful number of real blocks.
-
-        Deliberately not `os.path.exists()`: a 0-block sparse file at the right path exists and
-        reserves nothing. The 90% floor tolerates filesystem rounding while still refusing to
-        call a truncated or sparse file armed.
-        """
+        """True when the reserve holds a materially useful number of real blocks."""
         return self._blocks_bytes() >= int(self._size_bytes * 0.9)
 
     # ------------------------------------------------------------------
     # Arm / release
     # ------------------------------------------------------------------
     def arm(self) -> bool:
-        """Allocate the reserve. Returns True when it is armed on return.
-
-        Idempotent: an already-armed reserve is left alone. Refuses to allocate when doing so
-        would push the filesystem under `min_free_after_arm`, so arming can never itself cause
-        the condition this module exists to survive.
-        """
+        """Allocate the reserve. Returns True when it is armed on return."""
         if self.is_armed():
-            # Say so. The silent-success path made the WIRING unobservable: a kernel that
-            # armed the reserve and a kernel that never ran this code produced identical
-            # journals, so "is the product actually running this?" could not be answered
-            # from a live box (found 2026-09-06, on the first boot after shipping it).
-            # An idempotent no-op still has to prove it happened.
             logger.info(
                 "[DiskReserve] already armed — %.2f GB reserved at %s (no allocation needed)",
                 self._blocks_bytes() / _GB, self._path)

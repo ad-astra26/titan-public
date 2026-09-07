@@ -1,11 +1,4 @@
-"""ThreadLocalRoSqlite — thread-safe read-only sqlite reader.
-
-Regression for the timechain/index.db concurrent-read bug: a single shared
-sqlite connection (check_same_thread=False) raised sqlite3.InterfaceError under
-concurrent FORK_READ recall from parallel chat turns. The thread-local reader
-gives each thread its own mode=ro connection (unlimited concurrent readers,
-contention-free).
-"""
+"""ThreadLocalRoSqlite — thread-safe read-only sqlite reader."""
 import os
 import sqlite3
 import threading

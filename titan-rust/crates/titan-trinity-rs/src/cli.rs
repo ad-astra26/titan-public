@@ -1,20 +1,16 @@
-//! cli — Substrate command-line interface per SPEC §13 + PLAN §7.3.
-//!
-//! Substrate is mostly env-driven (kernel passes everything via env at
-//! spawn-time), but exposes the canonical CLI flags so it can be invoked
-//! standalone for debugging + smoke testing.
+//! cli — Substrate command-line interface per + PLAN
 
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
 
-/// Substrate CLI per SPEC §13.
+/// Substrate CLI
 #[derive(Debug, Parser)]
 #[command(name = "titan-trinity-rs")]
 #[command(version = env!("CARGO_PKG_VERSION"))]
 #[command(about = "Trinity substrate L1a binary — supervised by titan-kernel-rs")]
 pub struct Cli {
-    /// Override `TITAN_KERNEL_TITAN_ID` env (T1 / T2 / T3).
+    /// Internal.
     #[arg(long, env = "TITAN_KERNEL_TITAN_ID", default_value = "")]
     pub titan_id: String,
 
@@ -22,8 +18,7 @@ pub struct Cli {
     #[arg(long, env = "TITAN_KERNEL_BUS_SOCKET_PATH")]
     pub bus_socket: Option<PathBuf>,
 
-    /// Override `TITAN_KERNEL_FASTBUS_PATH` env (kernel-pre-created
-    /// `/dev/shm/titan_<id>/fastbus.bin`).
+    /// Override `TITAN_KERNEL_FASTBUS_PATH` env (kernel-pre-created `/dev/shm/titan_<id>/fastbus.bin`).
     #[arg(long, env = "TITAN_KERNEL_FASTBUS_PATH")]
     pub fastbus_path: Option<PathBuf>,
 
@@ -35,8 +30,7 @@ pub struct Cli {
     #[arg(long, env = "TITAN_KERNEL_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
 
-    /// Path to the supervised `titan-unified-spirit-rs` binary.
-    /// Default: same dir as substrate binary.
+    /// Path to the supervised `titan-unified-spirit-rs` binary. Default: same dir as substrate binary.
     #[arg(long, env = "TITAN_SUBSTRATE_UNIFIED_SPIRIT_BINARY")]
     pub unified_spirit_binary: Option<PathBuf>,
 
@@ -44,13 +38,12 @@ pub struct Cli {
     #[arg(long, env = "TITAN_KERNEL_LOG_LEVEL", default_value = "info")]
     pub log_level: LogLevel,
 
-    /// Disable spawning the unified-spirit-placeholder child (smoke testing).
-    /// Substrate's supervisor primitive remains wired but managed-children = 0.
+    /// Disable spawning the unified-spirit-placeholder child (smoke testing). Substrate's supervisor primitive
+    /// remains wired but managed-children = 0.
     #[arg(long, default_value_t = false)]
     pub skip_unified_spirit_spawn: bool,
 
-    /// Auto-shutdown after this many seconds. `0` = wait for SIGTERM.
-    /// Used by integration tests; not a SPEC §13 flag.
+    /// Auto-shutdown after this many seconds. `0` = wait for SIGTERM. Used by integration tests; not a flag.
     #[arg(long, default_value_t = 0)]
     pub auto_shutdown_after_s: u64,
 }
@@ -91,8 +84,8 @@ impl LogLevel {
 }
 
 impl Cli {
-    /// Resolve `--titan-id` falling back to env. Returns `None` if neither
-    /// CLI nor env provides one — caller emits the SPEC §15 ConfigError.
+    /// Resolve `--titan-id` falling back to env. Returns `None` if neither CLI nor env provides one — caller emits
+    /// the ConfigError.
     pub fn resolve_titan_id(&self) -> Option<String> {
         if !self.titan_id.is_empty() {
             return Some(self.titan_id.clone());
@@ -122,7 +115,7 @@ impl Cli {
         })
     }
 
-    /// Resolve bus socket path. Optional in C-S3 (substrate connects in C3-6).
+    /// Resolve bus socket path. Optional in (substrate connects in C3-6).
     pub fn resolve_bus_socket(&self) -> Option<PathBuf> {
         self.bus_socket.clone().or_else(|| {
             std::env::var("TITAN_KERNEL_BUS_SOCKET_PATH")

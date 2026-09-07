@@ -1,11 +1,4 @@
-"""Phase A — CGN per-concept felt centroid (RFP_cgn_felt_state_exposure §7.A).
-
-Covers the torch-free shared helpers (normalize_neuromods / felt_ema / felt_distance,
-cgn_types.py) AND the central materialization in ConceptGroundingNetwork.record_outcome
-+ the concept_felt_centroid accessor + persistence round-trip.
-
-Run: python -m pytest tests/test_cgn_felt_centroid_20260605.py -v -p no:anchorpy
-"""
+"""CGN per-concept felt centroid."""
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -65,7 +58,7 @@ def test_felt_distance_rms_two_keys():
 
 
 def test_felt_distance_rms_diluted_by_neutral_keys():
-    # The §1.3 worked example — same DA/NE gaps but 5 carried keys → 0.1746
+    # The worked example — same DA/NE gaps but 5 carried keys → 0.1746
     lived = {"DA": 0.80, "5HT": 0.50, "NE": 0.75, "GABA": 0.50, "ACh": 0.60}
     centroid = {"DA": 0.55, "5HT": 0.50, "NE": 0.45, "GABA": 0.50, "ACh": 0.60}
     d = felt_distance(lived, centroid)
@@ -185,4 +178,4 @@ if __name__ == "__main__":
                test_centroid_persists_across_restart):
         with tempfile.TemporaryDirectory() as td:
             fn(pathlib.Path(td))
-    print("OK — Phase A felt-centroid checks passed")
+    print("OK — felt-centroid checks passed")

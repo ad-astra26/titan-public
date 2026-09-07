@@ -1,14 +1,4 @@
-"""Canonical IQL learner for CGN — unit + regression tests.
-
-Covers RFP_cgn_canonical_iql_upgrade §8 gates:
-  • G-IQL-1 — the three IQL losses (expectile-V, Bellman-Q-with-V, AWR) are
-    implemented and mathematically correct.
-  • G-IQL-2 — cgn_iql_enabled toggles cleanly; the legacy advantage-REINFORCE
-    path is untouched when the flag is off.
-Plus §7.A trajectory linkage (s'/terminal derivation) and Q-net persistence.
-
-Run isolated:  python -m pytest tests/test_cgn_iql.py -v -p no:anchorpy
-"""
+"""Canonical IQL learner for CGN — unit + regression tests."""
 
 from __future__ import annotations
 
@@ -39,8 +29,9 @@ def _make_cgn(tmpdir, *, iql_enabled, n_consumers=1):
 
 
 def _seed_buffer(cgn, consumer="lang0", n_concepts=4, per_concept=6):
-    """Add transitions forming per-(consumer,concept) trajectories with
-    deterministic timestamps + non-degenerate rewards."""
+    """Add transitions forming per-(consumer,concept) trajectories with deterministic timestamps + non-degenerate
+    rewards.
+    """
     rng = np.random.RandomState(0)
     ts = 1000.0
     for k in range(n_concepts):
@@ -109,7 +100,7 @@ def test_soft_update_is_polyak_ema():
         assert torch.allclose(p, torch.full_like(p, 0.1))  # 0.9*0 + 0.1*1
 
 
-# ── §7.A: trajectory linkage (s' / terminal derivation) ──────────────────────
+# ──: trajectory linkage (s' / terminal derivation) ──────────────────────
 
 def test_trajectory_links_per_consumer_concept_with_terminal_tail():
     with tempfile.TemporaryDirectory() as td:
@@ -185,8 +176,9 @@ def test_iql_training_converges_without_divergence():
 
 
 def test_iql_does_not_collapse_to_single_action():
-    """AWR + entropy of the policy must keep a spread over actions after
-    training on varied rewards (no degenerate single-action collapse)."""
+    """AWR + entropy of the policy must keep a spread over actions after training on varied rewards (no degenerate
+    single-action collapse).
+    """
     with tempfile.TemporaryDirectory() as td:
         cgn = _make_cgn(td, iql_enabled=True)
         _seed_buffer(cgn, n_concepts=6, per_concept=8)

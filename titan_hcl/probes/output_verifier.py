@@ -1,14 +1,4 @@
-"""titan_hcl.probes.output_verifier — output_verifier probe (Chunk 11N body).
-
-Phase 11 §11.I.3 contract: returns `ProbeResult.ok_()` IFF output_verifier_worker's
-in-process readiness sentinel (`_WORKER_READY`) is True. False ⇒ failing
-probe with a typed `ModuleError` envelope so titan_hcl + observatory
-`/v6/errors` surface the cause.
-
-Lazy import keeps this module orchestrator-side-safe — importing
-`titan_hcl.probes.output_verifier` from titan_hcl never pulls in the
-Ed25519 / OutputVerifier dependency stack.
-"""
+"""titan_hcl.probes.output_verifier — output_verifier probe ( body)."""
 from __future__ import annotations
 
 import time
@@ -19,13 +9,7 @@ from ..errors import ModuleError, ModuleErrorCode, Severity
 
 
 def output_verifier_probe(bus_client: Optional[Any] = None) -> ProbeResult:
-    """Probe output_verifier — Ed25519 sign a 1-byte payload ≤200ms.
-
-    Returns `ProbeResult.ok_()` only if the module-level `_WORKER_READY`
-    sentinel has been flipped True by the output_verifier_worker entry
-    function (which happens AFTER Ed25519 key load + sign self-test
-    completes).
-    """
+    """Probe output_verifier — Ed25519 sign a 1-byte payload ≤200ms."""
     t0 = time.perf_counter()
     try:
         from titan_hcl.modules import output_verifier_worker as _ov_mod

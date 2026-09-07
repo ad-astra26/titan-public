@@ -1,10 +1,4 @@
-"""Owner ops: restart (dreaming-aware), safe HDD cleanup, backup listing.
-
-Destructive actions are conservative: clean_hdd defaults to a dry run and only
-ever targets clearly-disposable artifacts (temp archives, rotated logs,
-pre-restore snapshots) — NEVER live sovereign data/ files
-(directive_memory_preservation).
-"""
+"""Owner ops: restart (dreaming-aware), safe HDD cleanup, backup listing."""
 from __future__ import annotations
 
 import glob
@@ -20,7 +14,7 @@ from .context import Context
 # Console process start (best-effort uptime for agent_status).
 _STARTED_AT = time.time()
 
-# ── RFP_titan_mobile_app §7.2b — advanced ops constants ──────────────────────
+# ── — advanced ops constants ──────────────────────
 # (a) Reboot is gated by a fixed, server-known confirm phrase (deliberate-intent
 # gate, not a CSRF token) AND a primary-device check in the route.
 _REBOOT_PHRASE = "REBOOT"
@@ -30,22 +24,12 @@ _REBOOT_PHRASE = "REBOOT"
 # is NEVER reapable (never self-immolate the Titan, kernel, console, or init system).
 _HARD_EXCLUDE_SUBSTR = ("titan", "kernel", "console", "systemd", "init", "sshd",
                         "dbus", "journald", "logind", "agetty")
-# A process is reapable ONLY if its comm matches this explicit allowlist of headless
-# automation helpers (the realistic orphans of the research lane) AND it is orphaned
-# (reparented to init) AND it is not a zombie (a Z is already dead — killing its PID
-# is a no-op; only its parent/init reaps it, so we report but never "reap" it).
 _REAP_COMM_ALLOWLIST = ("chrome", "chromium", "chromedriver", "headless_shell",
                         "geckodriver", "playwright", "ffmpeg")
 
 
 def restart_titan(ctx: Context, *, force: bool = False) -> dict:
-    """Restart the Titan via systemd — dreaming-aware (never pkill).
-
-    The fleet's `tN_manage.sh restart` is NOT shipped to a user install, so we
-    reproduce its core guard inline: refuse to wake a dreaming Titan unless
-    ``force`` (mid-dream restart loses the in-flight consolidation), then
-    ``systemctl restart`` the RESOLVED unit (titan.service or titan-<id>.service).
-    """
+    """Restart the Titan via systemd — dreaming-aware (never pkill)."""
     if not force:
         status, body = ctx.http("GET", f"{ctx.api_base}/v6/dreaming", timeout=5.0)
         if status == 200:
@@ -103,10 +87,7 @@ def _cleanup_targets(install_root: Path, tmp_dir: str = "/tmp") -> list[Path]:
 
 
 def clean_hdd(ctx: Context, *, confirm: bool = False, tmp_dir: str = "/tmp") -> dict:
-    """List (and, with confirm=True, delete) disposable artifacts.
-
-    Returns per-target reclaimable bytes. Live data/ files are never targeted.
-    """
+    """List (and, with confirm=True, delete) disposable artifacts."""
     targets = _cleanup_targets(ctx.install_root, tmp_dir)
     items = []
     total = 0
@@ -165,14 +146,9 @@ def list_backups(ctx: Context) -> dict:
     return out
 
 
-# ── RFP_titan_mobile_app §7.2b — advanced layered ops ────────────────────────
+# ── — advanced layered ops ────────────────────────
 def reboot(ctx: Context, *, confirm_phrase: str) -> dict:
-    """Reboot the whole VPS (host) — the single most destructive op.
-
-    Gate (§7.2b decision-a): the route enforces device-auth + a *primary*-device
-    check; THIS function enforces the typed confirm phrase. Both must hold. The
-    phrase is a fixed server-known constant compared in constant time.
-    """
+    """Reboot the whole VPS (host) — the single most destructive op."""
     if not hmac.compare_digest(str(confirm_phrase or ""), _REBOOT_PHRASE):
         return {"ok": False, "error": "reboot confirm phrase mismatch"}
     rc, out, err = ctx.run(["sudo", "systemctl", "reboot"])
@@ -181,10 +157,7 @@ def reboot(ctx: Context, *, confirm_phrase: str) -> dict:
 
 
 def _read_proc_entry(proc_root: str, pid: str) -> dict | None:
-    """Parse /proc/<pid>/{stat,cmdline,statm} → {pid,ppid,state,comm,cmdline,rss_kb}.
-
-    Robust to a comm containing spaces/parens (parse after the LAST ')'). Returns
-    None if the process vanished mid-scan (races are expected)."""
+    """Parse /proc/<pid>/{stat,cmdline,statm} → {pid,ppid,state,comm,cmdline,rss_kb}."""
     base = os.path.join(proc_root, pid)
     try:
         with open(os.path.join(base, "stat")) as f:
@@ -227,7 +200,7 @@ def _is_hard_excluded(entry: dict) -> bool:
 
 
 def _classify(entry: dict, *, self_tree: set) -> dict:
-    """Tag a /proc entry with {classification, reapable} per the §7.2b allowlist."""
+    """Tag a /proc entry with {classification, reapable} per the allowlist."""
     if entry["pid"] in self_tree or _is_hard_excluded(entry):
         return {**entry, "classification": "protected", "reapable": False}
     if entry["state"] == "Z":
@@ -243,8 +216,9 @@ def _classify(entry: dict, *, self_tree: set) -> dict:
 
 
 def _self_tree(proc_root: str) -> set:
-    """The console's own pid + its ancestor chain — never reapable (defence in depth
-    on top of the 'console'/'systemd' hard-exclude substrings)."""
+    """The console's own pid + its ancestor chain — never reapable (defence in depth on top of the
+    'console'/'systemd' hard-exclude substrings).
+    """
     tree, pid = set(), os.getpid()
     for _ in range(64):  # bounded walk; guards a malformed/cyclic ppid chain
         if pid <= 0 or pid in tree:
@@ -258,11 +232,7 @@ def _self_tree(proc_root: str) -> set:
 
 
 def scan_processes(ctx: Context, *, proc_root: str = "/proc") -> dict:
-    """ALWAYS a dry run — classify the live process table, never kill (§7.2b decision-b).
-
-    Returns every process tagged {protected, zombie, orphan_helper, other} + a
-    `reapable` flag. Only `orphan_helper` entries are reapable; the app shows the
-    reapable set and the operator confirms specific PIDs to `reap_processes`."""
+    """ALWAYS a dry run — classify the live process table, never kill ( decision-b)."""
     self_tree = _self_tree(proc_root)
     procs = []
     try:
@@ -282,10 +252,10 @@ def scan_processes(ctx: Context, *, proc_root: str = "/proc") -> dict:
 
 
 def reap_processes(ctx: Context, *, pids: list, proc_root: str = "/proc") -> dict:
-    """Kill ONLY the given PIDs, and ONLY if a FRESH scan still classifies each as a
-    reapable `orphan_helper` (§7.2b decision-b: allowlist + fail-closed). Every PID is
-    re-checked against the hard-exclude + allowlist at kill time — a stale/forged PID
-    from the app can never bypass the gate."""
+    """Kill ONLY the given PIDs, and ONLY if a FRESH scan still classifies each as a reapable `orphan_helper` (
+    decision-b: allowlist + fail-closed). Every PID is re-checked against the hard-exclude + allowlist at kill
+    time — a stale/forged PID from the app can never bypass the gate.
+    """
     if not isinstance(pids, list) or not pids:
         return {"error": "pids must be a non-empty list", "results": []}
     self_tree = _self_tree(proc_root)
@@ -316,10 +286,9 @@ def reap_processes(ctx: Context, *, pids: list, proc_root: str = "/proc") -> dic
 
 
 def prune_arweave_devnet(ctx: Context, *, keep: int = 5, confirm: bool = False) -> dict:
-    """Keep-newest-N of data/arweave_devnet/ (the devnet file:// Arweave cache, ~1.2G
-    per backup, never pruned by the L5 retention cascade). Dry-run unless confirm=True.
-
-    Never touches data/backups/ tarballs or any sovereign data — only this cache dir."""
+    """Keep-newest-N of data/arweave_devnet/ (the devnet file:// Arweave cache, ~1.2G per backup, never pruned by the
+    L5 retention cascade). Dry-run unless confirm=True.
+    """
     keep = max(0, int(keep))
     cache = ctx.install_root / "data" / "arweave_devnet"
     if not cache.is_dir():
@@ -351,8 +320,9 @@ def prune_arweave_devnet(ctx: Context, *, keep: int = 5, confirm: bool = False) 
 
 
 def agent_status(ctx: Context) -> dict:
-    """Console self-status — uptime/version/bind/Titan-reachable. Used by the app to
-    poll for the console coming back after a VPS reboot (§7.2b worked example)."""
+    """Console self-status — uptime/version/bind/Titan-reachable. Used by the app to poll for the console coming back
+    after a VPS reboot ( worked example).
+    """
     from . import __version__
     status, _ = ctx.http("GET", f"{ctx.api_base}/health", timeout=3.0)
     return {"ok": True, "agent": "titan-console", "version": __version__,

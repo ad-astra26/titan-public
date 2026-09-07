@@ -1,24 +1,4 @@
-"""
-Cross-language Phase C regression test — Rust kernel ↔ Python worker handshake.
-
-This test would have caught BUG-PHASE-C-BUS-AUTHKEY-CONTRACT-DRIFT-20260505
-(rFP_phase_c_bus_authkey_contract_fix.md):
-  - Rust kernel passed `"titan_T3"` as HKDF info
-  - Python worker passed `"T3"` (env var without prefix)
-  - Different authkeys → 100% handshake failure under l0_rust_enabled=true
-  - Existing parity tests verified the HKDF FUNCTION (both sides hardcoded
-    "titan_T1" as info), but NO test exercised the cross-language RUNTIME
-    call sites with the same env-var contract production uses.
-
-This test boots a real `titan-kernel-rs` binary subprocess + connects a real
-Python `BusSocketClient` via `setup_worker_bus` using the same env vars the
-Rust kernel sets when spawning Python children. If Rust and Python derive
-different authkeys, the handshake fails and this test fails.
-
-Per `rFP_phase_c_bus_authkey_contract_fix.md` §3 acceptance criterion: this
-test must FAIL before the fix is applied (proves it catches the bug) and
-PASS after the fix.
-"""
+"""Cross-language regression test — Rust kernel ↔ Python worker handshake."""
 from __future__ import annotations
 
 import json
@@ -40,10 +20,9 @@ KERNEL_BIN_CANDIDATES = [
 
 
 def _find_kernel_bin() -> Path | None:
-    """Locate kernel binary. Test also requires `titan-trinity-rs` to be in
-    the SAME directory (kernel boots and spawns substrate from sibling
-    binary). Returns the kernel path only if its sibling substrate exists.
-    Test skips otherwise (run `cargo build` to populate).
+    """Locate kernel binary. Test also requires `titan-trinity-rs` to be in the SAME directory (kernel boots and
+    spawns substrate from sibling binary). Returns the kernel path only if its sibling substrate exists. Test
+    skips otherwise (run `cargo build` to populate).
     """
     for cand in KERNEL_BIN_CANDIDATES:
         full = Path.cwd() / cand
@@ -62,15 +41,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _generate_solana_byte_array_identity(path: Path, titan_id: str) -> bytes:
-    """Generate a real Solana CLI byte-array-format identity keypair.
-
-    Format: JSON array of 64 byte-integers (0-255).
-    First 32 bytes = Ed25519 secret seed. Last 32 bytes = Ed25519 public key
-    derived from the secret seed (the kernel verifies this match per SPEC G16).
-
-    Returns the secret_seed (first 32 bytes) so the Python side can derive
-    the matching authkey for parity comparison.
-    """
+    """Generate a real Solana CLI byte-array-format identity keypair."""
     from solders.keypair import Keypair
     kp = Keypair()
     full = bytes(kp)  # 64 bytes: [seed:32] + [pub:32]
@@ -83,15 +54,7 @@ def _generate_solana_byte_array_identity(path: Path, titan_id: str) -> bytes:
 
 @pytest.fixture
 def kernel_subprocess(tmp_path: Path) -> Generator[dict, None, None]:
-    """Boot a real titan-kernel-rs subprocess in an isolated tmp directory.
-
-    Yields a dict with paths the test needs:
-        - bus_socket: /tmp/<unique>/titan_bus.sock
-        - keypair_path: /tmp/<unique>/data/titan_identity_keypair.json
-        - titan_id: "T1" (matches what spawn.rs would set in env to children)
-        - secret_seed: bytes — for Python authkey derivation parity check
-        - proc: the subprocess.Popen handle
-    """
+    """Boot a real titan-kernel-rs subprocess in an isolated tmp directory."""
     titan_id = "T1"
     data_dir = tmp_path / "data"
     shm_dir = tmp_path / "shm"
@@ -104,19 +67,11 @@ def kernel_subprocess(tmp_path: Path) -> Generator[dict, None, None]:
     bus_socket = tmp_path / "titan_bus.sock"
     kernel_rpc_socket = tmp_path / "titan_kernel.sock"
 
-    # Spawn the kernel — Python plugin spawn disabled (we only need the bus
-    # broker for this test; spawning python_main would conflict with the
-    # production T1's titan_hcl.pid file at the canonical CWD).
-    # TITAN_KERNEL_SKIP_PYTHON=1 disables python_main spawn (production never sets this).
     env = {
         **os.environ,
         "TITAN_KERNEL_LOG_LEVEL": "warn",
         "TITAN_KERNEL_SKIP_PYTHON": "1",
     }
-    # Capture kernel output to a tempfile (NOT subprocess.PIPE) — pytest
-    # captures the test process's stdout/stderr so PIPE buffers can fill
-    # and block the kernel's writes during a long test, preventing the
-    # broker from accepting new connections.
     log_path = tmp_path / "kernel.log"
     log_fd = open(log_path, "w")
     proc = subprocess.Popen(
@@ -170,20 +125,7 @@ def kernel_subprocess(tmp_path: Path) -> Generator[dict, None, None]:
 
 
 def test_python_worker_handshake_with_rust_kernel(kernel_subprocess: dict) -> None:
-    """**The regression test that would have caught the 2026-05-05 drift.**
-
-    Spawn a Python `BusSocketClient` via `setup_worker_bus` with the same
-    env vars `titan-kernel-rs::spawn::build_child_env` sets when spawning
-    Python children in production. Verify handshake succeeds within 5s.
-
-    Pre-fix behavior (the bug): Python derives authkey with `titan_id="T1"`
-    while Rust derived with `"titan_T1"` → different authkeys → broker logs
-    `HandshakeMismatch` → connection closed → `is_connected` stays False.
-
-    Post-fix behavior (this test): Python derives with `info=b"titan-bus"`
-    (constant), Rust derives with the same constant → same authkey → HMAC
-    handshake succeeds → `is_connected=True`.
-    """
+    """"""
     from queue import Queue
 
     from titan_hcl.core.worker_bus_bootstrap import (
@@ -197,7 +139,7 @@ def test_python_worker_handshake_with_rust_kernel(kernel_subprocess: dict) -> No
     # (titan-rust/crates/titan-kernel-rs/src/spawn.rs:build_child_env).
     env = {
         ENV_BUS_SOCKET_PATH: str(kernel_subprocess["bus_socket"]),
-        ENV_BUS_TITAN_ID: kernel_subprocess["titan_id"],  # "T1" — no prefix
+        ENV_BUS_TITAN_ID: kernel_subprocess["titan_id"],
         ENV_BUS_KEYPAIR_PATH: str(kernel_subprocess["keypair_path"]),
     }
 
@@ -215,50 +157,21 @@ def test_python_worker_handshake_with_rust_kernel(kernel_subprocess: dict) -> No
     )
 
     try:
-        # The actual cross-language handshake test.
-        #
-        # IMPORTANT: Python's _open_and_handshake() sends the HMAC response
-        # and OPTIMISTICALLY sets _connected_event=True immediately, BEFORE
-        # the broker validates the HMAC (the broker either keeps the
-        # connection open on success, or silently closes it on mismatch —
-        # there's no positive ACK frame). So `wait_until_connected=True`
-        # alone is NOT proof of handshake success.
-        #
-        # The robust check: wait until connected, then SLEEP long enough for
-        # a reconnect cycle to occur if the handshake actually failed, then
-        # assert that reconnect_count is still 0 AND is_connected is still
-        # True. Pre-fix code would have:
-        #   - Python sends wrong HMAC → broker closes after a brief delay
-        #   - Python's _recv_loop EOFs → connection_loop retries
-        #   - reconnect_count increments
-        #   - is_connected eventually clears (briefly) between reconnects
-        # Post-fix code: handshake succeeds, connection holds steadily.
 
         connected = client.wait_until_connected(timeout=5.0)
         assert connected, (
-            "Python BusSocketClient never reached _connected_event in 5s. "
-            "This means it couldn't even complete the optimistic handshake "
-            "(could be a socket bind issue, not the authkey drift bug). "
-            "See rFP_phase_c_bus_authkey_contract_fix.md."
+            "Python BusSocketClient never reached _connected_event in 5s. This means it couldn't even complete the "
+            "optimistic handshake (could be a socket bind issue, not the authkey drift bug).."
         )
 
-        # Wait long enough for a reconnect cycle to occur if first handshake
-        # was rejected by broker. Initial connect jitter is ~50-150ms;
-        # backoff_attempt=1 retry is RECONNECT_BACKOFF_BASE_S * 1 ≈ 1s with
-        # ±25% jitter (so ~0.75-1.25s). 4s window comfortably catches the
-        # reconnect AND lets the broker close pre-fix bad-HMAC connections.
         time.sleep(4.0)
 
         # Post-fix: connection still alive, no reconnects.
         # Pre-fix: broker would have closed → reconnect happened → counter > 0.
         assert client.reconnect_count == 0, (
-            f"Client reconnected {client.reconnect_count} times in 4s — "
-            "broker is closing the connection post-handshake. This is the "
-            "exact symptom of BUG-PHASE-C-BUS-AUTHKEY-CONTRACT-DRIFT-20260505: "
-            "Rust kernel and Python worker derive different HKDF authkeys, "
-            "broker emits HandshakeMismatch and drops the connection, worker "
-            "retries forever. Verify both sides use info=b'titan-bus' as "
-            "HKDF info constant. See rFP_phase_c_bus_authkey_contract_fix.md."
+            f"Client reconnected {client.reconnect_count} times in 4s — broker is closing the connection post-handshake. This is the exact "
+            f"symptom of: Rust kernel and Python worker derive different HKDF authkeys, broker emits HandshakeMismatch and "
+            f"drops the connection, worker retries forever. Verify both sides use info=b'titan-bus' as HKDF info constant.."
         )
 
         assert client.is_connected, (

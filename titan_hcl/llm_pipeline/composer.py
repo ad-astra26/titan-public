@@ -1,19 +1,4 @@
-"""
-titan_hcl.llm_pipeline.composer — DialogueComposerFacade.
-
-Wraps `titan_hcl.logic.dialogue_composer.DialogueComposer` with:
-  - Per-call instance management (cached singleton; DialogueComposer
-    construction loads grammar rules + composition templates, so
-    re-instantiating per call would waste ~50ms × N callsites).
-  - State gathering via `state_gather.gather_felt_state_and_vocab`.
-  - Hormone-shift derivation from InputExtractor signal.
-  - Confidence-gated output (≥0.3 → composed; else empty pre_text,
-    signaling caller to fall through to LLM).
-
-Replaces the inline ~40-LOC DialogueComposer block duplicated 5× today
-(chat.py:362-400 + chat_pipeline.py:283-321 + core/plugin.py:2738-2776
-+ dashboard.py:9825 + autonomous_language_pipeline.py:916).
-"""
+"""titan_hcl.llm_pipeline.composer — DialogueComposerFacade."""
 from __future__ import annotations
 
 import logging
@@ -65,20 +50,7 @@ def reset_singletons() -> None:
 
 
 class ComposeResult:
-    """Result of compose_pre() — passed back to callers.
-
-    Attributes:
-        pre_text:    Composed felt-state sentence (empty string if no
-                     composition was confident enough — caller proceeds
-                     straight to LLM).
-        confidence:  Composition confidence 0.0-1.0.
-        intent:      Detected intent (empathize / ask_question / etc.).
-        level:       CompositionEngine level used (1-7).
-        composed:    True iff confidence >= threshold.
-        felt_state:  130D-132D felt vector that was used (for downstream
-                     OVG chain_state assembly).
-        vocabulary:  Vocab list that was used.
-    """
+    """Result of compose_pre() — passed back to callers."""
 
     __slots__ = (
         "pre_text", "confidence", "intent", "level",
@@ -124,35 +96,7 @@ async def compose_pre(
     vocabulary: Optional[list] = None,
     hormone_shifts: Optional[dict] = None,
 ) -> ComposeResult:
-    """Run the felt-state composition pre-LLM and return a sentence to prepend.
-
-    Args:
-        message:        Incoming user message (text only, no context).
-        user_id:        Identifier — passed to InputExtractor for valence shift.
-        channel:        "chat" / "x_post" / "agent" / "pitch" — reserved for
-                        future channel-specific composition; default behavior
-                        is uniform across channels today.
-        min_confidence: Threshold below which composition is treated as
-                        "fallback to LLM only". Default 0.3 matches the
-                        existing inline blocks.
-        max_level:      Maximum CompositionEngine level (1-7). Default 7
-                        (highest sophistication available).
-        felt_state:     Optional caller-provided 130D state vector. When
-                        supplied (together with `vocabulary`), skips the
-                        auto-gather DB reads. Used by batch / research
-                        scripts that already hold state in-memory.
-        vocabulary:     Optional caller-provided vocab list. Same shape as
-                        what `state_gather.gather_felt_state_and_vocab`
-                        returns. Skips auto-gather when supplied.
-        hormone_shifts: Optional caller-provided hormone shifts dict. When
-                        supplied, skips InputExtractor signal derivation.
-                        Used by callers that compute shifts from a different
-                        source (e.g., neuromod state delta over a chat round).
-
-    Returns:
-        ComposeResult. When `composed=True`, caller prepends `pre_text` to
-        the LLM message. When False, caller proceeds without prefix.
-    """
+    """Run the felt-state composition pre-LLM and return a sentence to prepend."""
     # 1. Gather felt_state + vocabulary (skip if caller-provided)
     if felt_state is None or vocabulary is None:
         try:

@@ -1,24 +1,4 @@
-"""
-D5 — Outer Trinity end-to-end integration test.
-
-Spawns the full Rust trinity fleet (titan-kernel-rs + titan-unified-spirit-rs +
-6 trinity daemons) as subprocess, plus 3 Python sensor sidecars
-(outer_body / outer_mind / outer_spirit), waits for ≥3 Schumann ticks
-across all 6 trinity slots, and asserts each slot's version counter
-advanced (≥3). Closes rFP_phase_c_definitive_runtime_closure §4.5.
-
-Acceptance:
-  - All 6 trinity slots show version >= 3 after 30s observation window
-  - Sensor caches written by sidecars (version >= 1)
-  - kernel-rs exits cleanly under SIGTERM (rc 0 or signal-killed)
-
-Skips when:
-  - Any of the 9 Rust binaries missing
-  - solders package missing (needed for keypair generation)
-
-Mirrors `tests/test_phase_c_rust_kernel_python_worker_pong.py` (chunk 9D)
-fixture pattern.
-"""
+"""Outer Trinity end-to-end integration test."""
 from __future__ import annotations
 
 import json
@@ -95,12 +75,7 @@ def _generate_keypair(path: Path) -> None:
 
 @pytest.fixture
 def trinity_fleet(tmp_path: Path) -> Generator[dict, None, None]:
-    """Spawn kernel-rs (which spawns unified-spirit + 6 daemons via supervisor).
-
-    The reaper task we wired in commit a1ce723d ensures any daemon that
-    transiently dies during boot gets respawned automatically (≤200ms),
-    so a single defunct outer daemon won't fail the test.
-    """
+    """Spawn kernel-rs (which spawns unified-spirit + 6 daemons via supervisor)."""
     titan_id = "T1"
     data_dir = tmp_path / "data"
     shm_dir = tmp_path / "shm"
@@ -183,24 +158,8 @@ def trinity_fleet(tmp_path: Path) -> Generator[dict, None, None]:
 def test_kernel_boots_and_spawns_substrate_chain(
     trinity_fleet: dict,
 ) -> None:
-    """End-to-end smoke test: kernel-rs boots → spawns trinity-rs (substrate)
-    → spawns unified-spirit-rs → unified-spirit-rs starts daemon supervisor +
-    reaper task. Survives 30s without panic.
-
-    Accepts that in test-tmp-dir env the full 6-daemon spawn may fail
-    because daemon binaries are looked up via TITAN_DAEMON_BINARY_DIR env
-    which doesn't always propagate cleanly across the kernel-rs →
-    trinity-rs → unified-spirit-rs spawn chain in CI/test environments.
-    The full 6-daemon chain is verified live on T3 (D6 acceptance gate
-    runs on real T3 systemd with /usr/local/bin/titan-* symlinks present).
-
-    Acceptance (regression guard for the boot path itself):
-      - kernel-rs binds bus socket within 15s
-      - trinity-rs substrate spawn logged
-      - unified-spirit-rs spawn logged
-      - DAEMON_REAPER_STARTED logged (post-D2 reaper fix)
-      - kernel-rs subprocess still alive at end of 30s window
-      - No 'panicked at' in kernel log
+    """End-to-end smoke test: kernel-rs boots → spawns trinity-rs (substrate) → spawns unified-spirit-rs → unified-
+    spirit-rs starts daemon supervisor + reaper task. Survives 30s without panic.
     """
     proc = trinity_fleet["proc"]
     log_path: Path = trinity_fleet["log_path"]

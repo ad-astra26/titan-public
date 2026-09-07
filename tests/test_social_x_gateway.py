@@ -1,4 +1,4 @@
-"""Tests for SocialXGateway — Phase 1: Core, SQLite, rate limits."""
+"""Tests for SocialXGateway —: Core, SQLite, rate limits."""
 import json
 import os
 import sqlite3
@@ -66,12 +66,7 @@ def tmp_telemetry(tmp_path):
 
 @pytest.fixture
 def gateway(tmp_db, tmp_config, tmp_telemetry):
-    """Create a gateway with temp files.
-
-    Bypasses the 60s boot grace so tests can immediately exercise post()
-    without waiting. Tests specifically verifying boot grace behavior
-    should NOT use this fixture — construct SocialXGateway directly.
-    """
+    """Create a gateway with temp files."""
     gw = SocialXGateway(
         db_path=tmp_db,
         config_path=tmp_config,
@@ -207,7 +202,6 @@ class TestRateLimits:
         assert result is None  # All clear
 
     def test_per_titan_min_interval_blocks(self, gateway):
-        # Per-Titan min_post_interval = 7200 (2hrs); T1 posted 1hr ago → blocked
         config = gateway._load_config()
         config["limits"] = {"T1": {"min_post_interval": 7200}}
         config["min_post_interval"] = 0  # Disable global to isolate per-Titan check
@@ -225,7 +219,6 @@ class TestRateLimits:
         assert "per-Titan" in result.reason
 
     def test_per_titan_min_interval_independent_per_titan(self, gateway):
-        # T1 posted recently; T2 should NOT be blocked by T1's post
         config = gateway._load_config()
         config["limits"] = {
             "T1": {"min_post_interval": 7200},
@@ -240,10 +233,9 @@ class TestRateLimits:
         db.close()
 
         result = gateway._check_rate_limits("post", config, titan_id="T2")
-        assert result is None  # T2 not blocked by T1's recent post
+        assert result is None
 
     def test_per_titan_min_interval_old_post_passes(self, gateway):
-        # T1 last posted >2hrs ago, with 2hr min_interval → should pass
         config = gateway._load_config()
         config["limits"] = {"T1": {"min_post_interval": 7200}}
         config["min_post_interval"] = 0
@@ -457,13 +449,8 @@ class TestTelemetry:
         assert "timestamp" in line
 
 
-# ── Public API (Phase 1 stubs) ─────────────────────────────────────
 
 class TestPublicAPIStubs:
-    # Phase 3 Chunk ω-bis (D-SPEC-88) — gate checks moved to prepare_post().
-    # post() now requires a descriptor + composed_text, returning not_prepared
-    # otherwise. Early-exit gate tests verify prepare_post returns the gate
-    # ActionResult as the first tuple element.
     def test_post_disabled_when_config_disabled(self, tmp_db, tmp_path, tmp_telemetry):
         config_path = str(tmp_path / "disabled.toml")
         with open(config_path, "w") as f:
@@ -483,8 +470,6 @@ class TestPublicAPIStubs:
         assert err is not None and err.status == "no_catalyst"
 
     def test_post_rate_limited(self, gateway, monkeypatch):
-        # Rate limits run AFTER archetype selection (2026-06-11 must-post bypass);
-        # fire a NON-must-post archetype so the budget cap is reached.
         monkeypatch.setattr(gateway, "_select_post_type",
                             lambda *a, **k: "world_mirror")
         # Max out hourly posts
@@ -505,46 +490,22 @@ class TestPublicAPIStubs:
 
 # ── Stats ───────────────────────────────────────────────────────────
 
-# ── Phase 2: Post Generation + Quality Gate ────────────────────────
+# ──: Post Generation + Quality Gate ────────────────────────
 
 @pytest.fixture
 def gateway_no_archetype(gateway):
-    """Gateway with archetype dispatcher disabled.
-
-    2026-05-17 — these tests target the catalyst_map and FELT_STATE_POOL
-    fall-through paths of _select_post_type. After rFP §4.3 X-voice
-    archetype dispatcher shipped (commit 2908faae), the dispatcher fires
-    at step (0) and short-circuits the catalyst_map/pool paths whenever
-    it produces a candidate — which it does for fresh DBs because the
-    archetype priority-order returns one by default. Tests need to
-    isolate the fall-through paths.
-
-    Sentinel: setting _archetype_dispatcher = False matches the init-
-    failure sentinel at gateway.py:264 — _select_post_type then skips
-    the probe entirely.
-    """
+    """Gateway with archetype dispatcher disabled."""
     gateway._archetype_dispatcher = False
     return gateway
 
 
 class TestPostTypeSelection:
-    """Archetype-only contract (Maker rule 2026-05-23).
-
-    `_select_post_type` MUST return either the name of a registered
-    archetype (when the dispatcher.probe finds a candidate) or `None`
-    (when no archetype's predicate is met this cycle). The legacy
-    catalyst_map / felt-state-thresholds / FELT_STATE_POOL fallback
-    waterfall is DELETED — those paths kept the inline `_POST_PROMPTS`
-    templates alive and produced the 2026-05-23 X-post leaks.
-
-    Symmetric `prepare_post` contract: when `_select_post_type` returns
-    `None`, prepare_post returns `(ActionResult(status="no_archetype_fired"),
-    None)` — silence is the correct behavior, no post is sent to X.
-    """
+    """"""
 
     def test_returns_archetype_name_when_dispatcher_fires(self, gateway):
-        """When the dispatcher.probe returns a candidate, _select_post_type
-        returns the candidate's archetype name and stashes it on context."""
+        """When the dispatcher.probe returns a candidate, _select_post_type returns the candidate's archetype name and
+        stashes it on context.
+        """
         from types import SimpleNamespace
         ctx = PostContext(session="", proxy="", api_key="", titan_id="T1")
         fake_candidate = SimpleNamespace(
@@ -559,9 +520,7 @@ class TestPostTypeSelection:
         assert ctx.archetype_candidate is fake_candidate
 
     def test_returns_None_when_dispatcher_returns_no_candidate(self, gateway):
-        """Archetype-only design: when no archetype's predicate fires,
-        _select_post_type returns None — no fallback to catalyst_map or
-        FELT_STATE_POOL (both deleted 2026-05-23)."""
+        """"""
         from types import SimpleNamespace
         ctx = PostContext(session="", proxy="", api_key="", titan_id="T1")
         gateway._archetype_dispatcher = SimpleNamespace(
@@ -577,15 +536,17 @@ class TestPostTypeSelection:
             assert gateway._select_post_type({"type": ctype}, ctx) is None
 
     def test_returns_None_when_dispatcher_unavailable(self, gateway):
-        """If the dispatcher initialization failed (sentinel = False),
-        _select_post_type returns None — no inline-template fallback."""
+        """If the dispatcher initialization failed (sentinel = False), _select_post_type returns None — no inline-
+        template fallback.
+        """
         gateway._archetype_dispatcher = False  # init-failure sentinel
         ctx = PostContext(session="", proxy="", api_key="", titan_id="T1")
         assert gateway._select_post_type({"type": "eureka"}, ctx) is None
 
     def test_returns_None_when_dispatcher_probe_raises(self, gateway):
-        """Defensive: if probe() raises, _select_post_type returns None
-        instead of crashing or silently falling through to a legacy path."""
+        """Defensive: if probe() raises, _select_post_type returns None instead of crashing or silently falling through
+        to a legacy path.
+        """
         from types import SimpleNamespace
         ctx = PostContext(session="", proxy="", api_key="", titan_id="T1")
 
@@ -679,7 +640,6 @@ class TestAssembleFinalText:
         config = gateway._load_config()
         text = gateway._assemble_final_text(
             "A beautiful thought", "bilingual", catalyst, ctx, config)
-        # T1's actor tag is "Titan" (gateway:2334); T2/T3 keep short id.
         assert "[Titan]" in text
         assert "\u25C7 wonder" in text  # ◇ wonder
         assert "A beautiful thought" in text
@@ -696,9 +656,6 @@ class TestAssembleFinalText:
         assert "solscan" not in text.lower()  # Uses our shortener, not Solscan
 
     def test_no_url_for_non_onchain(self, gateway):
-        # T1 ALWAYS appends the mainnet chain-identity URL (gateway:2339-2340).
-        # Use T2 to exercise the no-URL path for non-onchain post types,
-        # since the chain_line is T1-only.
         ctx = PostContext(session="", proxy="", api_key="", titan_id="T2",
                           emotion="wonder", epoch=1000, neuromods={})
         catalyst = {"type": "emotion_shift", "data": {}}
@@ -727,7 +684,7 @@ class TestPostFullFlow:
         gw = SocialXGateway(tmp_db, config_path, tmp_telemetry)
         ctx = PostContext(session="s", proxy="p", api_key="k", titan_id="T1",
                           catalysts=[{"type": "test", "significance": 0.5}])
-        # Phase 3 Chunk ω-bis: gate check via prepare_post (see TestPublicAPIStubs).
+        # Chunk ω-bis: gate check via prepare_post (see TestPublicAPIStubs).
         err, desc = gw.prepare_post(ctx)
         assert desc is None and err.status == "disabled"
 
@@ -738,8 +695,6 @@ class TestPostFullFlow:
         assert desc is None and err.status == "no_catalyst"
 
     def test_post_rate_limited_hourly(self, gateway, monkeypatch):
-        # Rate limits now run AFTER archetype selection (2026-06-11 must-post
-        # bypass) — fire a NON-must-post archetype so the budget cap is reached.
         monkeypatch.setattr(gateway, "_select_post_type",
                             lambda *a, **k: "world_mirror")
         db = gateway._db()
@@ -769,9 +724,7 @@ class TestPostFullFlow:
         assert desc is None and err.status == "too_soon"
 
     def test_must_post_archetype_bypasses_budget(self, gateway):
-        """A must-post archetype (``bypass_rate_limit``) skips the hourly/daily
-        budget caps + min-interval so the daily soul-diary always publishes even
-        over budget (Maker 2026-06-11) — MAX_PENDING is still enforced."""
+        """"""
         config = gateway._load_config()
         db = gateway._db()
         for _ in range(20):  # blow past every hourly/daily cap
@@ -800,7 +753,7 @@ class TestPostFullFlow:
 
 # ── Stats ───────────────────────────────────────────────────────────
 
-# ── Phase 3: Consumer Access Control ────────────────────────────────
+# ──: Consumer Access Control ────────────────────────────────
 
 class TestConsumerAccess:
     def test_registered_consumer_allowed(self, gateway):
@@ -841,18 +794,11 @@ class TestConsumerAccess:
     def test_post_with_consumer_check(self, gateway):
         ctx = PostContext(session="s", proxy="p", api_key="k", titan_id="T1",
                           catalysts=[{"type": "test", "significance": 0.5}])
-        # Phase 3 Chunk ω-bis: unregistered consumer blocked at prepare_post.
+        # Chunk ω-bis: unregistered consumer blocked at prepare_post.
         err, desc = gateway.prepare_post(ctx, consumer="unknown_module")
         assert desc is None and err.status == "consumer_blocked"
 
     def test_post_with_allowed_consumer(self, gateway):
-        # spirit_worker is allowed — prepare_post passes the consumer gate.
-        # With archetype-only enforcement (2026-05-23), prepare_post returns
-        # `no_archetype_fired` when no archetype's predicate is met in the
-        # test environment (which has no real archetype data). The previous
-        # contract (always returns a descriptor for an allowed consumer)
-        # was the old fallback-waterfall behavior — that is now correctly
-        # gone.
         ctx = PostContext(session="s", proxy="p", api_key="k", titan_id="T1",
                           catalysts=[{"type": "test", "significance": 0.5}])
         err, desc = gateway.prepare_post(ctx, consumer="spirit_worker")
@@ -862,10 +808,6 @@ class TestConsumerAccess:
             assert desc.system_prompt
             assert desc.user_prompt
         else:
-            # Allowed statuses after archetype-only enforcement: archetype
-            # truly fired (handled above) OR the gate refused for one of
-            # the legitimate reasons below. "consumer_blocked" is the bug
-            # this test guards against — must NOT appear for spirit_worker.
             assert err.status in (
                 "disabled", "no_archetype_fired", "boot_grace",
                 "circuit_breaker", "metabolism_gate",
@@ -874,11 +816,11 @@ class TestConsumerAccess:
             )
 
 
-# ── Phase 3 Chunk ω-bis — two-call shape invariants ──────────────────
+# ── Chunk ω-bis — two-call shape invariants ──────────────────
 
 
 class TestTwoCallShape:
-    """D-SPEC-88 invariants: post() refuses to run without prepare_post+compose."""
+    """invariants: post() refuses to run without prepare_post+compose."""
 
     def test_post_without_descriptor_returns_not_prepared(self, gateway):
         """Calling post() without the descriptor from prepare_post is rejected."""
@@ -889,8 +831,9 @@ class TestTwoCallShape:
         assert "prepare_post" in (result.reason or "")
 
     def test_post_with_descriptor_but_empty_composed_text_returns_not_prepared(self, gateway):
-        """Even with a descriptor, missing composed_text is rejected — caller
-        must run the LLM round-trip between prepare_post and post."""
+        """Even with a descriptor, missing composed_text is rejected — caller must run the LLM round-trip between
+        prepare_post and post.
+        """
         from titan_hcl.logic.social_x_gateway import PostDescriptor
         desc = PostDescriptor(
             post_type="bilingual", catalyst={"type": "test"},
@@ -903,12 +846,9 @@ class TestTwoCallShape:
         assert "composed_text" in (result.reason or "")
 
     def test_post_transport_failure_skips_verification(self, gateway, monkeypatch):
-        """2026-06-01 leak closure: a transport/proxy write failure (twitterapi.io
-        returns HTTP 200 + {"status":"error","message":"API returned status 407"})
-        must FAIL FAST — never fall through to the paid bypass_cache last_tweets
-        verification reads on a tweet that never posted. Previously the brittle
-        hard_fail keyword allowlist matched none of "...407", so every doomed
-        post burned ~900cr verifying a non-existent tweet."""
+        """Previously the brittle hard_fail keyword allowlist matched none of "...407", so every doomed post burned
+        ~900cr verifying a non-existent tweet.
+        """
         from titan_hcl.logic.social_x_gateway import PostDescriptor
         calls = []
 
@@ -943,10 +883,7 @@ class TestTwoCallShape:
             "no paid verification reads on a tweet that never posted")
 
     def test_record_social_connection_resets_hunger_clock(self, gateway, tmp_path):
-        """2026-06-01: a successful post/reply records a 'social' event marker so
-        the NNS social-hunger clock (time_since_last('social'), EMPATHY stimulus)
-        resets — without it the urge pins at max (it had not fired since
-        2026-03-30). Injects a tmp InnerMemoryStore to avoid touching prod db."""
+        """Injects a tmp InnerMemoryStore to avoid touching prod db."""
         from titan_hcl.logic.inner_memory import InnerMemoryStore
         store = InnerMemoryStore(str(tmp_path / "im.db"))
         gateway._inner_memory_store = store
@@ -969,7 +906,7 @@ class TestTwoCallShape:
         gateway._record_social_connection("post", "T1")
 
     def test_generate_text_deleted_no_shim(self):
-        """Per feedback_no_shim_old_path_must_be_deleted.md, _generate_text is gone."""
+        """"""
         assert not hasattr(SocialXGateway, "_generate_text"), (
             "_generate_text must be DELETED post-ω-bis (no shim)")
 
@@ -994,7 +931,6 @@ class TestTwoCallShape:
         assert ctx.composed_text == "hello"
 
 
-# ── Phase 3: Reply ──────────────────────────────────────────────────
 
 class TestReply:
     def test_reply_disabled(self, tmp_db, tmp_path, tmp_telemetry):
@@ -1036,7 +972,6 @@ class TestReply:
         assert "reply_to_tweet_id" in result.reason
 
 
-# ── Phase 3: Like ───────────────────────────────────────────────────
 
 class TestLike:
     def test_like_disabled(self, tmp_db, tmp_path, tmp_telemetry):
@@ -1071,7 +1006,6 @@ class TestLike:
         assert result.status == "failed"
 
 
-# ── Phase 3: Search ─────────────────────────────────────────────────
 
 class TestSearch:
     def test_search_disabled(self, tmp_db, tmp_path, tmp_telemetry):
@@ -1400,7 +1334,7 @@ class TestCircuitBreaker:
         gateway._cb_tripped_at_write = time.time()
         gateway._cb_failures_write = 5
         ctx = PostContext(session="s", proxy="p", api_key="k", titan_id="T1")
-        # Phase 3 Chunk ω-bis: circuit-breaker gate now lives in prepare_post.
+        # Chunk ω-bis: circuit-breaker gate now lives in prepare_post.
         err, desc = gateway.prepare_post(ctx, consumer="spirit_worker")
         assert desc is None and err.status == "circuit_breaker"
 
@@ -1428,11 +1362,10 @@ class TestCircuitBreaker:
         assert result.status == "circuit_breaker"
 
     def test_cb_domains_are_independent(self, gateway):
-        """Regression (2026-06-01): a healthy read path must NOT mask a dead
-        write path and vice-versa. A read-breaker trip leaves writes open; a
-        write-breaker trip leaves reads open. This is the bug a single shared
-        counter caused — read successes reset the counter between write
-        failures, so a dead webshare proxy never tripped the breaker."""
+        """A read-breaker trip leaves writes open; a write-breaker trip leaves reads open. This is the bug a single
+        shared counter caused — read successes reset the counter between write failures, so a dead webshare proxy
+        never tripped the breaker.
+        """
         # Read breaker open, write breaker closed → writes still allowed.
         gateway._cb_tripped_at = time.time()
         gateway._cb_failures = 5
@@ -1449,8 +1382,7 @@ class TestCircuitBreaker:
         assert gateway._cb_is_open() is False
 
     def test_proxy_transport_failure_classifier(self, gateway):
-        """The 407/proxy/5xx signatures are decisive write failures; content
-        rejections (duplicate/too-long) are not."""
+        """The 407/proxy/5xx signatures are decisive write failures; content rejections (duplicate/too-long) are not."""
         assert gateway._is_proxy_transport_failure(
             {"status": "error", "message": "API returned status 407"}, 200)
         assert gateway._is_proxy_transport_failure(
@@ -1488,7 +1420,6 @@ class TestCircuitBreaker:
         assert any(m["tweet_id"] == "cb_test" for m in result)
 
 
-# ── B2 (2026-04-13) catalyst sanitizer ──────────────────────────────────
 
 def test_sanitize_catalyst_replaces_novelty_with_categorical_high():
     """B2: 'novelty=0.9' → 'insight: novel' so LLM never sees raw numeric."""
@@ -1523,11 +1454,11 @@ def test_sanitize_catalyst_handles_empty_string():
     assert SocialXGateway._sanitize_catalyst_content(None) is None
 
 
-# ── B1 (2026-04-13) WISDOM & GROWTH warning on empty counters ───────────
 
 def test_wisdom_growth_warns_when_all_counters_zero(caplog, tmp_path):
-    """B1: render must emit a WARNING log and still produce framing text
-    when all wisdom counters are zero (likely attribute lookup failure)."""
+    """B1: render must emit a WARNING log and still produce framing text when all wisdom counters are zero (likely
+    attribute lookup failure).
+    """
     import logging
     from titan_hcl.logic.social_x_gateway import (
         SocialXGateway, PostContext)
@@ -1565,7 +1496,6 @@ def test_wisdom_growth_renders_numbers_when_populated(tmp_path):
     assert "Do NOT frame yourself" not in rich
 
 
-# ── A1 (2026-04-13) reasoning totals persistence ────────────────────────
 
 def test_reasoning_totals_persist_across_restart():
     """A1: _total_chains / _total_commits survive save_all() + reload."""
@@ -1607,9 +1537,9 @@ def test_reasoning_totals_missing_file_safe_on_first_boot(tmp_path):
 
 
 def test_reasoning_totals_backcompat_reads_legacy_conclusions_key(tmp_path):
-    """A1 back-compat: a pre-rename reasoning_totals.json (only the old
-    `total_conclusions` key) still restores the lifetime commit count into
-    _total_commits — the fleet's commit history must survive the rename."""
+    """A1 back-compat: a pre-rename reasoning_totals.json (only the old `total_conclusions` key) still restores the
+    lifetime commit count into _total_commits — the fleet's commit history must survive the rename.
+    """
     from titan_hcl.logic.reasoning import ReasoningEngine
     legacy = {"version": 1, "saved_ts": 1.0, "total_chains": 300,
               "total_conclusions": 261, "total_reasoning_steps": 1000}
@@ -1620,11 +1550,10 @@ def test_reasoning_totals_backcompat_reads_legacy_conclusions_key(tmp_path):
 
 
 def test_reasoning_get_stats_emits_real_commit_rate(tmp_path):
-    """Regression for the commit_rate=0 false alarm: get_stats() must emit REAL
-    total_commits + commit_rate. The reasoning_state publisher reads
-    stats['total_commits']/['commit_rate']; get_stats once emitted NEITHER key,
-    so they defaulted to 0 forever — 'commit_rate=0 fleet-wide' while the engine
-    actually commits ~86%."""
+    """Regression for the commit_rate=0 false alarm: get_stats() must emit REAL total_commits + commit_rate. The
+    reasoning_state publisher reads stats['total_commits']/['commit_rate']; get_stats once emitted NEITHER key, so
+    they defaulted to 0 forever — 'commit_rate=0 fleet-wide' while the engine actually commits ~86%.
+    """
     from titan_hcl.logic.reasoning import ReasoningEngine
     e = ReasoningEngine(config={"save_dir": str(tmp_path)})
     e._total_chains = 100
@@ -1644,11 +1573,9 @@ def test_reasoning_get_stats_emits_real_commit_rate(tmp_path):
 
 
 class TestStripLlmMetadataStateBlock:
-    """rFP X-post — sanitizer for the intermittent [STATE SIGNATURE] leak
-    (2026-06-05). The LLM occasionally reformats the injected ground-truth /
-    rich-context state into its own status block and emits it mid-text; the
-    real ◇ footer is appended later, so the dump must be stripped while prose
-    (including prose that *mentions* state) is preserved.
+    """The LLM occasionally reformats the injected ground-truth / rich-context state into its own status block and
+    emits it mid-text; the real ◇ footer is appended later, so the dump must be stripped while prose (including
+    prose that *mentions* state) is preserved.
     """
     strip = staticmethod(SocialXGateway._strip_llm_metadata)
 

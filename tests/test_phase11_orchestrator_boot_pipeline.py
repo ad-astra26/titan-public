@@ -1,21 +1,4 @@
-"""
-Phase 11 §11.I.7 / §11.I.8 / D-SPEC-141 — orchestrator boot pipeline (11F).
-
-Covers:
-  1. `_partition_autostart_by_boot_priority` — MANDATORY / OPTIONAL_POST_BOOT /
-     LAZY classification including autostart=True + boot_priority=lazy WARN
-     skip and unknown-value fallback.
-  2. `start_all` — Phase A walks the MANDATORY bucket synchronously and
-     blocks on each module reaching RUNNING; schedules Phase B in a
-     background daemon thread.
-  3. `start_all` back-compat — `phase_11_pipeline_enabled=False` falls
-     back to the Phase 9 9L flat staggered walk.
-  4. `_wait_for_module_running` — returns True when info.state hits
-     RUNNING via the in-process path; False on timeout.
-  5. `TitanHclStateWriter` — fleet_ready writes are SHM-publishable and
-     round-trip through `TitanHclStateReader`; first-true latches
-     `fleet_ready_at` wall-clock.
-"""
+"""orchestrator boot pipeline (11F)."""
 from __future__ import annotations
 
 import os
@@ -81,8 +64,9 @@ def test_partition_classifies_mandatory_post_boot_lazy():
 
 
 def test_partition_warns_and_skips_lazy_autostart(caplog):
-    """autostart=True + boot_priority=lazy is a config mistake — partition
-    logs WARN and excludes the module from both autostart buckets."""
+    """autostart=True + boot_priority=lazy is a config mistake — partition logs WARN and excludes the module from
+    both autostart buckets.
+    """
     o = _make_orch()
     o.register(_spec("real_lazy", autostart=True, boot_priority="lazy"))
     with caplog.at_level("WARNING", logger="titan_hcl.orchestrator"):
@@ -108,13 +92,13 @@ def test_partition_unknown_boot_priority_defaults_to_mandatory(caplog):
     assert lazy == []
 
 
-# ── 2. start_all — Phase A + Phase B routing ─────────────────────────
+# ── 2. start_all — + routing ─────────────────────────
 
 
 def test_start_all_calls_phase_a_modules_synchronously_in_dep_order():
-    """Phase A spawns MANDATORY modules in topo+layer order with the
-    configured stagger. Verified via a mocked start() that records the
-    call order."""
+    """spawns MANDATORY modules in topo+layer order with the configured stagger. Verified via a mocked start() that
+    records the call order.
+    """
     o = _make_orch()
     o.register(_spec("a", autostart=True, layer="L2", boot_priority="mandatory"))
     o.register(_spec("b", autostart=True, layer="L2", boot_priority="mandatory"))
@@ -130,18 +114,18 @@ def test_start_all_calls_phase_a_modules_synchronously_in_dep_order():
 
     o.start = fake_start  # type: ignore[assignment]
     o.start_all()
-    # Phase A (a, b) runs synchronously; Phase B (c) runs in background.
+    # (a, b) runs synchronously; (c) runs in background.
     # Wait briefly for the background thread to also fire.
     time.sleep(0.5)
     assert call_order[0:2] == ["a", "b"], (
-        f"Phase A should fire a + b in order, got {call_order}")
-    assert "c" in call_order, "Phase B should eventually fire c"
+        f"should fire a + b in order, got {call_order}")
+    assert "c" in call_order, "should eventually fire c"
 
 
 def test_start_all_legacy_flat_walk_when_phase_11_disabled():
-    """When `phase_11_pipeline_enabled=False`, falls back to the
-    Phase 9 9L flat staggered walk — no partitioning, no Phase B
-    background thread, no SHM publication."""
+    """When `phase_11_pipeline_enabled=False`, falls back to the 9L flat staggered walk — no partitioning, no
+    background thread, no SHM publication.
+    """
     o = _make_orch(phase_11_pipeline_enabled=False)
     o.register(_spec("a", autostart=True, boot_priority="mandatory"))
     o.register(_spec("b", autostart=True, boot_priority="post_boot"))
@@ -161,12 +145,12 @@ def test_start_all_legacy_flat_walk_when_phase_11_disabled():
 
 def test_start_all_writes_fleet_ready_to_titan_hcl_state(tmp_path,
                                                          monkeypatch):
-    """End-to-end SHM write: Phase A completion publishes
-    fleet_ready=true to titan_hcl_state.bin so kernel-rs +
-    guardian_hcl + observatory can read it."""
+    """End-to-end SHM write: completion publishes fleet_ready=true to titan_hcl_state.bin so kernel-rs + guardian_hcl
+    + observatory can read it.
+    """
     monkeypatch.setenv("TITAN_SHM_ROOT", str(tmp_path))
     monkeypatch.setenv("TITAN_ID", "test")
-    # G21 single-writer gate (per orchestrator._ensure_titan_hcl_state_writer):
+    # single-writer gate (per orchestrator._ensure_titan_hcl_state_writer)
     # only the canonical orchestrator process may publish titan_hcl_state.bin.
     # Tests exercising the canonical path must opt in.
     monkeypatch.setenv("TITAN_HCL_STATE_WRITER_CANONICAL", "1")
@@ -179,10 +163,6 @@ def test_start_all_writes_fleet_ready_to_titan_hcl_state(tmp_path,
     _writers: list = []
 
     def fake_start(name: str, activate_deps: bool = True) -> bool:
-        # Mimic the worker lifecycle: write starting→booted→running to the
-        # module's OWN SHM slot — the canonical readiness signal the wave-wait
-        # + probe poller read (§11.I.2 locked D1/D2). Setting info.state alone
-        # is NOT a readiness signal post-Phase-11.
         w = ModuleStateWriter(
             module_name=name, layer="L3",
             boot_priority=BootPriority.MANDATORY, titan_id="test")
@@ -196,7 +176,7 @@ def test_start_all_writes_fleet_ready_to_titan_hcl_state(tmp_path,
     o.start = fake_start  # type: ignore[assignment]
     try:
         o.start_all()
-        # Phase B is empty → fleet_optional_ready latches immediately.
+        # is empty → fleet_optional_ready latches immediately.
         reader = TitanHclStateReader(titan_id="test")
         entry = reader.read()
         assert entry is not None
@@ -213,10 +193,9 @@ def test_start_all_writes_fleet_ready_to_titan_hcl_state(tmp_path,
 
 def test_start_all_publishes_phase_a_done_before_phase_b_finishes(
         tmp_path, monkeypatch):
-    """After Phase A: fleet_ready=true + boot_phase="phase_a_done";
-    fleet_optional_ready remains False until Phase B finishes. Verifies
-    the SHM contract for kernel-rs (it gates on fleet_ready, not on
-    fleet_optional_ready)."""
+    """After: fleet_ready=true + boot_phase="phase_a_done"; fleet_optional_ready remains False until finishes.
+    Verifies the SHM contract for kernel-rs (it gates on fleet_ready, not on fleet_optional_ready).
+    """
     monkeypatch.setenv("TITAN_SHM_ROOT", str(tmp_path))
     monkeypatch.setenv("TITAN_ID", "test")
     monkeypatch.setenv("TITAN_HCL_STATE_WRITER_CANONICAL", "1")
@@ -241,8 +220,6 @@ def test_start_all_publishes_phase_a_done_before_phase_b_finishes(
     assert entry is not None
     assert entry.fleet_ready is True
     assert entry.boot_phase in ("phase_a_done", "booting_b"), entry.boot_phase
-    # fleet_optional_ready not yet true (Phase B background thread still
-    # in its long stagger sleep).
     assert entry.fleet_optional_ready is False
     reader.close()
 
@@ -251,9 +228,9 @@ def test_start_all_publishes_phase_a_done_before_phase_b_finishes(
 
 
 def test_wait_for_module_running_returns_true_when_state_running():
-    """SHM-attested readiness (§11.I.2 locked D1/D2): when the module's own
-    slot reads state=running, the helper returns True. (in-process info.state
-    is mirrored FROM the slot — the slot is the authority, not the reverse.)"""
+    """SHM-attested readiness: when the module's own slot reads state=running, the helper returns True. (in-process
+    info.state is mirrored FROM the slot — the slot is the authority, not the reverse.)
+    """
     from titan_hcl.core.module_state import BootPriority, ModuleStateWriter
     from titan_hcl.core.state_registry import resolve_titan_id
     o = _make_orch(probe_wait_timeout_s=2.0)
@@ -286,9 +263,9 @@ def test_wait_for_module_running_returns_false_for_unknown_module():
 
 
 def test_wait_for_module_running_picks_up_transition_mid_wait():
-    """When the module's SHM slot transitions booted→running mid-wait (the
-    probe response), the helper returns True promptly (≪ timeout). Readiness
-    is SHM-attested per locked D1/D2 (§11.I.2)."""
+    """When the module's SHM slot transitions booted→running mid-wait (the probe response), the helper returns True
+    promptly (≪ timeout). Readiness is SHM-attested per /.
+    """
     from titan_hcl.core.module_state import BootPriority, ModuleStateWriter
     from titan_hcl.core.state_registry import resolve_titan_id
 
@@ -359,8 +336,9 @@ def test_titan_hcl_state_writer_round_trip_fleet_ready(tmp_path, monkeypatch):
 
 
 def test_titan_hcl_state_writer_first_true_latches_ts(tmp_path, monkeypatch):
-    """Once fleet_ready latches True, subsequent updates that pass
-    fleet_ready=True keep the original `fleet_ready_at` timestamp."""
+    """Once fleet_ready latches True, subsequent updates that pass fleet_ready=True keep the original
+    `fleet_ready_at` timestamp.
+    """
     monkeypatch.setenv("TITAN_SHM_ROOT", str(tmp_path))
     monkeypatch.setenv("TITAN_ID", "test")
     writer = TitanHclStateWriter(titan_id="test")

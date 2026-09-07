@@ -1,14 +1,4 @@
-"""Felt-at-lived-time snapshot fix (RFP_synthesis_engram_grounding §7.C).
-
-The PreHook's pre-chat neuromod snapshot — the source of every promoted chat thought's
-felt (→ Engram axis_felt → synthesis felt-bridge / CGN-felt frame_dependent) — was
-sourced from the agno coordinator, whose `neuromodulators` is EMPTY in the agno PreHook
-path. Result: `felt=None` on 100% of turns, `axis_felt=0` fleet-wide. Fix:
-`_capture_pre_chat_felt` sources from SHM `read_neuromod()` (the authoritative live slot,
-`{modulator: {"level": float}}`) and runs for every tier.
-
-Run: python -m pytest tests/test_agno_felt_snapshot_20260605.py -v -p no:anchorpy
-"""
+"""Felt-at-lived-time snapshot fix."""
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -16,8 +6,9 @@ from titan_hcl.modules.agno_hooks import _capture_pre_chat_felt
 
 
 class _Plugin:
-    """Minimal stand-in carrying a pre-seeded SHM bank (so the helper doesn't
-    construct a real ShmReaderBank in the test)."""
+    """Minimal stand-in carrying a pre-seeded SHM bank (so the helper doesn't construct a real ShmReaderBank in the
+    test).
+    """
     def __init__(self, bank):
         self._shm_reader_bank = bank
 

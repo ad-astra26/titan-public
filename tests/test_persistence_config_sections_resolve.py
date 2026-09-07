@@ -1,31 +1,4 @@
-"""Falsifier: every persistence section a caller asks for must actually exist.
-
-`IMWConfig.from_titan_config_section(name)` returns a DISABLED default when
-`name` matches no section in `config.toml` — it does not raise. Callers then do:
-
-    cfg = IMWConfig.from_titan_config_section("persistence_meta_teacher")
-    if cfg.enabled and cfg.mode != "disabled":
-        self._writer = get_client(...)          # never taken
-
-…so a stale name is not an error, a warning, or even a caught exception. The
-branch is simply never taken and the code silently falls back. There is nothing
-to see in a log.
-
-THE LIVE INSTANCE (found 2026-08-22): the config format moved from
-`[persistence_observatory]` to dotted `[persistence.observatory]`. Four callers
-were migrated; `reasoning_binding.py` was not, and still asks for
-`"persistence_meta_teacher"`. No section by that name exists, so the
-IMW-writer opt-in there can never engage — not today, and not even if someone
-later adds `[persistence.meta_teacher]`, because the lookup spells it the old
-way. A dormant feature that cannot be switched on.
-
-The same rename also left `tests/test_sqlite_writer_aliases.py` asking for
-`"persistence_observatory"`, which is why it had two failing tests: they were
-loading the disabled default and asserting on it.
-
-This test pins the convention: a section name that is asked for must resolve,
-or be explicitly declared optional here with a reason.
-"""
+"""Falsifier: every persistence section a caller asks for must actually exist."""
 from __future__ import annotations
 
 import ast
@@ -81,8 +54,9 @@ def test_config_file_is_readable():
 
 
 def test_every_requested_persistence_section_resolves():
-    """THE FALSIFIER. A name that resolves to nothing yields a DISABLED config
-    and silently disables whatever it gates."""
+    """THE FALSIFIER. A name that resolves to nothing yields a DISABLED config and silently disables whatever it
+    gates.
+    """
     declared = _declared_sections()
     requested = _requested_sections()
     assert requested, "no from_titan_config_section calls found — check is vacuous"
@@ -114,8 +88,9 @@ def test_the_dotted_convention_is_used():
 
 
 def test_the_known_sections_are_still_dotted():
-    """Counterweight: if the config ever moves BACK to underscores, this test
-    tells us to update the convention rather than silently drift again."""
+    """Counterweight: if the config ever moves BACK to underscores, this test tells us to update the convention
+    rather than silently drift again.
+    """
     declared = _declared_sections()
     for expected in ("persistence", "persistence.observatory",
                      "persistence.social_graph", "persistence.events_teacher",

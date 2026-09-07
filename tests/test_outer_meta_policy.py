@@ -1,9 +1,4 @@
-"""Tests for the OuterMetaPolicy — the learned outer decision operator.
-
-RFP_synthesis_self_learning_meta_reasoning §7.A.3:
-forward / train_step / save-load / exploit-vs-explore + SHM flat round-trip.
-No torch, no network, no SHM file (pure numpy).
-"""
+"""Tests for the OuterMetaPolicy — the learned outer decision operator."""
 import os
 import tempfile
 
@@ -87,9 +82,9 @@ def test_explore_low_temperature_concentrates():
 
 def test_learn_shifts_toward_rewarded_action():
     # repeatedly reward the "tool" action on a computational feature → its
-    # probability must rise measurably (the decision LEARNS, §8 G3).
+    # probability must rise measurably (the decision LEARNS).
     p = OuterMetaPolicy(lr=0.05)
-    x = _feat(requires_tool=False, has_code_signal=True)  # §1.3: regex says no
+    x = _feat(requires_tool=False, has_code_signal=True)  # regex says no
     tool = OUTER_ACTIONS.index("tool")
     p0 = float(p.action_probs(x)[tool])
     for _ in range(150):

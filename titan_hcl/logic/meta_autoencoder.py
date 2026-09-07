@@ -1,15 +1,4 @@
-"""
-titan_hcl/logic/meta_autoencoder.py — Contrastive autoencoder for problem embedding.
-
-Learns compressed 16D representation from 132D Unified Spirit state.
-Trained during dreams with dual objective:
-  1. Reconstruction: minimize MSE(input, decode(encode(input)))
-  2. Contrastive: similar-outcome chains cluster, different-outcome chains separate
-
-Used by: ChainArchive and MetaWisdomStore for embedding-based similarity search.
-
-Architecture: ~10K params, ~2s per dream training cycle.
-"""
+"""titan_hcl/logic/meta_autoencoder.py — Contrastive autoencoder for problem embedding."""
 
 import json
 import logging
@@ -106,10 +95,7 @@ class MetaAutoencoder:
         batch_size: int = 32,
         contrastive_margin: float = 0.5,
     ) -> dict:
-        """Train during dreams on archived chains.
-
-        Returns stats dict with training metrics.
-        """
+        """Train during dreams on archived chains."""
         chains = chain_archive.get_unconsolidated(limit=200)
         chains_with_obs = [c for c in chains if c.get("observation_snapshot")
                            and len(c["observation_snapshot"]) >= 65]
@@ -237,14 +223,7 @@ class MetaAutoencoder:
         param -= v
 
     def backfill_embeddings(self, chain_archive) -> int:
-        """Encode chains that have snapshots but no embeddings.
-
-        Computes all encodings in memory first, then persists them in a single
-        batched transaction. Prior implementation did N separate commits, which
-        under SQLite contention produced 17-minute dream cycles (see rFP
-        inner_memory_db_write_contention.md § Layer 3 investigation + INVESTIGATION
-        _spirit_hang_root_cause.md, 2026-04-16).
-        """
+        """Encode chains that have snapshots but no embeddings."""
         if not self.is_trained:
             return 0
         chains = chain_archive.get_chains_without_embedding(limit=100)

@@ -1,41 +1,4 @@
-"""
-titan_hcl/logic/inner_perception.py — Phase 2 perception producers.
-
-Three trackers feeding the inner_mind 15D feeling block (SPEC §23.5):
-
-  * ``AudioPerception`` — feeds inner_mind[5] inner_hearing.
-    Counts audio/music creates over a rolling 1h window. Combined in
-    mind_tensor with ``sense_hearing_ambient`` (mind_worker.py:564).
-
-  * ``VisualPerception`` — feeds inner_mind[7] inner_sight.
-    Symmetric to AudioPerception, for art creates. Combined with
-    ``sense_vision_ambient`` (mind_worker.py:519).
-
-  * ``AmbientChangeMonitor`` — feeds inner_mind[9] inner_smell.
-    Rolling stddev of (cpu_thermal + circadian_phase) over a 60-sample
-    window, clipped to [0, 1]. Sampled at 1 Hz from a daemon thread.
-
-Plus an ``InnerPerceptionState`` aggregator that owns the three trackers
-plus ``_last_create_ts`` (a single float updated on every art/audio/text/
-music create — feeds outer_spirit ANANDA[41] creative_tension via
-``creative_tension = hormone_levels.CREATIVITY * min(1, dt/600)``).
-
-Design notes (G18-G22 compliant):
-  * All state is in-process (deques + ints + floats). ``get_*`` reads are
-    O(1). No DB I/O on the hot path.
-  * Ambient ticker is a single daemon thread, 1 Hz; ``stop()`` for clean
-    shutdown.
-  * No bus.request anywhere. Producers update via direct method calls;
-    consumers read via plugin._gather_outer_sources → OUTER_SOURCES_SNAPSHOT.
-
-SPEC §23.5 formulas (locked 2026-05-06):
-  * inner_hearing (feeling[0]): 0.5*min(1,audio_creates_recent/5) + 0.5*sense_hearing_ambient
-  * inner_sight   (feeling[2]): 0.5*min(1,art_creates_recent/5)   + 0.5*sense_vision_ambient
-  * inner_smell   (feeling[4]): rolling stddev of (cpu_thermal + circadian) over 60s, clipped [0,1]
-
-The mind_tensor module computes the final dim values from the dicts this
-module exposes; the producers here only own the rolling-window state.
-"""
+"""titan_hcl/logic/inner_perception.py — perception producers."""
 from __future__ import annotations
 
 import logging
@@ -47,13 +10,10 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# 1h rolling window for "creates_recent" counts. Aligns with the 1h cadence
-# used elsewhere (posts_last_hour, actions_this_hour) and with the SPEC
-# §23.5 formula scaling (5 creates/hr → max sensitivity).
 _CREATES_WINDOW_S = 3600.0
 
 # AmbientChangeMonitor window: 60 samples × 1Hz tick = 60s rolling window
-# per SPEC §23.5 inner_smell ("rolling stddev ... over 60s").
+# per inner_smell ("rolling stddev... over 60s").
 _AMBIENT_SAMPLES = 60
 _AMBIENT_TICK_S = 1.0
 
@@ -105,14 +65,7 @@ class VisualPerception:
 
 
 class AmbientChangeMonitor:
-    """1 Hz sampler + 60 s rolling stddev for inner_mind[9] inner_smell.
-
-    The combined signal is ``cpu_thermal + circadian_phase``. Rolling
-    stddev over the deque, normalized so a stddev of 0.25 maps to 1.0
-    (anything above is fully saturated). Returns 0.0 cold-start (n<5)
-    — the SPEC-correct value when no environmental change has been
-    observed yet.
-    """
+    """1 Hz sampler + 60 s rolling stddev for inner_mind[9] inner_smell."""
 
     def __init__(self, sampler):
         """sampler: callable() → (cpu_thermal_float, circadian_float)."""
@@ -153,16 +106,12 @@ class AmbientChangeMonitor:
                 return 0.0
             mean = sum(self._history) / n
             var = sum((v - mean) ** 2 for v in self._history) / n
-        # Normalize: stddev of 0.25 (combined cpu+circ) ~= max change.
-        # 0.25 chosen because cpu_thermal and circadian each span [0,1],
-        # so the sum spans [0,2]; a stddev of 0.25 over 60s is genuinely
-        # turbulent. Above that → saturated at 1.0.
         return min(1.0, math.sqrt(var) * 4.0)
 
 
 class InnerPerceptionState:
-    """Aggregates AudioPerception + VisualPerception + AmbientChangeMonitor
-    plus _last_create_ts. One owner per plugin instance.
+    """Aggregates AudioPerception + VisualPerception + AmbientChangeMonitor plus _last_create_ts. One owner per
+    plugin instance.
     """
 
     def __init__(self, ambient_sampler):
@@ -178,13 +127,7 @@ class InnerPerceptionState:
         self.ambient.stop()
 
     def notify_create(self, type_: str, ts: Optional[float] = None) -> None:
-        """Hook called from every observatory_db.record_expressive site.
-
-        type_ ∈ {"art", "audio", "music", "text", "haiku", "x_post", ...}.
-        Anything that registers as a creative emission updates
-        ``_last_create_ts``. Audio/music creates also feed AudioPerception;
-        art creates feed VisualPerception.
-        """
+        """Hook called from every observatory_db.record_expressive site."""
         now = time.time() if ts is None else ts
         self._last_create_ts = now
         t = (type_ or "").lower()
@@ -194,13 +137,7 @@ class InnerPerceptionState:
             self.visual.record_create(now)
 
     def get_stats(self) -> dict:
-        """Plugin-side snapshot consumed by mind_worker via OUTER_SOURCES_SNAPSHOT.
-
-        ``audio_state`` / ``visual_state`` are the dicts the SPEC §23.5
-        formulas read from. ``ambient_change`` is the precomputed rolling-
-        stddev value (mind_tensor uses it directly per SPEC). ``last_create_ts``
-        feeds outer_spirit ANANDA[41] creative_tension.
-        """
+        """Plugin-side snapshot consumed by mind_worker via OUTER_SOURCES_SNAPSHOT."""
         return {
             "audio_state": self.audio.get_state(),
             "visual_state": self.visual.get_state(),

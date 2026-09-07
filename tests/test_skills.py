@@ -1,12 +1,4 @@
-"""
-tests/test_skills.py — Tests for the Skill/MCP installer system.
-
-Covers:
-  - SkillRegistry: parse, load, unload, remove, hot-reload, combined context
-  - SkillValidator: static analysis, LLM analysis (mocked), Guardian check, MCP validation
-  - SkillInstaller: local install, URL resolution, content validation, security flow
-  - MCPSpawner: spawn, stop, list, restart
-"""
+"""tests/test_skills.py — Tests for the Skill/MCP installer system."""
 import asyncio
 import hashlib
 import os
@@ -307,12 +299,11 @@ class TestSkillValidator:
 
     @pytest.mark.asyncio
     async def test_llm_analysis_graceful_fallback(self, sample_skill_content):
-        """LLM analysis should fail gracefully when no Ollama Cloud client
-        is wired. SkillValidator was migrated from local-Ollama-host string
-        to OllamaCloudClient object — this test now exercises the
-        `_ollama_cloud=None` branch (validator.py:237-239), which logs the
-        skip and returns None so static + Guardian layers still produce a
-        complete ValidationResult."""
+        """LLM analysis should fail gracefully when no Ollama Cloud client is wired. SkillValidator was migrated from
+        local-Ollama-host string to OllamaCloudClient object — this test now exercises the `_ollama_cloud=None` branch
+        (validator.py:237-239), which logs the skip and returns None so static + Guardian layers still produce a
+        complete ValidationResult.
+        """
         from titan_hcl.skills.validator import SkillValidator
         validator = SkillValidator()  # ollama_cloud=None, no LLM layer
         result = await validator.validate(sample_skill_content)

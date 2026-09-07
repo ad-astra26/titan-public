@@ -1,7 +1,4 @@
-"""Unit tests for titan_hcl.utils.system_sensor.
-
-Runs in its own pytest process per project convention (TorchRL mmap).
-"""
+"""Unit tests for titan_hcl.utils.system_sensor."""
 import os
 from datetime import datetime
 from unittest.mock import patch
@@ -83,13 +80,7 @@ def test_cpu_thermal_reads_sys_class():
 
 
 def test_cpu_thermal_fallback_when_unavailable():
-    """No /sys/class/thermal → fall back to CPU load-average proxy (v1.36.3).
-
-    Heat ∝ work: the flat 0.5 non-signal that froze cpu_thermal-gated dims
-    (env_adapt >0.6 gate, inner_smell ambient stddev) is replaced by the
-    1-min load-average. Load 3.0 on 4 cores = 0.75 proves the proxy is
-    live (not the old constant 0.5).
-    """
+    """No /sys/class/thermal → fall back to CPU load-average proxy."""
     # Reset both TTL caches so the patched values are observed fresh.
     ss._cpu_thermal_cache._value = None
     ss._cpu_load_cache._value = None

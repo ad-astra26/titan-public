@@ -1,10 +1,5 @@
-//! Cross-language parity tests — load `tests/parity/vectors.json` from repo
-//! root and verify titan-core produces byte-identical output to Python.
-//!
-//! Per SPEC §7.4 + §8.10 + §11.6. Same JSON file is loaded by pytest tests
-//! in `tests/test_frame_parity.py` + `tests/test_bus_authkey.py` (refactor
-//! ships in C2-7). When this Rust suite + the pytest suite both pass against
-//! the same JSON, byte-identical wire/storage output is proven.
+//! Cross-language parity tests — load `tests/parity/vectors.json` from repo root and verify titan-core produces
+//! byte-identical output to Python.
 
 use serde_json::Value;
 use std::path::PathBuf;
@@ -27,8 +22,8 @@ fn hex_decode(s: &str) -> Vec<u8> {
 #[test]
 fn vectors_json_loads_cleanly() {
     let v = load_vectors();
-    // spec_version tracks the SPEC TOML major.minor.patch — bumped per
-    // C-S* PATCH that adds new vectors. C-S3 (0.1.4) added fastbus_layout +
+    // spec_version tracks the TOML major.minor.patch — bumped
+    // C-S* PATCH that adds new vectors. (0.1.4) added fastbus_layout
     // schumann_periods_ns sections.
     let sv = v["spec_version"].as_str().expect("spec_version is string");
     assert!(
@@ -77,13 +72,6 @@ fn frame_titan_canonical_pass() {
 
 #[test]
 fn authkey_rfc5869_all_cases_pass() {
-    // RFC 5869 standard test cases verify our HKDF-SHA256 matches the spec.
-    // Note: derive_bus_authkey() always uses AUTHKEY_HKDF_SALT='titan-bus-v1' +
-    // AUTHKEY_BYTES=32, so we can't directly run RFC test cases through the
-    // public API. We DO run them through the internal HKDF impl by checking
-    // known canonical inputs that DO use 'titan-bus-v1' salt — but for now,
-    // RFC 5869 vectors live in the JSON for reference + future Python parity.
-    // The real Rust↔Python parity check is in `authkey_titan_canonical`.
     let v = load_vectors();
     let cases = v["authkey"]["rfc5869"].as_array().unwrap();
     assert!(!cases.is_empty(), "at least one RFC 5869 vector required");
@@ -101,14 +89,6 @@ fn authkey_rfc5869_all_cases_pass() {
 
 #[test]
 fn authkey_titan_canonical_pass() {
-    // Titan canonical vector: identity_secret → derive_bus_authkey() should
-    // produce exactly this 32-byte key. Both Rust + Python must produce the
-    // same hex string for this input.
-    //
-    // Per `rFP_phase_c_bus_authkey_contract_fix.md` (2026-05-05): the HKDF info
-    // is the CONSTANT b"titan-bus" (not titan_id). titan_id is preserved in
-    // the vector schema as informational metadata only — it does NOT enter
-    // the HKDF derivation.
     let v = load_vectors();
     let case = &v["authkey"]["titan_canonical"][0];
     let identity_secret = hex_decode(case["identity_secret_bytes_hex"].as_str().unwrap());
@@ -140,7 +120,7 @@ fn authkey_titan_canonical_pass() {
 
 #[test]
 fn shm_header_size_matches_vectors() {
-    // SPEC §7.0 v1.0.0 — fixed header is 16 bytes (was 24-byte SeqLock pre-D-SPEC-35).
+    // fixed header is 16 bytes (was 24-byte SeqLock pre).
     let v = load_vectors();
     let header_bytes = v["shm_layout"]["header_bytes"].as_u64().unwrap();
     assert_eq!(header_bytes, 16);
@@ -155,8 +135,8 @@ fn shm_header_size_matches_vectors() {
 
 #[test]
 fn shm_slot_total_bytes_match_vectors() {
-    // SPEC §7.0 v1.0.0 — total = SHM_HEADER_BYTES (16) + SHM_BUFFER_COUNT (3) × (SHM_BUFFER_META_BYTES (16) + payload).
-    // fastbus.bin is excluded — it is a self-contained SPSC ring, not a §7.0 universal slot.
+    // total = SHM_HEADER_BYTES (16) + SHM_BUFFER_COUNT (3) × (SHM_BUFFER_META_BYTES (16) + payload).
+    // fastbus.bin is excluded — it is a self-contained SPSC ring, not a universal slot.
     let v = load_vectors();
     let slots = v["shm_layout"]["slots"].as_object().unwrap();
     for (slot_name, spec) in slots {

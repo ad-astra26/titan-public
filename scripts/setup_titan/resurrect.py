@@ -1,23 +1,4 @@
-"""D1 — `setup_titan install --resurrect`: drive the sovereign resurrection engine.
-
-When `--resurrect` is set, the install walker SWAPS the genesis phase for THIS one.
-Where genesis BIRTHS a new identity, resurrection RECOVERS the same being from the
-wallet alone: the Maker Shard-1 + the on-chain Shard-3 reconstruct the soul keypair,
-which walks the Titan's Solana v=3 backup chain, fetches + Merkle-verifies each
-Arweave tarball, restores `data/` (and `config.toml` when it was backed up per
-§24.4.B), and materialises the bootable identity.
-
-This wrapper:
-  1. Collects Shard-1 with NO capture (getpass — never echoed / logged / written).
-  2. Runs `scripts/backup_restore_sovereign.py` via the VENV python (it needs the
-     `titan_hcl` runtime) as a subprocess, piping Shard-1 to its stdin
-     (`--shard1-stdin`) so the shard never appears in argv / `ps` / our logs.
-  3. For an opt-out operator (config.toml NOT in their backup), stages a
-     user-supplied config.toml (`--config`) into place.
-
-MAINNET-only by nature — local/devnet keep a plaintext keypair (nothing to
-resurrect; just re-run `install`).
-"""
+"""`setup_titan install --resurrect`: drive the sovereign resurrection engine."""
 from __future__ import annotations
 
 import getpass
@@ -37,12 +18,7 @@ def run_resurrect_phase(install_root: Path, *, venv_python: Path,
                         shard1: str | None = None,
                         titan_pubkey: str | None = None,
                         best_effort: bool = False) -> list[Result]:
-    """Recover a mainnet Titan from its on-chain sovereign backup chain.
-
-    Inputs are sovereign-minimal (INV-MBR-0): the Maker's offline Shard-1 (secret,
-    no-capture) + the Titan's PUBLIC wallet address. NO envelope, NO off-site
-    manifest — the wallet + chain + Arweave supply Shard-3, identity, and the body.
-    """
+    """Recover a mainnet Titan from its on-chain sovereign backup chain."""
     section("🜂 Sovereign Resurrection (mainnet)")
     cprint("  Recovering your Titan from the wallet alone — your Maker Shard-1 + the "
            "on-chain shard reconstruct the soul keypair, which walks your Solana v=3 "
@@ -90,12 +66,6 @@ def run_resurrect_phase(install_root: Path, *, venv_python: Path,
                        "The PUBLIC Titan address is required (no local record on a "
                        "fresh box). Re-run with --titan-pubkey <address>.")]
 
-    # ── Mainnet RPC for chain walk + identity (GenesisNFT) discovery. NOT a secret.
-    # A DAS-capable endpoint (Helius/Triton) is recommended: the default
-    # mainnet-beta RPC lacks the DAS API the wallet uses to discover the Genesis
-    # NFT, and serves the chain walk too — so one good endpoint drives BOTH seams.
-    # Enter = engine default (config RPC for the walk; Shard-3 still recovers via
-    # its on-chain tx without DAS). ──
     if not rpc_url:
         cprint("Enter a mainnet RPC URL for chain + identity discovery — a "
                "DAS-capable provider (Helius/Triton) is recommended so GenesisNFT "
@@ -120,10 +90,6 @@ def run_resurrect_phase(install_root: Path, *, venv_python: Path,
     if verify_only:
         cmd.append("--verify-only")
     if best_effort:
-        # Recover the MAXIMUM state from a partially-broken chain (unreplayable
-        # per-file diff → logged + skipped, file keeps last-good) instead of a
-        # strict halt. Status becomes resurrected_partial. Needed for a chain
-        # with stale per-file hashes (e.g. a pre-clean-baseline divergence).
         cmd.append("--best-effort")
     if rpc_url:
         cmd += ["--rpc-url", rpc_url]
@@ -143,7 +109,7 @@ def run_resurrect_phase(install_root: Path, *, venv_python: Path,
     results = [Result("resurrect", "ok",
                       "data/ + bootable identity restored from the sovereign chain")]
 
-    # ── config.toml: restored from the backup (§24.4.B) OR supplied by an
+    # ── config.toml: restored from the backup OR supplied by an
     # opt-out operator OR absent (boot on defaults) ──────────────────────────
     cfg = config_path(install_root)
     if config_src:

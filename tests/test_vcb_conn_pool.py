@@ -1,11 +1,4 @@
-"""Conn-pool tests for StoreRouter / VerifiedContextBuilder
-(RFP_synthesis_decision_authority P4).
-
-Pooled thread-local sqlite connections + a _PooledConn proxy whose close() is a
-no-op (so the 14 handlers' `finally: conn.close()` doesn't tear down a reused
-connection), backed by a PERSISTENT query pool so the thread-local cache
-survives across turns while parallelism (one conn per pool thread) is preserved.
-"""
+"""Conn-pool tests for StoreRouter / VerifiedContextBuilder ( P4)."""
 
 import sqlite3
 import threading
@@ -27,8 +20,9 @@ def _row(content="r"):
 
 
 def test_self_insights_cached_query_independent(tmp_path):
-    """self_insights is query-INDEPENDENT → cached by (store, limit); a 2nd
-    query with a DIFFERENT parse still hits (handler invoked once)."""
+    """self_insights is query-INDEPENDENT → cached by (store, limit); a 2nd query with a DIFFERENT parse still hits
+    (handler invoked once).
+    """
     r = StoreRouter(data_dir=str(tmp_path))
     calls = []
     r._query_self_insights = lambda parsed, limit: (calls.append(1) or [_row("identity")])
@@ -39,8 +33,7 @@ def test_self_insights_cached_query_independent(tmp_path):
 
 
 def test_social_graph_cached_by_person_entity(tmp_path):
-    """social_graph (profile) is keyed by the person entity: same person hits,
-    a different person misses."""
+    """social_graph (profile) is keyed by the person entity: same person hits, a different person misses."""
     r = StoreRouter(data_dir=str(tmp_path))
     calls = []
     r._query_social_graph = lambda parsed, limit: (calls.append(1) or [_row("profile")])
@@ -55,8 +48,9 @@ def test_social_graph_cached_by_person_entity(tmp_path):
 
 
 def test_prompt_dependent_store_not_cached(tmp_path):
-    """vocabulary is prompt-dependent → NOT in the session-stable allowlist →
-    re-queried every turn (the cache can never serve stale prompt-specific recall)."""
+    """vocabulary is prompt-dependent → NOT in the session-stable allowlist → re-queried every turn (the cache can
+    never serve stale prompt-specific recall).
+    """
     r = StoreRouter(data_dir=str(tmp_path))
     calls = []
     r._query_vocabulary = lambda parsed, limit: (calls.append(1) or [_row("v")])
@@ -115,8 +109,9 @@ def test_connect_missing_db_returns_none(tmp_path):
 
 
 def test_missing_db_not_cached_then_appears(tmp_path):
-    """A db that doesn't exist yet returns None and is NOT cached, so once it is
-    created a later _connect picks it up."""
+    """A db that doesn't exist yet returns None and is NOT cached, so once it is created a later _connect picks it
+    up.
+    """
     r = StoreRouter(data_dir=str(tmp_path))
     assert r._connect("inner_memory.db") is None
     _make_db(tmp_path)
@@ -150,8 +145,9 @@ def test_pooled_conn_forwards_row_factory_and_attrs(tmp_path):
 
 
 def test_query_store_works_over_pooled_conn(tmp_path):
-    """The real handler path (_query_vocabulary) over a pooled conn, called twice,
-    returns rows both times (proves close()-no-op keeps the conn alive)."""
+    """The real handler path (_query_vocabulary) over a pooled conn, called twice, returns rows both times (proves
+    close()-no-op keeps the conn alive).
+    """
     p = tmp_path / "inner_memory.db"
     c = sqlite3.connect(str(p))
     c.execute(

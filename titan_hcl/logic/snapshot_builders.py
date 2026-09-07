@@ -1,27 +1,4 @@
-"""titan_hcl/logic/snapshot_builders.py — observatory snapshot builders.
-
-rFP §3G Phase 10E — relocated out of the retiring ``modules/spirit_loop.py``.
-Builds the coordinator observatory snapshot from the IN-PROCESS engine objects
-passed via ``state_refs`` (coordinator.get_stats() etc.) — NOT pure SHM reads,
-so it must run in the process that owns those engines. cognitive_worker (the
-post-D8-3 consciousness + engine owner) drives it: it calls
-``start_snapshot_builder_threads`` at boot (the coord thread keeps
-``_COORD_SNAPSHOT_CACHE`` warm + publishes the ``*_UPDATED`` bus events via
-``_publish_coord_subdomains`` + the SHM spirit-state publisher tick).
-
-D-SPEC-143 profiling (2026-05-29): the former trinity + nervous-system 4 Hz
-builders were REMOVED — they were orphaned (only reader was spirit_worker's
-retired QueryThread; the dashboard reads trinity/NS SHM-direct via
-TitanStateAccessor per G18) and were cognitive_worker's #1 CPU consumer. Only
-the coordinator builder (2.5s, live bus fan-out) remains.
-
-(The RFP originally named observatory_worker as the home, but that is a separate
-process with no access to cognitive_worker's in-process engine objects — see
-AUDIT_phase10_relocation_liveness_findings_20260528.md §10E. Maker chose the
-cognitive_worker home, 2026-05-28.)
-
-Logic is UNCHANGED from the spirit_loop original; only the home moved.
-"""
+"""titan_hcl/logic/snapshot_builders.py — observatory snapshot builders."""
 from __future__ import annotations
 
 import json
@@ -35,43 +12,22 @@ logger = logging.getLogger(__name__)
 
 
 _COORD_SNAPSHOT_CACHE: dict = {"data": None, "ts": 0.0}
-# _TRINITY_SNAPSHOT_CACHE / _NS_SNAPSHOT_CACHE removed (D-SPEC-143 profiling) —
-# their 4 Hz builders were orphaned (reader = retired spirit_worker QueryThread;
-# dashboard reads SHM-direct). See start_snapshot_builder_threads.
 
-# Builder thread cadence: seconds of sleep BETWEEN builds (cycle ≈ build_time + interval).
-# Coord build is heaviest (~1-1.5s observed on T1), so 2.5s gives ~4s cycle.
-#
-# ⚠️ Do NOT "optimize" this cadence for CPU (PROFILING.md F5, under-load --gil
-# sweep 2026-05-30). The "21% of cognitive_worker" once attributed here was
-# py-spy WITHOUT --gil counting this builder thread's `time.sleep` (in
-# _builder_loop below) + the bus thread's blocked `recv_exact` as on-CPU. True
-# build cost is ~5-6% of cognitive's GIL time ≈ ~1% of one core — §3L.14's "now
-# cheap" was right. Dirty-track/cadence change is not worth it: inputs change
-# every epoch (rarely skips) and the build feeds 9 downstream *_UPDATED
-# consumers (real staleness risk for ~0 CPU win).
 _COORD_SNAPSHOT_BUILDER_INTERVAL = 2.5
-_SPIRIT_STATE_PUBLISHER_INTERVAL = 1.0  # SPEC §7.1 — 1 Hz for hormone_fires/impulse_engine_state/consciousness_state slots (rFP_phase_c_async_shm_consumer_migration §4.B.1)
+_SPIRIT_STATE_PUBLISHER_INTERVAL = 1.0  # 1 Hz for hormone_fires/impulse_engine_state/consciousness_state slots
 _SNAPSHOT_BUILDER_ERROR_BACKOFF = 2.0  # sleep on exception (avoid CPU burn + log flood)
 
 # Legacy TTL kept as compatibility shim for the coord QueryThread cold-boot
-# window. (Trinity/NS TTLs removed with their orphaned builders — D-SPEC-143.)
+# window. (Trinity/NS TTLs removed with their orphaned builders —.)
 _COORD_SNAPSHOT_TTL = 30.0
 
-# §3L Phase 15 chunk 15.2 — TEMPORARY STOPGAP (Maker 2026-05-30; real fix =
-# RFP_phase_c_actr_memory_rehoming). episodic_memory.db is FROZEN fleet-wide
-# (its write loop was dropped when spirit_worker was retired, D8-3/72f95a6b),
-# yet the coord-build ran EpisodicMemory.get_stats — COUNT(*) + GROUP BY over
-# ~245 MB — every 2.5s, producing a constant result. mtime-gate it: recompute
-# only when the DB file actually changes (frozen → computed once then cached;
-# auto-recomputes when the rehoming restores writes → self-correcting).
 _EPISODIC_STATS_CACHE: dict = {"data": None, "mtime": None}
 
 
 def _episodic_stats_mtime_gated(episodic_mem) -> dict:
-    """Return EpisodicMemory.get_stats(), recomputed only when the backing DB
-    file's mtime changes. Stopgap for the frozen-DB GROUP-BY bleed (chunk 15.2);
-    superseded by RFP_phase_c_actr_memory_rehoming once recording is live."""
+    """Return EpisodicMemory.get_stats(), recomputed only when the backing DB file's mtime changes. Stopgap for the
+    frozen-DB GROUP-BY bleed (chunk 15.2); superseded by once recording is live.
+    """
     db_path = getattr(episodic_mem, "_db_path", "./data/episodic_memory.db")
     try:
         mtime = os.path.getmtime(db_path)
@@ -85,33 +41,15 @@ def _episodic_stats_mtime_gated(episodic_mem) -> dict:
 
 
 def build_coordinator_snapshot(state_refs: dict) -> dict | None:
-    """Build the coordinator stats dict. Returns None if coordinator unavailable.
-
-    Every subsystem's contribution is isolated via _safe_set below so a
-    single buggy get_stats() (e.g. a tuple index mistake) can't blank
-    the entire snapshot. Without this isolation, one subsystem's bug
-    used to starve /v4/inner-trinity and every other coordinator-backed
-    endpoint simultaneously, and made safe_restart.sh's dreaming-state
-    check return `unknown` — blocking Titan restarts for unrelated
-    reasons. See 2026-04-22 investigation session.
-    """
+    """Build the coordinator stats dict. Returns None if coordinator unavailable."""
     coordinator = state_refs.get("coordinator")
     if not coordinator:
         return None
 
     def _safe_set(stats_dict: dict, key: str, fn, default=None,
                   shm_snapshot_attr: str | None = None):
-        """Call fn() and store in stats_dict[key]. On failure, store
-        `{"error": str(exc)}` (or `default` if provided) and log WARN
-        once so the snapshot still builds for other subsystems.
-
-        chunk 8M.5 (2026-05-05): when ``shm_snapshot_attr`` is provided,
-        first check ``coordinator.<shm_snapshot_attr>`` — if cognitive_worker
-        injected a non-None shm-read snapshot (chunk 8M.4 step 1.6), use it
-        directly instead of calling fn(). Closes
-        rFP_phase_c_observatory_data_pipeline.md Gap H (§2.8): under
-        l0_rust_enabled=true, the in-process Python engines that fn() would
-        call have moved to Rust daemons; the only live data source is shm.
+        """Call fn() and store in stats_dict[key]. On failure, store `{"error": str(exc)}` (or `default` if provided) and
+        log WARN once so the snapshot still builds for other subsystems.
         """
         if shm_snapshot_attr:
             snap = getattr(coordinator, shm_snapshot_attr, None)
@@ -139,7 +77,7 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
     neuromodulator_system = state_refs.get("neuromodulator_system")
     expression_manager = state_refs.get("expression_manager")
     life_force_engine = state_refs.get("life_force_engine")
-    # meditation_tracker REMOVED — owned by meditation_worker (D-SPEC-57);
+    # meditation_tracker REMOVED — owned by meditation_worker
     # readers consume meditation_state.bin SHM via meditation_proxy.
     outer_interface = state_refs.get("outer_interface")
     reasoning_engine = state_refs.get("reasoning_engine")
@@ -169,15 +107,11 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
     if prediction_engine:
         _safe_set(stats, "prediction", prediction_engine.get_stats)
     if exp_orchestrator:
-        # §3L Phase 15 chunk 15.1 — experience stats now sourced from the LIVE
-        # ExperienceOrchestrator (incremental action_stats), not the retired
-        # frozen ExperienceMemory.get_stats. In-proc read (cognitive_worker
-        # owns the orchestrator); api reads experience_stats.bin via accessor.
         _safe_set(stats, "experience_memory",
                   exp_orchestrator.get_experience_stats_payload)
     if episodic_mem:
-        # §3L chunk 15.2 stopgap — mtime-gated (frozen-DB bleed). See
-        # RFP_phase_c_actr_memory_rehoming for the real fix.
+        # chunk 15.2 stopgap — mtime-gated (frozen-DB bleed).
+        # for the real fix.
         _safe_set(stats, "episodic_memory",
                   lambda: _episodic_stats_mtime_gated(episodic_mem))
     if working_mem:
@@ -188,22 +122,6 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
         _safe_set(stats, "outer_lower_topology", outer_lower_topo.get_stats)
     if ground_up_enricher:
         _safe_set(stats, "ground_up", ground_up_enricher.get_stats)
-    # Phase A+B path: legacy state_refs["neuromodulator_system"] (spirit_worker).
-    # Phase C path: instance lives at coordinator.neuromodulator_system —
-    # cognitive_worker's state_refs doesn't carry it because the system is
-    # owned by the coordinator on l0_rust_enabled=true. Closes
-    # BUG-T3-NEUROMODULATORS-EMPTY-PAYLOAD-20260512: pre-fix the elif
-    # `_shm_neuromod_snapshot` branch was the ONLY Phase C escape hatch
-    # and was never injected (chunk 8M.5 docstring said "future wiring"),
-    # so /v4/neuromodulators returned `{}` and /status.lifetime.emotion
-    # was "unknown" on T3.
-    # §4.Q (2026-05-15): prefer the LIVE neuromod_worker-published payload
-    # (NEUROMOD_STATS_UPDATED 2.5s coalesced) over coordinator's in-proc
-    # `_coord_nm_sys` instance. Under Phase C the coordinator's instance has
-    # its levels refreshed via `update_neuromodulators()` from SHM-read but
-    # `total_evaluations` + `current_emotion` are NEVER updated there
-    # (those increment only inside neuromod_worker's evaluate driver). The
-    # cached publisher payload is the source of truth for these fields.
     _cached_neuromod_stats = state_refs.get("_last_neuromod_stats")
     if isinstance(_cached_neuromod_stats, dict) and _cached_neuromod_stats.get(
             "modulators"):
@@ -229,17 +147,13 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
             stats.setdefault("neuromodulators", {})
     if expression_manager:
         _safe_set(stats, "expression_composites", expression_manager.get_stats)
-    # chunk 8M.5 — chi block prefers the cognitive_worker shm snapshot
-    # (rFP §3.4). Under l0_rust_enabled=true `life_force_engine` is None and
-    # `_chi_snapshot` carries the canonical Rust-owned chi_state.bin payload
-    # injected by cognitive_worker._drive_one_epoch step 1.6.
     _chi_shm = getattr(coordinator, "_chi_snapshot", None)
     if _chi_shm is not None:
         stats["chi"] = _chi_shm
     elif life_force_engine:
         stats["chi"] = getattr(life_force_engine, '_latest_chi', {})
     # meditation snapshot REMOVED from coordinator stats — meditation_worker
-    # is sole G21 writer of meditation_state.bin (D-SPEC-57); dashboard
+    # is sole writer of meditation_state.bin; dashboard
     # /v4/meditation/health reads via meditation_proxy.get_state() SHM-direct.
     if outer_interface:
         _safe_set(stats, "outer_interface", outer_interface.get_stats)
@@ -264,7 +178,7 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
         logger.debug(
             "[META] coordinator._meta_engine is None at "
             "build_coordinator_snapshot — meta_reasoning={}")
-    # F-phase (rFP §11.1): Meta-Reasoning Consumer Service status
+    # F-phase: Meta-Reasoning Consumer Service status
     _ms = getattr(coordinator, '_meta_service', None)
     if _ms:
         try:
@@ -335,18 +249,6 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
         }
     if social_pressure_meter:
         _safe_set(stats, "social_pressure", social_pressure_meter.get_stats)
-    # rFP_observatory_data_loading_v1 §3.2 (2026-04-26): topology block
-    # for the Trinity Architecture TopologyPanel.
-    #
-    # Batch D — legacy 3 fields (volume / curvature / cluster_count) from
-    # TopologyEngine for backwards compatibility with the existing widget.
-    #
-    # Batch E (2026-04-26 follow-up, Maker-greenlit): the panel was
-    # designed before the 30D space topology shipped. Now also expose
-    # the rich state_register observables_30d (6 layers × 5 metrics —
-    # coherence / magnitude / velocity / direction / polarity per
-    # inner|outer × body|mind|spirit) so the frontend can render the
-    # full space-topology view alongside the legacy summary.
     _topo_block = {
         "volume": 0.0, "curvature": 0.0,
         "cluster_count": 0, "cluster_threshold": 0.0,
@@ -362,20 +264,11 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
             _topo_block["cluster_threshold"] = float(_topo_stats.get("cluster_threshold", 0.0) or 0.0)
         except Exception as _topo_err:
             logger.debug("[CoordSnapshot] topology read failed: %s", _topo_err)
-    # Batch E — observables_dict is 6 layers × 5 metrics
-    # (inner|outer × body|mind|spirit, each {coherence, magnitude,
-    # velocity, direction, polarity}) = 30 metrics. InnerState.observables
-    # carries the labelled dict; flatten it deterministically into a 30D
-    # vector so the frontend can render either form.
     if inner_state is not None:
         try:
             _obs_dict = inner_state.observables if hasattr(inner_state, "observables") else None
             if isinstance(_obs_dict, dict) and _obs_dict:
                 _topo_block["observables_dict"] = _obs_dict
-                # Deterministic flatten: layer order matches state_register
-                # observables_30d (inner_body, inner_mind, inner_spirit,
-                # outer_body, outer_mind, outer_spirit), metric order:
-                # coherence, magnitude, velocity, direction, polarity.
                 _LAYERS = ("inner_body", "inner_mind", "inner_spirit",
                            "outer_body", "outer_mind", "outer_spirit")
                 _METRICS = ("coherence", "magnitude", "velocity",
@@ -394,13 +287,6 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
             logger.debug("[CoordSnapshot] observables read failed: %s", _obs_err)
     stats["topology"] = _topo_block
 
-    # chunk 8M.5 — sphere_clocks / unified_spirit / hormonal / titanvm /
-    # self_162d blocks. Under l0_rust_enabled=true these subsystems live in
-    # Rust daemons (titan-trinity-rs / titan-unified-spirit-rs / hormonal-
-    # rs); cognitive_worker._drive_one_epoch step 1.6 injects shm-read
-    # snapshots onto the coordinator. Always emit the key (shape-stable
-    # for downstream / JSON serialization) — `{}` when shm read failed or
-    # legacy mode w/o legacy engine.
     _sc_shm = getattr(coordinator, "_sphere_clocks_snapshot", None)
     if _sc_shm is not None:
         stats["sphere_clocks"] = _sc_shm
@@ -418,10 +304,6 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
     if _tvm_shm is not None:
         stats["titanvm_registers"] = _tvm_shm
 
-    # chunk 8M.5 — topology block can also pull from shm snapshot when
-    # coordinator.topology engine is None (l0_rust mode). The legacy block
-    # above already populated _topo_block.observables_30d from inner_state;
-    # add labelled per-part view from shm topology_30d when available.
     _topo_shm = getattr(coordinator, "_topology_snapshot", None)
     if _topo_shm is not None:
         # _topo_shm = {"values": [30 floats], "parts": {...}, "age_seconds", "seq"}
@@ -470,35 +352,9 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
 
 def start_snapshot_builder_threads(state_refs: dict, config: dict,
                                     send_queue=None, name: str = "spirit") -> None:
-    """Launch 3 daemon threads that keep the heavy snapshot caches fresh.
-
-    Called once from spirit_worker at boot, right after the query handler
-    thread starts. Replaces the on-demand in-handler build pattern that
-    blocked the QueryThread for 460-2144ms per coord build (cause of
-    T1-COORD-QUERYTHREAD-BACKLOG). Each thread is daemon=True so it dies
-    with the process.
-
-    On builder exception: caught, logged rate-limited, cache keeps serving
-    the last successful build. On loop exit (should never happen): FATAL
-    log so investigators can correlate any stale cache with the crash.
-
-    M1 phase C-E: when send_queue is provided, the coord-snapshot-builder
-    additionally fans out per-domain *_UPDATED events for the
-    api_subprocess BusSubscriber → CachedState pathway (pi_heartbeat,
-    dreaming, meta_reasoning). chi has its own immediate publisher in
-    spirit_worker (Phase B); this path covers domains whose only producer
-    is the periodic snapshot.
-    """
+    """Launch 3 daemon threads that keep the heavy snapshot caches fresh."""
     import threading
 
-    # Track 2 (v1.2.1) — closure cell for dream-cycle state-transition
-    # detection. Per rFP_phase_c_self_improvement_subsystem_migration §2.B.5:
-    # self_reflection_worker subscribes to DREAMING_STATE_UPDATED and dispatches
-    # on payload.state ∈ {"dream_start","dream_end","dreaming","awake"}. The
-    # existing periodic publisher in _publish_coord_subdomains gains an extra
-    # `state` field computed from the (prev, current) is_dreaming pair. Single-
-    # element list = mutable closure cell (Python closure pattern for in-place
-    # state across nested function invocations).
     _dream_state_prev: list[bool] = [False]
 
     def _publish_coord_subdomains(snapshot: dict) -> None:
@@ -525,12 +381,6 @@ def start_snapshot_builder_threads(state_refs: dict, config: dict,
             dream_payload["is_dreaming"] = _is_dreaming_now
             dream_payload["developmental_age"] = (
                 (pi or {}).get("developmental_age", 0))
-            # Track 2 (v1.2.1) — state-transition field for self_reflection_worker
-            # subscriber per rFP §2.B.5. Computed from (prev, current) is_dreaming
-            # pair so consumers can dispatch on dream_start / dream_end edges
-            # without polling. self_reflection_worker handles dream_start →
-            # _coding_explorer.on_dream_start(); dream_end →
-            # _self_reasoning.consolidate_training() + _last_dream_profile set.
             _was_dreaming = _dream_state_prev[0]
             if _is_dreaming_now and not _was_dreaming:
                 dream_payload["state"] = "dream_start"
@@ -551,9 +401,6 @@ def start_snapshot_builder_threads(state_refs: dict, config: dict,
             if meta:
                 _send_msg(send_queue, META_REASONING_STATS_UPDATED, name,
                           "all", meta)
-            # Reasoning engine stats (chains, commits, abandons, commit_rate)
-            # — observed empty on /v4/reasoning until this publish was added
-            # (2026-04-26 sweep). Endpoint reads from reasoning.state cache key.
             reasoning = snapshot.get("reasoning")
             if reasoning:
                 _send_msg(send_queue, REASONING_STATS_UPDATED, name, "all",
@@ -565,26 +412,12 @@ def start_snapshot_builder_threads(state_refs: dict, config: dict,
             nm = snapshot.get("neuromodulators")
             if nm:
                 _send_msg(send_queue, NEUROMOD_STATS_UPDATED, name, "all", nm)
-            # rFP_observatory_data_loading_v1 Phase 4 — MSL state fan-out.
-            # I-Depth tab consumes msl.state cache key for i_confidence /
-            # i_depth / components / convergence_count / concept_confidences /
-            # attention_weights. Coord snapshot already builds this at
-            # build_coordinator_snapshot:1651 — fan it out here.
             msl_state = snapshot.get("msl")
             if msl_state:
                 _send_msg(send_queue, MSL_STATE_UPDATED, name, "all", msl_state)
-            # Language teacher periodic stats — vocab / prod / level / conf
-            # / last_teach_at. Coord snapshot includes stats["language"] when
-            # the worker passes language_stats; fan out so /v4/vocabulary +
-            # related tabs render.
             lang = snapshot.get("language")
             if lang:
                 _send_msg(send_queue, LANGUAGE_STATS_UPDATED, name, "all", lang)
-            # Batch E (rFP §3.2 follow-up): topology block — legacy
-            # volume/curvature/cluster_count + 30D space-topology
-            # observables_dict (6 layers × 5 metrics). Frontend
-            # TopologyPanel renders both forms. SpiritAccessor.get_coordinator()
-            # overlay reads topology.state and merges into coord["topology"].
             topo = snapshot.get("topology")
             if topo:
                 _send_msg(send_queue, TOPOLOGY_STATE_UPDATED, name, "all", topo)
@@ -611,10 +444,6 @@ def start_snapshot_builder_threads(state_refs: dict, config: dict,
                 except Exception as exc:
                     consecutive_errors += 1
                     if consecutive_errors == 1 or consecutive_errors % 10 == 0:
-                        # Include traceback so the dead-coordinator
-                        # class of bugs (e.g. 2026-04-22 "tuple index
-                        # out of range" that silently starved /v4/inner-
-                        # trinity) diagnoses in one log line next time.
                         logger.warning(
                             "[SnapshotBuilder:%s] build failed "
                             "(#%d consecutive): %s",
@@ -647,38 +476,7 @@ def start_snapshot_builder_threads(state_refs: dict, config: dict,
               _COORD_SNAPSHOT_BUILDER_INTERVAL),
         daemon=True, name="coord-snapshot-builder",
     ).start()
-    # D-SPEC-143 profiling (2026-05-29): the trinity + nervous-system snapshot
-    # builders that ran here at 4 Hz (0.25s) were the #1 CPU consumer of
-    # cognitive_worker (~44% via py-spy) — yet they were ORPHANED. Their only
-    # ever reader was spirit_worker's `_handle_query` QueryThread (retired:
-    # spirit_worker deleted D-SPEC-116, spirit_loop deleted Phase 10). The
-    # dashboard now serves trinity + nervous-system SHM-direct via
-    # TitanStateAccessor (`/v6/trinity/*`→trinity_state.bin,
-    # `/v6/nervous-system`→titanvm_registers.bin, Preamble G18) — it never read
-    # `_TRINITY_SNAPSHOT_CACHE` / `_NS_SNAPSHOT_CACHE`. So both builders rebuilt
-    # caches nobody reads, 8 builds/sec. REMOVED (no shim per
-    # `feedback_no_shim_old_path_must_be_deleted`) along with build_trinity_snapshot
-    # / build_nervous_system_snapshot. The LIVE coord builder above (2.5s — its
-    # `_publish_coord_subdomains` *_UPDATED bus fan-out is consumed by titan_hcl
-    # parent / self_reflection / observatory) is UNAFFECTED. See
-    # titan-docs/notes/profiling_findings_20260529.md F1.
 
-    # Phase B.5 (rFP_phase_c_state_read_unification_l0_l1_canonical §B.5,
-    # 2026-05-18) — SpiritStatePublisher + SpiritSupplementalStatePublisher
-    # RETIRED fleet-wide. The 5 Python-wrapper slots they wrote
-    # (hormone_fires / impulse_engine_state / consciousness_state /
-    # resonance_state / spirit_supplemental_state) are superseded by the
-    # canonical Rust L0+L1 slots shipped at B.0 (resonance_metadata,
-    # unified_spirit_metadata, filter_down_state — all written by
-    # titan-unified-spirit-rs MetadataPublisher) plus existing L1
-    # composites (self_162d, hormonal_state, sphere_clocks, chi_state,
-    # neuromod_state) per the Maker directive ("EVERYTHING IN OUR
-    # CODEBASE THAT READS STATE MUST READ IT FROM L0+L1 rust layer").
-    # spirit-state-publisher thread retired with its publishers.
-    #
-    # ReflexStatePublisher + SocialPerceptionStatePublisher kept — both
-    # remain canonical Phase C-S3 L2 publishers per Maker greenlight
-    # 2026-05-17 (legitimate worker-local state, NOT Cat-B wrapper drift).
     try:
         from titan_hcl.core.state_registry import resolve_titan_id
         from titan_hcl.logic.reflex_state_publisher import (
@@ -709,12 +507,9 @@ def start_snapshot_builder_threads(state_refs: dict, config: dict,
             daemon=True, name="spirit-state-publisher",
         ).start()
         logger.info(
-            "[SpiritLoop] Spirit state SHM publishers started — "
-            "reflex_state (Session 3 §4.B.10) + social_perception_state "
-            "(Session 3 §4.B.4) @ %.2fs cadence. SpiritStatePublisher + "
-            "SpiritSupplementalStatePublisher RETIRED Phase B.5 — Rust "
-            "L0+L1 canonical slots (resonance_metadata, "
-            "unified_spirit_metadata, filter_down_state) supersede.",
+            "[SpiritLoop] Spirit state SHM publishers started — reflex_state + social_perception_state @ %.2fs cadence. "
+            "SpiritStatePublisher + SpiritSupplementalStatePublisher RETIRED — Rust L0+L1 canonical slots "
+            "(resonance_metadata, unified_spirit_metadata, filter_down_state) supersede.",
             _SPIRIT_STATE_PUBLISHER_INTERVAL)
     except Exception as _publisher_boot_err:
         logger.error(
@@ -722,8 +517,7 @@ def start_snapshot_builder_threads(state_refs: dict, config: dict,
             _publisher_boot_err, exc_info=True)
 
     logger.info(
-        "[SpiritLoop] Coordinator snapshot builder thread started — "
-        "rebuild every %.2fs (trinity/NS builders removed D-SPEC-143)",
+        "[SpiritLoop] Coordinator snapshot builder thread started — rebuild every %.2fs",
         _COORD_SNAPSHOT_BUILDER_INTERVAL)
 
 

@@ -1,11 +1,4 @@
-"""SPEC §11.H.4 / rFP §3.2 + §3.4 — single-file restore tests.
-
-Covers:
-  - boot-time Tier-3 Arweave fallback for a single corrupted file
-  - on-demand fetch_file_at_event for arbitrary past event reconstruction
-  - skipped-file walk (file unchanged across some incrementals)
-  - expected_post_merkle_root guardrail
-"""
+"""single-file restore tests."""
 
 from __future__ import annotations
 
@@ -149,8 +142,7 @@ def _build_event(
 
 
 def _chain_3(arweave, memos, tmp_path):
-    """Build a 3-event chain (baseline + 2 incrementals) and return
-    (manifest, expected state at latest event)."""
+    """Build a 3-event chain (baseline + 2 incrementals) and return (manifest, expected state at latest event)."""
     m = UnifiedManifest("T1", base_dir=str(tmp_path))
 
     # Event 1 — baseline
@@ -269,7 +261,7 @@ async def test_restore_single_file_chain_bin_latest(tmp_path):
 
 @pytest.mark.asyncio
 async def test_restore_single_file_to_past_event(tmp_path):
-    """target_event_id reconstructs to a prior state — §3.4 use case."""
+    """target_event_id reconstructs to a prior state — use case."""
     arweave = FakeArweave(); memos = FakeMemos()
     m, expected = _chain_3(arweave, memos, tmp_path)
     out_path = tmp_path / "restored_state_at_e2.json"
@@ -286,8 +278,9 @@ async def test_restore_single_file_to_past_event(tmp_path):
 
 @pytest.mark.asyncio
 async def test_restore_single_file_skipped_throughout(tmp_path):
-    """config.txt was full in baseline + skipped in e2 + skipped in e3 —
-    should still reconstruct to baseline content."""
+    """config.txt was full in baseline + skipped in e2 + skipped in e3 — should still reconstruct to baseline
+    content.
+    """
     arweave = FakeArweave(); memos = FakeMemos()
     m, expected = _chain_3(arweave, memos, tmp_path)
     out_path = tmp_path / "restored_config.txt"
@@ -404,7 +397,7 @@ async def test_restore_single_file_empty_manifest_halts(tmp_path):
     assert result.halt_reason == HALT_MANIFEST_EMPTY
 
 
-# ── fetch_file_at_event (§3.4) ───────────────────────────────────────────
+# ── fetch_file_at_event ───────────────────────────────────────────
 
 
 @pytest.mark.asyncio
@@ -429,15 +422,15 @@ async def test_fetch_file_at_event_raises_on_failure(tmp_path):
         )
 
 
-# ── SPEC §11.H.4 Tier-3 boot integrity fallback scenario ─────────────────
+# ── Tier-3 boot integrity fallback scenario ─────────────────
 
 
 @pytest.mark.asyncio
 async def test_spec_11h4_tier3_boot_fallback_scenario(tmp_path):
-    """End-to-end §3.2: simulate a boot where data/state.json + .bak +
-    .bak.prev are all corrupted. Caller invokes restore_single_file with
-    expected_post_merkle_root pinned to what SPEC §11.H.5 expected (e.g.
-    from the manifest itself), and gets a clean reconstruction."""
+    """End-to-end: simulate a boot where data/state.json +.bak +.bak.prev are all corrupted. Caller invokes
+    restore_single_file with expected_post_merkle_root pinned to what expected (e.g. from the manifest itself),
+    and gets a clean reconstruction.
+    """
     arweave = FakeArweave(); memos = FakeMemos()
     m, expected = _chain_3(arweave, memos, tmp_path)
 

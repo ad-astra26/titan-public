@@ -1,37 +1,4 @@
-"""
-titan_hcl/modules/warning_monitor_worker.py — WARNING+ event aggregator.
-
-Created 2026-04-25 in response to BUG-T1-CONSCIOUSNESS-67D-STATE-VECTOR
-which had been silently active for 37 days because 442 silent-swallow
-sites in the codebase were swallowing exceptions at DEBUG level.
-
-This worker is the FORCE MULTIPLIER for the silent-swallow remediation
-effort: it tails the brain log + reads SILENT_SWALLOW_COUNTERS from
-in-process memory (via bus on demand), aggregates WARNING+ events with
-rate/count/first-seen/last-seen, and persists the rolling state to
-disk so arch_map warnings can surface them at session start.
-
-Per directive_error_visibility.md (codified 2026-04-25):
-  - Every WARNING+ event MUST be visible to this worker
-  - arch_map warnings MUST read this worker's state at session start
-  - Going forward every new code path requires WARNING+ logging
-
-Bus protocol:
-  - PUBLISHES: WARNING_PULSE (when rate spike detected, dst="all")
-  - SUBSCRIBES: SILENT_SWALLOW_REPORT (any process can self-report
-    its swallow counters; aggregated into the worker's view)
-
-Endpoint exposed via dashboard:
-  - GET /v4/warning-monitor → snapshot of recent warnings + swallow counters
-
-Persistence:
-  - data/warning_monitor/state.json — rolling state, written every 60s
-  - data/warning_monitor/events.jsonl — append-only event log
-
-Design philosophy: lightweight, no external deps beyond stdlib + the
-worker scaffold. Tail-based rather than handler-installed so it works
-across the existing brain log infrastructure without code changes.
-"""
+"""titan_hcl/modules/warning_monitor_worker.py — WARNING+ event aggregator."""
 
 import json
 import logging
@@ -46,7 +13,7 @@ from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger("warning_monitor")
 
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel; SHM heartbeat
+# module-level readiness sentinel; SHM heartbeat
 # is suppressed until the worker has finished in-process scaffolding.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
@@ -65,21 +32,8 @@ DEFAULT_RATE_SPIKE_THRESHOLD = 5  # events / minute on a single key
 DEFAULT_TAIL_BATCH_LINES = 200    # max lines processed per tail iter
 DEFAULT_RECENT_RING_SIZE = 200    # last-N events kept in memory for /v4 response
 
-# Per-iteration byte cap for tail reads. Was 1 MB before 2026-04-29 — at
-# T1's brain-log density (~107 B/line) that materialized ~10k transient
-# strings per iter via `text.splitlines()`, fragmenting glibc's 2-arena
-# heap (MALLOC_ARENA_MAX=2) and driving worker RSS to 1+ GB before
-# Guardian killed it (every 8-10 min crash-loop on T1, observed
-# 2026-04-29 09:00-10:30 UTC). 256 KB combined with line-streaming
-# (no splitlines) keeps each iter's heap churn bounded.
 MAX_TAIL_BYTES = 256 * 1024
 
-# Defense-in-depth cap on the aggregated dict. T1 currently holds ~97
-# distinct keys but with no eviction the dict could grow indefinitely
-# under sustained novel-tag traffic. When eviction fires we drop the
-# entries with the oldest `last_seen_ts`. State persistence already
-# truncates each entry to a small JSON shape, so the working-set cost
-# of holding the cap is tiny (~few hundred KB).
 AGGREGATED_KEY_CAP = 1000
 
 # ── Brain log line shape (titan_hcl format) ──────────────────────────
@@ -121,9 +75,8 @@ def _send_msg(send_queue, msg_type: str, src: str, dst: str, payload: dict):
 @with_error_envelope(module_name="warning_monitor", subsystem="entry", severity=_phase11_sev.FATAL)
 def warning_monitor_worker_main(recv_queue, send_queue, name: str,
                                 config: dict) -> None:
-    """Worker entrypoint, matching the Guardian ModuleSpec signature
-    used by cgn_worker_main / emot_cgn_worker_main / etc:
-        entry_fn(recv_queue, send_queue, name, config)
+    """Worker entrypoint, matching the Guardian ModuleSpec signature used by cgn_worker_main / emot_cgn_worker_main /
+    etc: entry_fn(recv_queue, send_queue, name, config)
     """
     logger.info("[WarningMonitor] Starting (pid=%d)", os.getpid())
 
@@ -131,7 +84,6 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
 
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 per worker) ──
     _state_writer = None
     try:
         from titan_hcl.core.module_state import BootPriority, ModuleStateWriter
@@ -190,14 +142,14 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
                 aggregated[k]["last_msg"] = str(v.get("last_msg", ""))
                 for lvl, c in (v.get("by_level") or {}).items():
                     aggregated[k]["by_level"][lvl] = int(c)
-                # AUDIT §C fix (rFP §P2): restore rate_window timestamps so
+                # AUDIT fix: restore rate_window timestamps so
                 # spike detection resumes accurately (was cold-started before).
                 for _t in (v.get("rate_window") or []):
                     try:
                         aggregated[k]["rate_window"].append(float(_t))
                     except (TypeError, ValueError):
                         pass
-            # AUDIT §C fix (rFP §P2): restore spike-alert cooldowns.
+            # AUDIT fix: restore spike-alert cooldowns.
             for _sk, _sts in (prior.get("spike_alerts") or {}).items():
                 try:
                     spike_alerts[str(_sk)] = float(_sts)
@@ -226,7 +178,7 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
 
     _resync_tail()
 
-    # Phase 11 §11.I.2 — MODULE_READY bus-emit deleted per locked D2.
+    # MODULE_READY bus-emit deleted.
     # SHM slot transitions starting → booted; titan_hcl's 1Hz SHM poll
     # dispatches MODULE_PROBE_REQUEST after seeing this.
     _WORKER_READY = True
@@ -238,8 +190,8 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
                 "[WarningMonitor] Phase 11 write_state(booted) failed: %s",
                 _swb_err)
     logger.info(
-        "[WarningMonitor] Phase 11 §11.I.2 — SHM slot state=booted — "
-        "brain_log=%s state=%s persist_interval=%ds rate_spike_threshold=%d/min",
+        "[WarningMonitor] SHM slot state=booted — brain_log=%s state=%s persist_interval=%ds "
+        "rate_spike_threshold=%d/min",
         brain_log_path, state_path, persist_interval_s, rate_spike_threshold,
     )
 
@@ -256,21 +208,17 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
                 from titan_hcl.core import worker_swap_handler as _swap
                 while True:
                     msg = recv_queue.get_nowait()
-                    # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
+                    # ── Microkernel — supervision-transfer dispatch ──
                     if _swap.maybe_dispatch_swap_msg(msg):
                         continue
                     _mt = msg.get("type")
-                    # ── MODULE_SHUTDOWN — AUDIT §C fix (rFP §P2): there was NO
-                    # shutdown handler, so on hot-reload the rate_window +
-                    # spike_alerts mutated since the last periodic persist were
-                    # lost. Flush + exit cleanly. ──
                     if _mt == bus.MODULE_SHUTDOWN:
                         logger.info("[WarningMonitor] MODULE_SHUTDOWN — "
                                     "persisting state + exiting")
                         _persist_state(state_path, aggregated, recent_events,
                                        spike_alerts=spike_alerts)
                         return
-                    # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
+                    # ── — MODULE_PROBE_REQUEST handler ──
                     if _mt == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
                         try:
                             from titan_hcl.core.probe_dispatcher import (
@@ -353,7 +301,7 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
                 _maybe_rotate_events_log(events_path)
                 last_persist = now
 
-            # 4. Heartbeat (bus + Phase 11 SHM)
+            # 4. Heartbeat (bus + SHM)
             if now - last_heartbeat > heartbeat_interval_s:
                 _send_msg(send_queue, bus.MODULE_HEARTBEAT, name, "guardian",
                           {"keys": len(aggregated),
@@ -379,25 +327,7 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
 
 def _tail_brain_log(path: str, prior_inode, prior_offset: int,
                     max_lines: int):
-    """Read up to `max_lines` new lines appended since (prior_inode, prior_offset).
-
-    Streaming variant — iterates the file line-by-line via the file
-    object's own iterator, never materializing the whole new-bytes range
-    as a single string + list (which under MALLOC_ARENA_MAX=2 fragmented
-    the worker's heap and grew RSS unbounded — see commit message
-    referencing Component B leak, 2026-04-29).
-
-    Bounds per call:
-      - at most `max_lines` parsed entries
-      - at most MAX_TAIL_BYTES (256 KB) of new bytes consumed
-
-    A trailing partial line (no \\n) is left for the next call so we
-    resume cleanly; the offset advances past the LAST FULLY-CONSUMED
-    line only.
-
-    Returns (lines, new_inode, new_offset) tuple, or None if log unavailable.
-    Handles log rotation by detecting inode change → reset to start of new file.
-    """
+    """Read up to `max_lines` new lines appended since (prior_inode, prior_offset)."""
     try:
         st = os.stat(path)
     except FileNotFoundError:
@@ -471,10 +401,6 @@ def _ingest_swallow_report(aggregated: dict, payload: dict) -> None:
                 entry["first_seen_ts"] = float(ctr.get("first_seen_ts", 0.0))
 
 
-# Default events.jsonl size cap. Rotation creates a gzipped archive next
-# to the live file. Closes BUG-WARNING-MONITOR-PERSISTENCE-UNBOUNDED
-# (2026-04-27) — the file was growing append-only forever (440MB observed
-# on T1; T2/T3 will follow the same trajectory under sustained traffic).
 EVENTS_LOG_MAX_MB = 50
 EVENTS_LOG_KEEP_ARCHIVES = 5
 
@@ -482,12 +408,7 @@ EVENTS_LOG_KEEP_ARCHIVES = 5
 def _maybe_rotate_events_log(events_path: str,
                               max_mb: int = EVENTS_LOG_MAX_MB,
                               keep: int = EVENTS_LOG_KEEP_ARCHIVES) -> None:
-    """Rotate events.jsonl if it exceeds max_mb; prune old archives.
-
-    Best-effort — any I/O error is logged at WARNING and swallowed; the
-    next persist cycle retries. Atomic rename ensures no events are lost
-    if rotation succeeds; if gzip fails we leave the original alone.
-    """
+    """Rotate events.jsonl if it exceeds max_mb; prune old archives."""
     try:
         if not os.path.exists(events_path):
             return
@@ -528,11 +449,7 @@ def _maybe_rotate_events_log(events_path: str,
 
 
 def _evict_aggregated_lru(aggregated: dict, cap: int) -> int:
-    """Drop oldest entries (by last_seen_ts) until aggregated has ≤ cap keys.
-
-    Returns the number of evicted keys. Called pre-persist so the on-disk
-    state and the in-memory dict stay in lockstep.
-    """
+    """Drop oldest entries (by last_seen_ts) until aggregated has ≤ cap keys."""
     excess = len(aggregated) - cap
     if excess <= 0:
         return 0
@@ -549,12 +466,7 @@ def _persist_state(state_path: str, aggregated: dict,
                    recent_events: deque,
                    spike_alerts: dict | None = None,
                    cap: int = AGGREGATED_KEY_CAP) -> None:
-    """Atomically write aggregated state to disk.
-
-    Evicts oldest aggregated keys (by last_seen_ts) before writing if
-    the dict has exceeded `cap`. Eviction happens in-place so the in-memory
-    dict and the persisted file stay consistent across restarts.
-    """
+    """Atomically write aggregated state to disk."""
     evicted = _evict_aggregated_lru(aggregated, cap)
     if evicted:
         logger.info(
@@ -571,7 +483,7 @@ def _persist_state(state_path: str, aggregated: dict,
                 "by_level": dict(v["by_level"]),
                 "rate_1m": sum(1 for t in v["rate_window"]
                                if time.time() - t < 60.0),
-                # AUDIT §C fix (rFP §P2): persist the actual rate_window
+                # AUDIT fix: persist the actual rate_window
                 # timestamps (not just the derived rate_1m) so spike detection
                 # resumes accurately after respawn instead of cold-starting.
                 "rate_window": [float(t) for t in v["rate_window"]],
@@ -579,7 +491,7 @@ def _persist_state(state_path: str, aggregated: dict,
             for k, v in aggregated.items()
         },
         "recent_events": list(recent_events),
-        # AUDIT §C fix (rFP §P2): persist spike-alert cooldowns so a hot-reload
+        # AUDIT fix: persist spike-alert cooldowns so a hot-reload
         # doesn't immediately re-fire alerts that are still in cooldown.
         "spike_alerts": dict(spike_alerts or {}),
     }

@@ -1,16 +1,4 @@
-"""Tests for titan_hcl/logic/offhost_mirror.py — rFP_backup_worker Phase 9.1.
-
-No live SSH/rsync involved. Covers:
-  1. Construction: disabled by default, honors config keys
-  2. _build_rsync_cmd: correct flags + ssh_user@host:path + include/exclude
-  3. _parse_rsync_stats: extracts files + bytes from rsync output
-  4. pull_one: success path (subprocess.run stubbed)
-  5. pull_one: nonzero exit returns ok=False with error fragment
-  6. pull_one: timeout returns ok=False
-  7. pull_all: respects enabled flag, runs concurrently, aggregates ok
-  8. cleanup: removes older-than-retention files but preserves 2 newest
-  9. status: reports per-host file counts, sizes, newest ages
-"""
+"""Tests for titan_hcl/logic/offhost_mirror.py —."""
 import asyncio
 import os
 import subprocess

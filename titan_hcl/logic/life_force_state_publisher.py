@@ -1,25 +1,4 @@
-"""
-life_force_state_publisher — owns life_force_state.bin SHM writer.
-
-Phase C v1.8.3 (D-SPEC-57) per rFP_titan_hcl_l2_separation_strategy §4.G.
-
-Invoked from life_force_worker after every LifeForceEngine.evaluate (per
-KERNEL_EPOCH_TICK) and from a 1Hz periodic publisher thread (republish-on-
-unchanged for cold consumers). Single-threaded (G21 single-writer-per-slot).
-Hot-path chi_total + metabolic_drain reads (cognitive_worker MSL static_context,
-reasoning body_state, hormonal_pressure inputs, ground_up_enricher chi_overlay,
-NN modulation cap) bypass the bus entirely via this slot per G18+G20.
-
-Cold-boot safe — if LifeForceEngine instance is None or evaluate hasn't fired
-yet, publish a stub payload with default chi (0.5 / HEALTHY / no contemplation)
-+ cold-boot ts. Consumers treat defaults as "cold" and proceed (matches the
-existing kernel.py:2118 frontend cold-boot ChiLifeForce TrinityBar placeholder
-shape).
-
-Failure modes mirror MetabolismStatePublisher precedent:
-  - encode/oversize/write fails handled per-slot; first WARN with exc_info,
-    subsequent throttled to every 60 ticks.
-"""
+"""life_force_state_publisher — owns life_force_state.bin SHM writer."""
 from __future__ import annotations
 
 import logging
@@ -68,7 +47,7 @@ def _empty_contemplation() -> dict[str, Any]:
 
 
 class LifeForceStatePublisher:
-    """Owns life_force_state.bin SHM writer (G21 single-writer)."""
+    """Owns life_force_state.bin SHM writer ( single-writer)."""
 
     def __init__(self, titan_id: str):
         self._titan_id = titan_id
@@ -82,8 +61,7 @@ class LifeForceStatePublisher:
         self._last_published_state: Optional[str] = None
         self._last_payload_hash: Optional[int] = None
         logger.info(
-            "[LifeForceStatePublisher] initialized — titan_id=%s shm_root=%s "
-            "(slot=%s — SPEC §7.1 v1.8.3 / Preamble G18 + G21)",
+            "[LifeForceStatePublisher] initialized — titan_id=%s shm_root=%s (slot=%s)",
             titan_id, self._shm_root, LIFE_FORCE_STATE_SLOT)
 
     def _writer_attach(self) -> StateRegistryWriter:
@@ -104,21 +82,7 @@ class LifeForceStatePublisher:
         chi_result: Optional[dict[str, Any]] = None,
         is_dreaming: bool = False,
     ) -> None:
-        """Compute payload from LifeForceEngine state + write to SHM slot.
-
-        `life_force_engine` is the in-process LifeForceEngine held by
-        life_force_worker (NOT a proxy — direct access). `chi_result` is the
-        most-recent evaluate() return dict (skip recompute — engine state is
-        consumed for drain + contemplation). Cold-boot safe.
-
-        Args:
-            life_force_engine: LifeForceEngine instance or None (cold-boot).
-            chi_result: Most recent evaluate() output dict, or None to publish
-                a stub (cold-boot, before first evaluate).
-            is_dreaming: Cached dream state from DREAM_STATE_CHANGED (passed by
-                worker; engine has its own _is_dreaming for drain math but the
-                slot publishes this view for consumers).
-        """
+        """Compute payload from LifeForceEngine state + write to SHM slot."""
         self._publish_count += 1
         payload = self._compute_payload(life_force_engine, chi_result, is_dreaming)
         self._write(payload)
@@ -240,10 +204,8 @@ class LifeForceStatePublisher:
             self._publish_success += 1
             if self._publish_success == 1:
                 logger.info(
-                    "[LifeForceStatePublisher] FIRST PUBLISH SUCCESS — "
-                    "slot=%s payload_bytes=%d total=%.3f state=%s "
-                    "(consumers can now read; closes cognitive_worker chunk "
-                    "8M.6 Track 1 drift per rFP §4.G + D-SPEC-57)",
+                    "[LifeForceStatePublisher] FIRST PUBLISH SUCCESS — slot=%s payload_bytes=%d total=%.3f state=%s (consumers can "
+                    "now read)",
                     LIFE_FORCE_STATE_SLOT, len(encoded),
                     payload.get("total", 0.0), payload.get("state"))
         except Exception as e:

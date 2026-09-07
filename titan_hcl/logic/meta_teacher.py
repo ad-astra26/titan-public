@@ -1,15 +1,4 @@
-"""
-titan_hcl/logic/meta_teacher.py — Philosopher-critic for meta-reasoning chains.
-
-Observes completed meta-reasoning chains, evaluates each along principled
-reasoning criteria via LLM critic, emits feedback for IQL reward shaping +
-META-CGN β-posterior nudging.
-
-Pure-logic class (no bus, no subprocess imports) — called from
-meta_teacher_worker. Follows LanguageTeacher pattern for testability.
-
-rFP: titan-docs/rFP_titan_meta_reasoning_teacher.md
-"""
+"""titan_hcl/logic/meta_teacher.py — Philosopher-critic for meta-reasoning chains."""
 
 from __future__ import annotations
 
@@ -31,20 +20,9 @@ logger = logging.getLogger("titan.meta_teacher")
 
 
 class MetaTeacher:
-    """Philosopher-critic evaluating meta-reasoning chains.
+    """Philosopher-critic evaluating meta-reasoning chains."""
 
-    Responsibilities:
-      - Decide whether to critique a chain (sampling: uncertainty-gated +
-        random + domain balance + rate cap)
-      - Call LLM via provided ainvoke() coroutine; parse JSON response
-      - Compute IQL reward_weight per ramp schedule (rFP §5.1)
-      - Track adoption rate EMAs per (domain, context_type) to close the
-        collaboration loop (rFP §5.3)
-
-    The worker wraps this with bus I/O + persistence.
-    """
-
-    _REWARD_WEIGHT_HARD_CAP = 0.30  # §8 safeguard — hard-coded, not just config
+    _REWARD_WEIGHT_HARD_CAP = 0.30  # safeguard — hard-coded, not just config
 
     def __init__(self, config: dict):
         """Build the teacher. config is the [meta_teacher] TOML section."""
@@ -68,7 +46,7 @@ class MetaTeacher:
         self._critique_times: deque = deque()
         # Per-domain critique count in rolling 1-hour window (for balance)
         self._critique_times_by_domain: dict[str, deque] = {}
-        # Adoption metrics (rFP §5.3): EMA of whether Titan adopts suggestions
+        # Adoption metrics: EMA of whether Titan adopts suggestions
         # Keyed by domain → EMA in [0, 1]. Updated externally by worker.
         self.adoption_ema_by_domain: dict[str, float] = {}
         # Total critiques issued (lifetime, load/save via worker)
@@ -77,11 +55,6 @@ class MetaTeacher:
         self.total_observed: int = 0
         # Last-N critiques for /v4 API (in-memory, worker also persists to jsonl)
         self.recent_critiques: deque = deque(maxlen=100)
-        # rFP_teachers_update F5 (2026-05-26): 24h-windowed critique summary
-        # for SHM-published dashboard stats. Each entry is a compact tuple
-        # (ts, llm_ok, quality_score, categories_tuple). Bounded by 24h time
-        # window + a 5000-entry hard cap (covers >2 critiques/min sustained).
-        # Bootstrapped from disk on worker init via bootstrap_24h_window().
         self._critiques_24h: deque = deque()
         self._critiques_24h_cap: int = 5000
 
@@ -94,14 +67,7 @@ class MetaTeacher:
         return self._reward_weight_cap
 
     def compute_reward_weight(self) -> float:
-        """Ramp schedule per rFP §5.1.
-
-        Phase 0 (0 → ramp_phase1): flat at reward_weight_config (0.05 default)
-        Phase 1 (ramp_phase1 → ramp_phase2): linear ramp to target (0.15 default)
-        Phase 2 (> ramp_phase2): stable at target
-
-        Hard-capped at reward_weight_cap in all phases.
-        """
+        """Ramp schedule"""
         n = self.total_critiques
         start = self._reward_weight_config
         target = min(self._reward_weight_cap, 0.15)  # target phase-2 value
@@ -131,16 +97,10 @@ class MetaTeacher:
             self._critiques_24h.popleft()
 
     def bootstrap_24h_window(self, data_dir: str) -> int:
-        """Replay last 24h of critique entries from
-        `data/meta_teacher/critiques.YYYYMMDD.jsonl` into the in-memory
-        24h window. One-time scan called once on worker init; steady-state
-        appends happen in `record_critique_entry`. Returns count loaded.
-
-        rFP_teachers_update F5 (2026-05-26): replaces the dashboard's
-        per-request file scan with an in-memory window populated once on
-        boot. Per the D-SPEC-103 dream_state precedent (additive SHM
-        publishing of telemetry), the owning worker is the canonical place
-        for this aggregation, and the dashboard reads SHM."""
+        """Replay last 24h of critique entries from `data/meta_teacher/critiques.YYYYMMDD.jsonl` into the in-memory 24h
+        window. One-time scan called once on worker init; steady-state appends happen in `record_critique_entry`.
+        Returns count loaded.
+        """
         import glob as _glob
         import json as _json
         import os as _os
@@ -209,12 +169,8 @@ class MetaTeacher:
         }
 
     def get_stats(self, memory=None) -> dict:
-        """Full dashboard-ready stats payload. Combines in-memory state
-        (this teacher + optional TeacherMemory) with 24h window aggregation.
-        Replaces per-request file scans in the API endpoint per the
-        D-SPEC-71 G21 single-writer pattern.
-
-        rFP_teachers_update F5 (2026-05-26).
+        """Full dashboard-ready stats payload. Combines in-memory state (this teacher + optional TeacherMemory) with 24h
+        window aggregation. Replaces per-request file scans in the API endpoint per the single-writer pattern.
         """
         now = time.time()
         self._prune_old(now)
@@ -238,7 +194,6 @@ class MetaTeacher:
             "last_critique_ts": last_ts,
             "per_domain_critiques": per_domain,
             "adoption_rate": round(adoption_overall, 4),
-            # rFP_teachers_update F5 additive fields (D-SPEC-103 precedent).
             "enabled": bool(self._enabled),
             "sample_mode": self._sample_mode,
             "task_key": self._task_key,
@@ -276,11 +231,7 @@ class MetaTeacher:
         return stats
 
     def should_sample(self, payload: dict, rng: Optional[random.Random] = None) -> tuple[bool, str]:
-        """Decide whether to critique this chain.
-
-        Returns (sample: bool, reason: str) — reason is "uncertainty" |
-        "random" | "rate_cap" | "disabled" | "domain_starved" | "skipped".
-        """
+        """Decide whether to critique this chain."""
         self.total_observed += 1
         if not self._enabled:
             return False, "disabled"
@@ -332,18 +283,7 @@ class MetaTeacher:
         self, llm_response: str,
         used_primitives: Optional[list] = None,
     ) -> Optional[dict]:
-        """Parse LLM JSON response into a validated critique dict.
-
-        Returns None if parsing fails or fields are malformed. Worker treats
-        None as "neutral" (quality=0.5, confidence=0.0) per rFP §4.4 fallback.
-
-        v2 (2026-04-24): `used_primitives` is optional but recommended —
-        when supplied, `suggested_primitives` is defensively filtered to
-        remove any primitive that appears in `used_primitives` (per v2
-        prompt contract: suggestions must be from the NOT-USED set). This
-        guards against LLM non-compliance; the critique_text field keeps
-        its full content regardless.
-        """
+        """Parse LLM JSON response into a validated critique dict."""
         if not llm_response:
             return None
         # Handle LLMs that wrap JSON in code fences or prose
@@ -401,16 +341,7 @@ class MetaTeacher:
         self, payload: dict, critique: Optional[dict],
         retrieved_context_ids: Optional[list] = None,
     ) -> dict:
-        """Build META_TEACHER_FEEDBACK payload from a (chain, critique) pair.
-
-        On critique=None (LLM failed), emits neutral feedback (quality=0.5,
-        confidence=0.0, reward_bonus=0) so downstream never blocks.
-
-        rFP_meta_teacher_v2 Phase B: `retrieved_context_ids` enumerates the
-        topic_keys of memory entries that informed this critique
-        (observability only — chain_iql does not act on these). When
-        teaching memory is disabled or no hits, omitted from payload.
-        """
+        """Build META_TEACHER_FEEDBACK payload from a (chain, critique) pair."""
         chain_id = int(payload.get("chain_id", 0))
         if critique is None:
             out = {
@@ -449,12 +380,7 @@ class MetaTeacher:
     def build_grounding_payloads(
         self, payload: dict, critique: Optional[dict]
     ) -> list[dict]:
-        """One META_TEACHER_GROUNDING per primitive in the chain.
-
-        Per rFP §5.2. Each entry feeds meta_cgn.handle_teacher_grounding()
-        which does a β-posterior nudge with label_quality = critique score.
-        Returns empty list if critique is None or teacher is disabled.
-        """
+        """One META_TEACHER_GROUNDING per primitive in the chain."""
         if critique is None or not self._enabled:
             return []
         chain_id = int(payload.get("chain_id", 0))
@@ -479,19 +405,7 @@ class MetaTeacher:
         ]
 
     def update_adoption(self, domain: str, adopted: bool) -> float:
-        """Update adoption-rate EMA for a domain. Returns new EMA.
-
-        Called by worker when it observes a subsequent chain in `domain` and
-        can compare against a prior teacher suggestion. alpha=0.1 for slow EMA.
-
-        v2 (2026-04-24): semantics changed — caller is now expected to pass
-        adopted=True iff Titan used at least one of the PRIORLY-SUGGESTED
-        MISSING primitives (non-empty intersection of suggested ∩ actual).
-        Caller must SKIP the update entirely when the prior suggestion list
-        was empty (no signal to measure). This method does not know the
-        semantics — it just applies the EMA. The worker's adoption-check
-        block is the authoritative v2 semantics site.
-        """
+        """Update adoption-rate EMA for a domain. Returns new EMA."""
         cur = self.adoption_ema_by_domain.get(domain, 0.5)
         new = 0.9 * cur + 0.1 * (1.0 if adopted else 0.0)
         self.adoption_ema_by_domain[domain] = new
@@ -537,12 +451,7 @@ class MetaTeacher:
         return "phase_2_stable"
 
     def record_critique_entry(self, entry: dict) -> None:
-        """Append a full critique entry (dict) to the in-memory ring buffer.
-
-        Worker also persists to critiques.jsonl. Ring buffer serves /v4 API.
-        Also appends a compact summary into the 24h window for the
-        SHM-published dashboard stats (rFP_teachers_update F5).
-        """
+        """Append a full critique entry (dict) to the in-memory ring buffer."""
         self.recent_critiques.append(entry)
         try:
             self._critiques_24h.append((
@@ -559,7 +468,7 @@ class MetaTeacher:
 
 
 def build_system_prompt() -> str:
-    """Return the current teacher system prompt. Indirected so worker can
-    swap in per-session prompt variants for A/B testing without touching
-    the teacher's core (rFP §12 Q1 future work)."""
+    """Return the current teacher system prompt. Indirected so worker can swap in per-session prompt variants for A/B
+    testing without touching the teacher's core ( Q1 future work).
+    """
     return SYSTEM_PROMPT

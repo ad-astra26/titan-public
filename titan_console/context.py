@@ -1,9 +1,4 @@
-"""Injectable runtime context for the Console Agent.
-
-All side-effecting I/O (subprocess, HTTP to api_hcl) is funnelled through
-callables on `Context` so every handler is unit-testable with fakes — the
-agent never reaches the network or the shell in tests.
-"""
+"""Injectable runtime context for the Console Agent."""
 from __future__ import annotations
 
 import json
@@ -58,18 +53,13 @@ class Context:
     dist_dir: Optional[Path] = None        # built SPA bundle
     secrets_path: Optional[Path] = None    # ~/.titan/secrets.toml override (tests)
     dev_enabled: bool = False              # gate for dev-only endpoints (--dev)
-    tls_pin: Optional[str] = None          # sha256(DER) of the self-signed TLS cert → rides the QR (AG-TLS)
+    tls_pin: Optional[str] = None          # sha256(DER) of the self-signed TLS cert → rides the QR
     console_port: int = 7799              # the agent's listening port (for local-mode QR endpoint)
     run: Runner = default_runner
     http: HttpFn = default_http
 
     @property
     def service_unit(self) -> str:
-        # The fleet runs `titan-tN.service`; a single-Titan setup_titan install
-        # creates the generic `titan.service` (systemd_runner). Resolve to whichever
-        # unit actually exists so status / journal / restart hit the RIGHT service
-        # (else a healthy Titan is misreported "down", and restart targets nothing).
-        # Prefer the per-Titan name when both exist.
         sysd = Path("/etc/systemd/system")
         per_titan = f"titan-{self.titan_id.lower()}.service"
         if (sysd / per_titan).exists():

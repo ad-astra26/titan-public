@@ -1,15 +1,4 @@
-"""
-F-phase Session 2 test suite — validates the pieces shipped in Session 2:
-
-- 10 resolver categories register cleanly + stale count drops
-- 7 context builders (language/knowledge/reasoning/coding/self_model/
-  emotional/dreaming) return exactly 30 floats in [0, 1]
-- 7 signed outcome computers respect [-1, +1] bounds + formulas
-- /v4/meta-service/{queue,recruitment,rewards,timechain} endpoints registered
-
-These tests complement test_meta_service_session1.py (which covers the
-Session 1 infra) and must not break any existing tests.
-"""
+""""""
 from __future__ import annotations
 
 import math
@@ -40,9 +29,6 @@ from titan_hcl.logic.meta_resolvers import (
 )
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Resolvers — Session 2 Commit 1
-# ──────────────────────────────────────────────────────────────────────
 
 def test_resolver_supported_categories_cover_known():
     """All KNOWN_RESOLVER_CATEGORIES have a factory in meta_resolvers."""
@@ -54,7 +40,7 @@ def test_resolver_registration_drops_stale_to_zero():
     """Registering all 10 default resolvers eliminates stale recruiters."""
     mr = MetaRecruitment()
     before = mr.catalog_health_check()
-    assert before["stale_recruiter_count"] > 0  # 25 expected in Session 1 shape
+    assert before["stale_recruiter_count"] > 0
 
     registered = register_default_resolvers(mr)
     assert all(registered.values()), \
@@ -66,10 +52,7 @@ def test_resolver_registration_drops_stale_to_zero():
 
 
 def test_resolver_graceful_unavailable_when_dispatch_not_wired():
-    """Session 3 (RFP_meta-reasoning_CGN_FIX.md PART A): when
-    register_default_resolvers is called without send_queue +
-    pending_registry, resolvers register as graceful-error fallbacks
-    returning failure_mode=resolver_unavailable. Catalog stays covered."""
+    """Catalog stays covered."""
     mr = MetaRecruitment()
     register_default_resolvers(mr)
     resolver = mr._resolvers.get("reasoning")
@@ -81,8 +64,9 @@ def test_resolver_graceful_unavailable_when_dispatch_not_wired():
 
 
 def test_resolver_graceful_unavailable_for_any_name_when_not_wired():
-    """The unwired fallback ignores name validity — any input returns
-    failure_mode=resolver_unavailable so callers can treat it uniformly."""
+    """The unwired fallback ignores name validity — any input returns failure_mode=resolver_unavailable so callers
+    can treat it uniformly.
+    """
     mr = MetaRecruitment()
     register_default_resolvers(mr)
     resolver = mr._resolvers.get("reasoning")
@@ -92,11 +76,10 @@ def test_resolver_graceful_unavailable_for_any_name_when_not_wired():
 
 
 def test_resolver_timechain_unavailable_when_dispatch_not_wired():
-    """timechain resolver, like the other 9, reports unavailable in the
-    unwired fallback path. With send_queue + pending_registry wired
-    (production path), it dispatches TIMECHAIN_QUERY to kernel-rs and
-    awaits TIMECHAIN_QUERY_RESP via the correlation_id contract — covered
-    in tests/test_meta_service_dispatch.py."""
+    """timechain resolver, like the other 9, reports unavailable in the unwired fallback path. With send_queue +
+    pending_registry wired (production path), it dispatches TIMECHAIN_QUERY to kernel-rs and awaits
+    TIMECHAIN_QUERY_RESP via the correlation_id contract — covered in tests/test_meta_service_dispatch.py.
+    """
     mr = MetaRecruitment()
     register_default_resolvers(mr)
     resolver = mr._resolvers.get("timechain")
@@ -117,9 +100,6 @@ def test_resolver_idempotent_registration():
     assert mr.catalog_health_check()["stale_recruiter_count"] == 0
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Context builders — Session 2 Commit 1 (§16.2-§16.8)
-# ──────────────────────────────────────────────────────────────────────
 
 _BUILDERS = [
     ("language", build_language_meta_context_30d),
@@ -182,14 +162,11 @@ def test_knowledge_builder_primitive_name_flag():
     """knowledge builder flags topics containing internal primitive names."""
     vec_internal = build_knowledge_meta_context_30d(topic="FORMULATE depth")
     vec_external = build_knowledge_meta_context_30d(topic="tea ceremony")
-    # Second dim is contains_primitive_name flag per §16.3
+    # Second dim is contains_primitive_name flag
     assert vec_internal[1] == 1.0
     assert vec_external[1] == 0.0
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Outcome computers — Session 2 Commit 1
-# ──────────────────────────────────────────────────────────────────────
 
 def test_outcome_language_regression_is_negative():
     r = compute_outcome_language({"concept_regressed": True})
@@ -304,31 +281,17 @@ def test_all_outcome_computers_respect_signed_bounds(computer, args):
     assert -1.0 <= r <= 1.0
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Dashboard endpoints — Session 2 Commit 5
-# ──────────────────────────────────────────────────────────────────────
 
 def test_four_new_meta_service_endpoints_registered():
-    """All 5 Session 2 meta-service endpoints registered on the v6 cognition router.
-
-    Repointed 2026-05-26 (POST-PHASE-C-STALE-TEST-HYGIENE): Phase E
-    (D-SPEC-115 / v1.51.0) consolidated every legacy `/v4/*` endpoint into
-    the `api/v6` single readout roof. The legacy `/v4/meta-service*`
-    handlers in `dashboard.py:7631+` are no longer registered with
-    `@router.get(...)` decorators — they are invoked via the v6 route
-    table in `titan_hcl/api/v6.py:171-180`.
-
-    SPEC anchor: D-SPEC-115 (SPEC §21 — Phase E api/v6 single readout roof)
-    enforced via `arch_map api-manifest` (INV-9 gate, see SPEC §7 invariants).
-    """
+    """"""
     from titan_hcl.api.v6 import router as v6_router
     v6_paths = {r.path for r in v6_router.routes if hasattr(r, "path")}
     for p in (
-        "/v6/cognition/meta-service",            # Session 1
-        "/v6/cognition/meta-service/queue",       # Session 2
-        "/v6/cognition/meta-service/recruitment", # Session 2
-        "/v6/cognition/meta-service/rewards",     # Session 2
-        "/v6/cognition/meta-service/timechain",   # Session 2
+        "/v6/cognition/meta-service",
+        "/v6/cognition/meta-service/queue",
+        "/v6/cognition/meta-service/recruitment",
+        "/v6/cognition/meta-service/rewards",
+        "/v6/cognition/meta-service/timechain",
     ):
         assert p in v6_paths, f"Missing v6 endpoint: {p}"
 
@@ -354,7 +317,7 @@ def test_consumer_home_worker_map_covers_all_known_consumers():
 
 
 def test_meta_consumer_contexts_covers_all_7_session2_consumers():
-    """Every Session 2 consumer has a build_*_30d helper importable."""
+    """"""
     from titan_hcl.logic import meta_consumer_contexts as mcc
     for fn_name in (
         "build_language_meta_context_30d",
@@ -369,8 +332,9 @@ def test_meta_consumer_contexts_covers_all_7_session2_consumers():
 
 
 def test_end_to_end_language_request_roundtrip():
-    """language consumer sends a META_REASON_REQUEST via the same client
-    path social uses; request_id returned; validators accept the context."""
+    """language consumer sends a META_REASON_REQUEST via the same client path social uses; request_id returned;
+    validators accept the context.
+    """
     from queue import Queue
     from titan_hcl.logic.meta_service_client import send_meta_request
     from titan_hcl.logic.meta_consumer_contexts import (
@@ -391,7 +355,7 @@ def test_end_to_end_language_request_roundtrip():
     assert q.qsize() == 1
     msg = q.get_nowait()
     assert msg["type"] == "META_REASON_REQUEST"
-    # RFP_meta-reasoning_CGN_FIX.md Chunk B.7b — MetaService relocated
+    # reasoning_CGN_FIX.md — MetaService relocated
     # to cognitive_worker.
     assert msg["dst"] == "cognitive_worker"
     assert msg["payload"]["consumer_id"] == "language"

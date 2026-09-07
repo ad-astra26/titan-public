@@ -1,18 +1,4 @@
-"""
-agency_state_publisher — Phase C Session 3 §4.B.3.
-
-Publishes agency_state.bin from an ``AgencyModule`` instance
-(`titan_hcl/logic/agency/module.py`). Owned by agency_worker
-(co-located with the AgencyModule instance).
-
-Source: AgencyModule attributes — `_action_counter` / `_llm_calls_this_hour`
-/ `_history` (deque of last 50 actions) / `_retry_history` / `_registry`
-(HelperRegistry exposing `get_all_statuses()`) / `_budget_per_hour`.
-
-Per SPEC §7.1 row, payload contains:
-  { total_actions, actions_this_hour, success_rate, llm_calls_this_hour,
-    helper_statuses, last_action_ts, posture_history_digest, ts }
-"""
+""""""
 from __future__ import annotations
 
 from typing import Any
@@ -23,13 +9,6 @@ from titan_hcl.logic.session3_state_specs import (
     AGENCY_STATE_SPEC,
 )
 
-# The action `_history` deque holds up to 500 entries (module.py), but the
-# agency_state slot is capped at AGENCY_STATE_MAX_BYTES=8192 — sized for a
-# DIGEST of the last ~50 actions (see docstring/SPEC §7.1). Serializing all
-# 500 entries (~58B each ≈ 29KB) overflows the slot → every publish is
-# rejected oversize → the slot freezes + CRITICAL spam (BUG-AGENCY-STATE-
-# PAYLOAD-OVER-8192B, 2026-06-22). The aggregate counters below still span
-# the full deque; only this trailing window is serialized into the payload.
 _POSTURE_DIGEST_MAX = 50
 
 

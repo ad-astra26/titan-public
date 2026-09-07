@@ -1,39 +1,4 @@
-"""API handlers for `/v6/synthesis/skills/*` (Phase 8 §P8.H).
-
-Backs the Observatory's skill-library panel: list compiled skills,
-inspect a single skill, list recent mining passes, surface the §A.6
-scored_by coverage readout.
-
-**Read source:** mirrors P4 spine_snapshot / P5 forks_snapshot / P7
-buffers_snapshot — synthesis_worker (sole writer per INV-Syn-19)
-exports `data/skills_snapshot.json` atomically after every
-persist/utility update. The api process reads this JSON only.
-
-Snapshot schema (see `ProceduralSkillStore._build_snapshot_payload`):
-
-    {
-      "version": 1,
-      "ts": <wall-clock seconds>,
-      "count": int,
-      "persists_seen": int,
-      "utility_updates": int,
-      "verifications_seen": int,
-      "rejections_seen": int,
-      "soft_retires_seen": int,
-      "skills": [
-        {skill_id, name, nl_description, success_count, failure_count,
-         last_used, created_at, utility_score, verified_at},
-        ...
-      ]
-    }
-
-For recent_mining_passes + coverage: lightweight derivation from the
-timechain index (mining pass meta-fork TXs) — read-only sqlite URI
-opens so we never block the chain writer.
-
-Soft-fail contract: missing / stale / corrupt snapshot → 200 with
-`{"ok": true, "snapshot": "missing|stale|corrupt", ...empty...}`.
-"""
+"""API handlers for `/v6/synthesis/skills/*`."""
 from __future__ import annotations
 
 import asyncio
@@ -73,11 +38,6 @@ def _resolve_index_db_path() -> str:
 
 
 def _resolve_oracles_snapshot_path() -> str:
-    # G11 (AUDIT §5.3): the AUTHORITATIVE coverage source. synthesis_worker
-    # builds it via OracleSnapshotExporter → CoverageAnalyzer over the v2-AWARE
-    # procedural_tx_reader; the /v6/synthesis/oracles/coverage handler already
-    # reads exactly this. Cross-process atomic-JSON read (INV-Syn-8: api never
-    # opens synthesis.duckdb).
     data_dir = os.environ.get("TITAN_DATA_DIR", "data")
     return os.path.join(data_dir, "oracles_snapshot.json")
 
@@ -136,13 +96,10 @@ def _resolve_reasoning_snapshot_path() -> str:
 
 
 async def get_v6_synthesis_reasoning(request: Request):
-    """RFP_synthesis_self_learning_meta_reasoning v1.1 — the graphed outer
-    chain-of-thought readout (SELF → LEARNING → REASONING). Reads
-    `data/reasoning_snapshot.json` (written by synthesis_worker's ReasoningStore,
-    sole writer; the api never opens synthesis.duckdb — INV-Syn-8).
-
-    Response: {ok, snapshot, ts, count, records_written, macros_written,
-               by_kind, by_goal_class:[{goal_class,count,wins}], recent:[...]}"""
+    """v1.1 — the graphed outer chain-of-thought readout (SELF → LEARNING → REASONING). Reads
+    `data/reasoning_snapshot.json` (written by synthesis_worker's ReasoningStore, sole writer; the api never opens
+    synthesis.duckdb).
+    """
     payload, status = _load_snapshot_with_status(_resolve_reasoning_snapshot_path())
     if payload is None:
         return {"ok": True, "snapshot": status, "ts": 0.0, "count": 0,
@@ -161,11 +118,7 @@ async def get_v6_synthesis_reasoning(request: Request):
 
 
 async def get_v6_synthesis_skills_list(request: Request):
-    """Return list of compiled skills.
-
-    Response shape:
-        {ok, snapshot, ts, count, skills: [...]}
-    """
+    """Return list of compiled skills."""
     payload, status = _load_snapshot_with_status()
     if payload is None:
         return {
@@ -185,13 +138,7 @@ async def get_v6_synthesis_skills_list(request: Request):
 
 
 async def get_v6_synthesis_skills_detail(request: Request):
-    """Return one skill's full row.
-
-    Query params: skill_id (required)
-
-    Response shape:
-        {ok, snapshot, skill: {...} | null}
-    """
+    """Return one skill's full row."""
     skill_id = (request.query_params.get("skill_id") or "").strip()
     if not skill_id:
         return {
@@ -212,24 +159,8 @@ async def get_v6_synthesis_skills_detail(request: Request):
 
 
 async def get_v6_synthesis_skills_recent(request: Request):
-    """Return the most-recent skill_mining_pass meta-fork TXs.
-
-    Reads the timechain index.db read-only. Soft-fails to empty list on
-    any I/O error (the snapshot summary section above already exposes
-    the in-memory counters; this route is the audit trail).
-
-    Response shape:
-        {ok, source, passes: [{tx_hash, ts, ...summary fields}, ...]}
-    """
+    """Return the most-recent skill_mining_pass meta-fork TXs."""
     def _impl() -> dict:
-        # G11 (AUDIT §5.3): v2-aware. skill_mining_pass TXs are sealed into
-        # meta-fork BATCH blocks whose block_index row carries the batch
-        # primary_type + a 'v2_batch' tag, NOT 'skill_mining_pass' — so the old
-        # `WHERE thought_type='skill_mining_pass'` query returned []. Walk recent
-        # meta-fork blocks, resolve each block's tx_summaries, keep the
-        # skill_mining_pass entries (the audit trail of WHEN passes ran; rich
-        # counters live in the skills snapshot summary). api reads the chain
-        # files read-only — it never opens synthesis.duckdb (INV-Syn-8).
         path = _resolve_index_db_path()
         passes: list[dict] = []
         if not os.path.exists(path):
@@ -296,27 +227,11 @@ async def get_v6_synthesis_skills_recent(request: Request):
                     break
         return {"ok": True, "source": "chain_v2", "passes": passes}
 
-    # Sync sqlite3 I/O off the event loop (§8.0.ter spirit — never block the loop).
     return await asyncio.to_thread(_impl)
 
 
 async def get_v6_synthesis_skills_coverage(request: Request):
-    """Return the §A.6 scored_by coverage readout.
-
-    `scored_by ∈ {oracle, llm, null}` per INV-Syn-15. Numerator = TXs in
-    the last 24h with scored_by IS NOT NULL. Denominator = all tool-call
-    TXs in the same window. Reads the timechain index.db read-only.
-
-    Response shape:
-        {ok, source, window_hours, denominator, numerator,
-         coverage_ratio, scored_by_breakdown}
-    """
-    # G11 (AUDIT §5.3): read the AUTHORITATIVE coverage block from
-    # oracles_snapshot.json (synthesis_worker CoverageAnalyzer over the v2-aware
-    # procedural_tx_reader) instead of a hand-rolled block_index LIKE-on-tags
-    # query — that query returned ~0 under v2 BATCH blocks (per-TX scored_by
-    # lives inside tx_summaries, NOT the batch row's `tags`), silently
-    # contradicting the authoritative /v6/synthesis/oracles/coverage (~4.9%).
+    """Return the scored_by coverage readout."""
     base = {
         "ok": True,
         "snapshot": "missing",

@@ -1,12 +1,4 @@
-"""app-chat-streaming — /console/chat/stream SSE relay auth gate.
-
-Verifies _stream_authorize() mirrors dispatch()'s AG4/AD-5 gate: localhost open,
-remote requires a device signature OR operator token, and device_authed (the
-cryptographically-verified Maker) is surfaced so the app-channel maker_bond (D.2)
-is relayed only then.
-
-Run: python -m pytest tests/test_console_chat_stream.py -v -p no:anchorpy
-"""
+"""app-chat-streaming — /console/chat/stream SSE relay auth gate."""
 from titan_console import pairing
 from titan_console.agent import _stream_authorize
 from titan_console.context import Context

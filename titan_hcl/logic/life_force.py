@@ -1,17 +1,4 @@
-"""
-titan_hcl/logic/life_force.py — Chi (Λ) Life Force Engine for 132D Being.
-
-Three-layer Trinity-mapped vitality metric:
-  Λ_spirit: consciousness regularity, spirit coherence, developmental maturity, sovereignty
-  Λ_mind:   neuromodulator homeostasis, emotional coherence, vocabulary, expression
-  Λ_body:   SOL balance, anchor freshness, hormonal vitality, topology grounding
-
-Each layer has internal Thinking(0.3)/Feeling(0.4)/Willing(0.3) structure.
-Bidirectional flow: Spirit↔Mind↔Body — Mind is the bridge.
-Adaptive weights evolve with developmental age (Birth→Youth→Mature).
-
-Chi circulation rate measures flow between layers — stagnant high is unhealthy.
-"""
+"""titan_hcl/logic/life_force.py — Chi (Λ) Life Force Engine for 132D Being."""
 import logging
 import math
 import time
@@ -47,11 +34,6 @@ class LifeForceEngine:
         self._total_evaluations = 0
         self._state = "HEALTHY"
 
-        # Metabolic drain accumulator (0.0=fresh, 0.8=exhausted)
-        # Accumulates from neuromod production + body topology movement
-        # Reduces Chi body component before effective computation
-        # Recovers passively and fast during dreaming (7%/tick)
-        # Passive decay rate: tunable "adenosine degradation" — lower = drain accumulates more
         self._drain_passive_decay = 0.9992  # default; overridden by titan_params.toml
         self._metabolic_drain = 0.0
         self._is_dreaming = False
@@ -62,11 +44,7 @@ class LifeForceEngine:
 
     def accumulate_metabolic_pressure(self, neuromod_pressure: float,
                                        somatic_pressure: float) -> None:
-        """Accumulate metabolic pressure from activity.
-
-        neuromod_pressure: normalized production cost this tick (0-0.01 typical)
-        somatic_pressure: normalized topology movement cost this tick (0-0.01 typical)
-        """
+        """Accumulate metabolic pressure from activity."""
         total = neuromod_pressure + somatic_pressure
         self._metabolic_drain = min(0.8, self._metabolic_drain + total)
         self._total_neuromod_cost += neuromod_pressure
@@ -80,10 +58,7 @@ class LifeForceEngine:
 
     @staticmethod
     def compute_weights(developmental_age: int) -> tuple[float, float, float]:
-        """Adaptive Trinity weights evolving with maturity.
-
-        Returns (w_spirit, w_mind, w_body) summing to 1.0.
-        """
+        """Adaptive Trinity weights evolving with maturity."""
         if developmental_age < BIRTH_END:
             # Birth: body-heavy (newborn needs physical stability)
             t = developmental_age / max(1, BIRTH_END)
@@ -116,12 +91,7 @@ class LifeForceEngine:
         developmental_age: int = 0,
         sovereignty_index: int = 0,
     ) -> dict:
-        """Λ_spirit: ethereal layer Chi.
-
-        Thinking: consciousness_regularity (π-heartbeat)
-        Feeling:  spirit_coherence (WHO/WHY/WHAT alignment)
-        Willing:  developmental_maturity + sovereignty
-        """
+        """Λ_spirit: ethereal layer Chi."""
         # Thinking: consciousness regularity (ideal ratio ~0.20, 4:1)
         # Score peaks at 0.20, drops off toward 0 or 0.5
         if 0.15 <= pi_heartbeat_ratio <= 0.25:
@@ -166,12 +136,7 @@ class LifeForceEngine:
         mind_coherence: float = 0.5,
         expression_fire_rate: float = 0.0,
     ) -> dict:
-        """Λ_mind: felt/astral layer Chi.
-
-        Thinking: vocabulary_richness + learning_rate_health
-        Feeling:  emotional_coherence + neuromodulator_homeostasis
-        Willing:  mind_coherence + expression_activity
-        """
+        """Λ_mind: felt/astral layer Chi."""
         # Thinking
         vocab_richness = min(1.0, vocabulary_size / max(1, expected_vocab_for_age))
         # Learning rate health: 1.0 when gain is in [0.5, 2.0], degrades outside
@@ -213,12 +178,7 @@ class LifeForceEngine:
         topology_grounding: float = 0.5,
         infrastructure_health: float = 0.8,
     ) -> dict:
-        """Λ_body: material/physical layer Chi.
-
-        Thinking: anchor_freshness (awareness of physical world connection)
-        Feeling:  hormonal_vitality + body_coherence (felt physical health)
-        Willing:  sol_balance + topology_grounding + infrastructure_health
-        """
+        """Λ_body: material/physical layer Chi."""
         # Thinking
         thinking = min(1.0, max(0.0, anchor_freshness))
 
@@ -263,10 +223,7 @@ class LifeForceEngine:
         )
 
     def compute_circulation(self, spirit: float, mind: float, body: float) -> float:
-        """Chi circulation rate: how actively is energy flowing between layers?
-
-        Stagnant high Chi is not healthy — flow matters.
-        """
+        """Chi circulation rate: how actively is energy flowing between layers?"""
         d_spirit = abs(spirit - self._prev.get("spirit", spirit))
         d_mind = abs(mind - self._prev.get("mind", mind))
         d_body = abs(body - self._prev.get("body", body))
@@ -303,10 +260,6 @@ class LifeForceEngine:
         if self._is_dreaming:
             self._metabolic_drain *= 0.93   # 7% recovery per dream evaluation
         else:
-            # Chi-gated adenosine clearance: higher chi flow = faster drain recovery
-            # At chi=0.5 (neutral): clearance = drain_passive_decay (0.9992)
-            # At chi=0.8 (high flow): clearance = 0.9988 (faster recovery)
-            # At chi=0.2 (low flow): clearance = 0.9996 (slower recovery)
             _chi_total = getattr(self, '_latest_chi', {}).get("total", 0.5) if hasattr(self, '_latest_chi') and self._latest_chi else 0.5
             _chi_clearance = self._drain_passive_decay - (_chi_total - 0.5) * 0.001
             _chi_clearance = max(0.998, min(0.9998, _chi_clearance))  # Safety bounds
@@ -500,7 +453,6 @@ class LifeForceEngine:
             "_total_evaluations": self._total_evaluations,
             "_state": self._state,
             "_metabolic_drain": self._metabolic_drain,
-            # 2026-04-17 persistence gap fix — 5 fields previously missing
             "_is_dreaming": self._is_dreaming,
             "_drain_passive_decay": self._drain_passive_decay,
             "_total_neuromod_cost": self._total_neuromod_cost,
@@ -518,7 +470,6 @@ class LifeForceEngine:
         self._total_evaluations = state.get("_total_evaluations", self._total_evaluations)
         self._state = state.get("_state", self._state)
         self._metabolic_drain = state.get("_metabolic_drain", 0.0)
-        # 2026-04-17 persistence gap fix — 5 fields previously missing
         if "_is_dreaming" in state:
             self._is_dreaming = bool(state["_is_dreaming"])
         if "_drain_passive_decay" in state:
@@ -536,11 +487,7 @@ class LifeForceEngine:
 # ── Helper Functions ──────────────────────────────────────────
 
 def compute_neuromodulator_homeostasis(modulators: dict) -> float:
-    """How close are 6 NM to their allostatic set-points?
-
-    1.0 = all at setpoint (perfect homeostasis)
-    0.0 = all maximally off (complete dysregulation)
-    """
+    """How close are 6 NM to their allostatic set-points?"""
     if not modulators:
         return 0.5
     deviations = []
@@ -558,10 +505,7 @@ def compute_neuromodulator_homeostasis(modulators: dict) -> float:
 
 
 def compute_hormonal_vitality(hormones: dict) -> float:
-    """Mean activity of NS hormone programs.
-
-    Considers both level activity and fire count.
-    """
+    """Mean activity of NS hormone programs."""
     if not hormones:
         return 0.5
     activities = []
@@ -588,10 +532,7 @@ def compute_coherence_from_sv(state_vector: list, start: int, end: int) -> float
 
 
 def compute_anchor_freshness(last_commit_ts: float, now: float = None) -> float:
-    """How recent is the last on-chain state commit?
-
-    Fresh (< 1h) = 1.0, Stale (> 72h) = 0.1
-    """
+    """How recent is the last on-chain state commit?"""
     if not last_commit_ts:
         return 0.5  # No anchor data available
     now = now or time.time()
@@ -610,10 +551,7 @@ def compute_anchor_freshness(last_commit_ts: float, now: float = None) -> float:
 
 def compute_expression_fire_rate(expression_stats: dict,
                                   window_epochs: int = 100) -> float:
-    """Normalized EXPRESSION composite fire rate.
-
-    At least 1 fire per 100 epochs = healthy (1.0).
-    """
+    """Normalized EXPRESSION composite fire rate."""
     if not expression_stats:
         return 0.0
     total_fires = 0

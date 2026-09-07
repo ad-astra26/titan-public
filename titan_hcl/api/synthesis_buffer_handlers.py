@@ -1,37 +1,4 @@
-"""API handlers for `/v6/synthesis/buffers/*` (Phase 7 §P7.G).
-
-Backs the Observatory's ACT-R working-memory panel: list active chats,
-read a per-chat buffer, list recent writes, dump the full snapshot.
-
-**Read source:** mirrors the Phase 4 FU-1 / P5 snapshot pattern —
-synthesis_worker (sole writer per INV-Syn-16) exports
-`data/buffers_snapshot.json` atomically after every persist/clear. The
-api process reads this JSON only; it never opens `synthesis.duckdb`
-directly (DuckDB 1.5+ exclusive-lock against the active sole writer).
-
-Snapshot schema (see `ActrBufferStore._build_snapshot_payload`):
-
-    {
-      "version": 1,
-      "ts": <wall-clock seconds>,
-      "writes_seen": int,
-      "clears_seen": int,
-      "chat_count": int,
-      "chats": {
-        "<chat_id>": {
-          "goal":       {content, concept_ids, embedding_hash, updated_at},
-          "retrieval":  {...},
-          "imaginal":   {...},
-          "perception": {...},
-        },
-        ...
-      }
-    }
-
-Soft-fail contract: missing / unparseable snapshot → 200 with
-`{"ok": true, "snapshot": "missing|stale|corrupt", ...empty...}`. The
-frontend renders an empty state instead of a 500 cascade.
-"""
+"""API handlers for `/v6/synthesis/buffers/*`."""
 from __future__ import annotations
 
 import json
@@ -111,11 +78,7 @@ def _load_snapshot_with_status(
 
 
 async def get_v6_synthesis_buffers_list_chats(request: Request):
-    """Return list of chat_ids with any buffer rows.
-
-    Response shape:
-        {ok, snapshot, ts, chat_count, chats: [chat_id, ...]}
-    """
+    """Return list of chat_ids with any buffer rows."""
     payload, status = _load_snapshot_with_status()
     if payload is None:
         return {
@@ -135,16 +98,7 @@ async def get_v6_synthesis_buffers_list_chats(request: Request):
 
 
 async def get_v6_synthesis_buffers_read(request: Request):
-    """Return a specific buffer for a specific chat.
-
-    Query params:
-        chat_id: required, e.g. "alice:default"
-        buffer:  required, one of {goal, retrieval, imaginal, perception}
-
-    Response shape:
-        {ok, snapshot, chat_id, buffer_name, content, concept_ids,
-         embedding_hash, updated_at}
-    """
+    """Return a specific buffer for a specific chat."""
     chat_id = request.query_params.get("chat_id", "")
     buffer_name = request.query_params.get("buffer", "")
     valid_buffers = ("goal", "retrieval", "imaginal", "perception")
@@ -188,15 +142,7 @@ async def get_v6_synthesis_buffers_read(request: Request):
 
 
 async def get_v6_synthesis_buffers_recent_writes(request: Request):
-    """Return most recently updated buffers across all chats.
-
-    Query params:
-        limit: int, default 20, max 200
-
-    Response shape:
-        {ok, snapshot, writes_seen, clears_seen,
-         writes: [{chat_id, buffer_name, updated_at}, ...]}
-    """
+    """Return most recently updated buffers across all chats."""
     try:
         limit = int(request.query_params.get("limit", 20))
     except (TypeError, ValueError):
@@ -238,13 +184,7 @@ async def get_v6_synthesis_buffers_recent_writes(request: Request):
 
 
 async def get_v6_synthesis_buffers_snapshot(request: Request):
-    """Return the full buffers snapshot (cap response by limiting chats).
-
-    Query params:
-        limit: int, default 50, max 500 (number of chats to include)
-
-    Response shape: full snapshot payload (see module docstring).
-    """
+    """Return the full buffers snapshot (cap response by limiting chats)."""
     try:
         limit = int(request.query_params.get("limit", 50))
     except (TypeError, ValueError):

@@ -1,55 +1,4 @@
-"""Phase 6 — `web_api` TruthOraclePlug (§P6.D; SPEC §25.3 + §25.5).
-
-Wraps the existing `knowledge_dispatcher` (web search backends — DuckDuckGo,
-Wikipedia, SearXNG, sage-mediated; ``titan_hcl/logic/knowledge_dispatcher.py``)
-plus an LLM-judge step as a `TruthOraclePlug` for textual fact claims.
-
-Per SPEC §25.3 day-one set + arch §11.1: metered oracle (cost class
-``"metered"``; oracle_id ``web_api``). The INV-Syn-13 gate enforces
-``daily_sol_budget["web_api"]`` from
-``titan_params.toml [synthesis.oracle.daily_sol_budget]``.
-
-Claim domains served (SPEC §25.3 + arch §11.1):
-
-- **web_fact** — "is this statement supported by current web evidence?"
-  Payload: ``{"claim": "<sentence>"}``. The plug:
-    1. Issues a single search via the injected ``search_fn(query)`` —
-       defaults to ``knowledge_dispatcher.dispatch`` resolved through
-       a one-shot event loop so the plug stays sync (TruthOraclePlug
-       protocol). Returns a list of snippet strings.
-    2. Concatenates the snippets and passes them with the claim to the
-       injected ``judge_fn(claim, evidence) -> "true"|"false"|"unknown"``
-       — defaults to a deterministic substring heuristic; in production
-       the synthesis_worker constructs the plug with an LLM-backed judge.
-    3. Anchors the verdict on `declarative` fork via OracleRouter (P6.F).
-
-- **wiki_fact** — same shape but the search prefers the Wikipedia
-  backend chain (claim re-issued as a 2-4 word noun-phrase query).
-
-The architecture permits LLM-judge here (arch §11.1 / SPEC §25.5):
-
-  > "LLM-judges-the-evidence is acceptable because the verdict itself is
-  > still anchored + auditable — the LLM is acting as a heuristic, the
-  > chain stores the heuristic's vote."
-
-So the verdict is provenanced regardless of which judge fires. The
-``evidence_ref`` carries a sha256 of the snippets so two callers
-verifying the same claim against the same evidence get the same ref;
-different evidence → different verdict + different ref.
-
-**Failure modes** (all map to ``verdict="unknown"`` with specific
-``evidence_ref`` strings so observability can group):
-
-- search backend timeout / dispatch error → ``"search_unreachable"``
-- empty evidence (no snippets returned) → ``"no_evidence"``
-- judge raises → ``"judge_exception"``
-- empty claim → ``"missing_claim"``
-
-Default per-call cost is ``0.0005 SOL`` — slightly higher than
-solana_rpc because a web fetch + LLM judge round-trip is more expensive
-than a single RPC call. At the default ``daily_sol_budget["web_api"] =
-0.1 SOL`` this caps ~200 web verifications per day. Maker-tunable.
-"""
+"""`web_api` TruthOraclePlug."""
 from __future__ import annotations
 
 import asyncio
@@ -75,11 +24,8 @@ JudgeFn = Callable[[str, str], str]  # returns "true" | "false" | "unknown"
 
 
 def _default_search_fn_factory(timeout_s: float, max_snippets: int) -> SearchFn:
-    """Build the default search_fn — runs ``knowledge_dispatcher.dispatch``
-    through a one-shot event loop so the plug surface stays sync.
-
-    Returns at most ``max_snippets`` evidence strings extracted from the
-    DispatchResult.raw or .text fields. Empty list on every failure path.
+    """Build the default search_fn — runs ``knowledge_dispatcher.dispatch`` through a one-shot event loop so the plug
+    surface stays sync.
     """
 
     def search_fn(query: str) -> list[str]:
@@ -138,18 +84,7 @@ def _default_search_fn_factory(timeout_s: float, max_snippets: int) -> SearchFn:
 
 
 def _default_judge_fn(claim: str, evidence: str) -> str:
-    """Deterministic substring heuristic — production replaces with LLM judge.
-
-    Returns:
-      "true"    if every alphabetic token from the claim appears in evidence
-                (case-insensitive); rough analog of "evidence covers claim".
-      "false"   if any prominent claim token is contradicted by negation
-                phrasing in the evidence (heuristic — "not", "no", "false").
-      "unknown" if evidence lacks any claim token (insufficient signal).
-
-    This heuristic exists so unit tests stay deterministic. The
-    synthesis_worker wires the LLM-backed judge in P6.F construction.
-    """
+    """Deterministic substring heuristic — production replaces with LLM judge."""
     if not claim.strip() or not evidence.strip():
         return "unknown"
     claim_lc = claim.lower()
@@ -172,15 +107,10 @@ def _default_judge_fn(claim: str, evidence: str) -> str:
 
 
 class WebApiOracle:
-    """TruthOraclePlug wrapping web search + LLM-judge.
-
-    Both ``search_fn`` and ``judge_fn`` are injected at construction so
-    unit tests can stub them deterministically. The synthesis_worker
-    (P6.F) wires the real dispatch + LLM-backed judge.
-    """
+    """TruthOraclePlug wrapping web search + LLM-judge."""
 
     oracle_id: str = "web_api"        # matches the daily_sol_budget key
-    cost_class: str = "metered"       # INV-Syn-13 gated
+    cost_class: str = "metered"
 
     def __init__(
         self,

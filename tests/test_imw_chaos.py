@@ -1,11 +1,4 @@
-"""IMW chaos tests — verify resilience under failure conditions.
-
-Covered scenarios (PLAN §14 chaos tests):
-1. Kill daemon mid-write → orphan journal from caller gets replayed on restart
-2. Caller-side journal replays on daemon boot
-3. Disk-full on journal → explicit error (no silent drop)
-4. Invalid SQL → per-write fallback correctly NAKs
-"""
+"""IMW chaos tests — verify resilience under failure conditions."""
 import os
 import sqlite3
 import tempfile
@@ -82,9 +75,9 @@ def _make_cfg(tmp_path, mode="canonical", canonical_tables=None) -> IMWConfig:
 
 
 def test_orphan_journal_replayed_on_daemon_boot(tmp_path):
-    """Simulate a crashed caller: pre-populate an orphan journal with a
-    fake PID that isn't alive, then boot the daemon and verify it replays
-    the journal into the primary DB."""
+    """Simulate a crashed caller: pre-populate an orphan journal with a fake PID that isn't alive, then boot the
+    daemon and verify it replays the journal into the primary DB.
+    """
     cfg = _make_cfg(tmp_path)
     # Create an orphan journal for a fake PID (1 = init; can't pretend to be dead easily,
     # so use a very high PID unlikely to exist)

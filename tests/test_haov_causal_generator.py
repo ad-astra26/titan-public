@@ -1,21 +1,4 @@
-"""Tests for H.4 Phase 1 (v1) — HAOV causal hypothesis generator.
-
-Design lock: titan-docs/rFP_cgn_consolidated.md §2.9.
-
-Coverage:
-  - window expiry (oldest evicted)
-  - N-threshold gate (no promotion below N)
-  - magnitude threshold (sub-threshold rewards skipped)
-  - idempotency (same pattern doesn't double-promote)
-  - false-positive guard (random rewards never form hypotheses)
-  - per-consumer isolation (no cross-leak in v1)
-  - anti-pattern path (negative reward → anti-pattern hypothesis)
-  - staleness decay (un-tested candidates bleed out)
-  - per-consumer config respected
-  - flag-default-false (CGN integration: enabled=False → no candidates)
-  - integration: promotion → tracker.hypothesize → formed counter increments
-  - effect extractors: per-consumer α-fallback + β-rich behavior
-"""
+"""Tests for (v1) — HAOV causal hypothesis generator."""
 from __future__ import annotations
 
 import os
@@ -36,10 +19,6 @@ from titan_hcl.logic.haov_causal_generator import (
 )
 
 
-# ── Lightweight transition stand-in ────────────────────────────────────────
-# Real CGNTransition lives in titan_hcl.logic.cgn (pulls torch + numpy).
-# These tests only need duck-type access to .action and .metadata, so a
-# SimpleNamespace is sufficient and fast.
 
 def _t(action: int, *, metadata: dict | None = None):
     return SimpleNamespace(action=action, metadata=metadata or {})
@@ -253,8 +232,9 @@ def test_anti_pattern_disabled_skips_observation():
 
 
 def test_positive_observe_with_negative_reward_skipped():
-    """Edge case: observe() called with negative reward — sub-threshold-positive
-    means below threshold AND not anti-pattern: skipped."""
+    """Edge case: observe() called with negative reward — sub-threshold-positive means below threshold AND not anti-
+    pattern: skipped.
+    """
     g = CausalGenerator("test", window_size=10, min_n=3, magnitude_threshold=0.05)
     for _ in range(5):
         g.observe(_t(0), reward=-0.20)  # negative routed to observe_negative path
@@ -283,13 +263,11 @@ def test_decay_stale_evicts_low_count_candidates():
 
 
 def test_active_candidate_survives_decay_at_observation_cadence():
-    """Regression (2026-06-20, live CausalDBG): a consumer observed at ~the
-    decay-tick cadence must still reach min_n.  Before the staleness grace
-    window, decay ran on the actively-fed candidate every tick and
-    int(n*0.999)==n-1 cancelled each observation's +1 — the key was pinned at
-    observed_n≈1 and the consumer formed 0 causal candidates.  Interleaving
-    one observation per decay tick (the live failure pattern) must now
-    promote (default grace=30 exempts the recurring key)."""
+    """Before the staleness grace window, decay ran on the actively-fed candidate every tick and int(n*0.999)==n-1
+    cancelled each observation's +1 — the key was pinned at observed_n≈1 and the consumer formed 0 causal
+    candidates. Interleaving one observation per decay tick (the live failure pattern) must now promote (default
+    grace=30 exempts the recurring key).
+    """
     g = CausalGenerator("reasoning_strategy", window_size=30, min_n=5,
                         magnitude_threshold=0.05,
                         staleness_decay_per_tick=0.999)  # default grace=30
@@ -307,12 +285,10 @@ def test_active_candidate_survives_decay_at_observation_cadence():
 
 
 def test_slow_consumer_recurring_key_climbs_across_multi_tick_gaps():
-    """Regression (2026-06-20): a SLOW consumer (e.g. emotional ~0.3 obs/min)
-    has ~3 decay ticks between observations.  A single-tick exemption is NOT
-    enough — the non-grace ticks would bleed the int count faster than the
-    +1/observation could rebuild it.  The grace WINDOW (default 30 ticks)
-    exempts the recurring key across the whole gap, so it still climbs to
-    min_n and promotes."""
+    """A single-tick exemption is NOT enough — the non-grace ticks would bleed the int count faster than the
+    +1/observation could rebuild it. The grace WINDOW (default 30 ticks) exempts the recurring key across the
+    whole gap, so it still climbs to min_n and promotes.
+    """
     g = CausalGenerator("emotional", window_size=40, min_n=6,
                         magnitude_threshold=0.05,
                         staleness_decay_per_tick=0.999)  # default grace=30
@@ -329,9 +305,9 @@ def test_slow_consumer_recurring_key_climbs_across_multi_tick_gaps():
 
 
 def test_genuinely_quiet_candidate_evicts_after_grace_window():
-    """A key that goes silent PAST the grace window must still bleed and evict
-    (the GC the decay exists for) — the grace only protects recently-observed
-    candidates, not abandoned ones."""
+    """A key that goes silent PAST the grace window must still bleed and evict (the GC the decay exists for) — the
+    grace only protects recently-observed candidates, not abandoned ones.
+    """
     g = CausalGenerator("test", window_size=10, min_n=5,
                         magnitude_threshold=0.05,
                         staleness_decay_per_tick=0.5,  # fast bleed once stale
@@ -431,7 +407,7 @@ def test_registry_decay_stale_all_aggregates():
 
 @pytest.fixture
 def cgn_with_consumer():
-    """Real CGN instance with one registered consumer.  Uses tmp state dir."""
+    """Real CGN instance with one registered consumer. Uses tmp state dir."""
     # Lazy import — torch + numpy are heavy.
     from titan_hcl.logic.cgn import (
         ConceptGroundingNetwork,
@@ -455,8 +431,9 @@ def cgn_with_consumer():
 
 
 def test_integration_record_outcome_promotes_through_tracker(cgn_with_consumer):
-    """End-to-end: record_outcome → causal_generator.observe → maybe_promote
-    → tracker.hypothesize → tracker._stats["formed"] increments."""
+    """End-to-end: record_outcome → causal_generator.observe → maybe_promote → tracker.hypothesize →
+    tracker._stats["formed"] increments.
+    """
     from titan_hcl.logic.cgn import CGNTransition
     cgn = cgn_with_consumer
     tracker = cgn._haov_trackers["test_consumer"]
@@ -480,11 +457,11 @@ def test_integration_record_outcome_promotes_through_tracker(cgn_with_consumer):
 
 
 def test_record_experience_single_shot_feeds_observe_for(cgn_with_consumer):
-    """(b) DEFERRED-G1 wake: record_experience is a SINGLE-SHOT complete
-    transition (action+reward together, NO separate pending sent by the
-    caller). It must self-match via record_outcome → increment _consumer_freq
-    AND reach observe_for (the causal generator) — exactly the path the dormant
-    simultaneous-outcome consumers were locked out of by the two-phase split."""
+    """(b) wake: record_experience is a SINGLE-SHOT complete transition (action+reward together, NO separate pending
+    sent by the caller). It must self-match via record_outcome → increment _consumer_freq AND reach observe_for
+    (the causal generator) — exactly the path the dormant simultaneous-outcome consumers were locked out of by the
+    two-phase split.
+    """
     cgn = cgn_with_consumer
     tracker = cgn._haov_trackers["test_consumer"]
     formed_before = tracker.get_stats()["formed"]

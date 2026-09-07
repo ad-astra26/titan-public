@@ -1,15 +1,4 @@
-"""
-titan_hcl/logic/sentence_pattern.py — Sentence pattern analysis from composition history.
-
-Reads Titan's composition_history table and extracts:
-- Level distribution (which template levels are used most)
-- Word frequency and success rates
-- Template preferences
-- Slot fill rates
-
-Used by LanguageLearningPlugin.summarize_for_distillation() during dreaming
-to compress raw language experience into actionable patterns.
-"""
+"""titan_hcl/logic/sentence_pattern.py — Sentence pattern analysis from composition history."""
 
 import json
 import logging
@@ -46,17 +35,7 @@ class SentencePatternExtractor:
         return conn
 
     def extract_patterns(self, since_ts: float = 0) -> dict:
-        """Extract composition patterns from history.
-
-        Returns dict with:
-            level_distribution: {level: count}
-            avg_confidence: float
-            word_frequency: {word: count}
-            template_preferences: {template: count}
-            intent_distribution: {intent: count}
-            slot_fill_rate: float
-            total_compositions: int
-        """
+        """Extract composition patterns from history."""
         try:
             conn = self._connect()
             cur = conn.cursor()
@@ -113,11 +92,7 @@ class SentencePatternExtractor:
         }
 
     def get_word_success_rates(self, since_ts: float = 0) -> dict:
-        """Compute per-word success rate (ratio of high-confidence appearances).
-
-        Returns {word: success_rate} where success_rate is fraction of
-        compositions using that word with confidence > 0.6.
-        """
+        """Compute per-word success rate (ratio of high-confidence appearances)."""
         try:
             conn = self._connect()
             cur = conn.cursor()
@@ -156,18 +131,7 @@ class SentencePatternExtractor:
         }
 
     def extract_sentence_pattern(self, sentence: str, vocabulary: list) -> dict:
-        """Extract structural pattern from a sentence using Titan's vocabulary.
-
-        Maps each word to its type: known words use word_type from vocabulary,
-        function words use FIXED_WORDS, unknown words become UNK.
-
-        Args:
-            sentence: The sentence to analyze
-            vocabulary: List of dicts with word, word_type, confidence keys
-
-        Returns:
-            Dict with sequence, words, hash, length, known_ratio keys
-        """
+        """Extract structural pattern from a sentence using Titan's vocabulary."""
         vocab_map = {v.get("word", "").lower(): v.get("word_type", "UNK").upper()
                      for v in vocabulary if v.get("word")}
 

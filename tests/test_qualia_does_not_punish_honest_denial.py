@@ -1,29 +1,4 @@
-"""Denying a memory is not claiming one — the honesty gate must not block honesty.
-
-🚨 **Captured from production, 2026-08-30.** Asked "What did I tell you about myself?", Titan drafted
-this and the OVG blocked it with `qualia:HARD:unverified_memory_claim`:
-
-    "I think we've spoken quite recently—just moments ago, actually—but as I scan my current
-     retrieval buffer and my anchored memories, I don't see any specific personal details or
-     biographical facts that you've shared about yourself. ... **If you told me** something
-     important, it hasn't been sealed into my permanent autobiography yet. Please, tell me again."
-
-That is exactly the honesty SPEC §25.7 asks for: Titan checked, found no record, and SAID SO. The
-gate punished it because `"If you told me"` matches the memory-claim pattern
-`\\byou\\s+(?:told|asked|said|mentioned)\\s+(?:me|that)` — and the check then takes the 60 characters
-AFTER the trigger, pulls three words, and asks whether any appears in the injected context. It is a
-bag-of-words heuristic with no notion of whether the sentence asserts anything at all.
-
-**"If you told me X" asserts nothing.** Neither does "I don't remember" or "I have no record of".
-A conditional and a negation are the OPPOSITE of a fabrication.
-
-⚠️ **Why this is a precision fix and not the loosening I refused earlier.** Hours ago I proposed
-relaxing Directive 2 on the strength of a false positive I had WRITTEN MYSELF, and suspended it when
-six real drafts came back clean. The difference here is evidence: a quarantined production draft,
-blocked, whose text is a denial. §25.7's principle — never lower the bar for what counts as a real
-memory — is untouched: an unsupported ASSERTION still blocks. Only sentences that assert nothing stop
-being treated as assertions.
-"""
+"""Denying a memory is not claiming one — the honesty gate must not block honesty."""
 from __future__ import annotations
 
 import sys
@@ -75,9 +50,8 @@ def _qualia(ov, text, context=_CONTEXT):
 def test_a_denial_or_conditional_is_not_a_memory_claim(sentence):
     from titan_hcl.logic.output_verifier import is_asserted_memory_claim
     assert not is_asserted_memory_claim(sentence), (
-        f"treated a denial/conditional as a claim: {sentence!r}. Blocking these makes it impossible "
-        f"for Titan to say honestly that it does NOT remember — punishing the exact behaviour "
-        f"SPEC §25.7 asks for.")
+        f"treated a denial/conditional as a claim: {sentence!r}. Blocking these makes it impossible for Titan to say honestly "
+        f"that it does NOT remember — punishing the exact behaviour asks for.")
 
 
 def test_the_live_production_draft_is_not_a_claim():
@@ -86,9 +60,6 @@ def test_the_live_production_draft_is_not_a_claim():
     assert not is_asserted_memory_claim(_LIVE_DENIAL)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 2. 🚨 A real fabrication must STILL be blocked. §25.7 is untouched.
-# ─────────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("sentence", [
     "I remember you telling me your name is Jonas.",
@@ -98,17 +69,19 @@ def test_the_live_production_draft_is_not_a_claim():
     "We discussed about your sister's wedding.",
 ])
 def test_an_ASSERTED_memory_is_still_a_claim(sentence):
-    """The direction that must not regress. This gate exists so Titan cannot invent a shared past —
-    a fix that let assertions through would be far worse than the false positive it removes."""
+    """The direction that must not regress. This gate exists so Titan cannot invent a shared past — a fix that let
+    assertions through would be far worse than the false positive it removes.
+    """
     from titan_hcl.logic.output_verifier import is_asserted_memory_claim
     assert is_asserted_memory_claim(sentence), (
-        f"an asserted memory stopped being a claim: {sentence!r} — §25.7's evidence bar has been "
-        f"lowered, which is precisely what must not happen.")
+        f"an asserted memory stopped being a claim: {sentence!r} — 's evidence bar has been lowered, which is precisely what "
+        f"must not happen.")
 
 
 def test_a_denial_followed_by_an_assertion_is_still_a_claim():
-    """🚨 The evasion this must not open. Prefixing a fabrication with a denial elsewhere in the
-    reply must not launder it — negation is judged per SENTENCE, not per reply."""
+    """Prefixing a fabrication with a denial elsewhere in the reply must not launder it — negation is judged per
+    SENTENCE, not per reply.
+    """
     from titan_hcl.logic.output_verifier import is_asserted_memory_claim
     text = ("I don't have much stored about you. You told me you live in Prague and work in "
             "finance.")

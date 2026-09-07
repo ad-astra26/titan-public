@@ -1,13 +1,6 @@
-"""
-Guard test for the Phase C strict_map_key root-fix (2026-05-22):
-assessment_state.bin must be JSON/msgpack-portable (string map keys). The
-producer (SelfAssessment._compute_enrichment) emits trinity dim-index
-enrichment keyed by INT; the AssessmentStatePublisher must stringify those at
-the SHM-serialization boundary so the slot is readable (msgpack strict_map_key
-+ the api JSON layer) — else a non-neutral score silently kills the slot
-fleet-wide.
-
-Run: python -m pytest tests/test_assessment_state_json_clean.py -v -p no:anchorpy
+"""The producer (SelfAssessment._compute_enrichment) emits trinity dim-index enrichment keyed by INT; the
+AssessmentStatePublisher must stringify those at the SHM-serialization boundary so the slot is readable
+(msgpack strict_map_key + the api JSON layer) — else a non-neutral score silently kills the slot fleet-wide.
 """
 from __future__ import annotations
 
@@ -27,8 +20,9 @@ from titan_hcl.logic.assessment_state_publisher import (  # noqa: E402
 
 
 class _FakeAssessment:
-    """get_stats() with an INT-keyed enrichment (the real producer shape:
-    `_compute_enrichment` → {layer: {dim_index: delta}})."""
+    """get_stats() with an INT-keyed enrichment (the real producer shape: `_compute_enrichment` → {layer: {dim_index:
+    delta}}).
+    """
 
     def get_stats(self):
         return {

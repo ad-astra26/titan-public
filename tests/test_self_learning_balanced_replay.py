@@ -1,10 +1,4 @@
-"""Balanced experience-replay for the idle EXPLORE tick (deadlock fix, step 1).
-
-`recent_reward_tuples` is strict time-order, so on the live tool-heavy stream a
-replay batch is ~all `tool` → it just re-reinforces the always-tool collapse.
-`balanced_reward_tuples` draws round-robin PER ACTION so the minority
-direct/research/IDK samples train at parity. Pinned here against a tool-heavy
-store where the minority actions are buried beneath the recent window."""
+"""Balanced experience-replay for the idle EXPLORE tick (deadlock fix, step 1)."""
 import numpy as np
 
 from titan_hcl.modules.self_learning_worker import _SelfLearningStore
@@ -59,8 +53,9 @@ def test_balanced_replay_empty_store_is_safe(tmp_path):
 
 
 def test_clear_reward_tuples_wipes_collapsed_history(tmp_path):
-    """Therapeutic cold-start cleaning (§24.7): clear_reward_tuples wipes the
-    replay history so a cold-start is a clean baseline (no collapsed-era replay)."""
+    """Therapeutic cold-start cleaning: clear_reward_tuples wipes the replay history so a cold-start is a clean
+    baseline (no collapsed-era replay).
+    """
     store = _SelfLearningStore(path=str(tmp_path / "clear.duckdb"))
     try:
         for _ in range(30):
@@ -89,8 +84,9 @@ def test_distinct_recent_contexts_spans_goal_classes(tmp_path):
 
 
 def test_structural_explore_moves_policy_and_logs(tmp_path):
-    """The step-2 plumbing end-to-end: _structural_explore pulls recalled
-    contexts, Boltzmann-explores, scores structurally, learns, persists, logs."""
+    """The step-2 plumbing end-to-end: _structural_explore pulls recalled contexts, Boltzmann-explores, scores
+    structurally, learns, persists, logs.
+    """
     import numpy as np
     from titan_hcl.modules.self_learning_worker import _DEFAULTS, _structural_explore
     from titan_hcl.synthesis.outer_meta_policy import (

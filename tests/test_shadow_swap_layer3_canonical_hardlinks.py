@@ -1,11 +1,4 @@
-"""Tests for Layer 3 — break_canonical_db_hardlinks.
-
-2026-04-27 PM (T2-shadow-swap-fix session): before each shadow swap, we
-break leftover SQLite/DuckDB hardlinks between data/ and any prior
-data.OLD.<ts>/. Without this, multiple swaps grow link_count chains
-across data/ ↔ data.OLD.* — concrete state on T1 today: 28k+ files
-have link_count=2.
-"""
+"""Tests for Layer 3 — break_canonical_db_hardlinks."""
 from __future__ import annotations
 
 import os
@@ -89,11 +82,7 @@ class TestBreakCanonicalDBHardlinks(unittest.TestCase):
         self.assertEqual(second, 0)
 
     def test_breaks_all_top_level_files_defense_in_depth(self):
-        """Defense-in-depth (2026-04-28 PM late, post BUG-T1-INNER-MEMORY-
-        CORRUPTION): break_canonical_db_hardlinks now walks ALL top-level
-        files and breaks any with nlink>1 — not just *.db / *.duckdb.
-        Pattern-match was leaky (missed *.db-wal, *.db-shm) and corrupted
-        T1's inner_memory.db. Symmetric to _break_db_hardlinks(dst)."""
+        """Symmetric to _break_db_hardlinks(dst)."""
         # Hardlinked JSON (formerly skipped, now broken)
         (self.canonical / "config.json").write_bytes(b"{}")
         os.link(self.canonical / "config.json", self.old / "config.json")
@@ -114,8 +103,7 @@ class TestBreakCanonicalDBHardlinks(unittest.TestCase):
             (self.old / "inner_memory.db").stat().st_ino)
 
     def test_handles_timechain_index_subdir(self):
-        """timechain/index.db (subdir) is the actual incident file —
-        must be explicitly handled."""
+        """"""
         tc = self.canonical / "timechain"
         tc.mkdir()
         old_tc = self.old / "timechain"

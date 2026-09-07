@@ -1,40 +1,4 @@
-"""
-Concept Grounding Network (CGN) — Higher Cognitive Kernel for Titan.
-
-Layer 3 in the cognitive stack: sits between sensory grounding (MSL, 132D state)
-and abstract reasoning. Implements a single concept grounding algorithm shared
-across all higher cognitive consumers (language, reasoning, creative, social).
-
-Design: Shared V(s) value net (what states are good for concept learning) +
-per-consumer policy nets (what to DO about a concept in each domain) +
-per-consumer Q(s,a) nets. Dream-consolidated from a shared replay buffer.
-
-Learner (two selectable paths, `cgn_iql_enabled` DNA flag):
-  • legacy (flag off, default): advantage-REINFORCE policy + MC value net.
-  • canonical IQL (flag on, RFP_cgn_canonical_iql_upgrade): expectile-V
-    regression + Bellman-Q backup with V(s') (never max_a Q) + advantage-
-    weighted policy extraction (AWR). Multi-step over the per-concept,
-    per-consumer grounding trajectory (s' = the concept's next grounding).
-    Trains on the periodic offline batch consolidation (every N transitions)
-    + the dream pass; the per-outcome online micro-step is frozen (s' unknown
-    at record time). All updates read only the buffer (offline-stable).
-
-ADDITIVE: If CGN fails, consumers fall back to their legacy paths.
-CGN enhances and optimizes — never blocks.
-
-First consumer: language (word grounding, associations, tensor seeding).
-Future consumers: abstract_reasoning, creative, social.
-
-D-SPEC-78 (SPEC v1.20.0): pure data classes EXTRACTED to `cgn_types.py`
-to break the implicit torch dependency for non-torch callers (arc/session.py
-grounding, haov_causal_generator type hints). New callers needing just the
-data structures should import from `cgn_types` directly; importing from
-`cgn` here pulls torch (libtorch + libtriton, ~100MB mmap cost). Only
-`cgn_worker` + `sage` should hit this module.
-
-See: titan-docs/rFP_concept_grounding_network.md
-     titan-docs/rFP_chat_streaming_safety_first_ovg_async.md §9.1 Chunk α
-"""
+"""Concept Grounding Network (CGN) — Higher Cognitive Kernel for Titan."""
 
 import json
 import logging
@@ -51,7 +15,7 @@ import torch.nn as nn
 from titan_hcl.utils.silent_swallow import swallow_warn
 from titan_hcl.logic.haov_causal_generator import CausalGeneratorRegistry
 
-# D-SPEC-78: re-export pure data classes from cgn_types for back-compat.
+# re-export pure data classes from cgn_types for back-compat.
 # Direct callers should import from cgn_types to avoid torch load.
 from titan_hcl.logic.cgn_types import (  # noqa: F401  (re-export)
     ConceptFeatures,
@@ -91,14 +55,7 @@ class SharedValueNet(nn.Module):
 
 
 class ConsumerActionNet(nn.Module):
-    """π(a|s) — per-consumer policy. Selects grounding action + continuous params.
-
-    NOTE: this is the POLICY net (emits action logits), NOT a Q-value net. The
-    learned action-value function Q(s,a) lives in ConsumerQNet below (added by
-    RFP_cgn_canonical_iql_upgrade for canonical IQL). The old "Q(s,a)" docstring
-    here was inaccurate — under legacy REINFORCE the only value net was V(s) and
-    the advantage used raw reward as the Q proxy.
-    """
+    """π(a|s) — per-consumer policy. Selects grounding action + continuous params."""
 
     def __init__(self, input_dim: int = 30, action_dims: int = 8):
         super().__init__()
@@ -122,14 +79,7 @@ class ConsumerActionNet(nn.Module):
 
 
 class ConsumerQNet(nn.Module):
-    """Q(s,a) — per-consumer action-value net (canonical IQL).
-
-    Outputs one Q-value per discrete grounding action (action_dims). Trained by
-    Bellman backup toward r + γ·V(s') (RFP_cgn_canonical_iql_upgrade §1.2); a
-    Polyak-averaged target copy supplies the V-expectile regression target.
-    Only used/trained when cgn_iql_enabled — additive, the legacy path never
-    references it. Mirrors ConsumerActionNet's backbone width (30→24→12).
-    """
+    """Q(s,a) — per-consumer action-value net (canonical IQL)."""
 
     def __init__(self, input_dim: int = 30, action_dims: int = 8):
         super().__init__()
@@ -147,14 +97,9 @@ class ConsumerQNet(nn.Module):
 
 
 def _grow_linear_out(layer: "nn.Linear", new_out: int) -> "nn.Linear":
-    """Return a NEW nn.Linear with the same in_features but `new_out` (≥ old)
-    output features — the existing rows COPIED, the appended rows ZERO-init.
-
-    RFP_affective_grounding_loop §7.D (D.4) primitive: grows a discrete-action
-    output head by one (emot 8→9 for MAKER_PRESENCE) while preserving every
-    learned weight for the existing actions; the appended action starts neutral
-    (zero logit / zero Q) and learns from its own evidence (the same additive
-    zero-init-append the affective FEATURE_DIM migration used)."""
+    """Return a NEW nn.Linear with the same in_features but `new_out` (≥ old) output features — the existing rows
+    COPIED, the appended rows ZERO-init.
+    """
     old_out, in_f = int(layer.weight.shape[0]), int(layer.weight.shape[1])
     new_layer = nn.Linear(in_f, int(new_out))
     with torch.no_grad():
@@ -168,32 +113,11 @@ def _grow_linear_out(layer: "nn.Linear", new_out: int) -> "nn.Linear":
 # ── Transition Buffer ─────────────────────────��─────────────────────────────
 
 
-#: What counts as a REWARDED transition for impasse purposes — the bar a consumer must
-#: clear to be considered "making progress". Named because it is a load-bearing fact shared
-#: by two sites that MUST agree: `detect_impasse` (does the impasse fire?) and
-#: `verify_impasse_resolution` (has it cleared?). It is also implicitly assumed by every
-#: consumer that emits CGN rewards — 2026-09-06 two of language's five emitters were capped
-#: at exactly this value against a STRICT `>`, so their best possible outcome was
-#: indistinguishable from total failure and the consumer could never exit "stuck".
-#: ⚠️ NOT the same fact as the `> 0.05` in `_cross_consumer_insight` (cgn.py:~1053), which
-#: asks "is this outcome notable enough to share with peers". Same number, different
-#: question — deliberately left as its own literal rather than unified by coincidence.
 PROGRESS_REWARD_THRESHOLD: float = 0.05
 
 
 class TransitionBuffer:
-    """Shared buffer with per-consumer sub-views. FAIR per-consumer eviction.
-
-    §7.D-A2 (formation-layer): the old global-FIFO eviction let a high-rate
-    consumer (meta ~8242 lifetime) crowd low-rate ones (emotional/language/
-    self_model) out of the shared buffer, so `get_consumer_transitions` returned
-    < 10 for them and `detect_impasse` (≥10) + the causal generator never fired —
-    dormancy that no amount of correct per-consumer wiring could fix. Eviction now
-    drops the OLDEST transition of the MOST-REPRESENTED consumer, so every
-    consumer retains roughly `max_size / n_active_consumers` recent transitions —
-    well above the formation thresholds — regardless of others' volume. Parameter-
-    free (emergence over a hand-tuned per-consumer cap).
-    """
+    """Shared buffer with per-consumer sub-views. FAIR per-consumer eviction."""
 
     def __init__(self, max_size: int = 2000):
         self.max_size = max_size
@@ -202,10 +126,6 @@ class TransitionBuffer:
     def add(self, transition: CGNTransition) -> None:
         self._buffer.append(transition)
         if len(self._buffer) > self.max_size:
-            # Fair eviction: remove the oldest transition belonging to whichever
-            # consumer currently has the most in the buffer (never a low-rate
-            # consumer while a higher-rate one has any). Preserves chronological
-            # order for the survivors.
             counts: Dict[str, int] = {}
             for t in self._buffer:
                 counts[t.consumer] = counts.get(t.consumer, 0) + 1
@@ -240,16 +160,8 @@ class TransitionBuffer:
 # ── Core CGN Class ──────────────────────────────────────────────────────────
 
 
-# PERSISTENCE_BY_DESIGN: ConceptGroundingNetwork._value_net / _action_nets /
-# _consumer_freq / _concept_journeys / _surprise_buffer / _haov_trackers
-# persist via _save_state → cgn_state.pt (torch.load/save) and are restored
-# via _load_state_dict / dict mutation patterns the AST scanner can't
-# statically trace as direct self-assignments.
 class ConceptGroundingNetwork:
-    """Higher Cognitive Kernel — single concept grounding algorithm for all consumers.
-
-    ADDITIVE design: if this fails, consumers fall back to legacy paths.
-    """
+    """Higher Cognitive Kernel — single concept grounding algorithm for all consumers."""
 
     # Action parameter ranges (mapped from sigmoid [0,1])
     CONF_DELTA_RANGE = (-0.05, 0.10)
@@ -270,12 +182,6 @@ class ConceptGroundingNetwork:
         self._gamma = gamma
         self._haov_config = haov_config or {}
 
-        # ── Canonical IQL learner (RFP_cgn_canonical_iql_upgrade) ──────────
-        # ADDITIVE + reversible (INV-CGN-IQL-3): when disabled the legacy
-        # advantage-REINFORCE path (_train_value_net / _train_consumer_policy)
-        # runs unchanged. When enabled the dream consolidation routes through
-        # _train_iql (expectile-V + Bellman-Q-with-V + AWR-policy), multi-step
-        # over the per-concept/per-consumer grounding trajectory.
         _iql = iql_config or {}
         self._iql_enabled = bool(_iql.get("enabled", False))
         self._iql_tau = float(_iql.get("tau", 0.7))      # expectile asymmetry
@@ -289,7 +195,7 @@ class ConceptGroundingNetwork:
         self._q_optimizers: Dict[str, torch.optim.Adam] = {}
         self._policy_lr = policy_lr
         self._online_iql_count = 0  # throttled-telemetry counter (awake IQL batches)
-        # H.4 Phase 1 (v1) — causal hypothesis generator config.
+        # (v1) — causal hypothesis generator config.
         # Default: enabled=False (flag-default-false per design lock).
         self._causal_cfg = causal_generator_config or {}
 
@@ -317,15 +223,6 @@ class ConceptGroundingNetwork:
         self._online_lr = 0.001  # 10x smaller than dream consolidation
         self._consumer_freq: Dict[str, int] = {}  # record_outcome call count per consumer
 
-        # BUG-CGN-SILENT-UNREGISTERED-CONSUMER Phase 0 observability (2026-04-21).
-        # record_outcome() silently no-ops when called with a consumer that
-        # was never CGN_REGISTER'd — the for-loop scans transitions, finds no
-        # match, exits without logging. On T2/T3 this hides language_worker's
-        # 7+2 ad-hoc "language"/"social" sites that ship transitions for
-        # consumers nobody registered. Likely root of T2/T3 meta-reasoning
-        # stuck-in-shadow (w_grounded=0.057 vs T1=0.535).
-        # Phase 0 = visibility ONLY (no behavior change). Counters drive
-        # arch_map cgn diagnostics + a /v4/cgn/silent-drops endpoint.
         self._unregistered_outcome_attempts: Dict[str, int] = {}
         self._unmatched_outcome_attempts: Dict[str, int] = {}
         self._silent_drop_last_log_ts: Dict[str, float] = {}
@@ -333,12 +230,6 @@ class ConceptGroundingNetwork:
 
         # Concept lifecycle: track concept journey across consumers
         self._concept_journeys: Dict[str, dict] = {}  # concept_id → {first_consumer, consumers_seen, ...}
-        # Phase B (RFP_cgn_enhancements §9.2) — multi-consumer maturity → CGN_CONCEPT_GROUNDED.
-        # The central cgn (cgn_worker) sees every consumer's outcomes via record_outcome,
-        # so it grows a per-concept consumer-set there; when a concept crosses ≥2 distinct
-        # consumers it has "matured" cross-consumer → queued here for cgn_worker to emit
-        # CGN_CONCEPT_GROUNDED (the Level-B trigger). _matured_emitted dedups (once per
-        # concept, persisted) so a restart doesn't re-fire.
         self._pending_matured: list = []          # concept_ids that just crossed ≥2 consumers
         self._matured_emitted: set = set()         # concepts already emitted (persisted)
         self._concept_grounded_maturity_min = 2    # ≥N distinct consumers = cross-consumer mature
@@ -349,12 +240,6 @@ class ConceptGroundingNetwork:
         # Generalized HAOV: per-consumer hypothesis trackers
         self._haov_trackers: Dict[str, GeneralizedHAOVTracker] = {}
 
-        # H.4 Phase 1 (v1) — causal hypothesis generator.
-        # Per-consumer pattern miner that proposes causal hypotheses
-        # ("if I do X, Y follows") and feeds them to _haov_trackers
-        # via tracker.hypothesize().  Flag-default-false; record_outcome
-        # checks self._causal_enabled() before routing transitions.
-        # Design lock: titan-docs/rFP_cgn_consolidated.md §2.9.
         self._causal_generators: CausalGeneratorRegistry = CausalGeneratorRegistry(
             defaults=self._causal_cfg.get("defaults", {}),
             per_consumer=self._causal_cfg.get("per_consumer", {}),
@@ -378,10 +263,6 @@ class ConceptGroundingNetwork:
     def register_consumer(self, config: CGNConsumerConfig) -> str:
         """Register a cognitive consumer. Returns consumer handle (name)."""
         if config.name in self._consumers:
-            # RFP §7.D (D.4) — if re-registered with a LARGER action space (emot
-            # 8→9 when MAKER_PRESENCE is appended), grow the action-head + Q-nets
-            # by zero-init append (preserving learned weights). No-op for every
-            # unchanged consumer (the common case → byte-identical behaviour).
             if int(config.action_dims) > int(self._consumers[config.name].action_dims):
                 self._grow_consumer_action_dims(config)
             else:
@@ -400,7 +281,7 @@ class ConceptGroundingNetwork:
 
         # Canonical-IQL Q(s,a) + Polyak target (built unconditionally so the
         # cgn_iql_enabled flag can flip at runtime without re-registration;
-        # only _train_iql ever reads/updates them — additive, INV-CGN-IQL-3).
+        # only _train_iql ever reads/updates them — additive).
         q_net = ConsumerQNet(
             input_dim=config.feature_dims,
             action_dims=config.action_dims)
@@ -426,13 +307,11 @@ class ConceptGroundingNetwork:
         return config.name
 
     def _grow_consumer_action_dims(self, config: CGNConsumerConfig) -> None:
-        """RFP_affective_grounding_loop §7.D (D.4) — grow an ALREADY-registered
-        consumer's discrete action space (emot 8→9 for the appended
-        MAKER_PRESENCE primitive) by ZERO-INIT-APPENDING the new rows to the
-        action-head + Q/target output layers, preserving the learned weights of
-        the existing actions. Optimizers are rebuilt (their param refs go stale
-        on the layer swap). Idempotent + no-op when new ≤ old, so a settled fleet
-        re-running registration never double-grows."""
+        """grow an ALREADY-registered consumer's discrete action space (emot 8→9 for the appended MAKER_PRESENCE
+        primitive) by ZERO-INIT-APPENDING the new rows to the action-head + Q/target output layers, preserving the
+        learned weights of the existing actions. Optimizers are rebuilt (their param refs go stale on the layer swap).
+        Idempotent + no-op when new ≤ old, so a settled fleet re-running registration never double-grows.
+        """
         name = config.name
         old_dims = int(self._consumers[name].action_dims)
         new_dims = int(config.action_dims)
@@ -461,19 +340,14 @@ class ConceptGroundingNetwork:
             for _p in self._q_targets[name].parameters():
                 _p.requires_grad_(False)
         self._consumers[name] = config   # adopt the new dims + action_names
-        logger.info("[CGN] Grew consumer '%s' action space %d→%d (zero-init "
-                    "append, learned weights preserved) — RFP §7.D D.4",
+        logger.info("[CGN] Grew consumer '%s' action space %d→%d (zero-init append, learned weights preserved) — plan",
                     name, old_dims, new_dims)
 
     # ── Core: ground() ───────────────────────���──────────────────────────
 
     def ground(self, consumer: str, concept: ConceptFeatures,
                sensory_ctx: SensoryContext) -> GroundingAction:
-        """Core method: decide how to adjust a concept's grounding.
-
-        Returns GroundingAction with confidence_delta, tensor_plasticity,
-        association_deltas, and context_weight.
-        """
+        """Core method: decide how to adjust a concept's grounding."""
         if consumer not in self._consumers:
             return GroundingAction()  # Safe fallback
 
@@ -575,18 +449,7 @@ class ConceptGroundingNetwork:
 
     def record_outcome(self, consumer: str, concept_id: str,
                        reward: float, outcome_context: dict = None) -> None:
-        """Record delayed reward for a previous grounding decision.
-
-        Includes Sigma-style online V(s) micro-update: one gradient step
-        per outcome, with frequency-scaled learning rate to prevent
-        dominant consumers from overwhelming the shared value net.
-        """
-        # Phase 0 observability for BUG-CGN-SILENT-UNREGISTERED-CONSUMER.
-        # Distinguish two failure modes that previously both fell through silently:
-        #   (a) consumer was never registered at all → count + log throttled
-        #   (b) consumer registered but no matching transition for this concept
-        #       (already-rewarded or evicted from buffer) → count separately
-        # No behavior change — telemetry only.
+        """Record delayed reward for a previous grounding decision."""
         if consumer not in self._consumers:
             self._unregistered_outcome_attempts[consumer] = (
                 self._unregistered_outcome_attempts.get(consumer, 0) + 1)
@@ -594,10 +457,8 @@ class ConceptGroundingNetwork:
             _last = self._silent_drop_last_log_ts.get(consumer, 0.0)
             if _now - _last >= self._silent_drop_log_interval_sec:
                 logger.warning(
-                    "[CGN] record_outcome called with UNREGISTERED consumer=%r "
-                    "(concept=%s, reward=%.3f) — total unregistered attempts=%d. "
-                    "Likely BUG-CGN-SILENT-UNREGISTERED-CONSUMER. Sender must "
-                    "send CGN_REGISTER before CGN_TRANSITION/record_outcome.",
+                    "[CGN] record_outcome called with UNREGISTERED consumer=%r (concept=%s, reward=%.3f) — total unregistered "
+                    "attempts=%d. Likely. Sender must send CGN_REGISTER before CGN_TRANSITION/record_outcome.",
                     consumer, concept_id, reward,
                     self._unregistered_outcome_attempts[consumer])
                 self._silent_drop_last_log_ts[consumer] = _now
@@ -610,11 +471,6 @@ class ConceptGroundingNetwork:
                 t.metadata.update(outcome_context or {})
                 self._total_rewards += reward
 
-                # Phase B (§9.2) — grow the CENTRAL cross-consumer journey here
-                # (ground() runs on consumers' local clients; the central cgn only
-                # sees outcomes, so this is where it learns which consumers touched
-                # a concept). When the set crosses the maturity floor, queue a
-                # CGN_CONCEPT_GROUNDED emission (once per concept; cgn_worker drains).
                 _j = self._concept_journeys.get(concept_id)
                 if _j is None:
                     _j = {"first_consumer": consumer, "first_ts": time.time(),
@@ -624,12 +480,6 @@ class ConceptGroundingNetwork:
                 if not isinstance(_seen, set):
                     _seen = set(_seen); _j["consumers_seen"] = _seen
                 _seen.add(consumer)
-                # CGN-felt RFP §1.2 MATERIALIZE — accumulate the per-concept felt
-                # centroid from the lived felt this outcome was grounded under. This
-                # is the ONLY felt that reaches the central (emitting) instance —
-                # record_outcome, never ground() (§1.4). EMA: bounded, recency-weighted.
-                # Currently fed by felt_teaching (it ships outcome_context.felt_state);
-                # forward-compatible as more consumers do. value_net/action-net untouched.
                 _felt = (outcome_context or {}).get("felt_state")
                 _norm = normalize_neuromods(_felt) if isinstance(_felt, dict) else {}
                 if _norm:
@@ -644,13 +494,6 @@ class ConceptGroundingNetwork:
                         "first_consumer": _j.get("first_consumer", consumer),
                     })
 
-                # Sigma: one V(s) micro-update (continuous gradient learning).
-                # The consumer_freq bookkeeping always runs (legacy path +
-                # telemetry need it). The per-outcome online gradient step is
-                # frozen when cgn_iql_enabled: s' isn't known yet at record time
-                # (the next grounding hasn't happened). IQL instead trains on the
-                # periodic offline batch consolidation (consolidate(), which
-                # derives s' from the buffer) — INV-CGN-IQL-4 offline-stability.
                 try:
                     self._consumer_freq[consumer] = self._consumer_freq.get(consumer, 0) + 1
                     if not self._iql_enabled:
@@ -677,15 +520,6 @@ class ConceptGroundingNetwork:
                 except Exception:
                     pass  # Non-critical — don't break reward recording
 
-                # H.4 Phase 1 (v1) — causal hypothesis generator hook.
-                # Feed the now-complete transition (action + reward) to the
-                # consumer's pattern miner.  On promotion (≥ min_n same
-                # action+effect inside window), miner returns an observation
-                # dict; we feed it straight to the existing HAOV tracker via
-                # tracker.hypothesize() — same data shape as impasse path.
-                # Flag-default-false: hook is a no-op when enabled=False.
-                # Anti-pattern path is selected by reward sign inside the
-                # registry's observe_for() — single call site for both.
                 if self._causal_enabled():
                     try:
                         promoted = self._causal_generators.observe_for(
@@ -693,17 +527,6 @@ class ConceptGroundingNetwork:
                         if promoted is not None and consumer in self._haov_trackers:
                             _ac = {"action": int(t.action),
                                    "source": "causal_pattern"}
-                            # Knowledge HAOV verifier (knowledge_worker
-                            # CGN_HAOV_VERIFY_REQ) needs the concept topic to
-                            # query knowledge_concepts. For the knowledge
-                            # consumer the CGN concept_id IS the topic
-                            # (knowledge_worker records concept_id=topic[:50]).
-                            # Populating action_context.topic closes
-                            # BUG-CGN-KNOWLEDGE-HAOV-NO-TOPIC-FIELD-20260517 —
-                            # action_context is the consumer-specific free-form
-                            # dict (per ARCHITECTURE_cgn_family.md), so this is
-                            # correct use of the existing field, NOT a
-                            # GeneralizedHypothesis schema change.
                             if consumer == "knowledge":
                                 _ac["topic"] = str(t.concept_id)
                             self._haov_trackers[consumer].hypothesize(
@@ -726,18 +549,7 @@ class ConceptGroundingNetwork:
                           action: int = 0, state=None, action_params=None,
                           outcome_context: dict = None,
                           metadata: dict = None) -> None:
-        """Record a single-shot COMPLETE transition (action + reward together).
-
-        For simultaneous-outcome consumers whose encounter and outcome coincide
-        (emotional / meta / self_model / reasoning_strategy / knowledge) — they
-        have no real action→outcome delay, so the two-phase pending→outcome split
-        record_outcome() expects locked them out of the causal observe_for() feed
-        (only language/social, with genuine delayed grounding, completed it). This
-        buffers the action as a pending (reward 0.0) transition and immediately
-        self-matches it via record_outcome(), so it runs the IDENTICAL Sigma
-        micro-update + concept-journey growth + causal observe_for() path. The
-        (b) central wake for the dormant consumers (SPEC §6.5 / DEFERRED G1).
-        """
+        """Record a single-shot COMPLETE transition (action + reward together)."""
         if consumer not in self._consumers:
             # Mirror record_outcome's unregistered-consumer accounting (it would
             # no-op the match anyway) so silent-drop telemetry stays honest.
@@ -755,11 +567,6 @@ class ConceptGroundingNetwork:
                 dtype=np.float32),
             reward=0.0,  # pending — record_outcome sets the real reward on match
             timestamp=time.time(),
-            # BUG-CGN-CAUSAL-EFFECT-METADATA-DROPPED fix: carry the emit's effect
-            # metadata onto the pending transition so the causal generator's
-            # per-consumer effect extractor (haov_causal_generator.py:48-107) sees
-            # the real domain-effect delta instead of falling back to reward-bucket.
-            # record_outcome (:597) further merges outcome_context onto this same dict.
             metadata=dict(metadata) if metadata else {},
         )
         self._buffer.add(pending)
@@ -769,15 +576,7 @@ class ConceptGroundingNetwork:
                              reward=reward, outcome_context=outcome_context)
 
     def get_silent_drop_telemetry(self) -> dict:
-        """Phase 0 observability accessor for BUG-CGN-SILENT-UNREGISTERED-CONSUMER.
-
-        Returns dict with cumulative counts per consumer:
-          - unregistered: record_outcome called for a consumer that never
-            sent CGN_REGISTER. Bug signal — these writes never landed.
-          - unmatched: registered consumer + record_outcome but no matching
-            pending transition. Usually benign (already rewarded / evicted).
-          - registered: list of currently registered consumer names (for diff).
-        """
+        """observability accessor for."""
         return {
             "unregistered": dict(self._unregistered_outcome_attempts),
             "unmatched": dict(self._unmatched_outcome_attempts),
@@ -785,24 +584,14 @@ class ConceptGroundingNetwork:
             "consumer_freq": dict(self._consumer_freq),
         }
 
-    # ── H.4 Phase 1 (v1) — causal generator helpers ──────────────────────
+    # ── (v1) — causal generator helpers ──────────────────────
 
     def _causal_enabled(self) -> bool:
-        """Flag-default-false gate for the causal hypothesis generator.
-
-        Read from self._causal_cfg['enabled'] each call so config flips at
-        runtime are honored without a kernel restart.
-        """
+        """Flag-default-false gate for the causal hypothesis generator."""
         return bool(self._causal_cfg.get("enabled", False))
 
     def decay_stale_haov(self) -> int:
-        """Apply per-tick staleness decay to causal-generator candidates.
-
-        Called from cgn_worker's main loop on a fixed cadence (slower than
-        the HAOV test pump).  Returns the number of candidates that decayed
-        below 1 and were evicted across all consumers.  No-op when the
-        causal generator is disabled.
-        """
+        """Apply per-tick staleness decay to causal-generator candidates."""
         if not self._causal_enabled():
             return 0
         try:
@@ -821,11 +610,7 @@ class ConceptGroundingNetwork:
     # ── Dream Consolidation ─────────────────────────────────────��───────
 
     def consolidate(self, dream_phase: bool = False) -> dict:
-        """Train policy nets from shared buffer.
-
-        Called during dream phase for full consolidation,
-        or periodically for lightweight online updates.
-        """
+        """Train policy nets from shared buffer."""
         if self._buffer.size() < 10:
             return {"trained": False, "reason": "insufficient_data",
                     "buffer_size": self._buffer.size()}
@@ -834,22 +619,10 @@ class ConceptGroundingNetwork:
 
         if not dream_phase:
             if self._iql_enabled:
-                # Periodic OFFLINE IQL batch — fires every
-                # online_consolidation_every transitions (cgn_worker), the
-                # reliable training cadence (legacy trains V here too; the
-                # dream_phase=True trigger is sparse). Offline-stable
-                # (INV-CGN-IQL-4): reads ONLY the buffer, derives s' from it,
-                # no live-LLM. The per-OUTCOME online micro-step in
-                # record_outcome stays frozen — THAT can't know s' yet; this
-                # periodic batch can. Light pass (steps=5, batch=16 in _train_iql).
                 iql_stats = self._train_iql(dream_phase=False)
                 stats["v_loss"] = round(iql_stats.get("v_loss", 0.0), 6)
                 stats["learner"] = "iql"
                 stats["consumers"] = iql_stats.get("consumers", {})
-                # Observability: log every Nth online IQL batch (throttled) so a
-                # soak can confirm IQL is actually training off the awake cadence
-                # (the awake path is otherwise silent). Trained-consumer losses
-                # only (skipped consumers omitted).
                 self._online_iql_count += 1
                 if self._online_iql_count % 10 == 1:
                     _trained = {k: v for k, v in iql_stats.get("consumers", {}).items()
@@ -870,7 +643,7 @@ class ConceptGroundingNetwork:
         # Full dream consolidation
         if self._iql_enabled:
             # Canonical IQL: expectile-V + Bellman-Q-with-V + AWR policy, over
-            # the per-concept/per-consumer trajectory (RFP §1.2). Replaces both
+            # the per-concept/per-consumer trajectory. Replaces both
             # the MC value net and the REINFORCE policy in one offline pass.
             iql_stats = self._train_iql(dream_phase=True)
             v_loss = iql_stats.get("v_loss", 0.0)
@@ -958,17 +731,9 @@ class ConceptGroundingNetwork:
 
     # ── Bootstrap ───────────────────────────────────────────────────────
 
-    # UNUSED_PUBLIC_API: cold-start seeding path designed in the original
-    # CGN rFP (2026-04-03). No live caller — CGN bootstraps from per-
-    # consumer replay buffer instead of synthetic seed. Preserved as
-    # public API for future migrations / rebuild scenarios.
     def bootstrap_concepts(self, consumer: str,
                            concepts: List[ConceptFeatures]) -> int:
-        """One-time initialization for concepts that predate CGN.
-
-        Seeds the buffer with synthetic transitions so the value net
-        has initial data to learn from.
-        """
+        """One-time initialization for concepts that predate CGN."""
         if consumer not in self._consumers:
             return 0
 
@@ -1015,12 +780,12 @@ class ConceptGroundingNetwork:
 
         return count
 
-    # ── Phase B: cross-consumer maturity (§9.2) ─────────────────────────
+    # ──: cross-consumer maturity ─────────────────────────
     def pop_matured_concepts(self) -> list:
-        """Return + clear concepts that just crossed the cross-consumer maturity
-        floor (≥N distinct consumers). Drained by cgn_worker, which publishes a
-        CGN_CONCEPT_GROUNDED bus event per concept (the Level-B trigger). Each
-        concept reports at most once (deduped via _matured_emitted)."""
+        """Return + clear concepts that just crossed the cross-consumer maturity floor (≥N distinct consumers). Drained
+        by cgn_worker, which publishes a CGN_CONCEPT_GROUNDED bus event per concept (the Level-B trigger). Each
+        concept reports at most once (deduped via _matured_emitted).
+        """
         if not self._pending_matured:
             return []
         out = self._pending_matured
@@ -1028,13 +793,7 @@ class ConceptGroundingNetwork:
         return out
 
     def concept_felt_centroid(self, concept_id: str) -> dict:
-        """CGN-felt RFP §1.2 — the per-concept felt centroid (read-only accessor).
-
-        Returns the running-EMA neuromod-felt this concept has been grounded under
-        (canonical key-space), or ``{}`` if none has accumulated yet (probationary /
-        no felt-bearing outcome seen). cgn_worker attaches this to CGN_CONCEPT_GROUNDED
-        at maturation (the G18 read-down exposure channel). Never mutates state.
-        """
+        """CGN-felt — the per-concept felt centroid (read-only accessor)."""
         j = self._concept_journeys.get(concept_id)
         if not j:
             return {}
@@ -1044,16 +803,7 @@ class ConceptGroundingNetwork:
     # ── Cross-Domain Insights ─────────────────────────��─────────────────
 
     def get_cross_insights(self, consumer: str) -> List[dict]:
-        """Retrieve insights from OTHER consumers.
-
-        Two kinds: (1) high-reward transition summaries, and (2) **verified HAOV
-        rules** — Phase C1 of `rFP_generalized_haov_cognitive_engine`, built
-        2026-05-29 per `rFP_haov_efficacy_closure` F1 (it had never been wired —
-        verified rules accumulated but never flowed anywhere, so HAOV's
-        verification loop was open). A `source="haov_verified"` insight lets a
-        consumer act on what OTHER consumers have confirmed (e.g. language's
-        confirmed concepts inform social engagement, per C2/C3).
-        """
+        """Retrieve insights from OTHER consumers."""
         insights = []
         for other_name, other_config in self._consumers.items():
             if other_name == consumer:
@@ -1086,13 +836,6 @@ class ConceptGroundingNetwork:
                         "rule": h.rule,
                         "confidence": round(h.confidence, 4),
                         "effect": h.predicted_effect,
-                        # §7.D-B (G7 apply): carry the concept A1 puts in
-                        # action_context (plateau/causal/concept-grounding rules)
-                        # so the cross-process C2/C3 apply can match on the actual
-                        # concept instead of parsing the rule name — and so
-                        # concept-bearing impasse rules (effect=resolve_*) are no
-                        # longer skipped as contentless. Empty for concept-less
-                        # impasse rules (stuck/declining) → matcher still skips.
                         "concept": str((h.action_context or {}).get("topic")
                                        or (h.action_context or {}).get("concept")
                                        or ""),
@@ -1118,19 +861,16 @@ class ConceptGroundingNetwork:
         """Return CGN statistics for monitoring/API."""
         if self._total_groundings > 0:
             avg_reward = self._total_rewards / self._total_groundings
-            # SPEC §23.8 — CGN rewards are nominally [-1, 1]; map to [0, 1].
+            # CGN rewards are nominally [1, 1]; map to [0, 1].
             avg_reward_norm = min(1.0, max(0.0, (avg_reward + 1.0) / 2.0))
         else:
-            # No groundings yet — SPEC no-data signal is 0.5.
+            # No groundings yet — no-data signal is 0.5.
             avg_reward = 0.0
             avg_reward_norm = 0.5
         return {
             "total_groundings": self._total_groundings,
             "total_rewards": round(self._total_rewards, 4),
             "avg_reward": round(avg_reward, 4),
-            # SPEC §23.8 / rFP_phase_c_130d_rust_l1_port §3.1 — normalized
-            # to [0,1] for outer_mind thinking[0] research_effectiveness +
-            # outer_spirit CHIT[5] + ANANDA[9]. 0.5 = no-data sentinel.
             "avg_reward_norm": round(avg_reward_norm, 4),
             "buffer_size": self._buffer.size(),
             "buffer_by_consumer": self._buffer.consumer_sizes(),
@@ -1140,23 +880,7 @@ class ConceptGroundingNetwork:
         }
 
     def get_vm_snapshot(self) -> dict:
-        """Lightweight CGN state snapshot for TitanVM's cgn.* observable
-        namespace (rFP_titan_vm_v2 Phase 2 §3.8).
-
-        Cheap fields — no neural forward pass. Per-consumer reward proxy
-        is a windowed average over the last 64 transitions in the shared
-        replay buffer (not a V-estimate forward pass, but a robust enough
-        signal for smooth-gated priors).
-
-        Returns dict with keys readable by VM programs as cgn.<key>:
-          - grounded_density : total_groundings / minute (global)
-          - active_haovs     : count of HAOV trackers across consumers
-          - consolidations   : cumulative dream-consolidation count
-          - consumers_registered : count of registered CGN consumers
-          - <consumer>_reward_ema : 64-window reward average per consumer
-            (e.g. reasoning_reward_ema). Missing consumer → resolves to 0.0
-            via context default.
-        """
+        """Lightweight CGN state snapshot for TitanVM's cgn.* observable namespace."""
         uptime_s = max(1.0, time.time() - self._boot_time)
         out: dict[str, float] = {
             "grounded_density": self._total_groundings / (uptime_s / 60.0),
@@ -1188,10 +912,7 @@ class ConceptGroundingNetwork:
     # ── Generalized HAOV API ────────────────────────────────────────────
 
     def register_verifier(self, consumer: str, verify_fn: callable) -> None:
-        """Register a domain-specific verification function for a consumer's HAOV.
-
-        verify_fn(obs_before: dict, obs_after: dict, action_ctx: dict) → (confirmed: bool, error: float)
-        """
+        """Register a domain-specific verification function for a consumer's HAOV."""
         if consumer in self._haov_trackers:
             self._haov_trackers[consumer].set_verifier(verify_fn)
             logger.info("[CGN] HAOV verifier registered for '%s'", consumer)
@@ -1204,20 +925,7 @@ class ConceptGroundingNetwork:
 
     def detect_impasse(self, consumer: str,
                        form_hypothesis: bool = True) -> Optional[dict]:
-        """SOAR-inspired impasse detection for a consumer.
-
-        Returns impasse dict or None. When impasse is detected AND
-        ``form_hypothesis`` AND a HAOV tracker exists, generates a targeted
-        hypothesis (the SOAR→HAOV bridge). Pass ``form_hypothesis=False`` for a
-        pure, side-effect-free check (used by the generic impasse-resolution
-        verifier `verify_impasse_resolution`, which must not spawn new
-        hypotheses while confirming an existing one).
-
-        Impasse types:
-          stuck — no positive reward in recent window (reasoning)
-          plateau — same concept repeated with no improvement (language)
-          declining — reward trend is negative (social)
-        """
+        """SOAR-inspired impasse detection for a consumer."""
         transitions = self._buffer.get_consumer_transitions(consumer, max_count=50)
         if len(transitions) < 10:
             return None
@@ -1264,25 +972,7 @@ class ConceptGroundingNetwork:
 
     def verify_impasse_resolution(self, consumer: str,
                                   impasse_type: str) -> Tuple[bool, float]:
-        """Generic in-process verifier for impasse-sourced HAOV hypotheses.
-
-        An impasse hypothesis (`source="soar_impasse"`, rule
-        `<consumer>_impasse_<type>`) predicts the impasse will resolve. It is
-        consumer-AGNOSTIC and answerable directly from the CGN transition
-        buffer — no bus round-trip, no per-consumer verifier module. This is the
-        SPEC-correct home for impasse verification per
-        `rFP_haov_efficacy_closure` (the per-consumer bus verifiers —
-        language/knowledge/emot_cgn — handle only topic-ful concept-grounding
-        hypotheses). It replaces the dead `_HAOV_DEST_MAP → "spirit"` routing
-        that black-holed verification for 6 consumers after the spirit
-        retirement.
-
-        Confirmed (with a recovery-magnitude reward) when the consumer is no
-        longer in the impasse type that spawned the hypothesis; falsified
-        (reward 0) while it persists. Uses a side-effect-free
-        ``detect_impasse(form_hypothesis=False)`` so verification never spawns
-        fresh hypotheses.
-        """
+        """Generic in-process verifier for impasse-sourced HAOV hypotheses."""
         current = self.detect_impasse(consumer, form_hypothesis=False)
         if current is None or current.get("type") != impasse_type:
             # Impasse cleared (or morphed to a different type) → resolved.
@@ -1298,16 +988,7 @@ class ConceptGroundingNetwork:
 
     def infer_social_action(self, sensory_ctx: SensoryContext,
                             user_features: dict = None) -> dict:
-        """Infer best social action from learned Q(s,a) policy.
-
-        Returns dict with action_name, action_index, confidence, q_values.
-        Used by social_x_gateway and agno_hooks for soft-gated decisions.
-
-        user_features keys:
-            familiarity (float 0-1), interaction_count (int),
-            social_valence (float -1..1), mention_count (int),
-            net_sentiment (float -1..1), social_felt_tensor (list[float] 30D)
-        """
+        """Infer best social action from learned Q(s,a) policy."""
         fallback = {
             "action_name": "engage_cautiously",
             "action_index": 1,
@@ -1384,10 +1065,6 @@ class ConceptGroundingNetwork:
 
     # ── Language Consumer Helpers ────────────────────────────────────────
 
-    # DEPRECATED: use language_pipeline.load_concept_from_db(db_path, word)
-    # instead. The standalone function works without a local CGN instance
-    # (needed by consumer-client-only workers). This instance method is
-    # retained for back-compat with any remaining dual-path callers.
     def load_concept(self, consumer: str, word: str) -> Optional[ConceptFeatures]:
         """Load a word from vocabulary DB as ConceptFeatures."""
         try:
@@ -1531,18 +1208,7 @@ class ConceptGroundingNetwork:
 
     def _build_state_vector(self, concept: ConceptFeatures,
                             ctx: SensoryContext) -> np.ndarray:
-        """Build 30D state vector for V(s) and Q(s,a) input.
-
-        Layout:
-          [0:5]   neuromods: DA, 5HT, NE, GABA, ACh
-          [5:11]  MSL summary: top-3 attention + entropy + I_conf + convergence
-          [11:20] state summary: body_avg, mind_feel, mind_think, spirit_avg,
-                                 outer_avg, drift, trajectory, chi, pi_norm
-          [20:29] concept summary: confidence, enc_norm, prod_norm, age_norm,
-                                   xm_conf, assoc_density, ctx_diversity,
-                                   tensor_mag, embedding_stability
-          [29]    encounter_type encoding
-        """
+        """Build 30D state vector for V(s) and Q(s,a) input."""
         vec = np.zeros(30, dtype=np.float32)
 
         # Neuromods [0:5] — handle both flat (float) and nested ({level, setpoint}) formats
@@ -1705,18 +1371,10 @@ class ConceptGroundingNetwork:
 
         return total_loss / max(steps, 1)
 
-    # ── Canonical IQL learner (RFP_cgn_canonical_iql_upgrade §1.2) ─────────
+    # ── Canonical IQL learner ─────────
 
     def _build_trajectory_links(self) -> None:
-        """Derive s' / terminal for every buffered transition (RFP §7.A).
-
-        The grounding trajectory is per (consumer, concept_id): a concept's
-        next state is its state at the next time the SAME consumer grounds it.
-        Computed lazily here (not at record time — the successor hasn't happened
-        yet), so next_state can never go stale. The tail transition of each
-        trajectory has no successor → terminal=True, V(s')=0 in the backup.
-        Mutates the live CGNTransition objects in the buffer in place.
-        """
+        """Derive s' / terminal for every buffered transition."""
         from collections import defaultdict
         groups: Dict[tuple, List[CGNTransition]] = defaultdict(list)
         for t in self._buffer.get_all():
@@ -1733,13 +1391,7 @@ class ConceptGroundingNetwork:
 
     @staticmethod
     def _expectile_loss(diff: torch.Tensor, tau: float) -> torch.Tensor:
-        """Asymmetric expectile regression loss L_τ(u)=|τ−1(u<0)|·u².
-
-        diff = target − pred. τ>0.5 penalises under-estimation (pred<target)
-        more heavily → V learns an OPTIMISTIC (upper-) expectile of Q, the
-        core of IQL's implicit max without ever querying OOD actions. τ=0.5
-        recovers ½·MSE.
-        """
+        """Asymmetric expectile regression loss L_τ(u)=|τ−1(u<0)|·u²."""
         weight = torch.where(diff < 0.0,
                              torch.as_tensor(1.0 - tau, dtype=diff.dtype),
                              torch.as_tensor(tau, dtype=diff.dtype))
@@ -1753,14 +1405,7 @@ class ConceptGroundingNetwork:
                 tp.mul_(1.0 - tau).add_(tau * sp)
 
     def _train_iql(self, dream_phase: bool = True) -> dict:
-        """Canonical IQL consolidation pass over the shared buffer.
-
-        Per consumer: expectile-V regression toward Q_target(s,a), Bellman-Q
-        backup toward r+γ·(1−done)·V(s'), and advantage-weighted-regression
-        policy extraction. V(s) is shared across consumers (trained against each
-        consumer's Q_target at its taken action); Q(s,a) and π(a|s) are
-        per-consumer. Returns {"v_loss": mean, "consumers": {name: {...}}}.
-        """
+        """Canonical IQL consolidation pass over the shared buffer."""
         self._build_trajectory_links()
         steps = 20 if dream_phase else 5
         batch_size = 32 if dream_phase else 16
@@ -1893,11 +1538,7 @@ class ConceptGroundingNetwork:
     # ── Sigma / SOAR / Surprise Primitives ────────────────────────────
 
     def _compute_reward_velocity(self, consumer: str) -> float:
-        """Compute reward velocity for dynamic consolidation priority.
-
-        Higher velocity = consumer is learning faster = should consolidate first.
-        Returns float (positive = improving, negative = declining, 0 = cold/stable).
-        """
+        """Compute reward velocity for dynamic consolidation priority."""
         transitions = self._buffer.get_consumer_transitions(consumer, max_count=50)
         rewarded = [t for t in transitions if t.reward > 0.0]
         if len(rewarded) < 10:
@@ -1910,11 +1551,7 @@ class ConceptGroundingNetwork:
 
     def record_surprise(self, consumer: str, concept_id: str,
                         magnitude: float, context: dict = None) -> None:
-        """Record a high-surprise event. All consumers can query shared surprises.
-
-        Surprise is a universal learning signal — unexpected ARC patterns,
-        unexpected persona responses, unexpected word usage all generate surprise.
-        """
+        """Record a high-surprise event. All consumers can query shared surprises."""
         self._surprise_buffer.append({
             "consumer": consumer,
             "concept_id": concept_id,
@@ -1926,10 +1563,6 @@ class ConceptGroundingNetwork:
         if len(self._surprise_buffer) > 100:
             self._surprise_buffer = self._surprise_buffer[-100:]
 
-    # UNUSED_PUBLIC_API: cross-consumer surprise sharing surface. CGN collects
-    # per-consumer surprises via record_outcome, but no consumer currently
-    # queries peers. Reserved for planned higher-cognition arc (cross-domain
-    # analogical reasoning — see rFP_cgn_orchestrator_promotion).
     def get_shared_surprises(self, consumer: str,
                              max_count: int = 10) -> List[dict]:
         """Get surprise events from OTHER consumers (cross-domain surprise sharing)."""
@@ -1975,7 +1608,7 @@ class ConceptGroundingNetwork:
                         "action_names": self._consumers[name].action_names,
                     },
                 }
-                # Persist the IQL Q(s,a) net (RFP §1.2). Target is re-derived as
+                # Persist the IQL Q(s,a) net. Target is re-derived as
                 # a copy on load, so only the online Q net needs saving.
                 if name in self._q_nets:
                     _consumer_state["q_net"] = self._q_nets[name].state_dict()
@@ -1996,7 +1629,7 @@ class ConceptGroundingNetwork:
                 k: {**v, "consumers_seen": list(v.get("consumers_seen", set()))}
                 for k, v in self._concept_journeys.items()
             }
-            # Phase B (§9.2) — persist already-emitted matured concepts so a restart
+            # persist already-emitted matured concepts so a restart
             # doesn't re-fire CGN_CONCEPT_GROUNDED for concepts that already matured.
             state["matured_emitted"] = list(self._matured_emitted)
             state["surprise_buffer"] = self._surprise_buffer[-50:]
@@ -2022,21 +1655,10 @@ class ConceptGroundingNetwork:
             logger.info("[CGN] State saved: %d consumers, %d buffer entries",
                         len(state["consumers"]), len(buf_transitions))
 
-            # Save HAOV stats + consumer_freq as JSON sidecar (torch-free API
-            # access). consumer_freq rides under the reserved "_consumer_freq"
-            # key so the flat per-consumer HAOV map stays unambiguous — the API
-            # reader pops it before iterating consumers
-            # (BUG-CGN-CONSUMER-FREQ-INVISIBLE-VIA-API-SIDECAR-20260526).
             if state.get("haov") or state.get("consumer_freq"):
                 import json as _json
                 payload = dict(state.get("haov") or {})
                 payload["_consumer_freq"] = dict(state.get("consumer_freq") or {})
-                # Per-consumer causal-generator telemetry (transitions_observed,
-                # candidates_active/ready, promoted_total, below_threshold_skips)
-                # rides under the reserved "_causal_generator" key — the API
-                # reader pops it before iterating consumers. Splits HAOV-formation
-                # dormancy into producer-starvation vs uncalibrated-threshold
-                # (DEFERRED G1 / OBS-haov-efficacy-rewire-soak F3 diagnosis).
                 payload["_causal_generator"] = self.get_causal_generator_stats()
                 haov_path = os.path.join(self._state_dir, "haov_stats.json")
                 try:
@@ -2045,13 +1667,6 @@ class ConceptGroundingNetwork:
                 except Exception:
                     pass  # Non-critical
 
-            # ── pattern_logic inner feed (RFP_pattern_logic §7.1) — ADDITIVE +
-            # READ-ONLY. Export the FULL reasoning_strategy hypothesis set (NOT
-            # just _verified_rules — pattern_logic needs the falsified ones too, as
-            # NEGATIVE verified-transitions) so the pattern_logic_worker (separate
-            # process) observes the inner substrate. Serializes tracker state only;
-            # touches no consumer net / buffer / reward → cannot affect grounding or
-            # the cgn_beta_state→emot_cgn coupling (the CRITICAL-NO blast radius).
             try:
                 import json as _json2
                 _rs_tracker = self._haov_trackers.get("reasoning_strategy")
@@ -2131,7 +1746,7 @@ class ConceptGroundingNetwork:
                 k: {**v, "consumers_seen": set(v.get("consumers_seen", []))}
                 for k, v in raw_journeys.items()
             }
-            # Phase B (§9.2) — restore already-emitted matured concepts (don't re-fire).
+            # restore already-emitted matured concepts (don't re-fire).
             self._matured_emitted = set(state.get("matured_emitted", []))
             self._surprise_buffer = state.get("surprise_buffer", [])
 

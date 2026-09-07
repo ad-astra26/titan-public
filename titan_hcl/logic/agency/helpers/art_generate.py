@@ -1,20 +1,9 @@
-"""
-art_generate helper — Self-directed art generation wrapper.
-
-Enriches: Mind Touch[4] (mood boost), Spirit WHAT[2] (creative expression)
-
-Key design: Intent carries Inner Trinity state, which gets translated to
-visual parameters (warm colors when mood high, cool when contemplative, etc.)
-"""
+"""art_generate helper — Self-directed art generation wrapper."""
 import logging
 import os
 
 logger = logging.getLogger(__name__)
 
-# Same retention discipline as audio_generate: expression art is consumed by
-# MediaWorker and fed to Mind[0] vision, so the archive has limited ongoing
-# cognitive value. Bounded rolling window prevents the unbounded growth that
-# filled T2/T3 disks to 100% on 2026-04-14 (22k+ root-level art files).
 EXPRESSION_RETENTION = 150
 
 
@@ -27,8 +16,9 @@ class ArtGenerateHelper:
         self._output_dir = os.path.join(output_dir, "expression_art")
 
     def _prune_retention(self) -> None:
-        """Keep only the most recent EXPRESSION_RETENTION files in output_dir.
-        Non-fatal on error — art generation must not fail because pruning did."""
+        """Keep only the most recent EXPRESSION_RETENTION files in output_dir. Non-fatal on error — art generation must
+        not fail because pruning did.
+        """
         try:
             entries = [
                 e for e in os.scandir(self._output_dir)
@@ -77,14 +67,7 @@ class ArtGenerateHelper:
         return False
 
     async def execute(self, params: dict) -> dict:
-        """
-        Generate art based on Titan's inner state.
-
-        Params:
-            style: Art style hint — "flow_field" or "l_system" (default: "flow_field")
-            inspiration: Text inspiration for the piece
-            trinity_snapshot: dict with body/mind/spirit values (from impulse)
-        """
+        """Generate art based on Titan's inner state."""
         import hashlib
         import time
 
@@ -188,16 +171,7 @@ class ArtGenerateHelper:
 
     @staticmethod
     def _select_style(trinity: dict) -> str:
-        """Select art style based on Trinity state — variety from consciousness.
-
-        Mapping:
-          High spirit → fractal (depth, complexity)
-          High body entropy → cellular (emergent organic)
-          High mind symmetry → geometric (structured harmony)
-          Low intensity/calm → noise_landscape (peaceful terrain)
-          High mood → flow_field (emotional waves)
-          Default/random → l_system (botanical growth)
-        """
+        """Select art style based on Trinity state — variety from consciousness."""
         import random
         body = trinity.get("body", [0.5] * 5)
         mind = trinity.get("mind", [0.5] * 5)

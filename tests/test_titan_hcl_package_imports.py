@@ -1,14 +1,4 @@
-"""Guard test for the titan_plugin → titan_hcl package rename (D-SPEC-110).
-
-Two layers:
-  1. compileall — every .py under titan_hcl/ parses (catches any sed-induced
-     syntax breakage across the 857-file rename).
-  2. import-smoke — the load-bearing entry modules + every worker main + the
-     api surface actually import (catches broken import paths / stale
-     titan_plugin references).
-
-Run: python -m pytest tests/test_titan_hcl_package_imports.py -v -p no:anchorpy
-"""
+"""Guard test for the titan_plugin → titan_hcl package rename."""
 from __future__ import annotations
 
 import compileall

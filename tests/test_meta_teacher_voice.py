@@ -1,20 +1,4 @@
-"""Tests for titan_hcl.logic.meta_teacher_voice — Phase C of
-rFP_meta_teacher_v2_content_awareness_memory.md.
-
-Covers:
-  - TeacherVoice.load / default neutral state
-  - notify_critique counter
-  - should_self_assess gates (interval + rate-limit)
-  - build_self_assess_prompt schema + content
-  - parse_self_assess_response — JSON extraction, malformed input
-  - validate_against_principles — inversion markers, magnitude caps,
-    primitive whitelist, suppression duration cap
-  - apply_voice_update — happy path + signed-diff journal
-  - apply_voice_update — rejection path still journals
-  - revert_to_ts — replays applied rows up to a point
-  - compose_user_prompt_section — domain biases / hints / suppressions
-  - snapshot — current_state_hash stability across loads
-"""
+"""Tests for titan_hcl.logic.meta_teacher_voice —."""
 from __future__ import annotations
 
 import json

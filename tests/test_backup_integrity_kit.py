@@ -1,9 +1,4 @@
-"""IntegrityKit — RFP_backup_redesign_spine Phase A.
-
-The ONE shared integrity helper (build + restore). Verifies it WRAPS the
-existing crypto verbatim (the §24.7 event-Merkle formula, the encoders' per-file
-hash) and reimplements none of it (INV-BRS-8 / INV-BR-8).
-"""
+"""IntegrityKit —."""
 import hashlib
 
 import pytest
@@ -37,7 +32,7 @@ def test_verify_tarball(tmp_path):
 
 def test_event_merkle_wraps_spec_formula():
     p, t, s = _h("personality"), _h("timechain"), _h("soul")
-    # IntegrityKit.event_merkle must be byte-identical to the §24.7 function
+    # IntegrityKit.event_merkle must be byte-identical to the function
     assert IntegrityKit.event_merkle(p, t, s) == compute_event_merkle_root(p, t, s)
     # soul=None path (no soul tier this event) also matches
     assert IntegrityKit.event_merkle(p, t) == compute_event_merkle_root(p, t, None)

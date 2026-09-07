@@ -1,11 +1,4 @@
-"""tests/test_self_reasoning_sub_phase_e.py — L2 housekeeping closure.
-
-Sub-phase E from `finished/rFP_tuning_012_compound_rewards_v2.md` —
-INTROSPECT signal grounding (self_prediction_accuracy +
-self_profile_divergence). Closes the long-standing
-`meta_reasoning_rewards.py:317` stub note "They'll read 0.0 in this
-session" by giving the dream-end consolidation a real value to push.
-"""
+"""tests/test_self_reasoning_sub_phase_e.py — L2 housekeeping closure."""
 from __future__ import annotations
 
 import pytest
@@ -150,8 +143,9 @@ class TestComputeIntrospectSignals:
 
 
 class TestConsolidateTrainingProducesIntrospectSignals:
-    """Smoke-test: consolidate_training() result dict now carries
-    introspect_signals — the wire used by self_reflection_worker."""
+    """Smoke-test: consolidate_training() result dict now carries introspect_signals — the wire used by
+    self_reflection_worker.
+    """
 
     def test_consolidate_training_includes_introspect_signals(self, tmp_path):
         import sqlite3

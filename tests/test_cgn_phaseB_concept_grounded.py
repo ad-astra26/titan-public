@@ -1,13 +1,4 @@
-"""Phase B (RFP_cgn_enhancements §9.2) — B-1: CGN_CONCEPT_GROUNDED maturity.
-
-The central ConceptGroundingNetwork (cgn_worker) sees every consumer's outcomes
-via record_outcome. When a concept_id has been grounded across >= 2 distinct
-consumers it has "matured" cross-consumer and is queued for cgn_worker to emit
-CGN_CONCEPT_GROUNDED (the Level-B trigger). Each concept fires at most once
-(deduped via _matured_emitted, persisted across restarts).
-
-Run: python -m pytest tests/test_cgn_phaseB_concept_grounded.py -v -p no:anchorpy
-"""
+"""B-1: CGN_CONCEPT_GROUNDED maturity."""
 import warnings
 warnings.filterwarnings("ignore")
 

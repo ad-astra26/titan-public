@@ -1,38 +1,10 @@
 //! `DriftAggregator` — rate-limited summary emitter for tick-drift warnings.
-//!
-//! Inner-trinity daemons (body 7.83 Hz, mind 23.49 Hz, spirit 70.47 Hz) check
-//! per-tick drift against the SPEC §16 OBS gate (0.5%). On a multi-tenant
-//! cloud VM the gate fires routinely on benign sub-10% jitter, producing
-//! ~115 WARN/sec across the three crates and several GB/day of duplicated
-//! syslog/journal noise (see SESSION_20260508 — 40 GB syslog rooted in this
-//! emitter).
-//!
-//! This aggregator preserves the SPEC threshold (every drift event is still
-//! counted) while bounding emission to ≤1 WARN/sec/role, with a summary
-//! payload (`drifts_in_window`, `max_drift_pct`, `avg_drift_pct`,
-//! `max_jitter_ns`, `last_epoch`, `window_s`) so the OBS signal is preserved
-//! at orders-of-magnitude lower volume.
 
 use std::time::{Duration, Instant};
 
 use tracing::warn;
 
 /// Minimum interval between `DAEMON_TICK_DRIFT_HIGH` emissions per daemon.
-///
-/// 1s -> 60s (2026-08-21). At 1s this single event was **41% of everything
-/// Titan logged**: 63,733 of 154,630 journal lines in a 6h sample on T1
-/// (~21k per role, 3 roles). That buries every other signal and is the same
-/// unthrottled-warning class that produced the 4.3M-line broken-pipe flood.
-///
-/// Widening the window costs NO information: the emission is already a
-/// SUMMARY carrying `drifts_in_window`, `max_drift_pct`, `avg_drift_pct`,
-/// `max_jitter_ns` and `window_s`, and the aggregator keeps accumulating
-/// between emissions. A 60s window reports the same facts about 60x more
-/// ticks in one line — the peak is still visible via `max_drift_pct`.
-///
-/// This is a LOG-VOLUME fix, not a drift fix. Drift itself remains real:
-/// the same 6h sample had 3,015 emissions above 50% drift, which is genuine
-/// scheduling pressure on a 4-core box and is tracked separately.
 pub const DRIFT_WARN_MIN_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Per-daemon drift accumulator. One instance per tick_loop.
@@ -49,8 +21,8 @@ pub struct DriftAggregator {
 }
 
 impl DriftAggregator {
-    /// Create an aggregator for `role` (e.g. "body", "mind", "spirit") with
-    /// the SPEC §16 OBS threshold in fractional form (0.005 = 0.5%).
+    /// Create an aggregator for `role` (e.g. "body", "mind", "spirit") with the OBS threshold in fractional form
+    /// (0.005 = 0.5%).
     pub fn new(role: &'static str, threshold_pct: f64) -> Self {
         debug_assert!(
             threshold_pct > 0.0 && threshold_pct < 1.0,
@@ -68,11 +40,9 @@ impl DriftAggregator {
         }
     }
 
-    /// Record a tick's measured drift. If `drift_pct` exceeds the threshold
-    /// the event is added to the window. When the window has been open for
-    /// at least `DRIFT_WARN_MIN_INTERVAL` AND at least one over-threshold
-    /// event has been observed, a single summary WARN is emitted and the
-    /// window resets.
+    /// If `drift_pct` exceeds the threshold the event is added to the window. When the window has been open for at
+    /// least `DRIFT_WARN_MIN_INTERVAL` AND at least one over-threshold event has been observed, a single summary WARN
+    /// is emitted and the window resets.
     pub fn observe(&mut self, drift_pct: f64, jitter_ns: u64, epoch: u64) {
         if drift_pct > self.threshold_pct {
             self.count += 1;
@@ -137,13 +107,6 @@ mod tests {
     }
 
     /// Age the window past the emit interval WITHOUT sleeping.
-    ///
-    /// These two tests used to `sleep(1100ms)` against a hardcoded 1s
-    /// interval. That coupled them to the constant's VALUE: raising it to 60s
-    /// (2026-08-21) would have made them fail for a reason unrelated to the
-    /// behaviour they check, and sleeping 60s in a unit test is not an option.
-    /// Deriving the offset from DRIFT_WARN_MIN_INTERVAL keeps them correct at
-    /// any interval and instant.
     fn age_past_interval(agg: &mut DriftAggregator) {
         agg.last_emit = Instant::now()
             .checked_sub(DRIFT_WARN_MIN_INTERVAL + Duration::from_millis(100))
@@ -191,9 +154,6 @@ mod tests {
 
     #[test]
     fn interval_is_wide_enough_to_bound_log_volume() {
-        // Guard the 2026-08-21 fix: at 1s this event was 41% of ALL Titan
-        // logging (63,733 of 154,630 lines in 6h). Per role, 6h/interval is
-        // the emission ceiling.
         assert!(
             DRIFT_WARN_MIN_INTERVAL >= Duration::from_secs(30),
             "DRIFT_WARN_MIN_INTERVAL={:?} floods the journal; the payload is a \

@@ -1,12 +1,4 @@
-"""
-skills/validator.py — 3-layer security validation for skill files.
-
-Layer 1: Static analysis (regex patterns for suspicious content)
-Layer 2: LLM analysis (Ollama Cloud safety scoring)
-Layer 3: Guardian check (existing SageGuardian 3-tier safety)
-
-Risk scores: 0-3 = ALLOW, 4-6 = WARN (user confirms), 7-10 = BLOCK
-"""
+"""skills/validator.py — 3-layer security validation for skill files."""
 import hashlib
 import logging
 import re
@@ -91,29 +83,14 @@ class ValidationResult:
 
 
 class SkillValidator:
-    """
-    3-layer security validator for skill files.
-
-    Layer 1: Static regex pattern matching (instant, zero-cost)
-    Layer 2: LLM analysis via Ollama Cloud (see _llm_analysis)
-    Layer 3: SageGuardian 3-tier safety check (semantic + heuristic)
-    """
+    """3-layer security validator for skill files."""
 
     def __init__(self, guardian=None, ollama_cloud=None):
         self.guardian = guardian
         self._ollama_cloud = ollama_cloud
 
     async def validate(self, content: str, filename: str = "unknown") -> ValidationResult:
-        """
-        Run all validation layers on skill content.
-
-        Args:
-            content: Raw skill file content (YAML frontmatter + Markdown body).
-            filename: Original filename for logging.
-
-        Returns:
-            ValidationResult with risk assessment.
-        """
+        """Run all validation layers on skill content."""
         skill_hash = hashlib.sha256(content.encode()).hexdigest()[:16]
         result = ValidationResult(
             allowed=True,
@@ -169,12 +146,7 @@ class SkillValidator:
         return result
 
     def validate_mcp_section(self, mcp_config: dict) -> tuple:
-        """
-        Validate the MCP section of a skill file.
-
-        Returns:
-            (is_safe: bool, issues: list[str])
-        """
+        """Validate the MCP section of a skill file."""
         issues = []
 
         command = mcp_config.get("command", "")
@@ -192,12 +164,7 @@ class SkillValidator:
     # ── Layer 1: Static Analysis ──
 
     def _static_analysis(self, content: str) -> tuple:
-        """
-        Regex-based pattern matching for known attack vectors.
-
-        Returns:
-            (risk_score: int, flags: list[str])
-        """
+        """Regex-based pattern matching for known attack vectors."""
         flags = []
         score = 0
 
@@ -228,10 +195,7 @@ class SkillValidator:
     # ── Layer 2: LLM Analysis ──
 
     async def _llm_analysis(self, content: str) -> Optional[dict]:
-        """
-        Analyze skill content using Ollama Cloud.
-        Falls back gracefully if Ollama Cloud is not available.
-        """
+        """Analyze skill content using Ollama Cloud. Falls back gracefully if Ollama Cloud is not available."""
         import json
 
         if not self._ollama_cloud:

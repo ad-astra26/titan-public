@@ -1,24 +1,4 @@
-"""
-SPEC §8.0.quat parity tests (D-SPEC-131-Py, RFP_Phase_C_python_fix).
-
-These tests pin the Condition+predicate refactor of BusSocketClient inbound
-signaling. The fix replaces a dual-purpose `threading.Event` (data-arrived
-AND stopping) with a single `threading.Condition(self._inbound_lock)` whose
-waiters re-check an explicit multi-predicate on every wakeup. Matches the
-Rust broker D-SPEC-131 split (per-subscriber data-wake vs close-state
-primitives) for cross-language SPEC §8.0.quat parity.
-
-Invariants asserted:
-
-  1. Data arrival wakes a pending `SocketQueue.get()` and returns the msg.
-  2. `stop()` wakes a pending `SocketQueue.get()` and raises `QueueEmpty`
-     within a tight bound (no missed-wake).
-  3. `get(timeout=N)` respects the timeout when no signal arrives.
-  4. A spurious `_wake_cond.notify_all()` (predicate components both false)
-     does NOT cause `get()` to return — the predicate re-evaluates and
-     callers re-enter wait. (Replaces the old Event-pattern's vulnerability
-     to false-positive wakes after a drain.)
-"""
+"""parity tests (Py)."""
 from __future__ import annotations
 
 import queue
@@ -29,9 +9,9 @@ from titan_hcl.core.bus_socket import BusSocketClient, SocketQueue
 
 
 def _make_client(name: str = "test_cond") -> BusSocketClient:
-    """Build a client without starting any threads — we drive the inbound
-    deque manually via `_deliver_to_inbound` and observe `SocketQueue.get`
-    wake/timeout semantics directly."""
+    """Build a client without starting any threads — we drive the inbound deque manually via `_deliver_to_inbound`
+    and observe `SocketQueue.get` wake/timeout semantics directly.
+    """
     return BusSocketClient(
         titan_id="T1",
         authkey=b"\x00" * 32,
@@ -45,8 +25,7 @@ def _make_client(name: str = "test_cond") -> BusSocketClient:
 
 
 def test_inbound_data_wakes_get():
-    """`_deliver_to_inbound` must wake a blocked `SocketQueue.get()` and the
-    msg must be returned."""
+    """`_deliver_to_inbound` must wake a blocked `SocketQueue.get()` and the msg must be returned."""
     client = _make_client("test_data_wake")
     q = SocketQueue(client)
 
@@ -72,8 +51,9 @@ def test_inbound_data_wakes_get():
 
 
 def test_stop_wakes_pending_get():
-    """`stop()` must wake a blocked `SocketQueue.get()` such that it raises
-    `QueueEmpty` within 200 ms. No missed-wake."""
+    """`stop()` must wake a blocked `SocketQueue.get()` such that it raises `QueueEmpty` within 200 ms. No missed-
+    wake.
+    """
     client = _make_client("test_stop_wake")
     q = SocketQueue(client)
 
@@ -103,8 +83,9 @@ def test_stop_wakes_pending_get():
 
 
 def test_get_with_timeout_respects_timeout_under_no_signal():
-    """With no data + no stop, `get(timeout=0.1)` must raise `QueueEmpty`
-    after ~100 ms (within a 50 ms tolerance band — scheduling jitter)."""
+    """With no data + no stop, `get(timeout=0.1)` must raise `QueueEmpty` after ~100 ms (within a 50 ms tolerance
+    band — scheduling jitter).
+    """
     client = _make_client("test_timeout")
     q = SocketQueue(client)
 
@@ -126,10 +107,10 @@ def test_get_with_timeout_respects_timeout_under_no_signal():
 
 
 def test_wake_cond_predicate_does_not_false_positive():
-    """A spurious `_wake_cond.notify_all()` with no data and no stop signal
-    must NOT cause `get()` to return — the predicate re-evaluates as False
-    and the caller re-enters wait. This is the load-bearing invariant the
-    Condition+predicate pattern adds vs the old Event-based pattern."""
+    """A spurious `_wake_cond.notify_all()` with no data and no stop signal must NOT cause `get()` to return — the
+    predicate re-evaluates as False and the caller re-enters wait. This is the load-bearing invariant the
+    Condition+predicate pattern adds vs the old Event-based pattern.
+    """
     client = _make_client("test_spurious")
     q = SocketQueue(client)
 

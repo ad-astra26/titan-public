@@ -1,9 +1,4 @@
-"""Tests for Phase 11 Chunk 11C: `@with_error_envelope` decorator.
-
-Per RFP_phase_c_enhancements.md §3H.2 chunk 11C verification:
-  - Decorator preserves exception semantics
-  - Envelope published before re-raise
-"""
+"""Tests for: `@with_error_envelope` decorator."""
 from __future__ import annotations
 
 import asyncio
@@ -286,7 +281,7 @@ class TestDoubleFaultGuard:
             fn(None, _BrokenQueue())
 
 
-# ─── Integration: ModuleError envelope shape matches Chunk 11B contract ──────
+# ─── Integration: ModuleError envelope shape matches contract ──────
 
 class TestEnvelopeShapeContract:
     def setup_method(self):
@@ -308,7 +303,7 @@ class TestEnvelopeShapeContract:
             fn(q)
 
         # The decorator's published payload should reconstruct cleanly via
-        # the Chunk 11B from_wire_dict contract — guards against silent
+        # the from_wire_dict contract — guards against silent
         # divergence between the two surfaces.
         payload = q.sent[0]["payload"]
         restored = ModuleError.from_wire_dict(payload)

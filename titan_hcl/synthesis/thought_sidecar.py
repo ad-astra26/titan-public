@@ -1,22 +1,4 @@
-"""ThoughtSidecar — lock-free ``tx_hash → promoted-thought content`` store.
-
-Synthesis spine, Phase B (RFP_synthesis_spine_reads_real_data §7 / B1). At
-promotion the real thought (``user_prompt`` / ``agent_response``) is written here
-keyed by the deterministic Timechain per-TX hash; the recall deref reads it.
-
-Why a dedicated sqlite-WAL file (NOT ``titan_memory.duckdb``): DuckDB takes an
-EXCLUSIVE cross-process lock — a read-only open of the live
-``titan_memory.duckdb`` fails with *"Conflicting lock is held"* (verified live),
-so a cross-process deref cannot read it, and the seal drops the per-TX content
-(``db_ref``/``node_id``) from the chain envelope. SQLite in WAL mode allows many
-concurrent readers alongside the single writer, cross-process — exactly what the
-hot-path recall deref needs (no RPC, no lock; G18-G20 aligned).
-
-Ownership: written ONLY by ``memory_worker`` (the promotion / DB owner) via
-:class:`ThoughtSidecar`. Read R/O by any consumer process (agno / cognitive
-recall) via :class:`ThoughtSidecarReader`. Both soft-fail — a missing/locked
-sidecar yields ``None`` so the deref simply drops the candidate.
-"""
+"""ThoughtSidecar — lock-free ``tx_hash → promoted-thought content`` store."""
 from __future__ import annotations
 
 import logging
@@ -38,7 +20,7 @@ _SCHEMA = (
     " agent_response TEXT,"
     " memory_type TEXT,"
     " fork TEXT,"
-    " felt TEXT,"          # Phase B (RFP §7.B) — felt-at-lived-time JSON; filled in C
+    " felt TEXT,"          # felt-at-lived-time JSON; filled in C
     " ts DOUBLE)"
 )
 
@@ -60,9 +42,9 @@ class ThoughtSidecar:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute(_SCHEMA)
-        # Phase B (RFP §7.B) — idempotent `felt` add for sidecars created before
-        # Phase B (CREATE TABLE IF NOT EXISTS will not alter an existing table).
-        # Unpopulated here; Phase C threads `neuromod_context` into it.
+        # idempotent `felt` add for sidecars created before
+        # (CREATE TABLE IF NOT EXISTS will not alter an existing table).
+        # Unpopulated here; threads `neuromod_context` into it.
         try:
             self._conn.execute(
                 "ALTER TABLE thought_content ADD COLUMN felt TEXT")
@@ -73,11 +55,10 @@ class ThoughtSidecar:
     def put(self, *, tx_hash: str, node_id, user_prompt: str,
             agent_response: str, memory_type: str, fork: str,
             ts: Optional[float] = None, felt: Optional[str] = None) -> None:
-        """Upsert one promoted thought's content keyed by its per-TX hash.
-        ``felt`` = the felt-at-lived-time JSON (``neuromod_context``) the thought
-        carried (§7.C); ``None`` for thoughts with no felt snapshot. Idempotent
-        (INSERT OR REPLACE) — re-promotion / re-run is safe. Never raises (a
-        sidecar write must not break promotion)."""
+        """Upsert one promoted thought's content keyed by its per-TX hash. felt = the felt-at-lived-time JSON
+        (neuromod_context) the thought carried; None for thoughts with no felt snapshot. Idempotent (INSERT OR
+        REPLACE) — re-promotion / re-run is safe. Never raises (a sidecar write must not break promotion).
+        """
         if not tx_hash:
             return
         with self._lock:
@@ -103,12 +84,7 @@ class ThoughtSidecar:
 
 
 class ThoughtSidecarReader:
-    """Read-only, lock-free reader for any consumer process (recall deref).
-
-    Opens a normal connection with ``PRAGMA query_only=1`` rather than
-    ``mode=ro`` — a WAL database needs to attach its shared-memory index, which a
-    strict read-only file open cannot create; ``query_only`` gives a safe
-    no-write connection that still reads WAL correctly. Lazy + soft-fail."""
+    """Read-only, lock-free reader for any consumer process (recall deref)."""
 
     def __init__(self, data_dir: str):
         self._path = _sidecar_path(data_dir)
@@ -132,8 +108,9 @@ class ThoughtSidecarReader:
         return self._conn
 
     def get(self, tx_hash: str) -> Optional[dict]:
-        """Return ``{tx_hash, node_id, user_prompt, agent_response, memory_type,
-        fork, ts}`` for ``tx_hash`` or ``None``. Soft-fail."""
+        """Return ``{tx_hash, node_id, user_prompt, agent_response, memory_type, fork, ts}`` for ``tx_hash`` or ``None``.
+        Soft-fail.
+        """
         if not tx_hash:
             return None
         with self._lock:
@@ -152,10 +129,10 @@ class ThoughtSidecarReader:
                 return None
 
     def iter_all(self, *, limit: int = 5000) -> list:
-        """Return up to ``limit`` sidecar rows (newest-first) as dicts — for the
-        Phase C indexer (embed real thoughts into the spine, keyed by tx_hash).
-        Materializes the result (not a live cursor) so the reader lock isn't held
-        across the caller's iteration. Soft-fail → ``[]``."""
+        """Return up to limit sidecar rows (newest-first) as dicts — for the indexer (embed real thoughts into the spine,
+        keyed by tx_hash). Materializes the result (not a live cursor) so the reader lock isn't held across the
+        caller's iteration. Soft-fail → ``[]``.
+        """
         with self._lock:
             conn = self._ensure()
             if conn is None:
@@ -171,10 +148,10 @@ class ThoughtSidecarReader:
                 return []
 
     def iter_since(self, *, since_ts: float, limit: int = 5000) -> list:
-        """Return up to ``limit`` sidecar rows with ``ts > since_ts`` (newest-first)
-        as dicts — the Phase-D consolidation mine source (real promoted thoughts
-        within the consolidation window). Materializes the result (reader lock not
-        held across the caller's iteration). Soft-fail → ``[]``."""
+        """Return up to ``limit`` sidecar rows with ``ts > since_ts`` (newest-first) as dicts — the Phase-D consolidation
+        mine source (real promoted thoughts within the consolidation window). Materializes the result (reader lock not
+        held across the caller's iteration). Soft-fail → ``[]``.
+        """
         with self._lock:
             conn = self._ensure()
             if conn is None:

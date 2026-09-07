@@ -13,7 +13,7 @@ titan-core = { path = "../titan-core" }
 # Async runtime — broker is async-by-default
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros", "signal"] }
 
-# Serialization (msgpack — same wire format as B.2)
+# Serialization (msgpack — same wire format as)
 rmp-serde.workspace = true
 rmpv.workspace = true
 serde.workspace = true

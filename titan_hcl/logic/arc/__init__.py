@@ -1,24 +1,4 @@
-"""
-titan_hcl/logic/arc — ARC-AGI-3 Interactive Reasoning Adapter.
-
-Connects Titan's Trinity architecture to ARC-AGI-3 game environments
-via the official arc_agi SDK (v0.9.6):
-  - GridPerception: game frame → Trinity tensor features (15D)
-  - ActionMapper: nervous system signals → game action selection
-  - ArcSession: episode management + RL feedback loop
-  - ArcSDKBridge: wrapper around official arc_agi SDK
-
-Usage:
-    from titan_hcl.logic.arc import ArcSDKBridge, GridPerception, ActionMapper, ArcSession
-
-    sdk = ArcSDKBridge()
-    sdk.initialize()
-    perception = GridPerception()
-    mapper = ActionMapper()
-    session = ArcSession(sdk, perception, mapper, ns_programs=loaded_programs)
-
-    result = session.play_game("ls20")
-"""
+"""titan_hcl/logic/arc — ARC-AGI-3 Interactive Reasoning Adapter."""
 from .grid_perception import GridPerception
 from .action_mapper import ActionMapper
 from .api_client import ArcSDKBridge, Frame

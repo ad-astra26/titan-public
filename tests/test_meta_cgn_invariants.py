@@ -1,20 +1,4 @@
-"""
-META-CGN v3 invariant tests — enforces architectural principles at CI time.
-
-These tests codify the lessons from the 2026-04-14 incident. Any commit
-that violates them fails the build. Belongs to rFP_meta_cgn_v3 § 7
-improvement #8 (architecture-invariant test suite).
-
-Covered invariants:
-  1. Every emit_meta_cgn_signal call site must map to a
-     SIGNAL_TO_PRIMITIVE entry (no orphans → no silent-drop of signals).
-  2. Total emission rate under simulated activity must stay under the
-     0.5 Hz rate budget (rFP § 3).
-  3. EdgeDetector fires only on first-occurrence / threshold-crossing /
-     new-max — never per-call.
-  4. emit_meta_cgn_signal refuses orphan emissions (defense-in-depth at
-     the helper, independent of the call-site scan).
-"""
+"""META-CGN v3 invariant tests — enforces architectural principles at CI time."""
 from __future__ import annotations
 
 import ast
@@ -30,8 +14,7 @@ import pytest
 # ======================================================================
 
 def _collect_emit_call_sites() -> list[tuple[Path, int, str, str]]:
-    """Walk titan_hcl/ for every emit_meta_cgn_signal( call and extract
-    the consumer=... / event_type=... kwargs."""
+    """Walk titan_hcl/ for every emit_meta_cgn_signal( call and extract the consumer=... / event_type=... kwargs."""
     project_root = Path(__file__).parent.parent
     titan_hcl = project_root / "titan_hcl"
     sites = []
@@ -55,11 +38,9 @@ def _collect_emit_call_sites() -> list[tuple[Path, int, str, str]]:
 
 
 def test_no_orphan_producer_call_sites():
-    """Every emit_meta_cgn_signal call site must reference a
-    (consumer, event_type) pair that exists in SIGNAL_TO_PRIMITIVE.
-
-    Regression fence for the Phase 2 bug (2026-04-14) where 5 of 13
-    producers emitted signals the consumer silently discarded."""
+    """Every emit_meta_cgn_signal call site must reference a (consumer, event_type) pair that exists in
+    SIGNAL_TO_PRIMITIVE.
+    """
     from titan_hcl.logic.meta_cgn import SIGNAL_TO_PRIMITIVE
     sites = _collect_emit_call_sites()
 
@@ -90,9 +71,9 @@ def test_no_orphan_producer_call_sites():
 # ======================================================================
 
 def test_rate_budget_enforced_by_helper():
-    """The emit_meta_cgn_signal helper's min_interval_s rate gate must
-    actually drop rapid emissions. Ensures the 0.5 Hz budget is enforced
-    at the source, not hoped for."""
+    """The emit_meta_cgn_signal helper's min_interval_s rate gate must actually drop rapid emissions. Ensures the 0.5
+    Hz budget is enforced at the source, not hoped for.
+    """
     from titan_hcl.bus import emit_meta_cgn_signal, _emit_gate_last_ts
     from titan_hcl.logic.meta_cgn import SIGNAL_TO_PRIMITIVE
 
@@ -174,8 +155,9 @@ def test_edge_detector_new_max():
 # ======================================================================
 
 def test_emit_helper_refuses_orphan_tuples():
-    """The helper itself must drop emissions for tuples not in
-    SIGNAL_TO_PRIMITIVE, even if a producer bypasses the CI check."""
+    """The helper itself must drop emissions for tuples not in SIGNAL_TO_PRIMITIVE, even if a producer bypasses the
+    CI check.
+    """
     from titan_hcl.bus import emit_meta_cgn_signal
 
     class MockQueue:
@@ -231,11 +213,8 @@ def test_emit_helper_accepts_mapped_tuple():
 
 
 def test_meta_cgn_signal_routes_to_spirit():
-    """Regression: META_CGN_SIGNAL must route to a registered DivineBus
-    subscriber. Before 2026-04-19 the helper hard-coded dst='meta', which
-    had no subscriber — 14k+ emissions were silently dropped at
-    DivineBus.publish. The consumer (handle_cross_consumer_signal) lives
-    in the 'spirit' subprocess, so dst must be 'spirit'.
+    """Regression: META_CGN_SIGNAL must route to a registered DivineBus subscriber. The consumer
+    (handle_cross_consumer_signal) lives in the 'spirit' subprocess, so dst must be 'spirit'.
     """
     from titan_hcl.bus import emit_meta_cgn_signal, _emit_gate_last_ts
     from titan_hcl.logic.meta_cgn import SIGNAL_TO_PRIMITIVE
@@ -270,11 +249,9 @@ def test_meta_cgn_signal_routes_to_spirit():
 # ======================================================================
 
 def test_event_reward_endpoint_routes_to_spirit():
-    """Regression: Events Teacher POSTs quality to
-    /v4/meta-reasoning/event-reward, which must republish as
-    META_EVENT_REWARD with dst='spirit' so the handler at
-    spirit_worker:8454 reaches meta_engine.add_external_reward. Same
-    routing failure mode as META_CGN_SIGNAL (dst='meta' → no subscriber).
+    """Regression: Events Teacher POSTs quality to /v4/meta-reasoning/event-reward, which must republish as
+    META_EVENT_REWARD with dst='spirit' so the handler at spirit_worker:8454 reaches
+    meta_engine.add_external_reward. Same routing failure mode as META_CGN_SIGNAL (dst='meta' → no subscriber).
     """
     from titan_hcl.bus import make_msg
 
@@ -293,10 +270,8 @@ def test_event_reward_endpoint_routes_to_spirit():
         })
     assert msg["type"] == "META_EVENT_REWARD"
     assert msg["dst"] == "spirit", (
-        f"META_EVENT_REWARD dst must be 'spirit' (handler lives in "
-        f"spirit_worker process), got {msg['dst']!r}. Routing to any "
-        f"other destination silently drops — same bug class as the "
-        f"pre-2026-04-19 dst='meta' META_CGN_SIGNAL silent-drop."
+        f"META_EVENT_REWARD dst must be 'spirit' (handler lives in spirit_worker process), got {msg['dst']!r}. Routing to any "
+        f"other destination silently drops."
     )
     assert msg["src"] == "events_teacher"
     assert msg["payload"]["quality"] == 0.73
@@ -305,8 +280,9 @@ def test_event_reward_endpoint_routes_to_spirit():
 
 
 def test_event_reward_quality_clamped_to_unit_interval():
-    """Defensive clamp: quality must land in [0, 1] regardless of
-    caller input. add_external_reward assumes the Q-blend domain."""
+    """Defensive clamp: quality must land in [0, 1] regardless of caller input. add_external_reward assumes the
+    Q-blend domain.
+    """
     for raw, expected in [(1.5, 1.0), (-0.3, 0.0), (0.5, 0.5), (0.0, 0.0),
                           (1.0, 1.0)]:
         clamped = max(0.0, min(1.0, float(raw)))

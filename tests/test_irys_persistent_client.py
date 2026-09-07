@@ -1,23 +1,4 @@
-"""Phase 5 chunk 5E — persistent Irys daemon client lifecycle tests.
-
-These tests exercise the Python wrapper against a FAKE daemon (a small
-Python subprocess that speaks the same JSONL protocol). Talking to the
-real `scripts/irys_upload_daemon.js` would require a funded mainnet
-keypair + Node.js + live network, none of which belong in a unit suite.
-
-The daemon class accepts a `node_binary` override (Phase 5 5E
-test-affordance addition) so the fake script runs under `sys.executable`
-without process-table monkey-patches.
-
-What's verified:
-  - happy path (ready handshake → request/response → graceful shutdown)
-  - cache reuse (second get_daemon for same key returns same instance)
-  - error propagation (status=error → IrysDaemonError)
-  - mid-flight daemon death surfaces as IrysDaemonError, not hang
-  - per-op timeout
-  - missing daemon script raises early on start
-  - concurrent requests serialize correctly through one daemon
-"""
+"""chunk 5E — persistent Irys daemon client lifecycle tests."""
 
 from __future__ import annotations
 

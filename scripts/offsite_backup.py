@@ -1,32 +1,5 @@
 #!/usr/bin/env python3
-"""offsite_backup.py — convenience off-site COPY of local backup snapshots.
-
-W8 / RFP_Titan_setup_release decision #15. This is the executor the TC²
-"backup config" cron invokes. It is a *convenience* off-site copy and is
-**NOT** the sovereign restore path:
-
-  - The SOVEREIGN restore path is the Arweave + ZK-Vault chain (mainnet,
-    automatic, never hand-triggered). It is the only thing required to
-    resurrect a Titan and is governed entirely by the backup_worker.
-  - This script copies the already-produced *local* snapshot tarballs in
-    ``data/backups/`` to a second location (a mounted disk / NAS path, or an
-    S3 bucket) purely so an owner has a redundant off-box copy. It NEVER reads
-    the wallet, NEVER touches Arweave, NEVER mutates sovereign state. Losing
-    these copies costs nothing — the chain remains the source of truth.
-
-Backends (set in ``~/.titan/secrets.toml [backup_offsite]``):
-  - ``local``  — rsync ``data/backups/`` → ``local_dir`` (a path/mount).
-  - ``s3``     — sync to ``s3://<s3_bucket>/<s3_prefix>`` via the ``aws`` CLI
-                 (preferred) or boto3 (fallback). Credentials come from the
-                 same config section.
-
-Config is written by the TC² System tab (``titan_console.backup_config``) or
-by hand. Run standalone:
-
-    python scripts/offsite_backup.py [--install-root .] [--dry-run]
-
-Exit codes: 0 ok / 2 disabled / 3 misconfigured / 4 executor missing / 5 sync failed.
-"""
+"""offsite_backup.py — convenience off-site COPY of local backup snapshots."""
 from __future__ import annotations
 
 import argparse

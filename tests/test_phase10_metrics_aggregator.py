@@ -1,4 +1,4 @@
-"""Phase 10 — MetricsAggregator + LatencyRing."""
+"""MetricsAggregator + LatencyRing."""
 
 import json
 import os

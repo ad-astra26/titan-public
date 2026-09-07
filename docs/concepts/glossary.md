@@ -3,9 +3,9 @@
 > A–Z dictionary of Titan terminology. If you encountered a term while
 > reading another doc and don't know what it means, this is the place.
 
-> 📝 **Status: outline (W5 scaffold).** Definitions land in v3.x. Until
-> then, the deeper concept pages are the authoritative source for each
-> term; see cross-references below.
+> 📝 **Status: outline.** Definitions land in v3.x. Until then, the deeper
+> concept pages are the authoritative source for each term; see
+> cross-references below.
 
 ---
 

@@ -1,16 +1,4 @@
-"""
-titan_hcl/logic/arc/action_mapper.py — ARC-AGI-3 Action Mapper.
-
-Maps Titan's nervous system signals to ARC game actions (int IDs 1-7).
-Autonomy-first: uses neural signals directly, no LLM involved.
-
-Strategy hierarchy:
-  1. INTUITION fires → pattern-based action (repeat successful pattern)
-  2. CURIOSITY fires → exploration action (try unvisited state)
-  3. FOCUS fires high → exploit current best action
-  4. CREATIVITY fires → novel/random action (creative exploration)
-  5. Default → score all actions with action-scoring NN, pick highest
-"""
+"""titan_hcl/logic/arc/action_mapper.py — ARC-AGI-3 Action Mapper."""
 import logging
 import random
 from typing import Optional
@@ -26,18 +14,11 @@ MAX_ACTION_ID = 7
 
 
 class ActionMapper:
-    """
-    Map nervous system signals to ARC-AGI-3 game actions.
-
-    Autonomy-first: decisions made by NervousSystem signals,
-    not by LLM. LLM can optionally narrate afterward.
-    """
+    """Map nervous system signals to ARC-AGI-3 game actions."""
 
     def __init__(self, grid_feature_dim: int = 30, pattern_dim: int = 7):
-        """
-        Args:
-            grid_feature_dim: Dimension of grid features (30D: Trinity 15D + spatial 5D + focused 10D)
-            pattern_dim: Dimension of pattern profile (7D from PatternPrimitives, 0 to disable)
+        """Args: grid_feature_dim: Dimension of grid features (30D: Trinity 15D + spatial 5D + focused 10D) pattern_dim:
+        Dimension of pattern profile (7D from PatternPrimitives, 0 to disable)
         """
         # Action scoring NN — learns to rank actions by expected reward
         # Input: grid features (30D) + pattern profile (7D) + action one-hot (7D) = 44D
@@ -62,18 +43,7 @@ class ActionMapper:
         grid_features: dict,
         epsilon: float = 0.1,
     ) -> Optional[int]:
-        """
-        Select best action using nervous system signals.
-
-        Args:
-            available_actions: List of action IDs (e.g. [1, 2, 3, 4])
-            nervous_signals: Output from NS evaluate() or _get_ns_signals()
-            grid_features: Dict from GridPerception.perceive()
-            epsilon: Random exploration probability
-
-        Returns:
-            Selected action ID (int), or None if no actions available.
-        """
+        """Select best action using nervous system signals."""
         if not available_actions:
             return None
 
@@ -109,14 +79,7 @@ class ActionMapper:
 
     def record_outcome(self, action: int, reward: float,
                        grid_features: dict) -> None:
-        """
-        Record action outcome for learning.
-
-        Args:
-            action: The action ID that was taken
-            reward: Reward received
-            grid_features: Grid features at time of action
-        """
+        """Record action outcome for learning."""
         # Clear stale history if architecture changed (dimension mismatch)
         if self._action_history:
             test_inp = self._build_scorer_input(grid_features, action)
@@ -156,12 +119,7 @@ class ActionMapper:
         return one_hot
 
     def _build_scorer_input(self, grid_features: dict, action_id: int) -> np.ndarray:
-        """Build scorer input: grid features + action one-hot.
-
-        Layout: body(5) + mind(5) + spirit(5) + spatial(5) + focused(10) + pattern(7) + action(7)
-        A5: focused_body(5) + focused_mind(5) adds 10D from quadrant perception.
-        Adapts to whatever GridPerception provides (backward compat if no focused features).
-        """
+        """Build scorer input: grid features + action one-hot."""
         body = grid_features.get("inner_body", [0.5] * 5)
         mind = grid_features.get("inner_mind", [0.5] * 5)
         spirit = grid_features.get("inner_spirit", [0.5] * 5)
@@ -189,15 +147,7 @@ class ActionMapper:
         return best_action
 
     def score_state(self, grid_features: dict, action_id: int) -> float:
-        """Score a (predicted) state-action pair. Used by forward model lookahead.
-
-        Args:
-            grid_features: Dict with inner_body, inner_mind, inner_spirit, etc.
-            action_id: action that was (hypothetically) taken
-
-        Returns:
-            Scalar score (higher = better predicted outcome)
-        """
+        """Score a (predicted) state-action pair. Used by forward model lookahead."""
         features = self._build_scorer_input(grid_features, action_id)
         return float(self._action_scorer.forward(features))
 

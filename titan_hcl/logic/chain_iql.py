@@ -1,26 +1,4 @@
-"""
-titan_hcl/logic/chain_iql.py — TUNING-012 v2 Sub-phase B.
-
-Chain-Level IQL Hierarchy: a SECOND learning layer above per-primitive
-compound rewards. Learns "given THIS task, which CHAIN TEMPLATE works best?"
-
-Architecture:
-  LAYER 3 (this module): P(chain_template | task_embedding)
-                          Reward = chain success on the concrete task
-                          Learning = offline regression on chain_outcomes buffer
-  LAYER 2 (Sub-phase A):  P(primitive | meta_state, neuromods)
-                          Reward = compound per-step from memory+timechain+contracts
-  LAYER 1 (existing):     Reasoning Engine chain execution
-
-Implementation: pure numpy MLP, matching the existing MetaPolicy style.
-The Q-net is tiny (~3.5K params) so torch is overkill — keeps the lazy
-imports test green and avoids any new dependency.
-
-Persistence: JSON file alongside meta_policy.json. Buffer + template
-registry survive worker restarts so chain learning compounds over time.
-
-See: titan-docs/rFP_tuning_012_compound_rewards_v2.md §7.B
-"""
+"""titan_hcl/logic/chain_iql.py —."""
 
 from __future__ import annotations
 
@@ -48,15 +26,7 @@ logger = logging.getLogger("titan.chain_iql")
 
 
 class ChainTemplateQNet:
-    """Q(task_embedding, template_id) → predicted task_success in [0, 1].
-
-    Architecture: (task_dim + template_emb_dim) → hidden → 1
-    Activation: ReLU. Output is unbounded — clipped to [0, 1] at inference.
-    Loss: MSE between Q(task, template) and observed task_success.
-
-    Pure numpy. Forward + backward implemented in matching style to
-    titan_hcl.logic.meta_reasoning.MetaPolicy.
-    """
+    """Q(task_embedding, template_id) → predicted task_success in [0, 1]."""
 
     def __init__(
         self,
@@ -167,11 +137,6 @@ class ChainTemplateQNet:
         saved_emb = np.array(d.get("template_emb", []), dtype=np.float32)
         if saved_emb.size == 0:
             return
-        # v2 2026-04-19: handle template_count growth (50 → 500).
-        # If saved embedding has fewer rows than current self.template_count,
-        # pad with fresh random init so the Q-net has its full capacity. The
-        # trained weights for known templates carry over; unknown slots start
-        # fresh (UCB exploration will prefer them correctly).
         saved_count = saved_emb.shape[0]
         if saved_count == self.template_count:
             self.template_emb = saved_emb
@@ -195,30 +160,16 @@ class ChainTemplateQNet:
 
 
 class ChainIQL:
-    """Manages chain-level Q-net training, template registry, and best-template lookup.
-
-    Lifecycle:
-      __init__       — load DNA, init Q-net, load persisted state
-      record_chain_outcome — called from MetaReasoningEngine._conclude_chain
-                             when each chain finishes. Adds to buffer.
-      query_best_template  — called from MetaReasoningEngine._start_chain.
-                             Returns the highest-Q template (or None) for the
-                             given task embedding.
-      consolidate_during_dream — called from MetaReasoningEngine.consolidate_training
-                                 during dream cycles. Trains Q-net on buffer.
-      save / load    — JSON persistence alongside meta_policy.json
-    """
+    """Manages chain-level Q-net training, template registry, and best-template lookup."""
 
     def __init__(self, dna: dict | None = None, save_dir: str = "./data/reasoning"):
         dna = dna or {}
         self._task_dim = int(dna.get("task_embedding_dim", 32))
-        # v2 2026-04-19: raise default 50 → 500 (removes arbitrary ceiling)
         self._template_max = int(dna.get("chain_template_max_count", 500))
         self._lr = float(dna.get("chain_qnet_lr", 0.001))
         self._buffer_size = int(dna.get("chain_iql_buffer_size", 1000))
         self._blend_alpha = float(dna.get("chain_blend_alpha", 0.5))
         self._enabled = bool(dna.get("chain_iql_enabled", True))
-        # v2 2026-04-19: UCB1 exploration coefficient. Higher = more exploration.
         self._ucb_c = float(dna.get("chain_iql_ucb_c", 0.3))
 
         self.qnet = ChainTemplateQNet(
@@ -228,17 +179,13 @@ class ChainIQL:
         )
         # Template registry: template_string → integer id (slot in qnet.template_emb)
         self.template_registry: dict[str, int] = {}
-        # v2 2026-04-19: LRU bookkeeping + UCB visit counts.
-        # _template_last_seen[tid] = last time this template was picked/observed
-        # _template_visits[tid] = total chains that used this template
         self._template_last_seen: dict[int, float] = {}
         self._template_visits: dict[int, int] = {}
         # Buffer of (task_emb, template_id, task_success, primitives, domain)
         self.buffer: deque = deque(maxlen=self._buffer_size)
-        # Phase D.1: counter for external rewards that arrived after buffer
+        # counter for external rewards that arrived after buffer
         # eviction (expected late-drop case). Exposed in get_stats() for tuning.
         self._external_reward_late_drops = 0
-        # v2 2026-04-19: telemetry on eviction behavior.
         self._lru_evictions = 0
         # Save path
         self._save_path = os.path.join(save_dir, "chain_iql.json")
@@ -254,17 +201,7 @@ class ChainIQL:
         return self._blend_alpha
 
     def get_or_assign_template_id(self, template: str, now: float | None = None) -> int:
-        """Look up the int id for a template string. Assigns a new slot if novel.
-
-        v2 2026-04-19: LRU eviction replaces the pathological slot-0-FIFO.
-        When registry is full, evict the least-recently-seen template and
-        recycle its slot for the new template. Novel templates always get
-        a real slot — not aliased into a garbage bucket.
-
-        The v1 slot-0-FIFO bug caused 98.7% of chains to report template_id=0
-        across hundreds of structurally different templates, making the Q-net
-        unable to learn from slot 0.
-        """
+        """Look up the int id for a template string. Assigns a new slot if novel."""
         import time as _time
         if now is None:
             now = _time.time()
@@ -318,20 +255,13 @@ class ChainIQL:
         domain: str,
         chain_id: int = -1,
     ) -> None:
-        """Add a completed chain outcome to the training buffer.
-
-        Phase D.1: chain_id is carried through to allow later external
-        reward blending via apply_external_reward(). Default -1 means
-        "no tracking" (legacy callers continue to work unchanged).
-        """
+        """Add a completed chain outcome to the training buffer."""
         if not self._enabled:
             return
         template = extract_chain_template(chain)
         if not template:
             return
         template_id = self.get_or_assign_template_id(template)
-        # v2 2026-04-19: bump visit count + LRU timestamp so UCB can measure
-        # novelty and LRU eviction stays accurate.
         import time as _time
         self._template_visits[template_id] = self._template_visits.get(template_id, 0) + 1
         self._template_last_seen[template_id] = _time.time()
@@ -351,22 +281,7 @@ class ChainIQL:
         external_reward: float,
         alpha: float,
     ) -> bool:
-        """Phase D.1 — blend an externally-measured reward into a recorded chain.
-
-        Option B: in-place buffer entry update. Searches newest → oldest
-        for the entry with matching chain_id and blends:
-            new_task_success = old_task_success * (1 - alpha) + external_reward * alpha
-
-        Args:
-            chain_id: the chain to correlate against (from MetaChainState).
-            external_reward: reward in [0, 1] (will be clipped).
-            alpha: blend weight in [0, 1] (will be clipped).
-
-        Returns:
-            True if the entry was found and updated, False if the chain
-            has already been evicted from the buffer (late-drop case,
-            increments self._external_reward_late_drops counter).
-        """
+        """"""
         if not self._enabled or chain_id < 0:
             return False
         ext = float(max(0.0, min(1.0, external_reward)))
@@ -387,16 +302,7 @@ class ChainIQL:
         task_emb: np.ndarray,
         min_q: float = 0.0,
     ) -> tuple[str | None, float]:
-        """Return (best_template_string, q_value) for the given task embedding.
-
-        v2 2026-04-19: UCB1 exploration. Replaces ε-greedy Q-argmax with
-        principled uncertainty-aware exploration. Score = Q + c*sqrt(log(N)/n),
-        where n is the per-template visit count and N is the total visits.
-        Low-visit templates earn a larger UCB bonus → explored naturally.
-        High-visit known-low-Q templates drop out. No hand-tuned ε.
-
-        Returns (None, 0.0) if no templates are registered or all Qs below min_q.
-        """
+        """Return (best_template_string, q_value) for the given task embedding."""
         if not self._enabled or not self.template_registry:
             return None, 0.0
         total_visits = max(1, sum(self._template_visits.values()) or 1)
@@ -424,15 +330,7 @@ class ChainIQL:
         k: int = 3,
         min_q: float = 0.0,
     ) -> list[tuple[str, float]]:
-        """Return top-K templates sorted by Q descending (META-CGN Phase 4).
-
-        Used by META-CGN active-mode reranking: β scores each of the top-K
-        candidates via compose_template_score, blended score reranks. Falls
-        back to empty list if registry empty or all Qs below min_q.
-
-        Returns list of (template_string, q_value) — may be shorter than k
-        if registry has <k templates.
-        """
+        """Return top-K templates sorted by Q descending (META-CGN)."""
         if not self._enabled or not self.template_registry:
             return []
         scored: list[tuple[str, float]] = []
@@ -444,39 +342,14 @@ class ChainIQL:
         return scored[:max(1, k)]
 
     def template_visit_count(self, template: str) -> int:
-        """Count buffer entries associated with this template (for λ compute).
-
-        Used by META-CGN composition to gauge chain_iql's confidence in a
-        specific template pick. Returns 0 if template unknown.
-        """
+        """Count buffer entries associated with this template (for λ compute)."""
         tid = self.template_registry.get(template)
         if tid is None:
             return 0
         return sum(1 for e in self.buffer if e.get("template_id") == tid)
 
     def consolidate_during_dream(self, batch_size: int = 32) -> dict:
-        """Train the Q-net on a STRATIFIED batch from the buffer.
-
-        Called from MetaReasoningEngine.consolidate_training (during dream
-        cycles). Returns training stats.
-
-        TUNING-012 v2 Phase D pre-flight: stratified sampling replaces uniform
-        random.sample to fix buffer-imbalance bias. When the policy collapses
-        on one primitive (T1: 62% FORMULATE in measured snapshot), the buffer
-        is dominated by that template's outcomes. Uniform random.sample then
-        gives the Q-net mostly the dominant template's gradient, and rare
-        templates never escape their initial Q estimates — exactly the
-        behavior TUNING-012 is supposed to fix. Stratified sampling groups
-        the buffer by template_id and takes ~equal samples from each, so
-        rare-but-high-success templates get adequate training signal.
-
-        Algorithm:
-          1. Group buffer entries by template_id
-          2. Take ceil(batch_size / num_templates) per group, capped at
-             available count
-          3. Top up with random remainder if some groups were undersized
-          4. Truncate if num_templates > batch_size (one per template at most)
-        """
+        """Train the Q-net on a STRATIFIED batch from the buffer."""
         if not self._enabled or len(self.buffer) < batch_size:
             return {"trained": False, "buffer_size": len(self.buffer)}
 
@@ -532,7 +405,6 @@ class ChainIQL:
         }
 
     def get_stats(self) -> dict:
-        # v2 2026-04-19: expose LRU/UCB telemetry
         visits = list(self._template_visits.values())
         min_v = min(visits) if visits else 0
         max_v = max(visits) if visits else 0
@@ -552,9 +424,6 @@ class ChainIQL:
 
     def save(self) -> None:
         try:
-            # v2 2026-04-19: persist LRU bookkeeping + UCB visit counts.
-            # Without this, LRU eviction after restart would evict templates
-            # randomly (no last_seen info) and UCB would re-explore from zero.
             payload = {
                 "qnet": self.qnet.to_dict(),
                 "template_registry": self.template_registry,
@@ -581,7 +450,6 @@ class ChainIQL:
             self.template_registry = dict(payload.get("template_registry", {}))
             saved_buffer = payload.get("buffer", [])
             self.buffer = deque(saved_buffer, maxlen=self._buffer_size)
-            # v2 2026-04-19: load LRU/UCB state; keys may be strings from JSON.
             raw_last_seen = payload.get("template_last_seen", {})
             self._template_last_seen = {int(k): float(v) for k, v in raw_last_seen.items()}
             raw_visits = payload.get("template_visits", {})

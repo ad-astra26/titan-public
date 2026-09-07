@@ -1,14 +1,4 @@
-"""Consolidation default mine + LLM-propose tests (§P4.G prod wiring; mine
-re-targeted to the sidecar by RFP_synthesis_spine_reads_real_data §7.D).
-
-Covers `titan_hcl/synthesis/consolidation_defaults.py`:
-- LLM-response parser handles well-formed + malformed input
-- LLM provider exception → reject with diagnostic reason
-- default_mine_recent_thoughts reads PROMOTED THOUGHTS from the content sidecar
-  (real content, keyed by per-TX hash) — newest-first, since_ts-windowed,
-  fork-exclusion defensive, missing-sidecar soft-fail
-- prompt builder carries REAL thought content (D3), not hash prefixes
-"""
+"""Consolidation default mine + LLM-propose tests ( prod wiring; mine re-targeted to the sidecar)."""
 from __future__ import annotations
 
 import os
@@ -25,9 +15,6 @@ from titan_hcl.synthesis.consolidation_defaults import (
 from titan_hcl.synthesis.thought_sidecar import ThoughtSidecar
 
 
-# ── domain split: self (Titan-about-himself) vs social (interpersonal) ──
-# RFP_titan_authored_soul_diary §7.P2 — `self` was lumped with social; split
-# 2026-06-10 so the narrative-SELF partition stays clean (INV-SD-16).
 
 
 def test_domain_self_for_titan_about_himself():
@@ -175,7 +162,7 @@ def test_llm_propose_empty_response_returns_reject():
     assert p.action == "reject"
 
 
-# ── Cluster prompt builder (now carries REAL content — D3) ──────────
+# ── Cluster prompt builder (now carries REAL content) ──────────
 
 
 def test_cluster_prompt_includes_size_forks_and_real_content():
@@ -199,7 +186,7 @@ def test_cluster_prompt_includes_size_forks_and_real_content():
     assert "Cluster size: 2" in prompt
     assert "declarative" in prompt
     assert "topic:linux" in prompt
-    # The D3 fix: real content drives the prompt (was hash prefixes).
+    # The fix: real content drives the prompt (was hash prefixes).
     assert "zsh shell" in prompt
     assert "Linux terminal" in prompt
 

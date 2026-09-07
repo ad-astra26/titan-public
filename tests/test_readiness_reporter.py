@@ -1,9 +1,4 @@
-"""
-Tests for titan_hcl.core.readiness_reporter — B.1 §5+§6 helper.
-
-Covers the four B.1 message handlers + trivial-reporter factory.
-PLAN: titan-docs/PLAN_microkernel_phase_b1_shadow_swap.md §5 + §6
-"""
+"""Tests for titan_hcl.core.readiness_reporter — + helper."""
 from __future__ import annotations
 
 import queue

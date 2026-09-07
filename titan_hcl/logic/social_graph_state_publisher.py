@@ -1,23 +1,4 @@
-"""
-social_graph_state_publisher — owns social_graph_state.bin SHM writer.
-
-Phase C v1.7.1 (D-SPEC-50) per rFP_titan_hcl_l2_separation_strategy §4.P.
-
-Invoked from social_graph_worker's periodic publisher thread @ 1 Hz.
-Single-threaded (G21 single-writer-per-slot). Closes the legacy
-`get_social_stats` orphan-handler (G22 violation documented in
-phase_c_rpc_exemptions.yaml::orphan_handler_allowlist with rationale
-"SocialGraph stats; full migration deferred") — consumers now read
-SHM per G18 instead.
-
-Cold-boot safe — if SocialGraph instance is None or DB query fails,
-publish a stub payload with zeros + cold-boot ts. Consumers treat
-defaults as "cold" and proceed.
-
-Failure modes mirror MemoryStatePublisher precedent:
-  - encode/oversize/write fails handled per-slot; first WARN with
-    exc_info, subsequent throttled to every 60 ticks.
-"""
+"""social_graph_state_publisher — owns social_graph_state.bin SHM writer."""
 from __future__ import annotations
 
 import datetime
@@ -45,7 +26,7 @@ _HEARTBEAT_TICKS = (1, 10, 60, 600, 3600)
 
 
 class SocialGraphStatePublisher:
-    """Owns social_graph_state.bin SHM writer (G21 single-writer)."""
+    """Owns social_graph_state.bin SHM writer ( single-writer)."""
 
     def __init__(self, titan_id: str):
         self._titan_id = titan_id
@@ -57,8 +38,7 @@ class SocialGraphStatePublisher:
         self._oversize_fails = 0
         self._write_fails = 0
         logger.info(
-            "[SocialGraphStatePublisher] initialized — titan_id=%s shm_root=%s "
-            "(slot=%s — SPEC §7.1 v1.7.1 / Preamble G18 + G21)",
+            "[SocialGraphStatePublisher] initialized — titan_id=%s shm_root=%s (slot=%s)",
             titan_id, self._shm_root, SOCIAL_GRAPH_STATE_SLOT)
 
     def _writer_attach(self) -> StateRegistryWriter:
@@ -74,11 +54,7 @@ class SocialGraphStatePublisher:
         return self._writer
 
     def publish(self, social_graph: Any) -> None:
-        """Compute stats payload from `social_graph` and write to SHM slot.
-
-        `social_graph` is the in-process SocialGraph reference held by
-        social_graph_worker (NOT a proxy — direct access). Cold-boot safe.
-        """
+        """Compute stats payload from `social_graph` and write to SHM slot."""
         self._publish_count += 1
         payload = self._compute_payload(social_graph)
         self._write(payload)
@@ -91,8 +67,9 @@ class SocialGraphStatePublisher:
                 self._encode_fails, self._oversize_fails, self._write_fails)
 
     def _compute_payload(self, social_graph: Any) -> dict[str, Any]:
-        """Build the msgpack payload via SocialGraph.get_stats() + an extra
-        engagement_ledger COUNT-since-midnight. Defensive at cold-boot per G20."""
+        """Build the msgpack payload via SocialGraph.get_stats() + an extra engagement_ledger COUNT-since-midnight.
+        Defensive at cold-boot.
+        """
         now_ts = time.time()
         if social_graph is None:
             return {
@@ -174,10 +151,7 @@ class SocialGraphStatePublisher:
             self._publish_success += 1
             if self._publish_success == 1:
                 logger.info(
-                    "[SocialGraphStatePublisher] FIRST PUBLISH SUCCESS — "
-                    "slot=%s payload_bytes=%d (consumers can now read; "
-                    "closes G22 get_social_stats orphan-handler deferral "
-                    "per rFP §4.P + D-SPEC-50)",
+                    "[SocialGraphStatePublisher] FIRST PUBLISH SUCCESS — slot=%s payload_bytes=%d (consumers can now read)",
                     SOCIAL_GRAPH_STATE_SLOT, len(encoded))
         except Exception as e:
             self._write_fails += 1

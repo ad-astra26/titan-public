@@ -1,8 +1,4 @@
-"""Composite retrieval score tests — D-SPEC-123 / arch §5.3.
-
-Pure-math validation of the Phase 1 ranker (w_b + w_r + w_p; spreading
-deferred to Phase 4).
-"""
+"""Composite retrieval score tests — / arch"""
 from __future__ import annotations
 
 import math
@@ -38,8 +34,7 @@ def test_empty_candidates_returns_empty():
 
 
 def test_single_candidate_norm_b_is_zero():
-    """Z-score of a single point is undefined → 0; ranking is determined
-    by cosine + importance only."""
+    """Z-score of a single point is undefined → 0; ranking is determined by cosine + importance only."""
     out = composite_score(
         [Candidate(item_id="mem:1", cosine=0.7, importance=0.3)],
         _no_activation,
@@ -52,8 +47,7 @@ def test_single_candidate_norm_b_is_zero():
 
 
 def test_all_cold_start_no_signal_in_b_axis():
-    """All candidates absent from activation_state → norm_B all 0; ranking
-    by cosine + importance."""
+    """All candidates absent from activation_state → norm_B all 0; ranking by cosine + importance."""
     cands = [
         Candidate(item_id="mem:1", cosine=0.9, importance=0.5),
         Candidate(item_id="mem:2", cosine=0.3, importance=0.5),
@@ -80,29 +74,21 @@ def test_higher_b_outranks_when_cosine_tied():
 
 
 def test_cosine_can_outweigh_b_at_default_weights():
-    """At equal weights, a strong cosine advantage can outrank a strong
-    activation advantage. Pin this — keeps the ranker sane."""
+    """At equal weights, a strong cosine advantage can outrank a strong activation advantage. Pin this — keeps the
+    ranker sane.
+    """
     cands = [
         Candidate(item_id="mem:relevant_cold", cosine=0.95, importance=0.5),
         Candidate(item_id="mem:hot_irrelevant", cosine=0.10, importance=0.5),
     ]
     activations = _from_dict({"mem:hot_irrelevant": 5.0})
     out = composite_score(cands, activations)
-    # 5.0 B_i z-scored across (5.0, cold=0.5) gives the hot item ~+1, the
-    # cold item ~-1 in norm space. Score deltas:
-    #   relevant_cold: 1·(-1) + 0 + 1·0.95 + 1·0.5 = 0.45
-    #   hot_irrelevant: 1·(+1) + 0 + 1·0.10 + 1·0.5 = 1.60
-    # → hot_irrelevant wins at default weights. Sanity-check: weights are
-    # tunable and the bridge salience (importance) will dominate later.
-    # The test is here to pin the math, not to assert that "relevance
-    # should always win" — that's a tuning judgment.
     assert out[0].candidate.item_id == "mem:hot_irrelevant"
     assert out[0].score > out[1].score
 
 
 def test_zero_w_b_neutralizes_activation_axis():
-    """Setting w_b=0 disables activation re-ranking entirely → pure
-    cosine + importance ordering."""
+    """Setting w_b=0 disables activation re-ranking entirely → pure cosine + importance ordering."""
     cands = [
         Candidate(item_id="mem:cold_relevant", cosine=0.9, importance=0.5),
         Candidate(item_id="mem:hot_less_relevant", cosine=0.4, importance=0.5),
@@ -117,9 +103,9 @@ def test_zero_w_b_neutralizes_activation_axis():
 # ─────────────────────────────────────────────────────────────────────────
 
 def test_cold_start_substitution_does_not_poison_mean():
-    """A -inf cold item must not propagate into the z-score (would NaN
-    everything). Cold items are SUBSTITUTED with cold_start_b before
-    normalization."""
+    """A -inf cold item must not propagate into the z-score (would NaN everything). Cold items are SUBSTITUTED with
+    cold_start_b before normalization.
+    """
     cands = [
         Candidate(item_id="mem:a", cosine=0.5),
         Candidate(item_id="mem:b", cosine=0.5),
@@ -164,8 +150,7 @@ def test_importance_added_per_node():
 
 
 def test_cosine_clamped_to_unit_interval():
-    """Defensive clamp on cosine ∈ [0, 1] — some raw inner products can
-    fall outside."""
+    """Defensive clamp on cosine ∈ [0, 1] — some raw inner products can fall outside."""
     cands = [
         Candidate(item_id="mem:over", cosine=1.5),
         Candidate(item_id="mem:under", cosine=-0.5),
@@ -177,12 +162,11 @@ def test_cosine_clamped_to_unit_interval():
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Spreading (Phase 4+ surface; Phase 1 = None → 0)
+# Spreading (surface; = None → 0)
 # ─────────────────────────────────────────────────────────────────────────
 
 def test_spreading_none_in_phase_1():
-    """Phase 1 callers pass spreading_lookup=None → spreading contribution
-    is 0 for all items."""
+    """callers pass spreading_lookup=None → spreading contribution is 0 for all items."""
     cands = [Candidate(item_id="mem:a", cosine=0.5)]
     out = composite_score(cands, _no_activation, spreading_lookup=None)
     # No assertion needed on spreading directly — but the score must equal
@@ -191,8 +175,7 @@ def test_spreading_none_in_phase_1():
 
 
 def test_spreading_supplied_contributes_to_score():
-    """When a future Phase 4 caller supplies spreading_lookup, the result
-    is added per candidate."""
+    """When a future caller supplies spreading_lookup, the result is added per candidate."""
     cands = [
         Candidate(item_id="mem:a", cosine=0.5),
         Candidate(item_id="mem:b", cosine=0.5),
@@ -208,8 +191,7 @@ def test_spreading_supplied_contributes_to_score():
 # ─────────────────────────────────────────────────────────────────────────
 
 def test_sort_is_stable_under_ties():
-    """Python's sort is stable. When two candidates have equal composite
-    scores, they preserve their input order."""
+    """Python's sort is stable. When two candidates have equal composite scores, they preserve their input order."""
     cands = [
         Candidate(item_id="mem:first_in", cosine=0.5),
         Candidate(item_id="mem:second_in", cosine=0.5),

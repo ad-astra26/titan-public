@@ -1,11 +1,4 @@
-"""Soul-Diary P3a — the SELF node (self-knowledge hub) tests.
-
-RFP_titan_authored_soul_diary §7.P3a / INV-SD-16: the `Self` singleton + the
-`SELF_HAS_ENGRAM` (diary + self-engrams) + `SELF_HAS_SKILL` (→`Production`) hub,
-so "what have I learned / what can I do?" resolves in one hop. The outward-
-expression rels (`SELF_HAS_EXPRESSION`) + the `Persona` node are a DEFERRED step
-(persona mechanic undesigned — RFP frontmatter scope_decisions).
-"""
+"""Soul-Diary P3a — the SELF node (self-knowledge hub) tests."""
 from __future__ import annotations
 
 import os
@@ -51,17 +44,16 @@ def _mk_skill(graph, skill_id, name):
 # ── Self singleton ──────────────────────────────────────────────────
 
 def test_self_node_not_auto_created_in_generic_graph(graph):
-    """The generic TitanKnowledgeGraph.__init__ must NOT create the Self node —
-    spine DATA writes are synthesis-owned (G21/INV-Syn-7); a fresh graph (e.g. the
-    memory worker's knowledge_graph.kuzu) gets the empty Self TABLE only, no node.
-    The hub is bootstrapped in synthesis_worker's boot / lazily via the link hooks."""
+    """The generic TitanKnowledgeGraph.__init__ must NOT create the Self node — spine DATA writes are synthesis-
+    owned; a fresh graph (e.g. the memory worker's knowledge_graph.kuzu) gets the empty Self TABLE only, no node.
+    The hub is bootstrapped in synthesis_worker's boot / lazily via the link hooks.
+    """
     qr = graph._conn.execute("MATCH (s:Self) RETURN COUNT(s)")
     assert qr.get_next()[0] == 0
 
 
 def test_ensure_self_node_creates_it(graph):
-    """spine_ensure_self_node (called by synthesis boot / the link hooks) creates
-    the singleton."""
+    """spine_ensure_self_node (called by synthesis boot / the link hooks) creates the singleton."""
     assert graph.spine_ensure_self_node() is True
     qr = graph._conn.execute("MATCH (s:Self) RETURN COUNT(s)")
     assert qr.get_next()[0] == 1
@@ -137,8 +129,9 @@ def test_backfill_idempotent(graph):
 # ── create_concept hook (the live consolidation path) ───────────────
 
 def test_create_concept_self_domain_links_to_hub(graph):
-    """A domain="self" engram created via EngramStore.create_concept is linked
-    to the Self hub automatically (the §7.P3a hook)."""
+    """A domain="self" engram created via EngramStore.create_concept is linked to the Self hub automatically (the
+    hook).
+    """
     store = EngramStore(graph, _FakeWriter(), clock=lambda: 1000.0)
     store.create_concept(concept_id="daily_self_reflection",
                          name="Daily Self-Reflection", memory_type="episodic",

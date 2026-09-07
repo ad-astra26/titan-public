@@ -1,12 +1,4 @@
-"""Dev-only Console Agent endpoints (gated by `ctx.dev_enabled`).
-
-Two affordances for the headless build loop (RFP_titan_mobile_app §7.0):
-  GET  /dev/latest.apk    serve the latest debug APK for one-tap sideloading
-  POST /console/dev/log   device-logcat sink → ~/.titan/dev/device.log (tail on the box)
-
-Both are OFF unless `python -m titan_console --dev` is passed, so they never exist
-in production. They never touch the kernel and hold no Titan state.
-"""
+"""Dev-only Console Agent endpoints (gated by `ctx.dev_enabled`)."""
 from __future__ import annotations
 
 import json
@@ -40,10 +32,7 @@ def serve_apk(ctx: Context) -> tuple:
 
 
 def ingest_log(ctx: Context, body: bytes, *, log_path: Path | None = None) -> tuple:
-    """Append posted device log lines to the dev log. Accepts {"lines":[...]} or raw text.
-
-    Returns (200, {ok, written}) or (4xx/5xx, {error}).
-    """
+    """Append posted device log lines to the dev log. Accepts {"lines":[...]} or raw text."""
     if not body:
         return 400, {"error": "empty log body"}
     try:

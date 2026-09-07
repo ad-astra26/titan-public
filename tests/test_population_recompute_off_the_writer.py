@@ -1,14 +1,4 @@
-"""BUG-WRITER-OPS-AVERAGE-10-SECONDS-20260823.
-
-`recompute_population_groundedness` was ONE `@on_writer` op that issued ~38,750
-Kuzu queries for 19,375 rows (an existence SELECT + an UPDATE, per row) and held
-the single writer thread for **366 seconds** — traced on T1 2026-08-23, where
-`max_op=366.4s` appeared at the exact second the recompute logged completion.
-
-Nothing else could be scheduled for six minutes, which is why the nightly fork
-GC's 30 s read never got a slot. No queue policy can fix a 366 s op: lanes
-reorder what is WAITING, they cannot preempt what is RUNNING.
-"""
+""""""
 import threading
 
 import pytest
@@ -78,16 +68,18 @@ def test_recompute_is_no_longer_a_single_writer_op():
 
 @pytest.fixture
 def scalars(monkeypatch):
-    """`reduce_population_to_scalars` needs a real blend; the tests here are
-    about the WRITE path, so give every row a moved scalar deterministically."""
+    """`reduce_population_to_scalars` needs a real blend; the tests here are about the WRITE path, so give every row
+    a moved scalar deterministically.
+    """
     import titan_hcl.synthesis.engram_store as es
     monkeypatch.setattr(es, "reduce_population_to_scalars",
                         lambda rows, blend: {r["key"]: 0.77 for r in rows})
 
 
 def test_writes_go_through_the_bulk_path_not_the_per_row_one(writer, scalars):
-    """(fix 2) The per-row method costs TWO Kuzu queries — an existence SELECT
-    then the UPDATE. The bulk path skips the check the caller already answered."""
+    """(fix 2) The per-row method costs TWO Kuzu queries — an existence SELECT then the UPDATE. The bulk path skips
+    the check the caller already answered.
+    """
     store = _store(writer, 40)
     store.recompute_population_groundedness()
     g = store._graph
@@ -98,11 +90,7 @@ def test_writes_go_through_the_bulk_path_not_the_per_row_one(writer, scalars):
 
 
 def test_the_caller_submits_ONE_unit_and_the_WRITER_slices_it(writer, scalars):
-    """The invariant: the writer slices, never the caller.
-
-    Caller-side chunking forced 39 round-trips, inflated the recompute
-    366s->457s and consolidation 83-192s->790s, and silently dropped 1,000 rows
-    when two chunks reported a missed deadline (T1 2026-08-23)."""
+    """The invariant: the writer slices, never the caller."""
     n_rows = int(SYNTHESIS_WRITER_BATCH_SLICE) * 3 + 7
     store = _store(writer, n_rows)
 
@@ -136,8 +124,9 @@ def test_the_caller_submits_ONE_unit_and_the_WRITER_slices_it(writer, scalars):
 
 
 def test_a_failing_slice_does_not_abort_the_unit(writer, scalars):
-    """on_error='continue': rows are independent, so one bad slice must not
-    cost the other 19,000. The old path dropped 1,000 rows for 2 bad chunks."""
+    """on_error='continue': rows are independent, so one bad slice must not cost the other 19,000. The old path
+    dropped 1,000 rows for 2 bad chunks.
+    """
     n_rows = int(SYNTHESIS_WRITER_BATCH_SLICE) * 3
     store = _store(writer, n_rows)
     g = store._graph
@@ -157,9 +146,9 @@ def test_a_failing_slice_does_not_abort_the_unit(writer, scalars):
 
 
 def test_writer_stays_available_while_the_recompute_computes(writer, monkeypatch):
-    """THE outcome test: an unrelated op must get scheduled DURING the compute
-    phase. Before the split that was impossible — the compute WAS the writer's
-    current op."""
+    """THE outcome test: an unrelated op must get scheduled DURING the compute phase. Before the split that was
+    impossible — the compute WAS the writer's current op.
+    """
     import titan_hcl.synthesis.engram_store as es
 
     in_compute = threading.Event()
@@ -184,9 +173,9 @@ def test_writer_stays_available_while_the_recompute_computes(writer, monkeypatch
 
 
 def test_changed_scalar_count_is_measured(writer, monkeypatch, caplog):
-    """(measurement 1) Whether skipping unchanged rows is worth anything is an
-    empirical question — a percentile blend perturbs nearly every value. The
-    count is logged so the NUMBER decides, not an assumption."""
+    """(measurement 1) Whether skipping unchanged rows is worth anything is an empirical question — a percentile
+    blend perturbs nearly every value. The count is logged so the NUMBER decides, not an assumption.
+    """
     import logging
 
     import titan_hcl.synthesis.engram_store as es

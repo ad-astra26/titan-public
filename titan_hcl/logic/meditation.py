@@ -1,9 +1,6 @@
-"""
-logic/meditation.py
-6-hour "Small Epoch": Score mempool via LLM, migrate to persistent, consolidate Cognee.
-V2.1: Per-node scoring with sigmoid decay classification.
-      Nodes are classified into candidates/fading/dead by mempool weight.
-      Only candidates get LLM-scored. Above threshold → promote. Below → keep or prune.
+"""logic/meditation.py 6-hour "Small Epoch": Score mempool via LLM, migrate to persistent, consolidate Cognee.
+V2.1: Per-node scoring with sigmoid decay classification. Nodes are classified into candidates/fading/dead by
+mempool weight. Only candidates get LLM-scored. Above threshold → promote. Below → keep or prune.
 """
 import json
 import logging
@@ -36,8 +33,9 @@ Respond with ONLY a JSON object: {"value": <number>, "intensity": <number>}"""
 
 
 def _eel_weak_delta() -> float:
-    """EEL A2 — the weak-confirm magnitude (silence default) from
-    `titan_params.toml [eel.confirm]`. Bootstrap default 0.3 (INV-EEL-4)."""
+    """EEL A2 — the weak-confirm magnitude (silence default) from `titan_params.toml [eel.confirm]`. Bootstrap
+    default 0.3.
+    """
     try:
         return float(get_params("eel").get("confirm", {}).get("delta_weak", 0.3))
     except Exception:
@@ -45,14 +43,8 @@ def _eel_weak_delta() -> float:
 
 
 def classify_research_node(node: dict, weak_delta: float) -> tuple[str, float]:
-    """EEL Pillar A / A2 (INV-EEL-6) — the confirmation-gated promote decision for
-    an `acquired:research` node, factored out so it is unit-testable.
-
-    Returns ("promote" | "prune", confirmation_score). A node still unresolved at
-    meditation (score ≈ 0 — the conversation ended before confirm/dispute) is
-    weak-confirmed in place (silence ≠ dispute) so the fact still promotes;
-    a confirmed (>0) node promotes; a disputed (<0) node prunes (it is
-    re-researched the next time the topic arises).
+    """EEL Pillar A / A2 — the confirmation-gated promote decision for an `acquired:research` node, factored out so
+    it is unit-testable.
     """
     cs = float(node.get("confirmation_score") or 0.0)
     if abs(cs) < 1e-9:
@@ -63,21 +55,15 @@ def classify_research_node(node: dict, weak_delta: float) -> tuple[str, float]:
 
 
 class MeditationEpoch:
-    """
-    Controls the 6-hour Small Epoch where the agent processes its mempool,
-    scores memories via LLMs, and migrates them to persistent wisdom.
+    """Controls the 6-hour Small Epoch where the agent processes its mempool, scores memories via LLMs, and migrates
+    them to persistent wisdom.
     """
 
     def __init__(self, memory_graph, network_client, config: dict = None,
                  social_graph=None):
-        """
-        Args:
-            memory_graph: TieredMemoryGraph instance containing the mempool.
-            network_client: HybridNetworkClient for blockchain fee negotiation.
-            config: [inference] section from config.toml.
-            social_graph: Optional SocialGraph — used for periodic ledger
-                cleanup (rFP_social_graph_async_safety §5.3 R4 fix). None
-                is safe for subprocess lightweight-mode callers.
+        """Args: memory_graph: TieredMemoryGraph instance containing the mempool. network_client: HybridNetworkClient for
+        blockchain fee negotiation. config: [inference] section from config.toml. social_graph: Optional SocialGraph —
+        used for periodic ledger cleanup ( R4 fix). None is safe for subprocess lightweight-mode callers.
         """
         config = config or {}
         self._config = config
@@ -101,10 +87,6 @@ class MeditationEpoch:
             self.base_url = "https://api.openai.com/v1"
             self.model = "gpt-4o-mini"
 
-        # Phase 3 Chunk χ (D-SPEC-88, 2026-05-18) — `_ollama_cloud` removed.
-        # Meditation scoring now routes through POST /v4/llm-distill so
-        # the LLM call appears in llm_state.bin centrally. api_base +
-        # internal_key are read from config at score-time (lazy lookup).
         self._llm_distill_api_base: str = (
             f"http://127.0.0.1:{int(get_params("api").get('port', 7777))}"
         )
@@ -127,9 +109,8 @@ class MeditationEpoch:
     # Privacy Scrubbing
     # -------------------------------------------------------------------------
     def _scrub_privacy(self, raw_text: str) -> str:
-        """
-        Anonymize PII before sending to cloud inference.
-        Replaces emails, wallet addresses, phone numbers, and IP addresses.
+        """Anonymize PII before sending to cloud inference. Replaces emails, wallet addresses, phone numbers, and IP
+        addresses.
         """
         scrubbed = _EMAIL_RE.sub("[EMAIL_REDACTED]", raw_text)
         scrubbed = _WALLET_RE.sub("[WALLET_REDACTED]", scrubbed)
@@ -143,12 +124,7 @@ class MeditationEpoch:
     async def get_hippocampus_score(
         self, memory_batch: list
     ) -> tuple[float, int]:
-        """
-        Score memories via Cloud API (OpenRouter/Venice) or Local Ollama fallback.
-
-        Returns:
-            (value_score 0-100, emotional_intensity 1-10)
-        """
+        """Score memories via Cloud API (OpenRouter/Venice) or Local Ollama fallback."""
         scrubbed_data = [
             self._scrub_privacy(m.get("user_prompt", "")) for m in memory_batch
         ]
@@ -168,8 +144,7 @@ class MeditationEpoch:
                 return await self._ollama_cloud_score(combined_text)
         elif self._llm_distill_internal_key:
             logger.info(
-                "[Meditation] No primary API key — using /v4/llm-distill "
-                "(D-SPEC-88 Chunk χ).")
+                "[Meditation] No primary API key — using /v4/llm-distill.")
             return await self._ollama_cloud_score(combined_text)
         else:
             logger.info("[Meditation] No API keys available — using heuristic scoring.")
@@ -216,15 +191,7 @@ class MeditationEpoch:
         return self._parse_score_response(content)
 
     async def _ollama_cloud_score(self, text: str) -> tuple[float, int]:
-        """Score via Ollama Cloud through /v4/llm-distill (D-SPEC-88 Chunk χ).
-
-        Routes through the centralized HTTP proxy → LLM_DISTILL_REQUEST →
-        llm_worker → Ollama Cloud. All LLM traffic appears in llm_state.bin.
-        Falls through to heuristic score when:
-          • internal_key missing (endpoint will 401)
-          • llm_worker timeout (5-25s window)
-          • response parse failure
-        """
+        """Score via Ollama Cloud through /v4/llm-distill ( Chunk χ)."""
         if not self._llm_distill_internal_key:
             logger.warning(
                 "[Meditation] No internal_key for /v4/llm-distill — "
@@ -235,10 +202,6 @@ class MeditationEpoch:
             from titan_hcl.logic.llm_distill_client import (
                 distill_via_http_async)
             model = get_model_for_task("meditation_scoring")
-            # 25s budget matches the old direct-call timeout; outer
-            # wait_for(30.0) at memory_worker.py:326 still wraps this so
-            # the 5s safety margin to the asyncio cancel boundary is
-            # preserved.
             content = await distill_via_http_async(
                 text=f"Memory to evaluate:\n{text}",
                 instruction=SCORING_PROMPT,
@@ -295,25 +258,9 @@ class MeditationEpoch:
     # Small Epoch Execution
     # -------------------------------------------------------------------------
     async def run_small_epoch(self):
-        """
-        The 6-hour meditation sprint (v2.1 — per-node scoring with sigmoid decay):
-
-        1. Classify mempool by sigmoid weight → candidates / fading / dead
-        2. Prune dead nodes immediately (weight < 0.1 or age > 24h)
-        3. Score each candidate individually via LLM
-        4. Promote nodes scoring >= 40 to persistent (per-node, not batch-avg)
-        5. Keep fading nodes alive for next epoch (they get another chance)
-        6. Consolidate Cognee knowledge graph
-        7. Generate expressive art + social post
-        """
+        """The 6-hour meditation sprint (v2.1 — per-node scoring with sigmoid decay):"""
         self._epoch_counter += 1
 
-        # rFP_social_graph_async_safety §5.3 (R4 fix): periodic ledger
-        # cleanup failsafe. monitor_and_engage already cleans the 48h window
-        # on every social cycle, but that path is skipped in STARVATION /
-        # no-API-key / no-mentions modes. This 7-day sweep every 100 epochs
-        # ensures the engagement_ledger table stays bounded even when social
-        # engagement is off for extended periods.
         if self._social_graph is not None and self._epoch_counter % 100 == 0:
             try:
                 removed = await self._social_graph.ledger_cleanup_async(
@@ -353,7 +300,7 @@ class MeditationEpoch:
         pruned_low = []
 
         for node in candidates:
-            # EEL Pillar A / A2 (INV-EEL-6): researched memories are
+            # EEL Pillar A / A2: researched memories are
             # CONFIRMATION-gated, not hippocampus-scored — only confirmed research
             # strengthens recall (disputed research can't quietly raise the cosine).
             if "acquired:research" in (node.get("tags") or []):
@@ -394,12 +341,6 @@ class MeditationEpoch:
             )
             state_root = "MERKLE_" + generate_state_hash(payload_json)[:16]
 
-            # Phase E.2.6 fix: _build_commit_instructions is sync and calls
-            # _get_timechain_merkle, _get_vault_latest_root (sync httpx.post
-            # 5s timeout to Solana RPC), _compute_sovereignty_bp (3 sqlite3
-            # connects). All on the event loop = up to 5s+ block per
-            # meditation. Wrap once at the call site to move all sync I/O
-            # to thread pool. Origin: 09a8b531 (2026-04-06, 8 days latent).
             import asyncio as _asyncio_local
             _instructions = await _asyncio_local.to_thread(
                 self._build_commit_instructions, state_root, payload_json)
@@ -409,33 +350,6 @@ class MeditationEpoch:
             )
 
             if tx_signature:
-                # H3 fix (MEDITATION-KUZU-COGNIFY-LATENCY, 2026-05-26):
-                # Parallelise the per-node migration via asyncio.gather so
-                # the dominant cost — the ~30s LLM call inside
-                # ``_cognify_engine.cognify_node`` (titan_hcl/core/
-                # direct_memory.py:651) — pipelines across promoted nodes
-                # instead of summing. Sequential migration cost was 60-100s
-                # for typical 2-3 promoted-node cycles; gather drops the
-                # tail to ~one cognify roundtrip.
-                #
-                # SPEC anchors:
-                #   * §G19 (Preamble) — work-RPC parallelism: cognify is
-                #     in ``phase_c_rpc_exemptions.yaml`` as a sanctioned
-                #     long-running async surface.
-                #   * §G21 (Preamble) — single-writer FAISS/Kuzu slots are
-                #     preserved: the synchronous FAISS embed/add/save
-                #     section inside ``_cognee_ingest`` (memory.py:944-946)
-                #     contains no await point, so it runs to completion
-                #     under the single-threaded asyncio loop before any
-                #     gathered sibling resumes.
-                #   * §25 (Outer Memory + Synthesis Engine) — meditation
-                #     migration is the canonical mempool→persistent
-                #     promotion pathway, latency targets in §10.H main
-                #     consciousness loop cadence view.
-                #
-                # NB: `promoted` contains distinct node_ids — no
-                # _node_store key collision across tasks. Empty list →
-                # `asyncio.gather()` returns [] cleanly.
                 await _asyncio_local.gather(*[
                     self.memory.migrate_to_persistent(
                         node["id"], tx_signature, intensity,
@@ -449,11 +363,6 @@ class MeditationEpoch:
 
                 await self.memory.consolidate()
 
-                # Step 5: Deep Recall — GRAPH_COMPLETION enrichment
-                # After cognify builds the entity graph, run graph-based search
-                # against promoted memory prompts to discover relational context.
-                # This is the only place GRAPH_COMPLETION runs (too expensive for
-                # per-message queries, but perfect for 6h meditation cycles).
                 await self._deep_recall(promoted)
 
                 # ZK batch compress — disabled for mainnet MVM (redundant with vault merkle commit)
@@ -539,16 +448,8 @@ class MeditationEpoch:
     # Deep Recall — GRAPH_COMPLETION during Meditation
     # -------------------------------------------------------------------------
     async def _deep_recall(self, promoted: list) -> None:
-        """
-        Run GRAPH_COMPLETION search against promoted memories to discover
-        relational context from the entity graph. This enriches Titan's
-        understanding by connecting memories through entity relationships.
-
-        Only runs during meditation (6h cycles) — too expensive for per-message
-        queries since it calls the LLM for each graph traversal.
-
-        The discovered relationships are logged and can influence future
-        recall by reinforcing entity connections in the knowledge graph.
+        """Run GRAPH_COMPLETION search against promoted memories to discover relational context from the entity graph.
+        This enriches Titan's understanding by connecting memories through entity relationships.
         """
         if not promoted:
             return
@@ -596,14 +497,7 @@ class MeditationEpoch:
     # ZK Batch Compression — 3-Tier Fallback
     # -------------------------------------------------------------------------
     async def _zk_batch_compress(self):
-        """
-        Drain the ZK queue and attempt on-chain compression.
-
-        3-Tier fallback:
-          Tier 1: Full ZK compression via Photon validity proof + compress_memory_batch ix
-          Tier 2: Memo inscription with batch root (if no Photon / no proof)
-          Tier 3: Re-queue locally for next meditation cycle (if no SDK / no wallet)
-        """
+        """Drain the ZK queue and attempt on-chain compression."""
         from titan_hcl.utils.solana_client import (
             compute_batch_root,
             build_compress_memory_batch_instruction,
@@ -626,10 +520,6 @@ class MeditationEpoch:
 
         batch_root = compute_batch_root(hashes)
         epoch_id = self._epoch_counter
-        # P3 (Synthesis Decision Authority) — the ZK batch-compress commit
-        # carries the ONE sovereignty score S (basis points), read from the
-        # synthesis snapshot (G18). Was the vestigial `_sovereignty_index` (never
-        # set → always 0bp); now the same metric the meditation vault anchor uses.
         from titan_hcl.synthesis.sovereignty_readout import rolling_sovereignty_bp
         sovereignty_bp = rolling_sovereignty_bp()
 
@@ -681,21 +571,7 @@ class MeditationEpoch:
             self.memory._queue_for_compression(h)
 
     def _build_commit_instructions(self, state_root: str, payload: str) -> list:
-        """
-        Build Solana instructions for state commitment.
-
-        Mainnet strategy (2026-04-06):
-          1. Vault instruction (commit_state) — TimeChain merkle root, hash-chained
-             with previous vault root for tamper-proof linked list on Solana.
-          2. Memo instruction — human-readable inscription on block explorer
-
-        The vault receives SHA256(timechain_merkle + vault_latest_root), creating
-        an on-chain linked list where each entry depends on the previous one.
-        If any entry is tampered with, all subsequent entries break.
-
-        If the vault program is not configured or unavailable, falls back to
-        Memo-only mode.
-        """
+        """Build Solana instructions for state commitment."""
         import hashlib
         from titan_hcl.utils.solana_client import (
             build_memo_instruction, build_vault_commit_instruction, is_available,
@@ -712,9 +588,6 @@ class MeditationEpoch:
 
         vault_program_id = getattr(self, "_vault_program_id", None)
         if vault_program_id:
-            # rFP_meditation_worker_latency Option 1 instrumentation:
-            # log the per-phase cost of the three sync helpers that share
-            # the to_thread executor — this nails the kernel-side gap.
             _t0 = time.time()
 
             # Step 1: Get TimeChain merkle root (all fork tips → single 32-byte hash)
@@ -771,29 +644,7 @@ class MeditationEpoch:
         return instructions
 
     def _get_timechain_merkle(self) -> bytes | None:
-        """Get TimeChain merkle root from local TimeChain instance.
-
-        rFP_meditation_worker_latency Fix #D (2026-05-07): cache the
-        TimeChain instance on `self._tc_cached` instead of constructing
-        a fresh one every anchor cycle. Offline benchmark 2026-05-07
-        measured TimeChain init at 5.6-7.5s consistently (load_fork_state
-        + idempotent system-fork registration + sqlite schema check on
-        a 195K-200K-block index DB). Reused instance returns merkle in
-        ~0.1ms (just walks self._fork_tips). Saves 6s per cycle in the
-        kernel's _build_commit_instructions path; with multiple
-        meditations per day this compounds.
-
-        Note: TimeChain mutates over time as new blocks are appended.
-        Reusing a cached instance is safe because `compute_merkle_root`
-        reads `self._fork_tips` which is updated by the same TimeChain
-        instance's `append_block` calls — but here we only read; the
-        actual block writing happens in titan_hcl/modules/timechain.py
-        which uses its OWN TimeChain instance with the same on-disk
-        index DB. The fork_tips on disk are authoritative; cached
-        in-memory tips on this anchor-helper instance can drift, so
-        we re-load the fork state from the index DB before each merkle
-        compute to stay current with the writer process.
-        """
+        """Get TimeChain merkle root from local TimeChain instance."""
         try:
             tc = getattr(self, "_tc_cached", None)
             if tc is None:
@@ -817,11 +668,7 @@ class MeditationEpoch:
         return None
 
     def _get_vault_latest_root(self, vault_program_id: str) -> bytes | None:
-        """Read the vault's latest_root from on-chain for hash-chain linking.
-
-        Uses sync httpx to avoid async context issues. Falls back to cached
-        value if RPC is unreachable (non-blocking).
-        """
+        """Read the vault's latest_root from on-chain for hash-chain linking."""
         try:
             from titan_hcl.utils.solana_client import (
                 derive_vault_pda, decode_vault_state,
@@ -863,16 +710,7 @@ class MeditationEpoch:
         return getattr(self, '_cached_vault_root', None)
 
     def _compute_sovereignty_bp(self) -> int:
-        """The meditation's on-chain sovereignty anchor, in basis points (0-10000).
-
-        P3 (RFP_synthesis_decision_authority): re-pointed to the ONE sovereignty
-        score `S = 0.7·E + 0.3·V` — the rolling per-reply metric read from the
-        synthesis snapshot (G18 file read, no recompute / no RPC) — replacing the
-        legacy composite (I_confidence + meta_reasoning + vocab + dreams +
-        tc_blocks), one of the 4 disagreeing scores this RFP collapses. The wire
-        is unchanged: still `int` basis points in [0,10000], so the ZK-vault
-        commit instruction (`build_vault_commit_instruction`, `:709`) is
-        byte-identical — only the value source changed. Never raises."""
+        """The meditation's on-chain sovereignty anchor, in basis points (0-10000)."""
         try:
             from titan_hcl.synthesis.sovereignty_readout import (
                 rolling_sovereignty_bp,

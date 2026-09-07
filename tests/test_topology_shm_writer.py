@@ -1,10 +1,4 @@
-"""
-tests/test_topology_shm_writer.py — Phase A.S8 topology SHM writer tests.
-
-Verifies kernel._start_topology_shm_writer behavior: poll loop reads
-state_register.get_full_30d_topology(), writes TOPOLOGY_30D slot only on
-content change (blake2b content-hash gating).
-"""
+"""tests/test_topology_shm_writer.py — topology SHM writer tests."""
 import threading
 import time
 from unittest.mock import MagicMock, call
@@ -103,8 +97,9 @@ def test_writer_content_hash_gates_duplicate_writes():
 
 
 def test_hash_gate_logic_directly():
-    """Content-hash gating logic: same bytes → no write; different bytes → write.
-    Tests the blake2b gate in isolation, mirroring _writer_loop behavior."""
+    """Content-hash gating logic: same bytes → no write; different bytes → write. Tests the blake2b gate in
+    isolation, mirroring _writer_loop behavior.
+    """
     import hashlib
     import numpy as np
 

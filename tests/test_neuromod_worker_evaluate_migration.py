@@ -1,25 +1,4 @@
-"""Tests for §4.Q neuromod_worker.evaluate() migration.
-
-See `titan-docs/PLAN_microkernel_phase_c_neuromod_worker_evaluate_migration.md`
-for the chunk-by-chunk implementation map.
-
-Test groups:
-    Q1 — compute_modulation_from_state pure helper parity vs get_modulation()
-    Q2 — NEUROMOD_STATE 24-byte encode/decode round-trip + schema-version
-    Q3 — neuromod_inputs.bin SHM round-trip + reader parity
-    Q4 — NEUROMOD_EXTERNAL_NUDGE bus constant + payload schema
-    Q5 — cognitive_worker inputs builder produces well-formed dict
-    Q6 — neuromod_worker evaluate driver: SHM → evaluate → SHM write
-    Q7 — NEUROMOD_EXTERNAL_NUDGE subscriber → apply_external_nudge
-    Q8 — 6 cognitive_worker nudge emit sites (audit)
-    Q9 — outer_interface_worker self-exploration nudge emit
-    Q10 — modulation reconstruction → NNS._modulation
-    Q11 — SOVEREIGNTY_EPOCH + TimeChain heartbeat moved to cognitive_worker
-    Q12 — NEUROMOD_STATS_UPDATED 2.5s coalesced publisher
-    Q13 — spirit_worker neuromod cleanup acceptance (grep returns 0)
-    Q14 — persistence save-on-shutdown
-    Q15 — SPEC parity (frontmatter version + Changelog row + spec_index)
-"""
+"""Tests for neuromod_worker.evaluate() migration."""
 from __future__ import annotations
 
 import random
@@ -211,7 +190,7 @@ def test_encode_handles_none_system():
 
 
 def test_neuromod_state_spec_schema_version_is_2():
-    """SPEC RegistrySpec schema_version bumped 1→2 with v2 layout."""
+    """RegistrySpec schema_version bumped 1→2 with v2 layout."""
     from titan_hcl.core.state_registry import NEUROMOD_STATE
     assert NEUROMOD_STATE.shape == (6, 4)
     assert NEUROMOD_STATE.dtype == np.dtype("<f4")
@@ -220,12 +199,7 @@ def test_neuromod_state_spec_schema_version_is_2():
 
 
 def test_neuromod_state_to_modulation_parity_via_shm_path(synthetic_system):
-    """Cross-process consumer path: SHM-read array → decode → modulation.
-
-    This is the critical parity for §4.Q — cognitive_worker reads the SHM
-    array, decodes to 4-field state, calls compute_modulation_from_state,
-    and the result MUST be byte-identical to the in-process get_modulation().
-    """
+    """Cross-process consumer path: SHM-read array → decode → modulation."""
     arr = encode_neuromod_state(synthetic_system)
     state = decode_neuromod_state(arr)
     modulation_via_shm = compute_modulation_from_state(state)
@@ -504,20 +478,7 @@ def test_apply_external_nudge_payload_applies_nudge(tmp_path):
 
 
 def test_external_nudge_is_applied_regardless_of_developmental_age(tmp_path):
-    """The developmental-age gate is GONE, and this test asserts its absence.
-
-    It previously asserted the opposite — that `developmental_age < 0.1`
-    suppressed the nudge. That gate was REMOVED 2026-06-16 (Maker-directed,
-    documented in `neuromodulator.apply_external_nudge`) because it read maturity
-    from `read_pi_heartbeat()`, which does not carry `developmental_age` at all:
-    the value was ALWAYS 0.0, so the gate silently suppressed EVERY external
-    nudge fleet-wide — the whole Affective Grounding Loop included. Events never
-    moved emot, and the test that should have caught it was asserting the bug.
-
-    Runaway is regulated by the native metabolic→sleep→neuromod homeostat
-    (INV-AFF-NO-BACKSTOP) plus the per-call clamp, not by this gate. The kwarg is
-    still accepted for caller back-compat and is unused.
-    """
+    """The developmental-age gate is GONE, and this test asserts its absence."""
     from titan_hcl.modules.neuromod_worker import _apply_external_nudge_payload
 
     nm = NeuromodulatorSystem(data_dir=str(tmp_path / "nm_q7_devgate"))
@@ -548,18 +509,13 @@ def test_apply_external_nudge_handles_empty_nudge_map(tmp_path):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# §4.G v1.8.3 D-SPEC-57 — chi_health bridge from life_force_worker
+# chi_health bridge from life_force_worker
 # ─────────────────────────────────────────────────────────────────────────────
 
 
 def test_apply_external_nudge_chi_health_routes_to_set_chi_health(tmp_path):
-    """NEUROMOD_EXTERNAL_NUDGE(source='life_force_chi_health') forwards
-    payload.chi_health to NeuromodulatorSystem.set_chi_health.
-
-    Closes §4.Q D-SPEC-54 orphan-nudge tracked item — the dead
-    spirit_worker.py:3770 `set_chi_health(max(0.1, 1.0 - drain * 0.6))`
-    call is replaced by life_force_worker emitting this payload per
-    evaluate.
+    """NEUROMOD_EXTERNAL_NUDGE(source='life_force_chi_health') forwards payload.chi_health to
+    NeuromodulatorSystem.set_chi_health.
     """
     from titan_hcl.modules.neuromod_worker import _apply_external_nudge_payload
 
@@ -577,9 +533,8 @@ def test_apply_external_nudge_chi_health_routes_to_set_chi_health(tmp_path):
 
 
 def test_apply_external_nudge_chi_health_clamps_at_floor(tmp_path):
-    """set_chi_health clamps to [0.1, 1.0] per NeuromodulatorSystem
-    contract — life_force_worker should never emit < 0.1 but verify the
-    floor still applies if a buggy producer sends a smaller value.
+    """set_chi_health clamps to [0.1, 1.0] per NeuromodulatorSystem contract — life_force_worker should never emit <
+    0.1 but verify the floor still applies if a buggy producer sends a smaller value.
     """
     from titan_hcl.modules.neuromod_worker import _apply_external_nudge_payload
 

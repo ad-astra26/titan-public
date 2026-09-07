@@ -1,12 +1,4 @@
-"""IMW transport abstraction.
-
-Today:    UnixSocketTransport — asyncio unix domain socket, local-only.
-Phase A:  BusTransport — routes over DivineBus / TitanBus (stubbed here).
-Phase C:  Either stays unix socket or migrates to Rust L0 ring buffer.
-
-Callers use InnerMemoryWriterClient which wraps a transport; they never
-construct a transport directly.
-"""
+"""IMW transport abstraction."""
 from __future__ import annotations
 
 import asyncio
@@ -101,16 +93,11 @@ class UnixSocketTransport:
 
 
 class BusTransport:
-    """Placeholder for microkernel Phase A — routes over DivineBus/TitanBus.
-
-    Not implemented in this phase; present so config parsing can reference it
-    and the transport abstraction is proven. Switching the client to bus-based
-    transport is expected to be a config flip + this class fleshed out.
-    """
+    """Placeholder for microkernel — routes over DivineBus/TitanBus."""
 
     def __init__(self, *args, **kwargs) -> None:
         raise NotImplementedError(
-            "BusTransport is a Phase A placeholder; use UnixSocketTransport for now"
+            "BusTransport is a placeholder; use UnixSocketTransport for now"
         )
 
     async def connect(self) -> None: ...

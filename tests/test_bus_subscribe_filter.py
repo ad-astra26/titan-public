@@ -1,23 +1,4 @@
-"""Unit tests for DivineBus.subscribe(types=[...]) — Option B filter.
-
-Closes the bus-flood architectural regression discovered 2026-04-29:
-  T1 1.2M / T2 308k / T3 342k queue-full drops in microkernel v2 mode
-  caused by spirit_loop fan-out broadcasts (~12 _UPDATED events per
-  snapshot tick to dst="all") flooding every named subscriber's queue,
-  including subscribers (v4_bridge, guardian, rl_proxy_stats) that
-  whitelist a small subset of msg_types and discard the rest at the
-  consumer side — but only AFTER they've already filled the queue and
-  starved messages the subscriber DOES care about (MODULE_HEARTBEAT
-  drops at guardian, DREAMING_STATE_UPDATED drops at api).
-
-Filter contract:
-  - Subscriber declares accepted msg_types via subscribe(name, types=[...])
-  - Broadcasts (dst="all") with msg_type not in filter → dropped at
-    publish time (zero queue cost), counted in stats["filtered_broadcasts"]
-  - Targeted messages (dst="<name>") ALWAYS delivered regardless of filter
-  - types=None (default) = legacy wildcard (receive every broadcast)
-  - Two subscribe calls with same name take UNION of types (no narrowing)
-"""
+"""Unit tests for DivineBus.subscribe(types=[...]) — Option B filter."""
 from __future__ import annotations
 
 import threading
@@ -103,13 +84,7 @@ def test_empty_filter_drops_all_broadcasts():
 
 
 def test_filter_does_not_block_targeted_messages():
-    """dst="<name>" messages MUST always be delivered, regardless of filter.
-
-    This is the load-bearing invariant for RPC: a subscriber's filter
-    declares what it consumes via BROADCAST. Replies and direct sends
-    use targeted dst — those are explicitly addressed and must always
-    land.
-    """
+    """dst="<name>" messages MUST always be delivered, regardless of filter."""
     bus = DivineBus()
     q = bus.subscribe("targeted_test", types=["BROADCAST_ONLY"])
     # Targeted msg with type NOT in filter — must still arrive.
@@ -136,9 +111,9 @@ def test_targeted_messages_dont_increment_filtered_broadcasts():
 
 
 def test_two_subscribes_same_name_union_filters():
-    """Dual-path subscribe sites (legacy_core + core/plugin for the same
-    name) must not narrow each other's filter. Union is taken so the
-    union of all types declared is delivered."""
+    """Dual-path subscribe sites (legacy_core + core/plugin for the same name) must not narrow each other's filter.
+    Union is taken so the union of all types declared is delivered.
+    """
     bus = DivineBus()
     q1 = bus.subscribe("dual_path", types=["A", "B"])
     q2 = bus.subscribe("dual_path", types=["B", "C"])
@@ -156,15 +131,9 @@ def test_two_subscribes_same_name_union_filters():
 
 
 def test_wildcard_then_filter_keeps_wildcard_for_first_queue():
-    """If the FIRST subscribe is wildcard (types=None) and a SECOND
-    subscribe declares types, the union semantics means the filter
-    becomes that second declaration. Both queues then receive the same
-    set — so the wildcard subscriber DOES get narrowed.
-
-    This is intentional — same name = same filter (filter is per-name,
-    not per-queue), and we don't want a wildcard caller to silently
-    nullify a deliberate filter from another caller. Documented here
-    so the behavior is explicit.
+    """If the FIRST subscribe is wildcard (types=None) and a SECOND subscribe declares types, the union semantics
+    means the filter becomes that second declaration. Both queues then receive the same set — so the wildcard
+    subscriber DOES get narrowed.
     """
     bus = DivineBus()
     q1 = bus.subscribe("partial", types=None)  # wildcard
@@ -181,9 +150,9 @@ def test_wildcard_then_filter_keeps_wildcard_for_first_queue():
 
 
 def test_reply_only_takes_priority_over_filter():
-    """reply_only=True excludes a subscriber from ALL broadcasts even if
-    types declares some. The reply_only flag was introduced first and
-    the existing semantics must be preserved."""
+    """reply_only=True excludes a subscriber from ALL broadcasts even if types declares some. The reply_only flag was
+    introduced first and the existing semantics must be preserved.
+    """
     bus = DivineBus()
     q = bus.subscribe("reply_subscriber", reply_only=True, types=["A"])
     # Even though "A" is in filter, reply_only excludes broadcasts entirely
@@ -207,8 +176,7 @@ def test_unsubscribe_last_queue_clears_filter():
 
 
 def test_unsubscribe_one_of_many_keeps_filter():
-    """Filter is per-name; removing one queue should NOT clear it while
-    other queues for the same name still exist."""
+    """Filter is per-name; removing one queue should NOT clear it while other queues for the same name still exist."""
     bus = DivineBus()
     q1 = bus.subscribe("multi", types=["X"])
     q2 = bus.subscribe("multi", types=["Y"])
@@ -221,8 +189,7 @@ def test_unsubscribe_one_of_many_keeps_filter():
 
 
 def test_filter_doesnt_change_sender_self_skip():
-    """Sender's own broadcast still doesn't echo back to its own queue,
-    even if msg_type is in its filter."""
+    """Sender's own broadcast still doesn't echo back to its own queue, even if msg_type is in its filter."""
     bus = DivineBus()
     q = bus.subscribe("loopback", types=["EVENT"])
     bus.publish(make_msg("EVENT", "loopback", "all", {}))
@@ -234,9 +201,9 @@ def test_filter_doesnt_change_sender_self_skip():
 
 
 def test_concurrent_subscribe_and_publish_no_crash():
-    """The locking pattern means subscribe() must be safe vs publish()
-    iteration. Run them concurrently for 100 iters and verify no
-    exception escapes + counts add up."""
+    """The locking pattern means subscribe() must be safe vs publish() iteration. Run them concurrently for 100 iters
+    and verify no exception escapes + counts add up.
+    """
     bus = DivineBus()
     bus.subscribe("c_sub", types=["FOO"])
     received = []
@@ -272,9 +239,9 @@ def test_stats_filtered_broadcasts_starts_at_zero():
 
 
 def test_stats_filtered_broadcasts_increments_per_subscriber_dropped():
-    """If two subscribers both filter out the same msg_type, the counter
-    increments by 2 for that single publish — one per subscriber-skip,
-    not one per publish."""
+    """If two subscribers both filter out the same msg_type, the counter increments by 2 for that single publish —
+    one per subscriber-skip, not one per publish.
+    """
     bus = DivineBus()
     bus.subscribe("a", types=["WANTED"])
     bus.subscribe("b", types=["WANTED"])

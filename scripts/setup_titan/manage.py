@@ -1,16 +1,4 @@
-"""Lifecycle management commands (W1.g) — diagnostic / upgrade / repair / uninstall.
-
-Thin wrappers over machinery that already exists:
-  - diagnostic : translate `arch_map health` + systemd state + /health into a
-                 tester-friendly report (wrap existing tools, don't rebuild).
-  - upgrade    : stop → git update @ tag → pip refresh → refresh binaries →
-                 reinstall unit + restart (reuses systemd_runner + binaries).
-  - repair     : idempotent heal — regenerate the unit + restart (systemd_runner).
-  - uninstall  : disable + remove the unit + cleanup; keeps data/ unless --purge.
-
-All paths resolve install_root from ~/.titan/install_state.json, falling back to
-the repo this package lives in. Stdlib + subprocess only.
-"""
+"""Lifecycle management commands — diagnostic / upgrade / repair / uninstall."""
 from __future__ import annotations
 
 import shutil

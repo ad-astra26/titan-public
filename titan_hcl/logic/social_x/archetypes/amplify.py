@@ -1,25 +1,4 @@
-"""AMPLIFY archetype (Maker 2026-05-30) — native retweet of a followed
-account's high-relevance post.
-
-POV: "this is genuinely worth boosting." Unlike WORLD_MIRROR (compose a
-reply) or OUTER_RUMINATION (settled hindsight), AMPLIFY performs a *native
-retweet* — no composed text. It adds activity + diversity to Titan's X
-presence while amplifying the curated following.
-
-Emergence, not forcing: amplification fires only when the events_teacher
-distiller already scored a followed account's fresh post as HIGHLY relevant
-to THIS Titan's interests (relevance ≥ AMPLIFY_RELEVANCE_FLOOR). The
-relevance is computed per-Titan from felt-state + grounded vocabulary, so
-different Titans amplify different posts from the same timeline.
-
-Guards:
-  * Source: felt_experiences (events_teacher) JOIN community_registry on
-    is_following=1, with a known last_tweet_id to retweet.
-  * relevance ≥ 0.65 (retweet = strong endorsement — higher bar than reply).
-  * Per-author 7-day cross-archetype cooldown (shared ArchetypeBase).
-  * Lifetime-once per source post (amplify_source_id) within 30 d.
-  * Per-Titan cap (≤ MAX_PER_DAY) + intra-spacing + cross-archetype spacing.
-"""
+""""""
 from __future__ import annotations
 
 import logging
@@ -71,7 +50,7 @@ class AmplifyArchetype(ArchetypeBase):
             return None
 
         author = row["author"]
-        # Fleet author partition (INV-FX-1): only the owning Titan amplifies
+        # Fleet author partition: only the owning Titan amplifies
         # this author → the shared @your_x_handle account never multi-engages.
         if not self.is_my_engagement_partition(author, titan_id):
             return None
@@ -103,9 +82,9 @@ class AmplifyArchetype(ArchetypeBase):
     # ── Helpers ─────────────────────────────────────────────────────
 
     def _fetch_target(self, *, titan_id: str, now: float) -> dict | None:
-        """Highest-relevance fresh followed-account post that (a) clears the
-        endorsement floor, (b) has a retweetable last_tweet_id, (c) is not on
-        per-author cooldown, and (d) hasn't been amplified before."""
+        """Highest-relevance fresh followed-account post that (a) clears the endorsement floor, (b) has a retweetable
+        last_tweet_id, (c) is not on per-author cooldown, and (d) hasn't been amplified before.
+        """
         cited = self.cited_set(titan_id=titan_id,
                                window_seconds=AMPLIFY_DEDUP_WINDOW_S)
         cooldown = self.authors_on_cooldown(titan_id=titan_id, now=now)

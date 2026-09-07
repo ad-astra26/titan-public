@@ -1,14 +1,4 @@
-"""5J-6 tests for the sovereign v=3 backup-chain memo (5J-1 pure logic).
-
-Acceptance gate 7 (RFP §3B.3): v=3 round-trip deterministic; Mode A URL
-round-trip with the HKDF-derived key recovers the exact tx_id over 1000
-iterations with no nonce collision; Mode B preserves the URL byte-identical;
-genesis anchor parse; mixed-mode chain decodable; on-chain event type (typ=B|I);
-malformed rejection.
-
-Pure-logic — no Solana, no network, no disk. Run:
-    python -m pytest tests/test_backup_memo_v3.py -p no:anchorpy -q
-"""
+"""5J-6 tests for the sovereign v=3 backup-chain memo (5J-1 pure logic)."""
 from __future__ import annotations
 
 import sys
@@ -20,7 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from titan_hcl.logic import backup_memo_v3 as v3  # noqa: E402
 
-# Realistic 43-char Arweave/Irys tx ids (from T1's live manifest).
 TX_PERSONALITY = "EFMlEVvRPKrkW3zBIFdox5ClKgkETRzdNx10n9oZTUc"
 TX_TIMECHAIN = "PQXjo0VP41y3MvxQjq3kYq-SB7pVS3ytRY0m2Dxl3GQ"
 # Day-1 eternal genesis anchor.

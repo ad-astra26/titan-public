@@ -1,24 +1,4 @@
-"""Tests for titan_hcl/core/worker_lifecycle.py — orphan prevention.
-
-Two complementary defenses are tested:
-
-1. install_parent_death_signal() — calls Linux prctl(PR_SET_PDEATHSIG).
-   Hard to unit-test the actual kernel behavior (would need real fork +
-   parent kill + race timing). We test the call returns True on Linux,
-   handles libc-missing gracefully, and the post-prctl race-check fires
-   when ppid is already 1.
-
-2. start_parent_watcher() — daemon thread that polls getppid() and
-   self-signals on reparent. Tested by patching os.getppid() to return 1
-   and asserting os.kill is invoked with the right signal.
-
-3. install_full_protection() — convenience wrapper. Tested for return
-   shape + idempotency.
-
-End-to-end orphan-prevention behavior (real fork() + kill -9 parent +
-verify child exits) is left for integration testing — running it in
-pytest would race the test runner's own subprocess management.
-"""
+"""Tests for titan_hcl/core/worker_lifecycle.py — orphan prevention."""
 from __future__ import annotations
 
 import os
@@ -71,12 +51,7 @@ class TestInstallParentDeathSignal(unittest.TestCase):
         self.assertFalse(ok)
 
     def test_race_check_fires_when_already_orphaned(self):
-        """If ppid == 1 immediately after prctl, self-signal explicitly.
-
-        Models the race where parent dies between fork() and prctl()
-        completing in child. PDEATHSIG can't fire (parent already gone),
-        so the race-check is the only defense.
-        """
+        """If ppid == 1 immediately after prctl, self-signal explicitly."""
         fake_libc = mock.MagicMock()
         fake_libc.prctl.return_value = 0
         # Simulate orphaned state: getppid returns 1
@@ -90,9 +65,9 @@ class TestInstallParentDeathSignal(unittest.TestCase):
 
 
 class TestStartParentWatcher(unittest.TestCase):
-    """Each test passes its own stop_event so we can clean up between cases —
-    daemon threads otherwise leak across the test suite and a leftover
-    watcher's getppid() patch sees the NEXT test's mock and double-fires."""
+    """Each test passes its own stop_event so we can clean up between cases — daemon threads otherwise leak across
+    the test suite and a leftover watcher's getppid() patch sees the NEXT test's mock and double-fires.
+    """
 
     def test_does_not_signal_when_parent_alive(self):
         """ppid != 1 → watcher loops, never signals."""
@@ -176,11 +151,7 @@ class TestInstallFullProtection(unittest.TestCase):
 
 
 class TestEndToEndOrphanScenario(unittest.TestCase):
-    """Integration test: real fork, real kill, verify child dies.
-
-    Skipped by default because it racy against pytest's own subprocess
-    management. Set TITAN_RUN_LIFECYCLE_E2E=1 to enable.
-    """
+    """Integration test: real fork, real kill, verify child dies."""
     def test_real_orphan_child_dies(self):
         if not os.environ.get("TITAN_RUN_LIFECYCLE_E2E"):
             self.skipTest("set TITAN_RUN_LIFECYCLE_E2E=1 to run")

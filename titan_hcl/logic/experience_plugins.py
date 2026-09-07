@@ -1,20 +1,4 @@
-"""
-Experience Plugins — Domain-specific extractors for the Experience Orchestrator.
-
-Each plugin knows how to:
-  1. Extract perception features from its domain context
-  2. Score outcomes for its domain
-  3. Summarize experiences into distilled patterns
-
-Perception Key Design (aligned with 132D Trinity architecture):
-  State vector: [0:5] Inner Body, [5:20] Inner Mind (Think5+Feel5+Will5),
-  [20:65] Inner Spirit (SAT15+CHIT15+ANANDA15), [65:70] Outer Body,
-  [70:85] Outer Mind (Think5+Feel5+Will5), [85:130] Outer Spirit.
-
-  Each plugin extracts dimensions meaningful for its domain from
-  the full inner_state (132D) or from pre-sliced context fields.
-  The orchestrator is dimension-agnostic (stores as JSON).
-"""
+"""Experience Plugins — Domain-specific extractors for the Experience Orchestrator."""
 
 import json
 from collections import Counter
@@ -51,14 +35,7 @@ def _get_hormones_5d(context: dict) -> list[float]:
 
 
 class ArcPuzzlePlugin(ExperiencePlugin):
-    """ARC-AGI-3 puzzle solving — 20D perception aligned with GridPerception (4×5D).
-
-    Perception key (20D):
-      [0:5]   Inner Body 5D       — physical grid properties
-      [5:10]  Inner Mind first 5D  — pattern features (Thinking sub-layer)
-      [10:15] Inner Spirit first 5D — episode state (SAT sub-layer)
-      [15:20] Spatial 5D           — Outer Body (change location features)
-    """
+    """ARC-AGI-3 puzzle solving — 20D perception aligned with GridPerception (4×5D)."""
 
     @property
     def domain(self) -> str:
@@ -110,14 +87,7 @@ class ArcPuzzlePlugin(ExperiencePlugin):
 
 
 class LanguageLearningPlugin(ExperiencePlugin):
-    """Language learning — 30D perception from Inner Mind + Outer Feeling + Hormones.
-
-    Perception key (30D):
-      [0:5]   Inner Body 5D            — physical felt-state (drives word resonance)
-      [5:20]  Inner Mind 15D           — Thinking/Feeling/Willing (core of language)
-      [20:25] Outer Mind Feeling 5D    — external perception state [state 75:80]
-      [25:30] Hormonal context 5D      — emotional drive for composition
-    """
+    """Language learning — 30D perception from Inner Mind + Outer Feeling + Hormones."""
 
     @property
     def domain(self) -> str:
@@ -211,20 +181,7 @@ class LanguageLearningPlugin(ExperiencePlugin):
 
 
 class CreativeExpressionPlugin(ExperiencePlugin):
-    """Creative expression — 30D perception from Trinity state at moment of creation.
-
-    Captures the MOMENT of creation through the full Trinity. SpatialPerception
-    features of what was CREATED flow back naturally through the SENSE_VISUAL →
-    SensoryHub → Outer Trinity path in subsequent epochs.
-
-    Perception key (30D):
-      [0:5]   Inner Mind Feeling 5D   — how Titan FEELS while creating [state 10:15]
-      [5:10]  Outer Body 5D           — system state during creation   [state 65:70]
-      [10:15] Outer Mind Feeling 5D   — external perception state      [state 75:80]
-      [15:20] Hormonal context 5D     — CURIOSITY, CREATIVITY, EMPATHY, INSPIRATION, REFLECTION
-      [20:25] Inner Body 5D           — physical state                 [state 0:5]
-      [25:30] Inner Spirit first 5D   — consciousness state            [state 20:25]
-    """
+    """Creative expression — 30D perception from Trinity state at moment of creation."""
 
     @property
     def domain(self) -> str:
@@ -277,14 +234,7 @@ class CreativeExpressionPlugin(ExperiencePlugin):
 
 
 class CommunicationPlugin(ExperiencePlugin):
-    """Social communication — 20D perception from emotional + social state.
-
-    Perception key (20D):
-      [0:5]   Inner Body 5D           — physical state during exchange  [state 0:5]
-      [5:10]  Inner Mind Feeling 5D   — emotional state                 [state 10:15]
-      [10:15] Outer Mind Feeling 5D   — external perception (social)    [state 75:80]
-      [15:20] Hormonal context 5D     — CURIOSITY, CREATIVITY, EMPATHY, INSPIRATION, REFLECTION
-    """
+    """Social communication — 20D perception from emotional + social state."""
 
     @property
     def domain(self) -> str:
@@ -320,19 +270,9 @@ class CommunicationPlugin(ExperiencePlugin):
         }
 
 
-# ── Phase 1 enrichment plugins (rFP_experience_distillation_phase_c §5) ──
-# Extend distillation from the original 4 domains to the wisdom-bearing CGN
-# consumer streams (Maker-ordered: knowledge + self_model + meta_reasoning first).
 
 class KnowledgePlugin(ExperiencePlugin):
-    """Knowledge grounding — concept grounding + impasse resolution.
-
-    Perception key (20D):
-      [0:5]   Inner Mind Thinking 5D    — reasoning state [state 5:10]
-      [5:10]  Inner Spirit SAT 5D       — truth/grounding sub-layer [state 20:25]
-      [10:15] Outer Mind 5D             — external concept perception [state 70:75]
-      [15:20] Hormonal context 5D       — curiosity drive
-    """
+    """Knowledge grounding — concept grounding + impasse resolution."""
 
     @property
     def domain(self) -> str:
@@ -375,13 +315,7 @@ class KnowledgePlugin(ExperiencePlugin):
 
 
 class SelfModelPlugin(ExperiencePlugin):
-    """Self-model — reflection depth + coherence gain.
-
-    Perception key (20D):
-      [0:10]  Inner Spirit CHIT 10D     — self-awareness sub-layer [state 35:45]
-      [10:15] Inner Mind Willing 5D     — agency-of-self [state 15:20]
-      [15:20] Hormonal context 5D       — reflection drive
-    """
+    """Self-model — reflection depth + coherence gain."""
 
     @property
     def domain(self) -> str:
@@ -415,12 +349,7 @@ class SelfModelPlugin(ExperiencePlugin):
 
 
 class MetaReasoningPlugin(ExperiencePlugin):
-    """Meta-reasoning — eureka / wisdom crystallization.
-
-    Perception key (20D):
-      [0:15]  Inner Mind 15D            — full Think/Feel/Will reasoning [state 5:20]
-      [15:20] Hormonal context 5D       — inspiration drive
-    """
+    """Meta-reasoning — eureka / wisdom crystallization."""
 
     @property
     def domain(self) -> str:

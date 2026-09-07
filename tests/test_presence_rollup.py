@@ -1,15 +1,4 @@
-"""Phase B — dream-time rollup. Proves §7.B for `titan_hcl/synthesis/presence_rollup.py`:
-
-  • fold N raw person_interactions atoms → one presence_cycle_rollup row per person with
-    correct first/last_seen_epoch, count, and the STRONGEST evidence (honesty gradient);
-  • idempotent — folding twice yields identical rows (no double-count);
-  • raw person_interactions atoms are UNTOUCHED (the rollup is a derived index, INV-PAM-NO-GAPS);
-  • cycle partition — atoms below cycle_start_epoch are excluded (Titan-time key);
-  • keyed by cycle_id (read from the Titan-time counter file), never wall-clock.
-
-Real DuckDB conn + InlineWriter + a controlled cycle_state.json (so cycle_id/start_epoch
-are deterministic).
-"""
+"""dream-time rollup. Proves for `titan_hcl/synthesis/presence_rollup.py`"""
 import json
 import os
 
@@ -92,7 +81,7 @@ def test_raw_atoms_untouched(setup):
                        ("c", "y", "crypto_verified_device", 3)])
     pr.fold()
     raw = conn.execute("SELECT COUNT(*) FROM person_interactions").fetchone()[0]
-    assert raw == 3                      # INV-PAM-NO-GAPS — rollup never drops atoms
+    assert raw == 3                      # rollup never drops atoms
 
 
 def test_cycle_partition_excludes_prior_atoms(setup):

@@ -1,12 +1,4 @@
-"""Tests for Phase C-S9 social_worker extraction.
-
-PLAN_microkernel_phase_c_s9_social_worker_extraction §2.10 (chunk 9J).
-Covers chunks 9A (skeleton), 9B (gateway boot), 9C (meter), 9D (bus events),
-9E (SHM slot), 9F (X_POST_PUBLISHED), 9G (recency boost), 9H (Observatory
-route schema), 9I (catalyst dual-mode + D8 markers).
-
-Polling-mode tests (chunks 9M-9P) deferred to next session.
-"""
+"""Tests for social_worker extraction."""
 from __future__ import annotations
 
 import os
@@ -44,7 +36,7 @@ class TestBusEvents:
             assert evt in MSG_SPECS, f"{evt} missing from MSG_SPECS"
 
     def test_all_specs_priority_p3(self):
-        # All social-tier events are P3 per bus_specs.py docstring + PLAN §11.2
+        # All social-tier events are P3 per bus_specs.py docstring + PLAN
         for evt in self.SOCIAL_WORKER_EVENTS:
             assert MSG_SPECS[evt].priority == 3, \
                 f"{evt} priority {MSG_SPECS[evt].priority} != 3"
@@ -56,7 +48,7 @@ class TestBusEvents:
                 f"{evt} unexpectedly has coalesce={MSG_SPECS[evt].coalesce}"
 
     def test_chunk_9I_consolidation_no_per_type_catalyst_events(self):
-        # Phase 1 of chunk 9D registered 5 SOCIAL_CATALYST_*; chunk 9I
+        # of chunk 9D registered 5 SOCIAL_CATALYST_*; chunk 9I
         # consolidated to ONE generic SOCIAL_CATALYST. Old per-type names
         # must NOT exist (would indicate revert).
         OLD_PER_TYPE_NAMES = (
@@ -82,23 +74,6 @@ class TestSocialWorkerSkeleton:
     def test_subscribe_topics_complete(self):
         from titan_hcl.modules.social_worker import (
             _SOCIAL_WORKER_SUBSCRIBE_TOPICS)
-        # 11 topics after D-SPEC-67 v1.12.0 (HEAL_REQUEST added for
-        # health_monitor_worker MVP — social_worker is the first owning
-        # worker for the HEAL_REQUEST contract, handles
-        # action="refresh_session" against the live SocialXGateway):
-        # MODULE_SHUTDOWN, SAVE_NOW (lifecycle)
-        # EXPRESSION_FIRED, SOCIAL_RECEIVED, KIN_SIGNAL (§4.C)
-        # SOCIAL_CATALYST (1 generic, post-9I)
-        # X_FORCE_POST (D-SPEC-66 v1.11.0 PLAN §1.5 — Maker force-post
-        #               subscriber-side catalyst, was dead at
-        #               spirit_worker.py:7995 under fleet-wide Phase C)
-        # MENTION_RECEIVED, FELT_EXPERIENCE_CAPTURED, ENGAGEMENT_SNAPSHOT_TAKEN
-        # HEAL_REQUEST (D-SPEC-67 v1.12.0 — health_monitor_worker plugin
-        #               framework; social_worker first HEAL_REQUEST owner)
-        # MODULE_PROBE_REQUEST (Phase 11 §11.I.3 probe handler — added with the
-        #               probe dispatcher; test count had not been bumped)
-        # QUERY_RESPONSE (rFP_haov_efficacy_closure §3E C3 — cross-insights reply
-        #               carrying language's verified HAOV concepts for engage-bias)
         assert len(_SOCIAL_WORKER_SUBSCRIBE_TOPICS) == 13, \
             f"expected 13 topics, got {len(_SOCIAL_WORKER_SUBSCRIBE_TOPICS)}"
         assert bus.SOCIAL_CATALYST in _SOCIAL_WORKER_SUBSCRIBE_TOPICS
@@ -135,7 +110,7 @@ class TestCatalystDispatch:
         assert cat.data == {"k": "v"}
 
     def test_handle_catalyst_event_uses_payload_type_not_event_name(self):
-        # Chunk 9I: type is in payload, NOT in event name (5→1 consolidation)
+        # type is in payload, NOT in event name (5→1 consolidation)
         from titan_hcl.modules.social_worker import _handle_catalyst_event
         meter = self._make_meter()
         for catalyst_type in ("dream_summary", "kin_resonance",
@@ -178,13 +153,6 @@ class TestSHMSlotPublisher:
         from titan_hcl.logic.social_x_state_publisher import (
             SocialXStatePublisher, SOCIAL_X_STATE_SLOT, SOCIAL_X_STATE_SPEC)
         assert SOCIAL_X_STATE_SLOT == "social_x_state"
-        # 2026-05-12: bumped 8192 → 32768 after the chunk 9E initial cap was
-        # observed at 24KB live on T1 (per PLAN §2.5 "raise to live_bytes ×
-        # 1.1 after first deploy observation per the spirit_supplemental_state
-        # 58KB-vs-8KB lesson"). 32KB cap covers production worst-case +
-        # margin. Constant lives in SPEC_titan_architecture_constants.toml
-        # since 2026-05-12 (restored alongside EXPRESSION_STATE_* in
-        # 86e01868 follow-up after parallel-session regen sweep dropped it).
         assert SOCIAL_X_STATE_SPEC.payload_bytes == 32768
         assert SOCIAL_X_STATE_SPEC.schema_version == 1
 
@@ -303,7 +271,7 @@ class TestRecencyBoost:
         os.unlink(path)
 
     def test_configurable_thresholds(self):
-        # User-tunable in [social_x] config — chunk 9G + PLAN §11.3
+        # User-tunable in [social_x] config — chunk 9G + PLAN
         from titan_hcl.logic.social_x.dispatcher import ArchetypeDispatcher
         class FakeGateway:
             REFLECTABLE_POST_TYPES = frozenset()
@@ -380,20 +348,19 @@ class TestPostSuccessCallback:
         assert captured[0]["source_id"] == "tweet:12345"
 
 
-# ─── Spirit_worker retirement (D-SPEC-116) ─────────────────────────────
+# ─── Spirit_worker retirement ─────────────────────────────
 
 class TestSpiritWorkerRetired:
-    """D-SPEC-116 (2026-05-22): spirit_worker.py was fully DELETED. The
-    interim D8-3 guards (legacy-body deleted, _emit_x_catalyst gone,
-    _SocialWorkerOwnsX sentinel) are superseded by the ultimate invariant —
-    the module no longer exists. SocialXGateway is the sole X path (social_worker)."""
+    """The interim -3 guards (legacy-body deleted, _emit_x_catalyst gone, _SocialWorkerOwnsX sentinel) are superseded
+    by the ultimate invariant — the module no longer exists. SocialXGateway is the sole X path (social_worker).
+    """
 
     def test_spirit_worker_module_deleted(self):
         import importlib.util
         assert importlib.util.find_spec(
             "titan_hcl.modules.spirit_worker") is None, (
-            "spirit_worker.py must stay deleted (D-SPEC-116); engines live "
-            "in cognitive_worker + Rust daemons. Did the retirement revert?")
+            "spirit_worker.py must stay deleted; engines live in cognitive_worker + Rust daemons. Did the retirement "
+            "revert?")
 
 
 # ─── Smoke: gateway init + meter init via social_worker helpers ────────

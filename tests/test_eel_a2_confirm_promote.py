@@ -1,12 +1,4 @@
-"""EEL Pillar A / Phase A2 — confirm → score → promote.
-
-RFP_emergent_experience_learning §7.A2 / INV-EEL-2/6: the next user turn after a
-researched answer is classified {confirm,dispute,neutral}; confirm `+δ` /
-silence `+δ_weak` → the node's `confirmation_score` rises → meditation promotes
-it; dispute `−δ` → prune (+ re-research). The pending window persists on the node
-(survives restart). This suite covers the classifier, the reinforce/window
-primitives, and the extracted meditation promote-gate.
-"""
+"""EEL Pillar A / Phase A2 — confirm → score → promote."""
 from __future__ import annotations
 
 import pytest
@@ -16,7 +8,7 @@ from titan_hcl.logic.meditation import classify_research_node
 from titan_hcl.core.memory import TieredMemoryGraph
 
 
-# ── the deterministic classifier (the research oracle, INV-EEL-2) ────────────
+# ── the deterministic classifier (the research oracle) ────────────
 
 @pytest.mark.parametrize("turn,expected", [
     ("yep, thanks!", "confirm"),
@@ -50,8 +42,9 @@ def test_gate_disputed_prunes():
 
 
 def test_gate_silent_weak_confirms_in_place():
-    """A node still unresolved at meditation (score 0) → weak-confirm → promote,
-    and the mutation is written back (score=δ_weak, window cleared)."""
+    """A node still unresolved at meditation (score 0) → weak-confirm → promote, and the mutation is written back
+    (score=δ_weak, window cleared).
+    """
     node = {"confirmation_score": 0.0, "confirm_turns_left": 2}
     decision, cs = classify_research_node(node, weak_delta=0.3)
     assert decision == "promote" and cs == 0.3

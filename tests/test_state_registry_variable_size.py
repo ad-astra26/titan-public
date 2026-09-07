@@ -1,22 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.2 part 2 (S4) D11 — variable-size
-RegistrySpec capability.
-
-Covers:
-  - RegistrySpec(variable_size=True) constructs cleanly with arbitrary
-    max shape; payload_bytes returns max bytes.
-  - StateRegistryWriter.write_variable: empty payload, mid-size, max
-    payload, overflow rejection, fixed-spec rejection.
-  - StateRegistryReader.read_variable: empty, mid, max roundtrip; fixed
-    spec rejects read_variable.
-  - SeqLock semantics preserved under variable-size writes.
-  - Header CRC validates correctly for variable-size payloads.
-  - Backward compat: fixed specs continue to work via write/read.
-
-Reference:
-  - titan-docs/PLAN_microkernel_phase_a_s4.md §3 D11 + §4.0 + §5.4
-  - titan_hcl/core/state_registry.py write_variable / read_variable
-"""
+"""Tests for Microkernel part 2 (S4) — variable-size RegistrySpec capability."""
 from __future__ import annotations
 
 import numpy as np
@@ -53,7 +35,7 @@ def test_variable_size_spec_construction():
     assert spec.variable_size is True
     assert spec.shape == (256,)
     assert spec.payload_bytes == 256
-    # SPEC §7.0 v1.0.0: total = 16 fixed header + 3 × (16 buffer meta + 256 payload)
+    # total = 16 fixed header + 3 × (16 buffer meta + 256 payload)
     assert spec.total_bytes == 16 + 3 * (16 + 256)
 
 
@@ -67,8 +49,7 @@ def test_default_spec_variable_size_false():
 
 
 def test_write_variable_empty_payload(shm_root):
-    """SPEC v1.0.0: __init__ does an initial zero-fill publish (version=1);
-    first user write_variable bumps to version=2."""
+    """__init__ does an initial zero-fill publish (version=1); first user write_variable bumps to version=2."""
     spec = _make_var_spec("v_empty", 1024)
     w = StateRegistryWriter(spec, shm_root)
     seq = w.write_variable(b"")
@@ -154,8 +135,7 @@ def test_read_variable_rejects_fixed_spec(shm_root):
 
 
 def test_version_advances_per_variable_write(shm_root):
-    """SPEC v1.0.0 (D-SPEC-35): version increments by exactly 1 per publish.
-    __init__ publishes once (version=1); user writes bump 2, 3, 4."""
+    """version increments by exactly 1 per publish. __init__ publishes once (version=1); user writes bump 2, 3, 4."""
     spec = _make_var_spec("seq_test", 1024)
     w = StateRegistryWriter(spec, shm_root)
     seq1 = w.write_variable(b"a")

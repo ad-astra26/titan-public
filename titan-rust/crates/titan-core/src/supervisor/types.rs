@@ -1,16 +1,8 @@
 //! types — Enums + small structs used across the supervisor module.
-//!
-//! These are the stable primitives downstream crates depend on. Keep this
-//! file backwards-compatible per SPEC §2.6 (MAJOR bump on rename/removal).
 
 use std::time::SystemTime;
 
-/// Classification of why a child crashed (per SPEC §11.B step 2).
-///
-/// Used in:
-/// - Per-child rolling buffer of last 16 records (SPEC §11.B.1)
-/// - `SUPERVISION_ESCALATION` payload `most_common_reason` field (SPEC §8.1)
-/// - Kernel escalation policy decisions (SPEC §11.B.2)
+/// Classification of why a child crashed (per step 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SupervisionReason {
@@ -22,12 +14,12 @@ pub enum SupervisionReason {
     Segv,
     /// Heartbeat timeout / starved-cycle threshold.
     Hang,
-    /// Module alive (heartbeat OK) but primary output never populated within
-    /// `SUPERVISION_EMPTY_GRACE_S`. High-signal — usually wiring bug.
+    /// Module alive (heartbeat OK) but primary output never populated within `SUPERVISION_EMPTY_GRACE_S`. High-signal
+    /// — usually wiring bug.
     Empty,
-    /// Critical dependency down (per SPEC §11.G); refused to respawn.
+    /// Critical dependency down; refused to respawn.
     DependencyBlocked,
-    /// Exit codes 2/3/4/5/6 per SPEC §15 — Maker config fix needed.
+    /// Exit codes 2/3/4/5/6 per — Maker config fix needed.
     ConfigError,
     /// Failed `MODULE_READY` / primary-slot write within boot timeout.
     BootFailure,
@@ -63,7 +55,7 @@ impl SupervisionReason {
 pub struct ReasonRecord {
     /// Classified reason.
     pub reason: SupervisionReason,
-    /// Free-text detail (capped 256 chars per SPEC §11.B step 2).
+    /// Free-text detail (capped 256 chars per step 2).
     pub detail: String,
     /// When the crash was observed.
     pub ts: SystemTime,
@@ -72,7 +64,7 @@ pub struct ReasonRecord {
 }
 
 impl ReasonRecord {
-    /// Truncate detail to 256 chars per SPEC §11.B step 2.
+    /// Truncate detail to 256 chars per step 2.
     pub fn new(
         reason: SupervisionReason,
         detail: impl Into<String>,
@@ -91,21 +83,19 @@ impl ReasonRecord {
     }
 }
 
-/// Kernel decision on an escalation request (SPEC §11.B.1 step 5/6).
+/// Kernel decision on an escalation request ( step 5/6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EscalationDecision {
-    /// Reset counter; resume normal restart flow (optionally with new
-    /// `max_restarts` / `window_s` from kernel).
+    /// Reset counter; resume normal restart flow (optionally with new `max_restarts` / `window_s` from kernel).
     Continue,
-    /// Supervisor terminates self with exit 64 (SPEC §15 supervision range).
+    /// Supervisor terminates self with exit 64 ( supervision range).
     Terminate,
-    /// Leave child dead; periodic `SUPERVISION_CHILD_DOWN` reminder; await
-    /// Maker intervention.
+    /// Leave child dead; periodic `SUPERVISION_CHILD_DOWN` reminder; await Maker intervention.
     Halt,
 }
 
-/// Severity of a declared child dependency (SPEC §11.G.1).
+/// Severity of a declared child dependency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DependencySeverity {
@@ -115,7 +105,7 @@ pub enum DependencySeverity {
     Soft,
 }
 
-/// Kind of a declared child dependency (SPEC §11.G.1).
+/// Kind of a declared child dependency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DependencyKind {

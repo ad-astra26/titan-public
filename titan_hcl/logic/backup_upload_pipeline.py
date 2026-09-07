@@ -1,42 +1,4 @@
-"""SPEC §24 (Arweave plane) — production upload pipeline.
-
-Orchestrates the producer side of the Phase 2-5 modules into one
-meditation-event ship cycle, so the consumer side (Phase 6 restore +
-Phase 9 weekly restore-test + Phase 10 verify CLI) has real chain data
-to walk on T1 mainnet.
-
-Per meditation:
-  1. Load or initialize the UnifiedManifest (per-titan, per data_dir).
-  2. Decide event type: baseline (per §24.2 FIRST-WINS of month-boundary
-     OR depth_cap) or incremental.
-  3. For each tier (personality + timechain, + soul on Sundays):
-       a. Resolve current on-disk file paths + arc_names from the
-          tier's path tuples (PERSONALITY_PATHS, TIMECHAIN_PATHS,
-          WEEKLY_EXTRA_PATHS for soul).
-       b. For each file:
-            - If baseline event: full-ship payload via diff_encoders.
-            - Else (incremental): use content_hash_cache to skip-if-
-              unchanged (Phase 4); for changed files, run diff_encoders.
-              encode_diff against the baseline-extracted file.
-       c. pack_event_tarball() — one tarball per tier.
-       d. Upload the tarball to Arweave → tx_id.
-       e. Capture per-fork block_ranges (for timechain) from each file's
-          diff_dict — needed by Phase 8 surgical repair.
-  4. Compute event_merkle_root from per-component tarball sha256s.
-  5. commit_event_v3_chain / ChainProvider.commit_memo → zk_commit_tx
-     (the v=2 commit_event_merkle_to_zk_vault wrapper was retired — RFP Phase E).
-  6. UnifiedManifest.append_event(make_event(...)) + .save().
-  7. Emit BACKUP_EVENT_COMPLETE on the bus.
-
-The pipeline is dependency-injected: real Arweave + Solana clients are
-wired in from RebirthBackup; tests inject stubs and run the full flow
-hermetically.
-
-Opt-in: BackupWorker checks `[backup].unified_v2_enabled` (default
-False). When True, this pipeline runs instead of the legacy full-tarball
-upload. When False, the legacy path runs unchanged — zero risk to T2/T3
-or to T1 rollback.
-"""
+"""(Arweave plane) — production upload pipeline."""
 
 from __future__ import annotations
 
@@ -72,7 +34,6 @@ logger = logging.getLogger(__name__)
 
 EVENT_BACKUP_EVENT_COMPLETE = "BACKUP_EVENT_COMPLETE"
 EVENT_BACKUP_EVENT_FAILED = "BACKUP_EVENT_FAILED"
-# §24.10 / §24.12 — weekly full-chain restore-test (Phase R4, 2026-06-09).
 EVENT_BACKUP_RESTORE_TEST_PASS = "BACKUP_RESTORE_TEST_PASS"
 EVENT_BACKUP_RESTORE_TEST_FAIL = "BACKUP_RESTORE_TEST_FAIL"
 
@@ -84,16 +45,6 @@ EVENT_BACKUP_RESTORE_TEST_FAIL = "BACKUP_RESTORE_TEST_FAIL"
 # ArweaveStore.upload_bytes(data, tag_app, tag_titan). Tests stub.
 ArweaveUploader = Callable[[bytes, dict], "Awaitable[str]"]
 
-# Sovereign v=3 chain committer (chunk 5J-2). Async
-#   (event_id, ts_unix, event_type, event_merkle_root, components, prev_sig) -> dict | None
-# where event_type = "baseline"|"incremental" (recorded on-chain as typ=B|I) and
-# components = ordered [{"tier": "PT"|"TC"|"SL", "tx_id": str, "arc": str}] (arc =
-# that component's tarball sha256). Emits ONE v=3 memo per component, commit_state
-# co-bundled with the head (PT) memo, prev= threaded event-level (all of an event's
-# memos carry prev = prior event's head sig). Returns {"head_sig": str,
-# "component_sigs": {tier: sig}} (head_sig = the event's chain anchor) or None on
-# ANY chain-write failure (no silent fallback). Production wires
-# RebirthBackup.commit_event_v3_chain.
 ZkCommitter = Callable[
     [str, int, str, str, list, Optional[str]], "Awaitable[Optional[dict]]"
 ]
@@ -104,10 +55,7 @@ ZkCommitter = Callable[
 
 @dataclass(frozen=True)
 class TierFileSpec:
-    """One source file's pipeline specification.
-
-    Mirrors RebirthBackup.PERSONALITY_PATHS tuple structure but as a
-    typed record so the pipeline doesn't depend on tuple layout."""
+    """One source file's pipeline specification."""
     source_path: str   # absolute path on host
     arc_name: str      # stable identifier inside tarball
     format_hint: Optional[str] = None  # passed to diff_encoders.select_encoder
@@ -153,25 +101,14 @@ class EventShipResult:
 
 
 class MissingDiffBaseError(RuntimeError):
-    """A KNOWN file's diff-base was unresolvable at incremental-build time
-    (RFP_backup_arweave_sustainability Phase B / INV-BR-9 / INV-BKP-2).
-
-    The graceful path is the pre-check in backup.py (`_precheck_diff_base`),
-    which forces a labeled `self_heal` baseline BEFORE building when a known
-    file's mirror bytes are missing/drifted. Reaching this raise during an
-    "incremental" is the FAIL-CLOSED backstop: we refuse to silently full-ship
-    a (possibly multi-hundred-MB) known file mislabeled "incremental" — the
-    06-03 ~500MB bug. NEW files (never shipped) are NOT this error — they take
-    the legitimate per-file full-ship at `_build_incremental_payload`."""
+    """A KNOWN file's diff-base was unresolvable at incremental-build time."""
 
 
 def _settle_source_snapshot(snap: Optional[str], dd: dict) -> None:
-    """Resolve the lifecycle of a SQLite source snapshot relative to the encode
-    result (§24.5.a). The consistent image is either:
-      • the full-ship PAYLOAD itself (`patch_path == snap`, e.g. a baseline `.db`
-        or the no-baseline fallback) → mark `patch_owned` so pack unlinks it; or
-      • a transient diff INPUT (xdelta3 read it to make a `.vcdiff`,
-        `patch_path != snap`) → unlink it now (the `.vcdiff` is what gets packed).
+    """Resolve the lifecycle of a SQLite source snapshot relative to the encode result. The consistent image is
+    either: • the full-ship PAYLOAD itself (`patch_path == snap`, e.g. a baseline `.db` or the no-baseline
+    fallback) → mark `patch_owned` so pack unlinks it; or • a transient diff INPUT (xdelta3 read it to make a
+    `.vcdiff`, `patch_path != snap`) → unlink it now (the `.vcdiff` is what gets packed).
     """
     if snap is None:
         return
@@ -185,16 +122,7 @@ def _settle_source_snapshot(snap: Optional[str], dd: dict) -> None:
 
 
 def _build_full_payload(spec: TierFileSpec) -> dict:
-    """For baseline events: full-ship every in-scope file as its raw bytes.
-
-    The encoder dispatch decides which module's encode_diff actually runs;
-    diff_encoders.encode_diff with baseline_path=None produces a full
-    payload using the appropriate encoder.
-
-    §24.5.a / INV-BR-11: a live SQLite source is first captured as a
-    transactionally-consistent online-backup image (`prepare_sqlite_snapshot`);
-    the encode + Merkle then run over that image, never the live DB.
-    """
+    """For baseline events: full-ship every in-scope file as its raw bytes."""
     if not os.path.exists(spec.source_path):
         return None
     snap = prepare_sqlite_snapshot(spec.source_path)
@@ -217,21 +145,12 @@ def _build_full_payload(spec: TierFileSpec) -> dict:
 
 def _build_incremental_payload(spec: TierFileSpec,
                                baseline_file_path: Optional[str]) -> dict:
-    """For incremental events: produce a diff against the prior baseline's
-    file bytes. baseline_file_path is the on-disk path where the prior
-    baseline's reconstructed bytes live (caller is responsible for
-    materializing it from the manifest if needed).
-
-    If the file is unchanged (content hash matches), returns a skipped
-    pointer record; otherwise produces the encoder's diff.
+    """For incremental events: produce a diff against the prior baseline's file bytes. baseline_file_path is the on-
+    disk path where the prior baseline's reconstructed bytes live (caller is responsible for materializing it from
+    the manifest if needed).
     """
     if not os.path.exists(spec.source_path):
         return None
-    # §24.5.a / INV-BR-11: capture a live SQLite source as a consistent
-    # online-backup image FIRST, so the skip-hash, the encode, and the Merkle
-    # all read the SAME transactionally-consistent bytes (no TOCTOU between the
-    # §24.6 hash and the packed bytes). `src` is the image when SQLite, else the
-    # live source (unchanged behaviour for .json/.bin/.faiss).
     snap = prepare_sqlite_snapshot(spec.source_path)
     src = snap or spec.source_path
     try:
@@ -248,12 +167,6 @@ def _build_incremental_payload(spec: TierFileSpec,
         cur_hash = diff_encoders.file_merkle_root(src)
         base_hash = diff_encoders.file_merkle_root(baseline_file_path)
         if cur_hash == base_hash:
-            # Phase 5 (2026-05-19) — STREAMING refactor: "skipped" diff_dicts
-            # carry an empty patch via patch_path pointing at /dev/null-equivalent
-            # (we just use a 0-byte temp file so pack_event_tarball treats it
-            # uniformly). The metadata schema records diff_mode="skipped" +
-            # merkle_root so restore can detect the skip and walk back to the
-            # most recent event that DID ship the file.
             import tempfile as _tf
             size = os.path.getsize(src)
             with _tf.NamedTemporaryFile(
@@ -290,14 +203,9 @@ def _build_incremental_payload(spec: TierFileSpec,
 
 
 def _extract_block_ranges(file_diffs: list[tuple[str, dict]]) -> dict:
-    """For timechain tier: gather per-fork block_range from each file's
-    diff_dict. Returns {fork_name: [first, last]}. Phase 8 surgical
-    repair uses this fast index to avoid fetching tarballs just to
-    discover which event covers a given height.
-
-    arc_name convention (Phase 8 backup_timechain_surgical): the file
-    "timechain/chain_<fork>.bin" carries the block_range for fork
-    `<fork>`.
+    """For timechain tier: gather per-fork block_range from each file's diff_dict. Returns {fork_name: [first,
+    last]}. surgical repair uses this fast index to avoid fetching tarballs just to discover which event covers a
+    given height.
     """
     ranges: dict[str, list[int]] = {}
     for arc, dd in file_diffs:
@@ -320,15 +228,9 @@ def build_tier(
     scratch_dir: str,
     titan_id: str,
 ) -> TierShipResult:
-    """Pack one tier's per-file diffs into a tarball — NO upload (Phase 2,
-    2026-05-31, pre-stage split). The heavy IO+CPU (reading the big mutable DBs
-    to diff against the baseline + zstd pack) lives HERE so the stager can run it
-    off the recv loop, ahead of the meditation. Returns a TierShipResult with
+    """The heavy IO+CPU (reading the big mutable DBs to diff against the baseline + zstd pack) lives HERE so the
+    stager can run it off the recv loop, ahead of the meditation. Returns a TierShipResult with
     tarball_path/sha/size populated and tx_id=None (upload is a later step).
-
-    baseline_resolver: callable arc_name -> on-disk path of the file's
-    prior-baseline reconstructed bytes (or None if not available). For
-    baseline events, pass None to short-circuit to full-ship.
     """
     result = TierShipResult(tier=tier)
     file_diffs: list[tuple[str, dict]] = []
@@ -354,7 +256,7 @@ def build_tier(
         result.error = f"{tier}: no in-scope files found on disk"
         return result
 
-    # Pack tarball — Phase 5 chunk 5F: zstd-3 (was gzip-9). Extension
+    # Pack tarball — chunk 5F: zstd-3 (was gzip-9). Extension
     # matches the compression so on-disk inspection (`zstd -dc … | tar tv`)
     # is unambiguous and the 5D verify path can route by suffix.
     os.makedirs(scratch_dir, exist_ok=True)
@@ -386,24 +288,7 @@ async def upload_tier(
     encryptor: Optional[Callable[[bytes, str], tuple[bytes, str]]] = None,
     path_uploader: Optional[Callable[[str, dict], "Awaitable[str]"]] = None,
 ) -> TierShipResult:
-    """Upload a PRE-BUILT tier tarball (from build_tier) to Arweave + set tx_id.
-
-    Mutates + returns `result`. Safe to call on a staged tarball minutes after
-    build_tier produced it (the bytes on disk are immutable once packed).
-
-    `encryptor` (Mode B): given (plaintext_tarball, component) → (ciphertext,
-    iv_b64). When provided, the ENCRYPTED bytes are uploaded and `result.iv_b64`
-    is set; `tarball_sha256` (the memo arc) stays over the PLAINTEXT tarball so
-    integrity verification + the per-backup key derivation (arc[:16]) are
-    mode-independent. None ⇒ Mode A (plaintext uploaded).
-
-    `path_uploader` (RFP_backup_redesign_spine Phase B / B-2): a streamed
-    PATH→tx_id uploader (e.g. `ChainProvider.put(path)`). On **Mode-A** (no
-    encryptor) the plaintext tarball is uploaded **straight from disk** via this
-    — NO `f.read()` whole-tarball RAM load. Mode-B still buffers (the one-shot
-    AES-GCM encrypt is inherently whole-buffer, INV-MBR-13). None → legacy
-    bytes-`arweave_uploader` path (unchanged for existing callers/tests).
-    """
+    """Upload a PRE-BUILT tier tarball (from build_tier) to Arweave + set tx_id."""
     if result.tarball_path is None or not os.path.exists(result.tarball_path):
         result.error = f"{result.tier}: staged tarball missing at upload time"
         return result
@@ -450,13 +335,7 @@ async def ship_tier(
     titan_id: str,
     encryptor: Optional[Callable[[bytes, str], tuple[bytes, str]]] = None,
 ) -> TierShipResult:
-    """Pack one tier's per-file diffs into a tarball + upload to Arweave.
-
-    Behavior-identical wrapper over build_tier + upload_tier (kept so existing
-    callers/tests are unchanged); the two halves are also used independently by
-    the Phase 2 pre-stage path (build ahead, upload on meditation). `encryptor`
-    (Mode B) is threaded to upload_tier.
-    """
+    """Pack one tier's per-file diffs into a tarball + upload to Arweave."""
     result = build_tier(
         tier=tier, event_id=event_id, event_type=event_type, specs=specs,
         baseline_resolver=baseline_resolver, scratch_dir=scratch_dir,
@@ -490,27 +369,7 @@ async def run_unified_event(
     force_trigger: Optional[str] = None,
     encryptor: Optional[Callable[[bytes, str], tuple[bytes, str]]] = None,
 ) -> EventShipResult:
-    """One meditation-event ship cycle.
-
-    Args:
-        titan_id: per-titan namespace.
-        manifest: caller-loaded UnifiedManifest (we mutate + .save() it).
-        personality_specs / timechain_specs: required for every event.
-        soul_specs: weekly-only (None on non-Sunday events).
-        baseline_resolver: callable (component, arc_name) → file path of
-            the prior baseline's reconstructed bytes (or None if not
-            materialized). For incremental events only; baseline events
-            ignore it.
-        arweave_uploader / zk_committer: injected dependencies.
-        scratch_dir: where to build tarballs before upload. Defaults to
-            a fresh tempfile.mkdtemp.
-        cleanup_scratch: True → rmtree after; False → leave for inspection.
-        bus_emit: optional callable (event_name, payload) → None. Wired
-            to MicroBus.emit by BackupWorker so observability sees
-            BACKUP_EVENT_COMPLETE / BACKUP_EVENT_FAILED.
-
-    Returns EventShipResult.
-    """
+    """One meditation-event ship cycle."""
     started = time.time()
     out = EventShipResult(status="failed")
     owns_scratch = False
@@ -519,16 +378,8 @@ async def run_unified_event(
         owns_scratch = True
 
     try:
-        # Decide event type via SPEC §24.2 first-wins logic — unless the
-        # caller forces it (controlled one-time ops, e.g. the soul-first
-        # baseline that must stay incremental on a month-boundary day so it
-        # doesn't redundantly re-baseline personality/timechain).
         if force_event_type in ("baseline", "incremental"):
             event_type = force_event_type
-            # force_trigger must be a make_event-valid baseline trigger
-            # (self_heal for the Phase-B precheck rebase). Default self_heal
-            # rather than the old "forced" (which was ∉ the allowed enum →
-            # make_event raised — a latent bug; no live caller forced baseline).
             trigger = (force_trigger or "self_heal") if event_type == "baseline" else None
         else:
             should_rebase, trigger = manifest.should_rebase()
@@ -635,13 +486,6 @@ async def run_unified_event(
         )
         out.event_merkle_root = event_root
 
-        # Sovereign v=3 chain commit (chunk 5J-2, Option 1) — emit ONE v=3 memo
-        # per uploaded component (PT/TC/SL), each carrying its own arc (component
-        # tarball sha256) + url (component Arweave tx_id) + the shared event_root
-        # (mrkl). commit_state(event_root) is co-bundled with the head (PT) memo.
-        # prev= is event-level: every memo of this event points at the prior
-        # event's head sig, threading the chain back to the Day-1 genesis anchor.
-        # No silent fallback — any chain-write failure fails the event loudly.
         prev_sig = prev_event.get("zk_commit_tx") if prev_event else None
         # Mode-B carries each component's encrypted-tarball IV (arc stays plaintext).
         components = [
@@ -682,9 +526,6 @@ async def run_unified_event(
             "size_bytes": tier_results["personality"].tarball_size_bytes,
             "diff_mode": event_type,
             "skipped_files": [],  # could be enriched from per-file metadata
-            # §24.3 (2026-06-09): Mode-B GCM nonce — public (also on-chain in the
-            # v=3 memo), stored locally so an in-loop restore decrypts without a
-            # Solana RPC. None on Mode-A (plaintext). (Phase B reconstruct.)
             "iv": tier_results["personality"].iv_b64,
         }
         timechain_sub = {
@@ -759,13 +600,8 @@ async def run_unified_event(
 
 @dataclass
 class StagedEvent:
-    """A unified event pre-BUILT by build_unified_event, ready for a fast
-    ship_staged_event (Phase 2 pre-stage). Tarballs live on disk in scratch_dir
-    (NOT cleaned at build); upload + chain-commit happen later on meditation.
-
-    baseline_event_id pins which baseline the incremental diffs were computed
-    against — ship_staged_event refuses to ship if the manifest baseline has
-    since changed (a rebase shipped in between), forcing a fresh rebuild.
+    """A unified event pre-BUILT by build_unified_event, ready for a fast ship_staged_event ( pre-stage). Tarballs
+    live on disk in scratch_dir (NOT cleaned at build); upload + chain-commit happen later on meditation.
     """
     event_id: str
     event_type: str
@@ -791,16 +627,7 @@ def build_unified_event(
     force_event_type: Optional[str] = None,
     force_trigger: Optional[str] = None,
 ) -> StagedEvent:
-    """Phase 2 — BUILD a unified event's tarballs WITHOUT uploading.
-
-    The heavy half (read big mutable DBs → diff vs baseline → zstd pack); the
-    stager runs it OFF the recv loop, ahead of the meditation. event_type
-    (baseline vs incremental) is decided here from the manifest and diffs are
-    computed against the current baseline; ship_staged_event later verifies that
-    baseline is still current before committing. Returns a StagedEvent whose
-    tarballs persist in scratch_dir for ship_staged_event to upload. Pure build:
-    NO upload, NO manifest mutation, NO chain write.
-    """
+    """BUILD a unified event's tarballs WITHOUT uploading."""
     if scratch_dir is None:
         scratch_dir = new_scratch_dir("titan_backup_stage", titan_id)
     else:
@@ -855,14 +682,7 @@ async def ship_staged_event(
     encryptor: Optional[Callable[[bytes, str], tuple[bytes, str]]] = None,
     path_uploader: Optional[Callable[[str, dict], "Awaitable[str]"]] = None,
 ) -> EventShipResult:
-    """Phase 2 — SHIP a pre-built StagedEvent (fast, on meditation).
-
-    Validates the baseline is still current (else returns status="stale_baseline"
-    so the caller rebuilds), uploads the staged tarballs, then runs the SAME
-    merkle → v=3 ZK chain-commit → manifest-append finalize as run_unified_event
-    via the same primitives (compute_event_merkle_root / zk_committer / make_event
-    / manifest.append_event) → byte-identical on-chain event. No diff/pack here.
-    """
+    """SHIP a pre-built StagedEvent (fast, on meditation)."""
     started = time.time()
     titan_id = staged.titan_id
     event_id = staged.event_id
@@ -976,8 +796,6 @@ async def ship_staged_event(
             "merkle_root": pers_sha,
             "size_bytes": tier_results["personality"].tarball_size_bytes,
             "diff_mode": event_type, "skipped_files": [],
-            # §24.3 (2026-06-09): Mode-B GCM nonce, stored locally for in-loop
-            # decrypt (None on Mode-A). See run_unified_event finalize.
             "iv": tier_results["personality"].iv_b64,
         }
         timechain_sub = {

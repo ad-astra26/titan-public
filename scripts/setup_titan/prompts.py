@@ -1,21 +1,4 @@
-"""Prompt seam — one input abstraction shared by the CLI and the Textual TUI.
-
-The phase bodies (`phases`, `inference`, `comms`) never call ``input()`` directly;
-they go through a :class:`Prompter`. Two implementations:
-
-* :class:`StdinPrompter` — the historical CLI behaviour (``input()`` against the
-  real stdin, brand-coloured hints). The default everywhere, so the CLI path is
-  byte-for-byte what it always was.
-* :class:`ScriptedPrompter` — replays answers pre-collected by the Textual TUI's
-  branded question screens (and by unit tests). Keyed by a stable call-site key,
-  so a branching phase flow only ever asks for the keys it actually reaches.
-
-Both front-ends therefore drive the *identical* phase logic — the TUI is a UI
-wrapper over the same engine, never a second code path (RFP decision #11).
-
-Outputs (``cprint``) are NOT routed through here: the install walker runs on the
-real terminal in both modes, so phase output prints normally.
-"""
+"""Prompt seam — one input abstraction shared by the CLI and the Textual TUI."""
 from __future__ import annotations
 
 from typing import Callable, Protocol, runtime_checkable
@@ -43,12 +26,7 @@ class Prompter(Protocol):
 
 
 class StdinPrompter:
-    """Historical CLI behaviour — ``input()`` against the real stdin.
-
-    ``key`` is ignored (the question text is the user-visible prompt). Behaviour
-    is intentionally identical to the inline ``input()`` calls these methods
-    replaced, including the EOFError → SystemExit guard for closed stdin.
-    """
+    """Historical CLI behaviour — ``input()`` against the real stdin."""
 
     @staticmethod
     def _ask(prompt: str) -> str:
@@ -85,14 +63,7 @@ class StdinPrompter:
 
 
 class ScriptedPrompter:
-    """Replays answers collected up-front (Textual TUI) or fixed (unit tests).
-
-    ``answers`` maps a call-site ``key`` → the answer (str for line/choice/until,
-    bool for confirm). A requested key that is absent raises ``KeyError`` — that
-    is a wiring bug (a reachable prompt with no collected answer), surfaced loudly
-    rather than silently defaulted. ``until`` still runs ``validate`` so a bad
-    pre-collected value fails fast instead of reaching a phase body.
-    """
+    """Replays answers collected up-front (Textual TUI) or fixed (unit tests)."""
 
     def __init__(self, answers: dict[str, str | bool]):
         self._answers = dict(answers)

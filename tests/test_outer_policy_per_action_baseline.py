@@ -1,17 +1,4 @@
-"""Per-action REINFORCE baseline — the always-tool routing-deadlock fix (v3).
-
-Audit ground truth (live T1, 2026-06-12): regularization bounded the WEIGHTS
-(norms ~1.4–3.2, not pathological) but the policy still routed every context to
-`tool`. Root cause = the SINGLE GLOBAL baseline saturated to 1.0 by the dense
-off-policy `tool` +1 stream, so a POSITIVE direct/research reward (+0.5) became a
-NEGATIVE advantage (0.5−1.0) → the policy actively SUPPRESSED non-tool actions
-(direct/research scores driven to ~−0.15). The fix: a baseline PER ACTION, so
-each action's advantage is measured against its own running mean.
-
-These tests pin: (1) the SHM-flat carries the per-action baselines + the schema
-bump; (2) the global-baseline math demonstrably suppresses a positive non-tool
-reward (the bug); (3) the per-action baseline preserves it (the fix); (4) the
-end-to-end deadlock recovers."""
+"""Per-action REINFORCE baseline — the always-tool routing-deadlock fix (v3)."""
 import numpy as np
 
 from titan_hcl.synthesis.outer_meta_policy import (
@@ -36,8 +23,9 @@ def test_schema_version_bumped_to_v3():
 
 
 def test_flat_dim_includes_per_action_baseline():
-    """FLAT_DIM grew by NUM_OUTER_ACTIONS (the per-action tail) and a fresh
-    policy round-trips its per-action baselines through to_flat/from_flat."""
+    """FLAT_DIM grew by NUM_OUTER_ACTIONS (the per-action tail) and a fresh policy round-trips its per-action
+    baselines through to_flat/from_flat.
+    """
     p = OuterMetaPolicy()
     # set distinct per-action baselines so the round-trip is unambiguous
     p.reward_baseline_per_action = np.array(
@@ -64,10 +52,11 @@ def test_json_save_load_roundtrips_per_action_baseline(tmp_path):
 
 
 def test_global_baseline_suppresses_positive_nontool_reward():
-    """Document the BUG: with the (pre-v3) global baseline saturated to 1.0, a
-    POSITIVE direct reward (+0.5) is a NEGATIVE advantage → direct is suppressed."""
+    """Document the BUG: with the (pre-v3) global baseline saturated to 1.0, a POSITIVE direct reward (+0.5) is a
+    NEGATIVE advantage → direct is suppressed.
+    """
     p = OuterMetaPolicy()
-    saturated_global_baseline = 1.0   # the live-T1 state
+    saturated_global_baseline = 1.0
     x = _ctx(0.0)                      # conversational
     before = float(p.forward(x)[DIRECT])
     adv = 0.5 - saturated_global_baseline   # the OLD learn() advantage
@@ -78,8 +67,9 @@ def test_global_baseline_suppresses_positive_nontool_reward():
 
 
 def test_per_action_baseline_preserves_positive_nontool_advantage():
-    """The FIX: flood `tool` with +1 (saturating ONLY tool's baseline), then a
-    positive direct reward still RAISES direct (positive advantage preserved)."""
+    """The FIX: flood `tool` with +1 (saturating ONLY tool's baseline), then a positive direct reward still RAISES
+    direct (positive advantage preserved).
+    """
     p = OuterMetaPolicy()
     for _ in range(200):
         p.learn(_ctx(1.0), TOOL, reward=1.0)
@@ -93,11 +83,11 @@ def test_per_action_baseline_preserves_positive_nontool_advantage():
 
 
 def test_imbalanced_stream_lifts_suppression_but_needs_balancing():
-    """The per-action baseline ALONE (on the raw, tool-heavy live stream: 85%
-    `tool` +1 / 15% `direct` +0.5) lifts `direct` OUT of suppression (it is no
-    longer driven negative) — but `tool`'s dense training still leaks a higher
-    score via the shared layers, so routing does NOT yet flip. This is exactly
-    why balanced replay (the step-1 partner) is required."""
+    """The per-action baseline ALONE (on the raw, tool-heavy live stream: 85% `tool` +1 / 15% `direct` +0.5) lifts
+    `direct` OUT of suppression (it is no longer driven negative) — but `tool`'s dense training still leaks a
+    higher score via the shared layers, so routing does NOT yet flip. This is exactly why balanced replay (the
+    step-1 partner) is required.
+    """
     p = OuterMetaPolicy()
     rng = np.random.default_rng(2)
     for _ in range(4000):
@@ -114,13 +104,12 @@ def test_imbalanced_stream_lifts_suppression_but_needs_balancing():
 
 
 def test_per_action_baselines_track_their_own_means_independently():
-    """The core of the fix: each action's baseline is an INDEPENDENT EMA of that
-    action's own rewards. A dense `tool` +1 stream drives only tool's baseline to
-    ~1.0; a sparse `direct` +0.3 stream drives only direct's baseline to ~0.3 —
-    so direct's advantage (0.3 − 0.3 → 0, never 0.3 − 1.0 = −0.7) is never the
-    suppressing negative the single global baseline produced. (The emergent
-    routing FLIP is a soak-horizon property — REINFORCE advantages decay to 0 at
-    convergence, so it is validated by the live re-soak, not a unit test.)"""
+    """The core of the fix: each action's baseline is an INDEPENDENT EMA of that action's own rewards. A dense `tool`
+    +1 stream drives only tool's baseline to ~1.0; a sparse `direct` +0.3 stream drives only direct's baseline to
+    ~0.3 — so direct's advantage (0.3 − 0.3 → 0, never 0.3 − 1.0 = −0.7) is never the suppressing negative the
+    single global baseline produced. (The emergent routing FLIP is a soak-horizon property — REINFORCE advantages
+    decay to 0 at convergence, so it is validated by the live re-soak, not a unit test.)
+    """
     p = OuterMetaPolicy()
     for _ in range(400):
         p.learn(_ctx(1.0), TOOL, reward=1.0)

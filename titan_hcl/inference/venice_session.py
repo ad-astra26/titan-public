@@ -1,25 +1,4 @@
-"""
-Venice Session Adapter — Use Venice Pro plan via web session auth.
-
-Instead of paying for API credits, this adapter authenticates using the
-Clerk session cookie from Venice's web interface. Pro plan users get
-rate-limited inference included in their subscription.
-
-Setup:
-    1. Log into venice.ai in your browser
-    2. Open DevTools → Application → Cookies → venice.ai
-    3. Copy BOTH cookies:
-       - `__client` → paste into config.toml: venice_client_cookie = "..."
-       - `__session` → paste into config.toml: venice_session_token = "..."
-    4. The adapter auto-refreshes __session tokens using the __client cookie.
-
-How it works:
-    - __session is a Clerk JWT with ~60s TTL (too short to use statically)
-    - __client contains a rotating_token that authenticates refresh requests
-    - Before each API call, we check token expiry and refresh if needed
-    - Refresh: POST https://clerk.venice.ai/v1/client/sessions/{sid}/tokens
-      with __client cookie → returns fresh __session JWT
-"""
+"""Venice Session Adapter — Use Venice Pro plan via web session auth."""
 import asyncio
 import base64
 import json
@@ -66,13 +45,7 @@ def _decode_jwt_payload(token: str) -> dict:
 
 
 class VeniceSessionClient:
-    """
-    Async client for Venice AI using Pro plan session authentication.
-
-    Uses Clerk __session JWT as Bearer token. Auto-refreshes the short-lived
-    JWT (~60s TTL) using the __client cookie's rotating_token via Clerk's
-    Frontend API.
-    """
+    """Async client for Venice AI using Pro plan session authentication."""
 
     def __init__(
         self,
@@ -136,16 +109,7 @@ class VeniceSessionClient:
         return time.time() >= (self._token_expires_at - REFRESH_BUFFER_SECONDS)
 
     async def _refresh_token(self) -> bool:
-        """
-        Refresh the __session JWT via Clerk's Frontend API.
-
-        Clerk flow:
-        - POST /v1/client/sessions/{sid}/tokens
-        - Cookie: __client=<client_cookie_value>
-        - Query: _clerk_session_id=<sid>
-        - Response: JSON with { jwt: "new_session_token" } or
-                    client response with lastActiveSessionId pointing to new token
-        """
+        """Refresh the __session JWT via Clerk's Frontend API."""
         async with self._refresh_lock:
             # Double-check after acquiring lock (another coroutine may have refreshed)
             if not self._is_token_expired():
@@ -301,10 +265,7 @@ class VeniceSessionClient:
         max_tokens: int = 4096,
         timeout: float = 120.0,
     ) -> dict:
-        """
-        Send a chat completion request using session auth.
-        Auto-refreshes token before request if expired.
-        """
+        """Send a chat completion request using session auth. Auto-refreshes token before request if expired."""
         if not self._session_token:
             return {"error": "No Venice session token configured"}
 

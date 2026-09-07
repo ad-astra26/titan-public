@@ -1,12 +1,4 @@
-"""§7.E (E1.1/E1.3) — safe templated recipe replay (the E.1 compose-reuse heart).
-
-Exhaustively covers the precision (capture-time templatization from KNOWN params)
-and — critically — the SAFETY (typed numeric slots, strict sanitization → no code
-injection, arity match, fall-through on any ambiguity). The oracle re-verify is the
-final net live; this proves nothing un-sanitized reaches executable code.
-
-Run: python -m pytest tests/test_recipe_template.py -v -p no:anchorpy
-"""
+"""(E1.1/E1.3) — safe templated recipe replay (the compose-reuse heart)."""
 from __future__ import annotations
 
 from titan_hcl.synthesis.recipe_template import (
@@ -132,7 +124,7 @@ def test_params_identical():
 
 # ── end-to-end round-trip ───────────────────────────────────────────────────
 def test_capture_then_replay_new_param_roundtrip():
-    # capture from the §1.3 worked example, replay for a different count
+    # capture from the worked example, replay for a different count
     prompt_old = "how many ways can I order my 8 climbing routes?"
     code_old = "math.factorial(8)"
     t = templatize(code_old, extract_numeric_params(prompt_old))

@@ -1,11 +1,7 @@
-"""D.4b-worker (RFP §7.D-strategy) — auto-detect macro-of-macros reuse. The
-worker is numpy-only with no 384-D embedder (D7), so the reuse signal is cosine
-over the 30-D mean-feature signatures of its OWN already-emitted macros: a
-verified deliberation that operates in the same feature-region as ≥2 emitted
-macros emits `composed_from` those child macro labels → REASONING_COMPOSED_FROM
-edges (parent-of-children provenance). Covers GD4-worker.
-
-Run: python -m pytest tests/test_macro_of_macros.py -v -p no:anchorpy
+"""D.4b-worker — auto-detect macro-of-macros reuse. The worker is numpy-only with no 384-D embedder, so the reuse
+signal is cosine over the 30-D mean-feature signatures of its OWN already-emitted macros: a verified
+deliberation that operates in the same feature-region as ≥2 emitted macros emits `composed_from` those child
+macro labels → REASONING_COMPOSED_FROM edges (parent-of-children provenance). Covers -worker.
 """
 from __future__ import annotations
 
@@ -40,8 +36,9 @@ def _far_vec():
 
 
 def test_related_returns_feature_near_emitted_macros(store):
-    """A/B share G's feature-region (cosine 1.0); C is far (cosine ~0.18) → only
-    A,B are related; G itself is excluded."""
+    """A/B share G's feature-region (cosine 1.0); C is far (cosine ~0.18) → only A,B are related; G itself is
+    excluded.
+    """
     _seed(store, "G", 0, _near_vec())
     _seed(store, "A", 0, _near_vec())
     _seed(store, "B", 0, _near_vec())
@@ -65,9 +62,9 @@ def test_far_only_yields_no_children(store):
 
 
 def test_child_labels_match_canonical_macro_ids(store):
-    """The composed_from children use the canonical v1 macro label
-    `macro::{gc}::{action_name}` — the spine reasoning_ids the synthesis handler
-    links REASONING_COMPOSED_FROM to."""
+    """The composed_from children use the canonical v1 macro label `macro::{gc}::{action_name}` — the spine
+    reasoning_ids the synthesis handler links REASONING_COMPOSED_FROM to.
+    """
     _seed(store, "G", 0, _near_vec())
     _seed(store, "A", 0, _near_vec())
     _seed(store, "B", 0, _near_vec())

@@ -1,8 +1,5 @@
-"""
-expressive/social.py
-Production-grade Social Manager for Titan V2.0.
-Implements "Smart Login" (TOTP), static proxy stability, V2 media uploads,
-and Cognee-based interaction persistence.
+"""expressive/social.py Production-grade Social Manager for Titan V2.0. Implements "Smart Login" (TOTP), static
+proxy stability, V2 media uploads, and Cognee-based interaction persistence.
 """
 import logging
 import time
@@ -13,9 +10,8 @@ import asyncio
 from datetime import datetime
 
 class SocialManager:
-    """
-    Subsystem managing the agent's interaction with X (Twitter).
-    Handles autonomous posting, engagement, and session recovery.
+    """Subsystem managing the agent's interaction with X (Twitter). Handles autonomous posting, engagement, and
+    session recovery.
     """
     def __init__(self, metabolism_client, mood_engine=None, memory=None,
                  stealth_sage_config: dict = None, social_graph=None):
@@ -69,16 +65,7 @@ class SocialManager:
         self, user_name: str, interaction_type: str, relevance: float,
         mention_text: str = "", sync_topic: str = None,
     ):
-        """Record an X interaction in the persistent SocialGraph.
-
-        Builds user profiles over time — Titan remembers who he talked to,
-        what they discussed, and how meaningful the interaction was.
-        This data feeds into meditation consolidation via the experience pipeline.
-
-        rFP_social_graph_async_safety §5.2: async so that calls from
-        monitor_and_engage (spirit_worker event loop) no longer block on
-        three sync sqlite3.connect writes per interaction.
-        """
+        """Record an X interaction in the persistent SocialGraph."""
         if not self.social_graph:
             return
         try:
@@ -107,8 +94,8 @@ class SocialManager:
             logging.warning("[SocialGraph:X] Record failed: %s", e)
 
     def _load_social_config(self) -> dict:
-        # RFP_config_as_shm_state §7.C/C.3b: read [twitter_social] from the SHM
-        # slot (config-as-state, INV-CFG-7) instead of re-parsing config.toml.
+        # C.3b: read [twitter_social] from the SHM
+        # slot (config-as-state) instead of re-parsing config.toml.
         try:
             from titan_hcl.params import get_params
             return get_params("twitter_social")
@@ -254,11 +241,7 @@ class SocialManager:
     async def create_tweet(
         self, text: str, media_ids: list = None, in_reply_to_tweet_id: str = None,
     ) -> bool:
-        """V2 Tweet Creation with Reactive Recovery.
-
-        For replies: includes in_reply_to_tweet_id for threading +
-        @username prefix for X conversation matching.
-        """
+        """V2 Tweet Creation with Reactive Recovery."""
         # Dry-run: log to file instead of posting to live API
         if self._dry_run:
             return self._dry_run_tweet(text, media_ids, in_reply_to_tweet_id)
@@ -367,12 +350,7 @@ class SocialManager:
     # Fetch Mentions via TwitterAPI.io
     # -------------------------------------------------------------------------
     async def _fetch_mentions(self, count: int = 20) -> list:
-        """
-        Fetch recent mentions of the Titan's X account.
-
-        Returns:
-            List of mention dicts with keys: id, text, user_name, user_id, created_at
-        """
+        """Fetch recent mentions of the Titan's X account."""
         user_name = self.config.get("user_name", "")
         if not user_name or not self.api_key:
             return []
@@ -425,12 +403,7 @@ class SocialManager:
     }
 
     def _score_mention_relevance(self, text: str) -> float:
-        """
-        Signal-to-Noise relevance gate. Scores a mention 0.0-1.0.
-
-        >0.5 → reply (if HIGH_ENERGY). >0.3 → like only. <0.3 → skip.
-        Heuristic: question detection + keyword density + length + engagement signals.
-        """
+        """Signal-to-Noise relevance gate. Scores a mention 0.0-1.0."""
         if not text:
             return 0.0
 
@@ -476,9 +449,8 @@ class SocialManager:
     # Synchronicity Detection — Topic Overlap with Recent Research
     # -------------------------------------------------------------------------
     def _detect_synchronicity(self, mention_text: str) -> str | None:
-        """
-        Check if a mention topic overlaps with the Titan's recent research.
-        Returns the matching research topic string, or None.
+        """Check if a mention topic overlaps with the Titan's recent research. Returns the matching research topic
+        string, or None.
         """
         if not self.memory or not hasattr(self.memory, "get_recent_research_topics"):
             return None
@@ -511,9 +483,7 @@ class SocialManager:
         synchronicity_topic: str | None = None,
         energy_pct: float = 100.0,
     ) -> str | None:
-        """
-        Generate a contextual reply using the Titan's cognitive state.
-        Tier 1: LLM synthesis with memory injection.
+        """Generate a contextual reply using the Titan's cognitive state. Tier 1: LLM synthesis with memory injection.
         Tier 2: Template fallback.
         """
         # Gather cognitive context
@@ -546,15 +516,7 @@ class SocialManager:
                 "from your recent research or core memories."
             )
 
-        # --- Tier 1: LLM Reply via /v4/llm-distill (D-SPEC-88 Chunk χ-bis) ---
         try:
-            # Load inference config — still need ollama_cloud_chat_model for
-            # the model override (default 'gemma4:31b'). The api_key
-            # / base_url / provider dispatch is GONE; llm_worker now owns
-            # provider abstraction + failover.
-            # RFP_config_as_shm_state §7.C/C.3b: read [inference]/[api] from the
-            # SHM slots (config-as-state, INV-CFG-7); api.internal_key resolves
-            # via the daemon's secrets overlay.
             try:
                 from titan_hcl.params import get_params
                 inference_cfg = get_params("inference")
@@ -622,12 +584,8 @@ class SocialManager:
     # Engagement Quality Scoring — Reply Performance Feedback
     # -------------------------------------------------------------------------
     async def _check_reply_performance(self) -> dict:
-        """
-        Check how the Titan's recent replies performed (likes received).
-        Feeds the Social Gravity metric back into the mood pipeline.
-
-        Returns:
-            Dict with reply_likes_total and replies_checked counts.
+        """Check how the Titan's recent replies performed (likes received). Feeds the Social Gravity metric back into the
+        mood pipeline.
         """
         user_name = self.config.get("user_name", "")
         if not user_name or not self.api_key:
@@ -659,10 +617,6 @@ class SocialManager:
             logging.debug(f"[SocialManager] Reply performance check failed: {e}")
             return {"reply_likes_total": 0, "replies_checked": 0}
 
-    # -------------------------------------------------------------------------
-    # The Contextual Engagement Engine
-    # -------------------------------------------------------------------------
-    # ── Hard stop configuration (overridable via config.toml [social_presence]) ──
     HARD_MAX_REPLIES_PER_DAY = 8     # reasonable daily reply cap
     HARD_MAX_LIKES_PER_DAY = 15      # like more liberally
     HARD_MAX_REPLIES_PER_USER_WINDOW = 3   # per meditation window (~6hr)
@@ -674,17 +628,7 @@ class SocialManager:
     SKIP_ACCOUNTS = {"iamtitantech"}
 
     async def monitor_and_engage(self):
-        """
-        Periodic task: fetch mentions, score relevance, engage contextually.
-
-        Safety: ALL dedup + rate limiting persisted in SQLite (survives restarts).
-        Hard stops logged for debugging.
-
-        Metabolic Depth Logic:
-          HIGH_ENERGY  → Like + Reply to high-alpha mentions
-          LOW_ENERGY   → Like only (conserve for broadcasting)
-          STARVATION   → Total silence (listening mode)
-        """
+        """Periodic task: fetch mentions, score relevance, engage contextually."""
         if not self.api_key:
             logging.info("[SocialManager] No API key — skipping engagement")
             return
@@ -703,7 +647,7 @@ class SocialManager:
             logging.warning("[SocialManager] No SocialGraph — skipping engagement")
             return
 
-        # rFP_social_graph_async_safety §5.2: async companions for all
+        # async companions for all
         # ledger_* reads/writes so spirit_worker's event loop stops blocking
         # on per-call sync sqlite3.connect (~5-50 ms each × many per cycle).
         replies_today = await ledger.ledger_total_today_async("reply")
@@ -753,7 +697,7 @@ class SocialManager:
         replied_to_users = set()  # per-cycle cooldown
         cycle_new_replies = 0  # NEW this cycle only (not daily totals)
         cycle_new_likes = 0
-        engagement_details = []  # Phase 3: metadata for MSL concept grounding
+        engagement_details = []  # metadata for MSL concept grounding
         now = time.time()
 
         for mention in mentions:

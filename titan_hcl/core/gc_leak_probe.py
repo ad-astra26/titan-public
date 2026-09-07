@@ -1,21 +1,4 @@
-"""gc_leak_probe — flag-gated periodic gc object-type histogram for leak attribution.
-
-PROFILING.md (2026-05-30): under-load PSS profiling found per-worker RSS leaks
-(memory +4.36 MB/min, social/warning/recorder secondary). tracemalloc is disabled
-fleet-wide (too costly: 76% CPU / 4-5 min boot), and there is no live heap hook on
-workers — so this is the lightweight alternative to pin the leaking structure:
-
-  every `interval_s`, walk gc.get_objects() and log a histogram of object counts
-  by type name + total + RSS to /tmp/gc_leak_<worker>.jsonl. Diffing the first vs
-  last line shows which object TYPE grows under sustained load (np.ndarray →
-  embeddings; a node dict → mempool; a specific class → that subsystem) → straight
-  to the leaking structure.
-
-DISABLED by default. Enable per-process with env TITAN_GC_LEAK_PROBE=1. One
-gc.get_objects() walk per interval, NO gc.collect() (would alter behavior) and NO
-allocation tracking (unlike tracemalloc) — overhead is a single O(live-objects)
-sweep every interval_s. Removable: unset the env + delete the start() call.
-"""
+"""gc_leak_probe — flag-gated periodic gc object-type histogram for leak attribution."""
 from __future__ import annotations
 
 import gc
@@ -26,11 +9,6 @@ import time
 from collections import Counter
 
 _ENV_FLAG = "TITAN_GC_LEAK_PROBE"
-# Sentinel-file fallback: kernel-rs (L0) spawns the python peers with a CURATED
-# env that drops arbitrary TITAN_* vars, so env activation can't reach workers.
-# A sentinel file is env-independent: workers read it at startup. Presence =
-# enabled; file CONTENT (if non-empty) = comma-separated worker allowlist, else
-# all workers. Create: `echo "memory,social_worker,..." > /tmp/titan_gc_leak_probe`.
 _SENTINEL_FILE = "/tmp/titan_gc_leak_probe"
 _started: set[str] = set()
 
@@ -102,11 +80,7 @@ def _probe_loop(worker_name: str, interval_s: float, top_n: int) -> None:
 
 def start_gc_leak_probe(worker_name: str, interval_s: float = 30.0,
                         top_n: int = 30) -> bool:
-    """Start the gc histogram probe for this process IF TITAN_GC_LEAK_PROBE=1.
-
-    Returns True if started, False if the flag is off (no-op) or already running.
-    Safe to call unconditionally at worker startup.
-    """
+    """Start the gc histogram probe for this process IF TITAN_GC_LEAK_PROBE=1."""
     enabled, allow = _resolve_flag()
     if not enabled:
         return False

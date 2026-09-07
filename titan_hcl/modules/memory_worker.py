@@ -1,11 +1,4 @@
-"""
-Memory Module Worker — runs TieredMemoryGraph in its own supervised process.
-
-Receives commands via recv_queue, executes memory operations,
-sends responses via send_queue. This isolates Cognee's ~500MB footprint.
-
-Entry point: memory_worker_main(recv_queue, send_queue, name, config)
-"""
+"""Memory Module Worker — runs TieredMemoryGraph in its own supervised process."""
 import asyncio
 import hashlib
 import json
@@ -27,7 +20,7 @@ from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger(__name__)
 
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel; SHM heartbeat
+# module-level readiness sentinel; SHM heartbeat
 # is suppressed until the worker has finished in-process scaffolding.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
@@ -37,7 +30,7 @@ from titan_hcl.params import get_params
 _WORKER_READY: bool = False
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
-# RFP_synthesis_spine_reads_real_data Phase B — process-lifetime ThoughtSidecar
+# process-lifetime ThoughtSidecar
 # (sqlite-WAL tx_hash→thought content), keyed by data_dir. Constructed lazily on
 # the first promotion; one persistent writer per memory_worker process.
 _THOUGHT_SIDECAR: dict = {}
@@ -45,14 +38,7 @@ _THOUGHT_SIDECAR: dict = {}
 
 def _phase11_hb_loop(send_queue, name: str, stop_event: threading.Event,
                      state_writer) -> None:
-    """Phase 11 §11.I.5 — bus + SHM heartbeat (boot-window cover).
-
-    Runs alongside the recv-loop's existing 10s `_send_heartbeat` cadence.
-    This loop's sole purpose is to keep the SHM slot's `last_heartbeat` fresh
-    during the ~30-60s memory backend init (FAISS+Kuzu+DuckDB) so guardian's
-    SHM-staleness detector doesn't kill the worker mid-boot. Once init
-    completes and _WORKER_READY flips True, the main loop's heartbeat takes
-    over SHM republishing too — but this loop keeps running harmlessly."""
+    """bus + SHM heartbeat (boot-window cover)."""
     while not stop_event.is_set():
         try:
             send_queue.put_nowait({
@@ -80,15 +66,7 @@ def _phase11_hb_loop(send_queue, name: str, stop_event: threading.Event,
 
 @with_error_envelope(module_name="memory", subsystem="entry", severity=_phase11_sev.FATAL)
 def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
-    """
-    Main loop for the Memory module process.
-
-    Args:
-        recv_queue: receives messages from DivineBus (bus→worker)
-        send_queue: sends messages back to DivineBus (worker→bus)
-        name: module name ("memory")
-        config: dict from [memory_and_storage] + [inference] config sections
-    """
+    """Main loop for the Memory module process."""
     from queue import Empty
 
     project_root = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -102,10 +80,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
 
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 per worker) ──
-    # Created BEFORE the slow ~30-60s TieredMemoryGraph init so the slot
-    # publishes state="starting" immediately and the boot-cover heartbeat
-    # thread below keeps last_heartbeat fresh during init.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import BootPriority, ModuleStateWriter
@@ -120,7 +94,7 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             "[MemoryWorker] Phase 11 ModuleStateWriter init failed: %s",
             _sw_err)
 
-    # Phase 11 boot-cover heartbeat thread (started BEFORE slow init).
+    # boot-cover heartbeat thread (started BEFORE slow init).
     _phase11_hb_stop = threading.Event()
     _phase11_hb_thread = threading.Thread(
         target=_phase11_hb_loop,
@@ -128,11 +102,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         daemon=True, name=f"memory-phase11-hb-{name}")
     _phase11_hb_thread.start()
 
-    # Synthesis Engine Phase 1 (D-SPEC-123 / SPEC v1.56.0 §25): inject a
-    # bus_emit callable so TieredMemoryGraph._cognee_search can emit
-    # MEMORY_RETRIEVAL_USED (use-gated reinforcement, INV-Syn-5). The emit
-    # is fire-and-forget; synthesis_worker is the sole consumer. Cheap
-    # closure over send_queue (multiprocessing.Queue → put_nowait).
     def _synth_bus_emit(msg_type: str, payload: dict) -> None:
         try:
             from titan_hcl.bus import make_msg
@@ -165,7 +134,7 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                              max_retries, e, exc_info=True)
                 sys.exit(1)  # non-zero exit so Guardian knows this was a failure
 
-    # Phase 11 §11.I.2 — MODULE_READY bus-emit deleted per locked D2.
+    # MODULE_READY bus-emit deleted.
     # The SHM slot state=booted transition below is the contract now.
 
     # Main message loop with async support
@@ -180,15 +149,14 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     except Exception as e:
         logger.warning("[MemoryWorker] Memory backend init failed: %s", e)
 
-    # Phase 11 §11.I.2 — slot transition: starting → booted (in-process
+    # slot transition: starting → booted (in-process
     # scaffolding complete, backend init attempted).
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[MemoryWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[MemoryWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[MemoryWorker] Phase 11 write_state(booted) failed: %s",
@@ -198,18 +166,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     last_status_publish = 0.0
     last_topology_publish = 0.0
     STATUS_PUBLISH_INTERVAL_S = 5.0
-    # chunk 8M.8 (2026-05-05): tightened from 30.0 → 10.0 per
-    # rFP_phase_c_observatory_data_pipeline.md §3.8 + Gap E (§2.5).
-    # Observed cache age 23-27s (acceptance gate target <10s). Topology
-    # classification + knowledge-graph stats run in a dedicated thread
-    # (see _periodic_publish_loop below — 2026-05-01 rFP_bus_payload_contracts
-    # §3.1) so cadence tightening doesn't block the recv loop.
-    # Bus events carry only summary metrics (cluster_counts /
-    # node_count / edge_count / entity_types); bulk payloads go via
-    # RPC. Cost estimate: get_top_memories(n=200) is dict scan + 6
-    # keyword-substring matches per item ≈ <50 ms; graph.get_stats() is
-    # cached + lazy ≈ <10 ms — total ~60 ms per cycle, well under 10 s
-    # cadence headroom.
     TOPOLOGY_PUBLISH_INTERVAL_S = 10.0
 
     # Topic clusters for the Cognitive Heatmap (mirrors dashboard.py keywords;
@@ -249,34 +205,16 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         return bool(prompt) and _INTERNAL_INJECTION_RE.match(prompt) is not None
 
     def _publish_memory_status() -> None:
-        """Periodic publish — populates memory.status / memory.mempool /
-        memory.top cache keys consumed by /status/memory + Memory tab.
-        Microkernel v2 §A.4 pattern: worker publishes, api_subprocess
-        BusSubscriber maps to CachedState, endpoints read in O(1).
-        Without this, the API endpoints' `_cache.get(...) or {}` reads
-        return empty regardless of how many nodes the worker has loaded.
-
-        rFP_observatory_data_loading_v1 §3.4 fix (2026-04-26):
-        get_top_memories returns rows sorted by effective_weight DESC.
-        Internal injections (self_profile, dream_bridge, meta_wisdom)
-        carry weight ~10 — they dominate every top-N window. Pre-fix the
-        worker shipped 250 injection-only rows; the dashboard's
-        _is_internal_injection filter then stripped all 250 → Memory tab
-        showed only the center node. Fix: filter injections in the
-        worker, then fill to 250 user-facing rows by scanning deeper
-        into the persistent set.
+        """Periodic publish — populates memory.status / memory.mempool / memory.top cache keys consumed by /status/memory
+        + Memory tab. Microkernel v2 pattern: worker publishes, api_subprocess BusSubscriber maps to CachedState,
+        endpoints read in O(1). Without this, the API endpoints' `_cache.get(...) or {}` reads return empty regardless
+        of how many nodes the worker has loaded.
         """
         try:
             pcount = memory.get_persistent_count()
         except Exception as _pc_err:
             logger.warning("[MemoryWorker] get_persistent_count failed: %s", _pc_err)
             pcount = 0
-        # rFP_meditation_worker_latency Fix #E (2026-05-07): use the
-        # sync sibling. Calling the async fetch_mempool via
-        # loop.run_until_complete from this dedicated publisher thread
-        # races the main message-handler thread (also driving the same
-        # loop) — produced ~5/min "This event loop is already running"
-        # warnings + "coroutine was never awaited" RuntimeWarnings on T1.
         try:
             mempool_items = memory.fetch_mempool_sync() or []
         except Exception as _mp_err:
@@ -296,12 +234,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             top_items = []
         try:
             now = time.time()
-            # rFP_bus_payload_contracts §3.1 — bus events are NOTIFICATIONS,
-            # bulk data via memory_proxy RPC. Pre-rFP: MEMORY_TOP_UPDATED
-            # carried 250 items × ~8KB embeddings = 2.1 MB, broker rejected
-            # with utf-8 decode error → cache empty → memory tab broken on
-            # T2/T3. Post-rFP: events are <8 KB; api endpoints fetch bulk
-            # via RPC on demand.
             _send_msg(send_queue, bus.MEMORY_STATUS_UPDATED, name, "all", {
                 "persistent_count": pcount,
                 "mempool_size": len(mempool_items),
@@ -323,8 +255,7 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 "[MemoryWorker] memory.status publish failed: %s", _pub_err)
 
     def _classify_topology(top_items: list) -> dict:
-        """Bucket recent persistent memories by topic cluster keyword.
-        Returns clusters with counts + sample texts."""
+        """Bucket recent persistent memories by topic cluster keyword. Returns clusters with counts + sample texts."""
         clusters: dict[str, dict] = {
             name: {"count": 0, "samples": []}
             for name in _TOPIC_KEYWORDS
@@ -348,14 +279,8 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         return clusters
 
     def _publish_memory_topology() -> None:
-        """Periodic publish — emits NOTIFICATION events for topology + knowledge
-        graph state changes. Bulk data fetched on demand via memory_proxy RPC.
-
-        rFP_bus_payload_contracts §3.1 (2026-05-01): bus events are light
-        notifications + summary metrics; bulk data (per-cluster sample texts,
-        Kuzu node/edge dumps) goes through RPC, not the bus. Pre-rFP these
-        carried bulk payloads — `MEMORY_KNOWLEDGE_GRAPH_UPDATED` could
-        approach msgpack 2 MB limit on dense graphs.
+        """Periodic publish — emits NOTIFICATION events for topology + knowledge graph state changes. Bulk data fetched
+        on demand via memory_proxy RPC.
         """
         # Topology event — cluster counts only
         try:
@@ -404,7 +329,7 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 "[MemoryWorker] memory.knowledge_graph publish failed: %s",
                 _kg_err)
 
-    # ── Microkernel v2 Phase B.1 §6 — readiness/hibernate reporter ──
+    # ── Microkernel — readiness/hibernate reporter ──
     from titan_hcl.core.readiness_reporter import trivial_reporter
     def _b1_save_state():
         return []
@@ -413,39 +338,11 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         save_state_cb=_b1_save_state,
     )
 
-    # 2026-05-01 (rFP_bus_payload_contracts §3.1) — periodic publishes run
-    # in a SEPARATE THREAD so the main recv loop stays responsive to RPC
-    # queries. Pre-fix: publishes ran inline in the recv loop, blocking
-    # recv_queue.get for several seconds during topology classification
-    # (200 items × keyword match + graph stats). RPC requests piled up +
-    # timed out (worker eventually processed them but caller already gave
-    # up). Mirrors spirit_loop's snapshot-builder thread pattern.
-    # NOTE: `threading` is imported at module level (line 13). A redundant
-    # function-local `import threading` here used to shadow it, making
-    # `threading` a local var for the WHOLE function — so the Phase 11
-    # boot-cover heartbeat at line ~110 (added later, BEFORE this point)
-    # raised UnboundLocalError "cannot access local variable 'threading'"
-    # and crash-looped memory on every boot (live T3 2026-05-28). Use the
-    # module-level import; do not re-import locally.
     _periodic_stop = threading.Event()
 
-    # ── Phase A: in-flight registry + write_lock allocated EARLY ───────
-    # Created here (not below the periodic-publish thread) so that
-    # `_periodic_publish_loop` can reference `in_flight` for the
-    # orphan-count instrumentation required by PLAN §7.5 + §11.C
-    # ("instrument `len(_inflight_registry._futures)` in periodic-publish
-    # thread; assert always ≤2"). Router construction happens later, after
-    # the loop is defined + thread started.
     in_flight = InFlightRegistry()
     write_lock = threading.RLock()
 
-    # Phase C Session 2 (rFP_phase_c_async_shm_consumer_migration §4.B.8) —
-    # SHM-direct memory_state.bin publisher. Replaces the deadlock-prone
-    # sync bus.request(action="growth_metrics" / "status") path that
-    # wedged T3 outer-sensor sidecars on 2026-05-07 (py-spy
-    # post-Session-1 caught sidecars stuck inside
-    # memory_proxy.get_growth_metrics → bus.request after spirit_proxy
-    # unblocked). Cadence: 1 Hz (matches periodic loop's natural tick).
     _memory_state_pub = None
     try:
         from titan_hcl.core.state_registry import resolve_titan_id
@@ -462,11 +359,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             "surface remains until publisher recovers): %s",
             _pub_init_err, exc_info=True)
 
-    # Phase A orphan-count instrumentation (PLAN §7.5 + §11.C).
-    # Cadence: 30s — frequent enough to catch leaks within the 24h soak
-    # gate window, sparse enough not to flood the log. WARN threshold is
-    # >2 (the PLAN's expected upper bound: 1 in-flight per concurrent
-    # meditation, typically 0).
     INFLIGHT_LOG_INTERVAL_S = 30.0
     INFLIGHT_ORPHAN_THRESHOLD = 2
 
@@ -483,7 +375,7 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 if now - last_topology > TOPOLOGY_PUBLISH_INTERVAL_S:
                     _publish_memory_topology()
                     last_topology = now
-                # Phase A orphan-count instrumentation (PLAN §7.5 + §11.C).
+                # orphan-count instrumentation (PLAN).
                 # Log at INFO under threshold (sample observability);
                 # WARN at-or-above threshold (regression signal).
                 if now - last_inflight_log > INFLIGHT_LOG_INTERVAL_S:
@@ -491,9 +383,7 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                         orphans = in_flight.in_flight_count()
                         if orphans > INFLIGHT_ORPHAN_THRESHOLD:
                             logger.warning(
-                                "[MemoryWorker] in_flight registry orphan count "
-                                "%d > threshold %d — bus-bridge Future leak suspected "
-                                "(PLAN §11.C)",
+                                "[MemoryWorker] in_flight registry orphan count %d > threshold %d — bus-bridge Future leak suspected",
                                 orphans, INFLIGHT_ORPHAN_THRESHOLD)
                         else:
                             logger.info(
@@ -533,17 +423,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     )
     _periodic_thread.start()
 
-    # ── Phase A: dispatcher (PLAN §2.1) ────────────────────────────────
-    # Read pool (8), writer pool (1, serial), dedicated meditation thread.
-    # Main loop becomes a pure router — pulls msgs off recv_queue, gives
-    # InFlightRegistry first dibs on rid-matched RESPONSEs (meditation's
-    # ANCHOR bus-bridge), then dispatches everything else via router.
-    # `in_flight` + `write_lock` are allocated above the periodic-publish
-    # loop so the loop can read in_flight.in_flight_count() for the
-    # orphan-count instrumentation (PLAN §7.5 + §11.C).
-    # Phase B (rFP §3.4.1) §B5 — query LRU+TTL cache (G20 closure for chat
-    # hot path). Sized per PLAN: 256 entries × 60s TTL. Tunable via config
-    # under [memory_and_storage] for soak observability.
     _cache_cfg = get_params("memory_and_storage") if config else {}
     query_cache = QueryCache(
         maxsize=int(_cache_cfg.get("query_cache_maxsize", 256)),
@@ -571,11 +450,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         "[MemoryWorker] dispatch router ready — read_pool=8 writer_pool=1 "
         "meditation_thread=lazy")
 
-    # RFP_synthesis_spine_reads_real_data §7.D (D4) — one-shot spine backfill of
-    # pre-Phase-B persistent nodes (`timechain_tx_hash IS NULL`) into the spine,
-    # so consolidation + recall draw on ALL promoted memories, not just
-    # post-Phase-B ones. Daemon thread, idempotent, settles before emitting —
-    # never blocks boot or the bus loop.
     threading.Thread(
         target=_backfill_thought_sidecar, args=(ctx,),
         daemon=True, name=f"memory-spine-backfill-{name}").start()
@@ -597,16 +471,12 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             _periodic_stop.set()
             break
 
-        # ── Phase A: in-flight rid registry first dibs ─────────────────
-        # Meditation thread's ANCHOR_REQUEST/RESPONSE round-trip routes
-        # through here. If `resolve` returns True, the message belonged to
-        # a thread waiting on a Future — main loop must not double-dispatch.
         if in_flight.resolve(msg):
             continue
 
         msg_type = msg.get("type", "")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────
+        # ── — MODULE_PROBE_REQUEST handler ─────────
         if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -614,7 +484,7 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 )
                 handle_module_probe_request(
                     msg,
-                    probe_fn=None,  # trivial pass-through per §11.I.2
+                    probe_fn=None,  # trivial pass-through
                     send_queue=send_queue,
                     module_name=name,
                     state_writer=_state_writer,
@@ -625,14 +495,14 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                     _phb_err)
             continue
 
-        # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────────
+        # ── Microkernel — shadow swap dispatch ────────
         if _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
             if _b1_reporter.should_exit():
                 break
             continue
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ─
+        # ── Microkernel — supervision-transfer dispatch ─
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
@@ -642,13 +512,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                         msg.get("payload", {}).get("reason"))
             break
 
-        # ── Session 3 (RFP_meta-reasoning_CGN_FIX.md §4.2 rows 6/7) ───
-        # memory_worker handles CGN_KNOWLEDGE_REQ from meta_service
-        # resolvers for kind ∈ {episodic_memory, semantic_graph} —
-        # canonical Phase C-extracted home per SPEC §3.4.1 Phase B
-        # SHIPPED 2026-05-13. Defense-in-depth filter: only Session 3
-        # envelopes (correlation_id + recognized kind) are handled here;
-        # anything else falls through to router.dispatch.
         if msg_type == bus.CGN_KNOWLEDGE_REQ:
             _mwk_p = msg.get("payload", {}) or {}
             _mwk_corr = _mwk_p.get("correlation_id")
@@ -687,27 +550,8 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 _send_msg(send_queue, bus.CGN_KNOWLEDGE_RESP, name,
                           _mwk_src, _mwk_resp_payload)
                 continue
-            # Non-Session-3 CGN_KNOWLEDGE_REQ envelopes drop silently —
-            # memory_worker is not the legacy responder for those (that's
-            # spirit_worker P8 D8.4).
             continue
 
-        # ── DK.1/DK.5 (§7.D-knowledge) — research lifecycle discern gate ──
-        # A user just CONFIRMED a researched answer (agno EEL-A confirm branch).
-        # Axis-1 discernment (Maker-locked 2026-06-13): classify the finding
-        # volatile-vs-durable (deterministic, research_volatility).
-        #   • DURABLE ("what IS X") → promote+ANCHOR now (continuous, not the 6h
-        #     epoch; INV-OML-12) via `_anchor_promoted_node` → tx_hash + sidecar,
-        #     then RESEARCH_CONCEPT_SEED → synthesis seeds a declarative Engram
-        #     (DK.1). Anchored = Idea tier (FC-3).
-        #   • VOLATILE ("current value of X" — price/news) → DO NOT anchor, DO NOT
-        #     seed a concept (anchoring a transient value violates FC-3/INV-OML-6).
-        #     The finding stays in the decaying mempool (recall-able for the
-        #     next-hour re-ask, then prunes) — no permanent Idea.
-        # BOTH classes still emit the DK.5 recipe signal (source + content) so the
-        # research SKILL (which source answered the goal-class) is kept+reinforced
-        # regardless of result volatility (Axis-2). Soft — a librarian failure must
-        # NEVER break the chat turn that triggered it.
         if msg_type == bus.RESEARCH_CONFIRMED:
             _rp = msg.get("payload", {}) or {}
             try:
@@ -730,11 +574,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 _volatile = is_volatile(_content)
                 _seed_tx = ""
                 if _volatile:
-                    # Volatile (M0/M1) → tag the mempool node + stamp its emergent
-                    # birth-epoch so it decays + prunes in ~1hr Titan-time (the
-                    # value goes stale; the DK.5 research SKILL survives). NOT
-                    # anchored, NOT a concept (anchoring a transient violates
-                    # FC-3/INV-OML-6).
                     _vid = _node.get("id")
                     if _vid is not None:
                         try:
@@ -772,15 +611,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                     _rc_err)
             continue
 
-        # RFP_titan_research_agent §1.4 / §7.P3 (step 3b) — the AUTONOMOUS analog of
-        # RESEARCH_CONFIRMED (the no-chat curiosity path). agency_worker grounded a
-        # knowledge-graph gap Z (step 3a, dst="memory" targeted — memory is
-        # reply_only). Anchor the finding (durable → tx_hash + sidecar) FROM THE DICT
-        # ALONE (build_promotion_tx hashes the dict; set_timechain_tx_hash is a benign
-        # no-op for the synthetic id — no node store needed), then re-emit
-        # RESEARCH_CONCEPT_SEED CARRYING `_research_target` so synthesis (sole spine
-        # writer) seeds/refines Z itself (not a sibling) + credits the skill (3c).
-        # Volatile findings get no concept (FC-3/INV-OML-6). Soft — never break the loop.
         if msg_type == bus.RESEARCH_CURIOSITY_GROUNDED:
             _rp = msg.get("payload", {}) or {}
             try:
@@ -832,11 +662,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                     _cg_err)
             continue
 
-        # ── §7.F (F.1) — social-graph Person presence enrichment ──────
-        # memory_worker is the SOLE writer of knowledge_graph.kuzu (synthesis cannot
-        # touch it — cross-process Kuzu lock), so the presence gradient + hashed
-        # identity helping-signals land on the Person node HERE. Targeted dst="memory"
-        # (mirrors RESEARCH_CONFIRMED). Soft — must NEVER break a chat turn.
         if msg_type == bus.PRESENCE_GRAPH_ENRICH:
             _pp = msg.get("payload", {}) or {}
             try:
@@ -871,11 +696,6 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                     "[MemoryWorker] PRESENCE_GRAPH_ENRICH soft-fail: %s", _pg_err)
             continue
 
-        # ── Everything else goes through the dispatcher ───────────────
-        # router.dispatch classifies bus.QUERY by action (read/write/
-        # meditation) and routes bus.MEMORY_ADD / bus.MEMORY_MEMPOOL_ADD
-        # to the writer pool. Unknown msg types are logged + skipped
-        # inside the router.
         router.dispatch(msg)
 
     logger.info("[MemoryWorker] Exiting — router shutdown starting")
@@ -886,18 +706,12 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     logger.info("[MemoryWorker] Exit complete")
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Session 3 CGN_KNOWLEDGE_REQ response builders
-# RFP_meta-reasoning_CGN_FIX.md §4.2 rows 6/7. Produce real output dicts
-# from TieredMemoryGraph (FAISS + Kuzu + DuckDB) for meta_service
-# resolver dispatch.
-# ──────────────────────────────────────────────────────────────────────
 
 
 def _build_episodic_memory_response(memory, name: str,
                                     payload: dict) -> dict:
-    """episodic_memory.search dispatch — queries TieredMemoryGraph for
-    episodic-memory matches by topic/snippet. Returns top-K matches.
+    """episodic_memory.search dispatch — queries TieredMemoryGraph for episodic-memory matches by topic/snippet.
+    Returns top-K matches.
     """
     if memory is None:
         return {"engine": "unavailable", "name": name,
@@ -909,9 +723,6 @@ def _build_episodic_memory_response(memory, name: str,
                 "match_count": 0, "reason": "empty_topic",
                 "suggested_action": "provide_topic_first"}
     try:
-        # TieredMemoryGraph has multiple query surfaces; the canonical
-        # async query is `query` (Phase B contract). Wrap in sync via
-        # asyncio.run since memory_worker's main loop is sync.
         results = []
         if hasattr(memory, "query"):
             try:
@@ -952,8 +763,9 @@ def _build_episodic_memory_response(memory, name: str,
 
 def _build_semantic_graph_response(memory, name: str,
                                    payload: dict) -> dict:
-    """semantic_graph.neighbors dispatch — queries Kuzu graph neighbors
-    for the topic via TieredMemoryGraph's graph surface."""
+    """semantic_graph.neighbors dispatch — queries Kuzu graph neighbors for the topic via TieredMemoryGraph's graph
+    surface.
+    """
     if memory is None:
         return {"engine": "unavailable", "name": name,
                 "suggested_action": "fallback_static"}
@@ -996,18 +808,14 @@ def _build_semantic_graph_response(memory, name: str,
     }
 
 
-# rFP_bus_payload_contracts §3.1 (2026-05-31): every memory work-RPC reply
-# stays lean + bounded so it can never exceed the 16 MB bus frame ceiling
-# (_frame.py MAX_FRAME_SIZE). _MEMPOOL_WIRE_CAP bounds the otherwise-unbounded
-# mempool dumps; truncation is logged (no silent caps — feedback_observation).
 _MEMPOOL_WIRE_CAP = 500
 
 
 def _lean_memory_item(m: dict) -> dict:
-    """Whitelist the fields bus consumers actually read off a persistent
-    memory node (verified_context_builder / reflex_executor / dashboard).
-    Embeddings, neuromod_context, embedding_id + every other internal field
-    are dropped so a recall reply round-trips small (§3.1)."""
+    """Whitelist the fields bus consumers actually read off a persistent memory node (verified_context_builder /
+    reflex_executor / dashboard). Embeddings, neuromod_context, embedding_id + every other internal field are
+    dropped so a recall reply round-trips small.
+    """
     return {
         "id": str(m.get("id", "")),
         "user_prompt": str(m.get("user_prompt", "")),
@@ -1033,9 +841,9 @@ def _lean_mempool_item(m: dict) -> dict:
 
 
 def _get_thought_sidecar(data_dir: str):
-    """Process-lifetime ``ThoughtSidecar`` for ``data_dir`` (one per dir, memoized
-    in ``_THOUGHT_SIDECAR``). Soft-fail → ``None`` (a missing sidecar degrades
-    promotion to emit-only, it never breaks it)."""
+    """Process-lifetime ``ThoughtSidecar`` for ``data_dir`` (one per dir, memoized in ``_THOUGHT_SIDECAR``). Soft-
+    fail → ``None`` (a missing sidecar degrades promotion to emit-only, it never breaks it).
+    """
     sc = _THOUGHT_SIDECAR.get(data_dir)
     if sc is None:
         try:
@@ -1051,19 +859,9 @@ def _get_thought_sidecar(data_dir: str):
 
 
 def _anchor_promoted_node(node: dict, *, now: float, sidecar, ctx):
-    """Anchor ONE promoted ``memory_node`` to the synthesis spine — the single
-    promotion mechanic, shared by the LIVE meditation loop and the Phase-D
-    backfill (RFP_synthesis_spine_reads_real_data Phase B/D, §7.D).
-
-    Emits the per-node Timechain pointer on the node's ACT-R ``memory_type`` fork,
-    stamps the deterministic per-TX hash on the node (``timechain_tx_hash``), and
-    writes the real thought to the lock-free content sidecar keyed by that hash.
-
-    ``now`` is folded into the hash (``promotion_anchor.build_promotion_tx``): the
-    LIVE loop passes ``time.time()``; the BACKFILL passes the node's stored
-    ``created_at`` so re-runs recompute the SAME hash → idempotent. Returns the
-    per-TX hash, or ``None`` on build failure. Soft-fail throughout — an anchor
-    error must never break promotion."""
+    """Anchor ONE promoted memory_node to the synthesis spine — the single promotion mechanic, shared by the LIVE
+    meditation loop and the Phase-D backfill (D).
+    """
     from titan_hcl.synthesis.promotion_anchor import build_promotion_tx
     node_id = node.get("id")
     try:
@@ -1081,7 +879,7 @@ def _anchor_promoted_node(node: dict, *, now: float, sidecar, ctx):
             "[MemoryWorker] stamp timechain_tx_hash node %s failed: %s",
             node_id, _ux)
     if sidecar is not None:
-        # Felt-at-lived-time (§7.C): the node carries the neuromod_context it was
+        # Felt-at-lived-time: the node carries the neuromod_context it was
         # lived under (chat-add / dream / inject); serialize to the sidecar `felt`
         # column so consolidation can compute the felt axis. None when absent.
         _nc = node.get("neuromod_context")
@@ -1099,18 +897,9 @@ def _backfill_thought_sidecar(ctx, *, settle_s: float = 45.0,
                               batch_cap: int = 100000,
                               chunk: int = 1000,
                               chunk_pause_s: float = 1.0) -> None:
-    """One-shot backfill: anchor PERSISTENT ``memory_nodes`` that predate Phase B
-    (``timechain_tx_hash IS NULL``) into the spine — so Titan recalls + synthesizes
-    over ALL its promoted memories, not just post-Phase-B ones (RFP §7.D / D4).
-
-    Reuses the SAME single anchor mechanic (``_anchor_promoted_node``) with
-    ``now=node['created_at']`` → deterministic + idempotent (the ``IS NULL`` filter
-    self-watermarks; re-runs find nothing). ``batch_cap`` is a runaway backstop
-    (high enough to drain a realistic backlog in one pass); the pointer emits go in
-    ``chunk``-sized waves with a ``chunk_pause_s`` drain between them so even a large
-    backlog never bursts the bus (the T3 2000-at-once backfill sealed cleanly, 0
-    drops — chunking keeps that true at any fleet scale). Settles ``settle_s`` first
-    so timechain_worker is up. Daemon thread — never blocks boot. Soft-fail."""
+    """One-shot backfill: anchor PERSISTENT memory_nodes that predate (timechain_tx_hash IS NULL) into the spine — so
+    Titan recalls + synthesizes over ALL its promoted memories, not just post-Phase-B ones.
+    """
     # Settle wait (interruptible-style Event.wait, not a recv-loop sleep) so the
     # bus + timechain_worker are up before we emit the chain pointers.
     threading.Event().wait(settle_s)
@@ -1154,14 +943,7 @@ def _backfill_thought_sidecar(ctx, *, settle_s: float = 45.0,
 
 
 def _handle_query(msg: dict, ctx: WorkerContext) -> None:
-    """Dispatch QUERY to appropriate memory method and send response.
-
-    Phase A (rFP §3.4.1) refactor: runs on a thread-pool worker (read pool
-    for READ_ACTIONS, writer pool for WRITE_ACTIONS, dedicated meditation
-    thread for `run_meditation`). The asyncio event loop is per-thread via
-    `ensure_thread_loop()`; the recv_queue is no longer accessed directly
-    — meditation's ANCHOR bus-bridge goes through `ctx.in_flight`.
-    """
+    """Dispatch QUERY to appropriate memory method and send response."""
     memory = ctx.memory
     send_queue = ctx.send_queue
     name = ctx.name
@@ -1177,16 +959,10 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
         if action == "query":
             text = payload.get("text", "")
             top_k = payload.get("top_k", 5)
-            # P4 (RFP_synthesis_decision_authority) embed-once: the agno PreHook
-            # may ship a precomputed shared prompt vector — memory.query reuses
-            # it for FAISS + mempool cosine instead of re-embedding (1 embed/turn,
-            # G9). vec is a pure function of text, so the cache key stays (text,
-            # top_k) and remains correct whether or not vec was supplied.
             vec = payload.get("vec")
             if vec is not None:
                 logger.info(
-                    "[memory_worker] query: reusing precomputed embed-once vector "
-                    "(dim=%d) — skipping worker-side embed (G9)",
+                    "[memory_worker] query: reusing precomputed embed-once vector (dim=%d) — skipping worker-side embed",
                     len(vec) if hasattr(vec, "__len__") else -1)
             cache_key = (text, int(top_k))
             results = None
@@ -1199,25 +975,18 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                 )
                 if ctx.query_cache is not None:
                     ctx.query_cache.set(cache_key, results)
-            # §3.1: ship the lean whitelisted shape — query() may still merge
+            # ship the lean whitelisted shape — query() may still merge
             # raw _node_store dicts (full text + embeddings + internal fields);
             # only the fields consumers read go on the wire.
             lean = [_lean_memory_item(m) for m in (results or [])
                     if isinstance(m, dict)]
             _send_response(send_queue, name, src, {"results": lean}, rid)
 
-        # Phase B (rFP §3.4.1) §B6 — orphan `action == "add"` handler RETIRED.
-        # The proxy's add_memory now publishes MEMORY_INGEST_REQUEST one-way
-        # (handled by _handle_memory_ingest_request on the writer pool); the
-        # 3 spirit_worker producer sites also migrated. No remaining caller —
-        # G-RPC-4 enforced.
         elif action == "count":
             count = memory.get_persistent_count()
             _send_response(send_queue, name, src, {"count": count}, rid)
 
         elif action == "find_pending_confirmation_nodes":
-            # EEL-A2 confirm gate (interface-drift fix 2026-06-15). SYNC core
-            # method → returns List[Dict] of pending-confirmation mempool nodes.
             _uid = payload.get("user_identifier", "")
             nodes = memory.find_pending_confirmation_nodes(_uid) or []
             if nodes:  # only log when a pending node is actually found (low-freq)
@@ -1254,7 +1023,7 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
             for node in mempool:
                 if isinstance(node, dict):
                     memory._apply_mempool_decay(node)
-            # §3.1: bound + lean shape (was raw dicts, unbounded by count).
+            # bound + lean shape (was raw dicts, unbounded by count).
             if len(mempool) > _MEMPOOL_WIRE_CAP:
                 logger.warning(
                     "[MemoryWorker] fetch_mempool: %d nodes exceeds wire cap "
@@ -1271,25 +1040,11 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
         elif action == "top_memories":
             n = payload.get("n", 5)
             top = memory.get_top_memories(n=n) or []
-            # §3.1: lean shape (was raw _node_store dicts). Bounded by n.
+            # lean shape (was raw _node_store dicts). Bounded by n.
             lean = [_lean_memory_item(m) for m in top if isinstance(m, dict)]
             _send_response(send_queue, name, src, {"memories": lean}, rid)
 
         elif action == "top_memories_observatory":
-            # rFP_bus_payload_contracts §3.1 — observatory-safe shape:
-            # strip embeddings, embedding_ids, and any binary-typed fields
-            # so the response round-trips cleanly through msgpack.
-            #
-            # Internal-injection filter applied here (NOT at endpoint), matching
-            # pre-rFP _publish_memory_status logic at memory_worker.py:147-151:
-            #   fetch_n = max(persistent_count + 100, 1000)
-            #   raw_top = memory.get_top_memories(n=fetch_n)
-            #   filtered = [m for m in raw_top if not is_internal_injection(...)]
-            #   return filtered[:n_requested]
-            # Without this, top-by-weight is dominated by [SELF_PROFILE_INJECTION]
-            # rows (weight ~10) and the endpoint's defense-in-depth filter strips
-            # all 200 → empty list. Original pcount-aware fetch matters because
-            # injection memories accumulate over days (each dream cycle adds one).
             try:
                 import re as _re
                 _INJECTION_RE = _re.compile(r"^\[[A-Z_]+_INJECTION\]")
@@ -1346,14 +1101,14 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                                 "error": str(e)}, rid)
 
         elif action == "fetch_mempool_observatory":
-            # rFP_bus_payload_contracts §3.1 — observatory-safe shape for
+            # observatory-safe shape for
             # the mempool list (same stripping rationale as top_memories).
             full = loop.run_until_complete(memory.fetch_mempool()) or []
             for node in full:
                 if isinstance(node, dict):
                     memory._apply_mempool_decay(node)
             full = [m for m in full if isinstance(m, dict)]
-            # §3.1: bound count (lean shape already) — no silent caps.
+            # bound count (lean shape already) — no silent caps.
             if len(full) > _MEMPOOL_WIRE_CAP:
                 logger.warning(
                     "[MemoryWorker] fetch_mempool_observatory: %d nodes exceeds "
@@ -1470,26 +1225,9 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                     "available": False, "error": str(e),
                 }, rid)
 
-        # Phase C Session 5 (rFP §4.D.4): growth_metrics handler RETIRED
-        # — memory_proxy.get_growth_metrics now SHM-direct via
-        # memory_state.bin (Session 2 §4.C.13). The publisher
-        # pre-computes learning_velocity/directive_alignment at the
-        # default node_saturation_24h=30 and exposes raw counts for
-        # the rare non-default-saturation caller to recompute locally.
         elif action == "run_meditation":
-            # Simplified meditation: classify mempool, score, prune, promote, consolidate
-            # rFP_meditation_worker_latency Option 1 instrumentation:
-            # per-phase t+X.XXXs logs to pinpoint silent-hang patterns and
-            # per-step costs (fetch / score / anchor / migrate / consolidate).
             _t_med_start = time.time()
             logger.info("[MemoryWorker] [LAT] meditation t+0.000s: handler entered, running cycle...")
-            # BUG-VAULT-COMMITS-NOT-LANDING fix (2026-04-29): on-chain vault
-            # commit is now bus-bridged to the kernel. memory_worker still
-            # runs MeditationEpoch with network_client=None (deployer keypair
-            # stays in main process), but after promotions are decided we
-            # send ANCHOR_REQUEST to kernel which signs + submits the TX
-            # and replies with the real tx_signature. See ANCHOR_REQUEST
-            # docstring in titan_hcl/bus.py for the wire contract.
             try:
                 from titan_hcl.logic.meditation import MeditationEpoch
                 # Create a lightweight meditation instance
@@ -1498,12 +1236,6 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                     network_client=None,  # TX-submission delegated via ANCHOR_REQUEST
                     config=config or {},
                 )
-                # Phase 3 Chunk χ (D-SPEC-88, 2026-05-18) — direct
-                # OllamaCloudProvider construction REMOVED. Meditation
-                # now reads api_base + internal_key from config at __init__
-                # and routes scoring through POST /v4/llm-distill (which
-                # publishes LLM_DISTILL_REQUEST internally → llm_worker).
-                # All LLM traffic appears in llm_state.bin centrally.
 
                 # Run simplified epoch (no TX submission inline; no studio, no social)
                 candidates, fading, dead = loop.run_until_complete(memory.fetch_mempool_classified())
@@ -1515,7 +1247,7 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                 )
 
                 # Prune dead — write_lock serializes against writer pool
-                # (PLAN §2.3). One lock acquire per node to keep contention
+                # (PLAN). One lock acquire per node to keep contention
                 # low and let writer-pool `add` interleave between prunes.
                 _t_prune = time.time()
                 pruned = 0
@@ -1563,12 +1295,6 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                     len(promoted_nodes), len(candidates),
                 )
 
-                # On-chain anchor (BUG-VAULT-COMMITS-NOT-LANDING fix). Build
-                # state_root + payload from the promoted set, ask kernel to
-                # submit the vault commit TX, then migrate every promoted
-                # node with the real tx_signature. Falls back to
-                # MEDITATION_LOCAL if the bus-bridge times out / errors so
-                # the cycle still completes (graceful degradation).
                 tx_signature = None
                 anchor_error = None
                 if promoted_nodes:
@@ -1592,10 +1318,6 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                             len(promoted_nodes), state_root[:24],
                         )
                         _t_anchor = time.time()
-                        # Phase A: bus-bridge via InFlightRegistry (PLAN §2.4)
-                        # instead of pulling from recv_queue. Main loop owns
-                        # recv_queue; we register a rid and wait on a Future
-                        # that the main loop resolves when the RESPONSE arrives.
                         anchor_result = _request_anchor_via_kernel(
                             ctx.in_flight, send_queue, name,
                             state_root, payload_json, len(promoted_nodes),
@@ -1623,10 +1345,6 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                         tx_signature[:24],
                     )
                 elif promoted_nodes:
-                    # Either anchor disabled (no recv_queue), the bus-bridge
-                    # timed out, or kernel reported an error (limbo,
-                    # no_vault_program_id, send_failed, etc). Log + use
-                    # local sig so the meditation cycle still persists.
                     logger.warning(
                         "[MemoryWorker] Vault anchor TX not landed (error=%s)"
                         " — promoted nodes migrate with sig=MEDITATION_LOCAL"
@@ -1635,7 +1353,7 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                     )
 
                 # Migrate all promoted nodes with the resolved signature.
-                # Per-node write_lock acquire (PLAN §2.3) — lets writer-pool
+                # Per-node write_lock acquire (PLAN) — lets writer-pool
                 # `add` actions interleave between migrations.
                 _t_migrate_loop = time.time()
                 sig_for_migration = tx_signature or "MEDITATION_LOCAL"
@@ -1660,7 +1378,7 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                     )
 
                 # Consolidate Cognee (can be very slow — 120s timeout).
-                # write_lock around the FAISS save phase (PLAN §2.3).
+                # write_lock around the FAISS save phase (PLAN).
                 _send_heartbeat(send_queue, name)
                 _t_consolidate = time.time()
                 try:
@@ -1677,10 +1395,6 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                     logger.warning("[MemoryWorker] Cognee consolidation timed out (120s)")
                     consolidated = False
 
-                # persistent_count threaded into the reply so meditation_worker
-                # can issue STUDIO_RENDER_REQUEST(type=meditation) with the
-                # age_nodes arg (per v1.9.4 §4.K wire-up — closes the post-§4.D
-                # studio art-generation regression).
                 try:
                     _persistent_count = memory.get_persistent_count()
                 except Exception:
@@ -1726,14 +1440,6 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                         "chi_coherence": 0.3,
                     })
 
-                # TimeChain: each PROMOTED node → its ACT-R memory_type fork, with a
-                # DURABLE tx_hash link (RFP_synthesis_spine_reads_real_data Phase B).
-                # Delegates to the shared `_anchor_promoted_node` helper — the single
-                # promotion mechanic, also reused by the Phase-D backfill (§7.D): emit
-                # the per-node pointer, stamp the deterministic per-TX hash, write the
-                # real thought to the lock-free sidecar. (The migrate loop above
-                # iterates the actually-promoted `promoted_nodes`, fixing the prior
-                # `candidates[:promoted]` bug.)
                 if promoted_nodes:
                     _sidecar = _get_thought_sidecar(
                         os.environ.get("TITAN_DATA_DIR", "data"))
@@ -1751,9 +1457,6 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
             _send_response(send_queue, name, src, {"error": f"unknown action: {action}"}, rid)
 
     except asyncio.TimeoutError:
-        # 2026-04-08 audit fix (I-012): asyncio.TimeoutError has empty str repr,
-        # so old generic handler logged "Error handling add: " with no useful info.
-        # Now we identify timeouts explicitly with the action name.
         logger.error("[MemoryWorker] Timeout handling %s (operation exceeded its timeout)",
                      action, exc_info=True)
         _send_response(send_queue, name, src,
@@ -1766,26 +1469,11 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
 
 
 def _handle_memory_add(msg: dict, ctx: WorkerContext) -> None:
-    """Handle bus.MEMORY_ADD event — one-way write to inject_memory.
-
-    spirit_worker emits MEMORY_ADD on Maker-dialogue profile enrichment
-    (and any other text-ingest path that wants to bypass the mempool +
-    skip the discovery delay). Payload: {text, source, weight}. No
-    response sent (one-way event, no rid match).
-
-    Phase A: runs on writer pool (PLAN §2.1) with write_lock around the
-    FAISS embed + Kuzu cognify + DuckDB update (PLAN §2.3). Non-blocking
-    on errors so a bad payload can't poison the pool worker.
-    """
+    """Handle bus.MEMORY_ADD event — one-way write to inject_memory."""
     payload = msg.get("payload", {}) or {}
     text = payload.get("text", "")
     source = payload.get("source", "bus")
     weight = float(payload.get("weight", 1.0))
-    # Phase 10G — Dream Bridge A injections carry a felt-state snapshot
-    # (neuromods + emotion at consolidation time). inject_memory stores it as
-    # JSON in DuckDB; agno_hooks Bridge B reads it back for recall perturbation
-    # (somatic re-experiencing). Pre-10G this handler dropped it, so even when
-    # the bridge fired the felt context never reached the graph.
     neuromod_context = payload.get("neuromod_context") or None
     if not text:
         logger.debug("[MemoryWorker] MEMORY_ADD ignored (empty text)")
@@ -1810,23 +1498,13 @@ def _handle_memory_add(msg: dict, ctx: WorkerContext) -> None:
 
 
 def _handle_mempool_add(msg: dict, ctx: WorkerContext) -> None:
-    """Handle bus.MEMORY_MEMPOOL_ADD event — one-way fire-and-forget mempool write.
-
-    Shipped 2026-05-12 (commit `72dd0374`) to close the G19 violation that
-    serialized PostHook for 4-6s on T3 when add_to_mempool was a work-RPC.
-    PostHook just bus.publishes this event and returns — the write still
-    lands here, asynchronously after the reply has shipped. Payload:
-    {user_prompt, agent_response, user_identifier}. No response sent.
-
-    Phase A: runs on writer pool (PLAN §2.1) with write_lock around the
-    mempool list mutation + JSON persistence (PLAN §2.3).
-    """
+    """Handle bus.MEMORY_MEMPOOL_ADD event — one-way fire-and-forget mempool write."""
     payload = msg.get("payload", {}) or {}
     user_prompt = payload.get("user_prompt", "")
     agent_response = payload.get("agent_response", "")
     user_identifier = payload.get("user_identifier", "Anonymous")
-    neuromod_context = payload.get("neuromod_context")  # felt-at-lived-time (§7.C)
-    source = payload.get("source")        # provenance (e.g. "soul_diary"; INV-SD-15)
+    neuromod_context = payload.get("neuromod_context")  # felt-at-lived-time
+    source = payload.get("source")        # provenance (e.g. "soul_diary")
     tags = payload.get("tags")            # advisory tags carried onto the node
     if not user_prompt and not agent_response:
         logger.debug("[MemoryWorker] MEMORY_MEMPOOL_ADD ignored (empty)")
@@ -1853,12 +1531,7 @@ def _handle_mempool_add(msg: dict, ctx: WorkerContext) -> None:
 
 
 def _handle_reinforce_node(msg: dict, ctx: WorkerContext) -> None:
-    """Handle bus.MEMORY_REINFORCE_NODE — one-way EEL-A2 confirm/dispute write.
-
-    Interface-drift fix (2026-06-15): the agno-worker proxy lacked
-    reinforce_mempool_node, so the EEL confirm gate silently no-op'd. The proxy
-    now publishes this event; we reinforce the mempool node under the write lock
-    (writer pool, single-writer per G21). Fire-and-forget — no response."""
+    """Handle bus.MEMORY_REINFORCE_NODE — one-way EEL-A2 confirm/dispute write."""
     payload = msg.get("payload", {}) or {}
     node_id = payload.get("node_id")
     delta = payload.get("delta")
@@ -1876,11 +1549,7 @@ def _handle_reinforce_node(msg: dict, ctx: WorkerContext) -> None:
 
 
 def _handle_tick_confirmation(msg: dict, ctx: WorkerContext) -> None:
-    """Handle bus.MEMORY_TICK_CONFIRMATION — one-way EEL-A2 neutral-turn write.
-
-    Elapses one turn of a pending node's confirmation window (weak-confirm on
-    expiry). Fire-and-forget; the status string stays here (the proxy returns
-    "")."""
+    """Handle bus.MEMORY_TICK_CONFIRMATION — one-way EEL-A2 neutral-turn write."""
     payload = msg.get("payload", {}) or {}
     node_id = payload.get("node_id")
     weak_delta = payload.get("weak_delta")
@@ -1899,20 +1568,10 @@ def _handle_tick_confirmation(msg: dict, ctx: WorkerContext) -> None:
 
 
 def _handle_memory_ingest_request(msg: dict, ctx: WorkerContext) -> None:
-    """Handle bus.MEMORY_INGEST_REQUEST event — Phase B (rFP §3.4.1) replacement
-    for the work-RPC `add` action. One-way write to inject_memory; on success
-    or failure publishes a `bus.MEMORY_INGEST_COMPLETED` broadcast carrying
-    the original `request_id` so subscribers (`memory_proxy.add_memory_with_
-    completion`) can correlate by request_id and resolve their Future.
-
-    Payload (in): {request_id, text, source, weight, neuromod_context?}
-    Payload (out, COMPLETED broadcast): {request_id, success, source,
-        node_id?, weight?, status?, cognified?, error?}
-
-    Phase B G19 closure: the producer (proxy / worker) returns immediately
-    after publish; the writer pool runs the heavy FAISS+Kuzu+DuckDB work
-    in the background; consumers that need the node_id subscribe + filter
-    by request_id with their own bounded timeout.
+    """Handle bus.MEMORY_INGEST_REQUEST event — replacement for the work-RPC `add` action. One-way write to
+    inject_memory; on success or failure publishes a `bus.MEMORY_INGEST_COMPLETED` broadcast carrying the original
+    `request_id` so subscribers (`memory_proxy.add_memory_with_ completion`) can correlate by request_id and
+    resolve their Future.
     """
     payload = msg.get("payload", {}) or {}
     request_id = payload.get("request_id", "")
@@ -2003,38 +1662,7 @@ def _request_anchor_via_kernel(
     state_root: str, payload_json: str, promoted_count: int,
     timeout: float = 120.0,
 ) -> dict:
-    """Bus-bridge: ask kernel main process to submit the on-chain vault TX.
-
-    Closes BUG-VAULT-COMMITS-NOT-LANDING. memory_worker subprocess has
-    ``network_client=None`` (deployer keypair stays in main process for
-    security), so on-chain TX submission is delegated to the kernel via
-    ``ANCHOR_REQUEST``. Kernel's ``_anchor_request_loop`` handles the
-    request and replies via ``bus.RESPONSE`` matched on ``rid``.
-
-    Phase A (rFP §3.4.1) refactor: this function runs on the dedicated
-    `mem-meditation` thread, NOT on the main loop. The main loop is the
-    sole `recv_queue` reader, so we cannot drain `recv_queue` here without
-    racing it. Instead, we register the rid with `InFlightRegistry`, send
-    the request, and block on a `concurrent.futures.Future`. The main loop
-    sees the kernel's RESPONSE first, gives the registry first dibs on it,
-    and the Future resolves on this thread.
-
-    Default timeout = 120s sized for real Solana TX confirmation budget:
-      - _build_commit_instructions: ~5s sync httpx vault read + ~5-10s
-        SQLite sovereignty reads → ~15s
-      - send_sovereign_transaction: priority-fee + retry-with-backoff +
-        confirm at 'Confirmed' commitment → 30-90s under network load
-    First-cycle measurement on T1 microkernel-v2 boot 2026-04-29 10:53:
-      - request sent: 10:53:33
-      - kernel TX landed: 10:55:14 (101s round-trip)
-    Pre-fix 30s timeout fired memory_worker fallback before kernel reply,
-    so the migrated node's persistent sig was 'MEDITATION_LOCAL' even
-    though the on-chain TX did land. 120s gives ~20s margin over the
-    measured 101s.
-
-    Returns the ANCHOR response payload dict (with ``tx_signature`` /
-    ``error`` keys) or ``{"error": "anchor_request_timeout"}`` on timeout.
-    """
+    """Bus-bridge: ask kernel main process to submit the on-chain vault TX."""
     import uuid
     from concurrent.futures import TimeoutError as _FutureTimeoutError
 
@@ -2088,7 +1716,6 @@ def _send_response(send_queue, src: str, dst: str, payload: dict, rid: str) -> N
     _send_msg(send_queue, bus.RESPONSE, src, dst, payload, rid)
 
 
-# Heartbeat throttle (Phase E Fix 2): 3s min interval per process.
 _last_hb_ts: float = 0.0
 
 

@@ -1,60 +1,4 @@
-"""
-titan_hcl/logic/meta_teacher_voice.py — Phase C of rFP_meta_teacher_v2.
-
-Autonomous Voice-Tuning. Periodically the teacher self-assesses its recent
-adoption / still-needs-push patterns and proposes ONE small adjustment to
-its per-domain biases or style hints. Updates are validated against a
-fixed principles window (DEPTH, GROUNDING, PATTERN-MATCHING, EPISTEMIC
-HUMILITY, PRIMITIVE CHOICE, HONEST UNCERTAINTY); any update that proposes
-abandoning or inverting a principle is auto-rejected. Applied + rejected
-updates are appended to a tamper-evident signed-diff journal so Maker
-can audit and revert.
-
-Voice as a mechanism (rFP §2 Phase C):
-  - voice_state.json:
-      {
-        "version": 1, "last_updated_ts": <ts>, "applied_count": N,
-        "critiques_since_change": M,
-        "domain_biases": {
-          "social":    {"INTROSPECT": +0.20, "RECALL": -0.10},
-          "knowledge": {...}
-        },
-        "domain_style_hints": {
-          "emot":  "use warmer language",
-          ...
-        },
-        "topic_suppressions": [
-          {"topic_key": "...", "until_ts": <ts>}
-        ]
-      }
-  - voice_journal.jsonl (append-only):
-      {"ts": ..., "kind": "applied|rejected|reverted",
-       "before_hash": "<sha256>", "after_hash": "<sha256>",
-       "diff": {...}, "rejection_reason": "<str|null>"}
-
-Worker integration:
-  - voice.notify_critique() called after every absorbed critique (cheap)
-  - voice.should_self_assess() decides when to trigger a self-assessment
-    LLM call (every voice_eval_interval_critiques)
-  - voice.apply_voice_update(update) is called once an LLM proposal has
-    passed parse + principles validation. It writes the journal entry,
-    mutates state, persists, and resets the rate-limit counter.
-  - build_user_prompt() reads voice.compose_user_prompt_section() to
-    inject per-domain biases + style hints into the live teacher prompt.
-
-Rate limit (per Maker's 2026-04-24 lockdown answer):
-  At least `min_critiques_between_voice_changes` critiques must elapse
-  between *applied* voice changes (configurable per-Titan, default 100).
-  Counter resets on apply, NOT on rejection — rejections cost the LLM call
-  but do not consume the rate-limit budget.
-
-Persistence is best-effort — failures log at DEBUG and do not raise. The
-teacher worker treats voice as advisory: a missing voice_state.json
-results in a default neutral voice, not a teacher-down condition.
-
-See rFP_meta_teacher_v2_content_awareness_memory.md §2 Phase C for full
-design rationale.
-"""
+"""titan_hcl/logic/meta_teacher_voice.py —."""
 from __future__ import annotations
 
 import hashlib
@@ -73,10 +17,6 @@ VOICE_STATE_FILENAME = "voice_state.json"
 VOICE_JOURNAL_FILENAME = "voice_journal.jsonl"
 VOICE_STATE_VERSION = 1
 
-# Six teacher principles from SYSTEM_PROMPT (rFP §2 Phase C principles window).
-# Voice updates that ABANDON or INVERT any principle (e.g., "ignore depth")
-# auto-reject. The same names appear in PRINCIPLE_NAMES of meta_teacher_prompts;
-# kept duplicated here to avoid import cycles between voice and prompts.
 PRINCIPLE_KEYS = (
     "depth", "grounding", "pattern", "humility", "primitive_choice", "uncertainty",
 )
@@ -110,12 +50,7 @@ TOPIC_SUPPRESSION_MAX_S = 30 * 86400.0
 
 
 def _hash_state(state: dict) -> str:
-    """Deterministic SHA-256 hex of a voice_state dict.
-
-    `last_updated_ts` and `applied_count` ARE included — a state's hash
-    binds to its sequence position in the signed journal. `critiques_since_change`
-    is excluded since it changes between voice updates.
-    """
+    """Deterministic SHA-256 hex of a voice_state dict."""
     snapshot = {
         "version": state.get("version", VOICE_STATE_VERSION),
         "last_updated_ts": float(state.get("last_updated_ts", 0.0)),
@@ -144,19 +79,7 @@ def _make_default_voice_state(now: Optional[float] = None) -> dict:
 # ── TeacherVoice ───────────────────────────────────────────────────────────
 
 class TeacherVoice:
-    """Autonomous voice-tuning state for the Meta-Teacher.
-
-    Public surface (worker):
-      - notify_critique()                     → bump critique counter
-      - should_self_assess()                  → True when an eval is due
-      - build_self_assess_prompt(stats)       → user prompt for the LLM
-      - parse_self_assess_response(raw)       → voice_update dict | None
-      - validate_against_principles(update)   → (ok, reason)
-      - apply_voice_update(update)            → persist + journal append
-      - revert_to_ts(ts)                       → roll voice_state back
-      - compose_user_prompt_section()         → string for build_user_prompt
-      - snapshot()                            → telemetry for /v4/.../voice
-    """
+    """Autonomous voice-tuning state for the Meta-Teacher."""
 
     DEFAULT_EVAL_INTERVAL = 50
     DEFAULT_MIN_BETWEEN_CHANGES = 100
@@ -243,25 +166,13 @@ class TeacherVoice:
 
     # ── Worker counter ────────────────────────────────────────────────
     def notify_critique(self) -> None:
-        """Bump the rate-limit counter. Called once per absorbed critique.
-
-        Safe to call when voice is disabled — counter still advances so the
-        rate-limit budget is correct if voice is enabled mid-run.
-        """
+        """Bump the rate-limit counter. Called once per absorbed critique."""
         if not self._loaded:
             self.load()
         self._critiques_since_change += 1
 
     def should_self_assess(self, critiques_observed: int) -> bool:
-        """True when the worker should issue a self-assessment LLM call.
-
-        Two gates must hold (rFP §2 Phase C):
-          1. critiques_observed % eval_interval == 0 (and > 0)
-          2. critiques_since_change >= min_critiques_between
-
-        Gate 2 ensures rejection-loop pressure doesn't burn the LLM budget:
-        once an update applies, gate 2 resets; rejections do NOT advance it.
-        """
+        """True when the worker should issue a self-assessment LLM call."""
         if not self._enabled:
             return False
         if not self._loaded:
@@ -274,18 +185,7 @@ class TeacherVoice:
 
     # ── LLM I/O ───────────────────────────────────────────────────────
     def build_self_assess_prompt(self, stats: dict) -> str:
-        """Render adoption + quality + still-needs-push stats into a self-assess prompt.
-
-        `stats` shape (worker assembles from teacher + memory):
-          {
-            "adoption_by_domain":        {"social": 0.23, ...},
-            "quality_delta_by_domain":   {"social": -0.04, ...},
-            "still_needs_push_count":    7,
-            "still_needs_push_topics":   [{"topic_key": "...", "n": 5}, ...],
-            "primitive_suggestion_freq": {"INTROSPECT": 12, "RECALL": 4, ...},
-            "current_biases":            {"social": {"INTROSPECT": +0.2}, ...},
-          }
-        """
+        """Render adoption + quality + still-needs-push stats into a self-assess prompt."""
         adop = stats.get("adoption_by_domain", {}) or {}
         qd = stats.get("quality_delta_by_domain", {}) or {}
         snp_count = int(stats.get("still_needs_push_count", 0))
@@ -358,13 +258,7 @@ class TeacherVoice:
     def parse_self_assess_response(
         self, raw: str,
     ) -> Optional[dict]:
-        """Parse LLM output into a voice_update dict or None.
-
-        Accepts the JSON object directly, or a string containing one. Returns
-        None on malformed JSON (caller treats as 'no update'). The returned
-        dict has at most three category keys plus 'reasoning'; any extra keys
-        are dropped (defense in depth — keeps schema strict).
-        """
+        """Parse LLM output into a voice_update dict or None."""
         if not raw:
             return None
         text = str(raw).strip()
@@ -396,15 +290,7 @@ class TeacherVoice:
 
     # ── Validation ────────────────────────────────────────────────────
     def validate_against_principles(self, update: dict) -> tuple[bool, str]:
-        """Apply principles-window check + structural validation.
-
-        Returns (ok, reason). reason is the first failing rule; on ok, "" .
-        Conservative — multiple guards stack:
-          1. reasoning text must not contain principle-inversion markers
-          2. domain_bias must reference a known primitive + bounded magnitude
-          3. style_hint length capped + must not contain inversion markers
-          4. topic_suppression duration in [0, TOPIC_SUPPRESSION_MAX_S]
-        """
+        """Apply principles-window check + structural validation."""
         if not isinstance(update, dict):
             return False, "update is not a dict"
         reasoning = str(update.get("reasoning") or "").lower()
@@ -475,17 +361,7 @@ class TeacherVoice:
     def apply_voice_update(
         self, update: dict, now: Optional[float] = None,
     ) -> tuple[bool, str]:
-        """Validate + apply + persist + journal-append.
-
-        Returns (applied, reason). reason is "" on success, non-empty on
-        rejection. Rejected updates ALSO get a journal row (kind="rejected")
-        so the audit trail is complete.
-
-        Mutates self._state. Resets self._critiques_since_change to 0.
-        Does NOT auto-rate-limit — caller must check should_self_assess()
-        before invoking. (Callers may force-apply via Maker endpoint, in
-        which case rate limit is not consulted.)
-        """
+        """Validate + apply + persist + journal-append."""
         if not self._loaded:
             self.load()
         ts = float(now if now is not None else time.time())
@@ -563,13 +439,7 @@ class TeacherVoice:
         return True, ""
 
     def revert_to_ts(self, target_ts: float) -> tuple[bool, str]:
-        """Replay journal up to target_ts and rebuild voice_state.
-
-        Returns (ok, reason). On success, voice_state.json reflects the
-        rebuilt state and a 'reverted' journal row is appended (so future
-        replays converge correctly). On failure (no journal, no entry at
-        or before target_ts), returns False with a reason.
-        """
+        """Replay journal up to target_ts and rebuild voice_state."""
         if not self._loaded:
             self.load()
         if not os.path.exists(self._journal_path):
@@ -669,13 +539,7 @@ class TeacherVoice:
         self, domain: str, topic_key: Optional[str] = None,
         now: Optional[float] = None,
     ) -> str:
-        """Return the user-prompt text injection for the given domain.
-
-        Returns '' when voice is disabled or no relevant biases/hints exist
-        for this domain. Suppressed topic_keys cause an explicit "Skip
-        critiquing primitive choice for this topic — adopted previously"
-        marker so the teacher knows to step lightly.
-        """
+        """Return the user-prompt text injection for the given domain."""
         if not self._enabled:
             return ""
         if not self._loaded:

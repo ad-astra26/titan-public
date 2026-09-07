@@ -27,8 +27,8 @@ pub const LIGHT_CPI_SIGNER: CpiSigner =
 // Anchor-compatible proof wrapper
 // ---------------------------------------------------------------------------
 
-/// Groth16 compressed proof wrapper compatible with Anchor IDL generation.
-/// Wraps the Light Protocol proof format (a: 32 bytes, b: 64 bytes, c: 32 bytes).
+/// Groth16 compressed proof wrapper compatible with Anchor IDL generation. Wraps the Light Protocol proof format
+/// (a: 32 bytes, b: 64 bytes, c: 32 bytes).
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
 pub struct CompressedProofInput {
     pub a: [u8; 32],
@@ -59,15 +59,6 @@ impl CompressedProofInput {
 }
 
 /// Resolve an optional client-supplied proof into a Light `ValidityProof`.
-///
-/// `compress_memory_batch` / `append_epoch_snapshot` create **output-only,
-/// addressless** compressed accounts (no input account, `new_init(.., None, ..)`).
-/// The Light system program FORBIDS a proof in that case — passing `Some(..)`
-/// (even an all-zero proof) is rejected with `ProofIsSome` (6018). So the proof
-/// MUST be `None` for the output-only flow (`compress_memory_batch` /
-/// `append_epoch_snapshot`); `Some(realProof)` is used by the input-consuming /
-/// address-creating instructions `create_sovereign_state` (non-inclusion) and
-/// `update_sovereign_state` (inclusion).
 fn resolve_validity_proof(
     proof: Option<CompressedProofInput>,
 ) -> light_sdk::instruction::ValidityProof {
@@ -78,12 +69,6 @@ fn resolve_validity_proof(
 }
 
 /// Titan ZK-Vault — On-Chain Memory Anchor
-///
-/// V2.1: Added ZK-compressed batch receipts and epoch snapshots via Light Protocol.
-///
-/// Account space: 8 (discriminator) + 32 (authority) + 32 (latest_root)
-///   + 8 (commit_count) + 8 (last_commit_ts) + 2 (sovereignty_index)
-///   + 32 (shadow_url_hash) + 1 (bump) = 123 bytes
 #[program]
 pub mod titan_zk_vault {
     use super::*;
@@ -142,9 +127,6 @@ pub mod titan_zk_vault {
     }
 
     /// Creates a ZK-compressed receipt for a batch of memory nodes.
-    ///
-    /// Called during Meditation Epoch (6-hour cycle) to anchor a batch of
-    /// memories on-chain via Light Protocol compressed accounts.
     pub fn compress_memory_batch<'info>(
         ctx: Context<'_, '_, '_, 'info, CompressMemoryBatch<'info>>,
         proof: Option<CompressedProofInput>,
@@ -196,9 +178,6 @@ pub mod titan_zk_vault {
     }
 
     /// Creates a ZK-compressed epoch snapshot for the Greater Epoch audit trail.
-    ///
-    /// Called during Rebirth (24-hour cycle) after Shadow Drive upload.
-    /// Append-only — each Greater Epoch creates a new compressed account.
     pub fn append_epoch_snapshot<'info>(
         ctx: Context<'_, '_, '_, 'info, AppendEpochSnapshot<'info>>,
         proof: Option<CompressedProofInput>,
@@ -252,11 +231,6 @@ pub mod titan_zk_vault {
     }
 
     /// Creates the Titan's single canonical sovereign-state compressed account (GENESIS).
-    ///
-    /// Addressed create: derives a deterministic Light address from the authority,
-    /// registers it with a **non-inclusion validity proof** (the address must not
-    /// already exist), and writes the first `SovereignState`. Fires once per Titan;
-    /// every subsequent canonical write is `update_sovereign_state`. (E2, INV-ZKW-3.)
     pub fn create_sovereign_state<'info>(
         ctx: Context<'_, '_, '_, 'info, CreateSovereignState<'info>>,
         proof: Option<CompressedProofInput>,
@@ -272,7 +246,7 @@ pub mod titan_zk_vault {
             vault.authority == ctx.accounts.authority.key(),
             TitanError::UnauthorizedAuthority
         );
-        // INV-ZKW-3: the addressed create carries a real non-inclusion proof.
+        // the addressed create carries a real non-inclusion proof.
         require!(proof.is_some(), TitanError::ProofRequired);
         // epoch_number from the vault commit counter (monotonic; mirrors E1, no
         // client-invented value).
@@ -326,12 +300,6 @@ pub mod titan_zk_vault {
     }
 
     /// Updates the Titan's canonical sovereign-state account (CONSUME + RECREATE).
-    ///
-    /// `new_mut` nullifies the prior leaf and writes a new one; the Light system
-    /// program verifies a Groth16 **inclusion** proof on-chain before accepting it.
-    /// Every canonical sovereign-state write after genesis carries a real SNARK
-    /// (INV-ZKW-2). `old_state` MUST equal the current on-chain account data — the
-    /// program recomputes the input leaf hash from it.
     pub fn update_sovereign_state<'info>(
         ctx: Context<'_, '_, '_, 'info, UpdateSovereignState<'info>>,
         proof: Option<CompressedProofInput>,
@@ -347,7 +315,7 @@ pub mod titan_zk_vault {
             vault.authority == ctx.accounts.authority.key(),
             TitanError::UnauthorizedAuthority
         );
-        // INV-ZKW-2: every update carries a real inclusion proof.
+        // every update carries a real inclusion proof.
         require!(proof.is_some(), TitanError::ProofRequired);
         // epoch_number advances with the vault commit counter (monotonic).
         let epoch_number = vault.commit_count;
@@ -527,8 +495,7 @@ pub struct VaultState {
 // State — ZK-Compressed (Light Protocol)
 // ---------------------------------------------------------------------------
 
-/// A compressed receipt for a batch of memory nodes.
-/// Created during each Meditation Epoch (6-hour cycle).
+/// A compressed receipt for a batch of memory nodes. Created during each Meditation Epoch (6-hour cycle).
 #[derive(
     Clone, Debug, Default, LightDiscriminator, LightHasher,
     AnchorSerialize, AnchorDeserialize,
@@ -544,8 +511,7 @@ pub struct CompressedMemoryBatch {
     pub node_count: u16,            // 2 bytes — how many memories in this batch
 }
 
-/// A compressed epoch snapshot for the Greater Epoch audit trail.
-/// Created during each Rebirth (24-hour cycle).
+/// A compressed epoch snapshot for the Greater Epoch audit trail. Created during each Rebirth (24-hour cycle).
 #[derive(
     Clone, Debug, Default, LightDiscriminator, LightHasher,
     AnchorSerialize, AnchorDeserialize,
@@ -564,13 +530,6 @@ pub struct CompressedEpochSnapshot {
 }
 
 /// The Titan's single canonical sovereign-state compressed account (E2).
-///
-/// ADDRESSED — one stable, deterministic Light address per Titan
-/// (`derive_address([b"sovereign_state", authority], …)`), reusable as the
-/// on-chain anchor for future Titan artifacts. MUTABLE — each daily backup
-/// event consume+recreates it via `new_mut`, carrying a real Groth16 proof
-/// (INV-ZKW-2). Decode-distinct discriminator from the append-only
-/// `CompressedEpochSnapshot` audit trail (INV-ZKW-1).
 #[derive(
     Clone, Debug, Default, LightDiscriminator, LightHasher,
     AnchorSerialize, AnchorDeserialize,
@@ -580,7 +539,7 @@ pub struct SovereignState {
     pub authority: [u8; 32],        // 32 bytes — Titan's wallet (immutable identity)
     pub epoch_number: u64,          // 8 bytes — Greater Epoch sequence
     #[hash]
-    pub state_root: [u8; 32],       // 32 bytes — == backup event_merkle_root (INV-ZKW-4)
+    pub state_root: [u8; 32],       // 32 bytes — == backup event_merkle_root
     pub memory_count: u64,          // 8 bytes — total memories at this point
     pub sovereignty_score: u16,     // 2 bytes — basis points
     #[hash]

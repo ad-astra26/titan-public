@@ -58,7 +58,7 @@ divergence from experience accumulates).
 
 ---
 
-## `setup_titan --config` (W1)
+## `setup_titan --config`
 
 The interactive way to explore both files without leaving the terminal.
 The TUI:
@@ -76,8 +76,7 @@ The TUI:
    tells you when a change requires a restart (DNA parameters typically
    do)
 
-`--config` ships with W1 of the setup-release RFP. Until then, edit
-the files manually (see below).
+Until then, edit the files manually (see below).
 
 ---
 
@@ -185,7 +184,7 @@ Editing them out of curiosity is a fast path to a confused Titan:
 - `[trinity_restoring]` `k_drive` — too high collapses Titan's
   variance; too low de-couples the layers (see
   [The Trinity](../concepts/the-trinity.md))
-- `[filter_down]` `event_only` — must be `true` per SPEC §G5.1
+- `[filter_down]` `event_only` — must be `true`
 - `[synthesis.chi]` `op_budget` — under-budget breaks recall, over-
   budget runs the metabolism dry
 - `[api]` `auth_method` — auth is critical; changing without

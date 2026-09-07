@@ -1,23 +1,4 @@
-"""
-EMOT-CGN Shared Memory State Protocol.
-
-Writer: emot_cgn_worker (single writer). Readers: narrator, social, dream,
-META-CGN ctx builder, /v4/emot-cgn dashboard endpoint. Zero-copy mmap reads
-for downstream STATE queries per rFP_microkernel_v2_shadow_core §State
-Registries principle ("Bus is for EVENTS, shm is for STATE").
-
-Mirrors `titan_hcl/logic/cgn_shm_protocol.py` structure but with
-fixed-layout binary format (EMOT-CGN state is small + fully-structured,
-no variable-length fields needed).
-
-Two shm files:
-  /dev/shm/titan/emot_state.bin      — 64 bytes, per-update dominant state
-  /dev/shm/titan/emot_grounding.bin  — 176 bytes, per-primitive β posterior
-
-Version-counter pattern (head + trailer) prevents torn reads: reader checks
-header-version == trailer-version; mismatch → reread. Same technique as
-CGN shm protocol + used throughout microkernel v2 design.
-"""
+"""EMOT-CGN Shared Memory State Protocol."""
 import logging
 import mmap
 import os
@@ -27,13 +8,6 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# Per-Titan path resolution. T2+T3 share /dev/shm on the same VPS, so a
-# single shared path causes state-clobber. Resolve titan_id from:
-#   1. explicit `titan_id` arg passed to writer/reader (worker path)
-#   2. data/titan_identity.json (canonical — same source language_config
-#      uses; per-Titan repo has its own file)
-#   3. TITAN_ID env var (rare fallback)
-#   4. "T1" hardcoded fallback
 def _resolve_titan_id(explicit: Optional[str] = None) -> str:
     if explicit:
         return str(explicit)
@@ -69,10 +43,6 @@ def _default_grounding_path(titan_id: Optional[str] = None) -> str:
 DEFAULT_STATE_PATH = _default_state_path()
 DEFAULT_GROUNDING_PATH = _default_grounding_path()
 
-# state.bin layout (64 bytes)
-# version(u32) ts_ms(u64) idx(u8) active(u8) registered(u8) pad(u8)
-# V_beta(f32) V_blended(f32) cluster_conf(f32) cluster_dist(f32)
-# total_updates(u64) ci_sent(u32) ci_recv(u32) pad(u64) version_trailer(u32) pad(u32)
 STATE_STRUCT = struct.Struct("<IQBBBBffffQIIQII")
 STATE_SIZE = STATE_STRUCT.size  # 64 bytes
 
@@ -85,8 +55,7 @@ GROUNDING_SIZE = GROUNDING_HEADER.size + 8 * GROUNDING_ENTRY.size  # 176 bytes
 
 
 def _ensure_shm_dir(path: str) -> None:
-    """Create /dev/shm/titan/ if absent — matches microkernel v2
-    state registry location."""
+    """Create /dev/shm/titan/ if absent — matches microkernel v2 state registry location."""
     d = os.path.dirname(path)
     if d and not os.path.isdir(d):
         try:
@@ -96,11 +65,7 @@ def _ensure_shm_dir(path: str) -> None:
 
 
 class ShmEmotWriter:
-    """Write EMOT-CGN state + per-primitive grounding to /dev/shm/titan/.
-
-    Single writer — only instantiated in emot_cgn_worker. Writes two files:
-    state (64B, hot-path) + grounding (176B, 8 primitives β snapshot).
-    """
+    """Write EMOT-CGN state + per-primitive grounding to /dev/shm/titan/."""
 
     def __init__(self, state_path: str = DEFAULT_STATE_PATH,
                  grounding_path: str = DEFAULT_GROUNDING_PATH):
@@ -122,11 +87,7 @@ class ShmEmotWriter:
                     cluster_confidence: float, cluster_distance: float,
                     total_updates: int, cross_insights_sent: int,
                     cross_insights_received: int) -> int:
-        """Write emot_state.bin with version-counter torn-read protection.
-
-        Returns the new version number. Called from emot_cgn_worker on
-        every state-changing event (new chain evidence, new felt cluster).
-        """
+        """Write emot_state.bin with version-counter torn-read protection."""
         try:
             self._state_version += 1
             ts_ms = int(time.time() * 1000)
@@ -153,11 +114,9 @@ class ShmEmotWriter:
             return self._state_version
 
     def write_grounding(self, primitives_snapshot: list) -> int:
-        """Write emot_grounding.bin. primitives_snapshot is a list of 8
-        dicts (ordered per EMOT_PRIMITIVES) each with alpha/beta/V/
-        confidence/n_samples. Torn-read protection via header-only version;
-        writers are infrequent (per save_cadence_chains) so simple header
-        + repack is sufficient.
+        """Write emot_grounding.bin. primitives_snapshot is a list of 8 dicts (ordered per EMOT_PRIMITIVES) each with
+        alpha/beta/V/ confidence/n_samples. Torn-read protection via header-only version; writers are infrequent (per
+        save_cadence_chains) so simple header + repack is sufficient.
         """
         try:
             self._grounding_version += 1
@@ -186,12 +145,7 @@ class ShmEmotWriter:
 
 
 class ShmEmotReader:
-    """Zero-copy mmap reader for EMOT-CGN state. Multi-reader safe.
-
-    Instantiated by narrator/social/dream/META-CGN/dashboard. Reads return
-    None when shm unavailable (e.g. emot_cgn_worker not yet booted or
-    crashed — failsafe to caller's in-process fallback).
-    """
+    """Zero-copy mmap reader for EMOT-CGN state. Multi-reader safe."""
 
     def __init__(self, state_path: str = DEFAULT_STATE_PATH,
                  grounding_path: str = DEFAULT_GROUNDING_PATH):
@@ -212,8 +166,9 @@ class ShmEmotReader:
             return None
 
     def read_state(self):
-        """Return dict of current emot_state fields, or None on failure.
-        Automatic torn-read protection via header+trailer version match."""
+        """Return dict of current emot_state fields, or None on failure. Automatic torn-read protection via
+        header+trailer version match.
+        """
         data = self._read_bytes(self._state_path, STATE_SIZE)
         if data is None:
             return None
@@ -242,8 +197,7 @@ class ShmEmotReader:
             return None
 
     def read_grounding(self):
-        """Return list of 8 per-primitive dicts (ordered per EMOT_PRIMITIVES)
-        or None on failure."""
+        """Return list of 8 per-primitive dicts (ordered per EMOT_PRIMITIVES) or None on failure."""
         data = self._read_bytes(self._grounding_path, GROUNDING_SIZE)
         if data is None:
             return None
@@ -267,9 +221,9 @@ class ShmEmotReader:
             return None
 
     def has_new_state(self) -> bool:
-        """Check whether state has been updated since last read. Cheap
-        version-counter read without full unpack — useful for hot-path
-        consumers that only need to poll for changes."""
+        """Check whether state has been updated since last read. Cheap version-counter read without full unpack — useful
+        for hot-path consumers that only need to poll for changes.
+        """
         try:
             if not os.path.exists(self._state_path):
                 return False

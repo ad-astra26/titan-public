@@ -1,17 +1,4 @@
-"""Regression guard: every persistence producer's save method must EXIST.
-
-Session 2026-05-30 (fleet-wide persistence hardening) caught a class of bug
-where a worker called a save method that does not exist on its engine
-(``prediction_engine.save_state()`` where the real method is ``_save_state``).
-The call sat inside a best-effort ``try/except``, so it failed silently and the
-state simply never persisted — observed as novelty_state.json frozen ~16 days,
-and the graceful-shutdown flush guarded on ``hasattr(pe, "save_state")`` which
-was always False.
-
-This test asserts the save method referenced by each producer's periodic
-checkpoint / shutdown flush is actually present on the target class, so a rename
-or a wrong-name typo fails loudly at CI time instead of silently in production.
-"""
+"""Regression guard: every persistence producer's save method must EXIST."""
 import pytest
 
 
@@ -47,11 +34,7 @@ def test_intuition_convergence_has_save_method():
 
 
 def test_maker_engine_save_load_wired_in_init():
-    """maker_engine had save_state/load_state but they were NEVER called.
-
-    load_state() must run in __init__ and save_state() at the end of run().
-    Assert both methods exist and __init__ invokes load_state.
-    """
+    """maker_engine had save_state/load_state but they were NEVER called."""
     import inspect
     from titan_hcl.logic.maker_engine import MakerRelationshipEngine
     assert hasattr(MakerRelationshipEngine, "save_state")

@@ -1,21 +1,11 @@
-"""Phase 1 (2026-05-31) — verify the backup cascade runs OFF the recv-loop thread.
-
-Root cause being guarded: the unified_v2 cascade used to run via
-loop.run_until_complete(...) synchronously on the recv-loop thread, blocking the
-worker from reading its bus socket for the multi-minute diff/upload → broker
-silent-hang-defense BrokenPipe → Guardian shm_pid_dead → restart loop. These
-tests pin the contract of `_dispatch_backup_offloop`:
-  1. it returns to the caller IMMEDIATELY (does not block on the handler),
-  2. the handler actually runs (in a separate thread), and
-  3. single-flight: a second dispatch while one is in flight is SKIPPED.
-"""
+""""""
 from __future__ import annotations
 
 import asyncio
 import threading
 import time
 
-# RFP_backup_redesign_spine Phase D: modules/backup_worker.py → backup_orchestrator.py
+# modules/backup_worker.py → backup_orchestrator.py
 # (no-shim rename). `_dispatch_backup_offloop` is unchanged; alias keeps the
 # offloop-contract tests pinned to the same symbol.
 from titan_hcl.modules import backup_orchestrator as backup_worker
@@ -44,7 +34,7 @@ def test_dispatch_returns_immediately_and_runs_handler_in_another_thread():
     backup_worker._dispatch_backup_offloop(state, handler, {"type": "X"})
     elapsed = time.time() - t0
 
-    # Caller is NOT blocked by the 0.4s handler — the whole point of Phase 1.
+    # Caller is NOT blocked by the 0.4s handler — the whole point.
     assert elapsed < 0.2, f"dispatch blocked the caller for {elapsed:.2f}s"
     assert started.wait(timeout=2.0), "handler never started"
     # Handler ran on a DIFFERENT (daemon) thread, not the caller's.

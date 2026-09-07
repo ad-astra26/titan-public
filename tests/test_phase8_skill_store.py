@@ -1,14 +1,4 @@
-"""Phase 8 / EEL B1 — ProceduralSkillStore unit tests (INV-Syn-19/20/28).
-
-Re-pointed 2026-06-09 to the EEL B1 outcome × task-shape model (SPEC v0.29.0 /
-D-SPEC-153): a skill is the OUTCOME row `(oracle_id, goal_class)` (skill_id =
-sha256(oracle_id|goal_class)) × per-task-shape `skill_cells` carrying the §3.4
-triple; scoring is per oracle-verified use via the `skill_score_events` queue +
-`drain_score_events`. The end-to-end gates (single-success promote, polarity
-guard, legacy migration) live in `test_skill_cells_b1_20260609.py`; this file
-covers the store's other surfaces (outcome lifecycle, FAISS-per-outcome, soft-
-retire in [0,1], verify/reject, read_for_match / list_all / snapshot / stats).
-"""
+"""EEL B1 — ProceduralSkillStore unit tests (20/28)."""
 from __future__ import annotations
 
 import json

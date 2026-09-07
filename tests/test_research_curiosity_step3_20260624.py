@@ -1,14 +1,4 @@
-"""RFP_titan_research_agent §1.4 / §7.P3 step 3 — autonomous curiosity verify+credit.
-
-Covers the three new hops:
-  • 3a (agency_worker._maybe_emit_autonomous_experience): a research action that
-    TARGETED a graph gap Z emits a Tier-1 routing reward + RESEARCH_CURIOSITY_GROUNDED
-    to memory, and BYPASSES the LLM judge (no structural -0.5).
-  • 3b (anchor-from-dict): build_promotion_tx makes a valid tx from a synthetic-id
-    dict alone (no node store) — the resolved node-storage landmine.
-  • 3c (research_wiki name_fn override): the override forces seed_research_concept to
-    REFINE Z (bump) instead of minting a sibling — the keystone of Δ(Z)>0.
-"""
+"""step 3 — autonomous curiosity verify+credit."""
 from __future__ import annotations
 
 from titan_hcl import bus
@@ -93,8 +83,9 @@ def test_3a_thin_evidence_zero_reward_no_ground_still_bypasses():
 
 
 def test_3a_no_target_falls_through_to_judge():
-    """A normal (non-targeted) autonomous research action is unaffected — it goes to
-    the judge as before; no curiosity emits."""
+    """A normal (non-targeted) autonomous research action is unaffected — it goes to the judge as before; no
+    curiosity emits.
+    """
     sq, judge = _FakeSendQ(), _FakeJudge()
     _emit_curiosity(sq, judge, result=_SUBSTANTIVE, with_target=False)
     assert _by_type(sq, bus.RESEARCH_CURIOSITY_GROUNDED) == []
@@ -180,9 +171,9 @@ class _FakeAgencyModule:
 
 
 def test_hot_apply_wires_provider_on_off_to_on():
-    """RFP §1.4 — flipping research_curiosity_enabled hot-applies via the config-reload
-    callback (NO agency restart → avoids the restart-module flap). OFF→ON wires the
-    gap provider live."""
+    """flipping research_curiosity_enabled hot-applies via the config-reload callback (NO agency restart → avoids the
+    restart-module flap). OFF→ON wires the gap provider live.
+    """
     from titan_hcl.modules.agency_worker import _wire_research_curiosity
     ag = _FakeAgencyModule(provider=None)
     on = _wire_research_curiosity(
@@ -202,8 +193,9 @@ def test_hot_apply_clears_provider_on_to_off():
 
 
 def test_hot_apply_idempotent_when_already_on():
-    """Calling repeatedly with the flag ON must NOT recreate the provider (idempotent —
-    the config-watch heartbeat fires on every version bump)."""
+    """Calling repeatedly with the flag ON must NOT recreate the provider (idempotent — the config-watch heartbeat
+    fires on every version bump).
+    """
     from titan_hcl.modules.agency_worker import _wire_research_curiosity
     cfg = {"self_learning": {"research_curiosity_enabled": True}}
     ag = _FakeAgencyModule(provider=None)

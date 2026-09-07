@@ -1,43 +1,4 @@
-"""One Telegram sender, whose contract is: **the message gets delivered.**
-
-**The defect this closes (T1, 2026-08-21).** Titan's backups had been halted
-since at least 05:06 — `restore_full status=halted halt=apply_failed`, "chain
-DATA corrupt" — and §24.12 was correctly refusing to ship a staged event. The
-Maker never learned any of it, because the alert carrying the news was rejected
-on delivery::
-
-    [MakerAlert] Telegram POST non-200: 400 {"ok":false,"error_code":400,
-      "description":"Bad Request: can't parse entities: Can't find end of the
-      entity starting at byte offset 135"}
-
-Byte 135 of that alert lands exactly on ``apply_failed``. Both senders posted
-``parse_mode="Markdown"`` with no escaping, and a lone ``_`` opens an italic
-entity that is never closed.
-
-**Why this is severe out of proportion to its size.** The channel failed
-*selectively*, and in the worst possible direction: snake_case is how this
-codebase names every diagnostic — ``apply_failed``, ``shm_pid_dead``,
-``restore_full`` — so the alerts carrying real technical detail are exactly the
-ones Telegram refuses, while cosmetic ones ("Titan disk — T1 at 90%") arrive
-perfectly. The Maker therefore saw disk warnings all day and never saw
-"backups HALTED". An alerting channel that drops the important messages and
-delivers the trivial ones is worse than one that is simply down, because it
-looks like it is working.
-
-**The rule: formatting is best-effort, delivery is mandatory.** When Telegram
-rejects a message *for how it is formatted*, we resend it unformatted. The
-Maker gets slightly uglier text instead of silence.
-
-**Escaping was considered and rejected.** Several callers format deliberately
-(``observatory_watchdog.sh`` sends ``*Observatory Issue*``), so a blanket
-escaper would break them; and an escaper has to enumerate every character
-Telegram may treat as an entity — a list that is version-dependent and has
-already changed between Markdown and MarkdownV2. Falling back on rejection
-needs no such list, and covers entity rules that do not exist yet.
-
-Failures that are *not* about formatting (401, 429, network) are returned
-as-is: retrying those unformatted would duplicate load and hide the real cause.
-"""
+"""One Telegram sender, whose contract is: **the message gets delivered.**"""
 from __future__ import annotations
 
 import logging
@@ -91,11 +52,7 @@ def send_telegram(
     post: Optional[PostFn] = None,
     context: str = "",
 ) -> bool:
-    """Send `text`, falling back to unformatted if Telegram rejects the entities.
-
-    Returns True iff Telegram accepted the message. `post` is injectable so the
-    fallback can be tested without a network.
-    """
+    """Send `text`, falling back to unformatted if Telegram rejects the entities."""
     if not token or not chat_id:
         logger.warning("[telegram] no credentials — dropping message %s", context)
         return False

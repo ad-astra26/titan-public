@@ -1,17 +1,4 @@
-"""
-titan_hcl/shared_blackboard.py — Latest-Value State Store.
-
-High-frequency state propagation for Schumann-rate processing.
-Producers write at their natural frequency. Consumers read when
-THEY are ready. Each key stores only the LATEST value.
-
-This replaces queue-based state message routing for periodic
-tensor updates (BODY_STATE, MIND_STATE, SPIRIT_STATE). Event
-messages (IMPULSE, REFLEX_SIGNAL, etc.) remain on queues.
-
-Thread-safe via RLock for concurrent read/write from main process.
-Worker subprocesses access via Guardian relay (not direct access).
-"""
+"""titan_hcl/shared_blackboard.py — Latest-Value State Store."""
 import logging
 import threading
 import time
@@ -21,13 +8,7 @@ logger = logging.getLogger(__name__)
 
 
 class SharedBlackboard:
-    """
-    Latest-value state store for high-frequency state propagation.
-
-    Producers write at their natural frequency (Schumann rates).
-    Consumers read when THEY are ready (no queue backpressure).
-    Each key stores only the LATEST value — no accumulation.
-    """
+    """Latest-value state store for high-frequency state propagation."""
 
     def __init__(self):
         self._data: dict[str, dict] = {}

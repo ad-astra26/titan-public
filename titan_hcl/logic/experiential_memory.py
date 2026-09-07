@@ -1,17 +1,4 @@
-"""
-titan_hcl/logic/experiential_memory.py — Experiential Memory (e_mem).
-
-Stores dream-distilled insights for waking recall.
-Dreams are significance-weighted distillations of impactful experiences.
-What varies most gets remembered. What was never recalled gets forgotten.
-Bookmarked dreams (core memories) persist forever.
-
-Retention is self-governed by Titan's developmental age (π-cluster count),
-not human clock time. Young Titan forgets faster; mature Titan remembers longer.
-
-CRITICAL: This is the bridge between DREAMING and WAKING cognition.
-Without it, Titan sleeps but doesn't learn from sleep.
-"""
+"""titan_hcl/logic/experiential_memory.py — Experiential Memory (e_mem)."""
 import json
 import logging
 import math
@@ -25,12 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 def _cosine_sim(a, b) -> float:
-    """Cosine similarity between two vectors.
-
-    rFP #3 Phase 1 defensive guard: isinstance check before len() prevents
-    TypeError when scalar/None values leak in (e.g. legacy DB rows written
-    with a scalar 'felt_tensor' before the rFP #3 store-side fix).
-    """
+    """Cosine similarity between two vectors."""
     if not isinstance(a, (list, tuple)) or not isinstance(b, (list, tuple)):
         return 0.0
     if len(a) != len(b) or len(a) == 0:
@@ -44,15 +26,7 @@ def _cosine_sim(a, b) -> float:
 
 
 class ExperientialMemory:
-    """Dream-distilled insight store with bookmarking and self-governed retention.
-
-    Three-tier retention:
-      Bookmarked — forever (core memories)
-      Recalled   — 2× retention window (proved useful during waking)
-      Ordinary   — 1× retention window (never recalled, low significance)
-
-    Retention window grows logarithmically with developmental age.
-    """
+    """Dream-distilled insight store with bookmarking and self-governed retention."""
 
     # Auto-bookmark thresholds
     AUTO_BOOKMARK_SIGNIFICANCE = 0.8
@@ -65,21 +39,11 @@ class ExperientialMemory:
     MAX_RETENTION_MULTIPLIER = 5.0
 
     def __init__(self, db_path: str, developmental_age_fn=None):
-        """
-        Args:
-            db_path: SQLite database file path.
-            developmental_age_fn: Callable returning current π-cluster count.
-                If None, retention window uses BASE_RETENTION_CLUSTERS.
+        """Args: db_path: SQLite database file path. developmental_age_fn: Callable returning current π-cluster count. If
+        None, retention window uses BASE_RETENTION_CLUSTERS.
         """
         self._db_path = db_path
         self._dev_age_fn = developmental_age_fn
-        # 2026-04-09 fix: connection is shared across threads (check_same_thread=False),
-        # but Python's sqlite3 module does NOT serialize concurrent access on the same
-        # connection — that's the caller's job. Without this lock, the spirit_worker
-        # query-drain thread (calling get_stats) races dream-consolidation writes
-        # (store_insight / prune_stale), producing sqlite3.InterfaceError: SQLITE_MISUSE
-        # which kills get_coordinator and makes /health appear unreachable. RLock so
-        # nested locked methods (get_stats → count → ...) don't deadlock.
         self._lock = threading.RLock()
         os.makedirs(os.path.dirname(db_path) if os.path.dirname(db_path) else ".", exist_ok=True)
         self._conn = sqlite3.connect(db_path, timeout=10, check_same_thread=False)
@@ -89,18 +53,13 @@ class ExperientialMemory:
         self._conn.execute("PRAGMA synchronous = NORMAL")
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
-        # rFP #3 Phase 4: config-ified recall similarity floor
+        # #3: config-ified recall similarity floor
         # (overridden via set_min_recall_similarity at construction site)
         self._min_recall_similarity: float = 0.1
         logger.info("[e_mem] Initialized at %s", db_path)
 
     def set_min_recall_similarity(self, value: float) -> None:
-        """Override default recall similarity floor.
-
-        Called by the construction site with the titan_params.toml
-        [dreaming].min_recall_similarity value. Kept as a setter to avoid
-        coupling e_mem init to the config loader.
-        """
+        """Override default recall similarity floor."""
         self._min_recall_similarity = float(value)
 
     def _init_schema(self):
@@ -132,19 +91,10 @@ class ExperientialMemory:
             self._conn.commit()
 
     def store_insight(self, insight: dict, dream_cycle: int) -> int:
-        """Store a distilled dream insight with auto-bookmark check.
-
-        Args:
-            insight: Dict with 'significance', 'felt_tensor' (or 'tensor_mean'),
-                     optionally 'epoch_id', 'hormones', 'ts'.
-            dream_cycle: Which dream cycle produced this insight.
-
-        Returns:
-            Inserted row ID.
-        """
+        """Store a distilled dream insight with auto-bookmark check."""
         significance = insight.get("significance", 0.0)
-        # rFP #3 Phase 1: drop the tensor_mean fallback. tensor_mean is a SCALAR
-        # summary, not a vector — prior fallback caused the [D6] Epoch recall error
+        # #3: drop the tensor_mean fallback. tensor_mean is a SCALAR
+        # summary, not a vector — prior fallback caused the Epoch recall error
         # spam. Default to empty list if felt_tensor absent; validate type and dim.
         felt_tensor = insight.get("felt_tensor", [])
         if not isinstance(felt_tensor, list):
@@ -200,10 +150,7 @@ class ExperientialMemory:
         return row_id
 
     def recall_by_state(self, current_state: list[float], top_k: int = 3) -> list[dict]:
-        """Find insights most similar to current 130D state.
-
-        Increments recall_count for returned insights.
-        """
+        """Find insights most similar to current 130D state."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM experiential_memory ORDER BY id DESC LIMIT 200"
@@ -218,10 +165,6 @@ class ExperientialMemory:
                     tensor = json.loads(row["felt_tensor"])
                 except (json.JSONDecodeError, TypeError):
                     continue
-                # rFP #3 Phase 1: guard against legacy scalar-corrupted rows
-                # (298/300 rows pre-rFP #3 stored scalar floats as felt_tensor due
-                # to the tensor_mean fallback bug). Skip silently — row remains in
-                # DB with valid significance/ts/dream_cycle but invisible to recall.
                 if not isinstance(tensor, list):
                     continue
                 sim = _cosine_sim(current_state, tensor)
@@ -267,18 +210,7 @@ class ExperientialMemory:
         return results
 
     def bookmark_insight(self, insight_id: int, reason_tensor: list[float] = None):
-        """Titan intentionally marks a dream as permanently important.
-
-        reason_tensor: felt-state at the moment of bookmarking — captures
-        WHY this dream mattered (felt-reason, not text).
-
-        rFP #3 Phase 3 dimensional note: `bookmark_felt_state` column now
-        holds MIXED dims:
-          - Legacy rows (pre rFP #3): 65D reason_tensor
-          - New rows (post rFP #3):  130D reason_tensor
-        Downstream consumers reading this column MUST check length before
-        use — don't assume a single size.
-        """
+        """Titan intentionally marks a dream as permanently important."""
         with self._lock:
             self._conn.execute("""
                 UPDATE experiential_memory
@@ -294,10 +226,7 @@ class ExperientialMemory:
         logger.info("[e_mem] Intentionally bookmarked dream #%d", insight_id)
 
     def get_recall_ratio(self) -> float:
-        """Fraction of stored insights recalled at least once.
-
-        Feeds Outer CHIT-25 (dream_recall → material action integration).
-        """
+        """Fraction of stored insights recalled at least once."""
         with self._lock:
             row = self._conn.execute(
                 "SELECT COUNT(*) as total, "
@@ -310,10 +239,7 @@ class ExperientialMemory:
         return (row["recalled"] or 0) / total
 
     def get_dream_quality(self, last_n_cycles: int = 5) -> float:
-        """Average significance of insights from recent dream cycles.
-
-        Feeds Inner CHIT-25 (dream_awareness).
-        """
+        """Average significance of insights from recent dream cycles."""
         with self._lock:
             row = self._conn.execute(
                 "SELECT AVG(significance) as avg_sig "
@@ -324,23 +250,14 @@ class ExperientialMemory:
         return row["avg_sig"] if row and row["avg_sig"] is not None else 0.0
 
     def compute_retention_window(self) -> int:
-        """Retention window in π-clusters. Grows with maturity.
-
-        dev_age 50:   ~480 clusters (~7 human days)
-        dev_age 200:  ~720 clusters (~10 days)
-        dev_age 1000: ~1200 clusters (~17 days)
-        dev_age 5000: ~1680 clusters (~24 days)
-        """
+        """Retention window in π-clusters. Grows with maturity."""
         dev_age = self._dev_age_fn() if self._dev_age_fn else 100
         maturity = max(1, dev_age)
         growth = 1.0 + math.log(max(1, maturity / 50.0))
         return int(self.BASE_RETENTION_CLUSTERS * min(growth, self.MAX_RETENTION_MULTIPLIER))
 
     def prune_stale(self):
-        """Three-tier retention pruning.
-
-        Bookmarked = forever, Recalled = 2× window, Ordinary = 1× window.
-        """
+        """Three-tier retention pruning."""
         window = self.compute_retention_window()
         with self._lock:
             # Use max dream_cycle as proxy for current developmental position
@@ -390,12 +307,7 @@ class ExperientialMemory:
         return row["c"] if row else 0
 
     def get_stats(self) -> dict:
-        """Complete e_mem statistics for API.
-
-        Defensive: any single stat that fails returns a sane default rather
-        than killing the whole stats payload (which would propagate up to
-        get_coordinator and make /health appear unreachable).
-        """
+        """Complete e_mem statistics for API."""
         def _safe(fn, default):
             try:
                 return fn()

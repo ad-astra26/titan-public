@@ -1,16 +1,4 @@
-"""Phase 4 — CGN spine-concept registration bridge tests (P4.C).
-
-Covers `titan_hcl/synthesis/cgn_bridge.py` against PLAN §P4.C:
-
-- register_spine_concept is idempotent: first call returns True, repeat False
-- registry survives across CGNRegistrationBridge instances (file-backed)
-- ensure_grounded returns None for unregistered, stub Grounding for registered
-- soft-fail on persistence error (in-memory cache still updates)
-- INV-1 preserved: bridge does NOT touch CGN's vocabulary table
-
-All tests use a tmp registry path; no real CGN needed (the bridge is a
-file-backed registry distinct from CGN per the architectural conversation).
-"""
+"""CGN spine-concept registration bridge tests."""
 from __future__ import annotations
 
 import json
@@ -74,9 +62,9 @@ def test_ensure_grounded_returns_none_for_unregistered(tmp_registry):
 
 
 def test_ensure_grounded_returns_p4_stub_for_registered(tmp_registry):
-    """P4 stub: registered concept gets Grounding(grounded=False,
-    note='phase4_stub'). Phase 7+ replaces with real CGN-backed groundings;
-    callers test for grounded==True before consuming."""
+    """P4 stub: registered concept gets Grounding(grounded=False, note='phase4_stub'). replaces with real CGN-backed
+    groundings; callers test for grounded==True before consuming.
+    """
     bridge = CGNRegistrationBridge(tmp_registry)
     bridge.register_spine_concept("x", "X")
     g = bridge.ensure_grounded("x", 2)
@@ -88,9 +76,9 @@ def test_ensure_grounded_returns_p4_stub_for_registered(tmp_registry):
 
 
 def test_persistence_error_falls_back_to_memory(tmp_registry):
-    """Set the registry path to a directory we can't write to; the in-memory
-    cache must still update so the in-process synthesis_worker stays
-    consistent. WARN logs surface the disk failure."""
+    """Set the registry path to a directory we can't write to; the in-memory cache must still update so the in-
+    process synthesis_worker stays consistent. WARN logs surface the disk failure.
+    """
     bad_path = os.path.join(os.path.sep, "proc", "ro", "spine_blocked.json")
     bridge = CGNRegistrationBridge(bad_path, clock=lambda: 1.0)
     # Register call must NOT raise — soft-fail per the docstring contract.
@@ -100,8 +88,9 @@ def test_persistence_error_falls_back_to_memory(tmp_registry):
 
 
 def test_list_registered_returns_snapshot_copy(tmp_registry):
-    """list_registered must return a copy — mutating it must not affect the
-    underlying registry (defensive against ConceptSpinePanel UI mutation)."""
+    """list_registered must return a copy — mutating it must not affect the underlying registry (defensive against
+    ConceptSpinePanel UI mutation).
+    """
     bridge = CGNRegistrationBridge(tmp_registry, clock=lambda: 1.0)
     bridge.register_spine_concept("a", "A")
     snapshot = bridge.list_registered()
@@ -110,10 +99,10 @@ def test_list_registered_returns_snapshot_copy(tmp_registry):
 
 
 def test_invalid_existing_registry_file_starts_empty(tmp_registry):
-    """A corrupt existing registry file must NOT prevent the bridge from
-    operating — it falls back to an empty in-memory registry, and the next
-    successful write recreates the file fresh. This is the
-    "infra-independent restore" axiom in miniature."""
+    """A corrupt existing registry file must NOT prevent the bridge from operating — it falls back to an empty in-
+    memory registry, and the next successful write recreates the file fresh. This is the "infra-independent
+    restore" axiom in miniature.
+    """
     with open(tmp_registry, "w") as f:
         f.write("{not valid json}")
 

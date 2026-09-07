@@ -1,25 +1,4 @@
-"""
-titan_hcl/api/state_accessor.py — TitanStateAccessor + sub-accessors.
-
-The single object endpoint code talks to. Composes:
-  - ShmReaderBank — direct SHM reads (zero IPC) for L0+L1+L2 state slots
-  - CommandSender — fire-and-forget bus.publish for write-side ops
-  - ConfigAccessor — static config read once at boot
-
-Endpoint code rewrite:
-  state = request.app.state.titan_state
-  bal = state.network.balance
-  trinity = state.trinity.read()
-  state.commands.reload_api()
-
-Future transport changes (Phase C Rust kernel, gRPC, shared-memory queues)
-touch only this file. Endpoint code stays put.
-
-Phase A/B/C/D state-read unification (D-SPEC-71 → D-SPEC-82): every
-sub-accessor is now SHM-direct per Preamble G18. The bus-cache → CachedState
-pipeline is RETIRED; the legacy BusSubscriber + kernel snapshot push tick
-no longer exist.
-"""
+"""titan_hcl/api/state_accessor.py — TitanStateAccessor + sub-accessors."""
 from __future__ import annotations
 
 import logging
@@ -35,9 +14,8 @@ logger = logging.getLogger(__name__)
 
 
 class _SubAccessorBase:
-    """Base class for typed sub-accessors. Provides __getattr__ fallback
-    so endpoint code calling unrecognized methods doesn't 500 — instead
-    we synthesize an empty-default getter per Preamble G18.
+    """Base class for typed sub-accessors. Provides __getattr__ fallback so endpoint code calling unrecognized
+    methods doesn't 500 — instead we synthesize an empty-default getter per Preamble.
     """
 
     def __getattr__(self, name: str):
@@ -52,9 +30,9 @@ class _SubAccessorBase:
 
 
 class NetworkAccessor(_SubAccessorBase):
-    """Solana network state — SHM-direct via network_state.bin (publisher:
-    titan_HCL kernel monitor_tick loop per SPEC §7.1 / D-SPEC-70). Phase A.4
-    migration: bus-cache retired per Preamble G18."""
+    """Solana network state — SHM-direct via network_state.bin (publisher: titan_HCL kernel monitor_tick loop).
+    migration: bus-cache retired per Preamble.
+    """
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -96,10 +74,10 @@ class NetworkAccessor(_SubAccessorBase):
         return bool(state.get("network_available", False))
 
     def get_raw_account_data(self, pda: str) -> dict | None:
-        """Return cached raw account data for a vault PDA, if recently fetched.
-        Endpoints that need fresh data publish SOLANA_ACCOUNT_REFRESH_REQUEST
-        via state.commands.publish(...) and read on next bus tick.
-        Phase A.4: served from network_state.bin recent_account_data field."""
+        """Return cached raw account data for a vault PDA, if recently fetched. Endpoints that need fresh data publish
+        SOLANA_ACCOUNT_REFRESH_REQUEST via state.commands.publish(...) and read on next bus tick. served from
+        network_state.bin recent_account_data field.
+        """
         state = self._shm.read_network_state() or {}
         accounts = state.get("recent_account_data", {}) or {}
         return accounts.get(pda)
@@ -155,8 +133,7 @@ class EpochAccessor(_SubAccessorBase):
 
 
 class SpiritAccessor(_SubAccessorBase):
-    """Inner Spirit state — SHM-direct (45D fast tensor + composite reads
-    from canonical Rust L0+L1 slots per Phase B D-SPEC-78)."""
+    """Inner Spirit state — SHM-direct (45D fast tensor + composite reads from canonical Rust L0+L1 slots)."""
 
 
     def __init__(self, shm: ShmReaderBank) -> None:
@@ -167,21 +144,8 @@ class SpiritAccessor(_SubAccessorBase):
         return self._shm.read_inner_spirit_45d()
 
     def read_inner_trinity(self) -> dict:
-        """Composite inner-trinity payload — SHM-direct composition from
-        canonical Rust L1 slots per Preamble G15+G18 (state registry is the
-        matrix). Phase A.4 gap-2 closure: bus-cache retired.
-
-        Composes 7 SHM reads into the dict shape kernel snapshot used to
-        provide via INNER_TRINITY_UPDATED bus event:
-          inner_body_5d.bin   → body
-          inner_mind_15d.bin  → mind
-          inner_spirit_45d.bin → spirit
-          outer_body_5d.bin   → outer_body
-          outer_mind_15d.bin  → outer_mind
-          outer_spirit_45d.bin → outer_spirit
-          topology_30d.bin    → topology
-
-        Any missing slot returns empty entry (cold-boot tolerant).
+        """Composite inner-trinity payload — SHM-direct composition from canonical Rust L1 slots per Preamble + (state
+        registry is the matrix). gap-2 closure: bus-cache retired.
         """
         _shm = self._shm
         return {
@@ -199,34 +163,10 @@ class SpiritAccessor(_SubAccessorBase):
         return self.read_inner_trinity()
 
     def get_coordinator(self) -> dict:
-        """Composite coordinator view — SHM-direct overlay per Preamble G18.
-
-        Phase A.3 migration (rFP_phase_c_state_read_unification_l0_l1_canonical
-        2026-05-17): bus-cache overlays retired wherever the canonical SHM
-        slot exists. Each overlay reads its source slot via ShmReaderBank
-        per SPEC §7.1.
-
-        Still cache-backed (pending Phase A.4 NEW SHM slot drafts):
-          - kernel baseline coord dict (spirit.coordinator) — until cognitive_worker's
-            coord summary is migrated to a dedicated SHM slot
-          - `msl`, `meta_reasoning`, `reasoning` — 🆕 NEW slots per rFP §A.1.3
-
-        Phase B (2026-05-18) SHIPPED: resonance/unified_spirit now from
-        canonical Rust L0+L1 slots (resonance_metadata.bin + unified_spirit_metadata.bin).
-        nervous_system overlay comes from the canonical NS L2 slots
-        (titanvm_registers.bin / ns_program_urgencies_input.bin owned by
-        ns_worker per SPEC §1 glossary). spirit_supplemental_state.bin
-        retired — coordinator baseline now starts empty and is built up
-        purely from per-overlay reads of canonical slots.
-        """
-        # Phase B.5 — coordinator baseline starts empty; canonical slot
-        # overlays (chi/neuromod/topology/etc.) fill it. The previous
-        # spirit_supplemental "coordinator" section (27 keys) retired with
-        # SpiritSupplementalStatePublisher; each key now flows from its
-        # owning worker's L2 slot or a Rust L1 slot per SPEC §9.A.
+        """Composite coordinator view — SHM-direct overlay per Preamble."""
         coord: dict[str, Any] = {}
 
-        # Phase A.3 — SHM-direct overlays (canonical Python L2 + Rust slots)
+        # SHM-direct overlays (canonical Python L2 + Rust slots)
         _shm = self._shm
         _shm_overlays: list[tuple[str, Any]] = [
             ("chi", _shm.read_chi()),
@@ -241,11 +181,6 @@ class SpiritAccessor(_SubAccessorBase):
             if isinstance(payload, dict) and payload:
                 coord[coord_key] = payload
 
-        # Phase A.4 — SHM-direct overlays for the 3 previously bus-cache
-        # paths. Producers per SPEC §7.1 / D-SPEC-70:
-        #   msl_state.bin            ← cognitive_worker (MSL engine)
-        #   meta_reasoning_state.bin ← cognitive_worker (MetaReasoningEngine)
-        #   reasoning_state.bin      ← cognitive_worker (ReasoningEngine)
         _phase_a4_overlays: list[tuple[str, Any]] = [
             ("msl", _shm.read_msl_state()),
             ("meta_reasoning", _shm.read_meta_reasoning_state()),
@@ -255,16 +190,6 @@ class SpiritAccessor(_SubAccessorBase):
             if isinstance(payload, dict) and payload:
                 coord[coord_key] = payload
 
-        # Phase B.5 (2026-05-18): SHM overlay for neural_nervous_system +
-        # resonance + unified_spirit. resonance/unified_spirit read from
-        # the canonical Rust L0+L1 slots (resonance_metadata.bin +
-        # unified_spirit_metadata.bin via titan-unified-spirit-rs
-        # MetadataPublisher per B.0). neural_nervous_system overlay
-        # sourced from ns_worker's titanvm_registers.bin (the canonical
-        # NS L2 slot per SPEC §1 glossary) — replaces the retired
-        # spirit_supplemental.nervous_system section. /status lifetime
-        # fields (neural_maturity / neural_train_steps) continue to read
-        # from coord["neural_nervous_system"] dict.
         try:
             ns_payload = self._shm.read_titanvm_registers()
             if isinstance(ns_payload, dict) and ns_payload:
@@ -287,16 +212,7 @@ class SpiritAccessor(_SubAccessorBase):
         return coord
 
     def get_v4_state(self) -> dict:
-        """Composite V4 Time Awareness state — SHM-direct composition per
-        Preamble G18.
-
-        Phase B.5 (2026-05-18): resonance + unified_spirit now from the
-        canonical Rust L0+L1 slots (resonance_metadata.bin +
-        unified_spirit_metadata.bin via titan-unified-spirit-rs
-        MetadataPublisher per B.0); consciousness now from
-        unified_spirit_metadata.latest_epoch (Rust). spirit_supplemental
-        fallback path retired with its publisher.
-        """
+        """Composite V4 Time Awareness state — SHM-direct composition per Preamble."""
         _shm = self._shm
         epoch_payload = _shm.read_epoch() or {}
         unified_spirit = _shm.read_unified_spirit_metadata() or {}
@@ -313,48 +229,36 @@ class SpiritAccessor(_SubAccessorBase):
         }
 
     def get_sphere_clocks(self) -> dict:
-        """SHM-direct via sphere_clocks.bin (Rust L1 producer per SPEC §9.A
-        line 1243 / §7.1 row 763). Phase A.4 gap-2 closure: bus-cache
-        fallback retired."""
+        """SHM-direct via sphere_clocks.bin (Rust L1 producer per line 1243 / row 763). gap-2 closure: bus-cache fallback
+        retired.
+        """
         return self._shm.read_sphere_clocks() or {}
 
     def get_nervous_system(self) -> dict:
-        """V5 Neural NervousSystem stats. Phase B.5 (2026-05-18) — sourced
-        from canonical ns_worker L2 slot ``titanvm_registers.bin`` per
-        SPEC §1 glossary (ns_worker owns the NS programs + V5 NN state
-        tracking). spirit_supplemental fallback retired with its
-        publisher. Empty dict if SHM unavailable."""
+        """V5 Neural NervousSystem stats. Empty dict if SHM unavailable."""
         return self._shm.read_titanvm_registers() or {}
 
     def get_expression_composites(self) -> dict:
-        """Read 6 expression composites (SPEAK/ART/MUSIC/SOCIAL/KIN/LONGING)
-        SHM-direct via expression_state.bin. Phase A.3 migration: bus-cache
-        retired per Preamble G18 (publisher: expression_worker per SPEC §1
-        glossary / D-SPEC-53 v1.7.4)."""
+        """Read 6 expression composites (SPEAK/ART/MUSIC/SOCIAL/KIN/LONGING) SHM-direct via expression_state.bin.
+        migration: bus-cache retired per Preamble (publisher: expression_worker per glossary).
+        """
         return self._shm.read_expression_state() or {}
 
     def get_resonance(self) -> dict:
-        """ResonanceDetector stats. Phase B.5 (2026-05-18) — canonical
-        SHM source ``resonance_metadata.bin`` (Rust-owned per B.0;
-        titan-unified-spirit-rs MetadataPublisher; G21 single-writer).
-        Empty dict if SHM unavailable."""
+        """ResonanceDetector stats. Empty dict if SHM unavailable."""
         return self._shm.read_resonance_metadata() or {}
 
     def get_unified_spirit(self) -> dict:
-        """UnifiedSpirit stats (epoch_count, velocity, stale,
-        focus_multiplier, full_130dt, latest_epoch, etc.). Phase B.5
-        (2026-05-18) — canonical SHM source ``unified_spirit_metadata.bin``
-        flipped to Rust ownership at B.0 (titan-unified-spirit-rs
-        MetadataPublisher; G21 single-writer; byte-identical schema with
-        r4/r6 precision rounded). Empty dict if SHM unavailable."""
+        """UnifiedSpirit stats (epoch_count, velocity, stale, focus_multiplier, full_130dt, latest_epoch, etc.). Empty
+        dict if SHM unavailable.
+        """
         return self._shm.read_unified_spirit_metadata() or {}
 
 
 class BodyAccessor(_SubAccessorBase):
-    """Body tensor + sense state — SHM-direct via body_state.bin (Session 4
-    publisher: body_worker). Phase A.3 migration: bus-cache retired per
-    Preamble G18 (state transport is SHM, never bus). Source-of-truth slot
-    schema per SPEC §7.1 row 790."""
+    """migration: bus-cache retired per Preamble (state transport is SHM, never bus). Source-of-truth slot schema per
+    row 790.
+    """
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -364,9 +268,7 @@ class BodyAccessor(_SubAccessorBase):
 
 
 class MindAccessor(_SubAccessorBase):
-    """Mind tensor — SHM-direct via mind_state.bin (Session 4 publisher:
-    mind_worker). Phase A.3 migration: bus-cache retired per Preamble G18.
-    Source-of-truth slot schema per SPEC §7.1 row 789."""
+    """migration: bus-cache retired per Preamble. Source-of-truth slot schema per row 789."""
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -376,8 +278,7 @@ class MindAccessor(_SubAccessorBase):
 
 
 class IdentityAccessor(_SubAccessorBase):
-    """Titan identity — SHM-direct. titan_id, maker_pubkey,
-    kernel_instance_nonce."""
+    """Titan identity — SHM-direct. titan_id, maker_pubkey, kernel_instance_nonce."""
 
 
     def __init__(self, shm: ShmReaderBank) -> None:
@@ -395,8 +296,8 @@ class IdentityAccessor(_SubAccessorBase):
         data = self._shm.read_identity()
         if data and data.get("maker_pubkey"):
             return data["maker_pubkey"]
-        # Phase A.4 fallback — SHM-direct via soul_state.bin (publisher:
-        # sovereignty_worker per D-SPEC-70). Replaces soul.state bus-cache.
+        # fallback — SHM-direct via soul_state.bin (publisher
+        # sovereignty_worker). Replaces soul.state bus-cache.
         soul = self._shm.read_soul_state() or {}
         return str(soul.get("maker_pubkey", ""))
 
@@ -407,10 +308,9 @@ class IdentityAccessor(_SubAccessorBase):
 
 
 class SoulAccessor(_SubAccessorBase):
-    """Soul governance state — SHM-direct via soul_state.bin (publisher:
-    sovereignty_worker per SPEC §7.1 / D-SPEC-70). Phase A.4 migration:
-    bus-cache retired per Preamble G18. Includes maker_pubkey,
-    nft_address, current_gen, active_directives."""
+    """Soul governance state — SHM-direct via soul_state.bin (publisher: sovereignty_worker). migration: bus-cache
+    retired per Preamble. Includes maker_pubkey, nft_address, current_gen, active_directives.
+    """
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -436,10 +336,9 @@ class SoulAccessor(_SubAccessorBase):
 
 
 class CGNAccessor(_SubAccessorBase):
-    """CGN state — SHM-direct via cgn_engine_state.bin (publisher:
-    cgn_worker per SPEC §7.1 / D-SPEC-70). Phase A.4 migration: bus-cache
-    retired per Preamble G18. Sibling to cgn_live_weights.bin (tensor)
-    + cgn_beta_state.bin (8-float per-consumer reward EMA)."""
+    """CGN state — SHM-direct via cgn_engine_state.bin (publisher: cgn_worker). migration: bus-cache retired per
+    Preamble. Sibling to cgn_live_weights.bin (tensor) + cgn_beta_state.bin (8-float per-consumer reward EMA).
+    """
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -449,9 +348,9 @@ class CGNAccessor(_SubAccessorBase):
 
 
 class ReasoningAccessor(_SubAccessorBase):
-    """Reasoning engine state — SHM-direct via reasoning_state.bin (publisher:
-    cognitive_worker per SPEC §7.1 / D-SPEC-70). Phase A.4 migration:
-    bus-cache retired per Preamble G18."""
+    """Reasoning engine state — SHM-direct via reasoning_state.bin (publisher: cognitive_worker). migration: bus-
+    cache retired per Preamble.
+    """
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -461,9 +360,9 @@ class ReasoningAccessor(_SubAccessorBase):
 
 
 class DreamingAccessor(_SubAccessorBase):
-    """Dreaming state — SHM-direct via dream_state.bin (publisher:
-    dream_state_worker per SPEC §7.1 row 801 / D-SPEC-56). Phase A.3
-    migration: bus-cache retired per Preamble G18."""
+    """Dreaming state — SHM-direct via dream_state.bin (publisher: dream_state_worker per row 801). migration: bus-
+    cache retired per Preamble.
+    """
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -477,11 +376,10 @@ class DreamingAccessor(_SubAccessorBase):
 
 
 class GuardianAccessor(_SubAccessorBase):
-    """Guardian/module state — SHM-direct via guardian_state.bin (publisher:
-    guardian — Python L1 supervisor per SPEC §7.1 / D-SPEC-70). Phase A.4
-    migration: bus-cache retired per Preamble G18. get_status returns the
-    per-module dict in the same shape callers expect (compatible with
-    earlier bus-cache payload)."""
+    """Guardian/module state — SHM-direct via guardian_state.bin (publisher: guardian — Python L1 supervisor).
+    migration: bus-cache retired per Preamble. get_status returns the per-module dict in the same shape callers
+    expect (compatible with earlier bus-cache payload).
+    """
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -507,9 +405,7 @@ class GuardianAccessor(_SubAccessorBase):
 
 
 class AgencyAccessor(_SubAccessorBase):
-    """Agency state — SHM-direct via agency_state.bin (publisher:
-    agency_worker per SPEC §7.1 row 780 / Session 3). Phase A.3
-    migration: bus-cache retired per Preamble G18."""
+    """migration: bus-cache retired per Preamble."""
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -519,9 +415,7 @@ class AgencyAccessor(_SubAccessorBase):
 
 
 class LanguageAccessor(_SubAccessorBase):
-    """Language teacher state — SHM-direct via language_state.bin (publisher:
-    language_worker per SPEC §7.1 row 791 / Session 4). Phase A.3
-    migration: bus-cache retired per Preamble G18."""
+    """migration: bus-cache retired per Preamble."""
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -531,9 +425,9 @@ class LanguageAccessor(_SubAccessorBase):
 
 
 class MetaTeacherAccessor(_SubAccessorBase):
-    """Meta teacher state — SHM-direct via meta_teacher_state.bin (publisher:
-    cognitive_worker per SPEC §7.1 / D-SPEC-70). Phase A.4 migration:
-    bus-cache retired per Preamble G18."""
+    """Meta teacher state — SHM-direct via meta_teacher_state.bin (publisher: cognitive_worker). migration: bus-cache
+    retired per Preamble.
+    """
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -543,10 +437,10 @@ class MetaTeacherAccessor(_SubAccessorBase):
 
 
 class ExperienceAccessor(_SubAccessorBase):
-    """Experience-orchestrator stats — SHM-direct via experience_stats.bin
-    (publisher: cognitive_worker / ExperienceOrchestrator per SPEC §7.1 /
-    D-SPEC-PHASE15). §3L Phase 15 chunk 15.1: replaces the retired frozen
-    ExperienceMemory.get_stats recompute-on-read path per Preamble G18."""
+    """Experience-orchestrator stats — SHM-direct via experience_stats.bin (publisher: cognitive_worker /
+    ExperienceOrchestrator per / D--PHASE15). chunk 15.1: replaces the retired frozen ExperienceMemory.get_stats
+    recompute-on-read path per Preamble.
+    """
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -556,9 +450,9 @@ class ExperienceAccessor(_SubAccessorBase):
 
 
 class SocialAccessor(_SubAccessorBase):
-    """Social/persona state — SHM-direct via social_graph_state.bin
-    (publisher: social_graph_worker per SPEC §7.1 row 794 / D-SPEC-49).
-    Phase A.3 migration: bus-cache retired per Preamble G18."""
+    """Social/persona state — SHM-direct via social_graph_state.bin (publisher: social_graph_worker per row 794).
+    migration: bus-cache retired per Preamble.
+    """
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -568,14 +462,9 @@ class SocialAccessor(_SubAccessorBase):
 
 
 class MemoryAccessor(_SubAccessorBase):
-    """Memory state — SHM-direct via memory_state.bin (publisher:
-    memory_worker per SPEC §7.1 row 783 / Session 2 + Phase A.4 schema
-    expansion D-SPEC-70). Phase A.4 migration: bus-cache retired per
-    Preamble G18 + memory_state.bin schema expanded with top_memories /
-    mempool_preview / knowledge_graph fields, eliminating the
-    memory_proxy work-RPC fallback for these previously-bus-cache
-    state-lookups. Mirrors plugin._proxies['memory'] (MemoryProxy)
-    interface for legacy endpoint code.
+    """migration: bus-cache retired per Preamble + memory_state.bin schema expanded with top_memories /
+    mempool_preview / knowledge_graph fields, eliminating the memory_proxy work-RPC fallback for these previously-
+    bus-cache state-lookups. Mirrors plugin._proxies['memory'] (MemoryProxy) interface for legacy endpoint code.
     """
 
     def __init__(self, shm: ShmReaderBank) -> None:
@@ -589,8 +478,7 @@ class MemoryAccessor(_SubAccessorBase):
         return state.get("topology_clusters_summary", {}) or {}
 
     def get_top_memories(self, n: int = 10) -> list:
-        """SHM-direct via memory_state.bin `top_memories` field (Phase A.4
-        gap-1 closure)."""
+        """SHM-direct via memory_state.bin `top_memories` field ( gap-1 closure)."""
         state = self._shm.read_memory_state() or {}
         items = state.get("top_memories", []) or []
         if not isinstance(items, list):
@@ -598,20 +486,20 @@ class MemoryAccessor(_SubAccessorBase):
         return list(items[:n])
 
     def get_neuromod_state(self) -> dict:
-        # Phase A.3: route through canonical neuromod_state.bin (Rust
-        # writer cognitive_worker per SPEC §7.1 row 760). This was the
+        # route through canonical neuromod_state.bin (Rust
+        # writer cognitive_worker per row 760). This was the
         # `memory.neuromod_state` cache key — same data, canonical source.
         return self._shm.read_neuromod() or {}
 
     def get_ns_state(self) -> dict:
-        # Phase A.3: route through canonical titanvm_registers.bin
-        # (publisher ns_worker per §7.1 row 765). Same data as old
+        # route through canonical titanvm_registers.bin
+        # (publisher ns_worker per row 765). Same data as old
         # `memory.ns_state` cache key.
         return self._shm.read_titanvm_registers() or {}
 
     def get_reasoning_state(self) -> dict:
-        # Phase A.4: SHM-direct via reasoning_state.bin (publisher:
-        # cognitive_worker per D-SPEC-70). Replaces memory.reasoning_state
+        # SHM-direct via reasoning_state.bin (publisher
+        # cognitive_worker). Replaces memory.reasoning_state
         # bus-cache key.
         return self._shm.read_reasoning_state() or {}
 
@@ -622,25 +510,19 @@ class MemoryAccessor(_SubAccessorBase):
         return 0
 
     def fetch_mempool(self) -> list:
-        """SHM-direct via memory_state.bin `mempool_preview` field (Phase
-        A.4 gap-1 closure)."""
+        """SHM-direct via memory_state.bin `mempool_preview` field ( gap-1 closure)."""
         state = self._shm.read_memory_state() or {}
         items = state.get("mempool_preview", []) or []
         return list(items) if isinstance(items, list) else []
 
     def fetch_social_metrics(self) -> dict:
-        # Phase A.3: canonical source is social_graph_state.bin (writer:
-        # social_graph_worker per §7.1 row 794). Previous `memory.social_metrics`
-        # cache key was a memory→social slice; canonical replacement is
-        # the social_graph slot itself.
         return self._shm.read_social_graph_state() or {}
 
     def get_knowledge_graph(self, limit: int = 200) -> dict:
-        """SHM-direct via memory_state.bin `knowledge_graph` field (Phase
-        A.4 gap-1 closure). The `limit` arg is preserved for endpoint API
-        compatibility but the SHM payload carries a fixed summary shape
-        (node_count + edge_count + per-table counts); heavy full-graph
-        queries that exceeded slot capacity remain on memory_proxy."""
+        """SHM-direct via memory_state.bin `knowledge_graph` field ( gap-1 closure). The `limit` arg is preserved for
+        endpoint API compatibility but the SHM payload carries a fixed summary shape (node_count + edge_count + per-
+        table counts); heavy full-graph queries that exceeded slot capacity remain on memory_proxy.
+        """
         state = self._shm.read_memory_state() or {}
         kg = state.get("knowledge_graph", {}) or {}
         return kg if isinstance(kg, dict) else {}
@@ -651,14 +533,10 @@ class MemoryAccessor(_SubAccessorBase):
         return bool(status.get("cognee_ready", False))
 
 
-# RLAccessor RETIRED — the recorder_state.bin slot + recorder_worker producer
-# are gone (RFP_synthesis_decision_authority P1).
 
 
 class LLMAccessor(_SubAccessorBase):
-    """LLM state — SHM-direct via llm_state.bin (publisher: llm_worker per
-    SPEC §7.1 / D-SPEC-70). Phase A.4 migration: bus-cache retired per
-    Preamble G18."""
+    """LLM state — SHM-direct via llm_state.bin (publisher: llm_worker). migration: bus-cache retired per Preamble."""
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -668,9 +546,9 @@ class LLMAccessor(_SubAccessorBase):
 
 
 class MediaAccessor(_SubAccessorBase):
-    """Media state — SHM-direct via media_state.bin (publisher: studio_worker
-    per SPEC §7.1 / D-SPEC-70). Phase A.4 migration: bus-cache retired per
-    Preamble G18."""
+    """Media state — SHM-direct via media_state.bin (publisher: studio_worker). migration: bus-cache retired per
+    Preamble.
+    """
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -680,9 +558,7 @@ class MediaAccessor(_SubAccessorBase):
 
 
 class TimechainAccessor(_SubAccessorBase):
-    """TimeChain state — SHM-direct via timechain_state.bin (publisher:
-    timechain_worker per SPEC §7.1 row 784 / Session 3). Phase A.3
-    migration: bus-cache retired per Preamble G18."""
+    """migration: bus-cache retired per Preamble."""
 
     def __init__(self, shm: ShmReaderBank) -> None:
         self._shm = shm
@@ -692,12 +568,7 @@ class TimechainAccessor(_SubAccessorBase):
 
 
 class ConfigAccessor:
-    """Static config — loaded once at boot from the config dict.
-
-    Per PLAN v2 — config is immutable at runtime. Loaded from the
-    `_full_config` dict passed at TitanStateAccessor construction time.
-    No bus events; no cache invalidation needed.
-    """
+    """Static config — loaded once at boot from the config dict."""
 
 
     def __init__(self, full_config: dict) -> None:
@@ -727,22 +598,8 @@ class ConfigAccessor:
 
 
 class TitanStateAccessor:
-    """Single state-access object. Endpoint code reads via
-    `request.app.state.titan_state.X.Y`.
+    """Single state-access object. Endpoint code reads via `request.app.state.titan_state.X.Y`."""
 
-    Composition (per PLAN v2 §2.1):
-      shm-backed:  trinity, neuromods, epoch, spirit (45D), identity (post-S4),
-                   sphere_clocks (post-S4), chi (post-S4), titanvm (post-S4)
-      bus-cached:  network, soul, body, mind, cgn, reasoning, dreaming,
-                   guardian, agency, language, meta_teacher, social
-      static:      config (immutable at runtime)
-      commands:    CommandSender (fire-and-forget bus.publish)
-    """
-
-    # No __slots__ so __getattr__ fallback can synthesize accessors for
-    # less-common sub-accessors (metabolism, studio, gatekeeper, etc.) on
-    # demand without enumerating every one upfront. Saves a class-per-name
-    # boilerplate while keeping the typed accessors for the hot path.
     pass
 
     def __init__(
@@ -754,9 +611,6 @@ class TitanStateAccessor:
         self.shm = shm
         self.commands = commands
 
-        # Sub-accessors — all SHM-direct per Preamble G18 (D-SPEC-71
-        # Phase A + D-SPEC-78 Phase B + D-SPEC-79 Phase C + D-SPEC-82
-        # Phase D — bus-cache → CachedState pipeline RETIRED fleet-wide).
         self.network = NetworkAccessor(shm)
         self.trinity = TrinityAccessor(shm)
         self.neuromods = NeuromodAccessor(shm)
@@ -781,11 +635,6 @@ class TitanStateAccessor:
         self.media = MediaAccessor(shm)
         self.config = ConfigAccessor(full_config or {})
 
-        # Legacy callsites use `plugin.event_bus.emit(...)` +
-        # `plugin.bus.publish(...)`. Provide compatible shims that route
-        # to CommandSender so the codemod doesn't have to rewrite call
-        # shapes. Survives Phase B/C/D since the underlying transport is
-        # bus.publish either way.
         self.event_bus = _EventBusShim(commands)
         self.bus = _BusShim(commands)
 
@@ -800,13 +649,8 @@ class TitanStateAccessor:
     # -- fallback accessor for less-common sub-accessors ---------------
 
     def __getattr__(self, name: str):
-        """Synthesize an empty-default fallback for any unknown sub-accessor
-        name. Phase D D-SPEC-82: bus-cache lookup retired; the fallback
+        """Synthesize an empty-default fallback for any unknown sub-accessor name. bus-cache lookup retired; the fallback
         returns an empty-default _CacheGetter (no real cache reads).
-
-        Underscore-prefixed names (e.g. plugin._dream_inbox,
-        plugin._current_user_id) raise AttributeError so legacy paths
-        like `hasattr(plugin, "_proxies")` still return False.
         """
         if name.startswith("_"):
             raise AttributeError(name)
@@ -826,22 +670,7 @@ _UNKNOWN_ACCESS_LOG_THROTTLE: dict[str, int] = {}
 
 
 class _CacheGetter:
-    """Generic empty-default fallback accessor for sub-accessors not
-    explicitly typed.
-
-    Phase A.4 (D-SPEC-71) + Phase D (D-SPEC-82) closure: state transport
-    is SHM only per Preamble G18; the legacy bus-cache fallback was first
-    neutralized in Phase A, then the CachedState pipeline retired in
-    Phase D. Any unenumerated sub-accessor now reaches this class, which
-    returns empty defaults. First-access per name logs a WARN so the
-    drift surfaces in journalctl and can be migrated to its canonical SHM
-    slot in a follow-up.
-
-    Returned by TitanStateAccessor.__getattr__ on demand for any
-    sub-accessor that wasn't pre-instantiated (the explicit set is the
-    canonical surface per rFP §A.1; this fallback exists only as a
-    backward-compat hedge while remaining call-sites are audited).
-    """
+    """Generic empty-default fallback accessor for sub-accessors not explicitly typed."""
 
 
     def __init__(self, name: str) -> None:
@@ -854,8 +683,7 @@ class _CacheGetter:
         _UNKNOWN_ACCESS_LOG_THROTTLE[name] = count + 1
         if count == 0 or count == 100 or count % 1000 == 0:
             logger.warning(
-                "[StateAccessor] unenumerated sub-accessor '%s' accessed "
-                "via _CacheGetter fallback (count=%d) — G18 returns empty "
+                "[StateAccessor] unenumerated sub-accessor '%s' accessed via _CacheGetter fallback (count=%d) — returns empty "
                 "default; add explicit SHM-direct sub-accessor for this path",
                 name, count + 1)
 
@@ -907,11 +735,6 @@ class _CallableValue:
         return self._v == other
 
     def __await__(self):
-        # Make the wrapped value usable in `await ...` expressions.
-        # Legacy endpoint code calls `await plugin.X.Y()` for what was an
-        # async method on the real plugin. After codemod those become
-        # `await titan_state.X.Y()` which now returns a sync value via
-        # _CacheGetter; making this awaitable preserves call-site syntax.
         if False:
             yield  # makes this a generator → __await__ protocol
         return self._v
@@ -927,19 +750,10 @@ def _empty_callable(*args, **kwargs) -> dict:
     return {}
 
 
-# ── Microkernel v2 D2 amendment shims (2026-04-26) ────────────────────
 
 
 class _EventBusShim:
-    """Compat shim for `plugin.event_bus.emit(type, payload)`.
-
-    Routes via CommandSender → OBSERVATORY_EVENT bus → SSE/WebSocket
-    subscribers. Maker.py + webhook.py callsites preserved verbatim.
-
-    Async tolerance: legacy code does `await plugin.event_bus.emit(...)`.
-    `emit` returns a string (request_id); making it awaitable via a noop
-    coroutine wrapper keeps `await` legal without breaking sync callers.
-    """
+    """Compat shim for `plugin.event_bus.emit(type, payload)`."""
 
     __slots__ = ("_commands",)
 
@@ -959,15 +773,7 @@ class _EventBusShim:
 
 
 class _BusShim:
-    """Compat shim for `plugin.bus`.
-
-    Routes:
-      - `.publish(msg)` → CommandSender.publish (msg shape preserved)
-      - `.stats` → empty dict (canonical bus stats live on the kernel RPC)
-      - bool truth (`if plugin.bus:`) → True (always available)
-
-    Anything else falls through __getattr__ as a no-op (returns _empty_callable).
-    """
+    """Compat shim for `plugin.bus`."""
 
     __slots__ = ("_commands",)
 
@@ -987,10 +793,9 @@ class _BusShim:
 
     @property
     def stats(self) -> dict:
-        """Bus broker stats — returns empty dict; canonical bus stats come
-        from kernel_rpc proxy at
-        `app.state.titan_hcl.kernel.bus_broker_stats()` (see
-        `api/dashboard.py:/v4/state`'s bus_broker_stats path)."""
+        """Bus broker stats — returns empty dict; canonical bus stats come from kernel_rpc proxy at
+        `app.state.titan_hcl.kernel.bus_broker_stats()` (see `api/dashboard.py:/v4/state`'s bus_broker_stats path).
+        """
         return {}
 
     def __bool__(self) -> bool:
@@ -1005,12 +810,7 @@ class _BusShim:
 
 
 class _AwaitableValue:
-    """A value that is also `await`-able (resolves to itself).
-
-    Used for shim methods that legacy code calls with `await` even though
-    the new sync path returns immediately. Avoids needing to rewrite
-    callsites or introduce real coroutines for fire-and-forget operations.
-    """
+    """A value that is also `await`-able (resolves to itself)."""
 
     __slots__ = ("_v",)
 

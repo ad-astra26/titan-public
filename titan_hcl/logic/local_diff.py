@@ -1,32 +1,4 @@
-"""
-titan_hcl/logic/local_diff.py — L5 (2026-05-14) local diff/baseline engine.
-
-Replaces the "ship a full ~30MB personality tarball every meditation" pattern
-with: weekly full SNAPSHOT (baseline) on Sunday + daily INCREMENTAL tarballs
-(xdelta3 patches against baseline) Mon-Sat.
-
-Expected savings: ~4× disk reduction per Titan over the 30-day rolling window
-  before: 30 days × 30MB = 900MB
-  after:  4 baselines × 30MB + 26 incrementals × ~2MB ≈ 172MB
-
-Manifest: data/backups/local_diff_manifest_{titan_id}.json — tracks the
-baseline/incremental chain. Restore walks the manifest backward to the
-latest baseline + applies incrementals in order.
-
-Design properties:
-  - Feature-gated by [backup].local_diff_enabled (default false — opt-in).
-    When off, code path is unchanged (full daily tarballs).
-  - LOCAL-ONLY scope. Arweave path is separate (see rFP_backup_diff_baseline_unified_v1).
-  - Per-format diff: chains/DBs/JSONs all go through xdelta3 (uniform tool).
-    rFP's per-format split (tail-bytes for chains) is an optimization deferred
-    until measurements show it matters; v1 uses one tool for simplicity.
-  - Skip-if-unchanged: per-file SHA256 compare; unchanged files marked
-    "skipped" in incremental manifest with a pointer to the baseline.
-  - Restore is its own dedicated path — does NOT touch the full-tarball
-    restore logic in backup.py.
-  - Atomic-write semantics: manifest written via .tmp + rename, tarballs
-    likewise. Failed events leave the prior chain intact.
-"""
+""""""
 
 import json
 import logging
@@ -94,17 +66,7 @@ class DiffEvent:
 
 
 def _xdelta3_encode(baseline_path: str, current_path: str) -> Optional[str]:
-    """Produce an xdelta3 patch FILE (current - baseline), STREAMED to disk.
-
-    2026-06-04 fix (BUG-BACKUP-RSS-FLAP): previously `capture_output=True`
-    returned the patch BYTES — for a multi-GB DB whose daily diff is GB-scale
-    that buffered the whole patch in this process's RSS → guardian rss_limit
-    kill → backup flap. Now xdelta3 writes the patch to a temp file (trailing
-    output arg, no stdout capture) so the patch never enters RAM here; we return
-    its PATH (the caller streams it into the tar via addfile(fileobj) + unlinks
-    it). The patch CONTENT is byte-identical — only its location changes.
-    Returns the patch path or None on error.
-    """
+    """Produce an xdelta3 patch FILE (current - baseline), STREAMED to disk."""
     fd, patch_path = tempfile.mkstemp(suffix=".vcdiff")
     os.close(fd)
     try:
@@ -133,8 +95,7 @@ def _xdelta3_encode(baseline_path: str, current_path: str) -> Optional[str]:
 
 
 def _xdelta3_decode(baseline_path: str, patch_bytes: bytes) -> Optional[bytes]:
-    """Apply xdelta3 patch to baseline, returning reconstructed bytes.
-    Returns None on error."""
+    """Apply xdelta3 patch to baseline, returning reconstructed bytes. Returns None on error."""
     try:
         with tempfile.NamedTemporaryFile(suffix=".vcdiff", delete=False) as tf:
             tf.write(patch_bytes)
@@ -244,14 +205,7 @@ class suppress_unlink:
 
 
 def should_create_baseline(manifest: dict, today_iso: str) -> bool:
-    """Determine whether today's backup should be a baseline (full) or
-    an incremental.
-
-    Baseline triggers:
-      1. No prior baseline ever (cold start)
-      2. Today is Sunday (BASELINE_WEEKDAY)
-      3. Latest baseline is more than 7 days old (e.g., we missed a Sunday)
-    """
+    """Determine whether today's backup should be a baseline (full) or an incremental."""
     baseline_id = manifest.get("current_baseline_event_id")
     if not baseline_id:
         return True  # cold start
@@ -292,14 +246,8 @@ def build_incremental_tarball(
     output_path: str,
     skip_patterns: tuple = (),
 ) -> Optional[DiffEvent]:
-    """Build incremental tarball — contains xdelta3 patches for files that
-    changed since baseline, plus a manifest declaring skipped/removed entries.
-
-    `baseline_files_dir`: directory containing the EXTRACTED baseline's files
-    (one-shot extraction handled by caller). Paths inside follow the same
-    arcname mapping. Patches are computed against these.
-
-    Returns DiffEvent on success, None on error.
+    """Build incremental tarball — contains xdelta3 patches for files that changed since baseline, plus a manifest
+    declaring skipped/removed entries.
     """
     files_entries: list[FileEntry] = []
     patched = skipped = removed = 0
@@ -445,10 +393,6 @@ def _add_file_to_incremental(
             if patch_path is not None:
                 patch_size = os.path.getsize(patch_path)
                 if patch_size < current_size:
-                    # Patch smaller than the file — ship it, STREAMED from disk
-                    # via addfile(fileobj) (the patch is never read into RAM).
-                    # TarInfo (name/size/mtime) is identical to the prior path →
-                    # byte-identical tar member; only the source is a file now.
                     info = tarfile.TarInfo(name=arc_name + ".vcdiff")
                     info.size = patch_size
                     info.mtime = int(time.time())
@@ -483,11 +427,6 @@ def _add_file_to_incremental(
     ))
 
 
-# ── Baseline-active directory ─────────────────────────────────────────
-#
-# After each baseline build, extract its contents to `data/backups/baseline_active/`
-# so subsequent incremental builds can diff against the baseline files at known
-# arc_name paths. Adds ~30MB disk for ~10× speedup on each incremental.
 
 
 def baseline_active_dir(local_dir: str) -> Path:
@@ -498,8 +437,9 @@ def refresh_baseline_active(
     baseline_tarball_path: str,
     local_dir: str,
 ) -> bool:
-    """Extract baseline tarball to baseline_active/ (replacing any prior contents).
-    Returns True on success. Atomic: builds new dir alongside, then swap-rename."""
+    """Extract baseline tarball to baseline_active/ (replacing any prior contents). Returns True on success. Atomic:
+    builds new dir alongside, then swap-rename.
+    """
     active = baseline_active_dir(local_dir)
     tmp_active = active.with_suffix(".extracting")
     bak_active = active.with_suffix(".old")
@@ -541,8 +481,9 @@ def build_baseline_tarball(
     output_path: str,
     skip_patterns: tuple = (),
 ) -> Optional[DiffEvent]:
-    """Build a baseline (full snapshot) tarball. Same shape as the existing
-    create_personality_archive, but emits a DiffEvent for the manifest."""
+    """Build a baseline (full snapshot) tarball. Same shape as the existing create_personality_archive, but emits a
+    DiffEvent for the manifest.
+    """
     files_entries: list[FileEntry] = []
     try:
         with tarfile.open(output_path, "w:gz", compresslevel=9) as tar:
@@ -612,10 +553,8 @@ def restore_from_local_chain(
     target_dir: str,
     arc_to_source: dict,  # arc_name → real source path mapping (PERSONALITY_PATHS reverse)
 ) -> dict:
-    """Walk the manifest from latest event back to baseline, then forward-apply
-    incrementals to reconstruct full state at `target_dir`.
-
-    Returns dict with: restored_files, errors, baseline_event_id.
+    """Walk the manifest from latest event back to baseline, then forward-apply incrementals to reconstruct full
+    state at `target_dir`.
     """
     result: dict = {"restored_files": 0, "errors": [], "baseline_event_id": None}
     events = manifest.get("events", [])
@@ -645,7 +584,6 @@ def restore_from_local_chain(
     target.mkdir(parents=True, exist_ok=True)
     local = Path(local_dir)
 
-    # Phase 1: extract baseline.
     baseline = chain[0]
     baseline_tarball = local / baseline["tarball_name"]
     if not baseline_tarball.exists():
@@ -659,7 +597,7 @@ def restore_from_local_chain(
         result["errors"].append(f"extract baseline: {e}")
         return result
 
-    # Phase 2: apply each incremental in order.
+    # apply each incremental in order.
     for inc in chain[1:]:
         inc_tarball = local / inc["tarball_name"]
         if not inc_tarball.exists():

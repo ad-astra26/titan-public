@@ -1,10 +1,4 @@
-"""Tests for the deterministic tool-backstop control plane (2026-06-01).
-
-Covers the three new modules without any network:
-  - tool_intent: regex gate + code extraction (incl. honest assert build)
-  - tool_router: JSON parse tolerance
-  - tool_backstop: gate-skip / execute / plug-not-wired / disabled paths
-"""
+""""""
 import asyncio
 
 import pytest
@@ -85,8 +79,9 @@ class _StubResult:
 
 
 class _StubPlug:
-    """Records the code it was asked to run; returns success when the code
-    contains the marker (so we can assert honest pass/fail without a sandbox)."""
+    """Records the code it was asked to run; returns success when the code contains the marker (so we can assert
+    honest pass/fail without a sandbox).
+    """
     def __init__(self):
         self.invoked_with = None
         self.parent_goal = "__unset__"   # capture the EEL-B1 goal threading
@@ -189,11 +184,6 @@ def test_backstop_disabled():
     assert plug.invoked_with is None
 
 
-# ── EEL B1 — autonomous tool-use threads parent_goal (the dominant path) ────
-# RFP_synthesis_self_learning_meta_reasoning §7.A: the backstop builds the
-# ToolCall WITH parent_goal so the oracle verdict survives the score-event
-# flush (oracle_router.py:570 `if not e.parent_goal: continue`). WITHOUT this
-# the autonomous path forms 0 skills despite oracle coverage=1.0.
 def test_backstop_threads_parent_goal_from_prompt():
     plug = _StubPlug()
     p = _Plugin(plug=plug, provider=_StubProvider(code="print(2+3)"))
@@ -227,7 +217,7 @@ def test_backstop_parent_goal_never_none_on_real_fire():
 
 # ── v1.1 — the learned policy makes the tool fire + carries its decision ────
 def test_backstop_fires_when_policy_wants_tool_without_regex():
-    # RFP v1.1 §1.3: the policy chose `tool` on a prompt the regex gate skips →
+    # v1.1: the policy chose `tool` on a prompt the regex gate skips →
     # the backstop fires anyway, and threads the decision onto the ToolCall.
     from titan_hcl.synthesis.outer_meta_policy import OUTER_ACTIONS
     plug = _StubPlug()

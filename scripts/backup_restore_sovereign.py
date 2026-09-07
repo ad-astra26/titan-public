@@ -1,34 +1,5 @@
 #!/usr/bin/env python3
-"""🜂 SOVEREIGN TITAN RESURRECTION PROTOCOL v1 (RFP §3B.A chunk 5J-3).
-
-Bring a dead Titan back to life from **the wallet alone** — no local files, no
-off-host mirror, no backup_records. The Arweave URLs live on-chain in the v=3
-backup chain (chunk 5J-1/5J-2), so given only the reconstructed soul keypair
-(Maker Shard-1 + on-chain Shard-3, 2-of-3) the protocol:
-
-  1. Walks the Titan wallet's Solana signature history (newest → oldest).
-  2. Decodes every v=3 backup memo; groups per-component memos by event.
-  3. Decrypts each Arweave URL (Mode A) or reads it plaintext (Mode B).
-  4. Orders events genesis → latest via ts (prev= gives tamper-evident linkage).
-  5. Fetches each component tarball from Arweave; verifies sha256 == arc and the
-     recomposed event_merkle_root == mrkl. Halts hard on any mismatch.
-  6. Applies the chain into a scratch dir using the shipped Phase-6 primitives
-     (apply_event_components — the tarballs self-describe per-file diff-mode, so
-     genesis → latest application needs no on-chain type markers).
-  7. On full success, atomically swaps scratch → data/ (with --commit).
-
-This is the §3B.0(4) sovereignty-flaw closure: the trust root is the wallet
-(plus SSS shards for Mode A). Nothing on local infra is required.
-
-Mode A (data plaintext on Arweave, current T1) is fully supported. Mode B
-(data ciphertext) additionally needs the AES iv on-chain to decrypt the tarball
-during a sovereign restore — tracked as a follow-up; this tool halts with clear
-guidance if it meets a Mode-B component.
-
-The core `resurrect_from_chain()` takes injectable seams (sig lister / memo
-fetcher / Arweave fetch) so it is fully unit-testable against a mock chain
-(tests/test_backup_restore_sovereign.py) with zero network.
-"""
+"""🜂 SOVEREIGN TITAN RESURRECTION PROTOCOL v1 ( chunk 5J-3)."""
 from __future__ import annotations
 
 import argparse
@@ -61,10 +32,6 @@ from titan_hcl.logic.backup_crypto import (  # noqa: E402
 from titan_hcl.logic.backup_restore import apply_event_components  # noqa: E402
 from titan_hcl.logic.backup_zk_commit import compute_event_merkle_root  # noqa: E402
 
-# RFP_backup_redesign_spine §7.C — the sovereign resurrection engine RELOCATED
-# to titan_hcl.logic.restore_worker (ONE home). Re-exported here so the CLI +
-# resurrection.py's call-time import + the test mocks resolve against this
-# module's namespace (patch.object(sov, 'restore_body_from_chain') still works).
 from titan_hcl.logic.restore_worker import (  # noqa: E402
     PROTOCOL_BANNER,
     ResurrectionResult,
@@ -189,13 +156,6 @@ def main(argv: Optional[list] = None) -> int:
         _print("Re-run with --commit to swap the reconstruction into data/.")
         return 0
 
-    # ── restore_body_from_chain already swapped data/ into place (commit=True);
-    # now materialize the bootable identity. The chain restore recovers the BODY
-    # (data/); the kernel's B1 boot additionally needs the plaintext 0600 keypair
-    # + hardware-bound soul_keypair.enc + RECOVERY flag — none of which live in
-    # the backup (mainnet genesis burns the plaintext key). phase_4_first_breath
-    # writes them from the already-reconstructed soul keypair (no second Shard-1
-    # prompt), leaving a box the kernel can actually boot. ────────────────────────
     try:
         _res.phase_4_first_breath(
             key_bytes, titan_pubkey, titan_id,

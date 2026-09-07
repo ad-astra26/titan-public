@@ -1,9 +1,4 @@
-"""Tests for ReasoningStore — the per-use graphed Reasoning record (RFP v1.1 / C1).
-
-Covers DuckDB scalars + FAISS signature + SC-search DEREF round-trip (G9), with
-graph=None (the Kuzu node path is soft + exercised live on T3). No torch, no
-network. A deterministic fake embedder makes the FAISS round-trip exact.
-"""
+"""Tests for ReasoningStore — the per-use graphed Reasoning record ( v1.1 / C1)."""
 import hashlib
 
 import duckdb
@@ -62,7 +57,7 @@ def test_sc_search_finds_and_derefs(tmp_path):
         reasoning_id="tx_prime", goal_class="primality", action="tool",
         oracle_id="coding_sandbox", verdict="true", reward=1.0, features=_feat(),
         signature_text="is 9973 a prime number")
-    # SC-search by the SAME signature text → DEREFs the matching record (G9).
+    # SC-search by the SAME signature text → DEREFs the matching record.
     hits = s.search("permutations of 8 items", k=1)
     assert len(hits) == 1
     assert hits[0]["reasoning_id"] == "tx_perm"
@@ -116,8 +111,9 @@ def test_snapshot_export_readable(tmp_path):
 
 
 def test_recipe_json_round_trips_on_tool_use(tmp_path):
-    """§7.E (E1.1) — the executable recipe captured at the verdict seam persists on
-    the leaf and derefs back, so E.1 can symbolically replay a matched composite."""
+    """(E1.1) — the executable recipe captured at the verdict seam persists on the leaf and derefs back, so can
+    symbolically replay a matched composite.
+    """
     import json
     s = _store(tmp_path)
     recipe = json.dumps({"tool_id": "coding_sandbox",
@@ -136,8 +132,9 @@ def test_recipe_json_round_trips_on_tool_use(tmp_path):
 
 
 def test_recipe_json_defaults_empty_when_not_captured(tmp_path):
-    """Backward-compat: a record written without a recipe (cold composite / the
-    LLM-fallback lane) has recipe_json='' — no silent None, no break."""
+    """Backward-compat: a record written without a recipe (cold composite / the LLM-fallback lane) has recipe_json=''
+    — no silent None, no break.
+    """
     s = _store(tmp_path)
     s.record_tool_use(
         reasoning_id="tx_norecipe", goal_class="x", action="tool", oracle_id="o",
@@ -147,8 +144,9 @@ def test_recipe_json_defaults_empty_when_not_captured(tmp_path):
 
 
 def test_recipe_json_carries_onto_macro(tmp_path):
-    """§7.E (E1.1) — write_macro carries the modal leaf recipe so the composite
-    itself is replayable (not just its leaves)."""
+    """(E1.1) — write_macro carries the modal leaf recipe so the composite itself is replayable (not just its
+    leaves).
+    """
     import json
     s = _store(tmp_path)
     recipe = json.dumps({"tool_id": "coding_sandbox",
@@ -162,10 +160,7 @@ def test_recipe_json_carries_onto_macro(tmp_path):
 
 
 def test_modal_leaf_recipe_propagates_to_macro(tmp_path):
-    """§7.E (E1.1) — the macro-recipe propagation fix (gap caught live 2026-06-13):
-    a composite distilled from leaves that carry templatized recipes gets the modal
-    (shared) template → E.1 can replay it. Without this, macros had recipe_json='' →
-    E.1 could never fire."""
+    """Without this, macros had recipe_json='' → could never fire."""
     import json
     s = _store(tmp_path)
     tmpl = json.dumps({"tool_id": "coding_sandbox",
@@ -187,14 +182,14 @@ def test_modal_leaf_recipe_propagates_to_macro(tmp_path):
     s.write_macro(reasoning_id="macro_comb", goal_class="combinatorics", action="tool",
                   signature=_feat(), b_i=3, c=1.0, time_cost=1.0, use_count=3,
                   composed_from=["lf1", "lf2", "lf3"], recipe_json=modal)
-    assert s.get_record("macro_comb")["recipe_json"] == tmpl   # E.1 can now replay it
+    assert s.get_record("macro_comb")["recipe_json"] == tmpl   # can now replay it
 
 
 def test_modal_leaf_recipe_empty_when_no_leaf_recipe(tmp_path):
     s = _store(tmp_path)
     s.record_tool_use(reasoning_id="nr1", goal_class="g", action="tool", oracle_id="o",
                       verdict="true", reward=1.0, features=_feat(), signature_text="x")
-    assert s.modal_leaf_recipe(["nr1"]) == ""   # no recipe → '' → E.1 LLM fallback
+    assert s.modal_leaf_recipe(["nr1"]) == ""   # no recipe → '' → LLM fallback
     assert s.modal_leaf_recipe([]) == ""
 
 

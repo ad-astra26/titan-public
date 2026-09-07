@@ -1,9 +1,4 @@
-"""
-titan_hcl.utils — Shared utility modules for the Sovereign Stack.
-
-Exposes key primitives for clean imports:
-    from titan_hcl.utils import generate_state_hash, build_memo_instruction
-"""
+"""titan_hcl.utils — Shared utility modules for the Sovereign Stack."""
 # Crypto Root of Trust
 from .crypto import (
     generate_state_hash,

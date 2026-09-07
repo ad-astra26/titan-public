@@ -1,9 +1,4 @@
-"""Unit tests for titan_hcl.logic.knowledge_backends (KP-1).
-
-Mocks httpx at the AsyncClient level so tests stay hermetic — no real
-network, no DNS, no external state. Covers success + each documented
-error branch (timeout, 429, 404 empty, 5xx, parse_error, network).
-"""
+"""Unit tests for titan_hcl.logic.knowledge_backends (KP-1)."""
 
 from unittest.mock import AsyncMock, patch
 
@@ -32,10 +27,7 @@ def _mk_response(status_code: int, json_data=None, content_bytes: bytes = b""):
 
 
 def _patch_httpx_get(response_or_exc):
-    """Patch AsyncClient so .get() returns/raises what we specify.
-
-    Accepts a fake response OR an Exception to raise.
-    """
+    """Patch AsyncClient so .get() returns/raises what we specify."""
     class _FakeClient:
         def __init__(self, *a, **kw):
             pass

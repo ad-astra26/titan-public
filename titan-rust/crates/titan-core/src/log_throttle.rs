@@ -1,19 +1,6 @@
 //! Bounded logging for errors that can repeat at tick rate.
-//!
-//! Earned by `BUG-KERNEL-STATE-PUBLISH-BROKEN-PIPE-HOTLOOP-20260816`: a bus
-//! publish failed ~105×/second for over two days and every occurrence was
-//! `warn!`-logged. That produced **4.3 million identical lines** in the live
-//! `/var/log/syslog` (plus 2.2M in the previous rotation), filled `/var/log`
-//! to 1.2 GB on a root filesystem at 98%, and buried every other signal.
-//!
-//! The rule this encodes: **a persistent fault should be loud once and cheap
-//! thereafter.** Silencing it entirely would be the opposite mistake — the
-//! failure must stay visible, and the running total is what makes "still
-//! broken, 400,000 times now" legible at a glance.
 
 /// Emit-on-first, then every Nth occurrence, carrying the running total.
-///
-/// Not thread-safe by design: hold one per call site, on the loop that owns it.
 #[derive(Debug)]
 pub struct LogThrottle {
     count: u64,
@@ -21,14 +8,13 @@ pub struct LogThrottle {
 }
 
 impl LogThrottle {
-    /// `every` = emit one line per this many occurrences after the first.
-    /// A value of 0 or 1 means "emit every time".
+    /// `every` = emit one line per this many occurrences after the first. A value of 0 or 1 means "emit every time".
     pub const fn new(every: u64) -> Self {
         Self { count: 0, every }
     }
 
-    /// Record an occurrence. Returns `Some(total_so_far)` when the caller
-    /// should log, `None` when it should stay quiet.
+    /// Record an occurrence. Returns `Some(total_so_far)` when the caller should log, `None` when it should stay
+    /// quiet.
     pub fn record(&mut self) -> Option<u64> {
         self.count = self.count.saturating_add(1);
         let every = self.every.max(1);

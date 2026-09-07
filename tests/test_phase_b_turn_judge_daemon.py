@@ -1,6 +1,6 @@
-"""Phase B (§7.B B.2) — the synthesis turn-judge DAEMON drains fresh non-verifiable
-turns → SELF_LEARN_REWARD{source:llm_judge} (the join trains the policy). Runs the
-real `_turn_judge_loop` thread with a fake judge + send-queue."""
+"""the synthesis turn-judge DAEMON drains fresh non-verifiable turns → SELF_LEARN_REWARD{source:llm_judge} (the
+join trains the policy). Runs the real `_turn_judge_loop` thread with a fake judge + send-queue.
+"""
 import collections
 import threading
 import time

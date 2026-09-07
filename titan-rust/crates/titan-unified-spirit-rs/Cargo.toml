@@ -24,10 +24,9 @@ titan-clocks = { path = "../titan-clocks" }
 # Async runtime
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "signal", "sync", "fs", "io-util", "macros", "process"] }
 
-# CLI parsing per SPEC §13
 clap = { workspace = true, features = ["derive", "env"] }
 
-# Structured-JSON logging per SPEC §16
+# Structured-JSON logging
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
@@ -56,7 +55,7 @@ hex.workspace = true
 rand = { workspace = true }
 rand_distr = "0.4"
 
-# Hashing (content-hash gate per master plan §5.3)
+# Hashing (content-hash gate per master plan)
 blake2 = "0.10"
 
 [dev-dependencies]

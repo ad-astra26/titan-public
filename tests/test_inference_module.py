@@ -1,15 +1,4 @@
-"""
-tests/test_inference_module.py — Chunk A regression tests for the
-new titan_hcl.inference library (D-SPEC-72).
-
-Covers:
-  - get_provider() factory: all 5 registered providers + unknown error
-  - InferenceProvider ABC contract: id / name / base_url / chat / stream_chat
-  - Convenience wrappers: complete() + distill() route through chat()
-  - get_agno_model() returns the right agno class per provider
-  - Stats surface returns provider-specific shape
-  - Mocked HTTP backends — no live network calls in this test file
-"""
+"""tests/test_inference_module.py — regression tests for the new titan_hcl.inference library."""
 from __future__ import annotations
 
 import asyncio

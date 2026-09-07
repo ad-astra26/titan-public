@@ -1,10 +1,4 @@
-"""P10 — soul_diary X archetype (`RFP_titan_authored_soul_diary` §7.P10 / §6.4 / INV-SD-8).
-
-Proves the daily-must-post archetype: registered after PROOF_DAY, fires on an
-unposted ledger entry (distillation + archive link + the pre-rendered art),
-abstains on zero-activity / already-posted days, and attaches the existing P7 art
-(never re-renders).
-"""
+"""P10 — soul_diary X archetype."""
 from unittest.mock import MagicMock
 
 from titan_hcl.core import soul_diary_chain
@@ -79,8 +73,9 @@ def test_abstains_on_zero_activity_day(tmp_path, monkeypatch):
 
 
 def test_abstains_when_no_public_projection(tmp_path, monkeypatch):
-    """A pre-P6 row with no distillation AND no public entry → nothing public to
-    share → abstain. (A row with only one of the two still fires.)"""
+    """A pre-P6 row with no distillation AND no public entry → nothing public to share → abstain. (A row with only
+    one of the two still fires.)
+    """
     _seed_ledger(tmp_path, monkeypatch, distillation="", public_entry="")
     arch = _arch()
     monkeypatch.setattr(arch, "already_posted_today", lambda **kw: False)
@@ -88,10 +83,10 @@ def test_abstains_when_no_public_projection(tmp_path, monkeypatch):
 
 
 def test_prepare_media_always_text_only_p11(tmp_path, monkeypatch):
-    """P11: soul-diary X posts are TEXT-ONLY — prepare_media ALWAYS returns ""
-    regardless of art_path. The felt-art is shown only on the web archive page,
-    never attached to the tweet. (See BUGS: worker-loads-stale-titan_hcl — the
-    live worker rendered stale art, so we stopped attaching it to the timeline.)"""
+    """P11: soul-diary X posts are TEXT-ONLY — prepare_media ALWAYS returns "" regardless of art_path. The felt-art
+    is shown only on the web archive page, never attached to the tweet. (See BUGS: worker-loads-stale-titan_hcl —
+    the live worker rendered stale art, so we stopped attaching it to the timeline.)
+    """
     art = tmp_path / "felt.jpg"
     art.write_bytes(b"\xff\xd8\xff art")
     arch = _arch()

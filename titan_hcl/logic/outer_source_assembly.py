@@ -1,46 +1,4 @@
-"""
-outer_source_assembly — SPEC §9.F stateless library for assembling the
-outer-trinity source dict, SHM-direct.
-
-Phase C dissolution of ``TitanHCL._gather_outer_sources`` + the
-``OUTER_SOURCES_SNAPSHOT`` bus broadcast (RFP_phase_c_titan_hcl_cleanup §2
-Phase C; AUDIT_phase_c_gather_outer_sources_dissolution_20260522.md). The
-broadcast carried architectural STATE over the bus — a Preamble G18 violation.
-This module replaces it: each in-parent sensor-refresh sidecar calls
-``assemble_outer_sources(keys, ctx)`` with its ``SOURCE_KEYS`` subset and the
-function reads every source SHM-direct / file / utility / in-process, with NO
-bus state transport and NO process-resident gather loop.
-
-§9.F contract: this is a **stateless library** ("pure transform over SHM-read
-state should NOT be carved into a worker"). The only stateful adjunct is
-``OuterHeavyStatsRefresher`` (a G20 background refresher for the heavy DB
-counts — DB queries must never run inline on the sidecar hot path); the
-sidecars' host (titan_HCL) owns one instance and passes its cache via ``ctx``.
-
-Source taxonomy (per AUDIT §2 + the live-T1 SHM probe §7):
-  - SHM-direct (the G18 fix vs the old bus-cache/proxy):
-      agency_stats, helper_statuses, assessment_stats, social_perception_stats,
-      memory_status, memory_stats/memory_growth_metrics, knowledge_graph_stats,
-      hormone_levels, cgn_stats, output_verifier_stats, language_stats,
-      meta_reasoning_stats/meta_cgn_stats, expression_translator_stats,
-      soul_health, timechain_genesis_stats.
-  - FILE (any process): anchor_state/sol_balance/recovery_stats,
-      genesis_record_exists/solana_local_stats, jailbreak_alerts_stats,
-      world_footprint_extra_counts.
-  - UTIL (importable, per-process): system_sensor_stats, network_monitor_stats,
-      tx_latency_stats, block_delta_stats.
-  - IN-PROCESS (via ctx, parent-resident): bus_stats, art/audio/text counts
-      (observatory_db), uptime_seconds.
-  - HEAVY (G20 in-process refresher cache via ctx): inner_memory_stats,
-      social_x_gateway_stats, events_teacher_stats, community_engagement_stats.
-  - DERIVED: substrate_success_rate, llm_avg_latency.
-
-Stateful breath trackers (expr_window / willing_window / outer_body_change /
-pi_heartbeat_hrv / outer_spirit_self_change / outer_spirit_history_stats) are
-NOT assembled here — they relocate into their single owning sidecar (they
-accumulate; §9.F is for pure transforms). The sidecar computes them from the
-assembled dict + SHM and merges the breath keys.
-"""
+"""outer_source_assembly — stateless library for assembling the outer-trinity source dict, SHM-direct."""
 from __future__ import annotations
 
 import logging
@@ -59,11 +17,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class OuterSourceContext:
-    """References the assembler needs. Constructed once by the sidecar host.
-
-    Mandatory: ``shm_bank`` (ShmReaderBank), ``titan_id``, ``data_dir``,
-    ``start_time``. Optional in-process providers are read only when the
-    requested key needs them (absent provider → key omitted, never crashes)."""
+    """References the assembler needs. Constructed once by the sidecar host."""
 
     shm_bank: Any
     titan_id: str
@@ -75,7 +29,7 @@ class OuterSourceContext:
     heavy_stats: dict = field(default_factory=dict)
     # OuterSpiritHistory accumulator (the 6th stateful tracker). Owned by the
     # spirit sidecar; its light per-tick ingests run in the spirit provider,
-    # its heavy refresh_dream_recall() runs in OuterHeavyStatsRefresher (G20).
+    # its heavy refresh_dream_recall() runs in OuterHeavyStatsRefresher.
     outer_spirit_history: Any = None
     # mtime/ttl caches for file reads (per-context, NOT global — keeps the
     # function stateless across contexts while avoiding re-reading files every
@@ -87,8 +41,9 @@ class OuterSourceContext:
 
 
 def _compute_jailbreak_stats(ctx: OuterSourceContext) -> dict:
-    """data/jailbreak_alerts.json → 24h aggregates. mtime-cached.
-    SPEC §23.9 SAT[3] boundary_enforcement + willing[13] protective_response."""
+    """data/jailbreak_alerts.json → 24h aggregates. mtime-cached. SAT[3] boundary_enforcement + willing[13]
+    protective_response.
+    """
     import json as _json
     path = os.path.join(ctx.data_dir, "jailbreak_alerts.json")
     if not os.path.exists(path):
@@ -177,18 +132,11 @@ def _read_anchor_file(ctx: OuterSourceContext) -> Optional[dict]:
         return None
 
 
-# ── Heavy DB stats refresher (G20 — never inline on the sidecar hot path) ─
+# ── Heavy DB stats refresher (never inline on the sidecar hot path) ─
 
 
 class OuterHeavyStatsRefresher:
-    """Background refresher for the heavy DB counts the outer dims consume.
-
-    G20: "Heavy producers (DB queries, external RPC) get their own background
-    refresher thread following the _heavy_stats_cache pattern." Moved verbatim
-    from the deleted ``TitanHCL._ensure_heavy_stats_refresher``. The host
-    (titan_HCL) starts ONE instance; its ``cache`` is shared into each sidecar's
-    ``OuterSourceContext.heavy_stats``. Single owner → no G21 concern (it's an
-    in-process cache, not an SHM slot)."""
+    """Background refresher for the heavy DB counts the outer dims consume."""
 
     def __init__(self, titan_id: str, data_dir: str, is_x_gateway: bool,
                  outer_spirit_history: Any = None):
@@ -196,7 +144,7 @@ class OuterHeavyStatsRefresher:
         self.data_dir = data_dir
         self.is_x_gateway = is_x_gateway
         # OSH whose heavy refresh_dream_recall() (SQL COUNT against
-        # experiential_memory) must run off the spirit sidecar hot path (G20).
+        # experiential_memory) must run off the spirit sidecar hot path.
         self.outer_spirit_history = outer_spirit_history
         self.cache: dict = {}
         self._started = False
@@ -234,7 +182,7 @@ class OuterHeavyStatsRefresher:
             except Exception as _e:
                 logger.debug("[OuterHeavyStats] community_engagement: %s", _e)
             # OSH dream_recall — heavy SQL COUNT against experiential_memory;
-            # G19/G20 says NEVER inline in the gather hot path (was refreshed
+            # says NEVER inline in the gather hot path (was refreshed
             # here in the deleted parent _heavy_stats_refresher).
             try:
                 osh = self.outer_spirit_history
@@ -278,12 +226,6 @@ class OuterHeavyStatsRefresher:
         return self._events_teacher_reader.get_stats(self.titan_id)
 
     def _read_community_engagement(self) -> Optional[dict]:
-        # Per-box topology (SPEC §23.15.2, RFP_social_x §5.FX.2): EVERY Titan owns
-        # its own local social_x.db + events_teacher.db and reads its dims LOCALLY,
-        # filtered by its own titan_id. The pre-2026-05-14 model where only T1 held
-        # the DB and T2/T3 HTTP-GET their slice from T1 is retired — that path
-        # returned stale/near-zero for T2/T3 (their engagement rows never reach T1's
-        # DB post Phase-C split). No cross-box HTTP.
         sxg = self._social_x_reader
         if sxg is None:
             from titan_hcl.logic.social_x_gateway import SocialXGateway
@@ -299,10 +241,10 @@ class OuterHeavyStatsRefresher:
 
 
 def assemble_outer_sources(keys: Iterable[str], ctx: OuterSourceContext) -> dict:
-    """Assemble exactly the requested source keys, SHM-direct + file/util/
-    in-process. Stateless. Shared SHM reads are computed once. A key whose
-    source is unavailable is omitted (the Rust daemon falls back to its
-    documented default — same contract as ``_normalize_sources`` None)."""
+    """Assemble exactly the requested source keys, SHM-direct + file/util/ in-process. Stateless. Shared SHM reads
+    are computed once. A key whose source is unavailable is omitted (the Rust daemon falls back to its documented
+    default — same contract as ``_normalize_sources`` None).
+    """
     want = set(keys)
     out: dict = {}
     bank = ctx.shm_bank
@@ -359,7 +301,7 @@ def assemble_outer_sources(keys: Iterable[str], ctx: OuterSourceContext) -> dict
                     "total_edges": mem.get("kg_edge_count", 0),
                 }
 
-    # ── SHM: hormone_levels (titanvm NS-program urgencies, D-SPEC-81) ─
+    # ── SHM: hormone_levels (titanvm NS-program urgencies) ─
     if "hormone_levels" in want:
         tvm = bank.read_titanvm_registers() or {}
         progs = tvm.get("programs", {}) if isinstance(tvm, dict) else {}
@@ -406,14 +348,6 @@ def assemble_outer_sources(keys: Iterable[str], ctx: OuterSourceContext) -> dict
                         "primitives_total", "primitives_grounded",
                     ) if k in mcgn
                 }
-                # SPEC §23.9 haov — CHIT[5] (0.2) · CHIT[13] (0.4) · ANANDA[5]
-                # (0.3) · ANANDA[9] read `meta_cgn.haov.verified_rules` out of
-                # sensor_cache_outer_spirit.bin (titan-outer-spirit-rs
-                # tick_loop.rs::haov_verified_rules). The allowlist above did not
-                # contain `haov` at ALL, so those dims read 0 no matter what the
-                # publisher put in the slot — a second, independent cut on the
-                # same path. Projected to the two counts, never the `details`
-                # pool (one entry per hypothesis vs a 64 KiB slot budget).
                 _haov = mcgn.get("haov")
                 if isinstance(_haov, dict):
                     out["meta_cgn_stats"]["haov"] = {
@@ -433,7 +367,7 @@ def assemble_outer_sources(keys: Iterable[str], ctx: OuterSourceContext) -> dict
         soul = bank.read_soul_state() or {}
         out["soul_health"] = 0.9 if soul.get("soul_initialized") else 0.2
 
-    # ── SHM: inner_perception_stats (parent-published slot, C.7) ─────
+    # ── SHM: inner_perception_stats (parent-published slot) ─────
     if "inner_perception_stats" in want:
         ip = bank.read_inner_perception_state()
         if ip:
@@ -549,7 +483,6 @@ def assemble_outer_sources(keys: Iterable[str], ctx: OuterSourceContext) -> dict
     if "uptime_seconds" in want:
         out["uptime_seconds"] = time.time() - ctx.start_time
 
-    # ── HEAVY (G20 in-process refresher cache via ctx) ───────────────
     for hk in ("inner_memory_stats", "social_x_gateway_stats",
                "events_teacher_stats", "community_engagement_stats"):
         if hk in want:

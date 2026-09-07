@@ -1,12 +1,4 @@
-"""
-inner_perception_state_publisher — InnerPerceptionStatePublisher writes
-inner_perception_state.bin SHM slot.
-
-Phase C dissolution (2026-05-22). G21 single-writer: only the main plugin
-publishes here (InnerPerception is parent-resident hardware). Replaces the
-OUTER_SOURCES_SNAPSHOT.inner_perception_stats bus delivery to mind_worker
-(Preamble G18).
-"""
+"""inner_perception_state_publisher — InnerPerceptionStatePublisher writes inner_perception_state.bin SHM slot."""
 from __future__ import annotations
 
 import time

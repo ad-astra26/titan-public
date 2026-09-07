@@ -1,18 +1,4 @@
-"""
-Unified Time-Series Store for Titan Observatory.
-
-Single SQLite table storing ~45 metrics every 5 minutes. Retention = data time-machine:
-keep-all (10yr floor) with a 15GB size-ceiling guard that prunes oldest only if exceeded
-(~decades away at the observed ~0.4 MB/day). Was 30-day retention — changed 2026-06-04 to
-make this the long-term substrate for higher-system metrics (pi-cluster, sovereignty, …).
-Auto-downsamples to hourly averages for queries > 48h.
-
-Usage:
-    store = TimeseriesStore("./data/timeseries.db")
-    store.record({"neuromod.DA": 0.52, "neuromod.5HT": 0.91, ...})
-    rows = store.query(["neuromod.DA", "neuromod.5HT"], hours=168)
-    store.cleanup()
-"""
+"""Unified Time-Series Store for Titan Observatory."""
 
 import sqlite3
 import time
@@ -91,16 +77,7 @@ class TimeseriesStore:
         hours: int = 24,
         resolution: str = "auto",
     ) -> dict:
-        """
-        Query time-series data.
-
-        Returns:
-            {
-                "metrics": {"neuromod.DA": [{"ts": 123, "value": 0.52}, ...], ...},
-                "resolution": "5m" | "1h",
-                "count": 288
-            }
-        """
+        """Query time-series data."""
         if not metric_names:
             return {"metrics": {}, "resolution": "raw", "count": 0}
 
@@ -180,9 +157,7 @@ class TimeseriesStore:
         return result
 
     def cleanup(self):
-        """Data time-machine retention (2026-06-04): keep ALL data up to a 10yr floor,
-        and prune oldest ONLY if the db exceeds the size ceiling (decades away at ~0.4MB/day).
-        Replaces the old 30-day delete — this db is now the long-term substrate."""
+        """Replaces the old 30-day delete — this db is now the long-term substrate."""
         import os as _os
         cutoff = int(time.time()) - (_RETENTION_DAYS * 86400)
         with self._lock:
@@ -222,10 +197,8 @@ class TimeseriesStore:
 
 
 def collect_snapshot(state_refs: dict) -> dict[str, float]:
-    """
-    Collect current metric values from spirit_worker state refs.
-    Called every 5 minutes from the spirit_worker main loop.
-    Returns a flat dict of metric_name → float value.
+    """Collect current metric values from spirit_worker state refs. Called every 5 minutes from the spirit_worker
+    main loop. Returns a flat dict of metric_name → float value.
     """
     metrics: dict[str, float] = {}
 
@@ -305,7 +278,6 @@ def collect_snapshot(state_refs: dict) -> dict[str, float]:
         metrics["pi.heartbeat_ratio"] = float(ps.get("heartbeat_ratio", getattr(pi, "heartbeat_ratio", 0)) or 0)
         metrics["pi.cluster_count"] = float(ps.get("cluster_count", 0) or 0)
         metrics["pi.dev_age"] = float(ps.get("developmental_age", getattr(pi, "developmental_age", 0)) or 0)
-        # NEW 2026-06-04 — the ≈π "value" + the streak/total raw signals (were live-only):
         metrics["pi.avg_cluster_size"] = float(ps.get("avg_cluster_size", getattr(pi, "avg_cluster_size", 0)) or 0)
         metrics["pi.pi_streak"] = float(ps.get("current_pi_streak", 0) or 0)
         metrics["pi.zero_streak"] = float(ps.get("current_zero_streak", 0) or 0)

@@ -1,25 +1,5 @@
-//! corrective_events — `EXTREME_IMBALANCE_DETECTED` + `CORRECTIVE_NUDGE`
-//! wire encoders + decoders for the P0.6-C polarity-correction event chain
-//! (PLAN §6.6.3-§6.6.5 / D-SPEC-132).
-//!
-//! Event flow per the sovereign-half lock:
-//!
-//! 1. Body / mind daemon's [`crate::PolarityHomeostat::tick`] fires →
-//!    publishes `EXTREME_IMBALANCE_DETECTED` (this module's
-//!    [`encode_extreme_imbalance`]). Payload carries `src` (body/mind) +
-//!    `side` (inner/outer) + dominant_dim_idx + duration + telemetry.
-//! 2. Spirit daemon of the SAME side subscribes → on receipt computes the
-//!    nudge amplitude via the §6.6.4 emergent formula:
-//!    `nudge_amp = base_gain × excess × (1/max(0.1, chi)) × (1 + atan(rate/upper))`
-//!    → publishes `CORRECTIVE_NUDGE` (this module's [`encode_corrective_nudge`])
-//!    targeting the originating body/mind daemon's `target_dim_idx`.
-//! 3. Body / mind daemon subscribes to CORRECTIVE_NUDGE → on receipt stores
-//!    `(target_dim_idx, signed_nudge)` for one-shot application on the next
-//!    tick (composes into enrichment_force toward 0.5 on that dim only).
-//!
-//! Cross-half filtering: target_src + target_side fields let each daemon
-//! reject events not addressed to it (e.g. inner-body discards CORRECTIVE_NUDGE
-//! addressed to outer-mind).
+//! corrective_events — `EXTREME_IMBALANCE_DETECTED` + `CORRECTIVE_NUDGE` wire encoders + decoders for the -C
+//! polarity-correction event chain (PLAN).
 
 use rmpv::Value;
 
@@ -33,8 +13,8 @@ pub const EXTREME_IMBALANCE_DETECTED_TOPIC: &str = "EXTREME_IMBALANCE_DETECTED";
 /// Bus message type for spirit→body/mind corrective intervention.
 pub const CORRECTIVE_NUDGE_TOPIC: &str = "CORRECTIVE_NUDGE";
 
-/// Encode an `EXTREME_IMBALANCE_DETECTED` payload. `src` is "body" or "mind"
-/// — the canonical name of the publishing daemon's tensor.
+/// Encode an `EXTREME_IMBALANCE_DETECTED` payload. `src` is "body" or "mind" — the canonical name of the
+/// publishing daemon's tensor.
 pub fn encode_extreme_imbalance(
     src: &str,
     side: TrinitySide,
@@ -79,9 +59,8 @@ pub fn encode_extreme_imbalance(
     ])
 }
 
-/// Decoded form of `EXTREME_IMBALANCE_DETECTED` carrying only the fields
-/// the receiving spirit daemon needs to compute the corrective amplitude
-/// + target the back-reply.
+/// Decoded form of `EXTREME_IMBALANCE_DETECTED` carrying only the fields the receiving spirit daemon needs to
+/// compute the corrective amplitude + target the back-reply.
 #[derive(Debug, Clone)]
 pub struct ExtremeImbalanceIn {
     /// Origin daemon's tensor: "body" or "mind".
@@ -158,8 +137,8 @@ pub fn decode_extreme_imbalance(payload: &Value) -> Result<ExtremeImbalanceIn, D
     })
 }
 
-/// Encode a `CORRECTIVE_NUDGE` payload published by spirit. `target_src` is
-/// "body" or "mind" of the receiving daemon.
+/// Encode a `CORRECTIVE_NUDGE` payload published by spirit. `target_src` is "body" or "mind" of the receiving
+/// daemon.
 pub fn encode_corrective_nudge(
     target_src: &str,
     target_side: TrinitySide,
@@ -193,8 +172,8 @@ pub fn encode_corrective_nudge(
     ])
 }
 
-/// Decoded form of `CORRECTIVE_NUDGE` carrying only the fields the receiving
-/// body / mind daemon needs to apply the one-shot intervention.
+/// Decoded form of `CORRECTIVE_NUDGE` carrying only the fields the receiving body / mind daemon needs to apply
+/// the one-shot intervention.
 #[derive(Debug, Clone)]
 pub struct CorrectiveNudgeIn {
     /// Target daemon's tensor: "body" or "mind".
@@ -267,21 +246,8 @@ pub fn decode_corrective_nudge(payload: &Value) -> Result<CorrectiveNudgeIn, Dae
     })
 }
 
-/// PLAN §6.6.4 emergent nudge amplitude formula. Computed by the spirit
-/// daemon on receipt of `EXTREME_IMBALANCE_DETECTED`.
-///
-/// ```text
-/// excess          = (|polarity| − baseline − threshold)
-///                   / (1.0 − baseline − threshold)   // 0..1
-/// metabolic       = 1.0 / max(0.1, chi_health)
-/// chronicity      = 1.0 + atan(rate_24h_ema / rate_target_upper)
-/// nudge_amp       = base_gain × excess × metabolic × chronicity
-/// ```
-///
-/// `chi_health` ∈ [0, 1] is read from `chi_state.bin` SHM (or 1.0 if
-/// unavailable — graceful default; low-chi amplification still works for
-/// the steady-state Titan). `base_gain` is the only tunable amplitude knob
-/// per PLAN §6.6.3.
+/// PLAN emergent nudge amplitude formula. Computed by the spirit daemon on receipt of
+/// `EXTREME_IMBALANCE_DETECTED`.
 pub fn compute_nudge_amplitude(
     polarity_at_fire: f32,
     baseline: f32,

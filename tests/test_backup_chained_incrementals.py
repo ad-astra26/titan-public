@@ -1,18 +1,4 @@
-"""RFP_backup_arweave_sustainability Phase B — chained incrementals on a
-self-healing diff-base + Mode-B decryption.
-
-Hermetic (no live Arweave/Solana — the pipeline is fully dependency-injected):
-  A. chained round-trip — ship baseline + N chained incrementals, advancing the
-     rolling mirror via _advance_mirror_from_tarballs, then restore_full →
-     BYTE-IDENTICAL (the resurrection-safety contract).
-  B. make_event accepts the new self_heal baseline_trigger.
-  C. the new-vs-known resolver: RAISE for a KNOWN-missing arc (fail-closed,
-     INV-BR-9); None for a NEW arc (legit per-file full-ship).
-  D. precheck decisions — flag-off missing-known → labeled baseline; all-present
-     → incremental; chained steady (mirror verifies) → incremental.
-  E. the decrypting fetch round-trips Mode-B ciphertext via the local keypair +
-     manifest iv (no Solana RPC).
-"""
+"""chained incrementals on a self-healing diff-base + Mode-B decryption."""
 from __future__ import annotations
 
 import hashlib
@@ -84,33 +70,17 @@ class _FakeSolana:
 
 
 class _PhaseBBackup(RebirthBackup):
-    """Minimal carrier: inherits the real Phase-B methods, overrides the leaf
-    dependencies so they can run without a full RebirthBackup init."""
+    """Minimal carrier: inherits the real Phase-B methods, overrides the leaf dependencies so they can run without a
+    full RebirthBackup init.
+    """
 
     def __init__(self, mirror_dir, chained, store=None, full_config=None):
         self._mirror = mirror_dir
         self._titan_id = "T1"
         self._full_config = full_config or {"backup": {"chained_incrementals": chained}}
-        # 🚨 THE `chained` PARAMETER WAS DEAD, AND THAT MADE THESE TESTS LIE ABOUT THEIR OWN SETUP.
-        # `_chained_incrementals_enabled()` reads the AMBIENT runtime config via
-        # `get_params("backup")` — it never looks at `self._full_config`. So `chained=True` above
-        # configured nothing, and the flag the code actually saw came from `titan_hcl/config.toml`,
-        # which is GITIGNORED: present in the main checkout, ABSENT in every session worktree.
-        # `[V]` 2026-08-26, same commit, same command:
-        #     main checkout   → 18 passed
-        #     session worktree→  5 failed
-        # `_BACKUP_CHAINED_INCREMENTALS_DEFAULT` is False, so a worktree silently ran the FLAG-OFF
-        # branch and got `(None, None)` where the test asserts a self_heal baseline.
-        # ⚠️ That is a false RED for everyone following the mandated one-session-one-worktree
-        # workflow, and a false GREEN in the one checkout nobody is supposed to work in.
-        # Overriding the method — not the config dict — makes the test control what the code READS.
         self._chained = bool(chained)
         self._store = store
         self.alerts: list[str] = []
-        # Phase D (INV-BRS-7): the halt/force-baseline/mirror methods are now
-        # in-memory + flush via _save_backup_state. This carrier bypasses
-        # RebirthBackup.__init__, so seed the side-state attrs + stub the flush
-        # (persistence isn't under test here — the in-memory logic is).
         self._halted = False
         self._halt_reason = ""
         self._halt_failed_event_id = None
@@ -120,9 +90,9 @@ class _PhaseBBackup(RebirthBackup):
         self._mirror_state = None
 
     def _chained_incrementals_enabled(self) -> bool:
-        """The flag the precheck ACTUALLY reads. Production resolves it from the ambient
-        `get_params("backup")`; a test must not depend on whether a gitignored config.toml
-        happens to exist in the checkout it is running from."""
+        """The flag the precheck ACTUALLY reads. Production resolves it from the ambient `get_params("backup")`; a test
+        must not depend on whether a gitignored config.toml happens to exist in the checkout it is running from.
+        """
         return self._chained
 
     def _save_backup_state(self):
@@ -131,7 +101,7 @@ class _PhaseBBackup(RebirthBackup):
     def _baseline_working_dir(self):
         return self._mirror
 
-    # _send_telegram_alert was DELETED in production (RFP Phase E — alerts route
+    # _send_telegram_alert was DELETED in production (alerts route
     # through titan_hcl.utils.maker_alert.send_maker_alert). Tests capture alerts
     # by monkeypatching backup.send_maker_alert → self.alerts (see _capture_alerts).
 
@@ -290,7 +260,7 @@ async def test_precheck_flag_off_missing_known_forces_self_heal_baseline(tmp_pat
     mirror = str(tmp_path / "mirror")
     os.makedirs(mirror)
     backup = _PhaseBBackup(mirror, chained=False)
-    # Phase E: alerts route through send_maker_alert — capture into backup.alerts.
+    # alerts route through send_maker_alert — capture into backup.alerts.
     monkeypatch.setattr("titan_hcl.logic.backup.send_maker_alert",
                         lambda text, *a, **k: backup.alerts.append(text))
     # sidecar says config.txt is KNOWN, but it is absent from the mirror.
@@ -342,22 +312,15 @@ async def test_precheck_chained_drift_no_store_falls_back_to_baseline(tmp_path):
     assert (force_et, force_trig) == ("baseline", "self_heal")
 
 
-# ── D2. boot-ordering: a TRANSIENT reconstruct failure DEFERS, never self_heals ─
-# RFP_backup_redesign_spine (2026-06-11): the T1 false self_heal baseline — the
-# chained mirror reconstruct ran at early boot before the chain provider was
-# fetch-ready → fetch failed → expensive 2.4GB baseline. Fix: classify the
-# reconstruct failure. GENUINE corruption / definitively-missing chain → self_heal;
-# a transient fetch failure while the chain is reachable/unproven-gone → DEFER
-# (retry next tick → cheap catch-up incremental). Maker rule: baseline only on a
-# real integrity failure, never because the chain couldn't be fetched right now.
 from titan_hcl.logic.backup import BackupReconstructDeferred  # noqa: E402
 from titan_hcl.logic.backup_restore import (  # noqa: E402
     HALT_TARBALL_FETCH_FAILED, HALT_TARBALL_HASH_MISMATCH)
 
 
 class _ReconCtl(_PhaseBBackup):
-    """Drives the chained reconstruct + head-probe outcomes to exercise the
-    transient-vs-genuine self_heal classification (the boot-ordering fix)."""
+    """Drives the chained reconstruct + head-probe outcomes to exercise the transient-vs-genuine self_heal
+    classification (the boot-ordering fix).
+    """
 
     def __init__(self, mirror_dir, *, recon, head="present"):
         super().__init__(mirror_dir, chained=True, store=_FakeArweave())
@@ -389,8 +352,7 @@ def _drift_backup(tmp_path, *, recon, head="present"):
 
 @pytest.mark.asyncio
 async def test_precheck_transient_fetch_chain_reachable_DEFERS(tmp_path, monkeypatch):
-    """Reconstruct fails to FETCH but the chain is reachable (head=present) →
-    DEFER (raise), NEVER self_heal. This is the T1 early-boot case."""
+    """Reconstruct fails to FETCH but the chain is reachable (head=present) → DEFER (raise), NEVER self_heal."""
     backup = _drift_backup(tmp_path, recon=(False, HALT_TARBALL_FETCH_FAILED),
                            head="present")
     monkeypatch.setattr("titan_hcl.logic.backup.send_maker_alert",
@@ -402,8 +364,9 @@ async def test_precheck_transient_fetch_chain_reachable_DEFERS(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_precheck_transient_fetch_head_unverified_DEFERS(tmp_path):
-    """Reconstruct raised + head=unverified (uncertain, not proven gone) →
-    DEFER. INV: never self_heal on uncertainty."""
+    """Reconstruct raised + head=unverified (uncertain, not proven gone) → DEFER. INV: never self_heal on
+    uncertainty.
+    """
     backup = _drift_backup(tmp_path, recon=(False, "exception"), head="unverified")
     with pytest.raises(BackupReconstructDeferred):
         await backup._precheck_diff_base(_FakeManifest(latest_id="evtNEW"))
@@ -411,8 +374,9 @@ async def test_precheck_transient_fetch_head_unverified_DEFERS(tmp_path):
 
 @pytest.mark.asyncio
 async def test_precheck_fetch_failed_but_chain_DEFINITIVELY_gone_self_heals(tmp_path, monkeypatch):
-    """Reconstruct fetch failed AND head=missing (definitive 404 → genuinely
-    gone) → self_heal baseline (legit) + alarm."""
+    """Reconstruct fetch failed AND head=missing (definitive 404 → genuinely gone) → self_heal baseline (legit) +
+    alarm.
+    """
     backup = _drift_backup(tmp_path, recon=(False, HALT_TARBALL_FETCH_FAILED),
                            head="missing")
     monkeypatch.setattr("titan_hcl.logic.backup.send_maker_alert",
@@ -424,8 +388,9 @@ async def test_precheck_fetch_failed_but_chain_DEFINITIVELY_gone_self_heals(tmp_
 
 @pytest.mark.asyncio
 async def test_precheck_genuine_corruption_self_heals_without_probe(tmp_path, monkeypatch):
-    """Reconstruct failed on DATA corruption (hash mismatch) → self_heal
-    immediately (the chain is reachable but its bytes are bad); no head probe."""
+    """Reconstruct failed on DATA corruption (hash mismatch) → self_heal immediately (the chain is reachable but its
+    bytes are bad); no head probe.
+    """
     backup = _drift_backup(tmp_path, recon=(False, HALT_TARBALL_HASH_MISMATCH),
                            head="present")  # head would say present, but corruption wins
 
@@ -448,8 +413,9 @@ async def test_precheck_reconstruct_success_stays_incremental(tmp_path):
 
 
 def test_plan_staged_build_v2_returns_none_on_defer(tmp_path, monkeypatch):
-    """The orchestrator-facing plan returns None on a DEFER (skip this tick) —
-    so NO drip is built (no baseline), and it retries next tick."""
+    """The orchestrator-facing plan returns None on a DEFER (skip this tick) — so NO drip is built (no baseline), and
+    it retries next tick.
+    """
     backup = _drift_backup(tmp_path, recon=(False, HALT_TARBALL_FETCH_FAILED),
                            head="present")
     # gate on: backup_arweave_enabled so _plan_staged_build_v2 proceeds to precheck
@@ -502,14 +468,6 @@ async def test_decrypting_fetch_roundtrips_mode_b(tmp_path, monkeypatch):
         full_config={"backup": {"chained_incrementals": True,
                                  "wallet_keypair_path": str(kp_path)}})
 
-    # `_build_decrypting_fetch` resolves the keypair via `get_params("backup")`
-    # (the config-as-SHM contract, INV-CFG-7) — NOT via the `full_config` passed
-    # to the constructor. Without this patch the test encrypts with its own temp
-    # keypair while the product decrypts with whatever the live config resolves
-    # to, which on a real box is `data/titan_identity_keypair.json` — so the
-    # masters differ and AES-GCM fails with InvalidTag. That is a test-harness
-    # gap, not a product defect: it also means the test was reading the REAL
-    # mainnet keypair.
     import titan_hcl.logic.backup as _backup_mod
     monkeypatch.setattr(
         _backup_mod, "get_params",
@@ -532,7 +490,7 @@ def test_halt_mechanism_and_force_baseline_marker(tmp_path, monkeypatch):
     assert backup._is_backups_halted() is False
     backup._set_backups_halt(reason="HALT_BROKEN_CHAIN", failed_event_id="evtX")
     assert backup._is_backups_halted() is True
-    assert backup._force_baseline_pending is True   # Phase D: in-memory token
+    assert backup._force_baseline_pending is True   # in-memory token
 
     # A clear lifts the halt but LEAVES the force-baseline token → resume rebases.
     backup._clear_backups_halt()
@@ -599,14 +557,14 @@ async def test_restore_test_fail_halts_backups(tmp_path, monkeypatch):
 
     arweave._store.clear()  # tarballs gone → reconstruct fetch fails → restore FAILS
     backup = _PhaseBBackup(str(tmp_path / "mirror"), chained=True, store=arweave)
-    # Phase E: the restore-test-failed alert routes through send_maker_alert.
+    # the restore-test-failed alert routes through send_maker_alert.
     monkeypatch.setattr("titan_hcl.logic.backup.send_maker_alert",
                         lambda text, *a, **k: backup.alerts.append(text))
     emitted: list = []
     ok = await backup._run_weekly_restore_test(
         memo_fetch=solana.fetch, bus_emit=lambda n, p: emitted.append((n, p)))
     assert ok is False
-    assert backup._is_backups_halted() is True                 # INV-BR-4 halt
-    assert backup._force_baseline_pending is True              # INV-BKP-5 recovery armed
+    assert backup._is_backups_halted() is True
+    assert backup._force_baseline_pending is True
     assert backup.alerts, "a FAILED restore-test must maker_notify"
     assert any(n == "BACKUP_RESTORE_TEST_FAIL" for n, _ in emitted)

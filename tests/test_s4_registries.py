@@ -1,32 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.2 part 2 (S4) — fixed-size registries
-+ identity shm writer.
-
-Covers:
-  - SPHERE_CLOCKS_STATE / CHI_STATE / TITANVM_REGISTERS / IDENTITY specs
-    are well-formed (name, dtype, shape, feature flag, payload bytes)
-  - Identity shm writer in TitanKernel.boot() — kernel_instance_nonce is
-    random per construction; titan_id + maker_pubkey deterministic.
-  - RegistryBank lazily creates writers for all 4 fixed-size S4 specs.
-
-The Phase-A spirit_worker shm-writer helpers (_write_sphere_clocks_shm /
-_write_chi_shm / _write_titanvm_shm) and their tests were RETIRED with the
-legacy_core monolith / spirit_worker dead-helper purge (2026-05-21,
-D-SPEC-106). The WRITE capability was not dropped — it was re-homed:
-  - titanvm_registers.bin → ns_worker (Python L2); encode/decode + (11,4)
-    tensor layout covered by tests/test_ns_worker.py (encode_ns_state
-    round-trip, shape-mismatch guard, payload bytes, schema version).
-  - chi_state.bin + sphere_clocks → Rust L1 trinity daemons
-    (titan-rust/crates/titan-trinity-rs/src/chi_state.rs +
-    titan-unified-spirit-rs/src/slot_handles.rs), per
-    feedback_phase_c_trinity_lives_in_rust_l0_l1; covered by the Rust test
-    harness (chi_parity_dump, test_kernel_boot). No Python writer remains.
-
-Reference:
-  - titan-docs/PLAN_microkernel_phase_a_s4.md §5.1 + §5.2
-  - titan_hcl/core/state_registry.py declarations
-  - titan_hcl/core/kernel.py _write_identity_shm
-"""
+"""Tests for Microkernel part 2 (S4) — fixed-size registries + identity shm writer."""
 from __future__ import annotations
 
 import os
@@ -90,12 +62,6 @@ def test_identity_spec():
     assert IDENTITY.variable_size is False
 
 
-# ── Spirit-worker shm-writer helper tests RETIRED 2026-05-21 (D-SPEC-106) ──
-# The _write_sphere_clocks_shm / _write_chi_shm / _write_titanvm_shm helpers
-# were deleted with the spirit_worker dead-helper purge. Coverage of the
-# re-homed writers lives elsewhere (see module docstring):
-#   - titanvm_registers → tests/test_ns_worker.py (encode_ns_state round-trip)
-#   - chi_state + sphere_clocks → Rust titan-trinity-rs / titan-unified-spirit-rs
 
 
 # ── Identity shm — kernel.boot() side ──────────────────────────────

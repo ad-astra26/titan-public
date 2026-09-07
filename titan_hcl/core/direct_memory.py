@@ -1,13 +1,4 @@
-"""
-core/direct_memory.py
-Direct memory backend — replaces Cognee with FAISS + Kuzu + DuckDB.
-
-Components:
-  - TitanDuckDB: Unified metadata store (replaces SQLite memory_nodes.db)
-  - TitanVectorIndex: FAISS flat index for semantic search (replaces LanceDB)
-  - TitanKnowledgeGraph: Kuzu direct graph (replaces Cognee middleware)
-  - TitanCognify: Custom Trinity-typed entity extraction (replaces cognee.cognify())
-"""
+"""core/direct_memory.py Direct memory backend — replaces Cognee with FAISS + Kuzu + DuckDB."""
 import json
 import logging
 import os
@@ -68,38 +59,20 @@ class TitanDuckDB:
                 confirm_turns_left INTEGER
             )
         """)
-        # Synthesis Engine Phase 1 / D-SPEC-123 — additive memory_type column
-        # for existing installs (CREATE TABLE above already carries it for
-        # new installs). Idempotent: DuckDB silent-skips ADD COLUMN IF NOT
-        # EXISTS when the column is already present.
         self._conn.execute(
             "ALTER TABLE memory_nodes "
             "ADD COLUMN IF NOT EXISTS memory_type TEXT DEFAULT 'episodic'"
         )
-        # RFP_synthesis_spine_reads_real_data Phase B — additive tx_hash link:
-        # the promotion-anchor Timechain per-TX hash → this node. The recall
-        # deref resolves it via the lock-free content sidecar (the chain envelope
-        # drops the per-TX content at seal). Idempotent for existing installs;
-        # the CREATE TABLE above carries it for new ones.
         self._conn.execute(
             "ALTER TABLE memory_nodes "
             "ADD COLUMN IF NOT EXISTS timechain_tx_hash TEXT"
         )
-        # EEL Pillar A / A1 (INV-EEL-6) — provenance for researched memories:
-        # `tags` (JSON list, e.g. ["acquired:research"]) + `acquired_source`
-        # (the research source). Additive + idempotent for existing installs;
-        # the CREATE TABLE above carries them for new ones.
         self._conn.execute(
             "ALTER TABLE memory_nodes ADD COLUMN IF NOT EXISTS tags TEXT"
         )
         self._conn.execute(
             "ALTER TABLE memory_nodes ADD COLUMN IF NOT EXISTS acquired_source TEXT"
         )
-        # EEL Pillar A / A2 (INV-EEL-6) — confirmation-gated promotion of researched
-        # memories: `confirmation_score` (signed ±δ accumulator; the meditation
-        # promote gate reads it for acquired:research nodes) + `confirm_turns_left`
-        # (the pending confirm/dispute window; NULL = not pending). Persisted so the
-        # pending state survives a restart. Additive + idempotent.
         self._conn.execute(
             "ALTER TABLE memory_nodes ADD COLUMN IF NOT EXISTS confirmation_score DOUBLE DEFAULT 0"
         )
@@ -113,15 +86,6 @@ class TitanDuckDB:
                 created_at DOUBLE
             )
         """)
-        # Synthesis Engine Phase 1 / D-SPEC-123 — activation_state DDL
-        # RELOCATED 2026-05-23 to data/synthesis.duckdb (owned by
-        # synthesis_worker per G21 / INV-Syn-3). It lived here briefly
-        # in the substrate commit (b1a04736) but DuckDB v0.8+ rejects two
-        # R/W connections to one file across processes, so memory_worker
-        # (this DB's R/W owner) and synthesis_worker can't share the
-        # file — synthesis_worker now owns its own file. memory_worker
-        # reads activation_state R/O via _in_process_activation_lookup
-        # opening data/synthesis.duckdb in read_only mode.
 
     def insert_node(self, node: dict) -> int:
         """Insert a memory node. Returns node id."""
@@ -238,16 +202,7 @@ class TitanVectorIndex:
         self._load()
 
     def _load(self):
-        """Load existing FAISS index and id map from disk.
-
-        Defends against 0-byte / truncated index files (observed 2026-04-14
-        on T2+T3 when disk filled to 100% mid-save — FAISS write succeeded
-        creating the file, then ran out of space before writing any
-        content, leaving a 0-byte file that blocked memory worker boot in
-        a crash loop). A size-zero file on disk is semantically equivalent
-        to no file at all, but faiss.read_index() throws a RuntimeError
-        instead of handling it. We detect and recover here: move the
-        corrupt file aside for forensics, then initialize a fresh index."""
+        """Load existing FAISS index and id map from disk."""
         import faiss
         needs_fresh = True
         if os.path.exists(self._index_path):
@@ -294,8 +249,7 @@ class TitanVectorIndex:
             logger.info("[VectorIndex] Created new empty index (dim=%d)", self._dim)
 
     def _ensure_model(self):
-        """Lazy-bind the fleet-standard llama.cpp embedder singleton on first use
-        (Phase 13 §3J.1 — shared bge-small, torch-free)."""
+        """Lazy-bind the fleet-standard llama.cpp embedder singleton on first use (shared bge-small, torch-free)."""
         if self._model is not None:
             return
         from titan_hcl.utils.text_embedder import get_text_embedder
@@ -394,22 +348,13 @@ class TitanKnowledgeGraph:
                 apply_kuzu_person_presence_migrations,
             )
             apply_kuzu_person_migrations(self)
-            # Presence Memory Phase F (F.1): presence_* + did_hash/ip_hash columns.
+            # Presence Memory: presence_* + did_hash/ip_hash columns.
             apply_kuzu_person_presence_migrations(self)
         except Exception as exc:
             logger.warning(
                 "[KnowledgeGraph] X-voice/presence Person migration skipped: %s", exc
             )
 
-        # Phase 4/B — synthesis-engine Engram-spine schema (§6.1 / §6.2 / §10).
-        # Engram (renamed from Concept, RFP §7.B) + the 4 spine rel tables +
-        # COMPILED_FROM, additive + idempotent. `migrate_concept_to_engram`
-        # runs FIRST so an existing `Concept`-schema graph is copy-migrated to
-        # `Engram` (+ the new axis/domain_hint columns) BEFORE the bootstrap
-        # presence-checks; on a fresh or already-migrated graph it is a guarded
-        # no-op. Single-threaded here at graph-open (INV-Syn-7/28 — no writer
-        # thread live yet). Empty Production/ActionChain/HypothesisFork ship so
-        # consumers can issue Cypher without a schema-missing branch.
         try:
             from titan_hcl.synthesis.kuzu_spine_schema import (
                 bootstrap_spine_schema,
@@ -417,14 +362,6 @@ class TitanKnowledgeGraph:
             )
             migrate_concept_to_engram(self)
             bootstrap_spine_schema(self)
-            # NOTE: the SELF-hub DATA bootstrap (spine_ensure_self_node +
-            # spine_backfill_self_links) is NOT done here — this __init__ runs in
-            # EVERY process that opens a graph (incl. the memory worker's
-            # knowledge_graph.kuzu), and Kuzu spine *writes* are synthesis-owned
-            # (G21/INV-Syn-7, single SynthesisWriter). The Self hub is bootstrapped
-            # once in synthesis_worker's single-threaded boot, on the synthesis
-            # spine ONLY. Schema (the empty Self table + rels) is idempotent and
-            # safe in every graph; the DATA writes are not. (§7.P3a fix 2026-06-10.)
         except Exception as exc:
             logger.warning(
                 "[KnowledgeGraph] synthesis spine bootstrap/migration skipped: %s",
@@ -484,7 +421,7 @@ class TitanKnowledgeGraph:
             if table == "Person":
                 attrs = attributes or {}
                 user_id = attrs.get("user_id", "")
-                # rFP_x_voice_enrichment §4.5: capture felt-state-at-last-interaction
+                # capture felt-state-at-last-interaction
                 # for OUTER_RUMINATION Pool B prompt template.
                 neuromods = attrs.get("neuromods")
                 emotion = attrs.get("emotion", "")
@@ -546,15 +483,8 @@ class TitanKnowledgeGraph:
         evidence_strength: str = "", chain_status: str = "",
         tx_hash: str = "", did_hash: str = "", ip_hash: str = "",
     ):
-        """Presence Memory Phase F (F.1): enrich the social-graph Person node with
-        the presence gradient + hashed identity helping-signals.
-
-        The full per-interaction history lives in synthesis.duckdb::person_interactions
-        — this is the queryable graph-side index (rank persons by recency, merge by
-        hash). Newest interaction wins for last_seen/chain/tx; the STRONGEST evidence
-        seen is retained (INV-PAM-HONEST-GRADIENT); did_hash/ip_hash are filled when
-        provided and are INTERNAL-ONLY (never rendered — RFP §7.F privacy rule).
-        Computed Python-side then upserted (single-process writer → no race).
+        """Presence Memory: enrich the social-graph Person node with the presence gradient + hashed identity helping-
+        signals.
         """
         if not name:
             return
@@ -715,21 +645,13 @@ class TitanKnowledgeGraph:
         logger.info("[KnowledgeGraph] Exported %d entities, %d rels to %s",
                      len(data["entities"]), len(data["relationships"]), path)
 
-    # ─── Phase 4 — synthesis-engine Concept-spine helpers (§6.1 / §10) ───
-    #
-    # Low-level Cypher wrappers consumed by `titan_hcl/synthesis/engram_store.py`
-    # (the sole writer per INV-Syn-3 extended). High-level invariants
-    # (INV-3 no parent mutation, INV-4 single canonical write path, INV-10
-    # parent must exist) live in EngramStore; these helpers are intentionally
-    # primitive so they're also safe for read-only consumers (BridgeRecall +
-    # observatory endpoints).
 
     @staticmethod
     def _spine_pk(concept_id: str, version: int) -> str:
-        """Synthetic single-column PK for the Concept node table — needed
-        because Kuzu 0.11 does not support composite PRIMARY KEY. The format
-        is `<concept_id>:v<version>`; the API surface still takes (concept_id,
-        version) so callers never see this implementation detail."""
+        """Synthetic single-column PK for the Concept node table — needed because Kuzu 0.11 does not support composite
+        PRIMARY KEY. The format is `<concept_id>:v<version>`; the API surface still takes (concept_id, version) so
+        callers never see this implementation detail.
+        """
         return f"{concept_id}:v{int(version)}"
 
     def spine_create_concept_node(
@@ -737,14 +659,10 @@ class TitanKnowledgeGraph:
         groundedness: float, anchor_tx: str, created_at: float,
         domain_hint: str = "", created_epoch: float = 0.0,
     ) -> bool:
-        """INSERT one Concept row keyed by synthetic pk = `<id>:v<ver>` so the
-        same concept_id can carry multiple versions (§10 versioning invariant).
-        `domain_hint` (§7.F) is an advisory free-text domain stored on the node.
-        `created_epoch` (§7.D-knowledge DK.3 / M0) is the EMERGENT-epoch creation
-        stamp (consciousness_age.bin::age_epochs); 0.0 → grandfathered evergreen.
-
-        Returns True on insert, False if the row already exists (idempotent —
-        safe to call on replay). Raises only on unexpected Cypher errors.
+        """INSERT one Concept row keyed by synthetic pk = `<id>:v<ver>` so the same concept_id can carry multiple
+        versions ( versioning invariant). `domain_hint` is an advisory free-text domain stored on the node.
+        `created_epoch` ( DK.3 / M0) is the EMERGENT-epoch creation stamp (consciousness_age.bin::age_epochs); 0.0 →
+        grandfathered evergreen.
         """
         pk = self._spine_pk(concept_id, version)
         try:
@@ -801,9 +719,9 @@ class TitanKnowledgeGraph:
             return None
 
     def spine_get_latest_concept(self, concept_id: str) -> dict | None:
-        """Return the highest-version row for concept_id, or None if no
-        version exists. Used by EngramStore.bump_version() to compute v+1
-        and by spine recall (P4.H) to pick the latest spine root."""
+        """Return the highest-version row for concept_id, or None if no version exists. Used by
+        EngramStore.bump_version() to compute v+1 and by spine recall to pick the latest spine root.
+        """
         try:
             qr = self._conn.execute(
                 "MATCH (c:Engram {concept_id: $cid}) "
@@ -827,15 +745,11 @@ class TitanKnowledgeGraph:
             )
             return None
 
-    # ── SELF hub (RFP_titan_authored_soul_diary §7.P3a / INV-SD-16) ──────
-    # The `Self` singleton links all Titan-about-himself data so recall is one
-    # hop: SELF_HAS_ENGRAM (diary + self-engrams) + SELF_HAS_SKILL (→Production).
-    # The outward-expression rels (SELF_HAS_EXPRESSION) + the Persona node are a
-    # DEFERRED later step (persona mechanic undesigned — RFP frontmatter).
 
     def spine_ensure_self_node(self) -> bool:
-        """MERGE-equivalent: ensure the singleton `Self` hub exists (idempotent;
-        one Kuzu graph = one Titan). Returns True on success."""
+        """MERGE-equivalent: ensure the singleton `Self` hub exists (idempotent; one Kuzu graph = one Titan). Returns
+        True on success.
+        """
         from titan_hcl.synthesis.kuzu_spine_schema import SELF_NODE_ID
         try:
             qr = self._conn.execute(
@@ -853,10 +767,10 @@ class TitanKnowledgeGraph:
 
     def _spine_link_self(self, rel: str, dst_table: str, dst_key: str,
                          dst_val: str) -> bool:
-        """Idempotently link `Self` →[rel]→ a dst node (existence-checked CREATE,
-        since Kuzu's CREATE on a missing MATCH silently no-ops). `rel`/`dst_table`
-        /`dst_key` are fixed internal constants (never user input). Returns True
-        if linked or already-linked, False if the dst node is missing / on error."""
+        """Idempotently link `Self` →[rel]→ a dst node (existence-checked CREATE, since Kuzu's CREATE on a missing MATCH
+        silently no-ops). `rel`/`dst_table` /`dst_key` are fixed internal constants (never user input). Returns True
+        if linked or already-linked, False if the dst node is missing / on error.
+        """
         from titan_hcl.synthesis.kuzu_spine_schema import SELF_NODE_ID
         try:
             qr = self._conn.execute(
@@ -881,8 +795,9 @@ class TitanKnowledgeGraph:
             return False
 
     def spine_link_self_engram(self, concept_id: str, version: int) -> bool:
-        """Link a self-Engram (diary entry / self-about engram) to the Self hub
-        (SELF_HAS_ENGRAM). Idempotent; ensures the hub exists first."""
+        """Link a self-Engram (diary entry / self-about engram) to the Self hub (SELF_HAS_ENGRAM). Idempotent; ensures
+        the hub exists first.
+        """
         self.spine_ensure_self_node()
         return self._spine_link_self(
             "SELF_HAS_ENGRAM", "Engram", "pk", self._spine_pk(concept_id, version))
@@ -896,8 +811,9 @@ class TitanKnowledgeGraph:
         self, reasoning_id: str, score: float, scale: str, reward: float,
         turn_summary: str, created_at: float,
     ) -> bool:
-        """§7.B (B.3) — INSERT one MakerAssessment node (the Maker↔Titan bond).
-        Idempotent — returns False if the row already exists (safe on replay)."""
+        """INSERT one MakerAssessment node (the Maker↔Titan bond). Idempotent — returns False if the row already exists
+        (safe on replay).
+        """
         try:
             self._conn.execute(
                 "CREATE (m:MakerAssessment {reasoning_id: $rid, score: $sc, "
@@ -915,20 +831,21 @@ class TitanKnowledgeGraph:
             raise
 
     def spine_link_self_maker_assessment(self, reasoning_id: str) -> bool:
-        """Link a MakerAssessment to the Self hub (SELF_HAS_MAKER_ASSESSMENT; the
-        Maker↔Titan bond). Idempotent; ensures the hub exists first."""
+        """Link a MakerAssessment to the Self hub (SELF_HAS_MAKER_ASSESSMENT; the Maker↔Titan bond). Idempotent; ensures
+        the hub exists first.
+        """
         self.spine_ensure_self_node()
         return self._spine_link_self(
             "SELF_HAS_MAKER_ASSESSMENT", "MakerAssessment", "reasoning_id", reasoning_id)
 
-    # ── MAKER node + FACTS (RFP_missions_and_the_maker_model §7.1) — Titan's
+    # ── MAKER node + FACTS — Titan's
     # persistent, sovereign model of his Maker. Mirrors the Self-hub pattern:
     # Self -[SELF_HAS_MAKER]-> Maker -[MAKER_HAS_FACT]-> MakerFact. ────────────
 
     def spine_ensure_maker_node(self) -> bool:
-        """MERGE-equivalent: ensure the singleton `Maker` hub exists AND is linked
-        under Self (SELF_HAS_MAKER). Idempotent (one Kuzu graph = one Titan = one
-        Maker). Returns True on success."""
+        """MERGE-equivalent: ensure the singleton `Maker` hub exists AND is linked under Self (SELF_HAS_MAKER).
+        Idempotent (one Kuzu graph = one Titan = one Maker). Returns True on success.
+        """
         from titan_hcl.synthesis.kuzu_spine_schema import MAKER_NODE_ID
         try:
             qr = self._conn.execute(
@@ -952,8 +869,9 @@ class TitanKnowledgeGraph:
         confidence: float, significance: float, research_urgency: str,
         version: int, created_at: float, updated_at: float,
     ) -> bool:
-        """INSERT one MakerFact node (§7.1). Idempotent — returns False if the row
-        already exists (safe on replay). Mirrors spine_create_maker_assessment_node."""
+        """INSERT one MakerFact node. Idempotent — returns False if the row already exists (safe on replay). Mirrors
+        spine_create_maker_assessment_node.
+        """
         try:
             self._conn.execute(
                 "CREATE (f:MakerFact {fact_id: $fid, category: $cat, value: $val, "
@@ -975,8 +893,7 @@ class TitanKnowledgeGraph:
             raise
 
     def spine_link_maker_fact(self, fact_id: str) -> bool:
-        """Link a MakerFact under the Maker hub (MAKER_HAS_FACT). Idempotent;
-        ensures the Maker hub exists first."""
+        """Link a MakerFact under the Maker hub (MAKER_HAS_FACT). Idempotent; ensures the Maker hub exists first."""
         from titan_hcl.synthesis.kuzu_spine_schema import MAKER_NODE_ID
         self.spine_ensure_maker_node()
         try:
@@ -1001,8 +918,7 @@ class TitanKnowledgeGraph:
             return False
 
     def spine_supersede_maker_fact(self, old_fact_id: str) -> bool:
-        """Mark a MakerFact superseded (version bump — a contradicting later
-        statement replaced it). Soft; idempotent."""
+        """Mark a MakerFact superseded (version bump — a contradicting later statement replaced it). Soft; idempotent."""
         try:
             self._conn.execute(
                 "MATCH (f:MakerFact {fact_id: $v}) SET f.superseded = 1",
@@ -1013,14 +929,11 @@ class TitanKnowledgeGraph:
                            old_fact_id, e)
             return False
 
-    # ── LEARNING → REASONING subtree (RFP_synthesis_self_learning_meta_reasoning
-    # v1.1 / INV-OML-11). SELF → LEARNING → REASONING: the graphed outer
-    # chain-of-thought. Real scalars live in DuckDB reasoning_records + the FAISS
-    # signature; Kuzu holds the graph identity so "what have I reasoned?" resolves.
 
     def spine_ensure_learning_node(self) -> bool:
-        """MERGE-equivalent: ensure the singleton `Learning` hub exists + is linked
-        under Self (SELF_HAS_LEARNING). Idempotent; one per Titan-graph."""
+        """MERGE-equivalent: ensure the singleton `Learning` hub exists + is linked under Self (SELF_HAS_LEARNING).
+        Idempotent; one per Titan-graph.
+        """
         from titan_hcl.synthesis.kuzu_spine_schema import LEARNING_NODE_ID
         try:
             qr = self._conn.execute(
@@ -1043,12 +956,11 @@ class TitanKnowledgeGraph:
         oracle_id: str, verdict: str, anchor_tx: str, created_at: float,
         idea_type: str = "", source: str = "",
     ) -> bool:
-        """INSERT one Reasoning node (kind='tool_use' leaf | 'macro_strategy').
-        `idea_type` (§7.D D.3 / FC-8) = 'procedural' on a macro_strategy composite,
-        '' on a tool_use/turn episode. `source` (§7.D-knowledge DK.5 / M6) = the
-        matured research source on a `research::{gc}` macro ("research via <src>"),
-        '' otherwise. Idempotent — returns False if the row already exists (safe
-        on replay)."""
+        """INSERT one Reasoning node (kind='tool_use' leaf | 'macro_strategy'). `idea_type` (FC-8) = 'procedural' on a
+        macro_strategy composite, '' on a tool_use/turn episode. `source` ( DK.5 / M6) = the matured research source
+        on a `research::{gc}` macro ("research via <src>"), '' otherwise. Idempotent — returns False if the row
+        already exists (safe on replay).
+        """
         try:
             self._conn.execute(
                 "CREATE (r:Reasoning {reasoning_id: $rid, kind: $kind, "
@@ -1071,8 +983,9 @@ class TitanKnowledgeGraph:
             raise
 
     def spine_link_learning_reasoning(self, reasoning_id: str) -> bool:
-        """Link a Reasoning node under the Learning hub (LEARNING_HAS_REASONING).
-        Idempotent; ensures the hub exists first."""
+        """Link a Reasoning node under the Learning hub (LEARNING_HAS_REASONING). Idempotent; ensures the hub exists
+        first.
+        """
         from titan_hcl.synthesis.kuzu_spine_schema import LEARNING_NODE_ID
         self.spine_ensure_learning_node()
         try:
@@ -1098,8 +1011,9 @@ class TitanKnowledgeGraph:
             return False
 
     def spine_link_reasoning_composed_from(self, macro_id: str, leaf_id: str) -> bool:
-        """Link a macro Reasoning node to a leaf it was distilled from
-        (REASONING_COMPOSED_FROM; BRAIN Idea-precursor). Idempotent; best-effort."""
+        """Link a macro Reasoning node to a leaf it was distilled from (REASONING_COMPOSED_FROM; BRAIN Idea-precursor).
+        Idempotent; best-effort.
+        """
         try:
             qr = self._conn.execute(
                 "MATCH (m:Reasoning {reasoning_id: $m}), (l:Reasoning {reasoning_id: $l}) "
@@ -1119,10 +1033,10 @@ class TitanKnowledgeGraph:
             return False
 
     def spine_backfill_self_links(self) -> dict:
-        """One-time, idempotent boot pass: link every existing `domain="self"`
-        Engram + every `Production` skill to the Self hub, so recall is complete
-        from boot (not only newly-consolidated ones). Cheap; safe every boot.
-        Returns {"engrams": n, "skills": n} (now-linked counts)."""
+        """One-time, idempotent boot pass: link every existing `domain="self"` Engram + every `Production` skill to the
+        Self hub, so recall is complete from boot (not only newly-consolidated ones). Cheap; safe every boot. Returns
+        {"engrams": n, "skills": n} (now-linked counts).
+        """
         out = {"engrams": 0, "skills": 0}
         try:
             qr = self._conn.execute(
@@ -1150,11 +1064,10 @@ class TitanKnowledgeGraph:
         return out
 
     def spine_self_recall(self) -> dict:
-        """Read the Self hub in one hop (RFP §7.P3a/P4 — the G5 core + the P4
-        self-recall traversal): the linked self-Engrams (newest-first) + skills.
-        Each engram carries `anchor_tx` (so EngineRecall can deref its content)
-        + `groundedness` (ranking); each skill carries `utility_score`. Returns
-        {"engrams": [...], "skills": [...]}."""
+        """Read the Self hub in one hop (P4 — the core + the P4 self-recall traversal): the linked self-Engrams (newest-
+        first) + skills. Each engram carries `anchor_tx` (so EngineRecall can deref its content) + `groundedness`
+        (ranking); each skill carries `utility_score`. Returns {"engrams": [...], "skills": [...]}.
+        """
         from titan_hcl.synthesis.kuzu_spine_schema import SELF_NODE_ID
         out: dict = {"engrams": [], "skills": []}
         try:
@@ -1185,11 +1098,11 @@ class TitanKnowledgeGraph:
         self, concept_id: str, version: int, new_groundedness: float,
         *, axes: Optional[dict] = None,
     ) -> bool:
-        """UPDATE one Engram row's derived-metric columns: `groundedness` always,
-        and (when `axes` is given) the 4 raw axes `axis_used/verified/felt/fluent`
-        (§7.D — keys `used/verified/felt/fluent`). Allowed by INV-3 because these
-        are *derived metric columns*, not the row's identity / version / lineage.
-        Returns True on update, False if the row is missing."""
+        """UPDATE one Engram row's derived-metric columns: `groundedness` always, and (when `axes` is given) the 4 raw
+        axes `axis_used/verified/felt/fluent` (keys `used/verified/felt/fluent`). Allowed by because these are
+        *derived metric columns*, not the row's identity / version / lineage. Returns True on update, False if the row
+        is missing.
+        """
         pk = self._spine_pk(concept_id, version)
         try:
             # Verify row exists first (Kuzu MATCH+SET silently succeeds with
@@ -1221,43 +1134,9 @@ class TitanKnowledgeGraph:
     def spine_update_groundedness_bulk(
         self, updates: "list[tuple]",
     ) -> int:
-        """Bulk variant of :meth:`spine_update_groundedness` for the population
-        recompute. `updates` = [(concept_id, version, groundedness, axes|None), …].
-        Returns the number of rows written.
-
-        **Deliberately SKIPS the per-row existence pre-check** the single-row
-        method does. That check is a SECOND Kuzu round-trip answering a question
-        the caller already knows the answer to: the population recompute has
-        just READ these exact rows in the same pass, so every pk is known to
-        exist. Paying for it doubled the query count — measured 2026-08-23 on
-        T1, `recompute_population_groundedness` issued ~38,750 Kuzu queries for
-        19,375 rows and held the single writer thread for **366 seconds**, which
-        is why nothing else (the nightly fork GC included) could be scheduled
-        (BUG-WRITER-OPS-AVERAGE-10-SECONDS-20260823).
-
-        The single-row method keeps its check: its callers use the False return
-        to distinguish "missing row" from "written", and they update one row at
-        a time where a second query is cheap. Verified 2026-08-23 that the three
-        `spine_update_groundedness` call sites in engram_store do NOT branch on
-        the bulk path's return beyond counting it."""
-        # 🚨 ONE STATEMENT PER SHAPE, NOT ONE PER ROW — this method was "bulk" in name only.
-        # Until 2026-08-26 the body below was a Python `for` loop issuing one
-        # `MATCH (c:Engram {pk:$pk}) SET …` per row. The 2026-08-23 fix removed the per-row
-        # EXISTENCE PROBE (38 750 → 19 375 queries, a real halving) but left the per-row
-        # ROUND-TRIP, which is why `BUG-WRITER-OPS-AVERAGE-10-SECONDS` kept saying *"it did not
-        # reduce the WORK"*: `[V]` ~10.4 ms per Kuzu call × 19 375 rows ≈ **201 s per pass**, the
-        # order of the original 366 s. Slicing changed WHEN the writer thread yields, never how
-        # much work it does.
-        #
-        # `UNWIND $rows` was MEASURED, not assumed, before being designed on — `UNWIND` appeared
-        # nowhere in this codebase and there is no `execute_many` on `kuzu.Connection`. Probed on
-        # kuzu 0.11.3 with 2 000 rows: **per-row 10.90 s · prepared-statement loop 6.17 s ·
-        # `UNWIND $rows` 0.19 s — 57×**, result verified by reading a row back.
-        #
-        # WHY GROUPED: the SET clause is not fixed — a row carries `axes` only for the keys that
-        # actually changed, so one query cannot serve every row. Rows are bucketed by their axis
-        # SHAPE (in practice `None`, `{used}`, `{fluent}`, `{used,fluent}` — the caller sets no
-        # others), giving a handful of statements instead of tens of thousands.
+        """Bulk variant of :meth:`spine_update_groundedness` for the population recompute. `updates` = [(concept_id,
+        version, groundedness, axes|None), …]. Returns the number of rows written.
+        """
         by_shape: "dict[tuple, list]" = {}
         for concept_id, version, new_groundedness, axes in updates:
             try:
@@ -1282,10 +1161,6 @@ class TitanKnowledgeGraph:
                 self._conn.execute(query, {"rows": rows})
                 n += len(rows)
             except Exception as e:
-                # ⚠️ FALL BACK TO PER-ROW FOR THIS SHAPE ONLY. The old loop skipped a single bad
-                # row and landed the rest; a batch that aborts wholesale would silently lose
-                # thousands of good updates to one malformed pk. Slower, but it preserves the
-                # soft-fail semantics this method has always had.
                 logger.warning(
                     "[KnowledgeGraph] spine_update_groundedness_bulk: batched UNWIND failed for "
                     "shape %s (%d rows) — falling back to per-row: %s", keys or "(none)",
@@ -1305,11 +1180,10 @@ class TitanKnowledgeGraph:
         return n
 
     def spine_read_engram_axes(self) -> list[dict]:
-        """Read every Engram's 4 raw grounding axes + the current `groundedness`
-        for the §7.D population percentile-blend recompute (groundedness is the
-        backfill source for pre-D Engrams whose `axis_used` is still 0). Returns
-        [{concept_id, version, used, verified, felt, fluent, groundedness}].
-        Soft-fail → []."""
+        """Read every Engram's 4 raw grounding axes + the current `groundedness` for the population percentile-blend
+        recompute (groundedness is the backfill source for pre-D Engrams whose `axis_used` is still 0). Returns
+        [{concept_id, version, used, verified, felt, fluent, groundedness}]. Soft-fail → [].
+        """
         out: list[dict] = []
         try:
             qr = self._conn.execute(
@@ -1332,13 +1206,11 @@ class TitanKnowledgeGraph:
         return out
 
     def spine_research_gap_candidates(self) -> list[dict]:
-        """Read every DECLARATIVE Engram's gap-relevant fields for autonomous
-        research-curiosity targeting (RFP_titan_research_agent §1.4 step 1):
-        [{concept_id, version, name, used, groundedness, domain_hint}]. Declarative
-        only — research grounds declarative concepts, not procedural/episodic. All
-        versions are returned; the caller dedups to the latest per concept_id before
-        ranking (a low-groundedness OLD version must not mask a grounded latest).
-        Soft-fail → []."""
+        """Read every DECLARATIVE Engram's gap-relevant fields for autonomous research-curiosity targeting ( step 1):
+        [{concept_id, version, name, used, groundedness, domain_hint}]. Declarative only — research grounds
+        declarative concepts, not procedural/episodic. All versions are returned; the caller dedups to the latest per
+        concept_id before ranking (a low-groundedness OLD version must not mask a grounded latest). Soft-fail → [].
+        """
         out: list[dict] = []
         try:
             qr = self._conn.execute(
@@ -1361,12 +1233,10 @@ class TitanKnowledgeGraph:
         return out
 
     def spine_read_engram_domain_rows(self) -> list[dict]:
-        """Read every Engram's identity + name + memory_type + current
-        `domain_hint` for the one-time §7.F content backfill of pre-Phase-F
-        Engrams (BUG-ENGRAM-DOMAIN-HINT-NOT-BACKFILLED — Phase F set
-        `domain_hint` only at consolidation time; existing Engrams predate it).
-        Returns [{concept_id, version, name, memory_type, domain_hint}].
-        Soft-fail → []."""
+        """Read every Engram's identity + name + memory_type + current `domain_hint` for the one-time content backfill of
+        pre-Phase-F Engrams (set `domain_hint` only at consolidation time; existing Engrams predate it). Returns
+        [{concept_id, version, name, memory_type, domain_hint}]. Soft-fail → [].
+        """
         out: list[dict] = []
         try:
             qr = self._conn.execute(
@@ -1390,11 +1260,10 @@ class TitanKnowledgeGraph:
     def spine_set_domain_hint(
         self, concept_id: str, version: int, domain_hint: str,
     ) -> bool:
-        """SET one Engram row's advisory `domain_hint` column (§7.F — free-text,
-        mutable, never gates; allowed by INV-3 as an advisory metric column, not
-        the row's identity / version / lineage). Used by the one-time content
-        backfill of pre-Phase-F Engrams. Returns True on update, False if the
-        row is missing."""
+        """SET one Engram row's advisory `domain_hint` column (free-text, mutable, never gates; allowed by as an advisory
+        metric column, not the row's identity / version / lineage). Used by the one-time content backfill of pre-
+        Phase-F Engrams. Returns True on update, False if the row is missing.
+        """
         pk = self._spine_pk(concept_id, version)
         try:
             # Verify row exists first (Kuzu MATCH+SET silently succeeds with
@@ -1419,14 +1288,9 @@ class TitanKnowledgeGraph:
         to_concept_id: str, to_version: int,
         direction: str = "from",
     ) -> bool:
-        """Create a COMPOSED_FROM or COMPOSED_INTO edge between two Concept
-        rows. `direction="from"` means the FROM-node was composed FROM the
-        TO-node (decompile / down); `direction="into"` means the FROM-node
-        composes INTO the TO-node (recompile / up). Per §10, both directions
-        are maintained when a version bump consumes base concepts.
-
-        Both endpoints must already exist; returns False if either is missing
-        or the edge already exists. Idempotent on duplicate edge attempts.
+        """Create a COMPOSED_FROM or COMPOSED_INTO edge between two Concept rows. `direction="from"` means the FROM-node
+        was composed FROM the TO-node (decompile / down); `direction="into"` means the FROM-node composes INTO the TO-
+        node (recompile / up). both directions are maintained when a version bump consumes base concepts.
         """
         rel = "COMPOSED_FROM" if direction == "from" else "COMPOSED_INTO"
         if direction not in ("from", "into"):
@@ -1467,8 +1331,7 @@ class TitanKnowledgeGraph:
             return False
 
     def spine_count_concepts(self) -> int:
-        """Total Concept rows across all (concept_id, version) tuples.
-        Used by the fleet E2E test P4.kuzu-spine-active check (§P4.J)."""
+        """Total Concept rows across all (concept_id, version) tuples. Used by the fleet E2E test -spine-active check."""
         try:
             qr = self._conn.execute("MATCH (c:Engram) RETURN COUNT(c)")
             if qr.has_next():
@@ -1478,8 +1341,7 @@ class TitanKnowledgeGraph:
         return 0
 
     def spine_count_composition_edges(self, direction: str = "from") -> int:
-        """Total COMPOSED_FROM or COMPOSED_INTO edges across the graph.
-        Used by the fleet E2E test P4.composition-edges-present check."""
+        """Total COMPOSED_FROM or COMPOSED_INTO edges across the graph. Used by the fleet E2E test -edges-present check."""
         rel = "COMPOSED_FROM" if direction == "from" else "COMPOSED_INTO"
         try:
             qr = self._conn.execute(
@@ -1498,15 +1360,9 @@ class TitanKnowledgeGraph:
         self, concept_id: str, version: int | None = None,
         limit: int = 20,
     ) -> list[tuple[str, int]]:
-        """Return up-to-`limit` neighbor concept (id, version) tuples reachable
-        via COMPOSED_FROM or COMPOSED_INTO from the given concept. If `version`
-        is None, anchors on the latest version (typical spreading-activation
-        usage from §P4.F kuzu_spreading_lookup).
-
-        The spreading-activation formula `S - ln(fan_j)` needs the fan-out of
-        each buffer-entity concept; the consumer counts the returned tuples to
-        get `fan_j`. Both COMPOSED_FROM and COMPOSED_INTO are walked because
-        spreading should pick up sibling concepts in either direction.
+        """Return up-to-`limit` neighbor concept (id, version) tuples reachable via COMPOSED_FROM or COMPOSED_INTO from
+        the given concept. If `version` is None, anchors on the latest version (typical spreading-activation usage
+        from kuzu_spreading_lookup).
         """
         anchor_version = version
         if anchor_version is None:
@@ -1540,14 +1396,8 @@ class TitanKnowledgeGraph:
         self, limit: int = 100, offset: int = 0,
         memory_type: str | None = None,
     ) -> list[dict]:
-        """Paginated list of concepts (latest version per concept_id), ordered
-        by groundedness DESC. Backs the Observatory /v6/synthesis/engrams
-        endpoint (§P4.I).
-
-        Kuzu's Cypher dialect doesn't provide MAX+GROUP BY in 0.11, so we
-        fetch all rows + collapse to latest-per-concept_id in Python. Cheap
-        even at fleet scale because total concept-version count stays bounded
-        by the dream-boundary cap in §P4.G (max_concepts_per_pass).
+        """Paginated list of concepts (latest version per concept_id), ordered by groundedness DESC. Backs the
+        Observatory /v6/synthesis/engrams endpoint.
         """
         all_rows: list[dict] = []
         try:
@@ -1573,7 +1423,7 @@ class TitanKnowledgeGraph:
                     "name": row[2], "memory_type": row[3],
                     "groundedness": float(row[4]),
                     "anchor_tx": row[5], "created_at": float(row[6]),
-                    # DK.2 (§7.D-knowledge) — domain_hint groups concepts for the
+                    # DK.2 — domain_hint groups concepts for the
                     # concept-of-concepts summary; additive (API back-compat).
                     "domain_hint": (row[7] or "") if len(row) > 7 else "",
                     # DK.3 (M0) — emergent-epoch creation stamp for the wiki-lint
@@ -1601,11 +1451,11 @@ class TitanKnowledgeGraph:
         return ordered[offset : offset + limit]
 
     def spine_concept_has_consumers(self, concept_id: str) -> bool:
-        """§7.D-knowledge DK.3 (M4) — does ANY Engram compose FROM this concept?
-        (an incoming `COMPOSED_FROM` edge: `(y)-[:COMPOSED_FROM]->(this)`, e.g. a
-        DK.2 summary concept that cites it). True = the concept has a consumer →
-        NOT an orphan. Any-version match (a consumer of any version counts). Soft
-        → True on error (never falsely orphans a concept on a transient read)."""
+        """DK.3 (M4) — does ANY Engram compose FROM this concept? (an incoming `COMPOSED_FROM` edge:
+        `(y)-[:COMPOSED_FROM]->(this)`, e.g. a DK.2 summary concept that cites it). True = the concept has a consumer
+        → NOT an orphan. Any-version match (a consumer of any version counts). Soft → True on error (never falsely
+        orphans a concept on a transient read).
+        """
         try:
             qr = self._conn.execute(
                 "MATCH (y:Engram)-[:COMPOSED_FROM]->(c:Engram {concept_id: $cid}) "
@@ -1621,19 +1471,13 @@ class TitanKnowledgeGraph:
                 concept_id, e)
             return True  # conservative — don't orphan on a read error
 
-    # ── Phase 5 — HypothesisFork node + EXPLORES edge helpers ─────────
-    #
-    # The HypothesisFork table + EXPLORES rel were declared in Phase 4
-    # (`kuzu_spine_schema.py`) but empty. Phase 5 populates them via the
-    # primitives below. All write ops are funnelled through HypothesisForkStore
-    # (INV-Syn-8); these are the bare Kuzu helpers it calls.
 
     def fork_create_node(
         self, fork_id: str, root_anchor: str, activation: float, status: str,
     ) -> bool:
-        """INSERT one HypothesisFork row. Returns True on insert, False on
-        duplicate. `root_anchor` is the empty string ("") for net-new forks
-        (Kuzu STRING is non-nullable by Phase 4 DDL; we use "" to mean ∅)."""
+        """INSERT one HypothesisFork row. Returns True on insert, False on duplicate. `root_anchor` is the empty string
+        ("") for net-new forks (Kuzu STRING is non-nullable by DDL; we use "" to mean ∅).
+        """
         try:
             self._conn.execute(
                 "CREATE (f:HypothesisFork {fork_id: $fid, root_anchor: $ra, "
@@ -1681,15 +1525,8 @@ class TitanKnowledgeGraph:
     def fork_update_status(
         self, fork_id: str, status: str, activation: float | None = None,
     ) -> bool:
-        """Update mutable columns on a HypothesisFork row. `status` always
-        updated; `activation` optional. Returns True on update, False if the
-        row is missing.
-
-        Allowed by INV-Syn-8: HypothesisFork is a *probationary index row*
-        (not canonical chain data) — its status + activation are derived
-        metrics that may be updated by the sole writer. INV-3 says canonical
-        data is never deleted; fork-node rows are NOT canonical (only their
-        tombstone TXs on graduation/abandonment are).
+        """Update mutable columns on a HypothesisFork row. `status` always updated; `activation` optional. Returns True
+        on update, False if the row is missing.
         """
         if self.fork_get_node(fork_id) is None:
             return False
@@ -1714,11 +1551,10 @@ class TitanKnowledgeGraph:
             return False
 
     def fork_delete_node(self, fork_id: str) -> bool:
-        """DETACH DELETE a HypothesisFork row + all its incident EXPLORES
-        edges. Used by the cascade-GC sweep after the lifecycle ends
-        (graduated or abandoned) — the row is no longer needed as a hot
-        index; the canonical record lives in the chain (graduation TX or
-        tombstone TX). Returns True if a row was deleted."""
+        """Used by the cascade-GC sweep after the lifecycle ends (graduated or abandoned) — the row is no longer needed
+        as a hot index; the canonical record lives in the chain (graduation TX or tombstone TX). Returns True if a row
+        was deleted.
+        """
         if self.fork_get_node(fork_id) is None:
             return False
         try:
@@ -1736,9 +1572,9 @@ class TitanKnowledgeGraph:
     def fork_add_explores_edge(
         self, fork_id: str, concept_id: str, version: int,
     ) -> bool:
-        """Create an EXPLORES edge from a HypothesisFork to a Concept row.
-        Both endpoints must exist. Returns False if either is missing or the
-        edge already exists (idempotent on duplicates)."""
+        """Create an EXPLORES edge from a HypothesisFork to a Concept row. Both endpoints must exist. Returns False if
+        either is missing or the edge already exists (idempotent on duplicates).
+        """
         if self.fork_get_node(fork_id) is None:
             return False
         if self.spine_get_concept_version(concept_id, version) is None:
@@ -1763,17 +1599,7 @@ class TitanKnowledgeGraph:
             return False
 
     def fork_list_all(self, status: str | None = None) -> list[dict]:
-        """Return all HypothesisFork rows, optionally filtered by status.
-
-        Cheap only while the table is actually GC-bounded (graduated/abandoned
-        rows DETACH DELETE'd by the nightly sweep). That assumption held
-        silently false for weeks — the sweep had never once completed
-        (BUG-FORK-GC-NEVER-COMPLETES-20260822) — so treat "cheap" as
-        conditional on the sweep being alive, not as a property of the table.
-
-        Swallows and returns [] on failure. For any decision where an empty
-        result must not be confused with a failed query, use
-        :meth:`fork_ids_all`, which raises."""
+        """Return all HypothesisFork rows, optionally filtered by status."""
         try:
             if status is not None:
                 qr = self._conn.execute(
@@ -1804,18 +1630,7 @@ class TitanKnowledgeGraph:
             return []
 
     def fork_ids_all(self) -> set[str]:
-        """Every HypothesisFork node id in the graph, in ONE query.
-
-        Exists to kill an N+1: the GC sweep used to call
-        :meth:`fork_get_node` once per ended fork, which put N Kuzu
-        round-trips on the single synthesis writer thread and timed the whole
-        sweep out permanently (BUG-FORK-GC-NEVER-COMPLETES-20260822).
-
-        Deliberately does NOT swallow, unlike :meth:`fork_list_all`. The sweep
-        uses this to decide what to prune, and an empty result from a FAILED
-        query is indistinguishable from "nothing to prune" — a false green
-        that would silently disable GC exactly the way it was already
-        disabled. Callers must handle the exception."""
+        """Every HypothesisFork node id in the graph, in ONE query."""
         qr = self._conn.execute(
             "MATCH (f:HypothesisFork) RETURN f.fork_id")
         out: set[str] = set()
@@ -1824,8 +1639,9 @@ class TitanKnowledgeGraph:
         return out
 
     def fork_count(self, status: str | None = None) -> int:
-        """Count HypothesisFork rows, optionally by status. Cheap; used by
-        the fleet E2E test §P5.J.1 check + Observatory metrics."""
+        """Count HypothesisFork rows, optionally by status. Cheap; used by the fleet E2E test check + Observatory
+        metrics.
+        """
         try:
             if status is not None:
                 qr = self._conn.execute(
@@ -1844,9 +1660,9 @@ class TitanKnowledgeGraph:
         return 0
 
     def fork_explores_targets(self, fork_id: str) -> list[tuple[str, int]]:
-        """Return the (concept_id, version) tuples the given fork EXPLORES.
-        Used by the cascade-GC predicate's "sole-inbound" check and by
-        repair-fork graduation to resolve the parent concept."""
+        """Return the (concept_id, version) tuples the given fork EXPLORES. Used by the cascade-GC predicate's "sole-
+        inbound" check and by repair-fork graduation to resolve the parent concept.
+        """
         try:
             qr = self._conn.execute(
                 "MATCH (f:HypothesisFork {fork_id: $fid})-[:EXPLORES]->(c:Engram) "
@@ -1866,18 +1682,7 @@ class TitanKnowledgeGraph:
             return []
 
     def checkpoint(self) -> bool:
-        """Force a Kuzu CHECKPOINT — merge the WAL into the main DB file and
-        truncate it.
-
-        A Guardian-supervised module is *killed*, never cleanly closed, so the
-        Kuzu WAL only ever GROWS across boots. Kuzu replays the entire WAL on
-        every open; once that replay cost crosses the module's RSS cap, the
-        module OOM-loops *before* it can checkpoint → the WAL stays dirty →
-        infinite loop. (T2 synthesis 2026-06-05: a 632 KB un-checkpointed
-        synthesis_spine WAL replayed to +420 MB on every boot → DISABLED;
-        one explicit CHECKPOINT cleared it to 0 B and dropped reopen to +3 MB.)
-        Callers checkpoint periodically to keep the WAL bounded. Single-writer
-        only (INV-Syn-7 — synthesis is the G21 sole writer of its spine)."""
+        """Force a Kuzu CHECKPOINT — merge the WAL into the main DB file and truncate it."""
         try:
             self._conn.execute("CHECKPOINT")
             return True
@@ -1886,9 +1691,9 @@ class TitanKnowledgeGraph:
             return False
 
     def wal_size_mb(self) -> float:
-        """Current `.wal` size in MB (0.0 if absent) — the un-checkpointed
-        backlog Kuzu must replay on next open. Used to gate periodic
-        checkpoints (see `checkpoint`)."""
+        """Current `.wal` size in MB (0.0 if absent) — the un-checkpointed backlog Kuzu must replay on next open. Used to
+        gate periodic checkpoints (see `checkpoint`).
+        """
         try:
             wal = self._db_path + ".wal"
             return os.path.getsize(wal) / (1024.0 * 1024.0) if os.path.exists(wal) else 0.0
@@ -1929,26 +1734,14 @@ Rules:
 
 
 class TitanCognify:
-    """Custom entity extraction using LLM, optimized for Trinity architecture.
-
-    Phase 3 Chunk χ (D-SPEC-88, 2026-05-18): direct OllamaCloudProvider
-    construction REMOVED. Entity-extraction LLM calls now route through
-    POST /v4/llm-distill so all LLM traffic appears in llm_state.bin.
-    The `llm_client` param is preserved as None-default for back-compat
-    with any test that constructs the engine inline; production wiring
-    in TieredMemoryGraph supplies api_base + internal_key only.
-    """
+    """Custom entity extraction using LLM, optimized for Trinity architecture."""
 
     def __init__(self, llm_client=None, graph: TitanKnowledgeGraph = None,
                  *, api_base: str = "http://127.0.0.1:7777",
                  internal_key: str = ""):
-        """
-        Args:
-            llm_client: legacy param kept for back-compat (ignored; cognify
-                        now uses HTTP /v4/llm-distill instead).
-            graph: TitanKnowledgeGraph instance.
-            api_base: Titan API root (e.g. http://127.0.0.1:7777).
-            internal_key: X-Titan-Internal-Key for /v4/llm-distill auth.
+        """Args: llm_client: legacy param kept for back-compat (ignored; cognify now uses HTTP /v4/llm-distill instead).
+        graph: TitanKnowledgeGraph instance. api_base: Titan API root (e.g. http://127.0.0.1:7777). internal_key:
+        X-Titan-Internal-Key for /v4/llm-distill auth.
         """
         self._llm = llm_client  # legacy / unused — kept so callers don't break
         self._graph = graph
@@ -1959,10 +1752,8 @@ class TitanCognify:
     async def cognify_node(
         self, node_id: int, text: str, neuromod_context: dict = None,
     ) -> List[dict]:
-        """
-        Extract Trinity-typed entities from a single memory node.
-        Incremental: ~3-5s per node via Ollama Cloud (now routed through
-        /v4/llm-distill → llm_worker → Ollama Cloud).
+        """Extract Trinity-typed entities from a single memory node. Incremental: ~3-5s per node via Ollama Cloud (now
+        routed through /v4/llm-distill → llm_worker → Ollama Cloud).
         """
         if not self._internal_key:
             return []

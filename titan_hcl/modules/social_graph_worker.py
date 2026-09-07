@@ -1,63 +1,4 @@
-"""social_graph_worker — Python L2 module hosting the SocialGraph instance.
-
-Per rFP_titan_hcl_l2_separation_strategy.md §4.P (LOCKED 2026-05-05;
-SHIPPED 2026-05-14) + SPEC v1.7.1 §9.B social_graph_worker block +
-D-SPEC-50.
-
-ACTIVE: always-on autostart. No flag-gate (replaces the legacy
-`_proxies["social_graph"] = _proxies["mind"]` alias rot — Maker
-2026-05-12: *"no right to be in microkernel Phase C architecture that
-must be lean and fast"*).
-
-Owns:
-  - SocialGraph (titan_hcl/core/social_graph.py — 9 SQLite tables,
-    50 methods: Phase 13 Sage Socialite — cross-session user profiles,
-    interaction scoring, social edges, donations/inspirations, X
-    engagement ledger, per-Titan social preferences, community registry).
-  - data/social_graph.db (WAL mode; G16 critical-data; routed writes via
-    social_graph_writer IMW daemon when [persistence_social_graph]
-    enabled — existing pattern preserved).
-  - social_graph_state.bin SHM slot (G21 single-writer; 1 Hz; payload
-    {users/edges/donations/total_donated_sol/inspirations/engagement_
-    ledger_today/schema_version/ts} per SPEC §7.1 v1.7.1).
-  - SocialGraphProxy dispatch handler (~25 actions per
-    phase_c_rpc_exemptions.yaml::work_rpc_sites — 14 writes + 11
-    parameterized reads, all ≤5s per G19).
-
-Bus subscriptions:
-  REQUIRED — bus.QUERY (dst=social_graph) for SocialGraphProxy dispatch
-             + MODULE_SHUTDOWN + SAVE_NOW
-  OPTIONAL — SWAP_HANDOFF / ADOPTION_REQUEST (B.2.1 supervision-transfer)
-
-Bus publications:
-  - SOCIAL_GRAPH_READY                  (once on boot)
-  - SOCIAL_GRAPH_STATS_UPDATED          (5s coalesced; bulk via SHM)
-  - SOCIAL_INTERACTION_RECORDED         (per record_interaction write)
-  - SOCIAL_DONATION_RECORDED            (per record_donation write)
-  - SOCIAL_INSPIRATION_RECORDED         (per record_inspiration write)
-  - MODULE_HEARTBEAT / MODULE_SHUTDOWN (Phase 11 §11.I.2 D2:
-    legacy boot-signal emit DELETED — SHM slot state=booted is the contract)
-
-Closes BUG-MINDPROXY-MISSING-RECORD-INTERACTION-ASYNC-20260514 (chat
-post-hook AttributeError fleet-wide silently breaking KnownUserResolver
-familiarity scoring; root cause = MindProxy alias only exposed sync
-subset of the SocialGraph API).
-
-Closes G22 violation: mind_worker's `get_social_stats` orphan-handler
-(documented in phase_c_rpc_exemptions.yaml::orphan_handler_allowlist
-with rationale "SocialGraph stats; full migration deferred"). Stats now
-read from social_graph_state.bin SHM directly per G18.
-
-ARG ORDER per cognitive_worker template note: Guardian-spawned L2
-workers follow ``(recv_queue, send_queue, name, config)``. Stale
-docstring in worker_bus_bootstrap.py shows wrong order — do not follow.
-
-Implementation reference: cognitive_worker.py (CANONICAL L2 WORKER
-TEMPLATE) for `=== BOILERPLATE ===` sections (spawn-mode sys.path
-bootstrap, setup_worker_bus, pdeathsig install, Phase 11 SHM-slot
-state="booted", heartbeat) + memory_worker.py `_periodic_publish_loop`
-for the 1Hz SHM publisher thread.
-"""
+"""social_graph_worker — Python L2 module hosting the SocialGraph instance."""
 from __future__ import annotations
 
 import logging
@@ -74,32 +15,23 @@ from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger(__name__)
 
-# Module name (matches Guardian registry per SPEC §9.B v1.7.1).
+# Module name (matches Guardian registry).
 MODULE_NAME = "social_graph"
 
 # Cadence + lifecycle constants.
-_HEARTBEAT_INTERVAL_S = 10.0            # SPEC §10.B MODULE_HEARTBEAT_INTERVAL_S
+_HEARTBEAT_INTERVAL_S = 10.0            # MODULE_HEARTBEAT_INTERVAL_S
 _POLL_INTERVAL_S = 0.2                  # recv loop poll cadence
-_SHM_PUBLISH_INTERVAL_S = 1.0           # social_graph_state.bin 1 Hz per SPEC §7.1
+_SHM_PUBLISH_INTERVAL_S = 1.0           # social_graph_state.bin 1 Hz
 _STATS_NOTIFY_INTERVAL_S = 5.0          # SOCIAL_GRAPH_STATS_UPDATED bus notification cadence
 
-# === MODULE-SPECIFIC: subscribe topics list ===
-# social_graph_worker is primarily a work-RPC server: bus.QUERY messages
-# arrive with dst="social_graph" routed by the broker. Beyond that, we
-# only need lifecycle topics. ADOPTION_REQUEST / SWAP_HANDOFF handled by
-# the shared worker_swap_handler boilerplate (delegated below).
 _SOCIAL_GRAPH_WORKER_SUBSCRIBE_TOPICS: list[str] = [
     bus.QUERY,                  # SocialGraphProxy dispatch (dst=social_graph)
     bus.MODULE_SHUTDOWN,        # clean shutdown
-    bus.SAVE_NOW,               # B.1 shadow_swap orchestrator (WAL checkpoint)
-    bus.MODULE_PROBE_REQUEST,   # Phase 11 §11.I.3 probe handler
+    bus.SAVE_NOW,               # shadow_swap orchestrator (WAL checkpoint)
+    bus.MODULE_PROBE_REQUEST,
 ]
 
 
-# Phase 11 §11.I.5 (Chunk 11N) — module-level readiness sentinel; gates
-# SHM-slot heartbeat() (legacy bus heartbeat fires unconditionally for
-# the boot window so guardian_HCL's stale-heartbeat detector doesn't
-# kill a slow boot).
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -127,11 +59,7 @@ def _send_msg(send_queue, msg_type: str, src: str, dst: str, payload: dict,
 
 def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None,
                     state_writer: Optional[object] = None) -> None:
-    """Emit MODULE_HEARTBEAT to guardian_HCL with current RSS.
-
-    Phase 11 §11.I.5: also publishes state_writer.heartbeat() on the SHM
-    slot once _WORKER_READY is True. SHM writes are best-effort.
-    """
+    """Emit MODULE_HEARTBEAT to guardian_HCL with current RSS."""
     try:
         import resource
         rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
@@ -183,14 +111,7 @@ def _resolve_db_path(config: dict) -> str:
 
 
 def _init_social_graph(db_path: str):
-    """Construct SocialGraph instance with WAL + boot integrity check.
-
-    Returns SocialGraph or None on init failure (worker exits non-zero
-    so guardian knows). G16 boot-time integrity check is implicit via
-    SQLite's _init_db (CREATE TABLE IF NOT EXISTS); explicit PRAGMA
-    integrity_check happens on read errors per the SocialGraph
-    `_route_write` fallback path.
-    """
+    """Construct SocialGraph instance with WAL + boot integrity check."""
     try:
         from titan_hcl.core.social_graph import SocialGraph
         sg = SocialGraph(db_path=db_path)
@@ -212,18 +133,14 @@ def _init_social_graph(db_path: str):
 @with_error_envelope(module_name="social_graph", subsystem="entry", severity=_phase11_sev.FATAL)
 def social_graph_worker_main(recv_queue, send_queue, name: str,
                              config: dict) -> None:
-    """Main loop for the social_graph_worker subprocess.
-
-    Hosts SocialGraph + serves bus.QUERY work-RPC dispatch + publishes
-    social_graph_state.bin SHM slot at 1 Hz via dedicated thread.
-    """
+    """Main loop for the social_graph_worker subprocess."""
     # === BOILERPLATE: spawn-mode sys.path bootstrap ===
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
-    # === BOILERPLATE: Phase B.2 §C7 socket-mode bus client setup ===
+    # === BOILERPLATE: socket-mode bus client setup ===
     from titan_hcl.core.worker_bus_bootstrap import setup_worker_bus
     try:
         recv_queue, send_queue, _bus_client = setup_worker_bus(
@@ -256,10 +173,10 @@ def social_graph_worker_main(recv_queue, send_queue, name: str,
     boot_ts = time.time()
 
     logger.info(
-        "[SocialGraphWorker] Booting (titan_id=%s) — rFP §4.P + D-SPEC-50",
+        "[SocialGraphWorker] Booting (titan_id=%s) — plan",
         titan_id)
 
-    # ── Phase 11 §11.I.5 (Chunk 11N) — SHM state-slot writer ──
+    # ── — SHM state-slot writer ──
     # Constructed BEFORE the slow SocialGraph init so the slot publishes
     # state="starting" immediately.
     _state_writer = None
@@ -279,7 +196,7 @@ def social_graph_worker_main(recv_queue, send_queue, name: str,
             "[SocialGraphWorker] Phase 11 ModuleStateWriter init failed: %s",
             _sw_err)
 
-    # === MODULE-SPECIFIC: SocialGraph init ===
+    # === MODULE-IFIC: SocialGraph init ===
     db_path = _resolve_db_path(config)
     social_graph = _init_social_graph(db_path)
     if social_graph is None:
@@ -288,13 +205,13 @@ def social_graph_worker_main(recv_queue, send_queue, name: str,
             "so guardian respawns")
         sys.exit(1)
 
-    # RFP_supervision_lifecycle §7.D / Phase D.1 — register a bus-INDEPENDENT
+    # register a bus-INDEPENDENT
     # WAL checkpoint that runs on ANY shutdown (SIGTERM/control-group/PDEATHSIG),
-    # not only on a bus MODULE_SHUTDOWN. _checkpoint_wal is idempotent (G16).
+    # not only on a bus MODULE_SHUTDOWN. _checkpoint_wal is idempotent.
     from titan_hcl.core.worker_shutdown import register_shutdown_save
     register_shutdown_save(name, lambda: _checkpoint_wal(social_graph))
 
-    # === MODULE-SPECIFIC: SHM publisher init ===
+    # === MODULE-IFIC: SHM publisher init ===
     state_publisher = None
     try:
         from titan_hcl.logic.social_graph_state_publisher import (
@@ -308,8 +225,8 @@ def social_graph_worker_main(recv_queue, send_queue, name: str,
             "absent slot + use cold defaults): %s",
             _shm_err, exc_info=True)
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ──
-    # (legacy boot-signal bus emit deleted per locked D2 / no-shim policy)
+    # ── — slot transition: starting → booted ──
+    # (legacy boot-signal bus emit deleted per / no-shim policy)
     _WORKER_READY = True
     if _state_writer is not None:
         try:
@@ -322,7 +239,7 @@ def social_graph_worker_main(recv_queue, send_queue, name: str,
         "titan_id": titan_id, "ts": boot_ts,
     })
 
-    # === MODULE-SPECIFIC: 1 Hz SHM publisher thread + 5s STATS_UPDATED notify ===
+    # === MODULE-IFIC: 1 Hz SHM publisher thread + 5s STATS_UPDATED notify ===
     _periodic_stop = threading.Event()
 
     def _periodic_publish_loop():
@@ -376,7 +293,7 @@ def social_graph_worker_main(recv_queue, send_queue, name: str,
 
         msg_type = msg.get("type", "")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
+        # ── — MODULE_PROBE_REQUEST handler ──
         if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -395,7 +312,7 @@ def social_graph_worker_main(recv_queue, send_queue, name: str,
                     _probe_err)
             continue
 
-        # B.2.1 supervision-transfer dispatch
+        # supervision-transfer dispatch
         try:
             from titan_hcl.core import worker_swap_handler as _swap
             if _swap.maybe_dispatch_swap_msg(msg):
@@ -430,19 +347,11 @@ def social_graph_worker_main(recv_queue, send_queue, name: str,
 
 
 def _checkpoint_wal(social_graph) -> None:
-    """G16: explicit PRAGMA wal_checkpoint(FULL) on shutdown / SAVE_NOW.
-
-    Direct connection to the canonical DB (NOT via writer client) because
-    checkpoint is a session-bound operation, not a write to persist.
-    """
+    """explicit PRAGMA wal_checkpoint(FULL) on shutdown / SAVE_NOW."""
     try:
         import sqlite3
         from titan_hcl.persistence.wal_checkpoint import checkpoint_wal
         with sqlite3.connect(social_graph._db_path, timeout=5) as conn:
-            # BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816: this previously logged
-            # "WAL checkpoint complete" UNCONDITIONALLY — the pragma reports
-            # failure in its return row, so the success line was emitted even
-            # when zero frames moved. Report the real outcome instead.
             res = checkpoint_wal(conn, "FULL",
                                  label="[SocialGraphWorker]",
                                  key="modules.social_graph_worker.wal_checkpoint")
@@ -492,20 +401,7 @@ def _profile_from_dict(payload_profile: dict):
 
 
 def _handle_query(msg: dict, social_graph, send_queue, name: str) -> None:
-    """Dispatch QUERY action to the appropriate SocialGraph method.
-
-    Every action listed here corresponds to a row in
-    phase_c_rpc_exemptions.yaml::work_rpc_sites under
-    social_graph_proxy:. Reads return RESPONSE payloads with the
-    computed shape; writes return RESPONSE {"ok": True} when rid is
-    present (fire-and-forget callers omit rid and skip the response).
-
-    Per G19: each call is bounded by the caller's timeout (≤5s on the
-    proxy side). The handler itself does NOT enforce timeouts — the
-    SocialGraph methods are sub-second on a healthy DB. Defensive
-    error handling per `directive_error_visibility.md`: surface as
-    RESPONSE {"error": str} when rid present; log otherwise.
-    """
+    """Dispatch QUERY action to the appropriate SocialGraph method."""
     payload = msg.get("payload", {}) or {}
     action = payload.get("action", "")
     rid = msg.get("rid")
@@ -603,10 +499,6 @@ def _handle_query(msg: dict, social_graph, send_queue, name: str) -> None:
             social_graph.mark_inspiration_processed(tx_signature, outcome)
             _send_response(send_queue, name, src, {"ok": True}, rid)
 
-        # set_titan_preference / sync_community / mark_checked /
-        # update_last_tweet — cross-process kin-protocol write handlers
-        # RETIRED 2026-05-23 (D-SPEC-120, BUG-SOCIAL-GRAPH-WIRING re-triage).
-        # Zero external callers; in-process `SocialGraph` API remains.
 
         elif action == "ledger_record":
             tweet_id = str(payload.get("tweet_id", ""))
@@ -636,10 +528,6 @@ def _handle_query(msg: dict, social_graph, send_queue, name: str) -> None:
             _send_response(send_queue, name, src,
                            {"connections": list(conns or [])}, rid)
 
-        # get_community / get_titan_favorites / get_accounts_to_check —
-        # cross-process kin-protocol read handlers RETIRED 2026-05-23
-        # (D-SPEC-120). Zero external callers; in-process `SocialGraph`
-        # read API remains.
 
         elif action == "get_pending_inspirations":
             limit = int(payload.get("limit", 10))

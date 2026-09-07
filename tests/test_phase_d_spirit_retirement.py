@@ -1,17 +1,4 @@
-"""Phase D (D-SPEC-116) — spirit_worker retirement + orphaned-flow restoration.
-
-Guards the retirement of spirit_worker.py and the faithful re-homing of its 6
-orphaned dst="spirit" flows. Static-source checks (no worker boot) — fast and
-deterministic.
-
-  REPOINT  MEMORY_RECALL_PERTURBATION → neuromod (nudge) + cognitive (i_depth/wm)
-  REPOINT  REFLEX_REWARD → NS_REWARD (firehose) → cognitive
-  RESTORE  TEACHER_SIGNALS → cognitive (msl.concept_grounder + neuromod nudge)
-  RESTORE  OUTER_OBSERVATION → cognitive (msl.signal_engagement)
-  RETIRE   STATE_SNAPSHOT publisher + observe_topology chain + RATE_LIMIT notify
-
-Run: python -m pytest tests/test_phase_d_spirit_retirement.py -v -p no:anchorpy
-"""
+"""spirit_worker retirement + orphaned-flow restoration."""
 from __future__ import annotations
 
 import importlib.util
@@ -28,20 +15,19 @@ if _ROOT not in sys.path:
 
 def test_spirit_worker_module_deleted():
     assert importlib.util.find_spec("titan_hcl.modules.spirit_worker") is None, \
-        "spirit_worker.py must stay deleted (D-SPEC-116)."
+        "spirit_worker.py must stay deleted."
 
 
 def test_spirit_loop_fully_retired():
-    """spirit_loop.py is DELETED (rFP §3G Phase 10I) — the orphan helper module
-    left by the deleted spirit_worker is gone. Its live functions were relocated
-    to proper Phase C homes; the Rust/L2-superseded duplicates + orphaned/dead
-    functions were deleted.
+    """spirit_loop.py is DELETED ( Phase 10I) — the orphan helper module left by the deleted spirit_worker is gone.
+    Its live functions were relocated to proper homes; the Rust/L2-superseded duplicates + orphaned/dead functions
+    were deleted.
     """
     # The module no longer exists.
     assert importlib.util.find_spec("titan_hcl.modules.spirit_loop") is None, \
         "spirit_loop.py must be deleted (Phase 10I)."
 
-    # Relocated LIVE logic lives in its Phase C homes:
+    # Relocated LIVE logic lives in its homes
     from titan_hcl.logic.spirit_helpers import _compute_spirit_reflex_intuition
     from titan_hcl.logic.consciousness_epoch import (
         _init_consciousness, _run_consciousness_epoch,
@@ -62,12 +48,11 @@ def test_cognitive_subscribes_rehomed_flows():
     for t in (bus.MEMORY_RECALL_PERTURBATION, bus.TEACHER_SIGNALS,
               bus.OUTER_OBSERVATION):
         assert t in _COGNITIVE_WORKER_SUBSCRIBE_TOPICS, \
-            f"{t} must be in cognitive_worker broadcast_topics (D-SPEC-116)"
+            f"{t} must be in cognitive_worker broadcast_topics"
 
 
 def test_cognitive_handles_rehomed_flows():
-    """The dispatcher must have a branch for each re-homed type + call the
-    restored capability functions."""
+    """The dispatcher must have a branch for each re-homed type + call the restored capability functions."""
     from titan_hcl.modules import cognitive_worker
     src = inspect.getsource(cognitive_worker.cognitive_worker_main)
     assert "bus.MEMORY_RECALL_PERTURBATION" in src
@@ -123,8 +108,9 @@ def test_rate_limit_spirit_notify_retired():
 
 
 def test_neuromod_nudge_payload_is_target_shaped():
-    """The recall-bridge nudge must convert deltas→targets (apply_external_nudge
-    pulls toward target). Verify the agno_hooks conversion reads current levels."""
+    """The recall-bridge nudge must convert deltas→targets (apply_external_nudge pulls toward target). Verify the
+    agno_hooks conversion reads current levels.
+    """
     from titan_hcl.modules import agno_hooks
     src = inspect.getsource(agno_hooks)
     assert "read_neuromod" in src           # reads current levels for the conversion
@@ -151,10 +137,10 @@ def _meta_reqs(q):
 
 
 def _drive(state_refs, coordinator, send_queue):
-    """Drive one waking epoch through the REAL _drive_one_epoch. Downstream
-    engine work needs full wiring (out of scope); the DreamingMeta consult
-    fires near the top (right after is_dreaming resolution), so we tolerate any
-    later raise and inspect what was emitted by then."""
+    """Drive one waking epoch through the REAL _drive_one_epoch. Downstream engine work needs full wiring (out of
+    scope); the DreamingMeta consult fires near the top (right after is_dreaming resolution), so we tolerate any
+    later raise and inspect what was emitted by then.
+    """
     from titan_hcl.modules import cognitive_worker
     try:
         cognitive_worker._drive_one_epoch(
@@ -167,11 +153,11 @@ def _drive(state_refs, coordinator, send_queue):
 
 
 def test_dreaming_meta_consult_fires_on_forced_dream_entry():
-    """RUNTIME: when the coordinator reports is_dreaming=True (the FORCE_DREAM
-    path sets this), _drive_one_epoch emits the DreamingMeta consult — a
-    META_REASON_REQUEST(consumer_id='dreaming', question_type='synthesize_insight').
-    This is the restored A.2 loop (D-SPEC-116); 'synthesize_insight' is used
-    because the original 'consolidate_themes' was never a valid question_type."""
+    """RUNTIME: when the coordinator reports is_dreaming=True (the FORCE_DREAM path sets this), _drive_one_epoch
+    emits the DreamingMeta consult — a META_REASON_REQUEST(consumer_id='dreaming',
+    question_type='synthesize_insight'). This is the restored loop; 'synthesize_insight' is used because the
+    original 'consolidate_themes' was never a valid question_type.
+    """
     class _Inner:
         is_dreaming = True
 
@@ -191,8 +177,9 @@ def test_dreaming_meta_consult_fires_on_forced_dream_entry():
 
 
 def test_dreaming_meta_consult_only_on_rising_edge():
-    """RUNTIME: a sustained dream (is_dreaming stays True across epochs) must
-    consult ONCE — on the waking→dreaming rising edge — not every epoch."""
+    """RUNTIME: a sustained dream (is_dreaming stays True across epochs) must consult ONCE — on the waking→dreaming
+    rising edge — not every epoch.
+    """
     class _Inner:
         is_dreaming = True
 

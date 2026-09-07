@@ -1,16 +1,4 @@
-"""MakerProfile — dialogue history + bond health for the Maker-Titan bond layer.
-
-Storage: SQLite tables in the existing `data/maker_proposals.db` (already
-in AUXILIARY_BACKUP_PATHS for Arweave backup — no new wiring needed).
-
-The dialogue log is append-only. Bond health metrics are computed on-demand
-from the log entries (no separate materialized state to get stale).
-
-This is the DECISION profile — tracking what was proposed, approved, declined,
-and Titan's reflections. Distinct from MakerRelationshipEngine which tracks
-the Maker's PERSONALITY from conversation analysis. Both are wired together
-via MAKER_DIALOGUE_COMPLETE events.
-"""
+"""MakerProfile — dialogue history + bond health for the Maker-Titan bond layer."""
 import json
 import logging
 import sqlite3
@@ -198,11 +186,7 @@ class MakerProfile:
                 }
 
     def get_dialogue_for_introspect(self, n: int = 5) -> str:
-        """Format recent dialogue for INTROSPECT sub-mode consumption.
-
-        Returns a human-readable summary of the last N decisions that
-        meta-reasoning can use as context during the maker_alignment sub-mode.
-        """
+        """Format recent dialogue for INTROSPECT sub-mode consumption."""
         recent = self.get_recent_dialogue(n)
         if not recent:
             return "No Maker dialogue history yet."

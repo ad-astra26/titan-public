@@ -1,45 +1,4 @@
-"""
-expression_window_tracker — shared rich-expression rolling-window breath.
-
-D-SPEC (rFP Dims Redesign Closure — Phase 1 inner completion + Phase 2 outer).
-
-Both spirit layers carry "expressiveness" dims (inner_spirit sovereignty[2],
-causal_understanding[28], expression_quality[38]; outer_spirit
-expressive_authenticity / creative_expression / expression_reach /
-beauty_create / harmony). Pre-fix these read a STATIC ratio or an empty
-`expression_intensity`, contributing zero variance. Per the Maker's §86
-directive — "all expressiveness-related spirit dims should source from the
-*variety + volume of music / speak / image generation* (the spirit's
-expressive output)" — this tracker turns the Titan's own cumulative
-expressive-output counters into a breathing rate + variety signal.
-
-# Mechanism (mirrors InnerSpiritWindowTracker's dual-EMA breath)
-
-Per modality it keeps a FAST time-decay EMA (~90s, the felt recent window)
-and a SLOW baseline EMA (~30 min) of the per-second output RATE (cumulative
-counter delta ÷ dt; reset-safe). The emitted breath is
-
-    breath = fast / (fast + baseline + eps)   ∈ [0, 1)
-
-~0 when that modality is quiet, rising on a fresh burst, settling to ~0.5
-under sustained output (baseline habituates) — self-calibrating per Titan,
-no magic rate-scale. Cadence-agnostic: the time-decay EMA adapts to dt, so
-the SAME tracker serves the inner sidecar (~70 Hz) and the outer source
-gather (~5 s) correctly.
-
-# Emitted source dict
-
-    {image_rate, sound_rate, speak_rate, word_rate, variety, volume}
-
-- `<modality>_rate`: breath for that modality (image←ART, sound←MUSIC,
-  speak←SPEAK, word←language vocab_total).
-- `variety`  = fraction of tracked modalities currently active (breath >
-  ACTIVE_EPS) ∈ [0,1] — breadth of expressive output.
-- `volume`   = mean breath across modalities — overall expressive intensity.
-
-State is per-process and resets on restart (a felt window has no meaning
-across rebirth); warms up over ~minutes.
-"""
+"""expression_window_tracker — shared rich-expression rolling-window breath."""
 from __future__ import annotations
 
 import math
@@ -68,10 +27,6 @@ class ExpressionWindowTracker:
                  "_modalities")
 
     def __init__(self, modalities: tuple = MODALITIES) -> None:
-        #: tracked modalities — defaults to the expression set (image/sound/
-        #: speak/word) but configurable so the same dual-EMA breath serves
-        #: the outer_mind willing dims (action/social/creative/protective/
-        #: exploration) — D-SPEC-101 Phase-2.
         self._modalities: tuple = tuple(modalities)
         self._last_ts: Optional[float] = None
         self._last_counts: dict = {}
@@ -94,11 +49,7 @@ class ExpressionWindowTracker:
         return f / (f + s + _BASELINE_EPS)
 
     def update(self, now: float, counts: Optional[dict]) -> dict:
-        """Advance EMAs from cumulative `counts` and emit the source dict.
-
-        `counts` maps modality → lifetime cumulative count (monotonic,
-        reset-safe). Absent modalities are treated as unchanged.
-        """
+        """Advance EMAs from cumulative `counts` and emit the source dict."""
         counts = counts or {}
         mods = self._modalities
         out = {f"{m}_rate": 0.0 for m in mods}
@@ -158,14 +109,7 @@ class ExpressionWindowTracker:
 
 
 class ChangeBreathTracker:
-    """Dual-EMA breath over the RATE-OF-CHANGE of named LEVEL signals.
-
-    Where ``ExpressionWindowTracker`` breathes on cumulative-counter rates,
-    this breathes on |Δlevel|/dt — for dims the Maker re-grounded from an
-    *instantaneous value* to its *rate of change over a minutes-scale window*
-    (outer_body entropy[68] / thermal[69], D-SPEC-101 Phase-2). A steady level
-    → ~0; a moving level → rises; sustained churn → ~0.5 (baseline habituates).
-    """
+    """Dual-EMA breath over the RATE-OF-CHANGE of named LEVEL signals."""
 
     __slots__ = ("_last_ts", "_last_level", "_fast", "_slow")
 
@@ -207,16 +151,7 @@ class ChangeBreathTracker:
 
 
 class EmaVarianceTracker:
-    """Scale-free running variability of a scalar over a long window.
-
-    For outer_body interoception[65] = π-cluster heartbeat variance over a
-    rolling 24h window (HRV-like). Uses EMA mean + EMA of squared-deviation
-    (var ≈ E[(x−mean)²]) with a 24h half-life — O(1) memory, no 8.6k-sample
-    deque. Emits the squared coefficient of variation ``var / mean²`` clamped
-    to [0,1] — scale-free (no magic norm constant): a steady internal rhythm
-    → ~0, a variable one → rises. This is the HRV-of-the-π-heartbeat: high
-    interoception = the Titan keenly feels its own fluctuating inner cadence.
-    """
+    """Scale-free running variability of a scalar over a long window."""
 
     __slots__ = ("_half_life_s", "_last_ts", "_mean", "_var")
 

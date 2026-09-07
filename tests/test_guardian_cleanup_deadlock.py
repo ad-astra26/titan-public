@@ -1,35 +1,9 @@
-"""
-Regression test for Guardian module-cleanup deadlock.
-
-On 2026-04-14 T1's asyncio event loop deadlocked for 31+ minutes inside
-Guardian._cleanup_module -> multiprocessing.Queue.join_thread(), after
-the 'mind' worker heartbeat-timed-out and was SIGKILL'd. py-spy showed
-a QueueFeederThread stuck in os.write() on the pipe because sibling
-forked children still held inherited read-end FDs, keeping the pipe
-open instead of raising EPIPE.
-
-Same bug had been intermittently force-restarting T2 via watchdog
-(I-018: 9 force-restarts across Apr 11-13).
-
-Fix: _cleanup_module must call cancel_join_thread() (documented Python
-API for exactly this scenario) instead of join_thread(). Data destined
-for a SIGKILL'd consumer is already lost; we lose nothing by abandoning
-the flush.
-"""
+"""Regression test for Guardian module-cleanup deadlock."""
 import inspect
 
 
 def test_guardian_cleanup_uses_cancel_join_thread():
-    """Static check: Guardian's cleanup chain must use cancel_join_thread()
-    and must NOT call plain join_thread(). Guards against accidental revert
-    of the T1-2026-04-14 / I-018 deadlock fix.
-
-    Microkernel v2 Phase B.2.1 (2026-04-27) refactored _cleanup_module to
-    dispatch into _kill_adopted_process / _kill_owned_process, then call
-    _finalize_module_cleanup which holds the queue-cleanup invariant. The
-    cleanup invariant is preserved by the chain — we now verify the chain
-    by inspecting both functions.
-    """
+    """Static check: Guardian's cleanup chain must use cancel_join_thread() and must NOT call plain join_thread()."""
     from titan_hcl import guardian_hcl as guardian
 
     src_cleanup = inspect.getsource(guardian.Guardian._cleanup_module)
@@ -50,12 +24,10 @@ def test_guardian_cleanup_uses_cancel_join_thread():
         line.split("#", 1)[0] for line in src_finalize.splitlines()
     )
     assert "info.queue.cancel_join_thread()" in finalize_code_only, (
-        "_finalize_module_cleanup must call info.queue.cancel_join_thread() — "
-        "otherwise T1-2026-04-14 / I-018 deadlock returns"
+        "_finalize_module_cleanup must call info.queue.cancel_join_thread()"
     )
     assert "info.send_queue.cancel_join_thread()" in finalize_code_only, (
-        "_finalize_module_cleanup must call info.send_queue.cancel_join_thread() — "
-        "otherwise T1-2026-04-14 / I-018 deadlock returns"
+        "_finalize_module_cleanup must call info.send_queue.cancel_join_thread()"
     )
 
     # Must NOT call plain .join_thread() anywhere in the cleanup chain

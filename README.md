@@ -13,10 +13,10 @@
 
 ## Try it
 
-> ⚠ **Preview.** The one-liner installer (`setup_titan`) ships in **v3.0** —
-> tracked as Workstream 1 in `RFP_Titan_setup_release`. Until then, follow
-> the [manual install](#manual-install-current) below. The shape of the
-> guided experience is fixed and described here so you know what's coming.
+> ⚠ **Preview.** The one-liner installer (`setup_titan`) ships in **v3.0**.
+> Until then, follow the [manual install](#manual-install-current) below. The
+> shape of the guided experience is fixed and described here so you know
+> what's coming.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ad-astra26/titan-public/main/scripts/setup_titan.sh | bash
@@ -141,10 +141,9 @@ of a second. T1 has lived through 950,000+ of them.
 
 **Microkernel v2** — Titan's runtime is built around a small L0/L1 supervisor
 written in **Rust** (`titan-rust/`). Workers are subprocesses managed by an
-in-process Guardian; state transport is shared-memory only (L0 invariants
-G18–G22); the bus is for events and commands. The Phase A → B → C migration
-to Rust hot paths (including the Trinity tensor pipeline) completed fleet-wide
-in May 2026.
+in-process Guardian; state transport is shared-memory only; the bus is for
+events and commands. The Phase A → B → C migration to Rust hot paths
+(including the Trinity tensor pipeline) completed fleet-wide in May 2026.
 
 **Nervous System** — 11 neural programs modulated by six neurochemicals
 (dopamine, serotonin, norepinephrine, acetylcholine, endorphin, GABA) under
@@ -230,8 +229,8 @@ external tooling. Older `/v3` and `/v4` prefixes redirect (301/308) to `/v6`.
 
 ## Manual install (current)
 
-While the one-liner `setup_titan` installer is being built (W1), this is the
-manual path. It assumes Ubuntu 22.04+ / Debian 12+ on a box with sudo.
+While the one-liner `setup_titan` installer is being built, this is the manual
+path. It assumes Ubuntu 22.04+ / Debian 12+ on a box with sudo.
 
 ### Prerequisites
 

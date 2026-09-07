@@ -1,9 +1,4 @@
-"""
-skills/mcp_spawner.py — MCP child process lifecycle manager.
-
-Spawns, monitors, and terminates MCP tool servers defined in skill files.
-Each MCP server runs as a subprocess communicating via stdio.
-"""
+"""skills/mcp_spawner.py — MCP child process lifecycle manager."""
 import asyncio
 import logging
 import os
@@ -28,27 +23,13 @@ class MCPProcess:
 
 
 class MCPSpawner:
-    """
-    Manages MCP server child processes for installed skills.
-
-    Each skill with an `mcp:` section gets a subprocess spawned.
-    Processes are monitored and can be started/stopped/restarted individually.
-    """
+    """Manages MCP server child processes for installed skills."""
 
     def __init__(self):
         self._processes: Dict[str, MCPProcess] = {}
 
     async def spawn(self, skill_name: str, mcp_config: dict) -> bool:
-        """
-        Spawn an MCP server subprocess for a skill.
-
-        Args:
-            skill_name: Name of the skill that owns this MCP server.
-            mcp_config: Dict with keys: name, command, args.
-
-        Returns:
-            True if the process was spawned successfully.
-        """
+        """Spawn an MCP server subprocess for a skill."""
         server_name = mcp_config.get("name", skill_name)
         command = mcp_config.get("command", "python")
         args = mcp_config.get("args", [])
@@ -95,16 +76,7 @@ class MCPSpawner:
             return False
 
     async def stop(self, skill_name: str, timeout: float = 5.0) -> bool:
-        """
-        Stop an MCP server subprocess.
-
-        Args:
-            skill_name: Name of the skill whose MCP server to stop.
-            timeout: Seconds to wait for graceful shutdown before SIGKILL.
-
-        Returns:
-            True if the process was stopped.
-        """
+        """Stop an MCP server subprocess."""
         mcp_proc = self._processes.get(skill_name)
         if not mcp_proc or not mcp_proc.process:
             logger.debug("[MCPSpawner] No process for %s", skill_name)

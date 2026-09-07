@@ -1,18 +1,4 @@
-"""RFP_inner_outer_felt_teaching_bridge §7.1 — Phase 1: Engram(Idea)→Object decompose.
-
-Covers:
-  • felt_bridge.normalize_label — shared key-space normalization (RFP §5)
-  • FeltBridge engram_objects cache: persist, idempotency, empty-not-cached
-    (retry-on-failure), normalization-on-write, soft-fail
-  • LanguageTeacher.build_decompose_prompt / parse_decompose_objects (prompt+parse
-    ONLY — the teacher never calls the LLM)
-  • consolidation_defaults.make_default_decompose — provider bridge (success +
-    failure→[] so FeltBridge retries)
-  • ConsolidationPass._maybe_decompose — decompose+cache off the hot path; re-touch
-    uses the cache (no re-call); bridge-disabled → no-op
-
-Drives core directly (offline), per the §7.1 data-flow.
-"""
+"""Engram(Idea)→Object decompose."""
 from __future__ import annotations
 
 import types
@@ -34,8 +20,9 @@ from titan_hcl.synthesis.consolidation import (
 
 
 class _DirectWriter:
-    """Test double for SynthesisWriter — runs each unit synchronously (production
-    serializes the SAME closures on the writer thread; correctness is identical)."""
+    """Test double for SynthesisWriter — runs each unit synchronously (production serializes the SAME closures on the
+    writer thread; correctness is identical).
+    """
 
     def submit(self, fn):
         return fn()
@@ -117,7 +104,6 @@ def test_versions_isolated(bridge):
 
 
 def test_cache_soft_fail_no_raise():
-    # A broken writer must not raise out of cache/get (INV-Syn-17 soft-fail).
     class _BrokenWriter:
         def submit(self, fn):
             raise RuntimeError("boom")

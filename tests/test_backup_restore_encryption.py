@@ -1,15 +1,4 @@
-"""Tests for rFP_backup_worker Phase 7.3 — restore-side decryption.
-
-Covers:
-  1. decrypt_from_manifest on a real ciphertext roundtrip (incl. plaintext_sha256
-     verification invariant).
-  2. decrypt_from_manifest passthrough for legacy records (algorithm="none").
-  3. decrypt_from_manifest rejects unknown algorithm.
-  4. load_keypair_bytes on a well-formed file returns (kp_bytes, pubkey).
-  5. End-to-end: encrypt a tarball via backup_crypto (the unified encryption
-     SoT), build the manifest stanza a backup record would hold, and decrypt it
-     — simulates the live RebirthBackup.restore_personality_from_arweave path.
-"""
+"""Tests for — restore-side decryption."""
 import base64
 import hashlib
 import io
@@ -124,10 +113,9 @@ def test_load_keypair_bytes_malformed_raises(tmp_path):
 # ────────────────────────────────────────────────────────────────────────────
 
 def test_unified_encrypted_then_decrypt_via_manifest(tmp_path):
-    """End-to-end: a tarball encrypted by the unified pipeline (backup_crypto —
-    the live encryption SoT) decrypts via its captured manifest stanza. Mirrors
-    the restore path: the record holds the encryption stanza, restore fetches
-    the ciphertext bytes and reconstructs plaintext.
+    """End-to-end: a tarball encrypted by the unified pipeline (backup_crypto — the live encryption SoT) decrypts via
+    its captured manifest stanza. Mirrors the restore path: the record holds the encryption stanza, restore
+    fetches the ciphertext bytes and reconstructs plaintext.
     """
     kp = _fake_kp()
     master = derive_master_key(kp, TITAN_PUBKEY)
@@ -155,11 +143,3 @@ def test_unified_encrypted_then_decrypt_via_manifest(tmp_path):
     assert recovered == plaintext
 
 
-# NOTE: the former `test_resurrection_phase_3_decrypts_then_extracts` was removed
-# 2026-05-30. It exercised `resurrection.phase_3_rehydrate`, which W1.5
-# (RFP_Titan_setup_release) deleted when Phase 2/3 were modernized to delegate to
-# `backup_restore.restore_full` (commit 8d945912). The decrypt-then-extract
-# capability it covered is now exercised against the live API by
-# `test_cascade_encrypted_then_decrypt_via_manifest` (above) + the five
-# `decrypt_from_manifest` tests; restore-side decryption rides through
-# restore_full. No coverage lost.

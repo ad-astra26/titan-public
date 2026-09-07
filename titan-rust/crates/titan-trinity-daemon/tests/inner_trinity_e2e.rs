@@ -1,28 +1,4 @@
-//! C5-9 e2e harness — exercises the full Phase C C-S5 inner-trinity wire
-//! protocol round-trip without spawning subprocesses.
-//!
-//! Per master plan §10.5 chunk C5-9 + my C-S5 PLAN §4.9 + the parallel-dev
-//! adaptation noted in §0.4 v2 (Maker decision 2026-04-29):
-//!
-//! Subprocess-based kernel-spawn integration (which spawns the 3 daemon
-//! binaries + a kernel + a stub substrate publisher) belongs to C-S7's
-//! flag-flip prep where the full Rust tree boots end-to-end. This test
-//! exercises the LAYER between daemons + bus that's the load-bearing
-//! correctness frontier:
-//!
-//! 1. Stub publisher encodes UNIFIED_SPIRIT_FILTER_DOWN (per SPEC §8.6)
-//!    → daemon decodes → daemon's filter_down apply produces expected
-//!    output → daemon encodes BODY_STATE / MIND_STATE / SPIRIT_STATE
-//!    → observer decodes + verifies wire format.
-//! 2. inner-spirit produces INNER_SPIRIT_FILTER_DOWN → inner-body /
-//!    inner-mind decode it (LOCAL cascade) → multipliers compose
-//!    UNIFIED ⊗ LOCAL correctly.
-//! 3. Topology slice handling: substrate's topology_30d[10:20] reads
-//!    correctly as inner_lower for body + mind ground_up.
-//!
-//! All cross-language byte-identical guarantees (SPEC §8.10 + §11.6) are
-//! verified by the parity tests in adoption.rs (canonical 60-byte ADOPTION
-//! payload + 61-byte ACK).
+//! C5-9 e2e harness — exercises the full inner-trinity wire protocol round-trip without spawning subprocesses.
 
 use titan_state::Slot;
 use titan_trinity_daemon::{
@@ -37,10 +13,6 @@ use titan_trinity_daemon::{
 
 #[test]
 fn unified_filter_down_full_round_trip() {
-    // Stub publisher (substitute for titan-unified-spirit-rs in C-S7
-    // production tree) encodes a full 6-field UNIFIED_SPIRIT_FILTER_DOWN
-    // payload per SPEC §8.6. All 3 inner daemons subscribe; each pulls
-    // out the slice it cares about.
     let inner_body = [0.5, 1.5, 1.0, 2.0, 0.8];
     let inner_mind: [f32; 15] = std::array::from_fn(|i| 1.0 + (i as f32) * 0.05);
     let inner_spirit_content: [f32; 40] = std::array::from_fn(|i| 1.0 + (i as f32) * 0.02);
@@ -148,7 +120,7 @@ fn inner_spirit_filter_down_cascade_to_body_and_mind() {
         (Value::String("ts".into()), Value::F64(99.0)),
     ]);
 
-    // inner-body decodes — §4.C-ter: decoder takes &Value directly
+    // inner-body decodes —: decoder takes &Value directly
     let decoded = decode_local_filter_down_payload(&payload_map).expect("decode local");
     for i in 0..5 {
         assert!((decoded.body[i] - body_mults[i]).abs() < 1e-5);
@@ -160,13 +132,13 @@ fn inner_spirit_filter_down_cascade_to_body_and_mind() {
 }
 
 // ───────────────────────────────────────────────────────────────────────
-// 4. Topology slice + ground_up integration (G4 + G10 enforcement)
+// 4. Topology slice + ground_up integration (enforcement)
 // ───────────────────────────────────────────────────────────────────────
 
 #[test]
 fn topology_30d_inner_lower_slice_drives_body_and_mind_ground_up() {
-    // Substrate (titan-trinity-rs from C-S3) writes topology_30d.bin
-    // with [10:20] = inner_lower (G4 byte layout). Both inner_body +
+    // Substrate (titan-trinity-rs) writes topology_30d.bin
+    // with [10:20] = inner_lower ( byte layout). Both inner_body
     // inner_mind read this slice via read_topology_inner_lower.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("topology_30d.bin");
@@ -203,9 +175,6 @@ fn topology_30d_inner_lower_slice_drives_body_and_mind_ground_up() {
     g_body.apply_held_to_body(&mut body, 1.0).unwrap();
     // Body changed from 0.5 (signal[0:5] is non-zero in this test)
     for i in 0..5 {
-        // signal[i] = 1.0 + 0.01*i; clamped at MAX_NUDGE=0.05 after damping;
-        // first call: 0.95*0 + 0.05*signal = 0.05*(1.0+0.01*i) > 0.05 →
-        // clamped to MAX_NUDGE; delta = 0.05 * 0.1 * 1.0 = 0.005
         assert!((body[i] - 0.505).abs() < 1e-4, "body[{i}]={}", body[i]);
     }
 
@@ -214,7 +183,7 @@ fn topology_30d_inner_lower_slice_drives_body_and_mind_ground_up() {
     let mut mind = [0.5_f32; 15];
     g_mind.compute_nudge(&inner_lower);
     g_mind.apply_held_to_mind(&mut mind, 1.0).unwrap();
-    // Thinking[0:5] + Feeling[5:10] UNTOUCHED (G10)
+    // Thinking[0:5] + Feeling[5:10] UNTOUCHED
     for i in 0..10 {
         assert!(
             (mind[i] - 0.5).abs() < 1e-6,
@@ -261,7 +230,7 @@ fn full_inner_trinity_slot_lifecycle() {
     )
     .unwrap();
 
-    // Verify SPEC §7.1 byte counts (v1.0.0: 16 fixed header + 3 × (16 buffer meta + payload))
+    // Verify byte counts (16 fixed header + 3 × (16 buffer meta + payload))
     assert_eq!(
         std::fs::metadata(&body_path).unwrap().len(),
         16 + 3 * (16 + 20)

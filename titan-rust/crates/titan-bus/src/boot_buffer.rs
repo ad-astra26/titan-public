@@ -1,74 +1,40 @@
-//! Boot-window buffer for late-subscriber recovery (SPEC §8.0.bis).
-//!
-//! When a targeted P0 message arrives at the broker but the destination
-//! subscriber has not yet attached (boot-race window), the buffer holds
-//! the frame until the subscriber registers — then drains in arrival
-//! order. Bounded by TTL + per-destination frame cap.
-//!
-//! Closes the bootstrap-race class:
-//!   1. Initial boot — subscriber emits MODULE_READY before Guardian's
-//!      `guardian` alias is active on parent's connection
-//!   2. Meditation cold-start race — first meditation msg emitted before
-//!      memory_worker attaches to broker (per
-//!      `feedback_meditation_cold_start_race.md`)
-//!   3. Module hot-reload window — old subprocess exits, new subscribes
-//!      ~seconds later (Phase B of `rFP_phase_c_bus_delivery_continuity_and_hot_reload`)
-//!   4. Network reconnect — transient socket reset
-//!   5. Kernel shadow swap (within same broker, post-reconnect)
-//!
-//! Buffered types are restricted to `BOOT_BUFFERED_TYPES` (lifecycle +
-//! supervision only). State transport (G18) is untouched. Broadcasts
-//! (dst="all") are untouched. Swap-protocol messages (SWAP_HANDOFF etc.)
-//! are NOT buffered — they must deliver immediately or fail loudly.
+//! Boot-window buffer for late-subscriber recovery.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-/// Maximum frames buffered per destination subscriber name. Bounded to
-/// absorb a worker's boot-window emissions (MODULE_READY + AGENCY_READY
-/// + first heartbeats) without unbounded growth.
-///
-/// SPEC §8.0.bis constant. Matches Python `_phase_c_constants.BOOT_BUFFER_MAX_FRAMES_PER_DST`.
+/// Maximum frames buffered per destination subscriber name. Bounded to absorb a worker's boot-window emissions
+/// (MODULE_READY + AGENCY_READY + first heartbeats) without unbounded growth.
 pub const BOOT_BUFFER_MAX_FRAMES_PER_DST: usize = 32;
 
-/// TTL for buffered frames. Aligns with the SPEC §11.B module boot timeout
-/// (60s) so real boot failures still surface as BOOT_FAILURE; frames
-/// older than this are silently dropped on next drain or GC pass.
-///
-/// SPEC §8.0.bis constant. Matches Python `_phase_c_constants.BOOT_BUFFER_TTL_S`.
+/// TTL for buffered frames. Aligns with the module boot timeout (60s) so real boot failures still surface as
+/// BOOT_FAILURE; frames older than this are silently dropped on next drain or GC pass.
 pub const BOOT_BUFFER_TTL_S: f64 = 60.0;
 
-/// Targeted message types eligible for boot-window buffering. Restricted
-/// to lifecycle + supervision frames where late-delivery is preferable
-/// to drop. Application RPCs, broadcasts, swap protocol messages are
-/// explicitly NOT buffered.
-///
-/// SPEC §8.0.bis. Mirrored in Python `bus_constants.BOOT_BUFFERED_TYPES`.
+/// Targeted message types eligible for boot-window buffering. Restricted to lifecycle + supervision frames where
+/// late-delivery is preferable to drop. Application RPCs, broadcasts, swap protocol messages are explicitly NOT
+/// buffered.
 pub const BOOT_BUFFERED_TYPES: &[&str] = &[
-    // Module lifecycle (§8.1)
     "MODULE_READY",
     "MODULE_HEARTBEAT",
     "MODULE_SHUTDOWN",
     "MODULE_CRASHED",
-    // Supervision lifecycle (§8.1)
     "SUPERVISION_CHILD_DOWN",
     "SUPERVISION_CHILD_RESTARTED",
     // Service-ready broadcasts when targeted
     "AGENCY_READY",
     "NS_READY",
     "MEMORY_READY",
-    // Phase B reload ACK (Phase B of this rFP; reserved here per §8.3)
     "MODULE_RELOAD_ACK",
 ];
 
-/// True if `msg_type` is eligible for boot-window buffering per SPEC §8.0.bis.
+/// True if `msg_type` is eligible for boot-window buffering
 #[inline]
 pub fn is_boot_buffered_type(msg_type: &str) -> bool {
     BOOT_BUFFERED_TYPES.contains(&msg_type)
 }
 
-/// One buffered frame: when it arrived + the raw bytes to deliver
-/// once the destination subscriber attaches.
+/// One buffered frame: when it arrived + the raw bytes to deliver once the destination subscriber attaches.
 #[derive(Debug)]
 pub struct BufferedFrame {
     /// Monotonic arrival timestamp for TTL eviction.
@@ -80,16 +46,11 @@ pub struct BufferedFrame {
 }
 
 /// Identity-keyed buffer: `dst_name → queue of (arrived_at, frame_bytes)`.
-///
-/// Memory bound: `BOOT_BUFFER_MAX_FRAMES_PER_DST` × N destinations
-/// × avg frame size. Per-destination eviction on overflow; TTL eviction
-/// on drain or lazy GC. Total memory is observably bounded at all times.
 #[derive(Default, Debug)]
 pub struct BootBuffer {
     inner: HashMap<String, VecDeque<BufferedFrame>>,
-    /// Per-destination overflow log rate-limiter — last overflow log time.
-    /// Rate-limit: 1 log per (dst, 60s) — keeps log volume bounded under
-    /// pathological producers.
+    /// Per-destination overflow log rate-limiter — last overflow log time. Rate-limit: 1 log per (dst, 60s) — keeps
+    /// log volume bounded under pathological producers.
     last_overflow_log: HashMap<String, Instant>,
 }
 
@@ -99,13 +60,8 @@ impl BootBuffer {
         Self::default()
     }
 
-    /// Insert a frame for destination `dst`. Returns `true` if buffered,
-    /// `false` if rejected (msg_type not in `BOOT_BUFFERED_TYPES`).
-    ///
-    /// Overflow handling: if the destination already has
-    /// `BOOT_BUFFER_MAX_FRAMES_PER_DST` frames, the oldest is evicted
-    /// to make room (FIFO drop-oldest semantics). Overflow logged WARN
-    /// rate-limited to 1/60s per destination.
+    /// Insert a frame for destination `dst`. Returns `true` if buffered, `false` if rejected (msg_type not in
+    /// `BOOT_BUFFERED_TYPES`).
     pub fn push(
         &mut self,
         dst: &str,
@@ -145,12 +101,8 @@ impl BootBuffer {
         BootBufferPushOutcome::Buffered
     }
 
-    /// Drain all buffered frames for destination `dst`, evicting any
-    /// frames older than `BOOT_BUFFER_TTL_S`. Returns frames in arrival
-    /// order (FIFO). Drained entries are removed from the buffer.
-    ///
-    /// Called when a `BUS_SUBSCRIBE` registers `dst` as primary name or
-    /// alias.
+    /// Drain all buffered frames for destination `dst`, evicting any frames older than `BOOT_BUFFER_TTL_S`. Returns
+    /// frames in arrival order (FIFO). Drained entries are removed from the buffer.
     pub fn drain(&mut self, dst: &str, now: Instant) -> Vec<BufferedFrame> {
         let ttl = Duration::from_secs_f64(BOOT_BUFFER_TTL_S);
         let queue = match self.inner.remove(dst) {
@@ -164,12 +116,9 @@ impl BootBuffer {
         drained
     }
 
-    /// Lazy GC pass: evict TTL-expired entries across all destinations.
-    /// Designed to be called from within `fanout` so no extra timer
-    /// thread is needed. O(N) where N = total buffered frames; typical
-    /// N is in single digits during boot, zero in steady state.
-    ///
-    /// Returns the count of evicted frames.
+    /// Lazy GC pass: evict TTL-expired entries across all destinations. Designed to be called from within `fanout` so
+    /// no extra timer thread is needed. O(N) where N = total buffered frames; typical N is in single digits during
+    /// boot, zero in steady state.
     pub fn gc(&mut self, now: Instant) -> usize {
         let ttl = Duration::from_secs_f64(BOOT_BUFFER_TTL_S);
         let mut evicted_total: usize = 0;
@@ -210,14 +159,12 @@ impl BootBuffer {
 pub enum BootBufferPushOutcome {
     /// Frame buffered successfully, no overflow.
     Buffered,
-    /// Frame buffered, but oldest was evicted to make room. Overflow
-    /// WARN log SHOULD be emitted by the caller.
+    /// Frame buffered, but oldest was evicted to make room. Overflow WARN log SHOULD be emitted by the caller.
     BufferedOverflowLogged,
     /// Same as above but rate-limiter suppressed the log.
     BufferedOverflowSilent,
-    /// `msg_type` not in `BOOT_BUFFERED_TYPES` — frame NOT buffered.
-    /// Caller falls through to the existing fanout WARN+drop path
-    /// (SPEC §8.2 v1.4.0 D-SPEC-42 forbidden-regression handling, etc.).
+    /// `msg_type` not in `BOOT_BUFFERED_TYPES` — frame NOT buffered. Caller falls through to the existing fanout
+    /// WARN+drop path ( forbidden-regression handling, etc.).
     TypeNotBuffered,
 }
 

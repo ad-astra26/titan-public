@@ -1,4 +1,4 @@
-"""SPEC §24 + rFP §3.3 — Arweave-sourced timechain surgical repair tests."""
+"""Arweave-sourced timechain surgical repair tests."""
 
 from __future__ import annotations
 
@@ -239,8 +239,7 @@ def test_extract_fork_file_to_scratch_full_mode(tmp_path):
 
 
 def test_extract_fork_file_to_scratch_rejects_tail_mode(tmp_path):
-    """Tail-only payloads can't be directly extracted as the pre-tamper
-    file — they're a diff, not a full snapshot."""
+    """Tail-only payloads can't be directly extracted as the pre-tamper file — they're a diff, not a full snapshot."""
     out = tmp_path / "evt.tar.gz"
     pack_event_tarball(
         event_id="e2", event_type="incremental", component="timechain",
@@ -290,9 +289,9 @@ def _build_full_timechain_event(
     arweave_store: dict[str, bytes],
     tmp_path,
 ) -> dict:
-    """Build a manifest event whose timechain tarball physically contains
-    each fork_files entry as a full-mode payload, with block_ranges
-    populated on the manifest event."""
+    """Build a manifest event whose timechain tarball physically contains each fork_files entry as a full-mode
+    payload, with block_ranges populated on the manifest event.
+    """
     out = tmp_path / f"{event_id}_tc.tar.gz"
     specs = [
         FileDiffSpec(f"timechain/chain_{fname}.bin", _full_dict(data))
@@ -322,8 +321,7 @@ def _build_full_timechain_event(
 @pytest.mark.asyncio
 async def test_surgical_repair_from_arweave_happy_path(tmp_path,
                                                        monkeypatch):
-    """End-to-end: walk manifest → find event → fetch → extract → delegate
-    to stub ChainIntegrity → success."""
+    """End-to-end: walk manifest → find event → fetch → extract → delegate to stub ChainIntegrity → success."""
     # Patch FORK_NAMES to avoid pulling the full timechain module
     monkeypatch.setattr(
         "titan_hcl.logic.timechain.FORK_NAMES",
@@ -471,8 +469,7 @@ async def test_surgical_repair_tarball_tamper_halts(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_surgical_repair_delegate_failure_halts(tmp_path, monkeypatch):
-    """When chain_integrity.surgical_repair returns success=False, we
-    surface HALT_APPLY_FAILED with the detail."""
+    """When chain_integrity.surgical_repair returns success=False, we surface HALT_APPLY_FAILED with the detail."""
     monkeypatch.setattr(
         "titan_hcl.logic.timechain.FORK_NAMES",
         {1: "main"}, raising=False,
@@ -543,8 +540,9 @@ async def test_surgical_repair_delegate_raises_halts(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_surgical_repair_uses_provided_scratch_dir(tmp_path, monkeypatch):
-    """When scratch_dir is provided, the extracted file lands there and
-    the dir is NOT cleaned up after (caller manages lifecycle)."""
+    """When scratch_dir is provided, the extracted file lands there and the dir is NOT cleaned up after (caller
+    manages lifecycle).
+    """
     monkeypatch.setattr(
         "titan_hcl.logic.timechain.FORK_NAMES",
         {1: "main"}, raising=False,

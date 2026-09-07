@@ -1,22 +1,4 @@
-"""
-titan_hcl/logic/arc/forward_model.py — Action-Effect Prediction for ARC.
-
-Learns to predict what the grid will look like after taking an action.
-This is Titan's "imagination" for puzzle-solving — evaluate all actions
-before choosing, enabling 1-step lookahead planning.
-
-Architecture: (30D features + 7D action one-hot) → 64 → 32 → 30D predicted features
-Training: MSE on actual vs predicted next-step features from replay buffer.
-
-Integration:
-  - ArcSession records (state, action, next_state) transitions during play
-  - Forward model trains on replay buffer between steps (lightweight)
-  - Before action selection: predict next_features for ALL available actions
-  - Score each predicted state using action-scorer → pick best predicted outcome
-  - CGN grounding: high prediction accuracy = "understood" pattern
-
-See: titan-docs/rFP_arc_persona_capability_upgrade.md (Phase A1)
-"""
+"""titan_hcl/logic/arc/forward_model.py — Action-Effect Prediction for ARC."""
 import json
 import logging
 import os
@@ -30,14 +12,7 @@ logger = logging.getLogger(__name__)
 # network architecture's action-head dimension — a constant computed at
 # init from config, saved for debugging but rebuilt on load.
 class ForwardModel:
-    """Predicts next grid features from current features + action.
-
-    Enables lookahead planning: "if I do action X, what will happen?"
-    This is a primitive form of imagination — the first step toward
-    deliberate reasoning about puzzle strategies.
-
-    Uses simple numpy MLP (no torch dependency in ARC hot path).
-    """
+    """Predicts next grid features from current features + action."""
 
     def __init__(self, feature_dim: int = 30, num_actions: int = 7,
                  hidden_1: int = 64, hidden_2: int = 32,
@@ -80,15 +55,7 @@ class ForwardModel:
         return oh
 
     def predict(self, features: np.ndarray, action: int) -> np.ndarray:
-        """Predict next grid features given current features and action.
-
-        Args:
-            features: 30D current grid features (from GridPerception)
-            action: action index (0-6)
-
-        Returns:
-            30D predicted next features
-        """
+        """Predict next grid features given current features and action."""
         x = np.concatenate([features, self._action_one_hot(action)])
         h1 = self._relu(x @ self._W1 + self._b1)
         h2 = self._relu(h1 @ self._W2 + self._b2)
@@ -98,15 +65,7 @@ class ForwardModel:
 
     def predict_all_actions(self, features: np.ndarray,
                             available_actions: list[int]) -> dict[int, np.ndarray]:
-        """Predict next features for ALL available actions (1-step lookahead).
-
-        Args:
-            features: 30D current grid features
-            available_actions: list of available action indices
-
-        Returns:
-            Dict mapping action → predicted 30D features
-        """
+        """Predict next features for ALL available actions (1-step lookahead)."""
         predictions = {}
         for action in available_actions:
             predictions[action] = self.predict(features, action)
@@ -124,10 +83,7 @@ class ForwardModel:
             self._buffer = self._buffer[-self._max_buffer:]
 
     def train_step(self, batch_size: int = 32) -> float:
-        """Train on a random batch from replay buffer.
-
-        Returns MSE loss (0.0 if insufficient data).
-        """
+        """Train on a random batch from replay buffer."""
         if len(self._buffer) < batch_size:
             return 0.0
 
@@ -197,10 +153,7 @@ class ForwardModel:
 
     def prediction_accuracy(self, features: np.ndarray, action: int,
                             actual_next: np.ndarray) -> float:
-        """Measure how well the model predicted the actual outcome.
-
-        Returns cosine similarity between predicted and actual (0.0-1.0).
-        """
+        """Measure how well the model predicted the actual outcome."""
         predicted = self.predict(features, action)
         # Cosine similarity
         dot = np.dot(predicted, actual_next)

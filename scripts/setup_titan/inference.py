@@ -1,18 +1,4 @@
-"""Phase 4 — inference provider selection.
-
-Per locked decision #3 (RFP_Titan_setup_release.md 2026-05-22):
-    --default: auto-detect local Ollama at http://localhost:11434; if reachable,
-    use it (most sovereign — no key). Otherwise prompt for an OpenRouter API key.
-
-Stdlib-only:
-- urllib for the Ollama liveness/model probe (HTTP GET /api/tags, 2s timeout)
-- SECTION-AWARE line-based upsert into ~/.titan/secrets.toml. config_loader
-  deep-merges secrets into the config TREE, so each secret must live under the
-  SAME [section] the runtime reads (e.g. [inference] openrouter_api_key,
-  [channels] telegram_bot_token, [api] internal_key). A flat key never reaches
-  the sectioned config and the feature stays silently unconfigured.
-- secrets file lands at 0600 perms; parent dir 0700
-"""
+"""inference provider selection."""
 from __future__ import annotations
 
 import tomllib
@@ -40,11 +26,7 @@ INFERENCE_PROVIDERS = ("ollama_local",) + HOSTED_PROVIDERS
 
 
 def ollama_alive(host: str = OLLAMA_DEFAULT_HOST, timeout_s: float = 2.0) -> bool:
-    """True iff `host/api/tags` responds with HTTP 200 within timeout_s.
-
-    Uses urllib (stdlib) so this runs from the system Python interpreter that
-    invokes setup_titan — before the venv exists.
-    """
+    """True iff `host/api/tags` responds with HTTP 200 within timeout_s."""
     try:
         with urllib.request.urlopen(f"{host}/api/tags", timeout=timeout_s) as r:
             return r.status == 200
@@ -53,12 +35,7 @@ def ollama_alive(host: str = OLLAMA_DEFAULT_HOST, timeout_s: float = 2.0) -> boo
 
 
 def ollama_models(host: str = OLLAMA_DEFAULT_HOST, timeout_s: float = 2.0) -> list[str]:
-    """Model names a local Ollama has pulled (GET /api/tags → models[].name).
-
-    Empty list on any error. Used to wire a real, locally-available model into
-    config.toml so the ollama_cloud provider (pointed at localhost) doesn't ask
-    for a cloud-only model that isn't installed.
-    """
+    """Model names a local Ollama has pulled (GET /api/tags → models[].name)."""
     import json
     try:
         with urllib.request.urlopen(f"{host}/api/tags", timeout=timeout_s) as r:
@@ -77,16 +54,7 @@ def _toml_quote(value: str) -> str:
 
 
 def upsert_secret(section: str, key: str, value: str, path: Path = SECRETS_PATH) -> None:
-    """Idempotent set of `key = "value"` UNDER `[section]` in a TOML file.
-
-    Section-aware, stdlib-only (runs on system Python, before the venv). Matches
-    the sectioned schema config_loader deep-merges into the config tree:
-      - key present under [section]  → value replaced in place
-      - [section] exists, key absent → key appended at the end of that block
-      - [section] absent             → `[section]` + key appended at file end
-    Creates the parent dir (0700) + file (0600). String values only (every
-    secret is a string); the value is TOML-quoted.
-    """
+    """Idempotent set of `key = "value"` UNDER `[section]` in a TOML file."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not path.exists():
         path.touch(mode=0o600)
@@ -127,10 +95,7 @@ def upsert_secret(section: str, key: str, value: str, path: Path = SECRETS_PATH)
 
 
 def read_secret(section: str, key: str, path: Path = SECRETS_PATH) -> str | None:
-    """Return the value of `[section].key` in the secrets file, or None.
-
-    Used for idempotency checks (don't regenerate an internal_key that exists).
-    """
+    """Return the value of `[section].key` in the secrets file, or None."""
     if not path.exists():
         return None
     try:
@@ -159,10 +124,7 @@ def is_ollama_cloud_key(s: str) -> bool:
 
 
 def prompt_openrouter_key(prompt_fn=input) -> str:
-    """Prompt for an OpenRouter key; loop until it has the right shape.
-
-    `prompt_fn` is injected for unit testing (the default is built-in `input`).
-    """
+    """Prompt for an OpenRouter key; loop until it has the right shape."""
     while True:
         try:
             ans = prompt_fn(f"  OpenRouter API key (starts with '{OPENROUTER_KEY_PREFIX}'): ").strip()
@@ -174,11 +136,7 @@ def prompt_openrouter_key(prompt_fn=input) -> str:
 
 
 def prompt_ollama_cloud_key(prompt_fn=input) -> str:
-    """Prompt for an Ollama Cloud API key (https://ollama.com → API keys).
-
-    Ollama Cloud keys are opaque tokens (no fixed prefix); accept any long,
-    space-free string. `prompt_fn` injected for tests.
-    """
+    """Prompt for an Ollama Cloud API key (https://ollama.com → API keys)."""
     while True:
         try:
             ans = prompt_fn("  Ollama Cloud API key (from https://ollama.com → API keys): ").strip()
@@ -189,7 +147,6 @@ def prompt_ollama_cloud_key(prompt_fn=input) -> str:
         print("    that doesn't look like an Ollama Cloud key (expected a long token, no spaces)")
 
 
-# ── Phase 4 body ───────────────────────────────────────────────────────────
 
 
 def _config_path(install_root: Path) -> Path:
@@ -197,12 +154,7 @@ def _config_path(install_root: Path) -> Path:
 
 
 def _set_inference_config(install_root: Path, **kv: str) -> list[str]:
-    """Set [inference] keys in config.toml (provider/base_url/model — NOT secret).
-
-    config.toml is seeded by the config-seed phase before this one runs, so the
-    [inference] keys already exist (from config.toml.example). Returns the list
-    of dotted keys that could not be set (missing in this config version).
-    """
+    """Set [inference] keys in config.toml (provider/base_url/model — NOT secret)."""
     from . import config_model as cm
     cfg = _config_path(install_root)
     misses: list[str] = []
@@ -239,8 +191,9 @@ def _wire_local_ollama(install_root: Path) -> list[Result]:
 
 def _wire_cloud_key(install_root: Path, provider: str, key: str,
                     secrets_path: Path) -> list[Result]:
-    """Persist a hosted-provider key (secrets.toml [inference]) + set the provider
-    (config.toml [inference]). `provider` ∈ {'ollama_cloud','openrouter'}."""
+    """Persist a hosted-provider key (secrets.toml [inference]) + set the provider (config.toml [inference]).
+    `provider` ∈ {'ollama_cloud','openrouter'}.
+    """
     secret_key = "ollama_cloud_api_key" if provider == "ollama_cloud" else "openrouter_api_key"
     label = "Ollama Cloud" if provider == "ollama_cloud" else "OpenRouter"
     upsert_secret("inference", secret_key, key, path=secrets_path)
@@ -255,16 +208,7 @@ def _wire_cloud_key(install_root: Path, provider: str, key: str,
 
 def _resolve_inference_source(provider: str | None,
                               key: str | None) -> tuple[str | None, str | None, str]:
-    """Resolve an explicitly-supplied (headless) inference provider + key.
-
-    Priority: the ``--inference-provider``/``--inference-key`` flags, then the
-    ``$TITAN_INFERENCE_PROVIDER``/``$TITAN_INFERENCE_KEY`` env. Returns
-    ``(provider, key, error)``:
-      - ``(provider, key, "")``  — a provider was supplied (key may be None for
-        ``ollama_local``); caller wires it non-interactively.
-      - ``(None, None, msg)``    — supplied but invalid; ``msg`` is the reason.
-      - ``(None, None, "")``     — nothing supplied (fall through to the prompt).
-    """
+    """Resolve an explicitly-supplied (headless) inference provider + key."""
     import os
     prov = (provider or os.environ.get(ENV_INFERENCE_PROVIDER) or "").strip().lower()
     k = key if key is not None else os.environ.get(ENV_INFERENCE_KEY)
@@ -281,8 +225,9 @@ def _resolve_inference_source(provider: str | None,
 
 def _wire_inference_noninteractive(install_root: Path, provider: str,
                                    key: str | None, secrets_path: Path) -> list[Result]:
-    """Wire a headlessly-supplied provider (no prompt). ``ollama_local`` needs no
-    key; the hosted providers persist ``key`` to secrets.toml [inference]."""
+    """Wire a headlessly-supplied provider (no prompt). ``ollama_local`` needs no key; the hosted providers persist
+    ``key`` to secrets.toml [inference].
+    """
     if provider == "ollama_local":
         res = _wire_local_ollama(install_root)
         if not ollama_alive():
@@ -298,20 +243,8 @@ def run_inference_phase(*, default: bool, install_root: Path,
                         prompter: Prompter | None = None,
                         provider: str | None = None,
                         key: str | None = None) -> list[Result]:
-    """Phase 4 — pick provider; secret keys → secrets.toml [inference], the
-    (non-secret) provider/base_url/model selection → config.toml [inference].
-
-    Order: (1) if a local Ollama is reachable, offer it (no key — most sovereign);
-    (2) otherwise choose a HOSTED provider — Ollama Cloud (the fleet default) or
-    OpenRouter. Both require the user's own API key (even OpenRouter's free tier
-    needs one), so we collect it now — a Titan must be able to chat the moment it
-    boots. `--default` auto-accepts a reachable local Ollama; the hosted choice is
-    always interactive because a key is unavoidable.
-
-    All input goes through ``prompter`` (CLI stdin by default; the TUI seeds a
-    ScriptedPrompter). Prompt keys: ``use_local_ollama`` (confirm),
-    ``inference_provider_choice`` (choice 1/2), ``openrouter_key`` /
-    ``ollama_cloud_key`` (until).
+    """pick provider; secret keys → secrets.toml [inference], the (non-secret) provider/base_url/model selection →
+    config.toml [inference].
     """
     prompter = prompter or StdinPrompter()
 

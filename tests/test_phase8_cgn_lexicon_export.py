@@ -1,17 +1,4 @@
-"""Phase 8.Y — CGN lexicon snapshot exporter + agno loader (D-SPEC-PHASE8 fold-in).
-
-Closes the P7 follow-up gap: agno's _ground_for_goal_hook reads
-plugin.cgn_lexicon but no loader populated it → concept_ids stuck at [].
-
-Covers:
-- tokenize: minimum length, case-folding, punctuation strip
-- build_lexicon_from_db: empty DB safe, basic mapping, confidence ordering
-- write_snapshot: atomic tmp+rename, payload schema
-- load_lexicon_snapshot: round-trip, missing file safe, corrupt JSON safe
-- export_lexicon: end-to-end
-- _ground_for_goal_hook now returns non-empty when plugin.cgn_lexicon populated
-- agno _load_cgn_lexicon populates plugin.cgn_lexicon from snapshot
-"""
+"""CGN lexicon snapshot exporter + agno loader (D--PHASE8 fold-in)."""
 from __future__ import annotations
 
 import json
@@ -194,8 +181,7 @@ def test_export_lexicon_end_to_end(tmp_path):
 
 
 def test_ground_for_goal_hook_returns_real_concept_ids():
-    """The P7 hook now returns real concept_ids when plugin.cgn_lexicon
-    is populated (was [] pre-P8.Y)."""
+    """The P7 hook now returns real concept_ids when plugin.cgn_lexicon is populated (was pre)."""
     from titan_hcl.modules.agno_worker import _ground_for_goal_hook
     plugin = SimpleNamespace(cgn_lexicon={
         "cosmetic": "Cosmetic Website",

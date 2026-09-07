@@ -1,8 +1,7 @@
-"""A1 (RFP_cgn_loop_closure §7.D-A1) — hypothesize_from_impasse must carry the
-plateau concept into action_context (topic + concept) and a concept-specific
-rule_name, so the verified rule is a genuine concept-grounding rule (applicable
-via suggest(), shareable via get_cross_insights). stuck/declining impasses are
-consumer-wide (no concept) and must stay byte-identical to the legacy form.
+"""A1 — hypothesize_from_impasse must carry the plateau concept into action_context (topic + concept) and a
+concept-specific rule_name, so the verified rule is a genuine concept-grounding rule (applicable via
+suggest(), shareable via get_cross_insights). stuck/declining impasses are consumer-wide (no concept) and must
+stay byte-identical to the legacy form.
 """
 from titan_hcl.logic.cgn_types import GeneralizedHAOVTracker
 

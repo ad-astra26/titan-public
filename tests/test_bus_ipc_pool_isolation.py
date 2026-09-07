@@ -1,20 +1,4 @@
-"""
-2026-04-29 — Bus IPC pool isolation regression tests.
-
-After T1 thread-pool saturation hit 250% (64 busy + 192 queued) under
-Observatory poll bursts, bus.request reply waits got queued behind heavy
-work and timed out, cascading into BUG-DIVINEBUS-SPIRIT-PROXY-TIMEOUTS +
-BUG-DASHBOARD-BUS-ATTR-ERRORS + Observatory data-loading issues.
-
-Fix: dedicated bus_ipc_pool (8 workers) for `bus.request_async()` reply
-waits. These tests lock the architectural invariant: bus IPC must NOT
-share the default asyncio pool with Observatory snapshot work.
-
-Three layers of enforcement:
-  1. Existence — get_bus_ipc_pool() returns a dedicated ThreadPoolExecutor
-  2. Routing — DivineBus.request_async() runs the reply wait on bus-ipc
-  3. Pattern hygiene — async proxies use request_async, never to_thread(request)
-"""
+""""""
 from __future__ import annotations
 
 import asyncio
@@ -55,8 +39,9 @@ class TestBusIpcPoolExists(unittest.TestCase):
                              "isolation purpose (default pool is 64)")
 
     def test_pool_threads_named_distinctly(self):
-        """Threads must have a recognizable name prefix so /v4/thread-pool
-        and py-spy can distinguish bus-ipc workers from default workers."""
+        """Threads must have a recognizable name prefix so /v4/thread-pool and py-spy can distinguish bus-ipc workers
+        from default workers.
+        """
         from titan_hcl.bus import get_bus_ipc_pool
         pool = get_bus_ipc_pool()
         # Submit a no-op so a thread spawns
@@ -78,10 +63,9 @@ class TestBusRequestAsyncRoutesThroughPool(unittest.TestCase):
         self.assertTrue(asyncio.iscoroutinefunction(DivineBus.request_async))
 
     def test_request_async_calls_get_bus_ipc_pool(self):
-        """Source-inspection: request_async body references
-        get_bus_ipc_pool. The runtime check (that the wait actually
-        happens on a bus-ipc thread) is in
-        test_request_async_runs_on_bus_ipc_thread below."""
+        """Source-inspection: request_async body references get_bus_ipc_pool. The runtime check (that the wait actually
+        happens on a bus-ipc thread) is in test_request_async_runs_on_bus_ipc_thread below.
+        """
         from titan_hcl.bus import DivineBus
         src = inspect.getsource(DivineBus.request_async)
         self.assertIn("get_bus_ipc_pool", src,
@@ -93,9 +77,9 @@ class TestBusRequestAsyncRoutesThroughPool(unittest.TestCase):
                             "isolation)")
 
     def test_request_async_runs_on_bus_ipc_thread(self):
-        """Runtime: when await request_async, the inner sync request()
-        executes on a thread named bus-ipc-N. Without a real bus this
-        test stubs request() to capture its execution thread name."""
+        """Runtime: when await request_async, the inner sync request() executes on a thread named bus-ipc-N. Without a
+        real bus this test stubs request() to capture its execution thread name.
+        """
         from titan_hcl import bus as bus_mod
         from titan_hcl.bus import DivineBus
 
@@ -148,17 +132,9 @@ class TestProxyHygiene(unittest.TestCase):
             src, r"asyncio\.to_thread\(\s*self\._bus\.request\b",
             "assessment_proxy still uses to_thread(self._bus.request)")
 
-    # test_rl_proxy_uses_request_async DELETED 2026-09-06: `proxies/rl_proxy.py`
-    # was removed with the offline-RL/torch subsystem (f8e5ba5d1, "P1: retire
-    # gatekeeper + offline-RL/torch subsystem"). The test read the file by path
-    # and died with FileNotFoundError. Every proxy that still EXISTS is covered
-    # by test_no_proxy_uses_to_thread_for_bus_request below, which globs the
-    # directory instead of naming files — so nothing is lost, and a future proxy
-    # is covered without anyone remembering to add a per-file test.
 
     def test_no_proxy_uses_to_thread_for_bus_request(self):
-        """Project-wide invariant: no proxy may use
-        asyncio.to_thread(...bus.request...). Scanner enforces."""
+        """Project-wide invariant: no proxy may use asyncio.to_thread(...bus.request...). Scanner enforces."""
         violations = []
         proxies_dir = REPO_ROOT / "titan_hcl" / "proxies"
         for f in proxies_dir.glob("*.py"):

@@ -1,50 +1,4 @@
 //! firing_payload — Per-block firing-slot writer for `<block>_firing.bin`.
-//!
-//! Per `rFP_phase_c_130d_rust_l1_port.md` §4.7 + Phase 2.5.A.2 schema:
-//! each Rust trinity daemon writes its block's `<block>_firing.bin` slot
-//! after every successful canonical slot write. The slot carries the
-//! diagnostic firing payload that `arch_map dim-live` reads to classify
-//! each dim as ALIVE / ALIVE_AT_DEFAULT / PARTIAL / SILENT (vs the
-//! pre-port GHOST artifact that occurred when dim-live's classifier
-//! couldn't see a Phase C producer firing because only Python's
-//! `DimFiringTracker.record_block` wrote the slot).
-//!
-//! # Schema parity with Python writer
-//!
-//! 1:1 byte-compatible with [`titan_hcl/api/dim_registry.py:444`]
-//! `_block_payload_locked` msgpack encoding:
-//!
-//! ```text
-//! {
-//!   "block": "inner_body" | "inner_mind" | "inner_spirit"
-//!          | "outer_body" | "outer_mind" | "outer_spirit",
-//!   "block_calls_total": u64,
-//!   "block_last_call_ts": f64 | nil,
-//!   "inputs_state": {input_name: "real" | "default" | "absent"},
-//!   "dims": [{"v": f64 | nil, "ts": f64 | nil}, ...],   # length = block size
-//!   "ts": f64,
-//! }
-//! ```
-//!
-//! Rust producers always emit f64 values (never nil) for `dims[i].v` and
-//! `block_last_call_ts` because the Rust tick path always computes the
-//! full block tensor — the nil branches only arose in the Python tracker
-//! when a producer hadn't yet fired (cold-start). Per-dim `ts` is the
-//! same wall-clock as the block `ts` (Rust writes the whole block at once).
-//!
-//! # Single-writer per G21
-//!
-//! Each `<block>_firing.bin` slot has exactly one writer post-port:
-//! the Rust trinity daemon that owns the block's canonical output slot.
-//! Python `DimFiringTracker._publish_block_shm` becomes no-op under
-//! `microkernel.l0_rust_enabled=true` (handled in companion Python edit).
-//!
-//! # Failure semantics
-//!
-//! `record_tick` failures are non-fatal — counters increment, throttled
-//! WARN logs fire, but the daemon's tick path is not blocked. Mirrors the
-//! Python tracker's defensive policy: firing-slot writes are diagnostic,
-//! never load-bearing for cognition.
 
 use std::path::{Path, PathBuf};
 
@@ -56,39 +10,29 @@ use tracing::warn;
 const WARN_THROTTLE_EVERY: u64 = 100;
 
 /// Per-block firing-slot writer. One instance per Rust trinity daemon.
-///
-/// Open the slot via [`FiringSlotWriter::open`] at boot (after the
-/// canonical block slot is open + the kernel has created the firing slot
-/// file). Call [`FiringSlotWriter::record_tick`] after every successful
-/// canonical slot write.
 pub struct FiringSlotWriter {
-    /// Block name used in the payload `block` field. Static lifetime
-    /// because each daemon knows its block at compile time.
+    /// Block name used in the payload `block` field. Static lifetime because each daemon knows its block at compile
+    /// time.
     block_name: &'static str,
 
-    /// Slot path — kept for retry-open / create if the slot file isn't
-    /// yet on disk at daemon boot.
+    /// Slot path — kept for retry-open / create if the slot file isn't yet on disk at daemon boot.
     slot_path: PathBuf,
 
-    /// Schema version for the firing slot (per-block constant from
-    /// `titan_core::constants::*_FIRING_SCHEMA_VERSION`). Used when the
-    /// slot file is missing and the daemon needs to create it.
+    /// Schema version for the firing slot (per-block constant from `titan_core::constants::*_FIRING_SCHEMA_VERSION`).
+    /// Used when the slot file is missing and the daemon needs to create it.
     schema_version: u32,
 
-    /// Max payload bytes for the firing slot (per-block constant from
-    /// `titan_core::constants::*_FIRING_MAX_BYTES`). Slot capacity for
-    /// `Slot::create` when slot file is missing.
+    /// Max payload bytes for the firing slot (per-block constant from `titan_core::constants::*_FIRING_MAX_BYTES`).
+    /// Slot capacity for `Slot::create` when slot file is missing.
     max_bytes: u32,
 
     /// Open slot handle. `None` when retry-open / create is still pending.
     slot: Option<Slot>,
 
-    /// Tick count since daemon boot — monotonic. Mirrors Python
-    /// `BlockFiringRecord.calls_total`.
+    /// Tick count since daemon boot — monotonic. Mirrors Python `BlockFiringRecord.calls_total`.
     block_calls_total: u64,
 
-    /// Wall-clock of the most recent successful `record_tick` call.
-    /// Initialized to 0.0; first call sets it.
+    /// Wall-clock of the most recent successful `record_tick` call. Initialized to 0.0; first call sets it.
     last_call_ts: f64,
 
     /// Diagnostic — number of `record_tick` failures since boot.
@@ -96,23 +40,8 @@ pub struct FiringSlotWriter {
 }
 
 impl FiringSlotWriter {
-    /// Construct a writer for the given block. Does NOT open / create
-    /// the slot yet — first `record_tick` call lazy-initializes it.
-    ///
-    /// `block_name` MUST be one of:
-    ///   - `"inner_body"` / `"inner_mind"` / `"inner_spirit"`
-    ///   - `"outer_body"` / `"outer_mind"` / `"outer_spirit"`
-    ///
-    /// `shm_dir` is the resolved per-Titan SHM root (e.g.
-    /// `/dev/shm/titan_T3`); the slot file lives at
-    /// `shm_dir/<block>_firing.bin`.
-    ///
-    /// `schema_version` + `max_bytes` are the per-block constants from
-    /// `titan_core::constants::*_FIRING_SCHEMA_VERSION` /
-    /// `*_FIRING_MAX_BYTES`. Used when the slot file is missing and
-    /// this writer must create it (Phase C: Rust trinity daemons own
-    /// the firing-slot lifecycle under `l0_rust_enabled=true`; Python
-    /// tracker no-ops the SHM publish per single-writer G21).
+    /// Construct a writer for the given block. Does NOT open / create the slot yet — first `record_tick` call lazy-
+    /// initializes it.
     pub fn new(
         block_name: &'static str,
         shm_dir: &Path,
@@ -132,15 +61,8 @@ impl FiringSlotWriter {
         }
     }
 
-    /// Try to open the slot. If the file doesn't exist, create it with
-    /// the per-block schema/capacity. Idempotent. Failure is non-fatal;
-    /// caller continues, next `record_tick` retries.
-    ///
-    /// Slot lifecycle ownership follows G21 single-writer per slot:
-    /// Phase C T3 = Rust daemon owns; Phase A+B T1/T2 = Python
-    /// `DimFiringTracker._publish_block_shm` owns. The Python tracker's
-    /// `_l0_rust_enabled()` gate ensures only one process tries to
-    /// create/write per slot.
+    /// Try to open the slot. If the file doesn't exist, create it with the per-block schema/capacity. Idempotent.
+    /// Failure is non-fatal; caller continues, next `record_tick` retries.
     fn ensure_slot(&mut self) {
         if self.slot.is_some() {
             return;
@@ -157,20 +79,8 @@ impl FiringSlotWriter {
         // created it. Next tick will retry the open path.
     }
 
-    /// Record one tick. Encodes the firing payload + writes via SeqLock.
-    /// Non-fatal on failure: increments `write_failures`, throttled WARN.
-    ///
-    /// `dims` is the canonical block tensor written this tick (length
-    /// must equal the block's dim count: 5 / 15 / 45).
-    ///
-    /// `inputs_state` is the per-input classification — `(name,
-    /// "real" | "default" | "absent")`. Matches the Python
-    /// `_classify_input` heuristic. Pass `&[]` if the daemon doesn't
-    /// yet derive input classifications (PARTIAL vs ALIVE_AT_DEFAULT
-    /// distinction lost, but ALIVE/SILENT classification preserved).
-    ///
-    /// `ts` is the wall-clock at tick boundary (seconds since UNIX
-    /// epoch, f64). Pass `now_secs()` from the caller's clock.
+    /// Record one tick. Encodes the firing payload + writes via SeqLock. Non-fatal on failure: increments
+    /// `write_failures`, throttled WARN.
     pub fn record_tick(&mut self, dims: &[f32], inputs_state: &[(&str, &str)], ts: f64) {
         self.block_calls_total = self.block_calls_total.saturating_add(1);
         self.last_call_ts = ts;
@@ -214,11 +124,8 @@ impl FiringSlotWriter {
     }
 }
 
-/// Encode the firing payload as msgpack — 1:1 byte-compatible with the
-/// Python `_block_payload_locked` writer in
+/// Encode the firing payload as msgpack — 1:1 byte-compatible with the Python `_block_payload_locked` writer in
 /// `titan_hcl/api/dim_registry.py:444`.
-///
-/// Public for parity-test reuse.
 pub fn encode_firing_payload(
     block: &str,
     block_calls_total: u64,
@@ -271,8 +178,8 @@ pub fn encode_firing_payload(
     out
 }
 
-/// Wall-clock seconds since UNIX epoch as f64 (helper for daemons that
-/// don't already compute this for their canonical slot write).
+/// Wall-clock seconds since UNIX epoch as f64 (helper for daemons that don't already compute this for their
+/// canonical slot write).
 pub fn now_secs() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

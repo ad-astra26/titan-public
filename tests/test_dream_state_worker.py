@@ -1,24 +1,4 @@
-"""
-Tests for §4.I dream_state_worker (D-SPEC-56, SPEC v1.8.2).
-
-Coverage:
-  • DreamStatePublisher: cold-boot defaults, transition detection (awake↔dreaming),
-    sticky state across publishes, recovery_pct/just_woke flip semantics,
-    encode/oversize defenses, msgpack round-trip
-  • DreamStateReader: SHM round-trip, cold-boot returns defaults,
-    100ms cache absorbs hot-path reads, is_dreaming() shortcut,
-    is_stale() freshness probe
-  • Bus event constants: DREAM_WAKE_FORWARD, DREAM_INBOX_ENQUEUE,
-    DREAM_INBOX_REPLAY defined
-  • Constants TOML wiring: DREAM_STATE_SCHEMA_VERSION, DREAM_INBOX_MAX_ENTRIES,
-    DREAM_INBOX_MAX_MESSAGE_CHARS, DREAM_STATE_REPUBLISH_CADENCE_S
-  • DreamingEngine.request_wake (cognitive_worker subscriber side): flag set,
-    reason captured, idempotent, self-clears after check_transition END_DREAMING
-  • dream_state_specs: RegistrySpec wiring (slot name, schema, max bytes)
-  • Worker module entry-point: imports, helpers present
-
-Per CLAUDE.md: pytest -p no:anchorpy, separate process per file.
-"""
+"""Tests for dream_state_worker."""
 from __future__ import annotations
 
 import shutil
@@ -87,7 +67,7 @@ def test_constants_wired_per_dspec56():
     assert DREAM_STATE_MAX_BYTES == 512
     assert DREAM_INBOX_MAX_ENTRIES == 50  # matches plugin.py:2270 legacy threshold
     assert DREAM_INBOX_MAX_MESSAGE_CHARS == 500  # matches plugin.py:2280
-    assert DREAM_STATE_REPUBLISH_CADENCE_S == 1.0  # Q6 greenlight
+    assert DREAM_STATE_REPUBLISH_CADENCE_S == 1.0
 
 
 # ── Bus event constants ────────────────────────────────────────────
@@ -161,10 +141,9 @@ def test_publisher_no_transition_when_state_unchanged(titan_id):
 
 
 def test_publisher_dream_start_state_string_always_transitions(titan_id):
-    """Even when is_dreaming was already True, a fresh state='dream_start'
-    payload counts as a transition edge per the inline comment in
-    update_from_dreaming_state. Defensive — the canonical producer should
-    only ever emit dream_start once, but worker shouldn't miss an edge.
+    """Even when is_dreaming was already True, a fresh state='dream_start' payload counts as a transition edge per
+    the inline comment in update_from_dreaming_state. Defensive — the canonical producer should only ever emit
+    dream_start once, but worker shouldn't miss an edge.
     """
     pub = DreamStatePublisher(titan_id)
     pub.update_from_dreaming_state(
@@ -254,7 +233,7 @@ def test_reader_is_stale_false_on_cold_boot(titan_id):
     assert reader.is_stale() is False
 
 
-# ── DreamingEngine.request_wake (D-SPEC-56 / cognitive_worker subscriber side) ──
+# ── DreamingEngine.request_wake (cognitive_worker subscriber side) ──
 
 
 def test_dreaming_engine_request_wake_sets_flag():
@@ -291,12 +270,13 @@ def test_dreaming_engine_request_wake_default_empty_reason():
     assert de._wake_request_reason == ""
 
 
-# ── DreamingEngine.request_dream + FORCE_DREAM_REQUEST wiring (post-§4.I D8-3 cleanup) ──
+# ── DreamingEngine.request_dream + FORCE_DREAM_REQUEST wiring (post- -3 cleanup) ──
 
 
 def test_dreaming_engine_request_dream_sets_flag():
-    """Symmetric to request_wake — sets `_dream_requested` + captures reason.
-    Closes the orphan FORCE_DREAM_REQUEST handler from chunk I8 cleanup."""
+    """Symmetric to request_wake — sets `_dream_requested` + captures reason. Closes the orphan FORCE_DREAM_REQUEST
+    handler from chunk I8 cleanup.
+    """
     from titan_hcl.logic.dreaming import DreamingEngine
     de = DreamingEngine.__new__(DreamingEngine)
     de._dream_requested = False
@@ -328,17 +308,17 @@ def test_dreaming_engine_request_dream_default_empty_reason():
 
 
 def test_bus_force_dream_request_constant_defined():
-    """FORCE_DREAM_REQUEST is now a proper bus constant (was a bare string in
-    command_sender.py before post-§4.I D8-3 cleanup)."""
+    """FORCE_DREAM_REQUEST is now a proper bus constant (was a bare string in command_sender.py before post- -3
+    cleanup).
+    """
     from titan_hcl import bus
     assert bus.FORCE_DREAM_REQUEST == "FORCE_DREAM_REQUEST"
 
 
 def test_command_sender_force_dream_dst_is_cognitive_worker():
-    """Post-§4.I D8-3 cleanup: force_dream() dst flipped 'spirit' →
-    'cognitive_worker' (uses the registered ModuleSpec name; broker routes
-    by exact name match — `cognitive` alone would not route since the worker
-    is named `cognitive_worker` in plugin.py:859).
+    """Post- -3 cleanup: force_dream() dst flipped 'spirit' → 'cognitive_worker' (uses the registered ModuleSpec
+    name; broker routes by exact name match — `cognitive` alone would not route since the worker is named
+    `cognitive_worker` in plugin.py:859).
     """
     from titan_hcl.api.command_sender import CommandSender
 
@@ -413,8 +393,8 @@ def test_validate_enqueue_payload_preserves_maker_priority():
 
 
 def test_module_spec_registered_in_plugin():
-    """Verify the dream_state ModuleSpec is registered in plugin._register_modules
-    (text-presence check, since instantiating TitanHCL requires full boot).
+    """Verify the dream_state ModuleSpec is registered in plugin._register_modules (text-presence check, since
+    instantiating TitanHCL requires full boot).
     """
     plugin_path = Path(__file__).resolve().parents[1] / "titan_hcl" / "core" / "plugin.py"
     source = plugin_path.read_text()
@@ -427,8 +407,9 @@ def test_module_spec_registered_in_plugin():
 
 
 def test_msgpack_payload_fits_in_max_bytes():
-    """A maximal realistic payload (all fields populated incl. circadian +
-    distillation telemetry) encodes well under DREAM_STATE_MAX_BYTES=512."""
+    """A maximal realistic payload (all fields populated incl. circadian + distillation telemetry) encodes well under
+    DREAM_STATE_MAX_BYTES=512.
+    """
     payload = {
         "is_dreaming": True,
         "state": "dream_start",
@@ -444,7 +425,7 @@ def test_msgpack_payload_fits_in_max_bytes():
         "fatigue": 0.9999,
         "developmental_age": 9999999,
         "epochs_since_dream": 99999,
-        # Additive distillation telemetry (rFP_experience_distillation_phase_c)
+        # Additive distillation telemetry
         "distill_attempts": 9999999,
         "distill_passed": 9999999,
         "distilled_count": 999999,
@@ -463,8 +444,9 @@ def test_msgpack_payload_fits_in_max_bytes():
 
 
 def test_default_payload_keys_match_schema():
-    """The cold-boot/decode-fail fallback returned by DreamStateReader must
-    have every schema key so callers can `.get()` without surprises."""
+    """The cold-boot/decode-fail fallback returned by DreamStateReader must have every schema key so callers can
+    `.get()` without surprises.
+    """
     expected_keys = {
         "is_dreaming", "state", "recovery_pct", "remaining_epochs",
         "wake_transition", "just_woke", "wake_ts", "dream_started_ts",
@@ -474,12 +456,13 @@ def test_default_payload_keys_match_schema():
 
 
 def test_default_payload_is_dreaming_safe():
-    """Cold-boot default MUST be is_dreaming=False — readers that fall back
-    to defaults must NOT think Titan is dreaming."""
+    """Cold-boot default MUST be is_dreaming=False — readers that fall back to defaults must NOT think Titan is
+    dreaming.
+    """
     assert _DEFAULT_PAYLOAD["is_dreaming"] is False
     assert _DEFAULT_PAYLOAD["state"] == "awake"
 
 
 def test_staleness_threshold_matches_q6_greenlight():
-    """Q6 greenlight: stale when (now - last_transition_ts) > republish × 5."""
+    """"""
     assert _STALENESS_THRESHOLD_S == DREAM_STATE_REPUBLISH_CADENCE_S * 5

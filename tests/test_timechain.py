@@ -1,18 +1,4 @@
-"""
-Tests for TimeChain — Proof of Thought Tripartite Memory Architecture.
-
-Tests cover:
-  - Block creation + hash verification
-  - Chain append + integrity verification
-  - Fork creation + sidechain management
-  - PoT validation (pass/reject cases)
-  - Cross-reference validation
-  - Serialization roundtrip
-  - Merkle checkpointing
-  - Dream compaction
-  - Query interface
-  - Index rebuild
-"""
+"""Tests for TimeChain — Proof of Thought Tripartite Memory Architecture."""
 
 import os
 import shutil
@@ -736,12 +722,6 @@ class TestStats:
     """Test chain status and fork statistics."""
 
     def test_get_chain_status(self, chain):
-        # `total_forks` reflects the count of entries in FORK_NAMES at
-        # `titan_hcl/logic/timechain.py:60`. The set grew over time
-        # (MAIN+DECLARATIVE+PROCEDURAL+EPISODIC+META=5 originally; then
-        # CONVERSATION added; then SYSTEM=100 added — total 7 as of v1.8.2).
-        # Assert against the live FORK_NAMES dict so future additions don't
-        # break this regression check (test refactored 2026-05-15 during §4.I).
         from titan_hcl.logic.timechain import FORK_NAMES
         status = chain.get_chain_status()
         assert status["titan_id"] == "T_TEST"

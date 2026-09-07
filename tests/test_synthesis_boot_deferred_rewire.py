@@ -1,17 +1,4 @@
-"""Fault-injection tests for synthesis boot-wiring self-healing.
-
-Proves the DeferredWiringRegistry contract that closes the T2 regression
-(2026-07-06): a sub-store whose boot wiring times out under a contended boot
-(a `submit_sync` DDL on a saturated SynthesisWriter → `TimeoutError`) is
-retried by the export daemon until the writer drains and it wires — the
-subsystem comes ONLINE mid-session with NO restart. Verifies:
-  1. a transient TimeoutError leaves the wiring pending, then wires on a later
-     deferred pass, and runs its finalize hook exactly once;
-  2. the attempt cap is bounded (a permanently-timing-out wiring gives up);
-  3. the kill-switch (deferred_rewire_enabled=false) suppresses all retry;
-  4. a genuine (non-timeout) wiring failure is permanent — dropped, no retry,
-     no finalize.
-"""
+"""Fault-injection tests for synthesis boot-wiring self-healing."""
 import logging
 
 import pytest
@@ -131,8 +118,9 @@ def test_permanent_failure_is_dropped_no_retry_no_finalize():
 
 
 def test_deferred_success_runs_finalize_even_if_boot_finalize_absent():
-    """If wiring only succeeds on a deferred pass, the deferred path runs the
-    finalize hook (the boot inline finalize saw a None product and no-op'd)."""
+    """If wiring only succeeds on a deferred pass, the deferred path runs the finalize hook (the boot inline finalize
+    saw a None product and no-op'd).
+    """
     calls = {"wire": 0, "finalize": 0}
 
     def wire_timeout_then_ok():

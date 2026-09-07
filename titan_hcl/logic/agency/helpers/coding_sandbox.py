@@ -1,18 +1,4 @@
-"""
-coding_sandbox helper — AST-validated Python code execution in isolation.
-
-Titan's most powerful helper: writes and executes Python code in a
-restricted subprocess with strict resource limits.
-
-Security model:
-  - AST pre-validation: blocked imports rejected before execution
-  - Subprocess isolation: separate process with timeout + memory limit
-  - Import whitelist/blocklist: only safe stdlib + scientific packages
-  - No network access from sandbox
-  - Output capped at 10KB
-
-Enriches: Mind Vision[0] (new knowledge), Spirit WHAT[2] (action confidence)
-"""
+"""coding_sandbox helper — AST-validated Python code execution in isolation."""
 import ast
 import asyncio
 import logging
@@ -45,12 +31,7 @@ SANDBOX_CONFIG = {
 
 
 def validate_code(source: str) -> tuple[bool, str]:
-    """
-    Parse source as AST and reject forbidden imports/calls.
-
-    Returns:
-        (valid: bool, message: str)
-    """
+    """Parse source as AST and reject forbidden imports/calls."""
     try:
         tree = ast.parse(source)
     except SyntaxError as e:
@@ -73,17 +54,7 @@ def validate_code(source: str) -> tuple[bool, str]:
 
 
 class CodingSandboxHelper:
-    """
-    Executes Python code in an isolated subprocess with strict limits.
-
-    Flow:
-      1. Receive code from Agency Module (written by LLM)
-      2. AST validation (< 1ms)
-      3. Write to temp file
-      4. Execute via subprocess with timeout + memory limits
-      5. Capture stdout + stderr
-      6. Return result, clean up temp file
-    """
+    """Executes Python code in an isolated subprocess with strict limits."""
 
     def __init__(self, sandbox_dir: Optional[str] = None):
         self._sandbox_dir = sandbox_dir or tempfile.mkdtemp(prefix="titan_sandbox_")
@@ -117,13 +88,7 @@ class CodingSandboxHelper:
         return True
 
     async def execute(self, params: dict) -> dict:
-        """
-        Execute Python code in sandbox.
-
-        Params:
-            code: Python source code to execute
-            description: What this code does (for logging)
-        """
+        """Execute Python code in sandbox."""
         code = params.get("code", "")
         description = params.get("description", "code execution")
 
@@ -138,10 +103,6 @@ class CodingSandboxHelper:
             return {"success": False, "result": "", "enrichment_data": {},
                     "error": f"Validation failed: {message}"}
 
-        # Step 2: Execute in subprocess — wrap the blocking subprocess.run
-        # (up to 30s) in to_thread so the FastAPI event loop stays responsive
-        # during agent code-execution dispatch.
-        # See API_FIX_NEXT_SESSION.md (2026-04-14).
         try:
             result = await asyncio.to_thread(self._run_code, code)
             return result
@@ -212,15 +173,6 @@ class CodingSandboxHelper:
                 pass
 
     def status(self) -> str:
-        """Report availability based on python3 presence (no subprocess call).
-
-        2026-04-14 fix: previous version did synchronous subprocess.run
-        with 5s timeout. Called from /health and many endpoints via
-        _agency.get_stats() — could block asyncio event loop. Same root
-        cause as web_search.status() fix in commit 30edb58. Sandbox is
-        a Python-only operation; if titan_hcl is running, python3 is
-        on PATH by definition. Real subprocess errors are caught at
-        execution time.
-        """
+        """Report availability based on python3 presence (no subprocess call)."""
         import shutil
         return "available" if shutil.which("python3") else "unavailable"

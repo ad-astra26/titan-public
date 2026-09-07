@@ -1,28 +1,4 @@
-"""Off-host backup mirror (rFP_backup_worker §5.2 / §9 Phase 9).
-
-T1 pulls T2/T3 local backup snapshots over SSH via rsync. This gives every
-Titan a second-VPS copy of its state (T1 ships its own state to Arweave, T2/T3
-rely on local_only + this mirror). When a T2/T3 VPS is lost, the latest
-snapshot survives on T1's disk.
-
-Operational model:
-  - Runs ONLY on T1. T2/T3 should disable this section in their configs.
-  - Invoked AFTER BackupWorker's personality cascade succeeds on T1 — that's
-    our natural cadence (once per day, or on manual trigger).
-  - rsync --append-verify semantics: resumes partial pulls, checksums finals.
-    Incremental: a single rsync call handles all new files in the remote dir.
-  - Local mirror target: data/backups/mirror/<titan_id>/  (flat layout — rsync
-    preserves filenames; remote Titan's naming is already self-describing).
-  - Retention: purge files older than retention_days (default 7) — we want
-    recent copies, not a full history. Latest ≥2 entries preserved even if
-    older than retention (ensures we always have SOMETHING).
-
-Security note: Phase 9 ships with optional Phase 7 encryption — if T2/T3 have
-their encryption_enabled=true, the mirrored tarballs are already ciphertext,
-so T1 "holds but cannot read" per rFP §5.8 privacy posture. Without encryption,
-T1 holds plaintext T2/T3 state; that's an explicit trust choice the Maker
-makes by leaving encryption off.
-"""
+"""Off-host backup mirror."""
 
 import asyncio
 import glob
@@ -38,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 class OffhostMirror:
-    """Owns the rsync-over-SSH pull + retention cleanup for T2/T3 → T1."""
+    """"""
 
     def __init__(self, config: dict):
         mirror_cfg = get_params("backup").get("mirror", {}) or {}
@@ -46,9 +22,6 @@ class OffhostMirror:
         self.ssh_user: str = mirror_cfg.get("ssh_user", "youruser")
         self.retention_days: int = int(mirror_cfg.get("retention_days", 7))
         self.local_base: str = mirror_cfg.get("local_base", "data/backups/mirror")
-        # Hosts: list of (titan_id, host, remote_path). Defaults align with
-        # the standard T1-T2 / T1-T3 VPC layout (T2 at :/projects/titan,
-        # T3 at :/projects/titan3, both on 203.0.113.10 different users/paths).
         self.hosts = []
         t2_host = mirror_cfg.get("t2_host", "")
         t2_path = mirror_cfg.get("t2_backup_path", "")
@@ -93,8 +66,9 @@ class OffhostMirror:
         ]
 
     def pull_one(self, titan_id: str, host: str, remote_path: str) -> dict:
-        """Synchronous rsync pull. Returns {ok, titan_id, host, duration_s, files,
-        bytes, error?}. Caller wraps in asyncio.to_thread for non-blocking use."""
+        """Synchronous rsync pull. Returns {ok, titan_id, host, duration_s, files, bytes, error?}. Caller wraps in
+        asyncio.to_thread for non-blocking use.
+        """
         local_dir = self._local_dir_for(titan_id)
         os.makedirs(local_dir, exist_ok=True)
         cmd = self._build_rsync_cmd(host, remote_path, local_dir)
@@ -172,8 +146,7 @@ class OffhostMirror:
     # ── Retention cleanup ──────────────────────────────────────────────
 
     def cleanup(self, titan_id: str) -> int:
-        """Remove mirror files older than retention_days. Always retains the
-        two newest files per pattern (safety floor)."""
+        """Remove mirror files older than retention_days. Always retains the two newest files per pattern (safety floor)."""
         local_dir = self._local_dir_for(titan_id)
         if not os.path.isdir(local_dir):
             return 0

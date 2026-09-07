@@ -1,28 +1,4 @@
-"""titan_hcl/logic/vocabulary_grounding.py — L5+L6 housekeeping closure.
-
-Closes long-standing `rFP_higher_cognition_roadmap.md §Remaining CGN Items`
-deferrals (2026-05-26 housekeeping audit):
-
-  L5 — Bulk `bootstrap_word_grounding()` for all existing words. Admin
-       function that iterates vocabulary rows whose `felt_tensor` is
-       NULL or empty and seeds a 130D tensor from the current MSL state
-       snapshot.
-
-  L6 — MSL-informed tensor seeding for NEW word acquisition. Replaces
-       the previous NULL initialization at INSERT time with a seed
-       computed from the same MSL state, so a freshly-acquired word
-       carries a meaningful felt-tensor representing the Titan's state
-       at the moment of acquisition.
-
-Design principle: a felt_tensor entry is a 130D vector of how a word
-"feels" — i.e., which trinity dims were engaged when the word was
-acquired. Seeding from MSL state at acquisition time gives a
-principled non-zero baseline (instead of NULL, which forces consumers
-to special-case empty tensors). The mapping below is the Maker-locked
-canonical attention→dim and concept→dim association — additive to
-the existing vocabulary contract, never replacing already-seeded
-tensors unless the caller passes ``force=True``.
-"""
+"""titan_hcl/logic/vocabulary_grounding.py — L5+L6 housekeeping closure."""
 from __future__ import annotations
 
 import json
@@ -32,13 +8,6 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 
-# Trinity 130D layout (matches dim_registry._BLOCKS):
-#   [0:5)   inner_body 5D
-#   [5:20)  inner_mind 15D
-#   [20:65) inner_spirit 45D
-#   [65:70) outer_body 5D
-#   [70:85) outer_mind 15D
-#   [85:130) outer_spirit 45D
 _TENSOR_LEN = 130
 _NEUTRAL = 0.5
 
@@ -84,10 +53,6 @@ _CONCEPT_TO_DIMS: dict[str, list[int]] = {
     "THEY": [75, 76, 79],
 }
 
-# How strongly to nudge a dim above neutral. Modality/concept weight is
-# multiplied by this scalar; result is added to neutral baseline 0.5,
-# capped at 1.0. A modality weight of 1.0 with full weight = 0.5 + 0.5 *
-# 1.0 = 1.0 (full saturation); a 0.1 modality weight nudges by 0.05.
 _NUDGE_SCALE = 0.5
 
 
@@ -97,25 +62,7 @@ def compute_msl_seed_tensor(
     *,
     length: int = _TENSOR_LEN,
 ) -> list[float]:
-    """Compute a 130D seed felt_tensor from current MSL state.
-
-    Args:
-        attention_weights: dict of {modality_name: weight} (7 modalities),
-            typically from ``MSL.get_attention_weights_for_kin()`` or
-            ``msl._last_output['attention_weights']``. None or empty →
-            no attention nudges.
-        concept_confidences: dict of {concept_name: confidence ∈ [0,1]}
-            for ``I``/``YOU``/``WE``/``YES``/``NO``/``THEY``, typically
-            from ``ConceptGrounder.get_concept_confidences()``. None or
-            empty → no concept nudges.
-        length: tensor length (default 130 = trinity full tensor).
-
-    Returns:
-        list[float] of length ``length``, all values in [0.0, 1.0].
-
-    A neutral seed (no MSL state) returns the all-0.5 vector; the more
-    engaged a modality or concept is, the higher its mapped dims rise.
-    """
+    """Compute a 130D seed felt_tensor from current MSL state."""
     out = [_NEUTRAL] * length
 
     if attention_weights:
@@ -157,31 +104,7 @@ def bulk_bootstrap_word_grounding(
     force: bool = False,
     batch_size: int = 500,
 ) -> dict:
-    """Iterate vocabulary rows; seed felt_tensor for words that lack one.
-
-    Args:
-        db_path: path to the inner_memory database holding the
-            ``vocabulary`` table.
-        attention_weights: current MSL attention vector (see
-            ``compute_msl_seed_tensor``).
-        concept_confidences: current MSL concept confidences (same).
-        force: when True, re-seed even words whose felt_tensor is already
-            non-empty. Default False (only seed where felt_tensor is
-            NULL or empty list).
-        batch_size: SQL batch UPDATE size (for memory safety on large
-            vocabularies).
-
-    Returns:
-        dict with keys:
-          - ``checked``     (int): total rows examined
-          - ``seeded``      (int): rows that received a new felt_tensor
-          - ``skipped``     (int): rows already grounded and ``force``
-                                   was False
-          - ``errors``      (int): rows where the write failed (logged)
-
-    Idempotent (when ``force=False``): re-running is a no-op until new
-    words are acquired.
-    """
+    """Iterate vocabulary rows; seed felt_tensor for words that lack one."""
     import sqlite3
 
     result = {"checked": 0, "seeded": 0, "skipped": 0, "errors": 0}
@@ -247,13 +170,8 @@ def seed_new_word_felt_tensor(
     attention_weights: Optional[dict] = None,
     concept_confidences: Optional[dict] = None,
 ) -> Optional[str]:
-    """L6 hook for INSERT-time seeding. Returns the JSON-encoded seed
-    tensor, or None if no MSL state is supplied (caller falls back to
-    NULL, preserving current contract).
-
-    Use at vocabulary INSERT sites to populate felt_tensor with a
-    meaningful baseline derived from MSL state at acquisition time,
-    instead of leaving the column NULL.
+    """L6 hook for INSERT-time seeding. Returns the JSON-encoded seed tensor, or None if no MSL state is supplied
+    (caller falls back to NULL, preserving current contract).
     """
     if not attention_weights and not concept_confidences:
         return None

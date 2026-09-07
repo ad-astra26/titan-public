@@ -1,20 +1,4 @@
-"""
-knowledge_backends — direct-REST backend adapters called by knowledge_router.
-
-Three backends that bypass SearXNG for queries where a structured public API
-gives cleaner, faster, cheaper results:
-
-  * Wiktionary          — en.wiktionary.org/api/rest_v1/page/definition/{word}
-  * Free Dictionary     — api.dictionaryapi.dev/api/v2/entries/en/{word}
-  * Wikipedia summary   — en.wikipedia.org/api/rest_v1/page/summary/{title}
-
-All are async httpx calls with dumb contract: receive a string, attempt
-one HTTP request, return a BackendResult. No retry, no cache, no budget
-tracking — those wrap at the router level in KP-2..KP-7. Query
-transformation (e.g. "own meaning" → lookup "own") lives in KP-3.
-
-See: titan-docs/rFP_knowledge_pipeline_v2.md §3.1 + KP-1.
-"""
+"""knowledge_backends — direct-REST backend adapters called by knowledge_router."""
 
 from __future__ import annotations
 
@@ -33,18 +17,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class BackendResult:
-    """Outcome of a single backend fetch attempt.
-
-    `error_type` is a stable string (mapped to typed exceptions in KP-4):
-      - ""              : success
-      - "timeout"       : httpx.TimeoutException
-      - "rate_limit"    : HTTP 429
-      - "http_4xx"      : HTTP 4xx other than 429
-      - "http_5xx"      : HTTP 5xx
-      - "empty"         : 200 OK but no useful content
-      - "parse_error"   : JSON malformed or unexpected shape
-      - "network"       : connection errors, DNS, etc.
-    """
+    """Outcome of a single backend fetch attempt."""
     backend: str
     query: str
     success: bool = False
@@ -84,13 +57,7 @@ _WIKTIONARY_URL = "https://en.wiktionary.org/api/rest_v1/page/definition/{w}"
 
 
 async def fetch_wiktionary(word: str, timeout: float = 10.0) -> BackendResult:
-    """Fetch definitions from the Wiktionary REST API.
-
-    Returns all English (``en``) definitions flattened into a single
-    raw_text block plus the original structured JSON. Non-English entries
-    are ignored. Word is URL-encoded; caller should pass a single lookup
-    token (not a phrase).
-    """
+    """Fetch definitions from the Wiktionary REST API."""
     result = BackendResult(backend="wiktionary", query=word)
     url = _WIKTIONARY_URL.format(w=_encode_title(word))
     t0 = time.monotonic()
@@ -168,11 +135,7 @@ _FREE_DICT_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/{w}"
 
 
 async def fetch_free_dictionary(word: str, timeout: float = 10.0) -> BackendResult:
-    """Fetch definitions from the free dictionary API.
-
-    Returns meanings flattened into a raw_text block plus the original
-    structured JSON. Lenient but rate-limited; used as Wiktionary fallback.
-    """
+    """Fetch definitions from the free dictionary API."""
     result = BackendResult(backend="free_dictionary", query=word)
     url = _FREE_DICT_URL.format(w=_encode_title(word))
     t0 = time.monotonic()
@@ -252,12 +215,7 @@ _WIKIPEDIA_URL = "https://en.wikipedia.org/api/rest_v1/page/summary/{t}"
 
 
 async def fetch_wikipedia_summary(topic: str, timeout: float = 10.0) -> BackendResult:
-    """Fetch an article summary from the Wikipedia REST API.
-
-    Returns the `extract` plain-text summary + title + description in
-    structured form. Follows redirects (auto-handles "French revolution"
-    → "French Revolution"). Wikipedia tolerates VPS IPs without auth.
-    """
+    """Fetch an article summary from the Wikipedia REST API."""
     result = BackendResult(backend="wikipedia_direct", query=topic)
     url = _WIKIPEDIA_URL.format(t=_encode_title(topic))
     t0 = time.monotonic()
@@ -326,24 +284,13 @@ async def fetch_wikipedia_summary(topic: str, timeout: float = 10.0) -> BackendR
 
 # ── SearXNG raw backend ──────────────────────────────────────────────
 
-# Used by WebSearchHelper (agno-tool path) when raw_results=True in the
-# dispatcher. Returns concatenated title+snippet+url lines, skipping the
-# Sage scrape+distill pipeline entirely. Cheaper — no LLM inference — but
-# lower-signal than Sage-distilled output. knowledge_worker still uses
-# Sage via dispatcher delegation; this is the agency-tool fast path.
 
 
 async def fetch_searxng_raw(topic: str,
                              searxng_url: str = "http://localhost:8080/search",
                              max_results: int = 5,
                              timeout: float = 10.0) -> BackendResult:
-    """Fetch SearXNG results directly (no Sage, no distillation).
-
-    Returns a concatenated text block of "title — snippet (url)" lines
-    plus the parsed JSON payload in structured. Caller (WebSearchHelper)
-    uses raw_text; decision log + cache see the same telemetry as direct
-    REST backends.
-    """
+    """Fetch SearXNG results directly (no Sage, no distillation)."""
     result = BackendResult(backend="searxng_raw", query=topic)
     t0 = time.monotonic()
     try:
@@ -417,10 +364,6 @@ async def fetch_searxng_raw(topic: str,
 
 # ── Backend registry (name → callable) ───────────────────────────────
 
-# The three direct-REST adapters plus fetch_searxng_raw. The dispatcher
-# looks up backends here first; searxng_* chain entries without an
-# explicit registry match fall back to Sage delegation (or fetch_searxng_raw
-# when the caller sets raw_results=True).
 
 BACKEND_REGISTRY = {
     "wiktionary": fetch_wiktionary,

@@ -2,9 +2,8 @@
 # Release whose body comes from the CHANGELOG.md section matching the tag.
 #
 # Fires on the PUBLIC repo (ad-astra26/titan-public) when a `v*` tag lands.
-# Tags are created with `scripts/cut_release.sh` (which tags on the public
-# repo since SHAs differ from dev). Tags do NOT sync from dev — this is
-# deliberate per RFP_Titan_setup_release W6 (decoupled product semver).
+# Tags are created with `scripts/cut_release.sh` (which tags on the public repo
+# since SHAs differ from dev). Tags do NOT sync from dev.
 #
 # Output: a GitHub Release with
 #   - body = CHANGELOG.md "## <tag>" section (falls back to git log if missing)
@@ -144,7 +143,7 @@ jobs:
             release-staging/titan-unified-spirit-rs
             release-staging/SHA256SUMS
 
-  # NOTE: the Observatory bundle is DELIBERATELY NOT built/released (2026-05-30,
-  # Maker). The full Observatory lives ONLY in the private titan-dev repo (powers
-  # example.com). The public repo ships TC² (titan-console) as the sole UI — its
-  # SPA dist/ is committed, so it needs no release-time build.
+  # NOTE: the Observatory bundle is DELIBERATELY NOT built/released. The full
+  # Observatory lives ONLY in the private titan-dev repo (powers example.com).
+  # The public repo ships TC² (titan-console) as the sole UI — its SPA dist/ is
+  # committed, so it needs no release-time build.

@@ -1,16 +1,4 @@
-"""Integration tests for scripts/decrypt_backup.py — rFP_backup_worker Phase 7.4.
-
-Exercises the Maker emergency-recovery CLI end-to-end:
-  - Encrypt a tarball via backup_crypto (the unified encryption SoT), persist a record file
-  - Invoke decrypt_backup.py via subprocess with:
-      * --keypair-file flow (pre-reconstructed keypair)
-      * --shard1-hex/--shard2-hex flow (2-of-3 Shamir reconstruction)
-      * --record flow (backup record JSON)
-      * --manifest + --backup-type flow (bare stanza JSON)
-  - Verify tampered-ciphertext aborts with exit 3
-  - Verify wrong-key (bad shards) aborts with nonzero
-  - Verify legacy "algorithm=none" record aborts with exit 1
-"""
+"""Integration tests for scripts/decrypt_backup.py —."""
 import base64
 import hashlib
 import io
@@ -37,11 +25,7 @@ def _fake_kp(seed: int = 0x91) -> bytes:
 
 
 def _kp_pubkey(kp_bytes: bytes) -> str:
-    """Match exactly what load_keypair_bytes returns — solders-derived base58 pubkey.
-
-    The CLI uses this same derivation on the keypair bytes, so encryption must
-    use the matching pubkey in HKDF's `info` field.
-    """
+    """Match exactly what load_keypair_bytes returns — solders-derived base58 pubkey."""
     try:
         from solders.keypair import Keypair
         return str(Keypair.from_bytes(kp_bytes).pubkey())
@@ -59,12 +43,9 @@ def _make_tarball(path: str, payload: bytes = b"maker recovery payload") -> byte
 
 
 def _encrypt_tarball(tmp_path, backup_type: str = "personality", tier: str = "private"):
-    """Produce an encrypted backup fixture the way the live unified pipeline does
-    (backup_crypto — the encryption SoT), in the exact shape the decrypt CLI reads:
-    a `.enc` ciphertext-with-tag file + a backup record JSON carrying the
-    `encryption` stanza (algorithm/key_id/iv_b64/backup_id/plaintext_sha256).
-
-    Returns (ciphertext_path, record_path, kp_bytes, titan_pubkey, plaintext_sha, plaintext).
+    """Produce an encrypted backup fixture the way the live unified pipeline does (backup_crypto — the encryption
+    SoT), in the exact shape the decrypt CLI reads: a `.enc` ciphertext-with-tag file + a backup record JSON
+    carrying the `encryption` stanza (algorithm/key_id/iv_b64/backup_id/plaintext_sha256).
     """
     kp = _fake_kp()
     titan_pubkey = _kp_pubkey(kp)  # Must match what CLI derives from the same bytes
@@ -104,11 +85,7 @@ def _encrypt_tarball(tmp_path, backup_type: str = "personality", tier: str = "pr
 
 
 def _run_cli(*args, cwd=None):
-    """Run decrypt_backup.py, returning (returncode, stdout, stderr).
-
-    Uses sys.executable so the test works in any worktree (worktrees
-    don't have their own test_env directory but inherit the venv python).
-    """
+    """Run decrypt_backup.py, returning (returncode, stdout, stderr)."""
     env = dict(os.environ)
     proc = subprocess.run(
         [sys.executable, CLI, *args],

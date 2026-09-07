@@ -1,11 +1,4 @@
-//! boot — Substrate boot sequence per SPEC §10.A B8 (substrate side) + PLAN
-//! §7.1 (S0–S14).
-//!
-//! C-S3 chunk C3-3 ships the SCAFFOLDING for the boot sequence. Subsequent
-//! chunks fill in:
-//!   - C3-4: filter_down + ground_up coordination primitive init
-//!   - C3-5: topology engine + sphere clocks + chi state init + tick_loop
-//!   - C3-6: fastbus consumer attach + main bus client connect + MODULE_READY
+//! boot — Substrate boot sequence per B8 (substrate side) + PLAN (S0–S14).
 
 use std::path::PathBuf;
 
@@ -15,7 +8,6 @@ use tracing::{info, warn};
 use crate::cli::Cli;
 
 /// Substrate boot errors. Each maps to a [`crate::exit::SubstrateExitCode`]
-/// per SPEC §15.
 #[derive(Debug, Error)]
 pub enum BootError {
     /// Required env var or CLI flag missing.
@@ -32,7 +24,7 @@ pub enum BootError {
 }
 
 impl BootError {
-    /// Map to canonical exit code per SPEC §15.
+    /// Map to canonical exit code
     pub fn to_exit_code(&self) -> crate::exit::SubstrateExitCode {
         use crate::exit::SubstrateExitCode;
         match self {
@@ -44,13 +36,9 @@ impl BootError {
 }
 
 /// Resolved boot configuration after CLI parsing + env resolution.
-///
-/// Captured ONCE at boot from the env snapshot — supervise.rs uses these
-/// fields directly rather than re-reading global env at spawn time. Avoids
-/// test-parallelism flakes where another test mutates the global env.
 #[derive(Debug, Clone)]
 pub struct BootConfig {
-    /// Titan ID (T1 / T2 / T3).
+    /// Internal.
     pub titan_id: String,
     /// Path to fastbus.bin (kernel-pre-created).
     pub fastbus_path: PathBuf,
@@ -64,20 +52,18 @@ pub struct BootConfig {
     pub boot_generation: u64,
     /// Kernel's PID (substrate's parent).
     pub parent_pid: Option<u32>,
-    /// HKDF-derived bus authkey hex (kernel passes via env per SPEC §3 D08).
-    /// `None` when running standalone in tests.
+    /// HKDF-derived bus authkey hex (kernel passes via env). `None` when running standalone in tests.
     pub authkey_hex: Option<String>,
     /// Log level passed by kernel (`info` / `debug` / etc.).
     pub log_level: Option<String>,
-    /// Path to `titan-unified-spirit-rs` binary (resolved
-    /// relative to substrate binary if not provided).
+    /// Path to `titan-unified-spirit-rs` binary (resolved relative to substrate binary if not provided).
     pub unified_spirit_binary: PathBuf,
     /// Whether to spawn the unified-spirit-placeholder child.
     pub spawn_unified_spirit: bool,
 }
 
 impl BootConfig {
-    /// Resolve from CLI + env. Per PLAN §7.1 step S1.
+    /// Resolve from CLI + env. Per PLAN step S1.
     pub fn from_cli(cli: &Cli) -> Result<Self, BootError> {
         let titan_id = cli
             .resolve_titan_id()
@@ -130,30 +116,24 @@ impl BootConfig {
     }
 }
 
-/// Step S2: install `prctl(PR_SET_PDEATHSIG, SIGTERM)` + (best-effort)
-/// `prctl(PR_SET_CHILD_SUBREAPER, 1)` so substrate dies if kernel dies and
-/// can reap orphaned descendants.
-///
-/// Per SPEC §11.C(1) cascade rules + PLAN §7.1 step S2.
+/// Step S2: install `prctl(PR_SET_PDEATHSIG, SIGTERM)` + (best-effort) `prctl(PR_SET_CHILD_SUBREAPER, 1)` so
+/// substrate dies if kernel dies and can reap orphaned descendants.
 pub fn install_prctl() -> Result<(), BootError> {
     use nix::sys::signal::Signal;
 
     titan_core::supervisor::prctl_unix::set_pdeathsig(Signal::SIGTERM)
         .map_err(|e| BootError::PdeathSigFailure(format!("{e:?}")))?;
 
-    // CHILD_SUBREAPER is best-effort; failure is logged but non-fatal in C-S3
-    // because substrate's only child is the unified-spirit-placeholder and we
-    // wait on it directly. C-S5+ daemons need this to be reliable.
     if let Err(e) = titan_core::supervisor::prctl_unix::set_child_subreaper(true) {
         warn!(
             err = ?e,
-            "prctl(PR_SET_CHILD_SUBREAPER, 1) failed — non-fatal in C-S3"
+            "prctl(PR_SET_CHILD_SUBREAPER, 1) failed"
         );
     }
     Ok(())
 }
 
-/// Logging banner emitted at boot start. Per PLAN §7.1 step S3 + SPEC §16.
+/// Logging banner emitted at boot start. Per PLAN step S3
 pub fn log_boot_starting(cfg: &BootConfig) {
     info!(
         event = "BOOT_STARTING",

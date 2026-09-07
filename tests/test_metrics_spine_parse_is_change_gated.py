@@ -1,15 +1,4 @@
-"""The 28.9 MB GIL freeze, every 60 seconds.
-
-`MetricsAggregator._groundedness` parsed the WHOLE spine snapshot on every
-export pass to produce a top-50 heatmap. Measured on T1 2026-08-23: 19,382
-concepts + 182,654 composition edges = 28.9 MB, 2.14 s to parse on a quiet box
-and 5.5-24.5 s under real load. `json.load` holds the GIL for the entire parse,
-so every call froze every Python thread in the synthesis process — the single
-writer thread and the heartbeat included.
-
-The spine export is throttled to ~4 minutes while metrics runs every ~60 s, so
-three of every four parses re-read a BYTE-IDENTICAL file.
-"""
+"""The 28.9 MB GIL freeze, every 60 seconds."""
 import json
 import os
 import time
@@ -71,15 +60,7 @@ def test_unchanged_spine_is_parsed_once_not_every_call(agg, monkeypatch):
 
 
 def test_a_changed_spine_serves_STALE_then_refreshes_behind(agg, monkeypatch):
-    """The contract after the async refresh landed, pinned deterministically.
-
-    A changed spine must NOT block the caller on a multi-second parse: the
-    previous heatmap is served immediately and the re-parse happens on a
-    background thread. An earlier version of this test asserted the new value
-    came back synchronously; with the refresh in place that passed or failed
-    by timing (2 of 5 runs red). A test that passes by race is worse than one
-    that fails.
-    """
+    """The contract after the async refresh landed, pinned deterministically."""
     a, sp = agg
     calls = _count_parses(a, monkeypatch)
     first = a._groundedness()
@@ -126,9 +107,9 @@ def test_missing_spine_does_not_poison_the_cache(agg, monkeypatch):
 
 
 def test_the_big_parsed_structure_is_not_retained(agg):
-    """Caching the PARSED spine would trade a CPU problem for a memory one —
-    ~200 MB of Python objects on a box that has neither to spare. Only the
-    small derived dict may be held."""
+    """Caching the PARSED spine would trade a CPU problem for a memory one — ~200 MB of Python objects on a box that
+    has neither to spare. Only the small derived dict may be held.
+    """
     a, _sp = agg
     a._groundedness()
     assert set(a._g_cache_val) <= {"available", "count", "heatmap"}

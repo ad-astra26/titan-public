@@ -1,17 +1,4 @@
-"""
-titan_hcl/logic/inner_state.py — InnerState: subconscious state registry (T2).
-
-In-process state inside spirit_worker. No bus needed — same process.
-Always running, even when OuterState is paused (dreaming).
-
-Stores:
-  - Observables (6 parts × 5 values, from T1 ObservableEngine)
-  - Topology (volume, curvature, clusters — populated by T5)
-  - Fatigue/readiness scores (populated by T6)
-  - Dynamic thresholds (learned during operation)
-  - Experience buffer (outer snapshots queued for dreaming processing)
-  - Cycle tracking (conscious→dreaming transitions)
-"""
+""""""
 import time
 from typing import Any
 
@@ -20,7 +7,6 @@ class InnerState:
     """Subconscious state — always running, in-process."""
 
     def __init__(self):
-        # T1: 6 parts × 5 observables (coherence, magnitude, velocity, direction, polarity)
         self.observables: dict[str, dict] = {}
 
         # T5: Space topology (volume, curvature, clusters)

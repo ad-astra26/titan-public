@@ -1,10 +1,4 @@
-"""
-api/dashboard.py
-Public Observatory endpoints — the Titan's window to the world.
-
-All endpoints are read-only and require no authentication.
-Sensitive data (raw prompts, agent responses) is never exposed.
-"""
+"""api/dashboard.py Public Observatory endpoints — the Titan's window to the world."""
 import asyncio
 import hashlib
 import io
@@ -19,14 +13,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Request, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 
-# v1.8.2 follow-up (2026-05-15): /v4/dream/force admin endpoint uses
-# verify_privy_token (accepts X-Titan-Internal-Key bypass per auth.py:75-85).
 from titan_hcl.api.auth import verify_privy_token
 
-# sqlite_async: thin async wrapper around sqlite3 (core/sqlite_async.py).
-# Used to migrate the 10 E.2.3-wrapped sqlite sites from inline
-# `def _query(): conn = sqlite3.connect(...); await asyncio.to_thread(_query)`
-# to `await sqlite_async.query(...)` / `sqlite_async.with_connection(...)`.
 from titan_hcl.core import sqlite_async
 from titan_hcl import bus
 from titan_hcl.utils.silent_swallow import swallow_warn
@@ -35,16 +23,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Observatory"])
 
-# ── META-CGN Producers #11 + #12 EdgeDetector (dashboard.py module-level) ──
-# Tracks per-(session_id × threshold) crossings so each persona session only
-# emits session_low_qual / session_high_qual at most once each.
-#
-# 2026-04-15: added save-on-emit + lazy-load-on-first-use persistence.
-# Save on each fire is cheap (file is small, ~20 session_ids × 2 thresholds
-# = ~40 keys max lifetime). Load on first use picks up state across
-# titan_hcl restarts. Mirrors the pattern used in spirit_worker for
-# P1/P2/P13/P14/P15 detectors but uses a separate file because dashboard
-# runs in the main FastAPI process.
 _PERSONA_SESSION_DETECTOR = None
 _PERSONA_SESSION_STATE_PATH = os.environ.get(
     "TITAN_PERSONA_SESSION_STATE", "./data/persona_session_edge_state.json"
@@ -52,12 +30,7 @@ _PERSONA_SESSION_STATE_PATH = os.environ.get(
 
 
 def _get_persona_session_detector():
-    """Lazy-init + return the dashboard-module EdgeDetector for P11/P12.
-
-    On first use: create detector, attempt to load persisted state from
-    `data/persona_session_edge_state.json`. Fail-open — missing/corrupt
-    file is harmless (producer just re-fires once per session_id).
-    """
+    """Lazy-init + return the dashboard-module EdgeDetector for P11/P12."""
     global _PERSONA_SESSION_DETECTOR
     if _PERSONA_SESSION_DETECTOR is None:
         import json as _json
@@ -82,12 +55,7 @@ def _get_persona_session_detector():
 
 
 def _save_persona_session_detector():
-    """Atomically persist persona session EdgeDetector state.
-
-    Called after every P11/P12 emission. Small file (<5 KB even after years
-    of persona sessions). Atomic via tmpfile + os.replace.
-    WARN on failure (silent failure would hide a persistence gap).
-    """
+    """Atomically persist persona session EdgeDetector state."""
     import json as _json
     import tempfile
     det = _PERSONA_SESSION_DETECTOR
@@ -112,12 +80,6 @@ def _save_persona_session_detector():
             "(emission still delivered)", _e)
 
 
-# Internal-injection prompt prefix produced by core/memory.py:inject_memory().
-# Every memory created via direct injection (self_profile, maker, dream-bridge,
-# meta-wisdom, etc.) is wrapped as f"[{source.upper()}_INJECTION] {text}".
-# These rows live in Titan's persistent store with weight ~10 — intentional
-# self-knowledge for cognition, but they are NOT user-facing memories and
-# should be hidden from the public Observatory Memory Node view.
 _INTERNAL_INJECTION_RE = re.compile(r"^\[[A-Z_]+_INJECTION\]")
 
 
@@ -126,21 +88,12 @@ def _is_internal_injection(prompt: str) -> bool:
     return bool(prompt) and _INTERNAL_INJECTION_RE.match(prompt) is not None
 
 
-# rFP_observatory_data_loading_v1 §3.3 fix (2026-04-26): ObservatoryDB lives
-# in titan_hcl process (TitanHCL._observatory_db). api_subprocess can't
-# reach it via attribute access — but the SQLite file is shared on disk, so
-# we open a read-only connection here. Affects /v4/history (Circadian Timeline)
-# + /status/history (Sovereignty Horizon 7d) — both showed empty before.
-#
-# rFP_universal_sqlite_writer Phase 2: thin wrapper around the global
-# per-process singleton in observatory_db. Keeps the existing call signature
-# `_get_observatory_db()` untouched at every call site below; under the hood
-# we now share one instance with the rest of the api_subprocess process.
 
 
 def _get_observatory_db():
-    """Per-process ObservatoryDB singleton for api_subprocess endpoints.
-    SQLite is multi-reader-safe; titan_hcl keeps the writer instance."""
+    """Per-process ObservatoryDB singleton for api_subprocess endpoints. SQLite is multi-reader-safe; titan_hcl keeps
+    the writer instance.
+    """
     try:
         from titan_hcl.utils.observatory_db import get_observatory_db
         return get_observatory_db()
@@ -159,12 +112,7 @@ def _content_hash(prompt: str, response: str = "") -> str:
 # Helpers
 # ---------------------------------------------------------------------------
 def _get_plugin(request: Request):
-    """Returns the TitanStateAccessor (post-S5-amendment).
-
-    Name preserved for backward-compat with existing endpoint callsites;
-    the value returned is now the StateAccessor exposing
-    titan_state.<sub>.<attr> instead of the legacy plugin object.
-    """
+    """Returns the TitanStateAccessor (post-S5-amendment)."""
     return request.app.state.titan_state
 
 
@@ -177,13 +125,8 @@ def _ok(data: dict) -> JSONResponse:
     return JSONResponse({"status": "ok", "data": data})
 
 
-# ---------------------------------------------------------------------------
-# Coordinator Cache — collapses N simultaneous polls into 1 proxy call.
-# Prevents spirit_worker proxy overload (max 2.6 queries/sec single-threaded).
-# All lightweight /v4/ endpoints extract from this shared cached response.
-# ---------------------------------------------------------------------------
 _coordinator_cache: dict = {"data": None, "ts": 0.0}
-_COORDINATOR_CACHE_TTL = 10.0  # seconds — rFP v3 § 15; Schumann 7.83 Hz = 127ms cycles, 10s captures ~78 cycles of variation while halving coordinator-proxy load
+_COORDINATOR_CACHE_TTL = 10.0  # seconds — v3; Schumann 7.83 Hz = 127ms cycles, 10s captures ~78 cycles of variation while halving coordinator-proxy load
 _coordinator_refreshing = False  # prevents multiple concurrent refreshes
 _coordinator_warmer_started = False  # gate the background warmer thread
 # Trinity tensor caches — refreshed by warmer so /v3/trinity is always hot.
@@ -196,13 +139,7 @@ _trinity_tensor_cache: dict = {
 
 
 def _start_coordinator_warmer(plugin) -> None:
-    """Background thread that keeps coordinator cache always hot.
-
-    2026-04-14 perf fix: cold cache (TTL expired) caused first request
-    to wait ~3-5s for the proxy IPC round-trip. Warmer refreshes the
-    cache every (TTL - 2)s in a daemon thread, so endpoints always see
-    fresh data instantly. No-op if already started or no spirit_proxy.
-    """
+    """Background thread that keeps coordinator cache always hot."""
     titan_state = plugin  # S5 amendment alias for codemod-rewritten refs
     global _coordinator_warmer_started
     if _coordinator_warmer_started:
@@ -227,10 +164,6 @@ def _start_coordinator_warmer(plugin) -> None:
                     _coordinator_cache["ts"] = _t.time()
             except Exception:
                 pass
-            # Refresh trinity tensors (used by /v3/trinity). Each proxy has
-            # its own reply queue so these don't contend. Sync calls are OK
-            # here because we're in a dedicated daemon thread, not the
-            # asyncio event loop.
             try:
                 if body_proxy:
                     bt = body_proxy.get_body_tensor()
@@ -256,16 +189,7 @@ def _start_coordinator_warmer(plugin) -> None:
 
 
 def _get_cached_coordinator(plugin) -> dict:
-    """Get coordinator state with 5s TTL cache.
-
-    IMPORTANT: The proxy call is synchronous and blocks the asyncio event loop
-    for ~300-500ms. Use the async version (_get_cached_coordinator_async) from
-    async endpoints to avoid blocking.
-
-    Error-response contract mirrors the async version: proxy returning the
-    `{"error": "Coordinator not available"}` sentinel (e.g. during a dream
-    cycle's query-backlog timeout) does NOT displace last-known-good cache.
-    """
+    """Get coordinator state with 5s TTL cache."""
     titan_state = plugin  # S5 amendment alias for codemod-rewritten refs
     now = time.time()
     if (now - _coordinator_cache["ts"] < _COORDINATOR_CACHE_TTL
@@ -297,25 +221,17 @@ def _get_cached_coordinator(plugin) -> dict:
 
 
 def _is_coordinator_error_response(result) -> bool:
-    """True when a spirit_proxy.get_coordinator() result is the sentinel
-    error response instead of real coordinator data.
-
-    During dream cycles, GIL-heavy numpy/torch compute starves the
-    background snapshot-builder thread, so the query handler's
-    synchronous fallback times out → proxy returns `{"error":
-    "Coordinator not available"}`. We don't want to cache that and
-    serve it for the next 5 seconds — we want to serve the last
-    successful snapshot instead, plus a `stale_seconds` marker so
-    callers can see how old it is.
+    """True when a spirit_proxy.get_coordinator() result is the sentinel error response instead of real coordinator
+    data.
     """
     return (isinstance(result, dict) and len(result) == 1
             and "error" in result)
 
 
 def _stale_stamp(data: dict, ts: float) -> dict:
-    """Return a shallow copy of cached data with `cache_stale_seconds`
-    appended so consumers (operators, dashboards, safe_restart.sh) can
-    see how old this snapshot is. Zero perf cost when already fresh."""
+    """Return a shallow copy of cached data with `cache_stale_seconds` appended so consumers (operators, dashboards,
+    safe_restart.sh) can see how old this snapshot is. Zero perf cost when already fresh.
+    """
     if not isinstance(data, dict):
         return data
     stale_s = max(0.0, time.time() - ts)
@@ -328,24 +244,7 @@ def _stale_stamp(data: dict, ts: float) -> dict:
 
 
 async def _get_cached_coordinator_async(plugin) -> dict:
-    """Non-blocking coordinator cache: runs proxy call in thread pool.
-
-    Resilience contract (rev 2026-04-22):
-      - Fresh successful data (within TTL): return directly
-      - Stale successful data + concurrent refresh in flight: return
-        stale with cache_stale_seconds stamp
-      - Fresh fetch succeeds: cache + return
-      - Fresh fetch returns ERROR sentinel (dream-cycle query-backlog
-        timeout, etc.): DO NOT cache. Return last-known-good cached
-        data instead, stamped with cache_stale_seconds.
-      - Fresh fetch raises: same last-known-good fallback.
-      - No cached data ever + fetch failed: return empty dict (preserves
-        pre-fix behavior for cold-boot edge case).
-
-    This eliminates the "dream cycle blocks every coordinator endpoint"
-    class of outage that used to require waiting for the dream to
-    finish before safe_restart.sh could verify Titan state.
-    """
+    """Non-blocking coordinator cache: runs proxy call in thread pool."""
     titan_state = plugin  # S5 amendment alias for codemod-rewritten refs
     import asyncio
     global _coordinator_refreshing
@@ -431,20 +330,7 @@ def _error(msg: str, code: int = 500) -> JSONResponse:
 
 
 async def _spirit_query_async(request: Request, payload: dict, timeout: float = 5.0):
-    """Send a QUERY to the spirit worker over the chat-bridge bus.
-
-    Closes BUG-DASHBOARD-BUS-ATTR-ERRORS Phase 2: pre-V6, dashboard endpoints
-    used `titan_state.spirit._bus.request_async(...)`, but in V6 mode
-    `titan_state.spirit` is a `SpiritAccessor` (read-only cache view) whose
-    `__getattr__` raises AttributeError on any `_`-prefixed attr — so every
-    such call 500s with "_bus" AttributeError. The chat_bridge_bus instance
-    (a `ChatBridgeClient`) wired into `app.state.chat_bridge_bus` by
-    api_subprocess (2026-05-11) provides the canonical bus-bridge primitive
-    with full `request_async("src","dst",payload,timeout)` semantics.
-
-    Returns (reply_dict_or_None, error_str_or_None). On error the caller
-    should `_error(error_str)` directly; the helper never raises.
-    """
+    """Send a QUERY to the spirit worker over the chat-bridge bus."""
     chat_bridge_bus = getattr(request.app.state, "chat_bridge_bus", None)
     if chat_bridge_bus is None:
         return None, "chat_bridge_bus not bound (api_subprocess required)"
@@ -513,11 +399,6 @@ async def get_status(request: Request):
     is_v3 = hasattr(plugin, "get_v3_status")
 
     try:
-        # Mood + Memory node count parallelized — both are sync IPC proxy
-        # calls; running them sequentially under 20-concurrent load
-        # saturated the to_thread pool with ~4s latencies. asyncio.gather
-        # cuts /status p99 ~50% by overlapping the two threadpool tasks.
-        # (rFP_chat_streaming_safety_first_ovg_async §10 closure 2026-05-18.)
         mood_engine = titan_state.mood_engine
         memory = titan_state.memory
 
@@ -545,11 +426,6 @@ async def get_status(request: Request):
         (mood_label, mood_score), node_count = await asyncio.gather(
             _fetch_mood(), _fetch_node_count())
 
-        # Energy — SHM-direct via metabolism_state.bin (D-SPEC-71 v1.16.0
-        # Phase A.7 — producer: metabolism_worker, G21 single writer).
-        # Replaces the retired bus-cache `metab_dict = {} or {}` stub that
-        # always returned UNKNOWN / 1.0 (left over from the v1.16.0
-        # state-read unification that retired the bus-cache pipeline).
         try:
             metab_dict = titan_state.spirit._shm.read_metabolism_state() or {}
         except Exception:
@@ -588,14 +464,6 @@ async def get_status(request: Request):
 
         uptime = time.time() - 0.0 if hasattr(plugin, "_start_time") else 0
 
-        # Sovereignty — the ONE canonical S = 0.7·E + 0.3·V, read (never
-        # recomputed) from the synthesis metrics snapshot via the single
-        # sovereignty_readout module (INV-SDA-3; G18 file read). The legacy
-        # `gatekeeper.sovereignty_score` is retired (the gatekeeper/offline-RL is
-        # gone — see consciousness.py [4]); reading it here surfaced a dead,
-        # always-0 second definition under the sovereignty label. `s` ∈ [0,1];
-        # this field keeps the [0,1] ratio scale its consumers (channels, banner)
-        # already expect.
         from titan_hcl.synthesis.sovereignty_readout import read_rolling_sovereignty
         sovereignty = float(read_rolling_sovereignty().get("s", 0.0) or 0.0)
 
@@ -620,31 +488,12 @@ async def get_status(request: Request):
             "ws_subscribers": _safe_int(getattr(getattr(plugin, "event_bus", None), "subscriber_count", 0)),
             "vault": vault_info,
             # Epoch — SHM-direct via state.epoch.current() (epoch_counter.bin,
-            # Rust-owned L1 slot per SPEC §7.1). Replaces the hardcoded `None`
+            # Rust-owned L1 slot). Replaces the hardcoded `None`
             # left in place during the V3→V6 transition.
             "epoch": int(titan_state.epoch.current() or 0),
-            # Consciousness summary — legacy path reads from the in-process
-            # `plugin.consciousness` instance which moved to cognitive_worker
-            # under Phase C, so this returns None on this process. Follow-up
-            # rFP: add ShmReaderBank.read_consciousness_state() reader for
-            # the D-SPEC-86 v1.26.0 consciousness_state.bin slot and wire it
-            # here.
             "consciousness": _get_consciousness_summary(plugin),
         }
 
-        # Lifetime accumulated metrics — composed SHM-direct via the
-        # TitanStateAccessor abstraction per SPEC v1.16.0 (D-SPEC-71)
-        # + v1.19.0 (D-SPEC-78). The legacy `_get_cached_coordinator_async`
-        # path read fields (`total_epochs_observed`, `developmental_age`,
-        # `heartbeat_ratio`, `maturity`, `total_train_steps`,
-        # `total_chains`, `total_eurekas`, `i_confidence`, `i_depth`,
-        # `cycle_count`, `current_emotion`) that lived on retired
-        # Python-instance objects (PiHeartbeat / NeuralNervousSystem._hormonal
-        # / MSL / Dreaming) whose `spirit_proxy.get_coordinator` exporter was
-        # retired with `spirit_supplemental_state.bin` at v1.19.0. Their
-        # canonical SHM equivalents are noted inline; fields without a
-        # canonical SHM slot today are surfaced as 0/"unknown" with a TODO
-        # for a follow-up rFP to expand the relevant slot's schema.
         try:
             spirit = titan_state.spirit
             coord = spirit.get_coordinator() or {}
@@ -655,29 +504,18 @@ async def get_status(request: Request):
             _reas = coord.get("reasoning", {}) or {}
             _lang = coord.get("language", {}) or {}
             _nm   = coord.get("neuromodulators", {}) or {}
-            # consciousness_age slot: lifetime consciousness-epoch counter
-            # (D-SPEC-85 v1.25.0, cognitive_worker writer). Read via the
-            # SpiritAccessor's reader bank; fallback to pi_heartbeat.pulse_count
-            # (Rust L0 π-event counter) when the L2 slot is empty (cold-boot).
             try:
                 _cons_age = spirit._shm.read_consciousness_age() or {}
             except Exception:
                 _cons_age = {}
             total_epochs = int(_cons_age.get("age_epochs") or _pi.get("pulse_count", 0) or 0)
             # Per-program total_updates sum from titanvm_registers.bin
-            # (canonical NS L2 slot per SPEC §1 glossary / v1.19.0).
+            # (canonical NS L2 slot per glossary).
             _programs = _nns.get("programs") or {}
             neural_train_steps = int(sum(
                 float((p or {}).get("total_updates", 0.0) or 0.0)
                 for p in _programs.values()
             ))
-            # Rich π-heartbeat stats (developmental_age=cluster_count,
-            # heartbeat_ratio, …) ARE published cross-process: cognitive_worker
-            # co-publishes pi_monitor.get_stats() into meta_reasoning_state.bin
-            # under the `pi_heartbeat` key (MetaReasoningStatePublisher) — the
-            # SAME source /v4/pi-heartbeat + /v4/dreaming already read. The old
-            # "no canonical SHM source post-v1.19.0" TODO was stale.
-            # (RFP_emergent_mastery_curriculum P1 / INV-MC-1: secondary signal.)
             _pi_rich = _mr.get("pi_heartbeat", {}) if isinstance(_mr, dict) else {}
             if not isinstance(_pi_rich, dict):
                 _pi_rich = {}
@@ -687,8 +525,6 @@ async def get_status(request: Request):
                 "developmental_age": int(_pi_rich.get("developmental_age", 0) or 0),
                 # heartbeat_ratio = π-epochs / total epochs observed.
                 "heartbeat_ratio": float(_pi_rich.get("heartbeat_ratio", 0.0) or 0.0),
-                # TODO(rFP follow-up): dream_state.bin schema v1 (D-SPEC-56)
-                # carries current state, not cumulative cycle counter.
                 "dream_cycles": 0,
                 "neural_train_steps": neural_train_steps,
                 # SHIPPED: neural_maturity now co-published in
@@ -734,7 +570,7 @@ async def get_mood_detail(request: Request):
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
         # V3: use MindProxy via bus to MoodEngine in Mind worker.
-        # rFP v3 § 15: wrap serial sync proxy calls in to_thread to avoid
+        # v3: wrap serial sync proxy calls in to_thread to avoid
         # blocking event loop for 5s + 5s = 10s on cold path.
         label_raw, valence_raw = await asyncio.to_thread(
             lambda: (titan_state.mood_engine.get_mood_label(),
@@ -743,12 +579,6 @@ async def get_mood_detail(request: Request):
         mood_label = label_raw if isinstance(label_raw, str) else "Unknown"
         mood_valence = float(valence_raw) if isinstance(valence_raw, (int, float)) else 0.5
 
-        # Neuromod emotion provides richer mood context. The lean
-        # neuromod_state.bin (fixed 6×4 array) can't carry the emotion string,
-        # so NeuromodulatorSystem._current_emotion is co-published in
-        # meta_reasoning_state.bin (cognitive_worker, from the cached
-        # NEUROMOD_STATS_UPDATED). Read it there; fall back to the (empty)
-        # neuromodulators overlay for back-compat.
         neuromod_emotion = "unknown"
         neuromod_confidence = 0.0
         try:
@@ -765,10 +595,6 @@ async def get_mood_detail(request: Request):
         except Exception:
             pass
 
-        # When the MindProxy mood engine is unavailable (returns "Unknown"),
-        # fall back to the neuromod-derived emotion as the displayed label so
-        # the Observatory MoodIndicator shows the real felt state (e.g.
-        # "Neutral") instead of "Unknown".
         if (not mood_label or mood_label == "Unknown") and neuromod_emotion and neuromod_emotion != "unknown":
             mood_label = neuromod_emotion.capitalize()
 
@@ -795,17 +621,7 @@ async def get_mood_detail(request: Request):
 # ---------------------------------------------------------------------------
 @router.get("/status/memory")
 async def get_memory_status(request: Request):
-    """Memory overview: counts, top memories (redacted), decay stats.
-
-    rFP_bus_payload_contracts §3.1 (2026-05-01): bulk data (top memories,
-    mempool items) fetched via RPC through real plugin.memory proxy
-    (request.app.state.titan_hcl), NOT via cache reads. Cache only
-    carries lightweight notification events (counts, updated_at).
-    Pre-rFP this endpoint read titan_state.memory.X() which read cache
-    populated by MEMORY_*_UPDATED bulk publishes — that path was broken
-    on T2/T3 because 2.1 MB embedding payloads failed msgpack UTF-8
-    decode at broker boundary.
-    """
+    """Memory overview: counts, top memories (redacted), decay stats."""
     titan_state = _get_plugin(request)
     plugin_proxy = request.app.state.titan_hcl  # real plugin (or kernel_rpc proxy)
     try:
@@ -814,11 +630,6 @@ async def get_memory_status(request: Request):
         persistent_count = mem_status.get("persistent_count", 0)
         cognee_ready = mem_status.get("cognee_ready", False)
 
-        # Bulk data via RPC — observatory-shaped (no embeddings, lightweight
-        # items). Empty list on RPC failure (timeout / proxy unavailable);
-        # endpoint still serves status + counts gracefully.
-        # asyncio.to_thread offloads the blocking bus.request so the FastAPI
-        # event loop stays responsive even if memory worker is mid-meditation.
         import asyncio
         mempool = []
         top_mems = []
@@ -904,10 +715,6 @@ async def get_memory_status(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /status/memory/topology — Cognitive Heatmap
-# ---------------------------------------------------------------------------
-# Topic clusters for keyword classification
 _TOPIC_KEYWORDS = {
     "Solana Architecture": {"solana", "sol", "blockchain", "transaction", "wallet", "rpc", "zk", "nft", "anchor", "keypair"},
     "Social Pulse": {"tweet", "social", "mention", "reply", "like", "engagement", "x", "twitter", "post"},
@@ -920,13 +727,7 @@ _TOPIC_KEYWORDS = {
 
 @router.get("/status/memory/topology")
 async def get_memory_topology(request: Request):
-    """Cognitive Heatmap: cluster distribution of what the Titan is focused on.
-
-    rFP_bus_payload_contracts §3.1 (2026-05-01): bulk topology data (per-cluster
-    sample texts) fetched via RPC; cache only carries lightweight cluster-counts
-    notification (MEMORY_TOPOLOGY_UPDATED schema = {updated_at, total_classified,
-    cluster_counts}). Frontend heatmap rendered from RPC output for full fidelity.
-    """
+    """Cognitive Heatmap: cluster distribution of what the Titan is focused on."""
     plugin_proxy = request.app.state.titan_hcl
     try:
         memory_proxy = getattr(plugin_proxy, "memory", None)
@@ -944,22 +745,12 @@ async def get_memory_topology(request: Request):
         return _ok({"total_persistent": 0, "clusters": {}, "error": str(e)})
 
 
-# ---------------------------------------------------------------------------
-# GET /status/memory/knowledge-graph — Kuzu Entity Graph for 3D Visualization
-# ---------------------------------------------------------------------------
 @router.get("/status/memory/knowledge-graph")
 async def get_knowledge_graph(
     request: Request,
     limit: int = Query(200, ge=10, le=500),
 ):
-    """Return Kuzu knowledge graph entities and relationships for 3D visualization.
-
-    rFP_bus_payload_contracts §3.1 (2026-05-01): bulk graph data (nodes + edges)
-    fetched via RPC; cache only carries lightweight count notification
-    (MEMORY_KNOWLEDGE_GRAPH_UPDATED schema = {updated_at, node_count, edge_count,
-    entity_types}). Frontend force-directed viz consumes RPC payload directly.
-    Routes through memory_proxy → memory_worker (Kuzu connection lives in worker).
-    """
+    """Return Kuzu knowledge graph entities and relationships for 3D visualization."""
     plugin_proxy = request.app.state.titan_hcl
     # Lazy-start the warmer so the heavy Kuzu RPC stays out of the request
     # path (it tripped nginx's upstream timeout → 504). Idempotent.
@@ -1168,25 +959,7 @@ async def get_research_status(request: Request):
 # GET /v4/bus-health — Bus health / META-CGN observability
 # ---------------------------------------------------------------------------
 def thread_pool_stats(request: Request):
-    """Asyncio default thread-pool executor stats.
-
-    After Phase E.2 (2026-04-14) and API-fix follow-up (ccd2ef6),
-    ~100 sites are wrapped in asyncio.to_thread. If the pool saturates
-    (all workers busy + queued tasks growing), endpoints start serializing
-    and latency climbs. This endpoint surfaces:
-
-      • max_workers      — pool size (64 post-bump from asyncio default ~36)
-      • live_workers     — threads actually spawned so far (<= max_workers)
-      • idle_workers     — workers waiting on work_queue (approximation)
-      • busy_workers     — live - idle (tasks currently executing)
-      • queued_tasks     — work-queue depth (tasks waiting for a worker)
-      • saturation_pct   — (busy + queued*0.5) / max_workers × 100
-
-    Implementation uses private attrs on ThreadPoolExecutor because the
-    stdlib doesn't expose these. Safe as long as we're on CPython (which
-    hasn't changed these names since 3.2). Falls back gracefully if the
-    attrs are renamed.
-    """
+    """Asyncio default thread-pool executor stats."""
     import asyncio
 
     def _executor_stats(executor):
@@ -1226,9 +999,6 @@ def thread_pool_stats(request: Request):
         if default_executor is None:
             return _error("no default executor on this loop")
 
-        # 2026-04-29 — multi-pool: report bus_ipc dedicated pool too if
-        # initialized (lazy). Saturation of bus_ipc is a CRITICAL alert
-        # distinct from default-pool warning (Observatory load).
         bus_ipc_executor = None
         try:
             from titan_hcl.bus import _bus_ipc_pool as _bip
@@ -1253,29 +1023,7 @@ def thread_pool_stats(request: Request):
 
 
 async def db_contention(request: Request):
-    """SQLite contention diagnostic for BUG-SQLITE-WRITER-CONTENTION triage.
-
-    Added 2026-04-21 as part of BUG-SQLITE-WRITER-CONTENTION Option A fix
-    (sqlite_async.query default timeout 10s → 2s). Surfaces:
-
-      • timeouts_total     — lifetime count of sqlite3 "database is locked"
-                             or "busy" errors caught by async helpers
-      • timeouts_by_op     — breakdown by helper: query / execute /
-                             executemany / with_connection
-      • last_timeout_ts    — Unix timestamp of most recent timeout
-      • last_timeout_age_s — seconds since most recent timeout (None if never)
-      • last_timeout_db    — which DB path was contended
-      • last_timeout_op    — which helper fired
-      • last_timeout_msg   — error message (truncated to 200 chars)
-
-    Use during soak to confirm fast-fail reduces p99 latency without creating
-    a stream of visible timeouts (if `timeouts_total` grows unboundedly post-
-    Option-A, the real fix is Option B application-level retry or Option C
-    DB split — escalate per the BUG fix plan).
-
-    Counters survive the process but NOT restart — they're in-memory only
-    via `sqlite_async._contention_counter`.
-    """
+    """SQLite contention diagnostic for triage."""
     try:
         from titan_hcl.core.sqlite_async import get_contention_stats
         return _ok(get_contention_stats())
@@ -1284,25 +1032,8 @@ async def db_contention(request: Request):
 
 
 async def ns_health(request: Request):
-    """Neural Nervous System health snapshot — per-program urgency distribution,
-    VM-baseline coverage, fire rates, training state, hormonal maturity.
-
-    Returns the canonical snapshot used by:
-      - arch_map ns-health (when live API available)
-      - Observatory NS widget (future)
-      - session-startup program-collapse detection
-      - CI gates for rFP β Stages 1+2
-
-    Key fields: overall ∈ {healthy, warning, critical}, verdicts (DEAD/LOW/OK
-    per program), programs (detailed per-program stats), hormonal (per-hormone
-    level/threshold/fire_count), training (phase + supervision weight + counts).
-
-    Cross-process design (rFP β Phase 3): NeuralNervousSystem lives in the
-    spirit_worker subprocess, so direct attribute access from the dashboard
-    main process returns None. Spirit_worker persists get_health_snapshot()
-    output to data/neural_nervous_system/health_snapshot.json every 1000
-    transitions; dashboard reads from disk. Snapshot freshness reported via
-    snapshot_age_s field (None if file missing, integer seconds otherwise).
+    """Neural Nervous System health snapshot — per-program urgency distribution, VM-baseline coverage, fire rates,
+    training state, hormonal maturity.
     """
     import os, json, time
     try:
@@ -1337,26 +1068,7 @@ async def ns_health(request: Request):
 
 
 async def titan_vm_diagnostics(request: Request):
-    """TitanVM v2 diagnostics — per-program telemetry + runtime EMA/DT state.
-
-    Returns:
-      - program_count, total_evaluations (from NervousSystem if live)
-      - runtime_state_age_s (seconds since last titan_vm_runtime.json save)
-      - programs: dict of per-program telemetry from runtime state file —
-            {program_key: {"ema_paths": {path: value, ...}, "prev_paths": {path: value, ...}}}
-      - telemetry: per-program fire_count + last_score + avg_score (only
-            populated if NervousSystem is directly accessible)
-
-    Used by:
-      - rFP_titan_vm_v2 §3.6 Phase 1 acceptance (verify runtime state persists)
-      - rFP_titan_vm_v2 §3.10 Phase 2 acceptance (per-program vm_baseline variance)
-      - L5 Phase 0 design inspection (live V4 prior shape)
-      - arch_map services/audit future integrations
-
-    TitanVM lives in spirit_worker subprocess via NervousSystem; dashboard
-    falls back to reading data/neural_nervous_system/titan_vm_runtime.json
-    when direct access isn't possible.
-    """
+    """TitanVM v2 diagnostics — per-program telemetry + runtime EMA/DT state."""
     import os, json, time
     try:
         titan_state = _get_plugin(request)
@@ -1406,20 +1118,16 @@ async def titan_vm_diagnostics(request: Request):
         return _error(str(e))
 
 
-# RFP_worker_telemetry §7.D / §1.2 step 10 — Observatory-facing JSON summary of a
-# heavy worker's bottleneck telemetry (the same data `analyze_worker_telemetry.py`
-# prints). Read-only over the per-worker SQLite-WAL DB; the worker is whitelisted
-# so the path param can never read an arbitrary file.
 _TELEMETRY_WORKERS = ("synthesis", "agno")
 
 
 @router.get("/v6/system/telemetry/{worker}")
 async def worker_telemetry_summary(worker: str, request: Request,
                                    since: float | None = None):
-    """Bottleneck telemetry summary for a heavy worker (synthesis|agno):
-    top ops by total time, per-feature strain, the RssAnon trend + latest
-    component sizes, recent restarts, and freeze-dump count. `?since=<seconds>`
-    windows to the last N seconds. Read-only; never touches the worker."""
+    """Bottleneck telemetry summary for a heavy worker (synthesis|agno): top ops by total time, per-feature strain,
+    the RssAnon trend + latest component sizes, recent restarts, and freeze-dump count. `?since=<seconds>` windows
+    to the last N seconds. Read-only; never touches the worker.
+    """
     import os as _os
     import sqlite3 as _sql
     import time as _t
@@ -1529,55 +1237,12 @@ async def metabolism_evaluate_gate(
     feature: str,
     caller: str = "",
 ):
-    """Mainnet Lifecycle Wiring rFP (2026-04-20) — evaluate a gate over HTTP.
-
-    Out-of-process call sites (events_teacher_run cron, etc.) hit this endpoint
-    instead of importing metabolism. Decision is recorded in the same ring
-    buffer as in-process calls so observability is unified.
-
-    Args:
-      - feature: one of memos, nfts, expression, research, social
-      - caller: human-readable call-site name (optional)
-
-    Returns:
-      - should_proceed (bool): caller must skip work if False
-      - rate_multiplier (float): probabilistic throttle, 1.0 = full rate
-      - enforced (bool): whether kill-switch is on
-      - tier (str): current metabolic tier
-      - reason (str): underlying gate reason (even when not enforced)
-    """
+    """"""
     try:
-        # Microkernel v2 §A.4 amendment 2026-04-28: this endpoint calls the
-        # real metabolism.evaluate_gate() method (logs + ring-buffer writes
-        # + returns a decision tuple). titan_state's _CacheGetter fallback
-        # for "metabolism" returns empty values that crash the tuple unpack
-        # with "not enough values to unpack" (BUG #4 documented today).
-        # For real method calls we need app.state.titan_hcl — the
-        # TitanHCL instance in legacy mode, or the kernel_rpc proxy in
-        # api_process_separation=true mode (transparent over Unix socket).
-        # Same wire shape across B.3 + Phase C (kernel_rpc layer stable).
         plugin = request.app.state.titan_hcl
         met = getattr(plugin, "metabolism", None)
         if met is None:
             return _error("metabolism controller not wired", code=503)
-        # evaluate_gate logs + adds decision to the ring buffer. Subsequent
-        # reads use callable-shaped getters so the kernel_rpc proxy fires real
-        # RPC roundtrips (attribute access alone returns an unresolved
-        # _RPCRemoteRef which is not JSON-serializable).
-        #
-        # MEDITATION-WORK-RPC-SYNC-AUDIT (2026-05-26): prefer the async
-        # sibling so the legacy in-process path (where `met` is the actual
-        # MetabolismProxy) avoids `_work_rpc_sync`'s in-loop fallback (which
-        # would block this async endpoint's event loop via a blocking
-        # `bus.request`). Per SPEC Preamble G19.
-        #
-        # Under production `api_process_separation_enabled=true` `met` is a
-        # kernel_rpc `_RPCRemoteRef` and `evaluate_gate_async` returns the
-        # RPC result synchronously — the kernel_rpc proxy makes the call
-        # over the Unix socket and returns the tuple directly (no
-        # coroutine wrapper). So the call must be conditionally awaited;
-        # `inspect.isawaitable` is the SPEC-conformant cross-mode
-        # discriminator. T2 deploy verification 2026-05-26 surfaced this.
         import inspect as _inspect
         _gate_result = met.evaluate_gate_async(
             feature, caller=caller or feature)
@@ -1598,23 +1263,9 @@ async def metabolism_evaluate_gate(
 
 
 async def metabolism_gate_status(request: Request):
-    """Mainnet Lifecycle Wiring rFP (2026-04-20) — live metabolism gate decisions.
-
-    Returns:
-      - gates_enforced (bool): kill-switch state from titan_params.toml
-      - current_tier, sol_balance: current metabolic state
-      - total_evaluations: lifetime count of gate calls
-      - decisions_buffered: ring-buffer depth (500 cap)
-      - window_10min_count, window_10min_closures: recent activity
-      - by_caller: {caller: {total, closed, feature}} for last 10 min
-      - recent_closures: last 20 closed decisions (ts, feature, caller, reason)
-
-    Used by:
-      - scripts/arch_map.py metabolism-gates — 10-min decision summary
-      - 30-min focused observation + soak verification pre-enforcement flip
-    """
+    """"""
     try:
-        # Same Microkernel v2 §A.4 fix as /v4/metabolism/evaluate-gate above:
+        # Same Microkernel v2 fix as /v4/metabolism/evaluate-gate above
         # method call (get_gate_decision_summary) goes via app.state.titan_hcl
         # (TitanHCL instance / kernel_rpc proxy), not titan_state's cache.
         plugin = request.app.state.titan_hcl
@@ -1628,20 +1279,7 @@ async def metabolism_gate_status(request: Request):
 
 
 async def sovereignty_status(request: Request):
-    """Mainnet Lifecycle Wiring rFP (2026-04-20) — GreatCycleTracker live state.
-
-    Returns get_stats() + check_transition_criteria() snapshot:
-      - sovereignty_mode: ENFORCING | ADVISORY
-      - great_cycle, developmental_age, total_great_pulses
-      - saturation_violations, collapse_violations, convergence_window
-      - transition_epoch, maker_confirmed
-      - criteria: {great_cycle_met, developmental_age_met, convergence_met,
-                   great_pulses_met, all_met}
-
-    Used by:
-      - arch_map convergence audits
-      - GREAT CYCLE transition ceremony observability
-    """
+    """"""
     try:
         titan_state = _get_plugin(request)
         plugin = titan_state  # backward-compat alias for Category C callsites
@@ -1656,32 +1294,12 @@ async def sovereignty_status(request: Request):
 
 
 async def prediction_diagnostics(request: Request):
-    """Prediction Engine v2 diagnostics — novelty signal state + calibration.
-
-    Returns:
-      - total_predictions, total_surprises, novelty, novelty_ema, familiarity
-      - surprise_threshold (adaptive top-quartile, floors at 0.1)
-      - error_mean_ema, error_std_ema (z-score calibration state)
-      - recent_errors (last 5 raw cosine distances)
-      - state_file_age_s (seconds since last disk save)
-
-    Used by:
-      - rFP_prediction_engine_v2 §6 soak gate (novelty variance ≥ 0.05 over 24h)
-      - arch_map services/audit post-v2 ship
-      - session-startup health checks
-
-    Prediction engine lives in spirit_worker subprocess; dashboard falls
-    back to the persisted state file at data/prediction/novelty_state.json
-    when direct access isn't possible.
-    """
+    """Prediction Engine v2 diagnostics — novelty signal state + calibration."""
     import os, json, time
     try:
         titan_state = _get_plugin(request)
         plugin = titan_state  # backward-compat alias for Category C callsites
 
-        # Track 2 (v1.2.1 commit B8) — drift-corrected source:
-        # self_reflection_worker is now the canonical PREDICTION_STATS_UPDATED
-        # producer. Read from prediction.state cache key first.
         live = None
         if live:
             stats = live.get("stats") if isinstance(live, dict) else None
@@ -1731,24 +1349,10 @@ async def prediction_diagnostics(request: Request):
 
 
 async def get_v4_self_reflection(request: Request):
-    """SelfReasoningEngine diagnostics — introspective chains, predictions,
-    dream profile state.
-
-    Track 2 (v1.2.1 SPEC §9.B): under microkernel.l0_rust_enabled=true the
-    canonical source is the `self_reflection.state` cache key populated by
-    self_reflection_worker's SELF_REFLECTION_STATS_UPDATED bus event
-    (2.5s coalesced). Falls back to coordinator.get('self_reasoning')
-    legacy path under l0_rust=false.
-    """
+    """SelfReasoningEngine diagnostics — introspective chains, predictions, dream profile state."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias
     try:
-        # SHM-first (2026-06-22) — self_reflection_worker writes
-        # SelfReasoningEngine.get_stats() to self_reflection_state.bin each
-        # 2.5s publish cycle (G21). Completes the Track-2 read-side migration;
-        # previously `live` was hardcoded None → empty coordinator under
-        # l0_rust_enabled=true → perma "not yet initialized" despite the engine
-        # being fully alive.
         live = None
         try:
             spirit = titan_state.spirit
@@ -1775,21 +1379,10 @@ async def get_v4_self_reflection(request: Request):
 
 
 async def get_v4_coding_explorer(request: Request):
-    """CodingExplorer diagnostics — sandboxed code experimentation state.
-
-    Track 2 (v1.2.1 SPEC §9.B): under microkernel.l0_rust_enabled=true the
-    canonical source is the `coding_explorer.state` cache key populated by
-    self_reflection_worker's CODING_EXPLORER_STATS_UPDATED bus event
-    (5s coalesced). Surfaces sandbox_disabled + sandbox_last_status so
-    observability can spot a degraded coding surface (sandbox unavailable
-    → SelfReasoning + PredictionEngine still healthy).
-    """
+    """CodingExplorer diagnostics — sandboxed code experimentation state."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias
     try:
-        # SHM-first (2026-06-22) — self_reflection_worker writes
-        # CodingExplorer.get_stats() to coding_explorer_state.bin each 5s
-        # publish cycle (G21). Completes the Track-2 read-side migration.
         live = None
         try:
             spirit = titan_state.spirit
@@ -1815,19 +1408,7 @@ async def get_v4_coding_explorer(request: Request):
 
 
 async def warning_monitor(request: Request):
-    """Warning monitor snapshot — WARNING+ events + silent-swallow counters.
-
-    Reads `data/warning_monitor/state.json` (written by warning_monitor_worker
-    every 60s) via the worker's own `get_state_snapshot()` helper so the
-    on-disk format stays canonically owned by the worker. Used by:
-      - arch_map silent-swallows --runtime (cross-Titan WARN+ surface)
-      - arch_map warnings (per-Titan recent events)
-      - Session startup checks for silent-swallow regressions
-
-    Response shape mirrors the on-disk state file:
-      {"saved_ts": <epoch>, "aggregated": {<key>: {<count, by_level, ...>}, ...}}
-    Plus `state_file_age_sec` so callers can detect stale data.
-    """
+    """Warning monitor snapshot — WARNING+ events + silent-swallow counters."""
     import os as _os_wm
     import time as _time_wm
 
@@ -1856,17 +1437,7 @@ async def warning_monitor(request: Request):
 
 
 async def imw_health(request: Request):
-    """Inner Memory Writer (IMW) service health snapshot.
-
-    Reads metrics from data/run/imw_metrics.json (written by the daemon
-    every 10s via its heartbeat thread). No IPC protocol — file-based
-    for simplicity.
-
-    Used by:
-      - Phase 1-3 soak gates (OBSERVABLES.md OBS-imw-*)
-      - arch_map services/audit
-      - Session startup checks post-IMW activation
-    """
+    """Inner Memory Writer (IMW) service health snapshot."""
     import json as _json_imw, os as _os_imw, time as _time_imw
     metrics_path = "data/run/imw_metrics.json"
     if not _os_imw.path.exists(metrics_path):
@@ -1884,17 +1455,11 @@ async def imw_health(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# rFP_knowledge_pipeline_v2 KP-5 — /v4/search-pipeline/* endpoints
+# KP-5 — /v4/search-pipeline/* endpoints
 # ---------------------------------------------------------------------------
 
 async def search_pipeline_health(request: Request):
-    """Combined snapshot of knowledge-pipeline backends + cache.
-
-    Reads data/knowledge_pipeline_health.json (written by knowledge_worker
-    + WebSearchHelper via HealthTracker) and merges cache stats from
-    data/search_cache.db. No live process query — both artefacts are
-    atomic-written so snapshot-at-rest is safe.
-    """
+    """Combined snapshot of knowledge-pipeline backends + cache."""
     import json as _json_sp
     import os as _os_sp
     import time as _time_sp
@@ -1973,11 +1538,7 @@ async def search_pipeline_backend(name: str, request: Request):
 
 
 async def search_pipeline_budget_reset(request: Request):
-    """Maker override — publishes SEARCH_PIPELINE_BUDGET_RESET to knowledge worker.
-
-    Body JSON: {"backend": "wiktionary"} OR {} for all backends.
-    Worker resets its in-memory counter + writes health.json atomically.
-    """
+    """Maker override — publishes SEARCH_PIPELINE_BUDGET_RESET to knowledge worker."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -2002,13 +1563,7 @@ async def search_pipeline_budget_reset(request: Request):
 
 
 def search_pipeline_learning(request: Request):
-    """rFP_knowledge_pipeline_v2 KP-8 — routing learner reputation snapshot.
-
-    Returns per (query_type, backend) reputation + n_attempts + success_rate
-    + avg_quality + n_usage. `warm: true` means the sample count has
-    crossed min_samples so reordering can act on this row; `warm: false`
-    means the backend is still in cold-start territory.
-    """
+    """KP-8 — routing learner reputation snapshot."""
     import os as _os_sp
     db_path = "data/knowledge_routing_stats.db"
     if not _os_sp.path.exists(db_path):
@@ -2025,27 +1580,13 @@ def search_pipeline_learning(request: Request):
 
 
 async def bus_health(request: Request):
-    """Bus health snapshot: per-producer emission rates, queue depths,
-    orphan signals. Respects the two canonical health indicators
-    (bus-clean + π-rate) invariant set in rFP_meta_cgn_v3.
-
-    Returns overall_state ∈ {healthy, warning, critical}. Used by:
-      - session startup protocol (catch bus issues in minute 1)
-      - Observatory widget
-      - CI rate-budget tests
-      - per-producer 10-15 min observation window during v3 Phase D rollout
+    """Bus health snapshot: per-producer emission rates, queue depths, orphan signals. Respects the two canonical
+    health indicators (bus-clean + π-rate) invariant set.
     """
     import asyncio
     try:
         titan_state = _get_plugin(request)
         plugin = titan_state  # backward-compat alias for Category C callsites
-        # Phase E (no-sync-blocking — G18/G19/G20): the bus_health monitor lives
-        # on the live plugin (kernel-spawned process), reached via the kernel_rpc
-        # proxy — a SYNCHRONOUS socket round-trip (proxy attr access + snapshot()).
-        # Offload to a thread so it NEVER blocks the api event loop (the single
-        # event loop must stay responsive for all concurrent readouts). Falls back
-        # to plugin.bus_health for legacy in-process mode where titan_state IS the
-        # TitanHCL.
         def _snapshot():
             mon = None
             try:
@@ -2067,39 +1608,10 @@ async def bus_health(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /health — System Health Check
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# /health warm-cache infrastructure (2026-05-05 closure session)
-# ---------------------------------------------------------------------------
-# Pre-warmer cold-boot path could take 4s+ (vault RPC 4s timeout +
-# memory.get_memory_status 300ms timeout + bus_health snapshot + Guardian
-# enumeration) on the FIRST /health request after api_subprocess restart.
-# This drove false-positive watchdog kills (per 2026-04-09 audit: 11
-# force-restarts in 24h purely from the 4s vault timeout exceeding the
-# watchdog's 10s deadline under combined RPC+startup stress).
-#
-# Architecture:
-#   - _vault_status_warmer runs every 30s, captures vault PDA state
-#     async via asyncio.run() in the daemon thread. Vault RPC stays
-#     OUT of the request path entirely.
-#   - _health_summary_warmer runs every 5s, builds the full /health
-#     response from cached vault + cached subsystem status. /health
-#     handler is O(1) cache read with 1.5s cold-boot bound returning
-#     a `warming: true` sentinel within nginx's 3s budget.
-#   - /health/light is a separate ultra-thin endpoint that returns
-#     {status: ok} with zero subsystem checks. The watchdog uses this
-#     instead of /health, eliminating the false-kill class entirely.
 _vault_status_cache: dict = {"data": None, "updated_at": 0.0}
 _VAULT_WARMER_INTERVAL_S = 30.0
 _vault_warmer_started = {"flag": False}
 
-# Knowledge-graph warm cache — the Kuzu graph query (9k+ entities → 300
-# nodes + edges) is a synchronous bus RPC to memory_worker that takes long
-# enough on a cold/loaded hit to trip nginx's upstream timeout (504 Gateway
-# Timeout on the Observatory /trinity?tab=memory KnowledgeGraph). A 60s
-# background warmer keeps the result hot so the endpoint serves instantly.
 _kg_cache: dict = {"data": None, "updated_at": 0.0}
 _KG_WARMER_INTERVAL_S = 60.0
 _KG_WARMER_LIMIT = 300
@@ -2111,12 +1623,7 @@ _health_warmer_started = {"flag": False}
 
 
 def _build_vault_status_sync(plugin) -> dict | None:
-    """Synchronous-with-internal-async-loop vault status fetcher.
-
-    Runs `_fetch_vault_info` in a fresh asyncio loop bound to this
-    thread (the warmer's daemon thread). Returns the vault info dict
-    on success, None on RPC failure / timeout.
-    """
+    """Synchronous-with-internal-async-loop vault status fetcher."""
     import asyncio as _aio
     titan_state = plugin
     vault_program_id = titan_state.config.get(
@@ -2144,11 +1651,7 @@ def _build_vault_status_sync(plugin) -> dict | None:
 
 
 def _start_vault_warmer(plugin) -> None:
-    """Background daemon refreshing vault status every 30s.
-
-    Vault state changes only on meditation cycles (~5-15min apart),
-    so 30s refresh is plenty fresh. Idempotent.
-    """
+    """Background daemon refreshing vault status every 30s."""
     if _vault_warmer_started["flag"]:
         return
     _vault_warmer_started["flag"] = True
@@ -2175,13 +1678,7 @@ def _start_vault_warmer(plugin) -> None:
 
 
 def _start_kg_warmer(plugin_proxy) -> None:
-    """Background daemon refreshing the Kuzu knowledge graph every 60s.
-
-    The graph grows slowly (entities accrete over hours), so 60s is plenty
-    fresh. Keeps `_kg_cache` hot so `/status/memory/knowledge-graph` serves
-    instantly instead of doing a cold synchronous Kuzu RPC in the request
-    path (which tripped nginx's upstream timeout → 504). Idempotent.
-    """
+    """Background daemon refreshing the Kuzu knowledge graph every 60s."""
     if _kg_warmer_started["flag"]:
         return
     _kg_warmer_started["flag"] = True
@@ -2211,21 +1708,17 @@ def _start_kg_warmer(plugin_proxy) -> None:
 
 
 def _get_vault_status_cached() -> dict | None:
-    """Return cached vault status. Returns None until warmer's first
-    successful tick (or on persistent RPC failure)."""
+    """Return cached vault status. Returns None until warmer's first successful tick (or on persistent RPC failure)."""
     return _vault_status_cache["data"]
 
 
 def _zk_compression_status(plugin, sdk_available: bool) -> str:
-    """Real ZK-compression status for the health readout — reads the per-Titan
-    audit-state file written by the backup event's `append_epoch_snapshot`
-    (PLAN_zk_vault_proof_completion). Replaces the dead `meditation._photon`
-    probe (PhotonClient was never instantiated → always "STUB"). States:
-      ACTIVE  — a Light compressed account has been written (last_tx present)
-      ARMED   — switch on, no write yet
-      CAPABLE — program deployed, switch off / no write
-      ABSENT  — SDK unavailable
-    Detail (switch + last_tx + verify) rides `ZK_COMPRESSION_DETAIL`."""
+    """Real ZK-compression status for the health readout — reads the per-Titan audit-state file written by the backup
+    event's `append_epoch_snapshot`. Replaces the dead `meditation._photon` probe (PhotonClient was never
+    instantiated → always "STUB"). States: ACTIVE  — a Light compressed account has been written (last_tx present)
+    ARMED   — switch on, no write yet CAPABLE — program deployed, switch off / no write ABSENT  — SDK unavailable
+    Detail (switch + last_tx + verify) rides `ZK_COMPRESSION_DETAIL`.
+    """
     try:
         from titan_hcl.core.state_registry import resolve_titan_id
         from titan_hcl.logic.zk_vault_state import read_zk_audit_state
@@ -2241,12 +1734,7 @@ def _zk_compression_status(plugin, sdk_available: bool) -> str:
 
 
 def _zk_compression_detail(plugin) -> dict:
-    """Switch + last-tx + parse-back verify detail for the ZK-compression gate.
-
-    Carries BOTH planes: E1 (append-only audit trail) + E2 (the running
-    SovereignState account — `snark_per_write`, RFP_zk_vault_snark_per_write §1.2
-    step 8). `snark_per_write` is True once a proof-carrying create/update tx has
-    been written."""
+    """Switch + last-tx + parse-back verify detail for the ZK-compression gate."""
     try:
         from titan_hcl.core.state_registry import resolve_titan_id
         from titan_hcl.logic.zk_vault_state import (
@@ -2275,16 +1763,13 @@ def _zk_compression_detail(plugin) -> dict:
 
 
 _DISK_STATE_READER = None
-#: A slot older than this is reported as `stale`, never as its last known value.
-#: The monitor polls every 60 s, so 180 s is three missed writes — past jitter, short
-#: of useful. **A frozen publisher and a healthy disk look identical without this**,
-#: which is the failure the slot exists to end; a stale "healthy" is worse than none.
 _DISK_STATE_STALE_AFTER_S = 180.0
 
 
 def _disk_health_summary() -> dict:
-    """Disk state for /health, read from SHM. Never raises — a telemetry read may
-    not break the endpoint everything else gates on."""
+    """Disk state for /health, read from SHM. Never raises — a telemetry read may not break the endpoint everything
+    else gates on.
+    """
     global _DISK_STATE_READER
     try:
         import time as _t
@@ -2317,21 +1802,7 @@ def _disk_health_summary() -> dict:
 
 
 def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
-    """Synchronous builder — extracted body of /health handler.
-
-    Called by the health-warmer daemon every 5s + by the cold-boot
-    fallback path on the very first request before warmer has ticked.
-    Reads vault from `_get_vault_status_cached()` (warmed separately
-    by vault-status-warmer at 30s cadence) so the heavy RPC stays
-    out of the request path entirely.
-
-    Phase C C-S7 Component 2 (2026-05-05): `kernel_proxy` is an optional
-    kernel_rpc proxy ref (typically `request.app.state.titan_hcl` in
-    api_subprocess mode). When supplied, guardian.get_status() flows
-    through it (live data) instead of `titan_state.guardian` which
-    returns empty under l0_rust_enabled=true (StateAccessor's cached_state
-    path). When None, falls back to the legacy in-process plugin path.
-    """
+    """Synchronous builder — extracted body of /health handler."""
     titan_state = plugin
     is_v3 = hasattr(plugin, "get_v3_status")
 
@@ -2342,12 +1813,6 @@ def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
     rpc_connected = False
     wallet_loaded = False
     if titan_state.network:
-        # WALLET = keypair loaded (pubkey present). This is independent of
-        # live RPC reachability — a sovereign wallet is "loaded" whenever the
-        # keypair is on disk + pubkey resolved, even during a transient RPC
-        # outage. Previously this whole block was gated on
-        # network.is_available (network_available flag), so a momentary RPC
-        # blip flipped WALLET → DEGRADED even though the keypair was fine.
         _pubkey = getattr(titan_state.network, "pubkey", "") or ""
         wallet_loaded = bool(_pubkey)
         _net_available = bool(getattr(titan_state.network, "is_available", False))
@@ -2361,10 +1826,6 @@ def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
         rpc_connected = _net_available and bool(
             getattr(titan_state.network, "rpc_urls", []) or [])
 
-    # Vault status — read from warm cache (vault-status-warmer @ 30s).
-    # Pre-2026-05-05: this was an inline `await asyncio.wait_for(
-    # _fetch_vault_info, 4.0)` that drove the 11 force-restarts/24h
-    # incident in 2026-04-09. Vault RPC now stays out of request path.
     vault_program_id = titan_state.config.get(
         "network", {}).get("vault_program_id", "")
     vault_status = "STUB"
@@ -2378,7 +1839,7 @@ def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
             vault_status = "DEGRADED"  # warmer hasn't ticked yet OR RPC failure
 
     # maker_pubkey — SHM-direct via state.soul (soul_state.bin, kernel
-    # monitor_tick publisher per SPEC §7.1 D-SPEC-71). Was hardcoded to {}
+    # monitor_tick publisher). Was hardcoded to {}
     # which forced MAKER_AUTH → DEGRADED regardless of soul state.
     try:
         maker_pubkey = str(getattr(titan_state.soul, "maker_pubkey", "") or "")
@@ -2399,12 +1860,6 @@ def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
         solana_capabilities["ZK_COMPRESSION_DETAIL"] = _zk_compression_detail(plugin)
 
     if is_v3:
-        # Phase C C-S7 Component 2 (2026-05-05): same kernel_rpc proxy
-        # pattern Component 1 applied to /v4/state. Under l0_rust_enabled=true
-        # `titan_state.guardian.get_status()` returns empty (cached_state path);
-        # use the kernel_rpc proxy passed in by the warmer / request handler.
-        # Falls back to titan_state.guardian for legacy in-process mode where
-        # plugin IS the TitanHCL (no separation).
         guardian_status = {}
         try:
             if kernel_proxy is not None and hasattr(kernel_proxy, "guardian"):
@@ -2432,9 +1887,6 @@ def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
         subsystems["metabolism"] = "ACTIVE" if titan_state.metabolism else "ABSENT"
         subsystems["studio"] = "ACTIVE" if getattr(plugin, "studio", None) else "ABSENT"
         subsystems["social"] = "ACTIVE" if titan_state.social else "ABSENT"
-        # Gatekeeper RETIRED with the offline-RL subsystem
-        # (RFP_synthesis_decision_authority P1) — always ABSENT. Execution-mode
-        # routing is the grounded router; sovereignty is the ONE S.
         subsystems["gatekeeper"] = "ABSENT"
     else:
         ollama_cloud = getattr(plugin, "_ollama_cloud", None)
@@ -2451,11 +1903,6 @@ def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
             "ollama_cloud": "ACTIVE" if ollama_cloud else "ABSENT",
         }
 
-    # Cognee readiness — read from cache. Pre-warmer this was an
-    # `await asyncio.wait_for(asyncio.to_thread(...), timeout=0.3)`.
-    # We now read it from titan_state.cache (kernel publishes
-    # memory.status periodically); falls back to direct call only if
-    # cache is empty.
     cognee_ready = False
     _mem_status_cached = None
     if isinstance(_mem_status_cached, dict):
@@ -2479,11 +1926,6 @@ def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
     privacy_cfg = titan_state.config.get("privacy", {})
     privacy_redactions = getattr(plugin, "_privacy_redaction_count", 0)
 
-    # Phase C C-S7 Component 3 (2026-05-05): bus_health monitor lives in
-    # the live plugin process. Under l0_rust_enabled=true, `plugin` here is
-    # the StateAccessor whose .bus_health is a CacheGetterAccessor returning
-    # empty (so .snapshot() returns {} and .overall_state defaults to
-    # 'unknown'). Use kernel_proxy when available; falls back to plugin.
     bus_health_summary = None
     bus_monitor = None
     if kernel_proxy is not None:
@@ -2518,12 +1960,6 @@ def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
         "solana_capabilities": solana_capabilities,
         "subsystems": subsystems,
         "bus_health": bus_health_summary,
-        # Disk state, read from the `disk_health_state.bin` SHM slot (G18: state
-        # readout is SHM; G19 forbids the api reaching kernel state by RPC — the api
-        # is a SUBPROCESS). Until 2026-09-06 /health carried NO disk block at all and
-        # DiskHealthMonitor.snapshot() had no consumer in any language, so a Titan
-        # could sit in CRITICAL with no operator surface saying so — which is how
-        # 2026-09-05 became an outage nobody saw coming. D-SPEC-175.
         "disk": _disk_health_summary(),
         "privacy_filter": {
             "enabled": privacy_cfg.get("sanitize_pii", True),
@@ -2543,10 +1979,6 @@ def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
         response["vault"] = {"program_id": vault_program_id, "status": "not_initialized"}
 
     if is_v3:
-        # Phase C C-S7 Component 3 (2026-05-05): under l0_rust_enabled=true
-        # cached_state is empty (snapshot pipeline issue). Read live via
-        # kernel_proxy.get_v3_status(); falls back to cached_state for
-        # legacy in-process mode. Same pattern as Components 1+2.
         v3_status = {}
         if kernel_proxy is not None:
             try:
@@ -2567,15 +1999,7 @@ def _build_health_snapshot_sync(plugin, kernel_proxy=None) -> dict:
 
 
 def _start_health_warmer(plugin, kernel_proxy=None) -> None:
-    """Background daemon refreshing /health response every 5s. Idempotent.
-
-    Phase C C-S7 Component 2 (2026-05-05): accepts `kernel_proxy` so
-    the warmer's per-tick `_build_health_snapshot_sync` can read live
-    plugin state via kernel_rpc instead of the StateAccessor's empty
-    cached_state under l0_rust_enabled=true. Captured in the closure
-    so the daemon thread reuses it forever (proxy is stable across
-    api_subprocess lifetime; rebound on api restart).
-    """
+    """Background daemon refreshing /health response every 5s. Idempotent."""
     if _health_warmer_started["flag"]:
         return
     _health_warmer_started["flag"] = True
@@ -2613,42 +2037,16 @@ def _get_health_summary_cached() -> dict | None:
 # GET /health/light — Watchdog liveness probe (zero subsystem checks)
 @router.get("/health/light")
 async def health_light(request: Request):
-    """Ultra-thin liveness probe for watchdog use.
-
-    Returns `{status: "ok", ts: <unix>}` with NO subsystem checks. Always
-    O(1) regardless of plugin state — never hits the bus, never touches
-    SQLite, never makes RPC calls. If the api_subprocess is alive enough
-    to route this request, /health/light returns 200.
-
-    This eliminates the BUG-API-WORKER-CRASH-LOOP-CIRCUIT-BREAKER class
-    where `/health` exceeded the watchdog's 10s deadline due to one slow
-    subsystem (vault RPC, memory bus call, etc.) and triggered force-kills
-    of an otherwise-healthy Titan.
-
-    Dashboard / observers should still use `/health` for the rich response.
-    """
+    """Ultra-thin liveness probe for watchdog use."""
     return _ok({"status": "ok", "ts": time.time()})
 
 
 @router.get("/health")
 async def health_check(request: Request):
-    """
-    System health with Solana Capability Report.
-
-    Returns per-subsystem status and per-feature Solana capability status:
-      ACTIVE  — fully operational
-      DEGRADED — operational with limitations
-      STUB    — interface present, backend not yet deployed
-      ABSENT  — dependency missing
-
-    Read order: warm in-process cache (refreshed every 5s by health-warmer
-    thread) → bounded sync fallback for cold-boot window. Vault RPC is
-    handled by a separate vault-status-warmer @ 30s, so it's never in
-    the request path.
-    """
+    """System health with Solana Capability Report."""
     titan_state = _get_plugin(request)
     plugin = titan_state
-    # Phase C C-S7 Component 2: kernel_rpc proxy (api_subprocess mode) or
+    # Component 2: kernel_rpc proxy (api_subprocess mode) or
     # plugin itself (legacy in-process mode where they're the same object).
     kernel_proxy = getattr(request.app.state, "titan_hcl", plugin)
 
@@ -2659,10 +2057,6 @@ async def health_check(request: Request):
         _start_health_warmer(plugin, kernel_proxy)
         return _ok(cached)
 
-    # Cold path — only the very first /health request after process boot
-    # hits this branch. Subsequent calls always hit the warm cache.
-    # Bounded by 1.5s asyncio.wait_for so even cold-boot returns within
-    # nginx's 3s budget. Kicks off warmers in parallel.
     _start_health_warmer(plugin, kernel_proxy)
 
     try:
@@ -2687,7 +2081,7 @@ async def health_check(request: Request):
 # rollback safety. NOT registered as a route. Will be removed after
 # 7-day soak proves the warmer pattern is stable.
 async def _legacy_health_inline(request: Request):
-    """LEGACY pre-2026-05-05 /health handler. Kept for rollback only."""
+    """Kept for rollback only."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     is_v3 = hasattr(plugin, "get_v3_status")
@@ -2697,12 +2091,6 @@ async def _legacy_health_inline(request: Request):
 
         sdk_available = solana_ok()
 
-        # Network/wallet — available in both V2 and V3.
-        # Microkernel v2 amendment 2026-04-26: NetworkAccessor exposes
-        # `balance` as @property (not method) and reads pubkey from cache.
-        # Old `hasattr(network, "get_balance")` was always False under the
-        # new accessor → entire block skipped → RPC_CONNECTIVITY stuck on
-        # DEGRADED. Detect availability via `is_available` instead.
         sol_balance = 0.0
         rpc_connected = False
         wallet_loaded = False
@@ -2720,24 +2108,9 @@ async def _legacy_health_inline(request: Request):
             rpc_connected = wallet_loaded and bool(
                 getattr(titan_state.network, "rpc_urls", []) or [])
 
-        # Vault status — V2 only (skip in V3 to avoid complex V2 method calls)
-        # 2026-04-09 fix: get_raw_account_data() previously had NO timeout. When
-        # mainnet RPC was slow, /health could take 15-30s, the t1_watchdog cron
-        # job (10s deadline) declared T1 unhealthy and force-killed the entire
-        # process group. /tmp/titan1_watchdog.log showed 11 force-restarts in
-        # 24h purely from this path. Cap the whole vault check at 4s — well
-        # below the watchdog's 10s deadline — and degrade gracefully on timeout.
         vault_program_id = titan_state.config.get("network", {}).get("vault_program_id", "")
         vault_status = "STUB"
         vault_data = None
-        # rFP_observatory_data_loading_v1 §3.3 (2026-04-26): vault check
-        # was gated `not is_v3` AND read from cache key network.account.{pda}
-        # which is never populated in microkernel mode (no producer wires
-        # SOLANA_ACCOUNT_REFRESH_REQUEST → response back to the cache).
-        # Use _fetch_vault_info instead — it does the inline async RPC
-        # read that /status already uses successfully. Same 4s timeout
-        # via wait_for. STATE_ROOT_ZK + On-Chain Vault widget +
-        # Integrity Verification all consume vault_data downstream.
         if vault_program_id and sdk_available and wallet_loaded:
             try:
                 vault_data = await asyncio.wait_for(
@@ -2755,14 +2128,6 @@ async def _legacy_health_inline(request: Request):
                 logger.debug("[Health] vault check failed: %s", _vault_err)
                 vault_status = "DEGRADED"
 
-        # Maker auth — read from soul.state cache (kernel snapshot publishes
-        # str(soul._maker_pubkey) here every 2s). Pre-2026-04-26 the code
-        # read titan_state.soul._maker_pubkey via the proxy AND had an
-        # attribute-name mismatch (hasattr "_maker_pubkey" but read
-        # "maker_pubkey"), which silently produced empty string regardless
-        # of soul state — MAKER_AUTH always DEGRADED. Cache read is the
-        # microkernel-v2 canonical path and matches the soul.state shape
-        # built in kernel._build_state_snapshot.
         soul_state = {}
         maker_pubkey = str(soul_state.get("maker_pubkey", "") if isinstance(soul_state, dict) else "")
 
@@ -2799,10 +2164,6 @@ async def _legacy_health_inline(request: Request):
             subsystems["metabolism"] = "ACTIVE" if titan_state.metabolism else "ABSENT"
             subsystems["studio"] = "ACTIVE" if getattr(plugin, "studio", None) else "ABSENT"
             subsystems["social"] = "ACTIVE" if titan_state.social else "ABSENT"
-            # Gatekeeper — sovereignty/output-verifier. Microkernel v2 amendment
-            # 2026-04-26: was missing from V3 subsystems list. Reads cached
-            # gatekeeper.status if published; otherwise reports ABSENT until
-            # the kernel snapshot publisher includes it.
             _gk_cached = bool(None)
             subsystems["gatekeeper"] = "ACTIVE" if _gk_cached else "ABSENT"
         else:
@@ -2820,11 +2181,6 @@ async def _legacy_health_inline(request: Request):
                 "ollama_cloud": "ACTIVE" if ollama_cloud else "ABSENT",
             }
 
-        # Cognitive readiness — query via proxy (attribute lives in subprocess)
-        # Phase E Fix 3: 300ms (was 3.0s). When memory module is restarting,
-        # this used to hang the whole /health endpoint and trigger spurious
-        # watchdog force-restarts. cognee_ready=False on timeout = DEGRADED
-        # signal in response, no blocking.
         cognee_ready = False
         if titan_state.memory:
             try:
@@ -2849,7 +2205,7 @@ async def _legacy_health_inline(request: Request):
         privacy_cfg = titan_state.config.get("privacy", {})
         privacy_redactions = getattr(plugin, "_privacy_redaction_count", 0)
 
-        # Bus-health summary (canonical indicator — see rFP_meta_cgn_v3 § 1)
+        # Bus-health summary (canonical indicator)
         # Compact embedded snapshot; full detail via /v4/bus-health.
         bus_health_summary = None
         bus_monitor = getattr(plugin, "bus_health", None)
@@ -2915,12 +2271,7 @@ async def _legacy_health_inline(request: Request):
 # ---------------------------------------------------------------------------
 @router.get("/status/art")
 async def get_art(request: Request, live: bool = Query(False)):
-    """
-    Serve the Titan's procedural art.
-
-    ?live=false (default): Serve the most recent generated flow field PNG.
-    ?live=true: Generate a real-time mood flow field based on current state.
-    """
+    """Serve the Titan's procedural art."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
 
@@ -3011,9 +2362,8 @@ async def get_audio(request: Request):
 # ---------------------------------------------------------------------------
 @router.get("/status/nft")
 async def get_nft_timeline(request: Request):
-    """
-    Fetch Titan's minted NFTs from on-chain (Metaplex DAS API).
-    Returns a timeline of Soul evolution NFTs with metadata and art URIs.
+    """Fetch Titan's minted NFTs from on-chain (Metaplex DAS API). Returns a timeline of Soul evolution NFTs with
+    metadata and art URIs.
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -3104,9 +2454,8 @@ async def get_vital_history(
     days: int = Query(7, ge=1, le=90),
     metrics: str = Query(None, description="Comma-separated metric names"),
 ):
-    """
-    Fetch historical vital snapshots for charting (Sovereignty Horizon, etc.).
-    Lazy-loaded — only fetched when the user navigates to a history view.
+    """Fetch historical vital snapshots for charting (Sovereignty Horizon, etc.). Lazy-loaded — only fetched when the
+    user navigates to a history view.
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -3144,9 +2493,7 @@ async def get_expressive_archive(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ):
-    """
-    Fetch archived expressive outputs. Lazy-loaded for the Soul Mosaic and history views.
-    """
+    """Fetch archived expressive outputs. Lazy-loaded for the Soul Mosaic and history views."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -3185,9 +2532,7 @@ async def get_event_history(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ):
-    """
-    Fetch event log history. Supports filtering by event type.
-    """
+    """Fetch event log history. Supports filtering by event type."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -3209,32 +2554,12 @@ async def get_event_history(
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /status/guardian — Guardian Safety-Action Log + Module State
-# ---------------------------------------------------------------------------
-# Historically this endpoint returned ONLY the safety-action log
-# (`{"actions": [...], "count": N}`), but the "guardian" name suggested
-# per-module liveness state (`plugin.guardian.get_status()`). That naming
-# trap misled 2026-05-01 PM diagnosis into believing api_subprocess
-# Guardian was empty when in fact Guardian state was fully populated and
-# this endpoint just didn't expose it.  Closes BUG-STATUS-GUARDIAN-
-# ENDPOINT-MISLEADING-NAME-20260501 by adding `modules` to the response
-# shape — backward compatible (`actions` + `count` unchanged).
 @router.get("/status/guardian")
 async def get_guardian_log(
     request: Request,
     limit: int = Query(50, ge=1, le=200),
 ):
-    """
-    Returns Guardian safety-action history AND per-module Guardian state.
-
-    Response shape (additive):
-      {
-        "actions": [...],   # safety-action audit log (unchanged)
-        "count":   N,       # len(actions) (unchanged)
-        "modules": {...},   # per-module Guardian state (NEW 2026-05-13)
-      }
-    """
+    """Returns Guardian safety-action history AND per-module Guardian state."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -3247,10 +2572,6 @@ async def get_guardian_log(
             except Exception as e:
                 logger.warning("[Dashboard] /status/guardian actions read: %s", e)
 
-        # Per-module Guardian state via kernel_rpc-exposed plugin.guardian.get_status.
-        # Wrapped independently so the actions payload still ships if this fails.
-        # `plugin.guardian` is a kernel_rpc proxy in V6 mode → blocking RPC, must
-        # offload to thread to keep the async event loop free.
         modules: dict = {}
         try:
             guardian = getattr(plugin, "guardian", None)
@@ -3289,9 +2610,8 @@ async def get_trinity_history(
     request: Request,
     hours: int = Query(24, ge=1, le=720),
 ):
-    """
-    Fetch historical Trinity tensor snapshots for trend visualization.
-    Returns Body/Mind/Spirit tensors, Middle Path loss, and center distances.
+    """Fetch historical Trinity tensor snapshots for trend visualization. Returns Body/Mind/Spirit tensors, Middle
+    Path loss, and center distances.
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -3314,26 +2634,14 @@ async def get_trinity_history(
 
 
 # ---------------------------------------------------------------------------
-# GET /v6/trinity/polarity-homeostat — P0.6-C PolarityHomeostat telemetry
+# GET /v6/trinity/polarity-homeostat — -C PolarityHomeostat telemetry
 # ---------------------------------------------------------------------------
 async def get_v6_polarity_homeostat(
     request: Request,
     limit: int = Query(200, ge=1, le=2000),
     hours: int = Query(24, ge=1, le=720),
 ):
-    """P0.6-C / D-SPEC-132 §6.6.6 telemetry surface.
-
-    Returns recent `trinity_corrective_events` (EXTREME_IMBALANCE_DETECTED
-    paired with CORRECTIVE_NUDGE) + per-part summary stats: lifetime fire
-    count, last 24 h rate, recent sigma_multiplier mean (≈ allostatic
-    drift state), recent polarity_at_fire / duration_ticks averages.
-
-    Per-part / per-side breakdown lets the Observatory show 4 panels
-    (inner_body / inner_mind / outer_body / outer_mind) so volatility +
-    chronicity stand out by part. Live homeostat state (in-process
-    Layer-2/3 EMAs) is NOT yet SHM-published — the recent-events trail is
-    the proxy until that follow-up lands.
-    """
+    """C / telemetry surface."""
     import json as _json
     import asyncio
     titan_state = _get_plugin(request)
@@ -3440,10 +2748,8 @@ async def get_consciousness_history(
     request: Request,
     limit: int = Query(100, ge=1, le=1000),
 ):
-    """
-    Fetch full consciousness epoch history from ConsciousnessDB.
-    Returns epoch_id, state_vector (9 dims), journey_point (x,y,z),
-    curvature, density, drift, trajectory, and distillation text.
+    """Fetch full consciousness epoch history from ConsciousnessDB. Returns epoch_id, state_vector (9 dims),
+    journey_point (x,y,z), curvature, density, drift, trajectory, and distillation text.
     """
     import json as _json
     titan_state = _get_plugin(request)
@@ -3455,7 +2761,7 @@ async def get_consciousness_history(
         if not os.path.exists(consciousness_db_path):
             return _ok({"epochs": [], "note": "No consciousness DB found."})
 
-        # Phase E.2.3 fix: sqlite3 in async endpoint blocks event loop
+        # fix: sqlite3 in async endpoint blocks event loop
         import asyncio
         from titan_hcl.logic.consciousness import STATE_DIMS
 
@@ -3470,7 +2776,7 @@ async def get_consciousness_history(
         from titan_hcl.logic.consciousness import unpack_vector
         epochs = []
         for row in rows:
-            # SPEC §11.H.1.bis dual-read: BLOB f32-LE (new) or TEXT-JSON (legacy)
+            # dual-read: BLOB f32-LE (new) or TEXT-JSON (legacy)
             sv = unpack_vector(row[2])
             drift = unpack_vector(row[3])
             traj = unpack_vector(row[4])
@@ -3508,9 +2814,8 @@ async def get_growth_history(
     request: Request,
     days: int = Query(7, ge=1, le=90),
 ):
-    """
-    Fetch historical growth metrics (learning velocity, social density,
-    metabolic health, directive alignment) for trend visualization.
+    """Fetch historical growth metrics (learning velocity, social density, metabolic health, directive alignment) for
+    trend visualization.
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -3536,11 +2841,10 @@ async def get_growth_history(
 # GET /v3/trinity — Live Trinity State
 # ---------------------------------------------------------------------------
 async def get_v3_trinity(request: Request):
+    """V3 Trinity State — live Body, Mind, Spirit tensors + Guardian module status. Only available when running in V3
+    microkernel mode.
     """
-    V3 Trinity State — live Body, Mind, Spirit tensors + Guardian module status.
-    Only available when running in V3 microkernel mode.
-    """
-    import asyncio  # 2026-04-14 fix: missing import (introduced by § 15 b3ea2f0)
+    import asyncio
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -3555,12 +2859,6 @@ async def get_v3_trinity(request: Request):
         mind_proxy = titan_state.mind
         spirit_proxy = titan_state.spirit
 
-        # Phase D+E (D-SPEC-82/83 / SPEC v1.22.0) retired the bus-cache +
-        # warmer pipeline this endpoint historically depended on. Read body/
-        # mind/spirit tensors SHM-direct from the canonical Rust L0+L1
-        # daemon slots per Preamble G18 + G21 (single-writer per slot).
-        # Falls back to [0.5]*5 only when the SHM slot read fails (cold
-        # boot / writer not yet up) — never to a stale warmer cache.
         def _read_layer_5_or_15(reader, expected_len: int) -> list[float]:
             try:
                 payload = reader() or {}
@@ -3576,25 +2874,15 @@ async def get_v3_trinity(request: Request):
         body_tensor = _read_layer_5_or_15(titan_state.shm.read_inner_body_5d, 5)
         mind_tensor_15d = _read_layer_5_or_15(titan_state.shm.read_inner_mind_15d, 15)
         # /v3/trinity historically returned 5D mind (the willing dims slice
-        # [10:15] per Preamble G10) for backwards-compat with the bar chart
+        # [10:15] per Preamble) for backwards-compat with the bar chart
         # renderer. Slice the full 15D here.
         mind_tensor = list(mind_tensor_15d[10:15])
         spirit_45d = _read_layer_5_or_15(titan_state.shm.read_inner_spirit_45d, 45)
-        # spirit_data combines tensor + consciousness/sphere_clocks/etc.
-        # Use the 5D head of inner_spirit_45d for backward-compat with the
-        # legacy `spirit.values` 5D chart slot ("who/why/what/body_scalar/
-        # mind_scalar" labelled dims).
         spirit_data: dict[str, Any] = {
             "spirit_tensor": list(spirit_45d[:5]),
         }
-        # body/mind_center_dist were observatory metrics derived from the
-        # warmer cache; retired post-Phase B.5 (no SHM equivalent — they
-        # default to 0.0 per `rFP_phase_c_state_read_unification` B.5).
         spirit_data["body_center_dist"] = 0.0
         spirit_data["mind_center_dist"] = 0.0
-        # Pull v4 sub-blocks SHM-direct per Preamble G18 (D-SPEC-71 Phase A
-        # + D-SPEC-78 Phase B Rust-canonical metadata slots). Phase D
-        # D-SPEC-82 retired the equivalent bus-cache fallback.
         for k, getter in (
             ("sphere_clocks", titan_state.spirit.get_sphere_clocks),
             ("unified_spirit", titan_state.spirit.get_unified_spirit),
@@ -3660,10 +2948,6 @@ async def get_v3_trinity(request: Request):
         state_vector_available = False
         try:
             coord = await _get_cached_coordinator_async(plugin)
-            # Phase D+E retirement of bus-cache pipeline broke the
-            # consciousness.state_vector path. Read all 6 daemon tensors
-            # SHM-direct per G18; populate full-dim trinity[mind] (15D) +
-            # trinity[spirit] (45D) + outer_*_vals from canonical slots.
             inner_mind_15d = _read_layer_5_or_15(titan_state.shm.read_inner_mind_15d, 15)
             inner_spirit_45d_full = _read_layer_5_or_15(titan_state.shm.read_inner_spirit_45d, 45)
             outer_body_vals = _read_layer_5_or_15(titan_state.shm.read_outer_body_5d, 5)
@@ -3678,7 +2962,7 @@ async def get_v3_trinity(request: Request):
             state_vector_available = True
             # GLOBAL OBSERVABLES — per-layer LayerObservable from topology.parts.
             # Source = `titan_state.shm.read_topology_30d().parts` which mirrors
-            # Rust `TopologyEngine::derive_layer_observables` (D-SPEC-80).
+            # Rust `TopologyEngine::derive_layer_observables`.
             try:
                 topo_pl = titan_state.shm.read_topology_30d() or {}
                 _parts = topo_pl.get("parts") if isinstance(topo_pl, dict) else None
@@ -3694,20 +2978,6 @@ async def get_v3_trinity(request: Request):
         except Exception:
             pass
 
-        # 2026-04-23 (Phase 1 sensory wiring closeout): fall back to
-        # state_register directly when the coordinator-cache 130D
-        # state_vector path didn't land. This happens transiently whenever
-        # build_trinity_snapshot's background builder runs in a window
-        # where consciousness.get("latest_epoch") is briefly empty — the
-        # snapshot then omits the "consciousness" key, the 130D slice is
-        # unavailable, and outer_body would otherwise stay at [0.5]*5
-        # defaults even though state_register has rich V6 composite values
-        # published by OuterTrinityCollector every 60s.
-        # Pre-existing cache flakiness, not introduced by Phase 1; became
-        # visible only once outer_body producers started publishing rich
-        # (non-default) values. /v4/sensors already reads state_register
-        # directly and so stays reliable — this patch makes /v3/trinity
-        # equally reliable without touching the shared cache.
         if not state_vector_available:
             try:
                 outer_state = getattr(plugin, "outer_state", None)
@@ -3751,10 +3021,6 @@ async def get_v3_guardian(request: Request):
         if not hasattr(plugin, "guardian") or not hasattr(titan_state.guardian, "get_status"):
             return _ok({"error": "Not running in V3 mode", "v3": False})
 
-        # Microkernel v2 Phase A §A.5 — include layer_stats summary.
-        # Bug fix 2026-04-26: was calling get_status() instead of
-        # layer_stats() — populated `layer_stats` field with module-keyed
-        # data instead of layer-keyed totals/running/crashed counts.
         layer_stats = titan_state.guardian.layer_stats() if hasattr(
             titan_state.guardian, "layer_stats") else {}
 
@@ -3769,21 +3035,7 @@ async def get_v3_guardian(request: Request):
 
 
 def get_v4_trinity_shm(request: Request):
-    """
-    Microkernel v2 Phase A §A.2 — Trinity 162D state, shm-first path.
-
-    Returns the canonical 162D TITAN_SELF = 130D felt + 30D topology +
-    2D journey. When `microkernel.shm_trinity_enabled=true` and the
-    shm file is healthy, serves from /dev/shm/titan_{id}/trinity_state.bin
-    via persistent mmap + SeqLock (zero-copy, <5μs). Otherwise falls
-    back to the legacy in-memory state_register path (source="legacy").
-
-    Both paths produce the same 162D vector — numerical equivalence is
-    locked by tests/test_trinity_shm_equivalence.py.
-
-    Used by the equivalence-gate test before flipping
-    shm_trinity_enabled=true on any Titan.
-    """
+    """Microkernel — Trinity 162D state, shm-first path."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -3832,22 +3084,13 @@ def get_v4_trinity_shm(request: Request):
 
 
 async def get_v4_layers(request: Request):
-    """
-    Microkernel v2 Phase A §A.5 — per-layer module summary.
-
-    Returns the 4-layer breakdown (L0/L1/L2/L3) with total + running +
-    crashed + disabled counts, plus the list of modules per layer.
-    Used by `arch_map layers` subcommand and human dashboards.
-    """
+    """Microkernel — per-layer module summary."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
         if not hasattr(plugin, "guardian") or not hasattr(titan_state.guardian, "layer_stats"):
             return _error("Guardian layer_stats not available")
 
-        # Bug fix 2026-04-26: same regression as /v3/guardian — was
-        # populating layer_stats with module-keyed get_status() output
-        # instead of layer-keyed totals/running/crashed counts.
         stats = titan_state.guardian.layer_stats()
         modules_by_layer = {
             layer: titan_state.guardian.get_modules_by_layer(layer)
@@ -3878,15 +3121,7 @@ async def start_v3_module(module_name: str, request: Request):
 
 
 async def enable_v3_module(module_name: str, request: Request):
-    """Re-enable a DISABLED Guardian module (clear DISABLED + reset counters + start).
-
-    Routes through the chat-bridge QUERY → parent `_handle_guardian_request`
-    (action="enable_module" → Guardian.enable) — the SAME working path
-    restart-module uses. The legacy `commands.guardian_start` call published an
-    ORPHAN GUARDIAN_START_REQUEST (no handler) AND, even if handled, start_module
-    is blocked by the DISABLED guard — so a flap-disabled module could NOT be
-    recovered via the API (structural, ALL modules; only a full Titan restart
-    cleared it). Fixed 2026-06-09 (backup-flap incident)."""
+    """Re-enable a DISABLED Guardian module (clear DISABLED + reset counters + start)."""
     chat_bridge_bus = getattr(request.app.state, "chat_bridge_bus", None)
     if chat_bridge_bus is None:
         return _error("chat_bridge_bus not bound (api_subprocess required)")
@@ -3913,11 +3148,7 @@ async def enable_v3_module(module_name: str, request: Request):
 # GET /v3/agency — Agency stats, assessment history, recent reflections
 # ---------------------------------------------------------------------------
 async def get_v3_agency(request: Request):
-    """
-    V3 Agency Module status — action history, assessment scores, helper statuses.
-
-    Returns rolling assessment reflections suitable for dashboard display.
-    """
+    """V3 Agency Module status — action history, assessment scores, helper statuses."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -3952,9 +3183,8 @@ async def get_v3_agency(request: Request):
 # GET /v4/state — Complete V4 Time Awareness State
 # ---------------------------------------------------------------------------
 async def get_v4_state(request: Request):
-    """
-    V4 Time Awareness state — sphere clocks, resonance, unified spirit,
-    consciousness, impulse engine, filter_down, intuition.
+    """V4 Time Awareness state — sphere clocks, resonance, unified spirit, consciousness, impulse engine,
+    filter_down, intuition.
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -3968,32 +3198,12 @@ async def get_v4_state(request: Request):
 
         v4_state = spirit_proxy.get_v4_state()
 
-        # Phase C C-S7 Component 1 fix (2026-05-05): under l0_rust_enabled=true,
-        # `titan_state.guardian` resolves to the StateAccessor's CacheGetterAccessor
-        # which reads cached_state populated by snapshot pushes from the kernel.
-        # That snapshot pipeline is currently rate-broken under l0_rust=true (see
-        # PLAN §2B Gap E). Use the kernel_rpc proxy at app.state.titan_hcl
-        # directly — same pattern as bus_broker_stats below; the proxy IS
-        # connected (verified via lsof on /tmp/titan_kernel_<id>.sock during
-        # T3 activation) and routes the call to the live plugin's guardian.
-        # This makes /v4/state work identically across legacy + l0_rust modes.
-        # Phase E (no-sync-blocking — G18): guardian status is SHM-direct via the
-        # GuardianAccessor (reads guardian_state.bin, written by Guardian per G21).
-        # Sub-µs, no kernel_rpc — the SHM slot is the canonical source, so we drop
-        # the synchronous kernel_rpc proxy hop that used to block the event loop.
         guardian_status = {}
         try:
             guardian_status = titan_state.guardian.get_status() or {}
         except Exception as ee:  # noqa: BLE001
             logger.debug("[Dashboard] guardian.get_status (SHM) unavailable: %s", ee)
 
-        # Microkernel v2 Phase B.2.1 — expose bus_broker stats so the
-        # shadow_orchestrator's multi-criterion gate (which polls /v4/state
-        # via HTTP from a separate process) can verify subscriber-count +
-        # drop-rate. Reached via the kernel_rpc proxy = a SYNCHRONOUS socket
-        # round-trip → OFFLOAD to a thread so it never blocks the api event
-        # loop (Phase E no-sync-blocking — G19/G20). None when
-        # microkernel.bus_ipc_socket_enabled=false or no broker bound yet.
         def _bus_broker():
             try:
                 kernel_proxy = getattr(request.app.state, "titan_hcl", None)
@@ -4017,28 +3227,8 @@ async def get_v4_state(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/state-snapshot — Full state_register snapshot (rich, fast, single fetch)
-# ---------------------------------------------------------------------------
-# Microkernel v2 amendment (2026-04-26): the kernel publishes state_register
-# data on every snapshot tick (~2s). This endpoint surfaces the full snapshot
-# in ONE request, so the frontend can poll a single fast endpoint instead of
-# dispatching 20+ separate fetches per panel. Each panel derives its slice
-# client-side from the unified payload.
-#
-# Payload shape (top-level keys, all bus-cached):
-#   - state_register: full OuterState dict (body/mind/spirit tensors, outer
-#     trinity, consciousness, sphere_clocks, unified_spirit, resonance,
-#     observables, metabolic, neuromods, cgn, focus, filter_down, ...)
-#   - age_seconds: how stale the state_register is (0.0 = fresh tick)
-#   - snapshot_age_seconds: how stale the api_subprocess cache is
 async def get_v4_state_snapshot(request: Request):
-    """Full state snapshot — single fetch.
-
-    Phase E (D-SPEC-82): the api-subprocess `CachedState` ('state_register.full')
-    is RETIRED. Re-grounded to SHM-direct composition via the accessor (G18) — the
-    inner+outer trinity composite + the v4 time-awareness state, read from canonical
-    SHM slots (non-blocking, sub-µs). No bus-cache, no kernel_rpc."""
+    """Full state snapshot — single fetch."""
     titan_state = _get_plugin(request)
     try:
         snap = dict(titan_state.spirit.read_inner_trinity() or {})
@@ -4057,17 +3247,11 @@ async def get_v4_state_snapshot(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/cache-staleness — Per-key age of api_subprocess CachedState
-# ---------------------------------------------------------------------------
-# Microkernel v2 amendment OBS-mkernel-s5-amendment-cache-staleness gate.
-# Reports per-cache-key age in seconds. ObservatoryDB writer can pull this
-# every 60s for retention; arch_map api-status uses it for the live audit.
 def _safe_int(x, default: int = 0) -> int:
-    """Coerce x to int, returning default if not numerically coercible.
-    Microkernel v2: cache-fallback paths return _CacheGetter / _CallableValue
-    wrappers; arithmetic on those raises TypeError. Use this at every
-    callsite that does math/round/serialize on accessor results."""
+    """Coerce x to int, returning default if not numerically coercible. Microkernel v2: cache-fallback paths return
+    _CacheGetter / _CallableValue wrappers; arithmetic on those raises TypeError. Use this at every callsite that
+    does math/round/serialize on accessor results.
+    """
     try:
         if isinstance(x, (int, float)):
             return int(x)
@@ -4091,12 +3275,7 @@ def _safe_float(x, default: float = 0.0) -> float:
 
 
 async def get_v4_cache_staleness(request: Request):
-    """SHM-slot freshness diagnostic.
-
-    Phase E (D-SPEC-82): the api-subprocess `CachedState` is RETIRED — "staleness"
-    now means SHM-slot freshness (G18). Reports per-slot availability via the
-    ShmReaderBank; live per-slot age is served by `GET /v6/manifest` (which reads
-    slots on demand). No bus-cache."""
+    """SHM-slot freshness diagnostic."""
     titan_state = _get_plugin(request)
     try:
         shm = getattr(titan_state, "shm", None)
@@ -4125,15 +3304,7 @@ async def get_v4_cache_staleness(request: Request):
 # GET /v4/sphere-clocks — Dedicated sphere clock state
 # ---------------------------------------------------------------------------
 async def get_v4_sphere_clocks(request: Request):
-    """V4 SphereClockEngine: 6 inner clocks, phases, radii, pulse counts.
-
-    chunk 8M.9 (2026-05-05) — defense in depth per
-    rFP_phase_c_observatory_data_pipeline.md §3.9: when the spirit_proxy
-    returns empty/missing values (e.g. coordinator engine stale under
-    l0_rust_enabled=true), fall back to direct shm read via
-    titan_state.shm.read_sphere_clocks(). Closes the
-    /v4/sphere-clocks-zero-values acceptance gate item #6.
-    """
+    """V4 SphereClockEngine: 6 inner clocks, phases, radii, pulse counts."""
     import asyncio
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -4216,11 +3387,8 @@ async def get_v4_unified_spirit(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/filter-down-status — V4/V5 FILTER_DOWN coexistence (rFP #2 Phase 7)
-# ---------------------------------------------------------------------------
 async def get_v4_filter_down_status(request: Request):
-    """FILTER_DOWN V4/V5 side-by-side state for rFP #2 coexistence monitoring."""
+    """FILTER_DOWN V4/V5 side-by-side state for #2 coexistence monitoring."""
     import asyncio
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -4238,19 +3406,7 @@ async def get_v4_filter_down_status(request: Request):
 # GET /v4/meditation/health — Meditation watchdog state + tracker + overdue
 # ---------------------------------------------------------------------------
 async def get_v4_meditation_health(request: Request):
-    """Meditation health: watchdog health_snapshot + tracker + overdue flag.
-
-    Phase C v1.8.3 (D-SPEC-57): reads meditation_state.bin SHM directly via
-    MeditationStateReader (G18 sub-µs path) — works in both plugin parent
-    process AND api_subprocess context (where `plugin._proxies` is not
-    available). Replaces the legacy `spirit_proxy.get_meditation_health`
-    indirection which served the same data via `spirit_supplemental_state.bin`
-    meditation_health section (now retired — meditation_worker is sole G21
-    writer of meditation_state.bin).
-
-    Used by `arch_map meditation` cross-Titan correlation (rFP
-    self_healing_meditation_cadence I2) + observatory UI.
-    """
+    """Meditation health: watchdog health_snapshot + tracker + overdue flag."""
     import asyncio
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -4283,18 +3439,10 @@ async def get_v4_meditation_health(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# POST /v4/meditation/force-trigger — Maker manual force-trigger (rFP §7)
+# POST /v4/meditation/force-trigger — Maker manual force-trigger
 # ---------------------------------------------------------------------------
 def post_v4_meditation_force_trigger(request: Request):
-    """Maker override: send MEDITATION_REQUEST to meditation_worker immediately.
-
-    Phase C v1.8.3 (D-SPEC-57): dst="meditation" unchanged; the consumer
-    flipped from plugin.py `_meditation_loop` + spirit_worker driver to
-    the new meditation_worker subprocess. Endpoint contract preserved.
-
-    Publishes a force-trigger with source="maker_manual" so downstream can
-    distinguish from watchdog-automatic and emergent triggers.
-    """
+    """Maker override: send MEDITATION_REQUEST to meditation_worker immediately."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -4313,21 +3461,10 @@ def post_v4_meditation_force_trigger(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# POST /v4/meditation/force-end — Maker manual abort companion (D-SPEC-57)
+# POST /v4/meditation/force-end — Maker manual abort companion
 # ---------------------------------------------------------------------------
 async def post_v4_meditation_force_end(request: Request):
-    """Maker override: abort an in-flight meditation cycle.
-
-    NEW v1.8.3 §4.D companion to /v4/meditation/force-trigger. Publishes
-    MEDITATION_FORCE_END to dst="meditation" — meditation_worker resets its
-    in_meditation flag + emits MEDITATION_INTERRUPTED(reason="force_end"). The
-    in-flight 300s `run_meditation_async` work-RPC into memory_worker is NOT
-    aborted (it has its own timeout); the next cycle attempt waits for that
-    to resolve.
-
-    Use case: a meditation cycle is mis-triggered or hung, and Maker wants
-    to clear the in_meditation flag without a worker restart.
-    """
+    """Maker override: abort an in-flight meditation cycle."""
     titan_state = _get_plugin(request)
     plugin = titan_state
     try:
@@ -4380,30 +3517,14 @@ async def get_v4_nervous_system(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/vocabulary — Vocabulary from inner_memory.db
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# /v4/vocabulary warm-cache (BUG-OBSERVATORY-API-LATENCY-AUDIT closure 2026-05-05)
-# ---------------------------------------------------------------------------
-# Pre-warmer: synchronous full-table SELECT on inner_memory.db.vocabulary in
-# the request handler routinely exceeded 8s under SQLite reader-vs-writer
-# contention with the IMW daemon's bulk inserts. This was the worst /v4/*
-# UX drag on the dashboard.
-#
-# Pattern: same as tc-status-warmer (33af5ea6/499fb10d). Daemon thread
-# refreshes the cache every 30s (vocabulary changes slowly — new words
-# enter at language-acquisition cadence ~minutes/hour); handler is an O(1)
-# cache read with bounded cold-boot fallback.
 _vocabulary_cache: dict = {"data": None, "updated_at": 0.0}
 _VOCABULARY_WARMER_INTERVAL_S = 30.0
 _vocabulary_warmer_started = {"flag": False}
 
 
 def _build_vocabulary_snapshot_sync() -> dict:
-    """Synchronous builder — full vocabulary table read with formatting.
-    Called by the warmer thread + by the cold-boot fallback path.
-    Extracted so warmer + handler share exact same shape contract.
+    """Synchronous builder — full vocabulary table read with formatting. Called by the warmer thread + by the cold-
+    boot fallback path. Extracted so warmer + handler share exact same shape contract.
     """
     import sqlite3
     import json as _json
@@ -4494,9 +3615,6 @@ def _get_vocabulary_cached() -> dict | None:
     return _vocabulary_cache["data"]
 
 
-# Fields kept when ?slim=true — only what Observatory WordCloud + vocabulary
-# tab actually render. Strips ~95% of payload (felt_tensor + hormone_pattern
-# tensors + context arrays). 2026-05-14 per rFP §1 Creative perf fix.
 _VOCABULARY_SLIM_FIELDS = (
     "word", "word_type", "confidence",
     "times_produced", "times_encountered",
@@ -4505,10 +3623,10 @@ _VOCABULARY_SLIM_FIELDS = (
 
 
 def _slim_vocabulary(full: dict) -> dict:
-    """Return a slimmed copy of the cached vocabulary snapshot — only the
-    fields Observatory frontends render. Drops felt_tensor (~800B/word),
-    hormone_pattern, sensory_context, meaning_contexts. Typical reduction:
-    954 KB → ~50 KB for 460 words."""
+    """Return a slimmed copy of the cached vocabulary snapshot — only the fields Observatory frontends render. Drops
+    felt_tensor (~800B/word), hormone_pattern, sensory_context, meaning_contexts. Typical reduction: 954 KB → ~50
+    KB for 460 words.
+    """
     words = full.get("words", [])
     slim_words = [
         {k: w.get(k) for k in _VOCABULARY_SLIM_FIELDS if k in w}
@@ -4522,19 +3640,7 @@ async def get_v4_vocabulary(
     request: Request,
     slim: bool = Query(False, description="Drop heavy tensor/context fields — for Observatory grid views"),
 ):
-    """Return Titan's learned vocabulary from inner_memory.db.
-
-    Read order: warm in-process cache (refreshed every 30s by
-    vocabulary-warmer thread) → bounded sync fallback for cold-boot
-    window. 2026-05-05: pre-warmer SQLite read routinely exceeded 8s
-    under writer contention; warm-cache + cold-boot bound mirror the
-    tc-status-warmer pattern (33af5ea6/499fb10d).
-
-    With `slim=true`, drops felt_tensor + hormone_pattern + context arrays
-    (~95% smaller payload, ~50 KB vs 954 KB). For Observatory WordCloud +
-    grid views. Full payload still available without `slim` for backend
-    consumers / Language tab that needs the tensors.
-    """
+    """Return Titan's learned vocabulary from inner_memory.db."""
     cached = _get_vocabulary_cached()
     if cached is not None:
         return _ok(_slim_vocabulary(cached) if slim else cached)
@@ -4557,7 +3663,7 @@ async def get_v4_vocabulary(
 # ---------------------------------------------------------------------------
 async def get_v4_language_grounding(request: Request):
     """Lightweight language grounding summary for Observatory."""
-    # Phase E.2.3 fix: sqlite3 in async endpoint blocks event loop
+    # fix: sqlite3 in async endpoint blocks event loop
     import asyncio
     import sqlite3
     import json as _json
@@ -4647,11 +3753,7 @@ async def get_v4_language_grounding(request: Request):
 # GET /v4/cgn-social-action — Infer social action from learned CGN policy
 # ---------------------------------------------------------------------------
 async def get_v4_cgn_social_action(request: Request):
-    """Infer best social action for a user from learned CGN policy.
-
-    Query params: familiarity, interaction_count, social_valence, mention_count
-    Returns: {action_name, confidence, q_values, tone_instruction}
-    """
+    """Infer best social action for a user from learned CGN policy."""
     try:
         from titan_hcl.logic.cgn_consumer_client import CGNConsumerClient
 
@@ -4686,8 +3788,8 @@ async def get_v4_cgn_social_action(request: Request):
             features=user_features)
 
         # Add tone instruction from config
-        # RFP_config_as_shm_state §7.C/C.3b: read [cgn_social_policy] from the
-        # SHM slot (config-as-state, INV-CFG-7).
+        # C.3b: read [cgn_social_policy] from the
+        # SHM slot (config-as-state).
         try:
             from titan_hcl.params import get_params
             csp = get_params("cgn_social_policy")
@@ -4708,20 +3810,7 @@ async def get_v4_cgn_social_action(request: Request):
 # POST /v4/vocabulary/update-learning — Update word learning progress
 # ---------------------------------------------------------------------------
 async def post_v4_vocabulary_update_learning(request: Request):
-    """Update word learning progress after a teaching or reinforcement pass.
-
-    Called by testsuite after each FEEL/RECOGNIZE/PRODUCE pass,
-    or after autonomous SPEAK for reinforcement tracking.
-
-    Body:
-        word: str — the word
-        word_type: str — noun/verb/adjective/adverb (for new words)
-        pass_type: str — feel/recognize/produce/self_speak
-        score: float — 0.0-1.0 success score
-        stage: int — recipe stage (1/2/3, default 1)
-        felt_tensor: list[float] — 130D tensor (optional)
-        hormone_pattern: dict — hormone affinities (optional)
-    """
+    """Update word learning progress after a teaching or reinforcement pass."""
     try:
         import sqlite3
         import json as _json
@@ -4826,14 +3915,7 @@ async def post_v4_vocabulary_update_learning(request: Request):
 # POST /v4/reload — Hot-reload Tier 2: reload worker modules without restart
 # ---------------------------------------------------------------------------
 async def post_v4_reload(request: Request):
-    """Live-reload logic modules with zero consciousness gap.
-
-    Usage:
-      Reload ALL modules:
-        POST /v4/reload  {"all": true, "reason": "coupling fix"}
-      Reload specific modules:
-        POST /v4/reload  {"modules": ["neuromodulator", "expression_composites"]}
-    """
+    """Live-reload logic modules with zero consciousness gap."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -4863,11 +3945,7 @@ async def post_v4_reload(request: Request):
 # POST /v4/reload-api — Hot-reload API routes without restart
 # ---------------------------------------------------------------------------
 async def post_v4_reload_api(request: Request):
-    """Reload all API route modules (dashboard, maker, chat, etc.) without restart.
-
-    Reimports route modules, rebuilds FastAPI app, swaps into running uvicorn.
-    Zero downtime — existing connections continue, new requests use new routes.
-    """
+    """Reload all API route modules (dashboard, maker, chat, etc.) without restart."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -4878,53 +3956,20 @@ async def post_v4_reload_api(request: Request):
         return _error(str(e))
 
 
-# POST /v4/reload-config — RETIRED (RFP_config_as_shm_state §7.C/C.1, 2026-06-18).
-# Config is SHM-state: the in-kernel config daemon hot-reseeds per-section slots on any
-# config.toml / titan_params.toml / secrets.toml edit (mtime watch); workers re-apply on
-# their heartbeat (params.poll_config_reloads). The old endpoint published a dead
-# CONFIG_RELOAD (no subscriber) + re-read titan_params.toml directly. Its one live
-# side-effect — the trinity-restoring sidecar republish — is re-homed as a
-# register_config_reload("trinity_restoring", …) hot callback in the kernel-spawned
-# orchestrator process (scripts/titan_hcl.py), firing on a trinity_restoring slot bump.
 
 
-# ---------------------------------------------------------------------------
-# POST /v4/admin/restart-module/{name} — Per-module hot-restart
-# ---------------------------------------------------------------------------
-# Replaces full titan_hcl restart for code changes scoped to a single
-# subprocess. Calls Guardian.restart(name) which now uses SAVE_NOW →
-# SAVE_DONE → SIGTERM, preserving in-memory state via the worker's save
-# handlers. See feedback_prefer_hot_reload.md and DEFERRED_ITEMS
-# HOT-RELOAD-ENDPOINT for full design rationale.
-#
-# Audit log: every call appends to /tmp/titan_restart_audit.log.
-# ---------------------------------------------------------------------------
 
-# Modules safe to KILL-RESPAWN (kill-OLD → spawn-NEW, no RSS overlap). A module
-# is here only if its persistence is audit-verified (boots fresh from disk with
-# no critical-state loss) per rFP_module_hot_reload_persistence_program
-# (AUDIT_module_hot_reload_persistence_20260601.md, 40/40 module coverage).
-# _RELOAD (in-place, RSS-doubling) is the STRICTER subset below.
 _RESTART_MODULE_ALLOWLIST = {
-    # ── Grandfathered, audit-verified in §P3 (AUDIT §(D), 2026-06-01) ──────────
     "cgn",          # reload_ok — SAVE_NOW+SHUTDOWN→_save_state + 300s checkpoint; _load_state on boot
     "language",     # reload_ok — DB-direct immediate-commit + per-event teacher_state save; _load_teacher_state on boot
     "memory",       # KILL-RESPAWN ONLY (528MB heavy) — DuckDB autocommit-durable per node + FAISS re-index on boot; verified
     "knowledge",    # reload_ok — SQLite immediate-commit + jsonl append; boot reads DB
-    "emot_cgn",     # reload_ok — MODULE_SHUTDOWN→save_state; _load_state (json) on boot (2026-04-23)
+    "emot_cgn",
     "timechain",    # reload_ok — append-only chain_*.bin durable per-block; index.db rebuildable (chain-integrity-sensitive)
-    "synthesis",    # KILL-RESPAWN ONLY — state in synthesis.duckdb/FAISS (rebuildable); G21 sole-writer + heavy → NOT reload
+    "synthesis",    # KILL-RESPAWN ONLY — state in synthesis.duckdb/FAISS (rebuildable); sole-writer + heavy → NOT reload
     "agno_worker",  # KILL-RESPAWN ONLY — state in agno_sessions.db (survives); heavy (414–626MB) → NOT reload
     "backup",       # reload_ok — atomic on-disk manifest (json.dump+os.replace); no buffered critical state; clients re-init on boot
     "hormonal_module",   # reload_ok — SAVE_NOW → hormonal_state.json; HormonalSystem reloads on boot
-    # REMOVED 2026-06-02 (§11.H.9 + D-SPEC-146): "api" — the L3 titan_hcl_api is
-    #   a KERNEL-rs peer (kernel spawns/supervises/respawns it, kernel_supervisor.rs),
-    #   NOT an orchestrator-owned worker. reload-module/restart-module CANNOT
-    #   reload it (the reload-module api path hit GuardianHCLClient.reload_module
-    #   signature-mismatch; restart-module didn't reload its code). Deliberate api
-    #   code-reload is the future zero-downtime kernel mechanism
-    #   (rFP_kernel_zero_downtime_api_reload). Do NOT re-add to either allowlist.
-    # ── §P1 promotions — audit reload_ok (light + persistence-verified) ───────
     "dream_state",          # reload_ok — stateless, SHM-only, ≤60s inbox loss intentional
     "interface_advisor",    # reload_ok — stateless, 60s rolling deques disposable
     "life_force",           # reload_ok — durable JSON, atomic, 300s+shutdown save, 13-field restore verified
@@ -4933,77 +3978,35 @@ _RESTART_MODULE_ALLOWLIST = {
     "self_reflection_worker",  # reload_ok — durable JSON+SQLite, atomic, shutdown+SAVE_NOW+300s; ephemeral caches only
     "social_graph",         # reload_ok — SQLite WAL, _route_write commits, WAL checkpoint post-loop + SAVE_NOW
     "studio",               # reload_ok — stateless; artifact counts re-derived from disk
-    "soul_diary",           # reload_ok — atomic soul_diary_state.json (daily latch) + soul_diary_chain.json (ledger), tmp+fsync+replace; event-driven, no buffered critical state; re-reads both on boot (RFP_titan_authored_soul_diary, 2026-06-10)
-    # ── §P1 promotions — audit kill_respawn_only (fresh-boot is the clean path) ─
-    "metabolism",           # kill_respawn_only — in-memory ring buffers by G19-strict design; fresh boot correct
+    "soul_diary",
+    # ── promotions — audit kill_respawn_only (fresh-boot is the clean path) ─
+    "metabolism",           # kill_respawn_only — in-memory ring buffers by -strict design; fresh boot correct
     "sovereignty",          # kill_respawn_only — scalars persist (atomic JSON+300s+shutdown); _modulator_history deques reconstruct over time
-    # REMOVED 2026-06-01 (§P3): "spirit" — DEAD ENTRY. spirit_worker_main was RETIRED
-    #   in D-SPEC-116 (module_catalog.py:690); no ModuleSpec(name="spirit") exists, so
-    #   restart-module spirit would fail at the guardian. Role moved to synthesis_worker
-    #   + outer_interface_worker. (AUDIT §(D).)
-    # ── §P4 promotions — the 18 §P2-fixed NOT_READY modules + media ───────────
-    # PROVISIONAL: added to enable + confirm the §11.H.9 runtime E2E
-    # (verify_hot_reload_persistence.py) on T3 devnet BEFORE the mainnet cascade.
-    # Each module's persistence fix is in titan-v6 (commits 2b726789→a08ed9ac);
-    # restart-module (kill-respawn) is safe for all (boots fresh from disk with
-    # the now-working save/load). _RELOAD membership for the light ones is a
-    # follow-up after a reload-method E2E. synthesis/agno already above.
-    "agency_worker",                  # §P2: MODULE_SHUTDOWN flush of batched action history
-    "body",                           # §P2: persist severity_multipliers + focus_nudges
-    "mind",                           # §P2: persist severity_multipliers + focus_nudges
-    "cognitive_worker",               # §P2: save_state→save_all typo fix + MSL (heavy → restart-only)
-    "corrective_events_persistence",  # §P2: shared _route_write WriteResult fallback
-    "journey_persistence",            # §P2: shared _route_write WriteResult fallback
-    "expression_worker",              # §P2: save_edge_detector_state dict-not-instances NOP fix
-    "health_monitor",                 # §P2: restore last_result on boot
-    "meditation",                     # §P2: synchronous post-completion persist
-    "meta_teacher",                   # §P2: persist total_critiques/total_observed (heavy → restart-only)
-    "neuromod_module",                # §P2: persist activation_history in shallow get/restore
-    "ns_module",                      # §P2: ungate intuition save on shutdown
-    "observatory",                    # §P2: flush async writer at MODULE_SHUTDOWN
-    "outer_interface_worker",         # §P2: implement save_state + wire restore_state on boot
-    "output_verifier",                # §P2: persist verified_count
-    "social_worker",                  # §P2: circuit-breaker vestigial-cleanup (state already durable)
-    "warning_monitor",                # §P2: add shutdown handler + persist rate_window/spike_alerts
-    "media",                          # §P1 held → §P4: audit reload_ok (eager-durable-write; scanner FP)
-    # ── pattern_logic (RFP_pattern_logic, 2026-06-24) ─────────────────────────
-    "pattern_logic",  # KILL-RESPAWN ONLY (heavy: bge embedder ~130MB + duckdb + a
-                      #   contemplate daemon thread → NOT reload). Persistence: all
-                      #   transitions/particles write-through to data/pattern_logic.duckdb
-                      #   immediately (autocommit-durable); the in-memory HAOV-dedup map
-                      #   is reconstructed from the store on boot (inner_ingest_counts) →
-                      #   no re-ingest on respawn. Verified restart-safe.
-    # REMOVED 2026-06-01 (§P3): "spirit" — DEAD ENTRY (spirit_worker_main RETIRED
-    #   D-SPEC-116; no ModuleSpec → restart would fail at guardian). (AUDIT §(D).)
+    "agency_worker",                  # MODULE_SHUTDOWN flush of batched action history
+    "body",                           # persist severity_multipliers + focus_nudges
+    "mind",                           # persist severity_multipliers + focus_nudges
+    "cognitive_worker",               # save_state→save_all typo fix + MSL (heavy → restart-only)
+    "corrective_events_persistence",  # shared _route_write WriteResult fallback
+    "journey_persistence",            # shared _route_write WriteResult fallback
+    "expression_worker",              # save_edge_detector_state dict-not-instances NOP fix
+    "health_monitor",                 # restore last_result on boot
+    "meditation",                     # synchronous post-completion persist
+    "meta_teacher",                   # persist total_critiques/total_observed (heavy → restart-only)
+    "neuromod_module",                # persist activation_history in shallow get/restore
+    "ns_module",                      # ungate intuition save on shutdown
+    "observatory",                    # flush async writer at MODULE_SHUTDOWN
+    "outer_interface_worker",         # implement save_state + wire restore_state on boot
+    "output_verifier",                # persist verified_count
+    "social_worker",                  # circuit-breaker vestigial-cleanup (state already durable)
+    "warning_monitor",                # add shutdown handler + persist rate_window/spike_alerts
+    "media",                          # held →: audit reload_ok (eager-durable-write; scanner)
+    "pattern_logic",
 }
 
 
 async def post_v4_restart_module(name: str, request: Request,
                                  spawn: bool = Query(False)):
-    """Hot-restart a single Guardian-managed module without taking down titan_hcl.
-
-    Flow:
-      1. Validate `name` against allowlist.
-      2. Append audit entry to /tmp/titan_restart_audit.log.
-      3. Optionally flip `ModuleSpec.start_method` to "spawn" for this
-         restart (closes BUG-HOT-RELOAD-CODE-LOADING when caller wants
-         actual code reload from disk).
-      4. Call Guardian.restart(name) which sends SAVE_NOW → waits for
-         SAVE_DONE → MODULE_SHUTDOWN → SIGTERM → respawn.
-      5. Wait up to 60s for new process to be alive (Guardian.start returns
-         when subprocess is spawned; module readiness varies).
-      6. Restore prior `start_method` if it was flipped.
-      7. Return final status.
-
-    Query params:
-      ?spawn=true — force `start_method="spawn"` for this restart so the
-                    new subprocess re-imports modules from disk (true code
-                    reload). Default is the module's registered method
-                    (typically "fork", which inherits parent's already-
-                    imported modules → only state reset, no code reload).
-
-    Body (optional): {"reason": "free-form text for audit log"}
-    """
+    """Hot-restart a single Guardian-managed module without taking down titan_hcl."""
     try:
         if name not in _RESTART_MODULE_ALLOWLIST:
             return _error(
@@ -5029,13 +4032,6 @@ async def post_v4_restart_module(name: str, request: Request,
             logger.warning("[Dashboard] Audit log write failed: %s",
                            _audit_err)
 
-        # Phase C "events/commands over bus" pattern (closes both
-        # BUG-HOT-RELOAD-CODE-LOADING AND BUG-GUARDIAN-CONTROL-COMMANDS-ORPHAN
-        # in one architectural fix): publish QUERY dst="guardian" via the
-        # chat-bridge bus, parent's `_guardian_handler_loop` processes the
-        # restart and emits RESPONSE rid-routed back. Reuses the same
-        # bridge primitive `/chat` has used since 2026-05-11. Timeout 60s
-        # because spawn-mode restart is ~8s + worker boot 5-30s.
         chat_bridge_bus = getattr(request.app.state, "chat_bridge_bus", None)
         if chat_bridge_bus is None:
             return _error("chat_bridge_bus not bound (api_subprocess required)")
@@ -5084,67 +4080,19 @@ async def post_v4_restart_module(name: str, request: Request,
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# POST /v4/admin/reload-module/{name} — Per-module hot-reload (SPEC §8.3 Phase B)
-# ---------------------------------------------------------------------------
-# Spawn-NEW → adopt → kill-OLD per Guardian.reload_module() — different from
-# restart-module (kill-then-spawn with downtime). NEW boots alongside OLD,
-# emits ADOPTION_REQUEST, Guardian ACKs accepted, sends MODULE_SHUTDOWN to
-# OLD, swaps info.process atomically, awaits MODULE_READY from NEW.
-# Continuity preserved by §8.0.bis boot-buffer.
-#
-# Per rFP_phase_c_bus_delivery_continuity_and_hot_reload §4 + D-SPEC-49.
-# ---------------------------------------------------------------------------
 
-# Modules safe to IN-PLACE RELOAD (spawn-NEW → adopt → kill-OLD). This runs
-# BOTH copies briefly → transient RSS-doubling, so it is an EXPLICIT, STRICTER
-# subset of _RESTART_MODULE_ALLOWLIST (NOT derived). A module qualifies only if
-# it is persistence-verified AND light (< MODULE_RELOAD_RSS_CEILING_MB ≈ 120 on
-# the 8GB box) AND not a G21 sole-writer (the overlap window must never run two
-# writers on one slot/DB). rFP_module_hot_reload_persistence_program §P1
-# (2026-06-01) — decoupled from the derived `_RESTART − {synthesis, agno}` set,
-# which had silently left heavy `memory` (528MB) reloadable (RSS-doubling = the
-# instability this program fixes).
-#
-# EXCLUDED from reload (kill-respawn only, in _RESTART above):
-#   memory (528MB heavy), synthesis (G21 sole-writer + heavy), agno_worker
-#   (heavy 414–626MB), metabolism + sovereignty (audit kill_respawn_only:
-#   fresh boot is the clean path, in-place reload gains nothing).
 _RELOAD_MODULE_ALLOWLIST = {
-    # grandfathered reload_ok (§P3 audit, light, persistence-verified):
     "cgn", "emot_cgn", "timechain", "backup", "language", "knowledge",
     "hormonal_module",
-    # §P1 promotions — audit reload_ok (light, persistence-verified):
+    # promotions — audit reload_ok (light, persistence-verified)
     "dream_state", "interface_advisor", "life_force", "llm", "reflex",
     "self_reflection_worker", "social_graph", "studio",
-    # soul_diary — atomic state.json + ledger; event-driven, no buffered critical state (2026-06-10)
     "soul_diary",
-    # REMOVED 2026-06-02 (§11.H.9 + D-SPEC-146): "api" — kernel-rs peer, not an
-    #   orchestrator worker; deliberate api reload is the future kernel
-    #   zero-downtime mechanism (rFP_kernel_zero_downtime_api_reload). Not reloadable here.
-    # HELD: "media" — promote in §P4 after the runtime save→respawn→diff (FAILs the
-    # structural scanner today on the documented eager-durable-write false-positive).
 }
 
 
 async def post_v4_reload_module(name: str, request: Request):
-    """SPEC §8.3 Phase B — per-module hot-reload without downtime.
-
-    Distinct from /v4/admin/restart-module (kill-then-spawn with downtime).
-    Calls `Guardian.reload_module()` which orchestrates the 8-step §4.3
-    sequence (spawn-NEW → adopt → kill-OLD with continuity).
-
-    Body (optional JSON):
-      `new_module_path` (str | null) — absolute path to new .pyc/module file
-        for true code reload. `null` (default) = same-source reload (restart
-        a stuck module with a fresh interpreter).
-      `timeout_s` (float) — caller-side deadline (default 30.0; bounded by
-        MODULE_RELOAD_DEFAULT_TIMEOUT_S which also bounds the §11.B.3
-        supervision-suppression window).
-
-    Returns: SPEC §8.3 MODULE_RELOAD_ACK shape +`ok` boolean:
-      {ok, swap_id, module_name, status, reason, total_elapsed_ms, ts}
-    """
+    """per-module hot-reload without downtime."""
     try:
         if name not in _RELOAD_MODULE_ALLOWLIST:
             return _error(
@@ -5209,29 +4157,8 @@ async def post_v4_reload_module(name: str, request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# POST /v4/admin/msl/reset-homeostasis — Reset MSL homeostatic state to baseline
-# ---------------------------------------------------------------------------
-# Resets in-memory homeostatic state (setpoints, sensitivity, tonic) to
-# uniform baseline. Triggers msl.save_all() to persist.
-#
-# Use case: after foundational fixes (Phase 1+2+3 of foundational healing
-# rFP, 2026-04-13), MSL has 27+ days of accumulated allostatic drift toward
-# pathological setpoints (T2/T3 saturated at clip boundary, setpoint
-# entropy normalized at 0.90). The drift guard (8f788ac) prevents further
-# drift but also dampens recovery from current state. Cleaner experiment:
-# reset to baseline, observe whether new diverse signal flow keeps state
-# stable over days/weeks. If stable → drift guard + foundation is sufficient.
-# If re-collapses → HOMEO-REDESIGN is needed.
-#
-# Body: optional {"reason": "free-form audit text"}
-# Audit log: /tmp/titan_msl_reset_audit.log
-# ---------------------------------------------------------------------------
 async def post_v4_msl_reset_homeostasis(request: Request):
-    """Reset MSL homeostatic state to uniform baseline. In-memory + persist.
-
-    Returns previous values for audit trail.
-    """
+    """Reset MSL homeostatic state to uniform baseline. In-memory + persist."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -5263,8 +4190,6 @@ async def post_v4_msl_reset_homeostasis(request: Request):
             logger.warning("[Dashboard] MSL reset audit write failed: %s",
                            _audit_err)
 
-        # Phase C Session 4 (rFP §4.C.21) work-RPC sync→async per Preamble G19,
-        # via chat-bridge bus (closes BUG-DASHBOARD-BUS-ATTR-ERRORS Phase 2).
         reply, err = await _spirit_query_async(
             request, {"action": "reset_msl_homeostasis", "reason": reason},
             timeout=15.0,
@@ -5295,30 +4220,9 @@ async def post_v4_msl_reset_homeostasis(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/community-engagement-stats — Phase 2.5.E fleet-wide author-attribution
-# rFP_trinity_130d_phase2_5_closure §5.3
-# ---------------------------------------------------------------------------
 async def get_v4_community_engagement_stats(request: Request,
                                               titan_id: str = "T1"):
-    """T1-side endpoint that T2/T3 hit to fetch their per-Titan
-    author-attributed slice of mention_tracking + engagement_snapshots.
-
-    Phase 2.5.E (option α from the rFP) overrides §14.5's "T1-canonical
-    only" decision: each Titan's ANANDA[36] community_connection +
-    ANANDA[38] expression_reach reflects ITS individual social footprint
-    inside the shared @your_x_handle X account. T1 is still the SOLE X
-    gateway (only T1 holds the social_x.db + events_teacher.db files);
-    T2 and T3 attribute their portions via the existing ``titan_id``
-    columns in those tables.
-
-    Query param:
-      ?titan_id=T1 | T2 | T3   (defaults to T1)
-
-    Returns the same shape as ``SocialXGateway.get_community_engagement_stats``:
-      distinct_handles_24h, mean_engagement_per_post_7d,
-      expression_reach_norm, gateway_role, titan_id.
-    """
+    """"""
     try:
         plugin = getattr(request.app.state, "titan_hcl", None)
         if plugin is None:
@@ -5338,17 +4242,7 @@ async def get_v4_community_engagement_stats(request: Request,
         return _error(str(e))
 
 
-# ── /v6/events-teacher/* — social-perception readouts (rFP Observatory §5.2) ─
-# Read-only windows onto events_teacher.db: what Titan FELT about the X/Twitter
-# channel (felt_experiences), which kin it tracks (follower_interactions +
-# user_valence), and the windowed affect/pipeline impact. T1 is the SOLE holder
-# of events_teacher.db (same invariant as community-engagement-stats above);
-# T2/T3 proxy their per-titan slice to T1 over HTTP.
-_T1_INTERNAL_URL = "http://203.0.113.10:7777"  # genesis T1 api ([kin.peers.T1] / [meta_teacher.peers].t1)
-# Absolute path to the T1-canonical DB (repo_root/data/events_teacher.db). Decide
-# local-read vs T1-proxy by FILE PRESENCE, not titan_id: titan_id is free-form
-# (not a T1/T2/T3 enum) and the api-process plugin proxy doesn't reliably expose
-# it, so an id compare mis-routed T1→its own proxy (self-proxy → 502).
+_T1_INTERNAL_URL = "http://203.0.113.10:7777"
 _ET_DB_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "data", "events_teacher.db")
@@ -5359,7 +4253,7 @@ def _events_teacher_has_local_db() -> bool:
 
 
 def _events_teacher_proxy(path_qs: str) -> JSONResponse:
-    """T2/T3 → fetch the T1-canonical events_teacher.db slice over HTTP."""
+    """"""
     import urllib.request
     import json as _json
     try:
@@ -5372,12 +4266,7 @@ def _events_teacher_proxy(path_qs: str) -> JSONResponse:
 
 async def get_v6_events_teacher_feed(request: Request, titan_id: str | None = None,
                                      limit: int = 30, since: float | None = None):
-    """Recent felt experiences — what Titan felt about incoming X/Twitter events.
-
-    Query params: ?titan_id=T1|T2|T3 (default = local box) &limit=30 &since=<unix>
-    Returns: {titan_id, count, events:[{author, topic, sentiment, arousal,
-    relevance, concept_signals, semantic_concepts, felt_summary, ...}]}.
-    """
+    """Recent felt experiences — what Titan felt about incoming X/Twitter events."""
     try:
         import sqlite3
         tid = (titan_id or "T1").upper()
@@ -5399,12 +4288,7 @@ async def get_v6_events_teacher_feed(request: Request, titan_id: str | None = No
 
 async def get_v6_events_teacher_followers(request: Request, titan_id: str | None = None,
                                           limit: int = 25):
-    """Kin registry + affinity — followers Titan tracks, with valence/relevance.
-
-    Query params: ?titan_id=T1|T2|T3 (default = local box) &limit=25
-    Returns: {titan_id, count, followers:[{handle, accumulated_relevance,
-    valence, interaction_count, last_sentiment, topics_seen, ...}]}.
-    """
+    """Kin registry + affinity — followers Titan tracks, with valence/relevance."""
     try:
         import sqlite3
         tid = (titan_id or "T1").upper()
@@ -5424,12 +4308,8 @@ async def get_v6_events_teacher_followers(request: Request, titan_id: str | None
 
 async def get_v6_events_teacher_impact(request: Request, titan_id: str | None = None,
                                        window_hours: int = 24):
-    """Windowed social-perception impact — the affect signal the incoming stream
-    produced (sentiment/arousal/relevance), plus distillation throughput and
-    per-source effectiveness.
-
-    Query params: ?titan_id=T1|T2|T3 (default = local box) &window_hours=24
-    Returns: {titan_id, window_hours, totals, affect, pipeline, sources}.
+    """Windowed social-perception impact — the affect signal the incoming stream produced
+    (sentiment/arousal/relevance), plus distillation throughput and per-source effectiveness.
     """
     try:
         import sqlite3
@@ -5450,29 +4330,8 @@ async def get_v6_events_teacher_impact(request: Request, titan_id: str | None = 
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/debug/dim-sources — Phase 2.5.A producer-firing diagnostic
-# rFP_trinity_130d_phase2_5_closure §2.3
-# ---------------------------------------------------------------------------
 async def get_v4_debug_dim_sources(request: Request, dim: str = ""):
-    """Per-dim producer-firing diagnostic for the 130D Trinity tensor.
-
-    Query params:
-      ?dim=<comma-separated full-tensor indices>  (e.g. dim=20,22,86,126)
-      No param = return all 130 dims.
-
-    Returns a list of records, each with:
-      idx, name, block, block_index, spec_section
-      spec_default
-      last_value, last_value_ts, seconds_since_last_write
-      block_calls_total, block_last_call_ts
-      inputs[]: list of {name, state} where state ∈ {real, default, absent}
-
-    The five-state classifier (Chunk 2.5.B) consumes this output to render
-    ALIVE / PARTIAL / SILENT / CORRUPTED / GHOST per dim. (Maker directive
-    2026-05-12 collapsed ALIVE_AT_DEFAULT into PARTIAL — formula firing the
-    default sentinel = no real signal, not "alive".)
-    """
+    """Per-dim producer-firing diagnostic for the 130D Trinity tensor."""
     try:
         from titan_hcl.api.dim_registry import (
             _BLOCKS as DR_BLOCKS,
@@ -5487,11 +4346,6 @@ async def get_v4_debug_dim_sources(request: Request, dim: str = ""):
                 idx_filter = {int(s) for s in dim.split(",") if s.strip()}
             except ValueError:
                 return _error(f"invalid dim filter: {dim!r}")
-        # Phase 2.5.A.2 — read from per-block SHM slots (cross-process).
-        # Each tensor producer's worker writes its block's slot every
-        # tick; we aggregate here for the unified payload. Falls back to
-        # in-process tracker for any block whose slot is unreadable
-        # (test environments, pre-restart, slot init failed).
         shm_blocks = read_all_blocks_from_shm()
         local_tracker = get_firing_tracker()
         local_block_records = local_tracker.get_all_block_records()
@@ -5566,11 +4420,6 @@ async def get_v4_debug_dim_sources(request: Request, dim: str = ""):
             inputs_payload = []
             for input_name, state in block_inputs_state.items():
                 inputs_payload.append({"name": input_name, "state": state})
-            # SPEC §2.6.A — per-input-to-dim filter (Maker-locked refinement).
-            # If dim_registry has a mapping for this dim, surface the subset
-            # of inputs_state THIS dim actually consumes — eliminates the
-            # block-level false-PARTIAL class where one absent input flags
-            # up to 45 dims (SPEC line 5852).
             try:
                 from titan_hcl.api.dim_registry import (
                     filter_inputs_state_for_dim,
@@ -5607,7 +4456,7 @@ async def get_v4_debug_dim_sources(request: Request, dim: str = ""):
                 "block_last_call_ts": meta.get("block_last_call_ts"),
                 "block_source": meta.get("source", "unknown"),
                 "inputs": inputs_payload,
-                # SPEC §2.6.A: per-dim subset (None when mapping is absent,
+                # per-dim subset (None when mapping is absent
                 # meaning the dim has not yet been mapped to its specific
                 # inputs — classifier falls back to block-level).
                 "dim_inputs": dim_inputs_payload,
@@ -5623,25 +4472,12 @@ async def get_v4_debug_dim_sources(request: Request, dim: str = ""):
 # GET /v4/inner-trinity — Inner Trinity Coordinator state (topology, dreaming, nervous system)
 # ---------------------------------------------------------------------------
 async def get_v4_inner_trinity(request: Request):
-    """T3 InnerTrinityCoordinator: topology, dreaming state, nervous system signals, observables.
-
-    chunk 8M.9 (2026-05-05) — defense in depth per
-    rFP_phase_c_observatory_data_pipeline.md §3.9: enrich the cached
-    coordinator snapshot with shm direct-reads for any subfields whose
-    cached value is empty/missing. Closes acceptance gate item #5
-    (subfields populated: sphere_clocks, unified_spirit, hormonal,
-    titanvm_registers, chi).
-    """
+    """"""
     import asyncio
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
         snapshot = await _get_cached_coordinator_async(plugin) or {}
-        # Subfield-level enrichment — only fill from shm when the cached
-        # value is missing or empty. Snapshot-builder (chunk 8M.5) is the
-        # authoritative path under l0_rust=true; this is the api_subprocess
-        # last-mile fallback for when the snapshot publisher hasn't fired
-        # yet (cold boot / publisher backpressure).
         def _empty(v):
             return v is None or v == {} or v == [] or v == ""
 
@@ -5659,21 +4495,6 @@ async def get_v4_inner_trinity(request: Request):
                 snapshot["unified_spirit"] = shm
                 snapshot["self_162d"] = shm
 
-        # ARCH-MAP-HEALTH-OBSERVABILITY Class B field 1 (2026-05-26):
-        # overlay the live consciousness_state.bin epoch onto
-        # `unified_spirit.epoch_count`. The cached coordinator snapshot lags
-        # the live consciousness loop on T1/T2/T3 by minutes-to-hours under
-        # Phase C — `_get_cached_coordinator_async` reads from the legacy
-        # in-process `plugin.consciousness` path that moved to
-        # cognitive_worker per D-SPEC-110 v1.48.0, so the cached value
-        # freezes at the last value before the rename. SPEC §10.E telemetry
-        # write-then-publish is SHM-canonical (LOCKED 2026-05-07 per
-        # Preamble G18) — the consciousness_state.bin slot is the
-        # authoritative source, written per consciousness epoch by
-        # cognitive_worker (G21 single-writer, see cognitive_worker.py:3002,
-        # Phase 3.A D-SPEC-86 v1.26.0). When the SHM value is available it
-        # always wins over the snapshot value; otherwise we keep the
-        # snapshot value to preserve cold-boot behaviour.
         try:
             cs_shm = await asyncio.to_thread(
                 titan_state.shm.read_consciousness_state)
@@ -5703,13 +4524,6 @@ async def get_v4_inner_trinity(request: Request):
             if shm is not None:
                 snapshot["neuromodulators"] = shm
 
-        # D4 (rFP §4.4): SPEC §10.G + G15 canonical state lives in shm
-        # slots. Always prefer shm-direct-read for the 6 trinity tensors —
-        # state_register.snapshot() is a Python L2 cache that lags behind
-        # the Rust daemon writes by up to OUTER_*_BUS_PUBLISH_INTERVAL_S.
-        # shm holds the latest tick under content-hash gating.
-        # Falls back to snapshot's existing value (or default) when shm
-        # read fails (cold boot, daemon not yet started).
         def _shm_trinity(side: str, slice_: str, dim: int) -> list[float]:
             method_name = f"read_{side}_{slice_}_{dim}d"
             try:
@@ -5767,30 +4581,8 @@ async def get_v4_inner_trinity(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/sensors — Raw Phase 1 sensory producer outputs (2026-04-23)
-# ---------------------------------------------------------------------------
-# Exposes each independent rich-signal producer feeding outer_body's V6 5DT
-# composites — so the arch_map sensors diagnostic (and any future dashboard
-# widget) can show per-producer detail alongside the blended result rather
-# than just the 5 composite values.
-#
-# Related: rFP_phase1_sensory_wiring.md §3 (optional endpoint).
-# Producers exposed:
-#   - system_sensor     : cpu_load, cpu_thermal, circadian_phase, cpu_spike_rate
-#   - network_monitor   : peer_entropy, ping_variance, bus_drop_rate, bus_module_diversity
-#   - tx_latency_stats  : samples, median_s, p95_s, normalized [0,1]
-#   - block_delta_stats : samples, latest_height, blocks_per_min, normalized [0,1]
-# Plus:
-#   - outer_body        : current blended 5D composite (from state_register)
-#   - outer_body_dims   : V6 semantic dim labels
-#
-# Each producer is wrapped in try/except so a single failing sensor never
-# poisons the whole response. Failed producers return null and an error
-# field instead of crashing the endpoint.
-# ---------------------------------------------------------------------------
 async def get_v4_sensors(request: Request):
-    """Raw Phase 1 sensor producer outputs + current composite outer_body."""
+    """Raw sensor producer outputs + current composite outer_body."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
 
@@ -5841,14 +4633,6 @@ async def get_v4_sensors(request: Request):
         result["block_delta"] = None
         result["timechain_stats_error"] = str(e)
 
-    # Blended composite: current outer_body 5D.
-    # Primary: coordinator-cache 130D state_vector slice (dims 65:70) — same
-    # authoritative source as /v3/trinity. State_register's own outer_body
-    # attribute drains from a bus queue with measurable lag, so reading it
-    # directly can return its [0.5]*5 default even when /v3/trinity shows
-    # rich composites. Fallback: state_register direct-read (handles the
-    # transient window where build_trinity_snapshot omits the consciousness
-    # key). Mirrors the /v3/trinity fallback pattern landed 2026-04-23.
     outer_body_source = None
     try:
         coord = await _get_cached_coordinator_async(plugin)
@@ -5899,30 +4683,11 @@ async def get_v4_neuromodulators(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/hormonal-system — 11 NS program states (urgency / fire_count /
-# total_updates / last_loss per REFLEX, FOCUS, INTUITION, IMPULSE, METABOLISM,
-# CREATIVITY, CURIOSITY, EMPATHY, REFLECTION, INSPIRATION, VIGILANCE).
-#
-# Source-of-truth post-Phase B.5 (SPEC v1.19.0 D-SPEC-78): the legacy nested
-# `neural_nervous_system.hormonal_system` coordinator key was retired with
-# `spirit_supplemental.bin`. Equivalent signals now flow via
-# `titanvm_registers.bin` written by ns_worker (G21 single writer) per
-# SPEC §1 glossary. The "hormonal program" abstraction unified with NS
-# programs at the same SPEC bump — the route name is preserved for
-# observatory client back-compat; payload shape now follows the SHM slot
-# (programs / age_seconds / seq).
-#
-# `maturity` + `total_transitions` are no longer in the canonical SHM slot
-# (they were Python-instance aggregates on the retired in-proc `_hormonal`
-# attribute). `total_train_steps` is derived as the sum of per-program
-# `total_updates` (the canonical per-program convergence counter).
-# ---------------------------------------------------------------------------
 async def get_v4_hormonal_system(request: Request):
-    """11 NS program states + neural maturity. SHM-direct via
-    state.spirit.get_nervous_system() (titanvm_registers.bin slot — ns_worker
-    G21 single writer) + meta_reasoning_state.bin co-published neural_maturity
-    (cognitive_worker has access to neural_nervous_system._hormonal.maturity)."""
+    """11 NS program states + neural maturity. SHM-direct via state.spirit.get_nervous_system()
+    (titanvm_registers.bin slot — ns_worker single writer) + meta_reasoning_state.bin co-published neural_maturity
+    (cognitive_worker has access to neural_nervous_system._hormonal.maturity).
+    """
     titan_state = _get_plugin(request)
     try:
         ns = titan_state.spirit.get_nervous_system() or {}
@@ -5930,10 +4695,6 @@ async def get_v4_hormonal_system(request: Request):
         total_train_steps = sum(
             (p or {}).get("total_updates", 0.0) for p in programs.values()
         )
-        # neural_maturity — read from the meta_reasoning slot where it is
-        # co-published by cognitive_worker (which hosts both MetaReasoning +
-        # NeuralNervousSystem instances). Additive field per the publisher
-        # extension shipped same commit. Fallback to None for cold-boot.
         coord = titan_state.spirit.get_coordinator() or {}
         _mr = coord.get("meta_reasoning", {}) or {}
         maturity = float(_mr.get("neural_maturity", 0.0) or 0.0)
@@ -5950,24 +4711,12 @@ async def get_v4_hormonal_system(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/expression-composites — Expression composite state
-# Reads expression_state.bin SHM slot directly (owned by expression_worker
-# under l0_rust_enabled=true per SPEC §9.B v1.7.4 D-SPEC-53). Pre-§4.B
-# the route went through coordinator cache populated by cognitive_worker's
-# in-proc expression_manager.get_stats() — that path no longer exists.
-# Falls back to coordinator cache under l0_rust_enabled=false (legacy).
-# ---------------------------------------------------------------------------
 async def get_v4_expression_composites(request: Request):
-    """6 expression composites: urge, threshold, fire count, consumption rate.
-
-    SPEC v1.7.4 + D-SPEC-53 path: read expression_state.bin SHM slot
-    directly (G18 sub-ms, sole writer = expression_worker per G21).
-    """
+    """6 expression composites: urge, threshold, fire count, consumption rate."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
-        # Phase C path — read SHM slot directly.
+        # path — read SHM slot directly.
         try:
             import asyncio
             import msgpack
@@ -6017,12 +4766,7 @@ async def get_v4_expression_composites(request: Request):
 # GET /v4/dreaming — Dreaming cycle state (uses coordinator cache)
 # ---------------------------------------------------------------------------
 async def get_v4_dreaming(request: Request):
-    """Dreaming: fatigue, cycle count, recovery progress, developmental age.
-
-    Read order: dreaming.state cache (live, populated by snapshot builder
-    DREAMING_STATE_UPDATED — payload pre-composed to match this response
-    shape) → coordinator fallback for cold-boot window.
-    """
+    """Dreaming: fatigue, cycle count, recovery progress, developmental age."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -6031,11 +4775,6 @@ async def get_v4_dreaming(request: Request):
             return _ok(live)
         coordinator = await _get_cached_coordinator_async(plugin)
         dreaming = dict(coordinator.get("dreaming", {}) or {})
-        # developmental_age: the lean Rust pi_heartbeat slot doesn't carry it
-        # (phase + pulse_count only). The rich PiHeartbeat stats are co-published
-        # by cognitive_worker in meta_reasoning_state.bin under `pi_heartbeat`
-        # (same source /v4/pi-heartbeat merges). Prefer that; fall back to the
-        # dream_state slot's own developmental_age, then the lean slot.
         _mr = coordinator.get("meta_reasoning", {}) or {}
         _pi_rich = _mr.get("pi_heartbeat", {}) if isinstance(_mr, dict) else {}
         _pi_lean = coordinator.get("pi_heartbeat", {}) or {}
@@ -6055,30 +4794,8 @@ async def get_v4_dreaming(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# POST /v4/dream/force — Admin / maker force-dream trigger (testing /
-# maintenance / inspection). Post-§4.I D8-3 cleanup (2026-05-15 evening):
-# closes the orphan FORCE_DREAM_REQUEST in command_sender.py:120 whose
-# subscriber lived in the deleted spirit_worker BEGIN_DREAMING coord_event
-# block (chunk I8). Now rewired to cognitive_worker → coordinator.dreaming.
-# request_dream(reason). Bypasses wake_inertia + drive gate via the new
-# `_dream_requested` flag in DreamingEngine.check_transition AWAKE branch
-# (matching FORCE SLEEP semantics).
-#
-# Auth: same Privy-or-internal-key path as other dependent endpoints
-# (verify_privy_token accepts X-Titan-Internal-Key bypass). Use:
-#   curl -X POST http://<host>/v4/dream/force \
-#     -H "X-Titan-Internal-Key: <key>" \
-#     -H "X-Titan-User-Id: maker" \
-#     -H "Content-Type: application/json" \
-#     -d '{"reason": "end-to-end live test"}'
-# ---------------------------------------------------------------------------
 async def post_v4_dream_force(request: Request, claims: dict = Depends(verify_privy_token)):
-    """Force a dream cycle onset (admin / maker test path).
-
-    Returns 200 with {emit_status, reason, source, rid} on successful publish;
-    503 if CommandSender unavailable.
-    """
+    """Force a dream cycle onset (admin / maker test path)."""
     try:
         # Parse optional body for reason/source.
         try:
@@ -6118,29 +4835,8 @@ async def post_v4_dream_force(request: Request, claims: dict = Depends(verify_pr
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/cognitive-contracts — TUNING-012 v2 Sub-phase C observability (R2)
-# ---------------------------------------------------------------------------
-# Exposes per-contract execution count, last fire time, and last event data
-# emitted by the 3 meta-cognitive contracts (strategy_evolution,
-# abstract_pattern_extraction, monoculture_detector). Also reports the
-# active diversity-pressure state on meta_engine. Used by `arch_map contracts`
-# subcommand and the post-deploy 24-48h observation window.
-# ---------------------------------------------------------------------------
 async def get_v4_cognitive_contracts(request: Request):
-    """Sub-phase C cognitive contracts: execution stats + handler outputs.
-
-    All data flows through the cached coordinator's meta_reasoning snapshot —
-    which already includes meta_engine.get_stats(), and that now bundles the
-    spirit_worker handler fire counts under cognitive_contracts.handlers (no
-    cross-process bus plumbing needed because spirit_worker and meta_engine
-    live in the same guardian sub-process).
-
-    The contracts list is reported as the 3 known Phase C contracts. Their
-    "fires" count comes from the handler stats (each contract fires its own
-    handler 1:1). last_executed is approximated from the handler's last fire
-    data when available.
-    """
+    """Sub-phase C cognitive contracts: execution stats + handler outputs."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -6158,10 +4854,6 @@ async def get_v4_cognitive_contracts(request: Request):
             "monoculture": {"fires": 0, "last": {}},
         }
 
-        # Static contract registration table — Phase C ships exactly 3
-        # genesis-type contracts via load_meta_cognitive_contracts. Each
-        # contract's handler fires 1:1 with its trigger, so handler.fires
-        # is an authoritative execution_count for the contract.
         contract_to_handler = {
             "strategy_evolution": "strategy_drift",
             "abstract_pattern_extraction": "pattern_emerged",
@@ -6228,17 +4920,6 @@ async def get_dream_inbox(request: Request):
     })
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/history — V4 Time Awareness Historical Data
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
-# /v4/history warm-cache (BUG-OBSERVATORY-API-LATENCY-AUDIT closure 2026-05-05)
-# ---------------------------------------------------------------------------
-# get_v4_history reads observatory.db (a 1.88 GB DB under writer contention
-# from observatory_writer subprocess). Pre-warmer typical 1.4-3s, p99 hit
-# 4.28s. Frontend's most common pattern is hours=24 with both scalars_only
-# variants — cache both. Non-default hours fall through to bounded sync
-# fetch (rare path).
 _v4_history_cache: dict = {
     "default_full": {"data": None, "updated_at": 0.0},   # hours=24, scalars_only=False
     "default_scalars": {"data": None, "updated_at": 0.0},  # hours=24, scalars_only=True
@@ -6257,12 +4938,7 @@ def _build_v4_history_snapshot_sync(hours: int = 24, scalars_only: bool = False)
 
 
 def _start_v4_history_warmer() -> None:
-    """Start the background v4_history warmer. Idempotent.
-
-    Refreshes both common variants (default_full + default_scalars) so the
-    frontend's two main hits are always warm. Other (hours, scalars_only)
-    combos use the cold-boot fallback path.
-    """
+    """Start the background v4_history warmer. Idempotent."""
     if _v4_history_warmer_started["flag"]:
         return
     _v4_history_warmer_started["flag"] = True
@@ -6293,8 +4969,9 @@ def _start_v4_history_warmer() -> None:
 
 
 def _get_v4_history_cached(hours: int, scalars_only: bool) -> dict | None:
-    """Return cached v4_history snapshot for default 24h variants.
-    Returns None for non-default `hours` (forces fallback path)."""
+    """Return cached v4_history snapshot for default 24h variants. Returns None for non-default `hours` (forces
+    fallback path).
+    """
     _start_v4_history_warmer()
     if hours != 24:
         return None
@@ -6307,15 +4984,7 @@ async def get_v4_history(
     hours: int = 24,
     scalars_only: bool = False,
 ):
-    """V4 Time Awareness time-series from ObservatoryDB.
-
-    Read order: warm in-process cache for the two default-24h variants
-    (refreshed every 60s by v4-history-warmer thread) → bounded sync
-    fallback for cold-boot window or non-default `hours` query.
-
-    Use scalars_only=true for lightweight graph data (spirit velocity,
-    pulse counts, loss).
-    """
+    """V4 Time Awareness time-series from ObservatoryDB."""
     cached = _get_v4_history_cached(hours, scalars_only)
     if cached is not None:
         return _ok(cached)
@@ -6338,16 +5007,10 @@ async def get_v4_history(
 # GET /v4/reflexes — Current Reflex Arc State
 # ---------------------------------------------------------------------------
 async def get_v4_reflexes(request: Request):
-    """
-    Current reflex arc state: collector config, recent firings, TitanVM scoring.
-    """
+    """Current reflex arc state: collector config, recent firings, TitanVM scoring."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
-        # Microkernel: reflex_collector + state_register live in spirit_worker,
-        # not on the api-side accessor. Endpoint reads cached snapshot if
-        # spirit_worker publishes one; until then, return graceful empty
-        # collector/state_register sections (frontend handles missing keys).
         from titan_hcl.api.state_accessor import _CacheGetter, _CallableValue
         v3_core = getattr(plugin, 'v3_core', None)
         collector = getattr(v3_core, 'reflex_collector', None) if v3_core else None
@@ -6408,10 +5071,7 @@ async def get_v4_reflex_history(
     reflex_type: str = None,
     limit: int = 100,
 ):
-    """
-    Reflex firing history from ObservatoryDB.
-    Filter by reflex_type (e.g. 'memory_recall', 'guardian_shield').
-    """
+    """Reflex firing history from ObservatoryDB. Filter by reflex_type (e.g. 'memory_recall', 'guardian_shield')."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -6440,24 +5100,13 @@ async def get_v4_reflex_history(
 # GET /v4/pi-heartbeat — π-Heartbeat Monitor state
 # ---------------------------------------------------------------------------
 async def get_v4_pi_heartbeat(request: Request):
-    """π-Heartbeat: emergent self-integration rhythm from consciousness curvature.
-
-    Read order: pi_heartbeat.state cache (live, populated by snapshot
-    builder PI_HEARTBEAT_UPDATED publish) → coordinator.pi_heartbeat
-    → spirit_proxy.get_v4_state fallback → "not yet wired" stub.
-    """
+    """π-Heartbeat: emergent self-integration rhythm from consciousness curvature."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
         coordinator = await _get_cached_coordinator_async(plugin)
         # Lean Rust L0 oscillator slot (phase + pulse_count + age_seconds + seq).
         pi_stats = dict(coordinator.get("pi_heartbeat", {}) or {})
-        # Merge the rich π-cluster stats co-published by cognitive_worker in
-        # meta_reasoning_state.bin under the `pi_heartbeat` key (developmental_age,
-        # heartbeat_ratio, cluster_count, recent_cluster_sizes, streaks,
-        # total_pi_epochs, total_epochs_observed, in_cluster) — the canonical
-        # source for the Observatory PiHeartbeatStrip. The pi_monitor instance
-        # lives in cognitive_worker; the lean Rust slot can't carry these.
         _mr = coordinator.get("meta_reasoning", {}) or {}
         _pi_rich = _mr.get("pi_heartbeat", {}) if isinstance(_mr, dict) else {}
         if isinstance(_pi_rich, dict) and _pi_rich:
@@ -6471,17 +5120,9 @@ async def get_v4_pi_heartbeat(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v6/mastery — emergent MasteryLevel (RFP_emergent_mastery_curriculum P3)
-# ---------------------------------------------------------------------------
 @router.get("/v6/mastery")
 async def get_v6_mastery(request: Request):
-    """Emergent MasteryLevel readout (ARCHITECTURE_mastery_leveling.md §2.2).
-
-    Reads the `mastery_level_state` SHM slot (self_learning_worker sole writer,
-    G21): the competence-gated symlog-V̄ grade + the SOAR competence/chunk signals.
-    Returns a "not yet published" stub until the first idle IQL pass runs.
-    """
+    """Emergent MasteryLevel readout."""
     _get_plugin(request)
     try:
         import asyncio
@@ -6492,9 +5133,9 @@ async def get_v6_mastery(request: Request):
             MASTERY_LEVEL_STATE_SPEC, mastery_flat_to_readout,
         )
 
-        # The Inner Turn (RFP_introspective_inner_turn Phase D) — a SEPARATE
+        # The Inner Turn — a SEPARATE
         # inner-domain MasteryLevel slot. `?domain=inner` reads it; default /
-        # `outer` is byte-identical to before (G5).
+        # `outer` is byte-identical to before.
         domain = (request.query_params.get("domain") or "outer").lower()
         if domain == "inner":
             from titan_hcl.synthesis.inner_introspection import (
@@ -6526,45 +5167,11 @@ async def get_v6_mastery(request: Request):
 # GET /v4/chi — Chi (Λ) Life Force Engine state
 # ---------------------------------------------------------------------------
 async def get_v4_chi(request: Request):
-    """Chi Life Force: 3×3 Trinity-mapped vitality metric with circulation and contemplation.
-
-    Read order (corrected 2026-05-10): cache (chi.state, BusSubscriber-populated
-    from CHI_UPDATED — has the full composed shape with state/developmental_phase/
-    weights/components/contemplation from LifeForceEngine.compute()) → SHM
-    direct-read of chi_state.bin (Rust kernel-rs raw 6 numerics: total, spirit,
-    mind, body, coherence, urgency) → coordinator bootstrap placeholder
-    (cold-boot only, full-shape with state="BOOTSTRAP" per life_force.py
-    L369-373).
-
-    Why this order: cache holds the COMPOSED shape (rich, with developmental
-    phase + contemplation state + per-block components). SHM holds only the
-    RAW 6-float projection. Bootstrap is the cold-boot stand-in. The previous
-    order (cache → bootstrap → SHM-fallback-if-falsy) had a truthiness bug:
-    coordinator bootstrap is a non-empty dict, so `if not chi` after the
-    coordinator step was always False, and the SHM read NEVER fired. Result
-    on T3: served BOOTSTRAP zeros despite SHM holding live data. The first
-    attempted fix (SHM-first, 2026-05-10 morning) overcorrected and degraded
-    T1+T2 to the flat 6-float shape — observatory expects rich shape from
-    cache when available.
-
-    On T3 (Phase C, cognitive_worker not yet publishing CHI_UPDATED to cache),
-    cache is empty → falls through to SHM (real numerics, flat shape) → never
-    reaches bootstrap. On T1+T2 (Phase A+B), cache is always populated by
-    spirit_worker → returned directly with full composed shape.
-    """
+    """Chi Life Force: 3×3 Trinity-mapped vitality metric with circulation and contemplation."""
     import asyncio
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
-        # Phase C canonical source for the RICH composed shape: life_force_state.bin
-        # (LifeForceStatePublisher — life_force_worker G21 single writer). Carries
-        # the full per-layer Trinity breakdown the Observatory ChiLifeForce
-        # component consumes: spirit/mind/body each with
-        # {effective, weight, thinking, feeling, willing} + weights + state +
-        # developmental_phase + contemplation + circulation + metabolic_drain.
-        # The lean chi_state.bin (Rust L1, 6 floats) is only a projection and
-        # lacks the per-sphere thinking/feeling/willing sub-dimensions — falling
-        # back to it produced spirit/mind/body = 0% on the home Chi card.
         lf_snap = await asyncio.to_thread(titan_state.shm.read_life_force_state)
         if lf_snap is not None and isinstance(lf_snap, dict) and lf_snap.get("spirit"):
             lf_snap.setdefault("source", "life_force_state")
@@ -6623,14 +5230,11 @@ async def get_v4_backup_verify(request: Request, backup_type: str = "personality
 
 
 # ---------------------------------------------------------------------------
-# rFP_backup_worker Phase 4 — Manual trigger + status + history
+# Manual trigger + status + history
 # ---------------------------------------------------------------------------
 
 async def post_v4_backup_trigger(request: Request):
-    """Maker-forced backup — publishes BACKUP_TRIGGER_MANUAL to backup worker.
-
-    Body JSON: {"type": "personality"|"soul"|"timechain"} (default "personality")
-    """
+    """Maker-forced backup — publishes BACKUP_TRIGGER_MANUAL to backup worker."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -6656,21 +5260,9 @@ async def post_v4_backup_trigger(request: Request):
 
 
 async def post_v6_backup_clear_halt(request: Request):
-    """Operator clear of the §24.12 backup HALT (INV-BR-4) — recover a halted
-    backup pipeline WITHOUT box access. Publishes BACKUP_CLEAR_HALT to the backup
-    worker, which lifts the halt + (re)arms the force-baseline token so the NEXT
+    """Operator clear of the backup HALT — recover a halted backup pipeline WITHOUT box access. Publishes
+    BACKUP_CLEAR_HALT to the backup worker, which lifts the halt + (re)arms the force-baseline token so the NEXT
     ship rebases to a CLEAN baseline (the suspect chain is never appended to).
-
-    ⚠ A halt means the §24.12 weekly restore-test FAILED (restore-from-Arweave may
-    be at risk) — INVESTIGATE the cause before clearing. Clearing does NOT itself
-    spend; the rebased baseline only settles on Arweave when the wallet/Irys is
-    funded.
-
-    Body JSON (all optional):
-      - force_baseline (default true): (re)arm the one-shot force-baseline token.
-      - trigger_now   (default false): also fire a baseline ship immediately
-        (settles only if funded).
-    Internal-key gated (admin mutation).
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -6757,11 +5349,6 @@ async def get_v4_backup_status(request: Request):
         local_dir = cfg_backup.get("local_dir", "data/backups")
         result["local_snapshots"] = _count_local_snapshots(local_dir)
         result["local_dir"] = local_dir
-        # Phase D (RFP_backup_redesign_spine / INV-BRS-7): the backup-health
-        # dry-run card + the halt status moved into the ONE consolidated backup
-        # state file (data/backup_state.json), the synthesis-snapshot-style
-        # readout the orchestrator timer-persists (was the standalone
-        # data/backup_dry_run_result.json + the .restore_test_halt sidecar).
         state_path = "data/backup_state.json"
         if _os.path.exists(state_path):
             try:
@@ -6774,7 +5361,6 @@ async def get_v4_backup_status(request: Request):
                     result["halt_reason"] = _bstate["halt_reason"]
             except Exception:
                 pass
-        # Phase 9 — offhost mirror status (T1 only: others show disabled)
         try:
             from titan_hcl.logic.offhost_mirror import OffhostMirror
             result["mirror"] = OffhostMirror(_cfg).status()
@@ -6811,7 +5397,7 @@ async def get_v4_backup_history(request: Request, backup_type: str = "personalit
 
 
 async def get_v4_backup_wallet_runway(request: Request):
-    """rFP I6 — Irys deposit + estimated days of runway at current spend rate."""
+    """I6 — Irys deposit + estimated days of runway at current spend rate."""
     try:
         import os as _os, subprocess as _sp, json as _json
         cfg = load_titan_params()
@@ -6863,11 +5449,6 @@ async def get_v4_backup_manifest(request: Request):
     try:
         import os as _os, json as _json
         from titan_hcl.logic.timechain_backup import _manifest_path
-        # `get_params` was called here with nothing bound in scope, inside the
-        # bare `except` below — so it raised NameError on EVERY call and was
-        # swallowed, silently leaving titan_id="T1". Harmless on T1 by luck;
-        # on T2/T3 this endpoint served T1's manifest. Guarded fleet-wide by
-        # scripts/check_unguarded_calls.py + the matching test.
         from titan_hcl.params import get_params
         titan_id = "T1"
         try:
@@ -6891,13 +5472,7 @@ async def get_v4_backup_manifest(request: Request):
 
 
 def _count_local_snapshots(local_dir: str) -> dict:
-    """Count local snapshots per type + total size.
-
-    Only files matching our naming convention ({type}_{date}_{hash12}.tar.{gz,zst})
-    are counted. Pre-existing archives from other tools in data/backups/ are
-    ignored by both count and total_mb so the metric reflects rFP-managed state
-    only. Foreign files are surfaced in `foreign_mb` for observability.
-    """
+    """Count local snapshots per type + total size."""
     from pathlib import Path as _Path
     counts = {"personality": 0, "soul": 0, "timechain": 0,
               "total_mb": 0.0, "foreign_mb": 0.0}
@@ -6945,18 +5520,11 @@ async def get_v4_metabolic_state(request: Request):
 # GET /v4/self-exploration — Outer Interface self-exploration state
 # ---------------------------------------------------------------------------
 async def get_v4_self_exploration(request: Request):
-    """Self-Exploration Outer Interface: mode, stats, decoder, narrator, advisor.
-
-    Under microkernel.l0_rust_enabled=true the canonical source is the
-    `outer_interface.stats` cache key populated by outer_interface_worker's
-    OUTER_INTERFACE_STATS_UPDATED bus event (Track 2 / SPEC v1.2.1 §9.B).
-    Falls back to coordinator.get('outer_interface') for the legacy
-    spirit_worker_main path under l0_rust=false.
-    """
+    """Self-Exploration Outer Interface: mode, stats, decoder, narrator, advisor."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
-        # Live cache first (Track 2 — outer_interface_worker emits 2.5s coalesced).
+        # Live cache first (outer_interface_worker emits 2.5s coalesced).
         live = None
         if live:
             # Surface only the `stats` subtree for backwards-compat with the
@@ -6983,24 +5551,8 @@ async def get_v4_self_exploration(request: Request):
 # POST /v4/experience-stimulus — Inject perturbation into Trinity via bus
 # ---------------------------------------------------------------------------
 async def post_experience_stimulus(request: Request):
-    """
-    Inject a 130D perturbation directly into the Trinity via the Divine Bus.
-    Used by the Experience Playground for live learning sessions.
-
-    Body JSON: {
-        "experience": "language",
-        "word": "warm",
-        "perturbation": {
-            "inner_body": [5 floats],
-            "inner_mind": [15 floats],
-            "inner_spirit": [45 floats],
-            "outer_body": [5 floats],
-            "outer_mind": [15 floats],
-            "outer_spirit": [45 floats]
-        },
-        "hormone_stimuli": {"EMPATHY": 0.1},
-        "pass_type": "feel"
-    }
+    """Inject a 130D perturbation directly into the Trinity via the Divine Bus. Used by the Experience Playground for
+    live learning sessions.
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -7115,18 +5667,8 @@ async def creative_journal(request: Request, limit: int = 20):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/mood-narrative — LLM-narrated mood summary (cached 60s)
-# ---------------------------------------------------------------------------
-# Phase 3 Chunk ω-cleanup (D-SPEC-88, 2026-05-18) — narration endpoints
-# now route through POST /v4/llm-distill so all LLM traffic appears in
-# llm_state.bin and benefits from llm_worker's provider failover.
 _mood_narrative_cache: dict = {"text": "", "ts": 0}
 _llm_distill_ctx: tuple | None = None  # (api_base, internal_key)
-# Concurrency coalescer — 20 concurrent first-hit requests would each fire
-# their own LLM call (cache only fills AFTER first response returns). The
-# lock serializes the LLM call: first holder runs the distill, fills the
-# cache; the other 19 wait + return the freshly-cached value.
 _mood_narrative_lock: "asyncio.Lock | None" = None
 
 def _get_llm_distill_ctx():
@@ -7237,11 +5779,8 @@ async def state_narration(
     request: Request,
     level: str = Query("short", description="Narration level: micro, short, full"),
 ):
-    """
-    Human-readable narration of Titan's current internal state.
-    Uses template fallback (instant) + optional LLM enrichment (cached 60s).
-
-    Consumers: Chat sidebar, Soul Mosaic, X post headers, Observatory homepage.
+    """Human-readable narration of Titan's current internal state. Uses template fallback (instant) + optional LLM
+    enrichment (cached 60s).
     """
     global _state_narrator
     titan_state = _get_plugin(request)
@@ -7324,7 +5863,7 @@ async def state_narration(
             state["reasoning_commit_rate"] = 0
 
         # Last composition
-        # Phase E.2.3 fix: sqlite3 in async endpoint blocks event loop
+        # fix: sqlite3 in async endpoint blocks event loop
         try:
             row = await sqlite_async.query(
                 "./data/inner_memory.db",
@@ -7378,7 +5917,7 @@ async def narrate_art(
     try:
         cache_db = "./data/observatory.db"
 
-        # Phase 1: read cache (off event loop)
+        # read cache (off event loop)
         def _read_cache(conn):
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(
@@ -7392,7 +5931,7 @@ async def narrate_art(
         if cached:
             return _ok({"narration": cached[0], "cached": True})
 
-        # Phase 2: generate via LLM (runs on event loop but async I/O only)
+        # generate via LLM (runs on event loop but async I/O only)
         ctx = _get_llm_distill_ctx()
         if not ctx:
             return _ok({"narration": "", "error": "No LLM available"})
@@ -7429,7 +5968,7 @@ async def narrate_art(
         )
         narration = (narration or "").strip().strip('"').strip("'")
 
-        # Phase 3: write cache (off event loop)
+        # write cache (off event loop)
         if narration:
             await sqlite_async.execute(
                 cache_db,
@@ -7450,9 +5989,8 @@ async def narrated_feed(
     request: Request,
     limit: int = Query(40, ge=1, le=100),
 ):
-    """
-    Narrated feed — stories from Titan's life, not raw events.
-    Each entry is human-readable with category, narrative text, and optional media.
+    """Narrated feed — stories from Titan's life, not raw events. Each entry is human-readable with category,
+    narrative text, and optional media.
     """
     try:
         feed = []
@@ -7773,9 +6311,8 @@ async def activity_feed(
     request: Request,
     limit: int = Query(50, ge=1, le=200),
 ):
-    """
-    Unified activity feed combining multiple event sources into a
-    single chronological stream for the Observatory homepage.
+    """Unified activity feed combining multiple event sources into a single chronological stream for the Observatory
+    homepage.
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -7915,9 +6452,8 @@ async def activity_feed(
 
 @router.get("/debug/memory")
 async def debug_memory(request: Request):
-    """
-    Inspect the direct memory backend status via proxy.
-    Returns counts and backup state. No auth required (read-only).
+    """Inspect the direct memory backend status via proxy. Returns counts and backup state. No auth required (read-
+    only).
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -7962,18 +6498,13 @@ async def debug_memory(request: Request):
 # GET /v4/reasoning — Reasoning engine stats
 # ---------------------------------------------------------------------------
 async def get_v4_reasoning(request: Request):
-    """Reasoning engine stats: chains, commits, abandons, commit rate.
-
-    Read order: reasoning.state cache (live, populated by snapshot
-    builder REASONING_STATS_UPDATED) → coordinator.reasoning fallback.
-    """
+    """Reasoning engine stats: chains, commits, abandons, commit rate."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
         spirit_proxy = titan_state.spirit
         if not spirit_proxy:
             return _ok({"error": "Spirit proxy not available"})
-        # Live cache first (M1+sweep 2026-04-26).
         live = None
         if live:
             return _ok(live)
@@ -7987,21 +6518,8 @@ async def get_v4_reasoning(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/reasoning-rewards — rFP α Phase 1+ telemetry
-# ---------------------------------------------------------------------------
 async def get_v4_reasoning_rewards(request: Request):
-    """rFP α reward-shape telemetry.
-
-    Reads persisted state files from `data/reasoning/`:
-      - sequence_quality.json (Mechanism A EMA table)
-      - value_head.json       (Mechanism B weights + training stats)
-      - reasoning_totals.json (lifetime chain counts)
-
-    Also queries action_chains_step table size for Phase 0.5 visibility.
-    Intentionally file/DB-backed: works even when spirit worker is busy —
-    no proxy call required.
-    """
+    """α reward-shape telemetry."""
     import os
     import sqlite3
     import json
@@ -8068,10 +6586,6 @@ async def get_v4_reasoning_rewards(request: Request):
             except Exception as e:
                 out["totals"] = {"error": f"rt_read: {e}"}
 
-        # Derive phase state + weights from config + totals
-        # RFP_config_as_shm_state §7.C/C.3b: read [reasoning_rewards] from the
-        # SHM slot (config-as-state, INV-CFG-7) — a cheap msgpack decode, so no
-        # asyncio.to_thread file offload is needed.
         try:
             from titan_hcl.params import get_params
             rr = get_params("reasoning_rewards")
@@ -8124,7 +6638,7 @@ async def get_v4_reasoning_rewards(request: Request):
         except Exception as e:
             out["config_error"] = str(e)
 
-        # Phase 0.5 — action_chains_step table size
+        # action_chains_step table size
         try:
             def _count_steps():
                 from titan_hcl.utils.db import safe_connect
@@ -8153,26 +6667,14 @@ async def get_v4_reasoning_rewards(request: Request):
 # GET /v4/meta-reasoning — Meta-reasoning engine stats
 # ---------------------------------------------------------------------------
 async def get_v4_meta_reasoning(request: Request):
-    """Meta-reasoning stats: chains, wisdom, primitives, rewards.
-
-    2026-04-19: previously the endpoint short-circuited on empty
-    meta_reasoning dict with a "not yet initialized" status. That
-    masked intermittent cache-race behavior (coordinator snapshot
-    built in a moment where coordinator._meta_engine hadn't yet been
-    wired, leaving meta_reasoning={} in the cached dict). Downstream
-    test harnesses sampling the counter saw spurious zeros. Fix:
-    distinguish "spirit proxy missing" (genuinely uninitialized) from
-    "empty snapshot this tick" (transient race). For the transient
-    case, pass through the empty dict — the 1.5s cache will serve
-    fresh data next call, and callers can retry rather than misread.
-    """
+    """Meta-reasoning stats: chains, wisdom, primitives, rewards."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
         spirit_proxy = titan_state.spirit
         if not spirit_proxy:
             return _ok({"error": "Spirit proxy not available"})
-        # M1 Phase E: read meta_reasoning.state cache first (populated by
+        # M1: read meta_reasoning.state cache first (populated
         # snapshot builder's META_REASONING_STATS_UPDATED publish). Falls
         # back to coordinator.meta_reasoning for the cold-boot window.
         live = None
@@ -8180,10 +6682,6 @@ async def get_v4_meta_reasoning(request: Request):
             return _ok(live)
         coordinator = await _get_cached_coordinator_async(plugin)
         meta = coordinator.get("meta_reasoning", {})
-        # meta is always a dict (defensive try/except in spirit_loop ensures
-        # this). Return it as-is — empty means transient cache race, not
-        # uninitialized state. /v4/inner-trinity also surfaces meta_reasoning
-        # under the same snapshot and handles this correctly.
         return _ok(meta)
     except Exception as e:
         logger.error("[Dashboard] /v4/meta-reasoning error: %s", e)
@@ -8194,22 +6692,7 @@ async def get_v4_meta_reasoning(request: Request):
 # POST /v4/meta-reasoning/event-reward — Events Teacher → META_EVENT_REWARD
 # ---------------------------------------------------------------------------
 async def post_v4_meta_event_reward(request: Request):
-    """Bridge per-window Events Teacher quality into meta-reasoning's
-    chain_iql via META_EVENT_REWARD bus message.
-
-    Mirrors META_LANGUAGE_REWARD + META_PERSONA_REWARD pattern (COMPLETE-4
-    cross-system reward wiring). Events Teacher runs out-of-process (cron)
-    and cannot emit to bus directly; it POSTs its per-window quality
-    signal here. The endpoint republishes to the 'spirit' subsystem
-    where meta_engine lives. The spirit_worker handler resolves the
-    most-recently-concluded chain via meta_engine.get_last_chain_id()
-    (same pattern as Persona — no per-window chain_id linkage exists).
-
-    Body:
-      quality:        float in [0, 1] — per-window quality signal
-      window_number:  int (optional) — for telemetry/logging
-      titan_id:       str (optional) — for telemetry
-    """
+    """Bridge per-window Events Teacher quality into meta-reasoning's chain_iql via META_EVENT_REWARD bus message."""
     try:
         titan_state = _get_plugin(request)
         plugin = titan_state  # backward-compat alias for Category C callsites
@@ -8238,7 +6721,7 @@ async def post_v4_meta_event_reward(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# META-CGN Phase 4+5 observability endpoints
+# META-CGN +5 observability endpoints
 # ---------------------------------------------------------------------------
 async def get_v4_meta_cgn(request: Request):
     """Full META-CGN telemetry — status, graduation, failsafe, impasse, HAOV."""
@@ -8263,16 +6746,7 @@ async def get_v4_meta_cgn(request: Request):
 # GET /v4/meta-service — F-phase Meta-Reasoning Consumer Service status
 # ---------------------------------------------------------------------------
 async def get_v4_meta_service(request: Request):
-    """Meta-reasoning consumer service telemetry (rFP §11.1).
-
-    Exposes queue depth, cache hit rate, rate-limit events, per-consumer
-    request/outcome volumes, signed outcome averages, recruitment catalog
-    health, α-ramp state, and dynamic-reward accumulator stats.
-
-    Session 1 ships with α=0.0 hard-wired (alpha_ramp_enabled=false) and
-    all requests resolve with failure_mode="not_yet_implemented" —
-    requests_dry_run_resolved is the active counter during Session 1 soak.
-    """
+    """Meta-reasoning consumer service telemetry."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -8291,10 +6765,10 @@ async def get_v4_meta_service(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# GET /v4/meta-service/queue — live queue state (rFP §11.1)
+# GET /v4/meta-service/queue — live queue state
 # ---------------------------------------------------------------------------
 async def get_v4_meta_service_queue(request: Request):
-    """Live queue depth + backpressure state — rFP §11.1 endpoint 2."""
+    """Live queue depth + backpressure state — endpoint 2."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -8322,13 +6796,12 @@ async def get_v4_meta_service_queue(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# GET /v4/meta-service/recruitment — recruitment statistics (rFP §11.1)
+# GET /v4/meta-service/recruitment — recruitment statistics
 # ---------------------------------------------------------------------------
 async def get_v4_meta_service_recruitment(request: Request):
-    """Recruitment Layer catalog health + β-posterior selector stats.
-    Closes rFP §11.1 observability — visibility into which recruiters
-    get selected per (primitive, sub_mode) tuple, their evolving
-    posterior mean, and catalog coverage."""
+    """Recruitment Layer catalog health + β-posterior selector stats. Closes observability — visibility into which
+    recruiters get selected per (primitive, sub_mode) tuple, their evolving posterior mean, and catalog coverage.
+    """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -8350,12 +6823,10 @@ async def get_v4_meta_service_recruitment(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# GET /v4/meta-service/rewards — dynamic reward state + α ramp (rFP §11.1)
+# GET /v4/meta-service/rewards — dynamic reward state + α ramp
 # ---------------------------------------------------------------------------
 async def get_v4_meta_service_rewards(request: Request):
-    """Signed-outcome accumulator stats + α-ramp progression + per-consumer
-    positive/negative rate. Teaching-signal visibility during Session 2+ soak
-    (negative outcomes teach meta what NOT to do per rFP §4.6)."""
+    """Signed-outcome accumulator stats + α-ramp progression + per-consumer positive/negative rate."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -8382,22 +6853,18 @@ async def get_v4_meta_service_rewards(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# GET /v4/meta-service/timechain — TimeChain query telemetry (rFP §11.1)
+# GET /v4/meta-service/timechain — TimeChain query telemetry
 # ---------------------------------------------------------------------------
 async def get_v4_meta_service_timechain(request: Request):
-    """TimeChain query stats — per-primitive volume, avg latency, embedding
-    index freshness, block-hit rate for SIMILAR. rFP §9 Upgrade F telemetry
-    surface. Session 2 ships counters at 0 (chain execution lands Session 3);
-    SIMILAR index freshness + FAISS status still visible."""
+    """TimeChain query stats — per-primitive volume, avg latency, embedding index freshness, block-hit rate for
+    SIMILAR. Upgrade F telemetry surface.
+    """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
         coordinator = await _get_cached_coordinator_async(plugin)
         tc = coordinator.get("timechain", {}) or {}
         meta_status = coordinator.get("meta_service", {}) or {}
-        # Pull per-query-type counters from meta_service stats if exposed;
-        # otherwise default to 0-valued shell so the endpoint is honest about
-        # not-yet-sending state. Session 3 plugs real per-primitive counters.
         _faiss_path = "data/timechain/embedding_index.faiss"
         import os as _os
         _faiss_exists = _os.path.exists(_faiss_path)
@@ -8457,22 +6924,8 @@ async def get_v4_meta_cgn_graduation_readiness(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/meta-teacher/status — Meta-Reasoning Teacher overview
-# GET /v4/meta-teacher/critiques — paginated recent critiques
-# rFP: titan-docs/rFP_titan_meta_reasoning_teacher.md §7.3
-# ---------------------------------------------------------------------------
 async def get_v4_meta_teacher_status(request: Request):
-    """Meta-Teacher lifetime + 24h telemetry.
-
-    rFP_teachers_update F5 (2026-05-26): SHM-first read per the D-SPEC-71 +
-    D-SPEC-103 G21 pattern. The owning worker (meta_teacher_worker) computes
-    the aggregation in-memory (24h critique window + teacher_memory snapshot)
-    and publishes it into `meta_teacher_state.bin` every 30s; this endpoint
-    reads SHM-direct (sub-millisecond) with a file-scan fallback for the
-    cold-boot window before the first publish. The prior per-request scan
-    over 30-50 MB of `teaching_journal.jsonl` made the endpoint 3-46s on
-    larger fleets and triggered the kernel-rs internal proxy timeout."""
+    """Meta-Teacher lifetime + 24h telemetry."""
     import os as _os
     import time as _time
 
@@ -8510,11 +6963,6 @@ async def get_v4_meta_teacher_status(request: Request):
                 "falling back to file scan", _shm_err)
 
         if shm_payload is not None:
-            # ── Steady-state: SHM hit ─────────────────────────────────
-            # Coerce stable types from msgpack-decoded payload. Static
-            # config fields (content_awareness_enabled, critiques_dir) come
-            # from this process's titan_state.config + filesystem hint —
-            # they're constants per-boot, no I/O cost.
             top_cats = shm_payload.get("top_critique_categories") or []
             # Normalise [[name, count], ...] → [(name, count), ...]
             if (isinstance(top_cats, list) and top_cats
@@ -8579,28 +7027,6 @@ async def get_v4_meta_teacher_status(request: Request):
                 "source_age_s": round(shm_age_s, 3),
             })
 
-        # ── Cold-boot path: SHM not ready yet ────────────────────────
-        # Reached when (a) SHM payload is missing entirely (worker hasn't
-        # attached its publisher yet — typically ~5s after process start
-        # OR a post-deploy boundary), (b) SHM payload predates this F5
-        # extension (no `critiques_24h` key — readers tolerate it per the
-        # variable-msgpack contract), or (c) SHM is stale beyond the
-        # 120s threshold (worker stopped publishing).
-        #
-        # Per `feedback_implement_rfp_fully_no_simplifications_no_deferrals`
-        # the *correct* behaviour here is NOT to file-scan a 50 MB journal
-        # on the hot path (that's the very problem F5 closed) but to
-        # surface the warming state honestly. The G21 owner — the worker
-        # — is the canonical source for the F5 fields; the api process
-        # cannot meaningfully reconstruct them without the worker's
-        # in-memory TeacherMemory snapshot. Return immediately with the
-        # static config + zeroed F5 fields and `source: "warming"` so
-        # callers can retry; sub-millisecond response.
-        #
-        # In production this window is ~the first 5 seconds after a
-        # restart (between api /health=200 and the worker's first
-        # `publisher.publish(...)` call); steady-state requests land on
-        # the SHM hot path above.
         return _ok({
             "enabled": bool(cfg.get("enabled", False)),
             "sample_mode": cfg.get("sample_mode", "uncertainty_plus_random"),
@@ -8635,8 +7061,9 @@ async def get_v4_meta_teacher_status(request: Request):
 
 
 async def get_v4_meta_teacher_critiques(request: Request):
-    """Recent critiques (paginated). ?limit=N (default 50, max 500).
-    Returns newest-first from data/meta_teacher/critiques.YYYYMMDD.jsonl."""
+    """Recent critiques (paginated). ?limit=N (default 50, max 500). Returns newest-first from
+    data/meta_teacher/critiques.YYYYMMDD.jsonl.
+    """
     import glob as _glob
     import json as _json
     import os as _os
@@ -8681,13 +7108,6 @@ async def get_v4_meta_teacher_critiques(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# rFP_meta_teacher_v2 Phase B — Teaching Memory endpoints
-# ---------------------------------------------------------------------------
-# Each reads directly from the cold-tier journal (teaching_journal.jsonl) and
-# daily INFO logs. The worker's in-memory hot tier is not exposed through
-# the API — too volatile, and the journal captures the durable state.
-# ---------------------------------------------------------------------------
 
 def _mt_read_journal_latest(journal_path: str) -> dict:
     """Return {topic_key: latest_row} from the append-only journal."""
@@ -8715,12 +7135,7 @@ def _mt_read_journal_latest(journal_path: str) -> dict:
 
 
 async def get_v4_meta_teacher_memory(request: Request):
-    """Phase B: teaching memory overview.
-
-    Reads data/meta_teacher/teaching_journal.jsonl directly. Returns cold
-    tier counts, still_needs_push count, recent-activity window. Does NOT
-    expose the hot tier (worker-local, volatile).
-    """
+    """teaching memory overview."""
     import os as _os
 
     titan_state = _get_plugin(request)
@@ -8778,10 +7193,7 @@ async def get_v4_meta_teacher_memory(request: Request):
 
 
 async def get_v4_meta_teacher_still_needs_push(request: Request):
-    """Phase B: list of topic_keys currently flagged still_needs_push.
-
-    Ordered by critique_count desc. ?limit=N (default 20, max 100).
-    """
+    """list of topic_keys currently flagged still_needs_push."""
     import os as _os
 
     titan_state = _get_plugin(request)
@@ -8813,11 +7225,7 @@ async def get_v4_meta_teacher_still_needs_push(request: Request):
 
 
 async def get_v4_meta_teacher_maker_info(request: Request):
-    """Phase B: recent INFO entries for Maker (non-actionable notifications).
-
-    Scrolls newest-first through data/meta_teacher/maker_info_log.*.jsonl.
-    ?limit=N (default 50, max 500).
-    """
+    """recent INFO entries for Maker (non-actionable notifications)."""
     import glob as _glob
     import json as _json
     import os as _os
@@ -8861,19 +7269,9 @@ async def get_v4_meta_teacher_maker_info(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# rFP_meta_teacher_v2 Phase C — Autonomous Voice-Tuning endpoints
-# ---------------------------------------------------------------------------
-# Read directly from data/meta_teacher/voice_state.json + voice_journal.jsonl.
-# The teacher worker is the sole writer; dashboard is read + revert only.
-# ---------------------------------------------------------------------------
 
 async def get_v4_meta_teacher_voice(request: Request):
-    """Phase C: current voice_state — biases, hints, suppressions, hash.
-
-    Reads data/meta_teacher/voice_state.json. Returns default neutral voice
-    when the file is absent (voice never applied or freshly disabled).
-    """
+    """current voice_state — biases, hints, suppressions, hash."""
     import json as _json
     import os as _os
 
@@ -8940,11 +7338,7 @@ async def get_v4_meta_teacher_voice(request: Request):
 
 
 async def get_v4_meta_teacher_voice_log(request: Request):
-    """Phase C: signed-diff journal tail. ?limit=N (default 50, max 500).
-
-    Returns newest-first. Each row carries before_hash + after_hash so a
-    Maker auditor can verify the chain integrity locally.
-    """
+    """signed-diff journal tail. ?limit=N (default 50, max 500)."""
     import json as _json
     import os as _os
 
@@ -8983,29 +7377,9 @@ async def get_v4_meta_teacher_voice_log(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# rFP_meta_teacher_v2 Phase D.1 + D.2 — Peer Exchange endpoints
-# ---------------------------------------------------------------------------
-# /v4/meta-teacher/peer        — telemetry (recent log + policy snapshot)
-# /v4/meta-teacher/peer/query  — INBOUND from another Titan; validates
-#                                  envelope via PeerExchangeClient and
-#                                  answers from on-disk teaching_journal +
-#                                  voice_state. Always accepts requests
-#                                  even when peer_exchange_enabled=False —
-#                                  the gate only governs OUTBOUND. Inbound
-#                                  is a passive endpoint (we don't refuse
-#                                  to share stats with peers just because
-#                                  we don't initiate ourselves).
-# ---------------------------------------------------------------------------
 
 async def get_v4_meta_teacher_peer(request: Request):
-    """Phase D.1 + D.2: peer-exchange telemetry.
-
-    Returns:
-      - peer_exchange_enabled flag, rate-limit, cooldown, retention
-      - last 50 entries from peer_query_log.jsonl (newest-first)
-      - PeerQueryPolicy snapshot (per-domain EMA + counters)
-    """
+    """peer-exchange telemetry."""
     import json as _json
     import os as _os
 
@@ -9083,14 +7457,7 @@ async def get_v4_meta_teacher_peer(request: Request):
 
 
 async def post_v4_meta_teacher_peer_query(request: Request):
-    """Phase D.1 INBOUND endpoint — another Titan asks us about a topic.
-
-    Stateless on Titan-side; we validate the envelope, build a stats-only
-    response from on-disk teaching_journal.jsonl + voice_state.json, and
-    return it. Inbound is allowed even when peer_exchange_enabled=False
-    (passive sharing — we won't initiate, but we will answer). The
-    `target_titan` field in the envelope must match THIS Titan's id.
-    """
+    """INBOUND endpoint — another Titan asks us about a topic."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -9126,19 +7493,7 @@ def _os_environ_titan_id() -> str:
 
 
 async def post_v4_meta_teacher_voice_revert(request: Request):
-    """Phase C: replay voice_journal up to a point and rebuild voice_state.
-
-    Body: {"to_timestamp": <unix-seconds float>} OR {"to_iso": "YYYY-MM-DDTHH:MM:SS"}.
-    Returns the new state_hash + applied_count after revert. Maker-callable;
-    the worker picks up the rewritten voice_state.json on next prompt build
-    (no restart needed — load() runs at every notify_critique() if state file
-    mtime changed since the last in-memory state).
-
-    Rebuild semantics: reads voice_journal.jsonl forward, replays only
-    `kind="applied"` rows up to `target_ts`, ignores rejected/reverted rows.
-    Appends a fresh `kind="reverted"` row to the journal with target_ts in
-    the diff body. Subsequent reverts converge correctly.
-    """
+    """replay voice_journal up to a point and rebuild voice_state."""
     import datetime as _dt
     import json as _json
     import os as _os
@@ -9235,7 +7590,7 @@ async def get_v4_meta_cgn_disagreements(request: Request,
 
 
 # ---------------------------------------------------------------------------
-# EMOT-CGN endpoints (rFP_emot_cgn_v2.md)
+# EMOT-CGN endpoints
 # ---------------------------------------------------------------------------
 def _emot_cgn_data_dir():
     """Resolve project-root-relative data/emot_cgn/ path."""
@@ -9257,19 +7612,9 @@ def _read_json_safe(path):
         return None
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# rFP_titan_meta_outer_layer — activation control + diagnostics
-# ═══════════════════════════════════════════════════════════════════════════
-# Flag file /dev/shm/meta_outer_enabled.flag controls runtime activation.
-# Per rFP §8.2 activation plan — no restart needed for enable/disable flip.
 
 async def post_v4_meta_outer_enable(request: Request):
-    """Activate meta-outer-layer outer-context fetching for meta-reasoning.
-
-    Touches /dev/shm/meta_outer_enabled.flag. Meta-reasoning's is_active()
-    check picks this up within 1s (internal cache TTL). Does NOT require
-    restart — intended for focused-test activation windows.
-    """
+    """Activate meta-outer-layer outer-context fetching for meta-reasoning."""
     try:
         from titan_hcl.logic.meta_outer_context import set_active
         new_state = set_active(True)
@@ -9280,9 +7625,7 @@ async def post_v4_meta_outer_enable(request: Request):
 
 
 async def post_v4_meta_outer_disable(request: Request):
-    """Deactivate meta-outer-layer. Removes flag file; chain behavior returns
-    to pre-activation within 1s.
-    """
+    """Deactivate meta-outer-layer. Removes flag file; chain behavior returns to pre-activation within 1s."""
     try:
         from titan_hcl.logic.meta_outer_context import set_active
         new_state = set_active(False)
@@ -9293,24 +7636,7 @@ async def post_v4_meta_outer_disable(request: Request):
 
 
 async def get_v4_meta_outer_status(request: Request):
-    """Meta-outer-layer status — flag state + per-store reachability.
-
-    BUG-META-OUTER-STATUS-READER-VISIBILITY (2026-04-27): The live
-    `OuterContextReader` instance lives in the `spirit_worker`
-    subprocess; the FastAPI dashboard runs in `api_subprocess` and
-    cannot reach `spirit_worker._coordinator._meta_engine._outer_reader`
-    via attribute access (different process address space). The
-    pre-fix handler unconditionally reported `reader_wired: false`
-    even when the reader was correctly wired in spirit_worker.
-
-    Fix (Option A simplified, per DEFERRED_ITEMS.md DEFERRED-META-OUTER-3):
-    return honest cross-process state — flag-file state + per-store
-    path reachability + canonical config — and direct callers to
-    spirit_worker's brain-log entries (`[MetaOuter] reader initialized`)
-    + spirit_proxy bus-RPC for live cache-hit-rate stats. Construction
-    of a transient diagnostic OuterContextReader was rejected as too
-    heavy (ThreadPoolExecutor + 7 sub-readers per request).
-    """
+    """Meta-outer-layer status — flag state + per-store reachability."""
     import os
     try:
         from titan_hcl.logic.meta_outer_context import (
@@ -9353,11 +7679,8 @@ async def get_v4_meta_outer_status(request: Request):
 async def get_v4_meta_outer_recall_test(request: Request,
                                           person_id: str = "",
                                           topic: str = ""):
-    """Diagnostic: issue a compose_recall_query via the active reader and
-    return timings + composed shape. Useful for smoke-testing wiring
-    without needing a live meta-reasoning chain.
-
-    Either person_id or topic must be supplied (or both).
+    """Diagnostic: issue a compose_recall_query via the active reader and return timings + composed shape. Useful for
+    smoke-testing wiring without needing a live meta-reasoning chain.
     """
     import asyncio
     try:
@@ -9395,16 +7718,7 @@ async def get_v4_meta_outer_recall_test(request: Request,
 
 
 def get_v4_meta_outer_stats(request: Request):
-    """Reader stats: fetch counts, timeouts, cache hit rate, per-source calls.
-
-    BUG-META-OUTER-STATUS-READER-VISIBILITY (2026-04-27): live reader
-    instance lives in spirit_worker subprocess; main-process FastAPI
-    cannot read its in-memory `_stats` via attribute access. Returns a
-    structured 503 pointing the caller at the data source. To get
-    in-flight stats, either tail spirit_worker brain log for
-    `[MetaOuter]` lines, or implement DEFERRED-META-OUTER-3 Option B
-    (META_OUTER_STATS_QUERY bus-RPC).
-    """
+    """Reader stats: fetch counts, timeouts, cache hit rate, per-source calls."""
     return _error(
         "live reader stats not exposed via main-process API — reader "
         "lives in spirit_worker subprocess. Check spirit_worker brain "
@@ -9415,13 +7729,7 @@ def get_v4_meta_outer_stats(request: Request):
 
 
 async def get_v4_emot_cgn(request: Request):
-    """EMOT-CGN current state — grounding + watchdog + cluster summary.
-
-    Phase 1.6f.2: prefer ShmEmotReader (worker-backed, sub-ms-fresh)
-    for hot fields (dominant/V_blended/cluster/total_updates); fall back
-    to disk-JSON reads for fields not in shm (per-primitive grounding,
-    cluster details, graduation config). Both available → shm authoritative.
-    """
+    """EMOT-CGN current state — grounding + watchdog + cluster summary."""
     import os as _os
     try:
         d = _emot_cgn_data_dir()
@@ -9436,10 +7744,6 @@ async def get_v4_emot_cgn(request: Request):
             shm_state = ShmEmotReader().read_state()
         except Exception:
             shm_state = None
-        # Per-primitive grounding: PREFER shm (sub-ms, worker-backed — the
-        # emot_grounding.bin slot was wired 2026-06-13; realizes this handler's
-        # "prefer ShmEmotReader" intent), fall back to disk-JSON
-        # primitive_grounding.json (fresh within ~save_interval).
         prims = grounding.get("primitives", {}) or {}
         try:
             from titan_hcl.logic.emot_shm_protocol import ShmEmotReader as _SER
@@ -9489,7 +7793,7 @@ async def get_v4_emot_cgn(request: Request):
                 "total_observations": int(grounding.get("total_observations", 0)),
                 "source": "disk",
             }
-        # v3 dual view (rFP §19): expose native-first bundle alongside
+        # v3 dual view: expose native-first bundle alongside
         # legacy primitives. Consumers can read either; Observatory shows
         # legacy_approximation in the main UI during transition.
         v3_view = None
@@ -9597,13 +7901,7 @@ async def get_v4_emot_cgn_graduation_readiness(request: Request):
 
 
 def _emot_cgn_bundle_snapshot():
-    """Introspect the current shm bundle and summarize per-field-group.
-
-    Reports nonzero count / mean / std / min / max for each of the 9
-    dimensional field groups + current scalar derived fields. Used by
-    /v4/emot-cgn/audit to diagnose producer-wiring gaps without needing
-    a worker restart (rFP §23.6+ diagnostic endpoint, A3).
-    """
+    """Introspect the current shm bundle and summarize per-field-group."""
     import os as _os
     try:
         # Resolve titan_id to pick the right shm path.
@@ -9676,14 +7974,8 @@ def _emot_cgn_bundle_snapshot():
 
 
 async def get_v4_emot_cgn_audit(request: Request):
-    """Extended observability — primitives + HAOV + clusters + shadow log tail
-    + live bundle snapshot + region telemetry (rFP §23.6+ diagnostic).
-
-    The bundle_snapshot section diagnoses producer-wiring gaps at a glance:
-    any group in `dead_groups` has zero variance in the current bundle,
-    meaning its producer either hasn't fired yet or isn't wired. Useful
-    for validating Phase A commits and for catching future silent wiring
-    regressions without a worker restart.
+    """Extended observability — primitives + HAOV + clusters + shadow log tail + live bundle snapshot + region
+    telemetry (diagnostic).
     """
     import os as _os
     import json as _json
@@ -9717,7 +8009,7 @@ async def get_v4_emot_cgn_audit(request: Request):
                 except Exception:
                     continue
         # Summary of persisted regions (shape, core_distance, n_obs,
-        # graduation-persistence bookkeeping for Phase B / rFP §23.5).
+        # graduation-persistence bookkeeping for).
         regions_summary = []
         current_recluster = int(regions_state.get("recluster_count", 0))
         for rid_str, r in (regions_state.get("regions") or {}).items():
@@ -9733,17 +8025,12 @@ async def get_v4_emot_cgn_audit(request: Request):
                 "n_observations": r.get("n_observations"),
                 "label": r.get("label") or "",
                 "centroid_dim": len(r.get("centroid") or []),
-                # Phase B graduation fields:
                 "first_seen_recluster": first_seen,
                 "last_seen_recluster": last_seen,
                 "consecutive_reclusters": persistent_count,
                 "alive_on_current_recluster": alive_now,
             })
 
-        # Phase B graduation snapshot derived from persisted state — same
-        # calculation RegionClusterer.graduation_status() would do on a live
-        # boot, but computed from regions_state.json so the dashboard
-        # reflects authoritative disk state even between reclusters.
         import time as _t
         _PERSISTENCE_THRESHOLD = 4
         _MIN_PERSISTENT_REGIONS = 3
@@ -9800,7 +8087,6 @@ async def get_v4_emot_cgn_audit(request: Request):
             "bundle_snapshot": _emot_cgn_bundle_snapshot(),
             "regions_summary": regions_summary,
             "recluster_tail": recluster_tail,
-            # Phase B (rFP §23.5) graduation state:
             "graduation": graduation,
         })
     except Exception as e:
@@ -9809,20 +8095,11 @@ async def get_v4_emot_cgn_audit(request: Request):
 
 
 async def post_v4_emot_cgn_force_graduate(request: Request):
-    """Operator override: force graduation regardless of criteria.
-
-    WARNING: bypasses philosophical-correctness gate. Use only if you
-    understand the risk of prematurely graduated emotion grounding
-    influencing downstream consumers with poorly-differentiated clusters.
-    """
+    """Operator override: force graduation regardless of criteria."""
     try:
         titan_state = _get_plugin(request)
         plugin = titan_state  # backward-compat alias for Category C callsites
         coordinator = await _get_cached_coordinator_async(plugin)
-        # For v1 this endpoint records operator intent — next chain
-        # conclude, meta_reasoning._emot_cgn can inspect a pending-
-        # override flag. Minimal v1: write a flag file that
-        # EmotCGNConsumer can pick up on next save_state.
         import os as _os
         d = _emot_cgn_data_dir()
         _os.makedirs(d, exist_ok=True)
@@ -9853,12 +8130,7 @@ async def post_v4_emot_cgn_force_shadow(request: Request):
 
 
 async def get_v4_meta_cgn_audit(request: Request):
-    """P12: Consolidated META-CGN audit — everything in one payload.
-
-    Core + readiness pulled through spirit_proxy (in-subprocess state).
-    JSONL logs read directly from data/meta_cgn/. Per-domain derived from
-    the primitive_V_summary that already includes domains_tracked.
-    """
+    """P12: Consolidated META-CGN audit — everything in one payload."""
     try:
         import os as _os
         import json as _json
@@ -9927,9 +8199,9 @@ async def get_v4_meta_cgn_audit(request: Request):
 
 
 async def get_v4_meta_cgn_by_domain(request: Request):
-    """P12: Per-domain primitive grounding view derived from primitive_V_summary
-    (domains_tracked list). For per-domain α,β values we read the on-disk
-    primitive_grounding.json directly (always up-to-date within ~save_interval).
+    """P12: Per-domain primitive grounding view derived from primitive_V_summary (domains_tracked list). For per-
+    domain α,β values we read the on-disk primitive_grounding.json directly (always up-to-date within
+    ~save_interval).
     """
     try:
         import os as _os
@@ -9979,30 +8251,10 @@ async def get_v4_meta_cgn_by_domain(request: Request):
         return _error(str(e))
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# P11: Kin Protocol v1 — Titan-to-Titan communication namespace
-# ═══════════════════════════════════════════════════════════════════════
-# `/v1/kin/*` is reserved for sovereign-Titan-to-sovereign-Titan endpoints.
-# v1: SSH/HTTP fetch from peer for cross-Titan grounding transfer priors.
-# Future (Manitou network L2): same namespace extends to full P2P over
-# HTTPS + peer gossip + on-chain registry. Every response body is signed
-# with the Titan's Solana Ed25519 keypair; importers verify against a
-# genesis peer list in titan_params.toml.
 
 async def get_v4_kin_emot(request: Request):
-    """P11 extension (rFP_emot_cgn_v2 §23.3): expose this Titan's most recent
-    KIN_EMOT_STATE payload for peer pull. Returns the payload built from the
-    current shm bundle (read_full_emotion_context + build_kin_emot_state_payload).
-
-    Unlike the consciousness-exchange endpoints (/v4/kin-exchange), this is a
-    simple GET — the peer pulls our latest emotional snapshot at their own
-    cadence (matched to consciousness-exchange daily cap = 48/kin/day).
-
-    Failure modes (all return {available: false, reason: ...} with HTTP 200
-    so the peer can cleanly skip):
-      - Bundle not yet written (pre-first-chain)
-      - Schema mismatch (peer on v1 reader, us on v2 writer)
-      - Titan identity unreadable
+    """P11 extension: expose this Titan's most recent KIN_EMOT_STATE payload for peer pull. Returns the payload built
+    from the current shm bundle (read_full_emotion_context + build_kin_emot_state_payload).
     """
     import os as _os
     import json as _json
@@ -10047,9 +8299,8 @@ async def get_v4_kin_emot(request: Request):
 
 @router.get("/v1/kin/identity")
 async def get_v1_kin_identity(request: Request):
-    """P11: Identity handshake for peer discovery. Returns Titan's Solana
-    address, genesis NFT, and kin protocol version. Reads from config.toml
-    (wallet keypair path) + titan_params.toml — zero subprocess coordination.
+    """P11: Identity handshake for peer discovery. Returns Titan's Solana address, genesis NFT, and kin protocol
+    version. Reads from config.toml (wallet keypair path) + titan_params.toml — zero subprocess coordination.
     """
     try:
         import tomllib as _toml
@@ -10096,9 +8347,9 @@ async def get_v1_kin_identity(request: Request):
 
 @router.get("/v1/kin/peers")
 async def get_v1_kin_peers(request: Request):
-    """P11: Known-peer list from genesis config. v1 returns the hardcoded
-    peer list from titan_params.toml. Future (Manitou): dynamic discovery
-    via on-chain registry + peer gossip."""
+    """P11: Known-peer list from genesis config. v1 returns the hardcoded peer list from titan_params.toml. Future
+    (Manitou): dynamic discovery via on-chain registry + peer gossip.
+    """
     try:
         import tomllib as _toml
         from pathlib import Path as _P
@@ -10120,12 +8371,9 @@ async def get_v1_kin_peers(request: Request):
 
 @router.get("/v1/kin/meta-cgn/snapshot")
 async def get_v1_kin_meta_cgn_snapshot(request: Request):
-    """P11: Signed read-only export of META-CGN primitive grounding + HAOV
-    state for cross-Titan prior seeding. Reads primitive_grounding.json +
-    haov_hypotheses.json from disk (always up-to-date within save interval),
-    builds the canonical v1 snapshot, signs with Titan's Solana keypair.
-
-    Peers verify signature against genesis peer list before importing.
+    """P11: Signed read-only export of META-CGN primitive grounding + HAOV state for cross-Titan prior seeding. Reads
+    primitive_grounding.json + haov_hypotheses.json from disk (always up-to-date within save interval), builds the
+    canonical v1 snapshot, signs with Titan's Solana keypair.
     """
     try:
         import hashlib as _hashlib
@@ -10198,11 +8446,7 @@ async def get_v1_kin_meta_cgn_snapshot(request: Request):
 
 async def get_v4_meta_cgn_advisor_conflicts(request: Request,
                                              limit: int = 50):
-    """P7: α-vs-β advisor conflict events (strong disagreements + throttle).
-
-    Returns the most recent records from shadow_mode_log.jsonl plus live
-    conflict throttle statistics from META-CGN consumer in-memory state.
-    """
+    """P7: α-vs-β advisor conflict events (strong disagreements + throttle)."""
     try:
         import os as _os
         import json as _json
@@ -10244,16 +8488,10 @@ async def get_v4_meta_cgn_advisor_conflicts(request: Request,
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/meta-reasoning/audit — Task 3 observability snapshot
-# ---------------------------------------------------------------------------
-# Surface for diagnosing meta-reasoning healing dynamics. Separate sub-route
-# (not extension of /v4/meta-reasoning) so the schema can iterate without
-# breaking frontend consumers. Will be merged with the main endpoint once
-# META-CGN (Task 7) lands and stabilises the schema.
 async def get_v4_meta_reasoning_audit(request: Request):
-    """Observability snapshot: diversity, monoculture pressure, contract
-    fires, per-primitive reward components, INTROSPECT health, META-CGN stub."""
+    """Observability snapshot: diversity, monoculture pressure, contract fires, per-primitive reward components,
+    INTROSPECT health, META-CGN stub.
+    """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -10342,18 +8580,11 @@ async def get_v4_arc_status(request: Request):
     return _ok(data)
 
 
-# ---------------------------------------------------------------------------
-# POST /v4/arc/goal-ingest — cross-Titan goal broadcast receiver
-# ---------------------------------------------------------------------------
-# rFP_arc_training_fix Step C (2026-04-20). When a kin Titan captures its first
-# WIN on a game, it POSTs the goal grid here so this Titan's G1 similarity
-# reward activates without needing its own win. Ping-pong guarded by
-# source_titan_id field — if we authored the broadcast, drop it.
 
 async def post_v4_arc_goal_ingest(request: Request):
-    """Accept a goal grid from a kin Titan and write it to local
-    data/arc_agi_3/goal_grids.json. Best-effort; no error surfaces to
-    caller because kin broadcast is fire-and-forget."""
+    """Accept a goal grid from a kin Titan and write it to local data/arc_agi_3/goal_grids.json. Best-effort; no
+    error surfaces to caller because kin broadcast is fire-and-forget.
+    """
     try:
         payload = await request.json()
     except Exception:
@@ -10403,17 +8634,11 @@ async def post_v4_arc_goal_ingest(request: Request):
 # ═══════════════════════════════════════════════════════════════════
 
 async def get_kin_signature(request: Request):
-    """Titan's soul-level identity for kin discovery.
-
-    Under microkernel.l0_rust_enabled=true: prefer the `kin.signature` cache
-    key populated by outer_interface_worker's KIN_SIGNATURE_UPDATED bus
-    event (Track 2 / SPEC v1.2.1). Falls back to the legacy elaborate
-    coordinator-based signature build for the spirit_worker_main path.
-    """
+    """Titan's soul-level identity for kin discovery."""
     try:
         titan_state = _get_plugin(request)
         plugin = titan_state  # backward-compat alias for Category C callsites
-        # Live cache first (Track 2 — outer_interface_worker emits 2.5s coalesced).
+        # Live cache first (outer_interface_worker emits 2.5s coalesced).
         live = None
         if live and isinstance(live, dict) and (
                 live.get("peer") is not None or live.get("resonance_score") is not None):
@@ -10445,7 +8670,7 @@ async def get_kin_signature(request: Request):
              if isinstance(v, dict)],
             key=lambda x: x[1], reverse=True)
 
-        # Phase 4: MSL concept data for kin exchange
+        # MSL concept data for kin exchange
         _msl_data = coordinator.get("msl", {})
         _i_conf = _msl_data.get("i_confidence", 0.0)
         _concept_confs = _msl_data.get("concept_confidences", {})
@@ -10462,7 +8687,7 @@ async def get_kin_signature(request: Request):
             "chi_total": chi.get("total", 0.5),
             "ns_train_steps": ns.get("total_train_steps", 0),
             "dominant_programs": [k for k, fc in _dom_progs if fc > 100][:5],
-            # Phase 4: MSL concept data
+            # MSL concept data
             "i_confidence": _i_conf,
             "concept_confidences": _concept_confs,
         })
@@ -10472,11 +8697,7 @@ async def get_kin_signature(request: Request):
 
 
 async def kin_exchange(request: Request):
-    """Consciousness-to-consciousness tensor exchange.
-
-    Kin sends its Inner Trinity state, we compute resonance and return ours.
-    Sovereignty: refuses if dreaming or low energy.
-    """
+    """Consciousness-to-consciousness tensor exchange."""
     try:
         payload = await request.json()
         titan_state = _get_plugin(request)
@@ -10515,7 +8736,7 @@ async def kin_exchange(request: Request):
                 fetch="one")
             if _c_row and _c_row[0]:
                 from titan_hcl.logic.consciousness import unpack_vector
-                _sv = unpack_vector(_c_row[0])  # SPEC §11.H.1.bis dual-read
+                _sv = unpack_vector(_c_row[0])
         except Exception:
             pass
         my_body = _sv[0:5] if len(_sv) >= 5 else [0.5] * 5
@@ -10532,10 +8753,6 @@ async def kin_exchange(request: Request):
         nm = coordinator.get("neuromodulators", {})
         my_emotion = nm.get("current_emotion", "neutral")
 
-        # Record incoming exchange (receiver side — both sides remember).
-        # 1) Read current epoch from consciousness.db (separate DB file).
-        # 2) Write encounter + profile upsert to inner_memory.db — atomic
-        #    multi-statement transaction. Both off event loop.
         try:
             _rx_epoch = 0
             try:
@@ -10607,7 +8824,7 @@ async def kin_exchange(request: Request):
         except Exception as _rx_err:
             logger.debug("[KinExchange] Receiver recording error: %s", _rx_err)
 
-        # Phase 4: MSL concept data for YOU/WE deepening
+        # MSL concept data for YOU/WE deepening
         _msl_kin = coordinator.get("msl", {})
         _my_i_conf = _msl_kin.get("i_confidence", 0.0)
         _my_concept_confs = _msl_kin.get("concept_confidences", {})
@@ -10620,7 +8837,7 @@ async def kin_exchange(request: Request):
             "inner_spirit_45d": [round(v, 4) for v in my_spirit[:45]],
             "emotion": my_emotion,
             "resonance_score": round(resonance_score, 4),
-            # Phase 4: MSL concept data
+            # MSL concept data
             "i_confidence": _my_i_conf,
             "concept_confidences": _my_concept_confs,
             "msl_attention": _my_msl_attn,
@@ -10631,16 +8848,10 @@ async def kin_exchange(request: Request):
 
 
 async def kin_society(request: Request):
-    """Kin encounter history and relationship profiles for Observatory.
-
-    Under microkernel.l0_rust_enabled=true: prefer the `kin.society` cache
-    key populated by outer_interface_worker's KIN_SOCIETY_UPDATED bus
-    event (Track 2 / SPEC v1.2.1). Falls back to the legacy DB-backed
-    encounter history under l0_rust=false.
-    """
+    """Kin encounter history and relationship profiles for Observatory."""
     try:
         titan_state = _get_plugin(request)
-        # Live cache first (Track 2 — outer_interface_worker emits 10s coalesced).
+        # Live cache first (outer_interface_worker emits 10s coalesced).
         live = None
         if live and isinstance(live, dict) and live.get("most_recent_pulse"):
             return _ok(live)
@@ -10689,11 +8900,7 @@ async def kin_society(request: Request):
 # ═══════════════════════════════════════════════════════════════════
 
 async def _get_dialogue_state() -> tuple:
-    """Get felt_state + vocabulary for DialogueComposer.
-
-    Reads directly from DBs (consciousness lives in spirit_worker process).
-    Returns (felt_state_list, vocabulary_list).
-    """
+    """Get felt_state + vocabulary for DialogueComposer."""
     # 1. Get 132D felt-state from consciousness DB
     felt_state = []
     try:
@@ -10703,7 +8910,7 @@ async def _get_dialogue_state() -> tuple:
             fetch="one")
         if _dc_row and _dc_row[0]:
             from titan_hcl.logic.consciousness import unpack_vector
-            felt_state = unpack_vector(_dc_row[0])  # SPEC §11.H.1.bis dual-read
+            felt_state = unpack_vector(_dc_row[0])
     except Exception:
         pass
 
@@ -10732,15 +8939,12 @@ async def _get_dialogue_state() -> tuple:
 
 
 async def compose_reply(request: Request):
-    """Test endpoint: Titan composes a reply from felt-state.
-
-    Send a message, get Titan's own composed response (no LLM).
-    """
+    """Test endpoint: Titan composes a reply from felt-state."""
     try:
         payload = await request.json()
         message = payload.get("message", "")
 
-        # D-SPEC-72 (SPEC v1.17.0 §9.F.2) — route through the canonical
+        # route through the canonical
         # llm_pipeline.compose_pre facade. Single source of truth for
         # DialogueComposer wiring fleet-wide.
         from titan_hcl import llm_pipeline
@@ -10779,12 +8983,7 @@ async def compose_reply(request: Request):
 # GET /v4/persona-telemetry — Persona conversation telemetry for Observatory
 # ---------------------------------------------------------------------------
 async def get_v4_persona_telemetry(request: Request):
-    """Persona telemetry: recent conversation sessions with neuromod deltas.
-
-    Query params:
-      - limit: max entries (default 50)
-      - titan: filter by titan_id (T1/T2/T3)
-    """
+    """Persona telemetry: recent conversation sessions with neuromod deltas."""
     import json as _json_pt
     TELEMETRY_FILE = "./data/persona_telemetry.jsonl"
     try:
@@ -10878,16 +9077,9 @@ async def get_v4_persona_profiles(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/social — Per-Titan social_worker state (Phase C-S9 chunk 9H)
-# ---------------------------------------------------------------------------
-# Reads social_x_state.bin SHM slot directly per G18 (state transport is SHM,
-# never sync RPC). Returns the publisher's payload as-is plus a fallback
-# stub if SHM is unavailable (cold-boot / flag-false / publisher init failure).
 async def get_v4_social(request: Request):
-    """Per-Titan social_worker state — recent posts, current urge, dispatch
-    state, polling-mode flag. Sourced from social_x_state.bin SHM slot
-    (single writer = social_worker per G21).
+    """Per-Titan social_worker state — recent posts, current urge, dispatch state, polling-mode flag. Sourced from
+    social_x_state.bin SHM slot (single writer = social_worker).
     """
     try:
         import msgpack
@@ -10945,8 +9137,6 @@ async def post_v4_social_relief(request: Request):
         if relief <= 0:
             return _error("relief must be positive")
 
-        # Phase C Session 4 (rFP §4.C.21) work-RPC sync→async per G19,
-        # via chat-bridge bus (closes BUG-DASHBOARD-BUS-ATTR-ERRORS Phase 2).
         result, err = await _spirit_query_async(
             request,
             {"action": "social_relief", "payload": {"relief": relief}},
@@ -10965,11 +9155,7 @@ async def post_v4_social_relief(request: Request):
 # POST /v4/signal-concept — Signal MSL concept convergence event
 # ---------------------------------------------------------------------------
 async def post_v4_signal_concept(request: Request):
-    """Signal a concept convergence event for MSL grounding.
-
-    Body: {"concept": "YES"|"NO"|"YOU"|"WE"|"THEY", "quality": 0.0-1.0,
-           "extra": {...optional context...}}
-    """
+    """Signal a concept convergence event for MSL grounding."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -10984,8 +9170,6 @@ async def post_v4_signal_concept(request: Request):
         if not (0.0 <= quality <= 1.0):
             return _error("quality must be 0.0-1.0", code=400)
 
-        # Phase C Session 4 (rFP §4.C.21) work-RPC sync→async per G19,
-        # via chat-bridge bus (closes BUG-DASHBOARD-BUS-ATTR-ERRORS Phase 2).
         result, err = await _spirit_query_async(
             request,
             {"action": "signal_concept", "payload": {
@@ -11005,11 +9189,7 @@ async def post_v4_signal_concept(request: Request):
 # POST /v4/signal-co-occurrence — Cross-concept reinforcement from same turn
 # ---------------------------------------------------------------------------
 async def post_v4_signal_co_occurrence(request: Request):
-    """Signal co-occurring concepts from a single conversation turn.
-
-    Body: {"concepts": ["I", "YOU", "YES", ...]}
-    Reinforces interaction matrix for all concept pairs.
-    """
+    """Signal co-occurring concepts from a single conversation turn."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -11018,8 +9198,6 @@ async def post_v4_signal_co_occurrence(request: Request):
         if not concepts or len(concepts) < 2:
             return _error("need at least 2 concepts")
 
-        # Phase C Session 4 (rFP §4.C.21) work-RPC sync→async per G19,
-        # via chat-bridge bus (closes BUG-DASHBOARD-BUS-ATTR-ERRORS Phase 2).
         result, err = await _spirit_query_async(
             request,
             {"action": "signal_co_occurrence", "payload": {
@@ -11038,13 +9216,7 @@ async def post_v4_signal_co_occurrence(request: Request):
 # POST /v4/social-perception — Events Teacher → bus bridge
 # ---------------------------------------------------------------------------
 async def post_v4_social_perception(request: Request):
-    """Bridge social perception events from Events Teacher cron into DivineBus.
-
-    Events Teacher runs out-of-process (cron). This endpoint receives events
-    that passed the perturbation gate and publishes SOCIAL_PERCEPTION bus
-    messages for spirit_worker (neuromod contagion), language_worker (CGN
-    social grounding), and body_worker (outer_mind enrichment).
-    """
+    """Bridge social perception events from Events Teacher cron into DivineBus."""
     try:
         titan_state = _get_plugin(request)
         plugin = titan_state  # backward-compat alias for Category C callsites
@@ -11073,14 +9245,6 @@ async def post_v4_social_perception(request: Request):
                         "outcome_context": cgn_t.get("outcome_context", {}),
                     }))
                 published += 1
-                # ── META-CGN producers #11 + #12: social.session_low_qual /
-                # session_high_qual (rFP § 12 rows 11-12). Main-process emission
-                # path (emit_meta_cgn_signal duck-types plugin.bus by .publish).
-                # Fires when persona_social_v2 POSTs a session transition with
-                # quality score. Edge-detected per session_id (concept_id) so
-                # each session emits at most once for low and once for high.
-                # MONOCULTURE-AWARE rebalance on P12 (was FORMULATE 0.55, SYN 0.55
-                # in rFP — changed to 0.20 + 0.65 per P7/P8 pattern).
                 if cgn_t.get("consumer") == "social":
                     try:
                         _p11p12_quality = float(cgn_t.get(
@@ -11132,14 +9296,6 @@ async def post_v4_social_perception(request: Request):
                                     "[META-CGN] Producer #12 social.session_high_qual DROPPED "
                                     "— sid=%s quality=%.2f (rate-gate or bus-full)",
                                     _p11p12_sid, _p11p12_quality)
-                        # COMPLETE-4 (2026-04-19): emit META_PERSONA_REWARD bus
-                        # msg so spirit_worker's meta_engine can blend this
-                        # persona session quality into chain_iql via
-                        # apply_external_reward on the most-recently-concluded
-                        # chain. Same pattern as Language's META_LANGUAGE_REWARD
-                        # (chain_iql Q-net learns from downstream outcomes).
-                        # chain_id omitted — handler resolves via
-                        # meta_engine.get_last_chain_id(); quality is in [0,1].
                         try:
                             titan_state.bus.publish(make_msg(
                                 bus.META_PERSONA_REWARD, "persona", "spirit", {
@@ -11175,7 +9331,7 @@ async def post_v4_social_perception(request: Request):
                     "source": evt.get("source", ""),
                     "perturbation": float(evt.get("perturbation", 0.0)),
                     "social_vocab_candidates": evt.get("social_vocab_candidates", []),
-                    # Phase H — salience-gated CGN groundings ride the first
+                    # salience-gated CGN groundings ride the first
                     # perception event; language_worker grounds them via the
                     # `social` consumer + emits social.concept_grounded.
                     "social_ground_concepts": evt.get("social_ground_concepts", []),
@@ -11193,32 +9349,8 @@ async def post_v4_social_perception(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# POST /v4/social-delegate — T2/T3 delegate X posts through T1 gateway
-# ---------------------------------------------------------------------------
 async def post_v4_social_delegate(request: Request):
-    """Accept delegated X post from T2/T3 for centralized posting via SocialXGateway v3.
-
-    v3 payload: T2/T3 sends raw inner state. T1's gateway generates + posts.
-    Body: {
-        "titan_id": "T2"|"T3",
-        "auth_token": "shared_kin_secret",
-        "vocabulary_count": 159,
-        "composition_confidence": 0.7,
-        // v3 fields — raw inner state for gateway LLM coloring
-        "emotion": "wonder",
-        "neuromods": {"DA": 0.6, "5HT": 0.8, ...},
-        "epoch": 300000,
-        "pi_ratio": 0.14,
-        "grounded_words": [{"word": "feel", "confidence": 0.8}, ...],
-        "catalysts": [{"type": "emotion_shift", "significance": 0.5, ...}],
-        // Legacy fields (backward compat — ignored if v3 fields present)
-        "text": "...",
-        "post_type": "original",
-        "catalyst_type": "...",
-        "state_signature": "..."
-    }
-    """
+    """"""
     import json
     import os
     import time as _time
@@ -11237,8 +9369,8 @@ async def post_v4_social_delegate(request: Request):
         vocabulary_count = int(body.get("vocabulary_count", 0))
 
         # Load delegate config
-        # RFP_config_as_shm_state §7.C/C.3b: read [social_delegate] from the
-        # SHM slot (config-as-state, INV-CFG-7).
+        # C.3b: read [social_delegate] from the
+        # SHM slot (config-as-state).
         try:
             from titan_hcl.params import get_params
             _dcfg = get_params("social_delegate")
@@ -11309,7 +9441,6 @@ async def post_v4_social_delegate(request: Request):
             "catalyst_type": body.get("catalyst_type", "delegate"),
             "state_signature": body.get("state_signature", ""),
             "queued_at": _time.time(),
-            # v3 raw state fields (T1 gateway generates text from these)
             "emotion": body.get("emotion", ""),
             "neuromods": body.get("neuromods", {}),
             "epoch": body.get("epoch", 0),
@@ -11366,11 +9497,7 @@ async def get_v4_social_delegate_queue(request: Request):
 # =====================================================================
 
 async def post_v4_knowledge_request(request: Request):
-    """Trigger a knowledge acquisition request.
-
-    Body: {"topic": "quantum entanglement", "urgency": 0.7}
-    Routes CGN_KNOWLEDGE_REQ to the Knowledge Worker via bus.
-    """
+    """Trigger a knowledge acquisition request."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -11395,7 +9522,7 @@ async def post_v4_knowledge_request(request: Request):
 
 async def get_v4_knowledge_stats(request: Request):
     """Get Knowledge Worker stats and recent concepts."""
-    # Phase E.2.3 fix: sqlite3 in async endpoint blocks event loop
+    # fix: sqlite3 in async endpoint blocks event loop
     try:
         db_path = "./data/inner_memory.db"
         _day_ago = time.time() - 86400
@@ -11480,7 +9607,7 @@ async def get_v4_knowledge_search(request: Request, topic: str = ""):
     """Search internal knowledge for a topic."""
     if not topic.strip():
         return _error("topic query parameter required")
-    # Phase E.2.3 fix: sqlite3 in async endpoint blocks event loop
+    # fix: sqlite3 in async endpoint blocks event loop
     import asyncio
     import sqlite3
     try:
@@ -11516,16 +9643,8 @@ async def get_v4_knowledge_search(request: Request, topic: str = ""):
 
 # GET /v4/cgn-haov-stats — Per-consumer HAOV hypothesis testing statistics
 async def get_v4_cgn_haov_stats(request: Request):
-    """Get per-consumer HAOV (hypothesis testing) statistics.
-
-    Returns hypothesis counts, confirmation rates, verified rules,
-    and epistemic style classification per consumer.
-    """
+    """Get per-consumer HAOV (hypothesis testing) statistics."""
     try:
-        # Read HAOV stats from CGN's JSON sidecar (torch-free).
-        # CGN worker saves haov_stats.json alongside cgn_state.pt.
-        # Fallback: read cgn_state.pt via pickle (torch.load is just pickle
-        # + tensor deserialization — for non-tensor data, pickle suffices).
         import json as _json
         haov_json_path = "data/cgn/haov_stats.json"
         state_path = "data/cgn/cgn_state.pt"
@@ -11536,9 +9655,6 @@ async def get_v4_cgn_haov_stats(request: Request):
         if os.path.exists(haov_json_path):
             with open(haov_json_path) as _hf:
                 haov_data = _json.load(_hf)
-            # Reserved key carries per-consumer record_outcome call counts —
-            # pop before iterating so it isn't mistaken for a consumer
-            # (BUG-CGN-CONSUMER-FREQ-INVISIBLE-VIA-API-SIDECAR-20260526).
             consumer_freq = haov_data.pop("_consumer_freq", {})
             # Per-consumer causal-generator telemetry rides under a reserved key
             # (pop before iterating consumers so it isn't read as one).
@@ -11617,23 +9733,12 @@ def _get_cached_tc():
     now = _time.time()
     if _tc_cache["instance"] is None or (now - _tc_cache["created_at"]) > _TC_CACHE_TTL:
         from titan_hcl.logic.timechain import TimeChain
-        # auto_sidechain=False: this is the read-only query instance (the worker
-        # owns the write instance). It never adds blocks, so it must not pay the
-        # O(all-blocks) tag-count scan in _load_fork_state — that scan only feeds
-        # auto-sidechain creation and measured ~34% of one core here every 60s
-        # TTL rebuild (PROFILING.md 2026-05-30).
         _tc_cache["instance"] = TimeChain(
             data_dir="data/timechain", titan_id="T1", auto_sidechain=False)
         _tc_cache["created_at"] = now
     return _tc_cache["instance"]
 
 
-# ─── tc.get_chain_status() warmer (Layer 2 H1 — 2026-04-26) ───────────
-# get_chain_status() does Merkle root compute + file I/O across all fork
-# tips (~4s sync). Background thread refreshes the result every 8s so
-# /v4/timechain/status + /v4/timechain/pot-stats can return instantly
-# from cache instead of triggering the 504 timeout. Microkernel v2
-# pattern: heavy work runs out-of-band, endpoints are fast cache reads.
 _tc_status_cache: dict = {"data": None, "updated_at": 0.0}
 _TC_STATUS_WARMER_INTERVAL_S = 8.0
 _tc_status_warmer_started = {"flag": False}
@@ -11670,10 +9775,9 @@ def _start_tc_status_warmer() -> None:
 
 
 def _get_tc_status_cached() -> dict | None:
-    """Return cached chain_status; lazily start the warmer on first call.
-    Returns None only on cold-boot before the first warmer refresh
-    completes. Endpoints fall back to a sync fetch in that window so the
-    very first request still gets data (with the 3s middleware budget).
+    """Return cached chain_status; lazily start the warmer on first call. Returns None only on cold-boot before the
+    first warmer refresh completes. Endpoints fall back to a sync fetch in that window so the very first request
+    still gets data (with the 3s middleware budget).
     """
     _start_tc_status_warmer()
     return _tc_status_cache["data"]
@@ -11681,20 +9785,7 @@ def _get_tc_status_cached() -> dict | None:
 
 # GET /v4/timechain/status — Chain status, fork stats, PoT acceptance rate
 async def get_v4_timechain_status(request: Request):
-    """Get TimeChain status: genesis, forks, blocks, Merkle root, PoT stats.
-
-    Read order: warm in-process cache (refreshed every 8s by the
-    tc-status-warmer thread) → sync fetch fallback for cold-boot window
-    before the first warmer tick. Microkernel v2 pattern: heavy work
-    out-of-band, endpoints are O(1) reads.
-
-    2026-04-27 hardening: bound the cold-boot sync fallback with
-    `asyncio.wait_for(2.5s)` so it returns a fast 503-warming JSON instead
-    of letting tc.get_chain_status() run beyond nginx's 3s budget into a
-    504 timeout. T1 was hitting this every api_subprocess restart (api
-    worker is being killed-and-restarted by Guardian on RSS pressure;
-    each restart wipes the in-memory cache).
-    """
+    """Get TimeChain status: genesis, forks, blocks, Merkle root, PoT stats."""
     cached = _get_tc_status_cached()
     if cached is not None:
         return _ok(cached)
@@ -11723,7 +9814,7 @@ async def get_v4_timechain_blocks(request: Request, fork: int = 0,
     import asyncio
     try:
         tc = _get_cached_tc()
-        # Phase E.2 perf: file I/O — wrap to_thread.
+        # perf: file I/O — wrap to_thread.
         blocks = await asyncio.to_thread(tc.get_recent_blocks, fork, min(limit, 100))
         return _ok({"fork_id": fork, "blocks": blocks})
     except Exception as e:
@@ -11731,23 +9822,6 @@ async def get_v4_timechain_blocks(request: Request, fork: int = 0,
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# /v4/timechain/verify warm-cache (closes BUG-TIMECHAIN-VERIFY-INLINE-COMPUTE-20260505)
-# ---------------------------------------------------------------------------
-# tc.verify_all walks entire hash chain across 6+ forks (tens of thousands
-# of blocks). Synchronous fetch consistently exceeded the 3s nginx budget
-# → endpoint returned `request_timeout` even though chain itself is healthy.
-# Same fix template as /v4/timechain/status: separate warmer thread (verify
-# is more expensive than status, so longer interval — 60s) + bounded
-# cold-boot fallback.
-#
-# D-SPEC-143 F2 (2026-05-29): the warmer was the api's #1 CPU consumer —
-# profiling showed it re-hashing the ENTIRE ~200 MB chain (verify_all → sha256
-# every fork) every 60s; cost grew with the chain (data-growth regression). Now
-# INCREMENTAL: per fork, resume from the previously-verified tip (cached in
-# _tc_verify_resume) and hash only blocks appended since. Unchanged forks cost
-# one seek + a 0-byte read. Full re-verify fallback on any resume inconsistency
-# (file shrank/rewrote → valid=None). Same output shape as verify_all.
 _tc_verify_cache: dict = {"data": None, "updated_at": 0.0}
 _tc_verify_resume: dict = {}  # fork_id -> resume {offset,height,prev_hash,height_offset}
 _TC_VERIFY_WARMER_INTERVAL_S = 60.0
@@ -11818,13 +9892,7 @@ def _get_tc_verify_cached() -> dict | None:
 
 # GET /v4/timechain/verify — Chain integrity check
 async def get_v4_timechain_verify(request: Request):
-    """Verify hash chain integrity across all forks.
-
-    Read order: warm in-process cache (refreshed every 60s by the
-    tc-verify-warmer thread) → bounded sync fallback for cold-boot
-    window. Closes BUG-TIMECHAIN-VERIFY-INLINE-COMPUTE-20260505 by
-    moving heavy verify_all walk out of the request path.
-    """
+    """Verify hash chain integrity across all forks."""
     cached = _get_tc_verify_cached()
     if cached is not None:
         return _ok(cached)
@@ -11843,28 +9911,17 @@ async def get_v4_timechain_verify(request: Request):
 
 # GET /v4/timechain/pot-stats — Proof of Thought validation statistics
 async def get_v4_timechain_pot_stats(request: Request):
-    """Get PoT acceptance rate, chi spent, rejection reasons from running worker.
-
-    Reads tc.get_chain_status() from the warm cache (refreshed every 8s by
-    tc-status-warmer); falls back to sync fetch only on cold-boot window.
-    """
+    """Get PoT acceptance rate, chi spent, rejection reasons from running worker."""
     try:
         titan_state = _get_plugin(request)
         plugin = titan_state  # backward-compat alias for Category C callsites
         from titan_hcl.bus import make_msg
         import asyncio
-        # Query the running timechain worker for live PoT stats.
-        # Use _BusShim.publish (accepts make_msg-shaped dict) instead of
-        # CommandSender.publish (positional msg_type/dst/payload). Codemod
-        # left this site with the wrong signature.
         rid = f"pot_stats_{time.time()}"
         titan_state.bus.publish(make_msg(
             bus.QUERY, "dashboard", "timechain",
             {"action": "timechain_status", "rid": rid}
         ))
-        # Layer 2 H1: warm cache first, sync fallback only on cold boot.
-        # 2026-04-27 hardening: bound cold-boot sync fetch (mirror of
-        # /v4/timechain/status fix). Same nginx 3s budget concern.
         status = _get_tc_status_cached()
         if status is None:
             tc = _get_cached_tc()
@@ -11914,7 +9971,7 @@ async def get_v4_timechain_fork_tree(request: Request):
     import asyncio
     try:
         tc = _get_cached_tc()
-        # Phase E.2 perf: wrap fork stats compute in to_thread.
+        # perf: wrap fork stats compute in to_thread.
         stats = await asyncio.to_thread(tc.get_fork_stats)
         nodes = []
         for fid, f in sorted(stats.items()):
@@ -12002,7 +10059,7 @@ async def get_v4_developmental_timeline(request: Request, days: int = 30):
 async def get_v4_timechain_contracts(request: Request,
                                       contract_type: str = None,
                                       status: str = None):
-    """List TimeChain smart contracts (Phase 3a). Async to avoid blocking."""
+    """List TimeChain smart contracts. Async to avoid blocking."""
     import asyncio
 
     def _fetch():
@@ -12222,18 +10279,12 @@ async def get_v4_timechain_block(request: Request, fork: int = 0,
 
 
 # ---------------------------------------------------------------------------
-# GET /v4/timechain/verify/{height} — Verify a conversation fork block (OVG Phase 3)
+# GET /v4/timechain/verify/{height} — Verify a conversation fork block (OVG)
 # ---------------------------------------------------------------------------
 async def get_v4_timechain_verify_block(request: Request, height: int):
-    """Look up a verified output on the CONVERSATION fork by block height.
-
-    Returns the OVG signature, output_hash, checks, merkle root, and genesis hash
-    so external parties can independently verify Titan's signed output.
-    """
+    """Look up a verified output on the CONVERSATION fork by block height."""
     try:
         tc = _get_cached_tc()
-        # Phase 14 / INV-Syn-26 — resolve the conversation fork by NAME
-        # chain-locally (its id is 5 on T1 but chain-local elsewhere).
         conversation_fork_id = tc.resolve_fork_id("conversation")
         if conversation_fork_id is None:
             return _error("conversation fork not present on this chain", code=404)
@@ -12356,12 +10407,7 @@ async def get_v4_timeseries(
     hours: int = 24,
     resolution: str = "auto",
 ):
-    """
-    Query historical time-series data.
-    metrics: comma-separated metric names (e.g. "neuromod.DA,neuromod.5HT,msl.i_depth")
-    hours: time window (1-720, default 24)
-    resolution: "auto" | "5m" | "1h"
-    """
+    'Query historical time-series data. metrics: comma-separated metric names (e.g. "neuromod.DA,neuromod.5HT,msl.i_depth") hours: time window (1-720, default 24) resolution: "auto" | "5m" | "1h"'
     try:
         ts_store = _get_timeseries_store()
         metric_list = [m.strip() for m in metrics.split(",") if m.strip()]
@@ -12416,10 +10462,7 @@ def _proposal_to_json(r) -> dict:
 
 
 async def get_maker_proposals():
-    """List pending Maker proposals + recent responses + alignment score.
-
-    Used by the /chat MakerPanel UI which polls every 10s when isMaker.
-    """
+    """List pending Maker proposals + recent responses + alignment score."""
     try:
         from titan_hcl.maker import get_titan_maker
         tm = get_titan_maker()
@@ -12454,13 +10497,7 @@ async def get_maker_proposal(proposal_id: str):
 
 
 async def approve_maker_proposal(proposal_id: str, request: Request):
-    """Approve a Maker proposal.
-
-    Body: {reason, signature_b58?, signer_pubkey_b58?}
-    Reason is required (≥10 chars). For requires_signature proposals,
-    signature_b58 + signer_pubkey_b58 are also required and verified
-    (Ed25519 via solders) against the bundle's payload_hash.
-    """
+    """Approve a Maker proposal."""
     try:
         from titan_hcl.maker import get_titan_maker
         tm = get_titan_maker()
@@ -12482,13 +10519,7 @@ async def approve_maker_proposal(proposal_id: str, request: Request):
 
 
 async def decline_maker_proposal(proposal_id: str, request: Request):
-    """Decline a Maker proposal.
-
-    Body: {reason}
-    Reason is required (≥10 chars). The decline reason is stored to
-    the ProposalStore + (Tier 2) emitted as a MAKER_RESPONSE_RECEIVED
-    bus message so spirit_worker can process it somatically.
-    """
+    """Decline a Maker proposal."""
     try:
         from titan_hcl.maker import get_titan_maker
         tm = get_titan_maker()
@@ -12524,19 +10555,6 @@ async def get_maker_dialogue_history(request: Request):
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/admin/memory-profile — Live memory + CPU profiling
-# ---------------------------------------------------------------------------
-# Returns /proc stats (RSS, VmPeak, CPU time, I/O, threads) for parent +
-# all Guardian modules, plus tracemalloc top allocations for the parent
-# process.  Optional CPU% sampling and diff-from-boot mode.
-#
-# Query params:
-#   top_n     (int, default 25)    — number of top allocations
-#   key_type  (str, default "filename") — "filename" or "lineno"
-#   diff      (bool, default false) — show growth since boot
-#   cpu       (bool, default false) — include 1s CPU% sample (adds latency)
-# ---------------------------------------------------------------------------
 async def get_v4_admin_memory_profile(request: Request,
                                        top_n: int = 25,
                                        key_type: str = "filename",
@@ -12550,7 +10568,7 @@ async def get_v4_admin_memory_profile(request: Request,
 
         # plugin IS TitanCore OR TitanHCL in production (both pass self to
         # create_app). TitanHCL is duck-type-identical to TitanCore via its
-        # compat @property facade — see titan_hcl/core/plugin.py + PLAN D9.
+        # compat @property facade — see titan_hcl/core/plugin.py + PLAN.
         collector = getattr(plugin, '_profiling_collector', None)
         guardian = getattr(plugin, 'guardian', None)
 
@@ -12592,21 +10610,6 @@ async def get_v4_admin_memory_profile(request: Request,
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/admin/heap-dump — gc.get_objects() aggregator for parent + api
-# ---------------------------------------------------------------------------
-# Counts and sizes Python objects in BOTH the parent (kernel) process via
-# kernel_rpc AND the api_subprocess locally. Returns aggregate stats only —
-# top types by total bytes + largest list/dict/set/tuple containers by len()
-# (the latter directly surfaces unbounded-accumulator leaks).
-#
-# Diagnostic-only — cost ~1-5 s wall-clock per process; runs in to_thread.
-# Not for high-frequency polling.
-#
-# Query params:
-#   top_types       (int, default 30) — number of top types by size
-#   top_containers  (int, default 20) — number of largest containers by len
-# ---------------------------------------------------------------------------
 async def get_v4_admin_heap_dump(request: Request,
                                   top_types: int = 30,
                                   top_containers: int = 20,
@@ -12615,13 +10618,6 @@ async def get_v4_admin_heap_dump(request: Request,
     """Live heap-dump diagnostic — parent + api_subprocess heaps + tracemalloc."""
     import asyncio
     try:
-        # `titan_state` (StateAccessor) is for cache-backed reads; its
-        # __getattr__ fallback returns a _CacheGetter for unknown names,
-        # which silently swallows method calls. For cross-process kernel
-        # method calls we need the RPC proxy on app.state.titan_hcl —
-        # either the in-process plugin (legacy monolith) or the
-        # kernel_rpc._RPCRemoteRef proxy (microkernel mode). Either way,
-        # `plugin.kernel.dump_heap()` resolves correctly via RPC dispatch.
         plugin = getattr(request.app.state, "titan_hcl", None)
         from titan_hcl.core.profiler import take_heap_snapshot
 
@@ -12674,17 +10670,6 @@ async def get_v4_admin_heap_dump(request: Request,
         return _error(str(e))
 
 
-# ---------------------------------------------------------------------------
-# GET /v4/admin/parent-threads — Microkernel A.8 §6 thread-residency audit
-# ---------------------------------------------------------------------------
-# Returns the parent (kernel) process's `threading.enumerate()` inventory plus
-# the api_subprocess's local inventory, so `arch_map thread-pool --parent`
-# can show which subsystems own threads in the kernel residency layer.
-#
-# Used by tests/test_a8_thread_count.py as the regression baseline (rFP A.8
-# §3 "parent thread count" target). Cheap (<1ms per process); safe for live
-# polling.
-# ---------------------------------------------------------------------------
 async def get_v4_admin_parent_threads(request: Request):
     """Live thread inventory — parent (kernel) + api_subprocess."""
     import asyncio
@@ -12748,11 +10733,6 @@ async def get_v4_admin_parent_threads(request: Request):
         return _error(str(e))
 
 
-# ─── Phase 4 §P4.I — synthesis engram-spine endpoints (§7.G: concepts→engrams) ──
-# Re-exports from titan_hcl/api/synthesis_engram_handlers.py so the v6.py
-# ROUTE_TABLE's `getattr(_dash, func_name)` resolves them without further
-# machinery change. The handlers read data/spine_snapshot.json; they're
-# surfaced here purely to fit the v6 wiring convention.
 from titan_hcl.api.synthesis_engram_handlers import (
     get_synthesis_engrams,
     get_synthesis_engram,
@@ -12765,11 +10745,6 @@ get_v6_synthesis_engram = get_synthesis_engram
 get_v6_synthesis_engrams_heatmap = get_synthesis_engrams_heatmap
 
 
-# ─── Phase 5 §P5.I — hypothesis-fork lifecycle endpoints ──────────────
-# Re-exports from titan_hcl/api/synthesis_fork_handlers.py — JSON-snapshot-
-# backed reads of `data/forks_snapshot.json` (synthesis_worker is the sole
-# writer per INV-Syn-8; the api process must NOT open synthesis.duckdb
-# directly because DuckDB 1.5+ exclusive-lock against the active writer).
 from titan_hcl.api.synthesis_fork_handlers import (
     get_synthesis_forks,
     get_synthesis_fork,
@@ -12792,10 +10767,6 @@ post_v6_synthesis_fork_graduate_manual = post_synthesis_fork_graduate_manual
 post_v6_synthesis_fork_abandon = post_synthesis_fork_abandon
 post_v6_synthesis_fork_sweep = post_synthesis_fork_sweep
 
-# Re-exports from titan_hcl/api/synthesis_oracle_handlers.py (P6.K) —
-# JSON-snapshot-backed reads of `data/oracles_snapshot.json`
-# (synthesis_worker is the sole writer per INV-Syn-3). Surfaces:
-# router state, recent verdicts, A.6 coverage, daily budget, recent proofs.
 from titan_hcl.api.synthesis_oracle_handlers import (
     get_synthesis_oracles_router,
     get_synthesis_oracles_recent,
@@ -12810,10 +10781,6 @@ get_v6_synthesis_oracles_coverage = get_synthesis_oracles_coverage
 get_v6_synthesis_oracles_budget = get_synthesis_oracles_budget
 get_v6_synthesis_proofs_recent = get_synthesis_proofs_recent
 
-# Re-exports from titan_hcl/api/synthesis_buffer_handlers.py (P7.G) —
-# JSON-snapshot-backed reads of `data/buffers_snapshot.json`
-# (synthesis_worker is the sole writer per INV-Syn-16). Surfaces:
-# chat list, per-buffer read, recent writes, full snapshot.
 from titan_hcl.api.synthesis_buffer_handlers import (
     get_v6_synthesis_buffers_list_chats,
     get_v6_synthesis_buffers_read,
@@ -12821,22 +10788,13 @@ from titan_hcl.api.synthesis_buffer_handlers import (
     get_v6_synthesis_buffers_snapshot,
 )
 
-# Re-exports from titan_hcl/api/synthesis_skill_handlers.py (P8.H) —
-# JSON-snapshot-backed reads of `data/skills_snapshot.json`
-# (synthesis_worker is the sole writer per INV-Syn-19). Surfaces:
-# skill list, per-skill detail, recent mining passes, §A.6 coverage.
 from titan_hcl.api.synthesis_skill_handlers import (
     get_v6_synthesis_skills_list,
     get_v6_synthesis_skills_detail,
     get_v6_synthesis_skills_recent,
     get_v6_synthesis_skills_coverage,
-    get_v6_synthesis_reasoning,   # RFP v1.1 — SELF→LEARNING→REASONING readout
+    get_v6_synthesis_reasoning,   # v1.1 — SELF→LEARNING→REASONING readout
 )
-# Re-exports from synthesis_metrics_handlers.py (P10.C, D-SPEC-PHASE10) —
-# JSON-snapshot-backed reads of `data/synthesis_metrics_snapshot.json`
-# (INV-Syn-25, observation-only). Surfaces: full bundle, sovereignty ratio
-# (headline B.6), groundedness heatmap, retrieval p99 (B.4) + chi (B.5),
-# chain-growth (B.7).
 from titan_hcl.api.synthesis_metrics_handlers import (
     get_v6_synthesis_metrics,
     get_v6_synthesis_metrics_sovereignty,

@@ -1,7 +1,7 @@
-"""Phase B (§7.B C1′) — ReasoningStore.record_turn graphs a NON-verifiable turn
-record (kind='turn', reward=NULL pending) under SELF → LEARNING → REASONING,
-deref-able + SC-searchable. The turn-judge (B.2) / a user-Maker rating (B.3)
-scores it later, keyed by the same reasoning_id. graph=None (Kuzu path soft)."""
+"""( C1′) — ReasoningStore.record_turn graphs a NON-verifiable turn record (kind='turn', reward=NULL pending)
+under SELF → LEARNING → REASONING, deref-able + SC-searchable. The turn-judge / a user-Maker rating scores it
+later, keyed by the same reasoning_id. graph=None (Kuzu path soft).
+"""
 import hashlib
 
 import duckdb

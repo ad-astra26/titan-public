@@ -16,16 +16,15 @@ rmpv.workspace = true
 # Async runtime — daemons are tokio-driven (Schumann-rate ticks via tokio::time::interval)
 tokio.workspace = true
 
-# Content-hash gating per SPEC §7.1 (xxh3_64; ~1.7 GB/s on x86_64; non-cryptographic)
+# Content-hash gating per (xxh3_64; ~1.7 GB/s on x86_64; non-cryptographic)
 xxhash-rust.workspace = true
 
-# Tracing (SPEC §16 structured-JSON logging)
 tracing.workspace = true
 
 # Error types
 thiserror.workspace = true
 
-# msgpack (B.2.1 ADOPTION_REQUEST 79-byte vector parity per SPEC D14 + D18)
+# msgpack ( ADOPTION_REQUEST 79-byte vector parity)
 rmp-serde.workspace = true
 serde.workspace = true
 

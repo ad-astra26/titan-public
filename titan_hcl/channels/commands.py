@@ -1,11 +1,4 @@
-"""
-channels/commands.py — Unified command registry for all Titan comm channels.
-
-Provides a single source of truth for slash commands available across
-Telegram, Discord, Slack, WhatsApp, and Terminal channels.
-Each command handler returns a plain string (or list of strings) that
-the channel adapter formats for its platform.
-"""
+"""channels/commands.py — Unified command registry for all Titan comm channels."""
 import json
 import logging
 from dataclasses import dataclass, field
@@ -35,13 +28,7 @@ class Command:
 # PERSISTENCE_BY_DESIGN: CommandRegistry._maker_ids is loaded from config
 # (maker Solana-address allowlist) at init — config data, not self-state.
 class CommandRegistry:
-    """
-    Unified command handler for all Titan communication channels.
-
-    Usage:
-        registry = CommandRegistry(titan_base_url="http://127.0.0.1:7777")
-        result = await registry.execute("/status", user_id="tg_123")
-    """
+    """Unified command handler for all Titan communication channels."""
 
     def __init__(self, titan_base_url: str = "http://127.0.0.1:7777"):
         self.titan_url = titan_base_url.rstrip("/")
@@ -148,16 +135,7 @@ class CommandRegistry:
         return cmd_name in self._commands
 
     async def execute(self, text: str, user_id: str = "") -> str:
-        """
-        Parse and execute a slash command.
-
-        Args:
-            text: Full command string (e.g., "/soul genesis")
-            user_id: Platform-prefixed user ID for auth (e.g., "tg_12345")
-
-        Returns:
-            Response string to send back to user.
-        """
+        """Parse and execute a slash command."""
         parts = text.strip().split(maxsplit=1)
         cmd_name = parts[0].lstrip("/").lower()
         args = parts[1] if len(parts) > 1 else ""
@@ -494,9 +472,6 @@ class CommandRegistry:
             if key not in section:
                 return f"Key '{key}' not found in [{section_name}]."
 
-            # Refuse to write secret fields to config.toml — those live in
-            # ~/.titan/secrets.toml now (introduced 2026-04-16, see
-            # memory/feedback_public_sync_pipeline.md).
             key_lower = key.lower()
             if any(s in key_lower for s in ("key", "token", "password", "secret", "cookie", "session")):
                 return (
@@ -536,10 +511,6 @@ class CommandRegistry:
             new_raw = pattern.sub(replacement, raw, count=1)
             config_path.write_text(new_raw, encoding="utf-8")
 
-            # Hot-reload is automatic now (RFP_config_as_shm_state §7.C): the in-kernel
-            # config daemon watches config.toml's mtime and re-seeds the affected SHM
-            # section slots within ~1s; workers re-apply on their heartbeat. No reload
-            # signal is sent (the old POST /maker/reload-config had no route — it 404'd).
 
             return f"Updated [{section_name}] {key} = {_mask_sensitive(key, new_val)}"
 
@@ -636,10 +607,7 @@ class CommandRegistry:
 # ------------------------------------------------------------------
 
 def format_info_line(result: dict) -> str:
-    """
-    Format a compact status line to prepend to Titan's response.
-    Shows mode, mood, and energy in a single line.
-    """
+    """Format a compact status line to prepend to Titan's response. Shows mode, mood, and energy in a single line."""
     if "error" in result:
         mode = result.get("mode", "Error")
         return f"[{mode}]"

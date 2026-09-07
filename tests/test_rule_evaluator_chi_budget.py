@@ -1,11 +1,4 @@
-"""Phase 2 chi-budget compliance — B.5 acceptance gate (rFP §19).
-
-Per-evaluate() chi accumulator + hard cap; on overflow, remaining rules
-short-circuit and the evaluator returns the `chi_budget_exhausted` action.
-Costs match titan_params.toml [synthesis.chi].
-
-PLAN_synthesis_engine_Phase2.md 2A.4.
-"""
+"""chi-budget compliance — acceptance gate."""
 from __future__ import annotations
 
 import sqlite3

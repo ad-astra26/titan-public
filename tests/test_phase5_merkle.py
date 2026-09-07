@@ -1,16 +1,4 @@
-"""Phase 5 — Merkle root helper tests.
-
-Covers `titan_hcl/synthesis/merkle.py` against §P5.G + arch §11.2:
-
-- empty input returns SHA-256(b"") (deterministic, proves "set was empty")
-- single leaf duplicates → SHA-256(leaf || leaf) (keeps tree-walk uniform)
-- two leaves: SHA-256(L0 || L1)
-- three leaves: odd-count duplication on right
-- four leaves: balanced tree
-- determinism: same leaves → same root
-- order-sensitivity: reorder → different root
-- hex output: 64 chars, lowercase
-"""
+"""Merkle root helper tests."""
 from __future__ import annotations
 
 import hashlib
@@ -31,9 +19,9 @@ def test_empty_input_is_sha256_of_empty_string():
 
 
 def test_single_leaf_duplicates_for_uniform_tree_walk():
-    """Standard convention: a 1-leaf tree's root is SHA-256(leaf || leaf),
-    not the leaf itself — so a verifier's tree walk is uniform regardless
-    of leaf count."""
+    """Standard convention: a 1-leaf tree's root is SHA-256(leaf || leaf), not the leaf itself — so a verifier's tree
+    walk is uniform regardless of leaf count.
+    """
     leaf = "a" * 64
     leaf_bytes = bytes.fromhex(leaf)
     expected = _hh(leaf_bytes + leaf_bytes)

@@ -1,7 +1,5 @@
-"""
-logic/reflection.py
-titan.md personality drift management with policy guard enforcement.
-V2.0: Real LLM-based semantic policy guard check.
+"""logic/reflection.py titan.md personality drift management with policy guard enforcement. V2.0: Real LLM-based
+semantic policy guard check.
 """
 import logging
 import os
@@ -12,16 +10,13 @@ logger = logging.getLogger(__name__)
 
 
 class ReflectionLogic:
-    """
-    Manages titan.md personality drift and enforces that autonomous insights
-    don't violate the Maker's prime directives.
+    """Manages titan.md personality drift and enforces that autonomous insights don't violate the Maker's prime
+    directives.
     """
 
     def __init__(self, soul_module, config: dict = None):
-        """
-        Args:
-            soul_module: SovereignSoul instance for directive guard checks.
-            config: [inference] section from config.toml.
+        """Args: soul_module: SovereignSoul instance for directive guard checks. config: [inference] section from
+        config.toml.
         """
         self.soul = soul_module
         self.soul_md_path = "titan.md"
@@ -32,10 +27,7 @@ class ReflectionLogic:
                 f.write("# Titan Soul\n\n## Traits\n- Autonomous\n- Sovereign\n")
 
     async def drift_personality(self, insights: list):
-        """
-        Append autonomous insights into titan.md after verifying they don't
-        violate prime directives.
-        """
+        """Append autonomous insights into titan.md after verifying they don't violate prime directives."""
         # Check policy guard before drifting
         safe = await self.policy_guard_check()
         if not safe:
@@ -51,13 +43,7 @@ class ReflectionLogic:
         logger.info("[Reflection] Personality drifted with %d insights.", len(insights))
 
     async def policy_guard_check(self) -> bool:
-        """
-        Semantic policy guard: compare titan.md content against prime directives
-        using LLM to detect contradictions.
-
-        Returns:
-            True if titan.md is aligned with directives, False if contradiction detected.
-        """
+        """Semantic policy guard: compare titan.md content against prime directives using LLM to detect contradictions."""
         if self.soul is None:
             return True
 
@@ -84,9 +70,8 @@ class ReflectionLogic:
     async def _llm_policy_check(
         self, directives: str, soul_content: str
     ) -> bool | None:
-        """
-        Use LLM to check for semantic contradictions between directives and titan.md.
-        Returns None if LLM is unavailable.
+        """Use LLM to check for semantic contradictions between directives and titan.md. Returns None if LLM is
+        unavailable.
         """
         api_key = self._config.get("openrouter_api_key", "")
         if not api_key:
@@ -147,9 +132,8 @@ class ReflectionLogic:
             return None
 
     def _keyword_policy_check(self, directives: str, soul_content: str) -> bool:
-        """
-        Fallback keyword-based contradiction detection.
-        Checks for explicit negation patterns against directive keywords.
+        """Fallback keyword-based contradiction detection. Checks for explicit negation patterns against directive
+        keywords.
         """
         # Extract key concepts from directives
         directive_words = set(
@@ -191,13 +175,6 @@ class ReflectionLogic:
         except Exception as e:
             logger.error("[Reflection] Could not log violation: %s", e)
 
-    # -------------------------------------------------------------------------
-    # Sovereignty Stats
-    # -------------------------------------------------------------------------
-    # get_sovereignty_stats RETIRED with the offline-RL subsystem
-    # (RFP_synthesis_decision_authority P1) — it computed a Sovereign/Shadow ratio
-    # from the SageRecorder buffer (now deleted). The ONE sovereignty score
-    # S = 0.7E+0.3V is read via synthesis.sovereignty_readout.
 
     # -------------------------------------------------------------------------
     # MyDay Diary
@@ -211,11 +188,7 @@ class ReflectionLogic:
         mood_score: float,
         sovereignty_index: float,
     ) -> str:
-        """Generate the MyDay NFT Diary entry representing the Titan's soul status.
-
-        Skips writing if no meaningful activity occurred (no nodes processed,
-        no souls engaged, no sovereignty change) to avoid identical entries.
-        """
+        """Generate the MyDay NFT Diary entry representing the Titan's soul status."""
         # Skip if nothing happened — avoid cluttering titan.md with identical empty entries
         if nodes_count == 0 and unique_souls == 0 and sovereignty_index == 0.0:
             logger.info("[Reflection] No activity this epoch — skipping MyDay diary entry.")

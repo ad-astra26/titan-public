@@ -1,10 +1,4 @@
-"""
-channels/__init__.py — Channel adapter registry and shared utilities.
-
-Provides the common HTTP bridge (forward_to_titan), response formatting,
-config loading, error translation, and message-splitting helpers used by
-all channel adapters.
-"""
+"""channels/__init__.py — Channel adapter registry and shared utilities."""
 import asyncio
 import logging
 import re
@@ -52,14 +46,7 @@ async def forward_to_titan(
     user_id: str,
     base_url: str = _DEFAULT_TITAN_URL,
 ) -> dict:
-    """POST /chat and return the parsed JSON response.
-
-    Returns a dict with at least ``response`` on success, or ``error`` on
-    failure.  The caller never sees raw exceptions — all errors are
-    normalised into the dict.
-
-    Retries up to _MAX_RETRIES times on transient errors (429, 502, 503).
-    """
+    """POST /chat and return the parsed JSON response."""
     payload = {
         "message": message,
         "session_id": session_id,
@@ -177,11 +164,7 @@ async def fetch_banner(base_url: str = _DEFAULT_TITAN_URL) -> str:
 
 
 def format_response(result: dict, banner: str = "") -> str:
-    """Format a Titan response dict for display in a chat channel.
-
-    On success:  ``banner\\n[Sovereign | Stable] Hello! I'm Titan...``
-    On error:    ``[Guardian] Sovereignty Violation: ...``  or plain error.
-    """
+    """Format a Titan response dict for display in a chat channel."""
     if "error" in result:
         mode = result.get("mode", "Error")
         error_msg = result["error"]
@@ -212,12 +195,7 @@ def format_response(result: dict, banner: str = "") -> str:
 # Message splitting
 # ---------------------------------------------------------------------------
 def split_message(text: str, limit: int) -> list[str]:
-    """Split *text* into chunks that each fit within *limit* characters.
-
-    Splits on paragraph boundaries (``\\n\\n``) first, then on single
-    newlines, then on spaces.  Never breaks mid-word unless a single word
-    exceeds *limit* (unlikely in practice).
-    """
+    """Split *text* into chunks that each fit within *limit* characters."""
     if len(text) <= limit:
         return [text]
 
@@ -264,12 +242,7 @@ def _find_split_point(text: str, limit: int) -> int:
 # Config loader
 # ---------------------------------------------------------------------------
 def get_channel_config(channel: str) -> dict:
-    """Load channel-specific config from ``titan_hcl/config.toml``.
-
-    Returns all keys prefixed with ``{channel}_`` (without the prefix),
-    from the ``[channels]`` section.  Falls back to an empty dict if the
-    section or keys are missing.
-    """
+    """Load channel-specific config from ``titan_hcl/config.toml``."""
     full = load_titan_params()
     channels_section = full.get("channels", {})
     prefix = f"{channel}_"

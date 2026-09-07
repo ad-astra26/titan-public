@@ -1,9 +1,4 @@
-"""
-infra_inspect helper — System metrics + log reader for self-awareness.
-
-Enriches: Body (all 5 dims get real-time update from actual hardware)
-Always available (reads local system — no external dependencies).
-"""
+"""infra_inspect helper — System metrics + log reader for self-awareness."""
 import logging
 import os
 import subprocess
@@ -18,9 +13,6 @@ class InfraInspectHelper:
     def __init__(self, log_path: str = "/tmp/titan_agent.log",
                  service: Optional[str] = None):
         self._log_path = log_path
-        # systemd unit (e.g. "titan-T1.service"); when set, `_inspect_logs`
-        # reads the LIVE kernel journal instead of the stale log file
-        # (RFP_titan_authored_soul_diary §7.P5).
         self._service = service
 
     @property
@@ -52,13 +44,7 @@ class InfraInspectHelper:
         return False
 
     async def execute(self, params: dict) -> dict:
-        """
-        Execute infrastructure inspection.
-
-        Params:
-            what: "system" | "logs" | "processes" (default: "system")
-            lines: Number of log lines to return (default: 20)
-        """
+        """Execute infrastructure inspection."""
         what = params.get("what", "system")
 
         try:
@@ -107,9 +93,9 @@ class InfraInspectHelper:
                     "error": "psutil not installed"}
 
     def _inspect_logs(self, lines: int = 20) -> dict:
-        """Read recent log lines — PREFER the live kernel journal (§7.P5: re-point
-        off the stale /tmp file), fall back to the log file. Truncation widened
-        500→2000 so an error + a little context survives."""
+        """Read recent log lines — PREFER the live kernel journal (re-point off the stale /tmp file), fall back to the
+        log file. Truncation widened 500→2000 so an error + a little context survives.
+        """
         # Live kernel journal first when a systemd unit is configured.
         if self._service:
             journal = self._read_journal(lines)
@@ -133,8 +119,9 @@ class InfraInspectHelper:
                     "error": str(e)}
 
     def _read_journal(self, lines: int) -> Optional[str]:
-        """`journalctl` tail for the configured unit; None if unavailable
-        (not systemd / journalctl missing / nonzero / timeout)."""
+        """`journalctl` tail for the configured unit; None if unavailable (not systemd / journalctl missing / nonzero /
+        timeout).
+        """
         try:
             proc = subprocess.run(  # noqa: S603 — fixed argv, no shell
                 ["journalctl", "-u", self._service, "-n", str(int(lines)),

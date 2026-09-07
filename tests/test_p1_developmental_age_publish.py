@@ -1,17 +1,4 @@
-"""P1 (RFP_emergent_mastery_curriculum) — developmental_age cross-process publish.
-
-Verify-mode finding: the RFP §7.P1 assumed "no canonical SHM source post-v1.19.0"
-for developmental_age (the stale dashboard.py:674 TODO). That assumption is FALSE —
-cognitive_worker already co-publishes pi_monitor.get_stats() (incl.
-developmental_age = π-cluster count, and heartbeat_ratio) into
-meta_reasoning_state.bin under the `pi_heartbeat` key via
-MetaReasoningStatePublisher. So P1 needs no new SHM slot: only the read-side
-fix in the dashboard /status.lifetime composer (which had hardcoded 0/0.0).
-
-These tests pin the producer contract (the source publishes developmental_age +
-heartbeat_ratio) and the read parity the dashboard composer now relies on,
-including the flag-off / stub case (empty pi_heartbeat → 0 / 0.0).
-"""
+"""P1 — developmental_age cross-process publish."""
 
 import os
 import tempfile
@@ -27,8 +14,9 @@ def tmp_state_path():
 
 
 def _drive_cluster(monitor, n_pi=5):
-    """Feed n_pi consecutive π-epochs (curvature in the π band) to ratchet
-    at least one completed cluster (min_cluster_size default 3)."""
+    """Feed n_pi consecutive π-epochs (curvature in the π band) to ratchet at least one completed cluster
+    (min_cluster_size default 3).
+    """
     for epoch in range(1, n_pi + 1):
         monitor.observe(3.14159, epoch)  # 2.9 < x < 3.3 ⇒ π-epoch
     return monitor
@@ -49,10 +37,10 @@ def test_pi_heartbeat_get_stats_carries_developmental_age(tmp_state_path):
 
 
 def test_publisher_copublishes_developmental_age(tmp_state_path):
-    """MetaReasoningStatePublisher._compute_payload must emit the rich
-    pi_heartbeat block (developmental_age + heartbeat_ratio) — the
-    cross-process source the dashboard composer reads. No SHM write here:
-    _compute_payload is pure (publish() is what touches the slot)."""
+    """MetaReasoningStatePublisher._compute_payload must emit the rich pi_heartbeat block (developmental_age +
+    heartbeat_ratio) — the cross-process source the dashboard composer reads. No SHM write here: _compute_payload
+    is pure (publish() is what touches the slot).
+    """
     from titan_hcl.logic.pi_heartbeat import PiHeartbeatMonitor
     from titan_hcl.logic.meta_reasoning_state_publisher import (
         MetaReasoningStatePublisher,
@@ -76,8 +64,9 @@ def test_publisher_copublishes_developmental_age(tmp_state_path):
 
 
 def test_stub_payload_has_empty_pi_heartbeat():
-    """meta_engine=None ⇒ stub: pi_heartbeat is {} (the flag-off / cold-boot
-    case the dashboard read must default to 0 / 0.0 for)."""
+    """meta_engine=None ⇒ stub: pi_heartbeat is {} (the flag-off / cold-boot case the dashboard read must default to
+    0 / 0.0 for).
+    """
     from titan_hcl.logic.meta_reasoning_state_publisher import (
         MetaReasoningStatePublisher,
     )
@@ -88,10 +77,10 @@ def test_stub_payload_has_empty_pi_heartbeat():
 
 
 def _dashboard_lifetime_read(meta_reasoning_slot):
-    """Mirror the dashboard /status.lifetime read of developmental_age +
-    heartbeat_ratio from coord['meta_reasoning']['pi_heartbeat']
-    (dashboard.py ~670-680). Pinned here so the read contract is regression-
-    guarded without spinning the whole /status endpoint + SHM stack."""
+    """Mirror the dashboard /status.lifetime read of developmental_age + heartbeat_ratio from
+    coord['meta_reasoning']['pi_heartbeat'] (dashboard.py ~670-680). Pinned here so the read contract is
+    regression- guarded without spinning the whole /status endpoint + SHM stack.
+    """
     _mr = meta_reasoning_slot or {}
     _pi_rich = _mr.get("pi_heartbeat", {}) if isinstance(_mr, dict) else {}
     if not isinstance(_pi_rich, dict):

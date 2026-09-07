@@ -1,28 +1,4 @@
-"""Regression — `_WorkerBusClient` dispatcher routes messages safely.
-
-BUG-AGNO-SILENT-HANG (2026-05-25, D-SPEC-128):
-Pre-fix, `_WorkerBusClient.request_async` raced with the worker's main
-loop on the shared `recv_queue`. Non-matching messages popped during
-`request_async` were silently dropped → stole CHAT_REQUEST + other
-load-bearing messages during OVG.verify_safety_async calls →
-fleet-wide silent agno_worker degradation (T1 + T3 chat capability
-lost until restart).
-
-Spec-correct fix: a dispatcher thread inside `_WorkerBusClient`
-exclusively reads `recv_queue` and routes:
-  - rid-matching messages → resolve the request_async's Future
-  - everything else → consumer_queue (read by the worker main loop)
-
-Tests:
-  1. matching reply resolves the request_async Future
-  2. CHAT_REQUEST arriving during request_async lands in consumer_queue
-     (NOT lost, NOT delivered to request_async)
-  3. multiple non-matching messages arrive in original order
-  4. timeout path returns None + leaves consumer_queue intact
-  5. broadcast events (no rid) land in consumer_queue
-  6. request_async cleanup removes its rid entry from the waiter dict
-  7. dispatcher stops cleanly on .stop()
-"""
+"""Regression — `_WorkerBusClient` dispatcher routes messages safely."""
 from __future__ import annotations
 
 import asyncio
@@ -34,14 +10,7 @@ from titan_hcl.modules.agno_worker import _build_worker_bus_client
 
 
 def _make_client(name: str = "agno_worker"):
-    """Construct a _WorkerBusClient.
-
-    Uses `queue.Queue` (single-process, immediately consistent) instead
-    of `multiprocessing.Queue` (feeder-thread, non-deterministic
-    timing) so test assertions on queue state are reliable. The
-    dispatcher only calls `.get(timeout=...)` and `.put_nowait()` on
-    the queues; both queue types support these.
-    """
+    """Construct a _WorkerBusClient."""
     send_q = queue.Queue()
     recv_q = queue.Queue()
     client = _build_worker_bus_client(send_q, recv_q, name)
@@ -49,10 +18,7 @@ def _make_client(name: str = "agno_worker"):
 
 
 def _drain(q) -> list:
-    """Pop everything from a queue (no block); preserves order.
-
-    Sleep first to let the dispatcher loop flush any pending routes.
-    """
+    """Pop everything from a queue (no block); preserves order."""
     time.sleep(0.3)  # dispatcher poll = 0.2s, give a margin
     out = []
     while True:
@@ -124,13 +90,7 @@ class TestRequestAsyncDispatcher(unittest.TestCase):
     # ── THE BUG: CHAT_REQUEST during request_async lands in consumer ──
 
     def test_chat_request_during_request_async_routed_to_consumer(self):
-        """The smoking-gun fix for BUG-AGNO-SILENT-HANG.
-
-        A CHAT_REQUEST arriving while request_async is awaiting its OVG
-        reply must land in consumer_queue (where the main loop reads
-        it), NOT be delivered to request_async (rid mismatch) NOR
-        silently dropped.
-        """
+        """The smoking-gun fix for."""
         client, send_q, recv_q = self._make()
 
         chat_msg = {
@@ -177,8 +137,7 @@ class TestRequestAsyncDispatcher(unittest.TestCase):
     # ── Multiple non-matching messages preserve order ─────────────
 
     def test_multiple_non_matching_messages_preserve_order(self):
-        """Dispatcher is single-threaded → consumer_queue gets messages
-        in raw_recv arrival order."""
+        """Dispatcher is single-threaded → consumer_queue gets messages in raw_recv arrival order."""
         client, send_q, recv_q = self._make()
 
         msgs = [
@@ -221,9 +180,9 @@ class TestRequestAsyncDispatcher(unittest.TestCase):
     # ── Timeout path ──────────────────────────────────────────────
 
     def test_timeout_path_returns_none_and_keeps_consumer_intact(self):
-        """When deadline expires with no matching reply, request_async
-        returns None. Any non-matching messages that arrived during the
-        wait remain in consumer_queue."""
+        """When deadline expires with no matching reply, request_async returns None. Any non-matching messages that
+        arrived during the wait remain in consumer_queue.
+        """
         client, send_q, recv_q = self._make()
 
         async def driver():
@@ -254,8 +213,7 @@ class TestRequestAsyncDispatcher(unittest.TestCase):
     # ── Broadcasts (no rid) → consumer_queue ──────────────────────
 
     def test_broadcast_messages_routed_to_consumer(self):
-        """No-rid messages always route to consumer_queue, regardless
-        of any in-flight request_async."""
+        """No-rid messages always route to consumer_queue, regardless of any in-flight request_async."""
         client, send_q, recv_q = self._make()
 
         async def driver():
@@ -292,8 +250,7 @@ class TestRequestAsyncDispatcher(unittest.TestCase):
     # ── Waiter cleanup ────────────────────────────────────────────
 
     def test_completed_request_async_unregisters_waiter(self):
-        """After request_async returns (success or timeout), its rid
-        entry is removed from `_rid_waiters` — no leak."""
+        """After request_async returns (success or timeout), its rid entry is removed from `_rid_waiters` — no leak."""
         client, send_q, recv_q = self._make()
 
         async def driver():
@@ -335,8 +292,9 @@ class TestRequestAsyncDispatcher(unittest.TestCase):
     # ── Dispatcher stop ───────────────────────────────────────────
 
     def test_dispatcher_stop_exits_cleanly(self):
-        """client.stop() signals the dispatcher to exit. Subsequent
-        messages may not be dispatched, but no exception thrown."""
+        """client.stop() signals the dispatcher to exit. Subsequent messages may not be dispatched, but no exception
+        thrown.
+        """
         client, _send_q, recv_q = self._make()
         client.stop()
         # Give the dispatcher one poll cycle to notice the stop.
@@ -347,10 +305,9 @@ class TestRequestAsyncDispatcher(unittest.TestCase):
     # ── Reply_queue kwarg back-compat ─────────────────────────────
 
     def test_reply_queue_kwarg_ignored_safely(self):
-        """Old callers that pass `reply_queue=some_queue` should still
-        work — the parameter is preserved for back-compat but ignored
-        (dispatcher routes by rid via futures, not via the passed-in
-        queue)."""
+        """Old callers that pass `reply_queue=some_queue` should still work — the parameter is preserved for back-compat
+        but ignored (dispatcher routes by rid via futures, not via the passed-in queue).
+        """
         client, send_q, recv_q = self._make()
         # A random queue the caller might pass — should be untouched.
         bogus_q: queue.Queue = queue.Queue()

@@ -1,13 +1,4 @@
 //! titan-outer-mind-rs — Outer-mind trinity daemon.
-//!
-//! Per SPEC §9.A `titan-outer-mind-rs` row + §18.1 outer cadence
-//! resolution + master plan §10.6 chunk C6-4. Jittered ~5s ±20% tick,
-//! reads sensor_cache_outer_mind (msgpack) + outer_lower topology slice,
-//! applies UNIFIED + LOCAL filter_down to all 15D, applies ground_up
-//! **to willing[10:15] ONLY** per SPEC G10 (Thinking + Feeling NOT
-//! grounded), writes outer_mind_15d.bin (84 bytes total) content-hash
-//! gated, publishes MIND_STATE (P1 coalesce-by-(src,type), src=outer)
-//! every tick.
 
 use titan_outer_mind_rs::tick_loop;
 
@@ -30,9 +21,8 @@ struct Cli {
     authkey_hex: Option<String>,
     #[arg(long, env = "TITAN_KERNEL_SHM_DIR")]
     shm_dir: Option<PathBuf>,
-    /// Data directory for disk-persistent state (§G5.2 item 4 checkpoint
-    /// sidecars + §24 sovereign-backup chain). Defaults to "data" relative
-    /// to cwd. D-SPEC-126.
+    /// Data directory for disk-persistent state ( item 4 checkpoint sidecars + sovereign-backup chain). Defaults to
+    /// "data" relative to cwd.
     #[arg(long, env = "TITAN_KERNEL_DATA_DIR")]
     data_dir: Option<PathBuf>,
     #[arg(long, env = "TITAN_KERNEL_LOG_LEVEL", default_value = "info")]

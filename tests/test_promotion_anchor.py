@@ -1,7 +1,7 @@
-"""promotion_anchor (RFP_synthesis_spine_reads_real_data Phase B) — the canonical
-promotion-anchor payload + its DETERMINISTIC per-TX hash. The hash MUST equal
-what timechain_worker computes from the same payload (so the chain TX, the
-node's `timechain_tx_hash`, and the sidecar key are byte-identical)."""
+"""promotion_anchor — the canonical promotion-anchor payload + its DETERMINISTIC per-TX hash. The hash MUST equal
+what timechain_worker computes from the same payload (so the chain TX, the node's `timechain_tx_hash`, and the
+sidecar key are byte-identical).
+"""
 from titan_hcl.synthesis.promotion_anchor import (
     build_promotion_tx,
     memory_type_for,

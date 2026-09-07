@@ -1,22 +1,4 @@
-"""introspection — the inward consumer of the text oracle (RFP_text_extraction_introspection Phase B).
-
-Introspection is *research pointed inward*: Titan runs the deterministic `text_oracle`
-over his OWN structured self-telemetry → a verifiable self-observation → grounds a
-`SELF:<aspect>` concept (via the §7.P3 curiosity grounding path). This module owns the
-two pieces that are NOT just "reuse the curiosity loop":
-
-  1. `IntrospectionDamper` — the navel-gaze guard (INV-TX-6, Maker MUST): bounded
-     per-window budget + a novelty gate (an unchanged self-fact does not re-ground)
-     + a hard refusal of introspection-about-introspection. Self-awareness is a
-     seasoning, not the meal.
-  2. `run_introspection(...)` — orchestrates damper → corpus → `text_oracle.extract`
-     → a narratable self-observation + the grounding payload (`_research_target` shaped
-     so it rides the existing curiosity grounding 3a/3b/3c).
-
-Lock-safety (cold-review): the corpus is supplied by a `corpus_provider(aspect)->str`
-that the CALLER wires to lock-safe sources (SHM readers / synthesis read endpoints) —
-NEVER a direct `mode=ro` open of the live DuckDB the writer holds (it conflicts).
-"""
+"""introspection — the inward consumer of the text oracle."""
 from __future__ import annotations
 
 import time
@@ -26,14 +8,15 @@ from typing import Any, Callable, Optional
 from titan_hcl.synthesis.text_oracle import extract, ExtractResult, ExtractError
 
 # Aspects whose name signals "introspection about introspecting" — refused so the
-# faculty cannot recurse into watching-itself-watch-itself (INV-TX-6c).
+# faculty cannot recurse into watching-itself-watch-itself.
 _SELF_REFERENTIAL = ("introspect", "introspection", "navel", "self_observation")
 
 
 @dataclass
 class IntrospectionDamper:
-    """INV-TX-6 — keeps introspection bounded + novel. Pure state machine; the caller
-    persists `_window_start`/`_count`/`_last_sha` across calls (or accepts per-process)."""
+    """keeps introspection bounded + novel. Pure state machine; the caller persists
+    `_window_start`/`_count`/`_last_sha` across calls (or accepts per-process).
+    """
     max_per_window: int = 4          # introspections allowed per window
     window_s: float = 3600.0         # the rolling window
     _window_start: float = 0.0
@@ -57,8 +40,9 @@ class IntrospectionDamper:
         return True, "ok"
 
     def is_novel(self, aspect: str, sha: str) -> bool:
-        """A self-fact whose extract sha is unchanged from last time is NOT novel —
-        it must not re-ground (→ ~0 reward), so introspection converges, not loops."""
+        """A self-fact whose extract sha is unchanged from last time is NOT novel — it must not re-ground (→ ~0 reward),
+        so introspection converges, not loops.
+        """
         return self._last_sha.get(str(aspect)) != sha
 
     def commit(self, aspect: str, sha: str, *, now: Optional[float] = None) -> None:
@@ -88,11 +72,7 @@ def run_introspection(
     min_evidence_chars: int = 1,
     now: Optional[float] = None,
 ) -> IntrospectionResult:
-    """Damper → corpus → extract → a self-observation + (if novel) a grounding target.
-
-    `corpus_provider(aspect)` MUST be lock-safe (SHM/endpoint readers). Pure besides
-    that call + the damper state. Never raises on a bad query — returns un-grounded.
-    """
+    """Damper → corpus → extract → a self-observation + (if novel) a grounding target."""
     allowed, why = damper.allow(aspect, now=now)
     if not allowed:
         return IntrospectionResult(aspect=aspect, grounded=False, observation="",
@@ -130,8 +110,9 @@ def run_introspection(
 
 
 def _observe(aspect: str, res: ExtractResult) -> str:
-    """A compact, FACTUAL self-observation string over the verified extract — the
-    substrate the LLM may later narrate over (it never authors the numbers)."""
+    """A compact, FACTUAL self-observation string over the verified extract — the substrate the LLM may later narrate
+    over (it never authors the numbers).
+    """
     if res.kind == "count" and res.counts:
         top = sorted(res.counts.items(), key=lambda x: -x[1])
         body = ", ".join(f"{k}={v}" for k, v in top[:8])

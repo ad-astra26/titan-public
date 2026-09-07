@@ -1,70 +1,6 @@
-"""
-meditation_worker — Python L2 module owning the full meditation lifecycle:
-M3 emergent driver + MeditationWatchdog cadence + orchestrator + phase
-state machine + post-completion side effects + SOCIAL_CATALYST(dream_summary)
-publisher + meditation_state.bin SHM writer.
-
-Phase C v1.8.3 (D-SPEC-57) per `rFP_titan_hcl_l2_separation_strategy.md §4.D`.
-Maker greenlit Q1-Q5 inline 2026-05-15.
-
-What this worker owns:
-  1. `_meditation_tracker` state dict (last_epoch, count, count_since_nft,
-     last_ts, in_meditation, current_phase) — restored from
-     data/meditation_state.json on boot, persisted on SAVE_NOW + shutdown.
-  2. M3 emergent meditation driver — epoch_gap + drain + GABA convergence
-     check on every KERNEL_EPOCH_TICK; emits MEDITATION_REQUEST to self when
-     conditions converge. Reads drain via chi_state.bin SHM + GABA via
-     hormonal_state.bin SHM + is_dreaming via dream_state.bin SHM.
-  3. MeditationWatchdog instance — `logic/meditation_watchdog.py` class
-     unchanged; runs `.check()` at `_med_watchdog_interval` cadence; emits
-     MEDITATION_HEALTH_ALERT + MEDITATION_RECOVERY_TIER_1 + Tier-2 escalation.
-  4. Meditation orchestrator (dedicated thread with own asyncio loop) —
-     receives MEDITATION_REQUEST → awaits memory_worker readiness via
-     Guardian probe → emits work-RPC QUERY(action="run_meditation") to
-     memory worker (300s allowlisted G19 per SPEC §3.4.1) → awaits RESPONSE
-     via InFlightRegistry → publishes MEDITATION_COMPLETE 3-target fan-out
-     (spirit + timechain + backup) + SOCIAL_CATALYST(dream_summary) +
-     EPOCH_TICK + writes data/backup_trigger.json atomic.
-  5. Phase state machine: idle → entering → deep → exiting → idle; publishes
-     MEDITATION_PHASE_CHANGED per transition.
-  6. `meditation_state.bin` SHM slot writer (G21 single writer; sole writer
-     under Phase C) — dual-trigger republish on every KERNEL_EPOCH_TICK +
-     on every transition.
-
-Bus subscriptions (REQUIRED):
-  • MEDITATION_REQUEST        — emergent (self-emit), dashboard force-trigger,
-                                 watchdog Tier-1, EXPRESSION_FIRED KIN_SENSE bridge
-  • MEDITATION_FORCE_END      — Maker dashboard manual abort
-  • EXPRESSION_FIRED          — kin_sense trigger fan-out
-  • KERNEL_EPOCH_TICK         — driver-check cadence + watchdog cadence + SHM republish
-  • MODULE_SHUTDOWN           — clean shutdown signal
-
-Bus publications (non-blocking per §8.0.ter D-SPEC-48):
-  • MEDITATION_REQUEST (self-emit only — emergent / watchdog / kin_sense bridge)
-  • MEDITATION_PHASE_CHANGED    (on every phase transition, dst="all")
-  • MEDITATION_COMPLETE         (on success, dst=spirit + timechain + backup)
-  • MEDITATION_INTERRUPTED      (on abnormal termination, dst="all")
-  • MEDITATION_HEALTH_ALERT     (watchdog detections, dst="core")
-  • MEDITATION_RECOVERY_TIER_1  (watchdog Tier-1 recovery actions, dst="core")
-  • MEDITATION_RECOVERY_TIER_2  (watchdog Tier-2 escalation, dst="core")
-  • SOCIAL_CATALYST(type=dream_summary, dst="social")
-  • EPOCH_TICK                  (post-completion, dst="all" + "timechain")
-  • MODULE_HEARTBEAT            (every 30s)
-  • (MODULE_READY retired — Phase 11 §11.I.2 SHM slot state=booted is the contract)
-
-Persisted state: data/meditation_state.json (tracker dict — counts +
-last_epoch + last_ts persist across restart).
-
-Dependencies (boot order via guardian_HCL — see SPEC §10.A):
-  • REQUIRED: memory          — work-RPC target; readiness probe before first cycle
-  • SOFT:     studio, observatory, social — cosmetic/side-effect targets
-
-See:
-  - SPEC v1.8.3 §9.B `meditation_worker` block
-  - SPEC v1.8.3 §7.1 `meditation_state.bin` SHM slot row
-  - SPEC v1.8.3 §8.7 bus event rows (3 new + 5 producer updates)
-  - SPEC v1.8.3 §21 D-SPEC-57
-  - PLAN_microkernel_phase_c_meditation_worker_extraction.md
+"""meditation_worker — Python L2 module owning the full meditation lifecycle: M3 emergent driver +
+MeditationWatchdog cadence + orchestrator + phase state machine + post-completion side effects +
+SOCIAL_CATALYST(dream_summary) publisher + meditation_state.bin SHM writer.
 """
 from __future__ import annotations
 
@@ -109,11 +45,6 @@ from titan_hcl.errors import Severity as _phase11_sev
 logger = logging.getLogger(__name__)
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel.
-# Flipped True after MeditationStatePublisher + Watchdog self_test pass +
-# SHM readers + first publish complete. Gates SHM-slot heartbeat so
-# titan_hcl's 1Hz poll sees real liveness rather than the boot-time
-# "subscribed-but-not-warm" lie.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -124,14 +55,14 @@ _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 HEARTBEAT_INTERVAL_S = 30.0
 SHM_REPUBLISH_CADENCE_S = 1.0
-RUN_MEDITATION_TIMEOUT_S = 300.0  # G19 allowlisted per phase_c_rpc_exemptions.yaml
+RUN_MEDITATION_TIMEOUT_S = 300.0  # allowlisted per phase_c_rpc_exemptions.yaml
 TRACKER_PERSISTENCE_PATH = os.path.join("data", "meditation_state.json")
 BACKUP_TRIGGER_PATH = os.path.join("data", "backup_trigger.json")
 
 
 def _send(send_queue, msg_type: str, src: str, dst: str,
           payload: dict, rid: Optional[str] = None) -> None:
-    """Non-blocking publish helper (§8.0.ter D-SPEC-48 compliance)."""
+    """Non-blocking publish helper ( compliance)."""
     try:
         send_queue.put_nowait(make_msg(msg_type, src, dst, payload, rid=rid))
     except Exception as e:
@@ -142,15 +73,7 @@ def _send(send_queue, msg_type: str, src: str, dst: str,
 
 def _heartbeat_loop(send_queue, name: str, stop_event: threading.Event,
                     state_writer: Optional[Any] = None) -> None:
-    """Daemon thread — MODULE_HEARTBEAT every 30s.
-
-    Phase 11 §11.I.5 (Chunk 11N): also publishes
-    ModuleStateWriter.heartbeat() on the SHM slot when `state_writer` is
-    provided so guardian_hcl's SHM-staleness detector + observatory
-    `/v6/readiness` see fresh data. SHM heartbeat suppressed while
-    `_WORKER_READY` is False so the slot stays in "starting"/"booted"
-    until the worker is genuinely serving.
-    """
+    """Daemon thread — MODULE_HEARTBEAT every 30s."""
     while not stop_event.is_set():
         _send(send_queue, MODULE_HEARTBEAT, name, "guardian", {})
         if state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
@@ -164,14 +87,8 @@ def _heartbeat_loop(send_queue, name: str, stop_event: threading.Event,
 # ── SHM readers for emergent driver inputs ──────────────────────────────
 
 def _build_shm_readers(titan_id: str):
-    """Build the three sub-µs SHM readers needed by the emergent driver:
-    neuromod_state.bin (GABA, index 5 in NEUROMOD_NAMES per D-SPEC-54),
-    chi_state.bin (drain proxy from body weight), dream_state.bin
-    (is_dreaming gate).
-
-    Returns dict with reader instances or None entries on attach failure.
-    Readers are reattach-tolerant — first failure logs INFO, callers handle
-    None gracefully and retry on next tick.
+    """Build the three sub-µs SHM readers needed by the emergent driver: neuromod_state.bin (GABA, index 5 in
+    NEUROMOD_NAMES), chi_state.bin (drain proxy from body weight), dream_state.bin (is_dreaming gate).
     """
     from titan_hcl.core.state_registry import (
         CHI_STATE,
@@ -223,19 +140,12 @@ def _build_shm_readers(titan_id: str):
 _GABA_INDEX = 5
 _DA_INDEX = 0
 _NE_INDEX = 2
-_FIELD_LEVEL = 0  # axis 1 index for level field per D-SPEC-54
+_FIELD_LEVEL = 0  # axis 1 index for level field
 _FIELD_GAIN = 1   # axis 1 index for gain field (Modulator.get_gain(): 1.0 at setpoint)
 
 
 def _read_all_gains(readers: dict[str, Any]) -> Optional[list[float]]:
-    """Read all 6 modulator `gain` values (field 1) from neuromod_state.bin.
-
-    `gain = 1.0 + (level − setpoint)/setpoint × sensitivity` (neuromodulator.py),
-    so it is the LIVE homeostatic-deviation signal: gain == 1.0 exactly when a
-    modulator sits at its adapted setpoint (balanced). The meditation onset uses
-    `mean|gain − 1|` as the homeostatic-imbalance ("agitation") measure
-    (rFP_meditation_emergent_onset_redesign §2.1). Returns None on read failure.
-    """
+    """Read all 6 modulator `gain` values (field 1) from neuromod_state.bin."""
     reader = readers.get("neuromod")
     if reader is None:
         return None
@@ -249,8 +159,9 @@ def _read_all_gains(readers: dict[str, Any]) -> Optional[list[float]]:
 
 
 def _read_arousal(readers: dict[str, Any]) -> float:
-    """Arousal proxy = mean(NE, DA) level. High arousal resists meditation
-    onset (agitation_drive multiplier). Default 0.5 on read failure."""
+    """Arousal proxy = mean(NE, DA) level. High arousal resists meditation onset (agitation_drive multiplier).
+    Default 0.5 on read failure.
+    """
     reader = readers.get("neuromod")
     if reader is None:
         return 0.5
@@ -281,15 +192,7 @@ def evaluate_meditation_onset(
     min_interval_s: float,
     min_epochs: int,
 ) -> dict:
-    """Pure meditation onset-v2 decision (rFP_meditation_emergent_onset_redesign).
-
-    Sleep-symmetric drive competition on the homeostatic-BALANCE axis. Pure +
-    side-effect-free (no SHM/bus) so it is directly unit-testable; `_emergent_check`
-    wraps it with the live reads + emit.
-
-    Returns: {fire, reason, balance, agitation, balance_sustain, meditate_drive,
-              agitation_drive, debt}.
-    """
+    """Pure meditation onset-v2 decision."""
     agitation = (sum(abs(g - 1.0) for g in gains) / len(gains)) if gains else 1.0
     balance = max(0.0, min(1.0, 1.0 - agitation / max(1e-6, k_agit)))
 
@@ -304,12 +207,7 @@ def evaluate_meditation_onset(
     first_ever = meditation_count == 0 and epoch_gap > min_epochs
     natural_fire = (
         last_epoch > 0
-        and time_since_last > min_interval_s  # TIME floor — meditation is a SPARSE
-                                              # ~4×/day event; emergent onset cannot
-                                              # fire before this regardless of epoch
-                                              # count (epoch rate is unreliable/variable
-                                              # — gating on epochs alone fired ~every
-                                              # 30min). Dreaming is the frequent one.
+        and time_since_last > min_interval_s
         and epoch_gap > min_epochs
         and agitation < balance_band      # genuinely balanced this tick (low deviation)
         and meditate_drive > agitation_drive
@@ -338,8 +236,8 @@ def evaluate_meditation_onset(
 
 
 def _read_gaba(readers: dict[str, Any]) -> float:
-    """Read GABA level from neuromod_state.bin SHM ((6,4) float32 LE).
-    Default 0.5 on failure (neuromod default setpoint per legacy code).
+    """Read GABA level from neuromod_state.bin SHM ((6,4) float32 LE). Default 0.5 on failure (neuromod default
+    setpoint per legacy code).
     """
     reader = readers.get("neuromod")
     if reader is None:
@@ -361,9 +259,8 @@ _CHI_BODY_INDEX = 3
 
 
 def _read_drain(readers: dict[str, Any]) -> float:
-    """Read metabolic drain proxy from chi_state.bin SHM (low body chi =
-    high drain). Returns approximate drain in [0.0, 1.0]. Default 0.5
-    on read failure.
+    """Read metabolic drain proxy from chi_state.bin SHM (low body chi = high drain). Returns approximate drain in
+    [0.0, 1.0]. Default 0.5 on read failure.
     """
     reader = readers.get("chi")
     if reader is None:
@@ -401,8 +298,9 @@ def _read_is_dreaming(readers: dict[str, Any]) -> bool:
 # ── Tracker persistence helpers ─────────────────────────────────────────
 
 def _load_tracker_from_disk() -> dict[str, Any]:
-    """Load tracker dict from data/meditation_state.json. Empty dict on
-    missing/malformed file. Used on boot to restore counts."""
+    """Load tracker dict from data/meditation_state.json. Empty dict on missing/malformed file. Used on boot to
+    restore counts.
+    """
     if not os.path.exists(TRACKER_PERSISTENCE_PATH):
         return {}
     try:
@@ -419,10 +317,7 @@ def _load_tracker_from_disk() -> dict[str, Any]:
 
 
 def _persist_tracker(tracker: dict[str, Any]) -> None:
-    """Atomic-write tracker dict to data/meditation_state.json.
-
-    Called on SAVE_NOW + MODULE_SHUTDOWN + after every successful completion.
-    """
+    """Atomic-write tracker dict to data/meditation_state.json."""
     try:
         os.makedirs(os.path.dirname(TRACKER_PERSISTENCE_PATH), exist_ok=True)
         tmp = TRACKER_PERSISTENCE_PATH + ".tmp"
@@ -436,10 +331,8 @@ def _persist_tracker(tracker: dict[str, Any]) -> None:
 
 
 def _write_backup_trigger_file(payload: dict, meditation_count: int) -> None:
-    """Atomic write of data/backup_trigger.json for legacy file-trigger
-    fallback compat with __init__.py:1187 backup watcher loop.
-
-    Mirrors spirit_worker.py:8073-8087 atomic-write pattern.
+    """Atomic write of data/backup_trigger.json for legacy file-trigger fallback compat with __init__.py:1187 backup
+    watcher loop.
     """
     try:
         os.makedirs(os.path.dirname(BACKUP_TRIGGER_PATH), exist_ok=True)
@@ -463,14 +356,6 @@ def _write_backup_trigger_file(payload: dict, meditation_count: int) -> None:
         raise
 
 
-# ── Daemon-thread file-I/O executor (Chunk 1G, RFP §1.4) ─────────────────
-#
-# Per RFP_phase_c_enhancements.md §1.4 + §1G: move the two file writes off
-# the meditation orchestrator hot path so disk-I/O latency variance can't
-# extend cycle completion. The bus emit of MEDITATION_COMPLETE / *_PHASE_
-# CHANGED stays synchronous; only the legacy-fallback file writes are
-# offloaded. SAVE_NOW + MODULE_SHUTDOWN callsites stay synchronous (caller
-# expects guaranteed persistence-on-completion).
 
 _io_executor: Optional[Any] = None
 _io_executor_lock = threading.Lock()
@@ -489,8 +374,7 @@ def _get_io_executor():
 
 
 def _shutdown_io_executor(wait: bool = True) -> None:
-    """Drain pending file-I/O writes — called from meditation_worker_main
-    finally block before the worker exits."""
+    """Drain pending file-I/O writes — called from meditation_worker_main finally block before the worker exits."""
     global _io_executor
     with _io_executor_lock:
         if _io_executor is not None:
@@ -505,9 +389,9 @@ def _schedule_backup_trigger(
     meditation_count: int,
     titan_id: str,
 ) -> None:
-    """Fire-and-forget _write_backup_trigger_file on daemon thread. On
-    failure emit MEDITATION_HEALTH_ALERT via send_queue (thread-safe).
-    Caller must NOT mutate med_payload after submit (we snapshot)."""
+    """Fire-and-forget _write_backup_trigger_file on daemon thread. On failure emit MEDITATION_HEALTH_ALERT via
+    send_queue (thread-safe). Caller must NOT mutate med_payload after submit (we snapshot).
+    """
     payload_snapshot = dict(med_payload)
 
     def _runner() -> None:
@@ -534,8 +418,7 @@ def _schedule_backup_trigger(
 
 
 def _schedule_persist_tracker(tracker: dict) -> None:
-    """Fire-and-forget _persist_tracker on daemon thread. Snapshot to
-    detach from caller mutation."""
+    """Fire-and-forget _persist_tracker on daemon thread. Snapshot to detach from caller mutation."""
     snapshot = dict(tracker)
     _get_io_executor().submit(_persist_tracker, snapshot)
 
@@ -543,13 +426,7 @@ def _schedule_persist_tracker(tracker: dict) -> None:
 # ── In-flight registry for awaiting memory_worker RESPONSEs ──────────────
 
 class _InFlightRegistry:
-    """Minimal rid-keyed Future registry for work-RPC reply correlation.
-
-    Mirrors `titan_hcl.modules._memory_dispatch.InFlightRegistry`. The
-    main recv loop is the sole `recv_queue` reader; the orchestrator
-    thread blocks on Futures registered here, the main loop resolves them
-    when it sees a matching-rid RESPONSE.
-    """
+    """Minimal rid-keyed Future registry for work-RPC reply correlation."""
 
     def __init__(self) -> None:
         from concurrent.futures import Future
@@ -620,20 +497,7 @@ def _orchestrator_loop(
     name: str,
     stop_event: threading.Event,
 ) -> None:
-    """Daemon thread — drives meditation cycles serially.
-
-    For each MEDITATION_REQUEST:
-      1. Phase idle → entering, publish MEDITATION_PHASE_CHANGED + SHM republish
-      2. Send QUERY(action="run_meditation") to memory worker, register rid
-         in in-flight registry
-      3. Phase entering → deep, publish
-      4. Block on Future for up to RUN_MEDITATION_TIMEOUT_S (heartbeat through send_queue)
-      5. Phase deep → exiting, publish
-      6. On success: emit MEDITATION_COMPLETE × 3 targets + SOCIAL_CATALYST(dream_summary)
-         + EPOCH_TICK + backup_trigger.json write + tracker update
-      7. On timeout/error: emit MEDITATION_INTERRUPTED(reason=...)
-      8. Phase exiting → idle, publish + persist tracker
-    """
+    """Daemon thread — drives meditation cycles serially."""
     from concurrent.futures import TimeoutError as _FutureTimeoutError
 
     while not stop_event.is_set():
@@ -761,36 +625,9 @@ def _orchestrator_loop(
         publisher.record_completion(epoch_id=epoch_id, completion=completion)
         publisher.publish()
 
-        # MEDITATION_COMPLETE — single broadcast (dst="all"). Per the Rust
-        # broker fanout (§8.2), dst="all" delivers to every subscriber whose
-        # `subscribed_topics` includes the type. Verified current consumers:
-        #   - timechain_worker: broadcast_topic ✓ (block-seal cascade)
-        #   - backup_worker:    broadcast_topic ✓ (personality/soul backup)
-        #   - cognitive_worker: broadcast_topic ✓ (coordinator.meditation_observe)
-        #   - life_force_worker / memory_worker / social_worker: broadcast_topics ✓
-        #   - titan_HCL parent: `subscribe("core", types=[MEDITATION_COMPLETE])`
-        #     in `_meditation_chronicle_loop` — the broadcast topic-filter
-        #     contract delivers dst="all" of that type to this virtual sub.
-        #
-        # This closes BUG-MEDITATION-COMPLETE-FANOUT-STARVES-BROADCAST-SUBSCRIBERS:
-        # the legacy directed fan-out ("spirit","timechain","backup") starved the
-        # 4 workers above (they declared the topic but only dst="all" matches the
-        # broadcast contract). The "spirit" leg was already a dead target after
-        # D-SPEC-116 spirit_worker retirement. The retained dst="all" is the
-        # SPEC-correct broadcast pattern the broadcast_topics declarations imply.
         med_payload = dict(completion)
         _send(send_queue, MEDITATION_COMPLETE, name, "all", med_payload)
 
-        # STUDIO_RENDER_REQUEST(type=meditation) — v1.9.4 §4.K wire-up.
-        # Closes the post-§4.D regression where meditation art generation was
-        # silently dropped when _meditation_loop was extracted (last meditation
-        # art was 2026-05-15 15:26 UTC pre-§4.D shipment). Fire-and-forget:
-        # studio_worker emits STUDIO_RENDER_COMPLETED back to broadcast; the
-        # render history hook lives in observatory_writer (future). meditation
-        # art generation is a cosmetic side-effect — not blocking the cycle.
-        # Gated on promoted>0 OR success (matches legacy Fix #B2 from
-        # rFP_meditation_worker_latency: art belongs alongside persisted
-        # promotions even if the bus.request return arrived late).
         if promoted > 0 or success:
             persistent_count = int(result.get("persistent_count", 0) or 0)
             _send(send_queue, STUDIO_RENDER_REQUEST, name, "studio", {
@@ -804,7 +641,7 @@ def _orchestrator_loop(
                 "ts": time.time(),
             })
 
-        # SOCIAL_CATALYST(dream_summary) — D8-3 catalyst-producer site #5 close
+        # SOCIAL_CATALYST(dream_summary) — -3 catalyst-producer site #5 close
         # (moved from spirit_worker.py:8110-8120).
         _send(send_queue, SOCIAL_CATALYST, name, "social", {
             "type": "dream_summary",
@@ -820,23 +657,11 @@ def _orchestrator_loop(
         _send(send_queue, EPOCH_TICK, name, "all", epoch_payload)
         _send(send_queue, EPOCH_TICK, name, "timechain", epoch_payload)
 
-        # backup_trigger.json (legacy file-trigger compat — __init__.py:1187
-        # watcher loop fallback when bus path fails). Chunk 1G (RFP §1.4):
-        # off-hot-path daemon thread; failure emits MEDITATION_HEALTH_ALERT
-        # via send_queue from the daemon thread.
         _schedule_backup_trigger(
             send_queue, name, med_payload,
             publisher.get_count(),
             getattr(publisher, "_titan_id", "?"))
 
-        # Persist tracker to disk SYNCHRONOUSLY on completion. AUDIT §C fix
-        # (rFP §P2): this was fire-and-forget (_schedule_persist_tracker), so a
-        # SIGKILL in the async window lost the just-completed meditation despite
-        # the SHM publish → on respawn _load_tracker_from_disk returned the old
-        # count, silently dropping the completion. Completions are infrequent
-        # (meditations run for minutes), so the atomic ~ms write here does not
-        # meaningfully block — and it guarantees crash-safe durability. Periodic
-        # off-hot-path persistence elsewhere stays async.
         _persist_tracker(publisher.get_tracker())
 
         # Phase: exiting → idle
@@ -862,26 +687,8 @@ def _orchestrator_loop(
 @with_error_envelope(module_name="meditation", subsystem="entry", severity=_phase11_sev.FATAL)
 def meditation_worker_main(recv_queue, send_queue, name: str,
                            config: dict) -> None:
-    """L2 module entry — Guardian supervised.
-
-    Boot sequence:
-      1. Resolve titan_id, load [meditation] config from titan_params.toml
-      2. Restore tracker from data/meditation_state.json
-      3. Build MeditationStatePublisher + MeditationWatchdog + self_test
-      4. Build SHM readers for emergent driver inputs
-      5. Start heartbeat thread + orchestrator thread
-      6. First SHM publish (cold defaults restored from disk)
-      7. Phase 11 §11.I.2 — transition SHM slot starting→booted (no MODULE_READY emit, after self_test pass)
-      8. Main loop: drain recv_queue, dispatch:
-           - QUERY (rid match) → in_flight.resolve (orchestrator awaits)
-           - RESPONSE (rid match) → in_flight.resolve
-           - MEDITATION_REQUEST → enqueue orchestrator (drop if busy)
-           - MEDITATION_FORCE_END → reset in_meditation + emit INTERRUPTED
-           - EXPRESSION_FIRED (composite=KIN_SENSE) → bridge to MEDITATION_REQUEST self-emit
-           - KERNEL_EPOCH_TICK → emergent driver check + watchdog check + 1Hz SHM republish
-           - SAVE_NOW / MODULE_SHUTDOWN → persist tracker + (shutdown only) exit
-    """
-    # Phase 11 §11.I.5 (Chunk 11N) — readiness flag reset per entry.
+    """L2 module entry — Guardian supervised."""
+    # readiness flag reset per entry.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -890,15 +697,9 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
     titan_id = resolve_titan_id(config.get("titan_id") if config else None)
 
     logger.info(
-        "[MeditationWorker] booting — titan_id=%s name=%s "
-        "(SPEC v1.8.3 §9.B / D-SPEC-57 / rFP §4.D)",
+        "[MeditationWorker] booting — titan_id=%s name=%s",
         titan_id, name)
 
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21 per worker) ──
-    # Constructed BEFORE slow Watchdog self_test + SHM readers init so the
-    # slot publishes state="starting" immediately. Heartbeat thread (started
-    # below) calls state_writer.heartbeat() so guardian_hcl staleness
-    # detector survives the boot window.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -917,7 +718,7 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
             "(continuing on legacy path): %s", _sw_err)
 
     # ── Load [meditation] config from the SHM slot ────────────
-    # RFP_config_as_shm_state §7.C/C.3b: config-as-state (INV-CFG-7).
+    # C.3b: config-as-state.
     med_cfg: dict[str, Any] = {}
     try:
         from titan_hcl.params import get_params
@@ -930,9 +731,6 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
     # Emergent driver thresholds (mirrors spirit_worker.py:2227-2231).
     _med_emergent = bool(med_cfg.get("emergent_enabled", True))
     _med_min_epochs = int(med_cfg.get("min_interval_epochs", 1500))
-    # Onset v2 (rFP_meditation_emergent_onset_redesign / D-SPEC-107) — sleep-
-    # symmetric emergent drive competition on the homeostatic-BALANCE axis.
-    # Replaces the legacy unreachable `gaba > setpoint+offset` hard AND-gate.
     _med_balance_band = float(med_cfg.get("balance_band", 0.25))          # mean|gain−1| below this ⇒ "balanced"
     _med_balance_half_life = float(med_cfg.get("balance_half_life_epochs", 50.0))  # sustained-calm EMA half-life
     _med_debt_onset = int(med_cfg.get("debt_onset_epochs", 1500))         # epochs before meditation-debt starts ramping
@@ -977,11 +775,6 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
             publisher.get_count(), publisher.get_count_since_nft(),
             publisher.snapshot()["tracker"]["last_epoch"],
             publisher.snapshot()["tracker"]["last_ts"])
-        # D2 fix 1 — one-time backfill of successful_count for pre-fix states
-        # that never tracked it. Align to the backup worker's meditation_count
-        # (which counts the SAME thing — successful meditations), so F4 starts at
-        # lag≈0 instead of the spurious all-cycles-minus-successful offset (the
-        # 6163-vs-752 false 5411-lag). Once persisted, future boots skip this.
         if ("successful_count" not in restored_tracker
                 and publisher.get_count() > 0):
             seed = 0
@@ -1041,7 +834,7 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
     in_flight = _InFlightRegistry()
     orch_state = _OrchestratorState()
 
-    # Phase 11 §11.I.5 — pass state_writer so heartbeat thread mirrors
+    # pass state_writer so heartbeat thread mirrors
     # MODULE_HEARTBEAT to the SHM slot once _WORKER_READY flips True.
     hb_thread = threading.Thread(
         target=_heartbeat_loop,
@@ -1058,19 +851,13 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
     # ── First SHM publish (cold defaults + restored counts) ─────────
     publisher.publish()
 
-    # Phase 11 §11.I.2 — slot transition: starting → booted (D-SPEC-141 / v1.65.0).
-    # MODULE_READY bus emit DELETED per locked D2 (no shim, no dual-publish).
-    # SHM slot is the contract; titan_hcl's 1Hz poll detects "booted" and
-    # dispatches MODULE_PROBE_REQUEST → handler below transitions slot to "running".
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[MeditationWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl) — "
-                "meditation_state.bin SHM initialized "
-                "(count=%d, in_meditation=False, phase=idle)",
+                "[MeditationWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl) — "
+                "meditation_state.bin SHM initialized (count=%d, in_meditation=False, phase=idle)",
                 publisher.get_count())
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
@@ -1084,22 +871,8 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
     kernel_tick_count = 0
     last_shm_republish_ts = time.time()
 
-    # Onset-v2 emergent state (rFP_meditation §2.2-2.5):
-    #   balance_ema — sustained-calm EMA over epochs (None until first sample).
-    # (π-CLUSTER_END acceleration is a future enhancement — the meditation
-    #  worker has no cluster signal source today; epoch-EMA is the window.)
     _onset_state = {"balance_ema": None}
 
-    # Helper: emergent meditation onset (called on every KERNEL_EPOCH_TICK).
-    # Sleep-symmetric drive competition on the homeostatic-balance axis:
-    #   agitation       = mean_i |gain_i − 1|            (live homeostatic deviation)
-    #   balance         = 1 − agitation/k                (1 ⇒ all modulators at setpoint)
-    #   balance_sustain = EMA(balance)                   (rewards a held calm window)
-    #   debt            = max(0,(epoch_gap−onset)/ramp)  (mirror sleep debt — anti-starvation)
-    #   meditate_drive  = balance_sustain × (1+debt)     [π-accel boosts]
-    #   agitation_drive = agitation × (0.5+arousal×0.5)  (dysregulation/arousal resists)
-    #   ONSET when meditate_drive > agitation_drive  (no hard threshold)
-    #   HARD floor: time_since_last > max_interval_s ⇒ force (guaranteed ~4×/day).
     def _emergent_check(current_epoch_id: int) -> None:
         nonlocal request_count
         if not _med_emergent:
@@ -1228,15 +1001,6 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
                 continue
             failure_mode = alert_dict.get("failure_mode")
             if failure_mode == "F1_F2_OVERDUE":
-                # F1/F2 cadence force-trigger RETIRED (rFP_meditation_emergent_
-                # onset_redesign / D-SPEC-107). Cadence is now owned by the onset-v2
-                # hard floor (`max_interval_seconds` in _emergent_check), so the
-                # watchdog no longer competes as a second force path. It still
-                # DETECTS + alerts the overdue condition (Tier-3 maker alert above)
-                # so a genuinely-stuck onset is still surfaced — it just doesn't
-                # force here. The drain/GABA `classify_overdue` heuristic
-                # (drain_flat AND gaba_flat) was the gate that never fired for the
-                # live drain/GABA regime and is no longer used.
                 logger.info(
                     "[MeditationWatchdog] F1/F2 overdue detected — detection-only "
                     "(cadence owned by onset-v2 max_interval floor; no watchdog "
@@ -1312,7 +1076,7 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
             if not isinstance(payload, dict):
                 payload = {}
 
-            # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────
+            # ── — MODULE_PROBE_REQUEST handler ─────────
             if msg_type == MODULE_PROBE_REQUEST and _state_writer is not None:
                 try:
                     from titan_hcl.core.probe_dispatcher import (
@@ -1338,20 +1102,6 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
                     "(source=%s reason=%s count=%d)",
                     payload.get("source", "unknown"),
                     payload.get("reason", ""), request_count)
-                # SPEC §11.G.2.5 (D-SPEC-90, v1.29.0) — Guardian's pre-start
-                # dependency activation guarantees memory is RUNNING before
-                # this worker enters its main loop. The legacy
-                # `_wait_memory_ready` bus-event wait (pre-§11.G.2.5) was
-                # redundant + broken under the cross-process Phase C model:
-                # memory's MODULE_READY is targeted dst="guardian" (or
-                # broadcast dst="all" — Phase 1.1) but boot_buffer only
-                # caches targeted frames per SPEC §8.0.bis, and broadcasts
-                # before a late-subscriber attach (memory boots ~52s on T3
-                # devnet) are lost. Trust Guardian. If memory is genuinely
-                # down, the orchestrator's `run_meditation_async` work-RPC
-                # times out at RUN_MEDITATION_TIMEOUT_S=300s and the cycle
-                # emits MEDITATION_INTERRUPTED naturally — §11.G.2 respawn
-                # check + watchdog handle persistent failure.
                 if not orch_state.enqueue(payload):
                     logger.info(
                         "[MeditationWorker] orchestrator busy — dropping "
@@ -1379,17 +1129,6 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
                 expression_fired_count += 1
                 # kin_sense trigger bridge — translate to MEDITATION_REQUEST self-emit.
                 if str(payload.get("composite", "")).upper() == "KIN_SENSE":
-                    # CADENCE GATE (BUG-MEDITATION-KIN-SENSE-BRIDGE-STORM, 2026-06-21).
-                    # This bridge (47a2fc00, 2026-05-21) was DORMANT for a month
-                    # because KIN_SENSE never fired (developmental_age stuck 0). When
-                    # e0a93c03f fed the REAL developmental_age (12330), KIN_SENSE began
-                    # firing ~5×/min — and the un-gated bridge stormed a FULL meditation
-                    # (+studio render +backup ship) on EVERY fire (~1700×/day vs the
-                    # ~4×/day onset-v2 design). KIN_SENSE may INVITE meditation, but it
-                    # must respect the same sparse cadence floor as the emergent onset
-                    # driver: skip if already meditating, or within the min_interval
-                    # TIME floor (mirrors _emergent_check :1087/:1097-1101). last_ts=0
-                    # (never meditated) → since=inf → allowed (seeds the first).
                     _snap = publisher.snapshot()["tracker"]
                     _last_ts = float(_snap.get("last_ts", 0.0) or 0.0)
                     _since = (time.time() - _last_ts) if _last_ts > 0 else float("inf")
@@ -1414,7 +1153,6 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
             elif msg_type == KERNEL_EPOCH_TICK:
                 kernel_tick_count += 1
                 current_epoch = int(payload.get("epoch_id", 0) or 0)
-                # SHM republish (dual-trigger Q1 greenlight).
                 now = time.time()
                 if (now - last_shm_republish_ts) >= SHM_REPUBLISH_CADENCE_S:
                     publisher.publish()
@@ -1447,7 +1185,7 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
     finally:
         stop_event.set()
         orch_state.request_event.set()  # unblock orchestrator
-        # Chunk 1G — drain off-hot-path I/O before exit so any in-flight
+        # drain off-hot-path I/O before exit so any in-flight
         # tracker / backup_trigger writes finish before the process dies.
         _shutdown_io_executor(wait=True)
         logger.info("[MeditationWorker] shutdown complete")

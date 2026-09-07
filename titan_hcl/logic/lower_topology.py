@@ -1,21 +1,4 @@
-"""
-titan_hcl/logic/lower_topology.py — Lower Space Topology (10DT).
-
-Computes grounding topology for each trinity — the material pole that
-counterbalances the spiritual pull from FILTER_DOWN.
-
-Two variants:
-  - "inner": ethereal matter — the mathematical form of grounding
-  - "outer": dense matter — physical/digital reality grounding
-
-Each lower topology is 10DT:
-  - Dims 0-4: body grounding (full 5DT body mapping)
-  - Dims 5-9: mind willing grounding (volitional 5DT of mind[10:15])
-
-The grounding signal pushes UPWARD into Body and Mind, giving Mind
-the missing anchor it needs to find coherence between spiritual
-uplift (FILTER_DOWN) and material grounding (GROUND_UP).
-"""
+"""titan_hcl/logic/lower_topology.py — Lower Space Topology (10DT)."""
 import logging
 import math
 from typing import Optional
@@ -38,11 +21,8 @@ class LowerTopology:
         grounding_strength: float = 0.1,
         reference_state: Optional[list] = None,
     ):
-        """
-        Args:
-            variant: "inner" (ethereal) or "outer" (dense physical)
-            grounding_strength: magnitude of grounding gradient (0.0-1.0)
-            reference_state: 10D equilibrium point (default: 0.5 vector)
+        """Args: variant: "inner" (ethereal) or "outer" (dense physical) grounding_strength: magnitude of grounding
+        gradient (0.0-1.0) reference_state: 10D equilibrium point (default: 0.5 vector)
         """
         self.variant = variant
         self.grounding_strength = grounding_strength
@@ -67,17 +47,7 @@ class LowerTopology:
         mind_willing_5d: list[float],
         whole_10d: Optional[list[float]] = None,
     ) -> dict:
-        """
-        Compute lower topology from body state + mind willing state.
-
-        Args:
-            body_5d: body tensor [0:5] from this trinity
-            mind_willing_5d: mind willing tensor [10:15] from this trinity
-            whole_10d: WHOLE space topology (for polarity alignment)
-
-        Returns:
-            dict with topology_10d, observables, grounding_signal
-        """
+        """Compute lower topology from body state + mind willing state."""
         # Combine into 10DT state
         state = list(body_5d[:5]) + list(mind_willing_5d[:5])
         # Pad if short
@@ -169,16 +139,7 @@ class LowerTopology:
     def _compute_ground_center(
         self, whole_10d: Optional[list[float]] = None
     ) -> list[float]:
-        """
-        Compute the material equilibrium point — where grounding pulls toward.
-
-        The ground center is influenced by the WHOLE topology:
-        - If WHOLE has high curvature → ground center shifts toward stability
-        - If WHOLE is balanced → ground center is the reference state (0.5)
-
-        For inner variant: slightly ethereal (closer to 0.5 center)
-        For outer variant: slightly denser (biased toward actual body state)
-        """
+        """Compute the material equilibrium point — where grounding pulls toward."""
         center = list(self._reference)
 
         if whole_10d and len(whole_10d) >= 6:
@@ -212,12 +173,7 @@ class LowerTopology:
         return list(self._grounding_signal)
 
     def get_state(self) -> dict:
-        """Serialize mutable state for hot-reload.
-
-        Preserves rolling histories, cached observables, grounding signal,
-        and counters. The topology recomputes each tick, but histories
-        and damped state must survive reload.
-        """
+        """Serialize mutable state for hot-reload."""
         return {
             "variant": self.variant,
             "history": [list(h) for h in self._history],

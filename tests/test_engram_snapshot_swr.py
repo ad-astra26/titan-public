@@ -1,19 +1,4 @@
-"""Falsifier: the engrams endpoint must not parse a 28 MB snapshot in-request.
-
-On T1 (2026-08-21) `data/spine_snapshot.json` is 27.9 MB / 18,872 rows and
-`json.load` costs **2.08 s** against this endpoint's **3.0 s** budget. The raw
-payload was already mtime-cached, so steady-state was fine — but synthesis
-re-exports every ~1-2 min and the FIRST request after each export paid the full
-parse in the request path, tipping over the budget. Result:
-
-    GET /v6/synthesis/engrams -> {"error":"request_timeout","timeout_s":3.0}
-    arch_map synthesis        -> engrams WARN "no exported_at (cold?)"
-
-Stale-while-revalidate: on a new mtime, serve the PREVIOUS view immediately and
-refresh in a background single-flight thread. Bounded staleness (at most one
-export behind, far inside SNAPSHOT_STALENESS_SECONDS=600) in exchange for never
-blocking a request on a 2 s parse.
-"""
+"""Falsifier: the engrams endpoint must not parse a 28 MB snapshot in-request."""
 import json
 import os
 import time

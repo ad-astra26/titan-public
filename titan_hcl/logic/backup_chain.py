@@ -1,30 +1,4 @@
-"""Backup anchor chain utilities — rFP_backup_worker Phase 8 (§5.9).
-
-Read + verify the append-only chain file written by RebirthBackup.anchor_backup_hash.
-Chain format:
-
-    data/backup_anchor_chain_{titan_id}.json
-    {
-      "version": 1,
-      "titan_id": "T1",
-      "anchors": [
-        {
-          "backup_id": int,            # monotonic index (0-based)
-          "archive_hash": str,         # sha256 hex of the (encrypted, if enabled) tarball
-          "prev_anchor_hash": str,     # "" for genesis, else prior entry's archive_hash
-          "tx": str,                   # Solana memo TX signature
-          "ts": int,                   # unix timestamp
-          "backup_type": str,          # "personality"|"soul"|"timechain"
-          "size_mb": float
-        },
-        ...
-      ]
-    }
-
-Verification walks the chain and confirms each `prev_anchor_hash` matches the
-immediately-preceding `archive_hash`. Any break reports the exact index so
-Maker knows where tamper or loss began.
-"""
+"""Backup anchor chain utilities —."""
 
 import json
 import os
@@ -47,11 +21,7 @@ def read_chain(titan_id: str, base_dir: str = "data") -> list:
 
 
 def verify_chain(anchors: list) -> dict:
-    """Walk the chain. Return {ok, length, break_index, break_reason}.
-
-    ok = True iff every entry's prev_anchor_hash matches the previous entry's
-    archive_hash (and the first entry has prev="").
-    """
+    """Walk the chain. Return {ok, length, break_index, break_reason}."""
     if not anchors:
         return {"ok": True, "length": 0, "break_index": None, "break_reason": None}
 

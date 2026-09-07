@@ -1,21 +1,4 @@
-"""
-Backup encryption primitives — rFP_backup_worker Phase 7.
-
-Design (Q2 locked 2026-04-20):
-  - Master key derived on demand from Titan identity keypair (first 32 bytes = Ed25519 seed)
-    via HKDF-SHA256. No new key-at-rest file; Maker recovery via 2-of-3 Shamir reconstructs
-    the same keypair → derives the same master → decrypts any backup.
-  - Per-backup key via HKDF-SHA256(master, info=f"backup/{backup_id}/{backup_type}").
-    Compromise of one per-backup key does NOT leak others.
-  - AES-256-GCM (96-bit IV, 128-bit auth tag) for confidentiality + integrity.
-
-Threat model: protects the Arweave-public-permanent disclosure surface. VPS compromise
-is explicitly out of scope (attacker with VPS already has the keypair + plaintext live
-state), per rFP §5.8.
-
-Domain-separation constants are version-pinned via the salt so future key-derivation
-changes cannot collide with existing backups.
-"""
+"""Backup encryption primitives —."""
 
 import json
 import logging
@@ -43,11 +26,7 @@ KEY_ID_FORMAT = "hkdf:master:backup_{backup_id}:{backup_type}"
 
 
 def derive_master_key(keypair_bytes: bytes, titan_pubkey: str) -> bytes:
-    """HKDF-SHA256 from the Ed25519 seed (first 32B of the 64B keypair) bound to titan_pubkey.
-
-    Any Titan instance that reconstructs the same 64-byte keypair (via live load or
-    2-of-3 Shamir recovery) derives the same 32-byte master key.
-    """
+    """HKDF-SHA256 from the Ed25519 seed (first 32B of the 64B keypair) bound to titan_pubkey."""
     if not isinstance(keypair_bytes, (bytes, bytearray)) or len(keypair_bytes) < SEED_LEN:
         raise ValueError(
             f"keypair_bytes must be ≥{SEED_LEN} bytes (got {len(keypair_bytes)})"
@@ -90,11 +69,7 @@ def key_id(backup_id, backup_type: str) -> str:
 
 
 def encrypt_tarball(plaintext: bytes, backup_key: bytes) -> Tuple[bytes, bytes, bytes]:
-    """AES-256-GCM encrypt. Returns (ciphertext_with_tag, iv, tag).
-
-    The `cryptography` AESGCM API returns ciphertext||tag concatenated; we also expose
-    the tag separately so the manifest can record it for restoration.
-    """
+    """AES-256-GCM encrypt. Returns (ciphertext_with_tag, iv, tag)."""
     if not isinstance(backup_key, (bytes, bytearray)) or len(backup_key) != KEY_LEN:
         raise ValueError(f"backup_key must be {KEY_LEN} bytes")
     iv = os.urandom(IV_LEN)
@@ -112,15 +87,6 @@ def decrypt_tarball(ciphertext_with_tag: bytes, iv: bytes, backup_key: bytes) ->
     return AESGCM(bytes(backup_key)).decrypt(bytes(iv), bytes(ciphertext_with_tag), None)
 
 
-# ── Mode-B sovereign component-tarball helpers (v=3 chain, RFP G2) ────────────
-# A Mode-B event tarball is encrypted on Arweave; the per-component AES key is
-# re-derivable from the reconstructed soul keypair, so a wallet-only restore needs
-# ONLY the random IV on-chain (the memo's `iv=` field). The backup_id is NOT a new
-# on-chain field: it is `sha256(plaintext_tarball)[:16]`, which is exactly the
-# first 16 hex of the memo's `arc` (arc = sha256(plaintext)[:32]). So both the
-# producer and the restore derive the same per-backup key from public, already-
-# present data + the (secret) reconstructed master key. backup_type = the component
-# name ("personality"/"timechain"/"soul").
 
 def component_backup_id(plaintext_tarball: bytes) -> str:
     """The per-component backup_id = sha256(plaintext)[:16] (== the memo arc[:16])."""
@@ -130,13 +96,7 @@ def component_backup_id(plaintext_tarball: bytes) -> str:
 
 def encrypt_component_tarball(plaintext_tarball: bytes, master_key: bytes,
                               component: str) -> Tuple[bytes, str]:
-    """Mode-B producer: encrypt one component tarball for the v=3 chain.
-
-    Returns (ciphertext_with_tag, iv_b64). The key derives from
-    (master_key, backup_id=sha256(plaintext)[:16], backup_type=component) — the
-    SAME inputs a restore reconstructs. Only the random IV is non-derivable, so
-    only it travels on-chain.
-    """
+    """Mode-B producer: encrypt one component tarball for the v=3 chain."""
     import base64
     backup_id = component_backup_id(plaintext_tarball)
     bkey = derive_backup_key(master_key, backup_id, component)
@@ -146,12 +106,7 @@ def encrypt_component_tarball(plaintext_tarball: bytes, master_key: bytes,
 
 def decrypt_component_tarball(ciphertext_with_tag: bytes, iv_b64: str,
                               master_key: bytes, component: str, arc: str) -> bytes:
-    """Mode-B restore inverse: decrypt a fetched ciphertext tarball.
-
-    `arc` is the memo's archive-hash fragment; backup_id = arc[:16] (==
-    sha256(plaintext)[:16]). Raises InvalidTag on tamper / wrong key. The caller
-    still verifies sha256(plaintext)[:32] == arc afterwards (defence in depth).
-    """
+    """Mode-B restore inverse: decrypt a fetched ciphertext tarball."""
     import base64
     if not arc or len(arc) < 16:
         raise ValueError("arc fragment too short to derive backup_id")
@@ -166,12 +121,8 @@ def decrypt_from_manifest(ciphertext_with_tag: bytes,
                             keypair_bytes: bytes,
                             titan_pubkey: str,
                             backup_type: str) -> bytes:
-    """Restore-side one-shot: given raw bytes + manifest stanza + keypair,
-    return plaintext. Handles legacy (algorithm="none") as passthrough.
-
-    Caller is responsible for verifying plaintext SHA256 against the manifest's
-    `plaintext_sha256` after this returns — that confirms correct-key decryption
-    (the AES-GCM auth tag already caught wrong-key attempts).
+    """Restore-side one-shot: given raw bytes + manifest stanza + keypair, return plaintext. Handles legacy
+    (algorithm="none") as passthrough.
     """
     algo = (encryption_manifest or {}).get("algorithm", "none")
     if algo == "none" or not encryption_manifest:
@@ -207,12 +158,7 @@ def load_keypair_bytes(keypair_path: str) -> Tuple[bytes, str]:
 
 
 def build_encryption_context_from_config(full_config: dict) -> Optional[dict]:
-    """Shared helper: resolve [backup].encryption_enabled → {master_key, tier} or None.
-
-    Called by every cascade-caller (RebirthBackup, TimeChainBackup). Fails open
-    on missing/malformed keypair — logs a warning and returns None so the backup
-    still proceeds unencrypted, rather than silently dropping a backup.
-    """
+    """Shared helper: resolve [backup].encryption_enabled → {master_key, tier} or None."""
     backup_cfg = get_params("backup") or {}
     if not backup_cfg.get("encryption_enabled", False):
         return None

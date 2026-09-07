@@ -1,62 +1,4 @@
-"""
-Hormonal Worker — L2 Subprocess (C-S5 §10 D22 + SPEC §7.1 v0.1.4).
-
-Owns one HormonalSystem instance + the hormonal_state.bin shm slot.
-
-Sibling module of:
-  - ns_worker.py (titanvm_registers.bin — 11 NS programs × 4 fields)
-  - neuromod_worker.py (neuromod_state.bin — 6 neuromods × float32)
-
-All three share the NS_PROGRAMS canonical roster (REFLEX, FOCUS, INTUITION,
-IMPULSE, METABOLISM + CREATIVITY, CURIOSITY, EMPATHY, REFLECTION,
-INSPIRATION, VIGILANCE) for byte-symmetric layout.
-
-# Slot
-
-`hormonal_state.bin` — 24 (universal SeqLock header) + 176 (11 × 4 × float32
-LE) = 200 bytes total. Same byte count as `titanvm_registers.bin`.
-
-Per-hormone fields (axis 1 of the (11, 4) shape):
-  [0] level         — current accumulated hormone level
-  [1] threshold     — current fire threshold (DNA-anchored, adapts via reward)
-  [2] refractory    — current refractory level (post-fire suppression)
-  [3] peak_level    — peak level observed since boot
-
-# Bus protocol
-
-  CONSUMES:
-    - KERNEL_EPOCH_TICK / EPOCH_TICK — drives slot write cadence (per epoch)
-    - HORMONE_STIMULUS — cross-worker stimulus accumulation (per
-      rFP_phase_c_impulse_engine_d8_3_migration §2.D; IMPULSE program
-      shipped 2026-05-12; other NS programs follow in their own rFPs)
-    - MODULE_SHUTDOWN — clean exit
-    - SWAP_HANDOFF / ADOPTION_REQUEST — B.2.1 supervision-transfer (via
-      worker_swap_handler)
-  EMITS:
-    - MODULE_READY — once on boot
-    - MODULE_HEARTBEAT — periodic (every HEARTBEAT_INTERVAL_S seconds)
-    - HORMONAL_READY — once on boot (peers know hormonal slot is live)
-
-Under flag-on (microkernel.shm_hormonal_enabled = true), this worker is
-the authoritative writer of hormonal_state.bin AND the sole consumer of
-HORMONE_STIMULUS bus events (replaces the legacy in-process
-neural_nervous_system._hormonal.get_hormone(name).accumulate(...) call
-that lived in spirit_worker). The IMPULSE NS program ships this cross-
-worker bridge per rFP_phase_c_impulse_engine_d8_3_migration §2.D
-(2026-05-12); REFLEX/FOCUS/METABOLISM + 6 outer programs follow in
-their own per-program rFPs.
-
-# Flag-gated startup
-
-When `microkernel.shm_hormonal_enabled = false` (default), this worker is
-NOT autostarted by Guardian — the existing spirit_worker hormonal logic
-remains authoritative (byte-identical to today). When the flag flips,
-this worker's slot writes become the canonical hormonal state surface.
-
-See: titan-docs/PLAN_microkernel_phase_c_s5_inner_trinity.md §0.5 +
-     titan-docs/PLAN_microkernel_phase_c_l0_l1_rust.md §10.5 chunk C5-7 +
-     titan-docs/specs/SPEC_titan_architecture.md §7.1 (v0.1.4 row).
-"""
+"""Hormonal Worker — L2 Subprocess."""
 from __future__ import annotations
 
 import logging
@@ -75,10 +17,6 @@ from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger("hormonal")
 
-# Canonical hormone roster — 1:1 with NS_PROGRAMS per
-# emot_bundle_protocol.py:164-168. Frozen here for slot-layout determinism;
-# any addition of an NS program requires a SPEC PATCH bump (HORMONE_COUNT
-# change → HORMONAL_STATE_SCHEMA_VERSION bump per SPEC §3.1 D05).
 HORMONE_NAMES: tuple[str, ...] = tuple(NS_PROGRAMS)
 
 HORMONE_COUNT = 11
@@ -96,19 +34,13 @@ HEARTBEAT_INTERVAL_S = 30.0
 SLOT_WRITE_MIN_INTERVAL_S = 1.0  # rate-limit slot writes to ≥ 1s apart
 POLL_INTERVAL_S = 0.2
 
-# Module name (matches Guardian registry per SPEC §9.B line 982).
+# Module name (matches Guardian registry per line 982).
 MODULE_NAME = "hormonal_module"
 
 
 def encode_hormonal_state(hormonal_system) -> np.ndarray:
-    """Encode a HormonalSystem instance to a (11, 4) float32 numpy array
-    suitable for direct write to `hormonal_state.bin` via StateRegistryWriter.
-
-    Row order = HORMONE_NAMES (= NS_PROGRAMS canonical). Missing hormones
-    in the system are encoded as zero rows (defensive — should not happen
-    in production where the registry is fully populated at boot).
-
-    Field order per row: [level, threshold, refractory, peak_level].
+    """Encode a HormonalSystem instance to a (11, 4) float32 numpy array suitable for direct write to
+    `hormonal_state.bin` via StateRegistryWriter.
     """
     arr = np.zeros((HORMONE_COUNT, HORMONE_FIELD_COUNT), dtype=np.float32)
     for i, name in enumerate(HORMONE_NAMES):
@@ -123,11 +55,8 @@ def encode_hormonal_state(hormonal_system) -> np.ndarray:
 
 
 def decode_hormonal_state(arr: np.ndarray) -> dict[str, dict[str, float]]:
-    """Reverse of `encode_hormonal_state` — used by tests + observability
-    consumers that read the slot directly without instantiating a full
-    HormonalSystem.
-
-    Returns: `{hormone_name: {level, threshold, refractory, peak_level}}`.
+    """Reverse of `encode_hormonal_state` — used by tests + observability consumers that read the slot directly
+    without instantiating a full HormonalSystem.
     """
     if arr.shape != (HORMONE_COUNT, HORMONE_FIELD_COUNT):
         raise ValueError(
@@ -146,11 +75,7 @@ def decode_hormonal_state(arr: np.ndarray) -> dict[str, dict[str, float]]:
 
 
 def _build_hormonal_system(full_config: dict):
-    """Construct a HormonalSystem with the canonical 11-hormone roster.
-
-    Uses default cross-talk + circadian + hormone params (per
-    `hormonal_pressure.py` defaults) unless overridden in `full_config`.
-    """
+    """Construct a HormonalSystem with the canonical 11-hormone roster."""
     from titan_hcl.logic.hormonal_pressure import HormonalSystem
     hs_cfg = (full_config.get("hormonal_pressure", {}) or {})
     return HormonalSystem(
@@ -162,10 +87,7 @@ def _build_hormonal_system(full_config: dict):
 
 
 def _maybe_get_writer(spec, titan_id: str):
-    """Lazily construct a StateRegistryWriter for hormonal_state.bin.
-
-    Returns None on flag-off / setup failure; the caller falls back to no-op.
-    """
+    """Lazily construct a StateRegistryWriter for hormonal_state.bin."""
     try:
         from titan_hcl.core.state_registry import (
             StateRegistryWriter,
@@ -180,7 +102,7 @@ def _maybe_get_writer(spec, titan_id: str):
         return None
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel.
+# module-level readiness sentinel.
 # Flipped True after HormonalSystem init + state load + SHM writer ready.
 # Gates SHM-slot heartbeat so titan_hcl's 1Hz poll sees real liveness.
 from titan_hcl.modules._heartbeat_grace import (
@@ -199,16 +121,8 @@ def hormonal_worker_main(
     name: str,
     config: dict,
 ) -> None:
-    """Main loop for the Hormonal worker subprocess.
-
-    Args:
-        recv_queue: bus → worker
-        send_queue: worker → bus
-        name: Guardian module name (must equal MODULE_NAME = "hormonal_module")
-        config: full config dict — used for titan_id, hormonal_pressure config,
-            and the microkernel.shm_hormonal_enabled flag.
-    """
-    # Phase 11 §11.I.5 (Chunk 11N) — readiness flag reset per entry.
+    """Main loop for the Hormonal worker subprocess."""
+    # readiness flag reset per entry.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -218,10 +132,6 @@ def hormonal_worker_main(
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21 per worker) ──
-    # Constructed BEFORE slow HormonalSystem init so the slot publishes
-    # state="starting" immediately. In-loop heartbeat calls
-    # _state_writer.heartbeat() so guardian_hcl staleness detector survives boot.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -240,14 +150,6 @@ def hormonal_worker_main(
             "(continuing on legacy path): %s", _sw_err)
 
     full_config = config or {}
-    # rFP_trinity_130d_phase2_5_closure §4 (2026-05-08): use canonical
-    # resolve_titan_id() instead of hardcoding "T1" fallback. Pre-fix,
-    # T2/T3 deployments had no `info_banner.titan_id` in their config
-    # (deploy_t2.sh preserves T2's config.toml across pulls but the
-    # banner key isn't always populated) → workers wrote SHM to
-    # /dev/shm/titan_T1/ on the wrong machine, leaving the canonical
-    # /dev/shm/titan_T2/hormonal_state.bin (etc.) empty → cascading
-    # PARTIAL classifications on T2's outer_spirit + inner_mind blocks.
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = (
         (get_params("info_banner") or {}).get("titan_id")
@@ -282,15 +184,14 @@ def hormonal_worker_main(
 
     # Boot signals (per reflex_worker.py:81-93 pattern).
     boot_ts = time.time()
-    # Phase 11 §11.I.2 — slot transition: starting → booted (D-SPEC-141 / v1.65.0).
-    # MODULE_READY bus emit DELETED per locked D2 (no shim, no dual-publish).
+    # slot transition: starting → booted.
+    # MODULE_READY bus emit DELETED per (no shim, no dual-publish).
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[HormonalWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[HormonalWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[HormonalWorker] Phase 11 write_state(booted) failed: %s",
@@ -318,19 +219,6 @@ def hormonal_worker_main(
     # operational-visibility throttle for HORMONE_STIMULUS consumer.
     _logged_stimulus_hormones: set[str] = set()
 
-    # Periodic-save state. Pre-2026-05-15, hormonal_worker only saved its
-    # state to `data/hormonal_state.json` on graceful MODULE_SHUTDOWN.
-    # Process kills (any non-graceful exit — restart cascade SIGKILL,
-    # OOM, panic) silently lost the accumulated hormone state. Fleet
-    # audit 2026-05-15 confirmed: T3's data/hormonal_state.json was last
-    # modified 2026-05-06 with all levels=0 / fire_count=0; T1 had no
-    # file at all. Effect: every restart loaded a stale-zero state →
-    # cognitive_worker pre-extraction had its OWN HormonalSystem in-
-    # process that warmed independently of the persisted file → masked
-    # the bug. Phase C cross-process expression_worker (§4.B Track 3)
-    # reads hormone-levels from hormonal_worker via SHM → exposed the
-    # cold-start.
-    # Fix: save every _PERIODIC_SAVE_INTERVAL_S seconds + on SAVE_NOW.
     last_save_ts = 0.0
     _PERIODIC_SAVE_INTERVAL_S = 30.0
 
@@ -350,7 +238,7 @@ def hormonal_worker_main(
                     "[HormonalWorker] periodic save failed: %s", e)
             last_save_ts = now
 
-        # Periodic heartbeat (per SPEC §10.B MODULE_HEARTBEAT_INTERVAL_S=10s
+        # Periodic heartbeat (per MODULE_HEARTBEAT_INTERVAL_S=10s
         # but reflex_worker uses 30s — we follow reflex_worker's lighter
         # cadence since hormonal updates are themselves epoch-paced).
         if now - last_heartbeat_ts >= HEARTBEAT_INTERVAL_S:
@@ -368,7 +256,7 @@ def hormonal_worker_main(
                 })
             except Exception:
                 pass
-            # Phase 11 §11.I.5 — SHM-slot heartbeat sidecar.
+            # SHM-slot heartbeat sidecar.
             if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
                 try:
                     _state_writer.heartbeat()
@@ -386,7 +274,7 @@ def hormonal_worker_main(
 
         msg_type = msg.get("type")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
+        # ── — MODULE_PROBE_REQUEST handler ─────────────
         if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -405,7 +293,7 @@ def hormonal_worker_main(
                     _probe_err)
             continue
 
-        # B.2.1 supervision-transfer dispatch (mirrors reflex_worker:130-132).
+        # supervision-transfer dispatch (mirrors reflex_worker:130-132).
         try:
             from titan_hcl.core import worker_swap_handler as _swap
             if _swap.maybe_dispatch_swap_msg(msg):
@@ -423,10 +311,6 @@ def hormonal_worker_main(
                 logger.warning("[HormonalWorker] save on shutdown failed: %s", e)
             return
 
-        # SAVE_NOW — B.1 shadow_swap orchestrator + manual checkpoint
-        # trigger. Durability invariant — see periodic-save comment block
-        # above. Mirrors social_graph_worker / memory_worker SAVE_NOW
-        # handlers.
         if msg_type == bus.SAVE_NOW:
             try:
                 state_path = os.path.join(
@@ -440,10 +324,6 @@ def hormonal_worker_main(
                     "[HormonalWorker] SAVE_NOW save failed: %s", e)
             continue
 
-        # KERNEL_EPOCH_TICK (or legacy EPOCH_TICK) drives the per-epoch slot
-        # write. Under flag-on, stimulus accumulation arrives via
-        # HORMONE_STIMULUS bus events (per rFP_phase_c_impulse_engine_d8_3_migration
-        # §2.D + §3.B.7) — handled below this branch.
         is_epoch_tick = msg_type == getattr(bus, "KERNEL_EPOCH_TICK", "KERNEL_EPOCH_TICK") \
             or msg_type == getattr(bus, "EPOCH_TICK", "EPOCH_TICK")
         if is_epoch_tick:
@@ -463,12 +343,6 @@ def hormonal_worker_main(
                         epoch_count, e)
             continue
 
-        # HORMONE_STIMULUS — cross-worker stimulus accumulation bridge.
-        # Per rFP_phase_c_impulse_engine_d8_3_migration §2.D — replaces the
-        # legacy in-process spirit_worker:2692-2703 call
-        # `neural_nervous_system._hormonal.get_hormone(name).accumulate(...)`.
-        # Producer: ns_worker (IMPULSE program first SHIPPED 2026-05-12;
-        # REFLEX/FOCUS/METABOLISM + 6 outer follow per-program in TBD rFPs).
         if msg_type == bus.HORMONE_STIMULUS:
             try:
                 payload = msg.get("payload", {}) or {}
@@ -498,13 +372,6 @@ def hormonal_worker_main(
                     "[HormonalWorker] HORMONE_STIMULUS handling failed: %s", e)
             continue
 
-        # NOTE: HORMONE_CONSUME is NOT handled here. EXPRESSION composite
-        # consumption is applied in cognitive_worker against the NNS
-        # HormonalSystem (neural_nervous_system._hormonal) — the instance
-        # published to nns_hormonal_state.bin and read by expression_worker.
-        # This worker owns a SEPARATE hormonal_state.bin instance the
-        # expression urge never reads, so consuming here had no effect
-        # (2026-06-01 correction).
 
-        # Other messages currently no-op until per-program follow-up rFPs
+        # Other messages currently no-op until per-program follow-up
         # extend HORMONE_STIMULUS to REFLEX/FOCUS/METABOLISM + 6 outer.

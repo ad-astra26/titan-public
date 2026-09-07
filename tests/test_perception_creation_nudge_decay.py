@@ -1,10 +1,4 @@
-"""Unit tests for perception creation_nudge exponential decay fix.
-
-Archaeology finding (2026-04-23): outer_body[2] somatosensation
-saturated to 1.0 permanently on any creating Titan because
-creation_nudge added +0.03 per perception event with no decay.
-Fix: mean-revert toward 0.5 with 5min half-life before each new nudge.
-"""
+"""Unit tests for perception creation_nudge exponential decay fix."""
 import pytest
 
 from titan_hcl.logic.perception import (
@@ -29,9 +23,9 @@ def test_single_event_adds_nudge():
 
 
 def test_back_to_back_events_accumulate_but_below_cap():
-    """Burst of 50 events within a fraction of a second: approaches but
-    does NOT saturate at 1.0 (as old code did). With decay_factor ~1.0
-    per tick, nudges still accumulate — that's OK, the cap guards."""
+    """Burst of 50 events within a fraction of a second: approaches but does NOT saturate at 1.0 (as old code did).
+    With decay_factor ~1.0 per tick, nudges still accumulate — that's OK, the cap guards.
+    """
     v = 0.5
     now = 1000.0
     for _ in range(50):
@@ -109,9 +103,9 @@ def test_negative_dt_safe():
 
 
 def test_decay_cap_prevents_old_saturation_bug():
-    """Regression test for the archaeology finding: before fix, 100 events
-    with no idle → outer_body[2] pinned at 1.0 forever even after hours
-    of idle. With fix, it decays back."""
+    """Regression test for the archaeology finding: before fix, 100 events with no idle → outer_body[2] pinned at 1.0
+    forever even after hours of idle. With fix, it decays back.
+    """
     # Burst to saturation
     v = 0.5
     now = 1000.0

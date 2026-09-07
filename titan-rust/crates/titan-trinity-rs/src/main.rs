@@ -1,14 +1,4 @@
-//! titan-trinity-rs — Microkernel v2 Phase C trinity-substrate L1a binary.
-//!
-//! Per PLAN_microkernel_phase_c_s3_substrate.md §7 (substrate boot S0–S14) +
-//! SPEC §10.A B8 (substrate side).
-//!
-//! C-S3 chunks shipping incrementally:
-//! - **C3-3**: skeleton + CLI + JSON logging + exit codes + prctl + spawn
-//!   unified-spirit-placeholder (this module)
-//! - **C3-4**: filter_down + ground_up coordination primitives
-//! - **C3-5**: topology engine + sphere clocks + chi state + tick_loop
-//! - **C3-6**: fastbus consumer attach + main bus client connect + MODULE_READY
+//! titan-trinity-rs — Microkernel trinity-substrate L1a binary.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
@@ -50,7 +40,7 @@ use crate::supervise::{SupervisedChildren, UnifiedSpiritSupervisor};
 async fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    // Step S3: tracing-subscriber init per SPEC §16
+    // Step S3: tracing-subscriber init
     let titan_id_for_log = if cli.titan_id.is_empty() {
         std::env::var("TITAN_KERNEL_TITAN_ID").unwrap_or_else(|_| "unknown".into())
     } else {
@@ -79,8 +69,8 @@ async fn main() -> ExitCode {
 
     let shutdown = Arc::new(Notify::new());
 
-    // Step S6 (PLAN §7.1): attach to kernel-pre-allocated fastbus.bin +
-    // spawn consumer task. Per SPEC §9.A trinity-rs row "consumes circadian
+    // Step S6 (PLAN): attach to kernel-pre-allocated fastbus.bin
+    // spawn consumer task. Per trinity-rs row "consumes circadian
     // + π events from kernel". Failure here = exit 5 (shm).
     let fastbus_stats = Arc::new(ConsumerStats::default());
     let fastbus_handle = match spawn_substrate_fastbus_consumer(
@@ -102,10 +92,6 @@ async fn main() -> ExitCode {
 
     let children = SupervisedChildren::new();
 
-    // Step S10: spawn unified-spirit via UnifiedSpiritSupervisor
-    // (Phase C C-S7 Gap B — wires SPEC §11.0 row 3 cascade: unexpected
-    // unified-spirit exit → respawn or escalate per §11.B). Mirrors the
-    // kernel-side KernelChildSupervisor + the leaf DaemonSupervisor.
     let unified_spirit_supervisor = if cfg.spawn_unified_spirit {
         match UnifiedSpiritSupervisor::new(cfg.clone(), shutdown.clone()) {
             Ok(sup) => match sup.spawn_and_watch() {
@@ -129,7 +115,7 @@ async fn main() -> ExitCode {
         None
     };
 
-    // Step S14: emit MODULE_READY signal. Per SPEC §10.A B8 substrate side.
+    // Step S14: emit MODULE_READY signal. Per B8 substrate side.
     info!(
         event = "MODULE_READY",
         binary = "trinity-substrate",
@@ -138,15 +124,6 @@ async fn main() -> ExitCode {
         "substrate MODULE_READY"
     );
 
-    // ── Step S7-S8 + S9 + S13: main bus client + body cycle task ─────
-    // Closes rFP_phase_c_close_all_runtime_gaps chunks 9A + 9B (Gap A
-    // substrate body cycle wiring + Gap B chi compute). Per SPEC §10.G
-    // step 5 (substrate per-body-cycle orchestration), §10.E (telemetry
-    // write-then-publish ordering), §11.B (defensive error handling).
-    //
-    // Pre-9A: `SubstrateState::body_tick` was pure compute with zero
-    // production callers (only #[cfg(test)]); topology_30d.bin /
-    // sphere_clocks.bin / chi_state.bin sat at version=1 forever.
     let body_cycle_handle = match (cfg.bus_socket.as_ref(), cfg.authkey_hex.as_ref()) {
         (Some(socket_path), Some(authkey_hex)) => {
             match crate::main_bus_publisher::connect_main_bus(
@@ -158,11 +135,6 @@ async fn main() -> ExitCode {
             {
                 Ok(bus_client) => match crate::body_cycle::BodyCycleSlots::open(&cfg.shm_dir) {
                     Ok(slots) => {
-                        // rFP_phase_c_substrate_observable_closure §2.2 — pass
-                        // data_dir so SubstrateState's AnchorReader can read
-                        // data/anchor_state.json (60s cached). Falls back to
-                        // PathBuf::new() (no anchor file → default factor 1.0)
-                        // when --data-dir not supplied.
                         let data_dir = cfg.data_dir.clone().unwrap_or_default();
                         let task = tokio::spawn(crate::body_cycle::run_substrate_body_cycle(
                             slots,
@@ -172,7 +144,7 @@ async fn main() -> ExitCode {
                         ));
                         info!(
                             event = "BODY_CYCLE_SPAWNED",
-                            "substrate body cycle task spawned (rFP chunks 9A+9B)"
+                            "substrate body cycle task spawned (plan )"
                         );
                         Some(task)
                     }
@@ -237,7 +209,7 @@ async fn main() -> ExitCode {
         }
     }
 
-    // ── Graceful shutdown per SPEC §17 + §18.4 ────────────────────────
+    // ── Graceful shutdown per + ────────────────────────
     let grace_s = titan_core::constants::DAEMON_SHUTDOWN_GRACE_S;
     let supervisor_terminate = unified_spirit_supervisor
         .as_ref()
@@ -276,8 +248,8 @@ async fn main() -> ExitCode {
     );
 
     info!(event = "SHUTDOWN_COMPLETE", "substrate shutdown complete");
-    // Phase C C-S7 Gap B: exit 64 (SupervisorSelfTerminate range per
-    // SPEC §15) when shutdown was triggered by escalation → kernel
+    // Gap B: exit 64 (SupervisorSelfTerminate range
+    // ) when shutdown was triggered by escalation → kernel
     // cascades a fresh substrate.
     if supervisor_terminate {
         SubstrateExitCode::SupervisorSelfTerminate.to_exit_code()
@@ -286,8 +258,7 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Initialize tracing-subscriber with JSON formatter per SPEC §16. Returns
-/// a guard for the lifetime of `main()`.
+/// Initialize tracing-subscriber with JSON formatter Returns a guard for the lifetime of `main()`.
 fn init_logging(level: tracing::Level, _titan_id: &str) -> impl Drop {
     use tracing_subscriber::fmt;
     use tracing_subscriber::layer::SubscriberExt;

@@ -1,17 +1,4 @@
-"""RFP §7.E.0 — per-Engram citation attribution (E's prerequisite + live `fluent`).
-
-Covers `titan_hcl/synthesis/recall_attribution.py` + the fluent-axis path:
-  • membership reverse-index persist + idempotency
-  • resolve = latest-version-only credit (a tx in v1 & v2 → v2 only)
-  • record_recall: per-turn counters (each Engram surfaced once / cited once,
-    NOT per member tx) + an event row only for cited Engrams
-  • fluent_map = cited/(surfaced+k)
-  • `reduce_population_to_scalars` admits `fluent` into the blend once it varies
-  • `compute_axes` carries the `fluent` input
-
-These exercise the new module directly (the chat path runs through MemoryProxy +
-the bus — offline we drive core, per the §7.E.0 data-flow).
-"""
+"""per-Engram citation attribution (E's prerequisite + live `fluent`)."""
 from __future__ import annotations
 
 import duckdb
@@ -25,9 +12,9 @@ from titan_hcl.synthesis.engram_store import (
 
 
 class _DirectWriter:
-    """Test double for `SynthesisWriter` — runs each unit synchronously on the
-    caller (production serializes the SAME closures on the writer thread, so
-    correctness is identical; only the thread differs)."""
+    """Test double for `SynthesisWriter` — runs each unit synchronously on the caller (production serializes the SAME
+    closures on the writer thread, so correctness is identical; only the thread differs).
+    """
 
     def submit(self, fn):
         return fn()
@@ -80,15 +67,15 @@ def test_record_recall_counters_and_events(attribution):
     assert stats[("glacier", 2)] == (1, 1)
     assert stats[("gokart", 1)] == (1, 0)
     # EVERY surfaced Engram logs a training event — glacier cited=True, gokart
-    # cited=False (the negative class §7.E's combiner needs to discriminate).
+    # cited=False (the negative class 's combiner needs to discriminate).
     events = sorted(conn.execute(
         "SELECT engram_id, version, cited FROM engram_recall_events").fetchall())
     assert events == [("glacier", 2, True), ("gokart", 1, False)]
 
 
 def test_negative_events_accumulate_as_training_tuples(attribution):
-    # §7.E.0 fix: surfaced-but-not-cited recalls must accrue cited=False events
-    # so §7.E's combiner has BOTH classes (the prior bug logged only positives →
+    # fix: surfaced-but-not-cited recalls must accrue cited=False events
+    # so 's combiner has BOTH classes (the prior bug logged only positives →
     # a constant label → the learner self-gated off forever).
     attr, conn = attribution
     attr.record_membership("glacier", 2, ["tx_a"])
@@ -140,7 +127,7 @@ def test_fluent_map_rate(attribution):
 
 def test_fluent_enters_blend_once_it_varies():
     # `used` flat across the population (variance-gated OUT); only `fluent` varies →
-    # it alone drives the discriminating scalar (the whole point of §7.E.0).
+    # it alone drives the discriminating scalar (the whole point).
     rows = [
         {"key": "glacier", "used": 0.5, "verified": 0.0, "felt": 0.0, "fluent": 0.5},
         {"key": "gokart", "used": 0.5, "verified": 0.0, "felt": 0.0, "fluent": 0.0},

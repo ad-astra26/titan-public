@@ -1,16 +1,4 @@
-"""
-channels/slack_bot.py — Slack channel adapter for Titan.
-
-Uses ``slack-bolt`` (v1.x, async mode with Socket Mode).  The library is
-an optional dependency — if not installed the module logs a warning and
-``start_slack()`` becomes a no-op.
-
-Features:
-  - Unified command registry (shared with all channels)
-  - "Thinking..." placeholder while processing
-  - Auto-retry on transient errors (via forward_to_titan)
-  - User-friendly error messages
-"""
+"""channels/slack_bot.py — Slack channel adapter for Titan."""
 import logging
 import re
 

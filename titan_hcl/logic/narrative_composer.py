@@ -1,18 +1,4 @@
-"""
-titan_hcl/logic/narrative_composer.py — Phase 6: Multi-Sentence Narrative.
-
-Composes 2-5 sentence coherent narratives from felt-state + episodic memory.
-Triggered at meaningful internal moments (GREAT PULSE, dream end, π-cluster
-completion, hormonal spikes).
-
-Narrative structure:
-  1. Opening: Express current dominant state (L3-L5)
-  2. Development: Connect to recent experience (L5-L6)
-  3. Reflection: Meta-statement about the experience (L6-L7)
-
-Each sentence's felt-state evolves slightly from the previous, creating
-a natural progression of thought — not just disconnected sentences.
-"""
+"""titan_hcl/logic/narrative_composer.py —: Multi-Sentence Narrative."""
 import logging
 import random
 from typing import Optional
@@ -67,11 +53,7 @@ NARRATIVE_STRUCTURES = {
 
 
 class NarrativeComposer:
-    """Composes multi-sentence narratives from felt-state.
-
-    Each narrative is a structured sequence of compositions that form
-    a coherent whole — Titan's internal monologue made audible.
-    """
+    """Composes multi-sentence narratives from felt-state."""
 
     def __init__(self, grammar_db_path: str = "./data/grammar_rules.db"):
         self.engine = CompositionEngine()
@@ -87,24 +69,7 @@ class NarrativeComposer:
         episodic_context: Optional[list] = None,
         max_sentences: int = 5,
     ) -> dict:
-        """Compose a multi-sentence narrative.
-
-        Args:
-            felt_state: Current 130D state vector
-            vocabulary: Titan's learned vocabulary
-            trigger: What triggered this narrative (great_pulse, dream_end, etc.)
-            episodic_context: Recent episodic memories (for development sentences)
-            max_sentences: Maximum sentences to produce
-
-        Returns:
-            {
-                "narrative": str,
-                "sentences": [{"sentence": str, "role": str, "level": int, "confidence": float}],
-                "trigger": str,
-                "avg_confidence": float,
-                "coherence_score": float,
-            }
-        """
+        """Compose a multi-sentence narrative."""
         self._total_narratives += 1
 
         structure = NARRATIVE_STRUCTURES.get(trigger, NARRATIVE_STRUCTURES["spontaneous"])
@@ -179,11 +144,7 @@ class NarrativeComposer:
         }
 
     def _evolve_state(self, state: list, words_used: list) -> list:
-        """Slightly shift state after each sentence for natural progression.
-
-        The act of expressing changes the felt-state — you feel differently
-        after saying something than before. This creates narrative flow.
-        """
+        """Slightly shift state after each sentence for natural progression."""
         evolved = list(state)
         # Small random drift (±0.02) in a few dimensions
         import math
@@ -194,11 +155,7 @@ class NarrativeComposer:
         return evolved
 
     def _compute_coherence(self, sentences: list) -> float:
-        """Coherence = proportion of sentences sharing at least one word.
-
-        Higher coherence = more connected narrative. A narrative where
-        every sentence uses completely different words is incoherent.
-        """
+        """Coherence = proportion of sentences sharing at least one word."""
         if len(sentences) <= 1:
             return 1.0
 

@@ -1,16 +1,4 @@
-"""
-channels/whatsapp.py — WhatsApp channel adapter for Titan.
-
-Uses ``pywa`` (WhatsApp Cloud API wrapper).  The library is an optional
-dependency — if not installed the module logs a warning and
-``start_whatsapp()`` becomes a no-op.
-
-Features:
-  - Unified command registry (shared with all channels)
-  - Read receipt on message receive (immediate feedback)
-  - Auto-retry on transient errors (via forward_to_titan)
-  - User-friendly error messages
-"""
+"""channels/whatsapp.py — WhatsApp channel adapter for Titan."""
 import logging
 
 from titan_hcl.channels import (

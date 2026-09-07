@@ -1,18 +1,4 @@
-"""SPEC §24.11 + rFP §3.6 — `arch_map backup verify` CLI family.
-
-Six subcommands, all non-destructive, all run against the unified manifest
-+ Arweave + ZK Vault. Pure logic — arch_map.py is a thin dispatcher.
-
-  verify --personality     per-event personality tier sha256 + ZK Merkle
-  verify --timechain       per-event timechain tier sha256 + ZK Merkle
-  verify --soul            per-event soul tier sha256 + ZK Merkle (weekly only)
-  verify --allbackups      union of above three
-  verify --restore-sim     full §3.1 restore into scratch, byte-for-byte
-  audit-coverage           data/ inventory drift detection vs declared paths
-
-Output is line-per-event, OK/FAIL annotated. Exit code 0 iff all OK,
-1 otherwise — so CI/cron can gate on it.
-"""
+"""`arch_map backup verify` CLI family."""
 
 from __future__ import annotations
 
@@ -46,9 +32,7 @@ TIER_ORDER = ("personality", "timechain", "soul")
 
 @dataclass
 class VerifyTierResult:
-    """One verify-tier run outcome.
-
-    Per-event records detail what passed/failed; counts summarize."""
+    """One verify-tier run outcome."""
     tier: str
     total_events: int = 0
     ok_events: int = 0
@@ -88,18 +72,9 @@ async def verify_tier(
     verify_zk_chain: bool = True,
     line_callback: Optional[Callable[[str], None]] = None,
 ) -> VerifyTierResult:
-    """Walk every manifest event; for each:
-      - Skip if the tier subdict is None (soul on a non-weekly event)
-      - Fetch tarball from Arweave
-      - Verify sha256 matches event[tier].merkle_root
-      - If verify_zk_chain: recompose event_merkle_root, fetch + parse
-        the v=2 memo at event.zk_commit_tx, verify root/prev match
-
-    Each event produces one OK/FAIL line (emitted via line_callback if
-    provided, else accumulated in result.lines).
-
-    Exit semantics (for the CLI dispatcher): fail_events == 0 → exit 0,
-    else exit 1.
+    """Walk every manifest event; for each: - Skip if the tier subdict is None (soul on a non-weekly event) - Fetch
+    tarball from Arweave - Verify sha256 matches event[tier].merkle_root - If verify_zk_chain: recompose
+    event_merkle_root, fetch + parse the v=2 memo at event.zk_commit_tx, verify root/prev match
     """
     if tier not in TIER_ORDER:
         raise ValueError(
@@ -144,12 +119,6 @@ async def verify_tier(
             )
             continue
 
-        # Optional ZK round-trip — recompose event_merkle_root from this
-        # tier's bytes + any others we can derive cheaply. For tier-only
-        # verification we recompose using the manifest's recorded per-
-        # component merkle_roots (the other tiers' tarballs are NOT
-        # fetched here — they'd be redundant against their own
-        # verify --<other-tier> run).
         if verify_zk_chain:
             try:
                 recomposed = verify_event_merkle(ev, {tier: tarball})
@@ -190,8 +159,7 @@ async def verify_allbackups(
     verify_zk_chain: bool = True,
     line_callback: Optional[Callable[[str], None]] = None,
 ) -> dict[str, VerifyTierResult]:
-    """Run verify_tier for personality + timechain + soul. Returns dict
-    keyed by tier name."""
+    """Run verify_tier for personality + timechain + soul. Returns dict keyed by tier name."""
     out: dict[str, VerifyTierResult] = {}
     for tier in TIER_ORDER:
         if line_callback:
@@ -216,17 +184,8 @@ async def verify_restore_sim(
     scratch_dir: Optional[str] = None,
     line_callback: Optional[Callable[[str], None]] = None,
 ) -> RestoreSimResult:
-    """Full §3.1 restore into scratch, byte-for-byte verified (the same
-    verification mode the weekly restore-test does — restore_full's
-    apply_diff post-write hash check covers every file).
-
-    Returns RestoreSimResult with overall status + the underlying
-    RestoreResult for failure diagnostics.
-
-    Scratch dir is caller-managed: pass scratch_dir to control lifecycle
-    (e.g. operator wants to inspect after), or omit for an ephemeral
-    tempfile.mkdtemp that we DO NOT auto-clean (--restore-sim is an
-    operator command; they'll want to keep state on FAIL).
+    """Full restore into scratch, byte-for-byte verified (the same verification mode the weekly restore-test does —
+    restore_full's apply_diff post-write hash check covers every file).
     """
     result = RestoreSimResult(status="failed", restore_result=None)
 
@@ -298,20 +257,8 @@ def audit_coverage(
     ),
     line_callback: Optional[Callable[[str], None]] = None,
 ) -> AuditCoverageResult:
-    """rFP §24.11 audit-coverage — flag any persistent file in `data_dir`
-    that isn't declared in PERSONALITY_PATHS ∪ WEEKLY_EXTRA_PATHS ∪
-    TIMECHAIN_PATHS ∪ ARWEAVE_DAILY_EXCLUDE.
-
-    Each declared_paths entry is either:
-      - a file path relative to project root (e.g. "data/inner_memory.db")
-      - a directory path with trailing slash (e.g. "data/sage_memory/")
-        → matches every file inside
-
-    The data_dir walk is recursive. ignore_patterns filter out backup
-    artifacts that legitimately come and go (.bak, .tmp, etc.).
-
-    Returns AuditCoverageResult with status="ok" if no undeclared files,
-    or status="drift" with the undeclared_files list.
+    """audit-coverage — flag any persistent file in `data_dir` that isn't declared in PERSONALITY_PATHS ∪
+    WEEKLY_EXTRA_PATHS ∪ TIMECHAIN_PATHS ∪ ARWEAVE_DAILY_EXCLUDE.
     """
     result = AuditCoverageResult(status="ok")
 

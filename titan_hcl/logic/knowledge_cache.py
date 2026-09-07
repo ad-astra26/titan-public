@@ -1,32 +1,4 @@
-"""
-knowledge_cache — persistent SQLite-backed cache for knowledge_router.
-
-Replaces Stage A's in-memory 500-entry FIFO cache with a durable
-per-query-type-TTL store that survives knowledge_worker restarts.
-Cache key = sha256(normalized_query + query_type + backend) per
-knowledge_router.query_hash().
-
-Per-type TTLs (rFP_knowledge_pipeline_v2.md §3.2):
-    dictionary / dictionary_phrase : 30 days   (definitions stable)
-    wikipedia_like                  : 7 days    (encyclopedic drift)
-    conceptual                      : 24 hours  (strategy queries rotate)
-    technical                       : 12 hours  (docs update)
-    news                            : 1 hour    (fresh by nature)
-
-Failure caching (Q-KP3 decisions, confirmed 2026-04-20):
-    empty / http_4xx                : 1 hour    (content isn't appearing)
-    parse_error                     : 1 hour    (transient)
-    rate_limit                      : 5 min     (backend recovery)
-    http_5xx                        : 10 min    (backend recovery)
-    network / timeout               : 0         (do NOT cache, retry)
-
-Eviction (Q-KP2 decision, confirmed 2026-04-20):
-    Primary:  TTL-based, opportunistic during get() + explicit evict_expired()
-    Secondary: LRU-within-TTL via ts_last_hit when row count > size_cap
-               (default 10 000 entries)
-
-See rFP_knowledge_pipeline_v2.md §3.2.
-"""
+"""knowledge_cache — persistent SQLite-backed cache for knowledge_router."""
 
 from __future__ import annotations
 
@@ -135,13 +107,7 @@ CREATE INDEX IF NOT EXISTS idx_cache_backend     ON search_cache(backend);
 # ── KnowledgeCache ───────────────────────────────────────────────────
 
 class KnowledgeCache:
-    """Persistent SQLite-backed cache.
-
-    Thread-safety model: short-lived connection per operation, WAL journal
-    for concurrent reader/writer safety. knowledge_worker is a single
-    subprocess so contention is minimal; WAL still protects against
-    long-running read queries blocking writers.
-    """
+    """Persistent SQLite-backed cache."""
 
     def __init__(self, db_path: str, size_cap: int = 10_000):
         self.db_path = db_path
@@ -184,14 +150,7 @@ class KnowledgeCache:
     # ── Get ─────────────────────────────────────────────────────────
 
     def get(self, query_hash: str) -> Optional[CacheEntry]:
-        """Look up a cache entry by hash.
-
-        On hit:  updates ts_last_hit + increments hit_count, returns entry
-                  UNLESS expired, in which case we delete and return None.
-        On miss: returns None.
-
-        Counters (hits/misses_today) update accordingly.
-        """
+        """Look up a cache entry by hash."""
         self._maybe_reset_counters()
         try:
             conn = sqlite3.connect(self.db_path, timeout=5.0)
@@ -262,13 +221,7 @@ class KnowledgeCache:
             error_type: str = "",
             quality_score: float = 0.0,
             bytes_consumed: int = 0) -> bool:
-        """Insert or replace a cache entry.
-
-        Returns False without persisting if resolve_ttl says "don't cache"
-        (ttl == 0 — timeout/network errors that should retry on next call).
-
-        Returns True on successful upsert.
-        """
+        """Insert or replace a cache entry."""
         ttl = resolve_ttl(query_type, success, error_type)
         if ttl <= 0:
             return False
@@ -324,19 +277,7 @@ class KnowledgeCache:
             return 0
 
     def evict_lru(self, max_entries: Optional[int] = None) -> int:
-        """If row count exceeds max_entries, drop oldest by ts_last_hit.
-
-        LRU semantic: ts_last_hit is updated on every get() hit, so an
-        entry that has been heavily used stays fresh even if old. A freshly
-        inserted entry has ts_last_hit=0 (never hit), which sorts to the
-        BOTTOM of the eviction list (likely to go first) — that's intended:
-        speculative inserts shouldn't squat if they're never used.
-
-        Actually we want the opposite priority: prefer evicting LEAST-
-        recently-used. For never-hit entries (ts_last_hit=0), fall back to
-        ts_cached so a freshly-inserted-never-hit entry has ordering based
-        on its insert time, not 0.
-        """
+        """If row count exceeds max_entries, drop oldest by ts_last_hit."""
         cap = int(max_entries if max_entries is not None else self.size_cap)
         try:
             conn = sqlite3.connect(self.db_path, timeout=5.0)

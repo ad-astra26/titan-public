@@ -1,24 +1,4 @@
 //! atomic_write — Atomic-write helper with N-generation backup rotation.
-//!
-//! Per SPEC §11.H.2 (Data Integrity Invariants). Used by every Phase C
-//! critical-data writer. Mandatory for all paths in `SPEC §11.H.1`.
-//!
-//! # Algorithm
-//!
-//! 1. Write `<path>.tmp` with full data
-//! 2. `fsync(tmp_fd)` — guarantee data hits disk before rename
-//! 3. If `<path>` exists and `keep_backups > 0`:
-//!    - rotate `<path>.bak.prev` → DELETE
-//!    - rotate `<path>.bak` → `<path>.bak.prev`
-//!    - rotate `<path>` → `<path>.bak`
-//! 4. `rename(<path>.tmp, <path>)` — POSIX atomic
-//! 5. `fsync(parent_dir_fd)` — commit rename to disk
-//!
-//! # Forbidden patterns
-//!
-//! Per SPEC §11.H.2: direct `File::create()` / `std::fs::write()` /
-//! `OpenOptions::create(true).write(true).open()` on any §11.H.1
-//! critical-data path is a SPEC violation. arch_map static-checks codebase.
 
 use std::fs;
 use std::io::Write;
@@ -53,20 +33,6 @@ impl AtomicWriteError {
 }
 
 /// Atomic-write helper.
-///
-/// # Arguments
-///
-/// - `path` — final destination path (canonical name)
-/// - `data` — bytes to write
-/// - `keep_backups` — number of backup generations to retain
-///   (`DATA_BACKUP_RETENTION_GENERATIONS=2` is canonical for SPEC §11.H.1
-///   files; `0` = no rotation, just atomic write)
-///
-/// # Errors
-///
-/// Returns `AtomicWriteError` on any I/O failure. Caller should treat
-/// failure as critical (per SPEC §15 exit code 1 generic error in kernel
-/// context).
 pub fn atomic_write(path: &Path, data: &[u8], keep_backups: usize) -> Result<(), AtomicWriteError> {
     let tmp = tmp_path(path);
 
@@ -213,7 +179,6 @@ mod tests {
 
     #[test]
     fn data_backup_retention_constant_matches_spec() {
-        // SPEC §11.H.2 + §3.D04 + canonical TOML
         assert_eq!(DATA_BACKUP_RETENTION_GENERATIONS, 2);
     }
 }

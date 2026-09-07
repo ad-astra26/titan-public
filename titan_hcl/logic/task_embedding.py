@@ -1,18 +1,4 @@
-"""
-titan_hcl/logic/task_embedding.py — TUNING-012 v2 Sub-phase B helpers.
-
-Encodes a meta-reasoning "task" into a fixed-size embedding vector and
-extracts normalized chain templates from primitive sequences.
-
-A "task" in meta-reasoning is the (domain, trigger_reason, state_context)
-the Titan is currently working on. Two chains with the same task should
-hash to similar embeddings — the chain-level Q-net learns "given THIS
-kind of task, which CHAIN TEMPLATE has historically worked best?"
-
-Pure numpy + hashlib. No torch dependency. No lazy import concerns.
-
-See: titan-docs/rFP_tuning_012_compound_rewards_v2.md §7.B
-"""
+"""titan_hcl/logic/task_embedding.py — helpers."""
 
 from __future__ import annotations
 
@@ -56,24 +42,7 @@ def encode_task(
     state_vector: list | np.ndarray | None,
     dim: int = 32,
 ) -> np.ndarray:
-    """Encode a meta-reasoning task into a fixed-size embedding vector.
-
-    The first half of the embedding is a deterministic hash of the
-    categorical fields (domain + trigger_reason). The second half is a
-    linear projection of the 132D state vector. Two chains with the same
-    domain+trigger but different state vectors will share the categorical
-    half and differ in the state half, so the Q-net can learn task-level
-    patterns while still distinguishing situational variants.
-
-    Args:
-        domain:         e.g. "body_mind", "inner_spirit", "outer_spirit"
-        trigger_reason: e.g. "low_commit_rate", "high_reflection"
-        state_vector:   132D float vector (current consciousness state)
-        dim:            output embedding dimension (must be even)
-
-    Returns:
-        np.ndarray of shape (dim,), dtype float32
-    """
+    """Encode a meta-reasoning task into a fixed-size embedding vector."""
     if dim < 4 or dim % 2 != 0:
         raise ValueError(f"task embedding dim must be even and >= 4, got {dim}")
     half = dim // 2
@@ -97,16 +66,7 @@ def encode_task(
 
 
 def extract_chain_template(chain: list) -> str:
-    """Extract a normalized template string from a meta-chain.
-
-    Strips sub-modes — only the primitive sequence matters for template
-    matching. Identical primitive sequences (regardless of sub-modes)
-    map to the same template.
-
-    Example:
-        ["FORMULATE.define", "RECALL.chain_archive", "EVALUATE.check_progress"]
-        → "FORMULATE→RECALL→EVALUATE"
-    """
+    """Extract a normalized template string from a meta-chain."""
     if not chain:
         return ""
     prims = []

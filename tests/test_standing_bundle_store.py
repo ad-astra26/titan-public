@@ -1,11 +1,4 @@
-"""StandingBundleStore — Phase 2 (D-P2-4) unit tests.
-
-Covers: round-trip maintain→read, idempotency on dup tx_hash, ring-buffer
-eviction at ring_size cap, LRU eviction at max_entities cap, atomic
-snapshot export, persistence across reopen, stats surface.
-
-PLAN_synthesis_engine_Phase2.md §2B.6.
-"""
+"""StandingBundleStore — (D-P2-4) unit tests."""
 from __future__ import annotations
 
 import json

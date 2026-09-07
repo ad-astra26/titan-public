@@ -1,17 +1,4 @@
-//! config_daemon — in-kernel config-as-SHM-state daemon
-//! (RFP_config_as_shm_state_canonical_integrity §7.A / SPEC §14.A.1).
-//!
-//! Merges the config files (`titan_params.toml ⊎ config.toml` + `~/.titan/secrets.toml`
-//! overlay — disjoint by Phase 0, so the params/config part is a UNION), validates
-//! against `config_schema.toml` fail-closed, and writes ONE per-top-level-section SHM
-//! slot (`/dev/shm/titan_<id>/config/<section>.bin`, `slot.rs` triple-buffer SeqLock,
-//! mode 0600). Seeded at boot (B3) before workers spawn; an mtime-poll watch loop
-//! re-applies on file change. Single writer = this daemon (G21).
-//!
-//! Phase A is WRITE-ONLY: no worker reads these slots yet (Phase B repoints reads).
-//! So an invalid edit retains last-good slots + emits a loud `[ERR]`, and a boot-time
-//! schema failure is logged-but-non-fatal (`fatal_on_invalid=false`) — it cannot break
-//! the fleet because nothing depends on the slots. Phase B flips `fatal_on_invalid` on.
+//! config_daemon — in-kernel config-as-SHM-state daemon.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,7 +15,7 @@ pub const CONFIG_SLOT_BYTES: u32 = 65536;
 /// Watch-loop mtime poll cadence.
 pub const CONFIG_WATCH_POLL_MS: u64 = 1000;
 
-/// The three config source files (microkernel override retired in Phase 0).
+/// The three config source files (microkernel override retired).
 #[derive(Debug, Clone)]
 pub struct SourcePaths {
     /// `titan_params.toml` (DNA layer).
@@ -40,8 +27,8 @@ pub struct SourcePaths {
 }
 
 impl SourcePaths {
-    /// Resolve from the kernel's `--config` path: params = sibling
-    /// `titan_params.toml`; secrets = `~/.titan/secrets.toml`.
+    /// Resolve from the kernel's `--config` path: params = sibling `titan_params.toml`; secrets =
+    /// `~/.titan/secrets.toml`.
     pub fn resolve(config_path: &Path) -> Self {
         let dir = config_path.parent().unwrap_or_else(|| Path::new("."));
         let home = std::env::var_os("HOME")
@@ -86,9 +73,8 @@ fn read_toml(path: &Path) -> Result<toml::Value, String> {
         .map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
-/// Merge {params ⊎ config} + secrets overlay. params + config are disjoint
-/// (Phase 0), so the first merge is a union; secrets overlays named keys.
-/// A missing secrets file is non-fatal (returns the params⊎config merge).
+/// Merge {params ⊎ config} + secrets overlay. params + config are disjoint, so the first merge is a union;
+/// secrets overlays named keys. A missing secrets file is non-fatal (returns the params⊎config merge).
 pub fn merge_config(sources: &SourcePaths) -> Result<toml::Value, String> {
     let mut merged = read_toml(&sources.params).unwrap_or_else(|e| {
         warn!(err = %e, "config_daemon: titan_params.toml unreadable — Layer-1 empty");
@@ -208,10 +194,9 @@ impl ConfigSlotSet {
         &self.sources
     }
 
-    /// BOOT SEED (B3): merge → validate → create + write one slot per section.
-    /// `fatal_on_invalid` ⇒ propagate a schema failure as Err (Phase B); Phase A
-    /// passes `false` (log loudly, still seed — nothing reads the slots yet).
-    /// Resolves sources from the kernel `--config` path (params sibling + ~/.titan/secrets.toml).
+    /// BOOT SEED (B3): merge → validate → create + write one slot per section. `fatal_on_invalid` ⇒ propagate a
+    /// schema failure as Err; passes `false` (log loudly, still seed — nothing reads the slots yet). Resolves sources
+    /// from the kernel `--config` path (params sibling + ~/.titan/secrets.toml).
     pub fn seed(
         shm_dir: &Path,
         config_path: &Path,
@@ -280,8 +265,8 @@ impl ConfigSlotSet {
         })
     }
 
-    /// Re-merge + validate + write changed slots. Validation errors ⇒ NO write
-    /// (last-good retained) + errors returned. Hard IO/parse failure ⇒ Err.
+    /// Re-merge + validate + write changed slots. Validation errors ⇒ NO write (last-good retained) + errors
+    /// returned. Hard IO/parse failure ⇒ Err.
     pub fn reapply(&mut self, schema: &ConfigSchema) -> Result<ApplyResult, String> {
         let merged = merge_config(&self.sources)?;
         let errs = schema.validate(&merged);
@@ -342,7 +327,7 @@ impl ConfigSlotSet {
 
 fn log_config_errors(phase: &str, errs: &[ConfigError]) {
     for e in errs {
-        // Greppable cascade per §7.F taxonomy.
+        // Greppable cascade per taxonomy.
         error!(
             event = "CONFIG_INVALID",
             phase = phase,
@@ -353,9 +338,9 @@ fn log_config_errors(phase: &str, errs: &[ConfigError]) {
     }
 }
 
-/// Watch loop: poll source mtimes; on change re-apply; publish notices/errors via
-/// the broker. Runs until `shutdown` fires. `broker` is a `publish_local`-capable
-/// async sink; we keep it generic over a closure so the loop is unit-testable.
+/// Watch loop: poll source mtimes; on change re-apply; publish notices/errors via the broker. Runs until
+/// `shutdown` fires. `broker` is a `publish_local`-capable async sink; we keep it generic over a closure so the
+/// loop is unit-testable.
 pub async fn run_config_watch_loop<P, Fut>(
     mut slots: ConfigSlotSet,
     schema: Arc<ConfigSchema>,
@@ -441,8 +426,8 @@ mod tests {
         p
     }
 
-    /// Isolated sources: secrets points at a NONEXISTENT path so the test merge
-    /// never picks up the real ~/.titan/secrets.toml on the box.
+    /// Isolated sources: secrets points at a NONEXISTENT path so the test merge never picks up the real
+    /// ~/.titan/secrets.toml on the box.
     fn base_sources(dir: &Path) -> (SourcePaths, ConfigSchema) {
         let params = write(dir, "titan_params.toml", "[syn]\nthreshold = 0.7\n");
         let config = write(

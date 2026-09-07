@@ -1,17 +1,4 @@
 //! tick_loop — inner-body 7.83 Hz Schumann tick + state machine.
-//!
-//! Per SPEC §9.A `titan-inner-body-rs` row + master plan §10.5 chunk C5-2.
-//! Logic flow per tick:
-//!
-//! 1. Read `sensor_cache_inner_body.bin` → 5D raw input (interoception,
-//!    proprioception, somatosensation, entropy, thermal).
-//! 2. Read `topology_30d.bin[10:20]` → inner_lower 10D (when last
-//!    TRINITY_SUBSTRATE_TOPOLOGY_UPDATED was received).
-//! 3. Apply UNIFIED + LOCAL filter_down (multipliers from
-//!    UNIFIED_SPIRIT_FILTER_DOWN + INNER_SPIRIT_FILTER_DOWN bus events).
-//! 4. Apply ground_up nudge to all 5D per G10 (body all dims grounded).
-//! 5. Content-hash gate: if payload differs from previous tick, write
-//!    `inner_body_5d.bin` via SeqLock + publish BODY_STATE.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -38,23 +25,21 @@ use titan_trinity_daemon::{
     INNER_BODY_TOPICS,
 };
 
-/// §G5.2 item 4 checkpoint write cadence. Inner-body ticks @ 7.83 Hz so 80 ticks
-/// ≈ 10 s of wall-clock between snapshots — gives the integrator a fresh
-/// snapshot at human-reaction cadence without bottlenecking the tick on
-/// a same-FS rename(2).
+/// item 4 checkpoint write cadence. Inner-body ticks @ 7.83 Hz so 80 ticks ≈ 10 s of wall-clock between snapshots
+/// — gives the integrator a fresh snapshot at human-reaction cadence without bottlenecking the tick on a same-FS
+/// rename(2).
 const CHECKPOINT_WRITE_EVERY_N_TICKS: u64 = 80;
-/// §G5.2 item 4 checkpoint sidecar basename (matches the part's daemon role).
+/// item 4 checkpoint sidecar basename (matches the part's daemon role).
 const CHECKPOINT_PART: &str = "inner_body";
 
-/// Drift threshold as fraction of period — 0.5% per master plan §16 OBS gate.
+/// Drift threshold as fraction of period — 0.5% per master plan OBS gate.
 const DRIFT_THRESHOLD_PCT: f64 = 0.005;
 
-/// Read length for sensor_cache_inner_body — matches `state_registry.py`
-/// expected dim count for body input vectors.
+/// Read length for sensor_cache_inner_body — matches `state_registry.py` expected dim count for body input
+/// vectors.
 const SENSOR_CACHE_DIMS: usize = 5;
 
-/// Boot the daemon's runtime + drive the tick loop until SIGTERM /
-/// disconnect.
+/// Boot the daemon's runtime + drive the tick loop until SIGTERM / disconnect.
 pub async fn run(bus_socket: &Path, authkey: &[u8], shm_dir: &Path, data_dir: &Path) -> Result<()> {
     let client = BusClient::connect(bus_socket, authkey, "inner-body")
         .await
@@ -68,10 +53,6 @@ pub async fn run(bus_socket: &Path, authkey: &[u8], shm_dir: &Path, data_dir: &P
     // Open shm slots
     let inner_body_slot = open_slot(shm_dir, "inner_body_5d.bin")?;
     let topology_slot = open_slot(shm_dir, "topology_30d.bin")?;
-    // sensor_cache_inner_body.bin is created by Python sidecar
-    // (titan_hcl/logic/inner_body_sensor_refresh.py inside body_worker)
-    // which spawns LATER than the Rust daemon — hence Option<Slot> at
-    // boot, with retry-open in the tick loop. C-S5 closure 2026-05-08.
     let sensor_cache_path = shm_dir.join("sensor_cache_inner_body.bin");
     let sensor_cache = Slot::open(&sensor_cache_path).ok();
     info!(
@@ -80,10 +61,6 @@ pub async fn run(bus_socket: &Path, authkey: &[u8], shm_dir: &Path, data_dir: &P
         sensor_cache_present = sensor_cache.is_some(),
     );
 
-    // Phase C 130D dim-live tracker bridge (rFP §4.7). Lazy-opens
-    // inner_body_firing.bin on first tick — slot file is kernel-created.
-    // Single-writer per G21: this Rust daemon owns the firing slot post-port;
-    // Python DimFiringTracker no-ops under l0_rust_enabled=true.
     let firing_writer = FiringSlotWriter::new(
         "inner_body",
         shm_dir,
@@ -134,30 +111,25 @@ pub async fn run(bus_socket: &Path, authkey: &[u8], shm_dir: &Path, data_dir: &P
     tick_result
 }
 
-/// Per-daemon mutable state — protected by Mutex; tick loop + dispatcher
-/// both touch it.
+/// Per-daemon mutable state — protected by Mutex; tick loop + dispatcher both touch it.
 #[derive(Debug, Default)]
 struct DaemonState {
-    /// Most recent UNIFIED_SPIRIT_FILTER_DOWN.inner_body multipliers.
-    /// `None` until first message — daemon uses neutral [1.0; 5] until then.
+    /// Most recent UNIFIED_SPIRIT_FILTER_DOWN.inner_body multipliers. `None` until first message — daemon uses
+    /// neutral [1.0; 5] until then.
     unified: Option<[f32; 5]>,
-    /// Most recent INNER_SPIRIT_FILTER_DOWN.body multipliers (Phase C
-    /// LOCAL cascade — published by inner-spirit-rs after it computes
-    /// each tick).
+    /// Most recent INNER_SPIRIT_FILTER_DOWN.body multipliers ( LOCAL cascade — published by inner-spirit-rs after it
+    /// computes each tick).
     local: Option<[f32; 5]>,
-    /// Most recent topology_lower from TRINITY_SUBSTRATE_TOPOLOGY_UPDATED.
-    /// Cached + slot read happens on tick when topology_signaled=true.
+    /// Most recent topology_lower from TRINITY_SUBSTRATE_TOPOLOGY_UPDATED. Cached + slot read happens on tick when
+    /// topology_signaled=true.
     topology_signaled: bool,
-    /// Set true on each KERNEL_EPOCH_TICK; consumed (swapped false) by the
-    /// tick loop to recompute the ground_up held nudge once per epoch
-    /// (SPEC §G5.1 / 0E — the 0.95 damping EMA must evolve at epoch cadence,
-    /// NOT per Schumann tick).
+    /// Set true on each KERNEL_EPOCH_TICK; consumed (swapped false) by the tick loop to recompute the ground_up held
+    /// nudge once per epoch (0E — the 0.95 damping EMA must evolve at epoch cadence, NOT per Schumann tick).
     epoch_pending: bool,
     /// Set true when KERNEL_SHUTDOWN_ANNOUNCE arrives.
     shutdown_requested: bool,
-    /// P0.6-C / D-SPEC-132: one-shot CORRECTIVE_NUDGE from inner-spirit-rs.
-    /// `(dim_idx, signed_nudge)` — applied additively to enrichment_force
-    /// on the next tick (one-shot per the D-SPEC-121 pattern).
+    /// C / one-shot CORRECTIVE_NUDGE from inner-spirit-rs. `(dim_idx, signed_nudge)` — applied additively to
+    /// enrichment_force on the next tick (one-shot per the pattern).
     pending_nudge: Option<(usize, f32)>,
 }
 
@@ -234,13 +206,13 @@ fn handle_bus_message(msg_type: &str, raw_bytes: &[u8], state: &Arc<Mutex<Daemon
         }
         "KERNEL_EPOCH_TICK" => {
             // 0E: mark an epoch boundary — tick loop recomputes the held
-            // ground_up nudge once per epoch (SPEC §G5.1).
+            // ground_up nudge once per epoch.
             if let Ok(mut s) = state.lock() {
                 s.epoch_pending = true;
             }
         }
         "CORRECTIVE_NUDGE" => {
-            // P0.6-C / D-SPEC-132: spirit publishes a one-shot nudge toward
+            // C / spirit publishes a one-shot nudge toward
             // 0.5 on the dominant_dim of a fired imbalance. Accept only when
             // target_src=body + target_side=Inner (sovereign-half + part filter).
             let payload = match titan_bus::client::extract_payload(raw_bytes) {
@@ -284,12 +256,6 @@ async fn run_tick_loop(
     let mut content_gate = ContentGate::new();
     let mut ground_up = GroundUpEnricher::new(Side::Body);
     let mut drift_agg = DriftAggregator::new("body", DRIFT_THRESHOLD_PCT);
-    // §G5.2 item 4 — restore the traveling tensor's exact position from
-    // the per-part checkpoint on boot (Maker override 2026-05-23: full P0
-    // closure, no deferral). Cold-start at the 0.5 Divine Centre only when
-    // the sidecar is absent / invalid / version-mismatched. The last
-    // observable signature is also restored so the very first stateful_update
-    // tick sees the same gradient-weighted gains it had pre-restart.
     let (mut prev, mut prev2, mut last_obs_restored) =
         match load_checkpoint_for_part::<5>(&data_dir, CHECKPOINT_PART) {
             Some(CheckpointSnapshot {
@@ -300,45 +266,23 @@ async fn run_tick_loop(
             }) => (prev, prev2, Some(last_obs)),
             None => ([0.5_f32; 5], [0.5_f32; 5], None),
         };
-    // §G5.2 item 5 — gains sourced from titan_params.toml [trinity_restoring]
-    // via the Python L2-published sidecar `trinity_restoring.bin`. Falls back
-    // to crate DEFAULT_* constants if sidecar absent. Gradient is fixed per
-    // INV-9 (Body 0.7/0.3 quant/qual).
     let mut cfg = load_restoring_cfg(&shm_dir, Layer::Body);
-    // §G5.2 item 2 — `k_restore` is scaled by the live neuromod gain. Open
+    // item 2 — `k_restore` is scaled by the live neuromod gain. Open
     // the slot now (Python L2 may have already populated it) and retry
     // periodically below if absent (sidecar arrives after daemon boot).
     let mut neuromod_slot = open_neuromod_slot_if_present(&shm_dir);
     let neuromod_path = shm_dir.join("neuromod_state.bin");
-    // §G5.2 item 2 + §G12 — FOCUS cascade nudge slot. Read each tick + compose
-    // into enrichment_force; daemon NEVER writes (G21/INV-4 — sole writer is
+    // item 2 + — FOCUS cascade nudge slot. Read each tick + compose
+    // into enrichment_force; daemon NEVER writes (sole writer is
     // Python L2's FocusPIDPublisher).
     let mut focus_input_slot = open_focus_input_if_present(&shm_dir);
     let focus_input_path = shm_dir.join("focus_input.bin");
 
-    // P0.5 / D-SPEC-131 §G5.1 UP-leg balance-gift state. SHM-direct
-    // PulseWatcher reads `sphere_clocks.bin` per tick to detect the inner_body
-    // clock's balanced rising-edge — that's when the JourneyAccumulator
-    // finalises one cycle's BODY_BALANCE_GIFT digest, publishes it to spirit,
-    // and resets for the next cycle. First cycle after boot is suppressed
-    // by the accumulator (PLAN §6.5.2).
     let mut pulse_watcher = PulseWatcher::open(&shm_dir);
     let mut journey_acc: JourneyAccumulator<5> = JourneyAccumulator::new();
-    // P0.6-C / D-SPEC-132 §6.6.3 three-layer self-regulating polarity
-    // homeostat. Per-tick: feed obs.polarity → on fire → publish
-    // EXTREME_IMBALANCE_DETECTED. The §6.6.4 emergent nudge formula is
-    // computed by inner-spirit-rs on receipt + sent back via CORRECTIVE_NUDGE,
-    // which the dispatcher above stores in pending_nudge.
     let mut polarity_homeostat: PolarityHomeostat<5> =
         PolarityHomeostat::new(PolarityHomeostatCfg::for_body());
 
-    // Per master plan §7 + C-S3 PLAN §1.1 #2: Schumann timer wheels live in
-    // titan-schumann (substrate-owned shared library). Pinning epoch_t0 to
-    // tokio::time::Instant::now() at daemon boot — phase relations across
-    // body/mind/spirit are coordinated at the substrate level when all 6
-    // daemons share a parent unified-spirit-rs that propagates a common t0
-    // (C-S4 deliverable). For now each daemon uses its own t0 — drift
-    // measurement remains per-daemon.
     let epoch_t0 = tokio::time::Instant::now();
     let generator = SchumannGenerator::new(SchumannRole::Body, epoch_t0);
     let period_ns = generator.period_ns();
@@ -346,10 +290,6 @@ async fn run_tick_loop(
 
     info!(event = "TICK_LOOP_START", role = "body", period_ns);
 
-    // Retry-open sensor cache every ~1s when None — Python sidecar
-    // (inner_body_sensor_refresh in body_worker) starts AFTER the Rust
-    // daemon, so the slot file may not exist at boot. Once open, stays
-    // open. C-S5 closure 2026-05-08.
     let mut tick_count: u64 = 0;
     // Bounded logging for a fault that can repeat at tick rate.
     let mut tick_fail_log = titan_core::log_throttle::LogThrottle::new(1000);
@@ -406,9 +346,9 @@ async fn run_tick_loop(
                     if tick_count.is_multiple_of(retry_every_n) {
                         cfg = load_restoring_cfg(&shm_dir, Layer::Body);
                     }
-                    // P0.5 / D-SPEC-131 SHM-direct pulse-edge read. The balanced
+                    // SHM-direct pulse-edge read. The balanced
                     // edge on the inner_body clock is what arms this daemon's
-                    // BODY_BALANCE_GIFT emission (PLAN §6.5).
+                    // BODY_BALANCE_GIFT emission (PLAN).
                     let (_pulse_edges, balanced_pulse_edges) = pulse_watcher.tick_with_balanced();
                     let drift_pct = tick_event.jitter_ns() as f64 / tick_event.period_ns as f64;
                     drift_agg.observe(drift_pct, tick_event.jitter_ns(), tick_event.epoch);
@@ -421,21 +361,12 @@ async fn run_tick_loop(
                         &mut journey_acc, &balanced_pulse_edges,
                         &mut polarity_homeostat,
                     ).await {
-                        // BUG-KERNEL-STATE-PUBLISH-BROKEN-PIPE-HOTLOOP-20260816:
-                        // this was unthrottled. A dead bus peer made it fire
-                        // ~105x/second for two days — 4.3M identical lines that
-                        // filled /var/log on a disk at 98%. Loud once, then
-                        // every 1000th, always carrying the running total.
                         if let Some(total) = tick_fail_log.record() {
                             warn!(err = ?e, total_failures = total,
                                   "tick failed (continuing)");
                         }
                     }
                     tick_count = tick_count.wrapping_add(1);
-                    // §G5.2 item 4 — periodic checkpoint write. Use the
-                    // per-tick `last_obs_restored` (now populated from the
-                    // most-recent `observe(prev, prev2)`) to preserve the
-                    // 5D signature across restart.
                     if tick_count.is_multiple_of(CHECKPOINT_WRITE_EVERY_N_TICKS) {
                         if let Some(o) = last_obs_restored.as_ref() {
                             if let Err(e) = write_checkpoint_for_part::<5>(
@@ -494,7 +425,7 @@ async fn run_one_tick(
     balanced_pulse_edges: &BalancedPulseEdges,
     polarity_homeostat: &mut PolarityHomeostat<5>,
 ) -> Result<()> {
-    // 1. Read sensor cache (raw 5D body input). This is `raw[t]` per §G5.2 —
+    // 1. Read sensor cache (raw 5D body input). This is `raw[t]`
     //    the un-enriched producer output that the spring/drive integrate.
     let raw = read_sensor_cache(sensor_cache)?;
     let mut body = raw;
@@ -505,11 +436,6 @@ async fn run_one_tick(
         let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
         let epoch_due = s.epoch_pending;
         s.epoch_pending = false;
-        // D-SPEC-121 (v1.54.0): one-shot consume-and-clear of filter_down
-        // multipliers — applied once on this tick, then held value returns to
-        // None until the next *_SPIRIT_FILTER_DOWN event arrives. Supersedes
-        // the v1.36.2 R1 "held + applied per tick" clause that, combined with
-        // the §G5.2 stateful integrator, was saturating high-raw dims at 0.
         (
             s.unified.take(),
             s.local.take(),
@@ -529,12 +455,6 @@ async fn run_one_tick(
     // 4. Apply filter_down multipliers to body[0:5]
     apply_multipliers(&mut body, &composed);
 
-    // 5. ground_up — 0E held-nudge model (SPEC §G5.1, D-SPEC-97 refinement):
-    //    RECOMPUTE the damped nudge ONCE per kernel epoch (so the 0.95 EMA +
-    //    ±0.05/epoch clamp evolve at epoch cadence, not 7.83 Hz), then APPLY
-    //    the held nudge every Schumann tick so the grounding offset manifests
-    //    continuously in the per-tick-recomputed body tensor (no compounding —
-    //    body is rebuilt from raw each tick).
     if topology_fresh {
         if epoch_due {
             if let Ok(topology_lower) =
@@ -546,34 +466,18 @@ async fn run_one_tick(
         ground_up.apply_held_to_body(&mut body, 1.0)?;
     }
 
-    // 5b. §G5.2 traveling-tensor update.
-    //   - raw       = the un-enriched sensor output (already snapshotted as `raw`).
-    //   - enrichment = the full enrichment delta the producer pipeline added:
-    //                  filter_down (UNIFIED ⊗ LOCAL) + ground_up. We compute it
-    //                  element-wise as (enriched − raw) so the kernel can apply
-    //                  it as a SEPARATE full-weight additive term per the
-    //                  §G5.2 equation literal (G5.2-enrichment-separate clause).
-    //   - obs(prev, prev2) feeds all 5 observables into the kernel; the per-tick
-    //                  neuromod gain reads from `neuromod_state.bin` and
-    //                  multiplies the spring per §G5.2 item 2 (G5.2-neuromod-gain).
     let mut enrichment = [0.0_f32; 5];
     for i in 0..5 {
         enrichment[i] = body[i] - raw[i];
     }
-    // §G12 FOCUS cascade: amplified nudge from the FocusPIDPublisher composes
-    // into enrichment_force as another full-weight additive (still SEPARATE
-    // from drive per G5.2-enrichment-separate). When the layer is STALE the
-    // stale_focus_multiplier amplifies SPIRIT→Lower-Spirit→Mind→Body.
     let focus = read_focus_nudge::<5>(focus_input_slot, FocusPart::InnerBody);
     compose_focus_into_enrichment(&mut enrichment, &focus);
     cfg.neuromod_gain = read_neuromod_gain(neuromod_slot);
     let obs = observe(&prev[..], &prev2[..]);
-    // Cache the latest observable signature so the checkpoint writer can
-    // persist it (§G5.2 item 4: tensor + observables MUST checkpoint together).
     *last_obs_restored = Some(obs);
-    // P0.6-C / D-SPEC-132: apply any pending CORRECTIVE_NUDGE BEFORE the
-    // §G5.2 integrator runs — composing it into enrichment_force on the
-    // dominant_dim (one-shot, consume-and-clear per the D-SPEC-121 pattern).
+    // C / apply any pending CORRECTIVE_NUDGE BEFORE the
+    // integrator runs — composing it into enrichment_force on the
+    // dominant_dim (one-shot, consume-and-clear per the pattern).
     let pending_nudge = {
         let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
         s.pending_nudge.take()
@@ -592,10 +496,6 @@ async fn run_one_tick(
     *prev = body_state;
     let body = body_state; // the traveling state is what we publish
 
-    // 5c. P0.5 / D-SPEC-131 §G5.1 UP-leg: track this tick's journey + emit a
-    //     BODY_BALANCE_GIFT on this daemon's own clock balanced rising-edge.
-    //     PulseWatcher already read (edges, balanced_edges) before this tick;
-    //     the journey accumulator tracks the post-§G5.2 traveling tensor.
     let tick_ts = now_secs();
     journey_acc.tick(JourneyTickInputs {
         x: &body,
@@ -624,10 +524,6 @@ async fn run_one_tick(
         journey_acc.reset_for_next_cycle();
     }
 
-    // 5d. P0.6-C / D-SPEC-132 PolarityHomeostat tick (after §G5.2 settles).
-    //     Feed the same `obs` used by §G5.2 + post-integration `body`. On
-    //     fire → publish EXTREME_IMBALANCE_DETECTED for inner-spirit-rs to
-    //     compute the §6.6.4 emergent nudge + back-publish CORRECTIVE_NUDGE.
     if let Some(ev) = polarity_homeostat.tick(obs.polarity, &body) {
         let payload = encode_extreme_imbalance("body", TrinitySide::Inner, &ev, tick_ts);
         if let Err(e) = bus
@@ -658,12 +554,6 @@ async fn run_one_tick(
             .map_err(|e| anyhow!("slot write: {e}"))?;
     }
 
-    // 8. Update inner_body_firing.bin diagnostic slot (rFP §4.7).
-    //    Always record (matches BODY_STATE bus publish — diagnostic that
-    //    the daemon ticked, regardless of content-gate suppression).
-    //    inputs_state = &[] until inner sensor_cache schema migrates to
-    //    source-dict in P4 (rFP §4.4) — until then dim-live can classify
-    //    ALIVE/SILENT but not PARTIAL/ALIVE_AT_DEFAULT for inner_body.
     firing_writer.record_tick(&body, &[], now_secs());
 
     // 9. Publish BODY_STATE (P1) with values + ts. Always publish (even
@@ -680,22 +570,10 @@ fn read_sensor_cache(sensor_cache: &Option<Slot>) -> Result<[f32; 5]> {
     match sensor_cache {
         Some(slot) => {
             let raw = slot.read().map_err(|e| anyhow!("sensor_cache read: {e}"))?;
-            // Step 7 §4.4 schema migration v1→v2 (rFP_phase_c_130d_rust_l1_port):
-            // sensor_cache_inner_body.bin now carries msgpack source-dict
-            // {senses: {<name>: {value, severity, velocity}, ...}, critical_threshold}
-            // for Rust-native formula execution per SPEC §23.4. Falls back to
-            // legacy 5-float32-LE layout if msgpack decode fails (e.g. Python
-            // sensor_refresh deployed pre-bump).
-            //
-            // Format detection: msgpack source dict starts with map-marker byte
-            // (0x80-0x8f for fixmap, 0xde for map16, 0xdf for map32). 5*float32
-            // = 20 bytes raw with no map prefix.
             let is_msgpack = !raw.is_empty() && matches!(raw[0], 0x80..=0x8f | 0xde | 0xdf);
             if is_msgpack {
                 project_inner_body_5d(&raw).or_else(|_| Ok([0.5_f32; 5]))
             } else {
-                // Legacy float32 LE — Phase A+B compatibility / pre-migration
-                // T3 deployments. Decode 5×f32 from first 20 bytes.
                 let mut out = [0.0_f32; 5];
                 for i in 0..SENSOR_CACHE_DIMS.min(raw.len() / 4) {
                     let mut buf = [0u8; 4];
@@ -709,22 +587,9 @@ fn read_sensor_cache(sensor_cache: &Option<Slot>) -> Result<[f32; 5]> {
     }
 }
 
-/// SPEC §23.4 inner_body 5D Rust-native formula (Step 7 §4.4 P4):
-/// decodes msgpack source dict produced by `body_worker._provide_body_source_dict`
-/// (per-sense {value, severity, velocity}) and applies the urgency-weighted
-/// health-score formula:
-///
-///   urgency = min(1, raw * sev / CRITICAL + |vel| * 0.3)
-///   health = max(0, 1 - urgency)
-///
-/// FILTER_DOWN multipliers + GROUND_UP nudges + FOCUS bias are applied in
-/// the substrate processing pipeline downstream (run_one_tick steps 4-5),
-/// not here. Sense interpretation (the OS reads inside `_sense_*`) stays
-/// in Python because /proc/meminfo etc. are platform-dependent.
-///
-/// Per-sense order: [interoception, proprioception, somatosensation,
-/// entropy, thermal] per SPEC §23.4 + body_worker.py:_collect_body_tensor.
-/// Missing senses → neutral default 0.5.
+/// inner_body 5D Rust-native formula (Step 7 P4): decodes msgpack source dict produced by
+/// `body_worker._provide_body_source_dict` (per-sense {value, severity, velocity}) and applies the urgency-
+/// weighted health-score formula
 fn project_inner_body_5d(payload: &[u8]) -> Result<[f32; 5]> {
     use rmpv::Value;
     let v: Value = rmpv::decode::read_value(&mut std::io::Cursor::new(payload))
@@ -788,9 +653,8 @@ fn open_slot(shm_dir: &Path, name: &str) -> Result<Slot> {
     Slot::open(&path).with_context(|| format!("open slot {}", path.display()))
 }
 
-/// Build a SPEC §8.5 `BODY_STATE` payload as `rmpv::Value::Map`. Embedded
-/// directly into the envelope by `encode_simple` per SPEC §8.10 line 900
-/// byte-identical guarantee — NOT pre-encoded to opaque bytes.
+/// Build a `BODY_STATE` payload as `rmpv::Value::Map`. Embedded directly into the envelope by `encode_simple` per
+/// line 900 byte-identical guarantee — NOT pre-encoded to opaque bytes.
 fn encode_body_state_payload(body: &[f32; 5]) -> rmpv::Value {
     use rmpv::Value;
     let values = Value::Array(body.iter().map(|f| Value::F64(*f as f64)).collect());
@@ -821,9 +685,8 @@ mod tests {
     use tempfile::tempdir;
     use titan_core::constants::INNER_BODY_5D_SCHEMA_VERSION;
 
-    /// Helper: pure-compute "what does run_one_tick produce given inputs"
-    /// — extracted so unit tests can exercise the transformation pipeline
-    /// without spinning up tokio + bus.
+    /// Helper: pure-compute "what does run_one_tick produce given inputs" — extracted so unit tests can exercise the
+    /// transformation pipeline without spinning up tokio + bus.
     fn pure_compute(
         raw_body: [f32; 5],
         unified: Option<[f32; 5]>,
@@ -919,7 +782,7 @@ mod tests {
         let bytes = encode_body_state_payload(&body);
         // Must decode successfully + contain expected keys.
         use rmpv::Value;
-        let v: Value = bytes; // §4.C-ter: encode_*_payload now returns Value directly
+        let v: Value = bytes; // encode_*_payload now returns Value directly
         let map = match v {
             Value::Map(items) => items,
             _ => panic!("not a map"),
@@ -945,7 +808,7 @@ mod tests {
         let body = [0.0; 5];
         let bytes = encode_body_state_payload(&body);
         use rmpv::Value;
-        let v: Value = bytes; // §4.C-ter: encode_*_payload now returns Value directly
+        let v: Value = bytes; // encode_*_payload now returns Value directly
         if let Value::Map(items) = v {
             for (k, val) in items {
                 if let Value::String(s) = k {
@@ -1005,9 +868,9 @@ mod tests {
 
     #[test]
     fn schumann_role_body_hz_is_locked() {
-        // G13 LOCKED: 7.83 Hz biological constant. Sourced from
+        // LOCKED: 7.83 Hz biological constant. Sourced
         // titan-schumann (canonical Schumann timer-wheel library per
-        // master plan §7 + C-S3 PLAN §1.1 #2). NOT a daemon-local constant.
+        // master plan + PLAN #2). NOT a daemon-local constant.
         assert_eq!(SchumannRole::Body.hz(), 7.83);
     }
 }

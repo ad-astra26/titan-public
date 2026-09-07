@@ -1,25 +1,4 @@
-"""
-interface_advisor_publisher — owns interface_advisor_state.bin SHM writer.
-
-Phase C v1.8.5 (D-SPEC-59) per `rFP_titan_hcl_l2_separation_strategy.md §4.H`.
-Maker greenlit 2026-05-15 inline (SHM-rate-oracle pattern).
-
-Invoked from interface_advisor_worker on every IMPULSE_RECEIVED arrival,
-rate-throttled to INTERFACE_ADVISOR_RATE_REFRESH_CADENCE_S = 0.1s (10Hz cap)
-to avoid SHM thrash under burst. Single-threaded (G21 single-writer).
-
-Hot-path `current_rate` reads from parent `_handle_impulse` bypass the bus
-entirely via this slot per G18+G20 (sub-µs SHM-direct via the companion
-InterfaceAdvisorStateReader with 100ms cache).
-
-Cold-boot safe — first publish before any IMPULSE_RECEIVED arrives uses
-defaults (rates={}, limits=INITIAL_LIMITS snapshot, rate_limit_count=0).
-Readers see the cold values and proceed (zero rates → all checks pass).
-
-Failure modes mirror DreamStatePublisher precedent:
-  - encode/oversize/write fails handled per-publish; first WARN with
-    exc_info, subsequent throttled to every 60 publishes.
-"""
+"""interface_advisor_publisher — owns interface_advisor_state.bin SHM writer."""
 from __future__ import annotations
 
 import logging
@@ -46,20 +25,7 @@ _HEARTBEAT_TICKS = (1, 10, 60, 600, 3600)
 
 
 class InterfaceAdvisorStatePublisher:
-    """Owns interface_advisor_state.bin SHM writer (G21 single-writer).
-
-    Composes an InterfaceAdvisor instance — every IMPULSE_RECEIVED arrival
-    routes through `record_and_publish(msg_type, source)`, which:
-      1. Calls advisor.check(msg_type, source) — advisor records the
-         timestamp in its sliding-window deque + returns RATE_LIMIT
-         feedback dict (or None if within limits)
-      2. Encodes current rates snapshot + writes SHM
-      3. Returns the RATE_LIMIT feedback dict to caller (None if OK)
-
-    The caller (interface_advisor_worker) decides whether to emit a
-    RATE_LIMIT bus event back to the source based on the returned
-    feedback.
-    """
+    """Owns interface_advisor_state.bin SHM writer ( single-writer)."""
 
     def __init__(self, titan_id: str,
                  advisor: Optional[InterfaceAdvisor] = None):
@@ -73,16 +39,14 @@ class InterfaceAdvisorStatePublisher:
         self._oversize_fails = 0
         self._write_fails = 0
         logger.info(
-            "[InterfaceAdvisorStatePublisher] initialized — titan_id=%s "
-            "shm_root=%s (slot=%s — SPEC §7.1 v1.8.5 / Preamble G18 + G21 / "
-            "D-SPEC-59)",
+            "[InterfaceAdvisorStatePublisher] initialized — titan_id=%s shm_root=%s (slot=%s)",
             titan_id, self._shm_root, INTERFACE_ADVISOR_STATE_SLOT)
 
     @property
     def advisor(self) -> InterfaceAdvisor:
-        """Expose the underlying InterfaceAdvisor for set_limit / reset /
-        get_stats (used by config-reload paths + status endpoints that
-        still need the full advisor surface)."""
+        """Expose the underlying InterfaceAdvisor for set_limit / reset / get_stats (used by config-reload paths + status
+        endpoints that still need the full advisor surface).
+        """
         return self._advisor
 
     def _writer_attach(self) -> StateRegistryWriter:
@@ -101,26 +65,15 @@ class InterfaceAdvisorStatePublisher:
 
     def record_and_publish(self, msg_type: str,
                            source: str = "") -> Optional[dict]:
-        """Atomic record + publish path called from interface_advisor_worker
-        on IMPULSE_RECEIVED.
-
-        Args:
-            msg_type: the bus message type being rate-checked (matches
-                      InterfaceAdvisor.check signature)
-            source:   source module name (for feedback routing)
-
-        Returns:
-            None if within limits (caller does nothing extra), or a
-            RATE_LIMIT feedback dict if exceeded (caller emits
-            RATE_LIMIT bus event with this payload to `source`).
-        """
+        """Atomic record + publish path called from interface_advisor_worker on IMPULSE_RECEIVED."""
         feedback = self._advisor.check(msg_type, source)
         self.publish()
         return feedback
 
     def publish(self) -> None:
-        """Encode current advisor state + write SHM. Idempotent under
-        rate-refresh-cadence throttling (caller decides cadence)."""
+        """Encode current advisor state + write SHM. Idempotent under rate-refresh-cadence throttling (caller decides
+        cadence).
+        """
         self._publish_count += 1
         payload = self._compute_payload()
         self._write(payload)
@@ -136,9 +89,9 @@ class InterfaceAdvisorStatePublisher:
                 int(payload.get("rate_limit_count", 0)))
 
     def _compute_payload(self) -> dict[str, Any]:
-        """Build msgpack payload from the advisor's live state. Calls
-        `get_stats()` which lazily prunes expired window entries — so the
-        snapshot is fresh-as-of-call."""
+        """Build msgpack payload from the advisor's live state. Calls `get_stats()` which lazily prunes expired window
+        entries — so the snapshot is fresh-as-of-call.
+        """
         stats = self._advisor.get_stats()
         return {
             "rates": dict(stats.get("current_rates", {})),
@@ -179,10 +132,8 @@ class InterfaceAdvisorStatePublisher:
             self._publish_success += 1
             if self._publish_success == 1:
                 logger.info(
-                    "[InterfaceAdvisorStatePublisher] FIRST PUBLISH SUCCESS "
-                    "— slot=%s payload_bytes=%d active_types=%d "
-                    "(consumers can now read; closes pre-Phase-C in-code "
-                    "ADR at plugin.py:1970-1984 per D-SPEC-59)",
+                    "[InterfaceAdvisorStatePublisher] FIRST PUBLISH SUCCESS — slot=%s payload_bytes=%d active_types=%d (consumers "
+                    "can now read)",
                     INTERFACE_ADVISOR_STATE_SLOT, len(encoded),
                     len(payload.get("rates", {})))
         except Exception as e:

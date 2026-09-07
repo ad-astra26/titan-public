@@ -1,20 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.3 (S6) — ModuleSpec.start_method
-field + Guardian context selection.
-
-Covers:
-  - ModuleSpec.start_method default = "fork" (byte-identical preservation)
-  - ModuleSpec accepts "spawn"
-  - Unknown start_method values are accepted at construction (Guardian
-    falls back to fork at runtime with a WARNING — never crashes boot)
-  - All current registered ModuleSpec configs are pickleable end-to-end
-    (catches the most common spawn-incompatibility upfront)
-  - Guardian's multiprocessing.get_context selection matches spec.start_method
-
-Reference:
-  - titan-docs/PLAN_microkernel_phase_a_s6.md §5.1
-  - titan_hcl/guardian.py (ModuleSpec + start() context branch)
-"""
+"""Tests for Microkernel (S6) — ModuleSpec.start_method field + Guardian context selection."""
 from __future__ import annotations
 
 import pickle
@@ -45,15 +29,17 @@ def test_fork_start_method_explicit():
 
 
 def test_unknown_start_method_accepted_at_construction():
-    """ModuleSpec is a passive dataclass — value validation at runtime
-    by Guardian (which falls back to fork with a WARNING)."""
+    """ModuleSpec is a passive dataclass — value validation at runtime by Guardian (which falls back to fork with a
+    WARNING).
+    """
     spec = ModuleSpec(name="foo", entry_fn=_noop, start_method="bogus")
     assert spec.start_method == "bogus"
 
 
 def test_modulespec_pickleable():
-    """ModuleSpec must be pickleable for spawn — Process(args=...) pickles
-    everything that crosses the spawn boundary."""
+    """ModuleSpec must be pickleable for spawn — Process(args=...) pickles everything that crosses the spawn
+    boundary.
+    """
     # Use a function defined at module scope (closures + lambdas aren't
     # pickleable, but real ModuleSpecs use top-level functions)
     spec = ModuleSpec(
@@ -93,9 +79,9 @@ def test_get_context_spawn_works():
 
 
 def test_unknown_method_in_get_context_raises():
-    """multiprocessing.get_context raises on unknown method — Guardian
-    catches this by checking start_method against ('fork', 'spawn') and
-    falling back to fork before invoking get_context."""
+    """multiprocessing.get_context raises on unknown method — Guardian catches this by checking start_method against
+    ('fork', 'spawn') and falling back to fork before invoking get_context.
+    """
     import multiprocessing
     with pytest.raises(ValueError):
         multiprocessing.get_context("bogus_method")

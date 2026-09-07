@@ -1,7 +1,4 @@
-"""Phase A keepalive warm-gap logic (RFP_load_adaptive_inference_routing §7.A).
-
-Run:  python -m pytest tests/test_keepalive_gap.py -v -p no:anchorpy
-"""
+"""keepalive warm-gap logic."""
 from titan_hcl.modules.agno_worker import _keepalive_gap
 
 

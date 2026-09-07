@@ -1,10 +1,7 @@
-"""DK.1 (RFP §7.D-knowledge) — the sovereign LLM-Wiki research→declarative-concept
-seed. A confirmed `acquired:research` finding becomes/refines an anchored
-`memory_type='declarative'` Engram concept, continuously (not dream-gated), with
-the LLM as librarian-never-author. Pure-seeder tests with fakes (the bus wiring
-is exercised by the worker handlers); covers GD6 + GD10.
-
-Run: python -m pytest tests/test_research_concept_seed.py -v -p no:anchorpy
+"""DK.1 — the sovereign LLM-Wiki research→declarative-concept seed. A confirmed `acquired:research` finding
+becomes/refines an anchored `memory_type='declarative'` Engram concept, continuously (not dream-gated), with
+the LLM as librarian-never-author. Pure-seeder tests with fakes (the bus wiring is exercised by the worker
+handlers); covers +.
 """
 from __future__ import annotations
 
@@ -27,8 +24,9 @@ class _FakeCGNBridge:
 
 
 class _FakeEngramStore:
-    """Records create/bump/groundedness calls; `_existing` simulates the dedup
-    probe (None → create path; a row → bump path)."""
+    """Records create/bump/groundedness calls; `_existing` simulates the dedup probe (None → create path; a row →
+    bump path).
+    """
 
     def __init__(self, existing=None):
         self._existing = existing
@@ -76,8 +74,7 @@ def _name_fn(_content):
 
 
 def test_solo_research_finding_seeds_declarative_concept():
-    """GD6: a solo confirmed research finding becomes a declarative Engram
-    (anchored), even with no sibling cluster."""
+    """a solo confirmed research finding becomes a declarative Engram (anchored), even with no sibling cluster."""
     store = _FakeEngramStore(existing=None)
     cgn = _FakeCGNBridge()
     cv = seed_research_concept(
@@ -90,8 +87,8 @@ def test_solo_research_finding_seeds_declarative_concept():
     created = store.created[0]
     # memory_type IS the idea_type — a research fact is declarative.
     assert created["memory_type"] == "declarative"
-    # GD10 sovereignty: derivation_evidence cites the verified research tx (a
-    # deref target → INV-OML-10), NOT LLM parametric knowledge.
+    # sovereignty: derivation_evidence cites the verified research tx (a
+    # deref target →), NOT LLM parametric knowledge.
     assert created["derivation_evidence"] == ["0xresearchtx"]
     assert created["domain_hint"] == "blockchain"
     # CGN registration happened (concept_id known to the grounding authority).
@@ -101,9 +98,9 @@ def test_solo_research_finding_seeds_declarative_concept():
 
 
 def test_repeat_finding_refines_via_bump_not_overwrite():
-    """INV-OML-5 mutate-not-update: a 2nd finding for an existing concept_id
-    bumps a successor version, never a fresh create (refinement, the
-    compounding 'wiki page' growing)."""
+    """mutate-not-update: a 2nd finding for an existing concept_id bumps a successor version, never a fresh create
+    (refinement, the compounding 'wiki page' growing).
+    """
     existing = {"concept_id": "solana_consensus", "version": 1,
                 "name": "Solana Consensus", "memory_type": "declarative",
                 "anchor_tx": "anchor_tx_v1"}
@@ -120,8 +117,9 @@ def test_repeat_finding_refines_via_bump_not_overwrite():
 
 
 def test_empty_tx_hash_refused_no_deref_target():
-    """INV-OML-10: no anchored evidence → no concept (a wiki hit must always
-    deref to a real chain record; never seed an unverifiable assertion)."""
+    """no anchored evidence → no concept (a wiki hit must always deref to a real chain record; never seed an
+    unverifiable assertion).
+    """
     store = _FakeEngramStore(existing=None)
     cv = seed_research_concept(
         engram_store=store, cgn_bridge=_FakeCGNBridge(),
@@ -131,9 +129,9 @@ def test_empty_tx_hash_refused_no_deref_target():
 
 
 def test_llm_reject_falls_back_to_deterministic_name():
-    """The librarian only NAMES; a naming failure must NOT drop verified
-    knowledge. A rejecting proposer → deterministic fallback id, fact still
-    persists."""
+    """The librarian only NAMES; a naming failure must NOT drop verified knowledge. A rejecting proposer →
+    deterministic fallback id, fact still persists.
+    """
     def _reject_propose(_cluster):
         return LLMProposal(action="reject", reason="noise")
 
@@ -150,8 +148,9 @@ def test_llm_reject_falls_back_to_deterministic_name():
 
 
 def test_llm_name_used_when_proposer_succeeds():
-    """The librarian names the concept over verified content (the Karpathy
-    'curate' discipline), forced to declarative regardless of LLM memory_type."""
+    """The librarian names the concept over verified content (the Karpathy 'curate' discipline), forced to
+    declarative regardless of LLM memory_type.
+    """
     def _propose(_cluster):
         return LLMProposal(action="new_concept", concept_id="photosynthesis",
                            proposed_name="Photosynthesis", memory_type="meta",

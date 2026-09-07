@@ -1,18 +1,4 @@
-"""
-utils/shamir.py
-Pure Python Shamir's Secret Sharing over GF(2^8) for the Titan Resurrection SDK.
-
-Implements 2-of-3 threshold secret splitting with zero external dependencies,
-ensuring the Titan can be resurrected on minimal infrastructure.
-
-The Galois Field GF(2^8) uses the AES irreducible polynomial x^8 + x^4 + x^3 + x + 1
-(0x11B), providing 255 non-zero elements for polynomial evaluation.
-
-Security properties:
-  - Information-theoretic security: any single shard reveals zero bits of the secret
-  - Threshold: any 2 of 3 shards can reconstruct the full secret
-  - Each shard is the same length as the secret (64 bytes for an Ed25519 keypair)
-"""
+"""utils/shamir.py Pure Python Shamir's Secret Sharing over GF(2^8) for the Titan Resurrection SDK."""
 import hashlib
 import json
 import logging
@@ -22,10 +8,6 @@ from typing import List, Tuple
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# GF(2^8) Arithmetic — AES polynomial x^8 + x^4 + x^3 + x + 1
-# ---------------------------------------------------------------------------
-# Precompute exp and log tables for fast GF(2^8) multiplication
 _GF_EXP = [0] * 512  # Anti-log table (doubled for wraparound)
 _GF_LOG = [0] * 256   # Log table
 
@@ -73,9 +55,8 @@ def _gf_div(a: int, b: int) -> int:
 # Polynomial Evaluation & Interpolation
 # ---------------------------------------------------------------------------
 def _eval_poly(coeffs: List[int], x: int) -> int:
-    """
-    Evaluate polynomial with given coefficients at point x in GF(2^8).
-    coeffs[0] is the constant term (the secret byte).
+    """Evaluate polynomial with given coefficients at point x in GF(2^8). coeffs[0] is the constant term (the secret
+    byte).
     """
     result = 0
     for coeff in reversed(coeffs):
@@ -84,9 +65,8 @@ def _eval_poly(coeffs: List[int], x: int) -> int:
 
 
 def _lagrange_interpolate(points: List[Tuple[int, int]], at_x: int = 0) -> int:
-    """
-    Lagrange interpolation at a given x in GF(2^8).
-    Points are (x_i, y_i) tuples. Default evaluates at x=0 (recovers secret).
+    """Lagrange interpolation at a given x in GF(2^8). Points are (x_i, y_i) tuples. Default evaluates at x=0
+    (recovers secret).
     """
     result = 0
     for i, (xi, yi) in enumerate(points):
@@ -107,21 +87,7 @@ def _lagrange_interpolate(points: List[Tuple[int, int]], at_x: int = 0) -> int:
 # Public API — Split & Combine
 # ---------------------------------------------------------------------------
 def split_secret(secret: bytes, n: int = 3, t: int = 2) -> List[bytes]:
-    """
-    Split a secret into n shares with threshold t using Shamir's Secret Sharing.
-
-    Args:
-        secret: The secret bytes to split (e.g., 64-byte Ed25519 keypair).
-        n: Total number of shares to generate (default 3).
-        t: Minimum shares required for reconstruction (default 2).
-
-    Returns:
-        List of n shares. Each share is prefixed with a 1-byte x-coordinate
-        (evaluation point), followed by the share bytes.
-
-    Raises:
-        ValueError: If parameters are invalid.
-    """
+    """Split a secret into n shares with threshold t using Shamir's Secret Sharing."""
     if t > n:
         raise ValueError(f"Threshold {t} cannot exceed total shares {n}")
     if n > 254:
@@ -152,18 +118,7 @@ def split_secret(secret: bytes, n: int = 3, t: int = 2) -> List[bytes]:
 
 
 def combine_shares(shares: List[bytes]) -> bytes:
-    """
-    Reconstruct a secret from threshold-or-more shares.
-
-    Args:
-        shares: List of share bytes (each prefixed with 1-byte x-coordinate).
-
-    Returns:
-        The reconstructed secret bytes.
-
-    Raises:
-        ValueError: If fewer than 2 shares are provided or shares are malformed.
-    """
+    """Reconstruct a secret from threshold-or-more shares."""
     if len(shares) < 2:
         raise ValueError("Need at least 2 shares for reconstruction")
 
@@ -205,21 +160,8 @@ def create_maker_envelope(
     titan_pubkey: str,
     genesis_tx: str = "",
 ) -> str:
-    """
-    Package Shard 1 (Maker's shard) into a self-describing JSON envelope,
-    then encode as a hex string for display/storage.
-
-    The envelope contains the Titan's public address and the Genesis TX
-    signature, enabling the resurrection script to identify the Titan
-    and locate Shard 3 on-chain without scanning.
-
-    Args:
-        shard: Raw shard bytes (x-coordinate + share data).
-        titan_pubkey: Base58 Titan public key.
-        genesis_tx: Solana TX signature of the Genesis Memo (Shard 3 anchor).
-
-    Returns:
-        Hex-encoded envelope string.
+    """Package Shard 1 (Maker's shard) into a self-describing JSON envelope, then encode as a hex string for
+    display/storage.
     """
     import time
 
@@ -236,18 +178,7 @@ def create_maker_envelope(
 
 
 def parse_maker_envelope(hex_envelope: str) -> Tuple[bytes, dict]:
-    """
-    Decode a Maker's shard envelope from hex back to raw shard + metadata.
-
-    Args:
-        hex_envelope: Hex-encoded envelope string.
-
-    Returns:
-        Tuple of (raw_shard_bytes, metadata_dict).
-
-    Raises:
-        ValueError: If the envelope is malformed or version is unsupported.
-    """
+    """Decode a Maker's shard envelope from hex back to raw shard + metadata."""
     try:
         envelope_json = bytes.fromhex(hex_envelope).decode("utf-8")
         envelope = json.loads(envelope_json)
@@ -276,22 +207,7 @@ def parse_maker_envelope(hex_envelope: str) -> Tuple[bytes, dict]:
 # Shard 3 Encryption — Deterministic AES key from Titan pubkey
 # ---------------------------------------------------------------------------
 def derive_shard3_key(titan_pubkey: str, salt: str = "TITAN_GENESIS_ANCHOR") -> bytes:
-    """
-    Derive a deterministic AES-256 key from the Titan's public address.
-
-    This key encrypts Shard 3 before on-chain storage. Anyone with the
-    Titan's pubkey (publicly visible on Solana) and this code can derive
-    the key — making Shard 3 "deterministically recoverable."
-
-    Uses PBKDF2-HMAC-SHA512 with 600,000 iterations for key stretching.
-
-    Args:
-        titan_pubkey: Base58-encoded Titan public key.
-        salt: Static salt string (default "TITAN_GENESIS_ANCHOR").
-
-    Returns:
-        32-byte AES-256 key.
-    """
+    """Derive a deterministic AES-256 key from the Titan's public address."""
     return hashlib.pbkdf2_hmac(
         "sha512",
         titan_pubkey.encode("utf-8"),
@@ -302,19 +218,7 @@ def derive_shard3_key(titan_pubkey: str, salt: str = "TITAN_GENESIS_ANCHOR") -> 
 
 
 def encrypt_shard3(shard: bytes, titan_pubkey: str) -> bytes:
-    """
-    Encrypt Shard 3 with a deterministic AES-256-GCM key derived from
-    the Titan's public address.
-
-    The output format: 12-byte nonce + ciphertext + 16-byte GCM tag.
-
-    Args:
-        shard: Raw Shard 3 bytes.
-        titan_pubkey: Base58-encoded Titan public key.
-
-    Returns:
-        Encrypted shard bytes (nonce + ciphertext + tag).
-    """
+    """Encrypt Shard 3 with a deterministic AES-256-GCM key derived from the Titan's public address."""
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     key = derive_shard3_key(titan_pubkey)
@@ -327,19 +231,7 @@ def encrypt_shard3(shard: bytes, titan_pubkey: str) -> bytes:
 
 
 def decrypt_shard3(encrypted: bytes, titan_pubkey: str) -> bytes:
-    """
-    Decrypt Shard 3 using the deterministic AES-256-GCM key.
-
-    Args:
-        encrypted: Encrypted shard bytes (nonce + ciphertext + tag).
-        titan_pubkey: Base58-encoded Titan public key.
-
-    Returns:
-        Decrypted Shard 3 bytes.
-
-    Raises:
-        cryptography.exceptions.InvalidTag: If decryption fails (tampered data).
-    """
+    """Decrypt Shard 3 using the deterministic AES-256-GCM key."""
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     key = derive_shard3_key(titan_pubkey)
@@ -356,19 +248,8 @@ def decrypt_shard3(encrypted: bytes, titan_pubkey: str) -> bytes:
 def verify_all_combinations(
     secret: bytes, shares: List[bytes], t: int = 2,
 ) -> bool:
-    """
-    Genesis Verification Ceremony: test ALL valid combinations of t shares
-    to confirm they reconstruct the original secret.
-
-    This MUST pass before the plaintext keypair is destroyed.
-
-    Args:
-        secret: The original secret bytes.
-        shares: All n shares from split_secret().
-        t: Reconstruction threshold.
-
-    Returns:
-        True if every combination reconstructs correctly.
+    """Genesis Verification Ceremony: test ALL valid combinations of t shares to confirm they reconstruct the
+    original secret.
     """
     from itertools import combinations
 

@@ -1,12 +1,4 @@
-"""Phase C — oracle loop closure (W6/W7).
-
-Locks the operator-closure additions:
-  * a self-oracle tool (oracle() != None) scores its tool-call TX scored_by=
-    "oracle" + ships a pre-computed companion verdict (router in-process, or
-    companion_verdict_sink cross-process) — no plug re-execution.
-  * OracleRouter.record_companion_verdict buffers → flush_companion_batches
-    anchors an OracleVerdictBatch referencing the parent tool-call TX (coverage).
-"""
+"""oracle loop closure."""
 import pytest
 
 from titan_hcl.synthesis.plugs import ToolCall
@@ -80,9 +72,9 @@ def test_pure_tool_stays_unscored_no_sink_call():
 
 
 def test_record_companion_verdict_then_flush_anchors_batch(tmp_path):
-    """record_companion_verdict buffers a PRE-COMPUTED verdict (no plug run) →
-    flush_companion_batches anchors an OracleVerdictBatch referencing the parent
-    tool-call TX (the §A.6 coverage signal). Uses the real OracleRouter."""
+    """record_companion_verdict buffers a PRE-COMPUTED verdict (no plug run) → flush_companion_batches anchors an
+    OracleVerdictBatch referencing the parent tool-call TX (the coverage signal). Uses the real OracleRouter.
+    """
     import duckdb
     from titan_hcl.synthesis.oracle_router import OracleRouter, OracleSpendStore
     from titan_hcl.synthesis.oracle_gate import OracleGate, OracleGateConfig

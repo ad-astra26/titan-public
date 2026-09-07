@@ -1,20 +1,4 @@
-"""
-Tests for the 2 SHM writers added to cognitive_worker for Phase 3.A
-D-SPEC-86: hormone_fires.bin + consciousness_state.bin.
-
-Pre-fix audit (2026-05-18) found 19 of 45 inner_spirit dims DEAD fleet-wide
-on T1+T2+T3 because the inner_spirit_sidecar reads `hormone_fires.bin` +
-`consciousness_state.bin` SHM slots that had NO writer. Inner-spirit-rs
-producer then received empty hormone_fires + consciousness dicts → 13 dims
-defaulted to 0.
-
-This test exercises the round-trip: cognitive_worker's writer → SHM slot →
-inner_spirit_sidecar's reader → msgpack-decoded dict shape matches the
-fields the Rust producer reads.
-
-Per CLAUDE.md: run as its own pytest invocation
-``python -m pytest tests/test_cognitive_worker_shm_writers_phase_3a.py -v -p no:anchorpy``
-"""
+"""Tests for the 2 SHM writers added to cognitive_worker for: hormone_fires.bin + consciousness_state.bin."""
 from __future__ import annotations
 
 import time
@@ -43,8 +27,9 @@ def shm_root(tmp_path, monkeypatch):
 
 
 def test_hormone_fires_writer_round_trip(shm_root):
-    """Write the exact payload shape the cognitive_worker block emits;
-    decode via the same path inner_spirit_sidecar uses."""
+    """Write the exact payload shape the cognitive_worker block emits; decode via the same path inner_spirit_sidecar
+    uses.
+    """
     writer = StateRegistryWriter(HORMONE_FIRES_SPEC, shm_root)
     fires = {
         "REFLEX": 0,

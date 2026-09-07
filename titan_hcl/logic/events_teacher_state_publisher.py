@@ -1,32 +1,4 @@
-"""
-events_teacher_state_publisher — Phase C Session 4 §4.B.7.
-
-Publishes events_teacher_state.bin from EventsTeacher's JSON state file
-+ EventsTeacherDB. Polled at 1Hz from inside language_worker (co-located
-because EventsTeacher itself is cron-based and language_worker is the
-educator-family supervised worker most likely already loading
-events_teacher.py).
-
-Schema per SPEC §7.1 events_teacher_state.bin:
-    {
-        fingerprints_count: int,
-        last_run_time: float,
-        window_count: int,
-        perception_buffer_size: int,
-        follower_rotation_idx: int,
-        mode_stats: dict,
-        felt_experiences: int,
-        followers_tracked: int,
-        windows_completed: int,
-        ts: float,
-    }
-
-Resilience:
-  - JSON file missing → cold-boot stub (zeros + ts), publisher does NOT
-    raise. Common at boot before first cron run.
-  - DB missing → felt_experiences/followers_tracked/windows_completed
-    default to 0.
-"""
+""""""
 from __future__ import annotations
 
 import json

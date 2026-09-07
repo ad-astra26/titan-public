@@ -1,20 +1,4 @@
-"""
-titan_hcl/logic/dialogue_composer.py — Phase 5: Composed Dialogue Responses.
-
-When Titan receives a chat message, this module composes a response from
-felt-state rather than delegating to LLM. The response comes from Titan's
-own vocabulary and 130D inner state.
-
-Flow:
-  1. Message arrives → InputExtractor perturbs 130D state
-  2. Detect intent from state shift (empathy/curiosity/creativity/reflection)
-  3. CompositionEngine composes response sentence
-  4. GrammarValidator corrects
-  5. Confidence check → if too low, fall back to LLM
-
-This is Titan's Wernicke's area (comprehension) → Broca's area (production)
-pathway, implemented without any LLM generation.
-"""
+"""titan_hcl/logic/dialogue_composer.py —: Composed Dialogue Responses."""
 import logging
 from typing import Optional
 
@@ -62,11 +46,7 @@ SHIFT_THRESHOLDS = {
 
 
 class DialogueComposer:
-    """Composes dialogue responses from felt-state.
-
-    Uses CompositionEngine for word selection but adds dialogue-specific
-    templates and intent detection from hormonal state shifts.
-    """
+    """Composes dialogue responses from felt-state."""
 
     def __init__(self, grammar_db_path: str = "./data/grammar_rules.db"):
         self.engine = CompositionEngine()
@@ -84,25 +64,7 @@ class DialogueComposer:
         message_keywords: Optional[list] = None,
         max_level: int = 7,
     ) -> dict:
-        """Compose a dialogue response from current felt-state.
-
-        Args:
-            felt_state: Current 130D state vector (already shifted by message)
-            vocabulary: Titan's learned vocabulary
-            hormone_shifts: Changes in hormone levels from this message
-            message_keywords: Key words extracted from incoming message
-            max_level: Maximum composition level
-
-        Returns:
-            {
-                "response": str,
-                "intent": str,
-                "confidence": float,
-                "composed": bool,  # True if Titan composed, False if LLM fallback needed
-                "level": int,
-                "words_used": list,
-            }
-        """
+        """Compose a dialogue response from current felt-state."""
         self._total_responses += 1
 
         # Detect communicative intent from hormone shifts

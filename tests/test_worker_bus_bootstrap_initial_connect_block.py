@@ -1,22 +1,4 @@
-"""
-Tests for the BusSocketClient outbound buffer.
-
-Originally added 2026-04-30 for Phase B.2 IPC §D8 (BUG-BUS-IPC-WORKER-READY-RACE)
-to pin the 256-frame bounded buffer that survived the initial-connect window.
-
-Rewritten 2026-05-14 for SPEC §8.0.ter (rFP_bus_socket_outbound_writer_thread.md
-v1.6.0): the outbound buffer is now the canonical write path for ALL publishes,
-not just the disconnect window. `_raw_send` packs the frame synchronously
-(fail-fast validation per rFP_bus_payload_contracts §4) then appends the
-**packed bytes** to the buffer. The dedicated writer thread is the sole
-`send_frame()` caller. Buffer is unbounded (§8.0 P0 never-drop); high-water
-warning fires at OUTBOUND_BUFFER_HIGH_WATER per Chunk 4 of the rFP.
-
-This test file pins the storage contract (bytes in buffer) + drain behavior.
-The writer-thread/non-blocking guarantees are pinned by the new test files
-in Chunk 3: `test_bus_socket_writer_thread.py` and
-`test_bus_socket_deadlock_impossible.py`.
-"""
+"""Tests for the BusSocketClient outbound buffer."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
@@ -52,12 +34,9 @@ def _unpack(frame: bytes) -> dict:
 
 
 def test_publish_buffers_when_sock_is_none():
-    """When sock is None (pre-connect or mid-reconnect), publish() must
-    buffer the message rather than dropping it. Returns True so caller
-    treats as success — fire-and-forget semantics same as in-process bus.
-
-    Per SPEC §8.0.ter, publish() ALWAYS enqueues (regardless of sock state)
-    — the writer thread is the sole socket-toucher."""
+    """When sock is None (pre-connect or mid-reconnect), publish() must buffer the message rather than dropping it.
+    Returns True so caller treats as success — fire-and-forget semantics same as in-process bus.
+    """
     client = _make_client()
     assert client._sock is None  # not started
 
@@ -70,8 +49,9 @@ def test_publish_buffers_when_sock_is_none():
 
 
 def test_publish_buffer_preserves_fifo_order():
-    """Buffer drains in FIFO — first publish before connect = first sent.
-    Order preserved across pack → enqueue → drain cycle."""
+    """Buffer drains in FIFO — first publish before connect = first sent. Order preserved across pack → enqueue →
+    drain cycle.
+    """
     client = _make_client()
     msgs = [{"type": f"MSG_{i}", "src": "x", "dst": "y", "payload": {}} for i in range(5)]
     for m in msgs:
@@ -83,12 +63,8 @@ def test_publish_buffer_preserves_fifo_order():
 
 
 def test_publish_buffer_is_unbounded_per_spec_8_0_ter():
-    """Buffer is UNBOUNDED per SPEC §8.0 P0 never-drop guarantee — every
-    enqueued frame is preserved until drained. Backpressure surfaces as
-    rate-limited high-water WARN (see Chunk 4), not as a silent drop.
-
-    Pre-§8.0.ter the buffer was deque(maxlen=256) which would silently
-    drop oldest frames on overflow — a P0 violation per §8.0.
+    """Buffer is UNBOUNDED per P0 never-drop guarantee — every enqueued frame is preserved until drained.
+    Backpressure surfaces as rate-limited high-water WARN, not as a silent drop.
     """
     client = _make_client()
     # Push well past the old maxlen=256 to prove no drops.
@@ -105,9 +81,8 @@ def test_publish_buffer_is_unbounded_per_spec_8_0_ter():
 
 
 def test_publish_high_water_warn_fires_after_threshold(caplog):
-    """Once depth crosses OUTBOUND_BUFFER_HIGH_WATER (1000), a rate-limited
-    WARN per the SPEC §8.0.ter spec is emitted. This is operator-visible
-    backpressure signal — the producing module is named in the log line.
+    """Once depth crosses OUTBOUND_BUFFER_HIGH_WATER (1000), a rate-limited WARN per the spec is emitted. This is
+    operator-visible backpressure signal — the producing module is named in the log line.
     """
     import logging
     client = _make_client(name="testworker")
@@ -127,11 +102,7 @@ def test_publish_high_water_warn_fires_after_threshold(caplog):
 
 
 def test_flush_drains_buffer_over_live_socket():
-    """After connect, _flush_outbound_buffer drains buffered messages
-    over the now-live socket via send_frame.
-
-    Post-§8.0.ter the buffer holds pre-packed bytes; flush is pure I/O
-    (no re-pack)."""
+    """After connect, _flush_outbound_buffer drains buffered messages over the now-live socket via send_frame."""
     client = _make_client()
     # Pre-populate buffer through the canonical publish() path.
     msgs = [{"type": f"MSG_{i}", "src": "x", "dst": "y", "payload": {}} for i in range(3)]
@@ -169,8 +140,7 @@ def test_flush_with_empty_buffer_is_noop():
 
 
 def test_flush_when_sock_is_none_is_noop():
-    """If somehow flush is called while sock is None (race), it returns
-    cleanly without touching the buffer."""
+    """If somehow flush is called while sock is None (race), it returns cleanly without touching the buffer."""
     client = _make_client()
     assert client._sock is None
     client.publish({"type": "MSG", "src": "x", "dst": "y", "payload": {}})
@@ -182,11 +152,9 @@ def test_flush_when_sock_is_none_is_noop():
 
 
 def test_flush_rebuffers_unsent_tail_on_connection_break():
-    """If the socket breaks mid-flush, the unsent tail must be re-buffered
-    (prepended to the front) so next reconnect retries them in order.
-
-    Per §8.0.ter the buffer holds packed bytes; the re-prepend logic
-    operates on bytes, not dicts, but FIFO order is identical."""
+    """If the socket breaks mid-flush, the unsent tail must be re-buffered (prepended to the front) so next reconnect
+    retries them in order.
+    """
     client = _make_client()
     msgs = [{"type": f"MSG_{i}", "src": "x", "dst": "y", "payload": {}} for i in range(5)]
     for m in msgs:
@@ -212,15 +180,13 @@ def test_flush_rebuffers_unsent_tail_on_connection_break():
     )
 
 
-# ── _raw_send buffers on every publish (post-§8.0.ter — no mid-send branch) ──
+# ── _raw_send buffers on every publish (post- — no mid-send branch) ──
 
 
 def test_raw_send_always_enqueues_never_calls_send_frame():
-    """Post-§8.0.ter, `_raw_send` MUST NOT call `send_frame` directly under
-    any circumstance — that's the writer thread's sole responsibility.
-
-    Pre-§8.0.ter, `_raw_send` checked sock and called send_frame inline
-    when sock was non-None. Now it always enqueues + signals the writer."""
+    """Post-, `_raw_send` MUST NOT call `send_frame` directly under any circumstance — that's the writer thread's
+    sole responsibility.
+    """
     client = _make_client()
     fake_sock = MagicMock()
     client._sock = fake_sock  # even with a live sock, _raw_send must not write
@@ -231,16 +197,16 @@ def test_raw_send_always_enqueues_never_calls_send_frame():
 
     assert result is True, "enqueue succeeded"
     assert mock_send.call_count == 0, (
-        "SPEC §8.0.ter: _raw_send MUST NOT touch the socket. "
-        "Writer thread is the sole send_frame caller."
+        "_raw_send MUST NOT touch the socket. Writer thread is the sole send_frame caller."
     )
     assert len(client._outbound_buffer) == 1
     assert _unpack(client._outbound_buffer[0])["type"] == "MODULE_READY"
 
 
 def test_raw_send_signals_outbound_event():
-    """Every successful enqueue must signal _outbound_event so the writer
-    thread wakes promptly (microsecond wake latency)."""
+    """Every successful enqueue must signal _outbound_event so the writer thread wakes promptly (microsecond wake
+    latency).
+    """
     client = _make_client()
     client._outbound_event.clear()  # start cleared
     assert not client._outbound_event.is_set()
@@ -253,10 +219,10 @@ def test_raw_send_signals_outbound_event():
 
 
 def test_raw_send_returns_false_and_does_not_enqueue_on_validation_failure():
-    """If `_packb_safe` raises (unencodable payload / contract violation),
-    `_raw_send` must return False AND not enqueue. This is the fail-fast
-    accountability point per rFP_bus_payload_contracts §4: producer learns
-    about the violation; bad frame never enters the buffer."""
+    """If `_packb_safe` raises (unencodable payload / contract violation), `_raw_send` must return False AND not
+    enqueue. This is the fail-fast accountability point per: producer learns about the violation; bad frame never
+    enters the buffer.
+    """
     client = _make_client()
     msg = {"type": "TEST", "src": "x", "dst": "y", "payload": {}}
 

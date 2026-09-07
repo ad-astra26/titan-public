@@ -1,19 +1,4 @@
-"""
-titan_hcl/logic/observables.py — Tensor Observable Engine (T1).
-
-Computes 5 observables for each of the 6 Trinity body parts:
-  1. coherence  — internal alignment (from middle_path.layer_coherence)
-  2. magnitude  — normalized L2 norm (how "activated" the tensor is)
-  3. velocity   — L2 distance from previous tensor (rate of change)
-  4. direction  — cosine similarity with previous tensor (same way or reversing?)
-  5. polarity   — signed offset from center (mean - 0.5)
-
-These observables are the foundation for:
-  - Sphere clock velocity (coherence replaces layer_loss)
-  - Space topology (T5: distance matrix, volume, curvature)
-  - Dreaming cycle (T6: fatigue/readiness scoring)
-  - Emergent GREAT PULSE (T7: topology convergence detection)
-"""
+""""""
 import math
 from typing import Sequence
 
@@ -33,9 +18,8 @@ def l2_distance(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
-    """
-    Cosine similarity between two vectors. Returns [-1.0, 1.0].
-    Returns 1.0 if both are zero vectors (no change = same direction).
+    """Cosine similarity between two vectors. Returns [-1.0, 1.0]. Returns 1.0 if both are zero vectors (no change =
+    same direction).
     """
     dot = sum(va * vb for va, vb in zip(a, b))
     norm_a = l2_norm(a)
@@ -64,15 +48,7 @@ class BodyPartObserver:
         self._prev_tensor: list[float] = [0.5] * dim
 
     def observe(self, tensor: Sequence[float]) -> dict:
-        """
-        Compute observables from current tensor.
-
-        Args:
-            tensor: Current tensor for this body part (5D body, 15D mind, 45D spirit).
-
-        Returns:
-            Dict with keys: coherence, magnitude, velocity, direction, polarity.
-        """
+        """Compute observables from current tensor."""
         t = list(tensor)
         dim = len(t) or 1
 
@@ -118,16 +94,7 @@ class ObservableEngine:
         }
 
     def observe_all(self, tensors: dict[str, Sequence[float]]) -> dict[str, dict]:
-        """
-        Compute observables for all 6 parts.
-
-        Args:
-            tensors: Dict mapping part name → tensor values.
-                     Missing parts default to [0.5]*dim per part.
-
-        Returns:
-            Dict mapping part name → {coherence, magnitude, velocity, direction, polarity}.
-        """
+        """Compute observables for all 6 parts."""
         return {
             name: observer.observe(tensors.get(name, [0.5] * PART_DIMS[name]))
             for name, observer in self.observers.items()
@@ -160,25 +127,7 @@ class ObservableEngine:
         }
 
     def get_observations_30d(self, observables: dict) -> list[float]:
-        """Flatten an observables dict into the canonical 30D vector.
-
-        Pure function — does NOT mutate observer state. Safe to call from
-        any consumer that received the dict via bus or shared state.
-
-        Canonical order (matches ALL_PARTS): 6 body parts × 5 observables.
-          part 0 (inner_body):   [coherence, magnitude, velocity, direction, polarity]
-          part 1 (inner_mind):   [coh, mag, vel, dir, pol]
-          part 2 (inner_spirit): [coh, mag, vel, dir, pol]
-          part 3 (outer_body):   [coh, mag, vel, dir, pol]
-          part 4 (outer_mind):   [coh, mag, vel, dir, pol]
-          part 5 (outer_spirit): [coh, mag, vel, dir, pol]
-
-        Missing part → 5 × 0.0 (observables are centered/signed; 0.0 is
-        the neutral default, NOT 0.5 which is the felt-state midpoint).
-        Missing observable key → 0.0.
-
-        Returns exactly 30 floats.
-        """
+        """Flatten an observables dict into the canonical 30D vector."""
         OBS_KEYS = ("coherence", "magnitude", "velocity", "direction", "polarity")
         flat: list[float] = []
         for part in ALL_PARTS:
@@ -188,12 +137,7 @@ class ObservableEngine:
         return flat
 
     def get_coherences(self, observables: dict[str, dict] = None) -> dict[str, float]:
-        """
-        Extract just the coherence values from the last observation.
-
-        If observables dict is passed, extract from it. Otherwise use
-        the last _prev_tensor in each observer to recompute.
-        """
+        """Extract just the coherence values from the last observation."""
         if observables:
             return {name: obs["coherence"] for name, obs in observables.items()}
         # Recompute from stored prev tensors

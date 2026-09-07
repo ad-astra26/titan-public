@@ -1,12 +1,4 @@
-"""Tests for NarrativeChannel + MakerProfile — Tier 3 bond layer.
-
-Verifies:
-  - NarrativeChannel emits MAKER_NARRATION_REQUEST via bus
-  - NarrativeChannel swallows bus errors
-  - MakerProfile creates dialogue table and stores entries
-  - MakerProfile computes bond health metrics
-  - MakerProfile formats dialogue for INTROSPECT
-"""
+"""Tests for NarrativeChannel + MakerProfile — Tier 3 bond layer."""
 import os
 import tempfile
 import time

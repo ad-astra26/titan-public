@@ -1,81 +1,30 @@
-//! ground_up — Per-daemon GROUND_UP grounding nudge (Rust 1:1 port of
-//! `titan_hcl/logic/ground_up.py`).
-//!
-//! # SPEC ground truths
-//!
-//! - **G5** — FILTER_DOWN + GROUND_UP both push toward 0.5 — productive
-//!   tension, not cancellation.
-//! - **G10** — GROUND_UP modifies Body **all 5D** + Mind **willing[10:15] only**.
-//!   Body[0:5] full grounding; Mind[0:5] thinking + Mind[5:10] feeling are
-//!   NOT grounded; Spirit[0:45] is NOT grounded.
-//! - **G4** — `topology_30d[10:20]` is the inner_lower slice; daemons read
-//!   this and split it into body[0:5] + mind[5:10] halves.
-//!
-//! # Per-daemon split (Rust port)
-//!
-//! Python `GroundUpEnricher` had a single class instance applying both body
-//! AND mind nudges. The Rust port splits this into two independent enrichers
-//! since each daemon is its own process:
-//!
-//! - **inner-body** instantiates a [`GroundUpEnricher`] in [`Side::Body`] mode;
-//!   reads `topology_lower[0:5]` (the body half) and applies to body[0:5].
-//! - **inner-mind** instantiates a [`GroundUpEnricher`] in [`Side::MindWilling`]
-//!   mode; reads `topology_lower[5:10]` (the mind half) and applies to
-//!   mind[10:15].
-//!
-//! The damped `prev_nudge` state is per-daemon (mirrors Python's
-//! `_prev_nudge_body` / `_prev_nudge_mind` separation — they never
-//! cross-couple in the Python compute path, so byte-identical parity holds).
-//!
-//! # Numerical parity guarantee
-//!
-//! Damping formula (per `ground_up.py:78-83`):
-//! `nudge[i] = damping * prev[i] + (1.0 - damping) * raw[i]`
-//!
-//! Clamp (per `ground_up.py:87-88`): `nudge[i] := clamp(nudge[i], -MAX, +MAX)`
-//!
-//! Apply (per `ground_up.py:127-130`):
-//! `delta = nudge[i] * strength * min(dt, 30.0)`
-//! `value[i] := clamp(value[i] + delta, 0.0, 1.0)`
-//!
-//! All operations use `f32` (matches `state_registry.py` slot float32 layout
-//! per SPEC §7.1; Python uses double internally but slot serialization
-//! truncates to float32 anyway).
+//! ground_up — Per-daemon GROUND_UP grounding nudge (Rust 1:1 port of `titan_hcl/logic/ground_up.py`).
 
 use crate::error::DaemonResult;
 
-// SPEC v0.1.3 (C-S3) shipped these constants in titan-core::constants
-// (f64). Daemon-facing f32 aliases below — slot payloads are float32 per
-// SPEC §7.1, so daemons read/write f32; the cast at compile time is
-// loss-less for the canonical decimal values 0.1 / 0.95 / 0.05.
 
-/// Default grounding strength — conservative, same order as FILTER_DOWN.
-/// Sourced from `titan_core::constants::GROUND_UP_DEFAULT_STRENGTH`
-/// (matches `ground_up.py:21 DEFAULT_STRENGTH=0.1`).
+/// Default grounding strength — conservative, same order as FILTER_DOWN. Sourced from
+/// `titan_core::constants::GROUND_UP_DEFAULT_STRENGTH` (matches `ground_up.py:21 DEFAULT_STRENGTH=0.1`).
 pub const GROUND_UP_DEFAULT_STRENGTH: f32 =
     titan_core::constants::GROUND_UP_DEFAULT_STRENGTH as f32;
 
-/// Damping factor to prevent oscillation overshoot.
-/// Sourced from `titan_core::constants::GROUND_UP_DEFAULT_DAMPING`
-/// (matches `ground_up.py:24 DEFAULT_DAMPING=0.95`).
+/// Damping factor to prevent oscillation overshoot. Sourced from
+/// `titan_core::constants::GROUND_UP_DEFAULT_DAMPING` (matches `ground_up.py:24 DEFAULT_DAMPING=0.95`).
 pub const GROUND_UP_DEFAULT_DAMPING: f32 = titan_core::constants::GROUND_UP_DEFAULT_DAMPING as f32;
 
-/// Maximum nudge per dimension per epoch (safety clamp).
-/// Sourced from `titan_core::constants::GROUND_UP_MAX_NUDGE`
-/// (matches `ground_up.py:27 MAX_NUDGE=0.05`).
+/// Maximum nudge per dimension per epoch (safety clamp). Sourced from
+/// `titan_core::constants::GROUND_UP_MAX_NUDGE` (matches `ground_up.py:27 MAX_NUDGE=0.05`).
 pub const GROUND_UP_MAX_NUDGE: f32 = titan_core::constants::GROUND_UP_MAX_NUDGE as f32;
 
-/// dt clamp upper bound per `ground_up.py:127 min(dt, 30.0)`.
-/// Prevents runaway nudges after long pauses.
+/// dt clamp upper bound per `ground_up.py:127 min(dt, 30.0)`. Prevents runaway nudges after long pauses.
 pub const GROUND_UP_DT_CLAMP_S: f32 = 30.0;
 
-/// Which half of the 10D inner_lower topology this enricher reads + which
-/// daemon dimensions it applies to.
+/// Which half of the 10D inner_lower topology this enricher reads + which daemon dimensions it applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
-    /// `topology_lower[0:5]` → body[0:5] (all 5 dims grounded). G10.
+    /// `topology_lower[0:5]` → body[0:5] (all 5 dims grounded).
     Body,
-    /// `topology_lower[5:10]` → mind[10:15] (willing dims only). G10.
+    /// `topology_lower[5:10]` → mind[10:15] (willing dims only).
     MindWilling,
 }
 
@@ -88,18 +37,13 @@ pub struct GroundUpNudge {
     pub magnitude: f32,
 }
 
-/// Stateful ground_up enricher for one side of the daemon split. Holds the
-/// damped `prev_nudge` vector that smooths nudges between consecutive ticks.
-///
-/// Stateless after `new(side, ...)` until `compute_nudge` or `apply` is
-/// called — first call's damping uses `prev_nudge = [0.0; 5]` (matches
-/// Python `__init__` initialization at `ground_up.py:45`).
+/// Stateful ground_up enricher for one side of the daemon split. Holds the damped `prev_nudge` vector that
+/// smooths nudges between consecutive ticks.
 #[derive(Debug, Clone)]
 pub struct GroundUpEnricher {
     /// Which slice of topology_lower this enricher reads.
     pub side: Side,
-    /// Strength multiplier (0.0 = off, 1.0 = max). Default
-    /// [`GROUND_UP_DEFAULT_STRENGTH`].
+    /// Strength multiplier (0.0 = off, 1.0 = max). Default [`GROUND_UP_DEFAULT_STRENGTH`].
     pub strength: f32,
     /// Damping smoothing factor. Default [`GROUND_UP_DEFAULT_DAMPING`].
     pub damping: f32,
@@ -146,8 +90,7 @@ impl GroundUpEnricher {
         self.cumulative_delta
     }
 
-    /// The damped previous-nudge vector. Used for hot-reload state
-    /// preservation (mirrors Python `get_state()`).
+    /// The damped previous-nudge vector. Used for hot-reload state preservation (mirrors Python `get_state()`).
     pub fn prev_nudge(&self) -> [f32; 5] {
         self.prev_nudge
     }
@@ -157,11 +100,7 @@ impl GroundUpEnricher {
         self.prev_nudge = prev;
     }
 
-    /// Compute the damped + clamped 5D nudge for this side from the FULL
-    /// 10D topology_lower vector.
-    ///
-    /// Updates `self.prev_nudge` (damping continuity) but does NOT modify
-    /// the enricher's stats counters — those update only on `apply`.
+    /// Compute the damped + clamped 5D nudge for this side from the FULL 10D topology_lower vector.
     pub fn compute_nudge(&mut self, topology_lower: &[f32; 10]) -> GroundUpNudge {
         // Slice per Side per ground_up.py:73-74:
         //     raw_body = signal[0:5]
@@ -183,8 +122,6 @@ impl GroundUpEnricher {
             ],
         };
 
-        // Damping (ground_up.py:77-83):
-        //     nudge[i] = damping * prev[i] + (1.0 - damping) * raw[i]
         let inv_damp = 1.0 - self.damping;
         let mut nudge = [0.0_f32; 5];
         for i in 0..5 {
@@ -206,21 +143,8 @@ impl GroundUpEnricher {
         GroundUpNudge { nudge, magnitude }
     }
 
-    /// Apply the currently-**held** nudge (`self.prev_nudge`, last set by
-    /// [`compute_nudge`]) to a body[0:5] vector in place — WITHOUT recomputing.
-    /// Returns Err if `self.side != Side::Body`.
-    ///
-    /// SPEC §G5.1 / Phase 0 chunk 0E (D-SPEC-97 refinement, v1.36.2): the
-    /// nudge is *recomputed* only on `KERNEL_EPOCH_TICK` (via
-    /// [`compute_nudge`], which evolves the per-epoch 0.95 damping EMA at
-    /// epoch cadence); this method *applies* that held value every Schumann
-    /// tick so the grounding offset manifests continuously in the per-tick-
-    /// recomputed tensor (symmetric with the held filter_down multiplier).
-    /// `dt_s` is the per-epoch unit (1.0) — applied to each tick's fresh body
-    /// it holds a steady offset (no compounding: body is rebuilt each tick).
-    ///
-    /// Implements the apply half of `ground_up.py:124-130`:
-    ///     `delta = held_nudge[i] * strength * min(dt, 30.0); body[i] = clamp(body[i] + delta, 0.0, 1.0)`
+    /// Apply the currently-**held** nudge (`self.prev_nudge`, last set by [`compute_nudge`]) to a body[0:5] vector in
+    /// place — WITHOUT recomputing. Returns Err if `self.side != Side::Body`.
     pub fn apply_held_to_body(&mut self, body: &mut [f32; 5], dt_s: f32) -> DaemonResult<()> {
         if self.side != Side::Body {
             // Programming error — daemon constructed wrong-Side enricher.
@@ -242,13 +166,9 @@ impl GroundUpEnricher {
         Ok(())
     }
 
-    /// Apply the currently-**held** nudge to a mind[0:15] vector — modifies
-    /// ONLY `mind[10:15]` (willing) per G10, WITHOUT recomputing. Returns Err
-    /// if `self.side != Side::MindWilling`. See [`apply_held_to_body`] for the
-    /// 0E held-nudge contract.
-    ///
-    /// Implements the apply half of `ground_up.py:133-140`:
-    ///     `delta = held_nudge[i] * strength * min(dt, 30.0); mind[10+i] = clamp(mind[10+i] + delta, 0.0, 1.0)`
+    /// Apply the currently-**held** nudge to a mind[0:15] vector — modifies ONLY `mind[10:15]` (willing), WITHOUT
+    /// recomputing. Returns Err if `self.side != Side::MindWilling`. See [`apply_held_to_body`] for the 0E held-nudge
+    /// contract.
     pub fn apply_held_to_mind(&mut self, mind: &mut [f32; 15], dt_s: f32) -> DaemonResult<()> {
         if self.side != Side::MindWilling {
             return Err(crate::error::DaemonError::DimMismatch {

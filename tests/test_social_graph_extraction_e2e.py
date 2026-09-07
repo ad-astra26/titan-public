@@ -1,27 +1,4 @@
-"""tests/test_social_graph_extraction_e2e.py — end-to-end migration tests.
-
-Per PLAN_microkernel_phase_c_social_graph_worker_extraction.md §7.3 +
-SPEC v1.7.1 §9.B + D-SPEC-50.
-
-Two flagship integration tests:
-
-  1. test_chat_post_hook_no_more_attribute_error — exercises the actual
-     code path from `agno_hooks.py:1658` that triggered
-     BUG-MINDPROXY-MISSING-RECORD-INTERACTION-ASYNC-20260514:
-       `await social_graph.record_interaction_async(user_id, quality=...)`
-     Verifies the proxy → worker round-trip completes without
-     AttributeError and writes the row to social_graph.db.
-
-  2. test_mind_worker_taste_sense_reads_shm — exercises the
-     mind_worker `_sense_taste` → SHM-direct-read path that replaced
-     the in-process `SocialGraph.get_stats()` call. Seeds the SHM slot
-     via SocialGraphStatePublisher, then invokes the reader shim +
-     _sense_taste and verifies the expected taste value.
-
-These tests don't spawn real subprocesses — they bind the proxy + worker
-handler in-process using the bus envelope. The full subprocess +
-guardian lifecycle is exercised by §7.4 (test_social_graph_worker_lifecycle.py).
-"""
+"""tests/test_social_graph_extraction_e2e.py — end-to-end migration tests."""
 from __future__ import annotations
 
 import asyncio
@@ -48,19 +25,7 @@ def temp_data_dir():
 
 @pytest.mark.asyncio
 async def test_chat_post_hook_no_more_attribute_error(temp_data_dir):
-    """Production-shape exercise of agno_hooks.py:1658.
-
-    Pre-v1.7.1: `_proxies["social_graph"]` resolved to MindProxy which
-    had no `record_interaction_async` method → AttributeError fleet-wide.
-
-    Post-v1.7.1: SocialGraphProxy exposes the method. This test wires a
-    proxy + a simulated worker dispatcher in-process via the bus
-    envelope, then exercises the same call shape agno_hooks does:
-
-        await social_graph.record_interaction_async(user_id, quality=quality)
-
-    Asserts: no AttributeError + the row was persisted to social_graph.db.
-    """
+    """Production-shape exercise of agno_hooks.py:1658."""
     from titan_hcl.core.social_graph import SocialGraph
     from titan_hcl.modules.social_graph_worker import (
         MODULE_NAME, _handle_query,
@@ -79,8 +44,7 @@ async def test_chat_post_hook_no_more_attribute_error(temp_data_dir):
     captured_response = {}
 
     async def fake_request_async(src, dst, payload, timeout=5.0, reply_queue=None):
-        """Simulate broker routing: proxy QUERY → worker._handle_query
-        → captures RESPONSE."""
+        """Simulate broker routing: proxy QUERY → worker._handle_query → captures RESPONSE."""
         msg = {
             "type": "QUERY", "src": src, "dst": dst,
             "rid": "rid-e2e-1", "payload": payload, "ts": 1.0,
@@ -126,18 +90,8 @@ async def test_chat_post_hook_no_more_attribute_error(temp_data_dir):
 
 
 def test_mind_worker_taste_sense_reads_shm(temp_data_dir, monkeypatch):
-    """mind_worker._sense_taste no longer instantiates SocialGraph;
-    it uses the _SocialGraphStatsShmReader shim that reads
-    social_graph_state.bin SHM directly per G18.
-
-    This test:
-      1. Spawns a SocialGraphStatePublisher pointing at a temp SHM root
-      2. Builds a SocialGraph with seeded data + asks the publisher to
-         write the stats snapshot
-      3. Constructs the _SocialGraphStatsShmReader at the same SHM root
-      4. Calls mind_worker._sense_taste(reader) and verifies the
-         computed taste value matches the formula
-         `min(1.0, (users/20)*0.6 + (edges/10)*0.4)`
+    """mind_worker._sense_taste no longer instantiates SocialGraph; it uses the _SocialGraphStatsShmReader shim that
+    reads social_graph_state.bin SHM directly.
     """
     from titan_hcl.core.social_graph import SocialGraph
     from titan_hcl.logic.social_graph_state_publisher import (
@@ -181,18 +135,15 @@ def test_mind_worker_taste_sense_reads_shm(temp_data_dir, monkeypatch):
     # _sense_taste(social_graph) takes any object with .get_stats() —
     # call with the shim
     taste = _sense_taste(reader)
-    # Formula: min(1.0, (users/20)*0.6 + (edges/10)*0.4)
-    #        = min(1.0, (10/20)*0.6 + (5/10)*0.4)
-    #        = min(1.0, 0.3 + 0.2)
-    #        = 0.5
     expected = min(1.0, (10 / 20.0) * 0.6 + (5 / 10.0) * 0.4)
     assert abs(taste - expected) < 1e-6, (
         f"_sense_taste(shim) returned {taste}, expected {expected}")
 
 
 def test_mind_worker_taste_sense_cold_boot_returns_neutral(temp_data_dir, monkeypatch):
-    """When SHM slot is empty (cold boot before social_graph_worker first
-    publish), _sense_taste returns 0.5 neutral — does not crash."""
+    """When SHM slot is empty (cold boot before social_graph_worker first publish), _sense_taste returns 0.5 neutral
+    — does not crash.
+    """
     from titan_hcl.modules.mind_worker import (
         _SocialGraphStatsShmReader, _sense_taste,
     )
@@ -208,11 +159,6 @@ def test_mind_worker_taste_sense_cold_boot_returns_neutral(temp_data_dir, monkey
     # No publisher has written yet — SHM slot empty
     stats = reader.get_stats()
     assert stats["users"] == 0 and stats["edges"] == 0
-    # _sense_taste should return defaults from formula (or its own
-    # neutral fallback path). With 0 users + 0 edges:
-    # min(1.0, (0/20)*0.6 + (0/10)*0.4) = 0.0 — taste at floor.
-    # Either 0.0 OR the function's neutral 0.5 default is acceptable;
-    # the key requirement is "does not raise".
     taste = _sense_taste(reader)
     assert 0.0 <= taste <= 1.0, (
         f"_sense_taste returned out-of-range value at cold boot: {taste}")

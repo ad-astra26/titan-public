@@ -1,20 +1,4 @@
-"""Phase 6 — CGNMeaningOracle tests (§P6.H; INV-Syn-1 / INV-1).
-
-Covers `titan_hcl/synthesis/cgn_meaning_oracle.py`:
-
-- meaning_of populated from injected concept_reader
-- meaning_of soft-fails to empty strands when reader returns None /
-  raises / yields wrong type
-- ground delegates to injected cgn_grounder
-- ground returns degraded Grounding (strength=0, grounding_id="")
-  when grounder returns None / raises / yields wrong shape
-- ground clamps strength outside [0,1] (degraded as defense against
-  CGN schema drift)
-- ground NEVER invents a grounding_id when CGN didn't supply one
-  (INV-Syn-1 enforcement)
-- oracle_id, cost_class identity
-- FeltContext neuromods passed through to the grounder
-"""
+"""CGNMeaningOracle tests."""
 from __future__ import annotations
 
 import time
@@ -118,7 +102,7 @@ def test_meaning_of_handles_null_strand_values():
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# ground — delegation + INV-Syn-1 enforcement
+# ground — delegation + enforcement
 # ─────────────────────────────────────────────────────────────────────────
 
 
@@ -156,11 +140,7 @@ def test_ground_delegates_to_cgn_grounder():
 
 
 def test_ground_cgn_degraded_returns_degraded_grounding():
-    """CGN grounder returns None → degraded Grounding, strength=0, id="".
-
-    INV-Syn-1 / INV-1: we NEVER invent a real grounding when CGN can't
-    author one. The consumer detects strength=0 and treats it as
-    "no felt strand yet" (same shape as the P4 stub returned)."""
+    """CGN grounder returns None → degraded Grounding, strength=0, id=""."""
     o = CGNMeaningOracle(cgn_grounder=lambda *args, **kw: None)
     grounding = o.ground(
         ConceptRef(concept_id="x", version=1),
@@ -196,8 +176,9 @@ def test_ground_cgn_returns_wrong_type_yields_degraded():
 
 
 def test_ground_does_not_invent_grounding_id_when_cgn_omits_one():
-    """INV-Syn-1: if CGN didn't supply grounding_id, we leave it empty.
-    The consumer treats this as "CGN didn't grant; retry later"."""
+    """if CGN didn't supply grounding_id, we leave it empty. The consumer treats this as "CGN didn't grant; retry
+    later".
+    """
     grounder = lambda *a, **k: {"strength": 0.5, "ts": 100.0}
     o = CGNMeaningOracle(cgn_grounder=grounder)
     grounding = o.ground(

@@ -1,15 +1,4 @@
-"""
-titan_hcl/logic/agency/helpers/memo_inscribe.py — Solana memo inscription helper.
-
-Titan's physical world anchor: inscribes consciousness state hashes on
-Solana mainnet. Each inscription is a physical act — spending SOL (energy),
-receiving a transaction signature (proof of existence), and reading back
-the balance (body interoception).
-
-This helper wraps the existing Solana inscription code for use by the
-Agency module, enabling autonomous blockchain interaction through the
-self-exploration loop.
-"""
+"""titan_hcl/logic/agency/helpers/memo_inscribe.py — Solana memo inscription helper."""
 import hashlib
 import json
 import logging
@@ -40,14 +29,7 @@ class MemoInscribeHelper:
         self._rpc_url = rpc_url
         self._keypair_path = keypair_path
         self._inscription_count = 0
-        # Mainnet Lifecycle Wiring rFP (2026-04-20): metabolism reference for
-        # memo gate + governance reserve protection. Optional (fail-open when
-        # not injected, keeping helper independently testable).
         self._metabolism = metabolism
-        # shm_reader_bank — source the REAL current consciousness epoch
-        # (EPOCH_COUNTER SHM) when an action dispatch omits epoch_id, instead of
-        # defaulting to 0 (BUG-ANCHOR-STATE-MULTIWRITER-EPOCH-ZERO). Optional
-        # (fail-open → keeps the helper independently testable).
         self._shm_reader_bank = shm_reader_bank
 
     @property
@@ -79,20 +61,7 @@ class MemoInscribeHelper:
         return False
 
     async def execute(self, params: dict) -> dict:
-        """Inscribe a memo on Solana.
-
-        Params:
-            memo_text: str — text to inscribe (auto-generated if not provided)
-            epoch_id: int — current consciousness epoch
-            state_hash: str — Trinity state hash (auto-computed if not provided)
-            trinity_state: list — 132D state vector for hashing
-
-        Returns standard helper result dict with balance feedback.
-        """
-        # Mainnet Lifecycle Wiring rFP (2026-04-20): metabolism gate +
-        # governance reserve guard. can_afford is async and protects the
-        # 0.05 SOL governance reserve regardless of gates_enforced flag
-        # (reserve is a hard floor, not a soft gate).
+        """Inscribe a memo on Solana."""
         if self._metabolism is not None:
             try:
                 proceed, _ = self._metabolism.evaluate_gate("memos", "MemoInscribe")
@@ -131,13 +100,6 @@ class MemoInscribeHelper:
                     "error": "No keypair found",
                 }
 
-            # Build memo text
-            # epoch_id — the action dispatch (action_decoder / action_narrator /
-            # self_exploration_advisor) omits it, which left every live
-            # anchor_state.json at last_epoch_id=0
-            # (BUG-ANCHOR-STATE-MULTIWRITER-EPOCH-ZERO). Source the REAL current
-            # consciousness epoch from the EPOCH_COUNTER SHM slot (cheap G18 read,
-            # never raises) when the caller doesn't supply one.
             epoch_id = int(params.get("epoch_id") or 0)
             if not epoch_id and self._shm_reader_bank is not None:
                 try:

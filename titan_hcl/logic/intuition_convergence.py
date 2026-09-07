@@ -1,22 +1,4 @@
-"""Vertical Intuition Resonance — Somatic Marker Architecture (M11-M13).
-
-Connects the HIGHEST level (SPIRIT_SELF meta-reasoning, 132D observer) with
-the LOWEST level (hormonal intuition, autonomic body signals) to create a
-vertical resonance channel. When upper wisdom and lower instinct AGREE,
-a soft intuition bias is injected into outer reasoning.
-
-Based on Antonio Damasio's Somatic Marker Hypothesis (1994):
-- Body Loop: FilterDown value network + hormonal system (bottom-up)
-- As-If Loop: PredictionEngine + prediction error (top-down)
-- vmPFC: InnerTrinityCoordinator integration hub
-- Convergence: agreement between meta and gut → felt-state bias
-
-M11: Convergence Detector — compute agreement between SPIRIT_SELF and hormones
-M12: Intuition Injection — soft bias into outer reasoning (±0.3 max)
-M13: IQL Reward Shaping — learn to trust convergent intuition
-
-See: titan-docs/rFP_vertical_intuition_resonance.md
-"""
+"""Vertical Intuition Resonance — Somatic Marker Architecture (M11-M13)."""
 
 from __future__ import annotations
 
@@ -59,11 +41,7 @@ DOMAIN_PRIMITIVE_MAP = {
 
 
 class IntuitionConvergenceDetector:
-    """M11: Detects when meta-reasoning (top) and hormonal intuition (bottom) agree.
-
-    Produces 8D bias vectors for main reasoning primitives when convergence > threshold.
-    Uses cosine similarity between meta-level and gut-level assessments.
-    """
+    """M11: Detects when meta-reasoning (top) and hormonal intuition (bottom) agree."""
 
     def __init__(self, config: dict | None = None):
         cfg = config or {}
@@ -88,11 +66,7 @@ class IntuitionConvergenceDetector:
     def compute_meta_intuition(self, domain: str = "general",
                                 hypotheses: list[dict] | None = None,
                                 chain_primitives: list[str] | None = None) -> np.ndarray:
-        """Convert SPIRIT_SELF's assessment into 8D reasoning bias vector.
-
-        Uses domain assessment + best hypothesis strategy to suggest which
-        reasoning primitives would be most appropriate.
-        """
+        """Convert SPIRIT_SELF's assessment into 8D reasoning bias vector."""
         vec = np.zeros(8, dtype=np.float32)
 
         # Domain → primitive affinity
@@ -126,11 +100,7 @@ class IntuitionConvergenceDetector:
 
     def compute_gut_intuition(self, hormonal_system=None,
                                neuromod_levels: dict | None = None) -> np.ndarray:
-        """Convert hormonal/autonomic state into 8D reasoning bias vector.
-
-        Maps hormonal pressure profile to reasoning primitive affinities.
-        Uses actual hormone levels from HormonalPressureEngine.
-        """
+        """Convert hormonal/autonomic state into 8D reasoning bias vector."""
         vec = np.zeros(8, dtype=np.float32)
 
         if hormonal_system and hasattr(hormonal_system, '_hormones'):
@@ -167,10 +137,7 @@ class IntuitionConvergenceDetector:
 
     def compute_convergence(self, meta_vec: np.ndarray,
                              gut_vec: np.ndarray) -> float:
-        """Compute convergence score: cosine similarity of meta and gut intuition.
-
-        Returns 0.0 (disagree) to 1.0 (perfect agreement).
-        """
+        """Compute convergence score: cosine similarity of meta and gut intuition."""
         dot = float(np.dot(meta_vec, gut_vec))
         self._last_convergence = max(0.0, dot)
         return self._last_convergence
@@ -178,12 +145,7 @@ class IntuitionConvergenceDetector:
     def compute_intuition_bias(self, meta_vec: np.ndarray, gut_vec: np.ndarray,
                                 convergence: float,
                                 intuition_trust: float = 1.0) -> np.ndarray | None:
-        """Produce the final intuition bias vector for injection into reasoning.
-
-        Only produces signal when convergence > threshold.
-        Weighted by learned_weight (ramps with experience) and intuition trust.
-        Softer than DELEGATE bias (max ±0.3 vs DELEGATE's ±3.0).
-        """
+        """Produce the final intuition bias vector for injection into reasoning."""
         self._total_checks += 1
 
         if convergence < self._convergence_threshold:
@@ -217,10 +179,7 @@ class IntuitionConvergenceDetector:
               intuition_trust: float = 1.0,
               current_epoch: int = 0,
               pi_value: float = 0.0) -> dict:
-        """Full convergence check: compute meta + gut + convergence + bias.
-
-        Returns dict with all computed values and optional bias vector.
-        """
+        """Full convergence check: compute meta + gut + convergence + bias."""
         meta_vec = self.compute_meta_intuition(domain, hypotheses, chain_primitives)
         gut_vec = self.compute_gut_intuition(hormonal_system, neuromod_levels)
         convergence = self.compute_convergence(meta_vec, gut_vec)
@@ -268,13 +227,7 @@ class IntuitionConvergenceDetector:
         return [MAIN_PRIMITIVES[i] for i in indices if vec[i] > 0.01]
 
     def get_convergence_profile(self) -> dict:
-        """Per-Titan convergence personality: which primitives get intuition support.
-
-        T1 (Hypothesizer) will naturally converge on ASSOCIATE/IF_THEN.
-        T2 (Delegator) will converge on SEQUENCE/COMPARE.
-        T3 (Evaluator) will converge on COMPARE/DECOMPOSE.
-        These profiles emerge from the different meta-reasoning personalities.
-        """
+        """Per-Titan convergence personality: which primitives get intuition support."""
         total = float(self._primitive_convergence_counts.sum())
         if total < 1e-6:
             return {"profile": "insufficient_data", "total_events": 0}
@@ -322,14 +275,7 @@ class IntuitionConvergenceDetector:
     DEFAULT_STATE_PATH = "./data/intuition_convergence_state.json"
 
     def save_state(self, path: str | None = None) -> None:
-        """Atomically persist learned convergence state (G16 tmp+replace).
-
-        Counterpart to ``from_dict``. Before this existed the detector loaded
-        its state at boot but NOTHING ever wrote the file, so every restart
-        reverted learned_weight + convergence counts to defaults (silent
-        permanent learning loss). Called from cognitive_worker's
-        ``_persist_engine_state`` (SAVE_NOW + 100-epoch tick + periodic
-        checkpoint)."""
+        """Atomically persist learned convergence state ( tmp+replace)."""
         import json
         import os
         target = path or self.DEFAULT_STATE_PATH
@@ -347,14 +293,7 @@ def compute_intuition_reward_shaping(action_taken: int,
                                       intuition_bias: np.ndarray | None,
                                       outcome_score: float,
                                       config: dict | None = None) -> float:
-    """M13: IQL reward shaping based on intuition alignment.
-
-    Asymmetric learning:
-    - Trust intuition + succeed = bonus (learn to listen)
-    - Ignore intuition + fail = penalty (learn consequence)
-    - Ignore intuition + succeed = neutral (valid override)
-    - Trust intuition + fail = neutral (don't reinforce bad intuition)
-    """
+    """M13: IQL reward shaping based on intuition alignment."""
     if intuition_bias is None:
         return 0.0
 

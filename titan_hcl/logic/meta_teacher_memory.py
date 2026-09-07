@@ -1,38 +1,4 @@
-"""
-titan_hcl/logic/meta_teacher_memory.py — Phase B of rFP_meta_teacher_v2.
-
-Two-tier memory for the Meta-Teacher:
-
-  Hot tier — in-memory deque of full critique records (default 1000), with
-  384D embedding index over topic_key for hybrid similarity×importance
-  retrieval. Reuses `sentence_transformers` all-MiniLM-L6-v2 (already in
-  use by sage.recorder + sage.guardian → no new dep).
-
-  Cold tier — per-topic-key distilled journal at
-  `data/meta_teacher/teaching_journal.jsonl`. Each entry carries first_seen,
-  last_seen, critique_count, adoption_trajectory, quality_trajectory,
-  quality_delta, still_needs_push flag, last_voice_applied, summary_cache.
-  Never rolls off by age; inactive ≥90d → compressed archive
-  (`teaching_journal.archive.jsonl.gz`).
-
-  Retrieval scoring (rFP §2 Phase B):
-    score = cos_similarity × importance_weight
-    importance_weight =
-        1.0
-      + 0.3 · recency_boost (0..1 by ts age mapped onto 7d window)
-      + 0.5 · adoption_rate  ∈ [0, 1]
-      + 0.3 · quality_delta_sign  (+1 / 0 / -1)
-      + 0.4 · still_needs_push_flag  (0 or 1)
-    clamped to [0.5, 3.0]
-
-  Top-3 hot-tier hits above similarity threshold (default 0.6) + top-1
-  cold-tier exact topic_key match enter the teacher's user prompt as
-  "similar past critiques you issued for this topic."
-
-See rFP_meta_teacher_v2_content_awareness_memory.md §2 Phase B for full
-design rationale and guardrails (still_needs_push surfacing, Maker INFO
-cadence, topic_key stability rules).
-"""
+"""titan_hcl/logic/meta_teacher_memory.py —."""
 from __future__ import annotations
 
 import gzip
@@ -61,17 +27,7 @@ def canonical_topic_key(
     outer_summary: Optional[dict], primitives_used: Optional[list] = None,
     domain: str = "", first_step_arg: Optional[str] = None,
 ) -> str:
-    """Derive the topic_key for a critique.
-
-    Post-outer-layer (rFP §2 Phase B): topics are REAL strings. Prefer
-    "<current_topic>|person=<primary_person>" when both are present.
-    Fallback ladder:
-        1. current_topic + primary_person
-        2. current_topic only
-        3. primary_person only
-        4. inner::<first_primitive>::<domain>  (inner-state-only chains)
-        5. inner::unknown::<domain>             (ultimate fallback)
-    """
+    """Derive the topic_key for a critique."""
     os_ = outer_summary or {}
     topic = (os_.get("current_topic") or "").strip().lower()
     person = (os_.get("primary_person") or "").strip()
@@ -99,10 +55,9 @@ def canonical_topic_key(
 # ── Embedding index (lazy ST load) ─────────────────────────────────────────
 
 class _EmbedIndex:
-    """Tiny in-memory embedding index. Caller supplies text, we vectorize +
-    cosine-match. Backed by sentence_transformers (lazy import on first use)
-    — None-returns are a soft failure that reduces retrieval to zero hits
-    rather than crashing the teacher.
+    """Tiny in-memory embedding index. Caller supplies text, we vectorize + cosine-match. Backed by
+    sentence_transformers (lazy import on first use) — None-returns are a soft failure that reduces retrieval to
+    zero hits rather than crashing the teacher.
     """
 
     def __init__(self):
@@ -116,7 +71,7 @@ class _EmbedIndex:
             return
         self._init_attempted = True
         try:
-            # Phase 13 §3J.1 — llama.cpp (bge-small, 384-d) replaces the broken
+            # llama.cpp (bge-small, 384-d) replaces the broken
             # sentence_transformers import (torch/torchvision ABI mismatch →
             # silent zeros). Same 384-d, so ST_EMBED_DIM downstream is unchanged.
             from titan_hcl.utils.text_embedder import get_text_embedder
@@ -167,18 +122,7 @@ class _EmbedIndex:
 # ── TeacherMemory ──────────────────────────────────────────────────────────
 
 class TeacherMemory:
-    """Two-tier memory for the Meta-Teacher.
-
-    Public surface (worker):
-      - add_critique(entry, outer_summary)          → hot add + cold upsert
-      - retrieve_similar(topic_key, outer_summary)  → list of up to top_k hits
-      - still_needs_push_list(limit=10)              → for Maker INFO
-      - snapshot()                                    → telemetry dict
-      - archive_inactive()                           → cold-tier 90d sweep
-
-    Threading: worker is single-threaded (one process per module). No locks.
-    Persistence is best-effort — failures log at DEBUG and do not raise.
-    """
+    """Two-tier memory for the Meta-Teacher."""
 
     RECENCY_WINDOW_S = 7 * 86400.0            # recency_boost saturates past 7d
     QUALITY_BASELINE_N = 5                      # "first N avg" for quality_delta
@@ -229,12 +173,7 @@ class TeacherMemory:
         return self._enabled
 
     def load(self) -> None:
-        """Load cold journal from disk. Idempotent; safe to call at boot.
-
-        Hot tier is not persisted — it's rebuilt from live critiques after
-        restart. This matches the rFP intent: hot = "recent conversational
-        memory", cold = "durable learned topics".
-        """
+        """Load cold journal from disk. Idempotent; safe to call at boot."""
         if self._loaded:
             return
         self._loaded = True
@@ -276,15 +215,7 @@ class TeacherMemory:
     def add_critique(
         self, entry: dict, outer_summary: Optional[dict] = None,
     ) -> Optional[str]:
-        """Absorb a new critique into hot + cold tiers.
-
-        `entry` is the same dict the worker appends to critiques.jsonl —
-        has chain_id, ts, domain, quality_score, critique_text,
-        suggested_primitives, adopted (if known). outer_summary is the
-        Phase A distilled content (may be None for inner-state chains).
-
-        Returns the topic_key used (for caller telemetry); None if disabled.
-        """
+        """Absorb a new critique into hot + cold tiers."""
         if not self._enabled:
             return None
         if not self._loaded:
@@ -354,16 +285,7 @@ class TeacherMemory:
         self, topic_key: str, adopted: bool,
         suggested_primitives: Optional[list] = None, ts: Optional[float] = None,
     ) -> bool:
-        """Retroactively record whether Titan adopted a prior suggestion.
-
-        Called by the worker when a subsequent chain's primitives land; the
-        worker remembers (topic_key, suggested_primitives) at critique time
-        and feeds adopted=True/False here once the adoption window resolves.
-
-        Returns True when a cold entry was updated, False when no matching
-        topic_key existed (e.g. first critique on a new topic pushes the
-        adoption signal out of scope).
-        """
+        """Retroactively record whether Titan adopted a prior suggestion."""
         if not self._enabled:
             return False
         if not self._loaded:
@@ -403,22 +325,7 @@ class TeacherMemory:
     def retrieve_similar(
         self, topic_key: str, outer_summary: Optional[dict] = None,
     ) -> list[dict]:
-        """Hybrid similarity×importance retrieval over hot tier + cold match.
-
-        Returns up to `retrieval_top_k` records. Each hit is a dict:
-            {
-              "topic_key": ...,
-              "source": "hot" | "cold",
-              "similarity": float,
-              "importance_weight": float,
-              "score": float,
-              "critique": <hot-tier critique dict>  (hot hits only),
-              "cold_entry": <cold-tier row>         (cold hits only),
-            }
-
-        Returns [] when teacher's memory is disabled, or when embedding is
-        unavailable and no exact topic_key match exists.
-        """
+        """Hybrid similarity×importance retrieval over hot tier + cold match."""
         if not self._enabled:
             return []
         if not self._loaded:
@@ -484,11 +391,7 @@ class TeacherMemory:
         return out
 
     def _importance_weight(self, cold: dict) -> float:
-        """Importance formula per rFP §2 Phase B.
-
-        Clamped to [0.5, 3.0]. Missing cold entry → 1.0 baseline (no
-        adjustments).
-        """
+        """Importance formula."""
         if not cold:
             return 1.0
         now = time.time()
@@ -517,11 +420,7 @@ class TeacherMemory:
 
     # ── Maker INFO surfacing ──────────────────────────────────────────
     def still_needs_push_list(self, limit: int = 10) -> list[dict]:
-        """Return top-N topic_keys flagged still_needs_push.
-
-        Used by worker to emit INFO messages to Maker on 24h cadence.
-        Ordered by critique_count desc (stuck topics Titan has hit most).
-        """
+        """Return top-N topic_keys flagged still_needs_push."""
         if not self._loaded:
             self.load()
         items = [c for c in self._cold.values() if c.get("still_needs_push")]
@@ -538,13 +437,7 @@ class TeacherMemory:
         return out
 
     def still_needs_push_hash(self, limit: int = 10) -> str:
-        """Stable hash of the current still_needs_push list.
-
-        Worker uses this to emit INFO only when the list *changes* across
-        24h windows (per rFP §2 Phase B cadence). Hash over ordered
-        (topic_key, critique_count) pairs — order already fixed by
-        still_needs_push_list.
-        """
+        """Stable hash of the current still_needs_push list."""
         items = self.still_needs_push_list(limit=limit)
         joined = "|".join(
             f"{i['topic_key']}:{i['critique_count']}" for i in items)
@@ -552,11 +445,7 @@ class TeacherMemory:
 
     # ── Archival ──────────────────────────────────────────────────────
     def archive_inactive(self, now: Optional[float] = None) -> int:
-        """Move topic_keys inactive ≥ cold_tier_archival_days to the archive.
-
-        Writes gzipped jsonl append. Removes archived rows from in-memory
-        cold dict. Returns number archived. Safe to call periodically.
-        """
+        """Move topic_keys inactive ≥ cold_tier_archival_days to the archive."""
         if not self._loaded:
             self.load()
         now = float(now) if now is not None else time.time()
@@ -608,11 +497,7 @@ class TeacherMemory:
 
     # ── Persistence internals ─────────────────────────────────────────
     def _append_journal(self, cold_row: dict) -> None:
-        """Append one row to the journal (single latest state per topic_key).
-
-        Load() keeps only the LAST row per topic_key, so append-only is
-        fine for durability. Compaction happens at archival time.
-        """
+        """Append one row to the journal (single latest state per topic_key)."""
         try:
             os.makedirs(self._data_dir, exist_ok=True)
             with open(self._journal_path, "a") as f:
@@ -621,10 +506,7 @@ class TeacherMemory:
             logger.debug("[TeacherMemory] journal append failed: %s", e)
 
     def _rewrite_journal(self) -> None:
-        """Compact the journal: rewrite one row per current cold entry.
-
-        Used after archival. Atomic via temp-file + rename.
-        """
+        """Compact the journal: rewrite one row per current cold entry."""
         tmp_path = self._journal_path + ".tmp"
         try:
             os.makedirs(self._data_dir, exist_ok=True)
@@ -642,11 +524,7 @@ class TeacherMemory:
     def _embed_text(
         self, topic_key: str, outer_summary: Optional[dict],
     ) -> str:
-        """Compose a small text payload for the embedding model.
-
-        topic_key carries the canonical referent; adding top 1-2 felt
-        summaries lifts retrieval quality for conceptually-similar topics.
-        """
+        """Compose a small text payload for the embedding model."""
         parts = [str(topic_key or "")]
         if outer_summary:
             pp = outer_summary.get("primary_person")

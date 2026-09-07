@@ -1,14 +1,4 @@
-"""
-Tests for TUNING-012 v2 Sub-phase A — Per-primitive compound reward helpers.
-
-Verifies:
-  - Each helper returns (reward, breakdown) tuple
-  - Breakdown contains all expected component keys
-  - Reward is within DNA-defined range
-  - Each helper degrades gracefully when signals are 0
-  - Each helper responds monotonically to its input signals
-  - Per-Titan DNA overrides change reward output
-"""
+"""Tests for — Per-primitive compound reward helpers."""
 
 from dataclasses import dataclass, field
 from typing import Any
@@ -194,11 +184,11 @@ class TestFormulateReward:
         assert r_novel > r_rep
 
     def test_t2_override_boosts_anomaly_weight(self):
-        """T2's per-Titan override (formulate_anomaly_weight=0.12) yields more reward."""
+        """"""
         state = _MockState()
         dna_base = _full_dna()
         dna_t2 = _full_dna()
-        dna_t2["formulate_anomaly_weight"] = 0.12  # T2 override from titan_params.toml
+        dna_t2["formulate_anomaly_weight"] = 0.12
         out = {"difficulty": 0.5}
         r_base, _ = reward_formulate(state, out, dna_base, empty_subsystem_signals())
         r_t2, _ = reward_formulate(state, out, dna_t2, empty_subsystem_signals())
@@ -265,7 +255,7 @@ class TestIntrospectReward:
         assert b_cal["calibration"] > b_over["calibration"]
 
     def test_t3_override_boosts_deepening(self):
-        """T3's per-Titan override (introspect_deepening_weight=0.10) yields more reward."""
+        """"""
         state = _MockState()
         dna_base = _full_dna()
         dna_t3 = _full_dna()

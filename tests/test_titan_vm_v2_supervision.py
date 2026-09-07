@@ -1,25 +1,9 @@
-"""Tests for TitanVM v2 Phase 3 — cross-program coupling + eligibility flag.
-
-Covers rFP_titan_vm_v2 Phase 3 acceptance (§3.13):
-  - Cross-program coupling fires for all 6 biological pairs
-  - Coupling bonus scales by supervision_weight (decays to 0 post-warmup)
-  - coupling_enabled=false disables coupling cleanly (no effect)
-  - Partner lookup is symmetric (EMPATHY↔REFLECTION both ways)
-  - eligibility_traces_enabled=false reverts to K=1, decay=1.0
-  - eligibility_traces_enabled=true (default) uses Stage-0.5 params
-"""
+"""Tests for TitanVM — cross-program coupling + eligibility flag."""
 from __future__ import annotations
 
 import pytest
 
 
-# ── IMW disable fixture ─────────────────────────────────────────────
-#
-# NeuralNervousSystem instantiates InnerMemoryStore which pulls a
-# module-level IMW client singleton configured from config.toml
-# (persistence.enabled=true + mode="shadow" on this host). In a fresh
-# test process with no IMW daemon socket present, client construction
-# raises WriterError. Patch IMWConfig before any NNS construction.
 
 @pytest.fixture(autouse=True)
 def _disable_imw_for_tests(monkeypatch):

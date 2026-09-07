@@ -1,10 +1,4 @@
-"""devnet orphan-sweep retention — `RebirthBackup._sweep_orphan_devnet_bundles`.
-
-Root-caused 2026-06-21: arweave_devnet bundles referenced by no manifest accumulate
-unbounded on the devnet box (156/Titan = 96G, filled the disk). The sweep deletes
-ONLY unreachable orphans, devnet-only. These tests pin the FOUR mainnet guards (any
-one must make it a no-op) + the happy path + the empty-keep-set abort.
-"""
+"""devnet orphan-sweep retention — `RebirthBackup._sweep_orphan_devnet_bundles`."""
 import json
 import os
 
@@ -14,8 +8,9 @@ from titan_hcl.logic.backup import RebirthBackup
 
 
 def _sweeper():
-    """Bare instance — the method only uses os.path (cwd-relative) + _rebase_params,
-    which itself only checks for data/genesis_record.json. No heavy __init__."""
+    """Bare instance — the method only uses os.path (cwd-relative) + _rebase_params, which itself only checks for
+    data/genesis_record.json. No heavy __init__.
+    """
     return object.__new__(RebirthBackup)
 
 

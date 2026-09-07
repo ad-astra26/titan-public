@@ -1,34 +1,4 @@
-"""RecallAttribution — per-Engram citation attribution (RFP §7.E.0).
-
-The missing source for two things at once:
-  • the live `fluent` grounding axis (`engram_store.compute_axes`, today hardcoded
-    `0.0` — "attribution deferred"), and
-  • §7.E's offline learned-reduction reward: `(axes_at_recall, cited?)` tuples per
-    Engram.
-
-The mechanic (all OFF the chat hot path — every write/read runs on the one
-`SynthesisWriter` thread, INV-Syn-28 / G21):
-
-  1. **Membership reverse-index** (`engram_members`): consolidation already passes
-     each new/bumped Engram its member promoted-thought tx_hashes
-     (`derivation_evidence = [m.tx_hash for m in cluster.members]`). We persist that
-     as a queryable `member_tx_hash → (engram_id, version)` index (today it only
-     lands on the chain TX). Rebuildable from chain TXs (INV-2).
-  2. **Live recall record** (`engram_recall_stats` + `engram_recall_events`): the
-     per-turn `KNOWLEDGE_MOMENT` carries the surfaced + cited tx_hash sets (the
-     tx-spine recall surfaces `item_id = tx_hash`; `cited_use` already detects the
-     cited subset). We resolve each tx → its **latest** Engram version (Maker:
-     latest-version-only credit) and bump `surfaced_count` / `cited_count`; every
-     SURFACED Engram appends an event row (cited=true for cited, cited=false for
-     surfaced-not-cited) carrying the axes snapshot at recall — both classes, so
-     §7.E's combiner has a real decision boundary, not an all-positive label.
-  3. **`fluent` feed**: `fluent = cited_count / (surfaced_count + k)` (NARS-smoothed,
-     same form as the `verified` axis), read at the dream-boundary population
-     recompute → the axis now varies → it joins the §7.D percentile-blend.
-
-All methods are soft-fail and total — a recall-attribution failure must NEVER affect
-synthesis correctness or the chat path (INV-Syn-17).
-"""
+"""RecallAttribution — per-Engram citation attribution."""
 
 from __future__ import annotations
 
@@ -43,9 +13,9 @@ __all__ = ["RecallAttribution"]
 
 
 class RecallAttribution:
-    """Owns the 3 `synthesis.duckdb` attribution tables. `conn` is the
-    `ActivationStore._conn` (synthesis.duckdb); `db_writer` is the
-    `SynthesisWriter` that serializes every handle call (INV-Syn-28)."""
+    """Owns the 3 `synthesis.duckdb` attribution tables. `conn` is the `ActivationStore._conn` (synthesis.duckdb);
+    `db_writer` is the `SynthesisWriter` that serializes every handle call.
+    """
 
     def __init__(self, conn: Any, db_writer: Any) -> None:
         self._conn = conn
@@ -53,9 +23,9 @@ class RecallAttribution:
 
     # ── Schema ──────────────────────────────────────────────────────────
     def ensure_schema(self) -> bool:
-        """Create the 3 tables (idempotent). Serialized on the writer thread.
-        Returns True on success; soft-fails to False (attribution disabled this
-        session, synthesis otherwise unaffected)."""
+        """Create the 3 tables (idempotent). Serialized on the writer thread. Returns True on success; soft-fails to
+        False (attribution disabled this session, synthesis otherwise unaffected).
+        """
         try:
             def _ddl() -> None:
                 # member_tx_hash → which Engram (versioned) it composes.
@@ -74,7 +44,7 @@ class RecallAttribution:
                     " axis_felt DOUBLE DEFAULT 0, axis_fluent DOUBLE DEFAULT 0,"
                     " updated_ts DOUBLE DEFAULT 0,"
                     " PRIMARY KEY (engram_id, version))")
-                # Append-only training log for §7.E (axes_at_recall, cited?).
+                # Append-only training log for (axes_at_recall, cited?).
                 self._conn.execute(
                     "CREATE TABLE IF NOT EXISTS engram_recall_events ("
                     " ts DOUBLE, engram_id VARCHAR, version INTEGER,"
@@ -82,7 +52,7 @@ class RecallAttribution:
                     " axis_fluent DOUBLE, cited BOOLEAN)")
             self._writer.submit_sync(_ddl)
             return True
-        except Exception as e:  # noqa: BLE001 — soft-fail per INV-Syn-17
+        except Exception as e:  # noqa: BLE001
             logger.warning(
                 "[RecallAttribution] schema DDL failed — attribution disabled "
                 "this session (synthesis unaffected): %s", e)
@@ -92,8 +62,9 @@ class RecallAttribution:
     def record_membership(
         self, engram_id: str, version: int, member_tx_hashes: Iterable[str],
     ) -> None:
-        """Persist the (engram_id, version) → member tx_hashes index. Idempotent;
-        fire-and-forget on the writer thread. Soft-fail."""
+        """Persist the (engram_id, version) → member tx_hashes index. Idempotent; fire-and-forget on the writer thread.
+        Soft-fail.
+        """
         txs = [str(t) for t in (member_tx_hashes or []) if t]
         if not engram_id or not txs:
             return
@@ -115,10 +86,10 @@ class RecallAttribution:
         cited_tx_hashes: Iterable[str],
         ts: float,
     ) -> None:
-        """Resolve the surfaced + cited tx_hashes → their latest Engram(s) and
-        record. Per-turn: each distinct Engram counts ONCE surfaced / once cited
-        (not per member tx). All resolve+write happens in one writer-thread unit
-        (race-free). Soft-fail."""
+        """Resolve the surfaced + cited tx_hashes → their latest Engram(s) and record. Per-turn: each distinct Engram
+        counts ONCE surfaced / once cited (not per member tx). All resolve+write happens in one writer-thread unit
+        (race-free). Soft-fail.
+        """
         surfaced = [str(t) for t in (surfaced_tx_hashes or []) if t]
         cited = [str(t) for t in (cited_tx_hashes or []) if t]
         if not surfaced and not cited:
@@ -141,13 +112,6 @@ class RecallAttribution:
             self._bump(eid, ver, surfaced=1, cited=0, ts=ts)
         for (eid, ver) in cite_engrams:
             self._bump(eid, ver, surfaced=0, cited=1, ts=ts)
-        # Write ONE (axes_at_recall, cited?) event per SURFACED Engram — BOTH
-        # classes: cited=True for the cited Engrams, cited=False for surfaced-
-        # but-not-cited ones. The negatives are §7.E's decision-boundary signal:
-        # without them the events table is all-positives, the citation label is
-        # constant, and the learned combiner has nothing to discriminate (it
-        # self-gates off forever). One row per Engram per turn (per-member dedup
-        # already done by `_resolve_set`).
         for (eid, ver) in surfaced_all:
             was_cited = (eid, ver) in cite_engrams
             axes = self._cached_axes(eid, ver)
@@ -162,8 +126,9 @@ class RecallAttribution:
                              key="synthesis.recall_attribution.event_insert_soft_fail", throttle=100)
 
     def _resolve_set(self, tx_hashes: list[str]) -> set[tuple[str, int]]:
-        """tx_hashes → set of (engram_id, latest_version) — the latest version of
-        EACH Engram any tx is a member of (Maker: latest-version-only credit)."""
+        """tx_hashes → set of (engram_id, latest_version) — the latest version of EACH Engram any tx is a member of
+        (Maker: latest-version-only credit).
+        """
         out: set[tuple[str, int]] = set()
         if not tx_hashes:
             return out
@@ -206,9 +171,9 @@ class RecallAttribution:
             logger.debug("[RecallAttribution] bump soft-fail: %s", e)
 
     def _cached_axes(self, engram_id: str, version: int) -> tuple[float, float, float, float]:
-        """The denormalized axes snapshot for this Engram (refreshed at the dream
-        recompute). (0,0,0,0) until the first post-record dream — fine, E's reward
-        accumulates forward."""
+        """The denormalized axes snapshot for this Engram (refreshed at the dream recompute). (0,0,0,0) until the first
+        post-record dream — fine, E's reward accumulates forward.
+        """
         try:
             qr = self._conn.execute(
                 "SELECT axis_used, axis_verified, axis_felt, axis_fluent FROM "
@@ -224,9 +189,9 @@ class RecallAttribution:
 
     # ── Dream-boundary integration ──────────────────────────────────────
     def fluent_map(self, k: float = 1.0) -> dict[tuple[str, int], float]:
-        """{(engram_id, version): cited/(surfaced+k)} for every Engram with recall
-        history. The §7.E.0 `fluent` axis feed for the population recompute. Empty
-        dict on failure (the blend simply keeps fluent at its stored value)."""
+        """{(engram_id, version): cited/(surfaced+k)} for every Engram with recall history. The `fluent` axis feed for
+        the population recompute. Empty dict on failure (the blend simply keeps fluent at its stored value).
+        """
         out: dict[tuple[str, int], float] = {}
         kf = max(0.0, float(k))
         try:
@@ -243,12 +208,11 @@ class RecallAttribution:
         return out
 
     def recall_counts_map(self) -> dict[tuple[str, int], tuple[int, int, float]]:
-        """§7.D-knowledge DK.3 (M4) — {(engram_id, version): (surfaced_count,
-        cited_count, updated_ts)} for every Engram with recall history. The DK.3
-        orphan pass reads `cited_count` to find concepts NEVER cited over their
-        lifetime (an Engram absent from this map has zero recall → a candidate
-        orphan). Empty dict on failure (orphan pass then no-ops, never false-
-        decays). Reads on the writer thread (synthesis.duckdb is writer-owned)."""
+        """DK.3 (M4) — {(engram_id, version): (surfaced_count, cited_count, updated_ts)} for every Engram with recall
+        history. The DK.3 orphan pass reads `cited_count` to find concepts NEVER cited over their lifetime (an Engram
+        absent from this map has zero recall → a candidate orphan). Empty dict on failure (orphan pass then no-ops,
+        never false- decays). Reads on the writer thread (synthesis.duckdb is writer-owned).
+        """
         out: dict[tuple[str, int], tuple[int, int, float]] = {}
         try:
             rows = self._writer.submit_sync(lambda: self._conn.execute(
@@ -264,11 +228,10 @@ class RecallAttribution:
     def read_training_events(
         self, limit: int = 50000,
     ) -> list[tuple[tuple[float, float, float, float], bool]]:
-        """§7.E — the (axes_at_recall, cited?) training tuples from
-        `engram_recall_events` (newest `limit` rows). Returns
-        [((used, verified, felt, fluent), cited)]; soft-fail → []. Both classes
-        are present once the §7.E.0 cited=false events accrue (else all-positive
-        → the combiner's guard keeps it inactive)."""
+        """the (axes_at_recall, cited?) training tuples from `engram_recall_events` (newest `limit` rows). Returns
+        [((used, verified, felt, fluent), cited)]; soft-fail → []. Both classes are present once the cited=false
+        events accrue (else all-positive → the combiner's guard keeps it inactive).
+        """
         out: list[tuple[tuple[float, float, float, float], bool]] = []
         try:
             qr = self._writer.submit_sync(lambda: self._conn.execute(
@@ -285,37 +248,9 @@ class RecallAttribution:
         return out
 
     def update_axes_cache(self, axes_rows: Iterable[dict]) -> None:
-        """Denormalize the freshly-recomputed axes into `engram_recall_stats` so
-        event rows can snapshot axes_at_recall without a Kuzu read. `axes_rows`:
-        [{concept_id, version, used, verified, felt, fluent}]. Soft-fail; rows with
+        """Denormalize the freshly-recomputed axes into `engram_recall_stats` so event rows can snapshot axes_at_recall
+        without a Kuzu read. `axes_rows`: [{concept_id, version, used, verified, felt, fluent}]. Soft-fail; rows with
         no recall history yet are upserted (counts default 0) so the cache is whole.
-
-        🚨 **`BUG-AXES-CACHE-REPEATS-THE-SAME-N-PLUS-1-20260823`.** This used to run, PER ROW, a
-        `SELECT 1 …` existence probe followed by an `INSERT` or an `UPDATE` — **~38 750 DuckDB
-        statements for the ~19.4k rows the dream recompute hands over, inside ONE fire-and-forget
-        writer op.** It was the quieter twin of `BUG-WRITER-OPS-AVERAGE-10-SECONDS`: because it is
-        `submit()` and not `submit_sync()`, **no caller ever timed out on it and nothing logged** —
-        it simply owned the single writer thread for the whole pass.
-
-        Three changes, and the reasoning for each is the part worth keeping:
-
-        1. **The probe is deleted, not optimised.** `engram_recall_stats` declares
-           `PRIMARY KEY (engram_id, version)`, so `ON CONFLICT … DO UPDATE` does insert-or-update in
-           one statement. The probe was asking the database a question its own constraint already
-           answers.
-        2. **`DO UPDATE SET` names ONLY the four axis columns.** The table also holds
-           `surfaced_count` / `cited_count`, which this method does not own — an upsert listing every
-           column would reset live counters to their defaults on every dream, and no axes assertion
-           would ever catch it.
-        3. **The rows are handed over RAW to `submit_batch`; this caller does NOT pre-chunk.** That
-           is `submit_batch`'s stated invariant, and its docstring records the cost of breaking it:
-           caller-side chunking *"forced 39 round-trips, inflated the recompute 366s→457s and
-           consolidation 83–192s→790s, and silently dropped 1 000 rows when two chunks reported a
-           missed deadline"*. ⚠️ The bug entry's phrase *"chunked submission"* is a trap if read as
-           "chunk it yourself" — the WRITER slices, so it can stay interruptible between slices.
-
-        Normalisation now happens on the CALLER thread. Only the write reaches the writer, which is
-        what `@on_writer` asks for in the first place.
         """
         rows = list(axes_rows or [])
         if not rows:
@@ -334,17 +269,6 @@ class RecallAttribution:
                 return
 
             def _apply(chunk: list) -> int:
-                # 🚨 STAGE-THEN-SET, not row-at-a-time upsert. DuckDB is COLUMNAR: resolving a
-                # conflict per row is its worst case, and a set-based statement over a staged table
-                # is its best. `[V]` measured 2026-08-26 against this exact schema — the numbers
-                # are why this looks more complicated than an `ON CONFLICT`:
-                #     1 000 rows, all-insert : per-row 24.5 s · ON CONFLICT ~14 s · staged 1.27 s
-                #     4 000 rows, all-update : per-row 44.5 s · ON CONFLICT ~71 s · staged 5.50 s
-                # ⚠️ The `ON CONFLICT` form shipped earlier today (`01cc7184e`) was **0.5-0.8x — i.e.
-                # SLOWER than the per-row loop it replaced**, and it reached production because its
-                # tests asserted CORRECTNESS and STATEMENT COUNT but never SPEED. Fewer statements
-                # is not the same claim as faster, and I had measured the Kuzu side while merely
-                # assuming this one.
                 self._conn.execute(
                     "CREATE OR REPLACE TEMP TABLE _axes_in ("
                     " engram_id VARCHAR, version INTEGER, axis_used DOUBLE,"

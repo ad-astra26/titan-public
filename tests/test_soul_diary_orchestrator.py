@@ -1,17 +1,10 @@
-"""Tests for the Soul-Diary orchestrator + chronicle append (RFP §1.0 ①②④⑤).
-
-Covers the daily latch, no-op-day skip, grounded compose-prompt assembly,
-soft-fail minimal entry, the hash-chain record, and the ported chronicle
-append (rolling window, atomic, no double-bracket bug).
-"""
+"""Tests for the Soul-Diary orchestrator + chronicle append ( ①②④⑤)."""
 from titan_hcl.core import soul as soul_mod
 from titan_hcl.core import soul_diary_chain
 from titan_hcl.core.soul_diary import SoulDiaryOrchestrator as O
 
 
 def test_cycle_latch(tmp_path):
-    # RFP presence §7.C — the diary latch keys on the Titan-time circadian cycle
-    # (INV-SD-5 full swap), not the UTC day.
     orch = O(state_path=str(tmp_path / "state.json"))
     assert orch.should_author_cycle(0) is True
     orch.mark_authored_cycle(0)

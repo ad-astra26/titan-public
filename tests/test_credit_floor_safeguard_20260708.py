@@ -1,9 +1,4 @@
-"""FX.5.D — credit-floor safeguard (RFP_social_x §5.FX.5.D).
-
-Below the hibernate floor: set the gateway's runtime _credit_hibernated flag (every
-box → fleet stops spending) + the canonical poller alerts the Maker. Auto-un-hibernates
-when credits recover. Prevents the silent run-to-zero that blacked out the fleet ~23h.
-"""
+"""FX.5.D — credit-floor safeguard."""
 import types
 
 import titan_hcl.logic.social_worker_post_dispatch as pd

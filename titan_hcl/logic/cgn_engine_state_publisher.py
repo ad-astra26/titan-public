@@ -1,15 +1,4 @@
-"""
-cgn_engine_state_publisher — CGNEngineStatePublisher writes
-cgn_engine_state.bin SHM slot.
-
-Producer for the cgn_engine_state slot per SPEC §7.1 (D-SPEC-71 v1.10.0).
-G21 single-writer contract: only cgn_worker publishes here. Sibling to
-existing cgn_live_weights.bin (tensor) + cgn_beta_state.bin (8-float
-per-consumer reward EMA) — this slot carries the engine-level stats
-previously surfaced via the cgn.stats bus-cache key.
-
-Closes the cgn.stats bus-cache state-lookup per Preamble G18.
-"""
+"""cgn_engine_state_publisher — CGNEngineStatePublisher writes cgn_engine_state.bin SHM slot."""
 from __future__ import annotations
 
 import time
@@ -34,13 +23,6 @@ class CGNEngineStatePublisher(BaseStatePublisher):
             stats = cgn.get_stats() if hasattr(cgn, "get_stats") else {}
         except Exception:
             stats = {}
-        # Lightweight slice — leave full weights/buffer out of SHM payload.
-        # `consumers` shape varies by CGN engine version: dict[name→state],
-        # list[dict], or list[str] (just names). The outer-trinity dims need ONLY
-        # the top-level avg_reward/grounded_density/consolidations below, so this
-        # slice is best-effort for the dashboard — wrapped to NEVER fail the
-        # publish (live T2 2026-05-22 hit both `list.items()` and `str.get()`,
-        # each leaving cgn_engine_state empty fleet-wide).
         _KEEP = ("transitions", "outcomes", "buffer_len", "registered",
                  "actions", "anchors", "soar_impasses", "haov_hypotheses")
         consumers: dict = {}
@@ -60,12 +42,6 @@ class CGNEngineStatePublisher(BaseStatePublisher):
                         consumers[c] = {}
         except Exception:
             consumers = {}
-        # Phase C dissolve (2026-05-22): the outer_mind/outer_spirit 130D dim
-        # formulas read cgn_stats {avg_reward, grounded_density, consolidations}
-        # — previously via the CGN_STATS_UPDATED bus-cache (G18 violation). Mirror
-        # the bus-path computation (cgn_worker.py:577-585) into this slot so the
-        # outer-source sidecars read it SHM-direct. additive msgpack fields →
-        # no schema bump (consumers use .get()).
         grounded_density = 0.0
         try:
             _vm = cgn.get_vm_snapshot() if hasattr(cgn, "get_vm_snapshot") else {}

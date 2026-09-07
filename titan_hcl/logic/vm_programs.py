@@ -1,12 +1,4 @@
-"""
-TitanVM Programs — Sovereign micro-programs for internal computation.
-
-Each program is a list of (Op, *args) tuples that the TitanVM executes.
-Programs are deterministic, inspectable, and operate on StateRegister data.
-
-R5: Reflex outcome scoring — scores how well the reflex arc served Titan
-after each interaction, feeding reward signals to FilterDown.
-"""
+"""TitanVM Programs — Sovereign micro-programs for internal computation."""
 import logging
 from .titan_vm import Op
 
@@ -14,30 +6,8 @@ logger = logging.getLogger(__name__)
 
 
 def reflex_score_program() -> list:
-    """
-    R5 Reflex Outcome Scoring Program.
-
-    Computes a reward score (0.0 to 1.0) based on:
-      1. Trinity convergence quality (Body-Mind-Spirit alignment)
-      2. User engagement level (from stimulus features)
-      3. State freshness (StateRegister age — stale = penalty)
-      4. Consciousness drift (high drift = penalty, reflects instability)
-
-    Context inputs (passed at execution time):
-      - context.intensity — user message intensity (0-1)
-      - context.engagement — user engagement level (0-1)
-      - context.valence — conversation valence (-1 to 1)
-      - context.reflexes_fired — number of reflexes that fired (0+)
-      - context.reflexes_succeeded — number that succeeded (0+)
-
-    Output:
-      - SCORE → reward value for FilterDown
-      - EMIT REFLEX_REWARD → published to bus
-    """
+    """R5 Reflex Outcome Scoring Program."""
     return [
-        # ── Phase 1: Trinity Convergence ──────────────────────
-        # Good convergence = Body, Mind, Spirit averages are close together
-        # Compute |body_avg - mind_avg|
         (Op.LOAD, "body_tensor"),       # push body average
         (Op.LOAD, "mind_tensor"),       # push mind average
         (Op.SUB,),
@@ -53,10 +23,6 @@ def reflex_score_program() -> list:
 
         # Average delta = (bm_delta + ms_delta) / 2
         (Op.LOAD, "bm_delta"),          # actually STORE'd, use context trick
-        # -- We need registers back. Use PUSH + stored values --
-        # Actually, let's re-derive: convergence_score = 1.0 - avg_delta, clamped
-        # Re-load from registers isn't directly supported, but we stored them.
-        # Let's simplify: compute inline without register reloads.
 
         # Restart convergence calculation — keep it on stack
         (Op.POP,),  # clean up store result
@@ -84,8 +50,6 @@ def reflex_score_program() -> list:
         (Op.CLAMP,),                    # clamp to [0, 0.3]
         (Op.STORE, "convergence_reward"),
 
-        # ── Phase 2: Engagement Signal ────────────────────────
-        # High user engagement = good reflex choices
         (Op.LOAD, "context.intensity"),
         (Op.LOAD, "context.engagement"),
         (Op.ADD,),
@@ -95,7 +59,7 @@ def reflex_score_program() -> list:
         (Op.MUL,),                      # scale to max 0.25
         (Op.STORE, "engagement_reward"),
 
-        # ── Phase 3: Reflex Hit Rate ─────────────────────────
+        # ──: Reflex Hit Rate ─────────────────────────
         # Did reflexes fire AND succeed? reward for successful reflexes
         (Op.LOAD, "context.reflexes_fired"),
         (Op.PUSH, 0.0),
@@ -114,8 +78,6 @@ def reflex_score_program() -> list:
         ("after_hit",),
         (Op.STORE, "hit_reward"),
 
-        # ── Phase 4: State Freshness ─────────────────────────
-        # Fresh state = good. Stale state (>30s) = penalty
         (Op.AGE,),                      # StateRegister age in seconds
         (Op.PUSH, 30.0),
         (Op.CMP_LT,),                   # fresh? (< 30s)
@@ -129,8 +91,6 @@ def reflex_score_program() -> list:
         ("after_fresh",),
         (Op.STORE, "freshness_reward"),
 
-        # ── Phase 5: Consciousness Stability ─────────────────
-        # Low drift = stable identity = good
         (Op.LOAD, "consciousness.drift"),
         (Op.PUSH, 0.5),
         (Op.CMP_LT,),                   # drift < 0.5?
@@ -144,7 +104,7 @@ def reflex_score_program() -> list:
         ("after_stable",),
         (Op.STORE, "stability_reward"),
 
-        # ── Phase 6: Sum all rewards ─────────────────────────
+        # ──: Sum all rewards ─────────────────────────
         # Total = convergence(0.3) + engagement(0.25) + hit(0.2) + fresh(0.1) + stable(0.15) = max 1.0
         (Op.LOAD, "convergence_reward"),
         (Op.LOAD, "engagement_reward"),
@@ -170,15 +130,7 @@ def reflex_score_program() -> list:
 
 
 def valence_boost_program() -> list:
-    """
-    Valence-based reward modifier.
-
-    If conversation valence is positive AND engagement is high,
-    give a small bonus. If valence is very negative, small penalty.
-
-    Context: context.valence (-1 to 1), context.engagement (0-1)
-    Output: SCORE (modifier, can be negative)
-    """
+    """Valence-based reward modifier."""
     return [
         (Op.LOAD, "context.valence"),
         (Op.PUSH, 0.3),

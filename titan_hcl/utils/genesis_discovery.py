@@ -1,25 +1,4 @@
-"""
-utils/genesis_discovery.py — Wallet-only genesis discovery for resurrection.
-
-INV-MBR-0 / INV-MBR-10 (canonical contract): from ONLY the Titan's public
-address (`titan_pubkey`), discover everything a resurrection needs that is NOT
-the Maker's offline Shard-1:
-
-  - **shard3_tx** — the on-chain `TITAN_GENESIS_SHARD3:{hex}` memo (the Shard-3
-    anchor). Found by walking the wallet's OWN signature history (the memo is a
-    transaction on the identity wallet) — works on any RPC, no DAS needed.
-  - **the GenesisNFT + its `ar://` identity metadata** — Maker, Constitution
-    SHA-256, Birth DNA SHA-256, identity, provenance. Found via the DAS read API
-    (`getAssetsByOwner` / `getAsset`); best-effort (needs a DAS-capable RPC).
-
-THERE IS NO ENVELOPE. The Maker holds Shard-1 (secret) and knows the public
-address (printed alongside the shard; the address is not a secret). The wallet +
-chain + Arweave supply the rest. This module is **pure read** — no writes, no SOL
-spend, no signing. Why a blockchain and not an off-site bucket: the recovery is
-sovereign and publicly anchored, reconstructable from the wallet + one human shard.
-
-See ARCHITECTURE_mainnet_birth_resurrection.md §R2 (Canonical Shard-3 discovery).
-"""
+"""utils/genesis_discovery.py — Wallet-only genesis discovery for resurrection."""
 from __future__ import annotations
 
 import logging
@@ -29,11 +8,6 @@ logger = logging.getLogger(__name__)
 
 import base64
 
-# The on-chain Shard-3 memo exists in TWO real formats (verified against mainnet):
-#   - "TITAN|SHARD3|v=2.0|data=<base64>"  — T1's LIVE genesis memo (2026-04-06).
-#   - "TITAN_GENESIS_SHARD3:<hex>"         — current genesis_ceremony.py.
-# Both wrap the SAME 93-byte AES-GCM blob (12 nonce + 65 shard + 16 tag). A
-# "_HASH:" variant carries only a sha256 (shard local-only) → NOT recoverable.
 _SHARD3_PREFIX = "TITAN_GENESIS_SHARD3:"
 _SHARD3_PIPE_PREFIX = "TITAN|SHARD3|"
 _SHARD3_HASH_PREFIX = "TITAN_GENESIS_SHARD3_HASH:"
@@ -46,8 +20,9 @@ _SIG_PAGE_LIMIT = 1000
 
 
 async def _rpc(client, rpc_url: str, method: str, params: list) -> dict:
-    """Single JSON-RPC POST with retry-with-backoff on 429/5xx (free-tier RPCs
-    rate-limit a full-history resurrection walk). Raises on persistent failure."""
+    """Single JSON-RPC POST with retry-with-backoff on 429/5xx (free-tier RPCs rate-limit a full-history resurrection
+    walk). Raises on persistent failure.
+    """
     import asyncio
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     last = None
@@ -64,20 +39,10 @@ async def _rpc(client, rpc_url: str, method: str, params: list) -> dict:
 
 
 def _extract_shard3_hex(memo: object) -> Optional[str]:
-    """Return the encrypted-shard blob as HEX from a Shard-3 memo, or None.
-
-    Handles BOTH real on-chain formats (verified against mainnet) and normalizes
-    to hex so callers `bytes.fromhex(...)` uniformly:
-      - `TITAN|SHARD3|v=2.0|data=<base64>`  — T1's LIVE genesis memo → b64-decode.
-      - `TITAN_GENESIS_SHARD3:<hex>`         — current ceremony → hex as-is.
-    A `TITAN_GENESIS_SHARD3_HASH:` memo (shard kept local-only) is NOT
-    recoverable on-chain → None. The RPC `memo` field may carry a `"[len] "`
-    prefix, handled by slicing from the recognized marker.
-    """
+    """Return the encrypted-shard blob as HEX from a Shard-3 memo, or None."""
     if not memo:
         return None
     s = str(memo)
-    # Pipe format (T1 live): TITAN|SHARD3|v=2.0|data=<base64>
     if _SHARD3_PIPE_PREFIX in s and "data=" in s:
         b64 = s.split("data=", 1)[1].strip().rstrip('"').strip()
         try:
@@ -100,16 +65,7 @@ def _extract_shard3_hex(memo: object) -> Optional[str]:
 
 
 async def find_shard3_anchor(titan_pubkey: str, rpc_url: str) -> Optional[dict]:
-    """Walk the wallet's full signature history for the Shard-3 memo.
-
-    The `TITAN_GENESIS_SHARD3:` memo is a transaction ON the identity wallet, so
-    it is always reachable from `titan_pubkey` alone — no NFT, no envelope. We
-    paginate (`before=`) to genesis rather than the old `limit=50` blind peek,
-    because a months-deep genesis memo is far beyond the most recent 50 sigs.
-
-    Returns ``{"shard3_tx": <sig>, "encrypted_hex": <hex>}`` or ``None``.
-    Pure read.
-    """
+    """Walk the wallet's full signature history for the Shard-3 memo."""
     import httpx
 
     before: Optional[str] = None
@@ -140,12 +96,7 @@ async def find_shard3_anchor(titan_pubkey: str, rpc_url: str) -> Optional[dict]:
 
 
 async def fetch_shard3_from_tx(shard3_tx: str, rpc_url: str) -> Optional[str]:
-    """Fetch a known Shard-3 anchor TX and extract the encrypted-shard hex.
-
-    Used when the anchor TX is already known (e.g. from the NFT recovery pointer
-    or the local record) — a single `getTransaction` instead of a wallet walk.
-    Pure read. Returns the hex or ``None``.
-    """
+    """Fetch a known Shard-3 anchor TX and extract the encrypted-shard hex."""
     import httpx
 
     async with httpx.AsyncClient(timeout=20) as client:
@@ -178,13 +129,7 @@ def _is_genesis_asset(asset: dict) -> bool:
 
 
 async def find_genesis_nft(titan_pubkey: str, das_rpc_url: str) -> Optional[dict]:
-    """Enumerate the wallet's DAS assets and return the GenesisNFT asset.
-
-    Wallet-only (`getAssetsByOwner`) — requires a DAS-capable RPC (Helius /
-    Triton / QuikNode). Returns the raw DAS asset dict (carries `id` = the NFT
-    address and `content.json_uri` = the `ar://` metadata) or ``None`` (no DAS
-    support, or no matching asset). Pure read.
-    """
+    """Enumerate the wallet's DAS assets and return the GenesisNFT asset."""
     import httpx
 
     async with httpx.AsyncClient(timeout=20) as client:
@@ -211,10 +156,7 @@ async def find_genesis_nft(titan_pubkey: str, das_rpc_url: str) -> Optional[dict
 
 
 async def get_asset(nft_address: str, das_rpc_url: str) -> Optional[dict]:
-    """DAS `getAsset(nft_address)` — direct fetch when the NFT address is known.
-
-    Returns the asset dict or ``None``. Pure read.
-    """
+    """DAS `getAsset(nft_address)` — direct fetch when the NFT address is known."""
     import httpx
 
     async with httpx.AsyncClient(timeout=20) as client:
@@ -234,14 +176,7 @@ def _asset_json_uri(asset: dict) -> Optional[str]:
 
 
 async def read_nft_identity(asset: dict) -> dict:
-    """Fetch the GenesisNFT's `ar://` metadata and parse the identity it commits.
-
-    Returns a dict with whatever it can read: ``maker``, ``titan_pubkey``,
-    ``constitution_sha``, ``birth_dna_sha``, ``architecture`` + the raw
-    ``metadata``. The NFT metadata is the COMPLETE identity root (INV-MBR-5/8):
-    directives + DNA are committed here as SHA-256 hashes, verifiable against the
-    full linked Arweave docs. Pure read.
-    """
+    """Fetch the GenesisNFT's `ar://` metadata and parse the identity it commits."""
     import httpx
 
     out: dict = {}
@@ -262,7 +197,7 @@ async def read_nft_identity(asset: dict) -> dict:
         return out
 
     out["metadata"] = meta
-    # Recovery block (INV-MBR-5a) — the wallet-only Shard-3 pointer embedded in
+    # Recovery block — the wallet-only Shard-3 pointer embedded
     # the NFT's own metadata. Present on Titans minted with the recovery block.
     recovery = meta.get("recovery")
     if isinstance(recovery, dict):
@@ -296,27 +231,10 @@ async def discover_genesis(
     das_rpc_url: Optional[str] = None,
     nft_address: Optional[str] = None,
 ) -> dict:
-    """Wallet-only discovery orchestrator (INV-MBR-10).
-
-    From `titan_pubkey` alone, returns a best-effort dict:
-      - ``shard3_tx`` / ``shard3_encrypted_hex`` — the Shard-3 anchor (CRITICAL;
-        recovered via the wallet-history walk, works on any RPC).
-      - ``nft_address`` / ``nft_metadata`` + ``maker`` / ``constitution_sha`` /
-        ``birth_dna_sha`` — the identity (best-effort; needs a DAS RPC).
-
-    `das_rpc_url` defaults to `rpc_url` (works if that RPC is DAS-capable).
-    `nft_address`, if supplied (public, e.g. from a local record), is used as a
-    direct `getAsset` fast-path — but is NOT required (true wallet-only via
-    `getAssetsByOwner`). Pure read; never raises for a missing artifact — the
-    caller decides what is fatal (Shard-3 absence is; identity absence degrades).
-    """
+    """Wallet-only discovery orchestrator."""
     das_url = das_rpc_url or rpc_url
     out: dict = {}
 
-    # ── 1. GenesisNFT identity + recovery pointer (canonical, INV-MBR-10) ──
-    # The NFT carries identity (Maker, Constitution/DNA hashes) and — when minted
-    # with the recovery block (INV-MBR-5a) — the `shard3_tx` pointer, so Shard-3
-    # discovery is wallet-only via the NFT. Best-effort (needs a DAS RPC).
     asset = None
     if nft_address:
         asset = await get_asset(nft_address, das_url)
@@ -327,10 +245,6 @@ async def discover_genesis(
         ident = await read_nft_identity(asset)
         out.update({k: v for k, v in ident.items() if v is not None})
 
-    # ── 2. Resolve Shard-3 ──
-    # Prefer the NFT-embedded `shard3_tx` pointer (INV-MBR-5a). Fall back to the
-    # full wallet-history walk (`find_shard3_anchor`) — works on ANY RPC and
-    # covers T1 (immutable NFT, no embedded pointer) + non-DAS endpoints.
     if out.get("shard3_tx") and not out.get("shard3_encrypted_hex"):
         enc = await fetch_shard3_from_tx(out["shard3_tx"], rpc_url)
         if enc:

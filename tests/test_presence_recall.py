@@ -1,18 +1,4 @@
-"""Phase D — presence recall. Proves §7.D for `AutobiographySeal.export_recall_snapshot`
-+ `logic/presence_recall.py`:
-
-  • the recall snapshot picks each person's MOST-RECENT presence (across cycles) +
-    the chain_status of the cycle that holds it (CHAINED › WIRED › UNSEALED);
-  • recall computes the gap in EPOCHS; human time appears ONLY in `gap_human`
-    (the translator runs at the narration edge — INV-PAM-TITAN-TIME / G5);
-  • evidence_strength + chain_status are carried end-to-end (honesty gradient);
-  • a person with no anchored prior presence → None (honest non-recognition);
-  • full round-trip: seal → export → recall sees WIRED, then CHAINED after the
-    fork-main block seals.
-
-Real DuckDB + InlineWriter + the real OuterMemoryWriter/AutobiographySeal; a fake
-translator so the gap-translation is asserted deterministically.
-"""
+"""presence recall. Proves for `AutobiographySeal.export_recall_snapshot` + `logic/presence_recall.py`"""
 import hashlib
 import json
 import os
@@ -100,7 +86,7 @@ def test_recall_gap_in_epochs_human_only_in_string(setup):
     # Maker returns at age 1500 → gap = 500 epochs (Titan-time)
     rec = recall.recall("maker", now_age_epochs=1500)
     assert rec is not None
-    assert rec["gap_epochs"] == 500                          # epochs, INV-PAM-TITAN-TIME
+    assert rec["gap_epochs"] == 500
     assert rec["gap_human"] == "~500-epochs-ago"             # human ONLY here (edge)
     assert rec["last_seen_epoch"] == 1000
     assert rec["evidence_strength"] == "crypto_verified_maker"
@@ -133,10 +119,10 @@ def test_chain_status_flips_chained_after_block_seal(setup):
 
 
 def test_unsealed_fresh_presence_is_recognized(setup):
-    """RECOGNIZE-ON-VALIDITY — the headline freshness guarantee: a presence captured
-    in the CURRENT open cycle (NOT yet sealed) is STILL recalled (chain_status
-    UNSEALED), so Titan recognizes someone he just met. The seal adds permanence,
-    not validity. last_seen reads from person_interactions directly (no fold-lag)."""
+    """RECOGNIZE-ON-VALIDITY — the headline freshness guarantee: a presence captured in the CURRENT open cycle (NOT
+    yet sealed) is STILL recalled (chain_status UNSEALED), so Titan recognizes someone he just met. The seal adds
+    permanence, not validity. last_seen reads from person_interactions directly (no fold-lag).
+    """
     seal, recall, conn, tmp, snap_path = setup
     _seed_atoms(conn, [
         (_hx("old"), "maker", "crypto_verified_maker", 100),     # cycle 1 (will seal)
@@ -152,8 +138,9 @@ def test_unsealed_fresh_presence_is_recognized(setup):
 
 
 def test_recognized_with_no_seal_at_all(setup):
-    """A presence with NO seal yet (pure working/mempool state) is recognized too —
-    the OVG passes on REAL captured data, not on a seal."""
+    """A presence with NO seal yet (pure working/mempool state) is recognized too — the OVG passes on REAL captured
+    data, not on a seal.
+    """
     seal, recall, conn, tmp, snap_path = setup
     _seed_atoms(conn, [(_hx("m"), "maker", "asserted_identity", 50)])
     assert seal.export_recall_snapshot() == 1   # no seal_closed_cycle → empty ledger

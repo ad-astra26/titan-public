@@ -5,25 +5,16 @@ description = "Titan Memory Architecture: Sovereign AI with Graph Memory, On-Cha
 requires-python = ">=3.11"
 license = {text = "MIT"}
 authors = [
-    {name = "Antigravity Labs"},
+    {name = "Titan Project"},
 ]
 readme = "README.md"
 
-# ── Core Dependencies ──────────────────────────────────────────────────────────
-# These are the minimum required packages for a functional Titan.
-# OpenClaw SDK is a PEER dependency — the host framework provides it.
-# Solana SDKs (solders, solana) degrade gracefully when absent.
 dependencies = [
     # Memory & Intelligence
     "duckdb>=1.0.0",                    # Unified metadata store (replaces SQLite memory_nodes.db)
     "faiss-cpu>=1.7.0",                 # FAISS vector index for semantic search
     "kuzu>=0.4.0",                      # Knowledge graph (Trinity-typed entities)
-    "llama-cpp-python>=0.3.0",          # Sole embedding runtime — bge-small-en-v1.5 GGUF (leak-free CPU, torch-free).
-                                        # Replaced fastembed/onnxruntime (unbounded CPU arena → RSS leak) AND the
-                                        # broken sentence-transformers (torch/torchvision ABI) per
-                                        # RFP_embedding_runtime_llamacpp_migration.md (P5). 384-d vectors, cosine
-                                        # 1.0000 vs fastembed; same SPEC-anchored model (§3J.1).
-                                        # NOTE: installer adds --extra-index-url .../whl/cpu for the prebuilt CPU wheel.
+    "llama-cpp-python>=0.3.0",
     "torch>=2.0.0",                     # RL backbone (IQL Actor/Critic/Value networks). NOTE:
                                         # the installer adds --extra-index-url .../whl/cpu so this
                                         # resolves to the light CPU wheel (no 5GB CUDA) on servers.
@@ -35,12 +26,6 @@ dependencies = [
 
     # Cognitive / Agent runtime
     "agno[openai,sqlite]==2.6.9",     # Agent framework (chat). [openai]→OpenRouter/OpenAILike models;
-                                        # [sqlite]→sqlalchemy for AsyncSqliteDb chat sessions.
-                                        # PINNED EXACT (was >=2.5.0, which floated → fresh installs
-                                        # pulled untested versions). 2.6.9 smoke-verified compatible
-                                        # with our surface (6 imports + Agent kwargs + guardrail +
-                                        # stream/stream_events). See AUDIT_agno_keep_vs_lean_20260529.md.
-                                        # Bump deliberately + smoke-test; never float.
     "aiosqlite>=0.20.0",              # async SQLite driver for agno's AsyncSqliteDb (NOT pulled by agno[sqlite])
     "pydantic>=2.5.0",                # Schemas (also a base dep of agno + fastapi; declared explicitly)
 
@@ -57,16 +42,15 @@ dependencies = [
     "aiohttp>=3.9.0",                 # Async HTTP client (sage / social / streaming paths)
     "requests>=2.31.0",              # Sync HTTP (RPC helpers, simple fetches)
     "websockets>=12.0",               # Real-time event stream (Observatory WebSocket)
-    "trafilatura==2.1.0",             # Main-content extraction — the DEFAULT "fast" sage scrape (strips nav/ads/boilerplate, SIGIR'23 F1 0.883; load-bearing → base, §24.11)
+    "trafilatura==2.1.0",             # Main-content extraction — the DEFAULT "fast" sage scrape (strips nav/ads/boilerplate, SIGIR'23 F1 0.883; load-bearing → base)
     "html2text==2025.4.15",           # HTML→markdown — html2text FALLBACK when trafilatura extracts nothing (load-bearing → base)
 
-    # Comms — Telegram is the guaranteed channel (RFP locked decision)
     "python-telegram-bot>=21.0",      # Telegram bot (the always-on comm channel)
 
     # Process / runtime infrastructure
     "psutil>=5.9.0",                  # Resource sensing (Guardian, health, metabolism)
     "setproctitle>=1.3.0",           # Per-worker process titles (fleet observability)
-    "msgpack>=1.0.0",                # Bus frame serialization (Phase C state transport)
+    "msgpack>=1.0.0",
     "zstandard>=0.22.0",             # Compression (timechain / backup substrate)
 
     # Expressive Engine
@@ -82,15 +66,6 @@ dependencies = [
 # ── Optional Dependency Tiers ──────────────────────────────────────────────────
 [project.optional-dependencies]
 
-# Research stack: Stealth-Sage document/layout intelligence (~500MB)
-# Install: pip install openclaw-plugin-titan[research]
-# Pinned to T1's live venv (rFP_setup_titan_auto_provisioner §6, INV-PROV-10) for
-# reproducibility. CPU-ONLY: install with --extra-index-url <pytorch cpu> so any
-# torch that unstructured-inference pulls stays +cpu (INV-PROV-9).
-# NOTE (2026-06-12, §24.11): the heavy Playwright `crawl4ai` scraper was RETIRED —
-# the base `trafilatura` (main-content extraction, readability/jusText cascade)
-# replaces it for web scraping; snippet-first handles most queries without scraping
-# at all. Only the `unstructured` document-intelligence stack remains optional here.
 research = [
     "unstructured[pdf,docx,pptx,xlsx]==0.21.5",  # Document intelligence (Sage document_processor)
     "unstructured-inference==1.5.2",             # Layout detection (CPU onnxruntime)

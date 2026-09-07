@@ -1,15 +1,4 @@
-"""Tests for Fix B — _break_db_hardlinks in shadow_data_dir.
-
-Codifies the 2026-04-27 PM T2-shadow-swap-investigation finding: SQLite
-WAL-mode mainfiles do NOT break the hardlink on first write (writes go
-to a separate `-wal` file, mainfile stays untouched until checkpoint).
-After cp -al we must replace top-level *.db + *.duckdb with real copies
-so the shadow's IMW/DuckDB writers see independent inodes.
-
-T1's `data/inner_memory.db` post-yesterday's swap had link count=2,
-sharing inode with `data.OLD.20260427_*/inner_memory.db` — concrete
-evidence that the prior code did NOT break the link.
-"""
+"""Tests for Fix B — _break_db_hardlinks in shadow_data_dir."""
 from __future__ import annotations
 
 import os
@@ -88,8 +77,9 @@ class TestBreakDbHardlinks(unittest.TestCase):
         self.assertEqual((self.dst / "inner_memory.db").read_bytes(), content)
 
     def test_skips_already_separate_inodes(self):
-        """Files that already have separate inodes (e.g. after reflink) are
-        left alone — function is a no-op for them, returns 0 broken."""
+        """Files that already have separate inodes (e.g. after reflink) are left alone — function is a no-op for them,
+        returns 0 broken.
+        """
         self._create_files(["inner_memory.db"])
         self.dst.mkdir()
         # Real copy (not hardlink) → separate inode
@@ -121,14 +111,7 @@ class TestBreakDbHardlinks(unittest.TestCase):
             "Subdir files should remain hardlinked (not concurrently written)")
 
     def test_breaks_all_top_level_files_defense_in_depth(self):
-        """Defense-in-depth (2026-04-28 PM late):
-        ALL top-level hardlinks are broken regardless of extension.
-
-        Previous behavior (extension-pattern) was leaky — *.db-wal /
-        *.db-shm were not covered, causing T1's inner_memory.db to corrupt
-        when the shadow's WAL recovery wrote to the shared -wal file.
-        New behavior: walk every top-level file, break any with nlink>1.
-        """
+        """"""
         # Mix of file types — DB family + auxiliaries + non-DB:
         for name in (
             "inner_memory.db", "inner_memory.db-wal", "inner_memory.db-shm",
@@ -154,15 +137,7 @@ class TestBreakDbHardlinks(unittest.TestCase):
                 f"{name} should have its own inode post-fix (defense-in-depth)")
 
     def test_breaks_sqlite_wal_and_shm_hardlinks_specifically(self):
-        """Regression test for BUG-T1-INNER-MEMORY-CORRUPTION (2026-04-28).
-
-        The 2026-04-28 15:00:34 swap on T1 corrupted inner_memory.db
-        because the shadow process's SQLite WAL recovery wrote to the
-        STILL-HARDLINKED inner_memory.db-wal file. Pattern matching only
-        broke *.db / *.duckdb / *.kuzu / *.kuzu.wal. This test enforces
-        that *.db-wal and *.db-shm are now covered by the defense-in-depth
-        walk-all-top-level approach.
-        """
+        """"""
         for name in (
             "inner_memory.db", "inner_memory.db-wal", "inner_memory.db-shm",
             "observatory.db", "observatory.db-wal", "observatory.db-shm",
@@ -201,14 +176,7 @@ class TestBreakDbHardlinks(unittest.TestCase):
             "of extension — covers future DB types we don't know about yet")
 
     def test_skips_old_mtime_files(self):
-        """mtime-gated fix (2026-05-04 PM): files whose mtime is older than
-        the recency threshold are NOT real-copied. They aren't concurrently
-        written so their hardlink is safe.
-
-        Closes the disk-fill mode discovered 2026-05-04 (T1 shadow swap
-        consumed ~12 GB instead of ~1.5 GB because the prior break-everything
-        loop real-copied hundreds of immutable telemetry archives).
-        """
+        """They aren't concurrently written so their hardlink is safe."""
         # Recent files (will be broken)
         (self.src / "consciousness.db").write_bytes(b"x" * 100)
         (self.src / "inner_memory.db").write_bytes(b"x" * 200)
@@ -297,9 +265,6 @@ class TestCopyDataDirIntegratesBreak(unittest.TestCase):
         self.assertIn(method, ("hardlink", "copy"))
 
         if method == "hardlink":
-            # Defense-in-depth (2026-04-28 PM late, post BUG-T1-INNER-MEMORY-
-            # CORRUPTION): every top-level file is broken from its hardlink
-            # to the source — not just *.db. JSON included.
             self.assertNotEqual(
                 (self.src / "inner_memory.db").stat().st_ino,
                 (self.dst / "inner_memory.db").stat().st_ino,

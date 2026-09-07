@@ -1,19 +1,14 @@
-//! exit — Unified-spirit exit code taxonomy per SPEC §15.
-//!
-//! Same taxonomy as kernel (SPEC §15 is global) but with binary-specific
-//! contexts. Only the codes meaningful for unified-spirit are listed; the
-//! kernel-only codes (e.g. ChildLimitReached) are still reachable via the
-//! generic `from_u8` path in case future config triggers them.
+//! exit — Unified-spirit exit code taxonomy
 
 use std::process::ExitCode;
 
-/// Canonical unified-spirit exit codes per SPEC §15.
+/// Canonical unified-spirit exit codes
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum UnifiedSpiritExitCode {
     /// Clean shutdown (SIGTERM → graceful).
     Clean = 0,
-    /// Generic error (panic, uncaught exception). Parent restarts per §11.B.
+    /// Generic error (panic, uncaught exception). Parent restarts
     Generic = 1,
     /// Config error (invalid TOML, missing required env). Parent escalates `halt`.
     ConfigError = 2,
@@ -27,7 +22,7 @@ pub enum UnifiedSpiritExitCode {
     ChildLimitReached = 6,
     /// Parent died (PDEATHSIG → kernel/substrate dropped us).
     ParentDied = 7,
-    /// Adoption rejected post-swap (B.2.1 supervision transfer failed).
+    /// Adoption rejected post-swap ( supervision transfer failed).
     AdoptionRejected = 8,
     /// Supervisor self-terminated after escalation `terminate` decision.
     SupervisorSelfTerminate = 64,
@@ -55,10 +50,10 @@ impl UnifiedSpiritExitCode {
         }
     }
 
-    /// Returns `true` if the parent supervisor should auto-restart on this
-    /// exit code. Mirrors SPEC §11.B classification + §15 taxonomy.
+    /// Returns `true` if the parent supervisor should auto-restart on this exit code. Mirrors classification +
+    /// taxonomy.
     pub fn parent_auto_restarts(self) -> bool {
-        // Config-class errors are non-auto-restart per SPEC §11.B.2 (halt).
+        // Config-class errors are non-auto-restart per (halt).
         !matches!(
             self,
             UnifiedSpiritExitCode::ConfigError
@@ -76,7 +71,7 @@ mod tests {
 
     #[test]
     fn exit_codes_match_spec_section_15() {
-        // SPEC §15 numeric values — locked.
+        // numeric values — locked.
         assert_eq!(UnifiedSpiritExitCode::Clean as u8, 0);
         assert_eq!(UnifiedSpiritExitCode::Generic as u8, 1);
         assert_eq!(UnifiedSpiritExitCode::ConfigError as u8, 2);
@@ -91,12 +86,12 @@ mod tests {
 
     #[test]
     fn config_class_errors_do_not_auto_restart() {
-        // Per SPEC §11.B.2: config-class errors → escalate `halt`, no auto-restart.
+        // Per: config-class errors → escalate `halt`, no auto-restart.
         assert!(!UnifiedSpiritExitCode::ConfigError.parent_auto_restarts());
         assert!(!UnifiedSpiritExitCode::IdentityLoadFailure.parent_auto_restarts());
         assert!(!UnifiedSpiritExitCode::BusConnectFailure.parent_auto_restarts());
         assert!(!UnifiedSpiritExitCode::ShmOpenFailure.parent_auto_restarts());
-        // Generic/transient errors → auto-restart per §11.B ladder.
+        // Generic/transient errors → auto-restart per ladder.
         assert!(UnifiedSpiritExitCode::Generic.parent_auto_restarts());
         assert!(UnifiedSpiritExitCode::ParentDied.parent_auto_restarts());
         assert!(UnifiedSpiritExitCode::Clean.parent_auto_restarts());

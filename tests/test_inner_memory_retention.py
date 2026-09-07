@@ -1,8 +1,6 @@
-"""Inner-memory retention (A, 2026-06-18): bound the high-frequency `program_fires`
-telemetry log (478k rows / 1.1GB on T1). Readers only need a recent window, so
-keeping the most-recent N rows is safe. Verifies the retention SQL keeps exactly
-the recent window, is a no-op when the table is small, and routes through the IMW
-writer with NO VACUUM.
+"""Readers only need a recent window, so keeping the most-recent N rows is safe. Verifies the retention SQL keeps
+exactly the recent window, is a no-op when the table is small, and routes through the IMW writer with NO
+VACUUM.
 """
 import sqlite3
 
@@ -53,6 +51,6 @@ def test_prune_routes_through_writer_no_vacuum():
     store.prune_program_fires(keep_rows=12_345)
 
     assert "DELETE FROM program_fires" in captured["sql"]
-    assert "VACUUM" not in captured["sql"].upper()  # never VACUUM (T3 2026-04-21 lesson)
+    assert "VACUUM" not in captured["sql"].upper()
     assert captured["params"] == (12_345,)
     assert captured["table"] == "program_fires"

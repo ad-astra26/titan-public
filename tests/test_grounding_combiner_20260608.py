@@ -1,15 +1,4 @@
-"""§7.E — offline learned grounding combiner (self-gating + integration).
-
-Covers:
-  • inactive by default → EngramStore falls back to the §7.D blend
-  • the self-gating guard: all-positive / too-few-samples data NEVER activates
-    (the live near-degenerate data must keep the blend — short-circuits before
-    any sklearn import)
-  • separable data → the logistic ACTIVATES, beats the blend on held-out AUC,
-    and discriminates at inference
-  • save/load round-trips the active model; inference is dependency-free O(1)
-  • EngramStore.recompute_population_groundedness uses combiner.score when active
-"""
+"""offline learned grounding combiner (self-gating + integration)."""
 from __future__ import annotations
 
 import json
@@ -29,7 +18,7 @@ from titan_hcl.synthesis.outer_memory_writer import OuterMemoryWriter
 
 
 def _blend_scorer(axes_list):
-    """The real §7.D percentile-blend baseline (what the learned model replaces)."""
+    """The real percentile-blend baseline (what the learned model replaces)."""
     rows = [{"key": i, "used": a[0], "verified": a[1], "felt": a[2], "fluent": a[3]}
             for i, a in enumerate(axes_list)]
     sc = reduce_population_to_scalars(rows, _BlendParams())
@@ -37,8 +26,9 @@ def _blend_scorer(axes_list):
 
 
 def _separable_events(n=260):
-    """cited ⇔ fluent>0.5; used/felt are noise wrt the label. The logistic should
-    learn fluent (AUC≈1) and clearly beat the used-dominated §7.D blend."""
+    """cited ⇔ fluent>0.5; used/felt are noise wrt the label. The logistic should learn fluent (AUC≈1) and clearly
+    beat the used-dominated blend.
+    """
     ev = []
     for i in range(n):
         cited = (i % 2 == 0)

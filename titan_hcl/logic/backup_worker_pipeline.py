@@ -1,23 +1,4 @@
-"""BackupWorker — the carved build→ship→anchor pipeline.
-
-RFP_backup_redesign_spine Phase B (§7.B). Consolidates the overlapping
-god-class entrypoints (`backup.py:_build_staged_event_v2` / `_ship_staged_event_v2`;
-the legacy whole-file `_run_unified_event_v2` was deleted 2026-06-11) into ONE
-gate-free, resumable pipeline of three methods, built on the Phase-A snapshot
-(via `_build_*_payload`) + ChainProvider:
-
-    plan_build()    → decide event_type/id/prev/baseline; seed the pending specs
-    build_slice()   → encode the next ≤byte_budget batch → patch artifacts (RESUMABLE)
-    finalize_pack() → ONE streamed .tar.zst per component over the artifacts
-    ship_event()    → STREAMED upload (Mode-A straight from disk — no f.read, B-2)
-                      + the proven §24.7 merkle / v=3 ZK-commit / manifest-append
-
-This worker is **gate-free** — the BackupOrchestrator (Phase D) owns the one
-cadence/single-flight gate + drives the drip across idle ticks, persisting the
-partial `StagedBuild` (INV-BRS-7). The crypto + manifest are KEPT verbatim
-(INV-BRS-8): `ship_event` reuses `ship_staged_event`'s finalize unchanged, so the
-on-chain event is byte-identical (INV-BR-6).
-"""
+"""BackupWorker — the carved build→ship→anchor pipeline."""
 from __future__ import annotations
 
 import logging
@@ -45,22 +26,20 @@ logger = logging.getLogger("titan.backup.worker")
 _DEFAULT_BYTE_BUDGET = 64 * 1024 * 1024  # 64 MB / build_slice tick
 _TIER_ORDER = ("personality", "timechain", "soul")
 
-# The Orchestrator's disk-persisted drip progress file (Phase D / INV-BRS-7).
+# The Orchestrator's disk-persisted drip progress file.
 # Lives INSIDE the StagedBuild.scratch_dir so the progress record + the patch
 # artifacts it points at are one self-contained, restart-survivable unit.
 DRIP_PROGRESS_FILENAME = "drip_progress.json"
 
 
 def _relocate_owned_artifact(dd: dict, scratch_dir: str) -> None:
-    """Move an OWNED patch artifact (a temp `.vcdiff` / SQLite snapshot / tail /
-    skip file — `patch_owned=True`, the expensive drip work) INTO `scratch_dir`
-    and rewrite `patch_path`, so a disk-persisted drip survives a process
-    restart (Phase D). `patch_owned=False` artifacts are live-source pointers
-    (zero work, re-read at finalize_pack) — left in place. shutil.move handles a
-    cross-device snapshot (e.g. /tmp → data/). Best-effort: a relocation failure
-    leaves the artifact where the encoder wrote it (still packable this run; only
-    a mid-drip restart would miss it → the Orchestrator's reload validation then
-    discards + re-plans)."""
+    """Move an OWNED patch artifact (a temp `.vcdiff` / SQLite snapshot / tail / skip file — `patch_owned=True`, the
+    expensive drip work) INTO `scratch_dir` and rewrite `patch_path`, so a disk-persisted drip survives a process
+    restart. `patch_owned=False` artifacts are live-source pointers (zero work, re-read at finalize_pack) — left
+    in place. shutil.move handles a cross-device snapshot (e.g. /tmp → data/). Best-effort: a relocation failure
+    leaves the artifact where the encoder wrote it (still packable this run; only a mid-drip restart would miss it
+    → the Orchestrator's reload validation then discards + re-plans).
+    """
     if not dd.get("patch_owned"):
         return
     src = dd.get("patch_path")
@@ -88,11 +67,11 @@ def _relocate_owned_artifact(dd: dict, scratch_dir: str) -> None:
 
 @dataclass
 class StagedBuild:
-    """A resumable, gate-free unified-event build (RFP §7.B). `build_slice`
-    encodes `pending` specs into `artifacts` per tick (the Orchestrator, Phase D,
-    persists this + drives the drip — INV-BRS-7); `finalize_pack` packs them into
-    `tier_results`; `ship_event` ships. `baseline_event_id` pins which baseline
-    the incrementals diffed against (the ship staleness guard)."""
+    """A resumable, gate-free unified-event build. `build_slice` encodes `pending` specs into `artifacts` per tick
+    (the Orchestrator, persists this + drives the drip); `finalize_pack` packs them into `tier_results`;
+    `ship_event` ships. `baseline_event_id` pins which baseline the incrementals diffed against (the ship
+    staleness guard).
+    """
     event_id: str
     event_type: str
     baseline_trigger: Optional[str]
@@ -110,13 +89,11 @@ class StagedBuild:
     def fully_encoded(self) -> bool:
         return all(not specs for specs in self.pending.values())
 
-    # ── Disk persistence (Phase D drip resume — INV-BRS-7) ────────────────
     def to_dict(self) -> dict:
-        """JSON-serializable snapshot for the Orchestrator's disk-persisted drip
-        (RFP §7.B / §7.D). Every field is primitive or a dataclass of primitives;
-        the patch artifacts themselves live on disk in `scratch_dir` (kept there
-        by `_relocate_owned_artifact`), so this record + that dir are one
-        self-contained, restart-survivable unit."""
+        """JSON-serializable snapshot for the Orchestrator's disk-persisted drip. Every field is primitive or a dataclass
+        of primitives; the patch artifacts themselves live on disk in `scratch_dir` (kept there by
+        `_relocate_owned_artifact`), so this record + that dir are one self-contained, restart-survivable unit.
+        """
         return {
             "event_id": self.event_id,
             "event_type": self.event_type,
@@ -137,9 +114,9 @@ class StagedBuild:
 
     @classmethod
     def from_dict(cls, d: dict) -> "StagedBuild":
-        """Reconstruct a StagedBuild persisted by `to_dict` (drip resume). The
-        Orchestrator validates freshness (baseline match + `missing_artifacts`)
-        AFTER reload and discards on any mismatch."""
+        """Reconstruct a StagedBuild persisted by `to_dict` (drip resume). The Orchestrator validates freshness (baseline
+        match + `missing_artifacts`) AFTER reload and discards on any mismatch.
+        """
         pending = {c: [TierFileSpec(**s) for s in specs]
                    for c, specs in (d.get("pending") or {}).items()}
         artifacts = {c: [(arc, dd) for arc, dd in arts]
@@ -158,10 +135,10 @@ class StagedBuild:
         )
 
     def missing_artifacts(self) -> list:
-        """OWNED patch-artifact paths recorded in `artifacts` that are no longer
-        on disk (a restart that lost the scratch, or a swept temp). A non-empty
-        list ⇒ the persisted drip is unsound → the Orchestrator discards +
-        re-plans (the 3-layer readiness still guarantees the ship)."""
+        """OWNED patch-artifact paths recorded in `artifacts` that are no longer on disk (a restart that lost the
+        scratch, or a swept temp). A non-empty list ⇒ the persisted drip is unsound → the Orchestrator discards + re-
+        plans (the 3-layer readiness still guarantees the ship).
+        """
         missing = []
         for arts in self.artifacts.values():
             for _arc, dd in arts:
@@ -189,9 +166,9 @@ class BackupWorker:
                    scratch_dir: str,
                    force_event_type: Optional[str] = None,
                    force_trigger: Optional[str] = None) -> StagedBuild:
-        """Decide event_type (baseline vs incremental) + identity from the
-        manifest, and seed the per-component pending spec lists. Mirrors
-        `build_unified_event`'s header — no encode/pack yet (that is build_slice)."""
+        """Decide event_type (baseline vs incremental) + identity from the manifest, and seed the per-component pending
+        spec lists. Mirrors `build_unified_event`'s header — no encode/pack yet (that is build_slice).
+        """
         if force_event_type in ("baseline", "incremental"):
             event_type = force_event_type
             trigger = (force_trigger or "self_heal") if event_type == "baseline" else None
@@ -219,14 +196,10 @@ class BackupWorker:
     def build_slice(self, staged: StagedBuild,
                     baseline_resolver: Optional[Callable[[str, str], Optional[str]]] = None,
                     *, byte_budget: Optional[int] = None) -> bool:
-        """Encode the next ≤`byte_budget` batch of pending specs into immutable
-        patch artifacts (the §24.5 diff over the Phase-A consistent snapshot, via
-        `_build_*_payload`). RESUMABLE — advances `staged.pending` → `artifacts`.
+        """Encode the next ≤`byte_budget` batch of pending specs into immutable patch artifacts (the diff over the
+        Phase-A consistent snapshot, via `_build_*_payload`). RESUMABLE — advances `staged.pending` → `artifacts`.
         Returns True if specs remain (Orchestrator calls again next idle tick).
-
-        `baseline_resolver(component, arc_name) → prior-baseline file path` (the
-        2-arg god-class resolver); None / baseline event → full-ship. Heavy work,
-        bounded (INV-BRS-3)."""
+        """
         budget = byte_budget if byte_budget is not None else self.byte_budget
         spent = 0
         for component in _TIER_ORDER:
@@ -242,7 +215,7 @@ class BackupWorker:
                     dd = _build_incremental_payload(spec, base_path)
                 if dd is None:
                     continue   # source absent on disk — skip (matches build_tier)
-                # Phase D: keep the OWNED artifact inside scratch_dir so a
+                # keep the OWNED artifact inside scratch_dir so a
                 # disk-persisted drip survives a restart (the encoders write
                 # temps to /tmp / snapshot dirs by default).
                 _relocate_owned_artifact(dd, staged.scratch_dir)
@@ -253,10 +226,10 @@ class BackupWorker:
         return not staged.fully_encoded
 
     def finalize_pack(self, staged: StagedBuild) -> None:
-        """Once every batch is encoded: pack ONE streamed `.tar.zst` per component
-        over the staged artifacts → `staged.tier_results`. A finalized tar can't
-        be appended-to, so pack is a single final pass (cheap, bounded). The
-        §24.5 encode / §24.7 Merkle / manifest schema are unchanged."""
+        """Once every batch is encoded: pack ONE streamed `.tar.zst` per component over the staged artifacts →
+        `staged.tier_results`. A finalized tar can't be appended-to, so pack is a single final pass (cheap, bounded).
+        The encode / Merkle / manifest schema are unchanged.
+        """
         os.makedirs(staged.scratch_dir, exist_ok=True)
         for component in _TIER_ORDER:
             if component not in staged.artifacts:
@@ -285,11 +258,11 @@ class BackupWorker:
 
     async def ship_event(self, staged: StagedBuild, *, manifest: UnifiedManifest,
                          zk_committer, bus_emit=None, encryptor=None):
-        """Ship the packed event — STREAMED (Mode-A uploads each tarball straight
-        from disk via `ChainProvider.put(path)`, no `f.read` whole-tarball RAM
-        load — B-2). Reuses `ship_staged_event`'s finalize VERBATIM (staleness
-        guard → §24.7 merkle → v=3 ZK-commit → manifest append) so the on-chain
-        event is byte-identical (INV-BR-6/8). Gate-free."""
+        """Ship the packed event — STREAMED (Mode-A uploads each tarball straight from disk via
+        `ChainProvider.put(path)`, no `f.read` whole-tarball RAM load — B-2). Reuses `ship_staged_event`'s finalize
+        VERBATIM (staleness guard → merkle → v=3 ZK-commit → manifest append) so the on-chain event is byte-identical
+        (8). Gate-free.
+        """
         staged_event = StagedEvent(
             event_id=staged.event_id, event_type=staged.event_type,
             baseline_trigger=staged.baseline_trigger,

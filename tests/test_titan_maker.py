@@ -1,10 +1,4 @@
-"""Tests for the TitanMaker substrate (Tier 1).
-
-Covers:
-  - schemas validation rules
-  - ProposalStore CRUD + idempotency + status transitions
-  - TitanMaker orchestration + signature verification + R8 file write
-"""
+"""Tests for the TitanMaker substrate (Tier 1)."""
 import json
 import os
 
@@ -387,10 +381,6 @@ class TestTitanMaker:
         store = ProposalStore(db_path=str(tmp_path / "p.db"))
         tm = TitanMaker(proposal_store=store, maker_pubkey=maker_pubkey_b58)
 
-        # Monkeypatch the contracts dir resolution by creating a real proposal
-        # and then asserting the file gets written under titan_hcl/contracts/.
-        # To keep the test hermetic, monkeypatch _on_contract_bundle_approved
-        # to use tmp_path instead of the package path.
         original = tm._on_contract_bundle_approved
 
         def patched(record, sig_b58, signer_pk_b58):

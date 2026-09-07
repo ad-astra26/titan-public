@@ -1,22 +1,4 @@
-"""titan_hcl/core/module_state.py — Phase 11 Chunk 11D module-state contract.
-
-Per SPEC §11.I.2 / §11.I.5 / §11.I.8 (D-SPEC-141 / v1.65.0):
-
-  - Each worker owns ONE `/dev/shm/titan_<id>/module_<name>_state.bin` SHM
-    slot (G21 single-writer = the worker process itself).
-  - State transitions are WRITTEN to the SHM slot only — NO bus broadcasts
-    (per locked D1/D2). Readers (titan_hcl, guardian_hcl, observatory, api)
-    poll at 1Hz via this module's `ModuleStateReader`.
-  - `BootPriority` partitions cold-boot into mandatory + post-boot + lazy
-    waves per §11.I.7 / §11.I.8.
-  - `ProbeResult` is the bus-RPC reply payload for the
-    MODULE_PROBE_REQUEST/RESPONSE pair (§11.I.3).
-
-Wire encoding: msgpack-serialized `ModuleStateEntry.as_wire_dict()` into a
-variable-size StateRegistryWriter slot (capacity 64 KB per slot — well over
-the typical envelope size of <1 KB; budget headroom for `last_error`
-detail + traceback frames).
-"""
+"""titan_hcl/core/module_state.py — module-state contract."""
 from __future__ import annotations
 
 import enum
@@ -41,11 +23,6 @@ from ..errors import ModuleError
 
 logger = logging.getLogger("titan.module_state")
 
-# Centralized heartbeat-daemon cadence. SPEC §11.I.5: worker ~30s heartbeat,
-# guardian_hcl staleness timeout 60-180s. A dedicated daemon ticking every
-# 15s gives ≥4× margin under the tightest (60s) timeout even if the daemon
-# thread itself is briefly CPU-starved — the whole point is that liveness no
-# longer depends on the worker's main loop being unblocked (§11.B.2).
 _HEARTBEAT_DAEMON_INTERVAL_S = 15.0
 
 
@@ -60,30 +37,18 @@ MODULE_STATE_PAYLOAD_BYTES: int = 64 * 1024
 MODULE_STATE_SCHEMA_VERSION: int = 1
 
 
-# ── BootPriority enum (§11.I.8) ───────────────────────────────────────────────
 
 class BootPriority(str, enum.Enum):
-    """Per-module boot scheduling per SPEC §11.I.8.
-
-    - MANDATORY:          part of Phase A; gates `fleet_ready=true` SHM publication.
-    - OPTIONAL_POST_BOOT: scheduled in Phase B background after fleet ready.
-    - LAZY:               never auto-started; pre-activated on-demand via
-                          §11.G.2.5 ENSURE_RUNNING (memory_worker today).
-    """
+    """Per-module boot scheduling"""
     MANDATORY = "mandatory"
     OPTIONAL_POST_BOOT = "post_boot"
     LAZY = "lazy"
 
 
-# ── ProbeResult (§11.I.3) ─────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
 class ProbeResult:
-    """Worker → titan_hcl probe reply payload (`MODULE_PROBE_RESPONSE`).
-
-    Per SPEC §11.I.3: `ProbeResult = {ok: bool, latency_ms: float,
-    error_envelope: Optional[ModuleError]}`.
-    """
+    """Worker → titan_hcl probe reply payload (`MODULE_PROBE_RESPONSE`)."""
     ok: bool
     latency_ms: float = 0.0
     error_envelope: Optional[ModuleError] = None
@@ -120,19 +85,10 @@ class ProbeResult:
         )
 
 
-# ── ModuleStateEntry (§11.I.5) ────────────────────────────────────────────────
 
 @dataclass(frozen=True)
 class ModuleStateEntry:
-    """Per-module SHM slot payload per SPEC §11.I.5.
-
-    Worker writes its OWN entry on every state transition (G21 single-writer).
-    Readers poll at 1Hz via `ModuleStateReader`.
-
-    `state` is a plain string (lowercase ModuleState enum value) for wire
-    portability — the orchestrator-side enum lives in
-    `titan_hcl.guardian_hcl.module_registry.ModuleState`.
-    """
+    """Per-module SHM slot payload"""
     name: str
     layer: str                                  # L1/L2/L3
     boot_priority: BootPriority                 # MANDATORY/OPTIONAL_POST_BOOT/LAZY
@@ -143,7 +99,7 @@ class ModuleStateEntry:
     running_at: float = 0.0                     # probe passed
     last_heartbeat: float = 0.0                 # worker-updated periodically
     last_probe_result: Optional[ProbeResult] = None
-    last_error: Optional[ModuleError] = None    # FULL envelope per D7
+    last_error: Optional[ModuleError] = None
     restart_count: int = 0
     error_count_24h: int = 0
     schema_version: int = MODULE_STATE_SCHEMA_VERSION
@@ -200,66 +156,25 @@ class ModuleStateEntry:
 # ── Spec factory ──────────────────────────────────────────────────────────────
 
 def _slot_name_for(module_name: str) -> str:
-    """Canonical SHM-file basename (without extension) for a module slot.
-
-    Resolves to `/dev/shm/titan_<id>/module_<module_name>_state.bin`.
-    """
+    """Canonical SHM-file basename (without extension) for a module slot."""
     return f"module_{module_name}_state"
 
 
 def make_module_state_registry_spec(module_name: str) -> RegistrySpec:
-    """Build the RegistrySpec for a per-module SHM state slot.
-
-    Uses variable_size=True so msgpack-serialized envelopes of varying size
-    (depending on whether `last_error` carries a deep traceback) all fit.
-    """
+    """Build the RegistrySpec for a per-module SHM state slot."""
     return RegistrySpec(
         name=_slot_name_for(module_name),
         dtype=np.dtype(np.uint8),
         shape=(MODULE_STATE_PAYLOAD_BYTES,),
-        feature_flag="",                          # always-enabled (Phase 11 contract)
+        feature_flag="",
         schema_version=MODULE_STATE_SCHEMA_VERSION,
         variable_size=True,
     )
 
 
-# ── Worker-side writer (G21 single-writer = the worker process) ───────────────
 
 class ModuleStateWriter:
-    """Worker-side single-writer for `/dev/shm/titan_<id>/module_<name>_state.bin`.
-
-    Per locked D1/D2 / SPEC §11.I.2: each worker owns its own slot and writes
-    state transitions there. NO bus broadcast accompanies the write.
-
-    Typical worker lifecycle:
-
-        from titan_hcl.core.module_state import (
-            BootPriority, ModuleStateWriter, ProbeResult,
-        )
-
-        # On entry:
-        w = ModuleStateWriter(module_name="agno_worker", layer="L2",
-                              boot_priority=BootPriority.MANDATORY)
-        w.write_state("starting")
-        ...  # in-process init
-        w.write_state("booted")            # gates titan_hcl probe dispatch
-        ...  # receive MODULE_PROBE_REQUEST → run probe_fn:
-        w.write_state("probing")
-        result = run_my_probe(bus)
-        if result.ok:
-            w.write_state("running", last_probe_result=result)
-        else:
-            w.write_state("unhealthy", last_probe_result=result,
-                          last_error=result.error_envelope)
-        # In recv loop, periodically (every ~30s):
-        w.heartbeat()
-
-    Threading: the writer is bound to ONE process (G21 single-writer).
-    Calls from multiple threads of the SAME process are safe (the underlying
-    StateRegistryWriter holds the mmap; concurrent writes from threads land
-    in the next-buffer slot atomically). For G21 compliance, the writer
-    must NOT be shared across processes.
-    """
+    """Worker-side single-writer for `/dev/shm/titan_<id>/module_<name>_state.bin`."""
 
     def __init__(
         self,
@@ -290,12 +205,12 @@ class ModuleStateWriter:
         self._current_state: Optional[str] = None
         self._last_probe_result: Optional[ProbeResult] = None
         self._last_error: Optional[ModuleError] = None
-        # Single intra-process write lock (G21: one process is the writer;
+        # Single intra-process write lock (one process is the writer
         # main thread + heartbeat daemon both publish, so serialize them).
         self._write_lock = threading.Lock()
         # Daemon heartbeat thread — lazily started on first write_state() so
         # every worker that owns a slot gets robust, main-loop-independent
-        # liveness (SPEC §11.B.2 / §11.I.5) without per-worker boilerplate.
+        # liveness without per-worker boilerplate.
         self._hb_stop = threading.Event()
         self._hb_thread: Optional[threading.Thread] = None
         self._hb_interval: float = _HEARTBEAT_DAEMON_INTERVAL_S
@@ -313,23 +228,7 @@ class ModuleStateWriter:
         restart_count: Optional[int] = None,
         error_count_24h: Optional[int] = None,
     ) -> int:
-        """Publish a new state transition to the SHM slot.
-
-        Args:
-            state: lowercase ModuleState value ("starting"/"booted"/"probing"/
-                   "running"/"unhealthy"/"crashed"/"disabled"). Validation is
-                   the caller's responsibility; this writer accepts any string
-                   so it can carry custom worker-defined sub-states if needed.
-            last_probe_result: optional ProbeResult to publish atomically with
-                   the state change (typical: published when state→running or
-                   state→unhealthy).
-            last_error: optional ModuleError envelope to publish atomically
-                   (typical: when state→unhealthy or state→crashed).
-            restart_count, error_count_24h: optional counter overrides.
-
-        Returns:
-            new version (monotonic per slot, used by readers to detect updates).
-        """
+        """Publish a new state transition to the SHM slot."""
         state = str(state)
         with self._write_lock:
             now = time.time()
@@ -348,11 +247,6 @@ class ModuleStateWriter:
             if last_error is not None:
                 self._last_error = last_error
             self._current_state = state
-            # A state write is itself a liveness signal — refresh last_heartbeat
-            # so a freshly-probed module (state→running) doesn't read as stale
-            # (last_heartbeat=0 → now-0 ≫ timeout → instant false heartbeat_timeout
-            # restart, before the heartbeat daemon's first tick). Live T1 boot
-            # crawl 2026-05-28: every module oscillated running↔booted on this.
             self._last_heartbeat = now
             ver = self._publish_locked(state)
         # Bring up the heartbeat daemon once the worker has begun its lifecycle
@@ -382,10 +276,10 @@ class ModuleStateWriter:
         return self._writer.write_variable(payload)
 
     def _ensure_heartbeat_daemon(self) -> None:
-        """Start the daemon heartbeat thread once (idempotent). The daemon keeps
-        `last_heartbeat` fresh independent of the worker's main loop so a busy
-        or briefly-starved main loop never trips a false heartbeat_timeout
-        restart (the cascade root cause). SPEC §11.B.2 / §11.I.5."""
+        """Start the daemon heartbeat thread once (idempotent). The daemon keeps `last_heartbeat` fresh independent of
+        the worker's main loop so a busy or briefly-starved main loop never trips a false heartbeat_timeout restart
+        (the cascade root cause).
+        """
         if self._hb_thread is not None or self._hb_stop.is_set():
             return
         t = threading.Thread(
@@ -406,14 +300,7 @@ class ModuleStateWriter:
                     self._module_name, exc)
 
     def heartbeat(self) -> int:
-        """Bump `last_heartbeat`, PRESERVING the current state.
-
-        Per SPEC §11.I.5: guardian_hcl's staleness check reads this field via
-        1Hz SHM poll. Critically this re-publishes with the worker's ACTUAL
-        current state — it must never force "running" (a heartbeat during
-        boot/probe/unhealthy must not falsely advance the state machine). If
-        no state has been written yet, this is a no-op.
-        """
+        """Bump `last_heartbeat`, PRESERVING the current state."""
         with self._write_lock:
             if self._current_state is None:
                 return -1
@@ -442,25 +329,7 @@ def write_terminal_module_state(
     titan_id: Optional[str] = None,
     last_error: Optional[ModuleError] = None,
 ) -> bool:
-    """One-shot write of a TERMINAL state to a module's SHM slot from the
-    orchestrator (a NON-worker process), per SPEC §11.I.4.
-
-    The worker is normally the G21 single-writer of its own slot. But when
-    titan_hcl DISABLES a module after an escalation it has already STOPPED the
-    worker (pid dead) — yet nothing has written the terminal `disabled` state
-    to the slot, so guardian_hcl's 1Hz SHM poll keeps reading the stale
-    `running`/`booted`+dead-pid and re-requesting restarts forever. This helper
-    lets the orchestrator publish the terminal state ONCE. G21 is preserved:
-    the only live writer (the worker) is already gone before this is called.
-
-    Unlike `ModuleStateWriter`, NO heartbeat daemon is started — the slot is
-    terminal and must not look "fresh". Reads the current slot to preserve the
-    identity/telemetry fields, flips `state` (+ optional `last_error`), and
-    republishes a single complete entry.
-
-    Returns True on success, False on any failure (best-effort — a failed
-    terminal write degrades to the pre-fix behaviour, never crashes the caller).
-    """
+    """One-shot write of a TERMINAL state to a module's SHM slot from the orchestrator (a NON-worker process)"""
     try:
         prev: Optional[ModuleStateEntry] = None
         try:
@@ -508,15 +377,7 @@ def write_terminal_module_state(
 # ── Cross-process reader (titan_hcl / guardian_hcl / observatory / api) ───────
 
 class ModuleStateReader:
-    """Read-only view of a per-module SHM state slot.
-
-    Holds an mmap to the writer-owned slot. `read()` returns the latest
-    ModuleStateEntry, or None if the slot is empty / corrupt / never-written.
-
-    A single ModuleStateReader instance is safe to share across threads of
-    the SAME process (the underlying StateRegistryReader handles SeqLock
-    retry). Cross-process: each process opens its own reader.
-    """
+    """Read-only view of a per-module SHM state slot."""
 
     def __init__(
         self,
@@ -534,11 +395,7 @@ class ModuleStateReader:
         return self._module_name
 
     def read(self) -> Optional[ModuleStateEntry]:
-        """Return latest ModuleStateEntry, or None if the slot is uninitialized.
-
-        Idempotent + safe to call at high frequency. Per locked D1: typical
-        consumer cadence is 1 Hz.
-        """
+        """Return latest ModuleStateEntry, or None if the slot is uninitialized."""
         raw: Optional[bytes] = self._reader.read_variable()
         if raw is None or len(raw) == 0:
             return None
@@ -563,11 +420,7 @@ class ModuleStateReader:
 # ── Fleet-wide reader bank (titan_hcl orchestrator + guardian_hcl supervisor) ─
 
 class ModuleStateReaderBank:
-    """One `ModuleStateReader` per registered module name.
-
-    Maintained by titan_hcl + guardian_hcl + observatory. Lazy-creates a
-    reader on first request for a module name.
-    """
+    """One `ModuleStateReader` per registered module name."""
 
     def __init__(self, *, titan_id: Optional[str] = None) -> None:
         self._titan_id = titan_id
@@ -584,10 +437,7 @@ class ModuleStateReaderBank:
         return self.reader_for(module_name).read()
 
     def read_all(self, module_names: list[str]) -> dict[str, Optional[ModuleStateEntry]]:
-        """Snapshot every registered module's state in one pass.
-
-        Used by titan_hcl's 1Hz SHM poll loop + observatory's /v6/readiness.
-        """
+        """Snapshot every registered module's state in one pass."""
         return {name: self.read(name) for name in module_names}
 
     def close(self) -> None:

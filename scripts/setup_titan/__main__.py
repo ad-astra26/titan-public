@@ -1,15 +1,4 @@
-"""CLI router for `python -m scripts.setup_titan`.
-
-Subcommands:
-    install      Run the wizard.   --default / --mode={mainnet,devnet,local} / --resume / --minimal / --skip-genesis / --directives-file / --inference-provider / --inference-key / --simulate / --dry-run
-    config       TUI to browse + edit config.toml + titan_params.toml  (stubbed in v0.1-alpha)
-    diagnostic   User-friendly live health report  (stubbed in v0.1-alpha)
-    repair       Idempotent re-run / fix detected problems  (stubbed in v0.1-alpha)
-    uninstall    Clean removal  (stubbed in v0.1-alpha)
-
-This v0.1-alpha ships the foundation: real preflight + mode constants + state
-tracking. Each subcommand body will fill in over the W1 sub-phases per the RFP.
-"""
+"""CLI router for `python -m scripts.setup_titan`."""
 from __future__ import annotations
 
 import argparse
@@ -61,8 +50,9 @@ def _render_preflight(results) -> int:
 
 # ── subcommand: install ────────────────────────────────────────────────────
 def _cmd_resurrect(args: argparse.Namespace, repo_root: Path) -> int:
-    """D1 — install in resurrection mode: recover a mainnet Titan from its on-chain
-    sovereign backup chain (the walker swaps genesis for the resurrect phase)."""
+    """install in resurrection mode: recover a mainnet Titan from its on-chain sovereign backup chain (the walker
+    swaps genesis for the resurrect phase).
+    """
     cprint("🜂 Sovereign Resurrection — recover a MAINNET Titan from its on-chain "
            "backup chain (your wallet + Shard-1 alone). Local/devnet keep a plaintext "
            "identity — just re-run install.", role="text_strong", bold=True)
@@ -105,18 +95,14 @@ def cmd_install(args: argparse.Namespace) -> int:
         return _cmd_resurrect(args, repo_root)
     mode = Mode(args.mode) if args.mode else None
     prompter = None          # None → run_phases uses StdinPrompter (the CLI flow)
-    state_seed: dict = {}     # TUI pre-fills wallet/RPC so Phase 2 short-circuits
+    state_seed: dict = {}     # TUI pre-fills wallet/RPC so short-circuits
 
     # No mode + not --default → the guided path. Launch the branded Textual
-    # wizard (W1.b.2) when we have a real terminal; otherwise (non-tty, or
+    # wizard (.2) when we have a real terminal; otherwise (non-tty, or
     # --no-tui) fall back to the CLI "pick a mode" guidance.
     if mode is None and not args.default:
         use_tui = not args.no_tui and sys.stdin.isatty() and sys.stdout.isatty()
         if use_tui:
-            # The Textual TUI is OPTIONAL — a fresh public box may not have textual
-            # (it is not a base dep, and system `pip install` is PEP-668-locked on
-            # modern Ubuntu). Degrade to the CLI mode-picker instead of crashing;
-            # the --default / --mode paths never need the TUI.
             try:
                 from .prompts import ScriptedPrompter
                 from .tui import run_install_tui
@@ -186,7 +172,7 @@ def cmd_install(args: argparse.Namespace) -> int:
                role="text_muted")
         return 0
 
-    # Walk Phases 2-7. The prompter (StdinPrompter for the CLI flow, or the
+    # Walk. The prompter (StdinPrompter for the CLI flow, or the
     # TUI's ScriptedPrompter) feeds every input; the phase bodies are identical.
     state = install_state.load()
     state.update(state_seed)
@@ -252,7 +238,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="setup_titan",
-        description="Stand up a sovereign Titan on your own infra. See RFP_Titan_setup_release.md.",
+        description="Stand up a sovereign Titan on your own infra..",
     )
     p.add_argument("--version", action="version", version=f"setup_titan {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -298,7 +284,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "(implied automatically when stdin/stdout is not a terminal).")
     pi.add_argument("--dry-run", action="store_true",
                     help="Preflight only; no installs, no genesis, no writes.")
-    # D1 — resurrection install-mode (mainnet): swaps genesis for the sovereign
+    # resurrection install-mode (mainnet): swaps genesis for the sovereign
     # on-chain recovery. config + settings come from the restored backup.
     pi.add_argument("--resurrect", action="store_true",
                     help="Recover a MAINNET Titan from its on-chain sovereign backup "
@@ -328,8 +314,6 @@ def build_parser() -> argparse.ArgumentParser:
                     help="With --resurrect: your Titan's PUBLIC wallet address "
                          "(printed alongside Shard-1; not a secret). NO envelope/"
                          "manifest needed — the wallet discovers everything.")
-    # Toolchain pin overrides (auto-provisioner — default to the T1-verified PINS
-    # in toolchain.py; pass to freeze a specific version). See rFP_setup_titan_auto_provisioner.md §6.
     pi.add_argument("--rust-version", default=None,
                     help="Override the Rust toolchain pin (default: stable channel + musl target).")
     pi.add_argument("--solana-version", default=None,

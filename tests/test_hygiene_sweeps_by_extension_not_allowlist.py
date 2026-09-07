@@ -1,22 +1,4 @@
-"""The janitor must catch orphaned temp databases it has never been told about.
-
-🚨 **The defect.** `scripts/titan_hygiene.sh` exists *specifically* to stop a recurring `/tmp` fill —
-its own header calls itself the scheduled replacement for a manual cleanup. On 2026-08-22 **8 GB of
-`/tmp/tmp*.duckdb`** accumulated anyway, while the janitor ran clean every day and reclaimed **0 MB**:
-its `/tmp` rule was an **allowlist of known names** (`tmp*.bin`, `tmp*.db`, a handful of tarballs) and
-`tmp*.duckdb` matched nothing it looked for.
-
-*A cleanup job that cannot see the thing filling the disk is indistinguishable from one that is
-working* — and this one reported success daily throughout.
-
-⚠️ **Why the fix is by EXTENSION and not "add .duckdb".** Adding the name that bit us would leave the
-same shape in place: an allowlist only ever catches yesterday's leak. `[V]` 2026-08-26 **no code in
-this repo creates a temp `.duckdb` at all** — the producer is a library or an external process — so a
-janitor that can only clean what we remember writing is structurally the wrong instrument.
-
-**Both directions are asserted below**, because a sweep that eats live files is worse than one that
-misses dead ones: a stale orphan must go, and a FRESH file of the same shape must survive.
-"""
+"""The janitor must catch orphaned temp databases it has never been told about."""
 from __future__ import annotations
 
 import os
@@ -36,11 +18,7 @@ _ORPHAN_SUFFIXES = (".duckdb", ".sqlite", ".sqlite3", ".db", ".db-wal", ".db-shm
 
 
 def _sweep_rule_text() -> str:
-    """The /tmp portion of the script, read as text.
-
-    The sweep itself is exercised for real in the live test below; this is for asserting the RULE's
-    shape, which a live run cannot show (a passing run proves the rule fired, not that it is general).
-    """
+    """The /tmp portion of the script, read as text."""
     return SCRIPT.read_text(encoding="utf-8")
 
 
@@ -54,9 +32,10 @@ def test_the_rule_covers_each_orphan_shape(suffix):
 
 
 def test_a_STALE_orphan_is_actually_swept(tmp_path, monkeypatch):
-    """The live half — the verification the bug entry itself specifies: plant a stale orphan, run the
-    real script, confirm it is gone. Runs against the REAL /tmp because that is the path the rule
-    names; the filenames are uniquely prefixed so nothing else can be touched."""
+    """The live half — the verification the bug entry itself specifies: plant a stale orphan, run the real script,
+    confirm it is gone. Runs against the REAL /tmp because that is the path the rule names; the filenames are
+    uniquely prefixed so nothing else can be touched.
+    """
     tag = f"tmp_pytest_hygiene_{os.getpid()}"
     planted = []
     for suffix in _ORPHAN_SUFFIXES:
@@ -77,9 +56,10 @@ def test_a_STALE_orphan_is_actually_swept(tmp_path, monkeypatch):
 
 
 def test_a_FRESH_file_of_the_same_shape_SURVIVES(tmp_path):
-    """🚨 The direction that matters more. A sweep with no age guard would delete a database another
-    process is mid-write on. The `-mtime +1` guard is what makes this rule safe to generalise, and a
-    test that only checked deletion would happily pass over a janitor that eats live data."""
+    """A sweep with no age guard would delete a database another process is mid-write on. The `-mtime +1` guard is
+    what makes this rule safe to generalise, and a test that only checked deletion would happily pass over a
+    janitor that eats live data.
+    """
     tag = f"tmp_pytest_hygiene_fresh_{os.getpid()}"
     fresh = Path("/tmp") / f"{tag}.duckdb"
     fresh.write_bytes(b"x" * 1024)             # mtime = now

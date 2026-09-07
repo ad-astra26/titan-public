@@ -1,24 +1,4 @@
 //! main_bus_publisher — Substrate ↔ kernel main bus integration.
-//!
-//! Closes work originally scoped to C-S3 chunks C3-3 (boot connect) +
-//! C3-5 (publishes) — both explicitly deferred per `SESSION_20260429_phase_c_s3_substrate.md`
-//! ("full one_for_one substrate respawn deferred to C-S4 when substrate
-//! has bus client"). C-S4 ships the substrate's main-bus client + publish
-//! wiring as chunk C4-2c.
-//!
-//! Per SPEC §9.A `titan-trinity-rs` row:
-//! - **Bus subscriptions (REQUIRED):** `KERNEL_EPOCH_TICK`,
-//!   `KERNEL_SHUTDOWN_ANNOUNCE`, `KERNEL_BOOT_GENERATION_CHANGED`,
-//!   `SUPERVISION_CHILD_DOWN`. Optional: `SWAP_SUBTREE_REQUEST`.
-//! - **Bus publications:** `TRINITY_SUBSTRATE_TOPOLOGY_UPDATED` (P1, after
-//!   topology_30d.bin write), `SPHERE_PULSE` (P0, per pulse), `SPHERE_EPOCH_TICK`
-//!   (P0, per cycle boundary), `SUPERVISION_CHILD_RESTARTED` (P0, after
-//!   restarting unified-spirit — wired in C4-4).
-//!
-//! Per SPEC §10.E telemetry write-then-publish ordering: shm slot writes
-//! happen BEFORE bus publishes. Reverse = race (consumers see fresh bus
-//! message but stale slot). The publish helpers in this module assume the
-//! caller has already completed the corresponding shm write.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -29,7 +9,7 @@ use tracing::{debug, info, warn};
 
 use crate::sphere_clocks::PulseEvent;
 
-/// Topics the substrate subscribes to per SPEC §9.A trinity-rs row.
+/// Topics the substrate subscribes to per trinity-rs row.
 pub const REQUIRED_SUBSCRIPTIONS: [&str; 4] = [
     "KERNEL_EPOCH_TICK",
     "KERNEL_SHUTDOWN_ANNOUNCE",
@@ -37,7 +17,7 @@ pub const REQUIRED_SUBSCRIPTIONS: [&str; 4] = [
     "SUPERVISION_CHILD_DOWN",
 ];
 
-/// Optional subscriptions per SPEC §9.A.
+/// Optional subscriptions
 pub const OPTIONAL_SUBSCRIPTIONS: [&str; 1] = ["SWAP_SUBTREE_REQUEST"];
 
 /// Errors during substrate main-bus operations.
@@ -54,13 +34,8 @@ pub enum MainBusError {
     SocketMissing,
 }
 
-/// Connect substrate to the main bus broker, complete HMAC handshake,
-/// and subscribe to the required topics. Returns an `Arc<BusClient>` that
-/// callers can clone freely for publishing + receiving.
-///
-/// Per SPEC §10.A B7-B8 boot ordering: substrate connects to `/tmp/titan_bus_<id>.sock`
-/// AFTER kernel has bound it (kernel sequence step "Kernel: bind main bus"
-/// completes before "Kernel: spawn substrate").
+/// Connect substrate to the main bus broker, complete HMAC handshake, and subscribe to the required topics.
+/// Returns an `Arc<BusClient>` that callers can clone freely for publishing + receiving.
 pub async fn connect_main_bus(
     socket_path: &Path,
     authkey_hex: &str,
@@ -94,11 +69,8 @@ pub async fn connect_main_bus(
     Ok(client)
 }
 
-/// Publish a `SPHERE_PULSE` event per SPEC §8.6 row + Preamble G11.
-/// Caller is responsible for invoking AFTER the corresponding shm slot
-/// write per SPEC §10.E ordering.
-///
-/// Payload schema: `{clock_name: str, pulse_count: u64, phase: f64, ts: f64}`.
+/// Publish a `SPHERE_PULSE` event per row + Preamble. Caller is responsible for invoking AFTER the corresponding
+/// shm slot write per ordering.
 pub async fn publish_sphere_pulse(
     client: &BusClient,
     pulse: &PulseEvent,
@@ -111,8 +83,7 @@ pub async fn publish_sphere_pulse(
     Ok(())
 }
 
-/// Publish a `SPHERE_EPOCH_TICK` event per SPEC §8.6.
-/// Payload schema: `{epoch_id: u64, ts: f64}`.
+/// Publish a `SPHERE_EPOCH_TICK` event Payload schema: `{epoch_id: u64, ts: f64}`.
 pub async fn publish_sphere_epoch_tick(
     client: &BusClient,
     epoch_id: u64,
@@ -125,11 +96,8 @@ pub async fn publish_sphere_epoch_tick(
     Ok(())
 }
 
-/// Publish `TRINITY_SUBSTRATE_TOPOLOGY_UPDATED` per SPEC §8.6.
-/// Caller MUST invoke AFTER `topology_30d.bin` SeqLock write completes
-/// (SPEC §10.E telemetry write-then-publish — reverse is a race).
-///
-/// Payload schema: `{ts: f64}` (signal-only; consumers read shm slot for content).
+/// Publish `TRINITY_SUBSTRATE_TOPOLOGY_UPDATED` Caller MUST invoke AFTER `topology_30d.bin` SeqLock write
+/// completes ( telemetry write-then-publish — reverse is a race).
 pub async fn publish_topology_updated(client: &BusClient, ts: f64) -> Result<(), MainBusError> {
     let payload = encode_topology_updated_payload(ts);
     client
@@ -142,9 +110,8 @@ pub async fn publish_topology_updated(client: &BusClient, ts: f64) -> Result<(),
     Ok(())
 }
 
-/// Spawn the inbound dispatch task. Drains `client.recv()` and routes
-/// events. On `KERNEL_SHUTDOWN_ANNOUNCE` sets the shutdown flag so the
-/// substrate's main loop can exit gracefully.
+/// Spawn the inbound dispatch task. Drains `client.recv()` and routes events. On `KERNEL_SHUTDOWN_ANNOUNCE` sets
+/// the shutdown flag so the substrate's main loop can exit gracefully.
 pub fn spawn_inbound_dispatch(
     client: Arc<BusClient>,
     shutdown_flag: Arc<std::sync::atomic::AtomicBool>,
@@ -225,8 +192,7 @@ pub fn spawn_inbound_dispatch(
     })
 }
 
-/// Build SPHERE_PULSE payload as `rmpv::Value::Map` per SPEC §8.6 + §8.10
-/// byte-identical guarantee.
+/// Build SPHERE_PULSE payload as `rmpv::Value::Map` per + byte-identical guarantee.
 fn encode_sphere_pulse_payload(pulse: &PulseEvent, ts: f64) -> rmpv::Value {
     rmpv::Value::Map(vec![
         (
@@ -253,7 +219,7 @@ fn encode_sphere_pulse_payload(pulse: &PulseEvent, ts: f64) -> rmpv::Value {
     ])
 }
 
-/// Build SPHERE_EPOCH_TICK payload as `rmpv::Value::Map` per SPEC §8.6.
+/// Build SPHERE_EPOCH_TICK payload as `rmpv::Value::Map`
 fn encode_epoch_tick_payload(epoch_id: u64, ts: f64) -> rmpv::Value {
     rmpv::Value::Map(vec![
         (
@@ -264,8 +230,8 @@ fn encode_epoch_tick_payload(epoch_id: u64, ts: f64) -> rmpv::Value {
     ])
 }
 
-/// Build TRINITY_SUBSTRATE_TOPOLOGY_UPDATED payload as `rmpv::Value::Map` per
-/// SPEC §8.6 (signal-only — consumers read shm slot for content).
+/// Build TRINITY_SUBSTRATE_TOPOLOGY_UPDATED payload as `rmpv::Value::Map` per (signal-only — consumers read shm
+/// slot for content).
 fn encode_topology_updated_payload(ts: f64) -> rmpv::Value {
     rmpv::Value::Map(vec![(
         rmpv::Value::String("ts".into()),
@@ -284,8 +250,8 @@ mod tests {
     use titan_core::frame::compute_hmac;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// Helper: launch a fake broker that completes handshake + reads up to
-    /// `expected_frames` length-prefixed frames, returning them.
+    /// Helper: launch a fake broker that completes handshake + reads up to `expected_frames` length-prefixed frames,
+    /// returning them.
     async fn fake_broker(
         authkey: Vec<u8>,
         expected_frames: usize,
@@ -378,7 +344,7 @@ mod tests {
         assert!(frames.len() >= 2);
         let header = decode_header(&frames[1]).unwrap();
         assert_eq!(header.msg_type.as_deref(), Some("SPHERE_PULSE"));
-        // §4.C-ter wire-format: extract_payload returns nested Value::Map directly
+        // wire-format: extract_payload returns nested Value::Map directly
         let payload = extract_payload(&frames[1]).unwrap();
         let map = match payload {
             rmpv::Value::Map(m) => m,
@@ -455,7 +421,7 @@ mod tests {
 
     #[test]
     fn required_subscriptions_match_spec_9a() {
-        // C4-2c test 5: SPEC §9.A trinity-rs row REQUIRED set fully covered
+        // C4-2c test 5: trinity-rs row REQUIRED set fully covered
         for required in [
             "KERNEL_EPOCH_TICK",
             "KERNEL_SHUTDOWN_ANNOUNCE",
@@ -464,7 +430,7 @@ mod tests {
         ] {
             assert!(
                 REQUIRED_SUBSCRIPTIONS.contains(&required),
-                "{required} must be REQUIRED per SPEC §9.A"
+                "{required} must be REQUIRED"
             );
         }
         assert_eq!(REQUIRED_SUBSCRIPTIONS.len(), 4);

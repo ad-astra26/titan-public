@@ -1,12 +1,4 @@
-"""Tests for TitanVM v2 Phase 1 — new opcodes + VMRuntimeState + persistence.
-
-Covers rFP_titan_vm_v2 Phase 1 acceptance (§3.6):
-  - 5 new opcodes: LOAD_EMA, LOAD_DT, SIGMOID, SOFT_GT, SOFT_LT
-  - VMRuntimeState persistence (atomic + corruption-guard)
-  - execute() accepts program_key for state attribution
-  - Per-program telemetry exposed via get_telemetry()
-  - No regression in existing v1 opcode behavior (covered by test_titan_vm.py)
-"""
+"""Tests for TitanVM — new opcodes + VMRuntimeState + persistence."""
 import json
 import math
 import os
@@ -334,13 +326,7 @@ class TestBackwardCompat:
 
 
 class TestEndpointPayloadShape:
-    """Exercises the file-fallback payload construction logic of /v4/titan-vm.
-
-    The endpoint reads data/neural_nervous_system/titan_vm_runtime.json when
-    TitanVM lives in spirit_worker subprocess (not directly accessible from
-    dashboard). This test writes a state file and verifies the derived
-    per-program view matches what /v4/titan-vm would serialize.
-    """
+    """Exercises the file-fallback payload construction logic of /v4/titan-vm."""
 
     def test_file_fallback_payload(self, tmp_path):
         runtime = VMRuntimeState(data_dir=str(tmp_path), load=False)

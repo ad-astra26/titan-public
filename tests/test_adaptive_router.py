@@ -1,7 +1,4 @@
-"""AdaptiveRouter — Phase B (RFP_load_adaptive_inference_routing §7.B).
-
-Run:  python -m pytest tests/test_adaptive_router.py -v -p no:anchorpy
-"""
+"""AdaptiveRouter —."""
 import os
 import tempfile
 
@@ -80,18 +77,7 @@ def test_revert_requires_dwell_and_confirmed_warm():
 
 
 def test_revert_is_gated_on_PING_WARMTH_not_chat_latency():
-    """🚨 R2.3 (2026-07-08) split WARMTH from the chat-latency EMA, and this test protects that
-    split — it had been silently testing the pre-R2.3 design ever since.
-
-    The distinction is the whole point: while offloaded, gemma serves NO chat turns, so its `_ema`
-    FREEZES at whatever value triggered the offload. Gating revert on that frozen number makes the
-    offload one-way — Titan would never come back to its managed model. Keepalive pings are tiny
-    (8 tokens) and keep flowing during offload, so warmth stays live and the revert decision can
-    actually change.
-
-    Feeding the EMA warm must therefore NOT be enough on its own. (The old test fed `record()` and
-    asserted on `ema()` while the gate reads `warmth()`, so it failed for a reason unrelated to the
-    behaviour it described — the product was correct and improved.)"""
+    """"""
     p = _Provider()
     r = AdaptiveRouter(_cfg(min_dwell_s=0.0))
     assert r.choose(p, "heavy", in_flight=12, is_chat=True) == "ministral-3:14b"
@@ -132,7 +118,7 @@ def test_state_save_load_roundtrip():
         r.save()
         r2 = AdaptiveRouter(_cfg(router_state_path=sp))
         assert r2._table, "loaded a non-empty learned table"
-        # §7.C — buckets are now 3-part (load|heaviness|kind); default heaviness=0 → light
+        # buckets are now 3-part (load|heaviness|kind); default heaviness=0 → light
         assert ("high|light|chat" in r2._table
                 and "ministral-3:14b" in r2._table["high|light|chat"])
 

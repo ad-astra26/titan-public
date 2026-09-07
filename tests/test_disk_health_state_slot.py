@@ -1,14 +1,4 @@
-"""Disk state must reach an operator surface — and must never lie when it can't.
-
-Before D-SPEC-175 the disk had no operator surface at all: `/health` carried no `disk` block,
-`DiskHealthMonitor.snapshot()` had no consumer in any language, and the four DISK_* bus events
-were published and subscribed by nothing. A Titan could sit in CRITICAL with nothing able to say
-so — which is how 2026-09-05 became an outage that surprised everyone.
-
-The fix is a SHM slot (G18: state readout is SHM, not bus events; G19: the api is a subprocess
-and may not reach kernel state by RPC), mirroring `titan_hcl_state.bin` and its locked D1:
-*"NO bus broadcast accompanies the write — the transition IS the SHM write itself."*
-"""
+"""Disk state must reach an operator surface — and must never lie when it can't."""
 import time
 from unittest.mock import MagicMock
 
@@ -89,23 +79,16 @@ def test_the_api_says_so_when_the_slot_is_absent():
 
 
 def test_the_retired_bus_events_are_GONE():
-    """D-SPEC-175. Re-adding them would recreate a producer with no consumer."""
+    """Re-adding them would recreate a producer with no consumer."""
     import titan_hcl.bus as bus
     for name in ("DISK_WARNING", "DISK_CRITICAL", "DISK_EMERGENCY", "DISK_RECOVERED"):
         assert not hasattr(bus, name), (
-            f"{name} is back in the bus catalog. It was retired because nothing in any "
-            f"language subscribed it; disk state is SHM (G18). If an edge-triggered "
-            f"REACTION is genuinely needed, add the event WITH its consumer in one commit.")
+            f"{name} is back in the bus catalog. It was retired because nothing in any language subscribed it; disk state is "
+            f"SHM. If an edge-triggered REACTION is genuinely needed, add the event WITH its consumer in one commit.")
 
 
 def test_the_monitor_publishes_on_every_poll_not_only_on_change(monkeypatch):
-    """A slot that only writes on change cannot express its own staleness.
-
-    ⚠️ Drives `_poll_once` — the PRODUCT path — not `_publish_state` directly. The first
-    version of this test called the helper twice itself and therefore passed against a
-    monitor that only published on transitions: it was testing its own two calls. Same
-    stub shape caught twice in one day; the sabotage is what found it both times.
-    """
+    """A slot that only writes on change cannot express its own staleness."""
     import shutil as _sh
     from collections import namedtuple
     U = namedtuple("U", "total used free")

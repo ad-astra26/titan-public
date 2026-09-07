@@ -1,15 +1,4 @@
-"""
-titan_hcl/logic/spirit_state.py — SpiritState: all-seeing Spirit registry (T2).
-
-Global view assembled from OuterState + InnerState + observables + topology.
-This is what Spirit "sees" — the complete picture across all layers.
-
-Feeds:
-  - Spirit micro_enrich (enrichment quality assessment)
-  - InnerTrinityCoordinator (T3)
-  - TitanVM nervous system programs (T4)
-  - GREAT PULSE convergence detection (T7)
-"""
+""""""
 import time
 from typing import Any, Optional
 
@@ -21,7 +10,6 @@ class SpiritState:
         # Full 30DT raw tensor (6 parts × 5 dims)
         self.full_30dt: list[float] = [0.5] * 30
 
-        # T1: 6 parts × 5 observables
         self.observables: dict[str, dict] = {}
 
         # T5: Space topology
@@ -45,12 +33,7 @@ class SpiritState:
         inner_snapshot: Optional[dict] = None,
         observables: Optional[dict[str, dict]] = None,
     ) -> None:
-        """
-        Assemble the full Spirit view from outer + inner state.
-
-        Called every spirit publish cycle. Merges data from both registries
-        into a single coherent view.
-        """
+        """Assemble the full Spirit view from outer + inner state."""
         # Update 30DT from outer snapshot
         if outer_snapshot:
             body = outer_snapshot.get("body_tensor", [0.5] * 5)
@@ -86,16 +69,7 @@ class SpiritState:
         return getattr(self, key, default)
 
     def snapshot(self) -> dict:
-        """Full Spirit view snapshot.
-
-        Sanitizes nested dicts so the result round-trips through msgpack
-        with `strict_map_key=True`. The `topology["distance_matrix"]` payload
-        from `inner_coordinator` historically uses `(a, b)` tuple keys —
-        msgpack serializes tuples as arrays, and arrays-as-map-keys are
-        rejected by `strict_map_key=True` on unpack. This produces the
-        "list is not allowed for map key" malformed-frame errors caught
-        by Fix B's hex-dump diagnostic on 2026-04-28.
-        """
+        """Full Spirit view snapshot."""
         # Sanitize the whole snapshot defensively — subsystem dicts evolve
         # over time and any new tuple/int-keyed sub-dict would otherwise
         # silently break msgpack strict_map_key=True on the broker.
@@ -112,16 +86,7 @@ class SpiritState:
 
 
 def _sanitize_dict_keys(obj):
-    """Recursively coerce all dict keys to strings.
-
-    msgpack with `strict_map_key=True` (the broker default) accepts ONLY
-    str/bytes keys — int, tuple, list, frozenset, and other non-scalar
-    keys all raise on unpack. We coerce every key to its string form so
-    the snapshot is always safely round-trippable.
-
-    Tuple keys use the same shape as inner_coordinator.get_stats():
-      `(a, b)` → `"a:b"` (matches existing convention for distance_matrix).
-    """
+    """Recursively coerce all dict keys to strings."""
     if isinstance(obj, dict):
         out = {}
         for k, v in obj.items():

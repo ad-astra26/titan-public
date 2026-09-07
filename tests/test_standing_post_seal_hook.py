@@ -1,18 +1,4 @@
-"""Post-seal contract hook in BlockBuilder — Phase 2 D-P2-4 unit tests.
-
-Covers the BlockBuilder._emit_maintain_bundle_events helper directly with
-mock contracts + ContractStore + RuleEvaluator + send_queue. Validates:
-  - Sealed conv-fork TX with user:<hash> tag → MAINTAIN_BUNDLE emitted
-    with correctly extracted entity_id.
-  - Non-matching TX (no user tag) does NOT emit.
-  - Inactive contract is skipped.
-  - Non-trigger contract is skipped.
-  - Missing tx_sealed in triggers → skipped.
-  - entity_id_from micro-DSL: tag_prefix / field / literal.
-  - Multiple matches in one block emit multiple events.
-
-PLAN_synthesis_engine_Phase2.md §2B.6.
-"""
+"""Post-seal contract hook in BlockBuilder — D-P2-4 unit tests."""
 from __future__ import annotations
 
 import queue
@@ -44,8 +30,7 @@ class _MockContractStore:
 
 
 class _MockBlock:
-    """Stand-in for a sealed Block — only `block_hash` + `header.block_height`
-    are read by the hook."""
+    """Stand-in for a sealed Block — only `block_hash` + `header.block_height` are read by the hook."""
 
     class _Header:
         block_height = 42
@@ -68,9 +53,9 @@ def _conv_tx(tx_hash: str, tags: list[str], src: str = "chat",
 
 
 def _user_bundle_contract() -> Contract:
-    """Faithful copy of the actr_user_conversation_bundle.json shape
-    (PLAN §2C.d) — except it ships pre-active so we don't need a signer
-    in the unit test."""
+    """Faithful copy of the actr_user_conversation_bundle.json shape (PLAN) — except it ships pre-active so we don't
+    need a signer in the unit test.
+    """
     return Contract(
         contract_id="actr_user_conversation_bundle",
         version=1,
@@ -110,9 +95,9 @@ class TestPostSealHook(unittest.TestCase):
     def _make_builder_with_contract(
         self, contract: Contract,
     ) -> tuple[BlockBuilder, queue.Queue]:
-        """Construct a BlockBuilder with only the post-seal hook wired
-        (no timechain — we exercise _emit_maintain_bundle_events
-        directly, sidestepping the seal/commit path)."""
+        """Construct a BlockBuilder with only the post-seal hook wired (no timechain — we exercise
+        _emit_maintain_bundle_events directly, sidestepping the seal/commit path).
+        """
         builder = BlockBuilder(timechain=None, config={})
         store = _MockContractStore([contract])
         evaluator = RuleEvaluator()
@@ -190,8 +175,7 @@ class TestPostSealHook(unittest.TestCase):
         assert ids == ["alice", "bob", "carol"]
 
     def test_no_hook_attached_is_noop(self) -> None:
-        """Pre-2D Orchestrator boot order: BlockBuilder constructed before
-        ContractStore. Hook should silently no-op."""
+        """Pre-2D Orchestrator boot order: BlockBuilder constructed before ContractStore. Hook should silently no-op."""
         builder = BlockBuilder(timechain=None, config={})
         sq: queue.Queue = queue.Queue()
         tx = _conv_tx("TX1", ["user:alice"])

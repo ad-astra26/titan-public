@@ -1,18 +1,4 @@
-"""
-Phase C wire-format parity tests for Microkernel v2 B.2.1 adoption protocol.
-
-Locks the msgpack encoding of BUS_WORKER_ADOPT_REQUEST and BUS_WORKER_ADOPT_ACK
-against fixed input → fixed output bytes. Future Rust port (Phase C/D)
-runs the same vectors; CI fails on any byte-level drift.
-
-Per PLAN §6 Phase C portability matrix: zero wire-format changes between
-Phase A/B (Python) and Phase C (Rust). The bus IPC layer (B.2 C1) already
-locks RFC 4231 + RFC 5869 vectors; this file extends that lock to B.2.1's
-new message types so adoption survives unchanged when L0 moves to Rust.
-
-Encoding: msgpack (RFC + community spec). Field order in dicts is sorted
-by key (deterministic); rmp-serde uses BTreeMap → produces identical bytes.
-"""
+"""wire-format parity tests for Microkernel v2 adoption protocol."""
 from __future__ import annotations
 
 import msgpack
@@ -29,7 +15,7 @@ from titan_hcl.bus import (
 
 
 def test_constants_are_self_named():
-    """All B.2.1 bus constants have value == name (msgpack-friendly)."""
+    """All bus constants have value == name (msgpack-friendly)."""
     assert BUS_WORKER_ADOPT_REQUEST == "BUS_WORKER_ADOPT_REQUEST"
     assert BUS_WORKER_ADOPT_ACK == "BUS_WORKER_ADOPT_ACK"
     assert BUS_HANDOFF_CANCELED == "BUS_HANDOFF_CANCELED"
@@ -47,11 +33,6 @@ def test_adopt_request_payload_msgpack_parity():
         "start_method": "spawn",
     }
     packed = msgpack.packb(payload, use_bin_type=True)
-    # Phase C portability lock: rmp-serde must produce IDENTICAL bytes.
-    # Encoding breakdown:
-    #   84 a7 boot_ts cb <float64-be> a4 name ad <13-byte str> a3 pid cd 30 39
-    #   ac start_method a5 spawn
-    # 84 = fixmap with 4 pairs; cb = float 64; cd = uint16; an = fixstr-of-n.
     expected_bytes = bytes.fromhex(
         "84"                                              # fixmap, 4 pairs
         "a7" "626f6f745f7473"                             # str-7 'boot_ts'
@@ -129,7 +110,7 @@ def test_handoff_canceled_payload_msgpack_parity():
 
 
 def test_make_msg_envelope_round_trip_for_b2_1():
-    """make_msg + msgpack round-trips B.2.1 messages with all envelope fields."""
+    """make_msg + msgpack round-trips messages with all envelope fields."""
     msg = bus.make_msg(
         BUS_WORKER_ADOPT_REQUEST,
         src="backup_worker",

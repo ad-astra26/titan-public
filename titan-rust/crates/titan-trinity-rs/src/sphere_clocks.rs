@@ -1,56 +1,17 @@
-//! sphere_clocks — 6-clock sphere-time engine per Preamble G11 + SPEC §7.1
-//! sphere_clocks.bin layout.
-//!
-//! Per Preamble G11: the 3 inner-trinity ↔ outer-trinity resonance pairs
-//! converge to a GREAT PULSE when all 6 component clocks pulse in sync. The
-//! GREAT PULSE itself is detected by `titan-unified-spirit-rs` (C-S4) reading
-//! these clock states from `sphere_clocks.bin`.
-//!
-//! # Byte-identical port (per SPEC §11.6)
-//!
-//! Implementation matches `titan_hcl/logic/sphere_clock.py:46-179`:
-//!   - Each clock's scalar contracts at velocity = `base_speed × max(min_velocity_factor, coherence)`
-//!   - Pulse fires when scalar reaches center (≤ 0.0)
-//!   - On pulse: balanced → radius shrinks (faster future cadence); unbalanced → radius grows
-//!   - Phase wraps at 2π; CONTINUOUS across pulses (no reset) per `sphere_clock.py:158-161`
-//!
-//! # Slot layout (SPEC §7.1 sphere_clocks.bin = 168 bytes payload)
-//!
-//! 6 clocks × 7 fields × float32 LE = 168 bytes. Field order per clock:
-//!
-//! - `[0]` radius
-//! - `[1]` scalar_position
-//! - `[2]` phase
-//! - `[3]` contraction_velocity
-//! - `[4]` pulse_count (cast to f32)
-//! - `[5]` consecutive_balanced (cast to f32)
-//! - `[6]` last_pulse_age_s
-//!
-//! Clock order in file: inner_body, inner_mind, inner_spirit, outer_body,
-//! outer_mind, outer_spirit (matches `sphere_clock.py:41-43 INNER+OUTER`).
+//! sphere_clocks — 6-clock sphere-time engine per Preamble + sphere_clocks.bin layout.
 
 use titan_core::constants::{
     SPHERE_CLOCKS_PAYLOAD_BYTES, SPHERE_CLOCK_COUNT, SPHERE_CLOCK_FIELD_COUNT,
 };
 
-/// Default sphere clock tuning constants per `sphere_clock.py:32-38`. Not
-/// in SPEC TOML because they're tunable per-clock at construction (for
-/// tests and future Phase D calibration); these defaults match the
-/// published Python baseline.
+/// Default sphere clock tuning constants per `sphere_clock.py:32-38`. Not in TOML because they're tunable per-
+/// clock at construction (for tests and future calibration); these defaults match the published Python baseline.
 pub const DEFAULT_BASE_SPEED: f32 = 0.05;
 /// Minimum sphere radius — clocks never collapse smaller than this.
 pub const DEFAULT_MIN_RADIUS: f32 = 0.3;
 /// Radius shrink rate per balanced pulse (faster future cadence reward).
 pub const DEFAULT_PULSE_SHRINK_RATE: f32 = 0.02;
 /// Coherence threshold above which a clock counts as "balanced" (1.0 - threshold).
-///
-/// 2026-05-18 calibrated 0.20 → 0.30 (threshold 0.80 → 0.70) per Maker decision
-/// after D-SPEC-84 variance-formula restoration revealed that real-world Titan
-/// tensor variance (5D body / 15D mind / 45D spirit) rarely produces coherence
-/// ≥ 0.80 — natural distribution sits 0.50–0.75. Threshold 0.70 lets balanced
-/// pulses fire periodically across all 6 layers without forcing artificial
-/// tensor flattening. Python parity: `sphere_clock.py:36 DEFAULT_BALANCE_THRESHOLD`
-/// matched. SPEC §G11 records this calibration.
 pub const DEFAULT_BALANCE_THRESHOLD: f32 = 0.30;
 /// Floor on velocity factor — even max-imbalanced clocks contract at 15% speed.
 pub const DEFAULT_MIN_VELOCITY_FACTOR: f32 = 0.15;
@@ -89,7 +50,7 @@ impl ClockRole {
         }
     }
 
-    /// Canonical clock order in `sphere_clocks.bin` per SPEC §7.1.
+    /// Canonical clock order in `sphere_clocks.bin`
     pub fn all() -> [ClockRole; SPHERE_CLOCK_COUNT as usize] {
         [
             ClockRole::InnerBody,
@@ -102,8 +63,8 @@ impl ClockRole {
     }
 }
 
-/// One pulse event emitted when a clock's scalar reaches center.
-/// Mirrors Python `sphere_clock.py:163-171 pulse_event` dict.
+/// One pulse event emitted when a clock's scalar reaches center. Mirrors Python `sphere_clock.py:163-171
+/// pulse_event` dict.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PulseEvent {
     /// Which clock pulsed.
@@ -135,7 +96,7 @@ pub struct SphereClock {
     pub radius: f32,
     /// Scalar position: 1.0 = edge, 0.0 = center (pulse point).
     pub scalar_position: f32,
-    /// Phase 0.0 .. 2π (continuous across pulses for resonance drift).
+    /// 2π (continuous across pulses for resonance drift).
     pub phase: f32,
     /// Last computed contraction velocity (`base_speed × velocity_factor`).
     pub contraction_velocity: f32,
@@ -150,8 +111,7 @@ pub struct SphereClock {
 }
 
 impl SphereClock {
-    /// Construct with default tuning. Initial state: radius=1.0,
-    /// scalar=1.0 (edge), phase=0, no pulses.
+    /// Construct with default tuning. Initial state: radius=1.0, scalar=1.0 (edge), phase=0, no pulses.
     pub fn new(role: ClockRole) -> Self {
         Self {
             role,
@@ -172,12 +132,6 @@ impl SphereClock {
     }
 
     /// Tick the clock. Per `sphere_clock.py:83-134`.
-    ///
-    /// `coherence` ∈ [0.0, 1.0] (clamped). High coherence → fast contraction.
-    /// `dt` is the wall-clock seconds since last tick (used to age
-    /// `last_pulse_age_s`); typical substrate body cycle ≈ 1.149 s.
-    ///
-    /// Returns `Some(PulseEvent)` if a pulse was generated this tick.
     pub fn tick(&mut self, coherence: f32, dt: f32) -> Option<PulseEvent> {
         self.total_ticks += 1;
         // Always advance pulse age — tested every tick whether or not a pulse fires
@@ -245,9 +199,8 @@ impl SphereClock {
     }
 }
 
-/// 6 sphere clocks — substrate's full clock state per Preamble G11. Mirrors
-/// `sphere_clock.py:41-43 INNER + OUTER`. Iteration order matches SPEC §7.1
-/// sphere_clocks.bin canonical clock ordering.
+/// 6 sphere clocks — substrate's full clock state per Preamble. Mirrors `sphere_clock.py:41-43 INNER + OUTER`.
+/// Iteration order matches sphere_clocks.bin canonical clock ordering.
 #[derive(Debug, Clone)]
 pub struct SphereClockSet {
     /// Inner-body sphere clock.
@@ -277,7 +230,7 @@ impl SphereClockSet {
         }
     }
 
-    /// Iterate all 6 clocks in canonical (SPEC §7.1) order. Mut variant.
+    /// Iterate all 6 clocks in canonical order. Mut variant.
     pub fn iter_mut(&mut self) -> [&mut SphereClock; SPHERE_CLOCK_COUNT as usize] {
         [
             &mut self.inner_body,
@@ -301,9 +254,8 @@ impl SphereClockSet {
         ]
     }
 
-    /// Serialize all 6 clocks × 7 fields to 168-byte float32 LE payload per
-    /// SPEC §7.1 sphere_clocks.bin layout. Suitable for direct write to the
-    /// shm slot via `Slot::write_with_seqlock(_)`.
+    /// Serialize all 6 clocks × 7 fields to 168-byte float32 LE payload per sphere_clocks.bin layout. Suitable for
+    /// direct write to the shm slot via `Slot::write_with_seqlock(_)`.
     pub fn serialize(&self) -> [u8; SPHERE_CLOCKS_PAYLOAD_BYTES as usize] {
         let mut out = [0u8; SPHERE_CLOCKS_PAYLOAD_BYTES as usize];
         let clocks = self.iter();
@@ -575,7 +527,7 @@ mod tests {
         s.inner_body.consecutive_balanced = 5;
         s.inner_body.last_pulse_age_s = 0.99;
         let bytes = s.serialize();
-        // Per SPEC §7.1: [radius, scalar_pos, phase, contraction_velocity,
+        // Per: [radius, scalar_pos, phase, contraction_velocity
         // pulse_count, consecutive_balanced, last_pulse_age_s]
         let read_f32 =
             |off: usize| -> f32 { f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) };

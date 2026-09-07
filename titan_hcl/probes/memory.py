@@ -1,16 +1,4 @@
-"""titan_hcl.probes.memory — memory_worker probe (Chunk 11N body).
-
-Phase 11 §11.I.3 contract: returns `ProbeResult.ok_()` IFF memory_worker's
-in-process readiness sentinel (`_WORKER_READY`) is True. False ⇒ failing
-probe with a typed `ModuleError` envelope so titan_hcl + observatory
-`/v6/errors` surface the cause.
-
-The sentinel lives on the worker process's module-level state
-(`titan_hcl.modules.memory_worker._WORKER_READY`); the probe runs INSIDE
-the worker process. Lazy import keeps this module orchestrator-side-safe —
-importing `titan_hcl.probes.memory` from titan_hcl never pulls in the
-FAISS / Kuzu / DuckDB dependency stack.
-"""
+"""titan_hcl.probes.memory — memory_worker probe ( body)."""
 from __future__ import annotations
 
 import time
@@ -21,12 +9,7 @@ from ..errors import ModuleError, ModuleErrorCode, Severity
 
 
 def memory_probe(bus_client: Optional[Any] = None) -> ProbeResult:
-    """Probe memory — FAISS zero-vector query ≤500ms.
-
-    Returns `ProbeResult.ok_()` only if the module-level `_WORKER_READY`
-    sentinel has been flipped True by the memory_worker entry function
-    (which happens AFTER the FAISS/Kuzu/DuckDB backend init completes).
-    """
+    """Probe memory — FAISS zero-vector query ≤500ms."""
     t0 = time.perf_counter()
     try:
         from titan_hcl.modules import memory_worker as _mem_mod

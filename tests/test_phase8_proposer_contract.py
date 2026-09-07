@@ -1,15 +1,4 @@
-"""Phase 8 — actr_procedural_skill_proposer SC contract tests (D-SPEC-PHASE8).
-
-Covers:
-- JSON loads and parses
-- version bumped to 2 (P8 graduation from P2 TIMER stub)
-- scored_by filter ∈ {oracle, llm} present
-- Threshold lowered from 10 → 6 (min_seq_len × min_occurrences)
-- triggers include dream_boundary
-- status active
-- emit event is META_SKILL_COMPILATION_CANDIDATE
-- emit data carries min_seq_len + min_occurrences for the miner
-"""
+"""actr_procedural_skill_proposer SC contract tests (D--PHASE8)."""
 from __future__ import annotations
 
 import json

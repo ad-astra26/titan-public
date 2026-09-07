@@ -1,34 +1,4 @@
-"""The single sanctioned path for issuing a SQLite WAL checkpoint.
-
-**Why this module exists (RULE 0 — change the shape so the defect cannot exist).**
-
-`PRAGMA wal_checkpoint` does **not** raise when it fails. It reports the outcome
-in its **return row** ``(busy, wal_pages, checkpointed)``:
-
-* ``busy``        — 1 if the checkpoint could not get the locks it needed.
-* ``wal_pages``   — frames currently in the WAL.
-* ``checkpointed``— frames actually moved back into the main database.
-
-Every historical call site in this repo wrapped the pragma in
-``except sqlite3.Error`` (or a bare ``except: pass``) and discarded that row.
-An ``except`` clause cannot observe a failure that is never raised, so a
-checkpoint that moved **zero** frames was indistinguishable from a healthy one.
-
-That is precisely how ``BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816`` hid for
-three days on mainnet T1: ``corrective_events_persistence`` leaked an open read
-transaction, pinning WAL read-mark slot 1 at frame 186, so backfill froze at
-186 of 463,907 frames while the periodic ``TRUNCATE`` ran every 300s and
-reported nothing. ``consciousness.db-wal`` reached 1.82 GB (+118 MB/day) on a
-root filesystem at 97%.
-
-**The invariant this module enforces:** a checkpoint that did not complete is
-always *reported* — counted through :func:`swallow_warn` so the warning monitor
-groups it, and returned to the caller as a :class:`CheckpointResult` it can act
-on. Callers may still choose to continue (a checkpoint is best-effort and must
-never break a write path), but they can no longer do so *blindly*.
-
-Guarded by ``tests/test_wal_checkpoint_visibility.py``.
-"""
+"""The single sanctioned path for issuing a SQLite WAL checkpoint."""
 from __future__ import annotations
 
 import logging
@@ -47,21 +17,12 @@ VALID_MODES = ("PASSIVE", "FULL", "RESTART", "TRUNCATE")
 
 
 class WalCheckpointIncomplete(RuntimeError):
-    """A checkpoint returned without moving the whole WAL back into the db.
-
-    Carried through ``swallow_warn`` so an incomplete checkpoint lands on the
-    warning monitor under a stable key instead of vanishing.
-    """
+    """A checkpoint returned without moving the whole WAL back into the db."""
 
 
 @dataclass(frozen=True)
 class CheckpointResult:
-    """The parsed return row of ``PRAGMA wal_checkpoint``.
-
-    ``wal_pages``/``checkpointed`` are ``-1`` when SQLite could not run the
-    checkpoint at all (it returns ``(1, -1, -1)`` in that case), and also when
-    the pragma itself raised.
-    """
+    """The parsed return row of ``PRAGMA wal_checkpoint``."""
 
     mode: str
     busy: bool
@@ -71,12 +32,7 @@ class CheckpointResult:
 
     @property
     def complete(self) -> bool:
-        """True only when the entire WAL was moved back into the database.
-
-        Deliberately strict: ``busy == 0`` alone is NOT success. On T1 the live
-        probe returned ``(0, 463900, 186)`` — not busy, and yet 463,714 frames
-        short. Treating ``busy == 0`` as "fine" is the false green itself.
-        """
+        """True only when the entire WAL was moved back into the database."""
         if self.error is not None or self.busy:
             return False
         if self.wal_pages < 0 or self.checkpointed < 0:
@@ -98,23 +54,7 @@ def checkpoint_wal(
     key: Optional[str] = None,
     throttle: int = 100,
 ) -> CheckpointResult:
-    """Checkpoint ``conn``'s WAL and REPORT the outcome.
-
-    Args:
-        conn: the connection whose WAL to checkpoint.
-        mode: one of :data:`VALID_MODES`.
-        label: human log prefix, e.g. ``"[imw] periodic"``. Names the call site.
-        key: stable warning-monitor grouping key (defaults to ``label``).
-        throttle: after the first WARNING, emit every Nth occurrence.
-
-    Returns:
-        A :class:`CheckpointResult`. Never raises on checkpoint failure — a
-        checkpoint is best-effort and must never break a write path — but an
-        incomplete result is always counted and logged.
-
-    Raises:
-        ValueError: if ``mode`` is not a documented SQLite checkpoint mode.
-    """
+    """Checkpoint ``conn``'s WAL and REPORT the outcome."""
     normalized = mode.strip().upper()
     if normalized not in VALID_MODES:
         raise ValueError(

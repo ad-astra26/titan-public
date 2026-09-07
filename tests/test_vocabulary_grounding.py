@@ -1,9 +1,4 @@
-"""tests/test_vocabulary_grounding.py — L5+L6 housekeeping closure tests.
-
-Closes `rFP_higher_cognition_roadmap.md §Remaining CGN Items` deferrals:
-  L5 — bulk_bootstrap_word_grounding admin function
-  L6 — MSL-informed felt_tensor seeding at vocabulary INSERT time
-"""
+"""tests/test_vocabulary_grounding.py — L5+L6 housekeeping closure tests."""
 from __future__ import annotations
 
 import json
@@ -69,11 +64,6 @@ class TestComputeMSLSeedTensor:
             assert seed_upper[idx] == seed_lower[idx]
 
     def test_attention_and_concept_combine_via_max(self):
-        # If both attention and concept map to the same dim, the higher
-        # nudge wins (max — doesn't compound). YES → inner_spirit[22]
-        # truth_seeking (idx 42); pattern attention → outer_mind[3]
-        # problem_solving (idx 73). Different dims, no overlap; just
-        # check that both bumps apply independently.
         seed = compute_msl_seed_tensor(
             {"pattern": 0.8}, {"YES": 0.6})
         # pattern → idx 73 at 0.5 + 0.8*0.5 = 0.9
@@ -161,10 +151,6 @@ class TestBulkBootstrapWordGrounding:
             attention_weights={"visual": 0.5},
             concept_confidences={"I": 0.5},
         )
-        # checked = 6 total rows
-        # seeded = hello, world, titan (NULL) + empty_list_word ([])
-        #        + wrong_length (wrong size) = 5
-        # skipped = already_grounded = 1
         assert result["checked"] == 6
         assert result["seeded"] == 5
         assert result["skipped"] == 1

@@ -1,17 +1,4 @@
-"""Regression tests for the 2026-05-23 OUTER_RUMINATION diversification fix.
-
-Before this fix, `_pool_a` ran `SELECT ... WHERE relevance >= 0.65 AND
-created_at ∈ [2d, 7d] ORDER BY relevance DESC` and returned the FIRST
-non-cited row. With a narrow window, a high relevance floor, and a
-deterministic pick, two Titans (T1 + T3) reading the same shared X
-content kept converging on the same author (@jkacrpto) — surfacing as
-near-duplicate posts on @your_x_handle on 2026-05-23.
-
-The fix widens the window (1-30d), lowers the floor (0.5), penalizes
-already-cited authors, boosts grounded-words matches, and samples
-weighted-random across the top-K. These tests assert each of those
-behaviors.
-"""
+""""""
 from __future__ import annotations
 
 import os
@@ -143,9 +130,7 @@ def _make_context(titan_id: str = "T1", *, grounded_words=None):
 
 
 def test_widened_window_admits_yesterday_and_month_old(tmp_path):
-    """POOL_A window MUST include both ~1d and ~28d (covering "yesterday"
-    through "almost a month ago"). The 2026-05-23 fix widened from 2-7d
-    to 1-30d."""
+    """POOL_A window MUST include both ~1d and ~28d (covering "yesterday" through "almost a month ago")."""
     assert POOL_A_AGE_MIN_S <= 1 * 86400, (
         "POOL_A_AGE_MIN_S must allow rows from yesterday")
     assert POOL_A_AGE_MAX_S >= 28 * 86400, (
@@ -153,9 +138,7 @@ def test_widened_window_admits_yesterday_and_month_old(tmp_path):
 
 
 def test_relevance_floor_admits_topic_wide_band(tmp_path):
-    """Production T2/T3 felt_experiences from `topic_wide` rarely score
-    above 0.7 — pre-fix floor of 0.65 rejected most. Post-fix floor ≤ 0.5
-    must admit the typical topic_wide band."""
+    """Post-fix floor ≤ 0.5 must admit the typical topic_wide band."""
     assert POOL_A_RELEVANCE_FLOOR <= 0.5
 
 
@@ -183,9 +166,9 @@ def test_pool_a_picks_when_single_eligible_row(tmp_path):
 
 
 def test_pool_a_per_author_monopoly_penalty(tmp_path):
-    """If author X was cited 2× recently, base 0.8 → adjusted 0.8 - 2*0.15
-    = 0.50. Author Y at base 0.6 with zero prior citations stays 0.60 and
-    should win even though X had the higher base relevance."""
+    """If author X was cited 2× recently, base 0.8 → adjusted 0.8 - 2*0.15 = 0.50. Author Y at base 0.6 with zero
+    prior citations stays 0.60 and should win even though X had the higher base relevance.
+    """
     et = str(tmp_path / "et.db"); _make_events_teacher_db(et)
     sx = str(tmp_path / "sx.db"); _make_social_x_db(sx)
 
@@ -199,10 +182,6 @@ def test_pool_a_per_author_monopoly_penalty(tmp_path):
     _insert_or_post(sx, titan_id="T1", handle="jkacrpto", age_hours=72)
 
     arc = _make_archetype(et, sx)
-    # Run several times — weighted-random should still strongly prefer
-    # lopp (adjusted 0.60) over jkacrpto (adjusted 0.50). With only two
-    # candidates and non-zero weights both, lopp won't be guaranteed but
-    # should win majority. Assert majority.
     wins = {"jkacrpto": 0, "lopp": 0}
     for _ in range(200):
         out = arc._pool_a(titan_id="T1", now=time.time(), cited=set(),
@@ -215,10 +194,9 @@ def test_pool_a_per_author_monopoly_penalty(tmp_path):
 
 
 def test_pool_a_grounded_words_boost(tmp_path):
-    """Candidate whose felt_summary / topic contains tokens from Titan's
-    `grounded_words` gets a +0.05 boost per match (capped at 5 matches =
-    +0.25). T1 with grounded ['sovereignty', 'mind'] should prefer a
-    sovereignty-themed candidate over a higher-base random one."""
+    """Candidate whose felt_summary / topic contains tokens from Titan's `grounded_words` gets a +0.05 boost per
+    match (capped at 5 matches = +0.25).
+    """
     et = str(tmp_path / "et.db"); _make_events_teacher_db(et)
     sx = str(tmp_path / "sx.db"); _make_social_x_db(sx)
 
@@ -252,9 +230,9 @@ def test_pool_a_grounded_words_boost(tmp_path):
 
 
 def test_pool_a_weighted_random_diversifies(tmp_path):
-    """With multiple eligible candidates of similar adjusted_relevance,
-    weighted-random across top-K must produce ≥3 distinct winners across
-    100 trials — proves the deterministic 'return rows[0]' bug is gone."""
+    """With multiple eligible candidates of similar adjusted_relevance, weighted-random across top-K must produce ≥3
+    distinct winners across 100 trials — proves the deterministic 'return rows[0]' bug is gone.
+    """
     et = str(tmp_path / "et.db"); _make_events_teacher_db(et)
     sx = str(tmp_path / "sx.db"); _make_social_x_db(sx)
 

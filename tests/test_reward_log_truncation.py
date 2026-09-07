@@ -1,22 +1,4 @@
-"""The reward-log audit trail must not rewrite itself on every single event.
-
-Two defects, and they are different in kind — one proved by reading, one made impossible
-rather than proved.
-
-**[V] The hot loop.** `_reward_log_lines` is incremented on every append and reset ONLY inside
-`if len(lines) > max:` in `_truncate_reward_log()`. Once the log reaches its 50 000-line cap the
-counter sits permanently above it, so **every subsequent reward event re-reads and rewrites the
-entire file**. Not a crash — just the whole audit log copied, per reward, forever.
-
-**[I] The missing tmp.** T1 logged `reward log truncate failed — FileNotFoundError:
-reward_log.jsonl.tmp -> reward_log.jsonl` (count=1300). `os.replace` reports its SOURCE missing,
-three lines after that source was written. The tmp filename is a fixed string and no lock guards
-it, so two overlapping truncations collide: the first `replace` consumes the tmp, the second finds
-it gone. **A second thread was never traced** — so the fix does not depend on that being the cause;
-a unique tmp name makes the collision impossible either way, which is the right move when the
-mechanism is plausible but unproven (a full disk would raise ENOSPC, not FileNotFoundError, and
-the janitor was ruled out: its only `data/` tmp rule is `-maxdepth 1 -name '.turn_index.*.tmp'`).
-"""
+"""The reward-log audit trail must not rewrite itself on every single event."""
 import json
 import os
 import threading
@@ -71,15 +53,7 @@ def test_the_line_counter_tracks_reality_after_truncation(tmp_path):
 
 
 def test_concurrent_truncation_does_not_lose_the_temp_file(tmp_path, caplog):
-    """The FileNotFoundError's shape: a FIXED tmp name shared by racing writers.
-
-    ⚠️ **Honest about what this is: a REGRESSION GUARD, not a reproduction.** It passed
-    before the fix too — 4 threads x 20 passes did not reliably hit the window. It therefore
-    does NOT prove the race caused the live count=1300 error; that mechanism stays UNTRACED.
-    What the fix does is make the collision structurally impossible (a unique temp per
-    truncation), which is the right response to a hazard that is real in the code and
-    unproven in production. `test_a_fixed_temp_name_collides_under_forced_interleaving`
-    below is the one that actually demonstrates the hazard."""
+    """The FileNotFoundError's shape: a FIXED tmp name shared by racing writers."""
     nns = _nns(tmp_path, max_lines=10)
     _append(nns, 50)
 
@@ -129,13 +103,7 @@ def test_no_stray_tmp_files_are_left_behind(tmp_path):
 
 
 def test_a_fixed_temp_name_collides_under_forced_interleaving(tmp_path):
-    """Demonstrate the HAZARD the unique temp name removes.
-
-    This does not reproduce the production incident — it shows that the OLD shape (one
-    shared `reward_log.jsonl.tmp`) is unsafe by construction: widen the window between
-    write and replace and the second writer's temp is already gone. The current code cannot
-    be made to fail this way because each truncation gets its own temp.
-    """
+    """Demonstrate the HAZARD the unique temp name removes."""
     import time as _time
 
     path = tmp_path / "log.jsonl"
@@ -166,14 +134,7 @@ def test_a_fixed_temp_name_collides_under_forced_interleaving(tmp_path):
 
 
 def test_the_counter_re_anchors_when_the_file_shrank_underneath_it(tmp_path):
-    """Pins the counter re-anchor specifically — hysteresis alone does NOT cover this.
-
-    If the log shrinks by any route the counter did not observe (external rotation, a
-    restore, a partial write), the counter stays high. Truncation is then entered on every
-    append forever — each one a full read of the file — even though nothing needs trimming.
-    The rewrite count stays 0, so a `os.replace`-counting test cannot see it; the counter
-    itself is the observable.
-    """
+    """Pins the counter re-anchor specifically — hysteresis alone does NOT cover this."""
     nns = _nns(tmp_path, max_lines=100)
     _append(nns, 5)
     if nns._reward_log_fh is not None:
@@ -191,22 +152,12 @@ def test_the_counter_re_anchors_when_the_file_shrank_underneath_it(tmp_path):
 
 
 def test_two_instances_sharing_a_data_dir_do_not_collide(tmp_path, monkeypatch, caplog):
-    """The product-level falsifier for the UNIQUE temp name.
-
-    A per-instance lock cannot help here by construction: NNS lives in a worker PROCESS, so
-    two of them sharing a data dir have two different locks. Only a temp name that differs
-    per truncation makes the collision impossible. The sleep widens a window that genuinely
-    exists between write and replace — it does not invent one.
-    """
+    """The product-level falsifier for the UNIQUE temp name."""
     import time as _time
 
     a = _nns(tmp_path, max_lines=10)
     b = _nns(tmp_path, max_lines=10)        # same data_dir, independent lock — i.e. a peer process
 
-    # Write the log directly, OVER the cap. Going through _append would truncate as it went
-    # and leave the file under the cap, so both truncations would take the early-return and
-    # never reach the write→replace window this test exists to exercise. (First version of
-    # this test did exactly that and passed against the broken code.)
     with open(a._reward_log_path, "w") as f:
         f.writelines(f'{{"i":{i}}}\n' for i in range(60))
     a._reward_log_lines = b._reward_log_lines = 60

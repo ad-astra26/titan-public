@@ -1,23 +1,4 @@
-"""titan_hcl.synthesis.outer_meta_policy — the learned OUTER decision operator.
-
-RFP_synthesis_self_learning_meta_reasoning Phase 1 (§7.A). Titan learns — per
-prompt — *which action to take* (answer directly / fire a tool / delegate a
-learned skill / research / honestly say "I don't know"), trained from OUTCOMES
-(oracle verdict in Phase 1 / RLVR), instead of today's static
-`regex + fixed-threshold grounded_router`.
-
-INV-OML-1: the policy is RL **scaffolding only** — it picks an *action index*,
-never a grounding/understanding score (that stays the symbolic, tx-verifiable
-`time_cost`; BRAIN owns it, INV-OML-2). The LLM is suggester + oracle, never the
-router.
-
-This clones the numpy `MetaPolicy` (logic/meta_reasoning.py) — a small ReLU MLP
-trained by REINFORCE-with-baseline. No torch (the IQL gatekeeper was retired,
-SPEC v0.27.0; §3 scope-fence). Weights publish to SHM as a fixed float32 vector
-(`OUTER_META_POLICY_STATE_SPEC`) so the agno DECIDE path reads them O(1) with no
-sync RPC (INV-OML-7 / G19/G20); the self_learning_worker is the single writer
-(INV-OML-8 / G21).
-"""
+"""titan_hcl.synthesis.outer_meta_policy — the learned OUTER decision operator."""
 from __future__ import annotations
 
 import json
@@ -73,31 +54,10 @@ def action_index_to_name(idx: int) -> str:
     return "direct"
 
 
-# ── Structural verifier for idle-exploration reward (RLVR, §7.C tuning step 2) ─
-# The verifiable structural ORACLE that scores a Boltzmann-explored action on an
-# idle tick (off the live path — INV-OML-9). It is NOT the live router (that is
-# the learned policy); it provides the exploration reward where no live verdict
-# exists, so the under-used actions (esp. IDK, which has NO live reward stream)
-# get tried + credited. The IDK/direct axis is the Maker's key insight: IDK-
-# correctness is VERIFIABLE — "does a dereferenceable thought exist for this
-# context?" is what the recall search over the timechain-anchored thought store
-# answers (recall_top_cosine = that search's strength, captured per turn). The
-# IDK-vs-research split is metabolic affordability (FC-6): research costs a
-# request — go find out if affordable, else honestly say IDK. Mirrors
-# grounded_route's ladder in OML feature-space (single semantic, exploration-
-# reward-only — drift-guarded by the cited indices).
 def structural_target_action(
         features, *, affordable: bool = True,
         know_threshold: float = 0.5, skill_floor: float = 0.3) -> int:
-    """Return the structurally-appropriate action index for a feature vector.
-
-    Reuse-first ladder (serves GB8 reuse-over-deferral + G5 honest-IDK):
-      1. a proficient learned skill matches      → skill_delegate  (reuse, no re-run)
-      2. computational shape (tool-intent/code)  → tool            (verify deterministically)
-      3. dereferenceable knowledge present       → direct          (he KNOWS — recall hit)
-      4. does NOT know, research affordable      → research        (find out, 1 request)
-      5. does NOT know, not affordable           → IDK             (honest non-answer)
-    """
+    """Return the structurally-appropriate action index for a feature vector."""
     f = np.asarray(features, dtype=np.float32).ravel()
     if f.shape[0] < len(_BASE_FEATURE_NAMES):
         return OUTER_ACTIONS.index("IDK")
@@ -115,27 +75,20 @@ def structural_target_action(
     return OUTER_ACTIONS.index("research" if affordable else "IDK")
 
 
-# ── Phase-C feature schema (FULL MSL — Q4 RESOLVED 2026-06-11) ────────
-# 8 local base features (recall/skill/engram/tool-intent) + the FULL 20D MSL
-# `distilled_context` (Titan's OWN emergent inner signal — NOT a curated subset;
-# distilling it would pre-impose our limits on Titan, Maker Ad-3 — instrumented
-# via feature_contributions() so full-vs-curated can be assessed over time) + 2
-# parametric retrieval-prior features (the matched Reasoning composite, D4/Q3).
-# Slot 0 is a constant bias. The MSL block is [-1,1] (tanh); base/retrieval [0,1].
 _BASE_FEATURE_NAMES: tuple[str, ...] = (
     "bias",                    # 0  constant 1.0
-    "recall_top_cosine",       # 1  [0,1] top recall similarity (D3)
+    "recall_top_cosine",       # 1 [0,1] top recall similarity
     "recall_count_norm",       # 2  [0,1] min(n_recalled,10)/10
-    "skill_utility",           # 3  [0,1] top skill_cell time_cost proficiency (D5)
+    "skill_utility",           # 3 [0,1] top skill_cell time_cost proficiency
     "skill_matched",           # 4  {0,1} a skill cell matched the goal_class
-    "engram_ground",           # 5  [0,1] matched Engram groundedness (D5)
-    "requires_tool",           # 6  {0,1} tool-intent regex (D5)
+    "engram_ground",           # 5 [0,1] matched Engram groundedness
+    "requires_tool",           # 6 {0,1} tool-intent regex
     "has_code_signal",         # 7  {0,1} computational shape (intent.code present)
 )
 MSL_CONTEXT_DIM = 20  # msl.infer()["distilled_context"] = tanh(raw[17:37]) ∈ [-1,1]
 _MSL_FEATURE_NAMES: tuple[str, ...] = tuple(f"msl_ctx_{i}" for i in range(MSL_CONTEXT_DIM))
 _RETRIEVAL_FEATURE_NAMES: tuple[str, ...] = (
-    "composite_match_score",        # [0,1] top reasoning-composite SC-search cosine (D4)
+    "composite_match_score",        # [0,1] top reasoning-composite SC-search cosine
     "composite_match_action_norm",  # [0,1] matched composite action idx / (NUM_OUTER_ACTIONS-1)
 )
 OUTER_FEATURE_NAMES: tuple[str, ...] = (
@@ -146,39 +99,13 @@ OUTER_POLICY_INPUT_DIM = len(OUTER_FEATURE_NAMES)  # 30 (8 base + 20 MSL + 2 ret
 _H1 = 16
 _H2 = 8
 
-# ── Canonical-IQL learner dims (RFP_emergent_mastery_curriculum P2) ───
-# A learned V(s) + Q(s,a) + Polyak Q-target, mirroring the CGN-IQL ALGORITHM
-# (logic/cgn.py:_iql_update_consumer) BY HAND in numpy — never importing the
-# torch classes (INV-MC-6 / INV-OML-8). The π net (w1/w2/w3) above is unchanged
-# in shape; with IQL on it is updated by advantage-weighted-regression (AWR)
-# instead of REINFORCE. These are TRAINING-only (self_learning_worker); the
-# agno DECIDE path reads only the π net from SHM, so to_flat/from_flat + the
-# SHM slot are byte-identical to legacy (the IQL nets persist separately).
-# Fixed (not config) so the iql-flat layout never drifts.
 _IQL_VH = 24   # V-net hidden width  (in → _IQL_VH → 1)
 _IQL_QH = 24   # Q-net hidden width  (in → _IQL_QH → NUM_OUTER_ACTIONS)
 
-# iql-flat layout (worker-only durable artifact, NOT the SHM slot):
-#   V:  vw1[d,VH] vb1[VH] vw2[VH,1] vb2[1]
-#   Q:  qw1[d,QH] qb1[QH] qw2[QH,A] qb2[A]
-#   Qt: (same shape as Q)
-#   meta: total_iql_updates (1)
 _IQL_V_N = (OUTER_POLICY_INPUT_DIM * _IQL_VH) + _IQL_VH + (_IQL_VH * 1) + 1
 _IQL_Q_N = (OUTER_POLICY_INPUT_DIM * _IQL_QH) + _IQL_QH + (_IQL_QH * NUM_OUTER_ACTIONS) + NUM_OUTER_ACTIONS
 IQL_FLAT_DIM = _IQL_V_N + 2 * _IQL_Q_N + 1
 
-# Flat SHM layout: all weights/biases (row-major) then the metadata tail
-# (total_updates, reward_baseline, *reward_baseline_per_action). Reconstructed by
-# from_flat() using the constant dims below — fixed size, so a fixed float32
-# RegistrySpec fits. The PER-ACTION baseline tail (v3) is what dissolves the
-# always-tool routing deadlock: with one GLOBAL baseline the dense off-policy
-# `tool` +1 stream saturated the baseline to ~1.0, so a POSITIVE direct/research
-# reward (e.g. +0.5) became a NEGATIVE advantage (0.5−1.0) and the policy
-# actively suppressed non-tool actions (verified live T1: direct/research scores
-# ~−0.15, baseline=1.0). A baseline PER ACTION measures each action's advantage
-# against its OWN running mean → tool's +1 stream raises only tool's baseline
-# (its advantage → 0, no monopoly) while direct's +0.5 stays a positive advantage
-# vs direct's own (lower) baseline. (§24.3 residual fix; RFP §7.C tuning step 1.)
 _W1_N = OUTER_POLICY_INPUT_DIM * _H1
 _W2_N = _H1 * _H2
 _W3_N = _H2 * NUM_OUTER_ACTIONS
@@ -198,13 +125,6 @@ OUTER_META_POLICY_STATE_SPEC = RegistrySpec(
     variable_size=False,
 )
 
-# ── MSL distilled_context[20] SHM slot (Phase C piece 2 — Q4 full MSL) ─
-# A DEDICATED fixed float32(20) slot so the agno DECIDE path reads the full
-# `distilled_context` O(1) AT decision-time. The existing `msl_state.bin`
-# (MSLStatePublisher) is a variable-size msgpack of identity/depth telemetry,
-# read via the `_v5["msl"]` overlay fetched AFTER the decision (Q4) — this slot
-# closes that timing gap with a minimal fixed-vector read.
-# Producer = cognitive_worker (additive publish; G18/G20 single-writer).
 OUTER_MSL_CONTEXT_STATE_SLOT = "outer_msl_context_state"
 OUTER_MSL_CONTEXT_STATE_SCHEMA_VERSION = 1
 OUTER_MSL_CONTEXT_STATE_SPEC = RegistrySpec(
@@ -218,9 +138,9 @@ OUTER_MSL_CONTEXT_STATE_SPEC = RegistrySpec(
 
 
 def msl_context_to_fixed(ctx) -> np.ndarray:
-    """Coerce a distilled_context (list/ndarray, normally 20D) → the fixed
-    float32 `(MSL_CONTEXT_DIM,)` array the SHM slot requires — pad/trim/NaN-safe
-    so a malformed/short context never breaks the publish."""
+    """Coerce a distilled_context (list/ndarray, normally 20D) → the fixed float32 `(MSL_CONTEXT_DIM,)` array the SHM
+    slot requires — pad/trim/NaN-safe so a malformed/short context never breaks the publish.
+    """
     arr = np.asarray(list(ctx) if ctx is not None else [], dtype=np.float32).ravel()
     fixed = np.zeros(MSL_CONTEXT_DIM, dtype=np.float32)
     n = min(MSL_CONTEXT_DIM, arr.shape[0])
@@ -230,9 +150,9 @@ def msl_context_to_fixed(ctx) -> np.ndarray:
 
 
 def read_msl_context(shm_root=None) -> Optional[np.ndarray]:
-    """Read the published MSL `distilled_context[20]` from SHM (O(1), G18/G20).
-    Returns a length-`MSL_CONTEXT_DIM` float32 ndarray, or None if the slot is
-    not yet published / unreadable (cold-start — caller treats as zeros)."""
+    """Read the published MSL `distilled_context[20]` from SHM (O(1)). Returns a length-`MSL_CONTEXT_DIM` float32
+    ndarray, or None if the slot is not yet published / unreadable (cold-start — caller treats as zeros).
+    """
     try:
         from titan_hcl.core.state_registry import (
             StateRegistryReader, resolve_shm_root)
@@ -246,18 +166,7 @@ def read_msl_context(shm_root=None) -> Optional[np.ndarray]:
 
 
 class OuterCompositeReader:
-    """Phase-C piece 7b — the parametric retrieval prior (D4), lock-free.
-
-    SC-searches the live prompt against the MACRO reasoning-composites and returns
-    `(composite_match_score, composite_match_action_norm)` for the agno decide.
-
-    Cross-process design (SPEC-canonical, ARCHITECTURE_synthesis_engine §0.11.0 FU-1
-    / lesson 10): DuckDB 1.5+ holds the exclusive lock even for `read_only` opens, so
-    the agno process CANNOT open `reasoning.duckdb`. The faiss FILE is read-only-safe;
-    the `embedding_id→action` map rides the lock-free `reasoning_snapshot.json` (the
-    `snapshot_export` "readable past the writer-lock" surface). Both cached + mtime/
-    interval-refreshed; faiss is tiny (few macros). Reuses the PreHook's already-
-    computed normalized `_prompt_vec` (no extra embed). Any miss → (0.0, 0.0)."""
+    """Phase-C piece 7b — the parametric retrieval prior, lock-free."""
 
     def __init__(self, faiss_path: str, snapshot_path: str, refresh_s: float = 60.0):
         self._faiss_path = str(faiss_path)
@@ -265,8 +174,8 @@ class OuterCompositeReader:
         self._refresh_s = float(refresh_s)
         self._index = None
         self._macros: dict = {}        # embedding_id -> action_idx
-        self._weights: dict = {}       # embedding_id -> match weight ∈ [0,1] (§24.12 Track 2)
-        self._meta: dict = {}          # §7.E embedding_id -> {goal_class, recipe_json, source, reasoning_id} (macro composites only)
+        self._weights: dict = {}       # embedding_id -> match weight ∈ [0,1]
+        self._meta: dict = {}          # embedding_id -> {goal_class, recipe_json, source, reasoning_id} (macro composites only)
         self._next_refresh = 0.0
 
     def _refresh(self, now: float) -> None:
@@ -286,11 +195,6 @@ class OuterCompositeReader:
             if os.path.exists(self._snapshot_path):
                 with open(self._snapshot_path) as f:
                     snap = json.load(f)
-                # §24.12 Track 2 — the EMERGENT prior: Titan's own oracle-VERIFIED
-                # tool_use experience (reward>0 wins), reward-weighted. Loaded FIRST
-                # so the rare hand-distilled `macro_strategy` composites (loaded
-                # next, weight 1.0) OVERLAY them — the refined distillate wins on a
-                # shared embedding_id, the verified experience fills the rest.
                 for v in (snap.get("verified_priors") or []):
                     eid = int(v.get("embedding_id", -1))
                     act = str(v.get("action", "") or "")
@@ -303,7 +207,7 @@ class OuterCompositeReader:
                     if eid >= 0 and act in OUTER_ACTIONS:
                         macros[eid] = OUTER_ACTIONS.index(act)
                         weights[eid] = 1.0
-                        # §7.E — the replay recipe (E.1) / research source (E.3) /
+                        # the replay recipe / research source
                         # goal_class, so the agno fast path can deref a matched
                         # composite lock-free (no DuckDB open).
                         meta[eid] = {
@@ -322,8 +226,9 @@ class OuterCompositeReader:
         self._meta = meta
 
     def prior(self, prompt_vec, now: Optional[float] = None) -> tuple:
-        """Return `(score, action_norm)` ∈ [0,1]² for the top matched macro
-        composite, or `(0.0, 0.0)` on any miss (cold-start / no macros / unreadable)."""
+        """Return `(score, action_norm)` ∈ [0,1]² for the top matched macro composite, or `(0.0, 0.0)` on any miss (cold-
+        start / no macros / unreadable).
+        """
         if now is None:
             now = time.time()
         self._refresh(now)
@@ -336,10 +241,6 @@ class OuterCompositeReader:
                 return (0.0, 0.0)
             k = min(10, int(self._index.ntotal))
             dists, ids = self._index.search(v, k)
-            # §24.12 Track 2 — among ALL matched neighbors in the top-k, pick the
-            # one maximizing cos × weight (reward-weighted). For macro_strategy
-            # (weight 1.0) this reduces to the nearest match = the prior behaviour
-            # (faiss returns nearest-first), so macro-only snapshots are unchanged.
             best_score, best_action = -1.0, None
             for i in range(k):
                 eid = int(ids[0][i])
@@ -358,12 +259,11 @@ class OuterCompositeReader:
         return (0.0, 0.0)
 
     def match(self, prompt_vec, now: Optional[float] = None) -> Optional[dict]:
-        """§7.E (E1/E3) — the top matched MACRO COMPOSITE with its replay metadata,
-        or None on any miss. Returns `{score, action, goal_class, recipe_json,
-        source, reasoning_id}`. Used by the agno fast path to actually EXECUTE a
-        matched composite (E.1 recipe replay / E.3 research-source direct call) —
-        `prior()` stays the policy-feature surface (unchanged). Macro composites
-        only (the `_meta` map); verified_priors have no recipe → not matchable here."""
+        """(E1/E3) — the top matched MACRO COMPOSITE with its replay metadata, or None on any miss. Returns `{score,
+        action, goal_class, recipe_json, source, reasoning_id}`. Used by the agno fast path to actually EXECUTE a
+        matched composite ( recipe replay / research-source direct call) — `prior()` stays the policy-feature surface
+        (unchanged). Macro composites only (the `_meta` map); verified_priors have no recipe → not matchable here.
+        """
         if now is None:
             now = time.time()
         self._refresh(now)
@@ -395,9 +295,9 @@ class OuterCompositeReader:
 
 
 def _symlog(x):
-    """symlog(x) = sign(x)·ln(1+|x|) — DreamerV3 scale-stable transform (INV-ML-1).
-    Compresses magnitude while staying ~linear near 0; the IQL value/Q heads
-    learn in symlog space so the value is scale-stable without normalization."""
+    """symlog(x) = sign(x)·ln(1+|x|) — DreamerV3 scale-stable transform. Compresses magnitude while staying ~linear
+    near 0; the IQL value/Q heads learn in symlog space so the value is scale-stable without normalization.
+    """
     return np.sign(x) * np.log1p(np.abs(x))
 
 
@@ -421,11 +321,7 @@ def _clip_pm1(v: float) -> float:
 
 @dataclass
 class OuterFeatures:
-    """The decision feature bundle, built on the agno path (D2-D5).
-
-    Every field is sourced from what is ALREADY computed locally per turn —
-    no new sync RPC (INV-OML-7). Missing signals default to 0 / empty (the
-    cold-start, which the policy learns to weight)."""
+    """The decision feature bundle, built on the agno path."""
 
     recall_top_cosine: float = 0.0
     recall_count: int = 0
@@ -434,10 +330,10 @@ class OuterFeatures:
     engram_ground: float = 0.0
     requires_tool: bool = False
     has_code_signal: bool = False
-    # Q4 (full MSL, Phase C): the 20D `distilled_context` ∈ [-1,1]; empty →
+    # Q4 (full MSL): the 20D `distilled_context` ∈ [1,1]; empty →
     # zeros (cold-start / not-yet-published — wired in the prehook piece).
     msl_context: tuple = ()
-    # D4 parametric retrieval prior — the top reasoning-composite SC-search hit.
+    # parametric retrieval prior — the top reasoning-composite SC-search hit.
     composite_match_score: float = 0.0
     composite_match_action_norm: float = 0.0
     # DEPRECATED — the 3 reserved MSL identity scalars; superseded by
@@ -448,11 +344,6 @@ class OuterFeatures:
     msl_concept_confidence: float = 0.0
 
     def to_vector(self) -> np.ndarray:
-        # NB: `self.msl_context or ()` raises "truth value of an array is ambiguous"
-        # when msl_context is a numpy array (the LIVE shape from read_msl_context) —
-        # which silently broke EVERY autonomous P8 emit (no SELF_LEARN_REWARD / skill
-        # cell) until it was caught 2026-06-20. Use an explicit None-check that
-        # accepts list OR ndarray OR None.
         ctx = list(self.msl_context) if self.msl_context is not None else []
         if len(ctx) < MSL_CONTEXT_DIM:
             ctx = ctx + [0.0] * (MSL_CONTEXT_DIM - len(ctx))
@@ -476,10 +367,6 @@ class OuterFeatures:
         return np.array(base + msl + retrieval, dtype=np.float32)
 
 
-# ── P8 (RFP_emergent_mastery_curriculum §7.P8.1) — autonomous-experience φ ────
-# Map a routing-relevant agency helper to its outer action + build the 30-D
-# OuterFeatures for an AUTONOMOUS (no-chat) run, so its correctness-verified outcome
-# trains the SAME outer routing IQL as a chat decision (engagement-independent).
 _HELPER_TO_OUTER_ACTION: dict = {
     "coding_sandbox": "tool",      # ran deterministic code → the tool lane
     "web_search": "research",      # looked it up → the research lane
@@ -488,11 +375,11 @@ _HELPER_TO_OUTER_ACTION: dict = {
 
 
 def autonomous_features_for_helper(helper_name: str, *, msl_context=None):
-    """P8.1 — `(OuterFeatures φ, action_index)` for an autonomous helper run, or
-    `(None, None)` for a non-routing helper. The φ mirrors the structural-oracle
-    feature axes the chat path would set for this lane (tool ⇒ tool/code-shaped;
-    research ⇒ the 'doesn't-know → look up' shape, recall/skill at zero), plus the
-    live MSL context (read from SHM by the caller). Pure — no I/O here."""
+    """`(OuterFeatures φ, action_index)` for an autonomous helper run, or `(None, None)` for a non-routing helper.
+    The φ mirrors the structural-oracle feature axes the chat path would set for this lane (tool ⇒ tool/code-
+    shaped; research ⇒ the 'doesn't-know → look up' shape, recall/skill at zero), plus the live MSL context (read
+    from SHM by the caller). Pure — no I/O here.
+    """
     action = _HELPER_TO_OUTER_ACTION.get(helper_name)
     if action is None:
         return None, None
@@ -505,25 +392,12 @@ def autonomous_features_for_helper(helper_name: str, *, msl_context=None):
 
 
 class OuterMetaPolicy:
-    """Numpy ReLU MLP (30 → 16 → 8 → 5) trained by REINFORCE-with-baseline.
-
-    Mirrors `MetaPolicy` (logic/meta_reasoning.py): forward / select_action /
-    train_step / save / load — plus the EMA reward baseline, SHM flat
-    (de)serialization, and a grounded-route prior seed for cold-start.
-    """
+    """Numpy ReLU MLP (30 → 16 → 8 → 5) trained by REINFORCE-with-baseline."""
 
     def __init__(self, input_dim: int = OUTER_POLICY_INPUT_DIM, lr: float = 0.01,
                  weight_decay: float = 0.001, max_weight_norm: float = 6.0):
         self.input_dim = input_dim
         self.lr = lr
-        # Anti-runaway regularization (2026-06-11). The original train_step
-        # clipped the per-step GRADIENT but had NO weight decay, so repeated
-        # same-direction REINFORCE updates (the off-policy `tool` attribution
-        # credits `tool` on EVERY verified tool-use) let `tool`'s weights grow
-        # unbounded → scores ~1100 vs ~24 → argmax collapsed to always-`tool`,
-        # feature-independent (verified live T3). weight_decay pulls weights
-        # toward 0 each step (bounded equilibrium); max_weight_norm is a hard
-        # per-matrix Frobenius cap (backstop). 0 disables either.
         self.weight_decay = float(weight_decay)
         self.max_weight_norm = float(max_weight_norm)
         s1 = math.sqrt(2.0 / input_dim)
@@ -536,10 +410,6 @@ class OuterMetaPolicy:
         self.w3 = np.random.randn(_H2, NUM_OUTER_ACTIONS).astype(np.float32) * s3
         self.b3 = np.zeros(NUM_OUTER_ACTIONS, dtype=np.float32)
         self.total_updates = 0
-        # PER-ACTION REINFORCE baseline (v3, the deadlock fix). Each action's
-        # advantage is measured against ITS OWN running mean — so the dense
-        # off-policy `tool` +1 stream can no longer drive a positive non-tool
-        # reward into negative advantage (the always-tool collapse, §24.3).
         self.reward_baseline_per_action = np.zeros(NUM_OUTER_ACTIONS, dtype=np.float32)
         # Global EMA over ALL rewards — retained for telemetry / back-compat
         # (the worker log line, the GB3 "baseline moves" gate, the diagnostic).
@@ -550,10 +420,6 @@ class OuterMetaPolicy:
         # + their own update counter. Training-only; never published to SHM.
         self._iql_inited: bool = False
         self.total_iql_updates: int = 0
-        # Scale-free competence signal source (SOAR ① / INV-ML-3): fraction of the
-        # last train_iql batch with advantage Q(s,a)−V(s) > 0 (the policy's edge
-        # over its own value baseline). MasteryLevel blends this — it cannot be
-        # fooled by reward-scale inflation. 0.0 until the first IQL pass.
         self._last_adv_pos_rate: float = 0.0
         self._vw1 = self._vb1 = self._vw2 = self._vb2 = None
         self._qw1 = self._qb1 = self._qw2 = self._qb2 = None
@@ -576,22 +442,21 @@ class OuterMetaPolicy:
         return exp_s / (exp_s.sum() + 1e-8)
 
     def select_action(self, x, temperature: float = 1.0) -> int:
-        """Boltzmann-sampled action (EXPLORE; idle loop only, INV-OML-9)."""
+        """Boltzmann-sampled action (EXPLORE; idle loop only)."""
         probs = self.action_probs(x, temperature)
         return int(np.random.choice(NUM_OUTER_ACTIONS, p=probs))
 
     def exploit_action(self, x) -> int:
-        """Greedy argmax (EXPLOIT; the ONLY mode on a live user turn — no
-        experiments on the user, INV-OML-9)."""
+        """Greedy argmax (EXPLOIT; the ONLY mode on a live user turn — no experiments on the user)."""
         return int(np.argmax(self.forward(np.asarray(x, dtype=np.float32))))
 
     # -- instrumentation (full-MSL-vs-curated assessment, Maker Ad-3) ----
     def feature_contributions(self, x) -> dict:
-        """Per-feature influence proxy = |x_i| · ‖w1_row_i‖₁ (input magnitude ×
-        first-layer fan-out) + the BASE / MSL / RETRIEVAL grouped shares. Logged
-        periodically (NOT on the hot path) so we can assess over time whether the
-        full 20D MSL block earns its keep vs a curated subset — and fall back to
-        the curated subset only if the data says so (Q4 / Maker Ad-3)."""
+        """Per-feature influence proxy = |x_i| · ‖w1_row_i‖₁ (input magnitude × first-layer fan-out) + the BASE / MSL /
+        RETRIEVAL grouped shares. Logged periodically (NOT on the hot path) so we can assess over time whether the
+        full 20D MSL block earns its keep vs a curated subset — and fall back to the curated subset only if the data
+        says so (Q4 / Maker Ad-3).
+        """
         x = np.asarray(x, dtype=np.float32)
         w1_fanout = np.sum(np.abs(self.w1), axis=1)  # (input_dim,)
         contrib = np.abs(x) * w1_fanout
@@ -633,9 +498,6 @@ class OuterMetaPolicy:
         self.b2 -= self.lr * d_z2
         self.w3 -= self.lr * d_w3
         self.b3 -= self.lr * d_z3
-        # Anti-runaway (2026-06-11): decoupled L2 weight decay (weights only,
-        # not biases) + a hard per-matrix Frobenius cap. Without these the
-        # off-policy `tool` attribution drove the weights to ~1100 → always-tool.
         if self.weight_decay:
             self.w1 *= (1.0 - self.weight_decay)
             self.w2 *= (1.0 - self.weight_decay)
@@ -645,8 +507,9 @@ class OuterMetaPolicy:
         return float(-np.log(probs[action] + 1e-8) * abs(advantage))
 
     def _clip_weight_norms(self) -> None:
-        """Hard backstop against runaway: cap each weight matrix's Frobenius
-        norm at max_weight_norm (rescale if exceeded). Biases are untouched."""
+        """Hard backstop against runaway: cap each weight matrix's Frobenius norm at max_weight_norm (rescale if
+        exceeded). Biases are untouched.
+        """
         cap = self.max_weight_norm
         if cap <= 0:
             return
@@ -657,10 +520,10 @@ class OuterMetaPolicy:
                 w *= (cap / n)
 
     def is_pathological(self, max_abs_score: float = 100.0) -> bool:
-        """Detect a runaway/collapsed policy (the unregularized-REINFORCE
-        failure mode): a sane policy produces bounded scores on a neutral
-        input; a collapsed one (e.g. `tool` ~1100) blows past max_abs_score.
-        Used at worker load to SELF-HEAL (re-init) a persisted runaway."""
+        """Detect a runaway/collapsed policy (the unregularized-REINFORCE failure mode): a sane policy produces bounded
+        scores on a neutral input; a collapsed one (e.g. `tool` ~1100) blows past max_abs_score. Used at worker load
+        to SELF-HEAL (re-init) a persisted runaway.
+        """
         try:
             x = np.full(self.input_dim, 0.3, dtype=np.float32)
             x[0] = 1.0  # bias
@@ -671,13 +534,12 @@ class OuterMetaPolicy:
             return False
 
     def learn(self, x, action: int, reward: float, baseline_alpha: float = 0.05) -> float:
-        """One REINFORCE-with-baseline update. The advantage uses the CURRENT
-        baseline OF THIS ACTION (v3 — not the global one), then that action's
-        baseline moves toward the observed reward. This is what breaks the
-        always-tool deadlock: a positive direct/research reward stays a positive
-        advantage even while `tool` is being flooded with +1 (its own baseline
-        absorbs that, leaving direct's advantage untouched). The global EMA is
-        still tracked for telemetry / the GB3 gate."""
+        """One REINFORCE-with-baseline update. The advantage uses the CURRENT baseline OF THIS ACTION (v3 — not the
+        global one), then that action's baseline moves toward the observed reward. This is what breaks the always-tool
+        deadlock: a positive direct/research reward stays a positive advantage even while `tool` is being flooded with
+        +1 (its own baseline absorbs that, leaving direct's advantage untouched). The global EMA is still tracked for
+        telemetry / the GB3 gate.
+        """
         r = float(reward)
         a = int(action)
         if 0 <= a < NUM_OUTER_ACTIONS:
@@ -692,9 +554,9 @@ class OuterMetaPolicy:
         return loss
 
     def seed_prior(self, action: int, strength: float = 1.0) -> None:
-        """Warm-start: bias the output toward the grounded-route action (RFP §5
-        cold-start mitigation). Additive on the output bias — leaves the learned
-        gradient free to override it once real rewards arrive."""
+        """Warm-start: bias the output toward the grounded-route action ( cold-start mitigation). Additive on the output
+        bias — leaves the learned gradient free to override it once real rewards arrive.
+        """
         if 0 <= action < NUM_OUTER_ACTIONS:
             self.b3[action] += float(strength)
 
@@ -745,9 +607,9 @@ class OuterMetaPolicy:
 
     # -- SHM flat (de)serialization ----------------------------------
     def to_flat(self) -> np.ndarray:
-        """Pack all weights + metadata into the fixed OUTER_POLICY_FLAT_DIM
-        float32 vector for the SHM publish (D6 reader reconstructs via
-        from_flat). Layout is fixed by the module dims."""
+        """Pack all weights + metadata into the fixed OUTER_POLICY_FLAT_DIM float32 vector for the SHM publish ( reader
+        reconstructs via from_flat). Layout is fixed by the module dims.
+        """
         flat = np.concatenate([
             self.w1.ravel(), self.b1.ravel(),
             self.w2.ravel(), self.b2.ravel(),
@@ -784,15 +646,11 @@ class OuterMetaPolicy:
         p.reward_baseline_per_action = take(NUM_OUTER_ACTIONS).astype(np.float32).copy()
         return p
 
-    # ── Canonical-IQL learner (RFP_emergent_mastery_curriculum P2) ───────
-    # Mirrors the CGN-IQL ALGORITHM (logic/cgn.py:_iql_update_consumer) by hand
-    # in numpy: expectile-V regression toward Q_target(s,a), Bellman-Q backup
-    # with V(s') (never max_a Q → no OOD), AWR policy extraction, Polyak target.
-    # FULL IQL (not bandit): transitions carry next_state/terminal. INV-MC-6.
 
     def init_iql(self) -> None:
-        """Lazily allocate the V/Q/Q-target nets (He init). Idempotent — a no-op
-        once allocated (so a load via iql_from_flat is not clobbered)."""
+        """Lazily allocate the V/Q/Q-target nets (He init). Idempotent — a no-op once allocated (so a load via
+        iql_from_flat is not clobbered).
+        """
         if self._iql_inited:
             return
         d = self.input_dim
@@ -825,8 +683,9 @@ class OuterMetaPolicy:
 
     @staticmethod
     def _mlp2_backward(d_out, w2, cache):
-        """Batched backprop for _mlp2_forward. d_out is ∂L/∂out [B, out_dim]
-        already scaled by 1/B. Returns (dw1, db1, dw2, db2)."""
+        """Batched backprop for _mlp2_forward. d_out is ∂L/∂out [B, out_dim] already scaled by 1/B. Returns (dw1, db1,
+        dw2, db2).
+        """
         X, z1, h1 = cache
         dw2 = h1.T @ d_out
         db2 = d_out.sum(axis=0)
@@ -838,8 +697,9 @@ class OuterMetaPolicy:
 
     @staticmethod
     def _clip_grad_norm(grads, max_norm: float) -> None:
-        """Global-norm gradient clip across the listed arrays (mirrors CGN's
-        torch.nn.utils.clip_grad_norm_). Rescales in place if exceeded."""
+        """Global-norm gradient clip across the listed arrays (mirrors CGN's torch.nn.utils.clip_grad_norm_). Rescales in
+        place if exceeded.
+        """
         if max_norm <= 0:
             return
         total = math.sqrt(sum(float(np.sum(g * g)) for g in grads))
@@ -853,16 +713,9 @@ class OuterMetaPolicy:
                   adv_clip: float = 100.0, lr: float = 0.003,
                   steps: int = 20, batch_size: int = 32,
                   max_grad_norm: float = 1.0) -> dict:
-        """One canonical-IQL consolidation pass over `transitions` (offline,
-        idle-tick only). Each transition is a dict/tuple with keys/fields
-        (state, action, reward, next_state, terminal). next_state may be None
-        when terminal. Updates the π net (w1/w2/w3) by AWR. Returns loss stats.
-
-        Mirrors cgn._iql_update_consumer exactly (numpy-by-hand):
-          1. V ← expectile_τ regression toward Q_target(s, a_taken)
-          2. Q ← Bellman backup r + γ(1−terminal)·V(s')   (never max_a Q)
-          3. π ← AWR: weight=clamp(exp(β·(Q(s,a)−V(s))), max=adv_clip)
-          4. Polyak: Q_target ← (1−polyak)Q_target + polyak·Q
+        """One canonical-IQL consolidation pass over `transitions` (offline, idle-tick only). Each transition is a
+        dict/tuple with keys/fields (state, action, reward, next_state, terminal). next_state may be None when
+        terminal. Updates the π net (w1/w2/w3) by AWR. Returns loss stats.
         """
         self.init_iql()
         n = len(transitions)
@@ -907,10 +760,6 @@ class OuterMetaPolicy:
             self._vw1 -= lr * dvw1; self._vb1 -= lr * dvb1
             self._vw2 -= lr * dvw2; self._vb2 -= lr * dvb2
 
-            # 2. Q update — Bellman backup with V(s') (never max_a Q → no OOD).
-            # symlog-space heads (INV-ML-1): the V/Q nets emit symlog-space values,
-            # so the Bellman arithmetic is done in REAL space (symexp the bootstrap)
-            # then re-symlog'd as the regression target.
             v_next_sym, _ = self._mlp2_forward(S2, self._vw1, self._vb1,
                                                self._vw2, self._vb2)
             v_next_real = _symexp(v_next_sym.reshape(B)) * NT                  # 0 at terminal
@@ -980,15 +829,15 @@ class OuterMetaPolicy:
                 "adv_pos_rate": self._last_adv_pos_rate}
 
     def advantage_positive_rate(self) -> float:
-        """Scale-free competence signal (SOAR ① / INV-ML-3): the last IQL pass's
-        fraction of samples with advantage > 0. MasteryLevel blends this to GATE
-        the level ratchet (a V̄ rise alone never advances the level)."""
+        """Scale-free competence signal (SOAR ①): the last IQL pass's fraction of samples with advantage > 0.
+        MasteryLevel blends this to GATE the level ratchet (a V̄ rise alone never advances the level).
+        """
         return float(self._last_adv_pos_rate)
 
     def value_symlog(self, x) -> float:
-        """V(s) in SYMLOG space — the canonical value the MasteryLevel grade
-        ladder bins (INV-ML-1; GRADE_SUPPORT is in symlog space). Alias of the
-        raw V-head output (the head learns in symlog space)."""
+        """V(s) in SYMLOG space — the canonical value the MasteryLevel grade ladder bins (GRADE_SUPPORT is in symlog
+        space). Alias of the raw V-head output (the head learns in symlog space).
+        """
         return self.value(x)
 
     def value_real(self, x) -> float:
@@ -996,8 +845,9 @@ class OuterMetaPolicy:
         return float(_symexp(self.value(x)))
 
     def value(self, x) -> float:
-        """V(s) — the learned (symlog-space) expectile state-value (MasteryLevel
-        reads this). 0.0 if IQL not yet initialised."""
+        """V(s) — the learned (symlog-space) expectile state-value (MasteryLevel reads this). 0.0 if IQL not yet
+        initialised.
+        """
         if not self._iql_inited:
             return 0.0
         out, _ = self._mlp2_forward(
@@ -1006,9 +856,9 @@ class OuterMetaPolicy:
         return float(out.reshape(-1)[0])
 
     def iql_to_flat(self) -> np.ndarray:
-        """Pack the V/Q/Q-target nets + iql metadata into a flat float32 vector
-        (worker-only durable artifact; NOT the SHM slot). init_iql() first so a
-        never-trained policy still round-trips a valid (random-init) net."""
+        """Pack the V/Q/Q-target nets + iql metadata into a flat float32 vector (worker-only durable artifact; NOT the
+        SHM slot). init_iql() first so a never-trained policy still round-trips a valid (random-init) net.
+        """
         self.init_iql()
         return np.concatenate([
             self._vw1.ravel(), self._vb1.ravel(), self._vw2.ravel(), self._vb2.ravel(),
@@ -1018,8 +868,9 @@ class OuterMetaPolicy:
         ]).astype(np.float32)
 
     def iql_from_flat(self, flat) -> bool:
-        """Restore the IQL nets from iql_to_flat(). Returns False (and leaves a
-        fresh init) on any size/shape mismatch (schema drift → relearn)."""
+        """Restore the IQL nets from iql_to_flat(). Returns False (and leaves a fresh init) on any size/shape mismatch
+        (schema drift → relearn).
+        """
         try:
             flat = np.asarray(flat, dtype=np.float32).ravel()
             if flat.shape[0] != IQL_FLAT_DIM:

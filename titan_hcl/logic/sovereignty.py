@@ -1,17 +1,4 @@
-"""
-titan_hcl/logic/sovereignty.py — GREAT CYCLE Sovereignty Transition (M10).
-
-Tracks neuromodulator convergence metrics over rolling windows.
-Evaluates transition criteria from Guardian ENFORCING → ADVISORY.
-Records transitions on-chain.
-
-Transition Criteria (ALL must be met):
-1. great_cycle >= 1 (after first reincarnation)
-2. developmental_age > 1000
-3. No neuromod saturation (>0.95) or collapse (<0.05) in last 5000 epochs
-4. total_great_pulses > 1000
-5. Maker cooperative confirmation (Cycle 0 only)
-"""
+"""titan_hcl/logic/sovereignty.py — GREAT CYCLE Sovereignty Transition (M10)."""
 import json
 import logging
 import os
@@ -101,10 +88,7 @@ class GreatCycleTracker:
         developmental_age: int = 0,
         great_pulse_fired: bool = False,
     ):
-        """Record one epoch of convergence data.
-
-        Called from spirit_worker at each consciousness epoch.
-        """
+        """Record one epoch of convergence data."""
         self._developmental_age = developmental_age
 
         if great_pulse_fired:
@@ -131,10 +115,7 @@ class GreatCycleTracker:
             self._save_state()
 
     def check_transition_criteria(self) -> dict:
-        """Evaluate all transition criteria. Returns status dict.
-
-        All criteria must be met for ENFORCING → ADVISORY transition.
-        """
+        """Evaluate all transition criteria. Returns status dict."""
         criteria = {
             "great_cycle_met": self._great_cycle >= 1,
             "great_cycle": self._great_cycle,
@@ -161,11 +142,7 @@ class GreatCycleTracker:
         return criteria
 
     def _check_convergence(self) -> bool:
-        """Check if neuromods have been stable in the convergence window.
-
-        No saturation (>0.95 for >100 consecutive) or collapse (<0.05 for >100)
-        in the last CONVERGENCE_WINDOW epochs.
-        """
+        """Check if neuromods have been stable in the convergence window."""
         # Simple check: less than 1% violation rate
         total_epochs = sum(len(h) for h in self._modulator_history.values())
         if total_epochs < CONVERGENCE_WINDOW:
@@ -175,10 +152,7 @@ class GreatCycleTracker:
         return violation_rate < 0.01  # Less than 1% violations
 
     def transition_to_advisory(self, epoch_id: int) -> bool:
-        """Execute the ENFORCING → ADVISORY transition.
-
-        Should only be called after check_transition_criteria()["all_met"] == True.
-        """
+        """Execute the ENFORCING → ADVISORY transition."""
         criteria = self.check_transition_criteria()
         if not criteria["all_met"]:
             logger.warning("[Sovereignty] Transition rejected — criteria not met: %s", criteria)

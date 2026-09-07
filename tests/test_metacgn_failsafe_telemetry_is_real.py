@@ -1,29 +1,4 @@
-"""The failsafe watchdog's telemetry must report the watchdog's actual state.
-
-🚨 **The defect (SPEC §4.7 is a Maker-locked CRITICAL invariant).** META-CGN's failsafe trips
-after repeated failures and must alert. Its telemetry reported `recent_failures: 0` and
-`last_check_ts: 0.0` **on every endpoint, always** — because the publisher read three key names
-and the producer emits ten *different* ones::
-
-    producer  get_failsafe_status()  -> status, total_failures, failsafe_trip_count,
-                                        cooldown_remaining, disabled_reason, window_size,
-                                        unique_signatures_in_window, severity_sum_in_window,
-                                        severity_trip_threshold, last_failure_ts
-    publisher reads                  -> status ✓ | last_check_ts ✗ | recent_failures ✗
-
-Two of the three published fields could never be non-zero. The fourth instance of one defect
-class this session: **a reader looking for a key the writer never puts there.**
-
-✅ **Scope, stated because the entry's framing overstated it:** the SAFETY MECHANISM ITSELF IS
-INTACT. The trip logic reads internal state (`self._failure_window`, `_failsafe_trip_count`,
-`_status = "disabled_failsafe"`), never the published payload. So the invariant holds; what was
-broken is the ability to SEE it — which matters, because an operator checking whether the
-watchdog had tripped would have read a confident, permanent zero.
-
-⚠️ `last_check_ts` has **no producer at all** — the failsafe is evaluated per-failure, not on a
-periodic check — so publishing it was asking for a number nobody computes. It is replaced by
-`last_failure_ts`, which is real, rather than mapped onto something merely adjacent.
-"""
+"""The failsafe watchdog's telemetry must report the watchdog's actual state."""
 from typing import Any
 
 import pytest

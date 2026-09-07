@@ -1,20 +1,4 @@
-"""
-titan_hcl/logic/self_reasoning.py — Introspective Cognition for Titan.
-
-Self-reasoning is the introspective complement to SPIRIT_SELF. SPIRIT_SELF
-*modifies* inner state (thermostat). Self-reasoning *observes* inner state
-(thermometer). Together they form reflexive self-awareness.
-
-Architecture:
-  - INTROSPECT meta-primitive with 5 sub-modes
-  - Self-HAOV: testable predictions about own state
-  - Neuromod-coupled mode selection
-  - CGN "self_model" consumer for grounding self-concepts
-  - Self-profile builder (replaces spirit_loop._build_self_profile)
-  - SQLite persistence in inner_memory.db (self_insights + self_predictions)
-
-See: titan-docs/rFP_self_reasoning.md
-"""
+"""titan_hcl/logic/self_reasoning.py — Introspective Cognition for Titan."""
 
 import json
 import logging
@@ -158,39 +142,10 @@ class SelfProfile:
     active_predictions: int = 0
 
 
-# ── L2 / Sub-phase E helpers (housekeeping 2026-05-26) ────────────────
 
 
 def _profile_divergence(prior: SelfProfile, current: SelfProfile) -> float:
-    """Normalized euclidean distance between two SelfProfile snapshots.
-
-    Returns a scalar in [0,1] where 0.0 = identical profiles (no
-    introspective change since last consolidation) and 1.0 = maximal
-    divergence (every tracked dimension swung from one extreme to the
-    other).
-
-    Compared fields (Maker-locked subset — only the numeric identity
-    axes that meaningfully measure "what kind of I am I right now"):
-      * vocabulary growth: vocab_total, vocab_productive (log-normalized)
-      * neuromod profile: 6 modulator levels (DA, 5HT, NE, ACh, GABA,
-        Endorphin) — typically already in [0,1]
-      * MSL identity: i_confidence, i_depth, chi_coherence (all [0,1])
-      * concept grounding: 6 concept confidences (all [0,1])
-      * reasoning identity: commit_rate (already [0,1]),
-        eureka_count + wisdom_count (log-normalized)
-      * self-reasoning stats: prediction_accuracy (already [0,1])
-
-    Categorical fields (dominant_emotion, dominant_primitive,
-    composition_level, top_words) are deliberately EXCLUDED from this
-    distance — they're surfaced separately when building the
-    SELF_PROFILE narrative for the LLM context. A category flip there
-    is a separate "kind" of insight that meta-reasoning detects via
-    structural change, not euclidean distance.
-
-    Cold-start convention: any None / missing field on either side
-    contributes 0.0 to the distance (we don't have enough info to
-    claim divergence on that axis).
-    """
+    """Normalized euclidean distance between two SelfProfile snapshots."""
     import math
 
     deltas: list[float] = []
@@ -262,15 +217,7 @@ def _profile_divergence(prior: SelfProfile, current: SelfProfile) -> float:
 # in-flight prediction queue — loaded from the self-HAOV store on boot but
 # maintained via dict mutation rather than self-assignment the scanner sees.
 class SelfReasoningEngine:
-    """Introspective cognition — Titan's thermometer for self-knowledge.
-
-    Queries live inner systems to build structured self-insights.
-    Stores predictions and tracks their accuracy (Self-HAOV).
-    Neuromod-coupled: different emotional states trigger different
-    introspection modes.
-
-    Used by: INTROSPECT meta-primitive, spirit_worker dream cycle.
-    """
+    """Introspective cognition — Titan's thermometer for self-knowledge."""
 
     def __init__(self, config: dict = None,
                  db_path: str = "data/inner_memory.db"):
@@ -287,7 +234,7 @@ class SelfReasoningEngine:
             "prediction_horizon_max", 5000)
         self._coherence_gap_threshold = self._config.get(
             "coherence_gap_threshold", 0.15)
-        # Layer A — novelty gap thresholds (rFP_coding_explorer_activation.md §4.1)
+        # Layer A — novelty gap thresholds
         self._commit_rate_low_threshold = float(
             self._config.get("commit_rate_low_threshold", 0.15))
         self._commit_rate_low_min_chains = int(
@@ -303,9 +250,6 @@ class SelfReasoningEngine:
         self._cooldown = 0
         self._total_introspections = 0
         self._total_predictions = 0
-        # Bus-observation counters (cumulative across restarts via
-        # self_reasoning_counters table — 2026-06-22). Lazily bumped in
-        # observe_chain/observe_meta; reloaded from DB in _load_counters().
         self._observed_chains = 0
         self._observed_meta_chains = 0
         self._prediction_accuracy_ema = 0.5  # EMA of prediction accuracy
@@ -400,10 +344,7 @@ class SelfReasoningEngine:
             logger.warning("[SelfReasoning] DB init failed: %s", e)
 
     def _load_counters(self):
-        """Reload cumulative counters from the DB so they survive restart
-        (2026-06-22). total_introspections/total_predictions are the canonical
-        persisted truth (one row each per persisted insight/prediction);
-        observed_chains/meta come from self_reasoning_counters."""
+        """"""
         try:
             conn = sqlite3.connect(self._db_path, timeout=5.0)
             try:
@@ -425,8 +366,9 @@ class SelfReasoningEngine:
             logger.warning("[SelfReasoning] counter reload failed: %s", e)
 
     def persist_counters(self):
-        """Persist the bus-observation counters so they survive restart.
-        Cheap (2-row upsert); called on the worker's publish cadence."""
+        """Persist the bus-observation counters so they survive restart. Cheap (2-row upsert); called on the worker's
+        publish cadence.
+        """
         try:
             conn = sqlite3.connect(self._db_path, timeout=5.0)
             try:
@@ -476,21 +418,7 @@ class SelfReasoningEngine:
                    language_stats: dict = None,
                    coordinator_data: dict = None,
                    state_132d=None) -> dict:
-        """Execute an introspection sub-mode.
-
-        Args:
-            sub_mode: one of INTROSPECT_SUB_MODES
-            epoch: current consciousness epoch
-            neuromods: dict of {modulator: level}
-            msl_data: MSL stats (i_confidence, i_depth, chi_coherence, etc.)
-            reasoning_stats: chain_archive + meta_wisdom stats
-            language_stats: vocabulary stats
-            coordinator_data: dreaming, topology, pi data
-            state_132d: current 132D state vector
-
-        Returns:
-            dict with structured insight + metadata
-        """
+        """Execute an introspection sub-mode."""
         if sub_mode not in INTROSPECT_SUB_MODES:
             return {"error": f"Unknown sub_mode: {sub_mode}"}
 
@@ -556,12 +484,7 @@ class SelfReasoningEngine:
         }
 
     def select_introspection_mode(self, neuromods: dict) -> str:
-        """Neuromod-coupled mode selection.
-
-        Different emotional states naturally trigger different kinds of
-        self-reflection — just like humans introspect differently when
-        anxious vs calm vs curious.
-        """
+        """Neuromod-coupled mode selection."""
         for name, condition_fn, mode in NEUROMOD_MODE_MAP:
             try:
                 if condition_fn(neuromods):
@@ -574,14 +497,7 @@ class SelfReasoningEngine:
                           current_neuromods: dict,
                           current_msl: dict = None,
                           current_language: dict = None) -> List[dict]:
-        """Check pending predictions against current state.
-
-        Called periodically (e.g., every 100 epochs) to verify/falsify
-        self-predictions. Returns list of verification results.
-
-        This is the core of Self-HAOV: Titan makes testable predictions
-        about its own state and tracks their accuracy.
-        """
+        """Check pending predictions against current state."""
         current_msl = current_msl or {}
         current_language = current_language or {}
         results = []
@@ -681,11 +597,7 @@ class SelfReasoningEngine:
                            reasoning_stats: dict = None,
                            language_stats: dict = None,
                            coordinator_data: dict = None) -> SelfProfile:
-        """Build comprehensive self-profile snapshot.
-
-        Called during dream consolidation. Replaces spirit_loop._build_self_profile
-        with richer, structured data suitable for TimeChain Meta blocks.
-        """
+        """Build comprehensive self-profile snapshot."""
         msl_data = msl_data or {}
         reasoning_stats = reasoning_stats or {}
         language_stats = language_stats or {}
@@ -738,10 +650,7 @@ class SelfReasoningEngine:
         return profile
 
     def get_self_profile_text(self, profile: SelfProfile = None) -> str:
-        """Generate natural-language self-profile for LLM context injection.
-
-        Returns a [SELF_PROFILE] tagged text block.
-        """
+        """Generate natural-language self-profile for LLM context injection."""
         p = profile or self._last_profile
         if not p:
             return "[SELF_PROFILE] No self-knowledge available yet."
@@ -789,8 +698,6 @@ class SelfReasoningEngine:
             "coherence_gaps": len(self._coherence_gaps),
             "has_profile": self._last_profile is not None,
             "last_profile_epoch": self._last_profile_epoch,
-            # Track 2 D5 (v1.2.1) — observation counters from
-            # self_reflection_worker bus subscribers.
             "observed_chains": getattr(self, "_observed_chains", 0),
             "observed_meta_chains": getattr(self, "_observed_meta_chains", 0),
             "last_observed_chain_ts": getattr(
@@ -799,30 +706,10 @@ class SelfReasoningEngine:
                 self, "_last_observed_meta_ts", 0.0),
         }
 
-    # ── Track 2 D5 (v1.2.1) — observation surface from L2 worker dispatcher ──
-    #
-    # self_reflection_worker's _handle_reasoning_stats / _handle_meta_reasoning_stats
-    # (chunk B5) used to only cache stats payloads in state_refs because these
-    # methods didn't exist on the engine. Per rFP_phase_c_self_improvement_subsystem_migration
-    # §2.B.3 + Prime Directive #1 closure, the engine now exposes a minimal
-    # observation surface: counters + last-seen timestamps + cached payloads.
-    # Deeper integration (using chain CONTENT for self-prediction calibration)
-    # waits on a granular REASONING_COMMIT bus event with chain body — out
-    # of Track 2 scope per the strategy rFP "1 session per worker" cadence.
-    #
-    # These methods are intentionally minimal + side-effect-bounded:
-    #   • counter increment (so get_stats observability surfaces activity)
-    #   • timestamp cache (so a stalled subscriber is detectable)
-    #   • most-recent stats payload (for downstream introspection)
 
     def observe_chain(self, reasoning_stats: dict) -> None:
-        """Note a reasoning-chain event from cognitive_worker (via the
-        REASONING_STATS_UPDATED bus event proxy). Caller passes the bus
-        payload's stats dict.
-
-        Bumps `_observed_chains` counter + caches the latest stats + ts so
-        introspective sub-modes (state_audit, prediction_review) can read
-        the last cognitive-chain snapshot without RPC-querying cognitive_worker.
+        """Note a reasoning-chain event from cognitive_worker (via the REASONING_STATS_UPDATED bus event proxy). Caller
+        passes the bus payload's stats dict.
         """
         import time as _time
         self._observed_chains = getattr(self, "_observed_chains", 0) + 1
@@ -831,8 +718,9 @@ class SelfReasoningEngine:
             reasoning_stats, dict) else {}
 
     def observe_meta(self, meta_reasoning_stats: dict) -> None:
-        """Note a META_REASONING_STATS_UPDATED event from cognitive_worker.
-        Mirrors observe_chain for the meta-reasoning layer."""
+        """Note a META_REASONING_STATS_UPDATED event from cognitive_worker. Mirrors observe_chain for the meta-reasoning
+        layer.
+        """
         import time as _time
         self._observed_meta_chains = getattr(
             self, "_observed_meta_chains", 0) + 1
@@ -844,10 +732,7 @@ class SelfReasoningEngine:
 
     def _state_audit(self, epoch, neuromods, msl_data, reasoning_stats,
                      language_stats, coordinator_data) -> dict:
-        """Quick snapshot of current cognitive state.
-
-        The simplest introspection: "What am I right now?"
-        """
+        """Quick snapshot of current cognitive state."""
         da = _nm_float(neuromods, "DA")
         sht = _sht(neuromods)
         ne = _nm_float(neuromods, "NE")
@@ -896,11 +781,7 @@ class SelfReasoningEngine:
     def _make_prediction(self, epoch, neuromods, msl_data,
                          reasoning_stats, language_stats,
                          state_132d) -> dict:
-        """Generate a testable self-prediction.
-
-        "My DA will drop to X in Y epochs because..."
-        This is the core of Self-HAOV.
-        """
+        """Generate a testable self-prediction."""
         if len(self._active_predictions) >= self._max_active_predictions:
             return {
                 "type": "prediction",
@@ -1013,16 +894,7 @@ class SelfReasoningEngine:
 
     def _coherence_check(self, epoch, neuromods, msl_data,
                          reasoning_stats, language_stats) -> dict:
-        """Compare current state against last self-profile + detect novelty gaps.
-
-        Detects coherence gaps: "My profile says X, but I'm now Y."
-        Layer A adds absolute-state novelty detectors (rFP_coding_explorer_
-        activation.md §4.1) that run even without a self-profile — these
-        catch saturated-stable states where profile drift is too small to
-        flag but cognition still needs shaking loose.
-
-        Gaps become triggers for new reasoning chains + coding exercises.
-        """
+        """Compare current state against last self-profile + detect novelty gaps."""
         gaps: List[dict] = []
         p = self._last_profile
 
@@ -1136,21 +1008,10 @@ class SelfReasoningEngine:
     def _detect_novelty_gaps(self, epoch: int,
                               reasoning_stats: dict,
                               language_stats: dict) -> List[dict]:
-        """Layer A — absolute-state novelty gap detectors.
-
-        Complements _profile_drift_gaps (which compares state to profile).
-        These detectors fire on state conditions that rarely reach the
-        profile-delta threshold but still indicate cognition needs shaking
-        loose. Each feeds GAP_EXPLORATION_MAP to drive coding_explorer +
-        self-exploration triggers.
-
-        Uses constant delta=0.5 so urgency = 0.5 × urgency_scale (capped at
-        1.0) — novelty gaps are boolean triggers rather than continuous
-        magnitudes. rFP_coding_explorer_activation.md §4.1.
-        """
+        """Layer A — absolute-state novelty gap detectors."""
         gaps: List[dict] = []
 
-        # A.1 — commit_rate_low: reasoning planning-stuck
+        # commit_rate_low: reasoning planning-stuck
         total_chains = int(reasoning_stats.get("total_chains", 0))
         total_commits = int(reasoning_stats.get("total_commits", 0))
         if total_chains >= self._commit_rate_low_min_chains:
@@ -1167,7 +1028,7 @@ class SelfReasoningEngine:
                         f"{total_chains} chains — planning stuck"),
                 })
 
-        # A.2 — eureka_staleness: no new EUREKA recently
+        # eureka_staleness: no new EUREKA recently
         eureka_count = int(reasoning_stats.get("total_eurekas", 0))
         if eureka_count > self._last_seen_eureka_count:
             self._last_seen_eureka_count = eureka_count
@@ -1189,7 +1050,7 @@ class SelfReasoningEngine:
                         f"coding may open fresh insights"),
                 })
 
-        # A.3 — vocab_plateau: vocab_total unchanged for N seconds
+        # vocab_plateau: vocab_total unchanged for N seconds
         vocab_now = int(language_stats.get("vocab_total", 0))
         now_ts = time.time()
         if vocab_now > 0:
@@ -1211,7 +1072,7 @@ class SelfReasoningEngine:
                             f"{self._vocab_plateau_seconds/3600:.1f}h)"),
                     })
 
-        # A.4 — monoculture_pressure: dominant primitive above threshold
+        # monoculture_pressure: dominant primitive above threshold
         prim_counts = reasoning_stats.get("primitive_counts", {}) or {}
         total_prims = sum(prim_counts.values()) if prim_counts else 0
         if total_prims > 0 and prim_counts:
@@ -1243,10 +1104,7 @@ class SelfReasoningEngine:
         return gaps
 
     def _vocabulary_probe(self, epoch, language_stats) -> dict:
-        """Check vocabulary grounding status.
-
-        "Is word X grounded through experience, or borrowed from narrator?"
-        """
+        """Check vocabulary grounding status."""
         vocab_total = language_stats.get("vocab_total", 0)
         vocab_productive = language_stats.get("vocab_producible", 0)
         recent_words = language_stats.get("recent_words", [])
@@ -1284,12 +1142,7 @@ class SelfReasoningEngine:
     def _architecture_query(self, epoch, neuromods, msl_data,
                             reasoning_stats, language_stats,
                             coordinator_data) -> dict:
-        """Describe own architecture from live data.
-
-        "I have 6 neuromodulators. DA handles curiosity..."
-        This enables Titan to answer architecture questions from introspection,
-        not from a prompt.
-        """
+        """Describe own architecture from live data."""
         # Build structured architecture description
         modules = {
             "neural_nervous_system": {
@@ -1489,11 +1342,7 @@ class SelfReasoningEngine:
     # ── Dream Consolidation ──────────────────────────────────────────
 
     def consolidate_training(self) -> dict:
-        """Called during dream phase. Consolidates self-knowledge.
-
-        Reviews prediction accuracy, prunes stale predictions,
-        updates internal model.
-        """
+        """Called during dream phase. Consolidates self-knowledge."""
         # Prune very old unverified predictions (> 50K epochs old)
         pruned = 0
         still_active = []
@@ -1530,9 +1379,6 @@ class SelfReasoningEngine:
         except Exception:
             pass
 
-        # L2 / Sub-phase E (housekeeping 2026-05-26) — compute introspect
-        # signals so the meta-reasoning subsystem can stop reading the
-        # stub 0.0 values per meta_reasoning_rewards.py:317.
         introspect_signals = self.compute_introspect_signals()
 
         result = {
@@ -1555,53 +1401,18 @@ class SelfReasoningEngine:
     def compute_introspect_signals(
         self, current_profile: Optional['SelfProfile'] = None
     ) -> dict:
-        """Compute the two INTROSPECT subsystem signals (Sub-phase E).
-
-        Closes `rFP_self_reasoning.md` L1.1-L1.4 + L2.1-L2.3 via the
-        TUNING-012-v2 Sub-phase E plan (which was carried in
-        `finished/rFP_tuning_012_compound_rewards_v2.md` and never
-        shipped before this 2026-05-26 housekeeping pass).
-
-        Returns:
-            {
-              "self_prediction_accuracy": float ∈ [0,1] — from
-                  ``self._prediction_accuracy_ema``. Tracks how well
-                  the engine's predictions about Titan's own state
-                  played out (1.0 = perfect, 0.0 = always wrong).
-              "self_profile_divergence": float ∈ [0,1] — normalized
-                  euclidean distance between current and prior
-                  ``SelfProfile``. 0.0 means identity stable; 1.0
-                  means radically different "I" since last
-                  consolidation. INTROSPECT primitive rewards
-                  detecting *meaningful* divergence (insight) and
-                  punishes flat/identical profiles (no introspection
-                  happened).
-            }
-
-        These are written to meta_engine via
-        ``meta_engine.update_subsystem_cache(self_prediction_accuracy=…,
-        self_profile_divergence=…)`` by the dream-end handler in
-        self_reflection_worker.
-        """
+        """Compute the two INTROSPECT subsystem signals (Sub-phase E)."""
         # Self-prediction accuracy: EMA already maintained on every
         # verify_prediction call. Clamp defensively in case the EMA
         # drifted outside [0,1] from a bad upstream update.
         accuracy = max(0.0, min(1.0, float(self._prediction_accuracy_ema)))
 
-        # Self-profile divergence: compare current state-snapshot vs
-        # _last_profile. Cold start (no _last_profile) → 1.0 (treat as
-        # maximum divergence — the FIRST consolidation is by definition
-        # a "fully new view of self").
         divergence = 1.0
         prior = self._last_profile
         curr = current_profile
         if prior is not None and curr is not None:
             divergence = _profile_divergence(prior, curr)
         elif prior is not None and curr is None:
-            # No current profile passed — caller didn't build one this
-            # cycle. Return prior_only signal value: we can't compute
-            # divergence so signal 0.0 (no detected change). The
-            # acceptable convention: "no profile = no novel insight".
             divergence = 0.0
 
         return {
@@ -1634,7 +1445,7 @@ class SelfReasoningEngine:
                               "reason": "reasoning activity spike worth investigating"},
         "dominant_primitive": {"action": "introspect",     "urgency_scale": 2.5,
                               "reason": "reasoning style shift — significant cognitive change"},
-        # Layer A — novelty gap detectors (rFP_coding_explorer_activation.md §4.1)
+        # Layer A — novelty gap detectors
         # delta=0.5 in detector; urgency = 0.5 × urgency_scale (capped at 1.0)
         "commit_rate_low":     {"action": "seek_novelty",  "urgency_scale": 2.0,
                                 "reason": "commit rate low — reasoning stuck in planning, action may break it"},
@@ -1647,17 +1458,7 @@ class SelfReasoningEngine:
     }
 
     def get_exploration_triggers(self) -> List[dict]:
-        """Convert coherence gaps to self-exploration triggers.
-
-        Called by spirit_worker after INTROSPECT.coherence_check to dispatch
-        self-exploration actions. Returns list of triggers sorted by urgency.
-
-        Each trigger has:
-          - action: self-exploration action type (introspect, seek_novelty, etc.)
-          - urgency: float (0-1), how urgently this should be explored
-          - gap: the original gap dict
-          - reason: why this exploration is suggested
-        """
+        """Convert coherence gaps to self-exploration triggers."""
         if not self._coherence_gaps:
             return []
 

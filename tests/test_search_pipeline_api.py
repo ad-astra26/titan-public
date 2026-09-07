@@ -1,9 +1,4 @@
-"""Unit tests for /v4/search-pipeline/* endpoints (KP-5).
-
-Uses FastAPI TestClient with a mounted dashboard router and a stub
-titan_hcl providing .bus.publish(). Filesystem paths point to a tmp
-directory so tests don't touch live data.
-"""
+"""Unit tests for /v4/search-pipeline/* endpoints (KP-5)."""
 
 import json
 import os
@@ -23,12 +18,7 @@ from titan_hcl.logic.knowledge_router import QueryType
 
 @pytest.fixture
 def app_client(monkeypatch):
-    """Build a tiny FastAPI app with just the dashboard router + stub plugin.
-
-    Points the endpoints at a tmp directory by chdir'ing into it. Restores
-    the original cwd on teardown so later fixtures (and tests) don't see
-    a stale cwd referencing a deleted tmpdir.
-    """
+    """Build a tiny FastAPI app with just the dashboard router + stub plugin."""
     _original_cwd = os.getcwd()
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
@@ -63,7 +53,7 @@ def app_client(monkeypatch):
         # Build app
         app = FastAPI()
         app.include_router(dashboard_router)
-        # Phase E: mount the v6 roof + legacy /v3,/v4→/v6 redirects so
+        # mount the v6 roof + legacy /v3,/v4→/v6 redirects so
         # deprecated paths resolve via 301/308 to the live v6 handler.
         from titan_hcl.api.v6 import router as _v6_router
         from titan_hcl.api.v6_deprecation import router as _v6_dep_router
@@ -106,7 +96,7 @@ class TestPipelineHealth:
         monkeypatch.chdir(tmp_path)
         app = FastAPI()
         app.include_router(dashboard_router)
-        # Phase E: mount the v6 roof + legacy /v3,/v4→/v6 redirects so
+        # mount the v6 roof + legacy /v3,/v4→/v6 redirects so
         # deprecated paths resolve via 301/308 to the live v6 handler.
         from titan_hcl.api.v6 import router as _v6_router
         from titan_hcl.api.v6_deprecation import router as _v6_dep_router

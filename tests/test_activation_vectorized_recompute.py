@@ -1,11 +1,4 @@
-"""Verify→Confirm: the vectorized B_i (`base_level_batch`) is numerically
-identical to the per-item `base_level`, across edge cases — the proof required
-before swapping the GIL-starving 50s scalar recompute loop for the numpy path
-(2026-06-10 synthesis heartbeat_timeout crash-loop fix).
-
-If these pass, the production recompute can use base_level_batch with confidence
-that no ranking/decision changes — only the GIL behaviour (released) + wall-time.
-"""
+""""""
 import math
 
 import numpy as np

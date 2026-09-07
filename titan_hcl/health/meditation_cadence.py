@@ -1,25 +1,4 @@
-"""titan_hcl/health/meditation_cadence.py — worker-INDEPENDENT meditation
-cadence health check (PLAN_meditation_supervision_selfheal, claim C).
-
-The meditation overdue-watchdog (F1_F2_OVERDUE) lives INSIDE the meditation
-worker. That is a monitoring blind spot: when the worker is dead / DISABLED /
-its own watchdog is broken, nothing detects that meditation has stopped — the
-Maker heard the 2026-07-24 incident 73h late, only when the worker respawned and
-its watchdog booted and saw the 73h-old last_ts.
-
-This plugin runs in `health_monitor_worker` (a separate always-on MANDATORY
-worker) and reads the meditation SHM slot's `last_ts` DIRECTLY via
-MeditationStateReader — a shared-memory file that keeps its last-written value
-even after the writer dies. So a dead/stalled meditation worker is detected
-regardless of the worker's own liveness. On staleness it returns DOWN +
-heal_recommended → HEAL_REQUEST(dst="meditation"); if the worker cannot heal
-(dead/DISABLED), the heal times out and escalates to HEALTH_HEAL_FAILED, which
-now reaches the Maker (claim C1).
-
-SPEC anchor: §9.B health_monitor_worker block. ALERT-first, self-heal-optional —
-sovereign cadence is owned by the onset-v2 hard floor; this is the safety net,
-not a second cadence driver.
-"""
+"""titan_hcl/health/meditation_cadence.py — worker-INDEPENDENT meditation cadence health check (claim C)."""
 from __future__ import annotations
 
 import logging
@@ -30,12 +9,6 @@ from titan_hcl.health import HealthCheckPlugin, HealthResult
 
 logger = logging.getLogger("health.meditation_cadence")
 
-# Default staleness ceiling. Meditation fires ~every 4-6h (onset-v2 min/max
-# interval floor), and the in-worker watchdog already alerts overdue at ~12h
-# WHILE THE WORKER IS ALIVE. This backstop sits comfortably ABOVE that so it
-# fires only when the in-worker path is silent (dead/DISABLED worker) or has
-# failed to resolve — no double-alerts in the common case. Config-overridable
-# via [health_monitor.meditation_cadence] max_stale_hours.
 _DEFAULT_MAX_STALE_HOURS = 18.0
 
 
@@ -118,11 +91,11 @@ class MeditationCadenceHealthCheck(HealthCheckPlugin):
             heal_recommended=False)]
 
     def heal(self, last_result: HealthResult) -> tuple[str | None, dict]:
-        """Request a force-meditation from the meditation worker. If the worker
-        is dead/DISABLED it cannot answer → heal times out → HEALTH_HEAL_FAILED
-        → Maker alert (claim C1). If alive-but-stalled and it grows a
-        HEAL_REQUEST handler, it self-heals. Sovereign cadence stays owned by the
-        onset-v2 hard floor — this is a nudge, not a second driver."""
+        """Request a force-meditation from the meditation worker. If the worker is dead/DISABLED it cannot answer → heal
+        times out → HEALTH_HEAL_FAILED → Maker alert (claim C1). If alive-but-stalled and it grows a HEAL_REQUEST
+        handler, it self-heals. Sovereign cadence stays owned by the onset-v2 hard floor — this is a nudge, not a
+        second driver.
+        """
         if last_result.status == "DOWN" and last_result.heal_recommended:
             return "force_meditation_cycle", {
                 "reason": last_result.reason,

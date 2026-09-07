@@ -1,16 +1,4 @@
-"""
-reflex_state_publisher — Phase C Session 3 §4.B.10.
-
-Publishes reflex_state.bin from a ``NeuralReflexNet`` instance owned by
-``NeuralNervousSystem._reflex_net`` (lives inside spirit_worker per
-SPEC §23.1 producer 15). Mirrors the per-reflex stats schema:
-
-  { reflex_name: str → { fire_count, total_updates, last_loss,
-                          fire_threshold } } + ts
-
-Owner per G21: spirit_worker (only — instantiated alongside the existing
-SpiritStatePublisher in the snapshot-builder thread).
-"""
+""""""
 from __future__ import annotations
 
 from typing import Any

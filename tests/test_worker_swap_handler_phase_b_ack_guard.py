@@ -1,17 +1,4 @@
-"""Regression test for BUG-PHASE-B-OLD-WORKER-SELF-SIGTERM-ON-NAME-ALIASED-ACK-20260514.
-
-When a Phase B reload's BUS_WORKER_ADOPT_REQUEST is rejected (e.g., NEW pid was
-SIGKILL'd before Guardian could process the request), the rejection ACK
-fans out via the broker to ALL subscribers with the same `name` (the
-multi-name semantics from SPEC §8.2 v1.3.0). The OLD owner of the name —
-which NEVER requested adoption — used to interpret this ACK as its own
-rejection and self-SIGTERM, causing a cascade of false-positive worker
-deaths after a botched Phase B reload.
-
-Fix: `worker_swap_handler.on_bus_adopt_ack` now ignores ACKs when
-`state._adopt_rid is None` (worker never requested adoption). Only the
-worker that emitted the matching ADOPTION_REQUEST processes the ACK.
-"""
+""""""
 from __future__ import annotations
 
 import signal
@@ -29,8 +16,9 @@ from titan_hcl.core.worker_swap_handler import (
 
 def _make_state(name: str = "test_worker", start_method: str = "spawn",
                 adopt_rid: str | None = None) -> SwapHandlerState:
-    """Build a SwapHandlerState for testing. Uses spawn-mode by default so
-    the _is_spawn_mode guard doesn't short-circuit before our code path."""
+    """Build a SwapHandlerState for testing. Uses spawn-mode by default so the _is_spawn_mode guard doesn't short-
+    circuit before our code path.
+    """
     state = SwapHandlerState(
         name=name,
         start_method=start_method,
@@ -42,9 +30,9 @@ def _make_state(name: str = "test_worker", start_method: str = "spawn",
 
 
 def test_ack_with_no_pending_adopt_request_is_ignored():
-    """OLD owner of a name receives a name-aliased ACK fanout — MUST NOT
-    self-SIGTERM. Pre-fix the worker self-SIGTERM'd on `status=rejected`
-    because the rid-mismatch guard was bypassed when `_adopt_rid is None`."""
+    """OLD owner of a name receives a name-aliased ACK fanout — MUST NOT self-SIGTERM. Pre-fix the worker self-
+    SIGTERM'd on `status=rejected` because the rid-mismatch guard was bypassed when `_adopt_rid is None`.
+    """
     state = _make_state(adopt_rid=None)
     msg = {
         "type": bus.BUS_WORKER_ADOPT_ACK,
@@ -62,8 +50,9 @@ def test_ack_with_no_pending_adopt_request_is_ignored():
 
 
 def test_ack_with_matching_rid_processes_rejection():
-    """The worker that emitted the original request MUST process its own
-    rejection ACK (self-SIGTERM). Sanity-check the happy path."""
+    """The worker that emitted the original request MUST process its own rejection ACK (self-SIGTERM). Sanity-check
+    the happy path.
+    """
     state = _make_state(adopt_rid="my-rid-abc")
     msg = {
         "type": bus.BUS_WORKER_ADOPT_ACK,
@@ -82,8 +71,9 @@ def test_ack_with_matching_rid_processes_rejection():
 
 
 def test_ack_with_mismatched_rid_when_request_pending_is_ignored():
-    """Worker DID request adoption (rid set) but receives an ACK for a
-    DIFFERENT rid — must ignore (not self-SIGTERM)."""
+    """Worker DID request adoption (rid set) but receives an ACK for a DIFFERENT rid — must ignore (not self-
+    SIGTERM).
+    """
     state = _make_state(adopt_rid="my-rid-abc")
     msg = {
         "type": bus.BUS_WORKER_ADOPT_ACK,
@@ -99,8 +89,9 @@ def test_ack_with_mismatched_rid_when_request_pending_is_ignored():
 
 
 def test_ack_with_matching_rid_processes_adoption():
-    """Worker receives ACK status="adopted" with matching rid — exits
-    swap-pending state normally (no SIGTERM, _adopted flag set)."""
+    """Worker receives ACK status="adopted" with matching rid — exits swap-pending state normally (no SIGTERM,
+    _adopted flag set).
+    """
     state = _make_state(adopt_rid="my-rid-abc")
     state._swap_pending = True
     msg = {
@@ -122,8 +113,7 @@ def test_ack_with_matching_rid_processes_adoption():
 
 
 def test_fork_mode_ack_is_spurious_always_ignored():
-    """Sanity: fork-mode workers never request adoption — ACK is always
-    spurious, regardless of `_adopt_rid` setting."""
+    """Sanity: fork-mode workers never request adoption — ACK is always spurious, regardless of `_adopt_rid` setting."""
     state = _make_state(start_method="fork", adopt_rid=None)
     msg = {
         "type": bus.BUS_WORKER_ADOPT_ACK,

@@ -1,16 +1,4 @@
-"""Tests for titan_hcl.modules.ns_worker (C-S5 §10 D22).
-
-Bus-independent tests covering:
-- Canonical NS program roster matches NS_PROGRAMS
-- encode_ns_state shape + dtype + field ordering
-- Round-trip encode → decode preserves values
-- Missing-program / None handling
-- Slot byte count matches SPEC §7.1 (176 payload + 24 header = 200 total)
-- Module name matches SPEC §9.B titan_HCL row
-- NS_READY bus message constant exists
-- urgency parameter encoded into FIELD_URGENCY column independently of
-  NeuralReflexNet attributes
-"""
+"""Tests for titan_hcl.modules.ns_worker."""
 from __future__ import annotations
 
 import numpy as np
@@ -22,8 +10,9 @@ from titan_hcl.modules import ns_worker as nw
 
 
 def test_program_names_match_ns_programs_canonical_order():
-    """SPEC §7.1 row 578 + emot_bundle_protocol.py:164-168 — program
-    roster is byte-locked. Drift = silent slot-layout corruption."""
+    """row 578 + emot_bundle_protocol.py:164-168 — program roster is byte-locked. Drift = silent slot-layout
+    corruption.
+    """
     assert nw.NS_PROGRAM_NAMES == tuple(NS_PROGRAMS)
     assert len(nw.NS_PROGRAM_NAMES) == 11
     # 5 inner + 6 outer per emot_bundle_protocol.py:165-167
@@ -37,9 +26,9 @@ def test_program_names_match_ns_programs_canonical_order():
 
 
 def test_payload_bytes_match_spec_7_1():
-    """SPEC §7.1 row 578: titanvm_registers.bin payload = 11 × 4 × float32
-    = 176B; total = 200B. Same byte count as hormonal_state.bin (sibling
-    symmetry)."""
+    """row 578: titanvm_registers.bin payload = 11 × 4 × float32 = 176B; total = 200B. Same byte count as
+    hormonal_state.bin (sibling symmetry).
+    """
     assert nw.NS_PROGRAM_COUNT == 11
     assert nw.NS_FIELD_COUNT == 4
     assert nw.TITANVM_REGISTERS_PAYLOAD_BYTES == 176
@@ -47,21 +36,18 @@ def test_payload_bytes_match_spec_7_1():
 
 
 def test_module_name_matches_spec_9b():
-    """SPEC §9.B titan_HCL row line 982 lists `ns_module`. Drift =
-    supervisor cannot route bus traffic."""
+    """titan_HCL row line 982 lists `ns_module`. Drift = supervisor cannot route bus traffic."""
     assert nw.MODULE_NAME == "ns_module"
 
 
 def test_ns_ready_bus_constant_exists():
-    """C-S5 sibling-triad pattern with HORMONAL_READY + NEUROMOD_READY +
-    REFLEX_READY."""
+    """sibling-triad pattern with HORMONAL_READY + NEUROMOD_READY + REFLEX_READY."""
     assert hasattr(bus, "NS_READY")
     assert bus.NS_READY == "NS_READY"
 
 
 def test_field_indices_are_stable():
-    """Field-axis indices must NEVER move — they're part of the slot
-    byte layout per SPEC §7.1."""
+    """Field-axis indices must NEVER move — they're part of the slot byte layout"""
     assert nw.FIELD_URGENCY == 0
     assert nw.FIELD_FIRE_COUNT == 1
     assert nw.FIELD_TOTAL_UPDATES == 2
@@ -69,8 +55,7 @@ def test_field_indices_are_stable():
 
 
 def test_encode_returns_correct_shape_and_dtype():
-    """encode_ns_state must return (11, 4) float32 — matches
-    titanvm_registers slot byte layout in SPEC §7.1."""
+    """encode_ns_state must return (11, 4) float32 — matches titanvm_registers slot byte layout"""
     class FakeProg:
         fire_count = 0
         total_updates = 0
@@ -92,8 +77,7 @@ def test_encode_with_none_returns_zero_array():
 
 
 def test_encode_with_missing_program_zeroes_that_row():
-    """Defensive: missing program at index N → arr[N, :] = 0; OTHER rows
-    preserved."""
+    """Defensive: missing program at index N → arr[N, :] = 0; OTHER rows preserved."""
     class FakeProg:
         fire_count = 7
         total_updates = 42
@@ -151,9 +135,9 @@ def test_decode_rejects_wrong_shape():
 
 
 def test_urgency_independent_of_fire_count():
-    """urgency is supplied SEPARATELY from program attrs — encoder MUST
-    NOT confuse them. Provides programs with fire_count=99 and urgency=0.1
-    → urgency col != fire_count col."""
+    """urgency is supplied SEPARATELY from program attrs — encoder MUST NOT confuse them. Provides programs with
+    fire_count=99 and urgency=0.1 → urgency col != fire_count col.
+    """
     class P:
         fire_count = 99
         total_updates = 0
@@ -168,16 +152,15 @@ def test_urgency_independent_of_fire_count():
 
 
 def test_titanvm_registers_schema_version_present():
-    """Auto-generated TITANVM_REGISTERS_SCHEMA_VERSION = 1 at SPEC v0.1.0."""
+    """Auto-generated TITANVM_REGISTERS_SCHEMA_VERSION = 1 at"""
     from titan_hcl._phase_c_constants import TITANVM_REGISTERS_SCHEMA_VERSION
     assert TITANVM_REGISTERS_SCHEMA_VERSION == 1
 
 
 def test_count_fields_cast_to_float32_safely():
-    """fire_count + total_updates are int in NeuralReflexNet but encoded
-    as float32. Verify large counts still round-trip below 2^24 ≈ 16M.
-    Above that, precision loss is documented + acceptable for read-mostly
-    observability."""
+    """fire_count + total_updates are int in NeuralReflexNet but encoded as float32. Verify large counts still round-
+    trip below 2^24 ≈ 16M. Above that, precision loss is documented + acceptable for read-mostly observability.
+    """
     class P:
         fire_count = 1_000_000  # 1M — exact in float32
         total_updates = 16_000_000  # 16M — near float32 precision limit

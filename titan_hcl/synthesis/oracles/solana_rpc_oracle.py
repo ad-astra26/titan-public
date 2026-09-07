@@ -1,50 +1,4 @@
-"""Phase 6 — `solana_rpc` TruthOraclePlug (§P6.C; SPEC §25.3 + §25.5).
-
-Wraps a Solana JSON-RPC endpoint (Helius today; sovereign light node =
-``[TARGET]`` upgrade per SPEC §25.3) as a `TruthOraclePlug` for
-on-chain truth claims.
-
-Per SPEC §25.3 day-one set + arch §11.1: metered oracle (cost class
-``"metered"``; oracle_id ``helius_rpc``). The INV-Syn-13 gate enforces
-``daily_sol_budget["helius_rpc"]`` from
-``titan_params.toml [synthesis.oracle.daily_sol_budget]``.
-
-Claim domains served (SPEC §25.3 + arch §11.1):
-
-- **solana_tx_confirmed** — "did this signature finalize?"
-  Payload: ``{"signature": "<base58 sig>"}``.
-  Verdict: ``"true"`` if ``getSignatureStatuses`` reports
-  ``confirmed`` / ``finalized``; ``"false"`` if explicitly failed
-  (``err`` non-null); ``"unknown"`` if RPC timeout / rate-limit /
-  network unreachable.
-
-- **solana_account_balance_gte** — "is account X holding ≥ N lamports?"
-  Payload: ``{"account": "<base58 pubkey>", "lamports": <int>}``.
-  Verdict: ``"true"`` if ``getBalance`` ≥ threshold; ``"false"`` if
-  strictly below; ``"unknown"`` on RPC failure.
-
-- **solana_program_invoked** — "does signature S invoke program P?"
-  Payload: ``{"signature": "<sig>", "program_id": "<pubkey>"}``.
-  Verdict: ``"true"`` if ``getTransaction`` surfaces the program in
-  ``message.accountKeys``; ``"false"`` if the signature exists but
-  the program does not appear; ``"unknown"`` on RPC failure.
-
-The plug uses synchronous JSON-RPC over HTTPS (via ``requests``) so
-``verify()`` matches the sync `TruthOraclePlug` protocol. It does NOT
-go through ``HybridNetworkClient`` (which is async-first); it does
-re-use the same URL set from ``[network]`` config so endpoint changes
-land in one place.
-
-``evidence_ref`` for accepted verdicts:
-- solana_tx_confirmed → the signature
-- solana_account_balance_gte → "<account>@<slot>" (slot from RPC response)
-- solana_program_invoked → "<signature>@<program_id>"
-
-``cost`` per call is nominal ``0.0001 SOL`` — a metering placeholder
-since Helius free/premium tiers are flat-rate, not per-call. The
-metabolic gate uses ``daily_sol_budget`` to cap call volume; cost
-units stay consistent with other metered oracles.
-"""
+"""`solana_rpc` TruthOraclePlug."""
 from __future__ import annotations
 
 import json
@@ -68,7 +22,7 @@ SUPPORTED_DOMAINS = frozenset(
 )
 
 # Nominal per-call SOL cost — metering placeholder. Helius tiers are flat
-# rate; this value just gives the INV-Syn-13 daily_sol_budget cap a unit
+# rate; this value just gives the daily_sol_budget cap a unit
 # to count against (~1000 calls/day at default budget 0.1 SOL).
 DEFAULT_PER_CALL_COST_SOL: float = 0.0001
 
@@ -79,21 +33,10 @@ DEFAULT_TIMEOUT_S: float = 5.0
 
 
 class SolanaRpcOracle:
-    """TruthOraclePlug wrapping Solana JSON-RPC.
-
-    Construction takes either an explicit ``rpc_url`` (preferred —
-    typically Helius for premium reliability) OR a list of fallback
-    URLs (e.g. mainnet-beta public RPCs). The plug tries them in
-    order on each verify() until one returns a non-network-error
-    response.
-
-    Both args may be set via the network config block (``[network]``
-    in ``config.toml``); the synthesis_worker passes the resolved
-    URL list at construction.
-    """
+    """TruthOraclePlug wrapping Solana JSON-RPC."""
 
     oracle_id: str = "helius_rpc"     # matches the daily_sol_budget key in titan_params
-    cost_class: str = "metered"       # INV-Syn-13: gated
+    cost_class: str = "metered"
 
     def __init__(
         self,
@@ -122,19 +65,12 @@ class SolanaRpcOracle:
     def can_handle(self, domain: str) -> bool:
         return domain in SUPPORTED_DOMAINS
 
-    # ── affective grounding helper (RFP_affective_grounding_loop §7.C) ───
+    # ── affective grounding helper ───
     def latest_funding_feepayer(self, wallet_pubkey: str) -> Optional[str]:
-        """Best-effort: the fee-payer pubkey of the most recent transaction
-        touching `wallet_pubkey`. Used by the Affective Grounding Loop to tag a
-        positive balance delta as Maker-originated (`maker_bond` signal) when the
+        """Best-effort: the fee-payer pubkey of the most recent transaction touching `wallet_pubkey`. Used by the
+        Affective Grounding Loop to tag a positive balance delta as Maker-originated (`maker_bond` signal) when the
         funding tx's fee-payer == the Maker pubkey.
-
-        ONE getSignaturesForAddress(limit=1) + ONE getTransaction(jsonParsed);
-        returns the fee-payer (the first signer account) pubkey string, or None on
-        any RPC/parse failure or when no RPC is configured. Never raises — the
-        caller treats None as "could not attribute" (no maker_bond this event).
-        It is invoked only on a real +balance delta (rare), so the un-gated extra
-        RPC pair is naturally bounded by funding frequency, not per-tick."""
+        """
         if not self._urls or not wallet_pubkey:
             return None
         try:
@@ -330,12 +266,7 @@ class SolanaRpcOracle:
     # ── plumbing ────────────────────────────────────────────────────────
 
     def _rpc_post(self, body: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """POST a JSON-RPC body to the first reachable URL.
-
-        Returns the parsed JSON dict on success; ``None`` on every URL
-        failing (so the caller emits an "unknown" verdict). Non-200
-        responses count as failures and roll over to the next URL.
-        """
+        """POST a JSON-RPC body to the first reachable URL."""
         last_err: Optional[str] = None
         for url in self._urls:
             try:

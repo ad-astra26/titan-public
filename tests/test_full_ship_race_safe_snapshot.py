@@ -1,13 +1,4 @@
-"""Tests for the full_ship encoder's race-safe snapshot.
-
-Closes the TOCTOU race that caused unified_v2 backups to fall back to the
-legacy cascade when a rolling-retention source (e.g.
-neuromodulator_snapshot_NNN.json — pruned every 500 evals at
-neuromodulator.py:552) vanished between encode and pack
-(pack_event_tarball:209 raise ValueError → backup.py:236 catches → legacy).
-
-D-SPEC-123 follow-up, 2026-05-23.
-"""
+"""Tests for the full_ship encoder's race-safe snapshot."""
 from __future__ import annotations
 
 import hashlib
@@ -21,13 +12,7 @@ from titan_hcl.logic import backup_event_tarball
 
 
 def test_encode_diff_returns_owned_snapshot_not_source(tmp_path):
-    """patch_path must NOT be the source path — it must be a snapshot.
-
-    2026-05-29: the snapshot must also live OUTSIDE the source directory
-    (in a .bksnap_scratch dir), so a leaked snapshot can never be
-    re-snapshotted by the next event's directory walk — the exponential
-    blowup that produced 340,445 orphan hardlinks / 358 GB phantom scope.
-    """
+    """patch_path must NOT be the source path — it must be a snapshot."""
     source = tmp_path / "rolling_source.json"
     source.write_text('{"x": 1}')
     dd = full_ship.encode_diff(str(source))
@@ -41,8 +26,9 @@ def test_encode_diff_returns_owned_snapshot_not_source(tmp_path):
 
 
 def test_snapshot_survives_source_deletion(tmp_path):
-    """The race condition: source is deleted between encode and pack.
-    Snapshot's inode must still be readable + bit-identical."""
+    """The race condition: source is deleted between encode and pack. Snapshot's inode must still be readable + bit-
+    identical.
+    """
     source = tmp_path / "rolling.json"
     original_bytes = b'{"eval": 65000, "DA": 0.5}'
     source.write_bytes(original_bytes)
@@ -64,10 +50,7 @@ def test_snapshot_survives_source_deletion(tmp_path):
 
 
 def test_snapshot_copy_for_json_hardlink_for_big_binary(tmp_path):
-    """Truncation-race contract (2026-05-31): fast-changing/small files
-    (.json/.jsonl + ≤64MB) are COPY-snapshotted — a SEPARATE inode, immune to
-    in-place truncation (a rotating log shrinking via open('w')/ftruncate can't
-    corrupt the snapshot). Big binary files stay zero-copy hardlinks."""
+    """Big binary files stay zero-copy hardlinks."""
     # .json (rotating/truncation-prone) → COPY (different inode), bytes preserved
     j = tmp_path / "rotating.json"
     j.write_text("hello")
@@ -88,15 +71,9 @@ def test_snapshot_copy_for_json_hardlink_for_big_binary(tmp_path):
 
 
 def test_snapshot_survives_atomic_replace(tmp_path, monkeypatch):
-    """The REAL race model: NeuromodulatorSystem._save_state writes a tmp
-    file then `os.replace(tmp, path)` — this swaps the inode at the source
-    path to a NEW inode. The hardlink snapshot still points at the OLD
-    inode, so its bytes are preserved.
-
-    Simulates the source being atomic-replaced with different content
-    immediately after snapshot, mirroring the production rotation pattern.
-    Size + hash + bytes must reflect the snapshot (original), not the
-    rotated source.
+    """The REAL race model: NeuromodulatorSystem._save_state writes a tmp file then `os.replace(tmp, path)` — this
+    swaps the inode at the source path to a NEW inode. The hardlink snapshot still points at the OLD inode, so its
+    bytes are preserved.
     """
     source = tmp_path / "src.json"
     original = b"original content"
@@ -130,10 +107,10 @@ def test_snapshot_survives_atomic_replace(tmp_path, monkeypatch):
 
 
 def test_pack_event_tarball_skips_missing_patch_path_no_raise(tmp_path):
-    """Defense-in-depth: if a future encoder regression returns a
-    patch_path that vanishes before pack, the tarball builder must SKIP
-    that file with a WARN — not raise (which would abort the unified_v2
-    event and fall back to legacy)."""
+    """Defense-in-depth: if a future encoder regression returns a patch_path that vanishes before pack, the tarball
+    builder must SKIP that file with a WARN — not raise (which would abort the unified_v2 event and fall back to
+    legacy).
+    """
     from titan_hcl.logic.backup_event_tarball import (
         FileDiffSpec, pack_event_tarball,
     )
@@ -172,12 +149,7 @@ def test_pack_event_tarball_skips_missing_patch_path_no_raise(tmp_path):
 
 
 def test_pack_event_tarball_skips_size_race_no_raise(tmp_path):
-    """Encode→pack SIZE RACE guard (RFP_backup_redesign_spine, 2026-06-10):
-    if an artifact shrank since its size was recorded at encode (a hardlinked
-    LIVE binary mutated in place, the owned=False fallback, a torn write), the
-    recorded patch_size_bytes exceeds the file on disk. tar.addfile would read
-    patch_size_bytes and hit OSError 'unexpected end of data', aborting the whole
-    event. The guard must SKIP+NAME that file instead of raising."""
+    """The guard must SKIP+NAME that file instead of raising."""
     from titan_hcl.logic.backup_event_tarball import (
         FileDiffSpec, pack_event_tarball,
     )
@@ -219,9 +191,9 @@ def test_pack_event_tarball_skips_size_race_no_raise(tmp_path):
 
 
 def test_sweep_orphan_snapshots_removes_aged_orphans(tmp_path):
-    """sweep_orphan_snapshots removes aged .bksnap orphans from the scratch
-    dir while leaving canonical sources (and fresh in-flight snapshots)
-    untouched. Hardlink removal must not affect the source inode."""
+    """sweep_orphan_snapshots removes aged .bksnap orphans from the scratch dir while leaving canonical sources (and
+    fresh in-flight snapshots) untouched. Hardlink removal must not affect the source inode.
+    """
     import time as _t
 
     data_root = tmp_path / "data"
@@ -250,10 +222,7 @@ def test_sweep_orphan_snapshots_removes_aged_orphans(tmp_path):
 
 
 def test_sweep_reaps_in_tree_legacy_bksnap_orphans(tmp_path):
-    """The fix (AUDIT_bksnap_legacy_orphans_20260610): stray IN-TREE `.bksnap.`
-    files — the pre-2026-05-29 in-source-dir legacy incl. recursive chains — are
-    reaped (regardless of age), while the canonical source + the active
-    `.bksnap_scratch` + `.orch_drip_*` dirs are left untouched."""
+    """"""
     data_root = tmp_path / "data"
     src_dir = data_root / "reasoning"
     src_dir.mkdir(parents=True)
@@ -282,9 +251,9 @@ def test_sweep_reaps_in_tree_legacy_bksnap_orphans(tmp_path):
 
 
 def test_sweep_reaps_aged_sqlite_snap_in_scratch(tmp_path):
-    """The scratch pass also reaps aged `<db>.snap.<rand>` SQLite online-backup
-    images (the leaked-baseline-snapshot space leak) — a marker distinct from
-    `.bksnap.`."""
+    """The scratch pass also reaps aged `<db>.snap.<rand>` SQLite online-backup images (the leaked-baseline-snapshot
+    space leak) — a marker distinct from `.bksnap.`.
+    """
     import time as _t
 
     data_root = tmp_path / "data"

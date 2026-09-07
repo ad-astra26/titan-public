@@ -1,14 +1,4 @@
-"""Offline unit tests for the wallet-only genesis discovery (RFP G1 / INV-MBR-10).
-
-No network, no Solana, no Arweave — `httpx.AsyncClient` is faked. Covers:
-  - the Shard-3 wallet-history walk (pagination + memo extraction),
-  - a known-TX Shard-3 fetch,
-  - GenesisNFT DAS enumeration + non-DAS graceful degrade,
-  - NFT `ar://` identity-metadata parsing,
-  - the discover_genesis orchestrator end-to-end (with a REAL SSS Shard-3 that
-    decrypts + combines back to the original keypair — the sovereign crux),
-  - resurrection._parse_shard1 (raw shard, canonical) vs legacy envelope.
-"""
+"""Offline unit tests for the wallet-only genesis discovery."""
 from __future__ import annotations
 
 import asyncio
@@ -93,11 +83,9 @@ def test_find_shard3_anchor_paginates_to_genesis():
 
 
 def test_extract_shard3_handles_both_onchain_formats():
-    """BOTH real mainnet memo formats normalize to hex (regression: T1's LIVE
-    genesis memo is the pipe/base64 form, NOT the colon/hex form)."""
+    """"""
     import base64
     blob = bytes(range(93))  # 12 nonce + 65 shard + 16 tag
-    # T1 live: TITAN|SHARD3|v=2.0|data=<base64>
     pipe = f'[148] TITAN|SHARD3|v=2.0|data={base64.b64encode(blob).decode()}'
     assert gd._extract_shard3_hex(pipe) == blob.hex()
     # current ceremony: TITAN_GENESIS_SHARD3:<hex>
@@ -109,8 +97,7 @@ def test_extract_shard3_handles_both_onchain_formats():
 
 
 def test_find_shard3_anchor_pipe_format_real_shard():
-    """The wallet walk finds + decodes a T1-style pipe/base64 Shard-3 memo,
-    round-tripping a real SSS shard back to the keypair."""
+    """"""
     from solders.keypair import Keypair
     import base64
     kp = Keypair()
@@ -207,8 +194,9 @@ def test_read_nft_identity_parses_attributes():
 
 
 def test_discover_genesis_recovers_real_shard3_and_identity():
-    """The sovereign crux: from the wallet alone, discover_genesis returns a
-    Shard-3 that decrypts + combines back to the ORIGINAL keypair."""
+    """The sovereign crux: from the wallet alone, discover_genesis returns a Shard-3 that decrypts + combines back to
+    the ORIGINAL keypair.
+    """
     from solders.keypair import Keypair
 
     kp = Keypair()
@@ -248,7 +236,7 @@ def test_discover_genesis_recovers_real_shard3_and_identity():
     assert disc["nft_address"] == "GenesisMint"
 
 
-# ── G1.1a: NFT-embedded recovery pointer (INV-MBR-5a) ────────────────────
+# ──.1a: NFT-embedded recovery pointer ────────────────────
 
 
 def test_genesis_recovery_block_schema():
@@ -293,9 +281,9 @@ def test_read_nft_identity_extracts_recovery_block():
 
 
 def test_discover_genesis_prefers_nft_embedded_shard3_tx():
-    """A Titan minted WITH the recovery block resolves Shard-3 via the NFT
-    pointer (getTransaction on the embedded shard3_tx) — the wallet-history
-    walk is NOT needed. Real SSS round-trip back to the keypair."""
+    """A Titan minted WITH the recovery block resolves Shard-3 via the NFT pointer (getTransaction on the embedded
+    shard3_tx) — the wallet-history walk is NOT needed. Real SSS round-trip back to the keypair.
+    """
     from solders.keypair import Keypair
 
     kp = Keypair()

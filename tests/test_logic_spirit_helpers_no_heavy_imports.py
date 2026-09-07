@@ -1,15 +1,8 @@
-"""Phase 10C gate (rFP §3G.3) — ``logic/spirit_helpers.py`` must be a pure,
-light import surface: importing it pulls NEITHER ``torch`` NOR any ``cgn``
-package. The spirit reflex + trajectory + felt/bridge/bus helpers were
-extracted out of the retiring ``modules/spirit_loop.py`` precisely so that
-``agno_hooks`` (via ``logic/reflex_intuition``) and ``inner_spirit_sidecar``
-can consume them without paying the boot-time heavy-import cost that the
-Phase 11 orchestrator/supervisor split is designed to eliminate.
-
-Run in a FRESH subprocess so the assertion reflects only what
-``import titan_hcl.logic.spirit_helpers`` itself drags in — the in-process
-pytest interpreter has almost certainly already loaded torch via other
-fixtures, which would mask a regression.
+"""Phase 10C gate — logic/spirit_helpers.py must be a pure, light import surface: importing it pulls NEITHER
+torch NOR any cgn package. The spirit reflex + trajectory + felt/bridge/bus helpers were extracted out of the
+retiring modules/spirit_loop.py precisely so that agno_hooks (via logic/reflex_intuition) and
+inner_spirit_sidecar can consume them without paying the boot-time heavy-import cost that the
+orchestrator/supervisor split is designed to eliminate.
 """
 import subprocess
 import sys

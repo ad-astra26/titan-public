@@ -1,24 +1,4 @@
-"""pattern_logic_worker — the cross-substrate pattern/model faculty (Phase 1).
-
-RFP_pattern_logic.md §7.1 (LOCKED 2026-06-24). A second-order L2 worker that
-observes verified-transitions from BOTH substrates — the OUTER synthesis verdict
-stream (`VERIFIED_TRANSITION` broadcast) and the INNER CGN `reasoning_strategy`
-HAOV (read-only snapshot) — clusters the recurring ones into PATTERNs, promotes
-the oracle-grounded ones into MODELs, and OFFERs them back (OUTER: a reasoning-
-composite → OML `composite_match` φ(s); INNER: the `vec[17]` model-sig cache the
-CGN grounding path reads — exported here, consumed by cgn._build_state_vector).
-
-G21 sole-writer of `data/pattern_logic.duckdb`. The heavy RECOGNISE→CONSTRUCT→OFFER
-pass runs at a BOUNDED, EMERGENT cadence (CGN_IMPASSE / dream tick / a floor
-interval — never per-tick, INV-PL-3) on a daemon thread, OFF the recv loop, so the
-heartbeat is never starved (the GIL-starvation scar). The recv loop only drains the
-queue, records outer transitions, and arms the pass.
-
-CONSTRUCT note (Phase 1): every observed transition is ALREADY an oracle/CGN-grounded
-verdict, so promotion accrues on accumulated oracle-terminated evidence (INV-PL-2
-satisfied) — no fresh cross-process oracle call. Active cheapest-oracle RE-test of a
-borderline case is a Phase-2 enhancement (needs the cross-process oracle RPC).
-"""
+"""pattern_logic_worker — the cross-substrate pattern/model faculty."""
 
 from __future__ import annotations
 
@@ -43,11 +23,11 @@ from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
-# §10.B — Python L2/L3 modules MUST publish MODULE_HEARTBEAT every 10s
+# Python L2/L3 modules MUST publish MODULE_HEARTBEAT every 10s
 # (MODULE_HEARTBEAT_INTERVAL_S=10, MODULE_HEARTBEAT_TIMEOUT_S=90).
 _HEARTBEAT_INTERVAL_S = 10.0
 _POLL_INTERVAL_S = 0.2
-# Phase 11 §11.I.5 boot-grace heartbeat state (set per-boot in the entry fn).
+# boot-grace heartbeat state (set per-boot in the entry fn).
 _WORKER_READY: bool = False
 _BOOT_DEADLINE = None
 
@@ -57,7 +37,7 @@ _DEFAULTS = {
     "min_interval_s": 300.0,        # bounded-cadence floor (never per-tick)
     "cos_thresh": 0.85,             # signature-cluster gate (ConsolidationPass parity)
     "min_cluster_size": 3,          # transitions to form a PATTERN
-    "min_sources": 2,               # distinct sources/domains to PROPOSE (Q2 / INV-PL-4)
+    "min_sources": 2,               # distinct sources/domains to PROPOSE (Q2)
     "max_cluster_window": 500,      # cap the pass size (GIL-safe)
     "c0": 1.0,                      # confidence saturation constant
     "promote_floor": 0.85,          # PROMOTE c-gate (Q2)
@@ -92,8 +72,9 @@ _INNER_OP_KEYWORDS = (
 
 
 def _inner_op(rule: str, predicted_effect: str) -> str:
-    """Heuristic op for an inner HAOV hypothesis. Falls back to RECALL (the inner
-    reasoning faculty's default 'derive from what I have'). Live data refines this."""
+    """Heuristic op for an inner HAOV hypothesis. Falls back to RECALL (the inner reasoning faculty's default 'derive
+    from what I have'). Live data refines this.
+    """
     hay = f"{rule} {predicted_effect}".lower()
     for kw, op in _INNER_OP_KEYWORDS:
         if kw in hay:
@@ -120,9 +101,9 @@ def record_outer_transition(store: PatternParticleStore, embedder: Any,
 # ── OBSERVE: ingest the inner reasoning_strategy HAOV snapshot (read-only) ────
 def ingest_inner_snapshot(store: PatternParticleStore, embedder: Any,
                           snapshot_path: str, seen: Dict[str, tuple]) -> int:
-    """Read the HAOV snapshot; record the NET-NEW confirmations (TRUE) and
-    falsifications (FALSE) per hypothesis as inner verified-transitions. `seen`
-    tracks last (conf, fals) per rule to ingest only deltas. Returns #recorded."""
+    """Read the HAOV snapshot; record the NET-NEW confirmations (TRUE) and falsifications (FALSE) per hypothesis as
+    inner verified-transitions. `seen` tracks last (conf, fals) per rule to ingest only deltas. Returns #recorded.
+    """
     if not os.path.exists(snapshot_path):
         return 0
     try:
@@ -168,8 +149,9 @@ def ingest_inner_snapshot(store: PatternParticleStore, embedder: Any,
 # ── RECOGNISE + CONSTRUCT (the bounded-cadence emergence pass) ───────────────
 def _match_existing(store: PatternParticleStore, tx: Dict[str, Any],
                     cos_thresh: float) -> Optional[Dict[str, Any]]:
-    """Find an ACTIVE particle of the SAME op whose signature is within cos_thresh
-    of this transition (the accumulation path). Returns the particle dict or None."""
+    """Find an ACTIVE particle of the SAME op whose signature is within cos_thresh of this transition (the
+    accumulation path). Returns the particle dict or None.
+    """
     best, best_sim = None, cos_thresh
     txsig = tuple(float(x) for x in tx["signature"])
     if not txsig:
@@ -188,10 +170,10 @@ def _match_existing(store: PatternParticleStore, tx: Dict[str, Any],
 
 def recognise_and_construct(store: PatternParticleStore, cfg: Dict[str, Any],
                             offer_sink: Callable[[Dict[str, Any]], None]) -> Dict[str, int]:
-    """One bounded-cadence pass: accumulate unclustered transitions into matching
-    particles (reinforce/cite), cluster the rest into new PATTERNs (INV-PL-4
-    cross-substrate/cross-domain), promote eligible PATTERNs → MODELs (mutate-not-
-    update), and hand each newly-promoted MODEL to `offer_sink`."""
+    """One bounded-cadence pass: accumulate unclustered transitions into matching particles (reinforce/cite), cluster
+    the rest into new PATTERNs ( cross-substrate/cross-domain), promote eligible PATTERNs → MODELs (mutate-not-
+    update), and hand each newly-promoted MODEL to `offer_sink`.
+    """
     cos_thresh = float(cfg["cos_thresh"])
     txs = store.recent_transitions(only_unclustered=True,
                                    limit=int(cfg["max_cluster_window"]))
@@ -229,7 +211,7 @@ def recognise_and_construct(store: PatternParticleStore, cfg: Dict[str, Any],
         if not placed:
             clusters.append([tx])
 
-    # 3. PROPOSE patterns from viable clusters (INV-PL-4: cross-substrate OR
+    # 3. PROPOSE patterns from viable clusters (cross-substrate OR
     #    cross-domain; Q2: >= min_sources distinct sources).
     for cl in clusters:
         if len(cl) < int(cfg["min_cluster_size"]):
@@ -295,11 +277,11 @@ def build_offer_event(model: Dict[str, Any], name: str) -> Dict[str, Any]:
 
 def build_corroboration_events(store: PatternParticleStore, model: Dict[str, Any],
                                name: str) -> List[Dict[str, Any]]:
-    """OFFER-inner (rule-keyed corroboration, RFP §7.1/§VC-2): one CGN_MODEL_
-    CORROBORATION per CGN consumer whose HAOV rules fed this MODEL. The shared key is
-    the symbolic HAOV `rule` name (no embedding-space match). strength = model.c (the
-    promoted confidence; the cluster already passed the cos_thresh join gate). Empty
-    list if the model had no inner provenance (a purely-outer cluster)."""
+    """OFFER-inner (rule-keyed corroboration): one CGN_MODEL_ CORROBORATION per CGN consumer whose HAOV rules fed
+    this MODEL. The shared key is the symbolic HAOV `rule` name (no embedding-space match). strength = model.c
+    (the promoted confidence; the cluster already passed the cos_thresh join gate). Empty list if the model had no
+    inner provenance (a purely-outer cluster).
+    """
     parent = model.get("parent_id")
     if not parent:
         return []
@@ -332,9 +314,10 @@ def _resolve_cfg(config: dict) -> Dict[str, Any]:
 @with_error_envelope(module_name="pattern_logic", subsystem="entry",
                      severity=_phase11_sev.FATAL)
 def pattern_logic_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
-    """L2 worker entry. recv loop = drain + record outer + arm the pass; a daemon
-    thread runs the bounded-cadence RECOGNISE→CONSTRUCT→OFFER pass."""
-    # Phase 11 §11.I.5 — boot-grace heartbeat state (reset before the loop).
+    """L2 worker entry. recv loop = drain + record outer + arm the pass; a daemon thread runs the bounded-cadence
+    RECOGNISE→CONSTRUCT→OFFER pass.
+    """
+    # boot-grace heartbeat state (reset before the loop).
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -345,17 +328,11 @@ def pattern_logic_worker_main(recv_queue, send_queue, name: str, config: dict) -
     # State dir / paths.
     data_dir = ((config or {}).get("memory_and_storage") or {}).get("data_dir") or "data"
     db_path = os.path.join(data_dir, "pattern_logic.duckdb")
-    # INNER feed — CGN writes the reasoning_strategy HAOV snapshot into ITS OWN
-    # state_dir (cgn_worker.py:282 → config.get("state_dir", "data/cgn")), NOT the
-    # data root. Reading data_dir/<name> looked one level too high and silently
-    # found nothing → zero inner transitions fleet-wide (fixed 2026-06-25). Mirror
-    # CGN's resolution: honour an explicit cgn.state_dir if this worker can see it,
-    # else fall back to the canonical <data_dir>/cgn subdir.
     _cgn_state_dir = (((config or {}).get("cgn") or {}).get("state_dir")
                       or os.path.join(data_dir, "cgn"))
     haov_snapshot_path = os.path.join(_cgn_state_dir, _HAOV_SNAPSHOT_NAME)
 
-    # Lifecycle SHM slot (Phase 11).
+    # Lifecycle SHM slot.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import ModuleStateWriter, BootPriority
@@ -370,14 +347,6 @@ def pattern_logic_worker_main(recv_queue, send_queue, name: str, config: dict) -
         db_path, c0=float(cfg["c0"]), promote_floor=float(cfg["promote_floor"]),
         min_transitions=int(cfg["min_transitions"]), f_floor=float(cfg["f_floor"]))
 
-    # Embedder — ONE shared 384-d space for both substrates, LAZY-LOADED on first
-    # actual use (a verdict to record, or the first contemplate pass). Loading the
-    # bge embedder (~130 MB) eagerly at boot put TWO embedders on the shared T2+T3
-    # box at once → a cold-boot memory/CPU spike that flapped both workers
-    # (2026-06-24). Lazy load eliminates the boot spike; on a low-traffic Titan the
-    # embedder may never load. Cached after first load (kept — llama.cpp models
-    # don't cheaply unload; the steady-state ~130 MB is acceptable, the boot spike
-    # was not).
     _embedder_box = {"e": None, "tried": False}
 
     def _embedder():
@@ -450,10 +419,6 @@ def pattern_logic_worker_main(recv_queue, send_queue, name: str, config: dict) -
         except Exception:  # noqa: BLE001
             pass
 
-    # §7.D — register a bus-INDEPENDENT shutdown save (the load-bearing graceful-exit
-    # save path; the floor SIGTERM handler runs it on EVERY exit). All transitions /
-    # particles already write-through to duckdb (autocommit-durable), so this only
-    # closes the connection cleanly — but registering it is the contract.
     try:
         from titan_hcl.core.worker_shutdown import register_shutdown_save
         register_shutdown_save(name, lambda: store.close())
@@ -495,21 +460,10 @@ def pattern_logic_worker_main(recv_queue, send_queue, name: str, config: dict) -
         if msg_type is None:
             continue
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch (REQUIRED
-        # for every spawn-mode worker; BUS_HANDOFF/ADOPT_ACK/HANDOFF_CANCELED). Its
-        # absence is what made this worker fail the supervision handshake → the
-        # in-process watcher SIGTERM'd it ~28s after boot → shm_pid_dead restart loop.
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
 
-        # ── SAVE_NOW → SAVE_DONE (§11.H.9 / D-SPEC-146) — REQUIRED. The guardian's
-        # stop() publishes SAVE_NOW and waits the full save_timeout=30s for a matching
-        # SAVE_DONE (core.py:897-982). A worker that never replies stalls EVERY stop
-        # for 30s — and under restart-module that window perpetuates a shm_pid_dead
-        # restart loop (the bug this worker hit live, 2026-06-24). State is already
-        # duckdb-durable (write-through autocommit), so there's nothing to flush — ack
-        # immediately, echoing the request_id so the orchestrator proceeds at once.
         if msg_type == bus.SAVE_NOW:
             _save_rid = (msg.get("payload") or {}).get("request_id")
             _t0 = time.time()
@@ -555,7 +509,7 @@ def pattern_logic_worker_main(recv_queue, send_queue, name: str, config: dict) -
             continue
 
         if msg_type == "CGN_IMPASSE":
-            # Bounded-cadence emergent trigger (INV-PL-3) — cgn_worker broadcasts
+            # Bounded-cadence emergent trigger — cgn_worker broadcasts
             # "CGN_IMPASSE" (dst="all", a raw type string, not a bus const) when a
             # consumer is stuck; a good moment to consolidate what we've seen.
             trigger.set()

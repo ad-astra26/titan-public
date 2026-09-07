@@ -1,24 +1,4 @@
-"""Grounded execution-mode router — EEL Pillar 0 (RFP_emergent_experience_learning §7.0).
-
-Replaces the gatekeeper's single 2-month-old IQL scalar (`advantage = q − v`,
-`gatekeeper.py:188`) with a decision made from Titan's ACTUAL cognitive state,
-read over the spine. This module is the PURE decision core (0a): no I/O, no
-plugin/torch deps, fully unit-testable. The agno-side PreHook (0b) assembles the
-`GroundedReadout` from already-computed spine reads and calls `grounded_route`.
-
-Mechanic (locked §1 Pillar 0 + §7.0): a two-stage grounded cascade —
-  (1) `task_type` selects the LANE (computational → oracle, procedural → skill,
-      informational → memory, else → conversational);
-  (2) the grounded STRENGTHS within that lane pick the mode;
-  (3) IQL refines as a re-ranker / veto OVER the grounded candidate.
-
-Stage 3 is PASSIVE in 0a/0b: `iql_advantage` is carried on the decision for
-telemetry + recording but never changes the mode. The veto is activated in 0c
-(retrain scholar on mode-outcomes), gated by `iql_veto_margin`.
-
-Grounding stays primary (INV-EEL-7); IQL never gates blind. All inputs are O(1)
-spine reads assembled by the caller — no bulk op on the chat path (INV-EEL-1).
-"""
+"""Grounded execution-mode router — EEL Pillar 0."""
 
 from __future__ import annotations
 
@@ -26,10 +6,6 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
-# ── Execution modes ──────────────────────────────────────────────────────────
-# The first four MUST match the strings the existing agno_hooks dispatch already
-# keys on (`agno_hooks.py` Sovereign/Collaborative/STATE_NEED_RESEARCH/Shadow);
-# the last two are the modes Pillar 0 adds to the dispatch.
 MODE_SOVEREIGN = "Sovereign"               # answer from substrate; light LLM narration
 MODE_COLLABORATIVE = "Collaborative"       # recall + LLM fills the gaps
 MODE_RESEARCH = "STATE_NEED_RESEARCH"      # Pillar A — "I don't know, looking it up"
@@ -46,36 +22,13 @@ LANE_CONVERSATIONAL = "conversational"
 
 @dataclass(frozen=True)
 class GroundedReadout:
-    """Titan's cognitive state for one reasoning turn — assembled by the PreHook
-    (0b) from reads that already exist on the spine. All cheap / O(1).
-
-    recall_score        top `composite_score` of the memories already recalled in
-                        the PreHook (`agno_hooks.py:663–766`) — reused, not
-                        re-computed (INV-EEL-1). 0.0 when nothing recalled.
-    engram_ground       EngramStore reduced-groundedness scalar for the matched
-                        Engram (`synthesis/engram_store.py`). 0.0 when none.
-    skill_utility       utility of the top `match_procedural_skill` (already
-                        delegate-gated by the synthesis reader) or None when no
-                        match. Stays None until B1 populates skills (locked
-                        sequencing) — the skill-lane degrades gracefully.
-    requires_tool       `detect_tool_intent().requires_tool` — a deterministic
-                        compute/verify intent (the computational lane).
-    is_informational    `gatekeeper._is_informational_query(prompt)` — needs
-                        real-world / current information (the memory lane).
-    can_afford_research the metabolic gate: is there SOL budget for research /
-                        metered oracles? (metabolic-governance gated — NOT
-                        INV-EEL-7.) Computed by the caller from the live
-                        metabolic state; defaults True for pure-logic tests.
+    """Titan's cognitive state for one reasoning turn — assembled by the PreHook (0b) from reads that already exist
+    on the spine. All cheap / O(1).
     """
 
     recall_score: float = 0.0
     engram_ground: float = 0.0
     skill_utility: Optional[float] = None
-    # Break A (RFP_synthesis_reuse_and_routing_revival) — {0,1} a delegate-gated
-    # procedural skill matched the prompt (match_score ≥ match_floor, INV-Syn-20).
-    # Feeds the OML `skill_matched` feature (idx 4) the structural ladder reads;
-    # was never populated → skill_delegate unreachable. Set together with
-    # skill_utility by the PreHook procedural lookup.
     skill_matched: bool = False
     requires_tool: bool = False
     is_informational: bool = False
@@ -84,9 +37,9 @@ class GroundedReadout:
 
 @dataclass(frozen=True)
 class RouterThresholds:
-    """Bootstrap thresholds (titan_params.toml [gatekeeper.grounded_router]).
-    Conservative by design — IQL / `time_cost` supersede over time (INV-EEL-4).
-    Defaults mirror the toml so pure-logic tests need no file."""
+    """Bootstrap thresholds (titan_params.toml [gatekeeper.grounded_router]). Conservative by design — IQL /
+    `time_cost` supersede over time. Defaults mirror the toml so pure-logic tests need no file.
+    """
 
     recall_known_floor: float = 0.65    # strong memory → Sovereign
     recall_present_floor: float = 0.30  # partial memory → Collaborative
@@ -97,11 +50,7 @@ class RouterThresholds:
 
 @dataclass(frozen=True)
 class RouterDecision:
-    """The routed execution mode + a telemetry trace.
-
-    `iql_advantage` is the refinement signal from the preserved recorder RPC
-    (`proxies/rl_proxy.py:185`). In 0a/0b it is recorded but does NOT change
-    `mode` (passive); 0c consumes it via `iql_veto_margin`."""
+    """The routed execution mode + a telemetry trace."""
 
     mode: str
     lane: str
@@ -115,14 +64,7 @@ def grounded_route(
     *,
     iql_advantage: Optional[float] = None,
 ) -> RouterDecision:
-    """Decide the execution mode from the grounded cognitive readout.
-
-    Pure function — same inputs always yield the same decision. The lane
-    precedence encodes the locked §1 combination: a deterministic-verifiable
-    task takes the oracle lane first; a verified skill (procedural) wins over
-    the memory lane (the §1 ambiguous-case resolution); informational falls to
-    memory-then-research; everything else is answered directly (no oracle →
-    never skill-scored, §1.0 oracle roster)."""
+    """Decide the execution mode from the grounded cognitive readout."""
     r = readout
     t = thresholds
 
@@ -164,8 +106,6 @@ def grounded_route(
         return _decide(MODE_SHADOW, LANE_INFORMATIONAL,
                        "no memory + research unaffordable (metabolic) → honest IDK")
 
-    # Lane 4 — conversational / creative: no objective oracle (§1.0 roster) → answer
-    # directly. A strong substrate, when present, is still surfaced in the reason.
     if has_strong_substrate:
         return _decide(MODE_SOVEREIGN, LANE_CONVERSATIONAL,
                        "conversational with strong substrate → sovereign narrate")
@@ -174,14 +114,10 @@ def grounded_route(
 
 
 def load_router_thresholds() -> RouterThresholds:
-    """Best-effort load of `[gatekeeper.grounded_router]` from titan_params.toml.
-
-    Mirrors `engram_store._load_groundedness_params_from_toml`: returns the
-    in-code defaults on any error (file/section missing, parse error) so unit
-    tests + cold scenarios keep working. The PreHook calls this once and caches."""
+    """Best-effort load of `[gatekeeper.grounded_router]` from titan_params.toml."""
     try:
-        # RFP_config_as_shm_state §7.C/C.3b: read [gatekeeper.grounded_router]
-        # from the SHM slot (config-as-state, INV-CFG-7); defaults on any error.
+        # C.3b: read [gatekeeper.grounded_router]
+        # from the SHM slot (config-as-state); defaults on any error.
         from titan_hcl.params import get_params
         sub = get_params("gatekeeper").get("grounded_router", {})
         d = RouterThresholds()
@@ -200,10 +136,6 @@ def load_router_thresholds() -> RouterThresholds:
 # These let the agno PreHook (0b) build a GroundedReadout from signals already on
 # the spine without importing the torch-bearing gatekeeper module.
 
-# Single source for the informational classifier — extracted from
-# gatekeeper._is_informational_query (which lives in a torch-importing module) so
-# the agno-side router AND the recorder-side q−v path share ONE keyword set
-# (EEL §7.0 "expose _is_informational_query"; no duplication, no shim).
 _INFORMATIONAL_KEYWORDS = frozenset({
     # Time-sensitive data
     "latest", "current", "today", "right now", "recent", "news", "price",
@@ -221,10 +153,10 @@ _INFORMATIONAL_KEYWORDS = frozenset({
 
 
 def is_informational_query(prompt: str) -> bool:
-    """True when the prompt needs real-world / real-time data that static memory
-    cannot answer reliably (→ the informational lane). Case-insensitive keyword
-    match; the single source for both the grounded router (agno-side) and
-    `gatekeeper._is_informational_query` (recorder-side q−v path)."""
+    """True when the prompt needs real-world / real-time data that static memory cannot answer reliably (→ the
+    informational lane). Case-insensitive keyword match; the single source for both the grounded router (agno-
+    side) and `gatekeeper._is_informational_query` (recorder-side q−v path).
+    """
     if not prompt:
         return False
     lower = prompt.lower()
@@ -232,19 +164,11 @@ def is_informational_query(prompt: str) -> bool:
 
 
 def recall_score_from_memories(memories) -> float:
-    """Recall strength for the readout = the top weight of the memories ALREADY
-    recalled in the PreHook (reused, not re-computed — INV-EEL-1). 0.0 when
-    nothing was recalled, which is what opens the research branch. Covers both
-    recall paths: VCB records expose `effective_weight` (= chain confidence);
-    `memory.query` nodes expose `effective_weight` / `mempool_weight`.
-
-    NOTE (2026-06-14): `effective_weight`/`mempool_weight` is an UNBOUNDED chain-
-    confidence weight that GROWS with reinforcement (observed live: 1.18 → 1.39,
-    still climbing). The consumer feature `recall_top_cosine` is contracted as
-    [0,1]; an unbounded value silently saturates it at the clip ceiling → the OML
-    policy reads "knows everything" → collapses to `direct`. So clamp to [0,1]
-    here at the source. (The p2/decision-authority path uses a true EngineRecall
-    cosine and is unaffected; this guards the legacy fallback.)"""
+    """Recall strength for the readout = the top weight of the memories ALREADY recalled in the PreHook (reused, not
+    re-computed). 0.0 when nothing was recalled, which is what opens the research branch. Covers both recall
+    paths: VCB records expose `effective_weight` (= chain confidence); `memory.query` nodes expose
+    `effective_weight` / `mempool_weight`.
+    """
     top = 0.0
     for m in (memories or []):
         if isinstance(m, dict):

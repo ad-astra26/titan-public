@@ -1,53 +1,6 @@
-//! up_leg_masks — Q/L/D classification const masks for the §G5.1 UP-leg gift.
-//!
-//! PLAN_trinity_homeostasis_p0 §6.5.4 (LOCKED 2026-05-24). For every position
-//! in the 45D inner_spirit / outer_spirit tensors, classifies whether that
-//! dim is enriched primarily by the quantitative-essence body gift (Q),
-//! the qualitative-essence mind gift (L), or by both (D = dual).
-//!
-//! Mask values land on the per-position additive term as:
-//!
-//! ```text
-//! spirit_45d[i] += UP_LEG_BONUS_AMPLITUDE
-//!                * gift.gift_amplitude
-//!                * mask[i]
-//! ```
-//!
-//! Per the §6.5.4 power-of-three law (`body=5/(5+15)=0.25`, `mind=15/20=0.75`)
-//! a D dim's body-fraction is 0.25 and mind-fraction is 0.75 — so if both
-//! BodyBalanceGift and MindBalanceGift fire on the same Schumann tick (a
-//! sub-1% coincidence) the D dim receives `0.25*body + 0.75*mind = 1.0×` the
-//! combined gift; a Q dim receives a 1.0× body gift only; an L dim receives
-//! a 1.0× mind gift only.
-//!
-//! Per `feedback_spec_bound_work_zero_simplification_clause_by_clause`: these
-//! arrays implement the PLAN's locked classification clause-by-clause without
-//! simplification. Each mask sums to:
-//!   * inner BODY: `15·1.0 + 16·0.0 + 14·0.25 = 18.5`
-//!   * inner MIND: `15·0.0 + 16·1.0 + 14·0.75 = 26.5`
-//!   * outer BODY: `10·1.0 + 22·0.0 + 13·0.25 = 13.25`
-//!   * outer MIND: `10·0.0 + 22·1.0 + 13·0.75 = 31.75`
-//!
-//! These sums are NOT normalised — the §6.5.5 spirit applicator multiplies
-//! by the per-event `gift.gift_amplitude` which absorbs scale, and the §G5.2
-//! integrator clamps to [0, 1] (the natural energy sink for over-amplitude
-//! gifts).
-//!
-//! D dims (PLAN §6.5.4 LOCKED 2026-05-24):
-//!   inner: 1, 17, 20, 22, 24, 28, 31, 32, 35, 36, 38, 39, 41, 43  (14 dims)
-//!   outer: 0, 1, 3, 5, 9, 13, 20, 25, 32, 36, 38, 39, 43  (13 dims)
-//!
-//! Q dims (body-enriched):
-//!   inner: 6, 7, 9, 11, 14, 21, 23, 25, 26, 27, 29, 37, 40, 42, 44  (15 dims)
-//!   outer: 4, 7, 14, 15, 21, 29, 30, 34, 37, 41  (10 dims)
-//!
-//! L dims (mind-enriched):
-//!   inner: 0, 2, 3, 4, 5, 8, 10, 12, 13, 15, 16, 18, 19, 30, 33, 34  (16 dims)
-//!   outer: 2, 6, 8, 10, 11, 12, 16, 17, 18, 19, 22, 23, 24, 26, 27, 28, 31, 33, 35, 40, 42, 44  (22 dims)
-//!
-//! Class checksums (must hold at compile-time): 15+16+14=45 inner; 10+22+13=45 outer.
+//! up_leg_masks — Q/L/D classification const masks for the UP-leg gift.
 
-/// Per-position body-fraction for inner_spirit_45d. Q=1.0, D=0.25, L=0.0.
+/// Per-position body-fraction for inner_spirit_45d.
 pub const BODY_FLAG_INNER: [f32; 45] = {
     let mut m = [0.0_f32; 45];
     // Q dims — full body weight (1.0).
@@ -84,7 +37,7 @@ pub const BODY_FLAG_INNER: [f32; 45] = {
     m
 };
 
-/// Per-position mind-fraction for inner_spirit_45d. L=1.0, D=0.75, Q=0.0.
+/// Per-position mind-fraction for inner_spirit_45d.
 pub const MIND_FLAG_INNER: [f32; 45] = {
     let mut m = [0.0_f32; 45];
     // L dims — full mind weight (1.0).
@@ -122,7 +75,7 @@ pub const MIND_FLAG_INNER: [f32; 45] = {
     m
 };
 
-/// Per-position body-fraction for outer_spirit_45d. Q=1.0, D=0.25, L=0.0.
+/// Per-position body-fraction for outer_spirit_45d.
 pub const BODY_FLAG_OUTER: [f32; 45] = {
     let mut m = [0.0_f32; 45];
     // Q dims — full body weight (1.0).
@@ -153,7 +106,7 @@ pub const BODY_FLAG_OUTER: [f32; 45] = {
     m
 };
 
-/// Per-position mind-fraction for outer_spirit_45d. L=1.0, D=0.75, Q=0.0.
+/// Per-position mind-fraction for outer_spirit_45d.
 pub const MIND_FLAG_OUTER: [f32; 45] = {
     let mut m = [0.0_f32; 45];
     // L dims — full mind weight (1.0).
@@ -230,7 +183,7 @@ mod tests {
 
     #[test]
     fn d_dim_body_plus_mind_equals_one() {
-        // §6.5.4 power-of-three law: when BOTH gifts arrive on the same tick,
+        // power-of-three law: when BOTH gifts arrive on the same tick
         // the D dim's combined fraction must be 0.25 + 0.75 = 1.0.
         for masks in [
             (&BODY_FLAG_INNER, &MIND_FLAG_INNER),

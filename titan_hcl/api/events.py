@@ -1,9 +1,4 @@
-"""
-api/events.py
-Lightweight asyncio-based event bus for real-time WebSocket broadcasting.
-
-Events flow: Subsystem → EventBus.emit() → WebSocket subscribers
-"""
+"""api/events.py Lightweight asyncio-based event bus for real-time WebSocket broadcasting."""
 import asyncio
 import logging
 import time
@@ -35,10 +30,8 @@ _MOOD_EMOJI: dict[str, str] = {
 
 
 class EventBus:
-    """
-    In-memory pub/sub event bus using asyncio.Queue per subscriber.
-    Drops events for slow consumers (queue full) to prevent backpressure.
-    Optionally persists events to ObservatoryDB for historical querying.
+    """In-memory pub/sub event bus using asyncio.Queue per subscriber. Drops events for slow consumers (queue full)
+    to prevent backpressure. Optionally persists events to ObservatoryDB for historical querying.
     """
 
     def __init__(self, max_queue_size: int = 100):
@@ -64,13 +57,7 @@ class EventBus:
         logger.debug("[EventBus] Subscriber removed. Total: %d", len(self._subscribers))
 
     async def emit(self, event_type: str, data: dict[str, Any] | None = None):
-        """
-        Broadcast an event to all subscribers.
-
-        Args:
-            event_type: Event category (mood_update, social_post, epoch_transition, etc.)
-            data: Event payload dict.
-        """
+        """Broadcast an event to all subscribers."""
         event = {
             "type": event_type,
             "data": data or {},
@@ -121,11 +108,6 @@ class EventBus:
                     summary = f"\U0001f3af VM reward: {d.get('reward', 0):.3f} ({d.get('reflexes_fired', 0)} reflexes)"
                 else:
                     summary = f"\U0001f4e1 {event_type.replace('_', ' ')}"
-                # Run in thread to avoid blocking the event loop.
-                # Synchronous SQLite write here was the root cause of
-                # intermittent API freezes — disk I/O (WAL checkpoint,
-                # page cache miss) blocked the uvicorn event loop for
-                # hundreds of ms, causing all HTTP requests to hang.
                 asyncio.get_event_loop().run_in_executor(
                     None, self._observatory_db.record_event, event_type, summary, d)
             except Exception:

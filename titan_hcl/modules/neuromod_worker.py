@@ -1,65 +1,4 @@
-"""
-Neuromod Worker — L2 Subprocess (C-S5 §10 D22 + SPEC §7.1).
-
-Owns one NeuromodulatorSystem instance + the neuromod_state.bin shm slot.
-
-Sibling module of:
-  - ns_worker.py (titanvm_registers.bin — 11 NS programs × 4 fields)
-  - hormonal_worker.py (hormonal_state.bin — 11 hormones × 4 fields)
-
-# Slot (v2 layout — bumped 2026-05-15 with §4.Q neuromod_worker.evaluate migration)
-
-`neuromod_state.bin` — 64 (universal SeqLock header) + 3 × (16 buffer-meta
-+ 96 payload) = 400 bytes total. **Per-modulator 4 fields** = 6 × 4 × 4 = 96
-payload bytes. v1 (6,) layout deprecated.
-
-Layout: `(6, 4)` float32 LE — axis 0 = modulator, axis 1 = field.
-  arr[i, 0] = level     ∈ [0, 1]
-  arr[i, 1] = gain      ∈ [0.3, 3.0] (output of Modulator.get_gain())
-  arr[i, 2] = phasic    ∈ ℝ (event-driven spike)
-  arr[i, 3] = tonic     ∈ [0, 1] (EMA baseline)
-
-The 4-field layout exists so cognitive_worker (cross-process consumer) can
-reconstruct the 14-key modulation dict via
-`compute_modulation_from_state(state)` (titan_hcl.logic.neuromodulator)
-without access to the live NeuromodulatorSystem instance. Other state
-fields — sensitivity, setpoint, peak_level, trough_level, _activation_history
-— stay in the NeuromodulatorSystem state file at data/neuromodulator/.
-
-Canonical order (matches `titan_hcl/logic/neuromodulator.py:33-38`
-CLEARANCE_RATES dict + SPEC §7.1 row 574 description):
-  [0] DA           — Dopamine (fast → sharp reward signals)
-  [1] 5HT          — Serotonin (slow → stable mood baseline)
-  [2] NE           — Norepinephrine (moderate → arousal dynamics)
-  [3] ACh          — Acetylcholine (fastest → precise attention shifts)
-  [4] Endorphin    — Endorphins (slow → sustained flow states)
-  [5] GABA         — Gamma-aminobutyric acid (moderate → calming dynamics)
-
-# Bus protocol
-
-  CONSUMES:
-    - KERNEL_EPOCH_TICK / EPOCH_TICK — drives evaluate + slot write cadence
-    - NEUROMOD_EXTERNAL_NUDGE — 7 producer sites (cognitive_worker × 6 +
-      outer_interface_worker × 1) emit; this worker applies via
-      `NeuromodulatorSystem.apply_external_nudge(nudge_map, max_delta,
-      developmental_age)`
-    - MODULE_SHUTDOWN — clean exit
-    - SWAP_HANDOFF / ADOPTION_REQUEST — B.2.1 supervision-transfer
-  EMITS:
-    - MODULE_READY — once on boot
-    - MODULE_HEARTBEAT — periodic
-    - NEUROMOD_READY — once on boot (peers know neuromod slot is live)
-    - NEUROMOD_STATS_UPDATED — 2.5s coalesced; payload feeds
-      /v4/inner-trinity.neuromodulators + /status mood
-
-Evaluate driver: per KERNEL_EPOCH_TICK, this worker reads neuromod_inputs.bin
-(written by cognitive_worker) → set_chi_health → compute_emergent_inputs →
-merge kin overrides → evaluate(inputs, dt=1.0) → apply_movement_excess_clearance
-→ write neuromod_state.bin (4-field v2 layout).
-
-See: titan-docs/PLAN_microkernel_phase_c_neuromod_worker_evaluate_migration.md
-     titan-docs/specs/SPEC_titan_architecture.md §7.1 + §9.B neuromod_worker block.
-"""
+"""Neuromod Worker — L2 Subprocess."""
 from __future__ import annotations
 
 import logging
@@ -76,10 +15,6 @@ from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger("neuromod")
 
-# Canonical neuromodulator roster — order MUST match SPEC §7.1 row 574 +
-# titan_hcl/logic/neuromodulator.py:33-38. Frozen here for slot-layout
-# determinism; any change requires a SPEC PATCH bump (NEUROMOD_COUNT
-# change → NEUROMOD_SCHEMA_VERSION bump per SPEC §3.1 D05).
 NEUROMOD_NAMES: tuple[str, ...] = ("DA", "5HT", "NE", "ACh", "Endorphin", "GABA")
 NEUROMOD_FIELD_NAMES: tuple[str, ...] = ("level", "gain", "phasic", "tonic")
 
@@ -91,25 +26,15 @@ NEUROMOD_STATE_PAYLOAD_BYTES = NEUROMOD_COUNT * NEUROMOD_FIELDS_PER_MOD * 4  # 9
 HEARTBEAT_INTERVAL_S = 30.0
 SLOT_WRITE_MIN_INTERVAL_S = 1.0
 POLL_INTERVAL_S = 0.2
-# §4.Q (2026-05-15) NEUROMOD_STATS_UPDATED 2.5s coalesced publish cadence —
-# matches /v4/inner-trinity.neuromodulators + /status mood route caching contract
-# (replaces dead spirit_loop._publish_coord_subdomains path).
 STATS_PUBLISH_INTERVAL_S = 2.5
 
-# Module name (matches SPEC §9.B titan_HCL row line 982 + SPEC §7.1).
+# Module name (matches titan_HCL row line 982).
 MODULE_NAME = "neuromod_module"
 
 
 def encode_neuromod_state(neuromod_system) -> np.ndarray:
-    """Encode a NeuromodulatorSystem instance to a (6, 4) float32 numpy
-    array suitable for direct write to `neuromod_state.bin` v2 layout via
-    StateRegistryWriter.
-
-    Axis 0 = NEUROMOD_NAMES canonical order (DA, 5HT, NE, ACh, Endorphin, GABA).
-    Axis 1 = NEUROMOD_FIELD_NAMES (level, gain, phasic, tonic).
-
-    Missing modulators encode as zeros (defensive — should not happen in
-    production where all 6 are constructed at boot).
+    """Encode a NeuromodulatorSystem instance to a (6, 4) float32 numpy array suitable for direct write to
+    `neuromod_state.bin` v2 layout via StateRegistryWriter.
     """
     arr = np.zeros((NEUROMOD_COUNT, NEUROMOD_FIELDS_PER_MOD), dtype=np.float32)
     if neuromod_system is None:
@@ -128,16 +53,7 @@ def encode_neuromod_state(neuromod_system) -> np.ndarray:
 
 
 def decode_neuromod_state(arr: np.ndarray) -> dict[str, dict[str, float]]:
-    """Reverse of `encode_neuromod_state` (v2 layout).
-
-    Returns: `{modulator_name: {"level": float, "gain": float,
-                                "phasic": float, "tonic": float}}`
-    for each of the 6 canonical neuromods. The dict shape matches the input
-    that `titan_hcl.logic.neuromodulator.compute_modulation_from_state()`
-    expects, so cognitive_worker can pipe straight through:
-        state = decode_neuromod_state(reader.read())
-        modulation = compute_modulation_from_state(state)
-    """
+    """Reverse of `encode_neuromod_state` (v2 layout)."""
     if arr.shape != (NEUROMOD_COUNT, NEUROMOD_FIELDS_PER_MOD):
         raise ValueError(
             f"neuromod_state shape mismatch: expected "
@@ -153,12 +69,8 @@ def decode_neuromod_state(arr: np.ndarray) -> dict[str, dict[str, float]]:
 
 
 def decode_neuromod_levels(arr: np.ndarray) -> dict[str, float]:
-    """Levels-only convenience decoder for callers that need `{name: level}`
-    (the legacy v1 contract). Accepts both v2 (6, 4) and v1 (6,) layouts so
-    consumers upgrading at different rates remain compatible.
-
-    Raises ValueError on any other shape — silent fallback would hide
-    schema drift (per `feedback_three_state_health_checks.md`).
+    """Levels-only convenience decoder for callers that need `{name: level}` (the legacy v1 contract). Accepts both
+    v2 (6, 4) and v1 (6,) layouts so consumers upgrading at different rates remain compatible.
     """
     if arr.shape == (NEUROMOD_COUNT, NEUROMOD_FIELDS_PER_MOD):
         return {name: float(arr[i, 0]) for i, name in enumerate(NEUROMOD_NAMES)}
@@ -172,12 +84,7 @@ def decode_neuromod_levels(arr: np.ndarray) -> dict[str, float]:
 
 
 def _build_neuromod_system(full_config: dict):
-    """Construct a NeuromodulatorSystem.
-
-    Uses default cross-coupling + clearance rates per
-    `neuromodulator.py` module-level constants. The `data_dir` is resolved
-    relative to project root (matches existing spirit_worker pattern).
-    """
+    """Construct a NeuromodulatorSystem."""
     from titan_hcl.logic.neuromodulator import NeuromodulatorSystem
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -188,10 +95,7 @@ def _build_neuromod_system(full_config: dict):
 
 
 def _maybe_get_writer(spec, titan_id: str):
-    """Lazily construct a StateRegistryWriter for neuromod_state.bin.
-
-    Returns None on flag-off / setup failure.
-    """
+    """Lazily construct a StateRegistryWriter for neuromod_state.bin."""
     try:
         from titan_hcl.core.state_registry import (
             StateRegistryWriter,
@@ -207,11 +111,7 @@ def _maybe_get_writer(spec, titan_id: str):
 
 
 def _maybe_get_inputs_reader(titan_id: str):
-    """Lazily construct a StateRegistryReader for neuromod_inputs.bin (§4.Q).
-
-    Returns None on shm setup failure — evaluate driver runs with default
-    inputs in that case (preserves boot-resilience).
-    """
+    """Lazily construct a StateRegistryReader for neuromod_inputs.bin."""
     try:
         from titan_hcl.core.state_registry import (
             NEUROMOD_INPUTS,
@@ -231,20 +131,7 @@ def _drive_evaluate(
     neuromod_system,
     inputs_reader,
 ) -> tuple[bool, int]:
-    """Per-tick evaluate driver (§4.Q chunk Q6).
-
-    Steps:
-        1. Read neuromod_inputs.bin via SHM (msgpack-decoded payload).
-        2. set_chi_health(payload["chi_health"]).
-        3. Set _topology_velocity for movement clearance.
-        4. evaluate(inputs, dt) — drives DA/5HT/NE/ACh/Endorphin/GABA dynamics.
-        5. apply_movement_excess_clearance per modulator (topology-modulated).
-
-    Returns: (ok, kin_overrides_present)
-        ok: True if evaluate ran end-to-end
-        kin_overrides_present: count of kin_* keys in inputs (preserved
-            dead-code semantics from pre-§4.Q spirit_worker.py:4318-4327)
-    """
+    """Per-tick evaluate driver ( chunk Q6)."""
     if inputs_reader is None or neuromod_system is None:
         return (False, 0)
 
@@ -281,14 +168,11 @@ def _drive_evaluate(
     dt = float(payload.get("dt", 1.0))
 
     # Preserve dead-code kin overrides — evaluate() never reads them but
-    # we attach to inputs dict for downstream debugging + pre-§4.Q parity.
+    # we attach to inputs dict for downstream debugging + pre- parity.
     kin_overrides = payload.get("kin_overrides") or {}
     for k, v in kin_overrides.items():
         inputs[k] = float(v)
 
-    # Drive evaluate — THIS is the call that produces fresh DA/5HT/NE/ACh/
-    # Endorphin/GABA levels (off-air fleet-wide since 2026-05-14 16:47 UTC
-    # until this chunk lands).
     try:
         neuromod_system.evaluate(inputs, dt=dt)
     except Exception as e:
@@ -314,12 +198,7 @@ def _drive_evaluate(
 
 
 def _build_stats_payload(neuromod_system, titan_id: str) -> dict:
-    """Build NEUROMOD_STATS_UPDATED payload (§4.Q chunk Q12).
-
-    Schema matches /v4/inner-trinity.neuromodulators + /status mood
-    expected fields — modulators (per-name 4 fields), modulation dict
-    (14 keys), current_emotion + confidence, total_evaluations.
-    """
+    """Build NEUROMOD_STATS_UPDATED payload ( chunk Q12)."""
     modulators_dict = {}
     for name, mod in neuromod_system.modulators.items():
         modulators_dict[name] = {
@@ -340,24 +219,10 @@ def _build_stats_payload(neuromod_system, titan_id: str) -> dict:
 
 
 def _apply_external_nudge_payload(neuromod_system, payload: dict) -> bool:
-    """Apply an external nudge from NEUROMOD_EXTERNAL_NUDGE bus event (§4.Q chunk Q7).
-
-    Payload schema (two shapes per v1.8.3 D-SPEC-57):
-      (a) §4.Q original: {"nudge_map": dict[str, float], "max_delta": float,
-                          "developmental_age": float, "source": str}
-          → forwards to neuromod_system.apply_external_nudge(...)
-      (b) §4.G chi_health bridge: {"chi_health": float, "source":
-          "life_force_chi_health", "ts": float}
-          → forwards to neuromod_system.set_chi_health(chi_health) —
-          closes the §4.Q D-SPEC-54 orphan-nudge tracked item (the
-          dead spirit_worker.py:3770 direct call now arrives here via
-          life_force_worker per evaluate).
-
-    Returns True if applied (developmental gate at 0.1 may suppress).
-    """
+    """Apply an external nudge from NEUROMOD_EXTERNAL_NUDGE bus event ( chunk Q7)."""
     source = str(payload.get("source", ""))
 
-    # §4.G chi_health bridge (v1.8.3 D-SPEC-57).
+    # chi_health bridge.
     if source == "life_force_chi_health" and "chi_health" in payload:
         try:
             neuromod_system.set_chi_health(float(payload["chi_health"]))
@@ -368,7 +233,7 @@ def _apply_external_nudge_payload(neuromod_system, payload: dict) -> bool:
                 e)
             return False
 
-    # §4.Q original path — nudge_map fan-out.
+    # original path — nudge_map fan-out.
     nudge_map = payload.get("nudge_map") or {}
     if not nudge_map:
         return False
@@ -383,7 +248,7 @@ def _apply_external_nudge_payload(neuromod_system, payload: dict) -> bool:
         return False
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel.
+# module-level readiness sentinel.
 # Flipped True after NeuromodulatorSystem init + DNA cache load complete.
 # Gates SHM-slot heartbeat so titan_hcl's 1Hz poll sees real liveness.
 from titan_hcl.modules._heartbeat_grace import (
@@ -402,16 +267,8 @@ def neuromod_worker_main(
     name: str,
     config: dict,
 ) -> None:
-    """Main loop for the Neuromod worker subprocess.
-
-    Args:
-        recv_queue: bus → worker
-        send_queue: worker → bus
-        name: Guardian module name (must equal MODULE_NAME = "neuromod_module")
-        config: full config dict — used for titan_id, neuromodulator config,
-            and the microkernel.shm_neuromod_enabled flag.
-    """
-    # Phase 11 §11.I.5 (Chunk 11N) — readiness flag reset per entry.
+    """Main loop for the Neuromod worker subprocess."""
+    # readiness flag reset per entry.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -421,10 +278,6 @@ def neuromod_worker_main(
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21 per worker) ──
-    # Constructed BEFORE slow NeuromodulatorSystem init so the slot publishes
-    # state="starting" immediately. In-loop heartbeat calls
-    # _state_writer.heartbeat() so guardian_hcl staleness detector survives boot.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -443,8 +296,6 @@ def neuromod_worker_main(
             "(continuing on legacy path): %s", _sw_err)
 
     full_config = config or {}
-    # rFP_trinity_130d_phase2_5_closure §4 (2026-05-08): use canonical
-    # resolve_titan_id() — see hormonal_worker.py for full rationale.
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = (
         (get_params("info_banner") or {}).get("titan_id")
@@ -461,7 +312,7 @@ def neuromod_worker_main(
         logger.error("[NeuromodWorker] NeuromodulatorSystem init failed: %s — exiting", e)
         return
 
-    # RFP_supervision_lifecycle §7.D / Phase D.1 — bus-INDEPENDENT save of the
+    # bus-INDEPENDENT save of the
     # neuromodulator learned state on any shutdown (SIGTERM/control-group/
     # PDEATHSIG). Guarded: not every system build exposes _save_state.
     from titan_hcl.core.worker_shutdown import register_shutdown_save
@@ -478,22 +329,11 @@ def neuromod_worker_main(
     if flag_on:
         from titan_hcl.core.state_registry import NEUROMOD_STATE
         writer = _maybe_get_writer(NEUROMOD_STATE, titan_id)
-        # §4.Q chunk Q6 — pair the inputs_reader with the writer so evaluate
+        # chunk Q6 — pair the inputs_reader with the writer so evaluate
         # always has cognitive_worker's latest state aggregate.
         inputs_reader = _maybe_get_inputs_reader(titan_id)
 
-    # §4.Q chunk Q5 — DNA cache for movement clearance + apply_external_nudge
-    # gating (developmental_age). Loaded once at boot from titan_params.toml
-    # via the shared loader. NeuromodulatorSystem.evaluate uses this cache for
-    # cross-coupling weights (set by compute_emergent_inputs in cognitive_worker
-    # builder, but movement clearance reads movement_<MOD> keys here too).
     try:
-        # RFP_config_as_shm_state §7.C/C.3b: read [neuromodulator_dna] from the
-        # SHM slot (config-as-state, INV-CFG-7). get_params is module-level
-        # (line 392) — a function-local re-import here shadowed it, making the
-        # earlier get_params("info_banner") use an UnboundLocalError that
-        # crashed the worker on every boot (no neuromod data in Observatory);
-        # fixed C.6 2026-06-18.
         neuromod_system._dna_cache = get_params("neuromodulator_dna")
         if neuromod_system._dna_cache:
             logger.info("[NeuromodWorker] DNA cache loaded (%d keys)",
@@ -504,15 +344,14 @@ def neuromod_worker_main(
 
     # Boot signals (per reflex_worker.py + hormonal_worker.py pattern).
     boot_ts = time.time()
-    # Phase 11 §11.I.2 — slot transition: starting → booted (D-SPEC-141 / v1.65.0).
-    # MODULE_READY bus emit DELETED per locked D2 (no shim, no dual-publish).
+    # slot transition: starting → booted.
+    # MODULE_READY bus emit DELETED per (no shim, no dual-publish).
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[NeuromodWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[NeuromodWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[NeuromodWorker] Phase 11 write_state(booted) failed: %s",
@@ -564,7 +403,7 @@ def neuromod_worker_main(
                 })
             except Exception:
                 pass
-            # Phase 11 §11.I.5 — SHM-slot heartbeat sidecar.
+            # SHM-slot heartbeat sidecar.
             if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
                 try:
                     _state_writer.heartbeat()
@@ -572,10 +411,6 @@ def neuromod_worker_main(
                     pass
             last_heartbeat_ts = now
 
-        # §4.Q chunk Q12 — 2.5s coalesced NEUROMOD_STATS_UPDATED publish.
-        # Replaces the dead spirit_loop._publish_coord_subdomains path.
-        # Cadence matches /v4/inner-trinity.neuromodulators + /status mood
-        # route caching contract.
         if now - last_stats_publish_ts >= STATS_PUBLISH_INTERVAL_S:
             try:
                 send_queue.put({
@@ -589,19 +424,6 @@ def neuromod_worker_main(
                 logger.debug(
                     "[NeuromodWorker] NEUROMOD_STATS_UPDATED publish failed: %s",
                     _stats_err)
-            # RFP_meta-reasoning_CGN_FIX.md §8 — clean 6D flat-vector
-            # emit dedicated to emot_cgn substrate cache (closes
-            # DEAD-DIM `neuromod_state`). Distinct from the verbose
-            # NEUROMOD_STATS_UPDATED above which feeds dashboards with
-            # the full (6,4) level/gain/phasic/tonic matrix.
-            #
-            # rFP_dead_dim_wiring_fix §2.D — read canonical per-modulator
-            # `.level` from neuromod_system.modulators directly (same
-            # source as _build_stats_payload above). The previous code
-            # called `get_modulation()` which returns gain-related
-            # modulation FACTORS (sensory_gain etc.) — never DA/5HT/...
-            # level keys — so all 6 fallbacks fired and `levels_6d` was
-            # [0.5]*6 every emit → bundle nonzero=6 std=0 (dead).
             try:
                 _mods = getattr(neuromod_system, "modulators", None) or {}
                 _levels = None
@@ -614,10 +436,6 @@ def neuromod_worker_main(
                         if _mods.get(_k) is not None else 0.5
                         for _k in _order
                     ]
-                # Gate: only emit when at least one modulator level
-                # diverges from the default 0.5 — avoids flooding emot_cgn
-                # with all-default warmup pulses before NeuromodulatorSystem
-                # has integrated any real evidence.
                 if _levels and any(abs(v - 0.5) > 1e-6 for v in _levels):
                     send_queue.put({
                         "type": bus.NEUROMOD_LEVELS_UPDATE,
@@ -641,7 +459,7 @@ def neuromod_worker_main(
 
         msg_type = msg.get("type")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
+        # ── — MODULE_PROBE_REQUEST handler ─────────────
         if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -660,7 +478,7 @@ def neuromod_worker_main(
                     _probe_err)
             continue
 
-        # B.2.1 supervision-transfer dispatch (mirrors reflex_worker).
+        # supervision-transfer dispatch (mirrors reflex_worker).
         try:
             from titan_hcl.core import worker_swap_handler as _swap
             if _swap.maybe_dispatch_swap_msg(msg):
@@ -679,14 +497,14 @@ def neuromod_worker_main(
                 logger.warning("[NeuromodWorker] save on shutdown failed: %s", e)
             return
 
-        # §4.Q chunk Q7 — NEUROMOD_EXTERNAL_NUDGE subscriber. Producers:
+        # chunk Q7 — NEUROMOD_EXTERNAL_NUDGE subscriber. Producers
         # cognitive_worker × 6 (MSL ×2, FILTER_DOWN ×2, META eureka,
         # SPIRIT_SELF) + outer_interface_worker × 1 (self-exploration novelty).
         if msg_type == bus.NEUROMOD_EXTERNAL_NUDGE:
             try:
                 payload = msg.get("payload") or {}
                 # Payload may arrive msgpack-encoded under socket-mode bus
-                # (Phase B.2 §C7). Decode best-effort.
+                # Decode best-effort.
                 if isinstance(payload, (bytes, bytearray)):
                     try:
                         import msgpack as _msgpack
@@ -703,7 +521,7 @@ def neuromod_worker_main(
                     "[NeuromodWorker] NEUROMOD_EXTERNAL_NUDGE handling failed: %s", e)
             continue
 
-        # §4.Q chunk Q6 — KERNEL_EPOCH_TICK drives evaluate.
+        # chunk Q6 — KERNEL_EPOCH_TICK drives evaluate.
         # Read neuromod_inputs.bin → set_chi_health → evaluate → movement
         # clearance → write neuromod_state.bin (4-field v2 layout).
         is_epoch_tick = msg_type == getattr(bus, "KERNEL_EPOCH_TICK", "KERNEL_EPOCH_TICK") \
@@ -715,7 +533,7 @@ def neuromod_worker_main(
                 evaluate_count += 1
 
             # Write expanded neuromod_state.bin (v2 4-field layout) per tick.
-            # SLOT_WRITE_MIN_INTERVAL_S throttling preserved from pre-§4.Q.
+            # SLOT_WRITE_MIN_INTERVAL_S throttling preserved from pre
             if writer is not None and (now - last_slot_write_ts) >= SLOT_WRITE_MIN_INTERVAL_S:
                 try:
                     arr = encode_neuromod_state(neuromod_system)

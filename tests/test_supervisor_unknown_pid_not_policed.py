@@ -1,21 +1,4 @@
-"""Falsifier for BUG-BOOT-PHASE-B-STALE-PID-CASCADE-20260821.
-
-The supervisor skips pid-policing when the SHM slot pid differs from the pid
-the orchestrator expects — a guard added for the 2026-06-24 agency_worker flap,
-because during a kill→respawn the slot transiently holds the OLD (dead) pid.
-
-But that guard only engaged when the expected pid was KNOWN. With
-`info.pid == 0` it fell through and policed the slot pid anyway — i.e. exactly
-the stale value it exists to ignore. Phase B restarts several modules for
-dependency activation, so the window is entered on every boot: measured on T1
-2026-08-21, ~99 `shm_pid_dead` within seconds of the Phase B boundary, on
-modules that were alive.
-
-With no expected pid there is nothing to compare against, so a slot pid cannot
-be shown to be current. Skipping is safe: heartbeat staleness and the explicit
-crashed/unhealthy slot states still police the module — only the check known to
-false-positive here is declined.
-"""
+""""""
 from __future__ import annotations
 
 import time
@@ -47,15 +30,7 @@ def _guardian(name="fake_worker", *, expected_pid: int):
 
 
 def _sup_with_slot(g, name, *, slot_pid, state="running", hb=None):
-    """Supervisor whose SHM bank returns one synthetic slot.
-
-    The bank is obtained from the ORCHESTRATOR
-    (`orch._ensure_module_state_reader_bank()`, supervisor/core.py:340), not
-    from a Supervisor attribute. Setting `sup._bank` does nothing — and worse,
-    it makes `entry` None so monitor_tick `continue`s and the test passes
-    VACUOUSLY. That is how the first version of this file reported green while
-    asserting nothing.
-    """
+    """Supervisor whose SHM bank returns one synthetic slot."""
     entry = SimpleNamespace(state=state, pid=slot_pid,
                             last_heartbeat=hb if hb is not None else time.time())
     bank = MagicMock()
@@ -65,12 +40,7 @@ def _sup_with_slot(g, name, *, slot_pid, state="running", hb=None):
 
 
 def test_the_harness_actually_reads_a_slot():
-    """Guard the guard: prove the injected bank is USED.
-
-    Without this, a harness that fails to inject makes every assertion below
-    vacuous — monitor_tick just `continue`s on a missing slot and nothing is
-    tested. This is exactly what happened on the first attempt.
-    """
+    """Guard the guard: prove the injected bank is USED."""
     g, _info = _guardian(expected_pid=0)
     sup = _sup_with_slot(g, "fake_worker", slot_pid=DEAD_PID)
     sup.monitor_tick()
@@ -89,12 +59,7 @@ def test_unknown_expected_pid_does_not_fire_shm_pid_dead():
 
 
 def test_known_expected_pid_that_is_dead_STILL_fires():
-    """The counterweight — the guard must not silence a real death.
-
-    Expected pid == slot pid, and that pid is dead: this is a genuine crash and
-    must still be restarted. Without this, the fix would be a way to make the
-    supervisor blind.
-    """
+    """The counterweight — the guard must not silence a real death."""
     g, _info = _guardian(expected_pid=DEAD_PID)   # registry AGREES with slot
     sup = _sup_with_slot(g, "fake_worker", slot_pid=DEAD_PID)
     sup.publish_module_restart_request = MagicMock()

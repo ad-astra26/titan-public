@@ -1,18 +1,4 @@
 //! slot_handles — Open the 9 shm slots unified-spirit reads + writes.
-//!
-//! Per SPEC §9.A unified-spirit-rs row + §7.1 layouts. Slots are
-//! kernel-created at boot per C-S2 SLOT_SPECS (`SlotCreator::Kernel`);
-//! unified-spirit OPENS them — never CREATES.
-//!
-//! - **Reads** (7 slots): inner_body_5d, inner_mind_15d, inner_spirit_45d,
-//!   outer_body_5d, outer_mind_15d, outer_spirit_45d, topology_30d,
-//!   sphere_clocks (8 reads — 7 daemon + sphere_clocks for Journey 2D).
-//! - **Writes** (2 slots): unified_spirit_132d, self_162d.
-//!
-//! Open semantics per `titan-state::Slot::open`: maps the entire mmap
-//! region; does not validate header (boot integrity check is the
-//! orchestration layer's job). Errors propagate as `UnifiedSpiritExitCode::ShmOpenFailure`
-//! (SPEC §15 code 5) at boot.
 
 use std::path::{Path, PathBuf};
 
@@ -27,8 +13,7 @@ use crate::self_assembly::{
 /// Errors during slot open / read / write.
 #[derive(Debug, thiserror::Error)]
 pub enum SlotHandleError {
-    /// Slot file missing — kernel did not create it. Surface as
-    /// `ExitCode::ShmOpenFailure`.
+    /// Slot file missing — kernel did not create it. Surface as `ExitCode::ShmOpenFailure`.
     #[error("slot {name:?} open failed at {path:?}: {source}")]
     Open {
         /// Slot canonical filename.
@@ -39,15 +24,14 @@ pub enum SlotHandleError {
         #[source]
         source: titan_state::SlotIoError,
     },
-    /// SeqLock read returned a payload of unexpected size. Likely
-    /// corruption — caller should escalate.
+    /// SeqLock read returned a payload of unexpected size. Likely corruption — caller should escalate.
     #[error("slot {name:?} read returned {actual} bytes, expected {expected}")]
     ReadShape {
         /// Slot canonical filename.
         name: &'static str,
         /// Bytes actually returned.
         actual: usize,
-        /// Bytes expected per SPEC §7.1.
+        /// Bytes expected
         expected: usize,
     },
     /// SeqLock read failed (3-retry cap reached, or io error).
@@ -68,9 +52,8 @@ pub enum SlotHandleError {
         #[source]
         source: titan_state::SlotIoError,
     },
-    /// Float-decode failed (wrong byte length per slot spec). Reach this
-    /// only if SPEC §7.1 byte counts drift from runtime — should be
-    /// caught by `arch_map phase-c verify --strict`.
+    /// Float-decode failed (wrong byte length per slot spec). Reach this only if byte counts drift from runtime —
+    /// should be caught by `arch_map phase-c verify --strict`.
     #[error("slot {name:?} payload decode failed (expected {expected} f32 elements)")]
     Decode {
         /// Slot canonical filename.
@@ -83,11 +66,10 @@ pub enum SlotHandleError {
     Assembly(#[from] AssemblyError),
 }
 
-/// Bundle of opened slot handles. Reader slots are immutable; writer
-/// slots are owned mutably (one writer per slot per SPEC §7).
+/// Bundle of opened slot handles. Reader slots are immutable; writer slots are owned mutably (one writer per
+/// slot).
 pub struct SlotHandles {
-    /// `inner_body_5d.bin` (read-only from unified-spirit's perspective —
-    /// kernel-created, daemon-written).
+    /// `inner_body_5d.bin` (read-only from unified-spirit's perspective — kernel-created, daemon-written).
     pub inner_body: Slot,
     /// `inner_mind_15d.bin`.
     pub inner_mind: Slot,
@@ -101,22 +83,18 @@ pub struct SlotHandles {
     pub outer_spirit: Slot,
     /// `topology_30d.bin` — written by trinity-substrate.
     pub topology: Slot,
-    /// `sphere_clocks.bin` — written by trinity-substrate; first 7 floats
-    /// = clock 0; Journey 2D = `[clock0.phase, clock0.contraction_velocity]`.
+    /// `sphere_clocks.bin` — written by trinity-substrate; first 7 floats = clock 0; Journey 2D = `[clock0.phase,
+    /// clock0.contraction_velocity]`.
     pub sphere_clocks: Slot,
     /// `unified_spirit_132d.bin` — unified-spirit canonical writer.
     pub unified_spirit_132d: Slot,
-    /// `self_162d.bin` — unified-spirit canonical writer (THE published
-    /// 162D TITAN_SELF tensor that Python L2 consumers read).
+    /// `self_162d.bin` — unified-spirit canonical writer (THE published 162D TITAN_SELF tensor that Python L2
+    /// consumers read).
     pub self_162d: Slot,
 }
 
 impl SlotHandles {
-    /// Open all 10 slots from `<shm_dir>`. Returns `SlotHandleError::Open`
-    /// on the first slot that fails to open.
-    ///
-    /// `shm_dir` typically = `/dev/shm/titan_<id>/`. Caller resolves it
-    /// from CLI / env per SPEC §5.
+    /// Open all 10 slots from `<shm_dir>`. Returns `SlotHandleError::Open` on the first slot that fails to open.
     pub fn open_all(shm_dir: &Path) -> Result<Self, SlotHandleError> {
         let open = |name: &'static str| -> Result<Slot, SlotHandleError> {
             let path = shm_dir.join(name);
@@ -137,10 +115,8 @@ impl SlotHandles {
         })
     }
 
-    /// Read all 6 daemon slots into a [`TrinitySlotsRead`] bundle.
-    /// Each `Slot::read()` retries internally up to 3 times per SPEC §7.0
-    /// SeqLock semantics; if any individual slot fails after retries,
-    /// surface that error.
+    /// Read all 6 daemon slots into a [`TrinitySlotsRead`] bundle. Each `Slot::read()` retries internally up to 3
+    /// times per SeqLock semantics; if any individual slot fails after retries, surface that error.
     pub fn read_trinity(&self) -> Result<TrinitySlotsRead, SlotHandleError> {
         let inner_body = decode_slot::<{ INNER_BODY_DIMS }>(&self.inner_body, "inner_body_5d.bin")?;
         let inner_mind =
@@ -186,8 +162,7 @@ impl SlotHandles {
         })
     }
 
-    /// Write the unified_spirit 132D payload (felt + journey).
-    /// Mutates `self.unified_spirit_132d`'s SeqLock.
+    /// Write the unified_spirit 132D payload (felt + journey). Mutates `self.unified_spirit_132d`'s SeqLock.
     pub fn write_unified_spirit_132d(
         &mut self,
         payload: &[f32; UNIFIED_SPIRIT_DIMS],
@@ -201,8 +176,7 @@ impl SlotHandles {
             })
     }
 
-    /// Write the canonical 162D TITAN_SELF tensor.
-    /// Mutates `self.self_162d`'s SeqLock.
+    /// Write the canonical 162D TITAN_SELF tensor. Mutates `self.self_162d`'s SeqLock.
     pub fn write_self_162d(&mut self, payload: &[f32; SELF_DIMS]) -> Result<(), SlotHandleError> {
         let bytes = self_assembly::encode_f32_slice(payload);
         self.self_162d
@@ -214,8 +188,7 @@ impl SlotHandles {
     }
 }
 
-/// Read a slot + decode into `[f32; N]`. Wraps `Slot::read()`'s SeqLock
-/// retry + propagates a structured error.
+/// Read a slot + decode into `[f32; N]`. Wraps `Slot::read()`'s SeqLock retry + propagates a structured error.
 fn decode_slot<const N: usize>(
     slot: &Slot,
     name: &'static str,
@@ -237,9 +210,8 @@ mod tests {
 
     use crate::self_assembly::{encode_f32_slice, F32_BYTES};
 
-    /// Build a minimal kernel-side simulation: create all 10 slots in a
-    /// temp dir using `titan-state::Slot::create`. Caller mutates payloads
-    /// before tests.
+    /// Build a minimal kernel-side simulation: create all 10 slots in a temp dir using `titan-state::Slot::create`.
+    /// Caller mutates payloads before tests.
     fn create_all_slots(dir: &Path) -> Result<(), titan_state::SlotIoError> {
         Slot::create(dir.join("inner_body_5d.bin"), 1, 5 * 4)?;
         Slot::create(dir.join("inner_mind_15d.bin"), 1, 15 * 4)?;
@@ -329,7 +301,7 @@ mod tests {
         }
         handles.write_self_162d(&payload).unwrap();
 
-        // Header sanity (§7.0 v1.0.0): fixed header has schema + capacity;
+        // Header sanity: fixed header has schema + capacity
         // per-buffer metadata has payload_bytes (varies with each publish).
         let h = handles.self_162d.header();
         assert_eq!(h.schema_version, 1);
@@ -392,7 +364,7 @@ mod tests {
         let payload = [0.5_f32; UNIFIED_SPIRIT_DIMS];
         handles.write_unified_spirit_132d(&payload).unwrap();
         let h = handles.unified_spirit_132d.header();
-        // §7.0 v1.0.0: fixed header carries payload_capacity; per-buffer
+        // fixed header carries payload_capacity; per-buffer
         // metadata carries the actual payload_bytes per publish.
         assert_eq!(h.payload_capacity, (UNIFIED_SPIRIT_DIMS * F32_BYTES) as u32);
         assert_eq!(h.payload_capacity, 528);

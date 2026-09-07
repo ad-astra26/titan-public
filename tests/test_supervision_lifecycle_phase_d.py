@@ -1,14 +1,4 @@
-"""RFP_supervision_lifecycle §7.D — graceful orchestrated stop.
-
-The kernel's shutdown() drains every module (save_first) then emits a definitive
-KERNEL_SHUTDOWN_COMPLETE marker (journal line + marker file) carrying the count
-of modules stopped, so a restart can confirm a CLEAN, COMPLETE drain (state
-saved, not SIGKILLed mid-save) and gate the next start on memory reclaim.
-
-This proves the feeder: stop_all() returns the stopped count (was None).
-The marker emit + the manage-script stop→verify→start gate are verified at
-deploy (they need a real kernel process + systemd).
-"""
+"""graceful orchestrated stop."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock
@@ -25,8 +15,9 @@ def _spec(name: str) -> ModuleSpec:
 
 
 def test_stop_all_returns_stopped_count():
-    """stop_all() returns the number of live modules it stopped (fed into the
-    KERNEL_SHUTDOWN_COMPLETE marker), counting only RUNNING/STARTING/UNHEALTHY."""
+    """stop_all() returns the number of live modules it stopped (fed into the KERNEL_SHUTDOWN_COMPLETE marker),
+    counting only RUNNING/STARTING/UNHEALTHY.
+    """
     g = Guardian(DivineBus())
     for n in ("a", "b", "c"):
         g.register(_spec(n))

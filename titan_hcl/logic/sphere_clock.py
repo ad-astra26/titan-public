@@ -1,23 +1,4 @@
-"""
-titan_hcl/logic/sphere_clock.py — V4 Time Awareness: Sphere Clock Engine.
-
-Each of the 6 Trinity components (3 inner + 3 outer) has a sphere clock:
-  - Expansion: After a pulse, sphere expands from center (radius resets)
-  - Contraction: Scalar journeys toward center, velocity proportional to
-    Middle Path adherence (closer to center = faster contraction)
-  - Pulse: When scalar reaches center → sphere collapses → local pulse generated
-  - Reset: Sphere immediately re-expands, scalar starts new journey
-
-Sphere clocks produce natural, emergent pulses based on component health.
-Phase 2 will pair inner↔outer clocks for resonance detection (Proof of Harmony).
-
-The contraction velocity is the key mechanism:
-  - Well-balanced component (low delta from center) → fast contraction → frequent pulses
-  - Imbalanced component (high delta) → slow contraction → infrequent pulses
-  - Over time, IQL teaches each component that staying balanced speeds up its clock
-
-IQL scoring hooks are prepared here but NOT active until Phase 3 wires UnifiedSpirit.
-"""
+"""titan_hcl/logic/sphere_clock.py — V4 Time Awareness: Sphere Clock Engine."""
 import json
 import logging
 import math
@@ -33,7 +14,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_BASE_SPEED = 0.05       # Scalar units per tick
 DEFAULT_MIN_RADIUS = 0.3        # Minimum sphere radius
 DEFAULT_PULSE_SHRINK_RATE = 0.02  # Radius shrink per balanced pulse
-DEFAULT_BALANCE_THRESHOLD = 0.30  # 30% delta → coh ≥ 0.70 = "balanced" (2026-05-18 Maker calibration post-D-SPEC-84; was 0.20 / coh≥0.80 — real Titan tensor variance natural floor sits 0.50-0.75)
+DEFAULT_BALANCE_THRESHOLD = 0.30
 DEFAULT_MIN_VELOCITY_FACTOR = 0.15  # Floor: even max-imbalanced clocks contract at 15% speed
 DEFAULT_TICK_INTERVAL = 60.0    # Seconds between ticks
 
@@ -44,13 +25,7 @@ ALL_COMPONENTS = INNER_COMPONENTS + OUTER_COMPONENTS
 
 
 class SphereClock:
-    """
-    Single sphere clock for one Trinity component.
-
-    The sphere contracts toward its center as the component stays balanced.
-    When the scalar reaches the center, a pulse is generated and the sphere
-    re-expands for the next cycle.
-    """
+    """Single sphere clock for one Trinity component."""
 
     def __init__(
         self,
@@ -76,37 +51,17 @@ class SphereClock:
         self.pulse_count = 0       # Total pulses generated
         self.last_pulse_ts = 0.0   # Monotonic timestamp of last pulse (stats only)
 
-        # Stats for IQL scoring hooks (Phase 3)
+        # Stats for IQL scoring hooks
         self._consecutive_balanced = 0  # Ticks within balance threshold
         self._total_ticks = 0
 
     def tick(self, coherence: float) -> Optional[dict]:
-        """
-        Advance the sphere clock by one tick.
-
-        Args:
-            coherence: Coherence of the component's tensor (0.0–1.0).
-                       High coherence → fast contraction → frequent pulses.
-                       Low coherence → slow contraction → infrequent pulses.
-                       Typically from middle_path.layer_coherence(tensor) or
-                       observables.BodyPartObserver.observe()["coherence"].
-
-                       For backward compatibility, also accepts legacy
-                       delta_from_center (layer_loss) — the velocity formula
-                       is the same: max(min_velocity_factor, coherence).
-
-        Returns:
-            Pulse event dict if a pulse was generated, None otherwise.
-        """
+        """Advance the sphere clock by one tick."""
         self._total_ticks += 1
 
         # Clamp to [0, 1]
         coh = max(0.0, min(1.0, coherence))
 
-        # Contraction velocity: proportional to coherence
-        # High coherence → full speed
-        # Low coherence → minimum speed (floor)
-        # "Even sick hearts beat" — min_velocity_factor ensures clocks always pulse
         velocity_factor = max(self.min_velocity_factor, coh)
         self.contraction_velocity = self.base_speed * velocity_factor
 
@@ -155,10 +110,6 @@ class SphereClock:
         # Reset scalar to edge of (new) sphere for next cycle
         self.scalar_position = self.radius
 
-        # Phase continues naturally (no reset) — already wraps at 2π in tick().
-        # Continuous phase allows inner↔outer clocks to drift in/out of alignment,
-        # creating natural resonance cycling that gates GREAT PULSE (~292s body rate).
-        # Previously reset to 0.0 here, which made phase_diff always ≈0 → permanent resonance.
 
         pulse_event = {
             "component": self.name,
@@ -179,17 +130,7 @@ class SphereClock:
         return pulse_event
 
     def get_iql_score(self, coherence: float) -> int:
-        """
-        IQL scoring hook (prepared for Phase 3 — UnifiedSpirit wiring).
-
-        Args:
-            coherence: Coherence value (0.0–1.0). High = balanced.
-
-        Returns:
-            +1 if coherence above threshold AND pulse was recently generated
-            -1 if coherence below threshold
-             0 otherwise (neutral — making progress but no pulse yet)
-        """
+        """IQL scoring hook (prepared for — UnifiedSpirit wiring)."""
         is_balanced = coherence >= (1.0 - self.balance_threshold)
 
         if is_balanced and self.scalar_position <= 0.01:
@@ -261,15 +202,7 @@ class SphereClock:
 
 
 class SphereClockEngine:
-    """
-    Orchestrates 6 sphere clocks — one per Trinity component.
-
-    Inner Trinity clocks are ticked from Spirit worker (has Body/Mind/Spirit tensors).
-    Outer Trinity clocks are ticked from Core (has Outer Trinity collector data).
-    Both publish SPHERE_PULSE events on the bus when pulses fire.
-
-    Phase 2 will add ResonanceDetector that consumes pulse events from pairs.
-    """
+    """Orchestrates 6 sphere clocks — one per Trinity component."""
 
     def __init__(self, config: Optional[dict] = None, data_dir: str = "./data"):
         cfg = config or {}
@@ -308,19 +241,7 @@ class SphereClockEngine:
         spirit_tensor: list[float],
         coherences: dict[str, float] = None,
     ) -> list[dict]:
-        """
-        Tick the 3 inner sphere clocks using Inner Trinity tensors.
-
-        Args:
-            body_tensor: Inner Body 5DT values
-            mind_tensor: Inner Mind 5DT values
-            spirit_tensor: Inner Spirit 5DT values (3DT+2)
-            coherences: Optional pre-computed coherences from ObservableEngine.
-                        If None, computes coherence from tensors directly.
-
-        Returns:
-            List of pulse events (may be empty if no pulses fired)
-        """
+        """Tick the 3 inner sphere clocks using Inner Trinity tensors."""
         from .middle_path import layer_coherence
 
         pulses = []
@@ -345,19 +266,7 @@ class SphereClockEngine:
         outer_spirit: list[float],
         coherences: dict[str, float] = None,
     ) -> list[dict]:
-        """
-        Tick the 3 outer sphere clocks using Outer Trinity tensors.
-
-        Args:
-            outer_body: Outer Body 5DT values
-            outer_mind: Outer Mind 5DT values
-            outer_spirit: Outer Lower Spirit 5DT values
-            coherences: Optional pre-computed coherences from ObservableEngine.
-                        If None, computes coherence from tensors directly.
-
-        Returns:
-            List of pulse events (may be empty)
-        """
+        """Tick the 3 outer sphere clocks using Outer Trinity tensors."""
         from .middle_path import layer_coherence
 
         pulses = []
@@ -376,23 +285,11 @@ class SphereClockEngine:
         return pulses
 
     def get_all_phases(self) -> dict[str, float]:
-        """
-        Get current phase of all 6 clocks.
-
-        Returns dict like {"inner_body": 1.23, "outer_mind": 4.56, ...}
-        Used by Phase 2 ResonanceDetector for pair phase matching.
-        """
+        """Get current phase of all 6 clocks."""
         return {name: clock.phase for name, clock in self.clocks.items()}
 
     def get_paired_phases(self) -> dict[str, tuple[float, float]]:
-        """
-        Get phase pairs for resonance detection (Phase 2).
-
-        Returns:
-            {"body": (inner_phase, outer_phase),
-             "mind": (inner_phase, outer_phase),
-             "spirit": (inner_phase, outer_phase)}
-        """
+        """Get phase pairs for resonance detection."""
         return {
             "body": (self.clocks["inner_body"].phase, self.clocks["outer_body"].phase),
             "mind": (self.clocks["inner_mind"].phase, self.clocks["outer_mind"].phase),

@@ -1,23 +1,4 @@
-"""
-Tests for the 2026-04-27 Phase B.1 unwind-path bug fix:
-  Guardian.resume() + _revive_guardian_after_unwind() in every rollback.
-
-Bug: shadow_orchestrator's _phase_hibernate calls kernel.guardian.stop_all()
-which sets _stop_requested=True, permanently muting monitor_tick. Without
-a symmetric resume() call, a swap rollback leaves Titan dark — workers
-exited via HIBERNATE, Guardian silent, no auto-respawn.
-
-Discovered during T1 first-flag-flip swap test (event_id=4b27e251):
-locks_not_released → shadow_boot_failed → unwind without revive →
-T1 down ~5min until --force restart.
-
-Tests cover:
-- Guardian.resume() flips _stop_requested False, idempotent
-- Guardian.resume() logged as no-op when already running
-- _revive_guardian_after_unwind calls resume + start_all
-- _revive is no-op when kernel is None or guardian is None
-- _revive logs failure event when start_all raises (CRITICAL severity)
-"""
+""""""
 from __future__ import annotations
 
 from unittest.mock import MagicMock
@@ -30,7 +11,7 @@ from titan_hcl.core.shadow_orchestrator import (
     _revive_guardian_after_unwind,
 )
 from titan_hcl.guardian_hcl import Guardian, ModuleSpec
-from titan_hcl.supervisor import Supervisor  # Phase 11 §11.I.1 supervisor split
+from titan_hcl.supervisor import Supervisor
 
 
 def _noop_entry(*args, **kwargs):  # pragma: no cover
@@ -136,11 +117,8 @@ def test_revive_logs_critical_event_when_start_all_raises():
 
 
 def test_orchestrator_rollback_paths_all_call_revive():
-    """Static check: every 'return result.to_dict()' inside a rollback branch
-    must be preceded by _revive_guardian_after_unwind in the same block.
-
-    Belt-and-suspenders regression test: catches future rollback paths
-    that forget to revive Guardian.
+    """Static check: every 'return result.to_dict()' inside a rollback branch must be preceded by
+    _revive_guardian_after_unwind in the same block.
     """
     import inspect
     from titan_hcl.core import shadow_orchestrator as so

@@ -1,15 +1,4 @@
 //! middle_path — Trinity middle-path loss function (shared).
-//!
-//! Faithful port of `titan_hcl/logic/middle_path.py:51-107`. Used as the
-//! reward signal for both filter_down tiers (unified `FilterDownV5Engine` +
-//! per-half `SmallFilterDownEngine`): `reward = −middle_path_loss(...)`.
-//!
-//! - `layer_loss(tensor)` = L2 distance from center (0.5).
-//! - `middle_path_loss(body, mind, spirit, weights)` = weighted average of
-//!   layer_losses, normalized to [0, 1] by the theoretical max for 5-dim
-//!   tensors (sqrt(5 × 0.25) ≈ 1.118).
-//! - Default weights (1.0, 1.0, 1.2) — spirit weighted 20% higher per
-//!   `titan_params.toml [middle_path]`.
 
 /// Center value — perfect equilibrium per `middle_path.py:35`.
 pub const CENTER: f64 = 0.5;
@@ -20,8 +9,8 @@ pub const WEIGHT_MIND: f64 = 1.0;
 /// Default spirit weight (slightly elevated per Python).
 pub const WEIGHT_SPIRIT: f64 = 1.2;
 
-/// L2 distance from center for a single layer's tensor. Returns ≥ 0.0;
-/// 0.0 = perfect equilibrium. Max for a 5-dim tensor at extremes ≈ 1.118.
+/// L2 distance from center for a single layer's tensor. Returns ≥ 0.0; 0.0 = perfect equilibrium. Max for a 5-dim
+/// tensor at extremes ≈ 1.118.
 pub fn layer_loss(tensor: &[f64]) -> f64 {
     tensor
         .iter()
@@ -30,9 +19,8 @@ pub fn layer_loss(tensor: &[f64]) -> f64 {
         .sqrt()
 }
 
-/// Combined weighted middle-path loss across the trinity. Returns
-/// normalized value in `[0, 1]` (0.0 = perfect equilibrium, 1.0 = max
-/// distress).
+/// Combined weighted middle-path loss across the trinity. Returns normalized value in `[0, 1]` (0.0 = perfect
+/// equilibrium, 1.0 = max distress).
 pub fn middle_path_loss(body: &[f64], mind: &[f64], spirit: &[f64]) -> f64 {
     middle_path_loss_with_weights(body, mind, spirit, WEIGHT_BODY, WEIGHT_MIND, WEIGHT_SPIRIT)
 }

@@ -1,16 +1,4 @@
-"""Phase 6 — Observatory /v6/synthesis/oracles/* + /proofs/* tests (§P6.K).
-
-Covers:
-- OracleSnapshotExporter.build_payload shape (router/budget/coverage/
-  recent_verdicts/recent_proofs all present)
-- export() atomic tmp+rename writes a valid JSON snapshot
-- export() handles missing data_dir (creates parents)
-- per-oracle budget includes registered-but-no-spend-today rows
-- record_verdict + record_proof append + bound the ring buffers
-- 5 handler functions return correct soft-fail shape when snapshot
-  missing / corrupt / stale / ok
-- All routes registered in v6.ROUTE_TABLE with the expected handler names
-"""
+"""Observatory /v6/synthesis/oracles/* + /proofs/* tests."""
 from __future__ import annotations
 
 import asyncio
@@ -124,8 +112,7 @@ def test_snapshot_payload_budget_includes_per_oracle_spend(router, spend_store, 
 def test_snapshot_payload_budget_includes_registered_oracles_with_no_spend(
     router, spend_store, gate_config
 ):
-    """A registered metered plug that hasn't been called today still
-    surfaces in budget with spent_sol=0, n_calls=0."""
+    """A registered metered plug that hasn't been called today still surfaces in budget with spent_sol=0, n_calls=0."""
 
     class P:
         oracle_id = "web_api"
@@ -150,10 +137,9 @@ def test_snapshot_payload_budget_includes_registered_oracles_with_no_spend(
 def test_snapshot_payload_free_oracle_not_in_budget_without_spend(
     router, spend_store, gate_config
 ):
-    """Free oracles don't surface in budget by default (they're not
-    metered — no point showing them). They WILL surface if they
-    actually had spend records (defensive — shouldn't happen but
-    don't drop the row)."""
+    """Free oracles don't surface in budget by default (they're not metered — no point showing them). They WILL
+    surface if they actually had spend records (defensive — shouldn't happen but don't drop the row).
+    """
 
     class FreeP:
         oracle_id = "coding_sandbox"
@@ -407,8 +393,9 @@ def test_all_5_p6k_routes_in_route_table():
 
 
 def test_p6k_handler_names_resolve_via_dashboard():
-    """The v6 router resolves handlers via `getattr(dashboard, name)`;
-    confirm all 5 handler names resolve to callables."""
+    """The v6 router resolves handlers via `getattr(dashboard, name)`; confirm all 5 handler names resolve to
+    callables.
+    """
     from titan_hcl.api import dashboard
     for name in (
         "get_v6_synthesis_oracles_router",

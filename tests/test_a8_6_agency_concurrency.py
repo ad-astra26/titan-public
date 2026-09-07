@@ -1,23 +1,4 @@
-"""
-L3 Phase A.8.6 — Agency subprocess concurrency / ordering tests.
-
-The CRITICAL §A.8.6 OBS gate is `OBS-a8-agency-impulse-ordering`:
-"All IMPULSE messages produce ACTION_RESULT in correct sequence; zero
-ordering inversions over 7 days." This test file is the unit-level
-precondition for that gate — it runs the agency_worker loop (in-process,
-single thread) under a sequence of QUERY messages and verifies the
-RESPONSE rid matches the QUERY rid for every round-trip in order.
-
-Note: parent's _agency_loop is single-threaded (await on each handle_intent
-before processing next IMPULSE), so subprocess-side concurrency isn't
-even possible — this test verifies the worker's serial-in / serial-out
-contract holds even under back-to-back QUERY arrivals.
-
-Real subprocess (mp.Process + mp.Queue) is exercised via the existing
-Guardian smoke tests when the plugin boots in flag-on mode; we don't
-duplicate that here. This file focuses on the worker's deterministic
-QUERY → RESPONSE rid pairing.
-"""
+"""L3 — Agency subprocess concurrency / ordering tests."""
 from __future__ import annotations
 
 import os
@@ -50,9 +31,9 @@ class TestAgencyWorkerQueryOrdering(unittest.TestCase):
         }
 
     def test_ten_concurrent_queries_responses_in_order(self):
-        """Inject 10 handle_intent QUERYs back-to-back; expect 10 RESPONSEs in
-        the same rid order. This is the unit-level guarantor for the
-        OBS-a8-agency-impulse-ordering 7d soak gate."""
+        """Inject 10 handle_intent QUERYs back-to-back; expect 10 RESPONSEs in the same rid order. This is the unit-level
+        guarantor for the 7d soak gate.
+        """
         from titan_hcl.modules.agency_worker import agency_worker_main
         recv, send = Queue(), Queue()
 
@@ -100,8 +81,9 @@ class TestAgencyWorkerQueryOrdering(unittest.TestCase):
                              f"got {r['rid']}, expected rid-{i:02d}")
 
     def test_mixed_action_types_responses_in_order(self):
-        """Worker handles different actions (handle_intent, agency_stats, assess)
-        interleaved + RESPONSE rid order matches QUERY arrival order."""
+        """Worker handles different actions (handle_intent, agency_stats, assess) interleaved + RESPONSE rid order
+        matches QUERY arrival order.
+        """
         from titan_hcl.modules.agency_worker import agency_worker_main
         recv, send = Queue(), Queue()
 
@@ -165,9 +147,9 @@ class TestAgencyWorkerQueryOrdering(unittest.TestCase):
 
 
 class TestAgencyWorkerStatsBroadcast(unittest.TestCase):
-    """AGENCY_STATS + ASSESSMENT_STATS broadcasts emitted at boot if loop runs
-    long enough (the 60s tick is too long for unit tests, so we verify the
-    broadcast structure is right when triggered)."""
+    """AGENCY_STATS + ASSESSMENT_STATS broadcasts emitted at boot if loop runs long enough (the 60s tick is too long
+    for unit tests, so we verify the broadcast structure is right when triggered).
+    """
 
     def test_module_ready_payload_has_helper_count(self):
         from titan_hcl.modules.agency_worker import agency_worker_main

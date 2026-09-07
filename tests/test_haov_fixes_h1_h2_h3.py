@@ -1,23 +1,4 @@
-"""Tests for HAOV architectural fixes H.1+H.2+H.3 (2026-04-28).
-
-H.1 — Confirmation-bias OR-cheat removal in language/social/self_model verifiers.
-H.2 — _haov_dest map. UPDATED 2026-05-29 (rFP_haov_efficacy_closure F4 rewire):
-       the map now holds ONLY live specialist verifiers (language/knowledge/
-       emot_cgn); the 7 dead "spirit" routes are removed and impasse hypotheses
-       verify in-process. The original "covers all 9 consumers" contract routed
-       most verifies into a void after the spirit retirement.
-H.3 — Periodic HAOV test pump in cgn_worker decouples test-trigger from
-       per-consumer CGN_TRANSITION outcome events; expires stuck active_test.
-
-Pure source-inspection tests — verifier branches and pump logic live in long
-worker loops; runtime exercise is covered by the existing 76-test
-test_meta_service_session2.py + integration soak.
-
-2026-05-17 cleanup: spirit_worker.py was retired to a heartbeat stub in D8-3
-(commit 72f95a6b). The 5 verifier-branch tests that searched spirit_worker.py
-for code that has been deleted are removed. The emot_cgn check is updated to
-match the actual coding convention (constants, not literal strings).
-"""
+""""""
 from __future__ import annotations
 
 import re
@@ -37,8 +18,9 @@ def _read(p: Path) -> str:
 
 
 def _read_code_only(p: Path) -> str:
-    """Strip comment-only lines so tests can search for absence of cheat
-    strings without false positives from documentation references to them."""
+    """Strip comment-only lines so tests can search for absence of cheat strings without false positives from
+    documentation references to them.
+    """
     lines = []
     for ln in p.read_text().splitlines():
         stripped = ln.lstrip()
@@ -48,7 +30,7 @@ def _read_code_only(p: Path) -> str:
     return "\n".join(lines)
 
 
-# ─────────────────── H.1 OR-cheat removal ───────────────────
+# ─────────────────── OR-cheat removal ───────────────────
 
 
 def test_h1a_language_verifier_qual_or_cheat_removed():
@@ -59,17 +41,10 @@ def test_h1a_language_verifier_qual_or_cheat_removed():
         "Honest per-word delta clause must remain")
 
 
-# test_h1b_social_verifier_nm_delta_or_cheat_removed REMOVED 2026-05-17:
-# spirit_worker.py's social verifier branch was retired in D8-3 (commit
-# 72f95a6b). No code to defend against the OR-cheat regression because the
-# whole verifier is gone. If a future migration re-introduces a social
-# verifier in its new home, a new test should target that new home directly.
-
-# test_h1c_self_model_verifier_depth_cheat_removed REMOVED 2026-05-17:
-# Same reason as test_h1b — self_model verifier was retired in D8-3.
 
 
-# ─────────────────── H.2 dest map + new verifiers ───────────────────
+
+# ─────────────────── dest map + new verifiers ───────────────────
 
 
 def test_h2_haov_dest_map_module_level_constant():
@@ -79,13 +54,9 @@ def test_h2_haov_dest_map_module_level_constant():
 
 
 def test_h2_dest_map_only_live_specialist_verifiers():
-    """Post rewire (rFP_haov_efficacy_closure, 2026-05-29): _HAOV_DEST_MAP holds
-    ONLY consumers with a live specialist CGN_HAOV_VERIFY_REQ handler
-    (language/knowledge/emot_cgn) for their concept-grounding hypotheses. The
-    prior map routed 7 consumers to a dead ``"spirit"`` dst (no subscriber after
-    the 2026-05-16 spirit retirement) — that black-holed verification (F4). Those
-    routes are removed; impasse-sourced hypotheses (the dominant class, all
-    consumers) are verified in-process via `_local_haov_verify`."""
+    """Those routes are removed; impasse-sourced hypotheses (the dominant class, all consumers) are verified in-
+    process via `_local_haov_verify`.
+    """
     src = _read(CGN_WORKER)
     m = re.search(r"_HAOV_DEST_MAP\s*=\s*\{([^}]+)\}", src, re.DOTALL)
     assert m, "_HAOV_DEST_MAP literal must be parseable"
@@ -100,15 +71,9 @@ def test_h2_dest_map_only_live_specialist_verifiers():
 
 
 def test_h2_impasse_hypotheses_verified_in_process():
-    """The rewire routes impasse-sourced hypotheses to in-process verification
-    (no bus, no dead dst). Both the pump and the outcome-driven path must call
-    `_local_haov_verify` before any bus emit."""
-    # Asserts the PROPERTY (both paths verify in-process, and the outcome path does so
-    # BEFORE any bus emit), not the punctuation of the call. The previous version matched
-    # the exact argument list `_local_haov_verify(cgn, _haov_tracker, _haov_consumer)` and
-    # broke on 2026-09-06 the moment a `reward=` argument was added — while the behaviour
-    # it guards was completely intact. A test that fails because a call gained an argument
-    # is measuring the source text, not the design; parse it instead.
+    """The rewire routes impasse-sourced hypotheses to in-process verification (no bus, no dead dst). Both the pump
+    and the outcome-driven path must call `_local_haov_verify` before any bus emit.
+    """
     import ast as _ast
     tree = _ast.parse(_read(CGN_WORKER))
     calls = [n for n in _ast.walk(tree)
@@ -130,48 +95,34 @@ def test_h2_impasse_hypotheses_verified_in_process():
 
 def test_h2_emot_cgn_handles_emotional_verify():
     src = _read(EMOT_CGN_WORKER)
-    # 2026-05-17 — pattern fixed: actual code uses the bus.* constant
-    # (`msg_type == bus.CGN_HAOV_VERIFY_REQ`), not a literal-string
-    # comparison. Adjust the assertion to match real codebase convention.
     assert "msg_type == bus.CGN_HAOV_VERIFY_REQ" in src, (
         "emot_cgn_worker must subscribe to CGN_HAOV_VERIFY_REQ")
     assert '_haov_consumer == "emotional"' in src, (
         "emot_cgn_worker must handle the emotional consumer specifically")
-    # H.2 emotional uses cluster_conf + V_dominant deltas (no OR-cheat)
+    # emotional uses cluster_conf + V_dominant deltas (no OR-cheat)
     assert "abs(_conf_a - _conf_b)" in src, (
         "Emotional verifier must use cluster_conf delta")
     assert "abs(_v_dom_a - _v_dom_b)" in src, (
         "Emotional verifier must use V_dominant delta")
 
 
-# test_h2_spirit_handles_meta_verify REMOVED 2026-05-17:
-# spirit_worker.py was retired to a heartbeat stub in D8-3 (commit
-# 72f95a6b). Meta-verifier branch deleted with it. If a future migration
-# re-homes meta-verification (e.g. inside cognitive_worker), a new test
-# should target that new owner directly.
 
 
-# test_h2_spirit_handles_reasoning_strategy_verify REMOVED 2026-05-17:
-# Same reason — reasoning_strategy verifier branch was inside the now-
-# retired spirit_worker.py body.
 
 
-# test_h2_spirit_handles_dreaming_verify REMOVED 2026-05-17:
-# Same reason — dreaming verifier branch was inside the now-retired
-# spirit_worker.py body.
 
 
 def test_h2_emot_cgn_verifier_sends_response():
-    """The only verifier of these four (emot, meta, reasoning_strategy,
-    dreaming) that survived D8-3 retirement is the emotional one in
-    emot_cgn_worker. Reduced from the original test_h2_all_new_verifiers_
-    send_response to assert only the still-extant case."""
+    """The only verifier of these four (emot, meta, reasoning_strategy, dreaming) that survived -3 retirement is the
+    emotional one in emot_cgn_worker. Reduced from the original test_h2_all_new_verifiers_ send_response to assert
+    only the still-extant case.
+    """
     emot = _read(EMOT_CGN_WORKER)
     assert '"consumer": "emotional"' in emot, (
         "emot_cgn_worker must emit CGN_HAOV_VERIFY_RSP with consumer='emotional'")
 
 
-# ─────────────────── H.3 periodic test pump ───────────────────
+# ─────────────────── periodic test pump ───────────────────
 
 
 def test_h3_pump_function_exists():
@@ -243,13 +194,12 @@ def test_h3_pump_config_keys_present():
     assert 'config.get("haov_active_test_timeout_s"' in src
 
 
-# ─────────────────── Cross-cutting (H.1+H.2+H.3) ───────────────────
 
 
 def test_haov_no_or_cheats_remain_in_any_verifier():
-    """Defect 2 cross-check — no system-wide baseline OR-clauses anywhere.
-    (D-SPEC-116: spirit_worker.py deleted — it was a heartbeat stub with no
-    verifiers; the OR-cheat guard now covers the live verifier hosts.)"""
+    """Defect 2 cross-check — no system-wide baseline OR-clauses anywhere. (spirit_worker.py deleted — it was a
+    heartbeat stub with no verifiers; the OR-cheat guard now covers the live verifier hosts.)
+    """
     lang = _read_code_only(LANGUAGE_WORKER)
     forbidden = [
         "or _qual > 0.5",          # language baseline cheat

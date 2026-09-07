@@ -1,16 +1,4 @@
-"""Tests for observatory_worker (RFP_phase_c_titan_hcl_cleanup Phase A+B).
-
-Covers:
-  • V4 event-bridge translation — every broadcast type → correct
-    OBSERVATORY_EVENT (dst="api") frontend shape (WebSocket contract parity
-    with the retired parent _v4_event_bridge_loop).
-  • DREAM_INBOX_REPLAY → WS mirror only (observatory_worker does NOT emit
-    CHAT_REQUEST — that orchestration moved to agno_worker).
-  • Snapshot builder — all reads SHM-direct (no proxy-RPC); correct
-    ObservatoryDB record_* calls with values derived from SHM payloads.
-
-Run: python -m pytest tests/test_observatory_worker.py -v -p no:anchorpy
-"""
+"""Tests for observatory_worker (B)."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
@@ -94,8 +82,9 @@ def test_neuromod_hormone_expression_passthrough():
 
 
 def test_dream_inbox_replay_is_ws_mirror_only():
-    """observatory_worker emits a dream_inbox_replay WS event with counts ONLY
-    — it must NOT re-emit CHAT_REQUEST (that moved to agno_worker)."""
+    """observatory_worker emits a dream_inbox_replay WS event with counts ONLY — it must NOT re-emit CHAT_REQUEST
+    (that moved to agno_worker).
+    """
     _, msgs = _emit_one(DREAM_INBOX_REPLAY, {
         "messages": [{"message": "hi"}, {"message": "there"}],
         "dream_duration_s": 42.0,
@@ -149,13 +138,6 @@ def test_snapshot_records_all_four_with_shm_values():
     bank = _make_shm_bank()
     obs_db = MagicMock()
 
-    # `sovereignty_pct` is the canonical S = 0.7·E + 0.3·V, read from the
-    # synthesis metrics snapshot via sovereignty_readout (INV-SDA-3). It used to
-    # be `chi_total * 100`, which surfaced χ-coherence under the sovereignty
-    # label — a second, competing definition that the home "Sovereignty Horizon"
-    # then plotted. This test asserted 53.9 = the χ 0.539 fixture × 100, i.e. it
-    # asserted exactly the defect that change removed, and went red reading the
-    # honest 0.0 that an absent metrics file produces.
     with patch("titan_hcl.synthesis.sovereignty_readout."
                "read_rolling_sovereignty", return_value={"s": 0.712}):
         ow._build_and_record_snapshot(bank, obs_db)
@@ -185,8 +167,7 @@ def test_snapshot_records_all_four_with_shm_values():
     assert round(v_kw["sovereignty_pct"], 1) == 71.2, (
         "sovereignty_pct must carry the canonical S from sovereignty_readout")
     assert round(v_kw["sovereignty_pct"], 1) != 53.9, (
-        "53.9 is the χ fixture (0.539) × 100 — reading χ under the sovereignty "
-        "label is the regression INV-SDA-3 closed")
+        "53.9 is the χ fixture (0.539) × 100")
     assert v_kw["sol_balance"] == 12.3
     assert v_kw["persistent_count"] == 143230
     assert v_kw["energy_state"] == "HIGH"

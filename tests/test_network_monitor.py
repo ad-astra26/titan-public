@@ -118,9 +118,6 @@ def test_ping_variance_stable_network():
 
     with patch("urllib.request.urlopen", side_effect=fake_urlopen), \
          patch("time.monotonic", side_effect=[
-             # Each call: (t0, t1) for ping latency. We need pairs.
-             # Plus TTL gate check which reads monotonic once per call.
-             # Structure: pre-gate, t0, t1, post (used for setting _last_ping_ts).
              0, 0, 0.05, 31, 31, 0.10, 62, 62, 0.052, 93, 93, 0.048
          ]):
         for _ in range(4):

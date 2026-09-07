@@ -1,9 +1,4 @@
-"""`python -m titan_console` — run the Console Agent.
-
-Independent of the Titan process. Reads an optional mutation token from
-~/.titan/console_token (so restart/clean/config-set require auth when exposed
-beyond localhost); readouts stay open on the bind address.
-"""
+"""`python -m titan_console` — run the Console Agent."""
 from __future__ import annotations
 
 import argparse
@@ -30,12 +25,7 @@ def _read_token() -> str | None:
 
 
 def _pair_cli(argv: list) -> int:
-    """`python -m titan_console pair` — headless operator pairing (no browser).
-
-    Mints a QR pairing session, prints the payload to paste into the phone's
-    "Paste pairing code" dialog, waits for the phone to submit, then confirms the
-    mutual code-match. Pure-stdlib; calls the pairing functions directly (no HTTP).
-    """
+    """`python -m titan_console pair` — headless operator pairing (no browser)."""
     import json as _json
     import time as _time
 
@@ -59,7 +49,7 @@ def _pair_cli(argv: list) -> int:
     titan_id = args.titan_id or resolve_titan_id(install_root)
     ctx = Context(install_root=install_root, titan_id=titan_id)
     ctx.console_port = args.port
-    # Carry the TLS pin in the CLI-minted QR too (AG-TLS), so a phone scanning it pins the
+    # Carry the TLS pin in the CLI-minted QR too, so a phone scanning it pins the
     # same cert the running agent serves. Best-effort: a missing openssl just omits the pin.
     from . import tls as _tls
     try:
@@ -144,7 +134,7 @@ def main(argv: list | None = None) -> int:
     ctx.internal_key = resolve_internal_key(ctx)
     ctx.console_port = args.port
 
-    # TLS (AG-TLS/AD-9): provision the self-signed cert + compute the pin the QR carries.
+    # TLS (AD-9): provision the self-signed cert + compute the pin the QR carries.
     # Serve HTTPS by default so phones reach a confidential, forward-secret, pinned channel
     # on a bare IP. --no-tls (or a cert-provisioning failure) falls back to plain HTTP loudly.
     tls_files = None

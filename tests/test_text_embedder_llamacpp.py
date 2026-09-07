@@ -1,13 +1,4 @@
-"""Tests for the llama.cpp text embedder (Phase 13 §3J.1 migration P2).
-
-Covers: dim/norm correctness, single-vs-batch shape semantics, parity against the
-saved fastembed bge-small vectors (cosine >= 0.999), the boot self-test, and the
-critical concurrency invariant — llama.cpp embed is NOT thread-safe, so the
-singleton serialises behind a lock; 8 threads x N concurrent encodes must complete
-with 0 errors and 0 segfaults.
-
-Run in its own process: `python -m pytest tests/test_text_embedder_llamacpp.py -v -p no:anchorpy`
-"""
+"""Tests for the llama.cpp text embedder ( migration P2)."""
 from __future__ import annotations
 
 import json
@@ -69,8 +60,9 @@ def test_self_test_passes():
 
 
 def test_parity_vs_fastembed(encoder):
-    """llama.cpp bge-small vectors must match the saved fastembed vectors
-    (cosine >= 0.999) — same model, swappable runtime, no re-embed needed."""
+    """llama.cpp bge-small vectors must match the saved fastembed vectors (cosine >= 0.999) — same model, swappable
+    runtime, no re-embed needed.
+    """
     if not FIXTURE.exists():
         pytest.skip("parity fixture missing")
     data = json.loads(FIXTURE.read_text())
@@ -84,8 +76,9 @@ def test_parity_vs_fastembed(encoder):
 
 
 def test_concurrency_no_segfault(encoder):
-    """8 threads x 15 encodes each = 120 concurrent encodes. llama.cpp embed is
-    not thread-safe; the singleton's lock must serialise them with 0 errors."""
+    """8 threads x 15 encodes each = 120 concurrent encodes. llama.cpp embed is not thread-safe; the singleton's lock
+    must serialise them with 0 errors.
+    """
     n_threads, per_thread = 8, 15
     errors: list[Exception] = []
     results: list[int] = []

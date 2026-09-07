@@ -1,16 +1,4 @@
-"""
-titan_hcl/logic/perception/ — SensoryHub: Extensible Multi-Modal Perception Framework.
-
-Registry pattern for sensory modalities with wiring validation, index remapping,
-and unified routing. All heavy computation stays in MediaWorker — this module
-is a pure router (~5μs per process() call, zero computation).
-
-Usage in spirit_worker:
-    from titan_hcl.logic.perception import SensoryHub
-    hub = SensoryHub()
-    hub.auto_discover()
-    hub.process(msg_type, payload, source, outer_state, body_state, mind_state)
-"""
+"""titan_hcl/logic/perception/ — SensoryHub: Extensible Multi-Modal Perception Framework."""
 import importlib
 import logging
 import math
@@ -37,12 +25,6 @@ MAX_EXTERNAL_STRENGTH = 0.035
 MAX_CLAMP = 0.08
 MAX_FEATURES_PER_MODALITY = 50
 
-# rFP_phase1_sensory_wiring (2026-04-23): creation_nudge was unbounded
-# accumulator — every SENSE event pushed outer_body[2] by +0.03 with no
-# decay, so it saturated to 1.0 permanently on any creating Titan. Fix:
-# exponential mean-revert toward 0.5 with ~5min half-life BEFORE each
-# new nudge. Lets sensory activity show up as real signal, but idle
-# periods return the dim to baseline.
 _CREATION_NUDGE_HALF_LIFE_S = 300.0  # 5 minutes
 _CREATION_NUDGE_BASELINE = 0.5
 _creation_nudge_last_ts = 0.0
@@ -51,18 +33,7 @@ _creation_nudge_lock = threading.Lock()
 
 def _apply_creation_nudge_with_decay(
         current: float, nudge: float, now: Optional[float] = None) -> float:
-    """Exponential mean-revert toward baseline (0.5) + new nudge.
-
-    Prevents permanent saturation of outer_body[2] somatosensation from
-    accumulating creation_nudges across thousands of perception events.
-
-    Args:
-        current: current outer_body[2] value
-        nudge: the new event's creation_nudge magnitude
-        now: wall-clock time (injectable for testing)
-    Returns:
-        new outer_body[2] value, clamped [0, 1]
-    """
+    """Exponential mean-revert toward baseline (0.5) + new nudge."""
     global _creation_nudge_last_ts
     if now is None:
         now = time.time()
@@ -140,12 +111,7 @@ class WiringViolation(Exception):
 
 def validate_modality(modality: SensoryModality,
                       existing: dict[str, SensoryModality]) -> list[str]:
-    """
-    Validate a modality against wiring rules.
-
-    Returns list of warnings (soft rules).
-    Raises WiringViolation for hard rule violations.
-    """
+    """Validate a modality against wiring rules."""
     warnings = []
 
     # R1: No Willing writes
@@ -224,23 +190,14 @@ def validate_modality(modality: SensoryModality,
 # sensory-modality dispatch table built up via explicit register() calls
 # at boot. Not state to persist — re-registered every run.
 class SensoryHub:
-    """
-    Extensible multi-modal perception router.
-
-    Registers sensory modalities, validates wiring, and routes pre-computed
-    features to Trinity dimensions. ZERO computation — pure arithmetic routing.
-    """
+    """Extensible multi-modal perception router."""
 
     def __init__(self):
         self._registry: dict[str, SensoryModality] = {}
         self._msg_type_map: dict[str, str] = {}  # msg_type → modality name
 
     def register(self, modality: SensoryModality) -> list[str]:
-        """
-        Register a sensory modality. Validates wiring rules.
-
-        Returns list of warnings. Raises WiringViolation on hard rule failure.
-        """
+        """Register a sensory modality. Validates wiring rules."""
         warnings = validate_modality(modality, self._registry)
 
         self._registry[modality.name] = modality
@@ -257,10 +214,8 @@ class SensoryHub:
         return warnings
 
     def auto_discover(self) -> int:
-        """
-        Scan perception/ directory for modality declarations.
-        Each file should export a MODALITY constant of type SensoryModality.
-        Returns count of successfully registered modalities.
+        """Scan perception/ directory for modality declarations. Each file should export a MODALITY constant of type
+        SensoryModality. Returns count of successfully registered modalities.
         """
         perception_dir = os.path.dirname(__file__)
         count = 0
@@ -297,12 +252,7 @@ class SensoryHub:
 
     def process(self, msg_type: str, payload: dict, source: str,
                 outer_state: dict, body_state: dict, mind_state: dict) -> bool:
-        """
-        Route pre-computed features to Trinity dimensions.
-
-        Returns True if a modality was found and processed, False otherwise.
-        This is the HOT PATH — must be < 10 microseconds.
-        """
+        """Route pre-computed features to Trinity dimensions."""
         modality_name = self._msg_type_map.get(msg_type)
         if not modality_name:
             return False
@@ -372,7 +322,7 @@ class SensoryHub:
             delta = max(-mod.clamp, min(mod.clamp, delta))
             target_array[mod.target_idx] = max(0.0, min(1.0, target_array[mod.target_idx] + delta))
 
-        # Creation nudge (somatosensation) — decay-aware (rFP Phase 1)
+        # Creation nudge (somatosensation) — decay-aware
         nudge = modality.creation_nudge_self if source == "self" else modality.creation_nudge_external
         if nudge > 0:
             ob = _get_target("outer_body")

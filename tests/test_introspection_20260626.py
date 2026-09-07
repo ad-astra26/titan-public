@@ -1,9 +1,4 @@
-"""Phase B core — introspection damper + orchestration (RFP_text_extraction_introspection §7.B).
-
-Covers the navel-gaze damper (INV-TX-6) + run_introspection over the text oracle.
-The live agency wiring (should_fire trigger + the curiosity grounding ride) is verified
-separately; here we prove the faculty's logic + that it can't loop/collapse.
-"""
+"""core — introspection damper + orchestration."""
 import os
 
 os.environ.setdefault("TITAN_CONFIG_SHM_READ", "0")
@@ -23,13 +18,13 @@ def _provider_const(_aspect):
     return _CORPUS
 
 
-# ── reward source registered (INV-MC-8) ──────────────────────────────────────
+# ── reward source registered ──────────────────────────────────────
 def test_introspection_reward_source_registered_rank3():
     assert _REWARD_SOURCE_RANK.get("introspection") == 3
     assert _REWARD_SOURCE_RANK["introspection"] > _REWARD_SOURCE_RANK["llm_judge"]
 
 
-# ── damper: self-referential refusal (INV-TX-6c) ─────────────────────────────
+# ── damper: self-referential refusal ─────────────────────────────
 def test_damper_refuses_self_referential_aspects():
     d = IntrospectionDamper()
     for a in ("introspection_habits", "my_introspection", "navel_gazing"):
@@ -37,7 +32,7 @@ def test_damper_refuses_self_referential_aspects():
         assert not allowed and "self-referential" in why
 
 
-# ── damper: per-window budget (INV-TX-6a) ────────────────────────────────────
+# ── damper: per-window budget ────────────────────────────────────
 def test_damper_budget_bounds_per_window():
     d = IntrospectionDamper(max_per_window=2, window_s=1000.0)
     t = 1000.0
@@ -52,7 +47,7 @@ def test_damper_budget_bounds_per_window():
     assert d.allow("skills", now=t + 1001.0)[0]
 
 
-# ── damper: novelty gate (INV-TX-6b) ─────────────────────────────────────────
+# ── damper: novelty gate ─────────────────────────────────────────
 def test_damper_novelty_gate():
     d = IntrospectionDamper()
     assert d.is_novel("routing", "shaA") is True
@@ -149,10 +144,6 @@ def test_introspect_helper_empty_endpoint_safe():
     asyncio.run(_go())
 
 
-# ── the autonomous grounding event (the fix: introspect is non-routing, so the P8
-#    routing-coupled 3a emit BAILS for it → it needs its OWN RESEARCH_CURIOSITY_GROUNDED
-#    emit; this asserts the event the agency INTROSPECT_REQUEST handler builds is a
-#    well-formed 3b payload the memory consumer accepts) ──────────────────────────
 def test_autonomous_grounding_event_is_valid_3b_payload():
     import asyncio
     from titan_hcl.logic.agency.helpers.introspect import IntrospectHelper
@@ -181,15 +172,12 @@ def test_autonomous_grounding_event_is_valid_3b_payload():
     asyncio.run(_go())
 
 
-# ── the bus trigger constant exists (the §5 shared should_fire wire) ──────────
+# ── the bus trigger constant exists (the shared should_fire wire) ──────────
 def test_introspect_request_bus_constant_exists():
     from titan_hcl import bus
     assert bus.INTROSPECT_REQUEST == "INTROSPECT_REQUEST"
 
 
-# ── the standalone-helper manifest contract (HelperRegistry calls these
-#    synchronously — a missing status()/capabilities/etc. logged a live warning
-#    on T3 boot + excluded introspect from list_available; regression guard) ──
 def test_introspect_helper_satisfies_registry_manifest_contract():
     from titan_hcl.logic.agency.helpers.introspect import IntrospectHelper
     h = IntrospectHelper()
@@ -199,18 +187,10 @@ def test_introspect_helper_satisfies_registry_manifest_contract():
     assert isinstance(h.description, str) and h.description
     assert h.resource_cost in ("low", "medium", "high")
     assert h.latency in ("low", "medium", "high")
-    assert h.requires_sandbox is False         # read-only own telemetry (INV-TX-2)
+    assert h.requires_sandbox is False         # read-only own telemetry
     assert h.name == "introspect" and h.action_type == "introspect"
 
 
-# ── §7.P-B AUTONOMOUS-TRIGGER TRANSPORT FIX (2026-07-03) ────────────────────────
-# Regression for the dead-letter bug: should_fire emitted INTROSPECT_REQUEST
-# dst="agency" ~38x/10min but 0 were delivered — the agency A.8.6 subprocess
-# ("agency_worker") never receives raw bus app-messages (they go to the PARENT
-# "agency" loop) AND is reply_only (its drain drops all but SHUTDOWN/QUERY). The
-# fix: the parent forwards INTROSPECT_REQUEST into the subprocess as a fire-and-
-# forget QUERY action="introspect" (QUERY passes the drain), reusing the already-
-# correct subprocess grounding logic.
 def test_parent_forwards_introspect_request_as_query_to_subprocess():
     from types import SimpleNamespace
     from titan_hcl.core.plugin import TitanHCL

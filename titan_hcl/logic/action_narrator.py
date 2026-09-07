@@ -1,15 +1,4 @@
-"""
-titan_hcl/logic/action_narrator.py — Template-based action result narration.
-
-Produces simple word descriptions of Titan's action results for vocabulary
-reinforcement. Template-first (fast, deterministic) with feature substitution.
-
-Words from narration that Titan already knows get auto-injected via the SAME
-/v4/experience-stimulus pathway as learning suite words. Unknown words get
-recorded as "encountered in wild" for future learning.
-
-Part of the Self-Exploration Outer Interface (ACTION→REACTION→OBSERVATION).
-"""
+"""titan_hcl/logic/action_narrator.py — Template-based action result narration."""
 import json
 import logging
 import os
@@ -153,21 +142,7 @@ class ActionNarrator:
                                 word_type: str = "verb",
                                 context: str = "",
                                 hormone_state: dict = None) -> bool:
-        """Generate and register a recipe from a felt-tensor captured at learning time.
-
-        This is the Sapir-Whorf engine: each word's meaning IS what the Titan
-        was feeling when it first encountered the word. Different Titans learn
-        the same word in different internal states → different felt-meanings.
-
-        Args:
-            word: The word to create a recipe for
-            felt_tensor: 130D vector (inner_body[5] + inner_mind[15] +
-                        inner_spirit[45] + outer_body[5] + outer_mind[15] +
-                        outer_spirit[45])
-            word_type: verb, noun, adjective, etc.
-            context: The sentence where the word was first encountered
-            hormone_state: Current neuromodulator state at learning time
-        """
+        """Generate and register a recipe from a felt-tensor captured at learning time."""
         word = word.lower()
         if word in self._word_recipes:
             return False  # Don't overwrite existing recipes
@@ -216,10 +191,7 @@ class ActionNarrator:
         return True
 
     def save_dynamic_recipes(self) -> int:
-        """Persist dynamically generated recipes to disk (survive restarts).
-
-        Returns number of dynamic recipes saved.
-        """
+        """Persist dynamically generated recipes to disk (survive restarts)."""
         dynamic = {w: r for w, r in self._word_recipes.items()
                    if r.get("dynamic", False)}
         if not dynamic:
@@ -237,15 +209,7 @@ class ActionNarrator:
 
     def narrate(self, action_type: str, result: dict, features: dict,
                  emot_cgn=None) -> str:
-        """Produce a template-based narration of the action result.
-
-        Uses features from ActionDecoder to fill template placeholders.
-        Falls back to generic description if no template matches.
-
-        rFP_emot_cgn_v2 integration: if emot_cgn is provided AND active,
-        prefix narration with a mood descriptor. Pre-graduation the gate
-        returns "" so behavior is unchanged.
-        """
+        """Produce a template-based narration of the action result."""
         templates = TEMPLATES.get(action_type, ["You performed an action"])
         template = random.choice(templates)
 
@@ -256,7 +220,7 @@ class ActionNarrator:
             narration = template
 
         # EMOT-CGN gated prefix — no-op pre-graduation.
-        # Phase 1.6f.1: try ShmEmotReader first (worker-backed), fall back
+        # try ShmEmotReader first (worker-backed), fall back
         # to in-process emot_cgn ref if shm unavailable (during cutover).
         prefix = ""
         try:
@@ -281,16 +245,7 @@ class ActionNarrator:
 
     def extract_vocabulary_words(self, narration: str,
                                   inner_memory=None) -> dict:
-        """Split narration into words, classify as known/unknown.
-
-        Known words = words in Titan's vocabulary (inner_memory.get_word())
-        Unknown words = content words not yet learned
-
-        Returns: {
-            'known_words': [{'word': str, 'confidence': float}, ...],
-            'unknown_words': [{'word': str, 'context': str}, ...],
-        }
-        """
+        """Split narration into words, classify as known/unknown."""
         # Extract content words (lowercase, alpha-only, no stopwords)
         raw_words = re.findall(r"[a-zA-Z]+", narration.lower())
         content_words = [w for w in raw_words
@@ -325,12 +280,7 @@ class ActionNarrator:
         return {"known_words": known, "unknown_words": unknown}
 
     def get_word_perturbation(self, word: str) -> Optional[dict]:
-        """Get the perturbation recipe for a known word.
-
-        Returns dict with layer keys (inner_body, inner_mind, inner_spirit,
-        outer_body, outer_mind, outer_spirit) → list of floats.
-        Returns None if word has no recipe.
-        """
+        """Get the perturbation recipe for a known word."""
         recipe = self._word_recipes.get(word.lower())
         if not recipe:
             return None

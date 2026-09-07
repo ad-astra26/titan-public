@@ -1,11 +1,4 @@
-"""
-media_state_publisher — MediaStatePublisher writes media_state.bin SHM slot.
-
-Producer for media_state slot per SPEC §7.1 (D-SPEC-71 v1.10.0). G21
-single-writer contract: only studio_worker publishes here.
-
-Closes the media.stats bus-cache state-lookup per Preamble G18.
-"""
+"""media_state_publisher — MediaStatePublisher writes media_state.bin SHM slot."""
 from __future__ import annotations
 
 import time

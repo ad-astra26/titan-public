@@ -1,20 +1,4 @@
-"""
-Tests for the KP-v2 follow-up fix bundle (2026-04-21):
-
-  * BUG-KP-WEBSEARCH-HEALTH-DEFAULTS — WebSearchHelper accepts + forwards
-    `budgets` to HealthTracker so it doesn't clobber knowledge_worker's
-    shared health.json on write.
-  * BUG-KNOWLEDGE-USAGE-ZERO-T2T3 root — spirit_worker:8770 dst routing
-    fix (not tested directly here because spirit_worker is subprocess
-    entry; see test_spirit_knowledge_usage_routing.py for the dst shape
-    guard).
-  * knowledge_gate enhancement — check_topic_confidence_with_match()
-    returns (confidence, matched_topic) so callers can attribute
-    CGN_KNOWLEDGE_USAGE emissions to the correct concept row.
-  * Coverage widening — social_x_gateway + agno_hooks emit
-    CGN_KNOWLEDGE_USAGE whenever a knowledge concept contributes to a
-    downstream output (post grounding, chat context, experience narrative).
-"""
+""""""
 
 from __future__ import annotations
 
@@ -133,8 +117,9 @@ def test_websearch_helper_forwards_budgets_to_health_tracker(tmp_path):
 
 
 def test_websearch_helper_no_budgets_no_default_budgets(tmp_path):
-    """Regression: the old behaviour must stay safe when caller doesn't
-    pass budgets — HealthTracker's _default_budgets becomes empty."""
+    """Regression: the old behaviour must stay safe when caller doesn't pass budgets — HealthTracker's
+    _default_budgets becomes empty.
+    """
     from titan_hcl.logic.agency.helpers.web_search import WebSearchHelper
     h = WebSearchHelper(
         health_path=str(tmp_path / "h.json"),
@@ -147,8 +132,8 @@ def test_websearch_helper_no_budgets_no_default_budgets(tmp_path):
 # ── CGN_KNOWLEDGE_USAGE emission shape via social_x_gateway helper ────
 
 def test_social_x_gateway_emit_knowledge_usage_happy_path():
-    """The gateway helper emits a properly shaped CGN_KNOWLEDGE_USAGE
-    when a grounded concept contributed to post publish.
+    """The gateway helper emits a properly shaped CGN_KNOWLEDGE_USAGE when a grounded concept contributed to post
+    publish.
     """
     from titan_hcl.logic.social_x_gateway import SocialXGateway
 
@@ -218,17 +203,7 @@ def test_social_x_gateway_emit_knowledge_usage_bus_exception_swallowed():
 # ── CGN_KNOWLEDGE_USAGE dst routing regression guard (tree-wide) ─────
 
 def test_every_knowledge_usage_emit_targets_the_knowledge_module():
-    """Regression guard: a CGN_KNOWLEDGE_USAGE emit with the wrong `dst`
-    silently DROPS at the bus (`feedback_bus_dst_must_have_subscriber`) — the
-    original defect used `str(winner.source)`.
-
-    ⚠️ This used to AST-parse `titan_hcl/modules/spirit_worker.py` by name. That
-    file was deleted with the worker's retirement (D-SPEC-116), so the guard
-    died with a FileNotFoundError — while the emits it was guarding had simply
-    MOVED to the workers that inherited those flows. Naming one file is how a
-    guard silently stops covering the thing it exists for; the population is
-    "every module that emits this message", so walk the tree.
-    """
+    """"""
     import ast
     import pathlib
     root = pathlib.Path(__file__).parent.parent

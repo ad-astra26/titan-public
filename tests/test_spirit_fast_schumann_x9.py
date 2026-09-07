@@ -1,21 +1,4 @@
-"""
-Unit tests for S3b.2 — spirit fast 70.47 Hz (Schumann × 9) shm writer.
-
-Microkernel v2 Phase A §A.7 / §L1 (S3b.2, 2026-04-26). Validates that
-the spirit-fast pattern matches the body / mind §L1 design: a dedicated
-daemon thread reads the latest 45D tensor from a thread-safe holder
-populated by the consciousness-epoch loop, and writes shm at Schumann
-× 9 cadence (14.2 ms period).
-
-Pre-S3b.2 the inner_spirit_45d.bin write was inline in the epoch loop
-(firing at the dynamic 1-30s epoch rate). S3b.2 decouples it via the
-holder pattern so true Schumann × 9 is achievable.
-
-These tests exercise the holder/writer-thread mechanics in isolation
-(without spawning the full spirit_worker subprocess). End-to-end
-verification (live tensor flowing through the full epoch loop) is
-covered by the existing test_spirit_shm_equivalence.py suite.
-"""
+"""Unit tests for S3b.2 — spirit fast 70.47 Hz (Schumann × 9) shm writer."""
 from __future__ import annotations
 
 import struct
@@ -55,12 +38,9 @@ def _read_45d_shm(path: Path) -> tuple[int, np.ndarray, float]:
 
 
 def test_spirit_holder_writer_thread_writes_45d_at_schumann_x9(isolated_shm_root):
-    """
-    The S3b.2 pattern: holder updated by simulated epoch loop, writer
-    thread reads holder + writes shm at 70.47 Hz. Verifies:
-    - inner_spirit_45d.bin file appears
-    - tensor shape is (45,)
-    - cadence is in the Schumann × 9 ballpark
+    """The S3b.2 pattern: holder updated by simulated epoch loop, writer thread reads holder + writes shm at 70.47
+    Hz. Verifies: - inner_spirit_45d.bin file appears - tensor shape is (45,) - cadence is in the Schumann × 9
+    ballpark
     """
     config = {"microkernel": {"shm_spirit_fast_enabled": True}}
     from titan_hcl.core.state_registry import INNER_SPIRIT_45D, RegistryBank
@@ -110,9 +90,8 @@ def test_spirit_holder_writer_thread_writes_45d_at_schumann_x9(isolated_shm_root
 
 
 def test_spirit_holder_empty_tick_skips_write(isolated_shm_root):
-    """
-    Before the first epoch fires, holder["tensor"] is None — the writer
-    must skip cleanly without errors and no shm file should be created.
+    """Before the first epoch fires, holder["tensor"] is None — the writer must skip cleanly without errors and no
+    shm file should be created.
     """
     config = {"microkernel": {"shm_spirit_fast_enabled": True}}
     from titan_hcl.core.state_registry import INNER_SPIRIT_45D, RegistryBank
@@ -152,10 +131,7 @@ def test_spirit_holder_empty_tick_skips_write(isolated_shm_root):
 
 
 def test_spirit_holder_concurrent_update_no_torn_state(isolated_shm_root):
-    """
-    Simulated epoch loop continuously updating the holder while the
-    writer thread reads + writes — no torn data.
-    """
+    """Simulated epoch loop continuously updating the holder while the writer thread reads + writes — no torn data."""
     config = {"microkernel": {"shm_spirit_fast_enabled": True}}
     from titan_hcl.core.state_registry import INNER_SPIRIT_45D, RegistryBank
 
@@ -247,9 +223,8 @@ def test_spirit_writer_stops_on_event(isolated_shm_root):
 
 
 def test_spirit_writer_period_matches_schumann_x9():
-    """
-    The Schumann × 9 period constant matches the spirit_worker.py value.
-    Sentinel against accidental drift in the magic number.
+    """The Schumann × 9 period constant matches the spirit_worker.py value. Sentinel against accidental drift in the
+    magic number.
     """
     SCHUMANN_FUNDAMENTAL_HZ = 7.83
     SCHUMANN_X9_HZ = SCHUMANN_FUNDAMENTAL_HZ * 9

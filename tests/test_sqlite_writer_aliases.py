@@ -1,18 +1,12 @@
-"""rFP_universal_sqlite_writer Phase 4 — generic-name alias tests.
-
-The IMW engine is path-agnostic and serves any SQLite DB. The original names
-(`InnerMemoryWriterClient`, `IMWDaemon`) reflect the first DB it migrated;
-`SqliteWriterClient` / `SqliteWriterDaemon` are the preferred generic names
-going forward. This test pins the alias relationship so a refactor can't
-silently break either name.
-"""
+"""generic-name alias tests."""
 
 from __future__ import annotations
 
 
 def test_sqlite_writer_client_alias_resolves():
-    """`SqliteWriterClient` must be importable from titan_hcl.persistence
-    AND be the same class as `InnerMemoryWriterClient`."""
+    """`SqliteWriterClient` must be importable from titan_hcl.persistence AND be the same class as
+    `InnerMemoryWriterClient`.
+    """
     from titan_hcl.persistence import (
         InnerMemoryWriterClient,
         SqliteWriterClient,
@@ -33,9 +27,9 @@ def test_sqlite_writer_daemon_alias_resolves():
 
 
 def test_imwconfig_loads_arbitrary_section_name():
-    """`IMWConfig.from_titan_config_section()` must accept any
-    [persistence.*] sub-section name — this is the foundation of the
-    generic-pattern adoption recipe."""
+    """`IMWConfig.from_titan_config_section()` must accept any [persistence.*] sub-section name — this is the
+    foundation of the generic-pattern adoption recipe.
+    """
     from titan_hcl.persistence.config import IMWConfig
 
     cfg_inner = IMWConfig.from_titan_config_section("persistence")
@@ -50,9 +44,9 @@ def test_imwconfig_loads_arbitrary_section_name():
 
 
 def test_observatory_section_canonical_mode():
-    """rFP_universal_sqlite_writer Phase 3: observatory.db must boot in
-    canonical mode with the 14 hot tables listed. Locks the config-side
-    of the bug fix."""
+    """observatory.db must boot in canonical mode with the 14 hot tables listed. Locks the config-side of the bug
+    fix.
+    """
     from titan_hcl.persistence.config import IMWConfig
 
     cfg = IMWConfig.from_titan_config_section("persistence.observatory")
@@ -61,7 +55,7 @@ def test_observatory_section_canonical_mode():
         f"observatory mode should be 'canonical' post 2026-04-27; got {cfg.mode!r}"
     )
     assert cfg.fast_path_enabled is False, (
-        "fast_path_enabled must be off post-rFP — daemon is sole writer"
+        "fast_path_enabled must be off post-plan — daemon is sole writer"
     )
     expected_tables = {
         "trinity_snapshots", "growth_snapshots", "vital_snapshots",

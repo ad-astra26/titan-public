@@ -1,26 +1,4 @@
-"""Unit tests for cognitive_worker.py — chunks 8E + 8F + 8G + 8H.
-
-Covers:
-  - SPEC §8.5 src-disambiguation: 3 trinity event types × payload.src ∈
-    {inner, outer} → 6 first-class internal cache slots (G1 doctrinal
-    symmetry).
-  - Dispatcher wiring (PLAN §3.1): trinity, dream consolidate, stimulus,
-    meditation, save_now handlers route to the correct engine methods.
-  - Subscribe topics list matches PLAN §11 acceptance criterion #3.
-  - Cognitive epoch constants (SPEC v0.2.0 [domains.COGNITIVE]) match
-    expected values per Maker D4 (a) Schumann × {1, 9, 27} multiples.
-  - Engine init shape (state_refs dict canonical keys).
-  - Persist + neuromod reader graceful-failure (return None on missing
-    deps; don't raise).
-
-Per PLAN §7.1 — these are the unit tests. Per PLAN §7.2 + §7.6 the
-integration tests (consciousness_epoch real subprocess + guardian
-restart) need live engines + 30+s runtime; they live in chunk 8J's
-companion files OR are verified at chunk 8L T3 deploy gate.
-
-These tests do NOT spawn subprocesses or require an active titan_HCL.
-They exercise pure-Python helpers with in-memory state.
-"""
+"""Unit tests for cognitive_worker.py — chunks 8E + 8F + 8G + 8H."""
 from __future__ import annotations
 
 from queue import Queue
@@ -28,26 +6,11 @@ from queue import Queue
 import pytest
 
 
-# ── SPEC §8.5 src-disambiguation (the core 4B contract) ─────────────
+# ── src-disambiguation (the core 4B contract) ─────────────
 
 
 class TestTrinityStateIsReadFromSeparateShmSlots:
-    """The inner/outer split is now STRUCTURAL — six slots, not one `src` field.
-
-    ⚠️ This class drove `_dispatch_trinity_state`, a bus dispatcher that routed
-    BODY_STATE / MIND_STATE / SPIRIT_STATE into six cache slots by `payload.src`.
-    That function is GONE: RFP_g18 §7.D / D-SPEC-162 retired the trinity STATE
-    broadcast (state readout is SHM, G18), so cognitive_worker reads six distinct
-    slots each epoch — `read_inner_body_5d()` vs `read_outer_body_5d()`, and so
-    on. Every test here failed at import with ImportError.
-
-    The invariant survives and is stronger: inner and outer cannot cross-
-    contaminate, because there is no longer a shared channel to disambiguate.
-    So the assertions move to the real product path (`_drive_one_epoch`'s SHM
-    read pass) and check exactly that, plus the documented fallback — a slot
-    that is momentarily unpopulated keeps its PRIOR value rather than blanking
-    to the 0.5 default.
-    """
+    """The inner/outer split is now STRUCTURAL — six slots, not one `src` field."""
 
     @staticmethod
     def _state_refs():
@@ -128,11 +91,11 @@ class TestTrinityStateIsReadFromSeparateShmSlots:
         assert refs["_inner_mind_state"] == [0.5] * 15
 
 
-# ── PLAN §3.1 driver table — non-trinity dispatchers ────────────────
+# ── PLAN driver table — non-trinity dispatchers ────────────────
 
 
 class TestNonTrinityDispatchers:
-    """Dispatchers for non-trinity events (PLAN §3.1)."""
+    """Dispatchers for non-trinity events (PLAN)."""
 
     def test_dispatch_dream_consolidate_calls_coordinator_dreaming(self):
         from titan_hcl.modules.cognitive_worker import _dispatch_dream_consolidate
@@ -221,13 +184,6 @@ class TestPersistence:
 
         calls = []
 
-        # `save_all`, not `save_state`. ReasoningEngine has only save_all
-        # (logic/reasoning.py:2258) — the product used to call save_state, the
-        # getattr lookup silently returned None, and policy/buffer/totals were
-        # lost on every respawn (AUDIT §C / rFP §P2). The product was corrected;
-        # this fake still exposed the name that does not exist, so it was never
-        # called and the test asserted the persistence of a method the real
-        # engine cannot answer to.
         class FakeReasoning:
             def save_all(self): calls.append("reasoning")
 
@@ -254,12 +210,7 @@ class TestPersistence:
         assert set(calls) == {"reasoning", "pi_monitor", "ns", "dreaming"}
 
     def test_the_reasoning_fake_matches_the_real_save_api(self):
-        """Guard: a fake exposing a method the real class lacks is untestable.
-
-        `_persist_engine_state` looks the method up with getattr and skips it
-        when absent, so a fake with the wrong name produces silence, not an
-        error — exactly how the original defect survived.
-        """
+        """Guard: a fake exposing a method the real class lacks is untestable."""
         from titan_hcl.logic.reasoning import ReasoningEngine
         assert hasattr(ReasoningEngine, "save_all")
         assert not hasattr(ReasoningEngine, "save_state"), (
@@ -293,16 +244,11 @@ class TestPersistence:
         assert "ns" in calls
 
 
-# ── SPEC v0.2.0 [domains.COGNITIVE] constants ──────────────────────
+# ── [domains.COGNITIVE] constants ──────────────────────
 
 
 class TestCognitiveConstants:
-    """Verify chunk 8B constants match SPEC v0.2.0 [domains.COGNITIVE].
-
-    Per Maker D4 (a) the integer multiples of Schumann body period
-    (1.15s) define the floor / default / ceiling of the adaptive
-    epoch driver. Drift here = rebuild-Rust + Python out-of-sync.
-    """
+    """Verify chunk 8B constants match [domains.COGNITIVE]."""
 
     def test_min_interval_is_1x_schumann_body(self):
         from titan_hcl._phase_c_constants import COGNITIVE_EPOCH_MIN_INTERVAL_S
@@ -331,86 +277,60 @@ class TestCognitiveConstants:
                 < COGNITIVE_EPOCH_MAX_INTERVAL_S)
 
 
-# ── Subscribe topics list (PLAN §11 acceptance #3) ──────────────────
+# ── Subscribe topics list (PLAN acceptance #3) ──────────────────
 
 
 class TestSubscribeTopics:
-    """PLAN §11 acceptance criterion #3: cognitive_worker subscribes to
-    exactly these bus topics. Drift here breaks the journalctl
-    assertion at chunk 8L T3 deploy gate.
-
-    Topic-count drift history:
-      - chunk 8E (v0.1.8): 10 topics (PLAN §11 canonical)
-      - Track 2 (v1.2.1): +2 → 12 (ADVISOR_REFRACTORY_STATE, PREDICTION_GENERATED)
-      - §4.B Track 3 (v1.7.4 D-SPEC-53): +2 → 14 (SPEAK_REQUEST_PENDING, NS_REWARD)
-      - §4.Q (v1.8.0 D-SPEC-54): +4 → 18 (PREDICTION_STATS_UPDATED,
-        EXPRESSION_COMPOSITES_UPDATED, KIN_SIGNATURE_UPDATED, NEUROMOD_STATS_UPDATED)
-      - RFP_meta-reasoning_CGN_FIX Chunk B.7b: +5 → 23 (CGN_KNOWLEDGE_REQ,
-        META_REASON_REQUEST, META_REASON_OUTCOME, CGN_KNOWLEDGE_RESP,
-        TIMECHAIN_QUERY_RESP — MetaService relocated to cognitive_worker)
-      - §4.I (v1.8.2 D-SPEC-56): +1 → 24 (DREAM_WAKE_FORWARD —
-        dream_state_worker forwards wake requests here)
-    """
+    """PLAN acceptance criterion #3: cognitive_worker subscribes to exactly these bus topics."""
 
     def test_subscribe_topics_list_canonical(self):
         from titan_hcl.modules.cognitive_worker import _COGNITIVE_WORKER_SUBSCRIBE_TOPICS
         from titan_hcl import bus
 
         expected = {
-            # Chunk 8E canonical (PLAN §11):
-            # ⚠️ BODY_STATE / MIND_STATE / SPIRIT_STATE are NOT here: RFP_g18
-            # §7.D / D-SPEC-162 retired the trinity STATE broadcast entirely
-            # (they are in DivineBus._STATE_NO_BROADCAST_TYPES and skip the
-            # fan-out), and cognitive_worker reads the six SHM slots each epoch
-            # instead. Subscribing to them would register a listener for events
-            # that are never delivered.
             bus.KERNEL_EPOCH_TICK,         # circadian phase
             bus.CGN_DREAM_CONSOLIDATE,     # dream consolidation trigger
             bus.CONVERSATION_STIMULUS,     # reasoning input (chat)
             bus.EXPERIENCE_STIMULUS,       # reasoning input (experience replay)
             bus.MEDITATION_COMPLETE,       # meditation phase tracking
             bus.MODULE_SHUTDOWN,           # lifecycle
-            bus.SAVE_NOW,                  # B.1 persistence trigger
-            # Track 2 (v1.2.1) — SPEAK gate cache feed from
-            # outer_interface_worker. Per SPEC §8.5 D-SPEC-38.
+            bus.SAVE_NOW,
+            # SPEAK gate cache feed
+            # outer_interface_worker..
             bus.ADVISOR_REFRACTORY_STATE,  # SPEAK refractory gate
-            # Track 2 (v1.2.1 commit B8) — prediction_engine drift correction.
             bus.PREDICTION_GENERATED,
-            # §4.B Track 3 (v1.7.4 D-SPEC-53) — expression_worker bridges.
+            # expression_worker bridges.
             bus.SPEAK_REQUEST_PENDING,
             bus.NS_REWARD,
-            # §4.Q (v1.8.0 D-SPEC-54) — neuromod_inputs.bin builder feeds.
+            # neuromod_inputs.bin builder feeds.
             bus.PREDICTION_STATS_UPDATED,
             bus.EXPRESSION_COMPOSITES_UPDATED,
             bus.KIN_SIGNATURE_UPDATED,
             bus.NEUROMOD_STATS_UPDATED,
-            # RFP_meta-reasoning_CGN_FIX Chunk B.7b — MetaService relocation.
+            # reasoning_CGN_FIX — MetaService relocation.
             bus.CGN_KNOWLEDGE_REQ,
             bus.META_REASON_REQUEST,
             bus.META_REASON_OUTCOME,
             bus.CGN_KNOWLEDGE_RESP,
             bus.TIMECHAIN_QUERY_RESP,
-            # §4.I (v1.8.2 D-SPEC-56) — dream_state_worker → cognitive_worker.
+            # dream_state_worker → cognitive_worker.
             bus.DREAM_WAKE_FORWARD,
-            # §4.I post-cleanup — FORCE_DREAM_REQUEST orphan handler closure.
+            # post-cleanup — FORCE_DREAM_REQUEST orphan handler closure.
             bus.FORCE_DREAM_REQUEST,
-            # D-SPEC-64 v1.10.0 PLAN §1.6 — kin_resonance catalyst emit
-            # (D8-3 catalyst-producer site #7 closure).
+            # PLAN — kin_resonance catalyst emit
+            # (3 catalyst-producer site #7 closure).
             bus.KIN_SIGNAL,
-            # D-SPEC-103 (v1.41.0) — Record stage of the ExperienceOrchestrator
+            # Record stage of the ExperienceOrchestrator
             # loop; _dispatch_experience_record (dispatcher handler at
             # cognitive_worker.py msg_type == bus.EXPERIENCE_RECORD).
             bus.EXPERIENCE_RECORD,
-            # rFP_subsystem_reward_refresh_restore — CONTRACT_LIST_RESP feeds
+            # CONTRACT_LIST_RESP feeds
             # meta_engine.update_subsystem_cache (dispatcher handler present).
             bus.CONTRACT_LIST_RESP,
-            # D-SPEC-116 (Phase D) — spirit_worker retirement re-homed 3 flows:
+            # spirit_worker retirement re-homed 3 flows
             bus.MEMORY_RECALL_PERTURBATION,  # → msl.i_depth + working_mem.attend
             bus.TEACHER_SIGNALS,             # → msl.concept_grounder + neuromod nudge
             bus.OUTER_OBSERVATION,           # → msl.signal_engagement
-            # Added since this list was last reconciled — each has a dispatcher
-            # branch in cognitive_worker (verified 2026-09-06, 2 references each:
-            # the subscribe entry + its msg_type handler).
             bus.CGN_CONCEPT_GROUNDED,
             bus.EPISODE_RECORD,
             bus.HORMONE_CONSUME,
@@ -419,21 +339,11 @@ class TestSubscribeTopics:
         }
         actual = set(_COGNITIVE_WORKER_SUBSCRIBE_TOPICS)
         assert actual == expected, (
-            f"Subscribe topics drifted from PLAN §11(3) + SPEC §8.5 D-SPEC-38 "
-            f"+ §4.B/§4.Q/§4.I/Meta-Reasoning/D-SPEC-64 lineage. "
-            f"Missing: {expected - actual}; Extra: {actual - expected}"
+            f"Subscribe topics drifted from PLAN (3) + ///Meta-Reasoning/ lineage. Missing: {expected - actual}; Extra: {actual - expected}"
         )
 
     def test_subscribe_topics_count_matches_the_canonical_list(self):
-        """A count is only a tripwire — the list above is the contract.
-
-        This asserted 31 and was reconciled by hand at each carve. It read 33:
-        the three retired trinity STATE topics came OUT (D-SPEC-162) and five
-        newer subscriptions went in, so the number moved twice and the walk
-        comment stopped describing reality. Deriving it from the same `expected`
-        set the canonical test uses means the two can never disagree — which is
-        the only thing a count check can usefully guarantee.
-        """
+        """A count is only a tripwire — the list above is the contract."""
         from titan_hcl.modules.cognitive_worker import (
             _COGNITIVE_WORKER_SUBSCRIBE_TOPICS)
         topics = list(_COGNITIVE_WORKER_SUBSCRIBE_TOPICS)

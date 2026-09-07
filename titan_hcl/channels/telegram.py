@@ -1,16 +1,4 @@
-"""
-channels/telegram.py — Telegram channel adapter for Titan.
-
-Uses ``python-telegram-bot`` (v22+, async-native).  The library is an
-optional dependency — if not installed the module logs a warning and
-``start_telegram()`` becomes a no-op.
-
-Features:
-  - Unified command registry (shared with all channels)
-  - Typing indicator while processing
-  - Auto-retry on transient errors (via forward_to_titan)
-  - User-friendly error messages (never raw tracebacks)
-"""
+"""channels/telegram.py — Telegram channel adapter for Titan."""
 import asyncio
 import logging
 import os
@@ -176,15 +164,7 @@ class TitanTelegramBot:
                 logger.warning("[Telegram] Failed to send file %s: %s", fpath, e)
 
     async def handle_photo(self, update: "Update", context) -> None:
-        """
-        Download photo to media_queue for digestion by MediaWorker.
-
-        Flow: TG photo → download → data/media_queue/ → MediaWorker digests
-        → SENSE_VISUAL → Mind tensor → Spirit scalar enrichment.
-
-        If a caption is provided, also forward it as a chat message so Titan
-        gets the human-level context ("This is the Eiffel Tower at sunset").
-        """
+        """Download photo to media_queue for digestion by MediaWorker."""
         if not update.message or not update.message.photo:
             return
 

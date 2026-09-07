@@ -1,15 +1,4 @@
-"""Tests for the EXPERIENCE_RECORD Record-stage restoration + enrichment.
-
-rFP_experience_distillation_phase_c_restoration_and_enrichment.md (D-SPEC-101).
-
-Covers:
-  - bus.emit_experience_record frame shape + bus-hygiene invariants
-    (targeted dst=cognitive_worker, never dst=all; per-coalesce_key min-interval).
-  - The 3 Phase-1 ExperiencePlugins (knowledge / self_model / meta_reasoning).
-  - cognitive_worker._dispatch_experience_record enrich-and-record against a stub.
-
-Run standalone:  python -m pytest tests/test_experience_record_loop.py -v -p no:anchorpy
-"""
+"""Tests for the EXPERIENCE_RECORD Record-stage restoration + enrichment."""
 import time
 
 import titan_hcl.bus as bus
@@ -157,10 +146,10 @@ def test_dispatch_no_orchestrator_is_safe():
 
 
 def test_set_dream_subsystems_is_additive_no_clobber():
-    """Distill-stage wiring: set_dream_subsystems must be additive so the
-    coordinator-init neuromod call + the later exp_orchestrator call coexist.
-    The clobber bug left coordinator._exp_orchestrator=None → distill_cycle
-    never ran on dream (rFP_experience_distillation_phase_c)."""
+    """Distill-stage wiring: set_dream_subsystems must be additive so the coordinator-init neuromod call + the later
+    exp_orchestrator call coexist. The clobber bug left coordinator._exp_orchestrator=None → distill_cycle never
+    ran on dream.
+    """
     from titan_hcl.logic.inner_coordinator import InnerTrinityCoordinator
     c = InnerTrinityCoordinator.__new__(InnerTrinityCoordinator)
     c._exp_orchestrator = None

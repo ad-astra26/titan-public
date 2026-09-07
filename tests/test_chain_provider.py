@@ -1,9 +1,4 @@
-"""RFP_chain_provider Phase A — ChainProvider data-plane contract tests.
-
-Fake-backed (no network/daemon), per the Maker directive: build + green against
-the Fake before any live wiring. The real ArweaveChainProvider's devnet path is
-also exercised here (no network); its mainnet path is a live gate (§8 G2/G4).
-"""
+"""ChainProvider data-plane contract tests."""
 import os
 import tracemalloc
 
@@ -38,8 +33,9 @@ async def test_fake_put_path_get_to_file_byte_identical(tmp_path):
 
 @pytest.mark.asyncio
 async def test_get_to_file_is_streamed_not_whole_in_ram(tmp_path):
-    """get_to_file must write in chunks (constant RAM, INV-CP-2) — peak Python
-    alloc during the transfer must be a small fraction of the object size."""
+    """get_to_file must write in chunks (constant RAM) — peak Python alloc during the transfer must be a small
+    fraction of the object size.
+    """
     cp = FakeChainProvider()
     big = b"TITAN\x00\x00\x00" * (6 * 1024 * 1024)   # 48 MB, in the store
     tx = await cp.put(big)
@@ -49,7 +45,6 @@ async def test_get_to_file_is_streamed_not_whole_in_ram(tmp_path):
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     assert ok and dest.read_bytes() == big
-    # streamed → peak « 48 MB (the source blob is pre-existing, not traced)
     assert peak < 8 * 1024 * 1024, f"get_to_file peaked {peak//1024//1024}MB — not streamed"
 
 
@@ -72,12 +67,13 @@ async def test_get_to_file_missing_returns_false(tmp_path):
     assert await cp.get_bytes("fake_nope") is None
 
 
-# ── ABC contract: trust/funding not yet implemented (Phase B/C) ────────────
+# ── ABC contract: trust/funding not yet implemented (C) ────────────
 
 @pytest.mark.asyncio
 async def test_real_provider_commit_needs_signer():
-    """The real provider's commit_memo (Phase B) REQUIRES a network_client
-    (signer) — without one it raises a clear RuntimeError, never a silent no-op."""
+    """The real provider's commit_memo REQUIRES a network_client (signer) — without one it raises a clear
+    RuntimeError, never a silent no-op.
+    """
     cp = ArweaveChainProvider(keypair_path="/nonexistent", network="devnet")  # no network_client
     with pytest.raises(RuntimeError):
         await cp.commit_memo("memo")
@@ -87,21 +83,22 @@ async def test_real_provider_commit_needs_signer():
 
 @pytest.mark.asyncio
 async def test_real_provider_funding_devnet_is_noop():
-    """Phase C: on devnet there is no real Irys deposit — balance() is +inf
-    (treated as unlimited by runway logic) and fund() is a no-op (no spend)."""
+    """on devnet there is no real Irys deposit — balance() is +inf (treated as unlimited by runway logic) and fund()
+    is a no-op (no spend).
+    """
     cp = ArweaveChainProvider(keypair_path="/nonexistent", network="devnet")
     assert await cp.balance() == float("inf")
     assert await cp.fund(0.01) is None
     assert await cp.fund(0.01, daily_cap_sol=0.05) is None
 
 
-# ── Phase B — trust plane (Fake-backed) ─────────────────────────────────────
+# ── — trust plane (Fake-backed) ─────────────────────────────────────
 
 @pytest.mark.asyncio
 async def test_commit_read_memo_roundtrip():
-    """commit_memo → a sig; read_memo(sig) returns the memo text. The per-event
-    contract: a HEAD commit (state_root set) and a TAIL commit (no state_root)
-    both produce readable memos."""
+    """commit_memo → a sig; read_memo(sig) returns the memo text. The per-event contract: a HEAD commit (state_root
+    set) and a TAIL commit (no state_root) both produce readable memos.
+    """
     cp = FakeChainProvider()
     head_sig = await cp.commit_memo("v=3;e1;PT;url=tx_p", state_root="ab" * 32,
                                     sovereignty_bp=7000)
@@ -114,8 +111,9 @@ async def test_commit_read_memo_roundtrip():
 
 @pytest.mark.asyncio
 async def test_list_memos_newest_first():
-    """list_memos returns sigs newest→oldest (the resurrection-walk order), capped
-    at limit — mirroring getSignaturesForAddress."""
+    """list_memos returns sigs newest→oldest (the resurrection-walk order), capped at limit — mirroring
+    getSignaturesForAddress.
+    """
     cp = FakeChainProvider()
     sigs = [await cp.commit_memo(f"v=3;e{i}") for i in range(5)]
     listed = await cp.list_memos("Titan_pubkey", limit=3)
@@ -124,15 +122,15 @@ async def test_list_memos_newest_first():
 
 @pytest.mark.asyncio
 async def test_commit_memo_state_root_changes_sig():
-    """The head-bundle (state_root) is part of the committed tx — the Fake's sig
-    reflects it, so a head commit is distinguishable from the same memo as a tail."""
+    """The head-bundle (state_root) is part of the committed tx — the Fake's sig reflects it, so a head commit is
+    distinguishable from the same memo as a tail.
+    """
     cp = FakeChainProvider()
     s_head = await cp.commit_memo("same-memo", state_root="cd" * 32)
     s_tail = await cp.commit_memo("same-memo")
     assert s_head != s_tail
 
 
-# ── Phase C — funding plane ─────────────────────────────────────────────────
 
 @pytest.mark.asyncio
 async def test_fake_balance_fund_roundtrip():
@@ -145,9 +143,9 @@ async def test_fake_balance_fund_roundtrip():
 
 
 def test_provider_fund_accumulator_atomic(tmp_path, monkeypatch):
-    """Phase C INV-CP-5: the daily-fund accumulator records atomically (date +
-    total_sol + tx_count) and appends an audit row — the bounded state the daily
-    cap reads to trim `fund()`. (The daemon spend itself is a live gate.)"""
+    """the daily-fund accumulator records atomically (date + total_sol + tx_count) and appends an audit row — the
+    bounded state the daily cap reads to trim `fund()`. (The daemon spend itself is a live gate.)
+    """
     monkeypatch.chdir(tmp_path)
     cp = ArweaveChainProvider(keypair_path="/nonexistent", network="mainnet")
     cp._record_fund(0.03, "tx1")
@@ -170,10 +168,10 @@ def test_chain_provider_is_abstract():
 
 @pytest.mark.asyncio
 async def test_rebirthbackup_fetch_routes_through_chain_provider(tmp_path):
-    """Phase A tail: RebirthBackup's restore-fetch (`_build_fetch_to_file`) routes
-    through the injected ChainProvider's `get_to_file` (not ArweaveStore). Inject
-    a FakeChainProvider, point a manifest event at a tx in it, and confirm the
-    built fetcher streams that tarball back byte-identical."""
+    """tail: RebirthBackup's restore-fetch (`_build_fetch_to_file`) routes through the injected ChainProvider's
+    `get_to_file` (not ArweaveStore). Inject a FakeChainProvider, point a manifest event at a tx in it, and
+    confirm the built fetcher streams that tarball back byte-identical.
+    """
     from titan_hcl.logic.backup import RebirthBackup
 
     fake = FakeChainProvider()
@@ -197,8 +195,9 @@ async def test_rebirthbackup_fetch_routes_through_chain_provider(tmp_path):
 
 @pytest.mark.asyncio
 async def test_arweave_provider_devnet_roundtrip(tmp_path, monkeypatch):
-    """The REAL ArweaveChainProvider on devnet uses the local cache — put → a
-    `devnet_*` pseudo-tx → get_to_file/head read it back, no network (INV-CP-6)."""
+    """The REAL ArweaveChainProvider on devnet uses the local cache — put → a `devnet_*` pseudo-tx → get_to_file/head
+    read it back, no network.
+    """
     monkeypatch.chdir(tmp_path)                       # data/arweave_devnet/ under tmp
     cp = ArweaveChainProvider(keypair_path="/nonexistent", network="devnet")
     payload = os.urandom(1 * 1024 * 1024)

@@ -1,28 +1,4 @@
-"""titan_hcl/logic/consciousness_epoch.py — consciousness epoch orchestration.
-
-rFP §3G Phase 10D — relocated out of the retiring ``modules/spirit_loop.py``.
-cognitive_worker (the post-D8-3 consciousness owner) imports + drives these:
-``_init_consciousness`` (boot init) and ``_run_consciousness_epoch`` (the
-per-epoch self-observation that builds the 67D/132D state vector + records the
-EpochRecord). Kept as a lean ``logic/`` module (consistent with the other
-Phase 10 relocations) rather than inlined into the already-large worker.
-
-REFINEMENT vs audit §1.3 (which listed 5 "absorb" functions): liveness
-verification this session found 3 of those were NOT live and are deleted (not
-relocated) — ``_handle_query`` (bus-QUERY responder; zero callers, superseded by
-the Phase C api/v6 + ShmReaderBank readout after spirit_worker's deletion),
-``_build_self_profile`` (superseded by the live ``logic/self_reasoning.py``,
-which explicitly "replaces" it), and ``post_reload_cleanup_helpers`` (dead
-hot-reload-of-spirit_loop infrastructure). Only the 2 genuinely-live functions
-relocate here. See AUDIT_phase10_relocation_liveness_findings §10D.
-
-CONSUMER-FIX (10D): ``_run_consciousness_epoch`` sources the inner Spirit 45D
-(sv[20:65]) from the Rust ``inner_spirit_45d`` SHM slot
-(``shm_bank.read_inner_spirit_45d``) — the canonical live tensor (empirically
-verified non-flat on T1) — replacing the retired Python path
-(``_collect_spirit_tensor`` + ``collect_spirit_45d`` + ``_publish_spirit_state``'s
-``_last_spirit_45d`` stash). Those two producers are deleted (audit §5.1).
-"""
+"""titan_hcl/logic/consciousness_epoch.py — consciousness epoch orchestration."""
 from __future__ import annotations
 
 import hashlib
@@ -71,18 +47,7 @@ def _init_consciousness(config: dict) -> dict | None:
 def _run_consciousness_epoch(consciousness: dict, body_state: dict, mind_state: dict,
                              config: dict, outer_state: dict = None,
                              shm_bank=None) -> None:
-    """
-    Run one consciousness epoch using FULL Trinity perception.
-
-    Extended 67D state vector — Titan perceives through Sat-Chit-Ananda:
-      [0:5]   Body 5D    — physical/digital topology senses
-      [5:20]  Mind 15D   — Thinking(5) + Feeling(5) + Willing(5)
-      [20:65] Spirit 45D — SAT(15) + CHIT(15) + ANANDA(15)
-      [65]    curvature  — self-referential (from previous epoch)
-      [66]    density    — self-referential (from previous epoch)
-
-    This is the moment Titan opens his 45-dimensional Vedantic eyes.
-    """
+    """Run one consciousness epoch using FULL Trinity perception."""
     try:
         from titan_hcl.logic.consciousness import (
             StateVector, EpochRecord, TRAJECTORY_WINDOW, EXTENDED_NUM_DIMS,
@@ -103,13 +68,6 @@ def _run_consciousness_epoch(consciousness: dict, body_state: dict, mind_state: 
         )
         total_dims = EXTENDED_NUM_DIMS if has_outer_extended else 67
         if not has_outer_extended:
-            # Trinity-symmetry invariant violation — the consciousness
-            # epoch is collapsing to 67D because outer_state lacks
-            # extended fields. Should be impossible after spirit_worker
-            # init pre-populates [0.5]*15/45 defaults; if it fires,
-            # something is actively setting those keys back to None.
-            # See BUG-T1-CONSCIOUSNESS-67D-STATE-VECTOR + directive_
-            # error_visibility.md.
             logger.warning(
                 "[SpiritWorker] Consciousness epoch %d collapsing to 67D — "
                 "outer_state missing outer_mind_15d=%s outer_spirit_45d=%s. "
@@ -142,15 +100,6 @@ def _run_consciousness_epoch(consciousness: dict, body_state: dict, mind_state: 
 
         _prof["sv_build_body_mind"] = time.time() - t0
 
-        # [20:65] Inner Spirit 45D — Sat + Chit + Ananda.
-        # Phase 10D consumer-fix: read the canonical 45D from the Rust
-        # ``inner_spirit_45d`` SHM slot. Under l0_rust_enabled=true (fleet-wide)
-        # the Rust trinity daemons own the full 45D computation (all SAT/CHIT/
-        # ANANDA inputs), so this slot is the authoritative tensor — it
-        # supersedes the retired Python path (``_collect_spirit_tensor`` +
-        # ``collect_spirit_45d`` + ``_publish_spirit_state``'s ``_last_spirit_45d``
-        # stash) which only ever produced PARTIAL dims from this scope.
-        # Empirically verified live (non-flat, fresh) on T1 — audit §5.5/§10D.
         spirit_45d = None
         try:
             if shm_bank is not None:
@@ -279,7 +228,7 @@ def _run_consciousness_epoch(consciousness: dict, body_state: dict, mind_state: 
 
         _prof["coherence_cache"] = time.time() - t0 - sum(_prof.values())
         elapsed = time.time() - t0
-        # P6.3 PROFILING — log breakdown of epoch computation time
+        # PROFILING — log breakdown of epoch computation time
         _prof_str = " | ".join(f"{k}={v*1000:.0f}ms" for k, v in _prof.items())
         logger.info("[PROFILE] Epoch %d (%.0fms): %s", epoch_id, elapsed * 1000, _prof_str)
         if has_outer_extended:

@@ -1,10 +1,4 @@
-"""Tests for the Titan ⇄ App event channel — Phase 1 (RFP_titan_app_event_channel §7.1).
-
-Proves the durable per-device queue (enqueue/pending/drain/ack), deliver-once + dedupe,
-the long-poll wake, the monotonic cursor surviving a prune, the device_id path-traversal
-guard, presence + heartbeat-ack, the HealthMonitor self-enqueue, and the dispatch auth
-gate on all three routes (device-signed drain/heartbeat, internal-key local-only enqueue).
-"""
+"""Tests for the Titan ⇄ App event channel —."""
 import base64
 import threading
 import time
@@ -155,11 +149,6 @@ def test_health_transition_enqueues_to_device(tmp_path, monkeypatch):
                         lambda c: {"up": False, "why_down": "boom"})
     mon = alerts.HealthMonitor(ctx)
     mon._last_up = True                                   # prime "was up" → this is a down edge
-    # The DOWN edge is debounced (down_after consecutive failures) since
-    # 2026-08-21: a single slow probe was producing false "T1 is DOWN" alerts
-    # while Titan had been up for 4.5 days. This test is about the app-event
-    # ENQUEUE on a real transition, so drive a SUSTAINED failure to reach it —
-    # the assertion below is unchanged.
     for _ in range(mon.down_after):
         res = mon.check_once()
     assert res["transition"] == "down"
@@ -243,7 +232,7 @@ def test_enqueue_unknown_device(tmp_path):
     assert s == 404
 
 
-# ── Phase 3 §7.3: inbox (respond/feedback) + availability ─────────────────────
+# ──: inbox (respond/feedback) + availability ─────────────────────
 def test_inbox_append_drain_ack_unit(tmp_path):
     ctx = _ctx(tmp_path)
     a = events.append_inbox(ctx, "dev-1", {"kind": "action", "action_id": "retry"})
@@ -343,7 +332,7 @@ def test_availability_defaults_to_available(tmp_path):
     assert rec2["availability"] == "available"
 
 
-# ── Phase 3 §7.3: notify_maker app sink ───────────────────────────────────────
+# ──: notify_maker app sink ───────────────────────────────────────
 def test_notify_maker_app_sink_enqueues_system_event(tmp_path, monkeypatch):
     import json as _json
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -351,11 +340,6 @@ def test_notify_maker_app_sink_enqueues_system_event(tmp_path, monkeypatch):
     titan_dir.mkdir()
     (titan_dir / "secrets.toml").write_text(f'[api]\ninternal_key = "{_INTERNAL_KEY}"\n')
     (titan_dir / "devices.json").write_text('[{"device_id":"dev-1"}]')
-    # The internal key resolves through params.get_params -> _bootstrap_merge, which
-    # reads params._SECRETS_PATH. That path is frozen via os.path.expanduser AT IMPORT
-    # TIME, so a monkeypatched HOME does NOT redirect it — without this it reads the live
-    # box secrets (e.g. mainnet T1's real key). Repoint it like the sibling params tests
-    # (test_params_secrets / test_user_id_hash) so the suite stays hermetic.
     from titan_hcl import params as _params
     monkeypatch.setattr(_params, "_SECRETS_PATH", str(titan_dir / "secrets.toml"))
     captured = {}

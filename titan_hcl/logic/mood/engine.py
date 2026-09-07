@@ -1,7 +1,5 @@
-"""
-logic/mood/engine.py
-The Heartbeat of the Titan. Aggregates "Divine Growth" metrics from the core
-and hot-loads third-party plugins from the /addons directory via the MoodRegistry.
+"""logic/mood/engine.py The Heartbeat of the Titan. Aggregates "Divine Growth" metrics from the core and hot-
+loads third-party plugins from the /addons directory via the MoodRegistry.
 """
 import os
 import importlib
@@ -19,17 +17,13 @@ from titan_hcl.params import get_params
 from titan_hcl.params import load_titan_params
 
 class MoodRegistry:
-    """
-    Handles dynamic loading and registration of Mood Addons.
-    """
+    """Handles dynamic loading and registration of Mood Addons."""
     def __init__(self, addons_dir: str = "titan_hcl/addons"):
         self.addons_dir = addons_dir
         self.active_addons: List[AbstractMoodAddon] = []
         
     def hot_load(self, active_module_names: List[str]):
-        """
-        Dynamically imports and instantiates active addons based on config.
-        """
+        """Dynamically imports and instantiates active addons based on config."""
         self.active_addons.clear()
         
         for module_name in active_module_names:
@@ -64,9 +58,7 @@ class MoodRegistry:
 
 
 class MoodEngine:
-    """
-    The main engine responsible for calculating the Titan's overall mood/dopamine level.
-    """
+    """The main engine responsible for calculating the Titan's overall mood/dopamine level."""
     def __init__(self, metabolism_client, config_path: str = "titan_hcl/config.toml"):
         self.metabolism = metabolism_client
         self.registry = MoodRegistry()
@@ -94,18 +86,15 @@ class MoodEngine:
         self.registry.hot_load(active_modules)
 
     def force_zen(self):
-        """
-        Triggered by the Divine Inspiration (DI:) memo.
-        Immediately forces the agent into a 1.0 ZEN state.
-        This state will last until the next standard 6-hour mood recalculation.
+        """Triggered by the Divine Inspiration (DI:) memo. Immediately forces the agent into a 1.0 ZEN state. This state
+        will last until the next standard 6-hour mood recalculation.
         """
         logging.info("🌩️ DIVINE INSPIRATION OVERRIDE: Agent enters ZEN state (1.0).")
         self.is_zen = True
         
     async def get_current_mood(self) -> float:
-        """
-        Calculates the final mood score (0.0 to 1.0) by summing internal Growth metrics
-        and aggregating third-party SDK addons.
+        """Calculates the final mood score (0.0 to 1.0) by summing internal Growth metrics and aggregating third-party
+        SDK addons.
         """
         # 1. Check for Override
         if self.is_zen:
@@ -164,25 +153,7 @@ class MoodEngine:
         return clamped_mood
 
     def get_current_reward(self, info_gain: float = 0.0) -> float:
-        """
-        Synchronous RL reward hook for Sage Recorder.
-        Reward = (current_mood - prior_mood) + information_gain
-
-        Uses the two-step mood history maintained by get_current_mood():
-          _prior_mood  = mood at time t-2
-          previous_mood = mood at time t-1 (most recent)
-
-        The delta (previous_mood - _prior_mood) captures whether the agent's
-        actions improved or degraded its overall state. info_gain adds a bonus
-        for research actions that expanded the knowledge graph.
-
-        Args:
-            info_gain: Bonus for information-expanding actions (0.0-1.0).
-                       Passed from post_resolution_hook based on research usage.
-
-        Returns:
-            Reward signal for the TorchRL replay buffer (-1.0 to ~2.0 range).
-        """
+        """Synchronous RL reward hook for Sage Recorder. Reward = (current_mood - prior_mood) + information_gain"""
         mood_delta = self.previous_mood - self._prior_mood
         reward = mood_delta + info_gain
 
@@ -201,9 +172,8 @@ class MoodEngine:
     ]
 
     def get_mood_label(self) -> str:
-        """
-        Derives a human-readable Bio-State label from the most recent mood score.
-        Used by the Omni-Voice synthesis to align the Titan's tone with its state.
+        """Derives a human-readable Bio-State label from the most recent mood score. Used by the Omni-Voice synthesis to
+        align the Titan's tone with its state.
         """
         for threshold, label in self._MOOD_LABELS:
             if self.previous_mood < threshold:

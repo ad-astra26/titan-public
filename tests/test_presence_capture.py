@@ -1,17 +1,4 @@
-"""Phase A — presence capture. Proves the §7.A.5 DONE-contract for
-`titan_hcl/synthesis/presence_capture.py`:
-
-  • a verified Maker turn → a real `person_interactions` row with the correct
-    evidence_strength (crypto_verified_maker) + a real anchoring tx_hash, AND an
-    episodic-fork TIMECHAIN_COMMIT is emitted;
-  • a non-verified visitor turn → a row with `asserted_identity`;
-  • an invalid evidence string is downgraded honestly (never upgraded);
-  • a multi-interaction soak drops ZERO rows (INV-PAM-NO-GAPS);
-  • a byte-identical re-record is idempotent (PK collision → no double row).
-
-Real DuckDB conn + InlineWriter (inline) + the REAL OuterMemoryWriter (fake queue),
-so the tx_hash + row are genuinely produced (no mock of the hash path).
-"""
+"""presence capture. Proves the DONE-contract for `titan_hcl/synthesis/presence_capture.py`"""
 import duckdb
 import pytest
 
@@ -108,7 +95,7 @@ def test_no_gaps_over_soak(cap):
         seen.add(tx)
     assert len(seen) == n                    # n distinct tx_hashes
     cnt = conn.execute("SELECT COUNT(*) FROM person_interactions").fetchone()[0]
-    assert cnt == n                          # ZERO dropped rows (INV-PAM-NO-GAPS)
+    assert cnt == n                          # ZERO dropped rows
 
 
 def test_idempotent_rerecord(cap):

@@ -1,40 +1,4 @@
-"""SPEC §24.12 + rFP §3.5 — Weekly mandatory restore-test.
-
-Closes the recurring complaint from `rFP_backup_worker.md` §10.Q3 — "we
-backup and never verify we can restore" — by running a full crash-recovery
-walk (Phase 6 restore_full) into a scratch dir every Sunday after the
-soul upload, verifying every restored file byte-for-byte against the
-manifest's recorded hashes.
-
-Maker decision Q2 (2026-05-15): FULL byte-for-byte hash verification,
-not sampled. The bandwidth cost (~150 MB/week) + runtime (~5min) is
-accepted in exchange for drift-detection strictness. Codified in SPEC
-§24.12 + BACKUP_RESTORE_TEST_CADENCE_DAYS=7.
-
-On FAIL:
-  - Emit BACKUP_RESTORE_TEST_FAIL on the bus (per-event metadata for
-    Maker to investigate)
-  - Set a halt flag the BackupWorker checks before next scheduled
-    upload — prevents shipping new events on a broken chain
-  - Telegram alert via maker_notify (caller wires the actual transport)
-
-On PASS:
-  - Emit BACKUP_RESTORE_TEST_PASS with chain-depth + duration metrics
-  - Persist last_pass_ts so observability dashboards can age the
-    last-known-good timestamp
-
-This module is pure logic — caller (BackupWorker) supplies:
-  - arweave_fetch, memo_fetch (the §3.1 step 5-8 inputs)
-  - on_pass / on_fail callbacks (bus emit + telegram + halt-flag write)
-  - scratch_dir lifecycle (typically tempfile.mkdtemp)
-
-The verification step is delegated to restore_full (which already
-verifies tarball sha256 + event Merkle + ZK memo round-trip). The
-"full byte-for-byte" requirement is met because restore_full's
-apply_event_components calls each diff_encoder's apply_diff(), which
-performs a post-write sha256 check against the encoded merkle_root for
-every file in every event.
-"""
+"""Weekly mandatory restore-test."""
 
 from __future__ import annotations
 
@@ -66,11 +30,7 @@ EVENT_BACKUP_RESTORE_TEST_FAIL = "BACKUP_RESTORE_TEST_FAIL"
 
 @dataclass
 class RestoreTestResult:
-    """Outcome of one weekly restore-test run.
-
-    `restore_result` is the underlying RestoreResult from restore_full —
-    callers can inspect halt_reason / halt_event_id / errors for the
-    bus event payload."""
+    """Outcome of one weekly restore-test run."""
     status: str  # "pass" | "fail" | "skipped"
     ts_unix: float = 0.0
     target_event_id: Optional[str] = None
@@ -96,28 +56,7 @@ async def run_weekly_restore_test(
     cleanup_scratch_on_pass: bool = True,
     cleanup_scratch_on_fail: bool = False,
 ) -> RestoreTestResult:
-    """SPEC §24.12 / rFP §3.5 — one full weekly restore-test cycle.
-
-    Args:
-        titan_id: Used for log lines + future per-titan observability.
-        manifest: The unified manifest to walk (caller loads it).
-        arweave_fetch + memo_fetch: §3.1 inputs.
-        arc_to_target: callable (component, arc_name) → absolute scratch
-            path. Caller-supplied so the on-host PERSONALITY_PATHS
-            mapping isn't hard-coded here.
-        on_pass / on_fail: invoked with the RestoreTestResult AFTER the
-            scratch dir is decided. Wire to bus emit + telegram +
-            halt-flag write (BackupWorker uses these).
-        scratch_dir: Optional pre-allocated scratch. Defaults to a
-            fresh tempfile.mkdtemp(prefix="titan_restore_test_").
-        cleanup_scratch_on_pass: Default True — we don't need the
-            reconstructed files after PASS (they were just verified).
-        cleanup_scratch_on_fail: Default False — leave the scratch in
-            place on FAIL so Maker can inspect partial state.
-
-    Returns RestoreTestResult. Status "skipped" when manifest is empty
-    (no backup events yet — nothing to test); not a failure, just no-op.
-    """
+    """one full weekly restore-test cycle."""
     started = time.time()
     out = RestoreTestResult(status="fail", ts_unix=started)
 
@@ -230,13 +169,7 @@ def is_due_for_test(
     cadence_days: int = 7,
     now: Optional[float] = None,
 ) -> bool:
-    """True when a weekly restore-test should run. Used by BackupWorker
-    to schedule.
-
-    SPEC §24.9 / Maker decision Q2: BACKUP_RESTORE_TEST_CADENCE_DAYS=7.
-    The exact day-of-week ("Sunday after soul upload") is BackupWorker's
-    business; this helper just answers "has it been ≥ cadence_days?"
-    """
+    """True when a weekly restore-test should run. Used by BackupWorker to schedule."""
     if last_test_ts is None:
         return True
     n = now if now is not None else time.time()
@@ -246,9 +179,8 @@ def is_due_for_test(
 
 def build_pass_bus_payload(result: RestoreTestResult,
                            titan_id: str) -> dict:
-    """Canonical PASS bus payload — used by BackupWorker when emitting
-    BACKUP_RESTORE_TEST_PASS. Centralized here so the schema is one
-    source of truth (observability + telegram parsers see the same shape).
+    """Canonical PASS bus payload — used by BackupWorker when emitting BACKUP_RESTORE_TEST_PASS. Centralized here so
+    the schema is one source of truth (observability + telegram parsers see the same shape).
     """
     return {
         "event": EVENT_BACKUP_RESTORE_TEST_PASS,
@@ -264,8 +196,9 @@ def build_pass_bus_payload(result: RestoreTestResult,
 
 def build_fail_bus_payload(result: RestoreTestResult,
                            titan_id: str) -> dict:
-    """Canonical FAIL bus payload + telegram message body. Includes
-    enough information for Maker to investigate without crawling logs."""
+    """Canonical FAIL bus payload + telegram message body. Includes enough information for Maker to investigate
+    without crawling logs.
+    """
     rr = result.restore_result
     payload = {
         "event": EVENT_BACKUP_RESTORE_TEST_FAIL,
@@ -284,8 +217,9 @@ def build_fail_bus_payload(result: RestoreTestResult,
 
 
 def telegram_fail_message(payload: dict) -> str:
-    """Format the FAIL payload as a Telegram message body. Caller passes
-    this through their existing telegram client (e.g. maker_notify)."""
+    """Format the FAIL payload as a Telegram message body. Caller passes this through their existing telegram client
+    (e.g. maker_notify).
+    """
     titan = payload.get("titan_id", "?")
     halt = payload.get("halt_reason", "unknown")
     ev = payload.get("halt_event_id") or "-"

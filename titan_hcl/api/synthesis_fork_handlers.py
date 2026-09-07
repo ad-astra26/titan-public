@@ -1,30 +1,4 @@
-"""API handlers for `/v6/synthesis/forks/*` (Phase 5 §P5.I).
-
-Backs the Observatory's HypothesisForkPanel (forthcoming frontend
-follow-up): list active + recently-graduated + recently-abandoned forks,
-fetch per-fork detail, list the tombstone log.
-
-**Read source:** mirrors the Phase 4 FU-1 spine_snapshot pattern —
-synthesis_worker exports `data/forks_snapshot.json` every 60s recompute
-pass. The api process reads this JSON only; it never opens
-`synthesis.duckdb` directly (DuckDB 1.5+ exclusive-lock against the
-active sole-writer = synthesis_worker).
-
-Snapshot schema (see `HypothesisForkStore.export_snapshot`):
-    {
-      "version": 1,
-      "exported_at": <wall-clock seconds>,
-      "forks": [{fork_id, root_anchor, parent_concept_id, intent, status,
-                 created_at, last_touched, use_count, activation,
-                 graduated_at, graduated_concept_id, graduated_anchor_tx,
-                 abandoned_at, abandoned_tombstone_tx, abandonment_reason}, ...],
-      "summary": {open: int, graduated: int, abandoned: int}
-    }
-
-Soft-fail contract: missing / unparseable snapshot → `{"ok": true,
-"forks": [], "snapshot": "missing|stale|corrupt"}`. Frontend renders
-an empty state; no 500 cascade.
-"""
+"""API handlers for `/v6/synthesis/forks/*`."""
 from __future__ import annotations
 
 import json
@@ -113,11 +87,8 @@ def get_synthesis_forks(
     status: Optional[str] = None,
     since: Optional[float] = None,
 ) -> dict:
-    """GET /v6/synthesis/forks — paginated fork list, optional status
-    filter (open|graduated|abandoned) + optional since-ts filter (only
-    rows with last_touched >= since).
-
-    Default ordering: last_touched DESC so recent activity surfaces first.
+    """GET /v6/synthesis/forks — paginated fork list, optional status filter (open|graduated|abandoned) + optional
+    since-ts filter (only rows with last_touched >= since).
     """
     payload, snap_status = _load_snapshot_with_status()
     if payload is None:
@@ -191,10 +162,10 @@ def get_synthesis_fork(fork_id: str) -> dict:
 def get_synthesis_fork_tombstones(
     limit: int = 100, since: Optional[float] = None,
 ) -> dict:
-    """GET /v6/synthesis/forks/tombstones — abandoned-fork log (the
-    auditable scar log). Filtered to status='abandoned' rows; ordered by
-    abandoned_at DESC. Each entry includes the canonical tombstone_tx
-    hash (anchored on the meta fork; rebuildable from chain via INV-2)."""
+    """GET /v6/synthesis/forks/tombstones — abandoned-fork log (the auditable scar log). Filtered to
+    status='abandoned' rows; ordered by abandoned_at DESC. Each entry includes the canonical tombstone_tx hash
+    (anchored on the meta fork; rebuildable from chain).
+    """
     payload, snap_status = _load_snapshot_with_status()
     if payload is None:
         return {
@@ -249,9 +220,9 @@ def get_synthesis_fork_tombstones(
 
 
 def get_synthesis_fork_summary() -> dict:
-    """GET /v6/synthesis/forks/summary — small headline-metric handler.
-    Used by Observatory landing-page health tiles (forthcoming) — cheap
-    JSON read, fast under load."""
+    """GET /v6/synthesis/forks/summary — small headline-metric handler. Used by Observatory landing-page health tiles
+    (forthcoming) — cheap JSON read, fast under load.
+    """
     payload, snap_status = _load_snapshot_with_status()
     if payload is None:
         return {
@@ -267,23 +238,12 @@ def get_synthesis_fork_summary() -> dict:
     }
 
 
-# ── POST handlers — publish SYNTHESIS_FORK_COMMAND bus events ───
-#
-# api process publishes to bus → synthesis_worker recv loop handles
-# (sole writer per INV-Syn-8) → re-exports forks_snapshot.json → caller
-# polls GET /v6/synthesis/forks until the new state appears.
-#
-# Fire-and-forget semantics: HTTP 202 Accepted with the request_id;
-# subsequent GET confirms outcome. This keeps the api process fully
-# async (no kernel_rpc sync round-trip) and is the same pattern as
-# POST /v4/timechain/test-commit. Auth is the existing internal_key
-# convention enforced by the route — body shape is op-discriminated.
 
 
 def _publish_fork_command(request: Request, payload: dict) -> dict:
-    """Helper: publish SYNTHESIS_FORK_COMMAND on the kernel bus. `request`
-    is the FastAPI Request from the calling endpoint (carries titan_state
-    in app.state). Returns the standard `{ok, request_id}` response shape."""
+    """Helper: publish SYNTHESIS_FORK_COMMAND on the kernel bus. `request` is the FastAPI Request from the calling
+    endpoint (carries titan_state in app.state). Returns the standard `{ok, request_id}` response shape.
+    """
     import uuid
     from titan_hcl import bus
     from titan_hcl.bus import make_msg
@@ -314,14 +274,7 @@ def _publish_fork_command(request: Request, payload: dict) -> dict:
 
 
 async def post_synthesis_forks(request: Request):
-    """POST /v6/synthesis/forks — create a hypothesis fork.
-
-    Body:
-      {intent: str, root_anchor?: str, parent_concept_id?: str}
-
-    Eventual-consistent: returns {ok, request_id, accepted}; the new
-    fork appears in GET /v6/synthesis/forks once synthesis_worker has
-    handled the command (typically <100ms via eager-re-export)."""
+    """POST /v6/synthesis/forks — create a hypothesis fork."""
     try:
         body = await request.json()
     except Exception:
@@ -339,10 +292,7 @@ async def post_synthesis_forks(request: Request):
 
 
 async def post_synthesis_fork_record_exploration(request: Request, fork_id: str):
-    """POST /v6/synthesis/forks/{fork_id}/record-exploration-tx.
-
-    Body: {tx_hash: str}
-    """
+    """POST /v6/synthesis/forks/{fork_id}/record-exploration-tx."""
     try:
         body = await request.json()
     except Exception:
@@ -358,15 +308,7 @@ async def post_synthesis_fork_record_exploration(request: Request, fork_id: str)
 
 
 async def post_synthesis_fork_graduate_manual(request: Request, fork_id: str):
-    """POST /v6/synthesis/forks/{fork_id}/graduate-manual.
-
-    Body: {concept_name?: str, evidence_ref?: str}
-
-    Triggers graduation via the `manual:maker` synthetic OracleVerdict.
-    Per Maker decision 2026-05-27 §P5.E this is the only graduation
-    write-path until Phase 6 oracle plugs ship; use_count auto-graduation
-    via FORK_READ is in-process only (synthesis_worker SC handler).
-    """
+    """POST /v6/synthesis/forks/{fork_id}/graduate-manual."""
     try:
         body = await request.json()
     except Exception:
@@ -380,10 +322,7 @@ async def post_synthesis_fork_graduate_manual(request: Request, fork_id: str):
 
 
 async def post_synthesis_fork_abandon(request: Request, fork_id: str):
-    """POST /v6/synthesis/forks/{fork_id}/abandon.
-
-    Body: {reason?: str}
-    """
+    """POST /v6/synthesis/forks/{fork_id}/abandon."""
     try:
         body = await request.json()
     except Exception:
@@ -396,10 +335,7 @@ async def post_synthesis_fork_abandon(request: Request, fork_id: str):
 
 
 async def post_synthesis_fork_sweep(request: Request):
-    """POST /v6/synthesis/forks/sweep — manual ForkGC sweep trigger.
-
-    Body: {dry_run?: bool}  (defaults to synthesis.fork_gc_live config inversion)
-    """
+    """POST /v6/synthesis/forks/sweep — manual ForkGC sweep trigger."""
     try:
         body = await request.json()
     except Exception:

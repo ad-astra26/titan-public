@@ -1,14 +1,4 @@
-"""Pure-Python Ed25519 (RFC 8032) — stdlib-only, no third-party deps.
-
-The Console Agent must run on the SYSTEM python so a broken Titan venv can't take
-it down (SPEC AG2 / INV-DECOUPLED). `cryptography`/PyNaCl would break that, so we
-vendor the public-domain slow reference implementation (hashlib only) + thin
-`keygen` / `sign` / `verify` wrappers. It is slow (~ms/op) — irrelevant at a
-phone's request rate. Correctness is pinned by the RFC 8032 test vectors in
-tests/test_console_pairing.py.
-
-Reference: the djb/ed25519.cr.yp.to public-domain reference (RFC 8032 §7).
-"""
+"""Pure-Python Ed25519 (RFC 8032) — stdlib-only, no third-party deps."""
 from __future__ import annotations
 
 import hashlib

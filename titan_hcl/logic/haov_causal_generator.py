@@ -1,18 +1,4 @@
-"""Causal hypothesis generator — Phase 1 (v1) of H.4.
-
-Per-consumer pattern miner that watches CGN transitions and proposes causal
-hypotheses ("if action X is taken, effect Y follows") to feed the existing
-HAOV machinery via GeneralizedHAOVTracker.hypothesize().
-
-The HAOV pipeline (test pump, verifiers, dest map) needs zero changes — this
-module only adds a second feeding source alongside the impasse path.
-
-Design lock: titan-docs/rFP_cgn_consolidated.md §2.9 (DESIGN-LOCKED 2026-04-28 PM).
-
-Phase 1 (this module): per-consumer detector with anti-pattern path + staleness
-decay. Phase 2 will add cross-consumer abstraction via the 12-dim shared
-ConsumerActionNet embedding space; that is OUT of scope for this module.
-"""
+"""Causal hypothesis generator — (v1)."""
 from __future__ import annotations
 
 import logging
@@ -27,10 +13,6 @@ if TYPE_CHECKING:  # avoid circular import — cgn.py depends on this module
 logger = logging.getLogger(__name__)
 
 
-# ── Effect bucketing — α-style reward buckets ──────────────────────────────
-# Shared across all consumers as the default effect-signature.  Per-consumer
-# extractors can override with richer β-style effects when transition.metadata
-# carries domain-specific signals.
 
 _EFFECT_THRESHOLDS = (0.30, 0.05)  # strong / moderate boundary
 
@@ -45,13 +27,6 @@ def _bucket_reward(reward: float) -> Optional[str]:
     return f"{tier}_{sign}"
 
 
-# ── Per-consumer effect extractors (β-style domain-specific) ───────────────
-# Each extractor receives the transition + reward, returns an effect-signature
-# string or None.  Default behavior: reward-bucket.  Consumers may include
-# domain-specific metadata fields (e.g., language: conf_delta in metadata) to
-# produce richer effect signatures; when those fields are absent, extractors
-# fall back to reward-bucket.  This is an additive contract — existing
-# consumers need no changes.
 
 
 def _extract_default(transition: "CGNTransition", reward: float) -> Optional[str]:
@@ -122,11 +97,6 @@ def _extract_reasoning(transition: "CGNTransition", reward: float) -> Optional[s
 
 
 def _extract_self_model(transition: "CGNTransition", reward: float) -> Optional[str]:
-    # RFP_cgn_causal_effect_deltas D2 (Maker-greenlit): self_model's action is
-    # predict_transition; the TRUE causal effect is prediction-accuracy, not
-    # introspection-depth. The emit (self_reflection_worker.py) already carries the
-    # `confirmed` verdict in outcome_context → read it directly (mirrors meta's
-    # chain_success), avoiding any MSL i_depth wiring / prev-snapshot.
     md = transition.metadata or {}
     cf = md.get("confirmed")
     if isinstance(cf, bool):
@@ -162,12 +132,7 @@ def extract_effect(consumer: str, transition: "CGNTransition", reward: float) ->
 
 
 def action_signature(transition: "CGNTransition") -> str:
-    """Stable action signature for a transition.
-
-    Uses metadata['action_name'] when populated, else falls back to the
-    integer action index.  The result is a per-consumer string — different
-    consumers naturally produce disjoint signature spaces in v1.
-    """
+    """Stable action signature for a transition."""
     md = transition.metadata or {}
     name = md.get("action_name")
     if isinstance(name, str) and name:
@@ -214,24 +179,7 @@ class CausalCandidate:
 
 
 class CausalGenerator:
-    """Per-consumer sliding-window pattern miner.
-
-    Watches (action_sig, effect_sig, reward) tuples for one consumer.  When
-    the same (action_sig, effect_sig) pair shows up at least `min_n` times
-    inside the most-recent `window_size` transitions, the pair becomes
-    eligible for promotion to a causal hypothesis.  `maybe_promote()` returns
-    the observation dict; the caller (cgn.py) feeds it to the consumer's
-    HAOV tracker via `tracker.hypothesize(action_context, observation)`.
-
-    Anti-patterns ("if I do X, NEGATIVE Y follows") use the same machinery —
-    `observe_negative()` is the entry point; promoted hypotheses get a
-    `negative_` prefix in their effect label and rule name.
-
-    Staleness decay: candidates that haven't been re-counted in the window
-    naturally evict.  `decay_stale()` applies a multiplicative decay to
-    counts — used when the cgn_worker tick wants to slow-bleed unmoving
-    candidates regardless of window position.
-    """
+    """Per-consumer sliding-window pattern miner."""
 
     def __init__(
         self,
@@ -282,17 +230,14 @@ class CausalGenerator:
     # ── observation entrypoints ────────────────────────────────────────
 
     def observe(self, transition: "CGNTransition", reward: float) -> None:
-        """Record a positive-effect transition.  No-op if reward is sub-threshold."""
+        """Record a positive-effect transition. No-op if reward is sub-threshold."""
         if reward <= self._magnitude_threshold:
             self._stats["below_threshold"] += 1
             return
         self._record(transition, reward, is_anti=False)
 
     def observe_negative(self, transition: "CGNTransition", reward: float) -> None:
-        """Record a negative-effect (anti-pattern) transition.
-
-        No-op when anti-pattern detection is disabled or |reward| is sub-threshold.
-        """
+        """Record a negative-effect (anti-pattern) transition."""
         if not self._anti_pattern_enabled:
             return
         if reward >= -self._magnitude_threshold:
@@ -303,12 +248,7 @@ class CausalGenerator:
     # ── promotion check ───────────────────────────────────────────────
 
     def maybe_promote(self) -> Optional[dict]:
-        """Return one ready-to-hypothesize observation dict, or None.
-
-        A candidate is ready when observed_n >= min_n and it has not been
-        promoted yet.  Idempotent: subsequent calls for the same candidate
-        return None until the candidate's window-count grows again.
-        """
+        """Return one ready-to-hypothesize observation dict, or None."""
         for key, cand in self._candidates.items():
             if cand.promoted or cand.observed_n < self._min_n:
                 continue
@@ -322,27 +262,8 @@ class CausalGenerator:
     # ── staleness decay ───────────────────────────────────────────────
 
     def decay_stale(self) -> int:
-        """Bleed out candidates that got NO fresh observation since the
-        previous decay tick — "unmoving" patterns, regardless of window
-        position.  Returns the count evicted (window-count fell below 1).
-
-        🔑 STALENESS GRACE WINDOW — root-caused live via CausalDBG (2026-06-20):
-        the woken consumers were fed but formed 0 causal candidates because
-        decay ran on EVERY candidate every tick, including actively-fed ones,
-        and `int(n * 0.999) == n - 1` for every integer n < 1000 — so the
-        intended 0.1 %/tick slow-bleed was really a hard −1 per tick.  A
-        consumer observed at ~the decay cadence (reasoning_strategy ~1 obs/min,
-        or worse emotional ~0.3 obs/min ⇒ ~3 ticks between observations) had
-        its single recurring key decremented as fast (or faster) than it
-        accumulated → pinned below min_n → 0 candidates.  meta promoted fine
-        only because it is the high-rate consumer that outruns the decay.
-
-        Fix: a candidate is EXEMPT from decay while it has been observed within
-        the last `_stale_grace_ticks` decay ticks (default 30 ≈ 30 min).  Any
-        meaningfully-recurring key (re-seen well inside the grace window) keeps
-        its integer window-count and climbs to min_n; only genuinely-quiet keys
-        (silent past the grace window) bleed and evict.  observed_n stays an
-        exact integer window-count for all live candidates.
+        """Bleed out candidates that got NO fresh observation since the previous decay tick — "unmoving" patterns,
+        regardless of window position. Returns the count evicted (window-count fell below 1).
         """
         self._decay_tick += 1
         if self._staleness_decay >= 1.0:
@@ -454,12 +375,7 @@ class CausalGenerator:
 
 
 class CausalGeneratorRegistry:
-    """Per-consumer registry of CausalGenerators owned by ConceptGroundingNetwork.
-
-    Mirrors the shape of CGN's `_haov_trackers` dict.  cgn.py instantiates
-    one of these alongside the HAOV tracker registry; record_outcome() routes
-    transitions through `.observe_for(consumer, ...)`.
-    """
+    """Per-consumer registry of CausalGenerators owned by ConceptGroundingNetwork."""
 
     def __init__(self, defaults: Optional[dict] = None,
                  per_consumer: Optional[Dict[str, dict]] = None) -> None:
@@ -487,13 +403,7 @@ class CausalGeneratorRegistry:
 
     def observe_for(self, consumer: str, transition: "CGNTransition",
                     reward: float) -> Optional[dict]:
-        """Route a transition + reward to the consumer's generator.
-
-        Returns a ready-to-hypothesize observation dict if a candidate was
-        promoted by this transition, else None.  Anti-patterns and positive
-        patterns share the same call site — direction is selected by reward
-        sign.
-        """
+        """Route a transition + reward to the consumer's generator."""
         gen = self.get_or_create(consumer)
         if reward > 0:
             gen.observe(transition, reward)

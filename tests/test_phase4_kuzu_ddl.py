@@ -1,16 +1,4 @@
-"""Phase 4 — Kuzu Engram-spine DDL tests (P4.A; spine node renamed Concept→Engram, RFP §7.B).
-
-Covers ARCHITECTURE_synthesis_engine.md §6.1/§6.2 + PLAN_synthesis_engine_Phase4.md §P4.A:
-- All 5 node tables (Engram / Production / ActionChain / HypothesisFork / Self) exist.
-- All 7 rel tables (COMPOSED_FROM / COMPOSED_INTO / USES_SKILL / COMPILED_FROM
-  / EXPLORES / SELF_HAS_ENGRAM / SELF_HAS_SKILL) exist.
-- Bootstrap is idempotent.
-- Composite PRIMARY KEY(concept_id, version) allows two rows with same
-  concept_id but different versions.
-- spine_* helper methods round-trip correctly.
-- Existing Kuzu tables (Person/Topic/Trinity entities) are unaffected
-  (regression).
-"""
+"""Kuzu Engram-spine DDL tests (spine node renamed Concept→Engram)."""
 from __future__ import annotations
 
 import os
@@ -68,12 +56,11 @@ def test_bootstrap_is_idempotent(graph):
     assert second["created_rels"] == []
 
 
-# ─── Composite primary key (§10 versioning) ─────────────────────────
 
 def test_composite_pk_two_versions_coexist(graph):
-    """Two Concept rows with same concept_id but different versions must
-    both persist — this is the load-bearing invariant for §10 versioned
-    concepts (v(n) stays immutable; v(n+1) is a new row, not an update)."""
+    """Two Concept rows with same concept_id but different versions must both persist — this is the load-bearing
+    invariant for versioned concepts (v(n) stays immutable; v(n+1) is a new row, not an update).
+    """
     assert graph.spine_create_concept_node(
         concept_id="metaplex_nft_minting", version=1,
         name="Metaplex NFT minting", memory_type="procedural",
@@ -95,8 +82,9 @@ def test_composite_pk_two_versions_coexist(graph):
 
 
 def test_duplicate_concept_version_insert_is_idempotent_false(graph):
-    """Inserting the same (concept_id, version) twice: first returns True,
-    second returns False without raising — safe for replay scenarios."""
+    """Inserting the same (concept_id, version) twice: first returns True, second returns False without raising —
+    safe for replay scenarios.
+    """
     assert graph.spine_create_concept_node(
         concept_id="linux_terminal", version=1, name="Linux terminal",
         memory_type="declarative", groundedness=0.1, anchor_tx="tx_a",
@@ -150,9 +138,9 @@ def test_spine_helpers_round_trip(graph):
 
 
 def test_composition_edges_round_trip(graph):
-    """COMPOSED_FROM + COMPOSED_INTO edges round-trip; counts + neighbor
-    lookup are correct; missing endpoints return False; spreading-activation
-    neighbor lookup walks both directions."""
+    """COMPOSED_FROM + COMPOSED_INTO edges round-trip; counts + neighbor lookup are correct; missing endpoints return
+    False; spreading-activation neighbor lookup walks both directions.
+    """
     # Build a small spine: cosmetic_business_website v1 composed_from
     # [domain_dns v1, ssl_cert v1] and composed_into [biz_starter_kit v1].
     rows = [
@@ -194,7 +182,7 @@ def test_composition_edges_round_trip(graph):
     assert graph.spine_count_composition_edges("into") == 1
 
     # Spreading-activation neighbor lookup picks up BOTH rel directions
-    # (per spine_concept_neighbors contract for §P4.F).
+    # (per spine_concept_neighbors contract for).
     neighbors = graph.spine_concept_neighbors(
         "cosmetic_business_website", limit=20,
     )
@@ -210,9 +198,9 @@ def test_composition_edges_round_trip(graph):
 
 
 def test_list_concepts_returns_latest_per_id_ordered_by_groundedness(graph):
-    """spine_list_concepts collapses to latest version per concept_id and
-    sorts by groundedness DESC — used by the Observatory /v6/synthesis/engrams
-    endpoint and the groundedness heatmap."""
+    """spine_list_concepts collapses to latest version per concept_id and sorts by groundedness DESC — used by the
+    Observatory /v6/synthesis/engrams endpoint and the groundedness heatmap.
+    """
     graph.spine_create_concept_node(
         concept_id="a_concept", version=1, name="A v1",
         memory_type="declarative", groundedness=0.1,
@@ -244,8 +232,9 @@ def test_list_concepts_returns_latest_per_id_ordered_by_groundedness(graph):
 # ─── Regression: existing Kuzu tables unaffected ───────────────────
 
 def test_existing_kuzu_entities_unaffected_by_spine_bootstrap(graph):
-    """Adding a Person entity + a Topic entity after spine bootstrap must
-    succeed — the spine schema is purely additive, not a replacement."""
+    """Adding a Person entity + a Topic entity after spine bootstrap must succeed — the spine schema is purely
+    additive, not a replacement.
+    """
     # Person via the existing add_entity API.
     graph.add_entity("alice", "person", source_node=0,
                      attributes={"user_id": "u1"})

@@ -1,16 +1,4 @@
-"""titan_hcl.synthesis.confirmation_intent — deterministic confirm/dispute detector.
-
-EEL Pillar A / Phase A2 (RFP_emergent_experience_learning §7.A2; INV-EEL-2/6):
-the *next* user turn after a STATE_NEED_RESEARCH answer is classified — cheaply,
-deterministically — into {confirm, dispute, neutral}. This classification IS the
-research oracle (INV-EEL-2): it gates whether a researched fact promotes to
-durable memory. It is NEVER the LLM's self-claim — only the user's own reaction
-counts.
-
-Same cheap-regex pattern as `synthesis/tool_intent.py`: pure regex, no model
-call, runs only when a pending research confirmation exists for the user → no
-measurable cost.
-"""
+"""titan_hcl.synthesis.confirmation_intent — deterministic confirm/dispute detector."""
 from __future__ import annotations
 
 import re
@@ -42,12 +30,7 @@ _BARE_YES_RE = re.compile(r"\byes\b", re.IGNORECASE)
 
 
 def detect_confirmation(user_turn: str) -> str:
-    """Classify the user's reaction to the prior researched answer.
-
-    Returns "dispute" | "confirm" | "neutral". Dispute is tested FIRST —
-    an explicit "no, that's wrong / search again" must outweigh an incidental
-    "thanks" in the same message (don't promote a fact the user is rejecting).
-    """
+    """Classify the user's reaction to the prior researched answer."""
     text = user_turn or ""
     if _DISPUTE_RE.search(text) or _LEADING_NO_RE.search(text):
         return "dispute"

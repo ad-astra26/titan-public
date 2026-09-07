@@ -1,9 +1,4 @@
-"""Phase A — TxIndexBuilder (A1+A2+A4): chain → tx_hash-native FAISS population.
-
-Uses a synthetic read-only index.db (fork_registry + block_index) and a
-monkeypatched content reader, so the scan / watermark / idempotency / fork
-resolution / embedding logic is exercised without real chain `.bin` files.
-"""
+"""TxIndexBuilder (A1+A2+A4): chain → tx_hash-native FAISS population."""
 import os
 import sqlite3
 

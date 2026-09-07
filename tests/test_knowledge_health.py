@@ -1,8 +1,4 @@
-"""Unit tests for titan_hcl.logic.knowledge_health (KP-4).
-
-Covers: circuit breaker state transitions, budget counters + persistence
-across "restart", decision-log write + rotation, near-duplicate detection.
-"""
+"""Unit tests for titan_hcl.logic.knowledge_health (KP-4)."""
 
 import json
 import os

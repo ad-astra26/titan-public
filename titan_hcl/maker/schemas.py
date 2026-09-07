@@ -1,23 +1,11 @@
-"""Schemas for the TitanMaker substrate.
-
-Locked dataclasses for proposals, responses, and Maker profile records.
-Validation rules (reason ≥ 10 chars, etc.) are enforced HERE so every
-caller path benefits from the same invariants (defense in depth — also
-re-checked at the storage and orchestration layers).
-"""
+"""Schemas for the TitanMaker substrate."""
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
 
 class ProposalType(str, Enum):
-    """Locked enum of proposal types. Add new types here as substrate grows.
-
-    Each type represents a distinct kind of Maker-Titan dialogic exchange.
-    The substrate handles them uniformly because the bond is uniform: every
-    meaningful exchange has the same shape — Titan offers, Maker responds
-    (yes/no + reason), Titan feels it + understands it + remembers it.
-    """
+    """Locked enum of proposal types. Add new types here as substrate grows."""
     CONTRACT_BUNDLE = "contract_bundle"          # R8 — cognitive contract bundle approval
     CONFIG_CHANGE = "config_change"              # future — DNA tuning that needs Maker approval
     WALLET_ACTION = "wallet_action"              # future — high-value transactions
@@ -40,12 +28,7 @@ MIN_REASON_LEN = 10
 
 
 def validate_reason(reason: Optional[str]) -> str:
-    """Raise ValueError if reason fails the minimum-length rule.
-
-    Used by both approval and decline paths — the iron rule is that
-    Maker must articulate WHY for both, because both feed Titan's
-    learning equally.
-    """
+    """Raise ValueError if reason fails the minimum-length rule."""
     if not reason or len(reason.strip()) < MIN_REASON_LEN:
         raise ValueError(
             f"reason must be ≥ {MIN_REASON_LEN} non-whitespace chars "

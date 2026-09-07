@@ -1,51 +1,4 @@
-"""
-memory_state_publisher — Phase C Session 2 of
-rFP_phase_c_async_shm_consumer_migration §4.B.8.
-
-Publishes memory_state.bin once per second (SPEC §7.1) so consumers in
-titan_HCL (memory_proxy + sidecars + dashboards) can read memory state
-non-blocking from SHM instead of synchronous bus.request.
-
-Closes the second-layer deadlock surface uncovered post-Session-1:
-py-spy on T3 2026-05-07 caught outer-sensor sidecars stuck inside
-``memory_proxy.get_growth_metrics → bus.request`` once spirit_proxy
-unblocked. memory_state.bin removes that wait by publishing the same
-fields the worker computes.
-
-Payload schema (msgpack):
-  {
-    "cognee_ready":           bool,    # backend is ready (memory.get_memory_status)
-    "persistent_count":       int,     # # persistent MemoryNodes
-    "mempool_size":           int,     # # mempool entries
-    "effective_nodes_24h":    float,   # weighted-active-recent (raw)
-    "high_quality_count":     int,     # nodes with effective_weight >= 1.15
-    "total_persistent_for_growth": int,# persistent count counted in growth pass
-    "learning_velocity":      float,   # = log(eff+1) / log(node_sat+1) @ default sat=30
-    "directive_alignment":    float,   # = high_quality / max(1,total) * 1.2 (clamped 1.0)
-    "kg_node_count":          int,     # Kuzu graph stats: sum of all entity tables
-    "kg_edge_count":          int,     # Kuzu edge total (best-effort; 0 if unavailable)
-    "kg_stats_by_table":      dict,    # per-table counts (Person/Topic/Body/Mind/Spirit/Media)
-    "ts":                     float,   # publisher wall_ns at write time
-  }
-
-Owner (G21 single-writer): memory_worker only. Consumers attach
-``StateRegistryReader`` against the shared MEMORY_STATE_SPEC from
-``memory_state_specs``.
-
-Cadence (G20 hot-path safety): 1 Hz. The compute is bounded — iterates
-``memory._node_store`` once per tick to fill in growth metrics. Same
-formula the legacy ``growth_metrics`` action handler uses (single source
-of truth, not duplicated math). For very large stores (>50k nodes) the
-loop dominates publisher cost; if that becomes a problem the publisher
-can downshift to event-driven (publish on mempool/promotion change)
-without changing the consumer contract.
-
-Failure modes (G20 + memory_state_publisher.py logging):
-  - memory ref None / not started → publish stub with zeros; consumers
-    treat as cold-boot and use defaults
-  - encode/oversize/write fails handled per slot like spirit_state
-    publisher — first WARN with exc_info, subsequent throttled
-"""
+""""""
 from __future__ import annotations
 
 import heapq
@@ -71,18 +24,11 @@ logger = logging.getLogger(__name__)
 _WARN_THROTTLE_EVERY = 60
 _HEARTBEAT_TICKS = (1, 10, 60, 600, 3600)
 
-#: Default node_saturation threshold matching what _gather_outer_sources
-#: uses (memory_proxy.get_growth_metrics() default arg). Most callers
-#: pass this default; those that pass a different value can recompute
-#: client-side from raw counts (publisher exposes both).
 _DEFAULT_NODE_SATURATION_24H = 30
 
 
 class MemoryStatePublisher:
-    """
-    Owns memory_state.bin SHM writer; called from memory_worker's
-    periodic loop @ 1 Hz. Single-threaded (G21).
-    """
+    """Owns memory_state.bin SHM writer; called from memory_worker's periodic loop @ 1 Hz. Single-threaded."""
 
     def __init__(self, titan_id: str):
         self._titan_id = titan_id
@@ -94,8 +40,7 @@ class MemoryStatePublisher:
         self._oversize_fails = 0
         self._write_fails = 0
         logger.info(
-            "[MemoryStatePublisher] initialized — titan_id=%s shm_root=%s "
-            "(slot=%s — SPEC §7.1 / Preamble G18)",
+            "[MemoryStatePublisher] initialized — titan_id=%s shm_root=%s (slot=%s)",
             titan_id, self._shm_root, MEMORY_STATE_SLOT)
 
     def _writer_attach(self) -> StateRegistryWriter:
@@ -111,15 +56,8 @@ class MemoryStatePublisher:
         return self._writer
 
     def publish(self, memory: Any) -> None:
-        """
-        Compute payload from `memory` (TieredMemoryGraph instance) and
-        write to memory_state.bin. Cold-boot safe — if memory is None
-        or missing expected attrs, publish stub payload.
-
-        ``memory`` is the in-process TieredMemoryGraph reference held by
-        memory_worker (NOT a proxy — direct access). It exposes
-        ``_node_store``, ``_mempool``, ``_graph``, ``_cognee_ready``,
-        ``get_persistent_count()``.
+        """Compute payload from `memory` (TieredMemoryGraph instance) and write to memory_state.bin. Cold-boot safe — if
+        memory is None or missing expected attrs, publish stub payload.
         """
         self._publish_count += 1
         payload = self._compute_payload(memory)
@@ -133,8 +71,7 @@ class MemoryStatePublisher:
                 self._encode_fails, self._oversize_fails, self._write_fails)
 
     def _compute_payload(self, memory: Any) -> dict[str, Any]:
-        """Build the msgpack payload from memory state. Defensive against
-        None / partial-state at cold boot per G20."""
+        """Build the msgpack payload from memory state. Defensive against None / partial-state at cold boot."""
         # Cold-boot stub
         if memory is None:
             return {
@@ -149,9 +86,6 @@ class MemoryStatePublisher:
                 "kg_node_count": 0,
                 "kg_edge_count": 0,
                 "kg_stats_by_table": {},
-                # Phase A.4 gap-1 closure (rFP §A.1.3 row #9): schema
-                # expansion with the 3 fields previously served via
-                # memory_proxy work-RPC.
                 "top_memories": [],
                 "mempool_preview": [],
                 "knowledge_graph": {},
@@ -168,14 +102,6 @@ class MemoryStatePublisher:
         except Exception:
             mempool_size = 0
 
-        # Growth metrics + persistent_count + top-20 — SINGLE pass over
-        # _node_store. PROFILING.md (2026-05-30): this previously scanned the
-        # store THREE times per 5 s publish — get_persistent_count() +
-        # growth-metrics loop + a top-20 collect-and-full-sort — ≈5% of one
-        # core on the memory worker. One pass now computes persistent_count,
-        # high_quality and effective_24h AND maintains a bounded top-20 heap
-        # (no O(N log N) full sort). Same formulas as memory_worker
-        # action=growth_metrics + Memory.get_persistent_count.
         now = time.time()
         cutoff = now - 86400  # 24h
         effective_nodes = 0.0
@@ -242,7 +168,7 @@ class MemoryStatePublisher:
                 "[MemoryStatePublisher] kg stats fetch raised: %s",
                 e, exc_info=True)
 
-        # Phase A.4 gap-1 closure — top memories (bounded ≤20), mempool
+        # gap-1 closure — top memories (bounded ≤20), mempool
         # preview (bounded ≤20), knowledge_graph summary.
         top_memories: list[dict] = []
         mempool_preview: list[dict] = []
@@ -283,10 +209,6 @@ class MemoryStatePublisher:
                 "[MemoryStatePublisher] mempool_preview build raised: %s",
                 e, exc_info=True)
         try:
-            # Light snapshot of graph: per-table counts (already in kg_stats)
-            # + edge_count. Heavy KG queries stay on memory_proxy work-RPC;
-            # this slot intentionally carries only the cheap summary so it
-            # fits the 8KB MEMORY_STATE_MAX_BYTES cap.
             knowledge_graph = {
                 "node_count": kg_node_count,
                 "edge_count": kg_edge_count,
@@ -307,7 +229,6 @@ class MemoryStatePublisher:
             "kg_node_count": kg_node_count,
             "kg_edge_count": kg_edge_count,
             "kg_stats_by_table": kg_stats,
-            # Phase A.4 gap-1 closure (rFP §A.1.3 row #9)
             "top_memories": top_memories,
             "mempool_preview": mempool_preview,
             "knowledge_graph": knowledge_graph,

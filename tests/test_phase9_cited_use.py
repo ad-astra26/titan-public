@@ -1,4 +1,4 @@
-"""Phase 9 — CitedUseDetector (strict cited gate, INV-Syn-23)."""
+"""CitedUseDetector (strict cited gate)."""
 
 from titan_hcl.synthesis.cited_use import CitedUseDetector, SurfacedItem
 

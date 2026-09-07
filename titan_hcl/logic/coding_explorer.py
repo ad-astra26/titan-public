@@ -1,19 +1,4 @@
-"""
-titan_hcl/logic/coding_explorer.py — Self-Directed Coding Explorer.
-
-Orchestrates Titan's self-directed cognitive development through code:
-  1. INTROSPECT detects a cognitive gap
-  2. Self-exploration triggers coding exercise
-  3. CGN "coding" consumer selects action (decompose/abstract/implement/test/refactor/compose)
-  4. Sandbox executes code with strict isolation
-  5. Execution result → objective reward signal → CGN
-  6. Cross-pollinate insights with ARC "reasoning" consumer
-
-The LLM narrator generates actual code for now. Titan decides WHAT to code
-(via CGN action selection). The narrator decides HOW to write it.
-
-See: titan-docs/rFP_coding_consumer_self_directed_development.md
-"""
+"""titan_hcl/logic/coding_explorer.py — Self-Directed Coding Explorer."""
 
 import json
 import logging
@@ -322,20 +307,7 @@ class CodingExerciseResult:
 # ── Coding Explorer ──────────────────────────────────────────────────
 
 class CodingExplorer:
-    """Orchestrates self-directed coding exercises.
-
-    Flow:
-      1. Receives trigger from self-exploration (coherence gap or INTROSPECT)
-      2. CGN "coding" consumer selects action (ground())
-      3. Picks exercise template matching the action
-      4. Sandbox executes the code
-      5. Computes reward from execution result
-      6. Records outcome to CGN + DB
-      7. Optionally cross-pollinates with ARC reasoning consumer
-
-    The sandbox provides an objective, unfakeable reward signal —
-    code either works or doesn't. No LLM self-rating needed.
-    """
+    """Orchestrates self-directed coding exercises."""
 
     def __init__(self, send_queue=None, config: dict = None,
                  db_path: str = "data/inner_memory.db"):
@@ -348,7 +320,7 @@ class CodingExplorer:
         self._max_per_dream = self._config.get("max_exercises_per_dream", 3)
         self._research_before = self._config.get("research_before_code", True)
         self._arc_cross = self._config.get("arc_cross_pollinate", True)
-        # Layer B — time-based fallback (rFP_coding_explorer_activation.md §4.2)
+        # Layer B — time-based fallback
         self._time_fallback_enabled = bool(
             self._config.get("time_fallback_enabled", True))
         self._time_fallback_seconds = float(
@@ -371,15 +343,11 @@ class CodingExplorer:
         self._concept_attempts: Dict[str, int] = {}
         self._concept_successes: Dict[str, int] = {}
         # Fix 2 coding effect-delta: per-concept prior sandbox runtime (ms) for the
-        # sandbox_runtime_delta_ms causal effect (RFP_cgn_causal_effect_deltas).
+        # sandbox_runtime_delta_ms causal effect.
         self._concept_prior_runtime_ms: Dict[str, float] = {}
         # Layer B state — wallclock anchors for time-based fallback
         self._boot_ts: float = time.time()
         self._last_exercise_ts: float = 0.0  # 0 = never; boot_ts is fallback anchor
-        # Layer C — trigger-source telemetry (emergent vs time_fallback).
-        # Derived from trigger["gap_metric"] at explore() time; "time_fallback"
-        # maps to the fallback bucket, anything else to emergent. Surfaced via
-        # get_stats() so arch_map shows WHICH layer is producing exercises.
         self._trigger_source_counts: Dict[str, int] = {
             "emergent": 0,
             "fallback": 0,
@@ -465,27 +433,14 @@ class CodingExplorer:
     # ── Layer B — time-based fallback trigger ────────────────────────
 
     def should_fire_fallback(self, now: float) -> bool:
-        """True if time-based fallback should synthesize a trigger now.
-
-        Fires when no exercise has run for time_fallback_seconds, measured
-        from last exercise or boot (whichever is more recent). Absence of
-        an emergent trigger for this long is itself a signal that cognition
-        needs shaking loose.
-
-        Caller is responsible for also checking can_explore (cooldown gate).
-        """
+        """True if time-based fallback should synthesize a trigger now."""
         if not self._time_fallback_enabled:
             return False
         reference_ts = max(self._boot_ts, self._last_exercise_ts)
         return (now - reference_ts) >= self._time_fallback_seconds
 
     def build_fallback_trigger(self, now: float) -> dict:
-        """Synthesize a scheduled_novelty trigger shaped like _se_triggers[0].
-
-        Uses action=implement (default novelty action), moderate urgency 0.5,
-        and gap_metric='time_fallback' so downstream logs record the source
-        distinctly from emergent triggers.
-        """
+        """Synthesize a scheduled_novelty trigger shaped like _se_triggers[0]."""
         elapsed = now - max(self._boot_ts, self._last_exercise_ts)
         return {
             "action": "implement",
@@ -499,17 +454,7 @@ class CodingExplorer:
 
     def explore(self, trigger: dict, epoch: int,
                 neuromods: dict, context: dict = None) -> Optional[CodingExerciseResult]:
-        """Execute a coding exploration exercise.
-
-        Args:
-            trigger: from get_exploration_triggers() or SELF_EXPLORE_TRIGGER msg
-            epoch: current consciousness epoch
-            neuromods: current neuromodulator levels
-            context: optional extra context (msl, reasoning, etc.)
-
-        Returns:
-            CodingExerciseResult or None if exercise skipped.
-        """
+        """Execute a coding exploration exercise."""
         context = context or {}
 
         if not self.can_explore:
@@ -627,11 +572,7 @@ class CodingExplorer:
     def _select_action(self, trigger: dict, epoch: int,
                        neuromods: dict, context: dict
                        ) -> tuple:
-        """Use CGN consumer client to select a coding action.
-
-        Falls back to heuristic selection if CGN not available.
-        Returns (action_name, action_index).
-        """
+        """Use CGN consumer client to select a coding action."""
         action_names = ["decompose", "abstract", "implement",
                         "test", "refactor", "compose"]
 
@@ -669,11 +610,7 @@ class CodingExplorer:
 
     def _build_state_vector(self, trigger: dict, epoch: int,
                             neuromods: dict, context: dict) -> np.ndarray:
-        """Build 30D state vector for CGN inference.
-
-        Encodes: neuromod state (6D) + trigger info (4D) + cognitive context
-        (10D) + exercise history (5D) + padding (5D).
-        """
+        """Build 30D state vector for CGN inference."""
         vec = np.zeros(30, dtype=np.float32)
 
         # Neuromods (6D): DA, 5HT, NE, ACh, GABA, Endorphin
@@ -725,10 +662,7 @@ class CodingExplorer:
 
     def _pick_exercise(self, action_name: str,
                        trigger: dict) -> Optional[dict]:
-        """Pick an exercise template matching the CGN action.
-
-        Prefers exercises with lower attempt count (novelty-seeking).
-        """
+        """Pick an exercise template matching the CGN action."""
         candidates = ACTION_EXERCISE_MAP.get(action_name, [])
         if not candidates:
             # Fallback: any template
@@ -760,10 +694,7 @@ class CodingExplorer:
 
     def _compute_reward(self, sandbox_result: dict,
                         template: dict) -> tuple:
-        """Compute reward from sandbox execution result.
-
-        Returns (reward, tests_passed, tests_total).
-        """
+        """Compute reward from sandbox execution result."""
         tests_total = template.get("test_assertions", 0)
 
         if not sandbox_result.get("success", False):
@@ -792,11 +723,7 @@ class CodingExplorer:
 
     def _record_result(self, result: CodingExerciseResult,
                        neuromods: dict = None):
-        """Persist exercise result to DB and send CGN transition.
-
-        §7.D-A2: neuromods is threaded in so the CGN_TRANSITION can carry a real
-        IQL state (the pre-action neuromodulatory + task context).
-        """
+        """Persist exercise result to DB and send CGN transition."""
         # Layer B — anchor time-fallback clock on every recorded exercise
         # (includes planning-only branch, which also constitutes coding activity)
         self._last_exercise_ts = time.time()
@@ -822,12 +749,6 @@ class CodingExplorer:
             swallow_warn('[CodingExplorer] DB insert failed', e,
                          key="logic.coding_explorer.db_insert_failed", throttle=100)
 
-        # CGN transition — §7.D-A2: IQL-complete single-shot. Was type="outcome"
-        # (the Gap-2 two-phase pattern that NEVER matched record_outcome → coding
-        # formed=0 fleet-wide); now "experience" → record_experience self-matches.
-        # CGN is fully IQL → carry an informative `state` (30D: neuromods + concept
-        # hash + task difficulty — the pre-action context) + `action` (the chosen
-        # exercise action, action_dims=6) so ConsumerQNet/V actually train.
         if self._send_queue:
             try:
                 _state = np.zeros(30, dtype=np.float32)
@@ -838,10 +759,6 @@ class CodingExplorer:
                         _nm.get(_k, _nm.get(_k.replace("-", ""), 0.5)))
                 _state[6] = (hash(result.concept) % 1000) / 1000.0
                 _state[7] = float(result.difficulty)
-                # Fix 2 coding effect-delta (RFP_cgn_causal_effect_deltas): real runtime
-                # delta vs THIS concept's prior run (negative ms = faster = good).
-                # _extract_coding reads sandbox_runtime_delta_ms (abs>=10) →
-                # runtime_faster/slower. First run of a concept → no delta (0.0).
                 _prior_rt = self._concept_prior_runtime_ms.get(result.concept)
                 _rt_delta = (float(result.execution_time_ms) - _prior_rt
                              if _prior_rt is not None else 0.0)
@@ -875,9 +792,6 @@ class CodingExplorer:
             except Exception as e:
                 logger.debug("[CodingExplorer] CGN transition send failed: %s", e)
 
-            # Upgrade III peer publishing (audit 2026-04-23 Q2) — broadcast
-            # coding chain-outcome so emot_cgn + other peer consumers can
-            # learn from it. Rate-gated + informative filter inside.
             try:
                 from titan_hcl.logic.cgn_consumer_client import (
                     emit_chain_outcome_insight)
@@ -894,21 +808,6 @@ class CodingExplorer:
                     "[CodingExplorer] cross-insight emit failed: %s",
                     _ci_err)
 
-        # ── META-CGN producers #5 + #6: coding.problem_solved / coding.test_failed ──
-        # v3 Phase D rollout (rFP_meta_cgn_v3 § 12 rows 5+6). Paired emission at the
-        # single canonical exercise-completion point. Fires ONLY when sandbox actually
-        # ran tests (tests_total > 0) — planning-only actions (code_template empty)
-        # and sandbox infrastructure failures produce neither signal.
-        #
-        # LATENT during META-CGN Phase D rollout: CodingExplorer.explore() is not
-        # triggered under current Titan states (self_reasoning gap conditions rarely
-        # fire on saturated-stable Titans). See rFP_coding_explorer_activation.md
-        # for activation plan deferred post-META-CGN. Producer code is correct and
-        # ready; empirical validation arrives when coding runs.
-        #
-        # Partial success (tests_passed > 0 AND tests_passed < tests_total) fires BOTH
-        # producers — semantically correct: the chain synthesized something that works
-        # AND failed some tests, both deserve downstream reinforcement signals.
         if self._send_queue and result.sandbox_success and result.tests_total > 0:
             try:
                 from titan_hcl.bus import emit_meta_cgn_signal
@@ -937,13 +836,6 @@ class CodingExplorer:
                             "[META-CGN] Producer #5 coding.problem_solved DROPPED by bus "
                             "— concept=%s tests=%d/%d (rate-gate or queue-full)",
                             result.concept, result.tests_passed, result.tests_total)
-                    # ── Phase A (RFP_cgn_enhancements §9.1) ──────────────────
-                    # coding.problem_solved is a learning event: fire a
-                    # learning-event chain trigger so the meta chain walks THIS
-                    # concept (§5.3 FORMULATE-collapse fix) instead of collapsing
-                    # to FORMULATE.define. question_type synthesize_insight →
-                    # SYNTHESIZE 0.70 (SIGNAL_TO_PRIMITIVE dominant). Rides the
-                    # meta-service rate-limiter; never breaks the producer loop.
                     try:
                         from titan_hcl.logic.meta_service_client import (
                             send_meta_request as _cd_mrq)
@@ -962,13 +854,11 @@ class CodingExplorer:
                                 f"coding.problem_solved:{str(result.concept)[:40]}"),
                         )
                         logger.info(
-                            "[Phase A] coding.problem_solved → "
-                            "META_REASON_REQUEST (concept=%s)",
+                            "coding.problem_solved → META_REASON_REQUEST (concept=%s)",
                             str(result.concept)[:40])
                     except Exception as _cd_mrq_err:
                         logger.warning(
-                            "[Phase A] coding problem_solved meta-request "
-                            "failed: %s", _cd_mrq_err)
+                            "coding problem_solved meta-request failed: %s", _cd_mrq_err)
                 # Producer #6 — test_failed: any test failed
                 if result.tests_passed < result.tests_total:
                     _p6_failed = result.tests_total - result.tests_passed
@@ -994,10 +884,6 @@ class CodingExplorer:
                             "[META-CGN] Producer #6 coding.test_failed DROPPED by bus "
                             "— concept=%s tests_failed=%d/%d (rate-gate or queue-full)",
                             result.concept, _p6_failed, result.tests_total)
-                    # ── Phase A (RFP_cgn_enhancements §9.1) ──────────────────
-                    # coding.test_failed is a learning event: break_impasse →
-                    # BREAK 0.55 (SIGNAL_TO_PRIMITIVE dominant). Walk THIS concept
-                    # downstream (§5.3 fix). Rides the meta-service rate-limiter.
                     try:
                         from titan_hcl.logic.meta_service_client import (
                             send_meta_request as _cd_mrq6)
@@ -1016,13 +902,11 @@ class CodingExplorer:
                                 f"coding.test_failed:{str(result.concept)[:40]}"),
                         )
                         logger.info(
-                            "[Phase A] coding.test_failed → "
-                            "META_REASON_REQUEST (concept=%s)",
+                            "coding.test_failed → META_REASON_REQUEST (concept=%s)",
                             str(result.concept)[:40])
                     except Exception as _cd_mrq6_err:
                         logger.warning(
-                            "[Phase A] coding test_failed meta-request "
-                            "failed: %s", _cd_mrq6_err)
+                            "coding test_failed meta-request failed: %s", _cd_mrq6_err)
             except Exception as _cp_emit_err:
                 logger.warning(
                     "[META-CGN] Producer #5/#6 coding emit FAILED — concept=%s "
@@ -1063,11 +947,7 @@ class CodingExplorer:
     # ── ARC Cross-Pollination ────────────────────────────────────────
 
     def _cross_pollinate_arc(self, result: CodingExerciseResult):
-        """Send surprise event to ARC reasoning consumer on coding success.
-
-        Shared concepts (symmetry, rotation, decomposition) bridge the
-        ARC visual domain and the coding logical domain.
-        """
+        """Send surprise event to ARC reasoning consumer on coding success."""
         # Only cross-pollinate concepts that exist in both domains
         arc_relevant = {"symmetry", "spatial_transform", "decomposition",
                         "pattern_matching", "composition", "abstraction"}
@@ -1152,33 +1032,13 @@ class CodingExplorer:
             "time_fallback_enabled": self._time_fallback_enabled,
             "time_fallback_seconds": self._time_fallback_seconds,
             "fallback_due": self.should_fire_fallback(now),
-            # Track 2 D5 (v1.2.1) — observation counter from
-            # self_reflection_worker B5 dispatcher.
             "noted_chains": getattr(self, "_noted_chains", 0),
             "last_noted_chain_ts": getattr(self, "_last_noted_chain_ts", 0.0),
         }
 
-    # ── Track 2 D5 (v1.2.1) — chain observation surface ──────────────────
-    #
-    # self_reflection_worker's _handle_reasoning_stats (chunk B5) caches the
-    # reasoning stats payload + calls this method so CodingExplorer can
-    # accumulate chain-commit signal for the cross-pollination trigger
-    # surface (per rFP_coding_explorer_activation.md §4.1). Until the
-    # granular REASONING_COMMIT bus event ships, this is a counter-only
-    # surface — chain body content isn't available via the *_STATS_UPDATED
-    # proxy. Per Prime Directive #1 closure: the method exists + is called
-    # + surfaces in get_stats; deeper chain-content integration waits on
-    # the follow-up rFP that ships REASONING_COMMIT with chain body.
 
     def note_chain(self, reasoning_stats: dict) -> None:
-        """Note a reasoning-chain event from cognitive_worker (via the
-        REASONING_STATS_UPDATED bus event proxy).
-
-        Bumps `_noted_chains` counter + caches latest stats + ts. Future
-        REASONING_COMMIT extension (with chain body) will drive substantive
-        cross-pollination logic; today this is the observation surface that
-        closes the rFP §2.B.3 contract.
-        """
+        """Note a reasoning-chain event from cognitive_worker (via the REASONING_STATS_UPDATED bus event proxy)."""
         self._noted_chains = getattr(self, "_noted_chains", 0) + 1
         self._last_noted_chain_ts = time.time()
         self._last_reasoning_stats = dict(reasoning_stats) if isinstance(

@@ -1,19 +1,4 @@
-"""
-titan_hcl.logic.cgn_types — pure data classes for CGN (no torch dependency).
-
-D-SPEC-78 (SPEC v1.20.0): extracted from `cgn.py` 2026-05-18 to break the
-implicit torch dependency for callers that only need the data structures
-(arc/session.py grounding, haov_causal_generator type hints). `cgn.py`
-re-exports these for back-compat; new callers should import from here
-directly to avoid the 100MB libtorch + libtriton mmap cost.
-
-The neural-net classes (SharedValueNet, ConsumerActionNet,
-TransitionBuffer, ConceptGroundingNetwork) remain in `cgn.py` — they're
-torch nn.Module subclasses and require torch loaded at definition time.
-Only `cgn_worker` and `sage` should import from `cgn` directly.
-
-See: titan-docs/rFP_chat_streaming_safety_first_ovg_async.md §9.1 Chunk α.
-"""
+"""titan_hcl.logic.cgn_types — pure data classes for CGN (no torch dependency)."""
 
 import logging
 import math
@@ -26,16 +11,11 @@ import numpy as np
 logger = logging.getLogger("titan.cgn_types")
 
 
-# ── CGN-felt RFP: shared neuromod-felt helpers (torch-free) ──────────────────
-# Imported by BOTH cgn.py (Phase A — materialize the per-concept felt centroid)
-# and synthesis/consolidation.py (Phase C — compare lived felt vs the centroid),
-# so the canonical key-space + EMA + distance live in ONE place and cannot drift.
-# consolidation cannot import torch-heavy cgn.py, which is why these live here.
 
 # Default EMA recency weight for the per-concept felt centroid (config-tunable).
 FELT_EMA_ALPHA: float = 0.3
 # Default frame-divergence threshold — RMS felt_distance ABOVE this = a new felt
-# frame (frame_dependent), not redundant grounding (config-tunable, RFP §5).
+# frame (frame_dependent), not redundant grounding (config-tunable).
 FELT_FRAME_DIVERGENCE: float = 0.15
 # The neuromod homeostatic centre (neutral setpoint); a key missing on one side
 # compares as neutral rather than 0 (matches cgn._build_state_vector default 0.5).
@@ -45,15 +25,7 @@ _FELT_META_KEYS = frozenset({"emotion", "emotion_confidence", "dream_cycle", "ts
 
 
 def normalize_neuromods(felt: Dict[str, Any]) -> Dict[str, float]:
-    """Canonicalize a felt/neuromod dict to ONE comparable key-space (RFP §1.2).
-
-    CGN reads ``DA / 5-HT|5HT / NE / GABA / ACh`` while the lived ``neuromod_context``
-    uses ``DA / 5HT / NE / ACh / Endorphin / GABA`` (and may nest ``{level, setpoint}``).
-    This collapses ``"5-HT" → "5HT"``, flattens a nested ``{"level": x}`` to ``x``,
-    drops metadata keys, and keeps every remaining numeric neuromod level. It does NOT
-    fabricate missing keys (no neutral floor — emergence over a hardcode). Non-dict /
-    empty → ``{}``.
-    """
+    """Canonicalize a felt/neuromod dict to ONE comparable key-space."""
     if not isinstance(felt, dict):
         return {}
     out: Dict[str, float] = {}
@@ -70,12 +42,7 @@ def normalize_neuromods(felt: Dict[str, Any]) -> Dict[str, float]:
 
 def felt_ema(prev: Optional[Dict[str, float]], new: Dict[str, float],
              alpha: float = FELT_EMA_ALPHA) -> Dict[str, float]:
-    """Per-key exponential moving average of a felt centroid (RFP §1.2 MATERIALIZE).
-
-    First observation → a copy of ``new``; thereafter ``α·new + (1-α)·prev`` for each
-    key in ``new``, preserving any prior-only keys. ``new`` is assumed already
-    normalized (caller passes ``normalize_neuromods(...)``). Bounded — no growth.
-    """
+    """Per-key exponential moving average of a felt centroid ( MATERIALIZE)."""
     if not new:
         return dict(prev or {})
     if not prev:
@@ -88,14 +55,7 @@ def felt_ema(prev: Optional[Dict[str, float]], new: Dict[str, float],
 
 
 def felt_distance(a: Dict[str, Any], b: Dict[str, Any]) -> float:
-    """Normalized felt divergence ∈ [0,1] between two felt-states (RFP §1.2 / §5).
-
-    Both sides are canonicalized via :func:`normalize_neuromods`; the distance is the
-    RMS per-key gap over the UNION of present keys, a missing key counting as the
-    neutral setpoint (0.5). RMS — not cosine: felt vectors sit near 0.5 with all-positive
-    components, so cosine is ≈1 for any pair and blind to the magnitude difference that
-    *defines* a felt frame. Empty either side → 0.0 (absence of signal is not a conflict).
-    """
+    """Normalized felt divergence ∈ [0,1] between two felt-states."""
     ca = normalize_neuromods(a)
     cb = normalize_neuromods(b)
     if not ca or not cb:
@@ -173,12 +133,6 @@ class CGNTransition:
     action_params: np.ndarray  # continuous action parameters
     reward: float = 0.0
     terminal: bool = False
-    # next_state (s') — the state of this concept's NEXT grounding by the same
-    # consumer. DERIVED at train time (RFP_cgn_canonical_iql_upgrade §7.A) by
-    # _build_trajectory_links, NOT captured at record time (the next encounter
-    # hasn't happened yet). Persisted as part of the transition for round-trip
-    # completeness; recomputed on every IQL pass so it can never go stale.
-    # None ⇔ terminal (no successor in the buffer for this (consumer, concept)).
     next_state: Optional[np.ndarray] = None
     timestamp: float = 0.0
     epoch: int = 0
@@ -205,17 +159,7 @@ class GeneralizedHypothesis:
 
 
 class GeneralizedHAOVTracker:
-    """Hypothesis-Act-Observe-Verify tracker — works with any CGN consumer.
-
-    Each consumer registers a domain-specific verifier function:
-      ARC: checks grid feature changes (order, entropy, movement)
-      Language: checks word confidence change, production success
-      Social: checks quality score, neuromod delta
-
-    The tracker manages hypotheses, selects tests, and verifies outcomes.
-    Verified rules (>0.6 confidence) are used for action selection and
-    grounded in CGN as high-confidence concepts.
-    """
+    """Hypothesis-Act-Observe-Verify tracker — works with any CGN consumer."""
 
     def __init__(self, consumer: str, max_hypotheses: int = 20,
                  config: dict = None):
@@ -237,23 +181,12 @@ class GeneralizedHAOVTracker:
         }
 
     def set_verifier(self, fn: callable) -> None:
-        """Register verification function.
-
-        fn(obs_before: dict, obs_after: dict, action_ctx: dict) → (confirmed: bool, error: float)
-        """
+        """Register verification function."""
         self._verify_fn = fn
 
     def hypothesize(self, action_context: dict,
                     observation: dict) -> Optional[GeneralizedHypothesis]:
-        """Form a hypothesis from observed pattern or state.
-
-        Args:
-            action_context: consumer-specific action info (e.g., {action: 3} for ARC)
-            observation: dict with keys like 'effect', 'magnitude', 'source_pattern', 'rule_name'
-
-        Returns:
-            New or existing hypothesis, or None if nothing worth hypothesizing.
-        """
+        """Form a hypothesis from observed pattern or state."""
         effect = observation.get("effect", "unknown")
         magnitude = observation.get("magnitude", 0.0)
         rule_name = observation.get("rule_name", f"{self._consumer}_{effect}")
@@ -286,27 +219,7 @@ class GeneralizedHAOVTracker:
         return h
 
     def hypothesize_from_impasse(self, impasse: dict) -> Optional[GeneralizedHypothesis]:
-        """SOAR bridge: generate a hypothesis targeting a stuck area.
-
-        RFP_cgn_loop_closure §7.D-A1: a *plateau* impasse is ABOUT a specific
-        concept — detect_impasse records it as ``impasse["concept"]`` — but this
-        bridge historically dropped it, so the verified rule was contentless
-        ("consumer plateaued") with no handle on WHICH concept. Carry the
-        concept into ``action_context`` (topic+concept, mirroring the causal
-        path at cgn.py:673) AND a concept-specific ``rule_name`` so the rule is a
-        genuine concept-grounding rule: ``suggest()`` returns a concept-tagged
-        ``action_context`` when it applies the rule, and ``get_cross_insights``
-        shares "consumer plateaued on concept X" with peers (the cross-consumer
-        enrichment, §7.D-C).
-
-        NOTE (verification is intentionally unchanged): impasse-sourced rules are
-        verified IN-PROCESS by ``verify_impasse_resolution`` via
-        ``_local_haov_verify`` (cgn_worker), which keys on ``impasse_type`` and
-        ignores ``topic`` — they never reach the knowledge domain verifier
-        (Phase-1a routing). So this enriches the rule's CONTENT for apply +
-        cross-consumer sharing, NOT its verification. ``stuck``/``declining``
-        impasses are consumer-wide (no concept) → unchanged.
-        """
+        """SOAR bridge: generate a hypothesis targeting a stuck area."""
         imp_type = impasse.get("type", "stuck")
         severity = impasse.get("severity", 0.5)
         concept = impasse.get("concept")
@@ -370,22 +283,7 @@ class GeneralizedHAOVTracker:
         return target.action_context
 
     def abandon_test(self) -> bool:
-        """Undo a `select_test()` that cannot be verified. Returns True if one was undone.
-
-        🚨 **Why this exists.** `select_test()` books a test at SELECTION — `_active_test`,
-        `_stats["tested"] += 1`, `target.tests += 1` — on the assumption that a verification
-        will follow. The periodic HAOV pump (`cgn_worker._run_haov_pump`) is timer-driven and
-        has **no outcome**, so for a consumer with no specialist verifier there is nothing to
-        verify against. Before this, that path fabricated `reward=0.0` and recorded a
-        FALSIFICATION that never happened — `0.0 > 0.05` is False by construction, so the
-        hypothesis could not survive its own test.
-
-        Abandoning restores all three counters, so an unverifiable selection leaves **no
-        trace**: it did not happen. That is the honest accounting — a `tested` count that
-        includes attempts producing no evidence is the `tested ≈ 2 × formed` artefact, and a
-        falsification with no observation behind it is worse than a missing datum, because it
-        actively pushes confidence down.
-        """
+        """Undo a `select_test()` that cannot be verified. Returns True if one was undone."""
         if not self._active_test:
             return False
         h = self._active_test.get("hypothesis")
@@ -444,17 +342,14 @@ class GeneralizedHAOVTracker:
         }
 
     def corroborate(self, rule: str, strength: float) -> bool:
-        """Cross-substrate corroboration (RFP_pattern_logic §7.1 OFFER-inner /
-        §VC-2): a pattern_logic MODEL built FROM this hypothesis — i.e. oracle-
-        grounded OUTER evidence agreeing with it — raises its confidence. This is the
-        external, more-reliable evidence that lets a confidence-starved-but-true inner
-        rule finally earn confidence (directly attacks Prereq-2.A, where the in-process
-        verifier ignores topic and the rule can never confirm). Boosts `confidence`
-        ONLY (via the same dynamics as a confirmation, scaled by `strength`) — never
-        reward_ema / Q-net / cgn_beta_state, so the emot-coupling is untouched. The
-        in-process tally (`confirmations`/`falsifications`) is left HONEST; the
-        corroboration is recorded separately in the free-form `action_context` (NOT a
-        schema change). Returns True iff a hypothesis with this `rule` was found.
+        """Cross-substrate corroboration ( OFFER-inner): a pattern_logic MODEL built FROM this hypothesis — i.e. oracle-
+        grounded OUTER evidence agreeing with it — raises its confidence. This is the external, more-reliable evidence
+        that lets a confidence-starved-but-true inner rule finally earn confidence (directly attacks Prereq-2.A, where
+        the in-process verifier ignores topic and the rule can never confirm). Boosts `confidence` ONLY (via the same
+        dynamics as a confirmation, scaled by `strength`) — never reward_ema / Q-net / cgn_beta_state, so the emot-
+        coupling is untouched. The in-process tally (`confirmations`/`falsifications`) is left HONEST; the
+        corroboration is recorded separately in the free-form `action_context` (NOT a schema change). Returns True iff
+        a hypothesis with this `rule` was found.
         """
         s = max(0.0, min(1.0, float(strength)))
         if s <= 0.0 or not rule:
@@ -492,16 +387,7 @@ class GeneralizedHAOVTracker:
         return best.action_context
 
     def mark_used_for_action(self, n: int = 1) -> int:
-        """RFP_cgn_loop_closure §7.D — record that a verified rule from THIS
-        tracker was applied to a real action by a (cross-process) consumer.
-
-        The consumer applies the rule in its own process (C2 language teaching /
-        C3 social engage-bias) then emits CGN_HAOV_RULE_APPLIED; cgn_worker (the
-        G21 owner of these trackers) calls this so used_for_action — published in
-        cgn_engine_state.bin.haov_stats (the G7 readout) — reflects real
-        behaviour. Distinct from suggest(), which both selects AND counts for
-        in-process callers (arc/session); here selection already happened in the
-        consumer, so this only counts. Returns the new total."""
+        """record that a verified rule from THIS tracker was applied to a real action by a (cross-process) consumer."""
         self._stats["used_for_action"] += max(1, int(n))
         return self._stats["used_for_action"]
 

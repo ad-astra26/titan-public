@@ -1,25 +1,4 @@
-"""titan_hcl/logic/trinity_anchor.py — Trinity on-chain anchoring (Bridge to Solana).
-
-rFP §3G Phase 10F — RESTORED dropped orchestration loop. The body was
-``spirit_loop._maybe_anchor_trinity``; its invoker (the spirit_worker
-consciousness-epoch loop) was deleted in the D8-3 spirit→cognitive migration
-and never re-homed, so periodic on-chain trinity anchoring silently stopped
-(zero invoker since; ``data/anchor_state.json`` going stale). Confirmed 100%
-dropped (audit_phase10_relocation_liveness_findings) → restored per
-``feedback_never_delete_live_logic_fix_dont_delete`` + Maker greenlight
-(2026-05-28).
-
-Homed under ``timechain_worker`` (owns on-chain ops + block counts) per Maker;
-the worker calls ``maybe_anchor_trinity`` on a periodic SHM-fed tick. Logic is
-UNCHANGED from the original (emergent curvature-EMA + TimeChain-block-delta
-gating, circuit breaker, anchor_state.json persistence, tx-latency
-instrumentation). The original ``send_queue``/``name`` params were unused and
-have been dropped.
-
-SOL-COST SAFETY: anchoring is gated by ``config["anchor_enabled"]`` (default
-False) exactly as the original — restoring this loop does NOT spend SOL unless
-anchoring is explicitly enabled in config.
-"""
+"""titan_hcl/logic/trinity_anchor.py — Trinity on-chain anchoring (Bridge to Solana)."""
 from __future__ import annotations
 
 import hashlib
@@ -36,18 +15,7 @@ logger = logging.getLogger(__name__)
 
 def maybe_anchor_trinity(consciousness, config: dict,
                          body: list, mind: list, spirit: list) -> None:
-    """
-    Check if Trinity state should be anchored on-chain.
-
-    Anchors when:
-      - Curvature significantly exceeds its EMA trend (life-changing shift), AND
-        enough new TimeChain blocks have sealed since the last anchor; OR
-      - Very sparse state (density < 0.01) + enough new blocks (uncharted
-        territory).
-
-    Gated by ``config["anchor_enabled"]`` (default False) — no SOL is spent
-    unless explicitly enabled.
-    """
+    """Check if Trinity state should be anchored on-chain."""
     if not consciousness or not consciousness.get("latest_epoch"):
         return
 
@@ -59,11 +27,6 @@ def maybe_anchor_trinity(consciousness, config: dict,
     curvature = epoch.get("curvature", 0)
     density = epoch.get("density", 1.0)
 
-    # ── Emergent anchoring: no hardcoded daily limits ──
-    # Two signals must converge:
-    #   1. Curvature must significantly exceed recent trend (adaptive EMA threshold)
-    #   2. Enough new TimeChain blocks since last anchor (meaningful state change)
-    # This lets Titan decide when to anchor based on his own internal dynamics.
 
     _anchor_path = os.path.join("data", "anchor_state.json")
     _prev_anchor = {}
@@ -185,7 +148,7 @@ def maybe_anchor_trinity(consciousness, config: dict,
                     tx = Transaction.new_unsigned(msg)
                     tx.sign([keypair], blockhash)
 
-                    # Phase 1 sensory wiring: instrument TX latency for
+                    # sensory wiring: instrument TX latency for
                     # outer_body[2] somatosensation composite. Try/except
                     # wrapper — instrumentation MUST NOT break anchor path.
                     _tx_t0 = time.monotonic()

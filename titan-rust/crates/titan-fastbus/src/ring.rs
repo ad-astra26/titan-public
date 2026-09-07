@@ -1,26 +1,4 @@
 //! ring — Memory-mapped SPSC ring buffer with kernel-pre-allocated backing file.
-//!
-//! Per PLAN §9.3 (header byte layout) + §9.5 (memory ordering).
-//!
-//! # Lifecycle
-//!
-//! 1. Kernel pre-allocates `/dev/shm/titan_<id>/fastbus.bin` at boot per SPEC
-//!    §10.A B3 (already shipped in C-S2 via `titan-state::spec`); zero-filled.
-//! 2. Substrate calls [`Ring::attach`] at boot per SPEC §10.A B8 step S6:
-//!    mmaps the file, validates the universal SeqLock header presence,
-//!    inspects the ring header. If `version == 0` (uninitialized), substrate
-//!    calls [`Ring::initialize`] which writes the canonical magic + version +
-//!    zero indices + mask + slot_bytes via simple stores (no race with
-//!    kernel — kernel doesn't touch the ring header content).
-//! 3. Producer + consumer borrow disjoint slices via [`Ring::split`]: producer
-//!    owns `write_idx` + slot writes; consumer owns `read_idx` + slot reads.
-//!    Both share `&RingHeader` for the cross-side `Acquire`/`Release` loads.
-//!
-//! # Why no kernel-side Producer in C-S2
-//!
-//! C-S2 shipped the kernel-pre-allocated empty file but did NOT create a
-//! [`Producer`] handle. C-S3 chunk C3-6 wires the kernel's producer alongside
-//! the substrate's consumer.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -60,8 +38,8 @@ pub enum FastbusError {
         expected: [u8; 8],
     },
 
-    /// Ring header version > current `FASTBUS_RING_VERSION` — substrate refuses
-    /// to attach to a ring layout newer than it understands.
+    /// Ring header version > current `FASTBUS_RING_VERSION` — substrate refuses to attach to a ring layout newer than
+    /// it understands.
     #[error("fastbus version too new: got {got}, expected ≤ {expected}")]
     VersionTooNew {
         /// Version observed.
@@ -88,19 +66,11 @@ pub enum FastbusError {
 }
 
 /// Ring header bytes [24:88] of fastbus.bin — SPSC indices + layout constants.
-///
-/// Per SPEC §7.1 v0.1.4 layout: `magic[8] + read_idx[8] + write_idx[8] +
-/// version[4] + mask[4] + reserved[32]`. AtomicU64 fields are at 8-byte
-/// aligned offsets (read_idx@8, write_idx@16) for portable lock-free atomics.
-///
-/// All multi-byte fields are little-endian. Atomics ensure cross-process
-/// coordination without locks.
 #[repr(C, align(8))]
 pub struct RingHeader {
     /// Magic identifier — `b"TITANFB1"` raw bytes (offset 0).
     pub magic: [u8; 8],
-    /// Consumer-bumped read counter at offset 8 — 8-byte aligned (monotonic;
-    /// mod `mask + 1` gives slot idx).
+    /// Consumer-bumped read counter at offset 8 — 8-byte aligned (monotonic; mod `mask + 1` gives slot idx).
     pub read_idx: AtomicU64,
     /// Producer-bumped write counter at offset 16 — 8-byte aligned.
     pub write_idx: AtomicU64,
@@ -116,9 +86,6 @@ const _: () = assert!(std::mem::size_of::<RingHeader>() == FASTBUS_HEADER_BYTES 
 
 impl RingHeader {
     /// Validate magic + version + mask + slot_bytes against the canonical layout.
-    ///
-    /// Returns `Err(VersionTooNew)` if `version > FASTBUS_RING_VERSION` so an
-    /// older substrate can refuse to attach to a newer ring.
     pub fn validate(&self) -> Result<(), FastbusError> {
         let mut expected_magic = [0u8; 8];
         expected_magic.copy_from_slice(FASTBUS_MAGIC_BYTES);
@@ -148,10 +115,6 @@ impl RingHeader {
 }
 
 /// Memory-mapped fastbus ring — owns the mmap.
-///
-/// Use [`Ring::attach`] to open + initialize-if-needed. Use [`Ring::split`] to
-/// borrow disjoint [`Producer`] + [`Consumer`] handles tied to this ring's
-/// lifetime.
 pub struct Ring {
     mmap: MmapMut,
 }
@@ -170,12 +133,8 @@ impl std::fmt::Debug for Ring {
 }
 
 impl Ring {
-    /// Attach to a kernel-pre-allocated `fastbus.bin`. Validates file size +
-    /// universal SeqLock header presence (kernel writes it at boot).
-    ///
-    /// If the ring header `version` is 0 (uninitialized — kernel pre-allocates
-    /// the file as all zeros), [`Ring::initialize`] is called automatically.
-    /// Otherwise the existing header is validated.
+    /// Attach to a kernel-pre-allocated `fastbus.bin`. Validates file size + universal SeqLock header presence
+    /// (kernel writes it at boot).
     pub fn attach(path: &Path) -> Result<Self, FastbusError> {
         let file = std::fs::OpenOptions::new()
             .read(true)
@@ -204,16 +163,8 @@ impl Ring {
         Ok(ring)
     }
 
-    /// Initialize the ring header in-place. Called by [`Ring::attach`] when the
-    /// existing version field is zero (kernel pre-allocates as all-zeros).
-    ///
-    /// Panic-free; only writes via atomic stores so partial writes never leave
-    /// the ring in a half-initialized state visible to a peer.
-    ///
-    /// Note: `slot_bytes` is NOT a header field per SPEC v0.1.4 — it is fixed
-    /// at compile time as [`FASTBUS_SLOT_BYTES`] (= 256). The header size
-    /// freed by removing the redundant runtime field is absorbed by the
-    /// reserved[32] block.
+    /// Initialize the ring header in-place. Called by [`Ring::attach`] when the existing version field is zero
+    /// (kernel pre-allocates as all-zeros).
     pub fn initialize(&mut self) -> Result<(), FastbusError> {
         let header = self.header_mut();
         // Write magic raw — pre-init readers see zeros, post-init readers see canonical.
@@ -234,10 +185,9 @@ impl Ring {
         Ok(())
     }
 
-    /// Split the ring into a [`Producer`] handle (writes slots, bumps
-    /// `write_idx`) and a [`Consumer`] handle (reads slots, bumps `read_idx`).
-    /// Both borrow from the same mmap; SPSC discipline is the caller's
-    /// responsibility (one thread/process per side per direction).
+    /// Split the ring into a [`Producer`] handle (writes slots, bumps `write_idx`) and a [`Consumer`] handle (reads
+    /// slots, bumps `read_idx`). Both borrow from the same mmap; SPSC discipline is the caller's responsibility (one
+    /// thread/process per side per direction).
     pub fn split(&mut self) -> (Producer<'_>, Consumer<'_>) {
         let mmap_ptr = self.mmap.as_mut_ptr();
         let header_offset = UNIVERSAL_SEQLOCK_HEADER_BYTES;
@@ -245,14 +195,6 @@ impl Ring {
         let slots_len = (FASTBUS_RING_CAPACITY_SLOTS as usize) * (FASTBUS_SLOT_BYTES as usize);
 
         // SAFETY: the producer + consumer borrow disjoint logical regions:
-        // both share the &RingHeader (only atomic ops), and the slot array is
-        // partitioned by `(write_idx & mask)` vs `(read_idx & mask)` — by SPSC
-        // discipline, only the producer writes a slot when `write_idx > read_idx`,
-        // and only the consumer reads when `read_idx < write_idx`. The atomic
-        // Acquire/Release ordering ensures the slot is fully written before the
-        // consumer observes it via `write_idx`. We materialize the same raw
-        // pointer in both handles; aliasing is constrained by the Acquire/Release
-        // protocol.
         let header_ref: &RingHeader =
             unsafe { &*(mmap_ptr.add(header_offset) as *const RingHeader) };
         let slots_for_producer: *mut u8 = unsafe { mmap_ptr.add(slots_offset) };
@@ -271,15 +213,14 @@ impl Ring {
         (producer, consumer)
     }
 
-    /// Produce-only handle — used when this side never reads (kernel side).
-    /// Caller asserts the consumer side runs in a different process.
+    /// Produce-only handle — used when this side never reads (kernel side). Caller asserts the consumer side runs in
+    /// a different process.
     pub fn producer_only(&mut self) -> Producer<'_> {
         let (p, _c) = self.split();
         p
     }
 
-    /// Consume-only handle — used when this side never writes (substrate side
-    /// for the kernel→substrate direction).
+    /// Consume-only handle — used when this side never writes (substrate side for the kernel→substrate direction).
     pub fn consumer_only(&mut self) -> Consumer<'_> {
         let (_p, c) = self.split();
         c
@@ -383,16 +324,7 @@ mod tests {
     fn attach_rejects_future_version() {
         let tmp = tempdir().unwrap();
         let path = make_zeroed_file(tmp.path());
-        let _ = Ring::attach(&path).unwrap(); // initialize at v=1
-                                              // Bump version to 99 directly in mmap.
-                                              // Per SPEC §7.1 v0.1.4 ring header layout:
-                                              //   universal SeqLock header [0:24]
-                                              //   ring magic [24:32]
-                                              //   ring read_idx [32:40]
-                                              //   ring write_idx [40:48]
-                                              //   ring version [48:52]   ← target
-                                              //   ring mask [52:56]
-                                              //   ring reserved [56:88]
+        let _ = Ring::attach(&path).unwrap();
         {
             use std::io::{Seek, SeekFrom};
             let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
@@ -408,7 +340,7 @@ mod tests {
 
     #[test]
     fn fastbus_file_total_bytes_matches_spec() {
-        // SPEC §7.1 declares fastbus.bin total = 262232 bytes
+        // declares fastbus.bin total = 262232 bytes
         assert_eq!(FASTBUS_FILE_TOTAL_BYTES, 262232);
     }
 

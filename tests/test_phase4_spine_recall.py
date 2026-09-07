@@ -1,18 +1,4 @@
-"""Phase 4 — EngineRecall spine-aware retrieval tests (§P4.H).
-
-Covers `EngineRecall.recall(granularity="concept")`:
-
-- Returns None when kuzu_reader is not wired (caller falls back to P3 recall)
-- Returns None when the spine is empty
-- Returns top-K spines ranked by groundedness DESC
-- Name-substring match boost promotes query-relevant concepts
-- RecallResult shape uniform with per-TX recall (downstream consumers see
-  one type); `fork="concept_spine"` disambiguator + `summary=concept_name`
-- k cap respected
-- Existing per-TX recall (granularity=None, "turn", "topic", "session")
-  unchanged when kuzu_reader is wired (regression vs P3)
-- kuzu_reader exception soft-fails to None
-"""
+"""EngineRecall spine-aware retrieval tests."""
 from __future__ import annotations
 
 import os
@@ -113,8 +99,9 @@ def test_concept_granularity_returns_spines_ranked_by_groundedness(env_with_spin
 
 
 def test_concept_granularity_query_token_boosts_matching_name(env_with_spine):
-    """A query containing 'linux' should boost linux_terminal's score
-    above solana_rpc even though solana_rpc has higher base groundedness."""
+    """A query containing 'linux' should boost linux_terminal's score above solana_rpc even though solana_rpc has
+    higher base groundedness.
+    """
     er = EngineRecall(
         rule_evaluator=MagicMock(), activation_lookup=lambda _: {},
         embedder=None, kuzu_reader=env_with_spine,
@@ -182,9 +169,9 @@ def test_concept_granularity_kuzu_exception_returns_none():
 
 
 def test_concept_granularity_filters_zero_groundedness(env_with_spine):
-    """Concepts with groundedness=0 should NOT surface — they're
-    ungrounded / probationary. (Phase 5 hypothesis-fork integration
-    may revisit this.)"""
+    """Concepts with groundedness=0 should NOT surface — they're ungrounded / probationary. ( hypothesis-fork
+    integration may revisit this.)
+    """
     # Force one concept to groundedness=0.
     env_with_spine.spine_update_groundedness("metaplex_nft_minting", 1, 0.0)
 
@@ -202,8 +189,9 @@ def test_concept_granularity_filters_zero_groundedness(env_with_spine):
 
 
 def test_per_tx_recall_unchanged_when_kuzu_wired(env_with_spine):
-    """Wiring kuzu_reader must NOT affect granularity=None / turn / topic /
-    session — those still go through the contract pipeline unchanged."""
+    """Wiring kuzu_reader must NOT affect granularity=None / turn / topic / session — those still go through the
+    contract pipeline unchanged.
+    """
     er = EngineRecall(
         rule_evaluator=MagicMock(), activation_lookup=lambda _: {},
         embedder=None, kuzu_reader=env_with_spine,

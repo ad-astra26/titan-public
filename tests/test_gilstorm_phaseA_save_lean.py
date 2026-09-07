@@ -1,16 +1,4 @@
-"""RFP_chat_concurrency_serialization_gil_storm — Phase A (INV-SAVE-LEAN).
-
-Verifies the per-turn agno session save no longer serializes the big
-V5-enriched SYSTEM prompt (the GIL-storm payload — live-measured 92% of saved
-message bytes), while keeping user/assistant text + all other fields
-byte-identical to stock agno serialization (INV-NO-BEHAVIOUR-CHANGE).
-
-The elision lives in the process-global `RunOutput.to_dict` monkeypatch
-installed by the sole agno agent factory, so it covers EVERY subsystem that
-persists an agno session (keyed on role=='system', content-agnostic).
-
-Run isolated: python -m pytest tests/test_gilstorm_phaseA_save_lean.py -v -p no:anchorpy
-"""
+""""""
 import json
 
 import pytest
@@ -72,9 +60,9 @@ def test_user_and_assistant_text_intact():
 
 
 def test_nonsystem_run_content_untouched():
-    """A run with NO system message keeps all content verbatim — the patch
-    only touches system-role content (stock byte-identity for non-system
-    fields is separately guaranteed by the install-time self-check)."""
+    """A run with NO system message keeps all content verbatim — the patch only touches system-role content (stock
+    byte-identity for non-system fields is separately guaranteed by the install-time self-check).
+    """
     run = RunOutput(
         run_id="r2", agent_id="a",
         messages=[Message(role="user", content="x"),
@@ -90,8 +78,9 @@ def test_nonsystem_run_content_untouched():
 
 
 def test_agentsession_nesting_also_elided():
-    """AgentSession.to_dict → run.to_dict per run → elision must propagate to
-    the whole persisted session (this is what upsert_session serializes)."""
+    """AgentSession.to_dict → run.to_dict per run → elision must propagate to the whole persisted session (this is
+    what upsert_session serializes).
+    """
     run = _make_run()
     session = AgentSession(
         session_id="s1", user_id="u",
@@ -99,18 +88,17 @@ def test_agentsession_nesting_also_elided():
         metadata={"m": 2},
         runs=[run])
     sd = session.to_dict()
-    # ensure_ascii=False so the marker's em-dash/§ match literally
+    # ensure_ascii=False so the marker's em-dash/ literally
     blob = json.dumps(sd, ensure_ascii=False)
     assert _ELIDED_SYSTEM_MARKER in blob
     assert sd["runs"][0]["messages"][0]["content"] == _ELIDED_SYSTEM_MARKER
     assert "Internal State" not in blob
-    # the session_data / user text survive (INV-NO-BEHAVIOUR-CHANGE)
+    # the session_data / user text survive
     assert sd["runs"][0]["messages"][1]["content"] == "hey Titan, how are you?"
 
 
 def test_elision_is_save_only_live_messages_untouched():
-    """to_dict must NOT mutate the live Message objects (they drive the next
-    turn's cognition — INV-NO-BEHAVIOUR-CHANGE)."""
+    """to_dict must NOT mutate the live Message objects (they drive the next turn's cognition)."""
     run = _make_run()
     _ = run.to_dict()
     # the live system message still carries the full enriched prompt

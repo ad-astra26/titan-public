@@ -1,17 +1,4 @@
-"""
-Meta-Teacher Worker — Guardian-managed module for philosophical critique
-of meta-reasoning chains.
-
-Subscribes to META_CHAIN_COMPLETE from spirit (meta_reasoning._conclude_chain),
-samples which chains to critique (uncertainty + random + rate cap + domain
-balance), calls Ollama Cloud light-tier model for critique, emits
-META_TEACHER_FEEDBACK (→ chain_iql reward shaping) and META_TEACHER_GROUNDING
-(→ meta_cgn β-posterior nudge).
-
-Entry: meta_teacher_worker_main(recv_queue, send_queue, name, config)
-
-rFP: titan-docs/rFP_titan_meta_reasoning_teacher.md §3, §4, §7
-"""
+"""Meta-Teacher Worker — Guardian-managed module for philosophical critique of meta-reasoning chains."""
 import asyncio
 import json
 import logging
@@ -32,16 +19,15 @@ logger = logging.getLogger(__name__)
 CRITIQUES_JSONL_FILENAME = "critiques.jsonl"
 ADOPTION_JSON_FILENAME = "adoption_metrics.json"
 
-# Phase B (rFP_meta_teacher_v2) — Maker INFO channel.
+# Maker INFO channel.
 # Non-actionable notifications surface here; ProposalStore reserved for
 # action-required items (contract bundles, config changes, etc).
 MAKER_INFO_FILENAME = "maker_info_log.jsonl"
 MAKER_INFO_RETENTION_DAYS = 30
-# Default 24h cadence per rFP §2 Phase B — override via config.
 DEFAULT_STILL_NEEDS_PUSH_INFO_CADENCE_S = 24 * 3600.0
 # Archival run cadence — once daily at most.
 ARCHIVAL_CHECK_CADENCE_S = 24 * 3600.0
-# Phase C (rFP_meta_teacher_v2) — voice self-assessment LLM call timeout.
+# voice self-assessment LLM call timeout.
 DEFAULT_VOICE_SELF_ASSESS_TIMEOUT_S = 30.0
 
 
@@ -60,10 +46,6 @@ def _send_msg(send_queue, msg_type, src, dst, payload, rid=None):
 _last_hb_ts: float = 0.0
 
 
-# Phase 11 §11.I.5 (Chunk 11N) — module-level readiness sentinel; gates
-# SHM-slot heartbeat() (legacy bus heartbeat fires unconditionally for
-# the boot window so guardian_HCL's stale-heartbeat detector doesn't
-# kill a slow boot).
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -75,11 +57,7 @@ _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 def _send_heartbeat(send_queue, name: str,
                     state_writer: Optional[object] = None) -> None:
-    """Send MODULE_HEARTBEAT to Guardian (throttled to ≤1 per 3s).
-
-    Phase 11 §11.I.5: also publishes state_writer.heartbeat() on the SHM
-    slot once _WORKER_READY is True. SHM writes are best-effort.
-    """
+    """Send MODULE_HEARTBEAT to Guardian (throttled to ≤1 per 3s)."""
     global _last_hb_ts
     now = time.time()
     if now - _last_hb_ts < 3.0:
@@ -106,19 +84,7 @@ def _send_heartbeat(send_queue, name: str,
 
 
 def _load_adoption_state(data_dir: str, current_version: int) -> dict:
-    """Restore adoption_metrics from disk. Returns {} if absent/invalid.
-
-    v2 (2026-04-24): version-aware. The persisted file may be either:
-      - Legacy format: {"outer_spirit": 0.36, "inner_spirit": 0.19, ...}
-        → treat as v1, reset on any non-1 current_version
-      - Versioned format: {"_prompt_version": 2, "by_domain": {...}}
-        → keep if version matches, reset otherwise
-
-    Version-mismatch resets: the adoption metric's semantics change when
-    SYSTEM_PROMPT_VERSION bumps (suggestions change from "full toolkit" to
-    "missing-only"), so cross-version EMAs are incomparable. Better to
-    reset to empty and let fresh data accumulate under the new semantics.
-    """
+    """Restore adoption_metrics from disk. Returns {} if absent/invalid."""
     path = os.path.join(data_dir, "meta_teacher", ADOPTION_JSON_FILENAME)
     try:
         with open(path, "r") as f:
@@ -153,11 +119,7 @@ def _load_adoption_state(data_dir: str, current_version: int) -> dict:
 def _save_adoption_state(
     data_dir: str, state: dict, current_version: int,
 ) -> None:
-    """Persist adoption_metrics to disk (best-effort).
-
-    v2: writes versioned format {"_prompt_version": N, "by_domain": {...}}
-    so future loads can detect semantics mismatches and reset.
-    """
+    """Persist adoption_metrics to disk (best-effort)."""
     dir_path = os.path.join(data_dir, "meta_teacher")
     try:
         os.makedirs(dir_path, exist_ok=True)
@@ -176,16 +138,7 @@ COUNTERS_JSON_FILENAME = "teacher_counters.json"
 
 
 def _load_teacher_counters(data_dir: str) -> dict:
-    """Restore cumulative MetaTeacher counters (total_critiques/total_observed).
-
-    AUDIT §C fix (rFP §P2): these counters drive the IQL ramp curriculum
-    (compute_reward_weight) + the voice self-assess gate. They were NEVER
-    persisted → every respawn reset them to 0, restarting the curriculum at
-    phase 0 on each hot-reload. Kept in a SEPARATE file from
-    adoption_metrics.json on purpose: counters are cumulative and MUST survive
-    prompt-version bumps (the adoption EMAs reset on a version bump; counters
-    do not).
-    """
+    """Restore cumulative MetaTeacher counters (total_critiques/total_observed)."""
     path = os.path.join(data_dir, "meta_teacher", COUNTERS_JSON_FILENAME)
     try:
         with open(path, "r") as f:
@@ -202,7 +155,7 @@ def _load_teacher_counters(data_dir: str) -> dict:
 
 def _save_teacher_counters(data_dir: str, total_critiques: int,
                            total_observed: int) -> None:
-    """Persist cumulative MetaTeacher counters (best-effort, atomic per §11.H.2)."""
+    """Persist cumulative MetaTeacher counters (best-effort, atomic)."""
     dir_path = os.path.join(data_dir, "meta_teacher")
     try:
         os.makedirs(dir_path, exist_ok=True)
@@ -217,12 +170,7 @@ def _save_teacher_counters(data_dir: str, total_critiques: int,
 
 
 def _append_maker_info_jsonl(data_dir: str, entry: dict) -> None:
-    """Append one INFO row to data/meta_teacher/maker_info_log.jsonl.
-
-    Phase B Maker INFO channel — non-actionable notifications (still_needs_push
-    list, voice changes in Phase C, etc.) surface here for Observatory UI
-    rendering. Rolling daily files with 30d retention; Maker sees on login.
-    """
+    """Append one INFO row to data/meta_teacher/maker_info_log.jsonl."""
     dir_path = os.path.join(data_dir, "meta_teacher")
     try:
         os.makedirs(dir_path, exist_ok=True)
@@ -247,10 +195,7 @@ def _append_maker_info_jsonl(data_dir: str, entry: dict) -> None:
 
 
 def _append_critique_jsonl(data_dir: str, entry: dict, retention_days: int) -> None:
-    """Append one critique entry. Rotation handled via daily files.
-
-    Naming: critiques.YYYYMMDD.jsonl — old files beyond retention pruned.
-    """
+    """Append one critique entry. Rotation handled via daily files."""
     dir_path = os.path.join(data_dir, "meta_teacher")
     try:
         os.makedirs(dir_path, exist_ok=True)
@@ -274,23 +219,14 @@ def _append_critique_jsonl(data_dir: str, entry: dict, retention_days: int) -> N
 
 
 def _load_meta_teacher_llm_ctx(full_config: dict):
-    """Phase 3 Chunk ψ (D-SPEC-88, 2026-05-18) — resolve LLM call context
-    for /v4/llm-distill. Returns (api_base, internal_key, model) — model
-    via `get_model_for_task("meta_teacher")` retained for parity with the
-    old _load_ollama_client return shape. (None, None, None) when no
-    internal_key configured.
+    """Returns (api_base, internal_key, model) — model via `get_model_for_task("meta_teacher")` retained for parity
+    with the old _load_ollama_client return shape. (None, None, None) when no internal_key configured.
     """
     try:
         from titan_hcl.inference import get_model_for_task
         api_cfg = get_params("api") or {}
         internal_key = api_cfg.get("internal_key", "") or ""
         if not internal_key:
-            # The worker's spawned `config` may not carry the [api] section
-            # (module configs are partial). Fall back to the canonical merged
-            # config (config.toml + ~/.titan/secrets.toml) — the key IS there.
-            # Without this the meta-teacher's LLM critique silently noops:
-            # every critique returns default score=0.50, reward_w=0, 0 primitives
-            # (llm_ok=False) — i.e. the teacher "runs" but teaches nothing.
             try:
                 _canon_api = get_params("api") or {}
                 internal_key = _canon_api.get("internal_key", "") or ""
@@ -313,12 +249,7 @@ def _load_meta_teacher_llm_ctx(full_config: dict):
 
 
 async def _call_llm(api_base, internal_key, model, system_prompt, user_prompt, timeout_s):
-    """Invoke /v4/llm-distill. Returns text response or empty string on failure.
-
-    Phase 3 Chunk ψ — replaces direct OllamaCloudClient.complete(...). All
-    LLM traffic appears in llm_state.bin. Same temperature (0.3) +
-    max_tokens (300) as before.
-    """
+    """Invoke /v4/llm-distill. Returns text response or empty string on failure."""
     if not internal_key:
         return ""
     try:
@@ -341,15 +272,7 @@ async def _call_llm(api_base, internal_key, model, system_prompt, user_prompt, t
 
 @with_error_envelope(module_name="meta_teacher", subsystem="entry", severity=_phase11_sev.FATAL)
 def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
-    """Main loop for the Meta-Teacher module process.
-
-    Args:
-        recv_queue: bus → worker
-        send_queue: worker → bus
-        name: module name ("meta_teacher")
-        config: dict with keys from [meta_teacher] TOML section + inherited
-                [inference] credentials + data_dir
-    """
+    """Main loop for the Meta-Teacher module process."""
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -359,10 +282,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
-    # ── Phase 11 §11.I.5 (Chunk 11N) — SHM state-slot writer ──
-    # Constructed BEFORE the slow MetaTeacher + Memory + Voice + Peer init
-    # so the slot publishes state="starting" immediately. Heartbeats during
-    # boot keep the slot's last_heartbeat fresh.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -384,13 +303,13 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
     from titan_hcl.logic.meta_teacher_prompts import (
         build_user_prompt, SYSTEM_PROMPT_VERSION,
     )
-    # Phase B: two-tier memory (hot deque + cold per-topic_key journal).
+    # two-tier memory (hot deque + cold per-topic_key journal).
     from titan_hcl.logic.meta_teacher_memory import (
         TeacherMemory, canonical_topic_key,
     )
-    # Phase C: autonomous voice-tuning state.
+    # autonomous voice-tuning state.
     from titan_hcl.logic.meta_teacher_voice import TeacherVoice
-    # Phase D.1: cross-Titan peer exchange client.
+    # cross-Titan peer exchange client.
     from titan_hcl.logic.meta_teacher_peer import PeerExchangeClient
 
     data_dir = config.get("data_dir", "./data")
@@ -405,27 +324,23 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
     # Restore adoption EMAs from disk — version-aware: v1→v2→v3 bump resets.
     teacher.adoption_ema_by_domain.update(
         _load_adoption_state(data_dir, SYSTEM_PROMPT_VERSION))
-    # AUDIT §C fix (rFP §P2): restore cumulative counters so the IQL ramp
+    # AUDIT fix: restore cumulative counters so the IQL ramp
     # curriculum + voice self-assess gate resume where they left off rather than
     # restarting at phase 0 on every respawn.
     _tc = _load_teacher_counters(data_dir)
     teacher.total_critiques = _tc["total_critiques"]
     teacher.total_observed = _tc["total_observed"]
-    # rFP_teachers_update F5 (2026-05-26): bootstrap the 24h critique window
-    # from disk so SHM-published dashboard stats are accurate from the first
-    # heartbeat tick (steady-state appends in record_critique_entry).
     try:
         _bootstrap_n = teacher.bootstrap_24h_window(data_dir)
         if _bootstrap_n > 0:
             logger.info(
-                "[MetaTeacher] 24h window bootstrapped: %d critiques loaded "
-                "from disk (rFP_teachers_update F5)", _bootstrap_n)
+                "[MetaTeacher] 24h window bootstrapped: %d critiques loaded from disk", _bootstrap_n)
     except Exception as _bs_err:
         logger.warning(
             "[MetaTeacher] bootstrap_24h_window failed (continuing with "
             "empty window): %s", _bs_err)
 
-    # Phase B: TeacherMemory — hot/cold tiers. load() lazily reads journal.
+    # TeacherMemory — hot/cold tiers. load() lazily reads journal.
     teacher_memory = TeacherMemory(config, data_dir=data_dir)
     if teacher_memory.enabled:
         try:
@@ -435,7 +350,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
                 "[MetaTeacher] TeacherMemory load failed (continuing disabled): %s",
                 _tm_err)
 
-    # Phase C: TeacherVoice — voice_state.json + signed journal. Always
+    # TeacherVoice — voice_state.json + signed journal. Always
     # constructed (snapshot endpoint reads even when disabled), but the
     # self-assess loop only runs when voice_tuning_enabled.
     teacher_voice = TeacherVoice(config, data_dir=data_dir)
@@ -446,7 +361,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
             "[MetaTeacher] TeacherVoice load failed (continuing default): %s",
             _tv_err)
 
-    # Phase D.1: PeerExchangeClient — cross-Titan teaching exchange. HTTP
+    # PeerExchangeClient — cross-Titan teaching exchange. HTTP
     # transport (DivineBus is in-process only). Always constructed; outbound
     # queries gated behind peer_exchange_enabled.
     titan_id = str(config.get("titan_id") or os.environ.get(
@@ -462,12 +377,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
             "[MetaTeacher] PeerExchangeClient load failed (continuing default): %s",
             _pe_err)
 
-    # ── Phase G (RFP_cgn_enhancements §9.3 / proto-SPEC §9.5c) — binding store ──
-    # The teacher is the SOLE writer of reasoning_bindings.db (§G21): on each
-    # critiqued chain it mints/refines a ReasoningBinding (context_signature →
-    # recommended primitive) that the meta-reasoning policy reads READ-ONLY and
-    # turns into a logit bias. It also applies the G.iv recognized/produced
-    # counters reported by the policy in META_CHAIN_COMPLETE.binding_outcome.
     binding_store = None
     try:
         from titan_hcl.logic.reasoning_binding import ReasoningBindingStore
@@ -483,22 +392,15 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
         binding_store = None
 
     inference_cfg = get_params("inference") or {}
-    # Phase 3 Chunk ψ (D-SPEC-88, 2026-05-18) — LLM calls now route through
-    # /v4/llm-distill. Old (llm_client, llm_model) replaced by
-    # (llm_api_base, llm_internal_key, llm_model).
     llm_api_base, llm_internal_key, llm_model = _load_meta_teacher_llm_ctx(config)
     system_prompt = build_system_prompt()
 
-    # Track pending suggestions per domain for adoption-signal: maps
-    # domain -> deque of {chain_id, topic_key, suggested_primitives, ts}.
-    # Phase B adds topic_key so adoption observed on follow-up chain
-    # retroactively updates the correct cold entry.
     pending_suggestions: dict[str, deque] = {}
     retention_days = int(config.get("critique_log_retention_days", 7))
     _save_interval_s = 60.0
     _last_save_ts = time.time()
 
-    # Phase B: still_needs_push INFO cadence state.
+    # still_needs_push INFO cadence state.
     info_cadence_s = float(config.get(
         "still_needs_push_info_cadence_seconds",
         DEFAULT_STILL_NEEDS_PUSH_INFO_CADENCE_S))
@@ -506,9 +408,9 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
     last_info_hash: str = ""
     last_archival_ts: float = 0.0
 
-    # ── Phase A.4 (D-SPEC-70 v1.10.0) — meta_teacher_state.bin publisher ──
-    # G21 single-writer; consumed by api_subprocess StateAccessor.meta_teacher
-    # (replaces meta_teacher.stats bus-cache per Preamble G18).
+    # ── — meta_teacher_state.bin publisher ──
+    # single-writer; consumed by api_subprocess StateAccessor.meta_teacher
+    # (replaces meta_teacher.stats bus-cache per Preamble).
     meta_teacher_state_publisher = None
     try:
         from titan_hcl.logic.meta_teacher_state_publisher import (
@@ -518,9 +420,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
             titan_id=titan_id)
         meta_teacher_state_publisher.publish(teacher, memory=teacher_memory)
         logger.info(
-            "[MetaTeacher] meta_teacher_state publisher attached "
-            "(G21 single-writer; Phase A.4 / D-SPEC-70; "
-            "rFP_teachers_update F5 dashboard payload included)")
+            "[MetaTeacher] meta_teacher_state publisher attached")
     except Exception as _err:
         logger.warning(
             "[MetaTeacher] meta_teacher_state publisher init failed: %s — "
@@ -533,10 +433,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
     def _heartbeat_loop():
         while not _hb_stop.is_set():
             _send_heartbeat(send_queue, name, state_writer=_state_writer)
-            # Phase A.4 — refresh meta_teacher_state.bin every heartbeat (30s)
-            # so readers see fresh ts even if no critiques arrived recently.
-            # rFP_teachers_update F5: also threads teacher_memory through so
-            # the SHM payload carries cold-tier counts + still_needs_push.
             if meta_teacher_state_publisher is not None:
                 try:
                     meta_teacher_state_publisher.publish(
@@ -570,15 +466,8 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
         ), raw
 
     def _maybe_emit_info(now: float) -> None:
-        """Phase B: Emit still_needs_push INFO to Maker when:
-        1. teaching memory is enabled, AND
-        2. ≥ info_cadence_s since last emission, AND
-        3. still_needs_push list hash has changed since last emission.
-
-        Writes to data/meta_teacher/maker_info_log.YYYYMMDD.jsonl so the
-        Observatory /v4/meta-teacher/maker-info endpoint can surface it.
-        No bus message — the INFO channel is a log-tail surface, not a
-        subscribe-worthy event (matches "non-actionable" semantics).
+        """Emit still_needs_push INFO to Maker when: 1. teaching memory is enabled, AND 2. ≥ info_cadence_s since last
+        emission, AND 3. still_needs_push list hash has changed since last emission.
         """
         nonlocal last_info_ts, last_info_hash
         if not teacher_memory.enabled:
@@ -631,15 +520,9 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
         except Exception as e:
             logger.debug("[MetaTeacher] archive_inactive failed: %s", e)
 
-    # ── Phase C: voice self-assess helpers ───────────────────────────
+    # ──: voice self-assess helpers ───────────────────────────
     def _gather_voice_stats() -> dict:
-        """Assemble adoption / quality / suggestion-frequency stats for the
-        voice self-assessment LLM call.
-
-        Pure read-side aggregation over teacher.adoption_ema_by_domain,
-        teacher_memory cold tier, and teacher.recent_critiques. No bus
-        round-trips, no DB calls.
-        """
+        """Assemble adoption / quality / suggestion-frequency stats for the voice self-assessment LLM call."""
         adop = dict(teacher.adoption_ema_by_domain)
         # Quality delta by domain — average of recent cold-tier rows' deltas
         qd_by_domain: dict[str, list[float]] = {}
@@ -708,12 +591,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
         return teacher_voice.parse_self_assess_response(raw), raw
 
     def _maybe_run_voice_self_assess() -> None:
-        """Run voice self-assess + apply + Maker INFO if rate-limit elapsed.
-
-        Called from main-loop housekeeping. No-op when voice disabled or
-        rate-limit not satisfied. On apply, emits an INFO row to
-        maker_info_log.YYYYMMDD.jsonl with kind=voice_change.
-        """
+        """Run voice self-assess + apply + Maker INFO if rate-limit elapsed."""
         if not teacher_voice.enabled:
             return
         if not teacher_voice.should_self_assess(teacher.total_observed):
@@ -759,8 +637,8 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
             teacher_voice.snapshot().get("applied_count", 0),
             str(update.get("reasoning") or "")[:80])
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ──
-    # (legacy boot-signal bus emit deleted per locked D2 / no-shim policy)
+    # ── — slot transition: starting → booted ──
+    # (legacy boot-signal bus emit deleted per / no-shim policy)
     _WORKER_READY = True
     if _state_writer is not None:
         try:
@@ -774,7 +652,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
         "(Phase 11 SHM slot=booted; awaiting MODULE_PROBE_REQUEST)")
 
     # ── Main loop ────────────────────────────────────────────────────
-    # ── Microkernel v2 Phase B.1 §6 — readiness/hibernate reporter ──
+    # ── Microkernel — readiness/hibernate reporter ──
     from titan_hcl.core.readiness_reporter import trivial_reporter
     def _b1_save_state():
         return []
@@ -786,7 +664,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
     while True:
         _send_heartbeat(send_queue, name, state_writer=_state_writer)
 
-        # Periodic persistence + Phase B/C/D housekeeping (info + archive +
+        # Periodic persistence + /C/D housekeeping (info + archive
         # voice self-assess + peer query log rotation).
         now = time.time()
         if now - _last_save_ts >= _save_interval_s:
@@ -797,14 +675,14 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
                 data_dir, teacher.total_critiques, teacher.total_observed)
             _maybe_emit_info(now)
             _maybe_archive(now)
-            # Phase C: run voice self-assessment if eval_interval elapsed and
+            # run voice self-assessment if eval_interval elapsed
             # the rate-limit budget is full. Cheap when disabled (no-op).
             try:
                 _maybe_run_voice_self_assess()
             except Exception as _ve:
                 logger.debug(
                     "[MetaTeacher] voice self-assess tick failed: %s", _ve)
-            # Phase D.1: rotate peer_query_log retention.
+            # rotate peer_query_log retention.
             try:
                 if peer_client.enabled:
                     peer_client.prune_old_logs(now=now)
@@ -821,7 +699,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
         msg_type = msg.get("type", "")
         payload = msg.get("payload", {}) or {}
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
+        # ── — MODULE_PROBE_REQUEST handler ──
         if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -840,14 +718,14 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
                     _probe_err)
             continue
 
-        # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────
+        # ── Microkernel — shadow swap dispatch ────
         if _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
             if _b1_reporter.should_exit():
                 break
             continue
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
+        # ── Microkernel — supervision-transfer dispatch ──
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
@@ -883,12 +761,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
 
         teacher.total_observed += 1
 
-        # ── Phase G (RFP_cgn_enhancements §9.3 G.iv) — binding outcome counters ──
-        # The policy reports, per chain, whether it CHOSE a matched binding's
-        # recommended primitive (recognized) and whether the UNBIASED policy
-        # already ranked it top (produced). Apply BEFORE the sampling gate so the
-        # curriculum advances for every chain, not just critiqued ones. Teacher is
-        # the sole writer (§G21) — the policy never writes the store.
         if binding_store is not None:
             _bo = payload.get("binding_outcome") or {}
             _bid = int(_bo.get("binding_id", -1))
@@ -902,20 +774,9 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
                     logger.debug(
                         "[MetaTeacher] binding outcome apply failed: %s", _bo_err)
 
-        # Phase A: outer_summary / step_arguments may ride in the payload.
+        # outer_summary / step_arguments may ride in the payload.
         outer_summary = payload.get("outer_summary")
 
-        # Adoption signal: if we have a pending suggestion for this domain,
-        # compare this chain's primitives to suggested ones.
-        #
-        # v2 (2026-04-24) semantics — suggested_primitives are now a set of
-        # MISSING-from-prior-chain primitives (rFP §v2 bump). "Adopted" = True
-        # iff Titan used at least ONE of those suggested-missing primitives
-        # in a subsequent chain (non-empty intersection).
-        #
-        # v3 Phase B: when teaching memory is enabled, also retroactively
-        # feed adoption into the cold-tier entry for that topic_key —
-        # lets importance_weight track real learning signal over time.
         try:
             domain = str(payload.get("domain", "general"))
             dq = pending_suggestions.get(domain)
@@ -926,10 +787,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
                 if suggested:
                     adopted = bool(suggested & actual)
                     teacher.update_adoption(domain, adopted)
-                    # F1 (rFP_teachers_update): make adoption observable in
-                    # real-time. Without this, the only signal of the loop's
-                    # effect was the jsonl on disk (the worker logged
-                    # Initializing/Ready/still_needs_push and went silent).
                     logger.info(
                         "[MetaTeacher] adoption: chain %s domain=%s applied=%s "
                         "(suggested=%d ∩ actual=%d) → adoption_ema=%.2f",
@@ -937,7 +794,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
                         "YES" if adopted else "NO",
                         len(suggested), len(actual),
                         teacher.adoption_ema_by_domain.get(domain, 0.0))
-                    # Phase B: feed adoption back to memory cold tier.
+                    # feed adoption back to memory cold tier.
                     prior_topic_key = sug.get("topic_key")
                     if teacher_memory.enabled and prior_topic_key:
                         try:
@@ -950,11 +807,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
                             logger.debug(
                                 "[MetaTeacher] memory.record_adoption failed: %s",
                                 _tm_err)
-                    # Phase D.2: when this critique was informed by a peer
-                    # query, credit/debit the peer-query policy. Quality
-                    # delta isn't observable here (we only see one chain
-                    # forward), so we approximate "negative outcome" as
-                    # not-adopted. PeerExchangeClient owns the policy.
                     try:
                         if sug.get("peer_query_used"):
                             quality_delta = 0.0 if adopted else -0.05
@@ -974,10 +826,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
 
         # Sampling gate
         sample_ok, reason = teacher.should_sample(payload)
-        # F1 (rFP_teachers_update): emit the sampling decision so the loop is
-        # observable in journalctl in real time. Previously the only signal
-        # was the on-disk critiques jsonl — no live telemetry for whether
-        # should_sample() was accepting or rate-limiting.
         logger.info(
             "[MetaTeacher] sample chain=%s domain=%s mode=%s reason=%s",
             payload.get("chain_id", "?"),
@@ -986,7 +834,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
         if not sample_ok:
             continue
 
-        # Phase B: retrieve similar prior critiques BEFORE calling LLM so the
+        # retrieve similar prior critiques BEFORE calling LLM so the
         # teacher can see patterns. topic_key derived once; reused when the
         # critique is absorbed post-LLM + when pending suggestion is recorded.
         topic_key: Optional[str] = None
@@ -1011,7 +859,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
                     "[MetaTeacher] memory.retrieve_similar failed: %s",
                     _rt_err)
         # Even when teaching memory is disabled, derive topic_key for Phase
-        # C voice composition + Phase D.1 peer trigger gating below.
+        # C voice composition + peer trigger gating below.
         if topic_key is None:
             try:
                 topic_key = canonical_topic_key(
@@ -1022,7 +870,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
             except Exception:
                 topic_key = None
 
-        # Phase C: compose voice section for the LLM prompt (per-domain
+        # compose voice section for the LLM prompt (per-domain
         # biases + style hints + topic suppressions). Empty string when
         # voice is disabled or no relevant entries exist.
         try:
@@ -1036,10 +884,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
                 "[MetaTeacher] voice.compose_user_prompt_section failed: %s",
                 _vs_err)
 
-        # Phase D.1: surface most-recent peer-teacher observation for this
-        # topic. PeerExchangeClient caches inbound responses keyed by
-        # topic_key; non-empty string is rendered into the user prompt as
-        # "Peer teacher observation".
         try:
             if peer_client.enabled and topic_key:
                 peer_obs = peer_client.format_recent_observation_for_topic(
@@ -1065,10 +909,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
             payload, critique, retrieved_context_ids=retrieved_ids or None)
         gr_payloads = teacher.build_grounding_payloads(payload, critique)
 
-        # F1 (rFP_teachers_update): emit the critique result so the loop's
-        # output is visible in real-time. quality_score + suggested_primitives
-        # + llm_ok tell the operator at a glance whether the critique fired
-        # and what it returned.
         _sug_count = len(fb_payload.get("suggested_primitives") or [])
         logger.info(
             "[MetaTeacher] critique chain=%s domain=%s score=%.2f reward_w=%.2f "
@@ -1079,13 +919,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
             float(fb_payload.get("reward_bonus", 0.0) or 0.0),
             _sug_count, bool(fb_payload.get("llm_ok", False)))
 
-        # ── Phase G (RFP_cgn_enhancements §9.3 G.ii) — mint/refine binding ──
-        # When the critique recommends a primitive AND the chain carried its
-        # numeric context_signature, mint (or corroborate) a ReasoningBinding in
-        # that cosine space: "in this inner context, the proper next primitive is
-        # X." The policy reads these RO and biases toward them — the strong
-        # channel the scalar reward_bonus (≤0.05) never provided. The legacy
-        # META_TEACHER_FEEDBACK reward/suggestion path is KEPT below (complementary).
         if binding_store is not None:
             try:
                 from titan_hcl.logic.reasoning_binding import BINDING_PRIMITIVES
@@ -1113,11 +946,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
                 logger.debug(
                     "[MetaTeacher] binding mint failed: %s", _mint_err)
 
-        # Persist-first, publish-second: write the critique to disk before
-        # emitting bus messages. Guarantees that a crash between emit and
-        # write can't lose the record, and fixes a test-race where downstream
-        # observers (test harness, Observatory) saw feedback before the jsonl
-        # existed.
         entry = {
             "ts": time.time(),
             "chain_id": int(payload.get("chain_id", 0)),
@@ -1141,7 +969,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
         teacher.record_critique_entry(entry)
         _append_critique_jsonl(data_dir, entry, retention_days)
 
-        # Phase B: absorb the critique into teaching memory. Happens BEFORE
+        # absorb the critique into teaching memory. Happens BEFORE
         # feedback emit so memory cold-tier update is on-disk before any
         # observer can read the critique entry.
         if teacher_memory.enabled and topic_key:
@@ -1151,22 +979,12 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
                 logger.debug(
                     "[MetaTeacher] memory.add_critique failed: %s", _tm_err)
 
-        # Phase C: bump rate-limit counter for voice self-assess. Always-on
-        # increment (cheap when voice is disabled). Also remember whether
-        # voice contributed to this critique — used for Maker INFO context
-        # when voice fires; not exposed in feedback payload.
         try:
             teacher_voice.notify_critique()
         except Exception as _vc_err:
             logger.debug(
                 "[MetaTeacher] voice.notify_critique failed: %s", _vc_err)
 
-        # Phase D.1: maybe issue a peer query for this topic. Trigger fires
-        # when the topic is on the still_needs_push list, the per-topic
-        # cooldown has elapsed, the per-Titan rate limit has slack, AND the
-        # peer policy gate (D.2) approves. Async HTTP call wrapped in
-        # asyncio.run; failures are logged at DEBUG and never block the
-        # critique loop.
         if (peer_client.enabled and topic_key
                 and teacher_memory.enabled):
             try:
@@ -1194,11 +1012,6 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
             _send_msg(
                 send_queue, bus.META_TEACHER_GROUNDING, name, "spirit", gp)
 
-        # If there's a suggestion, queue it for adoption matching on a
-        # subsequent same-domain chain. Phase B: include topic_key so memory
-        # cold-tier adoption_trajectory lands on the correct entry. Phase
-        # D.2: include peer_query_used flag so adoption-time reward shaping
-        # can credit peer queries that landed.
         if fb_payload.get("suggested_primitives"):
             try:
                 domain = str(payload.get("domain", "general"))

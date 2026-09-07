@@ -1,12 +1,4 @@
-"""Offline tests for OML Phase C piece 3 — OuterReasoningEngine.
-
-Verifies: (a) the outer engine REUSES reasoning.py's primitive functions +
-policy/buffer classes by IDENTITY (no reimplementation, zero-inner-touch);
-(b) constructing/running it NEVER constructs the inner ReasoningEngine;
-(c) set_strategy_bias steers primitive selection; (d) COMMIT/HOLD/ABANDON are
-all reachable; (e) train_terminal credits the chain + advances the policy;
-(f) set_problem is pad/trim/NaN-safe.
-"""
+"""Offline tests for OML piece 3 — OuterReasoningEngine."""
 from collections import Counter
 
 import numpy as np
@@ -41,8 +33,9 @@ def test_reuses_inner_primitive_functions_by_identity():
 
 
 def test_never_constructs_inner_reasoning_engine(monkeypatch):
-    """Zero-inner-touch: building + running the OUTER engine must not construct
-    the inner ReasoningEngine (the neuromod/spirit/body-coupled one)."""
+    """Zero-inner-touch: building + running the OUTER engine must not construct the inner ReasoningEngine (the
+    neuromod/spirit/body-coupled one).
+    """
     def _boom(*a, **k):
         raise AssertionError("inner ReasoningEngine was constructed")
     monkeypatch.setattr(reasoning.ReasoningEngine, "__init__", _boom)
@@ -124,10 +117,10 @@ def test_train_terminal_noop_without_chain():
 
 
 def test_satisfies_meta_delegate_reasoning_engine_interface():
-    """The OuterMeta DELEGATE seam (meta_reasoning.py _prim_delegate +
-    _check_delegate) drives `reasoning_engine` via this exact surface — the
-    OuterReasoningEngine must be a drop-in. (gut_agreement is the one the
-    inner ReasoningEngine has that a naive outer build would miss.)"""
+    """The OuterMeta DELEGATE seam (meta_reasoning.py _prim_delegate + _check_delegate) drives `reasoning_engine` via
+    this exact surface — the OuterReasoningEngine must be a drop-in. (gut_agreement is the one the inner
+    ReasoningEngine has that a naive outer build would miss.)
+    """
     eng = OuterReasoningEngine()
     assert callable(eng.set_strategy_bias)
     assert callable(eng.clear_strategy_bias)
@@ -158,8 +151,9 @@ def test_set_problem_pad_trim_nan_safe():
 
 
 def test_reachability_commit_and_abandon_over_problems():
-    """Over varied problems + biases, the engine reaches both a confident
-    COMMIT and a low-signal ABANDON (it is not pinned to one action)."""
+    """Over varied problems + biases, the engine reaches both a confident COMMIT and a low-signal ABANDON (it is not
+    pinned to one action).
+    """
     np.random.seed(5)
     eng = OuterReasoningEngine()
     seen = set()

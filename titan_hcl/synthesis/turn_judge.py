@@ -1,16 +1,4 @@
-"""TurnJudge — §7.B (B.2). The LLM reward for NON-verifiable turns.
-
-A `direct`/`research`/`IDK` turn has no deterministic oracle, so its quality is
-scored by a Tier-1 LLM judging the `(prompt, action, response)` triple → a reward
-for the `OuterMetaPolicy`. Mirrors `synthesis/llm_judge.py`'s economics (stable
-prompt + `version_tag` drift-tracking + strict-JSON parse), but the SUBJECT is the
-conversational/research turn's helpfulness, not a tool-call's success.
-
-Runs OFF the synthesis recv loop (a resource-gated daemon, capped per pass — the
-"metered" trustButVerify tier) and judges FRESH content (the TURN_REASONING_RECORD
-payload), so nothing needs durable raw-text storage. Late user/Maker feedback
-SUPERSEDES the judge via the self_learning corrective-delta (INV-OML-12).
-"""
+"""TurnJudge —. The LLM reward for NON-verifiable turns."""
 from __future__ import annotations
 
 import hashlib
@@ -41,13 +29,7 @@ JUDGE_PROMPT_TEMPLATE = (
 
 
 def _rubric_line(level_norm: float) -> str:
-    """P5 (b) — the level-conditioned rubric (`ARCHITECTURE_mastery_leveling.md` §4).
-
-    A CONTINUOUS descriptor (no discrete hand-set bands — the bar scales smoothly
-    with the agent's emergent proven ability `level_norm` ∈ [0,1]), PREPENDED to the
-    base template so `JUDGE_PROMPT_TEMPLATE` stays byte-identical (drift-tag stable).
-    Lenient at low ability → demanding at high ability: the SAME answer earns a worse
-    verdict as the agent grows (the co-adaptive teacher never goes stale, INV-MC-3)."""
+    """P5 (b) — the level-conditioned rubric."""
     pct = int(round(max(0.0, min(1.0, level_norm)) * 100))
     return (
         "GRADING STANDARD: this agent's own PROVEN mastery is at the "
@@ -86,11 +68,7 @@ def _parse_verdict(raw: str) -> Optional[dict]:
 
 
 class TurnJudge:
-    """Score one non-verifiable turn → `(reward, verdict, confidence)`.
-
-    llm_provider: `(prompt: str, timeout_s: float) -> str` (the synthesis-wired
-    Ollama-Cloud provider; tests inject a deterministic mock). model_id is baked
-    into the version_tag for scoring-drift attribution."""
+    """Score one non-verifiable turn → `(reward, verdict, confidence)`."""
 
     def __init__(
         self,
@@ -107,7 +85,7 @@ class TurnJudge:
         self._version_tag = _prompt_version_tag(model_id)
         # P5 (a) relative-to-self: a streaming EMA of the agent's own recent RAW
         # rewards — repeating prior competence yields diminishing shaped reward
-        # (INV-MC-3). Held on the instance (persists across the daemon loop).
+        # Held on the instance (persists across the daemon loop).
         self._relself_gain = float(relself_gain)
         self._ema_alpha = float(ema_alpha)
         self._reward_ema = 0.0
@@ -122,15 +100,9 @@ class TurnJudge:
 
     def score(self, *, prompt: str, action: str, response: str,
               level_norm: Optional[float] = None) -> Optional[dict]:
-        """Return `{reward, raw_reward, verdict, confidence, version_tag, level_norm}`
-        or None on LLM failure / unparseable response (→ the turn stays untrained).
-
-        P5 co-adaptive teacher: when `level_norm` is given (∈ [0,1], the agent's
-        emergent proven ability read from the `mastery_level_state` SHM slot), the
-        judge (b) injects a level-conditioned rubric and (a) shapes the reward
-        relative-to-self (`raw − level_norm·gain·EMA(recent raw)`). `level_norm=None`
-        ⇒ the legacy path: base template, raw reward, no EMA update — BYTE-IDENTICAL
-        to pre-P5 (the `teacher_coadaptive_enabled=false` rollback, INV-MC-7)."""
+        """Return `{reward, raw_reward, verdict, confidence, version_tag, level_norm}` or None on LLM failure /
+        unparseable response (→ the turn stays untrained).
+        """
         if not prompt or not response:
             return None
         coadaptive = level_norm is not None

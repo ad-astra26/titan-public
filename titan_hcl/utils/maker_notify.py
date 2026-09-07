@@ -1,16 +1,4 @@
-"""
-Maker alert helper — backup-worker → Maker via Telegram.
-
-Lightweight outbound-only notifier for rFP_backup_worker Phase 6. Uses the
-Telegram Bot API HTTP endpoint directly (no python-telegram-bot dependency)
-to avoid coupling with the command-bot lifecycle.
-
-Anti-spam: at-most-daily per (class, titan_id) via dedup state file.
-
-Usage:
-    from titan_hcl.utils.maker_notify import notify_maker
-    notify_maker("runway_red", "T1", "Irys ⚠ red tier — 0.003 SOL")
-"""
+"""Maker alert helper — backup-worker → Maker via Telegram."""
 
 import json
 import logging
@@ -67,18 +55,17 @@ def _save_dedup(state: dict) -> None:
 
 
 def _enqueue_app_sink(alert_class: str, titan_id: str, text: str) -> None:
-    """Channel-2 app sink (RFP_titan_app_event_channel §7.3): also deliver an ops/system
-    alert to every paired phone as a ``type:"system"`` event. ADDITIVE to Telegram — the
-    Console Agent's enqueue is local-only + internal-key (we're co-located in the kernel),
-    and the whole thing is best-effort: any failure is swallowed (Telegram stays
-    authoritative). The console's per-event ``dedupe_key`` prevents a double app-notify
-    while a prior identical alert is still un-acked."""
+    """Channel-2 app sink: also deliver an ops/system alert to every paired phone as a type:"system" event. ADDITIVE
+    to Telegram — the Console Agent's enqueue is local-only + internal-key (we're co-located in the kernel), and
+    the whole thing is best-effort: any failure is swallowed (Telegram stays authoritative). The console's per-
+    event ``dedupe_key`` prevents a double app-notify while a prior identical alert is still un-acked.
+    """
     try:
         import ssl
         import urllib.request as _ur
         titan_dir = os.path.expanduser("~/.titan")
-        # RFP_config_as_shm_state §7.C/C.3b: read api.internal_key from the SHM
-        # slot (INV-CFG-7) — the daemon merges secrets.toml into the slot.
+        # C.3b: read api.internal_key from the SHM
+        # slot — the daemon merges secrets.toml into the slot.
         from titan_hcl.params import get_params
         key = (get_params("api") or {}).get("internal_key")
         if not key:
@@ -118,19 +105,7 @@ def _enqueue_app_sink(alert_class: str, titan_id: str, text: str) -> None:
 def notify_maker(alert_class: str, titan_id: str, text: str,
                  cooldown_s: int = _DEFAULT_COOLDOWN_S,
                  force: bool = False) -> bool:
-    """Send a Telegram message to Maker if not in cooldown for (class, titan_id).
-
-    Args:
-        alert_class: dedup key like "backup_success_daily" / "runway_red" /
-                      "backup_failure" — same class fires at most once per
-                      cooldown_s window per titan_id.
-        titan_id: "T1"/"T2"/"T3".
-        text: the message body (markdown allowed).
-        cooldown_s: dedup window (default 1 day).
-        force: bypass dedup (used for critical failures).
-
-    Returns True if message was sent (reached Telegram API ok=true), else False.
-    """
+    """Send a Telegram message to Maker if not in cooldown for (class, titan_id)."""
     now = time.time()
     key = f"{alert_class}:{titan_id}"
     dedup = _load_dedup()
@@ -143,7 +118,7 @@ def notify_maker(alert_class: str, titan_id: str, text: str,
                 key, (now - last) / 3600.0, cooldown_s / 3600.0)
             return False
 
-    # Channel-2 app sink (RFP §7.3) — additive, best-effort, independent of Telegram.
+    # Channel-2 app sink — additive, best-effort, independent of Telegram.
     _enqueue_app_sink(alert_class, titan_id, text)
 
     token, chat_id = _get_telegram_creds()
@@ -159,9 +134,6 @@ def notify_maker(alert_class: str, titan_id: str, text: str,
         from titan_hcl.utils.telegram_send import send_telegram
         # Include titan_id prefix in body for Maker clarity
         body = f"[{titan_id}] {text}"
-        # Formatting is best-effort; delivery is mandatory. A lone `_` in a
-        # snake_case identifier used to make Telegram reject the whole message
-        # (2026-08-21) — send_telegram resends it unformatted instead.
         ok = send_telegram(token, chat_id, body, timeout=15.0,
                            context=f"MakerNotify/{alert_class}")
         data = {"ok": ok, "description": "" if ok else "delivery failed"}

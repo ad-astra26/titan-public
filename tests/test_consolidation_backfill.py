@@ -1,14 +1,4 @@
-"""Phase D backfill + shared promotion-anchor tests
-(RFP_synthesis_spine_reads_real_data §7.D / D4).
-
-Covers `memory_worker._anchor_promoted_node` + `_backfill_thought_sidecar`:
-- the shared single anchor mechanic emits a TIMECHAIN_COMMIT, stamps the per-TX
-  hash on the node, and writes the real thought to the sidecar
-- the per-TX hash is deterministic in `now` (so backfill via `created_at` is
-  idempotent and byte-identical to the live path's hash)
-- backfill links ONLY persistent nodes with `timechain_tx_hash IS NULL` and real
-  content; re-running is a no-op (self-watermarking)
-"""
+"""backfill + shared promotion-anchor tests."""
 from __future__ import annotations
 
 import tempfile
@@ -75,7 +65,7 @@ def test_anchor_emits_stamps_and_sidecars():
         node = {
             "id": 42, "user_prompt": "I race go-karts on Saturdays",
             "agent_response": "At the Brno circuit, nice!",
-            "source_id": "identity_jirka", "created_at": 1000.0,
+            "source_id": "identity_alex", "created_at": 1000.0,
         }
         sidecar = _get_sidecar(tmp)
         ctx = _FakeCtx(_FakeMemory([]))
@@ -119,7 +109,7 @@ def test_anchor_hash_deterministic_in_now():
     assert payload["fork"] == "episodic"
 
 
-# ── _backfill_thought_sidecar — D4 ──────────────────────────────────
+# ── _backfill_thought_sidecar — ──────────────────────────────────
 
 
 def test_backfill_links_only_null_persistent_and_is_idempotent(monkeypatch):
@@ -130,7 +120,7 @@ def test_backfill_links_only_null_persistent_and_is_idempotent(monkeypatch):
         rows = [
             # A: persistent, unlinked, has content → SHOULD link
             {"id": 1, "status": "persistent", "user_prompt": "I love karts",
-             "agent_response": "", "source_id": "identity_jirka",
+             "agent_response": "", "source_id": "identity_alex",
              "created_at": 1000.0, "timechain_tx_hash": None},
             # B: persistent, ALREADY linked → skip
             {"id": 2, "status": "persistent", "user_prompt": "old thought",
@@ -154,7 +144,7 @@ def test_backfill_links_only_null_persistent_and_is_idempotent(monkeypatch):
         # A's hash is created_at-deterministic
         _, expected_a = build_promotion_tx(
             {"id": 1, "user_prompt": "I love karts", "agent_response": "",
-             "source_id": "identity_jirka"}, now=1000.0)
+             "source_id": "identity_alex"}, now=1000.0)
         assert ctx.memory._duckdb.update_calls[0][1]["timechain_tx_hash"] == expected_a
         # one pointer emitted (for A)
         assert len(ctx.send_queue.items) == 1

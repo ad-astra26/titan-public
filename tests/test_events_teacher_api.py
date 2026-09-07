@@ -1,12 +1,4 @@
-"""Tests for the EventsTeacherReader read-only Observatory surface.
-
-Covers rFP Observatory §5.2 — /v6/events-teacher/{feed,followers,impact}.
-Validates: real read shapes, JSON-column parsing, window filtering,
-valence merge, and the cold-start (missing DB) empty-state path.
-
-Run isolated:
-    python -m pytest tests/test_events_teacher_api.py -v -p no:anchorpy --tb=short
-"""
+"""Tests for the EventsTeacherReader read-only Observatory surface."""
 import json
 import sqlite3
 import time

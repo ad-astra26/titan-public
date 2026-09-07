@@ -1,45 +1,5 @@
 #!/usr/bin/env python3
-"""
-init_vault_pda.py — Idempotent initializer for the Titan ZK-Vault PDA.
-
-Calls the Anchor program's `initialize_vault` instruction once for a given
-authority wallet on a given Solana cluster, creating the vault PDA so
-subsequent `commit_state` instructions land state roots on-chain.
-
-Idempotent: if the PDA already exists, exits cleanly without a TX.
-
-Used to bring up the T2/T3 shared-wallet vault on devnet (companion to
-BUG-T2T3-VAULT-RPC-NETWORK-MISMATCH fix). The vault program is deployed
-on devnet at the same PID as mainnet
-(``52an8WjtfxpkCqZZ1AYFkaDTGb4RyNFFD9VQRVdxcpJw``); only the per-authority
-PDA needs initialization.
-
-Usage:
-    # Initialize vault PDA for the T2/T3 shared wallet on devnet:
-    source test_env/bin/activate
-    python scripts/init_vault_pda.py \\
-        --keypair /home/youruser/.config/solana/id.json \\
-        --rpc-url https://api.devnet.solana.com
-
-    # Dry-run (derives PDA + checks existence; does NOT submit TX):
-    python scripts/init_vault_pda.py \\
-        --keypair /home/youruser/.config/solana/id.json \\
-        --rpc-url https://api.devnet.solana.com --dry-run
-
-Exit codes:
-    0  — PDA exists (already-initialized OR newly-initialized this run)
-    1  — Script error (keypair load, RPC, TX failure, etc.)
-    2  — Bad arguments
-
-Safety:
-    - Requires --confirm flag for the actual TX submission. Without it,
-      runs in dry-run mode regardless of --rpc-url.
-    - Refuses to run against mainnet-beta unless --i-know-this-is-mainnet
-      is also passed (T1 vault was initialized 2026-04-06 during Genesis;
-      re-initializing it would be a programming error caught here).
-    - Prints the derived PDA + balance + estimated rent before any TX so
-      the operator can verify they're targeting the right wallet/cluster.
-"""
+"""init_vault_pda.py — Idempotent initializer for the Titan ZK-Vault PDA."""
 from __future__ import annotations
 
 import argparse
@@ -143,11 +103,7 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--timeout-s", type=float, default=120.0,
-        help="TX confirmation timeout (default 120s — Solana 'Confirmed' "
-             "commitment can take 60-90s under network load; 60s caused "
-             "a false-negative timeout on T2/T3 init 2026-04-29 11:59 "
-             "even though the TX did land at PDA "
-             "9T8nd6owTM94xu21hjeDpNcFoDFLAcZsQiMGaZFe9xrR).",
+        help="TX confirmation timeout (default 120s — Solana 'Confirmed' commitment can take 60-90s under network load).",
     )
     args = parser.parse_args(argv)
 

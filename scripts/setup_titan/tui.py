@@ -1,21 +1,4 @@
-"""W1.b.2 — branded Textual front-end for the install wizard.
-
-The TUI is a *guided question collector*, not a second engine: it gathers every
-answer the install needs in one branded, full-screen form (live-validated with
-the SAME validators the phase bodies use), then hands control back to
-``cmd_install`` which runs the proven phase walker with a
-:class:`~scripts.setup_titan.prompts.ScriptedPrompter` seeded from those answers.
-
-Why collect-then-execute instead of running the walker inside a Textual log:
-the install does a multi-minute ``pip install`` and (on mainnet) a one-time
-Shard-1 Genesis ceremony that MUST touch the real terminal. Those belong on a
-scrollable, copy-pasteable tty — not trapped in a widget. The TUI shines for the
-Q&A; the trusted CLI does the work. This is RFP decision #11.
-
-``run_install_tui()`` returns ``(mode, answers, state_seed)`` or ``None`` if the
-user quit. ``answers`` is the ScriptedPrompter dict; ``state_seed`` pre-fills the
-install_state (maker wallet / RPC) so Phase 2 short-circuits its prompts.
-"""
+"""2 — branded Textual front-end for the install wizard."""
 from __future__ import annotations
 
 from typing import Optional

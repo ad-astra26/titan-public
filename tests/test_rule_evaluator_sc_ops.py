@@ -1,12 +1,4 @@
-"""Phase 2 SC ops in RuleEvaluator — unit tests (rFP §18 / arch §12.1).
-
-Covers: SEARCH (mock faiss_reader), FORK_READ (in-memory sqlite), DIFF
-(boolean clause), CROSS_REF (block_index.cross_refs LIKE-match),
-GROUP_BY ($var source + having filter + agg modes), STARTSWITH_ANY,
-$var-with-dotted-tail + list pseudo-attrs.
-
-PLAN_synthesis_engine_Phase2.md 2A.4 acceptance gate (A.5).
-"""
+"""SC ops in RuleEvaluator — unit tests (arch)."""
 from __future__ import annotations
 
 import sqlite3
@@ -21,12 +13,7 @@ from titan_hcl.logic.timechain_v2 import RuleEvaluator, FORK_IDS
 # ─────────────────────────────────────────────────────────────────────────
 
 class MockFaissReader:
-    """Minimal faiss_reader stub for SEARCH tests.
-
-    `.knn(fork, vec, k, min_similarity)` returns a fixed canned result list
-    that the test seeds via `seed_results(...)`. Records the last call args
-    for assertion.
-    """
+    """Minimal faiss_reader stub for SEARCH tests."""
 
     def __init__(self) -> None:
         self.last_call: dict[str, Any] | None = None
@@ -45,8 +32,9 @@ class MockFaissReader:
 
 
 def _make_index_db_with_rows(rows: list[dict]) -> sqlite3.Connection:
-    """Build an in-memory sqlite with the production block_index schema +
-    seeded fixture rows. Mirrors titan_hcl/logic/timechain.py:364 exactly."""
+    """Build an in-memory sqlite with the production block_index schema + seeded fixture rows. Mirrors
+    titan_hcl/logic/timechain.py:364 exactly.
+    """
     conn = sqlite3.connect(":memory:")
     conn.execute(
         """
@@ -114,11 +102,6 @@ class TestSearchOp(unittest.TestCase):
              "then": {"action": "found"}},
         ]
         ctx = {}
-        # Pre-seed $qe via initial variables — emulate the caller pre-embedding.
-        # The evaluator only sees variables that have been bound during
-        # this evaluate() call, so we seed by emitting a no-op RECALL?
-        # Cleaner: pass via the rule's literal until a richer ctx-binding
-        # mechanism lands. For now, seed by inline literal.
         rules[0]["query_embedding"] = [0.1] * 8  # inline literal also valid
         result = self.ev.evaluate(rules, ctx)
         assert result == {"action": "found"}
@@ -319,13 +302,6 @@ class TestCrossRefOp(unittest.TestCase):
         assert self.ev.evaluate(rules, {}) == {"action": "one"}
 
     def test_cross_ref_tx_hash_resolved_from_var(self) -> None:
-        # Stage 1: a $var holding the target hash via a passthrough RECALL? No —
-        # the engine seeds $current_chat_tx via ctx in production. We mirror
-        # that by reading the field from ctx using the $-var resolution after
-        # bridge: place it under ctx['current_chat_tx'] and reference as
-        # `current_chat_tx` (dotted-path) on the FIRST rule via... hmm. The
-        # cleanest test is to assert tx_hash literal works (we just covered
-        # that); $var resolution is verified by SEARCH's mirror-symbol test.
         rules = [
             {"op": "CROSS_REF", "tx_hash": self.target,
              "limit": 10, "store": "$refs"},
@@ -363,10 +339,6 @@ class TestStartswithAnyAndVarResolution(unittest.TestCase):
         assert self.ev.evaluate(rules, ctx) == {"action": "match"}
 
     def test_var_list_length(self) -> None:
-        # Simulate prior op binding $items to a list of 3 → $items.length=3.
-        # We use FORK_READ-with-no-DB shortcut (returns []), so we instead
-        # test via direct private API since variable seeding from outside is
-        # an interface concern: use ctx-based field path.
         ctx = {"items": [1, 2, 3]}
         rules = [{"op": "IF", "field": "items.length", "cmp": "EQ",
                   "value": 3, "then": {"action": "three"}}]

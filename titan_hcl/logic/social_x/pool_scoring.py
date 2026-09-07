@@ -1,27 +1,4 @@
-"""Adaptive engagement-attribution scoring substrate.
-
-rFP_x_voice_enrichment §4.7. Used by every multi-pool archetype (OUTER_RUMINATION,
-GROUNDED_TODAY, PRACTICED_RESPONSE, COMPOSED_THOUGHT, REFLECTION).
-
-Mechanism
----------
-1. On archetype post: write a *pending* row (`score = 0`) with the cited
-   pool + source_id + ts. Pending rows are ignored by selection logic.
-2. Reaper runs lazily (on every gateway tick that triggers a post attempt):
-   for any pending row older than `OBSERVATION_WINDOW_SECONDS`, pull
-   engagement from `engagement_snapshots` (events_teacher's existing
-   capture — no new API call), score `+1` if landed, `-1` otherwise.
-3. Selection (`select_pool`):
-   * 5-day anti-starvation — any pool with no observed firing in the last
-     `STARVATION_WINDOW_SECONDS` wins outright (forced rotation).
-   * Otherwise: rolling-7-post sum per pool + candidate salience.
-   * Tie-break: highest raw `relevance_score` of candidate.
-   * Cold-start: every pool starts at 0, so first ~7 cycles are uniform.
-
-The scoring table lives in `social_x.db` (created by `schema_migrations`).
-The engagement source table lives in `events_teacher.db` — the events_teacher
-worker is what writes engagement_snapshots, and this module READS it.
-"""
+"""Adaptive engagement-attribution scoring substrate."""
 from __future__ import annotations
 
 import json
@@ -37,7 +14,7 @@ OBSERVATION_WINDOW_SECONDS = 12 * 3600        # 12 h
 STARVATION_WINDOW_SECONDS = 5 * 86400         # 5 days
 ROLLING_WINDOW_POSTS = 7
 
-# rFP §4.7 "Landed" thresholds — tunable later via config.
+# "Landed" thresholds — tunable later via config.
 LANDED_LIKES_THRESHOLD = 5
 LANDED_REPLIES_THRESHOLD = 1
 LANDED_REPOSTS_THRESHOLD = 1
@@ -55,11 +32,7 @@ def record_pending_post(
     tweet_id: str,
     ts: float | None = None,
 ) -> int | None:
-    """Record a pending pool-scoring observation after an archetype post.
-
-    The `tweet_id` is stored in `engagement_signals` so the reaper can
-    look it up in events_teacher's engagement_snapshots later.
-    """
+    """Record a pending pool-scoring observation after an archetype post."""
     ts = ts if ts is not None else time.time()
     payload = json.dumps({"tweet_id": tweet_id, "status": "pending"},
                          separators=(",", ":"), sort_keys=True)
@@ -86,12 +59,7 @@ def reap_pending(
     *,
     now: float | None = None,
 ) -> dict:
-    """Resolve every pending row whose observation window has elapsed.
-
-    Reads `engagement_snapshots` from events_teacher.db (latest snapshot per
-    tweet_id), computes "landed"/"not landed", and updates the row.
-    Returns a summary `{"observed": N, "landed": N, "lost": N, "skipped": N}`.
-    """
+    """Resolve every pending row whose observation window has elapsed."""
     now = now if now is not None else time.time()
     summary = {"observed": 0, "landed": 0, "lost": 0, "skipped": 0}
     cutoff = now - OBSERVATION_WINDOW_SECONDS
@@ -176,15 +144,7 @@ def select_pool(
     candidates: Mapping[str, Mapping[str, float]],
     now: float | None = None,
 ) -> str | None:
-    """Pick the winning pool for this archetype cycle.
-
-    Args:
-        candidates: {pool_name: {"salience": float in [0,1], "relevance": float}}.
-            Only pools that actually have a candidate this cycle should appear.
-            If empty → returns None.
-
-    Returns the chosen pool name, or None if no candidates.
-    """
+    """Pick the winning pool for this archetype cycle."""
     if not candidates:
         return None
     if len(candidates) == 1:

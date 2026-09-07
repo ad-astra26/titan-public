@@ -1,24 +1,4 @@
-"""Genesis identity collection — name · Maker pubkey · prime directives (W1.f).
-
-Phase A of RFP_genesis_ceremony_production. Collects the MAKER-SUPPLIED identity
-the production ceremony anchors into the GenesisNFT + constitution, BEFORE the
-genesis phase runs:
-
-  - ``titan_name``     → config.toml ``[genesis].titan_name``  (≤32 chars, NFT name)
-  - ``maker_pubkey``   → config.toml ``[network].maker_pubkey`` (persists phase_2's
-                         captured Maker wallet — previously stranded in state)
-  - prime directives   → ``titan_constitution.md`` via the Maker's $EDITOR
-                         (templated). Prime Directives are MAKER-SUPPLIED and
-                         MANDATORY — never defaults (fundamental architecture).
-                         A headless / non-tty / ``--default`` install supplies
-                         them without an editor via (precedence, highest first)
-                         ``--directives-file <path>`` › ``TITAN_DIRECTIVES_FILE``
-                         (env path) › ``TITAN_DIRECTIVES`` (env literal text).
-
-On-chain modes (devnet / mainnet) only; ``local`` has no on-chain identity, so
-this phase is a clean skip there. Stdlib-only (runs on the system interpreter,
-pre-venv). Idempotent: keeps already-set values unless the Maker changes them.
-"""
+"""Genesis identity collection — name · Maker pubkey · prime directives."""
 from __future__ import annotations
 
 import os
@@ -158,16 +138,7 @@ def _read_directives_path(raw: str, label: str) -> tuple[str | None, str, str | 
 
 def _supplied_directives(directives_file: str | None
                          ) -> tuple[str | None, str, str | None]:
-    """Resolve Maker-supplied directives for a headless / non-tty install.
-
-    Precedence (highest first): ``--directives-file`` (flag, path) ›
-    ``TITAN_DIRECTIVES_FILE`` (env, path) › ``TITAN_DIRECTIVES`` (env, literal
-    text). Returns (text, source_label, problem):
-      - (None, "", None)       → nothing supplied; the caller falls through to
-                                  the interactive editor / pre-existing file.
-      - (None, label, problem) → a source was named but is missing/empty/unreadable.
-      - (text, label, None)    → directives text to write to the constitution.
-    """
+    """Resolve Maker-supplied directives for a headless / non-tty install."""
     if directives_file:
         return _read_directives_path(directives_file, "--directives-file")
     env_path = os.environ.get("TITAN_DIRECTIVES_FILE")
@@ -183,10 +154,6 @@ def _collect_directives(install_root: Path, prompter: Prompter,
                         *, interactive: bool, directives_file: str | None = None) -> Result:
     path = _constitution_path(install_root)
 
-    # Explicit Maker supply (flag/env) wins over BOTH the interactive editor and
-    # any pre-existing file: it is the only way a non-tty / --default install can
-    # satisfy the MANDATORY directives without an editor. Comment-only/blank
-    # supply still warns — never fabricate directives.
     text, source, problem = _supplied_directives(directives_file)
     if problem:
         return Result("directives", "warn", problem)
@@ -236,14 +203,7 @@ def _collect_directives(install_root: Path, prompter: Prompter,
 def run_genesis_inputs_phase(install_root: Path, mode: Mode, state: dict, *,
                              prompter: Prompter, default: bool = False,
                              directives_file: str | None = None) -> list[Result]:
-    """Collect the Maker-supplied genesis identity (name · maker · directives).
-
-    Local mode has no on-chain identity → clean skip. devnet/mainnet write the
-    inputs the ceremony reads (and hard-fails without, for maker + directives).
-    ``directives_file`` (the ``--directives-file`` flag) lets a headless install
-    supply the constitution without an editor; ``TITAN_DIRECTIVES_FILE`` /
-    ``TITAN_DIRECTIVES`` env vars are the lower-precedence fallbacks.
-    """
+    """Collect the Maker-supplied genesis identity (name · maker · directives)."""
     if mode == Mode.LOCAL:
         return [Result("genesis_inputs", "ok",
                        "local mode — no on-chain identity to collect (skip).")]

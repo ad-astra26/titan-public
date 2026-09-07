@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""
-start_channels.py — Launch enabled channel adapters for Titan.
-
-Reads [channels] from config.toml and starts each enabled adapter as an
-independent asyncio task.  If one adapter crashes the others continue.
-
-Usage:
-    python scripts/start_channels.py [--titan-url http://127.0.0.1:7777]
-"""
+"""start_channels.py — Launch enabled channel adapters for Titan."""
 import argparse
 import asyncio
 import logging

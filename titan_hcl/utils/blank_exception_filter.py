@@ -1,38 +1,4 @@
-"""Make it impossible to log an exception that renders as nothing.
-
-**The defect this closes.** The codebase logs caught exceptions the obvious
-way, in ~1,125 places::
-
-    logger.warning("[presence_rollup] fold read failed (%s)", e)
-
-If ``str(e)`` is empty — which is true for every exception raised with no
-arguments, and for several stdlib/3rd-party errors — that renders as::
-
-    [presence_rollup] fold read failed ()
-
-A failure that prints nothing is indistinguishable from no failure at all. It
-survives every log search, every grep, every dashboard. On T1 2026-08-16 five
-separate synthesis subsystems were failing simultaneously and *all five* were
-invisible this way::
-
-    [ConsolidationPass] population groundedness recompute failed:
-    [presence_rollup] fold read failed ()
-    [autobiography_seal] recall snapshot read failed ()
-    [synthesis_worker] fork_gc sweep crashed:
-    [oracle_snapshot] build_payload failed
-
-**Why a filter and not 1,125 edits.** Editing every call site is a change
-whose blast radius is the whole codebase, and it fixes only the sites that
-exist today — the 1,126th would reintroduce the defect. A logging filter
-changes the *shape*: a blank exception can no longer reach a formatter, at any
-call site, now or later. `swallow_warn` already gets this right
-(``f"{type(exc).__name__}: {exc}"``); this extends the same guarantee to plain
-`logger.*` calls that do not route through it.
-
-Deliberately conservative: it touches ONLY arguments that are exceptions whose
-``str()`` is empty. Every other argument — including exceptions that do have a
-message — is passed through untouched, so no existing log line changes.
-"""
+"""Make it impossible to log an exception that renders as nothing."""
 from __future__ import annotations
 
 import logging
@@ -59,12 +25,7 @@ def _substitute(arg):
 
 
 class BlankExceptionFilter(logging.Filter):
-    """Rewrite log args so no exception can render as an empty string.
-
-    Installed on the root logger, so it applies to every module's logger.
-    Returns True always — this filter never drops a record; it only makes one
-    legible.
-    """
+    """Rewrite log args so no exception can render as an empty string."""
 
     def filter(self, record: logging.LogRecord) -> bool:  # noqa: A003
         args = record.args
@@ -88,18 +49,7 @@ class BlankExceptionFilter(logging.Filter):
 
 
 def install(logger: logging.Logger | None = None) -> BlankExceptionFilter:
-    """Install on every HANDLER of `logger` (root by default). Idempotent.
-
-    ⚠️ On the HANDLERS, deliberately — not on the logger.
-
-    A filter attached to a *logger* runs only for records logged directly on
-    that logger. Records propagated up from child loggers bypass ancestor
-    logger-filters entirely and are matched only against each *handler's*
-    filters (`Logger.callHandlers`). Every real call site uses a child logger
-    (`logging.getLogger("titan.synthesis...")`), so attaching to the root
-    logger looks right, passes a naive test, and silently does nothing in
-    production. Guarded by `test_child_logger_records_are_fixed`.
-    """
+    """Install on every HANDLER of `logger` (root by default). Idempotent."""
     target = logger if logger is not None else logging.getLogger()
     installed: BlankExceptionFilter | None = None
     for handler in target.handlers:

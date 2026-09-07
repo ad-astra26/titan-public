@@ -1,13 +1,4 @@
-"""Dream-hardening (2026-06-10): the off-hot-path negative-skill abstraction
-queue — enqueue (idempotent) → fetch pending → record result (persist+done OR
-retry/failed) — and PERSISTENCE across restarts/crashes (save/resume).
-
-The dream's miner enqueues recurrent failure clusters here (fast, no LLM); the
-synthesis_worker abstraction daemon makes the LLM call OFF the dream/writer thread
-and records the result. A slow/timed-out LLM must never lose work or block the
-dream — these tests pin enqueue/drain semantics + that a pending entry survives a
-restart (a NEW store instance on the SAME DuckDB still sees it).
-"""
+""""""
 import duckdb
 import pytest
 

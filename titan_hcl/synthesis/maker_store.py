@@ -1,32 +1,4 @@
-"""MakerStore — Titan's persistent, sovereign model of his Maker (the human he is
-bonded to).
-
-RFP_missions_and_the_maker_model §7.1. Mirrors `ReasoningStore` / the
-`record_maker_assessment` write-path: every fact about the Maker is persisted as ONE
-deref-able record across two substrates, written through the single SynthesisWriter
-(INV-Syn-19/28 — G21 single-writer):
-
-  • DuckDB `maker_facts` — the recallable scalars (value, provenance, confidence,
-    significance, research_urgency, version/superseded). PK-only (the actr_buffers
-    crash-class rule — no secondary index).
-  • Kuzu  `MakerFact` node + `MAKER_HAS_FACT` edge under the `Maker` hub under `Self`
-    (Self -[SELF_HAS_MAKER]-> Maker -[MAKER_HAS_FACT]-> MakerFact) — the graph
-    structure ("what do I know about my Maker?").
-
-Invariants realized:
-  • INV-MIS-EPISTEMIC-HONESTY — every fact carries provenance ∈ {maker-told, observed,
-    inferred, researched} + a confidence that is NEVER 1.0 (capped at 0.98), even for
-    maker-told. Nothing about the Maker is taken as absolute truth.
-  • INV-MIS-SOVEREIGN-KNOWLEDGE — this is Titan's own knowledge; there is no Maker-side
-    inspect/override surface here (none is ever built — a backdoor is forbidden).
-
-Dynamic placement (v0): a new (category, value) either REINFORCES the current fact of
-that category (same value → bump confidence/updated_at, same node) or VERSIONS it (a
-contradicting value → supersede the old, create version N+1). `significance` (1..100)
-and `research_urgency` are SET here on create and MAINTAINED by the Phase-1b synthesis
-routine (decay/bump/flag). Every write is soft-fail — a model-write must NEVER break
-the chat/verdict path.
-"""
+"""MakerStore — Titan's persistent, sovereign model of his Maker (the human he is bonded to)."""
 from __future__ import annotations
 
 import logging
@@ -39,10 +11,10 @@ from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
-# Confidence is never absolute — INV-MIS-EPISTEMIC-HONESTY (nothing about the Maker is
+# Confidence is never absolute — (nothing about the Maker is
 # 100% truth, not even maker-told).
 _CONF_CEIL: float = 0.98
-# Provenance of a Maker fact (INV-MIS-EPISTEMIC-HONESTY). `birth-cert` = seeded from
+# Provenance of a Maker fact. `birth-cert` = seeded
 # Titan's identity/config at boot (wallet, X handle, pubkey); the rest are learned.
 _PROVENANCE = ("maker-told", "observed", "inferred", "researched", "birth-cert")
 
@@ -53,8 +25,9 @@ def _slug(text: str) -> str:
 
 
 class MakerStore:
-    """Sole writer of `maker_facts` + the Kuzu Maker/MakerFact nodes. Synthesis-
-    worker-side; all mutations on the writer thread (INV-Syn-19/28)."""
+    """Sole writer of `maker_facts` + the Kuzu Maker/MakerFact nodes. Synthesis- worker-side; all mutations on the
+    writer thread (28).
+    """
 
     def __init__(
         self,
@@ -96,8 +69,9 @@ class MakerStore:
 
     @staticmethod
     def _initial_significance(confidence: float) -> float:
-        """Set-on-create significance (1..100) from confidence; the Phase-1b routine
-        does decay-on-silence + bump-on-use afterward."""
+        """Set-on-create significance (1..100) from confidence; the Phase-1b routine does decay-on-silence + bump-on-use
+        afterward.
+        """
         return round(min(100.0, max(1.0, float(confidence) * 70.0)), 1)
 
     # ── WRITE: one provenance-tagged Maker fact (dynamic placement) ───────
@@ -105,10 +79,10 @@ class MakerStore:
         self, *, category: str, value: str, provenance: str = "maker-told",
         confidence: float = 0.7, source_turn: str = "",
     ) -> str:
-        """Persist one fact about the Maker (DuckDB scalars + the Kuzu MakerFact node
-        under the Maker hub). Dynamic placement: same-category same-value → reinforce
-        (bump confidence, same node); same-category different-value → supersede + new
-        version. Returns the fact_id (or '' on no-op/failure). Soft-fail."""
+        """Persist one fact about the Maker (DuckDB scalars + the Kuzu MakerFact node under the Maker hub). Dynamic
+        placement: same-category same-value → reinforce (bump confidence, same node); same-category different-value →
+        supersede + new version. Returns the fact_id (or '' on no-op/failure). Soft-fail.
+        """
         cat = str(category or "").strip().lower()
         val = str(value or "").strip()
         if not cat or not val:
@@ -179,9 +153,9 @@ class MakerStore:
 
     # ── READ: "what do I know about my Maker?" ───────────────────────────
     def recall(self, category: Optional[str] = None) -> list[dict]:
-        """Return the current (un-superseded) facts about the Maker, ranked by
-        significance. Filters to one `category` if given. Read on the writer thread
-        (the guarded conn rejects off-thread native ops)."""
+        """Return the current (un-superseded) facts about the Maker, ranked by significance. Filters to one `category` if
+        given. Read on the writer thread (the guarded conn rejects off-thread native ops).
+        """
         cols = ("fact_id", "category", "value", "provenance", "confidence",
                 "significance", "research_urgency", "version", "created_at",
                 "updated_at")

@@ -1,14 +1,4 @@
-"""
-tests/test_meta_outer_context.py — Unit tests for rFP_titan_meta_outer_layer.
-
-Covers:
-  - _LRUTTLCache hit/miss/expiry + eviction
-  - PeerCGNReader: missing files graceful, mtime-based cache
-  - activation flag file lifecycle (is_active / set_active)
-  - OuterContextReader.compose_recall_query: shape, budget, partial timeout
-  - OuterContextReader.get_* convenience readers graceful on missing DBs
-  - Regression: reader with is_active=False still usable (no error)
-"""
+"""tests/test_meta_outer_context.py — Unit tests for."""
 from __future__ import annotations
 
 import json
@@ -146,8 +136,9 @@ def test_felt_reader_missing_db():
 # ── OuterContextReader composed fetch ─────────────────────────────────────
 
 def test_reader_compose_shape_no_dbs():
-    """With no DBs available, compose returns graceful empty dict with
-    full shape keys (never raises, never partial-keyed)."""
+    """With no DBs available, compose returns graceful empty dict with full shape keys (never raises, never partial-
+    keyed).
+    """
     cfg = OuterContextConfig(
         social_graph_path="/nonexistent/s.db",
         events_teacher_path="/nonexistent/e.db",

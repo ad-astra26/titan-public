@@ -1,17 +1,4 @@
-"""
-titan_hcl/logic/wallet_observer.py — Observe incoming wallet transactions.
-
-Polls Titan's Solana wallet for incoming transactions with memo data.
-Classifies as DI:/I:/DONATION and routes through neurochemistry via
-EXTERNAL_INTENT bus message.
-
-Polling interval: 30s (configurable)
-RPC method: getSignaturesForAddress (recent transactions)
-
-Architecture:
-  WalletObserver.poll() → list[ParsedMemo]
-  Spirit worker calls poll() in periodic loop → publishes EXTERNAL_INTENT
-"""
+"""titan_hcl/logic/wallet_observer.py — Observe incoming wallet transactions."""
 import base64
 import json
 import logging
@@ -52,10 +39,7 @@ class WalletObserver:
         return time.time() - self._last_poll >= self._poll_interval
 
     async def poll(self) -> list:
-        """Poll for new incoming transactions.
-
-        Returns list of ParsedMemo objects for new transactions since last poll.
-        """
+        """Poll for new incoming transactions."""
         import httpx
         from titan_hcl.logic.memo_parser import parse_memo
 
@@ -130,10 +114,7 @@ class WalletObserver:
     async def _get_tx_details(
         self, client, signature: str
     ) -> tuple[Optional[str], Optional[str], float]:
-        """Get memo data, sender, and SOL amount from a transaction.
-
-        Returns (memo_data, sender_pubkey, sol_amount).
-        """
+        """Get memo data, sender, and SOL amount from a transaction."""
         try:
             payload = {
                 "jsonrpc": "2.0",

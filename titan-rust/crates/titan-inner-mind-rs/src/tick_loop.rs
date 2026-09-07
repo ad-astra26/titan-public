@@ -1,9 +1,4 @@
 //! tick_loop — inner-mind 23.49 Hz Schumann tick + state machine.
-//!
-//! Per SPEC §9.A `titan-inner-mind-rs` row + master plan §10.5 chunk C5-3.
-//! G13 frequency: 7.83 Hz × 3 = 23.49 Hz (period 42.57 ms).
-//! G10 ground_up scope: mind[10:15] WILLING ONLY — thinking[0:5] +
-//! feeling[5:10] are NEVER grounded.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -29,8 +24,7 @@ use titan_trinity_daemon::{
     MIND_GIFT_WEIGHTS,
 };
 
-/// §G5.2 item 4 checkpoint write cadence. Inner-mind ticks @ 23.49 Hz so
-/// 240 ticks ≈ 10 s between snapshots.
+/// item 4 checkpoint write cadence. Inner-mind ticks @ 23.49 Hz so 240 ticks ≈ 10 s between snapshots.
 const CHECKPOINT_WRITE_EVERY_N_TICKS: u64 = 240;
 const CHECKPOINT_PART: &str = "inner_mind";
 
@@ -50,10 +44,6 @@ pub async fn run(bus_socket: &Path, authkey: &[u8], shm_dir: &Path, data_dir: &P
 
     let inner_mind_slot = open_slot(shm_dir, "inner_mind_15d.bin")?;
     let topology_slot = open_slot(shm_dir, "topology_30d.bin")?;
-    // sensor_cache_inner_mind.bin: created by Python sidecar
-    // (inner_mind_sensor_refresh in mind_worker), spawns LATER than this
-    // Rust daemon — Option<Slot> at boot, retry-open in tick loop.
-    // C-S5 closure 2026-05-08.
     let sensor_cache_path = shm_dir.join("sensor_cache_inner_mind.bin");
     let sensor_cache = Slot::open(&sensor_cache_path).ok();
     info!(
@@ -61,7 +51,7 @@ pub async fn run(bus_socket: &Path, authkey: &[u8], shm_dir: &Path, data_dir: &P
         sensor_cache_present = sensor_cache.is_some()
     );
 
-    // Phase C 130D dim-live tracker bridge (rFP §4.7).
+    // 130D dim-live tracker bridge.
     let firing_writer = FiringSlotWriter::new(
         "inner_mind",
         shm_dir,
@@ -115,12 +105,12 @@ struct DaemonState {
     local: Option<[f32; 15]>,
     /// Topology fresh signal.
     topology_signaled: bool,
-    /// Set true on each KERNEL_EPOCH_TICK; consumed by the tick loop to
-    /// recompute the ground_up held nudge once per epoch (SPEC §G5.1 / 0E).
+    /// Set true on each KERNEL_EPOCH_TICK; consumed by the tick loop to recompute the ground_up held nudge once per
+    /// epoch (0E).
     epoch_pending: bool,
     /// Shutdown via KERNEL_SHUTDOWN_ANNOUNCE.
     shutdown_requested: bool,
-    /// P0.6-C / D-SPEC-132 one-shot CORRECTIVE_NUDGE from inner-spirit-rs.
+    /// C / one-shot CORRECTIVE_NUDGE from inner-spirit-rs.
     pending_nudge: Option<(usize, f32)>,
 }
 
@@ -191,13 +181,13 @@ fn handle_bus_message(msg_type: &str, raw_bytes: &[u8], state: &Arc<Mutex<Daemon
         }
         "KERNEL_EPOCH_TICK" => {
             // 0E: mark an epoch boundary — tick loop recomputes the held
-            // ground_up nudge once per epoch (SPEC §G5.1).
+            // ground_up nudge once per epoch.
             if let Ok(mut s) = state.lock() {
                 s.epoch_pending = true;
             }
         }
         "CORRECTIVE_NUDGE" => {
-            // P0.6-C / D-SPEC-132: accept only target_src=mind + target_side=Inner.
+            // C / accept only target_src=mind + target_side=Inner.
             let payload = match titan_bus::client::extract_payload(raw_bytes) {
                 Some(p) => p,
                 None => return,
@@ -239,7 +229,7 @@ async fn run_tick_loop(
     let mut content_gate = ContentGate::new();
     let mut ground_up = GroundUpEnricher::new(Side::MindWilling);
     let mut drift_agg = DriftAggregator::new("mind", DRIFT_THRESHOLD_PCT);
-    // §G5.2 item 4 — restore exact tensor state from checkpoint on boot;
+    // item 4 — restore exact tensor state from checkpoint on boot
     // cold-start at 0.5 only when sidecar absent/invalid.
     let (mut prev, mut prev2, mut last_obs_restored) =
         match load_checkpoint_for_part::<MIND_DIMS>(&data_dir, CHECKPOINT_PART) {
@@ -251,28 +241,23 @@ async fn run_tick_loop(
             }) => (prev, prev2, Some(last_obs)),
             None => ([0.5_f32; MIND_DIMS], [0.5_f32; MIND_DIMS], None),
         };
-    // §G5.2 item 5 — load gains from titan_params.toml [trinity_restoring]
+    // item 5 — load gains from titan_params.toml [trinity_restoring]
     // via the Python L2-published `trinity_restoring.bin` sidecar.
     let mut cfg = load_restoring_cfg(&shm_dir, Layer::Mind);
-    // §G5.2 item 2 — live neuromod-gain read per tick.
+    // item 2 — live neuromod-gain read per tick.
     let mut neuromod_slot = open_neuromod_slot_if_present(&shm_dir);
     let neuromod_path = shm_dir.join("neuromod_state.bin");
-    // §G5.2 item 2 + §G12 — FOCUS cascade nudge slot.
+    // item 2 + — FOCUS cascade nudge slot.
     let mut focus_input_slot = open_focus_input_if_present(&shm_dir);
     let focus_input_path = shm_dir.join("focus_input.bin");
 
-    // P0.5 / D-SPEC-131 §G5.1 UP-leg balance-gift state (mirror of inner-body
-    // wiring): SHM-direct PulseWatcher detects the inner_mind clock balanced
-    // rising-edge; the JourneyAccumulator<15> tracks per-cycle qualitative
-    // aggregates (coherence climb, polarity dynamics, direction stability)
-    // that feed the MIND_BALANCE_GIFT digest.
     let mut pulse_watcher = PulseWatcher::open(&shm_dir);
     let mut journey_acc: JourneyAccumulator<MIND_DIMS> = JourneyAccumulator::new();
-    // P0.6-C / D-SPEC-132 PolarityHomeostat for inner_mind.
+    // C / PolarityHomeostat for inner_mind.
     let mut polarity_homeostat: PolarityHomeostat<MIND_DIMS> =
         PolarityHomeostat::new(PolarityHomeostatCfg::for_mind());
 
-    // Per master plan §7 + C-S3 PLAN §1.1 #2: Schumann timer wheels live in
+    // Per master plan + PLAN #2: Schumann timer wheels live
     // titan-schumann (canonical shared library for trinity daemons).
     let epoch_t0 = tokio::time::Instant::now();
     let generator = SchumannGenerator::new(SchumannRole::Mind, epoch_t0);
@@ -281,8 +266,6 @@ async fn run_tick_loop(
 
     info!(event = "TICK_LOOP_START", role = "mind", period_ns);
 
-    // Retry-open sensor cache every ~1s when None — Python sidecar
-    // starts AFTER this Rust daemon. C-S5 closure 2026-05-08.
     let mut tick_count: u64 = 0;
     let retry_every_n: u64 = (1.0_f64 / 0.04258).ceil() as u64; // ~24 ticks ≈ 1s at 23.49 Hz
 
@@ -348,7 +331,7 @@ async fn run_tick_loop(
                         warn!(err = ?e, "tick failed (continuing)");
                     }
                     tick_count = tick_count.wrapping_add(1);
-                    // §G5.2 item 4 — periodic checkpoint write.
+                    // item 4 — periodic checkpoint write.
                     if tick_count.is_multiple_of(CHECKPOINT_WRITE_EVERY_N_TICKS) {
                         if let Some(o) = last_obs_restored.as_ref() {
                             if let Err(e) = write_checkpoint_for_part::<MIND_DIMS>(
@@ -406,7 +389,6 @@ async fn run_one_tick(
     balanced_pulse_edges: &BalancedPulseEdges,
     polarity_homeostat: &mut PolarityHomeostat<MIND_DIMS>,
 ) -> Result<()> {
-    // raw[t] = un-enriched 15D sensor reading (§G5.2 drive target).
     let raw = read_sensor_cache(sensor_cache)?;
     let mut mind = raw;
 
@@ -414,7 +396,7 @@ async fn run_one_tick(
         let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
         let epoch_due = s.epoch_pending;
         s.epoch_pending = false;
-        // D-SPEC-121 (v1.54.0): one-shot consume-and-clear of filter_down
+        // one-shot consume-and-clear of filter_down
         // multipliers (see inner-body for rationale).
         (
             s.unified.take(),
@@ -434,13 +416,6 @@ async fn run_one_tick(
 
     apply_multipliers(&mut mind, &composed);
 
-    // G10: ground_up applied to WILLING ONLY (mind[10:15]) — NOT thinking
-    // (mind[0:5]) NOT feeling (mind[5:10]). Enforced by Side::MindWilling
-    // which only modifies mind[10:15] in `apply_held_to_mind`.
-    // 0E held-nudge model (SPEC §G5.1): RECOMPUTE the damped nudge ONCE per
-    // kernel epoch (so the 0.95 EMA evolves at epoch cadence, not 23.49 Hz),
-    // then APPLY the held nudge every tick (continuous manifestation, no
-    // compounding — mind is rebuilt from raw each tick).
     if topology_fresh {
         if epoch_due {
             if let Ok(topology_lower) =
@@ -452,22 +427,17 @@ async fn run_one_tick(
         ground_up.apply_held_to_mind(&mut mind, 1.0)?;
     }
 
-    // §G5.2 traveling-tensor update (Layer::Mind — gradient .5/.5).
-    // enrichment = (enriched − raw) — the filter_down + (willing-only) ground_up
-    // delta applied above. Passed as a SEPARATE full-weight additive term per
-    // §G5.2 (G5.2-enrichment-separate). Spring is modulated by the live
-    // neuromod gain (G5.2-neuromod-gain).
     let mut enrichment = [0.0_f32; MIND_DIMS];
     for i in 0..MIND_DIMS {
         enrichment[i] = mind[i] - raw[i];
     }
-    // §G12 FOCUS cascade: amplified nudge composes into enrichment_force.
+    // FOCUS cascade: amplified nudge composes into enrichment_force.
     let focus = read_focus_nudge::<MIND_DIMS>(focus_input_slot, FocusPart::InnerMind);
     compose_focus_into_enrichment(&mut enrichment, &focus);
     cfg.neuromod_gain = read_neuromod_gain(neuromod_slot);
     let obs = observe(&prev[..], &prev2[..]);
     *last_obs_restored = Some(obs);
-    // P0.6-C / D-SPEC-132: apply pending CORRECTIVE_NUDGE before stateful_update.
+    // C / apply pending CORRECTIVE_NUDGE before stateful_update.
     let pending_nudge = {
         let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
         s.pending_nudge.take()
@@ -486,7 +456,7 @@ async fn run_one_tick(
     *prev = mind_state;
     let mind = mind_state;
 
-    // P0.5 / D-SPEC-131 §G5.1 UP-leg: track this tick's journey + emit a
+    // UP-leg: track this tick's journey + emit a
     // MIND_BALANCE_GIFT on this daemon's own clock balanced rising-edge.
     let tick_ts = now_secs();
     journey_acc.tick(JourneyTickInputs {
@@ -494,7 +464,7 @@ async fn run_one_tick(
         obs,
         now_secs: tick_ts as f32,
     });
-    // P0.6-C / D-SPEC-132: PolarityHomeostat tick on the post-§G5.2 mind state.
+    // C / PolarityHomeostat tick on the post- mind state.
     if let Some(ev) = polarity_homeostat.tick(obs.polarity, &mind) {
         let payload = encode_extreme_imbalance("mind", TrinitySide::Inner, &ev, tick_ts);
         if let Err(e) = bus
@@ -546,7 +516,7 @@ async fn run_one_tick(
             .map_err(|e| anyhow!("slot write: {e}"))?;
     }
 
-    // Phase C dim-live tracker bridge (rFP §4.7) — always record per
+    // dim-live tracker bridge — always record
     // tick (matches MIND_STATE bus publish cadence). inputs_state = &[]
     // until inner sensor_cache schema migrates to source-dict in P5.
     firing_writer.record_tick(&mind, &[], now_secs());
@@ -563,15 +533,6 @@ fn read_sensor_cache(sensor_cache: &Option<Slot>) -> Result<[f32; MIND_DIMS]> {
     match sensor_cache {
         Some(slot) => {
             let raw = slot.read().map_err(|e| anyhow!("sensor_cache read: {e}"))?;
-            // §4.5 schema v2 msgpack source-dict. Two payload shapes are
-            // accepted during the Rust-port cutover (Sprint 6 of
-            // rFP_phase_c_130d_rust_l1_port):
-            //   (a) NEW raw-inputs shape — has `thinking_5d` key. Rust
-            //       computes the 15D per SPEC §23.5 collect_mind_15d.
-            //   (b) LEGACY pre-computed shape — has `tensor` key. Rust
-            //       passes the values through unchanged. Retained for
-            //       backward-compat during the Python+Rust atomic deploy.
-            // Pre-msgpack-era 15-float32-LE bytes also still decode.
             let is_msgpack = !raw.is_empty() && matches!(raw[0], 0x80..=0x8f | 0xde | 0xdf);
             if is_msgpack {
                 project_inner_mind_15d(&raw, [0.5_f32; MIND_DIMS])
@@ -590,25 +551,9 @@ fn read_sensor_cache(sensor_cache: &Option<Slot>) -> Result<[f32; MIND_DIMS]> {
     }
 }
 
-/// V6 15D inner-mind projection. Pure compute over the msgpack source
-/// dict from `mind_worker._provide_mind_source_dict`. Implements SPEC
-/// §23.5 `collect_mind_15d` (Thinking[0:5] + Feeling[5:10] + Willing[10:15]).
-///
-/// Source dict (NEW schema, Sprint 6):
-///   - `thinking_5d`: [5 × f32] — passthrough from `_collect_mind_tensor`
-///   - `audio_state`: {`creates_recent`: u, `ambient`: f}
-///   - `interaction_quality`: f (defaults 0.5)
-///   - `visual_state`: {`creates_recent`: u, `ambient`: f}
-///   - `assessment_quality`: f (defaults 0.5)
-///   - `ambient_change`: f (defaults 0.0)
-///   - `hormone_levels`: {IMPULSE, EMPATHY, CREATIVITY, VIGILANCE, CURIOSITY}
-///
-/// Source dict (LEGACY schema, pre-Sprint-6 atomic-deploy fallback):
-///   - `tensor`: [15 × f32] — already-computed 15D, return as-is.
-///
-/// `fallback` is returned only when the msgpack envelope is fundamentally
-/// malformed (not a map). Per Prime Directive: no silent default-fill on
-/// recoverable per-field misses — those use SPEC-locked field defaults.
+/// V6 15D inner-mind projection. Pure compute over the msgpack source dict from
+/// `mind_worker._provide_mind_source_dict`. Implements `collect_mind_15d` (Thinking[0:5] + Feeling[5:10] +
+/// Willing[10:15]).
 pub fn project_inner_mind_15d(
     payload: &[u8],
     fallback: [f32; MIND_DIMS],
@@ -630,7 +575,7 @@ pub fn project_inner_mind_15d(
         return Ok(out);
     }
 
-    // NEW schema: compute per SPEC §23.5.
+    // NEW schema: compute
     let thinking_5d = lookup_array(map, "thinking_5d")
         .map(|arr| {
             let mut t = [0.5_f32; 5];
@@ -680,10 +625,6 @@ pub fn project_inner_mind_15d(
     // [9] inner_smell — clamp(ambient_change) (already-clipped stddev).
     mind[9] = safe_clamp(ambient_change) as f32;
 
-    // ── WILLING (10..14): hormone-level pressures.
-    //     Python defaults to 0.5 when hormone_levels is None (the
-    //     `willing = [0.5] * 5` initializer), else clamps each hormone
-    //     field with 0.0 default. Match exactly.
     if hormone_levels.is_some() {
         let h = hormone_levels.as_ref();
         mind[10] = safe_clamp(field_or_default(h, "IMPULSE", 0.0)) as f32;
@@ -697,7 +638,7 @@ pub fn project_inner_mind_15d(
 }
 
 // ── Helpers (inlined per outer-spirit-rs / outer-mind-rs convention;
-//    extraction to a shared crate is a follow-up D8 cleanup item) ──
+// extraction to a shared crate is a follow-up cleanup item) ──
 
 fn safe_clamp(v: f64) -> f64 {
     if v.is_nan() {
@@ -772,9 +713,8 @@ fn open_slot(shm_dir: &Path, name: &str) -> Result<Slot> {
     Slot::open(&path).with_context(|| format!("open slot {}", path.display()))
 }
 
-/// Build a SPEC §8.5 `MIND_STATE` payload as `rmpv::Value::Map`. Embedded
-/// directly into the envelope by `encode_simple` per SPEC §8.10 line 900
-/// byte-identical guarantee — NOT pre-encoded to opaque bytes.
+/// Build a `MIND_STATE` payload as `rmpv::Value::Map`. Embedded directly into the envelope by `encode_simple` per
+/// line 900 byte-identical guarantee — NOT pre-encoded to opaque bytes.
 fn encode_mind_state_payload(mind: &[f32; MIND_DIMS]) -> rmpv::Value {
     use rmpv::Value;
     let values = Value::Array(mind.iter().map(|f| Value::F64(*f as f64)).collect());
@@ -828,8 +768,8 @@ mod tests {
 
     #[test]
     fn schumann_role_mind_hz_is_locked() {
-        // G13 LOCKED: body × 3 = 23.49 Hz. Sourced from titan-schumann
-        // (canonical Schumann library per master plan §7).
+        // LOCKED: body × 3 = 23.49 Hz. Sourced from titan-schumann
+        // (canonical Schumann library per master plan).
         assert_eq!(SchumannRole::Mind.hz(), 23.49);
     }
 
@@ -845,7 +785,7 @@ mod tests {
 
     #[test]
     fn ground_up_only_touches_willing_10_15() {
-        // G10 enforcement: thinking[0:5] + feeling[5:10] MUST be untouched
+        // enforcement: thinking[0:5] + feeling[5:10] MUST be untouched
         // by ground_up; only willing[10:15] gets the nudge.
         let mut g = GroundUpEnricher::new(Side::MindWilling);
         let raw = [0.5; MIND_DIMS];
@@ -903,7 +843,7 @@ mod tests {
         let mind = [0.0_f32; MIND_DIMS];
         let bytes = encode_mind_state_payload(&mind);
         use rmpv::Value;
-        let v: Value = bytes; // §4.C-ter: encode_*_payload now returns Value directly
+        let v: Value = bytes; // encode_*_payload now returns Value directly
         let map = match v {
             Value::Map(items) => items,
             _ => panic!("not a map"),
@@ -929,7 +869,7 @@ mod tests {
         let mind = [0.0_f32; MIND_DIMS];
         let bytes = encode_mind_state_payload(&mind);
         use rmpv::Value;
-        let v: Value = bytes; // §4.C-ter: encode_*_payload now returns Value directly
+        let v: Value = bytes; // encode_*_payload now returns Value directly
         let mut found_src = false;
         let mut found_type = false;
         if let Value::Map(items) = v {
@@ -953,7 +893,7 @@ mod tests {
         let mind: [f32; MIND_DIMS] = std::array::from_fn(|i| (i as f32) * 0.05);
         let bytes = encode_mind_state_payload(&mind);
         use rmpv::Value;
-        let v: Value = bytes; // §4.C-ter: encode_*_payload now returns Value directly
+        let v: Value = bytes; // encode_*_payload now returns Value directly
         if let Value::Map(items) = v {
             for (k, val) in items {
                 if let Value::String(s) = k {
@@ -1000,10 +940,6 @@ mod tests {
 
     #[test]
     fn project_inner_mind_15d_neutral_inputs_match_python_defaults() {
-        // Python collect_mind_15d with: current_5d=[0.5;5], audio_state=None,
-        // interaction_quality=0.5, visual_state=None, assessment_quality=0.5,
-        // ambient_change=0.0, hormone_levels=None
-        // → thinking=[0.5;5], feeling=[0.4, 0.5, 0.4, 0.5, 0.0], willing=[0.5;5]
         let payload = encode_msgpack_map(vec![
             (
                 "thinking_5d",
@@ -1216,7 +1152,7 @@ mod tests {
         // 15 floats msgpack encoded should be well under FRAME_MAX_FRAME_BYTES.
         let mind: [f32; MIND_DIMS] = std::array::from_fn(|i| (i as f32) * 0.07);
         let value = encode_mind_state_payload(&mind);
-        // §4.C-ter: encoder now returns Value; size-check encodes to bytes inline.
+        // encoder now returns Value; size-check encodes to bytes inline.
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &value).unwrap();
         assert!(

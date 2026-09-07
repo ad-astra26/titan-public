@@ -1,10 +1,4 @@
-"""Phase 2 (2026-05-31) — pre-stage path: build_unified_event + ship_staged_event.
-
-build_unified_event does the heavy diff/pack with NO upload + NO manifest mutation
-(run by the stager off the recv loop, ahead of meditation). ship_staged_event then
-uploads the pre-built tarballs + runs the identical merkle→ZK→manifest finalize as
-run_unified_event, with a stale-baseline guard.
-"""
+""""""
 from __future__ import annotations
 
 import pytest
@@ -119,8 +113,9 @@ async def test_build_then_ship_completes_and_anchors(tmp_path):
 
 @pytest.mark.asyncio
 async def test_ship_rejects_stale_baseline(tmp_path):
-    """If the manifest baseline changed since build, ship must refuse (forces
-    a rebuild) rather than commit a diff against the wrong baseline."""
+    """If the manifest baseline changed since build, ship must refuse (forces a rebuild) rather than commit a diff
+    against the wrong baseline.
+    """
     ar, zk = _FakeArweave(), _FakeZk()
     manifest = UnifiedManifest("T1", base_dir=str(tmp_path))
     p, t = _srcs(tmp_path)
@@ -153,8 +148,9 @@ async def test_ship_rejects_stale_baseline(tmp_path):
 
 
 def test_manifest_truth_gate(monkeypatch):
-    """The daily/weekly gate reads the MANIFEST (no claim flag) — landed iff a
-    today-dated event with a zk_commit_tx exists. No stuck-claim possible."""
+    """The daily/weekly gate reads the MANIFEST (no claim flag) — landed iff a today-dated event with a zk_commit_tx
+    exists. No stuck-claim possible.
+    """
     import time
     from titan_hcl.logic.backup import RebirthBackup
     from titan_hcl.logic import backup_unified_manifest as bum
@@ -191,16 +187,10 @@ def test_manifest_truth_gate(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_auto_fund_via_chain_provider(tmp_path, monkeypatch):
-    """RFP_chain_provider Phase C tail: the unified_v2 auto-fund hook uses the
-    ChainProvider (balance + bounded fund), gated by `[backup.fund].enabled` read
-    via the backup SHM slot (`get_params("backup")["fund"]`, config-as-SHM
-    INV-CFG-7 — mirrors `[backup.mirror]`). Enabled + low runway → chain.fund
-    fires; disabled → no-op.
-
-    REGRESSION (2026-06-22): the reader formerly read `_full_config["chain"]["fund"]`
-    — a `[chain.fund]` section that never exists in real config — so auto-fund was
-    silently OFF fleet-wide. This test must drive the REAL get_params mechanism (not
-    poke `_full_config`), or it re-encodes the bug it is meant to catch."""
+    """tail: the unified_v2 auto-fund hook uses the ChainProvider (balance + bounded fund), gated by
+    `[backup.fund].enabled` read via the backup SHM slot (`get_params("backup")["fund"]`, config-as-SHM — mirrors
+    `[backup.mirror]`). Enabled + low runway → chain.fund fires; disabled → no-op.
+    """
     monkeypatch.chdir(tmp_path)
     import titan_hcl.logic.backup as bmod
     from titan_hcl.logic.backup import RebirthBackup
@@ -231,11 +221,7 @@ async def test_auto_fund_via_chain_provider(tmp_path, monkeypatch):
 
 
 def test_prune_old_local_backups_devnet_vs_mainnet(tmp_path, monkeypatch):
-    """devnet/local RETENTION (RFP_backup_redesign_spine 1b, 2026-06-11):
-    _prune_old_local_backups (cadence=weekly when no birth cert) drops manifest
-    events + their devnet-cache tarballs OLDER than the current baseline, keeping
-    the baseline + after. mainnet (birth cert present → cadence none) is a no-op
-    (indefinite retention — the on-chain chain is the sovereign record)."""
+    """"""
     monkeypatch.chdir(tmp_path)
     from titan_hcl.logic.backup import RebirthBackup
     from titan_hcl.logic.backup_unified_manifest import (

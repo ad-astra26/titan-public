@@ -1,16 +1,4 @@
-"""
-Agno pre/post hooks for the Titan cognitive pipeline.
-
-Pre-hooks fire BEFORE the LLM — memory recall, directive injection, gatekeeper routing.
-Post-hooks fire AFTER the LLM — memory logging, RL transition recording.
-
-Step 5 additions:
-  - Pre-hook: Trinity state → OutputColoring → injected as behavioral hints
-  - Post-hook: InputExtractor → INTERFACE_INPUT bus message (async, nonblocking)
-
-These are direct ports of TitanHCL.pre_prompt_hook / post_resolution_hook,
-restructured as standalone callables for Agno's hook interface.
-"""
+"""Agno pre/post hooks for the Titan cognitive pipeline."""
 import logging
 import random
 import re
@@ -26,10 +14,10 @@ logger = logging.getLogger(__name__)
 
 
 def _ph_rss_mb() -> int:
-    """Resident-set size of THIS process (agno_worker) in MB. Diagnostic for
-    the chat-time RSS growth (rFP §9.1) — emitted per _ph_stage so the
-    pre/post hook stage logs show exactly where RSS balloons. Cheap
-    (/proc/self/statm read). Returns 0 on any failure (non-Linux / no /proc)."""
+    """Resident-set size of THIS process (agno_worker) in MB. Diagnostic for the chat-time RSS growth — emitted per
+    _ph_stage so the pre/post hook stage logs show exactly where RSS balloons. Cheap (/proc/self/statm read).
+    Returns 0 on any failure (non-Linux / no /proc).
+    """
     try:
         with open("/proc/self/statm", "r") as _f:
             _rss_pages = int(_f.read().split()[1])
@@ -39,8 +27,9 @@ def _ph_rss_mb() -> int:
 
 
 def _agno_tel():
-    """Lazy agno-worker Telemetry (RFP_worker_telemetry §7.B). Never raises →
-    returns None on any import/init failure so instrumentation can't break chat."""
+    """Lazy agno-worker Telemetry. Never raises → returns None on any import/init failure so instrumentation can't
+    break chat.
+    """
     try:
         from titan_hcl.logic.worker_telemetry import get_telemetry
         return get_telemetry("agno")
@@ -49,8 +38,9 @@ def _agno_tel():
 
 
 def _ph_feature(stage: str) -> str:
-    """Coarse feature bucket for a PreHook stage name → the --by-feature grouping
-    ("which feature strains the chat path most"). The op name keeps the detail."""
+    """Coarse feature bucket for a PreHook stage name → the --by-feature grouping ("which feature strains the chat
+    path most"). The op name keeps the detail.
+    """
     s = stage.lower()
     if "recall" in s or "vcb" in s or "memory" in s:
         return "recall"
@@ -63,28 +53,6 @@ def _ph_feature(stage: str) -> str:
     return "prehook"
 
 
-# ─────────────────────────────────────────────────────────────────────
-# Phase 2 Chunk γ (D-SPEC-78, 2026-05-18) — PreHook TTL cache.
-# ─────────────────────────────────────────────────────────────────────
-#
-# The PreHook makes multiple sync HTTP calls to this Titan's own api
-# (`_local_api_base()` + `/v6/*` — port is per-Titan config, NOT hardcoded)
-# for endpoints whose data changes slowly (CGN grounding rate, social-action
-# learned tone). Each call is 1-5s on swap-pressured hosts; on warm
-# hosts ~100-500ms. Cumulative cost per chat: 1.2-6s.
-#
-# This module-level cache shares results across PreHook invocations on
-# the same agno_worker process. 30-second TTL is the load-bearing knob:
-# - CGN grounding rate updates on the order of minutes-to-hours.
-# - CGN social-action tone updates per-user but the same user typing 5
-#   messages in 30s gets a consistent tone (good UX).
-# - On agno_worker restart the cache empties (no persistence concern).
-#
-# Tradeoff: a chat 35s after the previous one re-hits the slow endpoint.
-# That's the price of zero infrastructure (no SHM publisher to maintain).
-# Migration to true SHM slots is tracked under rFP Phase 2 Chunk α-2
-# (when the language_grounding + cgn_social_action endpoints earn their
-# own SHM publishers per Preamble G18).
 
 _PRE_HOOK_CACHE_TTL_S = 30.0
 _pre_hook_cache: dict = {}  # key → (value, expiry_ts)
@@ -108,18 +76,16 @@ def _pre_hook_cache_set(key: str, value) -> None:
 
 
 def _pre_hook_cache_set_with_ttl(key: str, value, *, ttl_s: float) -> None:
-    """Cache value with custom TTL (for values that change at different rates
-    than the default 30s — e.g. directives change rarely, 5 min TTL)."""
+    """Cache value with custom TTL (for values that change at different rates than the default 30s — e.g. directives
+    change rarely, 5 min TTL).
+    """
     _pre_hook_cache[key] = (value, _time_for_cache.time() + ttl_s)
 
 
 def _local_api_base() -> str:
-    """Base URL of THIS Titan's own api process for in-process PreHook calls
-    (CGN grounding / social-action). The port is per-Titan config — T1=7777,
-    T3=7778, etc. — so it MUST be resolved from config, never hardcoded:
-    a hardcoded 7777 silently 3s-timed-out every CGN call on any box whose api
-    port differs (RFP_synthesis_agno_hot_path_optimization §8 — feeds the
-    enrichment cold-read stall). Defaults match config.toml [api] (127.0.0.1:7777)."""
+    """Base URL of THIS Titan's own api process for in-process PreHook calls (CGN grounding / social-action).
+    Defaults match config.toml [api] (127.0.0.1:7777).
+    """
     try:
         _api = get_params("api") or {}
         host = _api.get("host") or "127.0.0.1"
@@ -132,22 +98,15 @@ def _local_api_base() -> str:
 
 
 def _enrichment_cache_enabled() -> bool:
-    """INV-OPT-4 kill-switch for the P1 PreHook enrichment cache (`enrich:*`
-    keys). Default ON (Maker flag rule); `chat.enrichment_cache_enabled=false`
-    forces a fresh read every turn (the pre-P1 behavior) without a restart."""
+    """kill-switch for the P1 PreHook enrichment cache (`enrich:*` keys). Default ON (Maker flag rule);
+    `chat.enrichment_cache_enabled=false` forces a fresh read every turn (the pre-P1 behavior) without a restart.
+    """
     try:
         return bool((get_params("chat") or {}).get("enrichment_cache_enabled", True))
     except Exception:  # noqa: BLE001
         return True
 
 
-# ── Titan-owned recent-conversation store (RFP_agno_memory_bypass §1b, D-SPEC-159) ──
-# Replaces agno's `add_history_to_context` (the dominant retainer of the ~30MB/turn
-# leak — Stage-0 verified). We own the format → future control + lets us eventually
-# drop agno's db entirely. BOUNDED + leak-free: last N (user,assistant) TEXT pairs
-# per session (never the V5-enriched context — that's what made agno's copies huge),
-# LRU-capped sessions. In-memory (recent context is ephemeral; Titan's semantic
-# recall/`query_user_memories` persists across restarts — durability is a follow-on).
 from collections import OrderedDict as _OrderedDict_rt, deque as _deque_rt
 _RECENT_TURNS_MAX = 5          # ≈ the old num_history_runs
 _RECENT_TURNS_SESSIONS = 256   # LRU cap on tracked sessions (bounds total footprint)
@@ -220,10 +179,6 @@ def _get_output_coloring():
     return _output_coloring
 
 
-# ── Bridge B: Memory Recall Perturbation ────────────────────────────
-# When recalled memories have felt_state_snapshots (from Bridge A dream
-# injection), their neurochemical signature creates a micro-perturbation.
-# Titan literally re-feels past experiences on recall.
 
 _RECALL_MAX_PER_MOD = 0.02
 _RECALL_MAX_TOTAL = 0.05
@@ -236,14 +191,7 @@ _RECALL_MOD_SCALE = {
 
 
 def _can_afford_research(plugin) -> bool:
-    """EEL Pillar 0 §7.0b.2 part 4 — the metabolic research gate.
-
-    Reuses the EXISTING per-tier `research` feature (core/metabolism.py
-    TIER_FEATURES: True for THRIVING/HEALTHY/CONSERVING, False for
-    SURVIVAL/EMERGENCY/HIBERNATION), read via the metabolism SHM reader
-    (`MetabolismShmReader.can_use_feature`, sub-ms, no bus/RPC — G18-safe).
-    Fails OPEN (research allowed) when metabolism is unwired/cold so a read
-    hiccup never makes Titan refuse to look something up."""
+    """EEL Pillar 0 part 4 — the metabolic research gate."""
     metab = getattr(plugin, "metabolism", None)
     if metab is None:
         return True
@@ -260,22 +208,7 @@ def _can_afford_research(plugin) -> bool:
 
 
 def _synthesis_decision_authority_enabled(plugin) -> bool:
-    """P2 (RFP_synthesis_decision_authority) — the D4 transient feature flag.
-
-    When ON, the grounded router routes on the EngineRecall top cosine (RELEVANCE
-    over the spine, INV-SDA-2) with gibberish-calibrated self-floors; when OFF,
-    the legacy VCB/memory-composite recall + static floors (byte-identical to P1).
-    Config: `[synthesis.decision_authority] enabled`.
-
-    DEFAULT NOW TRUE (2026-06-14): D4 prescribed default-on after one clean T3
-    soak; T3 + T2 have run p2=true cleanly for days. The legacy (p2-off) path
-    feeds an UNBOUNDED mempool `effective_weight` into the `recall_top_cosine`
-    feature (documented [0,1]) → it clips to 1.0 → the OML policy reads "knows
-    everything" → collapses to `direct` (this is exactly what stranded T1-mainnet
-    when its config.toml silently lacked the section). p2 is the proven-correct
-    path; make it the default everywhere so config drift can't re-strand a box.
-    An explicit `enabled = false` still honors the legacy path; a config-read
-    failure conservatively falls back to legacy."""
+    """P2 — the transient feature flag."""
     try:
         cfg = (getattr(plugin, "_full_config", {}) or {}).get("synthesis", {}) or {}
         return bool((cfg.get("decision_authority", {}) or {}).get("enabled", True))
@@ -284,11 +217,10 @@ def _synthesis_decision_authority_enabled(plugin) -> bool:
 
 
 def _self_learning_enabled(plugin) -> bool:
-    """RFP_synthesis_self_learning_meta_reasoning v1.1 — the LEARNED outer-decision
-    flag. ON → the `OuterMetaPolicy` (trained from oracle outcomes, read from SHM)
-    picks the action, overriding the static `grounded_route` (EXPLOIT only on a live
-    turn — INV-OML-9). OFF (default) → grounded_route stands, byte-identical. Config:
-    `[synthesis.self_learning] enabled`."""
+    """v1.1 — the LEARNED outer-decision flag. ON → the `OuterMetaPolicy` (trained from oracle outcomes, read from
+    SHM) picks the action, overriding the static `grounded_route` (EXPLOIT only on a live turn). OFF (default) →
+    grounded_route stands, byte-identical. Config: `[synthesis.self_learning] enabled`.
+    """
     try:
         cfg = (getattr(plugin, "_full_config", {}) or {}).get("synthesis", {}) or {}
         return bool((cfg.get("self_learning", {}) or {}).get("enabled", False))
@@ -297,30 +229,7 @@ def _self_learning_enabled(plugin) -> bool:
 
 
 def extract_response_text(run_output) -> str:
-    """The model's reply text — never an object repr.
-
-    🚨 This replaces a catch-all `response_text = str(run_output)` that caused 16% of T1's chat
-    replies to be blocked, and the diagnosis took a quarantined draft to reach.
-
-    The chain: the tier resolved to `gpt-oss:20b`, a REASONING model; it spent its token budget on
-    `reasoning_content` (truncated mid-sentence) leaving `content=''`; the guard
-    `if hasattr(run_output, 'content') and run_output.content:` went FALSY on the empty string; and
-    the else branch stringified the whole agno object — **including
-    `messages=[Message(role='system', content='You are Titan, a sovereign AI entity ...')]`**.
-
-    The OVG then scanned Titan's own constitution and correctly reported
-    `injection:prompt_leakage` plus `directive:2`/`directive:5` (the directives text describes
-    prohibited content, so it trips those patterns by construction). The model had leaked nothing;
-    the wrong object was handed to the gate.
-
-    That text reached the user-facing reply path, the TimeChain payload, and the vocabulary
-    ingester — which is how `<|im_start|>user` and `glow.<|im_end|>` became dictionary entries.
-
-    **An empty reply is honest; an object repr is a disclosure.** So there is no catch-all: the
-    value is the content, else the reasoning text, else empty. A `str(obj)` fallback can only ever
-    produce a repr, and it is exactly the sort of defensive line that turns a missing value into a
-    prompt leak while looking harmless.
-    """
+    """The model's reply text — never an object repr."""
     if run_output is None:
         return ""
     if isinstance(run_output, str):
@@ -336,34 +245,16 @@ def extract_response_text(run_output) -> str:
         if text.strip():
             return text
 
-    # 🚨 `reasoning_content` is deliberately NOT used. Serving it was my first attempt, and
-    # production showed it for what it is: the user received "We need to respond in 1-2 short
-    # sentences (~40 words). Current tone: Curious (New User) ... No halluc" — chain-of-thought, cut
-    # off mid-word. The same principle that rejects the object repr applies: an empty reply is
-    # honest, a disclosure is not, and internal deliberation is a disclosure.
-    #
-    # It is also structurally better to return nothing: an empty string lets the caller SEE that the
-    # generation failed, where reasoning text is indistinguishable from a genuine short reply.
     return ""
 
 
 def _oml_decide_debug_capture(policy, vec, action, prompt_text, cm_score, cm_action):
-    """§24.12 LIVE-OVERRIDE-GAP diagnostic — capture the LIVE 30-D OuterFeatures
-    vector + the per-action `policy.forward(vec)` scores on a real user turn, so
-    it can be diffed against the SYNTHETIC SHM probe
-    (`scripts/titan-docs/oml_recall_probe.py`, which hardcodes
-    composite/skill/engram=0 + has_code=False). The feature whose LIVE value
-    differs from the probe AND flips the argmax is the override cause (§5.B:
-    "the policy is only as good as the live feature vector — INSTRUMENT FIRST").
-
-    Gated by a FILE flag so capture can be armed/disarmed on a LIVE box with NO
-    restart: `touch <flag>` to arm, `rm` to disarm. Both the flag and the capture
-    live in the PERSISTENT in-repo `<TITAN_DATA_DIR>/logs/` (default `data/logs/`,
-    alongside `sage_research.log`) — NOT `/tmp` (which is wiped on reboot + prone
-    to cross-owner permission surprises). Override paths via the two env vars.
-    Read-only telemetry, fully wrapped — must NEVER break a chat turn (INV-OML-7).
-    A single `os.path.exists` stat per user turn when disarmed (turns are
-    user-paced, not a hot loop) → negligible."""
+    """LIVE-OVERRIDE-GAP diagnostic — capture the LIVE 30-D OuterFeatures vector + the per-action
+    `policy.forward(vec)` scores on a real user turn, so it can be diffed against the SYNTHETIC SHM probe
+    (`scripts/`, which hardcodes composite/skill/engram=0 + has_code=False). The feature whose LIVE value differs
+    from the probe AND flips the argmax is the override cause ("the policy is only as good as the live feature
+    vector — INSTRUMENT FIRST").
+    """
     try:
         import os as _os
         _logdir = _os.path.join(_os.environ.get("TITAN_DATA_DIR", "data"), "logs")
@@ -401,27 +292,13 @@ def _oml_decide_debug_capture(policy, vec, action, prompt_text, cm_score, cm_act
         pass
 
 
-# Break A (RFP_synthesis_reuse_and_routing_revival) — the delegate-gate relevance
-# floor for lighting the OML skill features in the PreHook (titan_params.toml
-# [synthesis.skill] match_floor; INV-Syn-20). A procedural match below this is not
-# delegatable, so neither skill_utility nor skill_matched is set (skill lane stays
-# dormant for that turn) — keeping grounded_route + the OML ladder consistent.
 _SKILL_DELEGATE_MATCH_FLOOR: float = 0.65
 
 
 def _outer_policy_decide(plugin, readout, requires_tool, prompt_text, prompt_vec=None):
-    """Read the SHM-published `OuterMetaPolicy`, build the feature vector from
-    locally-available signals, and EXPLOIT (argmax) → `(MODE, features_list,
-    action_idx)`. Returns None on any miss → caller keeps `grounded_route`.
-
-    No sync RPC (INV-OML-7). Phase-C piece 7a (Q4): the full 20-D MSL
-    `distilled_context` is read O(1) from its dedicated SHM slot
-    (`read_msl_context()`, cognitive_worker — piece 2) AT decision time, closing the
-    "`_v5`-after-the-decision" gap. Piece 7b (D4): the 2 retrieval-prior dims =
-    `OuterCompositeReader.prior(prompt_vec)` — a lock-free SC-search of the prompt
-    against macro composites (faiss FILE + the `reasoning_snapshot.json` macro map;
-    the SPEC-canonical cross-process pattern). `skill_utility`/`engram_ground` ride
-    the GroundedReadout (live or reserved per the §1.2 D5 note)."""
+    """Read the SHM-published `OuterMetaPolicy`, build the feature vector from locally-available signals, and EXPLOIT
+    (argmax) → `(MODE, features_list, action_idx)`. Returns None on any miss → caller keeps `grounded_route`.
+    """
     try:
         from titan_hcl.synthesis.outer_meta_policy import (
             OUTER_META_POLICY_STATE_SPEC, OuterCompositeReader, OuterFeatures,
@@ -455,7 +332,7 @@ def _outer_policy_decide(plugin, readout, requires_tool, prompt_text, prompt_vec
         _msl_ctx = tuple(float(x) for x in _msl) if _msl is not None else ()
     except Exception:
         _msl_ctx = ()
-    # Piece 7b (D4) — parametric retrieval prior: lock-free SC-search of the prompt
+    # Piece 7b — parametric retrieval prior: lock-free SC-search of the prompt
     # against macro composites. Reuses the PreHook's already-computed normalized
     # `_prompt_vec` (no extra embed). Cached reader on the plugin; miss → (0.0, 0.0).
     _cm_score, _cm_action = 0.0, 0.0
@@ -470,7 +347,7 @@ def _outer_policy_decide(plugin, readout, requires_tool, prompt_text, prompt_vec
                     _os.path.join(_ddir, "reasoning_snapshot.json"))
                 plugin._outer_composite_reader = creader
             _cm_score, _cm_action = creader.prior(prompt_vec)
-            # §7.E (E1/E3) — stash the matched composite (with its replay recipe /
+            # (E1/E3) — stash the matched composite (with its replay recipe
             # research source) so the tool-backstop fast path can EXECUTE it. Additive;
             # the policy features above (prior) are unchanged.
             try:
@@ -482,10 +359,6 @@ def _outer_policy_decide(plugin, readout, requires_tool, prompt_text, prompt_vec
     feats = OuterFeatures(
         recall_top_cosine=float(getattr(readout, "recall_score", 0.0) or 0.0),
         skill_utility=float(getattr(readout, "skill_utility", 0.0) or 0.0),
-        # Break A — was never wired (default False) so feature idx 4 read 0 on
-        # 344/344 live decides → the structural ladder's skill_delegate trigger
-        # (skill_matched ∧ skill_util≥floor) never fired. Now lit by the PreHook
-        # procedural match.
         skill_matched=bool(getattr(readout, "skill_matched", False)),
         engram_ground=float(getattr(readout, "engram_ground", 0.0) or 0.0),
         requires_tool=bool(requires_tool),
@@ -500,11 +373,6 @@ def _outer_policy_decide(plugin, readout, requires_tool, prompt_text, prompt_vec
     return (action_index_to_mode(action), vec.tolist(), action)
 
 
-# RFP §7.B (B.1) — the non-verifiable lane. A `direct`/`research`/`IDK` turn has NO
-# synchronous oracle, so its `(features, action)` is stashed (keyed by a fresh
-# reasoning_id) for an ASYNC reward — the turn-judge (B.2) or the user/Maker rating
-# (B.3) — to join + train later. The verifiable lane (`tool`/`skill_delegate`) is
-# unchanged (Phase 1 trains it directly at the oracle verdict).
 _NONVERIFIABLE_ACTIONS = frozenset({"direct", "research", "IDK"})
 
 #: Set once when `_emit_nonverifiable_decision` finds `plugin.bus is None`. A module-level
@@ -512,10 +380,6 @@ _NONVERIFIABLE_ACTIONS = frozenset({"direct", "research", "IDK"})
 #: process, and repeating it would only add noise to the log it needs to stand out in.
 _B1_BUS_NONE_WARNED = False
 
-# RFP §7.B (B.4) — OUR-logic progress phases (safe string metadata; NOT OVG- or
-# PreHook-gated — they are our own codebase strings). Agno streams them live as the
-# turn progresses; the source/timing is OURS (the decided action), not agno's
-# native run-events. mode (a MODE_* string) → the phase the user sees.
 _MODE_TO_PHASE = {
     "MODE_RESEARCH": "researching",
     "MODE_TOOL_ORACLE": "running-tool",
@@ -530,11 +394,10 @@ def _phase_for_mode(mode) -> str:
 
 
 def _emit_stream_progress(plugin, phase: str, detail: str = "") -> None:
-    """§7.B (B.4) — stream ONE our-logic progress phase live over the chat stream,
-    IF this is a streaming turn (the agno worker set `_stream_progress_ctx` with the
-    send_queue + request_id). Safe metadata (no chunk, done=False); the SSE relay
-    forwards it as `event: progress`. No-op on a non-streaming turn / any error —
-    must never break chat (INV-OML-7)."""
+    """stream ONE our-logic progress phase live over the chat stream, IF this is a streaming turn (the agno worker
+    set `_stream_progress_ctx` with the send_queue + request_id). Safe metadata (no chunk, done=False); the SSE
+    relay forwards it as `event: progress`. No-op on a non-streaming turn / any error — must never break chat.
+    """
     ctx = getattr(plugin, "_stream_progress_ctx", None)
     if not ctx:
         return
@@ -555,34 +418,20 @@ def _emit_stream_progress(plugin, phase: str, detail: str = "") -> None:
 
 
 def _emit_nonverifiable_decision(plugin, features, action, prompt_text, user_id):
-    """Stash a non-verifiable decision for async reward. Returns the reasoning_id
-    (the caller hands it to the client so a rating can attach) or None. Never raises
-    — must not break chat (hot path; INV-OML-7)."""
+    """Stash a non-verifiable decision for async reward. Returns the reasoning_id (the caller hands it to the client
+    so a rating can attach) or None. Never raises — must not break chat (hot path).
+    """
     try:
         import uuid
         from titan_hcl import bus as _bus_mod
         from titan_hcl.bus import make_msg as _mk
         from titan_hcl.synthesis.outer_meta_policy import OUTER_ACTIONS
         if OUTER_ACTIONS[int(action)] not in _NONVERIFIABLE_ACTIONS:
-            # EXPECTED and frequent — the verifiable lane (`tool`/`skill_delegate`) trains
-            # directly at the oracle verdict (Phase 1). Deliberately NOT a warning: it would
-            # fire on a large share of turns, become noise, get muted, and take the
-            # bus-is-None line below down with it. Quiet, but no longer unattributable.
             logger.debug("[PreHook][B.1] verifiable lane (%s) — Phase 1 owns this reward",
                          OUTER_ACTIONS[int(action)])
             return None
         _bus = getattr(plugin, "bus", None)
         if _bus is None:
-            # 🚨 This return logged NOTHING AT ALL, and it is the one that matters. In the
-            # agno subprocess `plugin.bus` can legitimately be absent, and when it is, this
-            # function silently produces no reasoning_id — so TURN_REASONING_RECORD never
-            # rides, and the Maker-fact gate stays dead — while every upstream check still
-            # logs success. BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD was undiagnosable for two
-            # months partly because of this: "no B.1 FAILED was logged" was read as evidence
-            # the path was healthy, when the silent return is equally consistent with it.
-            # Logged ONCE per process on purpose — `bus is None` is a property of how this
-            # process was constructed, not a per-turn event, so a throttle would only delay
-            # the same single fact.
             global _B1_BUS_NONE_WARNED
             if not _B1_BUS_NONE_WARNED:
                 _B1_BUS_NONE_WARNED = True
@@ -607,13 +456,6 @@ def _emit_nonverifiable_decision(plugin, features, action, prompt_text, user_id)
             }))
         return reasoning_id
     except Exception as e:  # noqa: BLE001 — never break chat
-        # Was `logger.debug`, i.e. INVISIBLE at production log level. That is
-        # exactly why BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD went unexplained for two
-        # months: this function is the sole producer of the reasoning_id that
-        # carries TURN_REASONING_RECORD, and TURN_REASONING_RECORD is what the
-        # Maker-fact gate rides on. A failure here silently disables that whole
-        # chain while every upstream check still logs success. Throttled so a
-        # persistent fault cannot flood the chat path.
         swallow_warn("[PreHook] B.1 non-verifiable decision emit FAILED — no "
                      "reasoning_id, so TURN_REASONING_RECORD and the Maker-fact "
                      "gate stay dead for this turn", e,
@@ -622,9 +464,10 @@ def _emit_nonverifiable_decision(plugin, features, action, prompt_text, user_id)
 
 
 def _idk_oracle_cfg(plugin):
-    """P6 — the IDK-oracle config (mirrors `_self_learning_enabled`'s read; defaults
-    match `self_learning_worker._DEFAULTS`). Returns a dict when enabled, else None
-    (→ caller keeps IDK on the legacy quality-judge stash, byte-identical INV-MC-7)."""
+    """P6 — the IDK-oracle config (mirrors `_self_learning_enabled`'s read; defaults match
+    `self_learning_worker._DEFAULTS`). Returns a dict when enabled, else None (→ caller keeps IDK on the legacy
+    quality-judge stash, byte-identical).
+    """
     try:
         cfg = (getattr(plugin, "_full_config", {}) or {}).get("synthesis", {}) or {}
         sl = cfg.get("self_learning", {}) or {}
@@ -640,12 +483,11 @@ def _idk_oracle_cfg(plugin):
 
 
 def _fire_idk_gap_fill(plugin, topic: str) -> None:
-    """P6 — a verified-empty IDK fires a DEFERRED gap-fill: research the topic in the
-    background via the canonical knowledge pipeline (`CGN_KNOWLEDGE_REQ` →
-    knowledge_worker → knowledge_dispatcher → wiki/engram seed → recallable). That
-    pipeline is already rate-gated + queue-bounded (Q3 — no new gate). The honest
-    'I don't know' is STILL returned this turn; the gap fills for NEXT time. Never
-    raises (hot path; INV-OML-7)."""
+    """P6 — a verified-empty IDK fires a DEFERRED gap-fill: research the topic in the background via the canonical
+    knowledge pipeline (`CGN_KNOWLEDGE_REQ` → knowledge_worker → knowledge_dispatcher → wiki/engram seed →
+    recallable). That pipeline is already rate-gated + queue-bounded (Q3 — no new gate). The honest 'I don't know'
+    is STILL returned this turn; the gap fills for NEXT time. Never raises (hot path).
+    """
     try:
         import uuid
         from titan_hcl import bus as _bus_mod
@@ -665,13 +507,12 @@ def _fire_idk_gap_fill(plugin, topic: str) -> None:
 
 
 def _emit_idk_oracle_reward(plugin, features, action, prompt_text, user_id, oc) -> None:
-    """P6 — score an IDK turn on the recall ORACLE (NOT the quality turn-judge):
-    verified-empty recall ⇒ honest IDK rewarded slightly > a damped `direct`; recall
-    strong ⇒ he KNEW and bailed ⇒ penalized (INV-MC-5/INV-MC-8). The verdict is
-    SYNCHRONOUS (`recall_top = φ[1]`), so the reward travels the v1.1 'decision+outcome
-    together' DIRECT path (features+action+reward present → `_handle_reward` trains it,
-    no async join, no quality-judge). A verified-empty IDK also fires a deferred
-    gap-fill. Never raises (hot path; INV-OML-7)."""
+    """P6 — score an IDK turn on the recall ORACLE (NOT the quality turn-judge): verified-empty recall ⇒ honest IDK
+    rewarded slightly > a damped `direct`; recall strong ⇒ he KNEW and bailed ⇒ penalized. The verdict is
+    SYNCHRONOUS (`recall_top = φ[1]`), so the reward travels the v1.1 'decision+outcome together' DIRECT path
+    (features+action+reward present → `_handle_reward` trains it, no async join, no quality-judge). A verified-
+    empty IDK also fires a deferred gap-fill. Never raises (hot path).
+    """
     try:
         from titan_hcl import bus as _bus_mod
         from titan_hcl.bus import make_msg as _mk
@@ -704,10 +545,10 @@ def _emit_idk_oracle_reward(plugin, features, action, prompt_text, user_id, oc) 
 
 
 def _skill_reuse_cfg(plugin):
-    """P8.3 — the skill-reuse-reward config (mirrors `_idk_oracle_cfg`'s read; defaults
-    match `self_learning_worker._DEFAULTS`). Returns a dict when enabled, else None
-    (→ caller emits nothing; a skill_delegate turn stays unrewarded, byte-identical to
-    the pre-P8.3 dead loop)."""
+    """the skill-reuse-reward config (mirrors `_idk_oracle_cfg`'s read; defaults match
+    `self_learning_worker._DEFAULTS`). Returns a dict when enabled, else None (→ caller emits nothing; a
+    skill_delegate turn stays unrewarded, byte-identical to the pre- dead loop).
+    """
     try:
         cfg = (getattr(plugin, "_full_config", {}) or {}).get("synthesis", {}) or {}
         sl = cfg.get("self_learning", {}) or {}
@@ -720,18 +561,7 @@ def _skill_reuse_cfg(plugin):
 
 def _emit_skill_reuse_reward(plugin, features, action, prompt_text, match_score,
                              utility, cfg) -> None:
-    """P8.3 (RFP_titan_research_agent §7.P8.3) — close the dead `skill_delegate` loop.
-
-    A KNOWLEDGE / ground-concept skill match on a `skill_delegate` turn is an
-    oracle-VERIFIED reuse — the delegate-gate itself is the oracle (match ≥ floor AND
-    `verified_at IS NOT NULL` AND utility ≥ 0; INV-Syn-20 / INV-EEL-2), NOT an LLM/quality
-    self-claim. There is no sandbox verdict (knowledge skills have no executable_spec),
-    so the reward is SYNCHRONOUS: features+action+reward present → the reward travels the
-    v1.1 'decision+outcome together' DIRECT path (`_handle_reward` trains it, no async
-    join, no quality-judge) — mirroring `_emit_idk_oracle_reward`. The reward is INTRINSIC
-    to the verified match quality (weight·match·util), so the policy learns
-    verified-knowledge-reuse as its OWN route (`skill_delegate` was 0 reward-tuples
-    all-time). Never raises (hot path; INV-OML-7)."""
+    """close the dead `skill_delegate` loop."""
     try:
         from titan_hcl import bus as _bus_mod
         from titan_hcl.bus import make_msg as _mk
@@ -763,12 +593,11 @@ def _emit_skill_reuse_reward(plugin, features, action, prompt_text, match_score,
 
 
 def _emit_research_confirmed(plugin, node) -> None:
-    """DK.1 (§7.D-knowledge) — a researched finding the user just CONFIRMED → tell
-    memory_worker to promote+anchor it NOW + seed the declarative concept
-    (continuous, not the 6h epoch; INV-OML-12). Fire-and-forget, OFF the hot path;
-    never raises (must not break chat — INV-OML-7). The fact is already verified by
-    the EEL-A confirm — memory_worker anchors it, synthesis (sole spine writer)
-    seeds the concept with the LLM as librarian-never-author (GD10)."""
+    """DK.1 — a researched finding the user just CONFIRMED → tell memory_worker to promote+anchor it NOW + seed the
+    declarative concept (continuous, not the 6h epoch). Fire-and-forget, OFF the hot path; never raises (must not
+    break chat). The fact is already verified by the EEL-A confirm — memory_worker anchors it, synthesis (sole
+    spine writer) seeds the concept with the LLM as librarian-never-author.
+    """
     try:
         import time as _t
         from titan_hcl import bus as _bus_mod
@@ -777,19 +606,6 @@ def _emit_research_confirmed(plugin, node) -> None:
         if _bus is None:
             return
         _felt = node.get("neuromod_context")
-        # RESEARCH_CONFIRMED has TWO consumers with DIFFERENT subscriber intents, so
-        # emit TWO TARGETED messages — NOT one dst="all" broadcast (the bus is
-        # dst-routed, so a single targeted dst reaches only one of them):
-        #   • memory_worker — fact promotion + the durable anchor (→ tx_hash →
-        #     RESEARCH_CONCEPT_SEED → declarative-Engram concept seed). memory is
-        #     reply_only=True (module_catalog.py) → it receives ONLY targeted
-        #     dst="memory" and is SILENTLY SKIPPED from every dst="all" broadcast
-        #     fan-out (D-SPEC-42; bus.py publish() reply_only skip).
-        #   • synthesis_worker — P3 research query-shape → ProceduralSkill cell.
-        # ⚠ BUG-RESEARCH-CONFIRMED-DST-ALL (regression 942e2652e, 2026-06-21): the
-        # emit was flipped dst="memory"→"all" to reach synthesis, which silently
-        # broke memory reception (reply_only) → chat-path concept-seeding dead.
-        # Two targeted emits restore BOTH and avoid the broadcast flood.
         _payload = {
             "node_id": node.get("id"),
             "user_prompt": str(node.get("user_prompt", "") or ""),
@@ -806,17 +622,12 @@ def _emit_research_confirmed(plugin, node) -> None:
 
 
 async def _e3_research_tool_fetch(plugin, prompt_text):
-    """§7.E (E.3) — research→tool crystallization. When the matched composite is a
-    crystallized `research::{gc}` recipe (DK.5) carrying a winning `source` (URL),
-    DIRECTLY fetch that one source — bypassing the full multi-URL research lane —
-    and return the finding text, or None (→ the full research path). The data is
-    re-fetched FRESH every time (a volatile value decays; the recipe/know-how is
-    forever — DK.5); reinforcement rides the existing DK.5 confirm flow.
-
-    🔒 Source-allowlist guard (Maker 2026-06-13): config-switchable, DEFAULT OFF (so
-    the clean hot-path direct-call latency is measured first). When ON, a source whose
-    host is not allowlisted ⇒ None ⇒ fall through to the full research lane. Never
-    raises (hot path; INV-OML-7)."""
+    """research→tool crystallization. When the matched composite is a crystallized `research::{gc}` recipe (DK.5)
+    carrying a winning `source` (URL), DIRECTLY fetch that one source — bypassing the full multi-URL research lane
+    — and return the finding text, or None (→ the full research path). The data is re-fetched FRESH every time (a
+    volatile value decays; the recipe/know-how is forever — DK.5); reinforcement rides the existing DK.5 confirm
+    flow.
+    """
     try:
         cfg = (((getattr(plugin, "_full_config", {}) or {}).get("synthesis", {}) or {})
                .get("tool_backstop", {}) or {}).get("e_research_tool", {}) or {}
@@ -851,16 +662,12 @@ async def _e3_research_tool_fetch(plugin, prompt_text):
 
 
 def _mark_acquired_research(plugin, source: str) -> None:
-    """EEL-A1 (INV-EEL-6): stamp this turn's research provenance so the PostHook
-    persists the node tagged `acquired:research` → it becomes a pending-confirmation
-    node the EEL-A2 gate can confirm (→ DK.1/DK.5 self-learning). Set HERE (inside
-    the shared dispatch helper) so EVERY research path stamps it — not only the
-    PreHook STATE_NEED_RESEARCH branch. Before this, when the PreHook research came
-    back empty and the agno TOOL/reflex did the real research (which DON'T set the
-    flag), the node was persisted untagged → find_pending excluded it → the
-    self-learning loop never fired (verified live T3 2026-06-15, tags=None).
-    Set-if-unset so the PreHook's more-specific extracted-source assignment still
-    wins; cleared per-turn by the PostHook. RFP_research_resilience §7.D Bug 1."""
+    """EEL-A1: stamp this turn's research provenance so the PostHook persists the node tagged `acquired:research` →
+    it becomes a pending-confirmation node the EEL-A2 gate can confirm (→ DK.1/DK.5 self-learning). Set HERE
+    (inside the shared dispatch helper) so EVERY research path stamps it — not only the PreHook
+    STATE_NEED_RESEARCH branch. Set-if-unset so the PreHook's more-specific extracted-source assignment still
+    wins; cleared per-turn by the PostHook. Bug 1.
+    """
     try:
         if not getattr(plugin, "_acquired_research_source", None):
             plugin._acquired_research_source = source or "research"
@@ -869,26 +676,11 @@ def _mark_acquired_research(plugin, source: str) -> None:
 
 
 def _get_shared_cache_learner(plugin):
-    """Phase E (RFP §7.E) — the SHARED knowledge cache + routing learner agno
-    co-mines with knowledge_worker. Returns (cache, learner) when enabled, else
-    (None, None). Lazy-built once on the plugin (re-uses the same WAL SQLite
-    files knowledge_worker opens — `[knowledge] search_cache_path` etc., resolved
-    identically since both workers share cwd + config).
-
-    🔓 SANCTIONED INV-RR-1 EXCEPTION (Maker-ratified 2026-06-15): agno writes the
-    cache/learner DIRECTLY (not via the bus / a new writer-service). Both workers
-    produce the SAME data class (research findings → cache; routing outcomes →
-    learner), so ONE shared store both can mine is the right model. SQLite WAL
-    safely serializes the two LOW-volume writers (research is sparse: autonomous
-    knowledge_worker + chat research capped at 2/turn by Phase F; short-lived
-    conns + timeout=5.0). The bus alternative would put research-finding DATA on
-    the event bus — an anti-pattern (bus = events, not bulk data) — and a
-    dedicated writer-service would ALSO move the data over the bus + add a whole
-    L3 module, disproportionate to a 2-writer cache. Scope of the exception:
-    ONLY this cache + learner, ONLY agno+knowledge_worker, WAL required. Flag
-    `[knowledge] agno_shared_cache_enabled` **default ON** (ships enabled — Maker rule; `=false` = kill-switch).
-    See SPEC ARCHITECTURE_storage_topology.md "Knowledge cache — 2-writer
-    exception"."""
+    """the SHARED knowledge cache + routing learner agno co-mines with knowledge_worker. Returns (cache, learner)
+    when enabled, else (None, None). Lazy-built once on the plugin (re-uses the same WAL SQLite files
+    knowledge_worker opens — `[knowledge] search_cache_path` etc., resolved identically since both workers share
+    cwd + config).
+    """
     cfg = getattr(plugin, "_full_config", {}) or {}
     kcfg = cfg.get("knowledge", {}) or {}
     if not kcfg.get("agno_shared_cache_enabled", True):
@@ -906,24 +698,21 @@ def _get_shared_cache_learner(plugin):
                 size_cap=int(kcfg.get("search_cache_size_cap", 10_000)))
             plugin._shared_knowledge_cache = cache
             plugin._shared_routing_learner = RoutingLearner(db_path=lpath)
-            logger.info("[PreHook] Phase E shared cache+learner ON "
-                        "(cache=%s, learner=%s)", cpath, lpath)
+            logger.info("[PreHook] shared cache+learner ON (cache=%s, learner=%s)", cpath, lpath)
         except Exception:
-            logger.warning("[PreHook] Phase E shared cache init failed → "
-                           "stateless", exc_info=True)
+            logger.warning("[PreHook] shared cache init failed → stateless", exc_info=True)
             return None, None
     return (getattr(plugin, "_shared_knowledge_cache", None),
             getattr(plugin, "_shared_routing_learner", None))
 
 
 def _cache_phase2_research(cache, learner, gap, dr, raw_text) -> None:
-    """Phase E: cache agno's Phase-2 sage findings (the conceptual research the
-    dispatch never cached — the sage run is OUTSIDE dispatch). Keyed under the
-    chain's FIRST backend (`route(gap, qt)[0]`) so the next Phase-1 dispatch's
-    per-backend `cache.get` hits it (cross-call + cross-worker). DIRECT WAL write
-    — the sanctioned INV-RR-1 exception (see _get_shared_cache_learner). Payload
-    mirrors the dispatcher's own (`raw_text/structured/status_code`). No-op when
-    caching is OFF; never raises (hot path)."""
+    """cache agno's Phase-2 sage findings (the conceptual research the dispatch never cached — the sage run is
+    OUTSIDE dispatch). Keyed under the chain's FIRST backend (`route(gap, qt)[0]`) so the next Phase-1 dispatch's
+    per-backend `cache.get` hits it (cross-call + cross-worker). DIRECT WAL write — the sanctioned exception (see
+    _get_shared_cache_learner). Payload mirrors the dispatcher's own (`raw_text/structured/status_code`). No-op
+    when caching is OFF; never raises (hot path).
+    """
     if cache is None or not raw_text:
         return
     try:
@@ -940,18 +729,17 @@ def _cache_phase2_research(cache, learner, gap, dr, raw_text) -> None:
             success=True)
         if learner is not None:
             learner.record_outcome(query_type=qt, backend=backend, success=True)
-        logger.info("[PreHook] Phase E cached agno sage research "
-                    "(backend=%s, qt=%s, %d chars)", backend, qt.value,
+        logger.info("[PreHook] cached agno sage research (backend=%s, qt=%s, %d chars)", backend, qt.value,
                     len(raw_text))
     except Exception:
-        logger.warning("[PreHook] Phase E phase-2 cache.put failed", exc_info=True)
+        logger.warning("[PreHook] phase-2 cache.put failed", exc_info=True)
 
 
 async def _dispatch_knowledge_research(plugin, gap: str) -> str:
-    """RFP_worker_telemetry §7.B — time the WHOLE research operation under
-    feature='research' (the canonical entry for all 3 research paths: PreHook,
-    agno tool, reflex) so the load-test analysis can attribute synthesis/agno
-    strain to research vs other features. Null-safe; never breaks the chat."""
+    """time the WHOLE research operation under feature='research' (the canonical entry for all 3 research paths:
+    PreHook, agno tool, reflex) so the load-test analysis can attribute synthesis/agno strain to research vs other
+    features. Null-safe; never breaks the chat.
+    """
     _tel = _agno_tel()
     if _tel is None:
         return await _dispatch_knowledge_research_impl(plugin, gap)
@@ -961,52 +749,17 @@ async def _dispatch_knowledge_research(plugin, gap: str) -> str:
 
 
 async def _dispatch_knowledge_research_impl(plugin, gap: str) -> str:
-    """Route a chat research gap through the unified knowledge_dispatcher
-    IN-PROCESS, with the agno worker's in-process StealthSage as the web-research
-    fallback backend.
-
-    WHY the dispatcher instead of bare sage.research(): classify_query + the
-    _BACKEND_CHAINS try the DIRECT REST backends first — wikipedia_direct /
-    wiktionary / free_dictionary (official open APIs: no SearXNG, no proxy, no
-    CAPTCHA, sub-second) — for dictionary/encyclopedic gaps, and only fall through
-    to the full SearXNG+scrape Sage pipeline (the `searxng_*` chain entries, which
-    `_run_chain` routes to `_invoke_sage_backend` when a sage is supplied) for
-    conceptual/web gaps. This makes chat research (a) faster for factual/
-    definitional questions and (b) resilient when SearXNG / the residential proxy
-    degrades — on 2026-06-15 every web engine was CAPTCHA/rate-blocked so bare-sage
-    research returned EMPTY, while the direct routes would still have answered.
-
-    Phase E (RFP §7.E, flag `[knowledge] agno_shared_cache_enabled`): when ON,
-    agno co-mines the SAME WAL cache+learner as knowledge_worker (direct WAL
-    writes — the sanctioned INV-RR-1 exception, see _get_shared_cache_learner) →
-    cross-worker cache HITS + agno research cached. When OFF: cache=None,
-    learner=None — stateless (the original cut). We TRUST the dispatcher's own
-    routing chains (a dictionary-classified gap that misses all dictionary
-    backends is intentionally NOT web-searched) — no ad-hoc override.
-    On a clean no-result we return "" (the chat proceeds without findings); only on
-    a dispatch EXCEPTION do we fall back to bare sage.research so an integration
-    fault can never regress the known-good path. Never raises (hot path)."""
+    """Route a chat research gap through the unified knowledge_dispatcher IN-PROCESS, with the agno worker's in-
+    process StealthSage as the web-research fallback backend.
+    """
     sage = getattr(plugin, "sage_researcher", None)
     if sage is None:
         return ""
-    # Phase E (RFP §7.E) — the SHARED cache+learner agno co-mines with
+    # the SHARED cache+learner agno co-mines with
     # knowledge_worker (None,None when the flag is OFF → stateless, as before).
     cache, learner = _get_shared_cache_learner(plugin)
     try:
         from titan_hcl.logic.knowledge_dispatcher import dispatch
-        # ── Phase 1 — DIRECT REST backends ONLY (sage=None). ──────────────
-        # With sage=None the chain's `searxng_*` entries hit `_run_chain`'s
-        # "skipped" branch (no fetcher, no raw mode, no sage), so ONLY the
-        # direct BACKEND_REGISTRY routes (wiktionary / free_dictionary /
-        # wikipedia_direct) run here. This is the fix for the multi-run cost:
-        # the OLD `sage=sage` form re-invoked the FULL Sage pipeline once per
-        # searxng_* chain entry (2–4 search+scrape+distill runs per chat when
-        # early backends failed under load — verified live 2026-06-15, T1
-        # load-10 → 27.9s + 8.8s sage runs). Direct routes are sub-second +
-        # proxy-free → the resilience floor.
-        # Phase E: `cache.get` runs per-backend BEFORE the sage-skip, so a
-        # CROSS-WORKER hit (a gap knowledge_worker already cached — incl. its
-        # searxng/sage results) short-circuits here with NO fetch.
         dr = await dispatch(
             topic=gap, sage=None, cache=cache, learner=learner,
             timeout_per_backend=8.0, requestor="agno_chat")
@@ -1017,10 +770,6 @@ async def _dispatch_knowledge_research_impl(plugin, gap: str) -> str:
                 dr.backend_used, dr.query_type.value, round(dr.latency_ms_total))
             _mark_acquired_research(plugin, dr.backend_used or "research")  # EEL-A1
             if dr.cache_hit:
-                # Affective Grounding Loop §7.C chain_reuse — answering a knowledge
-                # gap from cache (vs re-researching) is a competence-reuse event;
-                # signal synthesis (its affective runtime folds it into chain_reuse).
-                # Fire-and-forget; never break chat (INV-OML-7).
                 try:
                     _kr_bus = getattr(plugin, "bus", None)
                     if _kr_bus is not None:
@@ -1032,20 +781,12 @@ async def _dispatch_knowledge_research_impl(plugin, gap: str) -> str:
                 except Exception:
                     pass
             return "[SAGE_RESEARCH_FINDINGS]: %s" % dr.result.raw_text
-        # ── Phase 2 — no direct hit → EXACTLY ONE full Sage run. ──────────
-        # Identical cost to the pre-dispatch bare-sage path (one search+scrape+
-        # distill). Conceptual/web gaps land here; dictionary/encyclopedic gaps
-        # were answered direct above.
         logger.info(
             "[PreHook] knowledge_dispatch no direct hit (qt=%s) → single sage run",
             getattr(dr.query_type, "value", "?"))
         _sage_out = await sage.research(knowledge_gap=gap) or ""
         if _sage_out:
             _mark_acquired_research(plugin, "research")  # EEL-A1 (sage findings)
-            # Phase E: cache agno's OWN conceptual research (the Phase-2 sage run
-            # is outside dispatch → cache it manually) under the chain's first
-            # backend, so the NEXT lookup (any worker) hits it. DIRECT WAL write
-            # — the sanctioned INV-RR-1 exception (see _get_shared_cache_learner).
             _cache_phase2_research(cache, learner, gap, dr, _sage_out)
         return _sage_out
     except Exception:
@@ -1061,20 +802,14 @@ async def _dispatch_knowledge_research_impl(plugin, gap: str) -> str:
             return ""
 
 
-# ── Phase F — per-turn research invocation cap (RFP §7.F) ────────────────────
-# The agno LLM tool-loop can re-call the `research` tool (agno_tools.py:128) with
-# reformulated queries within ONE chat turn → multiple full Sage runs (the real
-# "multiple rounds": verified live 2026-06-15, 2 runs "…June 15 2026" + "…Germany"
-# → 90s CHAT_REQUEST timeout). A counter on `plugin`, reset once at PreHook entry,
-# caps the COMBINED research entry-calls (the agno tool AND the RESEARCH reflex)
-# per turn. Fail-OPEN: a counter error must never block a chat turn.
 _RESEARCH_TURN_CAP = 2
 
 
 def _research_cap_reset(plugin) -> None:
-    """Reset the per-turn research invocation counter. Called once at PreHook
-    entry (every real, non-limbo chat turn) — both the agno tool and the RESEARCH
-    reflex fire inside the same turn, after this reset, so they share the counter."""
+    """Reset the per-turn research invocation counter. Called once at PreHook entry (every real, non-limbo chat turn)
+    — both the agno tool and the RESEARCH reflex fire inside the same turn, after this reset, so they share the
+    counter.
+    """
     try:
         plugin._research_call_count = 0
     except Exception:
@@ -1082,8 +817,9 @@ def _research_cap_reset(plugin) -> None:
 
 
 def _research_cap_allow(plugin) -> bool:
-    """Return True (and increment) while research calls remain this turn; False
-    once `_RESEARCH_TURN_CAP` is reached. Fail-OPEN on any error (never block)."""
+    """Return True (and increment) while research calls remain this turn; False once `_RESEARCH_TURN_CAP` is reached.
+    Fail-OPEN on any error (never block).
+    """
     try:
         n = int(getattr(plugin, "_research_call_count", 0) or 0)
         if n >= _RESEARCH_TURN_CAP:
@@ -1107,15 +843,14 @@ _DK4_STOPWORDS = frozenset((
 
 
 def _dk4_concept_ground(plugin, prompt_text, query_vec):
-    """DK.4 (§7.D-knowledge) — read-whole concept-granularity recall. If a curated
-    declarative `Engram` concept covers the ask, return (groundedness, name) so the
-    router + outer policy see a STRONG sovereign-substrate signal (`engram_ground`)
-    → answer `direct` from his own anchored concept instead of re-researching
-    (research COMPOUNDS, the DK.1 write half pays off here). Relevance-gated by a
-    query-token name match (the same cheap signal `_concept_granularity_recall`
-    ranks on) so a high-groundedness-but-UNRELATED concept never spuriously routes
-    direct. Returns (0.0, "") on miss / no kuzu_reader / error — never raises (hot
-    path; INV-OML-7). One bounded Kuzu spine read, no LLM, no embed."""
+    """DK.4 — read-whole concept-granularity recall. If a curated declarative `Engram` concept covers the ask, return
+    (groundedness, name) so the router + outer policy see a STRONG sovereign-substrate signal (`engram_ground`) →
+    answer `direct` from his own anchored concept instead of re-researching (research COMPOUNDS, the DK.1 write
+    half pays off here). Relevance-gated by a query-token name match (the same cheap signal
+    `_concept_granularity_recall` ranks on) so a high-groundedness-but-UNRELATED concept never spuriously routes
+    direct. Returns (0.0, "") on miss / no kuzu_reader / error — never raises (hot path). One bounded Kuzu spine
+    read, no LLM, no embed.
+    """
     try:
         import re as _re
         rc = getattr(plugin, "engine_recall", None)
@@ -1141,9 +876,9 @@ def _dk4_concept_ground(plugin, prompt_text, query_vec):
 
 
 def _p2_router_thresholds(plugin):
-    """RouterThresholds with the recall floors SELF-CALIBRATED to the embedder's
-    gibberish noise floor (P2). The engram/skill floors keep their static config
-    values (only the cosine-recall floors calibrate)."""
+    """RouterThresholds with the recall floors SELF-CALIBRATED to the embedder's gibberish noise floor (P2). The
+    engram/skill floors keep their static config values (only the cosine-recall floors calibrate).
+    """
     from titan_hcl.logic.sage.grounded_router import (
         RouterThresholds, load_router_thresholds,
     )
@@ -1166,11 +901,7 @@ def _p2_router_thresholds(plugin):
 
 
 def _compute_recall_perturbation(memories: list, current_time: float) -> dict:
-    """Compute aggregate neuromod nudge from recalled memories' felt snapshots.
-
-    Returns: {modulator_name: nudge_delta} capped to safety bounds.
-    Only processes memories injected by Bridge A (dream/eureka tags).
-    """
+    """Compute aggregate neuromod nudge from recalled memories' felt snapshots."""
     import json as _rp_json
     nudge_totals = {}
 
@@ -1221,15 +952,6 @@ def _compute_recall_perturbation(memories: list, current_time: float) -> dict:
     return {k: round(v, 5) for k, v in nudge_totals.items() if abs(v) > 0.001}
 
 
-# ---------------------------------------------------------------------------
-# Function call parser — LLM models (llama, deepseek) output <function=name{...}>
-# instead of proper tool_calls. We parse, execute, and strip them.
-# ---------------------------------------------------------------------------
-# Matches all variations:
-#   <function=name{"key": "val"}></function>   (llama-3.3 style)
-#   <function=name{"key": "val"}>              (deepseek — no closing tag)
-#   <function=name>                             (no args, no closing tag)
-#   <function=name></function>                  (no args, with closing tag)
 _FUNC_CALL_RE = re.compile(
     r'<function=(\w+)\s*(\{.*?\})?\s*>(?:\s*</function>)?',
     re.DOTALL,
@@ -1244,11 +966,8 @@ _FUNC_CALL_CLEANUP_RE = re.compile(
 
 
 async def _parse_and_execute_tool_calls(response_text: str, plugin) -> str:
-    """
-    Detect <function=name{...}> patterns in LLM output,
-    execute the corresponding tool, and strip raw syntax from response.
-
-    Returns the cleaned response text with tool results appended.
+    """Detect <function=name{...}> patterns in LLM output, execute the corresponding tool, and strip raw syntax from
+    response.
     """
     matches = list(_FUNC_CALL_RE.finditer(response_text))
     if not matches:
@@ -1307,15 +1026,9 @@ async def _parse_and_execute_tool_calls(response_text: str, plugin) -> str:
 # ---------------------------------------------------------------------------
 
 async def _run_reflex_arc(plugin, prompt_text: str, user_id: str = "") -> str:
-    """
-    Run the full sovereign reflex arc:
-      1. InputExtractor → stimulus features
-      2. StateRegister → current Trinity tensors
-      3. Compute Intuition signals from all three workers (pure functions)
-      4. ReflexCollector.collect_and_fire() → PerceptualField
-      5. Format as [INNER STATE] text block
-
-    Returns the [INNER STATE] string, or empty string if nothing fired.
+    """Run the full sovereign reflex arc: 1. InputExtractor → stimulus features 2. StateRegister → current Trinity
+    tensors 3. Compute Intuition signals from all three workers (pure functions) 4.
+    ReflexCollector.collect_and_fire() → PerceptualField 5. Format as [INNER STATE] text block
     """
     # Check if reflex collector is available
     v3_core = getattr(plugin, 'v3_core', None) or plugin
@@ -1345,14 +1058,6 @@ async def _run_reflex_arc(plugin, prompt_text: str, user_id: str = "") -> str:
         mind_tensor = [0.5] * 5
         spirit_tensor = [0.5] * 5
 
-    # 3. Compute Intuition signals from all three workers (pure functions).
-    # Phase 11 §11.I.5 / Chunk 11K (folded from Phase 9 9C) — these are
-    # imported via `titan_hcl.logic.reflex_intuition` rather than from
-    # each `titan_hcl.modules.*_worker` directly. Under SPEC §11.B.4 +
-    # the Phase 11 orchestrator/supervisor split, agno_hooks must not
-    # reach into worker bodies — that re-introduces the boot-time
-    # transitive-import cost Phase 11 is designed to eliminate. See the
-    # logic/reflex_intuition module docstring for the migration arc.
     from titan_hcl.logic.reflex_intuition import (
         _compute_body_reflex_intuition,
         _compute_mind_reflex_intuition,
@@ -1367,16 +1072,6 @@ async def _run_reflex_arc(plugin, prompt_text: str, user_id: str = "") -> str:
     consciousness_state = state_register.consciousness if state_register else {}
     consciousness = {"latest_epoch": consciousness_state} if consciousness_state else None
 
-    # rFP §3G Phase 10B — restore full reflex wiring. Pre-Phase-10 these were
-    # hardcoded `None`, leaving the spirit-velocity + sphere-clock-pulse
-    # branches (~40% of the logic) dead at runtime, so the observatory
-    # spirit-reflex route returned empty data fleet-wide. Source them from
-    # the Rust L0+L1 canonical SHM slots per ARCHITECTURE_trinity v0.2.2
-    # (D-SPEC-117): unified-spirit velocity/is_stale ← `unified_spirit_metadata`
-    # (NOT the legacy/flat `read_trinity` path — audit §5.5 caveat) and per-clock
-    # pulse counts ← `sphere_clocks`. Lightweight SimpleNamespace shims mimic
-    # the legacy attribute surface the pure function expects (`.velocity`,
-    # `.is_stale`; `.clocks` dict of objects exposing `.pulse_count`).
     unified_spirit = None
     sphere_clock = None
     try:
@@ -1461,10 +1156,7 @@ async def _run_reflex_arc(plugin, prompt_text: str, user_id: str = "") -> str:
 
 
 def _estimate_threat_level(message: str, features: dict) -> float:
-    """
-    Estimate threat level from message content and features.
-    Used by the reflex arc to trigger Guardian Shield.
-    """
+    """Estimate threat level from message content and features. Used by the reflex arc to trigger Guardian Shield."""
     msg_lower = message.lower()
     threat = 0.0
 
@@ -1494,19 +1186,7 @@ def _estimate_threat_level(message: str, features: dict) -> float:
 # ---------------------------------------------------------------------------
 
 def _capture_pre_chat_felt(plugin) -> dict:
-    """Capture the felt-at-lived-time neuromod snapshot for THIS turn (§7.C /
-    RFP_synthesis_engram_grounding) and store it on ``plugin._pre_chat_neuromods``.
-
-    Source = ``ShmReaderBank.read_neuromod()`` — the authoritative live neuromod SHM
-    slot (``{modulator: {"level": float}}``). It is NOT sourced from the agno
-    coordinator: the coordinator's ``neuromodulators`` is **empty in the agno PreHook
-    path** (it relies on an SHM fallback only some api endpoints apply), so the prior
-    coordinator-sourced snapshot resolved ``{}`` on every turn → every promoted chat
-    thought carried NULL felt → ``axis_felt`` was 0 fleet-wide, and the synthesis
-    felt-bridge / CGN-felt ``frame_dependent`` path (which consumes this lived felt via
-    ``agg_felt``) was inert. Captured for EVERY chat regardless of tier — the lived felt
-    is ground truth, not a prompt-enrichment artifact. Soft-fail → ``{}``.
-    """
+    """Capture the felt-at-lived-time neuromod snapshot for THIS turn and store it on plugin._pre_chat_neuromods."""
     snap: dict = {}
     try:
         # NEVER assign plugin._shm_reader_bank — it is a read-only @property
@@ -1530,21 +1210,7 @@ def _capture_pre_chat_felt(plugin) -> dict:
 
 
 def create_pre_hook(plugin):
-    """
-    Factory: creates the Titan pre-inference hook bound to a TitanHCL instance.
-
-    The hook:
-      1. Recalls relevant memories from the graph
-      2. Injects Prime Directives from on-chain Soul NFT
-      3. Runs Gatekeeper routing (Sovereign/Collaborative/Research/Shadow)
-      4. Modifies the agent's context accordingly
-
-    Args:
-        plugin: TitanHCL instance with all subsystems initialized.
-
-    Returns:
-        Async callable compatible with Agno's pre_hooks interface.
-    """
+    """Factory: creates the Titan pre-inference hook bound to a TitanHCL instance."""
 
     # ── M1: Prime Directive verification state (loaded once, checked every call) ──
     _directive_verified = False
@@ -1566,41 +1232,27 @@ def create_pre_hook(plugin):
     except Exception as _e:
         logger.warning("[Hooks] Directive signer init failed: %s", _e)
 
-    # ── ζ.0 chat tier classifier (D-SPEC-79, 2026-05-18) ──
-    # Loaded lazily on first hook invocation so factory construction stays
-    # cheap. The classifier is config-driven ([chat.tiers] in config.toml);
-    # adding a tier = append a [[chat.tiers]] block, no code change. Per-
-    # request classify() is microseconds (regex check across ~12 patterns).
     _tier_classifier = None
 
     async def titan_pre_hook(agent, run_input, **kwargs):
         """Titan pre-inference hook — memory recall + social recognition + directive injection + gatekeeper."""
-        # Phase 13 §3J.3 — NO `import torch` in agno: the gatekeeper encode moved
+        # NO `import torch` in agno: the gatekeeper encode moved
         # host-side (recorder). agno carries zero torch (torch-ectomy, honors 9H).
         nonlocal _directive_verified, _directive_hash, _tier_classifier
 
         if plugin._limbo_mode:
             return
 
-        # RFP_worker_telemetry §7.C/C1 — mint a fresh per-chat-turn trigger_id.
-        # Stamped on THIS turn's agno op_events (via _ph_stage / research dispatch)
-        # AND propagated onto the bus events this turn spawns (KNOWLEDGE_MOMENT,
-        # RESEARCH_CONCEPT_SEED, …) so synthesis ops that process them carry the
-        # same id → `analyze --trace <id>` reconstructs one turn's cross-worker op
-        # chain. Best-effort: a uuid mint never fails, but guard the whole hook.
         try:
             import uuid as _uuid_tg
             plugin._telemetry_trigger_id = _uuid_tg.uuid4().hex
         except Exception:  # noqa: BLE001
             plugin._telemetry_trigger_id = None
 
-        # Per-section timing instrumentation (2026-05-12 latency diagnostic).
-        # Each _ph_stage(name) emits "[PreHook:t] stage=name t+Xms" so we can
-        # see exactly where the 7-28s on T3 goes. Strip after optimization.
         import time as _ph_time
         _ph_t0 = _ph_time.monotonic()
         _ph_last = [_ph_t0]
-        _ph_telemetry = _agno_tel()   # RFP_worker_telemetry §7.B — persist stages
+        _ph_telemetry = _agno_tel()
         def _ph_stage(name: str) -> None:
             _now = _ph_time.monotonic()
             elapsed_ms = int((_now - _ph_t0) * 1000)
@@ -1616,7 +1268,7 @@ def create_pre_hook(plugin):
                     trigger_id=getattr(plugin, "_telemetry_trigger_id", None))
         _ph_stage("entry")
 
-        # ── Phase F — reset the per-turn research invocation cap (RFP §7.F) ──
+        # ── — reset the per-turn research invocation cap ──
         # Once per real chat turn, before the agno tool-loop or RESEARCH reflex
         # can fire — both share this counter to bound multi-round research.
         _research_cap_reset(plugin)
@@ -1682,19 +1334,6 @@ def create_pre_hook(plugin):
         # Reset research tracking state
         plugin._last_research_sources = []
 
-        # 0. Cross-session user recognition — KnownUserResolver (Phase 2)
-        # Resolves user across social_graph.db + events_teacher.db + social_x.db
-        # ζ.1: gated on "user_recognition" feature — skipped for greeting tier
-        # since KnownUserResolver opens 3 sqlite connections (~50-200ms).
-        # Prefer the AUTHORITATIVE per-request user_id (agno_worker sets
-        # plugin._current_user_id from the CHAT_REQUEST payload at :504/:831,
-        # before agent.arun) over agent._current_user_id, which is NOT set
-        # per-request and goes STALE — it leaked a prior turn's identity
-        # (e.g. a social-interaction handle) into the chat user_id, flipping
-        # the user across turns and breaking per-user memory matching incl. the
-        # EEL-A2 confirm gate (find_pending_confirmation_nodes(user_id) on turn
-        # N+1 couldn't match turn N's persist). Verified live T3 2026-06-15
-        # (@lumi_wonders ↔ internal flip). RFP_research_resilience §7.D Bug 2.
         user_id = (kwargs.get("user_id")
                    or getattr(plugin, '_current_user_id', None)
                    or getattr(agent, '_current_user_id', None)
@@ -1702,10 +1341,6 @@ def create_pre_hook(plugin):
         social_context = ""
         engagement_level = "minimal"
 
-        # Legacy social graph update (keep for compatibility).
-        # rFP_social_graph_async_safety §5.2: migrated to async companions so
-        # titan_pre_hook (on /chat hot path) stops blocking the event loop on
-        # three sync sqlite3.connect calls.
         social_graph = getattr(plugin, 'social_graph', None)
         if "user_recognition" in active_features and social_graph and user_id != "anonymous":
             try:
@@ -1726,12 +1361,6 @@ def create_pre_hook(plugin):
                 from titan_hcl.core.state_registry import (
                     resolve_titan_id as _kur_resolve)
                 _titan_id = _kur_resolve()
-                # KnownUserResolver.resolve + get_chat_context open sqlite3
-                # connections across social_graph.db + events_teacher.db +
-                # social_x.db. Wrap in to_thread so titan_pre_hook doesn't
-                # block the event loop on /v4/chat. Caller-side fix per
-                # API_FIX_NEXT_SESSION.md recommendation (resolver itself
-                # stays sync for non-async callers).
                 import asyncio as _asyncio_kur
                 _ku = await _asyncio_kur.to_thread(
                     lambda: _kur.resolve(user_id, titan_id=_titan_id))
@@ -1754,15 +1383,6 @@ def create_pre_hook(plugin):
             except Exception as e:
                 logger.debug("[PreHook] KnownUserResolver failed: %s", e)
 
-        # RFP_verifiable_autobiographical_presence_memory §7.D — presence recall.
-        # Resolve the turn's person_id (Maker → the literal "maker" via is_maker;
-        # else the user_id — SYMMETRIC with §7.A capture which writes person_id=
-        # user_id) → their last verified presence → a fact-bundle, STASHED on
-        # plugin._pre_chat_presence_record for Phase E to inject into the grounded
-        # context. No context injection / no OVG here (that is Phase E). Reads the
-        # lock-free presence_recall_snapshot.json (synthesis exports it; never opens
-        # synthesis.duckdb — G18). None ⇒ no prior anchored presence (honest non-
-        # recognition). Soft — never blocks the turn.
         plugin._pre_chat_presence_record = None
         plugin._pre_chat_recent_presence = None
         if user_id and user_id != "anonymous":
@@ -1775,7 +1395,7 @@ def create_pre_hook(plugin):
                     from titan_hcl.core.state_registry import resolve_titan_id as _pr_tid
                     plugin._presence_recall = PresenceRecall(titan_id=_pr_tid())
                 import asyncio as _aio_pr
-                # §7.F (F.2) — pass the turn's identity hashes so recognition survives
+                # pass the turn's identity hashes so recognition survives
                 # a handle change (cross-handle merge keys on the DID hash only).
                 _did_h = getattr(plugin, "_current_did_hash", "") or ""
                 _ip_h = getattr(plugin, "_current_ip_hash", "") or ""
@@ -1787,7 +1407,7 @@ def create_pre_hook(plugin):
                     logger.info("[PreHook] presence recall: %s gap=%d epochs (%s, %s)",
                                 _person_id, _rec["gap_epochs"], _rec["gap_human"],
                                 _rec["chain_status"])
-                # §7.F (F.3) — sovereign multi-person recall: the OTHER anchored,
+                # sovereign multi-person recall: the OTHER anchored
                 # recently-seen persons Titan MAY surface (honest-by-construction).
                 _recent = await _aio_pr.to_thread(
                     lambda: plugin._presence_recall.recall_recent(
@@ -1822,19 +1442,6 @@ def create_pre_hook(plugin):
         plugin._current_engagement_level = engagement_level
 
         _ph_stage("after_user_resolution")
-        # 1. Recollection: Verified multi-store memory recall (VCB)
-        #    Queries across 14 data layers with TimeChain verification stamps.
-        #    Falls back to legacy memory.query() if VCB unavailable.
-        #
-        # 2026-05-12: skip VCB entirely for wallet-less pitch-visitor users.
-        # Their user_id is "pitch-visitor-<sha-prefix>" (synthetic per
-        # pitch_chat.py:391 visitor_hash) — zero records exist for them in
-        # chain_archive / meta_wisdom / episodic_memory / social_x_actions
-        # / vocabulary / social_graph. Running the 4-store SQLite scan
-        # produces an empty context after ~9s on T3 (SQLite WAL contention
-        # under Phase C worker writes). For first-touch anonymous visitors
-        # the value is zero; the cost is the entire VCB latency. Skip it.
-        # Wallet /chat (known user_id) keeps full VCB enrichment.
         relevant_memories = []
         _vcb_context = None
         _vcb_skip_reason = None
@@ -1846,14 +1453,6 @@ def create_pre_hook(plugin):
             _vcb_skip_reason = "tier_no_topic_memory"
         elif user_id.startswith("pitch-visitor-"):
             _vcb_skip_reason = "pitch_visitor_anonymous"
-        # RFP_synthesis_decision_authority P4 — EMBED-ONCE. Embed the prompt ONE
-        # time per routed turn (off the event loop) and reuse the vector for
-        # memory.query (cross-process, rides the bus payload) AND EngineRecall
-        # (the P2 routing pre-recall + the B3 recall, in-process). All three
-        # bind the SAME normalising get_text_embedder() singleton, so the shared
-        # vector is byte-identical to what each path would self-compute — this
-        # collapses ~3 redundant embeds/turn to 1 (gate G9). On any embed error
-        # _prompt_vec stays None and every path self-embeds (no behaviour change).
         if _vcb_skip_reason is None and prompt_text:
             try:
                 from titan_hcl.utils.text_embedder import get_text_embedder as _get_emb
@@ -1861,38 +1460,23 @@ def create_pre_hook(plugin):
                 _prompt_vec = await asyncio.to_thread(
                     lambda: [float(_x) for _x in _emb_model.encode(prompt_text)])
                 logger.info(
-                    "[PreHook] embed-once: 1 shared prompt vector (dim=%d) → "
-                    "memory.query + EngineRecall (G9)",
+                    "[PreHook] embed-once: 1 shared prompt vector (dim=%d) → memory.query + EngineRecall",
                     len(_prompt_vec) if _prompt_vec else 0)
             except Exception as _emb_err:
                 logger.warning(
                     "[PreHook] embed-once failed (paths self-embed): %s", _emb_err)
                 _prompt_vec = None
-        # §7.E (E.2) — stash the embed-once vector so the tool-backstop E.2 literal
+        # stash the embed-once vector so the tool-backstop literal
         # lookup reuses it (no extra embed) on the hot path.
         plugin._last_prompt_vec = _prompt_vec
-        # §7.E (Finding-2 fix) — stash this turn's prompt so the PostHook OVG path
+        # (Finding-2 fix) — stash this turn's prompt so the PostHook OVG path
         # has a reliable parent_goal source (its run_output.input extraction can be
-        # empty → empty parent_goal → E.2 + EEL skill-formation lose the prompt).
+        # empty → empty parent_goal → + EEL skill-formation lose the prompt).
         plugin._last_prompt_text = prompt_text
-        # RFP_synthesis_decision_authority P4 — ENRICH (both, partitioned).
-        # VCB (inner-titan state across 6 SQLite stores) AND the consolidated
-        # legacy memory.query (titan_memory.duckdb) BOTH enrich every routed
-        # turn. They are DISJOINT by database (§5.1 partition audit), so both
-        # run with NO inter-dedup — the assembler's content-hash pass is the
-        # only safety net. The two legs run CONCURRENTLY (INV-SDA-11
-        # "(parallel) recall"), so the turn pays max(VCB, memory), not the sum.
-        # (Pre-P4 they were mutually exclusive — memory.query was a VCB-absent
-        # fallback — which pinned the sovereignty V-term: VCB citations were
-        # never registered as surfaced. See synthesis/context_assembler.)
         if _vcb_skip_reason is None:
             import asyncio as _asyncio
 
             async def _enrich_vcb():
-                # VCB.build() opens multiple sqlite3 connections (pooled since
-                # P4) synchronously — to_thread keeps titan_pre_hook off the
-                # event loop for the ~100-400ms of DB work.
-                # See API_FIX_NEXT_SESSION.md (2026-04-14).
                 _vcb = getattr(plugin, '_verified_context_builder', None)
                 if not _vcb:
                     return None
@@ -1906,10 +1490,6 @@ def create_pre_hook(plugin):
                 )
 
             async def _enrich_memory():
-                # Consolidated legacy graph recall — cross-process work-RPC
-                # (memory worker, 5s G19 cap). Carries felt_state_snapshots →
-                # drives recall-perturbation; also the legacy router's
-                # recall_score input and the assembler's `memory` partition.
                 return await plugin.memory.query(prompt_text, vec=_prompt_vec)
 
             try:
@@ -1935,14 +1515,6 @@ def create_pre_hook(plugin):
                             _vcb_context.total_records,
                             _vcb_context.chained_count,
                             _vcb_context.total_ms)
-                # BUG-KNOWLEDGE-USAGE-ZERO coverage widening (2026-04-21):
-                # emit CGN_KNOWLEDGE_USAGE for every knowledge_concepts
-                # record VCB surfaces into the chat context. VCB records
-                # carry db_ref of the form "knowledge_concepts:<topic>"
-                # so we can attribute directly. Reward=0.1 per record (retrieval-
-                # level contribution — less than gate pass, more than raw
-                # lookup-without-use). Emission is best-effort and must
-                # never break the chat path.
                 try:
                     _vcb_bus = getattr(plugin, 'bus', None)
                     if _vcb_bus and _vcb_context.records:
@@ -1967,21 +1539,11 @@ def create_pre_hook(plugin):
                     logger.debug(
                         "[PreHook] VCB knowledge_usage emit: %s",
                         _vcb_usage_err)
-        # else: pitch-visitor / no-topic_memory skip path — both VCB and
-        # memory.query skipped. Agno's per-session history (num_history_runs=5
-        # keyed by session_id="pitch-<thread_id>") covers followup-question
-        # context within the same pitch session. Cross-session context for an
-        # anonymous visitor is meaningless by definition.
 
         if _vcb_skip_reason:
             logger.info("[PreHook] VCB+memory.query skipped (%s) — Agno session "
                         "history provides followup context", _vcb_skip_reason)
         _ph_stage("after_vcb_recall")
-        # 1b. User-specific memory recall (Phase 13).
-        # Skip for pitch-visitor — synthetic user_id, no per-user memories
-        # exist; the memory_proxy round-trip would only add latency.
-        # ζ.1: also gated on "topic_memory" — greeting/casual don't need
-        # per-user memory recall.
         user_memories = []
         if ("topic_memory" in active_features
                 and user_id != "anonymous"
@@ -2002,23 +1564,6 @@ def create_pre_hook(plugin):
                 bus = getattr(plugin, 'bus', None)
                 if bus:
                     from titan_hcl.bus import make_msg
-                    # Phase D (D-SPEC-116) — spirit_worker retirement. The old
-                    # spirit_worker MEMORY_RECALL_PERTURBATION handler fanned to
-                    # THREE legs; restored here faithfully (no functionality lost):
-                    #
-                    #  (1) neuromod nudge — _compute_recall_perturbation emits
-                    #      DELTAS, but §4.Q apply_external_nudge expects TARGET
-                    #      values ("pulls TOWARD target", neuromodulator.py:363).
-                    #      The old handler converted via `current + delta`. We do
-                    #      the same here (Maker decision: convert in agno_hooks,
-                    #      no §4.Q contract change) using current levels from the
-                    #      neuromod SHM slot, then emit the standard target-shaped
-                    #      NEUROMOD_EXTERNAL_NUDGE to dst="neuromod" (the proven
-                    #      cognitive_worker producer path).
-                    #  (2) i_depth.record_recall_perturbation + (3) working_mem
-                    #      .attend — msl + working_mem now live in cognitive_worker,
-                    #      so MEMORY_RECALL_PERTURBATION is repointed there (carrying
-                    #      the raw deltas for the LLM-context echo + memory_count).
                     _nm_targets = {}
                     try:
                         _bank = getattr(plugin, '_shm_reader_bank', None)
@@ -2035,11 +1580,6 @@ def create_pre_hook(plugin):
                         logger.debug("[RecallBridge] neuromod level read failed "
                                      "(nudge skipped): %s", _nm_err)
                     if _nm_targets:
-                        # dev_age: the authoritative pi_monitor lives in
-                        # cognitive_worker, not this process. Mirror the old
-                        # handler's exact fallback (`pi_monitor.developmental_age
-                        # if pi_monitor else 1.0`) — agno_hooks is the else-branch.
-                        # 1.0 = mature default; the dev-gate only suppresses age<0.1.
                         bus.publish(make_msg(
                             bus.NEUROMOD_EXTERNAL_NUDGE, "interface", "neuromod", {
                                 "nudge_map": _nm_targets,
@@ -2069,23 +1609,6 @@ def create_pre_hook(plugin):
             logger.debug("[PreHook] Recall perturbation failed: %s", _rp_err)
 
         _ph_stage("after_user_memory_and_perturbation")
-        # 2. Prime Directives — read DIRECTLY from the signed, integrity-verified
-        # constitution file (titan_constitution.md), NOT via a bus-RPC.
-        #
-        # Prime directives are Titan's anti-jailbreak / anti-hallucination
-        # safeguard and MUST be injected into every LLM call. The prior path
-        # (`plugin.soul.get_active_directives()`) was a bus-RPC to the soul
-        # module that cost ~5s on T1 — the single largest pre-hook stall, paid
-        # on every chat including a bare "hello". The directives' canonical
-        # source is the SIGNED constitution (verify_directives at the top of
-        # this hook already confirms its hash matches the stored signature each
-        # call — MITM/tamper-proof). get_prime_directives() reads + parses the
-        # `## Prime Directives` section from that same verified file: subsecond
-        # (local read + sha256 + hash-cached parse), zero bus traffic, and
-        # returns [] on any integrity mismatch so a forged file can never inject
-        # fake directives. (Maker direction 2026-05-28.)
-        # ζ.1: every tier has "directives" (security feature) — never gated
-        # off in practice. Check kept defensive in case a future tier omits.
         directives = []
         if "directives" in active_features:
             try:
@@ -2096,22 +1619,6 @@ def create_pre_hook(plugin):
                 directives = []
         _ph_stage("after_directives_fetch")
 
-        # 3+4. Execution-mode routing — the grounded router decides from Titan's
-        # ACTUAL cognitive state (recall + task type), reusing signals already on
-        # the spine (INV-EEL-1). The legacy IQL gatekeeper (the host-side torch
-        # encode + q−v advantage + the 3072-d observation for RL recording) is
-        # RETIRED with the offline-RL subsystem (RFP_synthesis_decision_authority
-        # P1) — the grounded router was ALWAYS the decision (the IQL advantage was
-        # PASSIVE, never gated in 0a/0b). engram/skill come online in fast-follows;
-        # the router degrades gracefully. (P2 re-points the router's recall input
-        # to EngineRecall cosine; P1 keeps its current `recall_score` input.)
-        # Gated on "gatekeeper_state" (reasoning) OR "grounded_router"
-        # (reasoning/casual/personal); greeting carries neither → stays "direct".
-        # P2 (RFP_synthesis_decision_authority): behind the decision-authority
-        # flag the router routes on the EngineRecall top cosine (RELEVANCE over
-        # the spine — INV-SDA-1/2) with SELF-CALIBRATING gibberish-baseline floors,
-        # not the VCB/memory composite (chain-confidence) + fixed floors. Flag off
-        # (default) → byte-identical to P1.
         mode = "direct"
         plugin._last_router_decision = None
         plugin._last_recall_score = 0.0   # the router's recall signal this turn
@@ -2158,10 +1665,6 @@ def create_pre_hook(plugin):
                     _requires_tool = bool(detect_tool_intent(prompt_text).requires_tool)
                 except Exception:
                     _requires_tool = False
-                # DK.4 (§7.D-knowledge): a curated declarative concept covering the
-                # ask lifts `engram_ground` (was hardcoded 0) → grounded_route +
-                # outer policy treat the sovereign wiki page as strong substrate →
-                # `direct` (MODE_SOVEREIGN), no SOL research turn. Relevance-gated.
                 _dk4_ground, _dk4_name = _dk4_concept_ground(
                     plugin, prompt_text, _prompt_vec)
                 if _dk4_ground > 0.0:
@@ -2169,19 +1672,10 @@ def create_pre_hook(plugin):
                     logger.info("[PreHook] DK.4 concept covers ask: '%s' "
                                 "(ground=%.2f) → strong substrate signal",
                                 _dk4_name[:48], _dk4_ground)
-                # Break A (RFP_synthesis_reuse_and_routing_revival) — the skill-reuse
-                # lane was left "dormant" (skill_utility hardcoded None) so the
-                # grounded_route skill lane + the OML skill_utility/skill_matched
-                # features (idx 3/4) never lit → skill_delegate=0 fleet-wide. Run the
-                # cross-process procedural match (engine_recall granularity, served by
-                # the snapshot reader wired in Break F) and set BOTH features together
-                # ONLY when a delegate-gated skill matches (match_score ≥ match_floor,
-                # INV-Syn-20) — keeping grounded_route + the OML structural ladder
-                # consistent. Soft-fail = dormant (parity with the prior behavior).
                 _skill_util = None
                 _skill_matched = False
-                _skill_match_score = 0.0   # P8.3 — preserved for the reuse reward
-                _skill_oracle_id = ""      # P8.3 — knowledge vs coding-skill split
+                _skill_match_score = 0.0   # preserved for the reuse reward
+                _skill_oracle_id = ""      # knowledge vs coding-skill split
                 try:
                     _sk_rc = getattr(plugin, "engine_recall", None)
                     if _sk_rc is not None and prompt_text:
@@ -2213,7 +1707,7 @@ def create_pre_hook(plugin):
                     skill_matched=_skill_matched,
                     requires_tool=_requires_tool,
                     is_informational=is_informational_query(prompt_text),
-                    can_afford_research=_can_afford_research(plugin),  # §7.0b.2 part 4
+                    can_afford_research=_can_afford_research(plugin),
                 )
                 _decision = grounded_route(_readout, _thr)
                 mode = _decision.mode  # grounded router is the decision
@@ -2232,15 +1726,10 @@ def create_pre_hook(plugin):
                 logger.warning(
                     "[PreHook] grounded router failed (keeping mode '%s'): %s",
                     mode, _gr_err)
-        # ── RFP_synthesis_self_learning_meta_reasoning v1.1 — the LEARNED outer
-        # decision. Flag-gated; OFF or no SHM policy → grounded_route stands
-        # (byte-identical, INV-OML-7). The decision is stashed on the plugin so the
-        # ToolBackstop carries it → verdict-time training (INV-OML-12). EXPLOIT only
-        # on a live user turn (no experiments on the user — INV-OML-9).
         plugin._last_outer_decision = None
-        plugin._last_reasoning_id = None  # RFP §7.B (B.1) — set for non-verifiable turns
-        plugin._last_composite_match = None  # §7.E — the matched composite (E.1 replay / E.3 source)
-        plugin._last_matched_skill_id = None  # §9.3 — delegated-skill attribution (consume-once per tool call)
+        plugin._last_reasoning_id = None  # set for non-verifiable turns
+        plugin._last_composite_match = None
+        plugin._last_matched_skill_id = None  # delegated-skill attribution (consume-once per tool call)
         if _router_active and _self_learning_enabled(plugin):
             try:
                 _readout_for_policy = locals().get("_readout")
@@ -2253,21 +1742,11 @@ def create_pre_hook(plugin):
                         _mode_override, _features, _action = _outer
                         mode = _mode_override
                         plugin._last_outer_decision = (_features, _action)
-                        # P6 — IDK is recall-VERIFIABLE: when idk_oracle is on, score
-                        # it on the recall oracle (NOT the quality turn-judge) + fire
-                        # a deferred gap-fill on a verified-empty IDK. `_last_reasoning_id`
-                        # stays None ⇒ no TURN_REASONING_RECORD queued (INV-MC-8). Any
-                        # other action (or flag-off IDK) → the legacy non-verifiable
-                        # stash for an async reward (byte-identical, INV-MC-7).
                         from titan_hcl.synthesis.outer_meta_policy import (
                             OUTER_ACTIONS as _OA_p6)
                         _act_name = _OA_p6[int(_action)]
                         _oc_p6 = (_idk_oracle_cfg(plugin)
                                   if _act_name == "IDK" else None)
-                        # P8.3 — a skill_delegate turn on a matched KNOWLEDGE skill
-                        # (oracle != coding_sandbox; coding = Lane-2 sandbox-verdict,
-                        # reserved so the two never double-credit) is an oracle-verified
-                        # REUSE → synchronous intrinsic reward (closes skill_delegate=0).
                         _sr_p83 = (
                             _skill_reuse_cfg(plugin)
                             if (_act_name == "skill_delegate"
@@ -2291,21 +1770,11 @@ def create_pre_hook(plugin):
             except Exception as _oml_err:
                 logger.debug("[PreHook] outer-policy decide skipped: %s", _oml_err)
         plugin._last_execution_mode = mode
-        # RFP §7.B (B.4) — stream the decided phase live (researching / running-tool
+        # stream the decided phase live (researching / running-tool
         # / using-skill / reasoning) on a streaming turn. Our logic is the source.
         _emit_stream_progress(plugin, _phase_for_mode(mode))
 
-        # ── EEL Pillar A / A2 — learn-on-confirm (RFP §7.A2; INV-EEL-2/6) ─────
-        # If this user has a researched node still awaiting confirmation, classify
-        # THIS turn {confirm, dispute, neutral} and gate the node's promotion.
-        # Pure-regex classify, only when a pending node exists → off the critical
-        # path. Confirm → +δ (promote); dispute → −δ + re-research the ORIGINAL
-        # topic; neutral → elapse one turn (weak-confirm on window expiry).
         try:
-            # await — the proxy method is async (worker-context work-RPC needs
-            # request_async; a sync work-RPC here hit the missing _WorkerBusClient
-            # .request, 2026-06-15). The canonical TitanMemory method is sync, but
-            # the agno worker always holds a MemoryProxy here.
             _a2_pendings = await plugin.memory.find_pending_confirmation_nodes(user_id)
             if _a2_pendings:
                 from titan_hcl.synthesis.confirmation_intent import detect_confirmation
@@ -2320,7 +1789,7 @@ def create_pre_hook(plugin):
                     plugin.memory.reinforce_mempool_node(_a2_top["id"], _a2_delta)
                     logger.info("[PreHook][A2] confirm → node %s (+%.2f)",
                                 _a2_top["id"], _a2_delta)
-                    # DK.1 (§7.D-knowledge): the finding is now verified → seed the
+                    # DK.1: the finding is now verified → seed the
                     # sovereign wiki concept continuously (memory_worker anchors,
                     # synthesis creates the declarative Engram). Off the hot path.
                     _emit_research_confirmed(plugin, _a2_top)
@@ -2336,18 +1805,9 @@ def create_pre_hook(plugin):
                     for _a2_pn in _a2_pendings:
                         plugin.memory.tick_confirmation_window(_a2_pn["id"], _a2_weak)
         except Exception as _a2_err:
-            # NOT debug — a swallowed-at-debug AttributeError here (the proxy was
-            # missing find_pending_confirmation_nodes/reinforce_mempool_node/
-            # tick_confirmation_window) silently killed the EEL confirm→seed feed
-            # for a long time, invisibly. Surface it loudly (no silent except).
             logger.warning("[PreHook][A2] confirmation gate skipped: %s",
                            _a2_err, exc_info=True)
 
-        # P2 gibberish-baseline calibration (flag-gated) — periodically probe the
-        # embedder's noise floor so the recall floors SELF-CALIBRATE to the live
-        # spine (gibberish prompts → top cosine → EMA ceiling → floors). Runs on
-        # the first routed turn + every N turns; updates the baseline for
-        # subsequent turns (not the critical path for THIS decision).
         if _p2_on and _router_active:
             try:
                 _da_cfg = ((get_params("synthesis") or {})
@@ -2387,35 +1847,13 @@ def create_pre_hook(plugin):
         _ph_stage("after_gatekeeper_hostside")
 
         _ph_stage("after_gatekeeper")
-        # 5. Build context injection. P4 (RFP_synthesis_decision_authority): the
-        # context_assembler DRIVES the one grounded block — built below from the
-        # content-hash-deduped VCB + memory + recall items (recall wins, D2) and
-        # rendered by render_grounded_block. It REPLACES the pre-P4 separate
-        # `memory_context` (VCB wholesale `.text`) and `synthesis_recall_context`
-        # blocks, so what the LLM sees == what the CitedUseDetector counts
-        # (display == count, gate G6 / INV-SDA-5).
         grounded_context = ""
 
-        # ── Synthesis tx_hash-spine recall — the CANONICAL thought-recall road ──
-        # Run EngineRecall composite retrieval over the tx_hash spine (Phase A):
-        # SEARCH returns tx_hashes, we dereference them into content snippets and
-        # record them as the `recall` partition (P4) so the post-LLM
-        # CitedUseDetector (INV-Syn-23) can score what the response actually
-        # cited (feeds the sovereignty ratio). Phase E (0.24.1): PROMOTED from
-        # flag-gated augment to canonical — runs unconditionally wherever the
-        # spine is wired. P4: VCB and memory.query BOTH enrich (partitioned,
-        # §5.1); the context_assembler dedups (recall wins) + renders the ONE
-        # grounded block — recall is no longer injected as a separate block.
-        # Soft-fail — chat never breaks on a recall error, and recall is simply
-        # absent when engine_recall is None (a box without the spine).
         _recall_surfaced = []  # P4: recall-partition rows fed to the context assembler
         try:
             _recall = getattr(plugin, "engine_recall", None)
             if _recall is not None and prompt_text:
                 _deref = getattr(plugin, "synthesis_tx_deref", None)
-                # Operator-closure telemetry (2026-06-01): measure this recall's
-                # latency + chi delta so synthesis_worker's §18 metrics see the
-                # work that actually happens here (not its idle local evaluator).
                 _ev = getattr(_recall, "_evaluator", None)
                 _chi0 = 0.0
                 _ev0 = 0
@@ -2440,11 +1878,6 @@ def create_pre_hook(plugin):
                     "[PreHook] B3 synthesis recall ran: %d raw results in %.0fms%s",
                     len(_results or []), _recall_latency_ms,
                     " (reused P2 pre-recall)" if _p2_results is not None else "")
-                # D5-probe (RFP_synthesis_decision_authority P0): emit per-result
-                # cosine so the known-vs-unknown discrimination that GATES P2 is
-                # readable from the journal. Self-guarding comprehension (getattr
-                # default + `or 0.0`) — no try/except needed, never breaks chat.
-                # Down-payment on P2's `[PreHook] decision →` instrumentation.
                 _d5_cos = sorted(
                     (round(float(getattr(_r, "cosine", 0.0) or 0.0), 4)
                      for _r in (_results or [])),
@@ -2503,28 +1936,12 @@ def create_pre_hook(plugin):
                 "[PreHook] synthesis recall augment failed (chat unaffected): %s",
                 _sr_err, exc_info=True)
 
-        # ── P4 context assembler — DRIVES the one grounded block ─────────────
-        # Itemize ALL surfaced substrate this turn — VCB inner-state + the
-        # consolidated memory.query recall + the recall spine — into ONE
-        # source-tagged, content-hash de-duplicated list (recall WINS, D2), then
-        # render it as the single grounded block the LLM sees. This both (a)
-        # activates the sovereignty V-term (pre-P4 only recall items were
-        # registered, so VCB/memory citations were invisible and V was pinned at
-        # 0) and (b) guarantees display == count — no fact delivered or counted
-        # twice (gate G6 / INV-SDA-5). VCB and memory are DISJOINT by DB (§5.1)
-        # so both partitions are fed unconditionally. Soft-fail: a failure here
-        # must never break chat — the except restashes the recall-only set and
-        # leaves the grounded block empty.
         try:
             from titan_hcl.synthesis.context_assembler import (
                 assemble as _assemble_ctx,
                 render_grounded_block as _render_grounded)
             _vcb_rows = []
             _mem_rows = []
-            # VCB partition — inner-titan state; carries chain-stamp render meta
-            # so render_grounded_block reproduces VCB's verified-recall framing.
-            # item_id `vcb:<db_ref>` matches VCB's MEMORY_RETRIEVAL_USED emit so
-            # the post-LLM cited-use attribution lines up.
             if _vcb_context is not None and getattr(_vcb_context, "records", None):
                 for _vr in _vcb_context.records:
                     _vc = getattr(_vr, "content", "") or ""
@@ -2543,7 +1960,7 @@ def create_pre_hook(plugin):
                         },
                     })
             # memory partition — consolidated legacy graph recall (core.memory
-            # MemoryNodes; disjoint DB from VCB per §5.1 → BOTH run, no inter-dedup).
+            # MemoryNodes; disjoint DB from VCB per → BOTH run, no inter-dedup).
             if relevant_memories:
                 for _m in relevant_memories[:8]:
                     if not isinstance(_m, dict):
@@ -2612,17 +2029,6 @@ def create_pre_hook(plugin):
         status_context = f"### Current Bio-State\nMood: {mood_label} | Mode: {mode} | Recall: {getattr(plugin, '_last_recall_score', 0.0):.2f}\n\n"
 
         _ph_stage("before_v5_enrichment")
-        # ── V5 Inner State Enrichment (LLM Narrator) ────────────────
-        # Feed the LLM Titan's full inner world so it can narrate authentically.
-        # Uses coordinator cache (1.5s TTL) via asyncio.to_thread to avoid
-        # blocking the event loop. All sections wrapped in try/except.
-        # ζ.1: the whole V5 block is gated by the union of features that
-        # consume it. felt_state covers sections [10]-[15] + [18] + [20]
-        # (neuromod/embodied/temporal/creative/metabolic/experience/MSL/
-        # social_perception); reasoning_chain covers [16] + [21] + [22] +
-        # [24]; cgn_social_action covers the sub-block inside [20]. If
-        # NONE of those are active, the entire V5 fetch is skipped (saves
-        # the coordinator cache hit + all downstream sqlite reads).
         neuromod_context = ""
         embodied_context = ""
         temporal_context = ""
@@ -2648,15 +2054,12 @@ def create_pre_hook(plugin):
         }
         _v5_active = bool(active_features & _v5_features)
 
-        # Felt-at-lived-time (§7.C) — capture the pre-chat neuromod snapshot the turn
-        # is lived under, BEFORE the V5 gate, so it runs for EVERY chat (felt is ground
-        # truth regardless of the prompt-enrichment tier). Sourced from SHM, not the
-        # coordinator (which is empty in this path — see _capture_pre_chat_felt).
         _capture_pre_chat_felt(plugin)
 
         class _SkipV5Block(Exception):
-            """Sentinel used to short-circuit V5 enrichment when no feature
-            consumer is active. Caught by the existing outer except below."""
+            """Sentinel used to short-circuit V5 enrichment when no feature consumer is active. Caught by the existing outer
+            except below.
+            """
 
         try:
             if not _v5_active:
@@ -2670,7 +2073,7 @@ def create_pre_hook(plugin):
                 return _get_cached_coordinator(plugin)
 
             _v5 = await asyncio.to_thread(_fetch_coordinator)
-            _ph_stage("v5_coordinator")   # RFP hot-path opt §1.2 — pinpoint sub-cost
+            _ph_stage("v5_coordinator")   # hot-path opt — pinpoint sub-cost
 
             # (pre-chat neuromod snapshot for felt-at-lived-time + CGN social reward is
             # now captured from SHM before this block via _capture_pre_chat_felt — the
@@ -2809,7 +2212,6 @@ def create_pre_hook(plugin):
                         _ss = _mpc.get("SPIRIT_SELF", 0)
                         if _ss > 0:
                             _mlines.append(f"I've regulated my own emotions {_ss} times during deep thought.")
-                    # Personality from measured behavior
                     _mpc = _meta.get("primitive_counts", {})
                     if _mpc and sum(_mpc.values()) > 20:
                         _top = max(_mpc, key=_mpc.get)
@@ -2831,16 +2233,9 @@ def create_pre_hook(plugin):
             # ζ.1: gated on felt_state (own language is identity/expression).
             try:
               if "felt_state" in active_features:
-                # RFP_synthesis_agno_hot_path_optimization §1.2 P1 — cache the
-                # slow-changing own-language read (vocab grows over hours;
-                # compositions accrue slowly). 90s TTL. This read hit
-                # data/inner_memory.db on EVERY felt-state turn and was a prime
-                # source of the enrichment tail-stall under DB-lock contention
-                # (correlated with synthesis export:spine). Cache even empty so
-                # no-composition turns don't re-hit.
                 own_language_context = (
                     _pre_hook_cache_get("enrich:own_language")
-                    if _enrichment_cache_enabled() else None)   # INV-OPT-4 kill-switch
+                    if _enrichment_cache_enabled() else None)
                 if own_language_context is None:
                     own_language_context = ""
                     import sqlite3 as _sl
@@ -2869,7 +2264,7 @@ def create_pre_hook(plugin):
                         "enrich:own_language", own_language_context, ttl_s=90.0)
             except Exception as e:
                 logger.debug("[pre_hook] language enrichment skipped: %s", e)
-            _ph_stage("v5_identity_lang")   # RFP hot-path opt §1.2 — pinpoint sub-cost
+            _ph_stage("v5_identity_lang")   # hot-path opt — pinpoint sub-cost
 
             # [18] MSL Identity — "I AM" grounding, concept confidences
             # ζ.1: gated on felt_state (identity is part of felt experience).
@@ -2896,17 +2291,6 @@ def create_pre_hook(plugin):
             except Exception as e:
                 logger.debug("[pre_hook] MSL identity enrichment skipped: %s", e)
 
-            # [19] CGN Grounding — what words Titan truly "knows"
-            # Phase 2 Chunk γ (D-SPEC-78, 2026-05-18) — 30s in-process TTL
-            # cache. The endpoint backing this is a SQLite query
-            # (data/inner_memory.db / vocabulary table) that's heavy and
-            # latent under swap pressure (5s observed on T1). The cgn
-            # grounding context changes slowly (vocabulary grows over
-            # hours), so a 30s stale window is acceptable + saves
-            # 1-5s per chat. Module-level cache shared across PreHook
-            # invocations on the same agno_worker process.
-            # ζ.1: gated on cgn_grounding feature — only reasoning tier
-            # pulls the grounded-knowledge context.
             if "cgn_grounding" in active_features:
               cgn_context = _pre_hook_cache_get("cgn_grounding")
               if cgn_context is None:
@@ -2939,17 +2323,8 @@ def create_pre_hook(plugin):
                 # the endpoint for the next 30s.
                 _pre_hook_cache_set("cgn_grounding", cgn_context)
 
-            # [20] Social Perception — recent emotional contagion from X timeline
-            # ζ.1: outer block gated on felt_state. CGN-social-action sub-block
-            # (below) is gated separately on cgn_social_action so personal tier
-            # gets the engagement approach without the X-timeline contagion.
             try:
                 _sp = _v5.get("social_perception", {}) if "felt_state" in active_features else {}
-                # Also try coordinator buffer via SHM-direct read of
-                # social_perception_state.bin (Session 3 §4.B.4 publisher).
-                # Phase C Session 5 (rFP §4.C.10): migrated from sync
-                # bus.request("get_social_perception_stats") to SHM-direct
-                # per Preamble G18 (state transport is SHM, never bus).
                 if not _sp:
                     try:
                         from titan_hcl.core.state_registry import (
@@ -2983,12 +2358,6 @@ def create_pre_hook(plugin):
                     _splines.append(f"Social events processed: {_sp.get('events_count', 0)}")
                     social_perception_context = "\n".join(_splines) + "\n\n"
 
-                # P4: CGN learned engagement approach for this user
-                # Phase 2 Chunk γ (D-SPEC-78) — cached per (user_id,
-                # familiarity-bucket) since the same user typing multiple
-                # messages gets stable tone within the 30s window.
-                # ζ.1: gated on cgn_social_action feature (personal +
-                # reasoning tiers; greeting/casual skip).
                 if ("cgn_social_action" in active_features
                         and hasattr(plugin, '_pre_chat_user_id')
                         and plugin._pre_chat_user_id):
@@ -3050,13 +2419,6 @@ def create_pre_hook(plugin):
             except Exception as e:
                 logger.debug("[pre_hook] reasoning enrichment skipped: %s", e)
 
-            # [22] Experience narrative — episodic events + knowledge + reasoning outcomes
-            # Three sqlite reads consolidated into one to_thread hop so the
-            # /chat pre_hook stays off the event loop.
-            # ζ.1: gated on reasoning_chain — biggest sqlite cost outside VCB.
-            # BUG-KNOWLEDGE-USAGE-ZERO coverage widening — collected inside the
-            # thread and flushed after the await so emission happens in the
-            # event-loop context (where plugin.bus.publish() is safe).
             _en_knowledge_topics: list[str] = []
             try:
               if "reasoning_chain" in active_features:
@@ -3113,16 +2475,6 @@ def create_pre_hook(plugin):
                             parts = [f'"{r["topic"]}" (conf {r["confidence"]:.2f}, via {r["source"]})'
                                      for r in kn_rows]
                             en_lines.append(f"Recently acquired knowledge: {', '.join(parts)}.")
-                            # BUG-KNOWLEDGE-USAGE-ZERO coverage widening:
-                            # experience narrative adds these knowledge
-                            # concepts to the chat prompt — emit
-                            # CGN_KNOWLEDGE_USAGE so the routing learner
-                            # counts the retrieval. Reward=0.1 per concept
-                            # (retrieval-level, matches VCB weighting).
-                            # _read_experience_sources runs in a thread so
-                            # we can't publish directly — stash the topics
-                            # and emit in the caller's event-loop context
-                            # below.
                             try:
                                 _en_knowledge_topics.extend(
                                     str(r["topic"]) for r in kn_rows
@@ -3151,15 +2503,9 @@ def create_pre_hook(plugin):
                         pass
                     return en_lines
 
-                # RFP_synthesis_agno_hot_path_optimization §1.2 P1 — 90s cache of
-                # the 3-DB experience read (episodic_memory + inner_memory ×2 —
-                # "biggest sqlite cost outside VCB", hour-windowed so ~stable
-                # within 90s). The CGN_KNOWLEDGE_USAGE emission below STILL fires
-                # every turn from the (cached) topics — behavior preserved
-                # (INV-OPT-1); only the DB reads are skipped on a hit.
                 _en_cached = (
                     _pre_hook_cache_get("enrich:experience_sources")
-                    if _enrichment_cache_enabled() else None)   # INV-OPT-4 kill-switch
+                    if _enrichment_cache_enabled() else None)
                 if _en_cached is not None:
                     _en_lines, _en_knowledge_topics = _en_cached[0], list(_en_cached[1])
                 else:
@@ -3172,10 +2518,6 @@ def create_pre_hook(plugin):
                         "### My Recent Experience (what happened to me)\n"
                         + "\n".join(_en_lines) + "\n\n"
                     )
-                # BUG-KNOWLEDGE-USAGE-ZERO coverage widening — emit one
-                # CGN_KNOWLEDGE_USAGE per knowledge_concepts row the
-                # experience narrative surfaced into the prompt. Guarded
-                # try/except: emission never blocks chat.
                 if _en_knowledge_topics:
                     try:
                         _en_bus = getattr(plugin, 'bus', None)
@@ -3199,7 +2541,7 @@ def create_pre_hook(plugin):
                             _en_usage_err)
             except Exception as _en_err:
                 logger.debug("[pre_hook] experience narrative skipped: %s", _en_err)
-            _ph_stage("v5_experience")   # RFP hot-path opt §1.2 — pinpoint sub-cost
+            _ph_stage("v5_experience")   # hot-path opt — pinpoint sub-cost
 
             # [23] Grounded narration — Titan's felt-state composition for LLM refinement
             # ζ.1: gated on felt_state (composition IS felt expression).
@@ -3216,11 +2558,6 @@ def create_pre_hook(plugin):
             except Exception:
                 pass
 
-            # [24] Knowledge gap enforcement — detect topics Titan doesn't know.
-            # Uses shared knowledge_gate utility (rFP_phase5_narrator_evolution
-            # §9.3) so the X-post grounding gate can reuse identical topic
-            # extraction + confidence lookup semantics.
-            # ζ.1: gated on reasoning_chain — gap detection is a reasoning aid.
             try:
               if "reasoning_chain" in active_features:
                 import asyncio as _kg_asyncio
@@ -3256,11 +2593,6 @@ def create_pre_hook(plugin):
                                     "neuromods": {},
                                 }))
                     elif _kg_matched:
-                        # Grounded path: concept contributed to letting the
-                        # chat proceed without a gap warning. Emit
-                        # CGN_KNOWLEDGE_USAGE so the routing learner
-                        # credits its backend. Reward=0.2 (mid — less than
-                        # a social post but more than a raw lookup).
                         _kg_bus = getattr(plugin, 'bus', None)
                         if _kg_bus:
                             from titan_hcl.bus import make_msg
@@ -3343,7 +2675,7 @@ def create_pre_hook(plugin):
         except Exception:
             pass
 
-        # Consciousness context: self-awareness from Phase B+C
+        # Consciousness context: self-awareness from +C
         consciousness_context = ""
         consciousness = getattr(plugin, 'consciousness', None)
         if consciousness:
@@ -3360,7 +2692,7 @@ def create_pre_hook(plugin):
         coloring_engine = _get_output_coloring()
         if coloring_engine:
             try:
-                # Phase B.5: spirit_proxy retired in favor of ShmReaderBank
+                # spirit_proxy retired in favor of ShmReaderBank
                 # (Rust L0+L1 canonical). Lazy-attach a worker-local bank
                 # — the api_subprocess pattern (sub-µs SHM reads).
                 bank = getattr(plugin, '_shm_reader_bank', None)
@@ -3401,10 +2733,6 @@ def create_pre_hook(plugin):
                 logger.debug("[PreHook] Interface coloring failed: %s", e)
 
         _ph_stage("after_interface_coloring")
-        # ── Sovereign Reflex Arc ──────────────────────────────────
-        # Run the reflex arc: InputExtractor → StateRegister → Intuition → fire → PerceptualField.
-        # The LLM receives [INNER STATE] with observation AND action results.
-        # This IS Titan's sovereignty — the Trinity decides, the LLM narrates.
         perceptual_field_text = ""
         try:
             perceptual_field_text = await _run_reflex_arc(plugin, prompt_text, user_id)
@@ -3413,24 +2741,18 @@ def create_pre_hook(plugin):
             plugin._last_perceptual_field = None
 
         _ph_stage("after_reflex_arc")
-        # RFP_agno_memory_bypass §1b — literal recent-conversation continuity that
+        # literal recent-conversation continuity that
         # used to come from agno's `add_history_to_context` (now off; it was the
         # ~30MB/turn retainer). TEXT only, from Titan's own bounded store (small).
         recent_turns_context = get_recent_turns_context(
             user_id, getattr(plugin, '_current_session_id', None) or "default")
-        # RFP_verifiable_autobiographical_presence_memory §7.E — render the Phase-D
-        # presence bundle (stashed above) into a grounded block, prepended FIRST so it
-        # is GUARANTEED inside the OVG's first-500-char window (additional_context[:500]
-        # @:3500 → verify @:3733). Recognize-on-validity: a block for ANY real record;
-        # empty when there is none ⇒ the OVG blocks an "I recognize you" over-claim
-        # (honest). output_verifier.py UNCHANGED — we feed the gate, never weaken it.
         try:
             from titan_hcl.logic.presence_recall import (
                 render_presence_context_block, render_recent_presence_block,
             )
             presence_context = render_presence_context_block(
                 getattr(plugin, '_pre_chat_presence_record', None))
-            # §7.F (F.3) — the OTHER recently-seen persons, placed AFTER the speaker's
+            # the OTHER recently-seen persons, placed AFTER the speaker's
             # recognition block so that block still leads the OVG first-500-char window.
             recent_presence_context = render_recent_presence_block(
                 getattr(plugin, '_pre_chat_recent_presence', None))
@@ -3470,10 +2792,6 @@ def create_pre_hook(plugin):
                 f"own substrate with the graph-completion context below.\n\n"
             )
 
-            # Deep memory recall — GRAPH_COMPLETION fires only in Collaborative mode.
-            # The agent has partial knowledge (0.4 < advantage <= 0.8), so graph
-            # relationships can fill gaps. Sovereign skips (already confident),
-            # Research/Shadow skip (lacks relevant memories entirely).
             try:
                 graph_results = await plugin.memory.graph_completion_search(prompt_text)
                 if graph_results:
@@ -3502,7 +2820,7 @@ def create_pre_hook(plugin):
                 # set by the A2 gate above), else the current prompt.
                 _research_gap = getattr(plugin, "_force_research_topic", None) or prompt_text
                 plugin._force_research_topic = None
-                # §7.E (E.3) — research→tool: if a crystallized research recipe's
+                # research→tool: if a crystallized research recipe's
                 # source matches, fetch it DIRECTLY (bypass the full multi-URL lane);
                 # miss / non-allowlisted → the full research path.
                 sage_findings = await _e3_research_tool_fetch(plugin, prompt_text)
@@ -3514,7 +2832,7 @@ def create_pre_hook(plugin):
             if sage_findings:
                 injected += f"### Research Findings\n{sage_findings}\n\n"
                 plugin._last_research_sources = plugin._extract_sources_from_findings(sage_findings)
-                # EEL A1 (INV-EEL-6): flag this turn's persisted memory as
+                # EEL A1: flag this turn's persisted memory as
                 # acquired:research + source. Read-and-cleared synchronously in
                 # the PostHook persist (strictly per-turn → never stale).
                 _eel_srcs = plugin._last_research_sources
@@ -3527,13 +2845,6 @@ def create_pre_hook(plugin):
 
         _ph_stage("after_mode_dispatch")
 
-        # ── Tool backstop (PRE) — deterministic tool/oracle invocation ────
-        # The heavy narration context makes the LLM role-play tool execution
-        # instead of emitting real tool_calls. If this turn needs a tool, run
-        # it deterministically NOW (cheap regex gate → fast-model router →
-        # coding_sandbox ToolPlug) and inject the TRUE verdict so the LLM
-        # narrates a real result. Gated so pure-conversation turns pay nothing.
-        # (2026-06-01, Maker-greenlit — synthesis oracle coverage fix.)
         plugin._current_tool_intent = {
             "required": False, "executed": False, "tool_id": "coding_sandbox"}
         # Reset per-turn tool activity (read by agno_worker into CHAT_RESPONSE).
@@ -3577,27 +2888,13 @@ def create_pre_hook(plugin):
 # ---------------------------------------------------------------------------
 
 def create_post_hook(plugin):
-    """
-    Factory: creates the Titan post-inference hook bound to a TitanHCL instance.
-
-    The hook:
-      1. Logs the interaction to the memory mempool
-      2. Records the RL transition with mood-based reward
-      (Guardian check already ran as a pre-hook guardrail — no need to repeat here)
-
-    Args:
-        plugin: TitanHCL instance.
-
-    Returns:
-        Async callable compatible with Agno's post_hooks interface.
-    """
+    """Factory: creates the Titan post-inference hook bound to a TitanHCL instance."""
 
     async def titan_post_hook(agent, run_output, **kwargs):
         """Titan post-inference hook — memory logging + RL recording."""
         if plugin._limbo_mode:
             return
 
-        # Per-section timing instrumentation (2026-05-12 latency diagnostic).
         import time as _ph_time
         _ph_t0 = _ph_time.monotonic()
         def _ph_stage(name: str) -> None:
@@ -3629,12 +2926,6 @@ def create_post_hook(plugin):
                     user_prompt = str(run_output.input.input_content)
             if not user_prompt and hasattr(agent, '_current_user_prompt'):
                 user_prompt = agent._current_user_prompt
-            # §7.E (Finding-2 fix, 2026-06-13) — reliable fallback to the prompt the
-            # PreHook saw this turn. The `run_output.input`/`agent` extraction can
-            # return empty → the OVG-verification ToolCall then carries parent_goal=''
-            # → the verdict record reaches synthesis WITHOUT the prompt → E.2 can't
-            # key the (prompt→answer) cache AND EEL skill-formation drops the goal
-            # (oracle_router.py:570 `if not e.parent_goal`). Stashed in the PreHook.
             if not user_prompt:
                 user_prompt = getattr(plugin, '_last_prompt_text', '') or ''
         except Exception as e:
@@ -3648,19 +2939,10 @@ def create_post_hook(plugin):
         # 0. Identify user for social tracking
         user_id = getattr(plugin, '_current_user_id', None) or "anonymous"
 
-        # RFP_agno_memory_bypass §1b (D-SPEC-159) — record this turn into Titan's
-        # own bounded recent-conversation store; the PreHook injects it next turn
-        # (replaces agno's add_history_to_context, the ~30MB/turn retainer). TEXT
-        # only, leak-free; never breaks the PostHook.
         record_recent_turn(
             user_id, getattr(plugin, '_current_session_id', None) or "default",
             user_prompt, response_text)
 
-        # ── RFP §7.B (C1′) — non-verifiable turn record ──────────────────────
-        # The PreHook (B.1) stashed a decision + minted a reasoning_id for a
-        # direct/research/IDK turn. Now that the response exists, ship the turn to
-        # synthesis → it graphs a Reasoning(kind='turn') record (reward=NULL), which
-        # the turn-judge (B.2) / a user-Maker rating (B.3) scores later. Never raises.
         try:
             _rid = getattr(plugin, "_last_reasoning_id", None)
             _dec = getattr(plugin, "_last_outer_decision", None)
@@ -3679,30 +2961,13 @@ def create_post_hook(plugin):
                         "goal_class": _gc_fn2(user_prompt or ""),
                         "features": list(_feats_tr),
                         "user_id": user_id,
-                        # §7.1 — Maker attribution for the Maker-fact extractor. Read
-                        # the per-turn flag stashed by agno_worker from the inbound
-                        # payload (presence-based is_maker, computed at the api edge).
-                        # NOT `plugin.maker_engine.is_maker(...)` — maker_engine is
-                        # permanently None in the agno process, which made this gate
-                        # dead fleet-wide (BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD).
                         "is_maker": bool(getattr(plugin, "_current_is_maker", False)),
-                        # B.2 — the concrete model the adaptive router served this
+                        # the concrete model the adaptive router served this
                         # turn; the turn-judge attributes its quality reward to it
                         # (MODEL_QUALITY_FEEDBACK → router per-model quality EMA).
                         "served_model": str(getattr(plugin, "_current_served_model", "") or ""),
                     }))
             else:
-                # 🔍 THE DECIDING LINE (BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD-20260620).
-                # This guard has three ways to be False and, until now, logged
-                # NOTHING for any of them — so a Maker turn that failed to ride
-                # produced exactly the same silence as a healthy non-Maker turn,
-                # and six live probes across 2026-08-21/22 could not tell them
-                # apart. The entry's own NEXT STEP has asked for this line since
-                # 2026-08-26: name WHICH of the three is falsy.
-                #
-                # WARNING only when the Maker was actually speaking — that is the
-                # case we are blind to, and it is rare. Ordinary traffic stays at
-                # DEBUG so this cannot become noise that gets tuned out.
                 _is_mk = getattr(plugin, "_current_is_maker", None)
                 _missing = [n for n, v in (("reasoning_id", _rid),
                                            ("outer_decision", _dec),
@@ -3713,12 +2978,8 @@ def create_post_hook(plugin):
                     "means the Maker-fact gate cannot open for it.",
                     ",".join(_missing) or "none", _is_mk)
         except Exception as _trr_err:
-            logger.debug("[PostHook] §7.B turn record emit skipped: %s", _trr_err)
+            logger.debug("[PostHook] turn record emit skipped: %s", _trr_err)
 
-        # ── §7.C session-aware routing — fold this completed turn into the in-memory
-        # heaviness tracker (turn count + wall-duration + token-volume proxy) so the
-        # NEXT turn's routing decision sees the session's accumulated depth. O(1),
-        # off any DB, soft — never affects the turn. Fires every turn (ungated).
         try:
             from titan_hcl.inference import session_heaviness as _sh_mod
             _sid = str(getattr(plugin, "_current_session_id", "") or "")
@@ -3726,21 +2987,9 @@ def create_post_hook(plugin):
                 _tok_proxy = (len(user_prompt or "") + len(response_text or "")) // 4
                 _sh_mod.note_turn(_sid, _tok_proxy)
         except Exception as _sh_err:  # noqa: BLE001
-            logger.debug("[PostHook] §7.C heaviness note_turn skipped: %s", _sh_err)
+            logger.debug("[PostHook] heaviness note_turn skipped: %s", _sh_err)
 
-        # ── RFP_verifiable_autobiographical_presence_memory §7.A — non-Maker
-        # presence atom. A completed chat turn = a person was present; emit it to
-        # synthesis (PresenceCapture → episodic TX + person_interactions row). SKIP
-        # the Maker — his presence is captured on the cryptographically-verified
-        # MAKER_PRESENCE_VERIFIED path, so emitting here too would double-record
-        # (with a weaker asserted_identity). Never raises.
         try:
-            # Maker detection via the per-turn presence flag (agno_worker stash),
-            # NOT `plugin.maker_engine` — that is permanently None in the agno
-            # process, so the old `_me_pr.is_maker(...)` never returned True and
-            # this guard NEVER skipped the Maker → his presence was double-recorded
-            # here (weak asserted_identity) alongside the MAKER_PRESENCE_VERIFIED
-            # path. Same root as BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD.
             _is_maker_pr = bool(getattr(plugin, "_current_is_maker", False))
             _bus_pr = getattr(plugin, "bus", None)
             if (_bus_pr is not None and user_id and user_id != "anonymous"
@@ -3757,12 +3006,12 @@ def create_post_hook(plugin):
                         "channel": _chan_pr,
                         "ts": time.time(),
                         "evidence_strength": _evid_pr,
-                        # §7.F (F.2) — hashed identity helping-signals (internal-only,
+                        # hashed identity helping-signals (internal-only
                         # never rendered); carried for cross-handle identity merge.
                         "did_hash": _did_pr,
                         "ip_hash": _ip_pr,
                     }))
-                # §7.F (F.1) — enrich the social-graph Person node. TARGETED to memory
+                # enrich the social-graph Person node. TARGETED to memory
                 # (the sole knowledge_graph.kuzu writer); mirrors RESEARCH_CONFIRMED.
                 _bus_pr.publish(_mk_pr(
                     _bus_pr_mod.PRESENCE_GRAPH_ENRICH, "post_hook", "memory", {
@@ -3807,20 +3056,7 @@ def create_post_hook(plugin):
             logger.debug("[post_hook] coherence check skipped: %s", e)
 
         _ph_stage("before_ovg")
-        # 0d. Output Verification Gate — security gate for all /chat responses.
-        # D-SPEC-74 (SPEC v1.18.0): split safety verification (blocking, must
-        # gate output before any byte reaches the user) from signing (spawned
-        # as asyncio.Task, runs concurrent with the rest of PostHook + the
-        # CHAT_RESPONSE/SSE drain). Closes T1 production bug:
-        # `_WorkerBusClient` has no `.request` — the old sync verify_post
-        # fallback path tripped on agno_worker's worker bus client. The
-        # async path uses request_async which IS implemented.
         _ovg_result = None
-        # P3 (Synthesis Decision Authority) — reset the per-reply sovereignty
-        # stash at the top of each turn so the OVG tx-anchor (verify_post_async
-        # → build_timechain_payload) carries THIS reply's S. The KM block below
-        # rewrites it only when items were surfaced; a no-surfaced-items turn
-        # must anchor S=0.0 (honest "no substrate"), never a carried-over value.
         plugin._last_sovereignty_s = 0.0
         _ovg = getattr(plugin, '_output_verifier', None)
         if _ovg:
@@ -3828,33 +3064,12 @@ def create_post_hook(plugin):
                 _injected_ctx = ""
                 if hasattr(agent, 'additional_context') and agent.additional_context:
                     _injected_ctx = agent.additional_context[:500]
-                # Phase 2 closure (2026-05-25, D-SPEC-125 follow-up): plumb
-                # user_id + chat_id (session) + turn_index through to OVG's
-                # build_timechain_payload so the conversation-fork TX carries
-                # arch §7 normative tags `["chat", f"chat:<id>", f"user:<hash>"
-                # ] + topic_tags + [channel]`. The user_id flows from /chat
-                # claims["sub"] → agno run kwargs → here. Empty / "anonymous"
-                # short-circuits in build_timechain_payload (no `user:` tag).
                 _ovg_user_id = (
                     kwargs.get("user_id")
                     or getattr(plugin, "_current_user_id", None)
                     or getattr(agent, "_current_user_id", None)
                     or ""
                 )
-                # Agno 2.x passes the kwarg as `session` (NOT `session_id`).
-                # Verified live on T3 2026-05-26: PostHook kwargs.keys() =
-                # ['session', 'run_context', 'user_id', 'debug_mode', 'metadata'].
-                # `session_id` is kept first for test-injection / external-override
-                # back-compat per PLAN_synthesis_engine_Phase3 §P3.B "caller kwarg
-                # still wins if explicitly supplied". `session` is the production
-                # path. The `agent.session_id` fallback covers any other Agno
-                # versions or in-process overrides.
-                # Agno 2.x `session` kwarg is the AgentSession OBJECT, not a
-                # string — extract its `.session_id`. Using the object directly
-                # str-ifies the entire AgentSession repr (session_data +
-                # metrics, multi-KB) as the chat_id, which (a) bloated
-                # conversation_turn_index.json to ~1GB → json.load OOM/25s on
-                # the chat path, and (b) poisoned the TimeChain `chat:<id>` tag.
                 _ovg_session = kwargs.get("session")
                 _ovg_session_id = (
                     getattr(_ovg_session, "session_id", None)
@@ -3876,10 +3091,6 @@ def create_post_hook(plugin):
                         "upstream session kwarg is not a plain id",
                         len(_ovg_chat_id))
                     _ovg_chat_id = _ovg_chat_id[:256]
-                # Phase 3 (D-SPEC-127): turn_index now resolves through
-                # synthesis.turn_index_store (P3.B) — caller kwarg still
-                # wins if explicitly supplied (preserves test injection +
-                # external orchestration overrides).
                 _ovg_turn_index = kwargs.get("turn_index")
                 if _ovg_turn_index is None and _ovg_chat_id:
                     try:
@@ -3895,10 +3106,6 @@ def create_post_hook(plugin):
                 _ovg_turn_index = int(_ovg_turn_index or 0)
                 _ph_stage("ovg_after_turnindex")
 
-                # Phase 3 §7 normative content carry: felt-state snapshot
-                # + tool-calls extraction. Both soft-fail to empty/zero
-                # values so chat path never breaks on SHM unavailability
-                # or malformed run_output.tools.
                 _p3_snapshot: dict = {}
                 _p3_tool_calls: list = []
                 try:
@@ -3915,12 +3122,6 @@ def create_post_hook(plugin):
                         "[PostHook:P3] turn snapshot/tool-call extraction "
                         "failed (non-blocking): %s", _p3_err)
 
-                # ── Tool backstop (POST) — salvage a missed tool call ──────
-                # The PreHook flagged this turn as needing a tool, but the LLM
-                # narrated instead of calling it (no real tool_call) AND the
-                # PreHook pre-force didn't already run it. Execute deterministically
-                # now, anchor the verdict (→ oracle coverage), and append a
-                # corrective verdict block to the reply. (2026-06-01.)
                 try:
                     _tb_intent = getattr(plugin, "_current_tool_intent", None) or {}
                     _tb_cfg2 = ((getattr(plugin, "_full_config", {}) or {})
@@ -3955,10 +3156,6 @@ def create_post_hook(plugin):
                         "[PostHook] tool backstop (post) error (soft): %s",
                         _tbp_err)
 
-                # Phase 3 §7 NEW: topic-tag extraction (P3.C). Lives in
-                # llm_pipeline.topic_extractor; deterministic in-process
-                # match against inner_memory.db knowledge_concepts.topic.
-                # Caller-supplied topic_tags merge inside verify_post_async.
                 _p3_topic_tags: list = []
                 try:
                     from titan_hcl.llm_pipeline.topic_extractor import (
@@ -3972,14 +3169,6 @@ def create_post_hook(plugin):
                         "(non-blocking): %s", _tx_err)
                 _ph_stage("ovg_after_topictags")
 
-                # G9 (arch §7 / INV-Syn-25): compute the per-turn knowledge-
-                # moment signal ONCE here — the single post-LLM cited-use
-                # detection — so it is (a) persisted on the conv-TX below AND
-                # (b) reused by agno_worker's live KNOWLEDGE_MOMENT + per-item
-                # MEMORY_RETRIEVAL_USED emits (it reads `_last_cited_use`; it
-                # falls back to its own detect() if the stash is absent). Net:
-                # NO duplicate detect() on the chat hot path. Soft-fail per
-                # INV-Syn-17 — never blocks the response.
                 try:
                     from titan_hcl.synthesis.cited_use import (
                         CitedUseDetector, SurfacedItem, knowledge_moment_signal,
@@ -4008,24 +3197,10 @@ def create_post_hook(plugin):
                         _km_needed, _km_satisfied, _km_cited = (
                             knowledge_moment_signal(
                                 _km_det, _km_items, response_text))
-                        # P3 (RFP_synthesis_decision_authority) — the ONE
-                        # sovereignty score S = 0.7E+0.3V for this reply, computed
-                        # ONCE here (cheap/deterministic) reusing the cited set
-                        # just detected, so the reply's TIMECHAIN_COMMIT can anchor
-                        # it and agno_worker forwards it on the per-turn event.
                         try:
                             from titan_hcl.synthesis.sovereignty_score import (
                                 compute_sovereignty_score,
                             )
-                            # V=verification (RFP_synthesis_decision_authority
-                            # P3, refined): timechain-anchored cited share, +
-                            # the turn's tool/sandbox/oracle verdict. The
-                            # ToolBackstop (`_bs`, run earlier this PostHook when
-                            # the turn was checkable) is the reply-level oracle
-                            # signal: executed+success ⇒ the answer was proven
-                            # (V→1.0); executed+failure ⇒ checked and WRONG, not
-                            # verified (consistency_ok=False ⇒ V→0). Read via
-                            # locals() so an un-fired backstop is simply absent.
                             _bs_obj = locals().get("_bs")
                             _bs_exec = bool(_bs_obj is not None
                                             and getattr(_bs_obj, "executed", False))
@@ -4044,12 +3219,6 @@ def create_post_hook(plugin):
                             _km_v_reply = _km_sov.v
                         except Exception:
                             _km_s_reply = _km_e_reply = _km_v_reply = 0.0
-                        # Stash for agno_worker's live emits (the cited set
-                        # drives per-item INV-Syn-23 reinforcement). Keyed
-                        # identically to `_last_surfaced_items` so the worker's
-                        # `f"{user_id}:{session_id}"` lookup matches. E/V ride
-                        # along so the KNOWLEDGE_MOMENT carries the full mark
-                        # (chronicle re-source 3-axis).
                         _km_stash = getattr(plugin, "_last_cited_use", None)
                         if not isinstance(_km_stash, dict):
                             _km_stash = {}
@@ -4082,12 +3251,12 @@ def create_post_hook(plugin):
                     # Chat path default: append guard_message footer on pass,
                     # publish TIMECHAIN_COMMIT for verified outputs.
                     concurrent_sign=True,
-                    # Arch §7 chat-TX shape kwargs (P2 closure):
+                    # Arch chat-TX shape kwargs (P2 closure)
                     user_id=_ovg_user_id,
                     chat_id=_ovg_chat_id,
                     turn_index=_ovg_turn_index,
                     topic_tags=_p3_topic_tags,
-                    # Arch §7 normative content carry (Phase 3 D-SPEC-127):
+                    # Arch normative content carry
                     tool_calls=_p3_tool_calls,
                     neuromods=_p3_snapshot.get("neuromods"),
                     embedding_hash=_p3_snapshot.get("embedding_hash", ""),
@@ -4101,17 +3270,6 @@ def create_post_hook(plugin):
                 response_text = _verified.text
                 if hasattr(run_output, 'content'):
                     run_output.content = response_text
-                # Maker 2026-05-28 — do NOT await the OVG sign + TimeChain
-                # commit on the /chat response path. verify_post_async already
-                # ran the SAFETY check (which gated response_text above); the
-                # sign_task is the audit-trail commit (Ed25519 + TimeChain
-                # CONVERSATION-fork via a cross-process OVG-proxy RPC) that cost
-                # hundreds-of-ms-to-seconds on every reply. Fire-and-forget it:
-                # the response returns immediately, the commit completes async
-                # on the loop. A done-callback fills the signature/merkle into
-                # the VerifiedResult so later reads (and the SSE path) still
-                # surface it; plugin._last_ovg_result holds the reference so the
-                # Task is not GC'd before it resolves.
                 if _verified.sign_task is not None:
                     def _attach_signed(_task, _vr=_verified):
                         try:
@@ -4142,28 +3300,9 @@ def create_post_hook(plugin):
                     _ovg_err)
 
         _ph_stage("after_ovg")
-        # 1. Log to memory mempool (tagged with user_id)
-        #
-        # Phase 2 Chunk β (D-SPEC-78, 2026-05-18) — was the single biggest
-        # /chat latency bottleneck on T1 production: `add_to_mempool` does
-        # a sync SQLite write + cognee KG insert, awaited inline (~18.8s on
-        # T1 swap-pressured profile, 4-6s on healthy host). User-visible
-        # response is BLOCKED behind this work even though the memory log
-        # is NOT load-bearing for the response itself.
-        #
-        # Fix: spawn as fire-and-forget asyncio.Task. The chat response
-        # returns immediately; memory persistence completes in background.
-        # Task exceptions logged via the done_callback. agno_worker.py
-        # awaits all background tasks at SHUTDOWN to avoid orphans.
-        # Felt-at-lived-time (§7.C — RFP_synthesis_engram_grounding): capture the
-        # neuromod levels the turn was lived under so the promoted chat thought
-        # carries felt into the synthesis felt axis. `_pre_chat_neuromods` is the
-        # {name: level} snapshot taken in the PreHook (set at the V5 fetch, ~:1086);
-        # copy it so a later turn's mutation can't alias this thought's felt. Empty
-        # → None (graceful; no felt for this thought).
         _felt_snapshot = dict(getattr(plugin, "_pre_chat_neuromods", {}) or {})
         _felt_snapshot = _felt_snapshot or None
-        # EEL A1 (INV-EEL-6): read-and-clear this turn's research-provenance flag
+        # EEL A1: read-and-clear this turn's research-provenance flag
         # (set in the STATE_NEED_RESEARCH PreHook branch). Captured synchronously
         # here so the fire-and-forget task can't read a later turn's value.
         _acq_source = getattr(plugin, "_acquired_research_source", None)
@@ -4204,7 +3343,7 @@ def create_post_hook(plugin):
             logger.warning(
                 "[PostHook] Memory log task spawn failed: %s", e)
 
-        # 1b. Record social interaction (Phase 13: Sage Socialite)
+        # 1b. Record social interaction (Sage Socialite)
         social_graph = getattr(plugin, 'social_graph', None)
         if social_graph and user_id != "anonymous":
             try:
@@ -4218,17 +3357,12 @@ def create_post_hook(plugin):
                 elif plugin._last_execution_mode == "STATE_NEED_RESEARCH":
                     quality += 0.05  # research triggered = interesting question
                 quality = min(1.0, quality)
-                # rFP_social_graph_async_safety §5.2: async companion to stop
+                # async companion to stop
                 # sync sqlite3.connect from blocking the FastAPI event loop on
                 # the post-hook return path of /chat.
                 await social_graph.record_interaction_async(user_id, quality=quality)
                 logger.debug("[PostHook] Social interaction recorded: user=%s quality=%.2f", user_id, quality)
 
-                # Update Events Teacher user valence from chat interaction.
-                # EventsTeacherDB() + update_user_valence() both do sqlite3
-                # writes (WAL mode, ~10-50ms). Wrap in to_thread so the post
-                # hook doesn't block /v4/chat return on DB I/O.
-                # See API_FIX_NEXT_SESSION.md (2026-04-14).
                 try:
                     from titan_hcl.logic.events_teacher import EventsTeacherDB
                     from titan_hcl.core.state_registry import (
@@ -4321,7 +3455,7 @@ def create_post_hook(plugin):
 
         _ph_stage("after_memory_log")
         # (RL transition recording RETIRED — the offline-RL gatekeeper/recorder
-        # subsystem is gone, RFP_synthesis_decision_authority P1. Execution-mode
+        # subsystem is gone, P1. Execution-mode
         # routing is now the grounded router alone; nothing trains an IQL policy.)
 
         # Emit event for Observatory WebSocket
@@ -4367,9 +3501,6 @@ def create_post_hook(plugin):
                     "reflexes_succeeded": float(reflexes_succeeded),
                 }
 
-                # Plumb [titan_vm] toml — 2026-04-16. Previously TitanVM()
-                # was built with no config, so max_stack_depth / max_instructions
-                # from titan_params.toml were ignored (module-level constants won).
                 vm_cfg = {}
                 try:
                     full_cfg = getattr(plugin, "_full_config", None)
@@ -4385,28 +3516,18 @@ def create_post_hook(plugin):
                 # Run valence modifier
                 valence_result = vm.execute(get_program("valence_boost"), context=vm_context)
 
-                # v2 (rFP_titan_vm_v2 Phase 1b): reward_blend_weight now lives —
+                # v2: reward_blend_weight now lives
                 # weights the valence modifier contribution to total_reward.
                 # Default 1.0 preserves prior (score + valence) sum behavior.
                 blend_w = vm.get_reward_blend_weight()
                 total_reward = max(0.0, min(1.0,
                     score_result.score + blend_w * valence_result.score))
 
-                # v2 (Phase 1b): min_reward_threshold gates bus publish — skip
+                # v2: min_reward_threshold gates bus publish — skip
                 # noise emissions when total_reward is near-zero, reducing bus
                 # traffic without losing meaningful reflex signals.
                 publish_gate = vm.get_min_reward_threshold()
 
-                # Phase D (D-SPEC-116) — spirit_worker retirement. The old
-                # REFLEX_REWARD→spirit handler had two legs: FilterDown training
-                # (now Rust-owned — superseded) and neural_nervous_system
-                # .record_outcome(reward) (FIREHOSE mode, program=None). Only the
-                # NS leg survives; we repoint it onto the existing NS_REWARD bridge
-                # (cognitive_worker → neural_nervous_system.record_outcome). NO
-                # `program` field → record_outcome falls into firehose mode,
-                # exactly preserving the old REFLEX_REWARD behavior (NS docstring
-                # "If None, FIREHOSE mode... preserves the old REFLEX_REWARD
-                # behavior for backward compat").
                 if bus and total_reward > publish_gate:
                     from titan_hcl.bus import make_msg, NS_REWARD
                     reward_msg = make_msg(NS_REWARD, "titan_vm", "all", {
@@ -4486,10 +3607,6 @@ def create_post_hook(plugin):
             logger.debug("[PostHook] TitanVM scoring failed: %s", e)
 
         _ph_stage("after_reflex_scoring")
-        # ── Step 5: Interface Input Extraction (async, nonblocking) ──
-        # Extract patterns from the user's message and publish to bus.
-        # Body/Mind workers absorb these on their next tick, so the
-        # coloring for the NEXT response reflects this conversation.
         extractor = _get_input_extractor()
         if extractor:
             try:

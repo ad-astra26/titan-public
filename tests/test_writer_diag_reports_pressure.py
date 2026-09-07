@@ -1,12 +1,4 @@
-"""`_writer_diag` must print the numbers that answer "is the bound biting?".
-
-`SynthesisWriter.stats()` has computed `rejected`, `abandoned_ran`, `abandoned_skipped` and
-`timeouts` since the bounded queue shipped — and `_writer_diag` rendered **none of them**. So the
-closing conditions of `BUG-SYNTHESIS-WRITER-QUEUE-STARVATION-20260822` and
-`BUG-SPINE-EXPORT-IS-A-90S-OP-ON-THE-WRITER-THREAD-20260822`, both of which are live-only reads of
-this exact log line, could not be evaluated: the numbers existed and were thrown away one function
-before the log. *An instrument that computes a value and does not surface it is not an instrument.*
-"""
+"""`_writer_diag` must print the numbers that answer "is the bound biting?"."""
 from titan_hcl.modules.synthesis_worker import _writer_diag
 
 

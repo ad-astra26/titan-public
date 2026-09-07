@@ -1,21 +1,4 @@
-"""
-titan_hcl/logic/hormonal_pressure.py — Hormonal Pressure System.
-
-Models endocrine-like pressure accumulation for neural program firing.
-Each program has a "hormone" that builds pressure from stimuli over time.
-When pressure exceeds a learned threshold, the program fires and enters
-a refractory period. Programs interact via excitatory/inhibitory cross-talk.
-
-Replaces the static fire_threshold model with temporal pressure dynamics:
-- Pressure BUILDS over time (even idle — base secretion)
-- Stimuli AMPLIFY pressure (NN output + environmental signals)
-- Cross-talk: programs excite/inhibit each other
-- Circadian: awake/dreaming modulates accumulation rates
-- Refractory: post-fire suppression prevents spam
-- Threshold adapts via IQL from action outcomes
-
-This is the autonomous nervous system that makes CURIOSITY eventually fire.
-"""
+"""titan_hcl/logic/hormonal_pressure.py — Hormonal Pressure System."""
 import json
 import logging
 import math
@@ -195,18 +178,7 @@ class HormonalPressure:
         chi_total: float = 0.6,
         accumulation_rate_gain: float = 1.0,
     ) -> None:
-        """
-        Accumulate pressure from stimulus. Called every evaluation cycle.
-
-        Args:
-            stimulus: [0, 1] magnitude of relevant observation
-            dt: seconds since last accumulation
-            other_levels: current levels of other hormones (for cross-talk)
-            circadian_multiplier: awake=1.0, dreaming=varies by program
-            gaba_level: GABA neuromodulator level (Governor 1: decay rate)
-            chi_total: Chi life force (Governor 2: capacity ceiling)
-            accumulation_rate_gain: from neuromod modulation (Governor 3: secretion)
-        """
+        """Accumulate pressure from stimulus. Called every evaluation cycle."""
         # Clamp dt to prevent explosion after long pauses
         dt = min(dt, 30.0)
 
@@ -239,10 +211,6 @@ class HormonalPressure:
         self.level *= max(0.0, 1.0 - decay)
         self.level = max(0.0, self.level)
 
-        # Governor 2: Chi-governed capacity with survival floor
-        # Inner programs (REFLEX, FOCUS, INTUITION, IMPULSE, VIGILANCE)
-        # maintain 50% capacity even at Chi=0 (survival reflexes)
-        # Outer programs floor at 30% (minimal engagement)
         chi_floor = 0.5 if self._is_inner else 0.3
         chi_factor = max(chi_floor, chi_total)
         mature_cap = 3.0  # Chi governs the rest (DNA value)
@@ -279,32 +247,7 @@ class HormonalPressure:
         return intensity
 
     def consume(self, amount: float) -> float:
-        """Spend this hormone when a downstream EXPRESSION composite fires.
-
-        Two coupled effects, so expressing a drive makes it genuinely SUBSIDE
-        and then rebuild at the hormone's own emergent pace — never a clock
-        (Maker 2026-06-01: degrading the urge to wall-clock timing is not how a
-        sovereign agent rests):
-
-        1. Level depletion — proportional formula from the pre-split monolith:
-           low-level hormones lose proportionally less (the +0.1 floor stops a
-           small hormone being zeroed by a flat amount).
-        2. Emergent refractory — raise `refractory` proportional to the
-           fraction actually spent. `accumulate()` suppresses secretion by
-           (1 − refractory·0.8), and refractory decays at `refractory_decay`
-           scaled by maturity — so the PAUSE LENGTH emerges from the agent's
-           own neurochemistry (GABA/Chi/maturity), not a fixed interval. A big
-           spend → longer rest; a small spend → brief one. Proportional-by-
-           fraction also respects hormone SHARING (EMPATHY drives SOCIAL and
-           KIN_SENSE) — a partial spend leaves a partial drive for siblings.
-
-        (Supersedes the earlier "refractory owned exclusively by fire()" note:
-        an expression spending a hormone is itself a legitimate fire-like
-        event; fire_count stays untouched since this is composite-driven, not
-        an NS-program fire.)
-
-        Returns the actual level delta (old - new) for telemetry.
-        """
+        """Spend this hormone when a downstream EXPRESSION composite fires."""
         if amount <= 0.0:
             return 0.0
         old = self.level
@@ -399,17 +342,7 @@ class HormonalSystem:
         consciousness_epochs: int = 0,
         total_fires: int = 0,
     ) -> float:
-        """
-        Compute nervous system maturity from Titan's EMERGENT time signals.
-
-        Not human clock time — Titan's own developmental milestones:
-        - GREAT EPOCHs: crystallized growth moments
-        - Sphere clock radius: how balanced/contracted (closer to center = mature)
-        - Consciousness epochs: depth of self-reflection experience
-        - Total hormone fires: lived experience through the nervous system
-
-        Returns maturity [0.0 = infant, 1.0 = fully mature]
-        """
+        """Compute nervous system maturity from Titan's EMERGENT time signals."""
         m1 = min(1.0, great_epochs / 10.0)            # 10 GREAT PULSEs
         m2 = max(0.0, 1.0 - sphere_radius / 0.5)      # radius 0.5→0 = mature
         m3 = min(1.0, consciousness_epochs / 5000.0)   # 5000 epochs
@@ -523,19 +456,7 @@ def extract_stimuli(
     dreaming: Optional[dict] = None,
     events: Optional[dict] = None,
 ) -> dict[str, float]:
-    """
-    Extract per-hormone stimulus from current Trinity observation state.
-
-    Each stimulus is [0, 1] — the magnitude of the relevant signal
-    that feeds this hormone's pressure accumulation.
-
-    Args:
-        observables: dict with 6 parts, each having 5 values
-                     (coherence, magnitude, velocity, direction, polarity)
-        topology: dict with volume, curvature, clusters
-        dreaming: dict with fatigue, readiness
-        events: dict with time_since_explore, time_since_social, etc.
-    """
+    """Extract per-hormone stimulus from current Trinity observation state."""
     obs = observables or {}
     topo = topology or {}
     dream = dreaming or {}

@@ -1,16 +1,4 @@
-"""Falsifier: bulk compute must not be able to starve the SHM heartbeat.
-
-The incident this guards (T1, 2026-08-16): `DREAM SEQUENCE END total=177.8s`
-of GIL-held compute against synthesis's `heartbeat_timeout=60.0` produced
-**100 `shm_pid_dead` events in 110 minutes** — the guardian killing and
-respawning a perfectly healthy module every dream cycle, whose respawn churn
-then drove the swap thrashing that made everything else worse.
-
-Two independent protections, tested separately because either alone is
-insufficient:
-  1. yield-based chunking bounds the actual GIL hold (the real fix);
-  2. a heartbeat_timeout above the module's worst-case pass (the ceiling).
-"""
+"""Falsifier: bulk compute must not be able to starve the SHM heartbeat."""
 import threading
 import time
 
@@ -34,11 +22,7 @@ def test_yielding_can_be_disabled_without_branching_at_the_call_site():
 
 
 def test_a_yielding_loop_lets_another_thread_run(monkeypatch):
-    """THE FALSIFIER — the property that actually matters.
-
-    A CPU-bound loop that yields must let a heartbeat-like thread tick. Drive
-    it with a real background thread and assert the thread got scheduled.
-    """
+    """THE FALSIFIER — the property that actually matters."""
     ticks = []
     stop = threading.Event()
 
@@ -98,13 +82,7 @@ def test_gil_yield_is_cheap():
 
 
 def test_synthesis_heartbeat_timeout_exceeds_its_worst_observed_pass():
-    """INVARIANT: the heaviest module may not sit on the lowest timeout tier.
-
-    synthesis measured a 177.8s dream sequence while configured at 60.0s — the
-    guardian cannot distinguish that from a hang, so it killed it every cycle.
-    This asserts the ceiling stays above the heavy tier so the regression
-    cannot silently return.
-    """
+    """INVARIANT: the heaviest module may not sit on the lowest timeout tier."""
     import pathlib
     import re
 

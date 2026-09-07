@@ -1,19 +1,4 @@
-"""
-tests/test_phase_c_chunk_8m_observatory_pipeline.py
-
-chunk 8M test suite — closes rFP_phase_c_observatory_data_pipeline.md
-acceptance gate items via static / unit / integration coverage.
-
-Sections:
-  §1 BUG-STATE-REGISTER-BYTES-NO-GET-ATTR-20260505 — bytes-decode regression
-  §2 chunk 8M.1 — ns/neuromod/hormonal ModuleSpec registration assertions
-  §3 chunk 8M.3 — cognitive_worker.broadcast_topics matches subscribe topics
-  §4 chunk 8M.4 — ShmReaderBank extended readers + cognitive_worker bank init
-  §5 chunk 8M.5 — build_coordinator_snapshot shm-fallback
-  §6 chunk 8M.6+8M.7 — chi (LifeForceEngine) + MSL init helpers importable
-  §7 chunk 8M.8 — memory_worker TOPOLOGY_PUBLISH_INTERVAL_S sanity
-  §8 chunk 8M.9 — api_subprocess /v4/* fallback paths exist
-"""
+"""tests/test_phase_c_chunk_8m_observatory_pipeline.py"""
 from __future__ import annotations
 
 import importlib
@@ -24,13 +9,10 @@ import unittest
 import msgpack
 
 
-# ─────────────────────────────────────────────────────────────────────
-# §1 StateRegister bytes-decode (BUG-STATE-REGISTER-BYTES-NO-GET-ATTR-20260505)
-# ─────────────────────────────────────────────────────────────────────
 
 
 class TestStateRegisterBytesDecode(unittest.TestCase):
-    """Closes BUG-STATE-REGISTER-BYTES-NO-GET-ATTR-20260505."""
+    """"""
 
     def setUp(self):
         from titan_hcl.logic.state_register import OuterState
@@ -81,13 +63,12 @@ class TestStateRegisterBytesDecode(unittest.TestCase):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §2 chunk 8M.1 — ModuleSpec registration assertions
+# chunk 8M.1 — ModuleSpec registration assertions
 # ─────────────────────────────────────────────────────────────────────
 
 
 class TestChunk8M1ModuleRegistration(unittest.TestCase):
-    """Closes rFP §1.2 + §3.1 — 3 missing C-S5 modules now register under
-    l0_rust_enabled=true."""
+    """Closes + — 3 missing modules now register under l0_rust_enabled=true."""
 
     def test_plugin_register_modules_text_contains_expected_names(self):
         # Static AST-style check: confirm the plugin source declares all 3
@@ -119,12 +100,12 @@ class TestChunk8M1ModuleRegistration(unittest.TestCase):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §3 chunk 8M.3 — cognitive_worker.broadcast_topics
+# chunk 8M.3 — cognitive_worker.broadcast_topics
 # ─────────────────────────────────────────────────────────────────────
 
 
 class TestChunk8M3BroadcastTopics(unittest.TestCase):
-    """Closes rFP §2.4 + §3.5 — broker filter equals worker subscribe set."""
+    """Closes + — broker filter equals worker subscribe set."""
 
     def test_subscribe_topic_constant_is_module_level(self):
         from titan_hcl.modules import cognitive_worker as cw
@@ -144,12 +125,12 @@ class TestChunk8M3BroadcastTopics(unittest.TestCase):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §4 chunk 8M.4 — ShmReaderBank extensions + cognitive_worker bank init
+# chunk 8M.4 — ShmReaderBank extensions + cognitive_worker bank init
 # ─────────────────────────────────────────────────────────────────────
 
 
 class TestChunk8M4ShmReaderBank(unittest.TestCase):
-    """Closes rFP §2.1 + §3.3 — SPEC §1096 read-back layer."""
+    """Closes + — read-back layer."""
 
     def test_bank_has_all_new_readers(self):
         from titan_hcl.api.shm_reader_bank import ShmReaderBank
@@ -209,7 +190,7 @@ class TestChunk8M4ShmReaderBank(unittest.TestCase):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §5 chunk 8M.5 — build_coordinator_snapshot shm-fallback
+# chunk 8M.5 — build_coordinator_snapshot shm-fallback
 # ─────────────────────────────────────────────────────────────────────
 
 
@@ -255,7 +236,7 @@ class _StubCoord:
 
 
 class TestChunk8M5SnapshotShmFallback(unittest.TestCase):
-    """Closes rFP §2.8 Gap H + §3.4."""
+    """Closes Gap H"""
 
     def test_coordinator_snapshot_includes_shm_keys(self):
         from titan_hcl.logic.snapshot_builders import build_coordinator_snapshot
@@ -275,19 +256,15 @@ class TestChunk8M5SnapshotShmFallback(unittest.TestCase):
         self.assertEqual(topo.get("observables_30d"), [0.0] * 30)
         self.assertIn("head", topo.get("observables_dict", {}))
 
-    # test_trinity_snapshot_uses_shm_when_engines_none REMOVED (D-SPEC-143):
-    # build_trinity_snapshot was deleted — it fed an orphaned 4Hz cache (no
-    # reader). The dashboard now serves trinity SHM-direct via TitanStateAccessor
-    # (/v6/trinity/* → trinity_state.bin), covered by the api readout tests.
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §6 chunk 8M.6+8M.7 — chi + MSL init helpers importable
+# chunk 8M.6+8M.7 — chi + MSL init helpers importable
 # ─────────────────────────────────────────────────────────────────────
 
 
 class TestChunk8M67EngineInitImportable(unittest.TestCase):
-    """Closes rFP §3.6 + §3.7 — engines importable for cognitive_worker init."""
+    """Closes + — engines importable for cognitive_worker init."""
 
     def test_life_force_engine_importable(self):
         from titan_hcl.logic.life_force import LifeForceEngine
@@ -309,12 +286,12 @@ class TestChunk8M67EngineInitImportable(unittest.TestCase):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §7 chunk 8M.8 — memory_worker publish cadence
+# chunk 8M.8 — memory_worker publish cadence
 # ─────────────────────────────────────────────────────────────────────
 
 
 class TestChunk8M8MemoryCadence(unittest.TestCase):
-    """Closes rFP §2.5 + §3.8 — cadence ≤10s for acceptance gate item #10."""
+    """Closes + — cadence ≤10s for acceptance gate item #10."""
 
     def test_topology_publish_interval_at_or_below_10s(self):
         from titan_hcl.modules import memory_worker as mw_mod
@@ -328,12 +305,12 @@ class TestChunk8M8MemoryCadence(unittest.TestCase):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §8 chunk 8M.9 — api_subprocess fallback paths exist
+# chunk 8M.9 — api_subprocess fallback paths exist
 # ─────────────────────────────────────────────────────────────────────
 
 
 class TestChunk8M9ApiFallbacks(unittest.TestCase):
-    """Closes rFP §3.9 — defense-in-depth shm fallback at endpoint layer."""
+    """Closes — defense-in-depth shm fallback at endpoint layer."""
 
     def test_dashboard_endpoints_call_shm_reader_bank(self):
         from titan_hcl.api import dashboard as dashboard_mod

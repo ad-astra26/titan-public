@@ -1,27 +1,4 @@
 //! runtime — Full unified-spirit-rs binary integration (C4-5).
-//!
-//! Wires together every C-S4 component into one boot sequence:
-//! 1. PR_SET_PDEATHSIG (SPEC §11.C(1)) — die when substrate dies.
-//! 2. Open all shm slots (slot_handles.rs from C4-2).
-//! 3. Connect to main bus via TITAN_AUTHKEY_HEX HMAC handshake
-//!    (titan_bus::client from C4-2c).
-//! 4. Subscribe to REQUIRED bus topics (boot.rs from C4-2b1).
-//! 5. Initialize ResonanceDetector (resonance.rs C4-2b1) + UnifiedSpirit
-//!    (unified_spirit.rs C4-2b2) + FilterDownV5Engine (filter_down.rs
-//!    C4-3a/b/c) from data_dir.
-//! 6. Spawn body_cycle_loop (orchestration.rs C4-2) — assembles 162D +
-//!    SeqLock-writes self_162d / unified_spirit_132d.
-//! 7. Spawn body_cycle_publisher task — per cycle: read self_162d slot,
-//!    compute multipliers, publish UNIFIED_SPIRIT_SELF_ASSEMBLED +
-//!    UNIFIED_SPIRIT_FILTER_DOWN.
-//! 8. Spawn bus dispatch loop (boot::run_bus_dispatch_loop) wired with
-//!    build_advance_callback → ResonanceDetector → UnifiedSpirit::advance.
-//! 9. Spawn 6 daemon placeholders via DaemonSupervisor (C4-4).
-//! 10. Wait for SIGTERM / SIGINT / KERNEL_SHUTDOWN_ANNOUNCE → graceful shutdown.
-//!
-//! Per SPEC §10.A unified-spirit boot order: connect bus + spawn 6
-//! daemons within 200ms of substrate spawn. SELF tensor first-write
-//! within 200ms triggers substrate's slot-freshness ready signal.
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -51,7 +28,7 @@ use titan_bus::client::BusClient;
 /// Number of dims in the 162D SELF tensor (re-export for compute_multipliers).
 const SELF_162D: usize = 162;
 
-/// Result of `Runtime::run` — drives the binary's exit code per SPEC §15.
+/// Result of `Runtime::run` — drives the binary's exit code
 pub enum RuntimeOutcome {
     /// Graceful shutdown via SIGTERM / SIGINT / KERNEL_SHUTDOWN_ANNOUNCE.
     Clean,
@@ -59,8 +36,8 @@ pub enum RuntimeOutcome {
     BootFailure(UnifiedSpiritExitCode),
 }
 
-/// Top-level runtime — owns all integrated components for the binary's
-/// lifetime. Construction = boot sequence; `run()` = main wait loop.
+/// Top-level runtime — owns all integrated components for the binary's lifetime. Construction = boot sequence;
+/// `run()` = main wait loop.
 pub struct Runtime {
     /// Bus client (Arc — shared between dispatch loop + publisher task).
     pub bus_client: Arc<BusClient>,
@@ -77,24 +54,20 @@ pub struct Runtime {
     /// Body-cycle loop join handle + shutdown sender.
     body_cycle_handle: Option<JoinHandle<()>>,
     body_cycle_shutdown_tx: Option<watch::Sender<()>>,
-    /// Body-cycle publisher join handle (spawns a separate task that
-    /// polls self_162d slot + publishes UNIFIED_SPIRIT_FILTER_DOWN +
-    /// UNIFIED_SPIRIT_SELF_ASSEMBLED).
+    /// Body-cycle publisher join handle (spawns a separate task that polls self_162d slot + publishes
+    /// UNIFIED_SPIRIT_FILTER_DOWN + UNIFIED_SPIRIT_SELF_ASSEMBLED).
     publisher_handle: Option<JoinHandle<()>>,
     /// Bus dispatch task join handle.
     dispatch_handle: Option<JoinHandle<()>>,
-    /// Daemon reaper task join handle — polls every 200ms for child
-    /// exits + invokes handle_exit (respawn or escalate). Closes the
-    /// production-supervision gap surfaced 2026-05-06 (post-D2): without
-    /// this, dead daemons stayed `<defunct>` forever, never respawned.
+    /// Daemon reaper task join handle — polls every 200ms for child exits + invokes handle_exit (respawn or
+    /// escalate).
     reaper_handle: Option<JoinHandle<()>>,
     /// Cached config for shutdown.
     cadence_ms: u64,
 }
 
 impl Runtime {
-    /// Boot the runtime per SPEC §10.A. On any boot failure returns the
-    /// canonical exit code; caller surfaces via `process::exit`.
+    /// Boot the runtime On any boot failure returns the canonical exit code; caller surfaces via `process::exit`.
     pub async fn boot(cli: &Cli) -> Result<Self, UnifiedSpiritExitCode> {
         // Step 1: PDEATHSIG handled in main.rs before runtime boot.
 
@@ -191,14 +164,8 @@ impl Runtime {
 
         let shutdown_flag = Arc::new(AtomicBool::new(false));
 
-        // §G5.1 / D-SPEC-96 D4: GREAT-pulse → unified filter_down channel.
-        // The dispatch loop's advance callback sends the GREAT count here;
-        // the publisher task computes + publishes UNIFIED_SPIRIT_FILTER_DOWN
-        // once per GREAT pulse (event, not per-tick).
         let (great_pulse_tx, great_pulse_rx) = watch::channel(0u64);
 
-        // Step 7: spawn body_cycle_publisher (also publishes Phase B SHM
-        // metadata slots per rFP_phase_c_state_read_unification §B).
         let publisher_handle = spawn_publisher_task(
             shm_dir.clone(),
             cadence_ms,
@@ -212,7 +179,7 @@ impl Runtime {
 
         // Step 8: spawn bus dispatch loop (control topics only —
         // KERNEL_SHUTDOWN / TOPOLOGY / CHILD_DOWN). The resonance detector
-        // is NO LONGER fed from the bus (D-SPEC-117).
+        // is NO LONGER fed from the bus.
         let dispatch_handle = tokio::spawn({
             let client = bus_client.clone();
             let flag = shutdown_flag.clone();
@@ -221,7 +188,7 @@ impl Runtime {
             }
         });
 
-        // Step 8b (D-SPEC-117 / G18): feed the ResonanceDetector SHM-direct
+        // Step 8b: feed the ResonanceDetector SHM-direct
         // from sphere_clocks.bin instead of the SPHERE_PULSE bus event.
         let on_big_pulse = build_advance_callback(spirit.clone(), detector.clone(), great_pulse_tx);
         // Detached: dropping the handle does NOT abort the task (tokio
@@ -258,8 +225,6 @@ impl Runtime {
             );
         }
 
-        // Step 9b (post-D2 fix 2026-05-06): spawn reaper task. Without
-        // this, dead daemons stay `<defunct>` and never respawn.
         let reaper_handle = daemon_sup.clone().spawn_reaper();
 
         info!(
@@ -287,8 +252,7 @@ impl Runtime {
         })
     }
 
-    /// Wait for SIGTERM / SIGINT / KERNEL_SHUTDOWN_ANNOUNCE → graceful
-    /// shutdown. Returns the exit code per SPEC §15.
+    /// Wait for SIGTERM / SIGINT / KERNEL_SHUTDOWN_ANNOUNCE → graceful shutdown. Returns the exit code
     pub async fn run(mut self) -> UnifiedSpiritExitCode {
         let mut term =
             match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
@@ -386,11 +350,9 @@ impl Runtime {
     }
 }
 
-/// Body-cycle publisher task — every `cadence_ms`, polls self_162d slot,
-/// publishes UNIFIED_SPIRIT_SELF_ASSEMBLED (per-cycle signal), feeds the
-/// V5 engine a transition + trains it (§G5.1 / D-SPEC-96 D3 closure), and
-/// publishes UNIFIED_SPIRIT_FILTER_DOWN ONLY on a new GREAT pulse
-/// (§G5.1 / D4 closure — unified filter_down is a GREAT-gated EVENT).
+/// Body-cycle publisher task — every `cadence_ms`, polls self_162d slot, publishes UNIFIED_SPIRIT_SELF_ASSEMBLED
+/// (per-cycle signal), feeds the V5 engine a transition + trains it (closure), and publishes
+/// UNIFIED_SPIRIT_FILTER_DOWN ONLY on a new GREAT pulse (closure — unified filter_down is a GREAT-gated EVENT).
 /// SHM metadata slots are published per-cycle for observability.
 #[allow(clippy::too_many_arguments)]
 fn spawn_publisher_task(
@@ -414,10 +376,6 @@ fn spawn_publisher_task(
             }
         };
 
-        // Phase B: open 3 Rust-owned metadata slots (rFP §B / D-SPEC-72).
-        // Open-once + write-per-tick mirrors the self_162d pattern above.
-        // Failure logged once; publisher continues without metadata slots
-        // (B.7 cascade verifies kernel pre-created them).
         let mut metadata_pub =
             match crate::metadata_publisher::MetadataPublisher::open_all(&shm_dir) {
                 Ok(p) => Some(p),
@@ -425,7 +383,7 @@ fn spawn_publisher_task(
                     warn!(
                         event = "METADATA_PUBLISHER_FAIL_OPEN",
                         err = ?e,
-                        "Phase B metadata slots unavailable — proceeding with bus-only publish path"
+                        "metadata slots unavailable — proceeding with bus-only publish path"
                     );
                     None
                 }
@@ -435,9 +393,9 @@ fn spawn_publisher_task(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         let mut epoch_id: u64 = 0;
-        // §G5.1 / D3: previous 162D SELF snapshot for the TD(0) transition.
+        // previous 162D SELF snapshot for the TD(0) transition.
         let mut prev_self: Option<[f64; ASM_SELF_DIMS]> = None;
-        // §G5.1 / D4: GREAT count last published as a filter_down event.
+        // GREAT count last published as a filter_down event.
         let mut last_published_great: u64 = 0;
         info!(event = "PUBLISHER_LOOP_START", cadence_ms = cadence_ms);
 
@@ -482,15 +440,6 @@ fn spawn_publisher_task(
                 warn!(event = "PUBLISHER_PUBLISH_FAIL", msg = "UNIFIED_SPIRIT_SELF_ASSEMBLED", err = ?e);
             }
 
-            // §G5.1 / D3: feed the V5 engine a transition s→s' + train.
-            // Continuous learning builds `total_train_steps` toward the
-            // cold-start floor (2000); `compute_multipliers` keeps emitting
-            // all-1.0 until then, so this has no premature dim effect. The
-            // 130D `felt_curr` is the first 130 dims of the 162D SELF. The
-            // engine internally throttles training via `train_every_n` +
-            // `min_transitions`. The lock + thread_rng are confined to this
-            // synchronous block (dropped before the next .await) so the task
-            // future stays Send.
             if let Some(prev) = prev_self {
                 let mut felt_curr = [0.0_f64; 130];
                 felt_curr.copy_from_slice(&self_162_f64[0..130]);
@@ -501,10 +450,6 @@ fn spawn_publisher_task(
             }
             prev_self = Some(self_162_f64);
 
-            // §G5.1 / D4: publish UNIFIED_SPIRIT_FILTER_DOWN ONLY on a new
-            // GREAT pulse. The advance callback bumps `great_pulse_rx` with
-            // the GREAT count; we compute the multipliers from the freshest
-            // SELF and publish once per pulse (event, not per Schumann tick).
             let great_count = *great_pulse_rx.borrow();
             if great_count > last_published_great {
                 last_published_great = great_count;
@@ -524,11 +469,6 @@ fn spawn_publisher_task(
                 }
             }
 
-            // Phase B: publish 3 SHM metadata slots (resonance, unified_spirit,
-            // filter_down). G18 SHM-canonical + G21 single-writer; consumers
-            // read via Python ShmReaderBank instead of bus subscription /
-            // Python-wrapper publishers (B.4 retirement). Per-tick so the
-            // climbing `total_train_steps` + `last_loss` stay observable.
             if let Some(mp) = metadata_pub.as_mut() {
                 mp.publish(&detector, &spirit, &engine, ts);
             }
@@ -536,8 +476,7 @@ fn spawn_publisher_task(
     })
 }
 
-/// Build UNIFIED_SPIRIT_SELF_ASSEMBLED payload `{epoch_id, ts}` as
-/// `rmpv::Value::Map` per SPEC §8.6 + §8.10.
+/// Build UNIFIED_SPIRIT_SELF_ASSEMBLED payload `{epoch_id, ts}` as `rmpv::Value::Map`
 fn encode_assembled_payload(epoch_id: u64, ts: f64) -> rmpv::Value {
     rmpv::Value::Map(vec![
         (

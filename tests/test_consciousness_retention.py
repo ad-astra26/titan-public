@@ -1,8 +1,4 @@
-"""Consciousness retention (2026-06-18): bound `epochs` (1.23M) + `trinity_journey_gifts`
-(676k) — the 2.7GB consciousness.db leak. epochs retention is KEEP-MEANINGFUL: the
-recent window + anchored (Solana-committed) + high-curvature epochs survive forever;
-only the routine bulk is pruned. gifts keep a recent window (read-windowed only).
-"""
+""""""
 import sqlite3
 
 _EPOCHS_PRUNE = (

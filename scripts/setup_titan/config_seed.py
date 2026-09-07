@@ -1,21 +1,4 @@
-"""Config-seed phase — make config.toml exist + mint the chat auth key (#8).
-
-Two real-world install gaps this closes (surfaced on the 2026-05-29 fresh-box
-test):
-
-1. config.toml is config_loader's REQUIRED Layer 2 — if it's absent the whole
-   config resolves to ``{}`` and every keyed feature (chat auth, inference
-   provider, channels) silently stays unset. A fresh PUBLIC clone ships only
-   ``config.toml.example`` (the real config.toml is public-sync-excluded because
-   on dev it carries secrets), so the installer must seed it.
-
-2. ``[api].internal_key`` (chat auth, X-Titan-Internal-Key) is empty out of the
-   box. Generate one into ~/.titan/secrets.toml [api]; config_loader deep-merges
-   it to ``config["api"]["internal_key"]`` at runtime.
-
-Runs BEFORE the inference phase (which writes the non-secret provider selection
-into the seeded config.toml). Stdlib-only — executes on the system interpreter.
-"""
+"""Config-seed phase — make config.toml exist + mint the chat auth key (#8)."""
 from __future__ import annotations
 
 import secrets as _secrets
@@ -28,10 +11,6 @@ from .modes import Mode
 from .preflight import Result
 from .ui import cprint
 
-# Per-mode Solana network the installer writes into config.toml so the born
-# Titan operates on the network the user chose. (Post-install bug: a devnet
-# birth ran with the example's mainnet config → balance/vault read mainnet, the
-# wrong chain.) (solana_network, public_rpc_url).
 _NET_BY_MODE = {
     Mode.MAINNET: ("mainnet-beta", "https://api.mainnet-beta.solana.com"),
     Mode.DEVNET:  ("devnet",        "https://api.devnet.solana.com"),
@@ -44,9 +23,9 @@ def config_path(install_root: Path) -> Path:
 
 
 def _apply_network_config(install_root: Path, mode, state: dict | None) -> list[Result]:
-    """Set [network].solana_network + the RPC per the chosen mode, so the Titan
-    boots onto the right chain (every internal setting the user's selection
-    implies, not the example's mainnet default)."""
+    """Set [network].solana_network + the RPC per the chosen mode, so the Titan boots onto the right chain (every
+    internal setting the user's selection implies, not the example's mainnet default).
+    """
     cfg = config_path(install_root)
     network, public = _NET_BY_MODE.get(mode, _NET_BY_MODE[Mode.MAINNET])
     out: list[Result] = []
@@ -76,9 +55,9 @@ def example_path(install_root: Path) -> Path:
 
 def run_config_seed_phase(install_root: Path, mode=None, state: dict | None = None, *,
                           secrets_path: Path = SECRETS_PATH) -> list[Result]:
-    """Seed config.toml from the example (if absent) + ensure [api].internal_key
-    + write the per-mode Solana network settings (so the Titan boots on the
-    network the user chose)."""
+    """Seed config.toml from the example (if absent) + ensure [api].internal_key + write the per-mode Solana network
+    settings (so the Titan boots on the network the user chose).
+    """
     results: list[Result] = []
     cfg = config_path(install_root)
     example = example_path(install_root)

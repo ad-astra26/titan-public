@@ -1,8 +1,4 @@
-"""P3 — SovereigntyRatioMeter as the rolling-mean of per-reply S (RFP_synthesis_decision_authority).
-
-The meter now records one `S_reply ∈ [0,1]` per completed turn and reports the
-rolling-mean sovereignty per window (replacing the Phase-10 count ratio).
-"""
+"""P3 — SovereigntyRatioMeter as the rolling-mean of per-reply S."""
 
 from titan_hcl.synthesis.sovereignty_meter import SovereigntyRatioMeter
 
@@ -75,8 +71,9 @@ def test_all_window_has_no_trend():
 # ── E/V components roll alongside S (chronicle re-source 3-axis) ──────
 
 def test_ev_components_rolled():
-    """The meter rolls mean E + mean V alongside S so the chronicle re-source
-    can render the faithful S/E/V narrative without recomputing."""
+    """The meter rolls mean E + mean V alongside S so the chronicle re-source can render the faithful S/E/V narrative
+    without recomputing.
+    """
     m, _ = _meter()
     m.record_reply(0.62, ts=10_000.0, e=0.7, v=0.2)
     m.record_reply(0.50, ts=10_000.0, e=0.5, v=0.3)
@@ -88,8 +85,7 @@ def test_ev_components_rolled():
 
 
 def test_ev_default_zero_for_legacy_callers():
-    """A caller that passes only s (no e/v) yields zeroed components — never
-    NaN, never affects the headline S."""
+    """A caller that passes only s (no e/v) yields zeroed components — never NaN, never affects the headline S."""
     m, _ = _meter()
     m.record_reply(0.8, ts=10_000.0)
     out = m.compute(now_ts=10_000.0)["all"]

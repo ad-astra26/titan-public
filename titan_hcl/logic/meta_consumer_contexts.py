@@ -1,15 +1,4 @@
-"""
-F-phase Session 2 — 30D context-vector builders for the 7 remaining CGN
-consumers (language, knowledge, reasoning, coding, self_model, emotional,
-dreaming). Pattern mirrors social_narrator.build_social_meta_context_30d.
-
-Each builder returns exactly 30 floats in [0, 1], layout per rFP §16.2-§16.8.
-Missing inputs default to neutral 0.5 so the vector is always well-formed.
-Session 3's active chain execution reads these vectors to condition meta
-recruitment + sub-mode selection per consumer.
-
-See rFP: titan-docs/rFP_meta_service_interface.md §16
-"""
+"""Pattern mirrors social_narrator.build_social_meta_context_30d."""
 from __future__ import annotations
 
 import math
@@ -36,9 +25,6 @@ def _pad30(vec: list) -> list:
     return [max(0.0, min(1.0, float(x))) for x in vec]
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# §16.2 language
-# ═══════════════════════════════════════════════════════════════════════
 
 def build_language_meta_context_30d(
     neuromods: Optional[dict] = None,
@@ -50,15 +36,12 @@ def build_language_meta_context_30d(
     temporal: Optional[dict] = None,
     metabolic: Optional[dict] = None,
 ) -> list:
-    """30D vector per rFP §16.2. Layout:
-        [0:4]   neuromods (DA, 5HT, NE, GABA)
-        [4:9]   vocab stats (total/500, productive, L-level/9, teach rate, grounding velocity)
-        [9:13]  dominant_emotion one-hot (FLOW/PEACE/WONDER/CURIOSITY)
-        [13:17] last word outcome (grounded, teach_time_norm, user_positive, sim_to_vocab)
-        [17:21] conversation (partner_trust, confusion_rate, user_vocab_size_norm, topic_familiarity)
-        [21:24] pi_rate, chi_coherence, i_confidence
-        [24:27] temporal (epochs_since_teach_norm, session_len_norm, dream_cycles_norm)
-        [27:30] metabolic (SOL_tier, chi_total, dream_pressure)
+    """30D vector Layout: [0:4]   neuromods (DA, 5HT, NE, GABA) [4:9]   vocab stats (total/500, productive,
+    L-level/9, teach rate, grounding velocity) [9:13]  dominant_emotion one-hot (FLOW/PEACE/WONDER/CURIOSITY)
+    [13:17] last word outcome (grounded, teach_time_norm, user_positive, sim_to_vocab) [17:21] conversation
+    (partner_trust, confusion_rate, user_vocab_size_norm, topic_familiarity) [21:24] pi_rate, chi_coherence,
+    i_confidence [24:27] temporal (epochs_since_teach_norm, session_len_norm, dream_cycles_norm) [27:30] metabolic
+    (SOL_tier, chi_total, dream_pressure)
     """
     nm = neuromods or {}
     vs = vocab_stats or {}
@@ -101,9 +84,6 @@ def build_language_meta_context_30d(
     return _pad30(vec)
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# §16.3 knowledge
-# ═══════════════════════════════════════════════════════════════════════
 
 def build_knowledge_meta_context_30d(
     topic: str = "",
@@ -115,7 +95,7 @@ def build_knowledge_meta_context_30d(
     meta_state: Optional[dict] = None,
     bandwidth: Optional[dict] = None,
 ) -> list:
-    """30D vector per rFP §16.3."""
+    """30D vector"""
     cf = confidence or {}
     pl = pipeline or {}
     mm = memory or {}
@@ -161,9 +141,6 @@ def build_knowledge_meta_context_30d(
     return _pad30(vec)
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# §16.4 reasoning (ARC)
-# ═══════════════════════════════════════════════════════════════════════
 
 def build_reasoning_meta_context_30d(
     policy_input: Optional[list] = None,
@@ -172,7 +149,7 @@ def build_reasoning_meta_context_30d(
     strategy_stats: Optional[dict] = None,
     confidence_state: Optional[dict] = None,
 ) -> list:
-    """30D vector per rFP §16.4. Leverages existing ARC policy_input."""
+    """30D vector Leverages existing ARC policy_input."""
     cs = chain_state or {}
     ss = strategy_stats or {}
     co = confidence_state or {}
@@ -221,9 +198,6 @@ def build_reasoning_meta_context_30d(
     return _pad30(vec)
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# §16.5 coding
-# ═══════════════════════════════════════════════════════════════════════
 
 def build_coding_meta_context_30d(
     success_stats: Optional[dict] = None,
@@ -236,7 +210,7 @@ def build_coding_meta_context_30d(
     external: Optional[dict] = None,
     meta_state: Optional[dict] = None,
 ) -> list:
-    """30D vector per rFP §16.5."""
+    """30D vector"""
     ss = success_stats or {}
     tr = trigger or {}
     rt = recent_tests or {}
@@ -279,9 +253,6 @@ def build_coding_meta_context_30d(
     return _pad30(vec)
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# §16.6 self_model
-# ═══════════════════════════════════════════════════════════════════════
 
 def build_self_model_meta_context_30d(
     self_state: Optional[dict] = None,
@@ -293,7 +264,7 @@ def build_self_model_meta_context_30d(
     recent_outcomes: Optional[dict] = None,
     metabolic_time: Optional[dict] = None,
 ) -> list:
-    """30D vector per rFP §16.6."""
+    """30D vector"""
     ss = self_state or {}
     ri = recent_introspection or {}
     nm = neuromods or {}
@@ -339,7 +310,7 @@ def build_self_model_meta_context_30d(
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# §16.7 emotional (EMOT-CGN)
+# emotional (EMOT-CGN)
 # ═══════════════════════════════════════════════════════════════════════
 
 EMOT_ANCHORS = ("FLOW", "PEACE", "CURIOSITY", "GRIEF", "WONDER",
@@ -355,7 +326,7 @@ def build_emotional_meta_context_30d(
     temporal: Optional[dict] = None,
     external: Optional[dict] = None,
 ) -> list:
-    """30D vector per rFP §16.7. 8-anchor V layout + neuromods + cluster."""
+    """30D vector per 8-anchor V layout + neuromods + cluster."""
     an = anchors or {}
     nm = neuromods or {}
     cs = cluster_stats or {}
@@ -393,9 +364,6 @@ def build_emotional_meta_context_30d(
     return _pad30(vec)
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# §16.8 dreaming
-# ═══════════════════════════════════════════════════════════════════════
 
 def build_dreaming_meta_context_30d(
     dream_state: Optional[dict] = None,
@@ -407,7 +375,7 @@ def build_dreaming_meta_context_30d(
     experiences: Optional[dict] = None,
     chi_coherence: Optional[dict] = None,
 ) -> list:
-    """30D vector per rFP §16.8."""
+    """30D vector"""
     ds = dream_state or {}
     dl = distill_stats or {}
     nm = neuromods or {}
@@ -453,7 +421,7 @@ def build_dreaming_meta_context_30d(
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Signed outcome computers (rFP §16.2-§16.8)
+# Signed outcome computers
 # ═══════════════════════════════════════════════════════════════════════
 
 def _clamp(x: float, lo: float = -1.0, hi: float = 1.0) -> float:
@@ -461,7 +429,7 @@ def _clamp(x: float, lo: float = -1.0, hi: float = 1.0) -> float:
 
 
 def compute_outcome_language(teaching_result: dict) -> float:
-    """§16.2 formula."""
+    """formula."""
     if not isinstance(teaching_result, dict):
         return 0.0
     if teaching_result.get("concept_regressed"):
@@ -476,7 +444,7 @@ def compute_outcome_language(teaching_result: dict) -> float:
 
 
 def compute_outcome_knowledge(research_result: dict) -> float:
-    """§16.3 formula."""
+    """formula."""
     if not isinstance(research_result, dict):
         return 0.0
     if research_result.get("contradicts_prior"):
@@ -493,7 +461,7 @@ def compute_outcome_knowledge(research_result: dict) -> float:
 
 
 def compute_outcome_reasoning(chain_outcome: dict) -> float:
-    """§16.4 formula — [0,1] → [-1,+1]."""
+    """formula — [0,1] → [1,+1]."""
     if not isinstance(chain_outcome, dict):
         return 0.0
     tsuc = max(0.0, min(1.0, float(chain_outcome.get("task_success", 0) or 0)))
@@ -505,7 +473,7 @@ def compute_outcome_reasoning(chain_outcome: dict) -> float:
 
 
 def compute_outcome_coding(exercise_result: dict) -> float:
-    """§16.5 formula."""
+    """formula."""
     if not isinstance(exercise_result, dict):
         return 0.0
     if exercise_result.get("regressed_from_baseline"):
@@ -519,7 +487,7 @@ def compute_outcome_coding(exercise_result: dict) -> float:
 
 
 def compute_outcome_self_model(pre: dict, post: dict) -> float:
-    """§16.6 formula."""
+    """formula."""
     if not isinstance(pre, dict) or not isinstance(post, dict):
         return 0.0
     coh_d = (float(post.get("chi_coherence", 0.5) or 0.5)
@@ -531,7 +499,7 @@ def compute_outcome_self_model(pre: dict, post: dict) -> float:
 
 
 def compute_outcome_emotional(pre: dict, post: dict, anchor: str = "FLOW") -> float:
-    """§16.7 formula. anchor: primary anchor name at outcome time."""
+    """formula. anchor: primary anchor name at outcome time."""
     if not isinstance(pre, dict) or not isinstance(post, dict):
         return 0.0
     a_pre = (pre.get("anchors", {}) or {}).get(anchor, {})
@@ -549,7 +517,7 @@ def compute_outcome_emotional(pre: dict, post: dict, anchor: str = "FLOW") -> fl
 
 
 def compute_outcome_dreaming(pre_sleep: dict, post_wake: dict) -> float:
-    """§16.8 formula."""
+    """formula."""
     if not isinstance(pre_sleep, dict) or not isinstance(post_wake, dict):
         return 0.0
     pr_d = (float(post_wake.get("distill_pass_rate", 0.5) or 0.5)
@@ -564,38 +532,10 @@ def compute_outcome_dreaming(pre_sleep: dict, post_wake: dict) -> float:
     return _clamp(math.tanh(score * 5.0))
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# rFP_titan_meta_outer_layer — outer-summary signal helper
-# ═══════════════════════════════════════════════════════════════════════
-# Per rFP §9 Implementation Checklist — adds meta's situational awareness
-# of its own outer-wiredness. Returns a 3-float summary that can be:
-#   (a) supplied separately in META_REASON_REQUEST payload (no dim change
-#       to the 30D context_vector — backward compatible with trained policies)
-#   (b) spliced into a future 33D vector after coordinated policy retrain
-#       (tracked in DEFERRED_ITEMS.md as rFP_meta_outer_33d_policy_retrain)
-#
-# Three fields (all in [0,1]):
-#   [0] outer_fetched      — 0.0 if no fetch issued, 1.0 if fetch completed
-#   [1] sources_completed  — fraction of sources that returned before budget
-#   [2] fetch_ms_norm      — fetch latency normalized by budget (0=fast, 1=maxed)
-#
-# When is_active=False OR no outer_context was fetched: returns [0.0, 0.0, 0.0]
-# (zero-padding semantics — preserves neutral meaning for inactive state).
 
 def build_outer_summary_for_context_vec(outer_context: dict = None,
                                          budget_ms: float = 200.0) -> list:
-    """3-float outer-context summary for meta-reasoning consumers.
-
-    Safe additive signal — callers choose whether/how to integrate into
-    their context payload. Returns zeros when no outer data was fetched.
-
-    Args:
-      outer_context: dict from OuterContextReader.compose_recall_query(),
-                     or None if no fetch occurred for this request
-      budget_ms:    fetch budget used (for latency normalization)
-
-    Returns a list of 3 floats in [0,1].
-    """
+    """3-float outer-context summary for meta-reasoning consumers."""
     if not outer_context or not isinstance(outer_context, dict):
         return [0.0, 0.0, 0.0]
     # [0] outer_fetched — binary

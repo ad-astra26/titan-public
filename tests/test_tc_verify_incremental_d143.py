@@ -1,13 +1,4 @@
-"""Incremental TimeChain verify (D-SPEC-143 F2) — verify_fork_incremental.
-
-The tc-verify warmer was the api's #1 CPU consumer: it re-hashed the entire
-~200 MB chain (verify_all → sha256 every fork) every 60s. F2 makes it
-incremental: resume from the previously-verified tip, hash only appended
-blocks. These tests pin: (1) incremental == full validity; (2) resume advances
-the tip and only covers new blocks; (3) unchanged fork is cheap + still valid;
-(4) full verify still catches tamper; (5) shrink/rewrite → valid=None fallback;
-(6) verify_fork delegates unchanged.
-"""
+"""Incremental TimeChain verify ( F2) — verify_fork_incremental."""
 import os
 import shutil
 import tempfile

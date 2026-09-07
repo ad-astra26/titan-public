@@ -1,9 +1,4 @@
-"""
-Tests for CodingExplorer — Self-Directed Cognitive Development.
-
-Tests exercise selection, reward computation, state vector building,
-concept tracking, and sandbox integration.
-"""
+"""Tests for CodingExplorer — Self-Directed Cognitive Development."""
 
 import os
 import sqlite3
@@ -326,11 +321,7 @@ class TestCodingInterpreter:
 
 
 class TestSandboxTemplates:
-    """Verify that all exercise templates actually compile and pass.
-
-    Note: exec() needs globals dict for imports and recursive calls to work.
-    The real sandbox runs code as a subprocess file, so it works naturally.
-    """
+    """Verify that all exercise templates actually compile and pass."""
 
     def _run_template(self, name):
         from titan_hcl.logic.coding_explorer import EXERCISE_TEMPLATES

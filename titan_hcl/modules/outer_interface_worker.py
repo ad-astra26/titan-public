@@ -1,64 +1,4 @@
-"""
-outer_interface_worker — L2 Subprocess (SPEC v1.2.1 §9.B + D-SPEC-38).
-
-Track 2 of `rFP_phase_c_self_improvement_subsystem_migration.md` (rewritten
-2026-05-11, SPEC-aligned to `rFP_titan_hcl_l2_separation_strategy.md` §4.F
-LOCKED 2026-05-05).
-
-Owns under `microkernel.l0_rust_enabled=true`:
-  • `OuterInterface` (composition_engine + narrator + advisor + decoder),
-  • dynamic word-recipes registry (`data/word_recipes.json`),
-  • kin signature + kin society broadcast surface,
-  • self-exploration cadence driver.
-
-Closes the T3 SPEAK quality regression observed since 2026-05-10 deploy
-(un-perturbed words, advisor refractory bypassed) by extending the
-`SPEAK_REQUEST` Python L2 event with `word_perturbations` (§8.5).
-
-# Boot signals
-
-  → (MODULE_READY retired — Phase 11 §11.I.2 SHM slot state=booted is the contract)
-  → `MODULE_HEARTBEAT`    — every HEARTBEAT_INTERVAL_S (10s per SPEC §10.B)
-
-# Subscribed types (SPEC §9.B `outer_interface_worker` row + §2.A.3):
-
-  REQUIRED — REASONING_STATS_UPDATED, NEUROMOD_STATE, KERNEL_EPOCH_TICK,
-             EXPRESSION_FIRED, CONVERSATION_STIMULUS, MODULE_SHUTDOWN
-  OPTIONAL — EMOT_KIN_STATE, SAVE_NOW
-
-# Published types (chunks A7 + A8 wire the actual publishers):
-
-  OUTER_INTERFACE_STATS_UPDATED   (2.5s coalesced) → cache.outer_interface.stats
-  KIN_SIGNATURE_UPDATED           (2.5s coalesced) → cache.kin.signature
-  KIN_SOCIETY_UPDATED             (10s coalesced)  → cache.kin.society
-  WORD_PERTURBATION_HINT          (per SPEAK_REQUEST_PENDING precursor)
-  ADVISOR_REFRACTORY_STATE        (on change; coalesce-by-titan_id)
-
-# Persisted state (§11.H.1 critical-data, v1.2.1):
-
-  data/word_recipes.json          — narrator's dynamic learned recipes
-  data/outer_interface_state.json — advisor refractory + composition state
-
-# Flag-gating
-
-When `microkernel.outer_interface_worker_enabled = false` OR
-`microkernel.l0_rust_enabled = false`, this worker enters a heartbeat-only
-no-op loop (legacy `spirit_worker_main` owns OuterInterface in those
-modes). guardian skips registration entirely when `_worker_enabled = false`
-(see `legacy_core.py`); this in-worker check is defensive for the case
-where l0_rust=false but the worker_enabled flag was left true.
-
-# Boot chunk sequence (mirrors cognitive_worker chunks 8E → 8L pattern):
-
-  A4 (this commit): boot section + heartbeat-only main loop
-  A5 (next):        ModuleSpec registration in legacy_core.py
-  A6:               bus subscription dispatcher (8 inbound handlers)
-  A7:               publishers + WORD_PERTURBATION_HINT/ADVISOR_REFRACTORY_STATE
-  A8:               cognitive_worker SPEAK gate consumer + language_worker
-                    word_perturbations consumer
-  A9:               dashboard /v4/self-exploration + /v4/kin-* routes
-  A10:              unit + integration tests
-"""
+"""outer_interface_worker — L2 Subprocess."""
 from __future__ import annotations
 
 import logging
@@ -75,10 +15,10 @@ from titan_hcl.errors import Severity as _phase11_sev
 
 logger = logging.getLogger("outer_interface_worker")
 
-# Module name (matches Guardian registry per SPEC §9.B v1.2.1 outer_interface_worker row).
+# Module name (matches Guardian registry per outer_interface_worker row).
 MODULE_NAME = "outer_interface_worker"
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel
+# module-level readiness sentinel
 # mirrored to per-process SHM slot via ModuleStateWriter. Set False at
 # import; flipped True after OuterInterface init + publisher start.
 from titan_hcl.modules._heartbeat_grace import (
@@ -90,29 +30,12 @@ _WORKER_READY: bool = False
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 # Cadence + lifecycle constants (defaults — per-titan overridable via [outer_interface]).
-HEARTBEAT_INTERVAL_S = 10.0           # SPEC §10.B MODULE_HEARTBEAT_INTERVAL_S
+HEARTBEAT_INTERVAL_S = 10.0           # MODULE_HEARTBEAT_INTERVAL_S
 POLL_INTERVAL_S = 0.2
 SAVE_RECIPES_DEFAULT_S = 300.0        # narrator.save_dynamic_recipes cadence
 SELF_EXPLORATION_DEFAULT_S = 30.0     # tick_self_exploration cadence
 PUBLISHER_DEFAULT_S = 2.5             # OUTER_INTERFACE_STATS_UPDATED cadence
 
-# Subscribed bus message types — every event the worker's dispatcher handles
-# (A6 wires the actual handlers). Broker filters dst="all" broadcasts at
-# publish time so only listed types reach this subscriber (closes the
-# per-subscriber flood class identified 2026-04-30).
-#
-# Note: SPEC §9.B v1.2.1 lists `NEUROMOD_STATE` as REQUIRED — this is a SHM
-# SLOT (neuromod_state.bin), NOT a bus event (per cognitive_worker.py
-# line 117: "NEUROMOD_STATE is a SHM SLOT not a bus event — read via shm").
-# The worker reads neuromod GABA from the slot at each KERNEL_EPOCH_TICK
-# tick — wiring lands in chunk A6 (mirrors cognitive_worker's
-# _make_neuromod_reader pattern). `NEUROMOD_STATS_UPDATED` (real bus event,
-# published by cognitive_worker every 2.5s) is also subscribed as the bus-
-# layer fallback when shm slot isn't fresh.
-#
-# `EMOT_KIN_STATE` cited in SPEC §9.B (OPTIONAL) does not yet exist as a
-# bus constant — chunk A6 either adds it (if emot_cgn_module produces a
-# kin-emotion broadcast) or uses the existing GREAT_KIN_PULSE wire.
 _OUTER_INTERFACE_WORKER_SUBSCRIBE_TOPICS: list[str] = [
     # Composition + advisor feeds
     bus.REASONING_STATS_UPDATED,   # cognitive_worker → composition word-boost feed
@@ -121,13 +44,12 @@ _OUTER_INTERFACE_WORKER_SUBSCRIBE_TOPICS: list[str] = [
     bus.KERNEL_EPOCH_TICK,         # 1 Hz tick — gates tick_self_exploration()
     bus.EXPRESSION_FIRED,          # cognitive_worker (composite ∈ SPEAK/SOCIAL/ART/MUSIC/KIN)
     bus.CONVERSATION_STIMULUS,     # chat / outer dispatch → narrator perturbation pre-compute
-    # SPEAK gating precursor (v1.2.1 — closes T3 SPEAK regression)
     bus.SPEAK_REQUEST_PENDING,     # cognitive_worker → compute WORD_PERTURBATION_HINT
     # Kin resonance signal — substantive kin-related bus event today
     bus.GREAT_KIN_PULSE,           # cross-titan kin resonance (post-maturity gate)
     # Lifecycle
     bus.MODULE_SHUTDOWN,
-    bus.SAVE_NOW,                  # B.1 shadow_swap orchestrator (when re-enabled)
+    bus.SAVE_NOW,                  # shadow_swap orchestrator (when re-enabled)
 ]
 
 
@@ -146,13 +68,7 @@ def _send_msg(send_queue, msg_type: str, src: str, dst: str, payload: dict,
 
 def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None,
                     state_writer: Optional[Any] = None) -> None:
-    """Emit MODULE_HEARTBEAT to guardian_HCL with current RSS.
-
-    Phase 11 §11.I.5 (Chunk 11N): also publishes ModuleStateWriter.heartbeat()
-    on the SHM slot when `state_writer` is provided AND `_WORKER_READY` is
-    True so guardian_HCL's SHM-staleness detector + observatory /v6/readiness
-    see fresh data on the same cadence as the legacy bus path.
-    """
+    """Emit MODULE_HEARTBEAT to guardian_HCL with current RSS."""
     try:
         import resource
         rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
@@ -172,20 +88,7 @@ def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None,
 
 def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool,
                     state_writer: Optional[Any] = None) -> None:
-    """Heartbeat-only loop for flag-off / defensive-noop branches.
-
-    Exits cleanly on MODULE_SHUTDOWN. No OuterInterface init, no dispatcher,
-    no publishers. Used when:
-      • microkernel.outer_interface_worker_enabled = false (rare — guardian
-        normally skips registration entirely in that mode);
-      • microkernel.l0_rust_enabled = false (legacy spirit_worker_main
-        owns OuterInterface).
-
-    Phase 11 §11.I.5: also handles MODULE_PROBE_REQUEST via the supplied
-    state_writer so flag-off no-op workers still answer probes from
-    titan_hcl (probe gets trivial-pass since worker is intentionally
-    idle).
-    """
+    """Heartbeat-only loop for flag-off / defensive-noop branches."""
     last_heartbeat_ts = 0.0
     while True:
         now = time.time()
@@ -221,12 +124,8 @@ def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool,
 
 
 def _init_outer_interface(config: dict, titan_id: str):
-    """Construct an OuterInterface with the canonical 3-engine cluster
-    (decoder + narrator + advisor + composition_engine via narrator).
-
-    Returns the OuterInterface instance or None on init failure (worker
-    enters defensive heartbeat loop in that case so guardian doesn't
-    restart-loop on a deterministic init bug).
+    """Construct an OuterInterface with the canonical 3-engine cluster (decoder + narrator + advisor +
+    composition_engine via narrator).
     """
     try:
         from titan_hcl.logic.outer_interface import OuterInterface
@@ -253,7 +152,7 @@ def _init_outer_interface(config: dict, titan_id: str):
     try:
         outer_interface = OuterInterface(
             word_recipe_dir=word_recipe_dir,
-            inner_memory=None,           # worker uses bus events for memory, not direct attr access (per G18)
+            inner_memory=None,           # worker uses bus events for memory, not direct attr access
             dna_params=dna_params,
             params_config=config,
         )
@@ -278,24 +177,13 @@ def _init_outer_interface(config: dict, titan_id: str):
 # Guardian-spawned L2 worker entry follows (recv_queue, send_queue, name, config).
 @with_error_envelope(module_name="outer_interface_worker", subsystem="entry", severity=_phase11_sev.FATAL)
 def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
-    """Main loop for the outer_interface_worker subprocess.
-
-    Chunk A4 skeleton — boot section + heartbeat-only main loop. Bus
-    dispatcher (A6), publishers + WORD_PERTURBATION_HINT/ADVISOR_REFRACTORY_STATE
-    (A7), and cognitive_worker/language_worker consumer updates (A8) land in
-    subsequent commits per the rFP §8 chunk sequence.
-    """
+    """Main loop for the outer_interface_worker subprocess."""
     # === BOILERPLATE: spawn-mode sys.path bootstrap ===
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
-    # === BOILERPLATE: Phase B.2 §C7 socket-mode bus client setup ===
-    # Falls back to mp.Queue in legacy mode. The `topics` list is module-
-    # specific and enumerates every event type the worker's dispatcher
-    # handles (A6 wires the handlers; broker uses this list at subscribe
-    # time to filter dst="all" broadcasts).
     from titan_hcl.core.worker_bus_bootstrap import setup_worker_bus
     try:
         recv_queue, send_queue, _bus_client = setup_worker_bus(
@@ -315,15 +203,11 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
     except Exception as _err:
         logger.debug("[OuterInterfaceWorker] pdeathsig install skipped: %s", _err)
 
-    # Phase 11 §11.I.5 (Chunk 11N) — reset module-level readiness sentinel.
+    # reset module-level readiness sentinel.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
 
-    # Canonical titan_id resolution (per feedback_titan_id_canonical_resolve.md
-    # — SPEC §23.17 R-PORT-1; T2/T3 deployments may have missing
-    # info_banner.titan_id, fall back to resolve_titan_id() which probes
-    # canonical /dev/shm/titan_{T1,T2,T3}/ directories).
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = (
         (get_params("info_banner") or {}).get("titan_id")
@@ -332,10 +216,6 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
     )
     boot_ts = time.time()
 
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21) ──
-    # Built BEFORE the flag-gate checks + OuterInterface init so all
-    # boot exit paths (flag-off, init-fail, happy) can transition the
-    # slot through starting → booted.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -353,12 +233,6 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
             "[OuterInterfaceWorker] Phase 11 ModuleStateWriter init failed "
             "(continuing — SHM slot disabled): %s", _sw_err)
 
-    # === BOILERPLATE: flag-gated activation ===
-    # l0_rust is permanently true (Phase C canonical) — the legacy
-    # spirit_worker_main no-op branch was retired (config-shm Phase D).
-    # microkernel.outer_interface_worker_enabled stays a defensive check
-    # (guardian normally skips registration when false, but this catches a
-    # post-registration flip).
     microkernel_cfg = get_params("microkernel") or {}
     worker_enabled = bool(microkernel_cfg.get("outer_interface_worker_enabled", True))
     oi_section_enabled = bool(
@@ -386,13 +260,9 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
         "skeleton. Bus dispatcher / publishers / SPEAK consumer updates land "
         "in chunks A6–A8.", titan_id)
 
-    # === MODULE-SPECIFIC: OuterInterface init ===
+    # === MODULE-IFIC: OuterInterface init ===
     outer_interface = _init_outer_interface(config, titan_id)
     if outer_interface is not None:
-        # AUDIT §C fix (rFP §P2): restore advisor refractory + composition +
-        # mode/stats from disk on boot. Previously restore_state() was never
-        # called → fresh blank state every respawn (the save side was also a
-        # NOP, now fixed). No-op on first boot (file absent).
         try:
             outer_interface.load_state()
         except Exception as _ld_err:  # noqa: BLE001
@@ -405,7 +275,7 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
         logger.warning(
             "[OuterInterfaceWorker] OuterInterface init returned None — "
             "entering defensive heartbeat loop.")
-        # Phase 11 §11.I.2 — init-failure branch transitions slot to
+        # init-failure branch transitions slot to
         # `unhealthy` so titan_hcl + observatory surface the degraded
         # state rather than treating it as a healthy boot.
         if _state_writer is not None:
@@ -442,12 +312,6 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
     publisher_cadence_s = float(oi_cfg.get(
         "publisher_cadence_s", PUBLISHER_DEFAULT_S))
 
-    # === MODULE-SPECIFIC: launch cadence-driven publisher daemon (chunk A7) ===
-    # Daemon thread fires every publisher_cadence_s (default 2.5s) and
-    # emits: OUTER_INTERFACE_STATS_UPDATED, KIN_SIGNATURE_UPDATED (2.5s),
-    # KIN_SOCIETY_UPDATED (10s), ADVISOR_REFRACTORY_STATE (on change).
-    # Also gates self_exploration tick (default 30s) and narrator
-    # save_dynamic_recipes (default 5 min).
     _publisher_stop_event = threading.Event()
     state_refs["_publisher_stop_event"] = _publisher_stop_event
     kin_signature_cadence_s = float((get_params("outer_interface") or {}).get(
@@ -465,16 +329,12 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
     )
     _publisher_thread.start()
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ─────────
-    # Replaces the legacy MODULE_READY bus emit per locked D2 — the SHM
-    # slot state=booted is the contract.
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[OuterInterfaceWorker] Phase 11 §11.I.2 — SHM slot "
-                "state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[OuterInterfaceWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[OuterInterfaceWorker] Phase 11 write_state(booted) "
@@ -485,11 +345,6 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
         publisher_cadence_s, kin_signature_cadence_s, kin_society_cadence_s,
         self_exploration_cadence_s, save_recipes_every_s)
 
-    # === BOILERPLATE: main loop — chunk A4 = heartbeat-only ===
-    # A6 wires the actual bus message dispatcher; A7 wires the snapshot
-    # publishers + WORD_PERTURBATION_HINT/ADVISOR_REFRACTORY_STATE emit
-    # paths. Until then, drain the recv_queue (so the broker doesn't slow-
-    # consume us) but act only on MODULE_SHUTDOWN.
     last_heartbeat_ts = 0.0
     while True:
         now = time.time()
@@ -509,7 +364,7 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
 
         msg_type = msg.get("type")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ────────
+        # ── — MODULE_PROBE_REQUEST handler ────────
         if msg_type == bus.MODULE_PROBE_REQUEST:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -528,7 +383,7 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
                     "failed: %s", _probe_err)
             continue
 
-        # B.2.1 supervision-transfer dispatch (matches hormonal_worker:302-307).
+        # supervision-transfer dispatch (matches hormonal_worker:302-307).
         try:
             from titan_hcl.core import worker_swap_handler as _swap
             if _swap.maybe_dispatch_swap_msg(msg):
@@ -546,14 +401,6 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
             _save_state_on_shutdown(state_refs)
             return
 
-        # Bus dispatcher (chunk A6) — one branch per subscribed topic. Each
-        # handler is best-effort (catches exceptions, logs at WARNING, never
-        # raises — the main loop must keep running so guardian heartbeat
-        # doesn't trip). State mutations land in state_refs; OuterInterface
-        # method calls happen here too. Inbound triggers that emit outbound
-        # events (notably SPEAK_REQUEST_PENDING → WORD_PERTURBATION_HINT) call
-        # publish helpers defined alongside the cadence-driven publishers in
-        # chunk A7.
         try:
             _dispatch_msg(msg, msg_type, state_refs, send_queue, name)
         except Exception as e:
@@ -563,18 +410,12 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
 
 
 def _save_state_on_shutdown(state_refs: dict) -> None:
-    """Persist OuterInterface state on shutdown — narrator dynamic recipes
-    + advisor refractory + composition state.
-
-    Called from the MODULE_SHUTDOWN branch of the main loop. Best-effort:
-    failures log but do not raise (worker must exit cleanly so guardian
-    doesn't escalate).
-    """
+    """Persist OuterInterface state on shutdown — narrator dynamic recipes + advisor refractory + composition state."""
     outer_interface = state_refs.get("outer_interface")
     if outer_interface is None:
         return
 
-    # Narrator dynamic recipes (data/word_recipes.json per §11.H.1).
+    # Narrator dynamic recipes (data/word_recipes.json).
     try:
         narrator = getattr(outer_interface, "narrator", None)
         if narrator is not None and hasattr(narrator, "save_dynamic_recipes"):
@@ -586,10 +427,6 @@ def _save_state_on_shutdown(state_refs: dict) -> None:
             "[OuterInterfaceWorker] narrator.save_dynamic_recipes() failed: %s",
             e)
 
-    # Advisor + composition state persistence (data/outer_interface_state.json
-    # per §11.H.1). The OuterInterface class doesn't yet have a single
-    # save_state method — A7 may add one when the publishers land. For the
-    # skeleton we no-op gracefully if no save method exists.
     try:
         if hasattr(outer_interface, "save_state"):
             outer_interface.save_state()
@@ -605,19 +442,7 @@ def _save_state_on_shutdown(state_refs: dict) -> None:
 
 def _dispatch_msg(msg: dict, msg_type: str, state_refs: dict,
                   send_queue, name: str) -> None:
-    """Route an inbound bus message to its handler.
-
-    Per rFP §2.A.3 handler table + SPEC v1.2.1 §9.B outer_interface_worker
-    Bus subscriptions row. Each handler:
-      • is best-effort (caller wraps in try/except — handlers may still
-        log warnings on internal sub-step failures);
-      • mutates state_refs and/or calls OuterInterface methods;
-      • emits outbound events synchronously when the handler completes a
-        chain (notably SPEAK_REQUEST_PENDING → WORD_PERTURBATION_HINT).
-
-    MODULE_SHUTDOWN is handled by the main loop directly (terminal); it
-    never reaches the dispatcher.
-    """
+    """Route an inbound bus message to its handler."""
     outer_interface = state_refs.get("outer_interface")
     if outer_interface is None:
         return  # defensive — should not happen post-boot
@@ -658,34 +483,20 @@ def _dispatch_msg(msg: dict, msg_type: str, state_refs: dict,
         return
 
     if msg_type == bus.SAVE_NOW:
-        # Shadow-swap orchestrator (B.1 readiness) — best-effort persist.
         _save_state_on_shutdown(state_refs)
         return
 
     # Unhandled types (subscribed but no logic yet): silently no-op.
-    # Future SPEC §9.B revisions or new subscribe topics land their handlers
+    # Future revisions or new subscribe topics land their handlers
     # here.
 
 
 def _handle_reasoning_stats(payload: dict, state_refs: dict,
                              outer_interface) -> None:
-    """Cache `_lang_boosts` + `_lang_bias` from cognitive_worker for the
-    next SPEAK_REQUEST_PENDING-triggered WORD_PERTURBATION_HINT computation.
-
-    Per rFP §2.A.3 the legacy spirit_worker also set
-    `outer_interface._composition_engine._reasoning_word_boosts /
-    _reasoning_template_bias` directly via hasattr-guarded patch (see
-    spirit_worker.py:5088-5091). The canonical composition_engine actually
-    lives in language_worker per language_pipeline.py:161-184 — the
-    OuterInterface's narrator handles word-perturbation, which is where
-    the boosts are most useful to us here. We mirror the legacy hasattr-
-    guarded patch for backwards compatibility (no-op if attribute absent).
+    """Cache `_lang_boosts` + `_lang_bias` from cognitive_worker for the next SPEAK_REQUEST_PENDING-triggered
+    WORD_PERTURBATION_HINT computation.
     """
     interpreted = (payload.get("interpreted") or {})
-    # Prefer interpreted.* (cognitive_worker's processed form) when present;
-    # else fall back to top-level payload fields. The `or` short-circuit
-    # would never fall through when interpreted has a literal "default"
-    # string for template_bias, so use explicit `in` checks instead.
     if "word_boost" in interpreted:
         lang_boosts = interpreted.get("word_boost") or []
     else:
@@ -709,15 +520,7 @@ def _handle_reasoning_stats(payload: dict, state_refs: dict,
 
 
 def _handle_chi_updated(payload: dict, state_refs: dict) -> None:
-    """Cache chi state from cognitive_worker's per-epoch CHI_UPDATED publish.
-
-    Per SPEC §8 (Python L2 message) + spirit_loop._publish_coord_subdomains.
-    Payload shape: `{circulation, total, ...}` (legacy spirit chi publisher
-    contract). Surfaces to _tick_self_exploration so advisor refractory
-    receives real chi values instead of a 0.5/0.5 placeholder.
-
-    Closes deferral D1 from Phase A+B audit (Prime Directive #1).
-    """
+    """Cache chi state from cognitive_worker's per-epoch CHI_UPDATED publish."""
     if not isinstance(payload, dict):
         return
     state_refs["_chi_state"] = {
@@ -728,10 +531,9 @@ def _handle_chi_updated(payload: dict, state_refs: dict) -> None:
 
 def _handle_neuromod_stats(payload: dict, state_refs: dict,
                             outer_interface) -> None:
-    """Extract GABA level → cache for next tick's advisor.check_resume() +
-    self_exploration tick. The payload is cognitive_worker's 2.5s coalesced
-    neuromod state snapshot — looks like `{neuromods: {GABA: {level: 0.x}}}`
-    or flatter `{GABA: 0.x, DA: 0.x, ...}` depending on producer.
+    """Extract GABA level → cache for next tick's advisor.check_resume() + self_exploration tick. The payload is
+    cognitive_worker's 2.5s coalesced neuromod state snapshot — looks like `{neuromods: {GABA: {level: 0.x}}}` or
+    flatter `{GABA: 0.x, DA: 0.x, ...}` depending on producer.
     """
     gaba = None
     neuromods = payload.get("neuromods") or payload
@@ -755,15 +557,8 @@ def _handle_neuromod_stats(payload: dict, state_refs: dict,
 
 def _handle_epoch_tick(payload: dict, state_refs: dict,
                         outer_interface) -> None:
-    """1 Hz tick. Two responsibilities:
-      1. Track tick count for self-exploration cadence (default 30s).
-      2. Cache circadian_phase if payload carries it (some upstream emitters
-         attach phase float; safe to skip if absent).
-
-    Actual `outer_interface.tick_self_exploration(...)` call happens in the
-    cadence-driven publisher daemon (A7) since it needs expression_fires +
-    chi snapshot which are aggregated there. The epoch tick here just gates
-    whether the cadence is due.
+    """1 Hz tick. Two responsibilities: 1. Track tick count for self-exploration cadence (default 30s). 2. Cache
+    circadian_phase if payload carries it (some upstream emitters attach phase float; safe to skip if absent).
     """
     state_refs["_last_epoch_tick_ts"] = time.time()
     phase = payload.get("circadian_phase")
@@ -773,14 +568,7 @@ def _handle_epoch_tick(payload: dict, state_refs: dict,
 
 def _handle_expression_fired(payload: dict, state_refs: dict,
                               outer_interface) -> None:
-    """A composite fired from cognitive_worker's expression_manager.
-
-    Per rFP §2.A.3: filter on composite ∈ {SPEAK, SOCIAL, ART, MUSIC, KIN}
-    and call on_external_interaction() + process_action_result(). The
-    composite type tells us this is an action Titan is taking on the world —
-    OuterInterface needs to know so it can switch to EXTERNAL_PASSTHROUGH
-    mode and let the advisor's refractory cycle kick in.
-    """
+    """A composite fired from cognitive_worker's expression_manager."""
     composite = payload.get("composite") or payload.get("type") or ""
     if composite not in {"SPEAK", "SOCIAL", "ART", "MUSIC", "KIN"}:
         return  # silently skip non-matching composites
@@ -806,8 +594,8 @@ def _handle_expression_fired(payload: dict, state_refs: dict,
 
 def _handle_conversation_stimulus(payload: dict, state_refs: dict,
                                     outer_interface) -> None:
-    """Chat / outer dispatch arriving — pause self-exploration + give
-    narrator a chance to pre-compute word perturbations from message text.
+    """Chat / outer dispatch arriving — pause self-exploration + give narrator a chance to pre-compute word
+    perturbations from message text.
     """
     try:
         outer_interface.on_external_interaction()
@@ -831,13 +619,8 @@ def _handle_conversation_stimulus(payload: dict, state_refs: dict,
 def _handle_speak_request_pending(payload: dict, state_refs: dict,
                                     outer_interface, send_queue,
                                     name: str) -> None:
-    """cognitive_worker SPEAK_REQUEST_PENDING precursor → compute
-    narrator.get_word_perturbation per candidate word → emit
-    WORD_PERTURBATION_HINT (P2, TTL≤200ms consumer-side).
-
-    This is the load-bearing handler that closes the T3 SPEAK quality
-    regression. Without this wire, language_worker emits SPEAK_REQUEST with
-    no perturbations and the same words fire over and over.
+    """cognitive_worker SPEAK_REQUEST_PENDING precursor → compute narrator.get_word_perturbation per candidate word →
+    emit WORD_PERTURBATION_HINT (P2, TTL≤200ms consumer-side).
     """
     request_id = payload.get("request_id")
     candidate_words = payload.get("candidate_words") or []
@@ -875,10 +658,9 @@ def _handle_speak_request_pending(payload: dict, state_refs: dict,
 
 def _handle_great_kin_pulse(payload: dict, state_refs: dict,
                               outer_interface) -> None:
-    """Cross-titan kin resonance signal (post-maturity-gate). Feeds the
-    kin signature/society broadcast logic in A7 — for A6 we just cache the
-    most-recent pulse so the next periodic KIN_SIGNATURE_UPDATED publisher
-    has fresh state to surface.
+    """Cross-titan kin resonance signal (post-maturity-gate). Feeds the kin signature/society broadcast logic in A7 —
+    for A6 we just cache the most-recent pulse so the next periodic KIN_SIGNATURE_UPDATED publisher has fresh
+    state to surface.
     """
     state_refs["_last_kin_pulse"] = {
         "resonance_score": payload.get("resonance_score"),
@@ -897,24 +679,8 @@ def _publisher_loop(state_refs: dict, send_queue, name: str, titan_id: str,
                     kin_society_cadence_s: float,
                     self_exploration_cadence_s: float,
                     save_recipes_every_s: float) -> None:
-    """Background daemon — fires every publisher_cadence_s (default 2.5s)
-    and dispatches the four cadence-driven outputs per rFP §2.A.4 + SPEC
-    v1.2.1 §9.B outer_interface_worker Bus publications:
-
-      • OUTER_INTERFACE_STATS_UPDATED (2.5s) → /v4/self-exploration
-      • KIN_SIGNATURE_UPDATED          (2.5s) → /v4/kin-signature
-      • KIN_SOCIETY_UPDATED            (10s)  → /v4/kin-society
-      • ADVISOR_REFRACTORY_STATE       (on change) → cognitive_worker SPEAK gate
-
-    Plus two cadence-gated side-effects:
-      • tick_self_exploration()        (30s default)
-      • narrator.save_dynamic_recipes() (300s default; data/word_recipes.json
-        per §11.H.1 — atomic via narrator's own writer)
-
-    Exits when stop_event.is_set() (MODULE_SHUTDOWN). The loop tolerates
-    OuterInterface method failures by logging at debug + continuing — no
-    single publish failure should stop the cadence (e.g. /v4/self-exploration
-    might miss one frame but recover on the next).
+    """Background daemon — fires every publisher_cadence_s (default 2.5s) and dispatches the four cadence-driven
+    outputs per + outer_interface_worker Bus publications
     """
     last_stats_publish = 0.0
     last_kin_sig_publish = 0.0
@@ -994,12 +760,8 @@ def _publish_outer_interface_stats(outer_interface, state_refs: dict,
 
 def _publish_kin_signature(state_refs: dict, send_queue, name: str,
                              titan_id: str) -> None:
-    """Emit KIN_SIGNATURE_UPDATED with the most-recent kin pulse snapshot
-    (cached by _handle_great_kin_pulse on inbound GREAT_KIN_PULSE).
-
-    Per existing kin-signature payload contract: peer + resonance_score +
-    ts. When no pulse has been received yet, publishes empty signature
-    (consumer-side renders gracefully).
+    """Emit KIN_SIGNATURE_UPDATED with the most-recent kin pulse snapshot (cached by _handle_great_kin_pulse on
+    inbound GREAT_KIN_PULSE).
     """
     last_pulse = state_refs.get("_last_kin_pulse") or {}
     _send_msg(send_queue, bus.KIN_SIGNATURE_UPDATED, name, "all", {
@@ -1013,10 +775,9 @@ def _publish_kin_signature(state_refs: dict, send_queue, name: str,
 
 def _publish_kin_society(state_refs: dict, send_queue, name: str,
                            titan_id: str) -> None:
-    """Emit KIN_SOCIETY_UPDATED — coarse-grained 10s view of all known
-    peers (from [kin.peers] config) and their last-observed pulse state.
-    For now publishes the config'd peer list; richer social-graph state
-    can come in a follow-up rFP without re-touching the SPEC contract.
+    """Emit KIN_SOCIETY_UPDATED — coarse-grained 10s view of all known peers (from [kin.peers] config) and their
+    last-observed pulse state. For now publishes the config'd peer list; richer social-graph state can come in a
+    follow-up without re-touching the contract.
     """
     last_pulse = state_refs.get("_last_kin_pulse") or {}
     _send_msg(send_queue, bus.KIN_SOCIETY_UPDATED, name, "all", {
@@ -1029,11 +790,8 @@ def _publish_kin_society(state_refs: dict, send_queue, name: str,
 
 
 def _advisor_state_hash(outer_interface) -> Optional[tuple]:
-    """Compute a stable hash of the advisor's refractory-relevant state so
-    we only publish ADVISOR_REFRACTORY_STATE when it actually changes.
-
-    Returns a tuple of (sorted base_refractory items + sorted last_action_time
-    items rounded to 1s) or None if advisor is unavailable.
+    """Compute a stable hash of the advisor's refractory-relevant state so we only publish ADVISOR_REFRACTORY_STATE
+    when it actually changes.
     """
     advisor = getattr(outer_interface, "advisor", None)
     if advisor is None:
@@ -1050,17 +808,8 @@ def _advisor_state_hash(outer_interface) -> Optional[tuple]:
 
 def _publish_advisor_refractory_state(outer_interface, send_queue, name: str,
                                         titan_id: str) -> None:
-    """Emit ADVISOR_REFRACTORY_STATE — consumed by cognitive_worker's
-    SPEAK gate (A8): if `advisor_state[action_type].next_allowed_ts > now()`,
-    cognitive_worker skips emitting SPEAK_REQUEST.
-
-    Per SPEC §8.5 payload schema:
-      {
-        action_refractory: {
-          action_type: {next_allowed_ts: float, cooldown_multiplier: float}
-        },
-        ts: float,
-      }
+    """Emit ADVISOR_REFRACTORY_STATE — consumed by cognitive_worker's SPEAK gate (A8): if
+    `advisor_state[action_type].next_allowed_ts > now()`, cognitive_worker skips emitting SPEAK_REQUEST.
     """
     advisor = getattr(outer_interface, "advisor", None)
     if advisor is None:
@@ -1096,16 +845,10 @@ def _publish_advisor_refractory_state(outer_interface, send_queue, name: str,
 
 
 def _tick_self_exploration(outer_interface, state_refs: dict) -> None:
-    """Fire outer_interface.tick_self_exploration with the latest cached
-    neuromod GABA + cached chi state + an empty expression_fires list
-    (the worker doesn't aggregate composite fires here — EXPRESSION_FIRED
-    handler already drives on_external_interaction; tick_self_exploration
-    is the periodic advisor poll, not the composite-fire path).
-
-    chi values come from CHI_UPDATED bus subscription (D1 fix). Falls back
-    to 0.5/0.5 defaults BEFORE the first CHI_UPDATED arrives at boot —
-    not a permanent placeholder; updated on the very next publish cycle
-    (~per consciousness epoch, every 1-30s adaptive).
+    """Fire outer_interface.tick_self_exploration with the latest cached neuromod GABA + cached chi state + an empty
+    expression_fires list (the worker doesn't aggregate composite fires here — EXPRESSION_FIRED handler already
+    drives on_external_interaction; tick_self_exploration is the periodic advisor poll, not the composite-fire
+    path).
     """
     try:
         gaba = float(state_refs.get("_last_neuromod_gaba", 0.5))
@@ -1122,9 +865,8 @@ def _tick_self_exploration(outer_interface, state_refs: dict) -> None:
 
 
 def _save_dynamic_recipes_safely(outer_interface) -> None:
-    """Periodic narrator.save_dynamic_recipes() (5 min default; data/word_recipes.json
-    per §11.H.1). Best-effort; failures log at WARNING (not debug — losing
-    recipe persistence is a real availability concern over a long uptime).
+    """Periodic narrator.save_dynamic_recipes() (5 min default; data/word_recipes.json). Best-effort; failures log at
+    WARNING (not debug — losing recipe persistence is a real availability concern over a long uptime).
     """
     narrator = getattr(outer_interface, "narrator", None)
     if narrator is None or not hasattr(narrator, "save_dynamic_recipes"):

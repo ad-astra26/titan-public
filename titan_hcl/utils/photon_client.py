@@ -1,14 +1,4 @@
-"""
-utils/photon_client.py
-Lightweight httpx-based client for the Helius-hosted Photon JSON-RPC indexer.
-
-Provides compressed account queries and validity proof fetching
-for the Titan's ZK-compressed memory receipts. Zero new dependencies
-— uses httpx (already installed) exclusively.
-
-All methods degrade gracefully: network errors return None/empty,
-never raise. Callers check return values and fall back to Memo mode.
-"""
+"""utils/photon_client.py Lightweight httpx-based client for the Helius-hosted Photon JSON-RPC indexer."""
 import base64
 import logging
 import struct
@@ -26,30 +16,16 @@ _EPOCH_SNAPSHOT_DISCRIMINATOR = bytes([213, 217, 65, 120, 202, 70, 5, 131])
 
 
 class PhotonClient:
-    """
-    Raw httpx interface to the Helius-hosted Photon indexer.
-    Provides compressed account queries and validity proof fetching
-    for the Titan's ZK-compressed memory receipts.
+    """Raw httpx interface to the Helius-hosted Photon indexer. Provides compressed account queries and validity
+    proof fetching for the Titan's ZK-compressed memory receipts.
     """
 
     def __init__(self, rpc_url: str):
-        """
-        Args:
-            rpc_url: The Helius RPC endpoint (same URL serves standard + Photon).
-        """
+        """Args: rpc_url: The Helius RPC endpoint (same URL serves standard + Photon)."""
         self.rpc_url = rpc_url.rstrip("/")
 
     async def _rpc_call(self, method: str, params: dict) -> Optional[dict]:
-        """
-        Execute a single Photon JSON-RPC 2.0 call.
-
-        Args:
-            method: RPC method name (e.g. "getCompressedAccount").
-            params: Method parameters dict.
-
-        Returns:
-            Parsed JSON response dict, or None on any error.
-        """
+        """Execute a single Photon JSON-RPC 2.0 call."""
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
@@ -85,24 +61,14 @@ class PhotonClient:
             return None
 
     async def health_check(self) -> bool:
-        """
-        Call getIndexerHealth — returns True if Photon is responsive.
-        The response value is the string "ok" on success.
+        """Call getIndexerHealth — returns True if Photon is responsive. The response value is the string "ok" on
+        success.
         """
         result = await self._rpc_call("getIndexerHealth", {})
         return result == "ok"
 
     async def fetch_compressed_account(self, address_b58: str) -> Optional[dict]:
-        """
-        Fetch a single compressed account by its base58 address.
-
-        Args:
-            address_b58: Base58-encoded compressed account address.
-
-        Returns:
-            Dict with {data, hash, lamports, address, tree, leaf_index, slot}
-            or None if not found / error.
-        """
+        """Fetch a single compressed account by its base58 address."""
         result = await self._rpc_call(
             "getCompressedAccount",
             {"address": address_b58},
@@ -112,15 +78,8 @@ class PhotonClient:
         return None
 
     async def fetch_compressed_accounts_by_owner(self, owner: str) -> List[dict]:
-        """
-        Fetch ALL compressed accounts owned by the given pubkey.
-        Used for timeline reconstruction and resurrection verification.
-
-        Args:
-            owner: Base58-encoded owner public key.
-
-        Returns:
-            List of compressed account dicts, empty on error.
+        """Fetch ALL compressed accounts owned by the given pubkey. Used for timeline reconstruction and resurrection
+        verification.
         """
         result = await self._rpc_call(
             "getCompressedAccountsByOwner",
@@ -132,15 +91,7 @@ class PhotonClient:
         return []
 
     async def get_validity_proof(self, hashes: List[str]) -> Optional[dict]:
-        """
-        Fetch Groth16 validity proof for the given compressed account hashes.
-
-        Args:
-            hashes: List of base58-encoded compressed account hashes.
-
-        Returns:
-            Dict with proof bytes + Merkle context, or None if unavailable.
-        """
+        """Fetch Groth16 validity proof for the given compressed account hashes."""
         result = await self._rpc_call(
             "getValidityProof",
             {"hashes": hashes},
@@ -152,17 +103,8 @@ class PhotonClient:
     async def get_new_address_proof(
         self, address_b58: str, address_tree_b58: str
     ) -> Optional[dict]:
-        """Fetch a NON-INCLUSION validity proof for a NEW compressed-account
-        address (the ZK-Vault SovereignState GENESIS create, INV-ZKW-3) — proves
-        the address does NOT yet exist in the address tree.
-
-        Photon `getValidityProof` with the `newAddressesWithTrees` param. The
-        response carries the Groth16 `compressedProof` + the address-tree root
-        index used. ⚠ The exact request/response field names are Photon-version
-        dependent — VERIFY against the live devnet indexer before the genesis tx
-        (RFP §7.B live-[I]); both common spellings are attempted.
-
-        Returns the `value` dict (proof + addressRootIndex/treeInfos), or None.
+        """Fetch a NON-INCLUSION validity proof for a NEW compressed-account address (the ZK-Vault SovereignState GENESIS
+        create) — proves the address does NOT yet exist in the address tree.
         """
         params = {
             "hashes": [],
@@ -176,24 +118,7 @@ class PhotonClient:
         return None
 
     async def prove_memory_existence(self, memory_hash_hex: str) -> Optional[dict]:
-        """
-        Proof-of-Knowledge primitive.
-        Given a memory hash (hex), prove it exists in the ZK state tree.
-
-        This fetches compressed accounts by the Titan's owner pubkey and
-        searches for one whose batch_root contains the given memory hash.
-
-        Args:
-            memory_hash_hex: Hex-encoded memory hash to prove.
-
-        Returns:
-            Dict with {exists: bool, compressed_account: dict, slot: int}
-            or None on error.
-        """
-        # This is a higher-level query: the Photon indexer doesn't directly
-        # search by batch_root content. The caller would need to fetch all
-        # accounts and search client-side. This method provides the stub
-        # for future Photon index extensions.
+        """Proof-of-Knowledge primitive. Given a memory hash (hex), prove it exists in the ZK state tree."""
         logger.debug(
             "[PhotonClient] prove_memory_existence is a client-side search "
             "over compressed accounts — use fetch_compressed_accounts_by_owner."
@@ -201,15 +126,8 @@ class PhotonClient:
         return None
 
     async def fetch_memory_timeline(self, authority: str) -> List[dict]:
-        """
-        Fetch ALL CompressedMemoryBatch accounts for the Titan,
-        ordered by epoch_id. This is the verifiable "mind timeline".
-
-        Args:
-            authority: Base58-encoded Titan wallet pubkey.
-
-        Returns:
-            List of decoded CompressedMemoryBatch dicts, ordered by epoch_id.
+        """Fetch ALL CompressedMemoryBatch accounts for the Titan, ordered by epoch_id. This is the verifiable "mind
+        timeline".
         """
         accounts = await self.fetch_compressed_accounts_by_owner(authority)
         if not accounts:

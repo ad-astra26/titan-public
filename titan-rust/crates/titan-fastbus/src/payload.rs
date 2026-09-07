@@ -1,28 +1,4 @@
 //! payload — Typed encoder/decoder for the 256-byte fastbus slot convention.
-//!
-//! Per PLAN §9.4 + SPEC §9.A trinity-rs ↔ kernel fastbus protocol:
-//!
-//! - kernel → substrate: `Circadian`, `PiHeartbeat` (clock validation + Schumann phase modulation)
-//! - substrate → kernel: `SchumannEpoch` (Schumann tick visibility for kernel-side clock validation)
-//!
-//! # Slot layout (per PLAN §9.4)
-//!
-//! 256 bytes total per slot:
-//!
-//! ```text
-//! [0:1]    uint8   msg_type        — `MsgType` enum discriminant (1..255)
-//! [1:9]    uint64  ts_ns           — wall-clock nanoseconds (little-endian)
-//! [9:17]   uint64  epoch           — producer's monotonic epoch counter
-//! [17:25]  uint64  producer_pid    — producer process PID (cross-process traceability)
-//! [25:256] uint8[231] payload      — message-type-specific (zero-padded)
-//! ```
-//!
-//! All multi-byte fields are little-endian (matches SPEC §7.4 endianness lock).
-//!
-//! # Why 256 bytes
-//!
-//! Matches L1 cache line stride on x86_64 (typically 64 bytes; 256B = 4 lines).
-//! One slot = one cache transaction round-trip on the consumer side.
 
 use thiserror::Error;
 
@@ -47,20 +23,19 @@ const _: () = assert!(SLOT_BYTES == 256);
 const _: () = assert!(PAYLOAD_OFFSET == 25);
 const _: () = assert!(PAYLOAD_LEN == 231);
 
-/// Message type discriminant per PLAN §9.4. Reserved 0 = invalid;
-/// 1–255 = active type space (room for future Phase D additions).
+/// Message type discriminant per PLAN Reserved 0 = invalid; 1–255 = active type space (room for future
+/// additions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum MsgType {
-    /// Kernel → substrate: 1 Hz circadian tick. Substrate uses for Schumann
-    /// phase modulation (drift correction relative to kernel's wall clock).
+    /// Kernel → substrate: 1 Hz circadian tick. Substrate uses for Schumann phase modulation (drift correction
+    /// relative to kernel's wall clock).
     Circadian = 1,
-    /// Kernel → substrate: ~3 Hz π-heartbeat tick. Substrate uses for
-    /// consciousness-epoch tracking + as input to local timer wheel.
+    /// Kernel → substrate: ~3 Hz π-heartbeat tick. Substrate uses for consciousness-epoch tracking + as input to
+    /// local timer wheel.
     PiHeartbeat = 2,
-    /// Substrate → kernel: Schumann epoch boundary (every 9 spirit ticks
-    /// = one body cycle). Kernel uses for cross-checking its own clocks
-    /// against the substrate-driven Schumann wheel.
+    /// Substrate → kernel: Schumann epoch boundary (every 9 spirit ticks = one body cycle). Kernel uses for cross-
+    /// checking its own clocks against the substrate-driven Schumann wheel.
     SchumannEpoch = 3,
 }
 
@@ -101,8 +76,8 @@ pub struct Message {
     pub epoch: u64,
     /// Producer process PID — useful for cross-process traceability.
     pub producer_pid: u64,
-    /// Payload bytes (231 bytes; zero-padded if message-type-specific
-    /// payload is shorter). Most C-S3 messages don't use the payload.
+    /// Payload bytes (231 bytes; zero-padded if message-type-specific payload is shorter). Most messages don't use
+    /// the payload.
     pub payload: [u8; PAYLOAD_LEN],
 }
 
@@ -211,7 +186,7 @@ mod tests {
 
     #[test]
     fn encode_layout_matches_plan_section_94() {
-        // PLAN §9.4: msg_type[0:1] + ts_ns[1:9] + epoch[9:17] + producer_pid[17:25]
+        // PLAN: msg_type[0:1] + ts_ns[1:9] + epoch[9:17] + producer_pid[17:25]
         let m = Message::new(
             MsgType::PiHeartbeat,
             0xDEAD_BEEF_CAFE_BABE,

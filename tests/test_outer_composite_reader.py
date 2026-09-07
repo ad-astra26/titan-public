@@ -1,9 +1,4 @@
-"""OML Phase C piece 7b — OuterCompositeReader (the parametric retrieval prior).
-
-Lock-free SC-search of the prompt against macro composites: the faiss FILE
-(read-only-safe cross-process) + the `reasoning_snapshot.json` macro map (the
-SPEC-canonical snapshot pattern — DuckDB holds the exclusive lock even read_only).
-Verifies a clean match → (score, action_norm), and every miss → (0.0, 0.0)."""
+"""OML piece 7b — OuterCompositeReader (the parametric retrieval prior)."""
 import json
 
 import numpy as np

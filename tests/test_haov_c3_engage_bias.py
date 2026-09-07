@@ -1,13 +1,4 @@
-"""Phase 3E C3 tests — social engage-bias from verified HAOV concepts.
-
-The C3 application logic lives on SocialXGateway (the reply-gate decision point):
-`_verified_concept_engage_bias` (pure) + `set_verified_haov_concepts` (cache).
-These prove the bias is bounded, impasse-filtered, and ZERO when there are no
-concept-grounding verified concepts (the current fleet state) — so wiring C3 now
-cannot perturb the live mainnet reply gate until such a rule actually crystallizes.
-
-Run: python -m pytest tests/test_haov_c3_engage_bias.py -v -p no:anchorpy --tb=short
-"""
+"""Phase 3E C3 tests — social engage-bias from verified HAOV concepts."""
 from titan_hcl.logic.social_x_gateway import SocialXGateway
 
 _bias = SocialXGateway._verified_concept_engage_bias
@@ -65,9 +56,9 @@ _src = SocialXGateway._matched_haov_source
 
 
 def test_concept_bearing_impasse_rule_is_applied():
-    """§7.D-B: an A1 concept-bearing plateau rule (effect=resolve_plateau but it
-    carries a `concept` from action_context, delivered by C1) is NO LONGER
-    skipped — it matches on the concept and credits its source consumer."""
+    """an A1 concept-bearing plateau rule (effect=resolve_plateau but it carries a `concept` from action_context,
+    delivered by C1) is NO LONGER skipped — it matches on the concept and credits its source consumer.
+    """
     concepts = [{"source": "haov_verified", "source_consumer": "knowledge",
                  "rule": "knowledge_plateau_quantum", "effect": "resolve_plateau",
                  "concept": "quantum", "confidence": 0.8}]
@@ -77,8 +68,7 @@ def test_concept_bearing_impasse_rule_is_applied():
 
 
 def test_conceptless_impasse_rule_still_skipped():
-    """A concept-LESS impasse rule (stuck/declining) stays a contentless
-    complaint → still skipped (zero bias)."""
+    """A concept-LESS impasse rule (stuck/declining) stays a contentless complaint → still skipped (zero bias)."""
     concepts = [{"rule": "knowledge_impasse_stuck", "effect": "resolve_stuck",
                  "concept": "", "confidence": 0.8}]
     assert _bias(concepts, "tell me about quantum computing") == 0.0

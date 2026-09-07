@@ -1,18 +1,4 @@
 //! supervise — Unified-spirit's 6-daemon `Supervisor` wiring (C4-4).
-//!
-//! Per SPEC §11.B (one_for_one) + §11.B.1 (escalation handshake) +
-//! §11.G (dependency-aware respawn) + master plan §10.4 chunk C4-4.
-//!
-//! Wraps [`titan_core::supervisor::Supervisor`] with OS-level spawn +
-//! reap. The Supervisor owns bookkeeping (lifecycle, restart counters,
-//! escalation state, dependency probes); this module owns the actual
-//! `tokio::process::Command` spawns + SIGCHLD reap loop + bus event
-//! plumbing.
-//!
-//! Per master plan §3.3 Option A (Maker confirmed 2026-04-29): in C-S4
-//! the 6 "daemons" use `--use-placeholder-daemons` mode → spawn 6
-//! instances of any available placeholder binary. Real daemon binaries
-//! ship in C-S5/C-S6; the supervision wiring here is forward-compatible.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -33,8 +19,7 @@ use crate::child_specs::{build_daemon_specs, DAEMON_NAMES};
 /// Errors during daemon supervision setup / spawn.
 #[derive(Debug, Error)]
 pub enum SuperviseError {
-    /// Underlying [`Supervisor`] returned an error (duplicate child,
-    /// unknown child, DAG cycle, etc.).
+    /// Underlying [`Supervisor`] returned an error (duplicate child, unknown child, DAG cycle, etc.).
     #[error("supervisor: {0}")]
     Supervisor(#[from] SupervisorError),
     /// `tokio::process::Command::spawn` failed (binary missing, perms).
@@ -56,11 +41,11 @@ pub enum SuperviseError {
 pub struct DaemonSupervisorConfig {
     /// Where to find `titan-{inner,outer}-{body,mind,spirit}-rs` binaries.
     pub daemon_binary_dir: PathBuf,
-    /// If true, spawn the placeholder binary (single shared) for all 6
-    /// daemons. Used pre-C-S5 when real daemon binaries don't exist yet.
+    /// If true, spawn the placeholder binary (single shared) for all 6 daemons. Used pre- when real daemon binaries
+    /// don't exist yet.
     pub use_placeholder_daemons: bool,
-    /// Path to the placeholder binary when `use_placeholder_daemons=true`.
-    /// Defaults to `<daemon_binary_dir>/titan-trinity-rs-placeholder` when None.
+    /// Path to the placeholder binary when `use_placeholder_daemons=true`. Defaults to `<daemon_binary_dir>/titan-
+    /// trinity-rs-placeholder` when None.
     pub placeholder_binary: Option<PathBuf>,
     /// Env vars passed through to each child (TITAN_KERNEL_TITAN_ID, etc.).
     pub child_env: HashMap<String, String>,
@@ -77,9 +62,8 @@ impl DaemonSupervisorConfig {
         }
     }
 
-    /// Resolve the binary path for `daemon_name`. With placeholder mode,
-    /// always returns the placeholder. Otherwise returns
-    /// `<daemon_binary_dir>/<daemon_name>`.
+    /// Resolve the binary path for `daemon_name`. With placeholder mode, always returns the placeholder. Otherwise
+    /// returns `<daemon_binary_dir>/<daemon_name>`.
     pub fn binary_path(&self, daemon_name: &str) -> PathBuf {
         if self.use_placeholder_daemons {
             self.placeholder_binary
@@ -153,8 +137,8 @@ pub struct DaemonSupervisor {
     pub registry: Arc<Mutex<DaemonProcessRegistry>>,
     /// Configuration (binary paths, env, placeholder mode).
     pub config: DaemonSupervisorConfig,
-    /// Recording event publisher (captures supervision events for tests
-    /// + observability — production wiring publishes via bus client).
+    /// Recording event publisher (captures supervision events for tests + observability — production wiring publishes
+    /// via bus client).
     pub publisher: Arc<RecordingPublisher>,
 }
 
@@ -162,7 +146,7 @@ impl DaemonSupervisor {
     /// Construct + register 6 daemon ChildSpecs.
     pub fn new(config: DaemonSupervisorConfig) -> Result<Self, SuperviseError> {
         let publisher = Arc::new(RecordingPublisher::default());
-        let dep_probe = Arc::new(MockDepProbe::default()); // C-S4: probes always succeed
+        let dep_probe = Arc::new(MockDepProbe::default()); // probes always succeed
         let mut sup = Supervisor::new("unified-spirit", publisher.clone(), dep_probe);
 
         for spec in build_daemon_specs() {
@@ -185,8 +169,7 @@ impl DaemonSupervisor {
         Ok(())
     }
 
-    /// Spawn one daemon by name. Records its PID in the registry +
-    /// marks it `Running` in the wrapped Supervisor.
+    /// Spawn one daemon by name. Records its PID in the registry + marks it `Running` in the wrapped Supervisor.
     pub async fn spawn_one(&self, name: &str) -> Result<u32, SuperviseError> {
         let binary = self.config.binary_path(name);
         let mut cmd = Command::new(&binary);
@@ -221,13 +204,8 @@ impl DaemonSupervisor {
         Ok(pid)
     }
 
-    /// Handle a child exit (typically called from a SIGCHLD reaper task).
-    /// Looks up the daemon, calls Supervisor::handle_child_exit, and
-    /// (per RestartDecision) respawns or escalates.
-    ///
-    /// Caller passes `exit_code: Option<i32>` from `Child::wait().status.code()`
-    /// or `None` for signal-killed processes (Unix encodes signals as
-    /// 128+N exit code per SPEC §15).
+    /// Handle a child exit (typically called from a SIGCHLD reaper task). Looks up the daemon, calls
+    /// Supervisor::handle_child_exit, and (per RestartDecision) respawns or escalates.
     pub async fn handle_exit(
         &self,
         name: &str,
@@ -250,7 +228,7 @@ impl DaemonSupervisor {
 
         match decision {
             RestartDecision::Respawn { delay } => {
-                // C4-4 honors backoff per SPEC §11.B.5 (jittered backoff).
+                // C4-4 honors backoff per (jittered backoff).
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
                 }
@@ -293,25 +271,9 @@ impl DaemonSupervisor {
         Ok(())
     }
 
-    /// Reaper loop — polls every 200ms for child exits, calls
-    /// [`Self::handle_exit`] on any that have died. The polling cadence is
-    /// fast enough that a daemon's perceived downtime is ≤200ms before the
-    /// supervisor's restart logic kicks in (RestartDecision::Respawn).
-    ///
-    /// **Why polling not signals**: SIGCHLD-driven reaping requires a
-    /// process-level handler that doesn't compose well with tokio's
-    /// per-task `Child::wait`. A 200ms poll is cheap (≤6 try_wait calls per
-    /// tick, each a single waitpid syscall returning immediately) and
-    /// avoids the SIGCHLD-signal-merging problem when multiple children
-    /// exit close together.
-    ///
-    /// **Why this method exists**: C4-4 ship landed `handle_exit` but no
-    /// production caller. Daemons going defunct never got reaped or
-    /// respawned. This method closes that gap — call once after
-    /// [`Self::spawn_all`].
-    ///
-    /// Returns the JoinHandle of the reaper task; the caller is responsible
-    /// for awaiting (or aborting) it during shutdown.
+    /// Reaper loop — polls every 200ms for child exits, calls [`Self::handle_exit`] on any that have died. The
+    /// polling cadence is fast enough that a daemon's perceived downtime is ≤200ms before the supervisor's restart
+    /// logic kicks in (RestartDecision::Respawn).
     pub fn spawn_reaper(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(200));
@@ -337,7 +299,7 @@ impl DaemonSupervisor {
                                 Ok(Some(status)) => {
                                     out.push((name.clone(), status.code()));
                                 }
-                                Ok(None) => { /* still running */ }
+                                Ok(None) => {  }
                                 Err(e) => {
                                     warn!(
                                         event = "DAEMON_TRY_WAIT_ERR",
@@ -369,8 +331,8 @@ impl DaemonSupervisor {
         })
     }
 
-    /// Send SIGTERM to all live daemons + drop registry. Used at graceful
-    /// shutdown per SPEC §10.A KERNEL_SHUTDOWN_ANNOUNCE cascade.
+    /// Send SIGTERM to all live daemons + drop registry. Used at graceful shutdown per KERNEL_SHUTDOWN_ANNOUNCE
+    /// cascade.
     pub async fn shutdown_all(&self) {
         let names: Vec<String> = {
             let reg = self.registry.lock();
@@ -384,8 +346,6 @@ impl DaemonSupervisor {
                     None => continue,
                 }
             };
-            // Best-effort SIGTERM (kill_on_drop=false to honor graceful
-            // grace per SPEC §17 — caller waits for exit separately).
             let _ = child.start_kill();
             info!(event = "DAEMON_SHUTDOWN_KILL_SENT", daemon = %name);
         }
@@ -509,14 +469,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn reaper_detects_child_exit_and_respawns_via_handle_exit() {
-        // Post-D2 fix verification (2026-05-06): spawn_reaper polls
-        // try_wait + invokes handle_exit when a child dies.
-        //
-        // Uses /bin/true (exits immediately with code 0) as placeholder.
-        // After spawn, the child is already-dead OR will be within ms.
-        // Reaper at 200ms cadence will observe the exit + invoke handle_exit
-        // which respawns (RestartDecision::Respawn since restart_on_crash=true).
-        // Verify: after >250ms, publisher recorded ChildDown + CHILD_RESTARTED.
         let cfg = DaemonSupervisorConfig {
             daemon_binary_dir: PathBuf::from("/usr/bin"),
             use_placeholder_daemons: true,
@@ -552,7 +504,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn six_kills_within_window_triggers_escalation() {
         // C4-4 test 13: 6 successive kills on one daemon → escalation
-        // event emitted (max_restarts=5 exceeded per SPEC §11.B.1)
+        // event emitted (max_restarts=5 exceeded)
         let cfg = DaemonSupervisorConfig {
             daemon_binary_dir: PathBuf::from("/usr/bin"),
             use_placeholder_daemons: true,
@@ -670,10 +622,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn classify_exit_routes_panic_and_segv_correctly() {
-        // C4-4 test 18: classify_exit categorizes exit codes per SPEC §15
-        // (delegates to titan_core::supervisor::classify_exit). 1 = Panic,
-        // 139 = Segv (SIGSEGV), 137 = Killed (SIGKILL), 143 = CleanExit
-        // (SIGTERM graceful).
         let cfg = DaemonSupervisorConfig {
             daemon_binary_dir: PathBuf::from("/usr/bin"),
             use_placeholder_daemons: true,

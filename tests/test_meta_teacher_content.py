@@ -1,14 +1,4 @@
-"""Tests for titan_hcl.logic.meta_teacher_content — Phase A of
-rFP_meta_teacher_v2_content_awareness_memory.md.
-
-Covers:
-  - build_teacher_outer_summary — shape, None-fallback, redaction caps,
-    entity label stability, peer_cgn_beta extraction, felt_averages
-  - build_step_arguments — shape, arg_summary derivation for each primitive,
-    inner-state-only chains (no entity_refs)
-  - render_chain_content_prompt_section — empty-when-empty, has content when
-    populated, includes subject_pair_compatibility instruction
-"""
+"""Tests for titan_hcl.logic.meta_teacher_content —."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -21,8 +11,7 @@ from titan_hcl.logic.meta_teacher_content import (
 
 
 def _state(outer=None, refs=None, chain=None, results=None):
-    """Build a minimal chain_state stand-in. MetaChainState shape only needs
-    these four attrs for Phase A helpers."""
+    """Build a minimal chain_state stand-in. MetaChainState shape only needs these four attrs for helpers."""
     return SimpleNamespace(
         outer_context=dict(outer) if outer else {},
         entity_refs=dict(refs) if refs else {},

@@ -1,4 +1,4 @@
-"""Tests for the Expression Translation Layer (Phase E)."""
+"""Tests for the Expression Translation Layer."""
 import pytest
 from titan_hcl.logic.expression_translator import (
     ExpressionTranslator, FeedbackRouter, MIN_CONFIDENCE,

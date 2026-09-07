@@ -1,19 +1,4 @@
-"""
-KP-8 — Smart routing learner tests.
-
-Covers RoutingLearner behaviour per rFP_knowledge_pipeline_v2.md §3.4:
-  * record_outcome updates counters + latency/quality EMAs
-  * record_quality updates only the quality EMA
-  * record_usage boosts reputation without changing success-rate
-  * learned_chain returns None on cold start (no row ≥ min_samples)
-  * learned_chain reorders warm backends by reputation descending
-  * learned_chain demotes below-threshold warm backends entirely
-  * cold backends stay at the tail of the reordered list in static order
-  * learned_chain returns None when learner is disabled
-  * window pruning drops stale rows
-  * persistence round-trips across instantiations
-  * snapshot() shape for /v4/search-pipeline/learning
-"""
+"""KP-8 — Smart routing learner tests."""
 
 from __future__ import annotations
 

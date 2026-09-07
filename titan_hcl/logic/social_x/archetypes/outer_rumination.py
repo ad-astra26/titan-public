@@ -1,20 +1,4 @@
-"""OUTER_RUMINATION archetype (rFP_x_voice_enrichment §4.3.3).
-
-POV: Settled hindsight on outer-world content. NOT in-the-moment reaction
-(WORLD_MIRROR's job) — this is "what stayed with you, and why this
-specifically, days after."
-
-Three Phase 1 source pools (adaptive selection via pool_scoring §4.7):
-  A. Outer X content    — felt_experiences settled: discovered 2-7 d ago,
-                          relevance ≥ 0.65, lifetime once-cited per fe.id
-  B. Outer Person       — Kuzu Person high-interaction, last_seen 2-14 d
-                          ago, 14-day per-person dedup
-  C. Outer Exchange     — mention_tracking past mention Titan engaged with,
-                          replied 2-7 d ago, relevance ≥ 0.6, once-lifetime
-                          per mention.tweet_id
-
-Pool D (Topic) and Pool E (Valence) are Phase 2b additions.
-"""
+"""OUTER_RUMINATION archetype."""
 from __future__ import annotations
 
 import json
@@ -35,16 +19,6 @@ POOL_A = "A_x_content"
 POOL_B = "B_person"
 POOL_C = "C_exchange"
 
-# Pool A diversification (2026-05-23) — closing the bug where the
-# archetype kept ruminating about the same handful of authors (T1+T3
-# both posted "Six days ago, jkacrpto's words..." on 2026-05-23 because
-# the prior {0.65 floor, 2-7d window, deterministic relevance-DESC pick}
-# collapsed to 2-5 candidates per Titan, with the same author
-# (@jkacrpto) winning on both. Empirical T2 felt_experiences probe
-# 2026-05-23 found 850 `topic_wide` rows in 30d → genuinely rich pool,
-# blocked by the filter. New defaults open the door to that pool, then
-# the per-author monopoly penalty + grounded-words boost + weighted
-# top-K random pick spread the choice across Titans.
 POOL_A_RELEVANCE_FLOOR = 0.5     # was 0.65 — admit topic_wide rows
 POOL_A_AGE_MIN_S = 1 * 86400      # was 2d — Maker rule: "yesterday" OK
 POOL_A_AGE_MAX_S = 30 * 86400     # was 7d — "anything in DB up to ~month"
@@ -89,16 +63,8 @@ class OuterRuminationArchetype(ArchetypeBase):
         if self.same_archetype_blocked(titan_id=titan_id, now=now):
             return None
 
-        # F-3 (2026-05-17): 30-day window — every cited source becomes
-        # re-citable after 30d. The 5-day archetype_pool_scores
-        # anti-starvation rotation continues to prevent same-source
-        # overuse within the window. Was lifetime; was killing the
-        # archetype after each source got cited once on low-volume pools.
         cited_lifetime = self.cited_set(titan_id=titan_id,
                                          window_seconds=30 * 86400)
-        # Per-author 7-day cross-archetype cooldown (Maker 2026-05-30): a hard
-        # gate ON TOP of the existing soft Pool-A penalty — no account is
-        # ruminated on if any outer archetype already engaged it this week.
         cooldown = self.authors_on_cooldown(titan_id=titan_id, now=now)
 
         candidates: dict[str, dict] = {}
@@ -129,24 +95,7 @@ class OuterRuminationArchetype(ArchetypeBase):
 
     def _pool_a(self, *, titan_id: str, now: float, cited: set[str],
                 context=None, cooldown: set[str] | None = None) -> dict | None:
-        """Pool A — felt_experiences settled. Diversified pick (2026-05-23):
-
-        1. Fetch wider window [1d, 30d] × relevance ≥ 0.5 (was 2-7d × 0.65,
-           which collapsed to 2-5 candidates per Titan and forced T1/T3 to
-           collide on @jkacrpto).
-        2. For each eligible row compute an adjusted_relevance:
-              base = row.relevance
-              − POOL_A_PER_AUTHOR_PENALTY × (#prior_OR_citations_of_author
-                                              within last 14d)
-              + POOL_A_GROUNDED_BOOST_PER_MATCH × (#grounded_word matches
-                                              in felt_summary or topic,
-                                              capped at MAX_MATCHES)
-        3. Sample weighted-random across the top-K (default 10) candidates
-           using adjusted_relevance as weights. With per-Titan grounded
-           vocabularies + per-Titan citation histories, two Titans probing
-           the same source pool diverge structurally; the random sample
-           breaks any residual deterministic tie.
-        """
+        """Pool A — felt_experiences settled."""
         try:
             et = sqlite3.connect(self._et_db, timeout=5)
             et.row_factory = sqlite3.Row
@@ -179,7 +128,7 @@ class OuterRuminationArchetype(ArchetypeBase):
             author = (r["author"] or "").lower()
             if author in cooldown:
                 continue
-            # Fleet author partition (INV-FX-1): only the owning Titan engages.
+            # Fleet author partition: only the owning Titan engages.
             if not self.is_my_engagement_partition(r["author"], titan_id):
                 continue
             base = float(r["relevance"] or 0.0)
@@ -222,11 +171,9 @@ class OuterRuminationArchetype(ArchetypeBase):
 
     def _recent_pool_a_author_counts(self, *, titan_id: str,
                                      now: float) -> dict[str, int]:
-        """Per-author count of recent (≤14d) Pool A citations by this Titan.
-        Reads `actions.metadata.handle` for `post_type=outer_rumination AND
-        pool=A_x_content`. Used by `_pool_a` to penalize the same author
-        from dominating the rumination feed — the 2026-05-23 collision
-        symptom (T1+T3 both posting about @jkacrpto)."""
+        """Per-author count of recent (≤14d) Pool A citations by this Titan. Reads `actions.metadata.handle` for
+        `post_type=outer_rumination AND pool=A_x_content`.
+        """
         cutoff = now - POOL_A_PER_AUTHOR_WINDOW_S
         counts: dict[str, int] = {}
         conn = self._conn()
@@ -254,15 +201,7 @@ class OuterRuminationArchetype(ArchetypeBase):
 
     @staticmethod
     def _titan_grounded_token_set(context) -> set[str]:
-        """Per-Titan grounded vocabulary tokens for relevance-boost matching.
-
-        Reads `context.grounded_words` (set by social_worker_post_dispatch
-        from the Titan's MSL vocabulary state). Returns up to 30 lowercase
-        tokens with confidence ≥ 0.3 — the same threshold the gateway uses
-        for the [MY WORDS] prompt block (`social_x_gateway.py:2114`).
-        Returns empty set if context lacks grounded_words (e.g. test
-        fixtures) so the boost cleanly no-ops.
-        """
+        """Per-Titan grounded vocabulary tokens for relevance-boost matching."""
         if context is None:
             return set()
         words = getattr(context, "grounded_words", None) or []
@@ -282,8 +221,7 @@ class OuterRuminationArchetype(ArchetypeBase):
 
     def _pool_b(self, *, titan_id: str, now: float,
                 cooldown: set[str] | None = None) -> dict | None:
-        """Kuzu Person high-interaction, last_seen ∈ [2 d, 14 d], not subject
-        of OR within 14 d."""
+        """Kuzu Person high-interaction, last_seen ∈ [2 d, 14 d], not subject of OR within 14 d."""
         cooldown = cooldown or set()
         if self._kuzu_graph is None:
             return None
@@ -320,7 +258,7 @@ class OuterRuminationArchetype(ArchetypeBase):
                 continue
             if r["name"].lower() in cooldown:
                 continue
-            # Fleet author partition (INV-FX-1): only the owning Titan engages.
+            # Fleet author partition: only the owning Titan engages.
             if not self.is_my_engagement_partition(r["name"], titan_id):
                 continue
             days_ago = max(1, int((now - r["last_seen"]) / 86400))
@@ -387,7 +325,7 @@ class OuterRuminationArchetype(ArchetypeBase):
                 continue
             if (r["author_handle"] or r["author"] or "").lower() in cooldown:
                 continue
-            # Fleet author partition (INV-FX-1): only the owning Titan engages.
+            # Fleet author partition: only the owning Titan engages.
             if not self.is_my_engagement_partition(
                     r["author_handle"] or r["author"], titan_id):
                 continue

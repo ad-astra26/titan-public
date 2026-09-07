@@ -1,15 +1,4 @@
-"""Falsifier for BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816.
-
-The defect class: `PRAGMA wal_checkpoint` does NOT raise when it fails. It
-reports the outcome in its RETURN ROW `(busy, wal_pages, checkpointed)`. Every
-historical call site wrapped the pragma in `except sqlite3.Error` (or a bare
-`except: pass`) and discarded that row — so a checkpoint pinned by a leaked
-reader looked exactly like a healthy one, and `consciousness.db-wal` grew to
-1.82 GB over 3 days on mainnet T1 with nothing logged.
-
-These tests assert the OUTCOME (a blocked checkpoint is reported), not the call.
-They go RED if `checkpoint_wal` ever stops reading the pragma's return row.
-"""
+""""""
 import sqlite3
 
 import pytest
@@ -62,11 +51,7 @@ def test_unblocked_checkpoint_reports_complete(tmp_path):
 
 
 def test_pinned_reader_makes_checkpoint_report_incomplete(tmp_path):
-    """THE FALSIFIER: a pinned read-mark must produce a NOT-complete result.
-
-    Before the fix this was indistinguishable from success — the pragma returns
-    a row instead of raising, and every call site threw that row away.
-    """
+    """THE FALSIFIER: a pinned read-mark must produce a NOT-complete result."""
     db = tmp_path / "pinned.db"
     conn = _make_wal_db(db)
     reader = _pin_reader(db)
@@ -90,16 +75,7 @@ def test_pinned_reader_makes_checkpoint_report_incomplete(tmp_path):
 
 
 def test_passive_checkpoint_partial_backfill_is_not_complete(tmp_path):
-    """THE FALSIFIER THAT MATTERS — reproduces T1's exact live signature.
-
-    A TRUNCATE blocked by a reader returns ``busy=1``, so any implementation
-    that only checks ``busy`` still looks correct. The live T1 probe returned
-    ``(0, 463900, 186)``: **not busy**, and yet 463,714 frames short. That is
-    the shape that hid the bug, and it only appears in PASSIVE mode.
-
-    This test fails if ``complete`` ever stops comparing ``checkpointed``
-    against ``wal_pages``.
-    """
+    """"""
     db = tmp_path / "passive.db"
     conn = _make_wal_db(db)
     reader = _pin_reader(db)
@@ -129,11 +105,7 @@ def test_passive_checkpoint_partial_backfill_is_not_complete(tmp_path):
 
 
 def test_blocked_checkpoint_is_surfaced_to_the_warning_monitor(tmp_path):
-    """A blocked checkpoint must be COUNTED, not swallowed.
-
-    Visibility is the whole point of the fix: the 2026-07-07 truncate ran every
-    300s for 3 days and reported nothing.
-    """
+    """A blocked checkpoint must be COUNTED, not swallowed."""
     db = tmp_path / "counted.db"
     key = "test.wal.counted"
     SILENT_SWALLOW_COUNTERS.pop(key, None)

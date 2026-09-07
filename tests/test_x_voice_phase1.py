@@ -1,15 +1,4 @@
-"""rFP_x_voice_enrichment Phase 1 — focused test suite.
-
-Covers the foundation infrastructure (schema migrations + felt-state +
-pool scoring + strategy phrasing + image pipeline + archetype base +
-layer registration + open-the-dam dispatch + idempotency) and a sample
-of archetype-specific trigger paths. Each test is hermetic — uses
-temp DBs and never reaches the network.
-
-Run pattern (per CLAUDE.md):
-    source test_env/bin/activate
-    pytest tests/test_x_voice_phase1.py -v -p no:anchorpy --tb=short
-"""
+"""focused test suite."""
 from __future__ import annotations
 
 import json
@@ -29,8 +18,9 @@ import pytest
 
 @pytest.fixture
 def empty_social_x_db(tmp_path):
-    """A fresh social_x.db with the `actions`, `mention_tracking`, and
-    (post-migration) `archetype_pool_scores` tables ready."""
+    """A fresh social_x.db with the `actions`, `mention_tracking`, and (post-migration) `archetype_pool_scores`
+    tables ready.
+    """
     db_path = str(tmp_path / "social_x.db")
     conn = sqlite3.connect(db_path)
     conn.executescript("""
@@ -63,9 +53,6 @@ def empty_social_x_db(tmp_path):
     return db_path
 
 
-# ─────────────────────────────────────────────────────────────────────
-# §4.5 — Schema migrations
-# ─────────────────────────────────────────────────────────────────────
 
 def test_schema_migrations_idempotent(empty_social_x_db):
     """Apply twice — second pass adds nothing."""
@@ -135,9 +122,6 @@ def test_neuromods_to_json_deterministic():
     assert a == b  # sort_keys
 
 
-# ─────────────────────────────────────────────────────────────────────
-# §4.7 — Pool scoring
-# ─────────────────────────────────────────────────────────────────────
 
 def test_pool_scoring_cold_start_picks_salience(empty_social_x_db):
     from titan_hcl.logic.social_x import pool_scoring as ps
@@ -220,7 +204,7 @@ def test_strategy_phrasing_unknown_falls_back():
 
 
 def test_strategy_phrasing_coverage_gate_15():
-    """rFP §4.8 gate 15: coverage ≥ 90 % on observed primitives."""
+    """gate 15: coverage ≥ 90 % on observed primitives."""
     from titan_hcl.logic.social_x.strategy_phrasing import (
         coverage_for, PROGRAM_HUMAN,
     )
@@ -238,9 +222,6 @@ def test_strategy_phrasing_coverage_gate_15():
         assert p in primitives
 
 
-# ─────────────────────────────────────────────────────────────────────
-# §4.6 — Image pipeline
-# ─────────────────────────────────────────────────────────────────────
 
 def test_image_pipeline_receipt_card_renders(tmp_path):
     from titan_hcl.logic.social_x.image_pipeline import render_proof_receipt_card
@@ -269,9 +250,6 @@ def test_image_pipeline_jpg_conversion(tmp_path):
     assert img.size == (1200, 675)
 
 
-# ─────────────────────────────────────────────────────────────────────
-# §4.2 — Layer registration
-# ─────────────────────────────────────────────────────────────────────
 
 def test_rich_layers_phase1_registered():
     """All 10 new layers + REFLECTABLE_POST_TYPES must be in the gateway."""
@@ -291,20 +269,12 @@ def test_rich_layers_phase1_registered():
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §4.1 — Open the dam
+# Open the dam
 # ─────────────────────────────────────────────────────────────────────
 
 def test_select_post_type_returns_None_when_no_archetype_fires(
         tmp_path, monkeypatch):
-    """Archetype-only contract (Maker rule, 2026-05-23): when no
-    archetype's candidate predicate is met, _select_post_type returns
-    None — the legacy catalyst_map + FELT_STATE_POOL fallback paths are
-    DELETED.
-
-    Replaces `test_open_the_dam_catalyst_map_eureka_routes_to_thread` and
-    `test_open_the_dam_weighted_pool_diversifies` — both tested the
-    deleted fallback waterfall.
-    """
+    """"""
     from titan_hcl.logic.social_x_gateway import SocialXGateway, PostContext
     monkeypatch.chdir(tmp_path)
     path = str(tmp_path / "social_x.db")
@@ -315,10 +285,6 @@ def test_select_post_type_returns_None_when_no_archetype_fires(
                       emotion="neutral",
                       neuromods={"DA": 0.5, "5HT": 0.5, "NE": 0.5,
                                   "ACh": 0.5, "GABA": 0.5, "Endorphin": 0.5})
-    # T2 isolated cwd → no felt_experiences / community_registry data, so
-    # the dispatcher.probe abstains for every archetype. Every catalyst
-    # type that previously fell through to catalyst_map must now return
-    # None (no inline-template fallback).
     for ctype in ("eureka", "eureka_spirit", "strong_composition",
                   "emotion_shift", "vulnerability", "kin_resonance",
                   "onchain_anchor", "dream_summary", "milestone", ""):
@@ -327,7 +293,7 @@ def test_select_post_type_returns_None_when_no_archetype_fires(
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §4.3 — Archetype base + idempotency
+# Archetype base + idempotency
 # ─────────────────────────────────────────────────────────────────────
 
 def test_archetype_base_idempotency_lifetime(empty_social_x_db):
@@ -359,10 +325,7 @@ def test_archetype_base_idempotency_lifetime(empty_social_x_db):
 
 
 def test_archetype_cited_set_30day_window(empty_social_x_db):
-    """F-3 (2026-05-17) — `window_seconds=30*86400` bounds the dedup
-    set: source_ids cited >30d ago drop out of the result and become
-    re-citable. Closes RC-3 (rFP_social_x_improvements §B.2).
-    """
+    """Closes RC-3."""
     from titan_hcl.logic.social_x.archetypes.base import ArchetypeBase
 
     class _T(ArchetypeBase):
@@ -408,17 +371,7 @@ def test_archetype_cited_set_30day_window(empty_social_x_db):
 
 def test_self_watching_recency_72h_window_catches_dryspell_candidates(
         empty_social_x_db, tmp_path):
-    """F-2-finish (rFP_social_x_improvements §B.3.F-2, 2026-05-17):
-    self_watching's RECENCY_S widened 24h→72h to match F-2 Pool C
-    convention. Live probe 2026-05-17 found T1 had 0 candidates in 24h
-    but 5 in 72h, T2 had 0 in 24h but 3 in 72h — archetype was dormant
-    fleet-wide because behavioral self_insights write at a slow + bursty
-    cadence (Pool C semantics). 72h catches the bursts.
-
-    Test asserts the LIVE constant matches the F-2 Pool C convention
-    AND that the windowed SQL would actually catch a 30h-old insight
-    that a 24h window would have dropped.
-    """
+    """"""
     from titan_hcl.logic.social_x.archetypes.self_watching import (
         RECENCY_S, BEHAVIORAL_SUB_MODES, CONFIDENCE_FLOOR,
     )
@@ -428,11 +381,6 @@ def test_self_watching_recency_72h_window_catches_dryspell_candidates(
         f"F-2-finish: RECENCY_S must be 72h (Pool C convention), got "
         f"{RECENCY_S}s")
 
-    # Seed a temp inner_memory.db with self_insights rows at the
-    # critical age cutoffs:
-    #   - 30h ago: outside 24h, inside 72h  → caught by new window
-    #   - 70h ago: inside 72h               → caught by new window
-    #   - 80h ago: outside 72h              → still excluded
     im_path = str(tmp_path / "inner_memory.db")
     im = sqlite3.connect(im_path)
     im.execute(
@@ -513,18 +461,11 @@ def test_archetype_base_cross_archetype_spacing(empty_social_x_db):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §4.3.1 — PROOF_DAY archetype
+# PROOF_DAY archetype
 # ─────────────────────────────────────────────────────────────────────
 
 def _proof_day_fixtures(work_dir: str, titan_id: str = "T1") -> None:
-    """Write the SPEC §24.3 unified manifest proof_day reads.
-
-    Repointed 2026-05-29: proof_day's three sources now come from
-    `data/backup_unified_manifest_<id>.json`; the legacy
-    `backup_anchor_chain` / `arweave_manifest` / `zk_vault_snapshots`
-    files are no longer consulted (no legacy fallback), so the fixture
-    writes only the unified manifest.
-    """
+    """Write the unified manifest proof_day reads."""
     os.makedirs(os.path.join(work_dir, "data"), exist_ok=True)
     ts = int(time.time())
     manifest = {
@@ -553,15 +494,12 @@ def test_proof_day_t1_only(empty_social_x_db, tmp_path, monkeypatch):
     _proof_day_fixtures(str(tmp_path), "T1")
 
     class _Ctx: pass
-    # i_confidence + consciousness_age must be warm — proof_day's cold-cache
-    # guard (2026-05-29) defers when either is 0 so it never broadcasts
-    # post-restart zeros publicly.
     ctx_t1 = _Ctx(); ctx_t1.titan_id = "T1"; ctx_t1.neuromods = {"DA": 0.7}; ctx_t1.emotion = "flow"
     ctx_t1.i_confidence = 0.95; ctx_t1.consciousness_age = 1_102_815
     ctx_t2 = _Ctx(); ctx_t2.titan_id = "T2"; ctx_t2.neuromods = {"DA": 0.7}; ctx_t2.emotion = "flow"
     ctx_t2.i_confidence = 0.95; ctx_t2.consciousness_age = 1_102_815
     arc = ProofDayArchetype(gateway=None, social_x_db_path=empty_social_x_db)
-    assert arc.find_candidate(ctx_t2) is None       # T2 abstains
+    assert arc.find_candidate(ctx_t2) is None
     cand = arc.find_candidate(ctx_t1)
     assert cand is not None
     assert cand.bypass_spacing is True
@@ -594,7 +532,7 @@ def test_proof_day_idempotent_one_per_utc_day(empty_social_x_db, tmp_path,
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §4.3.7 — REFLECTION post-type whitelist enforcement
+# REFLECTION post-type whitelist enforcement
 # ─────────────────────────────────────────────────────────────────────
 
 def test_reflection_excludes_proof_day(empty_social_x_db, tmp_path):
@@ -621,7 +559,7 @@ def test_reflection_excludes_proof_day(empty_social_x_db, tmp_path):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §4.3.8 — COMPOSED_THOUGHT pair-dedup (order-insensitive lifetime)
+# COMPOSED_THOUGHT pair-dedup (order-insensitive lifetime)
 # ─────────────────────────────────────────────────────────────────────
 
 def test_composed_thought_pair_dedup_order_insensitive(empty_social_x_db):
@@ -661,7 +599,7 @@ def test_dispatcher_constructs_all_ten(empty_social_x_db, tmp_path):
         experience_db=str(tmp_path / "exp.db"),
         meta_wisdom_db=str(tmp_path / "mw.db"),
     )
-    assert len(d.archetypes) == 11   # +soul_diary (11th archetype, RFP §7.P10)
+    assert len(d.archetypes) == 11   # soul_diary (11th archetype)
     assert set(d.archetypes.keys()) == set(PRIORITY_ORDER)
 
 
@@ -679,7 +617,7 @@ def test_dispatcher_probe_returns_none_when_no_data(empty_social_x_db,
         experience_db=str(tmp_path / "missing5.db"),
         meta_wisdom_db=str(tmp_path / "missing6.db"),
     )
-    ctx = _Ctx(); ctx.titan_id = "T2"  # T2 won't even fire PROOF_DAY
+    ctx = _Ctx(); ctx.titan_id = "T2"
     ctx.neuromods = {"DA": 0.5}; ctx.emotion = ""
     assert d.probe(ctx) is None  # no fixtures → no archetype fires
 
@@ -689,8 +627,9 @@ def test_dispatcher_probe_returns_none_when_no_data(empty_social_x_db,
 # ─────────────────────────────────────────────────────────────────────
 
 def test_archetype_probe_runs_before_catalyst_map(tmp_path, monkeypatch):
-    """When an archetype fires, its `archetype` becomes the post_type and
-    the catalyst_map's eureka→eureka_thread route is bypassed."""
+    """When an archetype fires, its `archetype` becomes the post_type and the catalyst_map's eureka→eureka_thread
+    route is bypassed.
+    """
     from titan_hcl.logic.social_x_gateway import SocialXGateway, PostContext
     monkeypatch.chdir(tmp_path)
     # Stand up PROOF_DAY's fixtures so the dispatcher fires it.

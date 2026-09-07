@@ -1,17 +1,4 @@
-"""titan_hcl/inference/session_heaviness.py — Phase C (session-aware routing).
-
-RFP_load_adaptive_inference_routing §7.C. A process-local, O(1) tracker of per-session
-"heaviness" — how deep/long/costly a conversation is — so the adaptive router keeps the
-strongest model (gemma) for heavy sessions and offloads short/light ones first
-(INV-AR-QUALITY-FOLLOWS-DEPTH). Read at the routing chokepoint, updated once per completed
-turn in the PostHook. In-memory only (§Ad-4: stats_ref-style, NEVER an agno_sessions.db
-query on the chat hot path — G18 / INV-AR-OFF-HOT-PATH). Leaf module (no titan_hcl imports)
-so both agno_worker and agno_hooks can use it without a circular import.
-
-The heaviness SCALAR ∈ [0,1] is a config-weighted blend of {turn_count, wall_duration,
-token_volume, goal_class} normalized against config caps. Weights/caps live in
-[inference.autoscale]; this module carries only sane defaults so it is a no-op-safe leaf.
-"""
+"""titan_hcl/inference/session_heaviness.py — (session-aware routing)."""
 from __future__ import annotations
 
 import time
@@ -43,9 +30,9 @@ class SessionHeaviness:
         rec["tokens"] += max(0, int(tokens))
 
     def raw(self, session_id: str, now: Optional[float] = None) -> tuple[int, float, int]:
-        """(turns_so_far, wall_duration_s, cumulative_tokens) for `session_id`.
-        A session gone stale past TTL reads as fresh (0,0,0) — a returning user after
-        a long gap is NOT treated as a deep session."""
+        """(turns_so_far, wall_duration_s, cumulative_tokens) for `session_id`. A session gone stale past TTL reads as
+        fresh (0,0,0) — a returning user after a long gap is NOT treated as a deep session.
+        """
         rec = self._d.get(session_id)
         if rec is None:
             return (0, 0.0, 0)
@@ -72,10 +59,10 @@ def _norm(x: float, cap: float) -> float:
 
 def compute_heaviness(turns: int, duration_s: float, tokens: int,
                       goal_class: str, cfg: Optional[dict] = None) -> float:
-    """Blend the raw session signals into a heaviness scalar ∈ [0,1]. Each component
-    is normalized against a config cap then weighted; goal_class adds an optional
-    per-class bump (config map, default none). Weights need not sum to 1 — the result
-    is clamped. All knobs live in [inference.autoscale]; defaults make it sensible OOTB."""
+    """Blend the raw session signals into a heaviness scalar ∈ [0,1]. Each component is normalized against a config
+    cap then weighted; goal_class adds an optional per-class bump (config map, default none). Weights need not sum
+    to 1 — the result is clamped. All knobs live in [inference.autoscale]; defaults make it sensible OOTB.
+    """
     c = cfg or {}
 
     def _f(k, d):

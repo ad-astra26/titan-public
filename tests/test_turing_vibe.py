@@ -15,9 +15,8 @@ for _mod in ["solana.rpc.async_api", "solana.rpc.commitment", "solders.pubkey", 
 from titan_hcl.core.memory import TieredMemoryGraph
 
 async def run_turing_vibe_test():
-    """
-    Executes a suite of behavioral tests to validate the Titan Memory Architecture's
-    Digital Neuroplasticity and Emotional Resonance scaling functionalities.
+    """Executes a suite of behavioral tests to validate the Titan Memory Architecture's Digital Neuroplasticity and
+    Emotional Resonance scaling functionalities.
     """
     print("🧪 Initiating Titan Turing-Vibe Test Suite...")
     memory = TieredMemoryGraph()

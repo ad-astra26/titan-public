@@ -1,9 +1,5 @@
-"""
-Unit tests for ``titan_hcl.core.sensor_cache`` — the §L1 Trinity
-Daemon Internal Design substrate (cache + refresh threads + Schumann
-shm writer).
-
-Microkernel v2 Phase A §A.7 / §L1 (S7, 2026-04-26).
+"""Unit tests for titan_hcl.core.sensor_cache — the Trinity Daemon Internal Design substrate (cache + refresh
+threads + Schumann shm writer).
 """
 from __future__ import annotations
 
@@ -346,15 +342,13 @@ def test_stop_threads_signals_and_joins():
     assert all(not t.is_alive() for t in threads)
 
 
-# ── Latency budget — the load-bearing assertion of the §L1 pattern ──
+# ── Latency budget — the load-bearing assertion of the pattern ──
 
 
 def test_cache_read_latency_under_microsecond_budget():
-    """
-    The whole point of S7 is that the tick path reads from cache in
-    well under 1 ms. Assert: 100 cache.get + age_seconds round-trips
-    complete in under 10 ms (avg < 100 μs each). This is the
-    architectural guarantee that makes 7.83-23.49 Hz tick rates safe.
+    """The whole point of S7 is that the tick path reads from cache in well under 1 ms. Assert: 100 cache.get +
+    age_seconds round-trips complete in under 10 ms (avg < 100 μs each). This is the architectural guarantee that
+    makes 7.83-23.49 Hz tick rates safe.
     """
     cache = SensorCache(initial={
         "a": {"value": 0.1, "severity": 1},

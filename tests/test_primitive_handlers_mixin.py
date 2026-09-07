@@ -1,18 +1,4 @@
-"""OML Phase C piece 4 — PrimitiveHandlersMixin regression guard.
-
-The meta primitive handlers were relocated from ``MetaReasoningEngine`` into a
-shared ``PrimitiveHandlersMixin`` so the outer ``OuterMetaReasoningEngine``
-(piece 5) can reuse them with no duplication. This guards that the relocation
-stays byte-identical-in-behavior + plane-agnostic:
-
-  • MetaReasoningEngine inherits the mixin (MRO);
-  • the 12 handlers are DEFINED on the mixin (not the engine) and resolve via
-    inheritance to the SAME function objects;
-  • the handlers stay plane-agnostic — ZERO ``self._meta_cgn`` (the inner-CGN
-    coupling must remain in the tick/conclude orchestration, NOT the handlers,
-    so the outer engine can reuse them safely);
-  • the mixin is importable standalone.
-"""
+"""OML piece 4 — PrimitiveHandlersMixin regression guard."""
 import inspect
 
 from titan_hcl.logic.meta_reasoning import (

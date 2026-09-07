@@ -1,14 +1,4 @@
-"""Fleet X-Engagement Coordination — deterministic author-partition tests.
-
-RFP_fleet_x_engagement_coordination (2026-06-13). The three Titans share ONE X
-account (@your_x_handle); a stable sha256 author-hash assigns each author to exactly
-one owning Titan so the account engages any human ≤1x/24h by one Titan, with ZERO
-cross-box coordination. These tests pin the load-bearing properties:
-  * deterministic + STABLE across processes (sha256, NOT builtin hash())
-  * every roster member can own (distribution)
-  * is_my_engagement_partition true only for the owner; disabled = no-op;
-    empty roster = fail-closed (safety)
-"""
+"""Fleet X-Engagement Coordination — deterministic author-partition tests."""
 import subprocess
 import sys
 
@@ -53,9 +43,9 @@ class TestPureOwnerFunction:
         assert owners == set(ROSTER), f"distribution gap: {owners}"
 
     def test_stable_across_processes_sha256_not_builtin_hash(self):
-        """The owner MUST be identical in a FRESH process (different
-        PYTHONHASHSEED). builtin hash() would differ here; sha256 does not.
-        This is the cross-box-determinism guarantee (G8)."""
+        """The owner MUST be identical in a FRESH process (different PYTHONHASHSEED). builtin hash() would differ here;
+        sha256 does not. This is the cross-box-determinism guarantee.
+        """
         code = (
             "from titan_hcl.logic.social_x.archetypes.base import "
             "engagement_owner_for as o;"
@@ -93,8 +83,9 @@ class TestIsMyPartition:
             assert arch.is_my_engagement_partition("jkacrpto", t) is True
 
     def test_empty_roster_fail_closed(self):
-        """Misconfigured (empty) roster → fail-CLOSED (don't let the whole
-        fleet engage everything). Safety > availability."""
+        """Misconfigured (empty) roster → fail-CLOSED (don't let the whole fleet engage everything). Safety >
+        availability.
+        """
         arch = _arch({"engagement_fleet": [],
                       "engagement_partition_enabled": True})
         assert arch.is_my_engagement_partition("jkacrpto", "T1") is False

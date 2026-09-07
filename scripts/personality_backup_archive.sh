@@ -1,9 +1,7 @@
 #!/bin/bash
 # personality_backup_archive.sh — gzip-9 monthly archive of old personality backups.
 #
-# Per Maker directive 2026-04-30: keep last 7 days of personality_*.tar.gz files
-# loose; archive older into monthly tarballs (gzip-9, matches Arweave pipeline
-# compression). Frees inode pressure + reduces backup size.
+# Frees inode pressure + reduces backup size.
 #
 # SAFETY (per directive_memory_preservation.md):
 #   - Files NEVER deleted before archive verified (tar -tzf count == input count)
@@ -16,7 +14,7 @@
 #   0 5 * * 0 bash /home/youruser/projects/titan/scripts/personality_backup_archive.sh \
 #     >> /tmp/personality_archive.log 2>&1
 #
-# Closes session 2026-04-30 task #7. Companion script to studio_exports archive.
+# Companion script to studio_exports archive.
 
 set -euo pipefail
 

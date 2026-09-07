@@ -1,10 +1,4 @@
-"""SPEC §11.H.1.bis — consciousness.db row-vector BLOB f32-LE encoding.
-
-Verifies the lean Phase 8 migration: writer packs f32 BLOB, reader dual-reads
-BLOB (new) + TEXT-JSON (legacy/rollback), and a DB with MIXED rows reads
-cleanly (the property that removes the lockstep fragility which rolled back
-the 2026-05-26 attempt).
-"""
+"""consciousness.db row-vector BLOB f32-LE encoding."""
 import json
 import struct
 
@@ -25,7 +19,7 @@ def test_pack_unpack_roundtrip_lossless_f32():
     assert len(blob) == len(vec) * 4  # N×4 f32-LE
     out = unpack_vector(blob)
     assert isinstance(out, list)
-    # f32 precision (atol 1e-6 per INV-CDB-3 verify spec)
+    # f32 precision (atol 1e-6 per verify spec)
     assert all(abs(a - b) < 1e-6 for a, b in zip(vec, out))
 
 
@@ -72,9 +66,7 @@ def test_writer_reader_roundtrip_blob(tmp_path):
 
 
 def test_reader_handles_mixed_legacy_text_and_blob_rows(tmp_path):
-    """The lockstep-killer: a DB with an old TEXT row AND a new BLOB row must
-    read cleanly — so a pre-migration DB + the new writer coexist with no
-    column rename / no INSERT failure (the 2026-05-26 root cause)."""
+    """"""
     db = ConsciousnessDB(str(tmp_path / "c.db"))
     # legacy TEXT row inserted directly (simulates pre-migration data)
     db._conn.execute(

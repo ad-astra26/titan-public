@@ -1,23 +1,4 @@
-"""tests/test_interface_advisor_worker.py — §4.H interface_advisor_worker
-(D-SPEC-59, SPEC v1.8.5).
-
-Coverage:
-  • Bus event constant defined (IMPULSE_RECEIVED)
-  • Worker module exports + boot lifecycle (MODULE_READY payload)
-  • Constants TOML wiring (3 new INTERFACE_ADVISOR_* constants)
-  • Specs / SHM slot path
-  • InterfaceAdvisorStatePublisher: record_and_publish, get_stats compat
-  • InterfaceAdvisorStateReader: cold-boot defaults, check semantics,
-    cache TTL, sub-µs hot path
-  • Worker dispatch: IMPULSE_RECEIVED → advisor.check → SHM republish;
-    rate-exceeded → RATE_LIMIT bus event emitted to source
-  • Rate-throttle: 10Hz cap on SHM republishes
-  • Cold-boot SHM-Reader returns defaults so parent rate check passes
-  • End-to-end: parent calls reader.check → emits IMPULSE_RECEIVED →
-    worker records → reader sees updated rate on next read
-
-Per CLAUDE.md: pytest -p no:anchorpy, separate process per file.
-"""
+"""tests/test_interface_advisor_worker.py — interface_advisor_worker."""
 from __future__ import annotations
 
 import queue
@@ -66,16 +47,7 @@ from titan_hcl.modules.interface_advisor_worker import (
 
 @pytest.fixture
 def titan_id(tmp_path, monkeypatch) -> str:
-    """Per-test titan_id; SHM root cleaned up after test.
-
-    TITAN_ID is exported because that is how the product supplies it: guardian
-    spawns every worker with it in the environment, and NO worker passes
-    `titan_id=` to `ModuleStateWriter` (checked across all of titan_hcl/modules
-    — the env is the canonical source by design). Without it the worker's own
-    `interface_advisor_state.bin` lands under the config-derived root while its
-    Phase 11 module-state slot lands under the ambient one, and the worker logs
-    "slot=booted" either way.
-    """
+    """Per-test titan_id; SHM root cleaned up after test."""
     tid = f"T_TEST_{int(time.time() * 1e6) % 1_000_000}"
     monkeypatch.setenv("TITAN_ID", tid)
     monkeypatch.delenv("TITAN_SHM_ROOT", raising=False)
@@ -168,8 +140,9 @@ def test_publisher_advisor_property(titan_id):
 
 
 def test_reader_cold_boot_defaults(titan_id):
-    """Reader before any worker publish returns the defaults snapshot
-    (zero rates, INITIAL_LIMITS, rate_limit_count=0)."""
+    """Reader before any worker publish returns the defaults snapshot (zero rates, INITIAL_LIMITS,
+    rate_limit_count=0).
+    """
     reader = InterfaceAdvisorStateReader(titan_id=titan_id)
     payload = reader.read()
     assert payload.get("rates") == {}
@@ -185,8 +158,7 @@ def test_reader_check_within_limits(titan_id):
 
 
 def test_reader_check_exceeded_after_publish(titan_id):
-    """After publisher records past the limit, reader.check returns
-    RATE_LIMIT feedback dict."""
+    """After publisher records past the limit, reader.check returns RATE_LIMIT feedback dict."""
     pub = InterfaceAdvisorStatePublisher(titan_id)
     pub.record_and_publish("IMPULSE", source="spirit")
     pub.record_and_publish("IMPULSE", source="spirit")
@@ -201,8 +173,9 @@ def test_reader_check_exceeded_after_publish(titan_id):
 
 
 def test_reader_check_unknown_message_type_passes(titan_id):
-    """Reader.check for an unknown msg_type (no entry in INITIAL_LIMITS)
-    returns None — pass-through behavior matches InterfaceAdvisor.check."""
+    """Reader.check for an unknown msg_type (no entry in INITIAL_LIMITS) returns None — pass-through behavior matches
+    InterfaceAdvisor.check.
+    """
     reader = InterfaceAdvisorStateReader(titan_id=titan_id)
     feedback = reader.check("UNKNOWN_MESSAGE_TYPE", source="spirit")
     assert feedback is None
@@ -230,10 +203,10 @@ def test_reader_get_current_rate(titan_id):
 
 
 def test_decay_republish_needed_one_to_zero_transition():
-    """BUG-IMPULSE-RATE-STUCK regression: the idle-tick decision MUST fire on the
-    1→0 transition (decaying entry expired → live pruned to 0) so the worker
-    flushes the 0 to SHM. The first fix gated on any(live.values()) and SKIPPED
-    exactly this flush → SHM stayed stale at 1 → permanent false rate-limit."""
+    """regression: the idle-tick decision MUST fire on the 1→0 transition (decaying entry expired → live pruned to 0)
+    so the worker flushes the 0 to SHM. The first fix gated on any(live.values()) and SKIPPED exactly this flush →
+    SHM stayed stale at 1 → permanent false rate-limit.
+    """
     from titan_hcl.modules.interface_advisor_worker import _decay_republish_needed
     # THE bug case: live pruned to empty, but last published was non-zero → flush.
     assert _decay_republish_needed({}, {"IMPULSE": 1}, False) is True
@@ -250,17 +223,7 @@ def test_decay_republish_needed_one_to_zero_transition():
 
 
 def test_window_decay_flushes_to_shm_on_idle_republish(titan_id):
-    """BUG-IMPULSE-RATE-STUCK (2026-06-20): a non-zero SHM rate MUST decay
-    to 0 once the sliding window expires, even with NO new IMPULSE_RECEIVED.
-
-    Reproduces the live deadlock: with limit=1 the parent reader.check()
-    blocks every impulse after the first (current_rate+1 > 1), so no
-    IMPULSE_RECEIVED ever reaches the worker again → the worker never
-    re-prunes → SHM sticks at rate=1 forever (144 received / 0 executed in
-    12h). The fix: the worker's idle Empty tick republishes while any
-    window is non-empty; publish() → get_stats() lazily prunes expired
-    entries, decaying the SHM rate to 0 and re-opening the impulse path.
-    """
+    """"""
     advisor = InterfaceAdvisor(window=0.5)  # 0.5s window for a fast test
     pub = InterfaceAdvisorStatePublisher(titan_id, advisor=advisor)
     reader = InterfaceAdvisorStateReader(titan_id=titan_id)
@@ -320,17 +283,7 @@ class _WorkerHarness:
             raise self.exc
 
     def wait_for_ready(self, timeout: float = 5.0) -> str:
-        """Block until the worker's SHM state slot reads `booted`.
-
-        ⚠️ This used to wait for a MODULE_READY bus event. Phase 11 §11.I.2
-        replaced that with an SHM slot transition `starting → booted` — readiness
-        is STATE, and G18 says state readout is SHM, not a bus event. The worker
-        boots fine and heartbeats; it simply never emits the retired event, so the
-        harness sat for 5 s and reported the worker dead in five tests at once.
-
-        Reading the slot is also the stronger check: it is what titan_hcl's 1 Hz
-        poll actually consults to decide this module is up.
-        """
+        """Block until the worker's SHM state slot reads `booted`."""
         from titan_hcl.core.module_state import ModuleStateReader
         reader = ModuleStateReader(module_name=self.name, titan_id=self.titan_id)
         deadline = time.time() + timeout
@@ -363,7 +316,7 @@ class _WorkerHarness:
 
 
 def test_worker_boots_to_the_booted_state_slot(titan_id):
-    """Phase 11 §11.I.2 — boot completion is the SHM slot, not a bus event."""
+    """boot completion is the SHM slot, not a bus event."""
     h = _WorkerHarness(titan_id)
     h.start()
     try:
@@ -391,11 +344,6 @@ def test_worker_impulse_received_updates_shm(titan_id):
             "msg_type": "IMPULSE", "source": "spirit",
             "client_ts": time.time(),
         })
-        # Wait long enough for: (a) worker to dispatch (~µs), (b) throttle
-        # window to elapse (100ms), and (c) the recv_queue.get(timeout=1.0)
-        # Empty branch to fire + flush pending publish. With timeout=1.0,
-        # next Empty tick is up to 1s away — so sleep ≥1.3s total to ensure
-        # we cross both the throttle + at least one Empty tick.
         time.sleep(1.5)
         # SHM should reflect rate=1 for IMPULSE.
         reader = InterfaceAdvisorStateReader(titan_id=titan_id)
@@ -443,8 +391,9 @@ def test_worker_rate_exceeded_emits_rate_limit(titan_id):
 
 
 def test_worker_unknown_msg_type_no_crash(titan_id):
-    """Worker dispatches IMPULSE_RECEIVED with an unknown msg_type
-    without crashing (advisor.check returns None for unconfigured types)."""
+    """Worker dispatches IMPULSE_RECEIVED with an unknown msg_type without crashing (advisor.check returns None for
+    unconfigured types).
+    """
     h = _WorkerHarness(titan_id)
     h.start()
     try:
@@ -459,8 +408,7 @@ def test_worker_unknown_msg_type_no_crash(titan_id):
 
 
 def test_worker_malformed_payload_no_crash(titan_id):
-    """Worker handles malformed IMPULSE_RECEIVED payloads (missing keys,
-    None values) without crashing."""
+    """Worker handles malformed IMPULSE_RECEIVED payloads (missing keys, None values) without crashing."""
     h = _WorkerHarness(titan_id)
     h.start()
     try:

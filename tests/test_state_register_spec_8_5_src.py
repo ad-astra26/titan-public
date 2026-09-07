@@ -1,17 +1,4 @@
-"""
-Test SPEC §8.5 src migration in state_register.py — D3 chunk of
-rFP_phase_c_definitive_runtime_closure.
-
-Verifies that BODY_STATE / MIND_STATE / SPIRIT_STATE handlers honor the
-canonical `payload.src ∈ {inner, outer}` field added by Phase C, routing
-inner publishes to inner_* fields and outer publishes (from Rust outer
-trinity daemons) to outer_* fields.
-
-Closes the missing-chunk gap noted in audit/PHASE_C_AUDIT_C-S6_20260506:
-"Python state_register MIND_STATE/BODY_STATE/SPIRIT_STATE handlers ignore
-payload.src; legacy OUTER_*_STATE handlers never fire because Rust
-publishes canonical SPEC §8.5 events".
-"""
+"""Test src migration in state_register.py — chunk."""
 from __future__ import annotations
 
 import time
@@ -22,7 +9,7 @@ from titan_hcl import bus
 from titan_hcl.logic.state_register import OuterState, StateRegister
 
 
-# ── Inner src (default) — preserves Phase A+B behavior ───────────────
+# ── Inner src (default) — preserves +B behavior ───────────────
 
 
 def test_body_state_inner_default_src_routes_to_body_tensor() -> None:
@@ -86,7 +73,7 @@ def test_spirit_state_inner_default_src_preserves_consciousness() -> None:
     assert sr._state.get("outer_spirit_45d") is None
 
 
-# ── Outer src — Rust outer-trinity daemon canonical SPEC §8.5 ────────
+# ── Outer src — Rust outer-trinity daemon canonical ────────
 
 
 def test_body_state_outer_src_routes_to_outer_body() -> None:
@@ -108,8 +95,9 @@ def test_body_state_outer_src_routes_to_outer_body() -> None:
 
 
 def test_mind_state_outer_src_routes_15d_values_to_outer_mind_15d() -> None:
-    """Rust outer-mind-rs publishes MIND_STATE+src=outer with values=[15]
-    (the canonical 15D tensor — NOT a 5D base + values_15d kwarg)."""
+    """Rust outer-mind-rs publishes MIND_STATE+src=outer with values=[15] (the canonical 15D tensor — NOT a 5D base +
+    values_15d kwarg).
+    """
     sr = OuterState()
     sr.is_active = True
     fifteen_distinct = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8,
@@ -131,8 +119,7 @@ def test_mind_state_outer_src_routes_15d_values_to_outer_mind_15d() -> None:
 
 
 def test_spirit_state_outer_src_routes_45d_values_to_outer_spirit_45d() -> None:
-    """Rust outer-spirit-rs publishes SPIRIT_STATE+src=outer with values=[45]
-    (the canonical 45D tensor)."""
+    """Rust outer-spirit-rs publishes SPIRIT_STATE+src=outer with values=[45] (the canonical 45D tensor)."""
     sr = OuterState()
     sr.is_active = True
     forty_five = [round(0.1 + i * 0.02, 3) for i in range(45)]
@@ -153,8 +140,9 @@ def test_spirit_state_outer_src_routes_45d_values_to_outer_spirit_45d() -> None:
 
 
 def test_spirit_state_outer_src_does_not_overwrite_consciousness() -> None:
-    """Outer src publishes from Rust have NO consciousness payload — must
-    not zero out an inner-published consciousness state."""
+    """Outer src publishes from Rust have NO consciousness payload — must not zero out an inner-published
+    consciousness state.
+    """
     sr = OuterState()
     sr.is_active = True
     # Inner first → populate consciousness
@@ -186,9 +174,9 @@ def test_spirit_state_outer_src_does_not_overwrite_consciousness() -> None:
 
 
 def test_mind_state_outer_src_preserves_willing_slice_when_set() -> None:
-    """Mirror legacy OUTER_MIND_STATE willing-slice preservation:
-    if existing outer_mind_15d[10:15] has any non-default value, prefer
-    those over the incoming willing values."""
+    """Mirror legacy OUTER_MIND_STATE willing-slice preservation: if existing outer_mind_15d[10:15] has any non-
+    default value, prefer those over the incoming willing values.
+    """
     sr = OuterState()
     sr.is_active = True
     # Pre-populate outer_mind_15d with custom willing slice
@@ -210,8 +198,9 @@ def test_mind_state_outer_src_preserves_willing_slice_when_set() -> None:
 
 
 def test_mind_state_outer_src_overwrites_willing_when_default() -> None:
-    """When existing outer_mind_15d[10:15] is all default (0.5), incoming
-    willing values DO overwrite — no merge needed."""
+    """When existing outer_mind_15d[10:15] is all default (0.5), incoming willing values DO overwrite — no merge
+    needed.
+    """
     sr = OuterState()
     sr.is_active = True
     sr._state["outer_mind_15d"] = [0.5] * 15  # all default
@@ -223,12 +212,13 @@ def test_mind_state_outer_src_overwrites_willing_when_default() -> None:
     assert sr._state["outer_mind_15d"] == incoming
 
 
-# ── Legacy OUTER_*_STATE handlers still work (Phase A+B regression) ──
+# ── Legacy OUTER_*_STATE handlers still work (B regression) ──
 
 
 def test_legacy_outer_mind_state_handler_still_works() -> None:
-    """Phase A+B path (l0_rust_enabled=false) still emits OUTER_MIND_STATE
-    via outer_mind_worker. These handlers must still route correctly."""
+    """B path (l0_rust_enabled=false) still emits OUTER_MIND_STATE via outer_mind_worker. These handlers must still
+    route correctly.
+    """
     sr = OuterState()
     sr.is_active = True
     msg = {

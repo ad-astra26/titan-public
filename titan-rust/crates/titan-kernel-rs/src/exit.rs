@@ -1,23 +1,8 @@
-//! exit — Kernel exit code taxonomy per SPEC §15.
-//!
-//! Exit codes drive systemd's `RestartPreventExitStatus` policy. SPEC §15
-//! lists which codes auto-restart vs which escalate (`halt` per §11.B.2).
+//! exit — Kernel exit code taxonomy
 
 use std::process::ExitCode;
 
-/// Canonical kernel exit codes per SPEC §15.
-///
-/// Ranges:
-/// - `0`: clean shutdown (SIGTERM → graceful). Counted as healthy.
-/// - `1`: generic error (panic, uncaught exception). systemd auto-restarts.
-/// - `2-6`: config-level errors. systemd does NOT auto-restart (per
-///   `RestartPreventExitStatus=2 3 4 5 6` in the systemd unit). Maker
-///   must intervene.
-/// - `7`: parent died (PDEATHSIG). Logged only; parent will respawn or I exit.
-/// - `8`: adoption rejected post-swap. Restart fresh.
-/// - `64-127`: reserved for future Phase D supervisor signals (incl. 64 =
-///   supervisor self-terminated after escalation `terminate`).
-/// - `128 + N`: process killed by signal N (137 = SIGKILL, 143 = SIGTERM).
+/// Canonical kernel exit codes
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum KernelExitCode {
@@ -49,8 +34,8 @@ impl KernelExitCode {
         ExitCode::from(self as u8)
     }
 
-    /// Returns `true` if systemd should auto-restart on this exit code.
-    /// Mirrors `RestartPreventExitStatus=2 3 4 5 6` in the systemd unit.
+    /// Returns `true` if systemd should auto-restart on this exit code. Mirrors `RestartPreventExitStatus=2 3 4 5 6`
+    /// in the systemd unit.
     pub fn systemd_auto_restarts(self) -> bool {
         !matches!(
             self,
@@ -99,7 +84,7 @@ mod tests {
 
     #[test]
     fn config_class_codes_do_not_auto_restart() {
-        // Per SPEC §15: codes 2-6 escalate; do not auto-restart.
+        // Per: codes 2-6 escalate; do not auto-restart.
         for code in [
             KernelExitCode::ConfigError,
             KernelExitCode::IdentityLoadFailure,

@@ -1,30 +1,4 @@
-"""
-titan_hcl/logic/resonance.py — V4 Time Awareness: Resonance Detector.
-
-Detects resonance between inner↔outer counterpart sphere clock pairs.
-Resonance is the Proof of Harmony (PoH) — evidence that corresponding
-Trinity components work in unison.
-
-Three pairs are tracked:
-  - Body pair:   inner_body ↔ outer_body
-  - Mind pair:   inner_mind ↔ outer_mind
-  - Spirit pair: inner_spirit ↔ outer_spirit
-
-Resonance detection uses phase alignment from sphere clock pulses:
-  - When both clocks in a pair pulse within a phase window (π/6 = 30°),
-    the pair scores a "resonant cycle"
-  - After N consecutive resonant cycles, the pair achieves RESONANCE
-  - A resonant pair emits a BIG PULSE
-
-When ALL 3 pairs achieve resonance simultaneously, a GREAT PULSE can be
-generated (handled by Phase 3 UnifiedSpirit).
-
-Phase-based detection mechanics:
-  - Each pair tracks recent pulses from both inner and outer clocks
-  - When a pulse arrives, check if the counterpart pulsed recently
-  - If phase difference < threshold → resonant cycle recorded
-  - If streak of resonant cycles >= required → BIG PULSE emitted
-"""
+"""titan_hcl/logic/resonance.py — V4 Time Awareness: Resonance Detector."""
 import logging
 import math
 import time
@@ -43,14 +17,7 @@ PAIRS = ("body", "mind", "spirit")
 
 
 class ResonancePair:
-    """
-    Tracks resonance state for one inner↔outer pair.
-
-    Records pulse events from both sides. When both sides pulse within
-    the time window AND their phases are aligned, it counts as a
-    resonant cycle. After enough consecutive resonant cycles, the
-    pair achieves resonance and emits a BIG PULSE.
-    """
+    """Tracks resonance state for one inner↔outer pair."""
 
     def __init__(
         self,
@@ -86,16 +53,7 @@ class ResonancePair:
         self._is_resonant: bool = False
 
     def record_pulse(self, component: str, pulse_event: dict) -> Optional[dict]:
-        """
-        Record a sphere clock pulse and check for resonance.
-
-        Args:
-            component: Full component name (e.g., "inner_body", "outer_mind")
-            pulse_event: Pulse event dict from SphereClock
-
-        Returns:
-            BIG PULSE event dict if resonance threshold reached, None otherwise.
-        """
+        """Record a sphere clock pulse and check for resonance."""
         pulse_ts = pulse_event.get("ts", time.time())
         is_inner = component.startswith("inner_")
 
@@ -118,11 +76,7 @@ class ResonancePair:
     def record_pulse_with_phase(
         self, component: str, phase: float, pulse_ts: float
     ) -> Optional[dict]:
-        """
-        Record a pulse with explicit phase information from SphereClockEngine.
-
-        This is the preferred method when sphere clock phases are available.
-        """
+        """Record a pulse with explicit phase information from SphereClockEngine."""
         is_inner = component.startswith("inner_")
 
         if is_inner:
@@ -141,12 +95,7 @@ class ResonancePair:
         return None
 
     def _check_resonance(self, now: float) -> Optional[dict]:
-        """
-        Check if the inner↔outer pair is resonating.
-
-        Both must have pulsed within the time window, and their
-        phase difference must be below the threshold.
-        """
+        """Check if the inner↔outer pair is resonating."""
         self._total_checks += 1
 
         # Consume fresh flags — one check per pair of pulses
@@ -192,11 +141,7 @@ class ResonancePair:
 
     @staticmethod
     def _phase_difference(phase_a: float, phase_b: float) -> float:
-        """
-        Compute the angular difference between two phases.
-
-        Returns value in [0, π] — handles wrapping correctly.
-        """
+        """Compute the angular difference between two phases."""
         diff = abs(phase_a - phase_b) % (2.0 * math.pi)
         if diff > math.pi:
             diff = 2.0 * math.pi - diff
@@ -278,23 +223,7 @@ class ResonancePair:
 
 
 class ResonanceDetector:
-    """
-    Orchestrates resonance detection for all 3 inner↔outer pairs.
-
-    Consumes SPHERE_PULSE events from the bus and feeds them to the
-    appropriate ResonancePair. Tracks which pairs are currently resonant
-    and whether all 3 are resonant simultaneously (GREAT PULSE condition).
-
-    Usage from Spirit worker:
-        detector = ResonanceDetector(config)
-        # On each SPHERE_PULSE event:
-        big_pulse = detector.record_pulse(pulse_event)
-        if big_pulse:
-            publish BIG_PULSE to bus
-        # Check for GREAT PULSE condition:
-        if detector.all_resonant():
-            # Phase 3 UnifiedSpirit will handle GREAT PULSE generation
-    """
+    """Orchestrates resonance detection for all 3 inner↔outer pairs."""
 
     def __init__(self, config: Optional[dict] = None, data_dir: str = "./data"):
         import json
@@ -317,7 +246,7 @@ class ResonanceDetector:
                 pulse_window=self._pulse_window,
             )
 
-        # GREAT PULSE tracking (for Phase 3)
+        # GREAT PULSE tracking (for)
         self._great_pulse_count = 0
         self._last_great_pulse_ts = 0.0
 
@@ -330,16 +259,7 @@ class ResonanceDetector:
         )
 
     def record_pulse(self, pulse_event: dict) -> Optional[dict]:
-        """
-        Record a SPHERE_PULSE event and check for resonance.
-
-        Args:
-            pulse_event: Dict with at least "component" key
-                         (e.g., "inner_body", "outer_mind")
-
-        Returns:
-            BIG PULSE event dict if a pair achieved resonance, None otherwise.
-        """
+        """Record a SPHERE_PULSE event and check for resonance."""
         component = pulse_event.get("component", "")
 
         # Determine which pair this pulse belongs to
@@ -369,11 +289,7 @@ class ResonanceDetector:
     def record_pulse_with_phases(
         self, pulse_event: dict, inner_phase: float, outer_phase: float,
     ) -> Optional[dict]:
-        """
-        Record a pulse with explicit phase data from SphereClockEngine.
-
-        This gives more accurate resonance detection than pulse timing alone.
-        """
+        """Record a pulse with explicit phase data from SphereClockEngine."""
         component = pulse_event.get("component", "")
         pair_name = self._component_to_pair(component)
         if pair_name is None or pair_name not in self.pairs:

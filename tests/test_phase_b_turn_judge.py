@@ -1,4 +1,4 @@
-"""Phase B (§7.B B.2) — TurnJudge scores a non-verifiable turn → policy reward."""
+"""TurnJudge scores a non-verifiable turn → policy reward."""
 import json
 
 from titan_hcl.synthesis.turn_judge import TurnJudge

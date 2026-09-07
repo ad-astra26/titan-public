@@ -1,26 +1,4 @@
-"""
-Meta-Reasoning Dynamic Rewards — accumulator + α-ramp + blended step reward.
-
-Emergent-reward layer (rFP §7 / Upgrade D). Replaces the hand-crafted
-STEP_REWARDS table with a consumer-outcome-driven rolling mean per
-(consumer, primitive, sub_mode) tuple. Signed rewards in [-1, +1] per
-Maker decision — negative feedback teaches meta what NOT to do.
-
-Session 1 (this commit) ships:
-    - accumulator infrastructure (collecting outcomes from META_REASON_OUTCOME)
-    - α ramp calculation per count-based schedule (rFP §7.3)
-    - compute_step_reward(primitive, sub_mode, consumer_context=None)
-      with cold-start guard and honest α=0.0 enforcement when ramp disabled
-    - get_stats() for /v4/meta-service/rewards
-    - α HARD-WIRED to 0.0 via config [meta_service_interface] alpha_ramp_enabled
-      — Session 3 flips to true after first 500-outcome threshold
-
-The blend hook is NOT yet called from meta_reasoning's chain loop in Session
-1 (chains are still self-driven; consumer_context threads through in
-Session 2 when real META_REASON_REQUEST processing lands). This commit
-ships the accumulator + schedule so outcome data accumulates now, and
-Session 2's blend logic lands with a full dataset.
-"""
+"""Meta-Reasoning Dynamic Rewards — accumulator + α-ramp + blended step reward."""
 from __future__ import annotations
 
 import collections
@@ -35,11 +13,7 @@ logger = logging.getLogger(__name__)
 
 
 class DynamicRewardAccumulator:
-    """Rolling-mean outcome tracker per (consumer, primitive, sub_mode).
-
-    Thread-safe. Bounded memory via implicit upper bound on the tuple
-    cardinality (9 consumers × 9 primitives × ≤8 sub-modes = ~648 tuples).
-    """
+    """Rolling-mean outcome tracker per (consumer, primitive, sub_mode)."""
 
     def __init__(
         self,
@@ -50,23 +24,12 @@ class DynamicRewardAccumulator:
         phase_2_end: int = 10000,        # was 5000 — α=0.75
         phase_3_end: int = 20000,        # was 10000 — α=1.00 steady
         cold_start_n: int = 10,
-        # RFP_meta-reasoning_CGN_FIX.md §4.4 time-escape hatch — if outcome
-        # rate stalls, force α += increment every N seconds anchored to
-        # last legitimate tier promotion. Prevents stuck-at-α=0.10 forever
-        # if dispatch fires but consumer outcomes are sparse. Worst case:
-        # α reaches 1.0 within 9 weeks of activation regardless of rate.
         time_escape_enabled: bool = True,
         time_escape_seconds_per_step: float = 604800.0,  # 7 days
         time_escape_increment: float = 0.10,
         time_escape_cap: float = 1.0,
         save_path: Optional[str] = None,
     ):
-        # INV-PERSIST (RFP_cgn_loop_closure §7.A) — disk path for the emergent
-        # accumulator. Without this the whole learning store (rolling means +
-        # outcome tuples + α outcome-count + time-escape anchors) resets to
-        # empty every restart → α-ramp never leaves cold-start. None disables
-        # persistence (test/back-compat). Wired by MetaService to
-        # data/reasoning/meta_dynamic_rewards.json.
         self._save_path = str(save_path) if save_path else None
         self._alpha_ramp_enabled = bool(alpha_ramp_enabled)
         # 5 boundaries: warmup, p0, p1, p2, p3 (5 tiers: 0.10/0.25/0.50/0.75/1.0)
@@ -79,7 +42,7 @@ class DynamicRewardAccumulator:
         )
         self._cold_start_n = int(cold_start_n)
 
-        # Time-escape hatch state — RFP §4.4
+        # Time-escape hatch state
         self._time_escape_enabled = bool(time_escape_enabled)
         self._time_escape_seconds = float(time_escape_seconds_per_step)
         self._time_escape_increment = float(time_escape_increment)
@@ -112,16 +75,8 @@ class DynamicRewardAccumulator:
         sub_modes: Optional[list],
         outcome_reward: float,
     ) -> int:
-        """Apply outcome to each (consumer, primitive, sub_mode) tuple
-        in the chain. Returns the number of tuples updated.
-
-        primitive_sequence: ["FORMULATE", "RECALL", "HYPOTHESIZE", ...]
-        sub_modes: ["define", "wisdom", "generate", ...] — must be same
-            length as primitive_sequence. If None, each sub_mode is "_all".
-
-        The chain outcome reward propagates to every step. This is a
-        simple credit-assignment model — Session 3 can add step-level
-        differential rewards once we see data.
+        """Apply outcome to each (consumer, primitive, sub_mode) tuple in the chain. Returns the number of tuples
+        updated.
         """
         try:
             reward = max(-1.0, min(1.0, float(outcome_reward)))
@@ -162,12 +117,7 @@ class DynamicRewardAccumulator:
         sub_mode: str,
         outcome_reward: float,
     ) -> bool:
-        """Apply outcome to a single (consumer, primitive, sub_mode). Returns
-        True on accept, False on invalid input.
-
-        Used when Session 2's chain execution threads per-step outcomes
-        through (rather than the whole-chain summary reward).
-        """
+        """Apply outcome to a single (consumer, primitive, sub_mode). Returns True on accept, False on invalid input."""
         try:
             reward = max(-1.0, min(1.0, float(outcome_reward)))
         except (TypeError, ValueError):
@@ -188,25 +138,14 @@ class DynamicRewardAccumulator:
         return True
 
     def ingest_outcome_record(self, record: dict) -> int:
-        """Wire target for MetaService.outcome_sink. Expects the record
-        shape emitted by MetaService.handle_outcome (or None-safe).
-
-        Single-step update: no primitive_sequence yet in Session 1 outcomes
-        (real chains haven't run). We still increment the outcome counter
-        so the α ramp can track total receipts, and record_single_step
-        is used IF actual_primitive_used is provided in the record.
+        """Wire target for MetaService.outcome_sink. Expects the record shape emitted by MetaService.handle_outcome (or
+        None-safe).
         """
         if not isinstance(record, dict):
             return 0
         consumer_id = record.get("consumer_id", "")
         reward = record.get("outcome_reward")
         prim = record.get("actual_primitive_used")
-        # RFP_cgn_loop_closure §7.A — full-chain credit: when the outcome
-        # carries the primitive sequence the chain walked (Level-A chains do,
-        # via _conclude_chain → send_meta_outcome), apply the reward to every
-        # (consumer, primitive, sub_mode) tuple so the emergent reward learns
-        # which primitive paid off — not just one. Sub-mode is the chain's
-        # "PRIMITIVE.subtype" tail when available, else "_all".
         seq = record.get("primitive_sequence")
         if consumer_id and seq and reward is not None:
             updated = self.record_outcome(
@@ -231,20 +170,7 @@ class DynamicRewardAccumulator:
     # ── α ramp ──────────────────────────────────────────────────────
 
     def current_alpha(self) -> float:
-        """Return current blend α per rFP §7.3 + RFP_meta-reasoning_CGN_FIX.md
-        §4.4 count-based schedule with optional time-escape additive.
-
-        Schedule (RFP §4.4 — gentler entry to avoid policy thrashing when
-        the policy is currently 100% FORMULATE-dominant):
-          0–500   → α = 0.10  (NEW gentler warm-up tier)
-          500–2000 → α = 0.25
-          2000–5000 → α = 0.50
-          5000–10000 → α = 0.75
-          10000+ → α = 1.00 (steady)
-        Plus time-escape boost (capped at time_escape_cap, default 1.0).
-
-        When alpha_ramp_enabled is False → returns 0.0 regardless.
-        """
+        """Return current blend α per + -reasoning_CGN_FIX.md count-based schedule with optional time-escape additive."""
         if not self._alpha_ramp_enabled:
             return 0.0
         base = self._count_based_alpha()
@@ -269,9 +195,8 @@ class DynamicRewardAccumulator:
         return 1.0
 
     def _current_tier_index(self) -> int:
-        """Return integer tier index for the current outcome count.
-        0=disabled / 1=warm_up / 2=p0 / 3=p1 / 4=p2 / 5=steady. Used to
-        detect tier promotions for time-escape anchor reset.
+        """Return integer tier index for the current outcome count. 0=disabled / 1=warm_up / 2=p0 / 3=p1 / 4=p2 /
+        5=steady. Used to detect tier promotions for time-escape anchor reset.
         """
         if not self._alpha_ramp_enabled:
             return 0
@@ -288,17 +213,7 @@ class DynamicRewardAccumulator:
         return 5
 
     def _compute_time_escape_boost(self) -> float:
-        """RFP_meta-reasoning_CGN_FIX.md §4.4 time-escape hatch.
-
-        Every `time_escape_seconds_per_step` (default 7 days) since the
-        last legitimate tier promotion, add `time_escape_increment`
-        (default 0.10) to the base count-based α. Cumulative boost capped
-        at `time_escape_cap` (default 1.0).
-
-        Tier promotion (via _count_based_alpha crossing a boundary)
-        resets the timer + clears the accumulated boost so normal-cadence
-        ramping doesn't double-step.
-        """
+        """reasoning_CGN_FIX.md time-escape hatch."""
         if not self._time_escape_enabled:
             return 0.0
         # First-call initialization: capture current tier without claiming
@@ -324,9 +239,8 @@ class DynamicRewardAccumulator:
                             steps * self._time_escape_increment)
             if new_boost > self._time_escape_alpha_boost:
                 logger.info(
-                    "[DynamicRewards] time-escape boost %.2f → %.2f "
-                    "(%d×%.2f after %.1f days since tier %d promotion at "
-                    "count=%d) — RFP §4.4 escape hatch active",
+                    "[DynamicRewards] time-escape boost %.2f → %.2f (%d×%.2f after %.1f days since tier %d promotion at count=%d) "
+                    "— plan escape hatch active",
                     self._time_escape_alpha_boost, new_boost,
                     steps, self._time_escape_increment,
                     elapsed / 86400.0, self._last_observed_tier_index,
@@ -359,18 +273,7 @@ class DynamicRewardAccumulator:
         sub_mode: str,
         consumer_context: Optional[str] = None,
     ) -> float:
-        """Return blended step reward per rFP §7.2.
-
-            (1 - α) * static + α * dynamic_mean  (if n ≥ cold_start_n)
-            static                               (otherwise)
-
-        When consumer_context is None (chain is self-driven, not
-        consumer-requested) — returns static unchanged. Same when α=0.
-
-        Meta-reasoning's chain loop will call this in Session 2 with a real
-        consumer_context when the chain originates from a META_REASON_REQUEST.
-        Session 1 chains still pass consumer_context=None so this is a no-op.
-        """
+        """Return blended step reward"""
         alpha = self.current_alpha()
         if alpha <= 0.0 or consumer_context is None:
             return float(static_reward)
@@ -385,8 +288,9 @@ class DynamicRewardAccumulator:
     # ── Stats export ────────────────────────────────────────────────
 
     def get_stats(self, top_n: int = 10) -> dict:
-        """Snapshot for /v4/meta-service/rewards. Includes α state, phase,
-        top-N tuples by count, per-consumer negative-outcome rate."""
+        """Snapshot for /v4/meta-service/rewards. Includes α state, phase, top-N tuples by count, per-consumer negative-
+        outcome rate.
+        """
         with self._lock:
             total = self._total_outcomes
             tuples_tracked = len(self._count)
@@ -430,20 +334,9 @@ class DynamicRewardAccumulator:
             "uptime_seconds": round(time.time() - self._t_boot, 1),
         }
 
-    # ── Persistence (INV-PERSIST — RFP_cgn_loop_closure §7.A / G10) ──────
-    # The emergent accumulator was in-memory-only: every restart reset
-    # _total_outcomes → 0 (α-ramp back to cold-start) and dropped every
-    # learned (consumer, primitive, sub_mode) rolling mean. Maker (emphatic):
-    # an in-memory learning store is unacceptable. save_all/load close it.
-    # Atomic write (tmp + os.replace) per the G16 persist convention.
 
     def save_all(self) -> bool:
-        """Persist the full accumulator to ``self._save_path`` (atomic).
-
-        Returns True on a successful write, False if persistence is
-        disabled (no path) or the write failed. Snapshot is taken under
-        the lock; the disk write happens outside it.
-        """
+        """Persist the full accumulator to ``self._save_path`` (atomic)."""
         if not self._save_path:
             return False
         with self._lock:
@@ -488,12 +381,7 @@ class DynamicRewardAccumulator:
             return False
 
     def load(self) -> bool:
-        """Restore accumulator state from ``self._save_path`` if present.
-
-        Returns True when state was loaded, False when persistence is
-        disabled, the file is absent, or the read failed (a fresh
-        accumulator is left intact in every False case).
-        """
+        """Restore accumulator state from ``self._save_path`` if present."""
         if not self._save_path or not os.path.exists(self._save_path):
             return False
         try:

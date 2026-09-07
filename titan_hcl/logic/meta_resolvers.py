@@ -1,52 +1,4 @@
-"""
-Meta-Recruitment Resolvers — Session 3 LIVE DISPATCH
-(RFP_meta-reasoning_CGN_FIX.md PART A §4.1 + §4.2).
-
-Each of the 10 KNOWN_RESOLVER_CATEGORIES is bound to an **async coroutine**
-that publishes a downstream bus event (CGN_KNOWLEDGE_REQ with `kind`
-discriminator, OR TIMECHAIN_QUERY for the timechain category) tagged
-with a fresh correlation_id, registers a pending Future via the
-MetaService PendingResponseRegistry, and awaits the matching response
-within `resolver_dispatch_timeout_s` (default 5.0s per Preamble G19).
-
-SPEC anchors:
-  - SPEC §8.2 D-SPEC-42 + D-SPEC-52 — targeted dst routing; self-target
-    (resolver in cognitive_worker.meta_service → cognitive_worker for kinds
-    meta_wisdom / chain_archive / language; → memory for episodic_memory /
-    semantic_graph) delivers correctly. Post-D8-3 spirit_worker retirement
-    (commit 72f95a6b 2026-05-16) all resolver dispatch lives in cognitive_worker.
-  - SPEC §8.0.ter D-SPEC-48 — publish-non-blocking; resolvers use
-    `send_queue.put_nowait` only (never blocking I/O on the dispatch
-    event loop thread).
-  - SPEC Preamble G19 — async response path, timeout ≤5s.
-  - SPEC Preamble G22 — no new sync `bus.request` patterns. The
-    pending-future correlation pattern is event-publish + async-await,
-    not a new RPC handler.
-
-Replaces the Session 2 SHELL resolvers that returned
-`{"action": "deferred_to_chain", ...}` markers. Session 3 dispatches
-real bus events and returns the target worker's actual computed output,
-which the consumer's outcome computer (Session 2 signed-outcome path)
-then folds into the α-blended dynamic reward (rFP §4.4).
-
-Worker target table (per current SPEC §9.B post fleet Phase C migration
-2026-05-14):
-
-  category               kind                target worker          handler
-  --------               ----                -------------          -------
-  reasoning              "reasoning"         cognitive_worker       Chunk B.3
-  pattern_primitives     "pattern_primitives"cognitive_worker       Chunk B.3
-  chain_archive          "chain_archive"     cognitive_worker       Chunk B.3
-  prediction_engine      "prediction"        self_reflection_worker Chunk B.4
-  self_reasoning         "self_reasoning"    self_reflection_worker Chunk B.4
-  meta_wisdom            "meta_wisdom"       cognitive_worker       Chunk B.5 ext
-  episodic_memory        "episodic_memory"   memory                 Chunk B.5 ext
-  semantic_graph         "semantic_graph"    memory                 Chunk B.5 ext
-  language_reasoner      "language"          cognitive_worker       Chunk B.5 ext
-  timechain              (uses TIMECHAIN_QUERY)  kernel-rs           existing
-  (Post-D8-3 2026-05-16: spirit_worker retired — all dispatch lives in
-  cognitive_worker (MetaService instance), memory_worker, or kernel-rs.)
-"""
+""""""
 from __future__ import annotations
 
 import asyncio
@@ -74,40 +26,13 @@ def _make_bus_dispatch_resolver(
     dst_worker: str,
     valid_names: Optional[set] = None,
     payload_kind: Optional[str] = None,
-    # RFP_meta-reasoning_CGN_FIX.md Chunk B.7b Fix1c: src is the virtual
-    # "meta_service" identity. cognitive_worker registers "meta_service"
-    # as a BUS_SUBSCRIBE alias per SPEC v1.3.0 D-SPEC multi-name so
-    # handler responses with dst=msg.src deliver back here regardless of
-    # which physical worker hosts the MetaService instance. Future
-    # MetaService relocations only update the alias registration site.
     src_name: str = "meta_service",
     send_queue: Any,
     pending_registry: Any,
     timeout_s: float = _RESOLVER_DISPATCH_TIMEOUT_S,
 ) -> Callable:
-    """Build an async resolver coroutine that publishes a bus event with a
-    fresh correlation_id and awaits the matching response Future.
-
-    Args:
-      category: resolver category for the recruiter prefix (e.g., "reasoning")
-      bus_event: bus message type to publish (CGN_KNOWLEDGE_REQ or
-        TIMECHAIN_QUERY)
-      dst_worker: targeted dst per SPEC §8.2 (cognitive_worker /
-        self_reflection_worker / spirit / kernel-rs / etc.)
-      valid_names: optional set of acceptable post-dot recruiter names
-        for early validation; None = accept any name
-      payload_kind: optional `kind` discriminator in the payload for
-        CGN_KNOWLEDGE_REQ multiplexing (e.g., "reasoning"). For
-        TIMECHAIN_QUERY this is None (kind not used).
-      src_name: source name placed in the bus envelope (default
-        "meta_service" — matches MetaService dispatcher identity)
-      send_queue: cognitive_worker's send_queue (mp.Queue-like) — must
-        support put_nowait per §8.0.ter D-SPEC-48
-      pending_registry: MetaService._PendingResponseRegistry instance —
-        resolvers register/await Futures here
-      timeout_s: dispatch timeout per Preamble G19 (≤5s)
-
-    Returns the async coroutine `_resolve(name, ctx)`.
+    """Build an async resolver coroutine that publishes a bus event with a fresh correlation_id and awaits the
+    matching response Future.
     """
     def _factory():
         async def _resolve(name: str, ctx: Optional[dict] = None
@@ -148,7 +73,7 @@ def _make_bus_dispatch_resolver(
                     "primitive": ctx.get("primitive", ""),
                     "sub_mode": ctx.get("sub_mode", ""),
                     "context_vector": ctx.get("context_vector") or [],
-                    # Per spirit_worker P8 D8.4 legacy compat — populate
+                    # Per spirit_worker legacy compat — populate
                     # requestor + topic for spirit_worker-hosted kinds
                     # that share the handler path.
                     "requestor": "meta_service",
@@ -190,7 +115,7 @@ def _make_bus_dispatch_resolver(
                     "failure_mode": "resolver_error",
                 }
 
-            # Await the response Future. Timeout per Preamble G19.
+            # Await the response Future. Timeout per Preamble.
             try:
                 response = await asyncio.wait_for(fut, timeout=timeout_s)
             except asyncio.TimeoutError:
@@ -216,7 +141,7 @@ def _make_bus_dispatch_resolver(
                 }
 
             # Successful response — unwrap the worker's output field if
-            # present (Chunk B.3/B.4 handlers wrap output under
+            # present (handlers wrap output
             # response.output; legacy paths may put it at top-level).
             if isinstance(response, dict):
                 handler_output = response.get("output", response)
@@ -243,12 +168,11 @@ def _make_bus_dispatch_resolver(
     return _factory()
 
 
-# ── Individual resolver factories (Session 3) ─────────────────────────
 
 
 def _make_reasoning_resolver(send_queue, pending_registry) -> Callable:
-    """reasoning.{DECOMPOSE,COMPARE,CONTRAST,IF_THEN,ANALOGIZE,GENERALIZE,
-    consistency_check} — dispatches to cognitive_worker (SPEC §9.B §4.A).
+    """reasoning.{DECOMPOSE,COMPARE,CONTRAST,IF_THEN,ANALOGIZE,GENERALIZE, consistency_check} — dispatches to
+    cognitive_worker.
     """
     return _make_bus_dispatch_resolver(
         category="reasoning",
@@ -263,8 +187,7 @@ def _make_reasoning_resolver(send_queue, pending_registry) -> Callable:
 
 
 def _make_pattern_primitives_resolver(send_queue, pending_registry) -> Callable:
-    """pattern_primitives.{extract_structure,merge,abstract,match,extrapolate}
-    — dispatches to cognitive_worker."""
+    """pattern_primitives.{extract_structure,merge,abstract,match,extrapolate} — dispatches to cognitive_worker."""
     return _make_bus_dispatch_resolver(
         category="pattern_primitives",
         bus_event=bus.CGN_KNOWLEDGE_REQ,
@@ -278,11 +201,9 @@ def _make_pattern_primitives_resolver(send_queue, pending_registry) -> Callable:
 
 
 def _make_language_reasoner_resolver(send_queue, pending_registry) -> Callable:
-    """language_reasoner.{formulate_query,...} — dispatches to
-    cognitive_worker as a TRANSITIONAL target (no extracted language_worker
-    yet per L2 separation strategy §4). Retargets when language_worker
-    carve-out ships. NOT routed through spirit_worker per the D8 retirement
-    invariant (`feedback_phase_c_spirit_worker_d8_retirement.md`)."""
+    """language_reasoner.{formulate_query,...} — dispatches to cognitive_worker as a TRANSITIONAL target (no
+    extracted language_worker yet per L2 separation strategy). Retargets when language_worker carve-out ships.
+    """
     return _make_bus_dispatch_resolver(
         category="language_reasoner",
         bus_event=bus.CGN_KNOWLEDGE_REQ,
@@ -294,10 +215,7 @@ def _make_language_reasoner_resolver(send_queue, pending_registry) -> Callable:
 
 
 def _make_meta_wisdom_resolver(send_queue, pending_registry) -> Callable:
-    """meta_wisdom.{query_by_embedding,store_wisdom} — dispatches to
-    cognitive_worker (MetaCGNConsumer lives inside MetaReasoningEngine
-    whose canonical home is cognitive_worker per SPEC §9.B §4.A SHIPPED
-    2026-05-05). NOT routed through spirit_worker per D8 retirement."""
+    """NOT routed through spirit_worker per retirement."""
     return _make_bus_dispatch_resolver(
         category="meta_wisdom",
         bus_event=bus.CGN_KNOWLEDGE_REQ,
@@ -310,8 +228,7 @@ def _make_meta_wisdom_resolver(send_queue, pending_registry) -> Callable:
 
 
 def _make_chain_archive_resolver(send_queue, pending_registry) -> Callable:
-    """chain_archive.{query,...} — dispatches to cognitive_worker (which
-    owns the chain_archive DB)."""
+    """chain_archive.{query,...} — dispatches to cognitive_worker (which owns the chain_archive DB)."""
     return _make_bus_dispatch_resolver(
         category="chain_archive",
         bus_event=bus.CGN_KNOWLEDGE_REQ,
@@ -323,9 +240,7 @@ def _make_chain_archive_resolver(send_queue, pending_registry) -> Callable:
 
 
 def _make_episodic_memory_resolver(send_queue, pending_registry) -> Callable:
-    """episodic_memory.search — dispatches to memory_worker (Phase C
-    SHIPPED 2026-05-13 Phase B per SPEC §3.4.1). Canonical home for
-    episodic memory queries."""
+    """Canonical home for episodic memory queries."""
     return _make_bus_dispatch_resolver(
         category="episodic_memory",
         bus_event=bus.CGN_KNOWLEDGE_REQ,
@@ -337,8 +252,7 @@ def _make_episodic_memory_resolver(send_queue, pending_registry) -> Callable:
 
 
 def _make_semantic_graph_resolver(send_queue, pending_registry) -> Callable:
-    """semantic_graph.neighbors — dispatches to memory_worker (Kuzu graph
-    is owned by memory_worker per SPEC §9.B §3.4.1)."""
+    """semantic_graph.neighbors — dispatches to memory_worker (Kuzu graph is owned by memory_worker)."""
     return _make_bus_dispatch_resolver(
         category="semantic_graph",
         bus_event=bus.CGN_KNOWLEDGE_REQ,
@@ -350,8 +264,9 @@ def _make_semantic_graph_resolver(send_queue, pending_registry) -> Callable:
 
 
 def _make_prediction_engine_resolver(send_queue, pending_registry) -> Callable:
-    """prediction_engine (bare) — dispatches to self_reflection_worker
-    (Track 2 v1.2.1 commit B8 canonical home for PredictionEngine)."""
+    """prediction_engine (bare) — dispatches to self_reflection_worker ( commit B8 canonical home for
+    PredictionEngine).
+    """
     return _make_bus_dispatch_resolver(
         category="prediction_engine",
         bus_event=bus.CGN_KNOWLEDGE_REQ,
@@ -363,8 +278,7 @@ def _make_prediction_engine_resolver(send_queue, pending_registry) -> Callable:
 
 
 def _make_self_reasoning_resolver(send_queue, pending_registry) -> Callable:
-    """self_reasoning.{predict,meta_audit} — dispatches to
-    self_reflection_worker."""
+    """self_reasoning.{predict,meta_audit} — dispatches to self_reflection_worker."""
     return _make_bus_dispatch_resolver(
         category="self_reasoning",
         bus_event=bus.CGN_KNOWLEDGE_REQ,
@@ -377,8 +291,9 @@ def _make_self_reasoning_resolver(send_queue, pending_registry) -> Callable:
 
 
 def _make_timechain_resolver(send_queue, pending_registry) -> Callable:
-    """timechain.{recall,check,compare,aggregate,similar} — dispatches via
-    existing TIMECHAIN_QUERY bus event to kernel-rs (Phase C L1)."""
+    """timechain.{recall,check,compare,aggregate,similar} — dispatches via existing TIMECHAIN_QUERY bus event to
+    kernel-rs ( L1).
+    """
     return _make_bus_dispatch_resolver(
         category="timechain",
         bus_event=bus.TIMECHAIN_QUERY,
@@ -390,14 +305,8 @@ def _make_timechain_resolver(send_queue, pending_registry) -> Callable:
     )
 
 
-# ── Phase 9 (INV-Syn-22): RECALL → EngineRecall in-process routing ────
+# ──: RECALL → EngineRecall in-process routing ────
 
-# Map the legacy resolver categories onto EngineRecall granularities (arch
-# §13.2). These three categories carry the §13.2 RECALL sub-modes that have a
-# direct EngineRecall granularity equivalent: episodic_specific→turn,
-# semantic_neighbors→concept, chain_archive→archive. (procedural + autobiographical
-# granularities are reachable directly on EngineRecall; they have no bus-resolver
-# category to wrap here.)
 _GRANULARITY_BY_CATEGORY: Dict[str, str] = {
     "episodic_memory": "turn",
     "semantic_graph": "concept",
@@ -422,12 +331,12 @@ def _make_engine_recall_resolver(
     legacy_resolver: Callable,
     soft_fallback: bool,
 ) -> Callable:
-    """Wrap a legacy bus-dispatch resolver so RECALL resolves in-process through
-    the SC-op-backed EngineRecall first (INV-Syn-22). On a None result (engine
-    disabled / no embedder / fork empty / failure) the wrapper falls back to the
-    legacy bus resolver ONLY while `soft_fallback` is True (the parity-soak
-    window; removed at cascade-close). EngineRecall.recall is sync + in-process
-    (read-only handles, watermark-gated activation — NO sync bus.request)."""
+    """Wrap a legacy bus-dispatch resolver so RECALL resolves in-process through the SC-op-backed EngineRecall first.
+    On a None result (engine disabled / no embedder / fork empty / failure) the wrapper falls back to the legacy
+    bus resolver ONLY while `soft_fallback` is True (the parity-soak window; removed at cascade-close).
+    EngineRecall.recall is sync + in-process (read-only handles, watermark-gated activation — NO sync
+    bus.request).
+    """
 
     async def _resolve(name: str, ctx: Optional[dict] = None) -> Dict[str, Any]:
         recruiter = f"{category}.{(name or '').strip()}" if name else category
@@ -487,31 +396,12 @@ def register_default_resolvers(
     recruitment: Any,
     send_queue: Any = None,
     pending_registry: Any = None,
-    # Legacy kwarg preserved for backward compat with callers that pass
-    # reasoning_engine; unused in Session 3 dispatch (all categories now
-    # use bus dispatch instead of in-process engine references).
     reasoning_engine: Any = None,
-    # Phase 9 (INV-Syn-22): the cognitive_worker's read-only EngineRecall.
-    # When provided + recall_engine_enabled, the episodic_memory / semantic_graph
-    # / chain_archive categories resolve RECALL in-process through EngineRecall,
-    # falling back to the legacy bus resolver while recall_soft_fallback is True
-    # (the parity-soak window). When None, legacy dispatch is unchanged.
     engine_recall: Any = None,
     recall_engine_enabled: bool = True,
     recall_soft_fallback: bool = True,
 ) -> Dict[str, bool]:
-    """Bind Session 3 live-dispatch resolvers to the MetaRecruitment catalog.
-    Returns dict {category: registered_bool}.
-
-    Session 3 contract: each resolver is an async coroutine bound to the
-    MetaService dispatch loop. send_queue + pending_registry are REQUIRED
-    for dispatch to work. If either is None, registration falls back to
-    a graceful-error sync resolver that reports `resolver_unavailable`
-    (preserves catalog_health_check stale=0 invariant).
-
-    Idempotent — re-registering overwrites the previous binding for a
-    category.
-    """
+    """Returns dict {category: registered_bool}."""
     registered: Dict[str, bool] = {}
     if recruitment is None:
         logger.warning(
@@ -520,10 +410,6 @@ def register_default_resolvers(
         return registered
 
     if send_queue is None or pending_registry is None:
-        # Fallback: register synchronous error resolvers so the catalog
-        # still reports covered, but every dispatch returns failure_mode=
-        # resolver_unavailable. This mirrors Session 2 behavior when
-        # send_queue isn't wired (e.g., test harness without bus).
         logger.warning(
             "[meta_resolvers] send_queue=%s pending_registry=%s — "
             "registering graceful-error resolvers (Session 3 dispatch "
@@ -543,7 +429,7 @@ def register_default_resolvers(
                 send_queue=send_queue,
                 pending_registry=pending_registry,
             )
-            # Phase 9 INV-Syn-22: route RECALL categories through EngineRecall
+            # route RECALL categories through EngineRecall
             # in-process, with parity-soak fallback to the legacy resolver.
             if use_engine and category in _GRANULARITY_BY_CATEGORY:
                 resolver = _make_engine_recall_resolver(
@@ -562,8 +448,7 @@ def register_default_resolvers(
 
     if use_engine:
         logger.info(
-            "[meta_resolvers] INV-Syn-22: RECALL operator wired to EngineRecall "
-            "for %s (soft_fallback=%s)",
+            "[meta_resolvers]: RECALL operator wired to EngineRecall for %s (soft_fallback=%s)",
             sorted(_GRANULARITY_BY_CATEGORY.keys()), recall_soft_fallback,
         )
 
@@ -576,9 +461,9 @@ def register_default_resolvers(
 
 
 def _make_unavailable_resolver(category: str) -> Callable:
-    """Sync fallback resolver that always reports unavailable — used when
-    send_queue / pending_registry aren't wired (boot bring-up window or
-    test harness)."""
+    """Sync fallback resolver that always reports unavailable — used when send_queue / pending_registry aren't wired
+    (boot bring-up window or test harness).
+    """
     def _resolve(name: str, ctx: Optional[dict] = None) -> Optional[dict]:
         return {
             "success": False,
@@ -591,6 +476,7 @@ def _make_unavailable_resolver(category: str) -> Callable:
 
 
 def get_supported_categories() -> list:
-    """Return the list of categories this module can resolve.
-    Used by tests + /v4/meta-service/recruitment for honesty checks."""
+    """Return the list of categories this module can resolve. Used by tests + /v4/meta-service/recruitment for
+    honesty checks.
+    """
     return sorted(_CATEGORY_FACTORIES.keys())

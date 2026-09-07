@@ -1,19 +1,4 @@
 //! fastbus_publisher — Kernel-side fastbus producer task.
-//!
-//! Per SPEC §9.A kernel row (fast bus produces circadian + π events to
-//! substrate) + PLAN_microkernel_phase_c_s3_substrate.md §9 + chunk C3-6.
-//!
-//! C-S3 chunk C3-6 ships the kernel-side fastbus producer:
-//!   - Attaches `/dev/shm/titan_<id>/fastbus.bin` (kernel pre-allocated in
-//!     C-S2 boot step B3; we initialize the ring header on first attach)
-//!   - Spawns a tokio task that emits 1 Hz `Circadian` ticks + ~3 Hz
-//!     `PiHeartbeat` ticks via the SPSC ring
-//!   - Substrate-side consumer (titan-trinity-rs::fastbus_consumer in C3-6)
-//!     reads + logs received events
-//!
-//! In C-S3 the substrate doesn't yet act on these events — it just confirms
-//! reception. C-S5/C-S6 daemons read circadian + π via fastbus to modulate
-//! Schumann phase per Preamble G13 + SPEC §10.H.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,10 +11,9 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-/// Cadence for circadian publication: 1 Hz per SPEC §10.H.
+/// Cadence for circadian publication: 1 Hz
 const CIRCADIAN_CADENCE_MS: u64 = 1000;
-/// Cadence for π-heartbeat publication: target ~3 Hz (333 ms ≈ kernel π rate
-/// per SPEC §10.H "~3 Hz").
+/// Cadence for π-heartbeat publication: target ~3 Hz (333 ms ≈ kernel π rate per "~3 Hz").
 const PI_HEARTBEAT_CADENCE_MS: u64 = 333;
 
 /// Errors during fastbus publisher setup.
@@ -41,12 +25,6 @@ pub enum FastbusPublisherError {
 }
 
 /// Spawn the kernel-side fastbus publisher task.
-///
-/// Owns the [`Ring`] for the lifetime of the task. Emits one `Circadian` tick
-/// every `CIRCADIAN_CADENCE_MS` and one `PiHeartbeat` tick every
-/// `PI_HEARTBEAT_CADENCE_MS`. Stops cleanly on `shutdown` notification.
-///
-/// Returns the [`JoinHandle`] so kernel shutdown can `await` clean exit.
 pub fn spawn_kernel_fastbus_publisher(
     fastbus_path: PathBuf,
     shutdown: Arc<Notify>,
@@ -112,8 +90,8 @@ pub fn spawn_kernel_fastbus_publisher(
     Ok(handle)
 }
 
-/// Wall-clock nanoseconds since UNIX epoch — matches Python `time.time_ns()`
-/// semantics. Used for `Message::ts_ns` field.
+/// Wall-clock nanoseconds since UNIX epoch — matches Python `time.time_ns()` semantics. Used for `Message::ts_ns`
+/// field.
 pub fn wall_now_ns() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

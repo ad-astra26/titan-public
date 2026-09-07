@@ -1,16 +1,4 @@
-"""IntrospectHelper — the agency-side introspection helper (RFP_text_extraction_introspection §7.B).
-
-Introspection is *research pointed inward*: this helper reads Titan's OWN structured
-self-telemetry over a LOCK-SAFE channel (his synthesis read endpoints — the owner
-process serves them, so there is no `mode=ro`-vs-writer DuckDB lock conflict), runs the
-deterministic `text_oracle` over it, and returns a verifiable self-observation + a
-`SELF:<aspect>` grounding target shaped so it rides the existing curiosity 3a/3b/3c
-grounding path. The navel-gaze damper (INV-TX-6) is applied in `run_introspection`.
-
-Helper contract: `async def execute(self, params: dict) -> dict` → `{success, result, ...}`
-(mirrors `WebSearchHelper`). Registered as action_type "introspect" (agency-only — NOT
-an OML routing action, per RFP D8).
-"""
+"""IntrospectHelper — the agency-side introspection helper."""
 from __future__ import annotations
 
 import json
@@ -74,19 +62,18 @@ class IntrospectHelper:
 
     @property
     def requires_sandbox(self) -> bool:
-        return False      # read-only own telemetry (INV-TX-2)
+        return False      # read-only own telemetry
 
     def status(self) -> str:
-        """Always available — a read-only local introspection. Must NOT block
-        (called synchronously by /health + agency stats); the corpus read
-        degrades to '' if the endpoint is down, it never makes the helper
-        unavailable."""
+        """Always available — a read-only local introspection. Must NOT block (called synchronously by /health + agency
+        stats); the corpus read degrades to '' if the endpoint is down, it never makes the helper unavailable.
+        """
         return "available"
 
     async def _read_corpus(self, aspect: str) -> str:
-        """LOCK-SAFE corpus: GET the synthesis read endpoint for `aspect`. The owner
-        process serves it → no DuckDB writer-lock conflict. Returns "" on any failure
-        (the faculty degrades, never crashes)."""
+        """LOCK-SAFE corpus: GET the synthesis read endpoint for `aspect`. The owner process serves it → no DuckDB
+        writer-lock conflict. Returns "" on any failure (the faculty degrades, never crashes).
+        """
         ep, _q = _ASPECTS.get(aspect, _ASPECTS[_DEFAULT_ASPECT])
         url = f"{self._api_base}{ep}"
         try:
@@ -104,9 +91,10 @@ class IntrospectHelper:
             return ""
 
     async def execute(self, params: dict) -> dict:
-        """Run one introspection. params: {aspect?, query?}. Returns the helper-result
-        contract; on a grounded read it stamps `_research_target` (source=introspection)
-        onto helper_params so the agency's 3a curiosity-bypass grounds the SELF concept."""
+        """Run one introspection. params: {aspect?, query?}. Returns the helper-result contract; on a grounded read it
+        stamps `_research_target` (source=introspection) onto helper_params so the agency's 3a curiosity-bypass
+        grounds the SELF concept.
+        """
         aspect = str((params or {}).get("aspect") or _DEFAULT_ASPECT).strip()
         _ep, default_q = _ASPECTS.get(aspect, _ASPECTS[_DEFAULT_ASPECT])
         query = (params or {}).get("query") or default_q

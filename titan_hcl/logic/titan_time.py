@@ -1,27 +1,4 @@
-"""Titan-time spine — the circadian-cycle counter + the his-time↔human-time translator.
-
-`RFP_verifiable_autobiographical_presence_memory` §7.0 (Phase 0). Two primitives:
-
-  • **CircadianCycleCounter** — a monotonic, persisted, Titan-owned cycle key (Q3).
-    Seeded from `consciousness_age`; incremented EXACTLY ONCE per circadian trough
-    via an edge-triggered idempotent latch. The `cycle_id` + `age_epoch_range` are
-    the pure Titan-time keys the autobiography is sealed under (INV-PAM-TITAN-TIME).
-    NOT `dream_state.bin:cycle_count` (that is intra-cycle, many dreams per cycle).
-
-  • **TitanTimeTranslator** — converts a his-time epoch-gap to an approximate human
-    phrase ("~3 days ago"), at the NARRATION EDGE ONLY (Q4). The per-Titan epoch
-    rate is MEASURED LIVE from the `consciousness_age` SHM `(age_epochs, ts)` pair
-    vs a persisted baseline anchor — NEVER hardcoded (BRAIN §248 / BRAIN-INV-20,
-    RATIFIED: "reading live per-Titan rates — never hardcoded; the rates drift and
-    differ per Titan"). `COGNITIVE_EPOCH_DEFAULT_INTERVAL_S` (10.35s) is only the
-    *default* of an adaptive 1.15–31.05s timer — referenced as a labeled nominal,
-    never used to fabricate false precision (cold-start hedges honestly to
-    "recently").
-
-Scope (Phase 0): primitives ONLY. The latch is CALLED from the MEDITATION_COMPLETE
-handler + the Soul Diary's UTC-day latch is swapped to `cycle_id` in **Phase C**.
-This module does not seal, recall, or touch the OVG.
-"""
+"""Titan-time spine — the circadian-cycle counter + the his-time↔human-time translator."""
 from __future__ import annotations
 
 import json
@@ -35,24 +12,15 @@ from titan_hcl.logic.consciousness_age_reader import ConsciousnessAgeReader
 
 logger = logging.getLogger(__name__)
 
-# Config-gain defaults (Q1; overridable via `[titan_time]` → get_params). These are
-# circadian-phase thresholds on the 0..1 `get_circadian_phase()` overlay (trough≈0.2,
-# peak≈0.9): latch fires below `trough_threshold`, re-arms above `rearm_threshold`
-# (hysteresis → exactly one latch per night).
 DEFAULT_TROUGH_THRESHOLD: float = 0.30
 DEFAULT_REARM_THRESHOLD: float = 0.45
 DEFAULT_SAVE_DIR: str = "data/titan_time"
 
 
 def read_current_cycle(save_dir: str = DEFAULT_SAVE_DIR) -> tuple[int, int]:
-    """Read-only `(cycle_id, cycle_start_epoch)` of the currently-OPEN cycle from
-    the persisted counter state — NO side effects (never seeds, never writes).
-
-    Returns `(0, 0)` if the counter file does not exist yet (it won't until Phase C
-    wires the trough-latch). `cycle_start_epoch=0` means "fold every atom" → all
-    interactions roll under cycle 0 pre-Phase-C — correct and self-correcting once
-    the latch begins partitioning cycles. For consumers (Phase B rollup) that need
-    the current cycle key without owning/incrementing the counter."""
+    """Read-only `(cycle_id, cycle_start_epoch)` of the currently-OPEN cycle from the persisted counter state — NO
+    side effects (never seeds, never writes).
+    """
     path = os.path.join(save_dir, "cycle_state.json")
     try:
         with open(path, "r") as f:
@@ -63,8 +31,9 @@ def read_current_cycle(save_dir: str = DEFAULT_SAVE_DIR) -> tuple[int, int]:
 
 
 def _load_titan_time_config() -> dict:
-    """Read the `[titan_time]` config section via the Phase-B SHM path; tolerant of
-    being called outside a worker (returns {} → defaults apply)."""
+    """Read the `[titan_time]` config section via the Phase-B SHM path; tolerant of being called outside a worker
+    (returns {} → defaults apply).
+    """
     try:
         from titan_hcl.params import get_params
         return get_params("titan_time") or {}
@@ -73,14 +42,7 @@ def _load_titan_time_config() -> dict:
 
 
 class CircadianCycleCounter:
-    """The Titan-owned circadian-cycle counter (Q3).
-
-    `cycle_id` names the currently-OPEN cycle; `cycle_start_epoch` is the
-    `age_epochs` at which it opened. A trough-latch closes the open cycle (its
-    `age_epoch_range = [cycle_start_epoch, now_age_epochs]`) and opens the next.
-    Persisted so the count survives restart; edge-triggered so it fires exactly
-    once per circadian trough.
-    """
+    """The Titan-owned circadian-cycle counter (Q3)."""
 
     def __init__(
         self,
@@ -101,15 +63,10 @@ class CircadianCycleCounter:
         self._cycle_start_epoch: int = 0
         self._armed: bool = False  # seed disarmed → first latch needs a daytime re-arm
         self._last_latch_ts: float = 0.0
-        # wall-clock at which the OPEN cycle began — the basis for the Soul Diary's
-        # cycle-span activity window (Phase C: [cycle_start_ts, now] ≈ the old "full
-        # preceding day"). Distinct from `last_latch_ts` only for the seed cycle 0
-        # (no latch has fired yet, so last_latch_ts=0.0 but the cycle still has a
-        # real wall-clock birth = seed time). Human-time VIEW only (INV-PAM-TITAN-TIME).
         self._cycle_start_ts: float = 0.0
         self._load_or_seed()
 
-    # ── properties (read-only view; Phase C reads these BEFORE calling latch) ──
+    # ── properties (read-only view; reads these BEFORE calling latch) ──
     @property
     def cycle_id(self) -> int:
         return self._cycle_id
@@ -120,9 +77,9 @@ class CircadianCycleCounter:
 
     @property
     def cycle_start_ts(self) -> float:
-        """Wall-clock (epoch seconds) when the OPEN cycle began. The Soul Diary
-        captures this BEFORE `latch_if_trough` to window the just-closed cycle's
-        activity `[cycle_start_ts, now]`."""
+        """Wall-clock (epoch seconds) when the OPEN cycle began. The Soul Diary captures this BEFORE `latch_if_trough` to
+        window the just-closed cycle's activity `[cycle_start_ts, now]`.
+        """
         return self._cycle_start_ts
 
     @property
@@ -173,17 +130,12 @@ class CircadianCycleCounter:
         tmp = self._state_path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(data, f)
-        os.replace(tmp, self._state_path)  # atomic (G16)
+        os.replace(tmp, self._state_path)
 
     # ── the latch (Q1/Q3) ───────────────────────────────────────────────────────
     def latch_if_trough(self, phase: float, age_epochs: Optional[int] = None) -> Optional[int]:
-        """Edge-triggered, idempotent. Returns the NEW `cycle_id` iff a latch fired
-        this call (the "this IS the closing meditation" signal), else None.
-
-        • `phase < trough_threshold` and armed → close the open cycle, open the next
-          (`cycle_id += 1`, `cycle_start_epoch = age_epochs`), DISARM, persist, return new id.
-        • `phase >= rearm_threshold` → re-ARM (for the next night), return None.
-        • otherwise (hysteresis band / already-latched night) → no-op, return None.
+        """Edge-triggered, idempotent. Returns the NEW `cycle_id` iff a latch fired this call (the "this IS the closing
+        meditation" signal), else None.
         """
         if age_epochs is None:
             age_epochs = int(self._age_reader.get_age_epochs())
@@ -230,11 +182,7 @@ def _bucket_seconds(seconds: float) -> str:
 
 
 class TitanTimeTranslator:
-    """Converts a his-time epoch-gap → an approximate human phrase, at the NARRATION
-    EDGE ONLY (Q4). The per-Titan epoch rate is MEASURED LIVE from the
-    `consciousness_age` SHM `(age_epochs, ts)` pair vs a persisted baseline anchor
-    `(epoch0, ts0)` — never hardcoded (BRAIN §248 / BRAIN-INV-20).
-    """
+    """Converts a his-time epoch-gap → an approximate human phrase, at the NARRATION EDGE ONLY (Q4)."""
 
     def __init__(
         self,
@@ -278,9 +226,9 @@ class TitanTimeTranslator:
         os.replace(tmp, self._anchor_path)
 
     def measured_sec_per_epoch(self) -> Optional[float]:
-        """The LIVE per-Titan rate: `(ts_now − ts0) / (epoch_now − epoch0)`. None when
-        degenerate (cold-start: not enough epochs/wall-time has elapsed since the
-        anchor) — callers must hedge, never hardcode."""
+        """The LIVE per-Titan rate: `(ts_now − ts0) / (epoch_now − epoch0)`. None when degenerate (cold-start: not enough
+        epochs/wall-time has elapsed since the anchor) — callers must hedge, never hardcode.
+        """
         if self._epoch0 is None or self._ts0 is None:
             return None
         epoch_n, ts_snap = self._age_reader.get_age_snapshot()
@@ -292,14 +240,15 @@ class TitanTimeTranslator:
         return d_ts / d_epoch
 
     def to_human(self, gap_epochs: int) -> str:
-        """`gap_epochs` (his-time) → an approximate human phrase. Honest cold-start
-        hedge ("recently") when the live rate isn't measurable yet — we never use the
-        nominal `COGNITIVE_EPOCH_DEFAULT_INTERVAL_S` (~10.35s) to fabricate precision."""
+        """`gap_epochs` (his-time) → an approximate human phrase. Honest cold-start hedge ("recently") when the live rate
+        isn't measurable yet — we never use the nominal `COGNITIVE_EPOCH_DEFAULT_INTERVAL_S` (~10.35s) to fabricate
+        precision.
+        """
         if gap_epochs <= 0:
             return "moments ago"
         rate = self.measured_sec_per_epoch()
         if rate is None or rate <= 0:
-            return "recently"  # cold-start: no false precision (BRAIN §248)
+            return "recently"  # cold-start: no false precision (BRAIN)
         return _bucket_seconds(gap_epochs * rate)
 
     # the nominal is exposed for diagnostics only — NOT a basis for to_human().

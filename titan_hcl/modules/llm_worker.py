@@ -1,11 +1,4 @@
-"""
-LLM/Inference Module Worker — runs the Ollama Cloud client and inference
-in its own supervised process.
-
-Isolates LLM session state (~500MB) and Agno's SQLite sessions.db.
-
-Entry point: llm_worker_main(recv_queue, send_queue, name, config)
-"""
+"""LLM/Inference Module Worker — runs the Ollama Cloud client and inference in its own supervised process."""
 import logging
 import os
 import sys
@@ -18,11 +11,6 @@ from titan_hcl.errors import Severity as _phase11_sev
 logger = logging.getLogger(__name__)
 
 
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel mirrored to
-# `module_llm_state.bin` via ModuleStateWriter so titan_hcl's 1Hz SHM
-# poll + the orchestrator's MODULE_PROBE_REQUEST dispatcher see real
-# liveness. Flipped True only after the inference provider construct
-# completes.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -33,18 +21,10 @@ _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 @with_error_envelope(module_name="llm", subsystem="entry", severity=_phase11_sev.FATAL)
 def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
-    """
-    Main loop for the LLM module process.
-
-    Args:
-        recv_queue: receives messages from DivineBus (bus→worker)
-        send_queue: sends messages back to DivineBus (worker→bus)
-        name: module name ("llm")
-        config: dict from [inference] config section
-    """
+    """Main loop for the LLM module process."""
     from queue import Empty
 
-    # Phase 11 §11.I.5 — reset module-level readiness flag.
+    # reset module-level readiness flag.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -56,10 +36,6 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     logger.info("[LLMWorker] Initializing inference subsystem...")
     init_start = time.time()
 
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 single-writer) ──
-    # Constructed BEFORE inference-provider init so the slot publishes
-    # state="starting" immediately. The heartbeat thread below publishes
-    # state_writer.heartbeat() once _WORKER_READY flips True.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -75,11 +51,6 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             "[LLMWorker] Phase 11 ModuleStateWriter init failed "
             "(continuing — SHM slot will be absent): %s", _sw_err)
 
-    # D-SPEC-72 (SPEC v1.17.0 §9.F.1) — construct via canonical
-    # provider abstraction. `titan_hcl/utils/ollama_cloud.py` was
-    # DELETED in the same rFP commit set (NOT shimmed) per
-    # `feedback_no_shim_old_path_must_be_deleted.md` — all 20+ legacy
-    # callsites migrated to `titan_hcl.inference.get_provider`.
     ollama_cloud = None
     try:
         ollama_key = config.get("ollama_cloud_api_key", "")
@@ -97,9 +68,9 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     init_ms = (time.time() - init_start) * 1000
     logger.info("[LLMWorker] Inference subsystem ready in %.0fms", init_ms)
 
-    # Phase A.4 (D-SPEC-70 v1.10.0) — llm_state.bin publisher.
-    # G21 single-writer; consumed by api_subprocess StateAccessor.llm
-    # (replaces llm.stats bus-cache per Preamble G18).
+    # llm_state.bin publisher.
+    # single-writer; consumed by api_subprocess StateAccessor.llm
+    # (replaces llm.stats bus-cache per Preamble).
     llm_state_publisher = None
     llm_stats = {
         "provider": "ollama_cloud" if ollama_cloud else "",
@@ -120,23 +91,21 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         llm_state_publisher = LLMStatePublisher(titan_id=_resolve_tid_llm())
         llm_state_publisher.publish(llm_stats)
         logger.info(
-            "[LLMWorker] llm_state publisher attached "
-            "(G21 single-writer; Phase A.4 / D-SPEC-70)")
+            "[LLMWorker] llm_state publisher attached")
     except Exception as _err:
         logger.warning(
             "[LLMWorker] llm_state publisher init failed: %s — "
             "api_subprocess will read cold-boot stubs from llm_state",
             _err)
 
-    # ── Phase 11 §11.I.2 — SHM slot transition starting → booted ─────
-    # MODULE_READY bus emit DELETED per D-SPEC-141 / v1.65.0 locked D2.
+    # ── — SHM slot transition starting → booted ─────
+    # MODULE_READY bus emit DELETED per /.
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[LLMWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[LLMWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[LLMWorker] Phase 11 write_state(booted) failed: %s",
@@ -151,21 +120,20 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     _hb_stop = threading.Event()
 
     def _heartbeat_loop():
-        """Phase 11 §11.I.5: bus MODULE_HEARTBEAT + SHM state_writer
-        heartbeat run on the same 30s cadence so guardian_hcl's SHM-
-        staleness detector + observatory /v6/readiness see fresh data
-        while the inference provider's per-request latency may exceed
-        the heartbeat interval."""
+        """bus MODULE_HEARTBEAT + SHM state_writer heartbeat run on the same 30s cadence so guardian_hcl's SHM- staleness
+        detector + observatory /v6/readiness see fresh data while the inference provider's per-request latency may
+        exceed the heartbeat interval.
+        """
         while not _hb_stop.is_set():
             _send_heartbeat(send_queue, name)
-            # Phase A.4 — refresh llm_state.bin every heartbeat (30s) so
+            # refresh llm_state.bin every heartbeat (30s) so
             # readers see fresh ts even if no recent completions.
             if llm_state_publisher is not None:
                 try:
                     llm_state_publisher.publish(dict(llm_stats))
                 except Exception:
                     pass
-            # Phase 11 §11.I.5 — SHM slot heartbeat sidecar.
+            # SHM slot heartbeat sidecar.
             if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
                 try:
                     _state_writer.heartbeat()
@@ -177,7 +145,7 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     hb_thread.start()
     logger.info("[LLMWorker] Background heartbeat thread started (30s interval)")
 
-    # ── Microkernel v2 Phase B.1 §6 — readiness/hibernate reporter ──
+    # ── Microkernel — readiness/hibernate reporter ──
     from titan_hcl.core.readiness_reporter import trivial_reporter
     def _b1_save_state():
         return []
@@ -196,19 +164,19 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
         msg_type = msg.get("type", "")
 
-        # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────
+        # ── Microkernel — shadow swap dispatch ────
         if _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
             if _b1_reporter.should_exit():
                 break
             continue
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
+        # ── Microkernel — supervision-transfer dispatch ──
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
+        # ── — MODULE_PROBE_REQUEST handler ─────────────
         if msg_type == "MODULE_PROBE_REQUEST":
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -228,14 +196,6 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             logger.info("[LLMWorker] Shutdown requested")
             break
 
-        # D-SPEC-77 (SPEC v1.18.0) — explicit topic dispatch. The legacy
-        # `bus.QUERY action="chat"` / `action="distill"` paths were dead code
-        # post-D-SPEC-72 (agno_worker imports inference module directly; no
-        # caller routes via llm_worker for chat LLM calls). New explicit
-        # topics expose distill/score with optional pre_hook/post_hook flags
-        # so non-agno callers can "talk through the truth-gate" via
-        # llm_worker (X replies, autonomous language pipeline, future
-        # avatars). See bus.py LLM_DISTILL_REQUEST + LLM_SCORE_REQUEST.
         if msg_type == bus.LLM_TEACHER_REQUEST:
             _send_heartbeat(send_queue, name)
             last_heartbeat = time.time()
@@ -258,35 +218,13 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
 def _handle_distill(msg: dict, ollama_cloud, send_queue, name: str,
                     loop) -> None:
-    """Handle LLM_DISTILL_REQUEST (D-SPEC-77, SPEC v1.18.0).
-
-    Replaces the dead `bus.QUERY action="distill"` path. Supports optional
-    `pre_hook` / `post_hook` flags — when set, the worker runs
-    llm_pipeline.compose_pre / verify_post_async around the provider call,
-    making llm_worker the canonical "talk through the truth-gate" surface
-    for non-agno callers (X replies, autonomous language pipeline, future
-    avatars). Hooks default to FALSE so existing callers see byte-identical
-    behavior.
-
-    Request payload:
-        text: str             — text to distill
-        instruction: str?     — instruction for the LLM
-        model: str?           — provider model override
-        pre_hook: bool?       — run compose_pre (default False)
-        post_hook: bool?      — run verify_post_async (default False)
-        channel: str?         — OVG channel when post_hook=True (default "agent")
-    Response:
-        {result: str, model: str, elapsed_ms: float, ovg: dict?}
-    """
+    """Handle LLM_DISTILL_REQUEST."""
     payload = msg.get("payload", {})
     rid = msg.get("rid")
     src = msg.get("src", "")
     text = payload.get("text", "")
     instruction = payload.get("instruction", "Summarize concisely")
     model_override = payload.get("model")
-    # Phase 3 Chunk ω (D-SPEC-88, 2026-05-18) — accept max_tokens + temperature
-    # overrides so callers needing non-default sampling (events_teacher uses
-    # max_tokens=800, temperature=0.3) can migrate without losing parity.
     max_tokens_override = payload.get("max_tokens")
     temperature_override = payload.get("temperature")
     pre_hook = bool(payload.get("pre_hook", False))
@@ -330,12 +268,6 @@ def _handle_distill(msg: dict, ollama_cloud, send_queue, name: str,
             kwargs["model"] = model_override
         if max_tokens_override is not None:
             kwargs["max_tokens"] = int(max_tokens_override)
-        # Note: OllamaCloudProvider.distill() doesn't accept temperature
-        # as a kwarg (hardcoded to 0.3 internally — already matches the
-        # 0.3 default events_teacher uses). For callers needing a different
-        # temperature, use chat() directly via a future complete() override.
-        # Skipping temperature passthrough for now keeps the proxy/worker
-        # surface minimal until a real caller needs non-0.3.
         if temperature_override is not None:
             # Reserved for future provider API support; currently no-op.
             pass
@@ -381,19 +313,7 @@ def _handle_distill(msg: dict, ollama_cloud, send_queue, name: str,
 
 def _handle_score(msg: dict, ollama_cloud, send_queue, name: str,
                   loop) -> None:
-    """Handle LLM_SCORE_REQUEST (D-SPEC-77, SPEC v1.18.0).
-
-    For meta_teacher_worker gating + future meta-cognitive scoring paths.
-    Calls InferenceProvider.score(prompt, ...) and emits LLM_SCORE_RESPONSE
-    with the float score.
-
-    Request payload:
-        prompt: str           — text to score
-        model: str?           — provider model override
-        timeout: float?       — per-call timeout (default 30s)
-    Response:
-        {score: float, model: str, elapsed_ms: float}
-    """
+    """Handle LLM_SCORE_REQUEST."""
     payload = msg.get("payload", {})
     rid = msg.get("rid")
     src = msg.get("src", "")
@@ -446,7 +366,7 @@ def _handle_teacher(msg: dict, ollama_cloud, send_queue, name: str, loop) -> Non
 
     try:
         if ollama_cloud:
-            # D-SPEC-72: get_model_for_task lives at inference module per §9.F.1
+            # get_model_for_task lives at inference module
             # (utils/ollama_cloud.py DELETED — canonical path only).
             from titan_hcl.inference import get_model_for_task
             model = get_model_for_task("language_teacher")
@@ -497,7 +417,6 @@ def _send_response(send_queue, src: str, dst: str, payload: dict, rid: str) -> N
     _send_msg(send_queue, bus.RESPONSE, src, dst, payload, rid)
 
 
-# Heartbeat throttle (Phase E Fix 2): 3s min interval per process.
 _last_hb_ts: float = 0.0
 
 

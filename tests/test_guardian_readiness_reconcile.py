@@ -1,15 +1,4 @@
-"""Falsifiers for the 2026-07-24 meditation-supervision self-heal (PLAN_meditation_supervision_selfheal).
-
-Claim A — the steady-state probe poller reconciles a stale STARTING/BOOTED/PROBING registry
-entry UP to RUNNING when the module's live SHM slot reports `running` with a live pid, so
-`is_running(dep)` can never be a false-negative while the dep process is alive.
-
-Claim B — a respawn blocked on a critical dependency for longer than `_dep_block_escalate_s`
-fires a Maker alert + SUPERVISION_DEPENDENCY_BLOCKED_ESCALATED exactly once per block episode.
-
-Incident these prevent: meditation worker dead 73h behind a `memory` dep stuck at STARTING while
-memory was alive — `is_running("memory")` false-negative blocked the respawn silently for 70h.
-"""
+""""""
 from __future__ import annotations
 
 import os
@@ -68,8 +57,9 @@ class _FakeBank:
 # ── Claim A ──────────────────────────────────────────────────────────────
 
 def test_poll_tick_reconciles_stuck_starting_to_running():
-    """A module stuck at STARTING but whose live SHM slot says running+alive is
-    promoted to RUNNING by one poll tick → is_running() stops lying."""
+    """A module stuck at STARTING but whose live SHM slot says running+alive is promoted to RUNNING by one poll tick
+    → is_running() stops lying.
+    """
     g = Guardian(DivineBus())
     g.register(_spec("memory"))
     info = g._modules["memory"]
@@ -89,8 +79,9 @@ def test_poll_tick_reconciles_stuck_starting_to_running():
 
 
 def test_poll_tick_does_not_promote_on_dead_pid():
-    """Guard: a slot claiming running but with a DEAD pid is NOT promoted
-    (the supervisor's shm_pid_dead path owns that case)."""
+    """Guard: a slot claiming running but with a DEAD pid is NOT promoted (the supervisor's shm_pid_dead path owns
+    that case).
+    """
     g = Guardian(DivineBus())
     g.register(_spec("memory"))
     info = g._modules["memory"]
@@ -125,8 +116,9 @@ def test_poll_tick_does_not_touch_disabled_or_stopped():
 # ── Claim B ──────────────────────────────────────────────────────────────
 
 def test_long_dep_block_escalates_once(monkeypatch):
-    """A critical-dep block older than the escalation threshold fires a Maker
-    alert + escalation event exactly once per episode — not silently forever."""
+    """A critical-dep block older than the escalation threshold fires a Maker alert + escalation event exactly once
+    per episode — not silently forever.
+    """
     g = Guardian(DivineBus())
     g.register(_spec("meditation", dependencies=[
         Dependency(

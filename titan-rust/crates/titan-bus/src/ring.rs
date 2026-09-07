@@ -1,28 +1,4 @@
 //! ring — Bounded per-subscriber queue with P0 reserve region.
-//!
-//! Byte-identical port of Python `BoundedRing` in `bus_socket.py`.
-//!
-//! # Capacity layout
-//!
-//! Per SPEC §3.1 D09 + canonical TOML:
-//! - Total capacity: `BUS_RING_CAPACITY_SLOTS=1024`
-//! - P0 reserve: `BUS_P0_RESERVE_SLOTS=64`
-//! - P1/P2/P3 main region: `1024 - 64 = 960` slots
-//!
-//! # Drop policy per priority (SPEC §8.0)
-//!
-//! - **P0** never drop — broker reserves 64 ring slots exclusively for P0.
-//! - **P1** drop OLDEST non-P0 of same `(src, type)` + coalesce-replace.
-//! - **P2** drop OLDEST under pressure (no coalesce; default lane).
-//! - **P3** drop NEWEST under pressure (existing work gets priority to land).
-//!
-//! # Coalesce semantics
-//!
-//! When a P1 message with the same `(src, type)` is already in the ring,
-//! the broker overwrites the pending message in place — ring slot is NOT
-//! consumed twice. The `coalesce_index` lives in [`crate::subscriber`].
-//! `BoundedRing` itself just stores messages; coalesce logic is at the
-//! subscriber layer.
 
 use std::collections::VecDeque;
 use titan_core::bus_specs::Priority;
@@ -52,19 +28,15 @@ pub enum RingError {
 pub enum EnqueueOutcome {
     /// Message accepted into the ring with no eviction.
     Accepted,
-    /// Message accepted but oldest non-P0 was evicted to make room
-    /// (drop event — counts toward `BUS_SLOW_CONSUMER` drop-rate ratio).
+    /// Message accepted but oldest non-P0 was evicted to make room (drop event — counts toward `BUS_SLOW_CONSUMER`
+    /// drop-rate ratio).
     AcceptedWithEviction,
     /// Message rejected (P3 drop-newest under pressure).
     Rejected,
 }
 
-/// One generic message envelope stored in the ring. The broker treats it
-/// as opaque bytes once enqueued — wire framing already happened.
-///
-/// Coalesce hot-path uses `(src, msg_type)` as a key; both fields are kept
-/// alongside the payload so the subscriber's coalesce_index can look up
-/// in-place without re-parsing the payload.
+/// One generic message envelope stored in the ring. The broker treats it as opaque bytes once enqueued — wire
+/// framing already happened.
 #[derive(Debug, Clone)]
 pub struct Envelope {
     /// Canonical message type (e.g. `"BODY_STATE"`).
@@ -78,9 +50,6 @@ pub struct Envelope {
 }
 
 /// Bounded queue with P0 reserve region.
-///
-/// Designed to be small + easy to port to `crossbeam::ArrayQueue` semantics
-/// in Phase D if hot-path latency requires lock-free.
 pub struct BoundedRing {
     main: VecDeque<Envelope>, // P1/P2/P3 — main region
     p0: VecDeque<Envelope>,   // P0 reserve — never overwritten by non-P0
@@ -89,8 +58,8 @@ pub struct BoundedRing {
 }
 
 impl BoundedRing {
-    /// Construct with default sizes (`BUS_RING_CAPACITY_SLOTS=1024` total +
-    /// `BUS_P0_RESERVE_SLOTS=64` reserved for P0).
+    /// Construct with default sizes (`BUS_RING_CAPACITY_SLOTS=1024` total + `BUS_P0_RESERVE_SLOTS=64` reserved for
+    /// P0).
     pub fn with_defaults() -> Self {
         Self::new(
             BUS_RING_CAPACITY_SLOTS as usize,
@@ -99,8 +68,8 @@ impl BoundedRing {
         .expect("default ring config must be valid")
     }
 
-    /// Construct with custom sizes (used by tests + adaptive sizing).
-    /// Returns `RingError::InvalidConfig` if `p0_reserve >= capacity`.
+    /// Construct with custom sizes (used by tests + adaptive sizing). Returns `RingError::InvalidConfig` if
+    /// `p0_reserve >= capacity`.
     pub fn new(capacity: usize, p0_reserve: usize) -> Result<Self, RingError> {
         if p0_reserve >= capacity {
             return Err(RingError::InvalidConfig {
@@ -152,17 +121,7 @@ impl BoundedRing {
         self.p0.len() == self.p0_reserve
     }
 
-    /// Enqueue a message according to its priority lane (SPEC §8.0).
-    ///
-    /// - **P0**: appended to reserve. If reserve full → `Err(P0ReserveFull)`
-    ///   (broker logs as critical event; should never happen in normal ops).
-    /// - **P1, P2**: appended to main. If main full → drops OLDEST main slot
-    ///   to make room → returns `AcceptedWithEviction`.
-    /// - **P3**: if main full → returns `Rejected` (drop-newest semantics).
-    ///
-    /// Coalesce-replace for P1 same-`(src,type)` happens at the subscriber
-    /// layer BEFORE this function is called. By the time `enqueue()` runs,
-    /// the message is known to be a fresh slot.
+    /// Enqueue a message according to its priority lane.
     pub fn enqueue(&mut self, msg: Envelope) -> Result<EnqueueOutcome, RingError> {
         match msg.priority {
             Priority::P0 => {
@@ -196,8 +155,8 @@ impl BoundedRing {
         }
     }
 
-    /// Pop up to `max_msgs` messages, P0 first then main, FIFO within each.
-    /// Used by the broker's send loop (one per subscriber).
+    /// Pop up to `max_msgs` messages, P0 first then main, FIFO within each. Used by the broker's send loop (one per
+    /// subscriber).
     pub fn pop_for_send(&mut self, max_msgs: usize) -> Vec<Envelope> {
         let mut out = Vec::with_capacity(max_msgs.min(self.len()));
         while !self.p0.is_empty() && out.len() < max_msgs {
@@ -213,13 +172,8 @@ impl BoundedRing {
         out
     }
 
-    /// Coalesce-replace: find the slot in the main region with the same
-    /// `(src, msg_type)` and overwrite its payload. Returns `true` if a
-    /// match was found and replaced; `false` if none found.
-    ///
-    /// Caller (subscriber.rs) maintains a coalesce_index so this function
-    /// only fires after an O(1) hash lookup. Linear scan over main is the
-    /// fallback for cache-miss / index-rebuild scenarios.
+    /// Coalesce-replace: find the slot in the main region with the same `(src, msg_type)` and overwrite its payload.
+    /// Returns `true` if a match was found and replaced; `false` if none found.
     pub fn coalesce_replace(&mut self, msg: &Envelope) -> bool {
         for slot in self.main.iter_mut() {
             if slot.msg_type == msg.msg_type && slot.src == msg.src {

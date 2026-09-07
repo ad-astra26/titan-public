@@ -1,19 +1,10 @@
-"""
-Tests for Microkernel v2 Phase B.1 bus message types.
-
-Verifies the 10 new message types exist, are properly named, are unique,
-and don't collide with existing types. Per feedback_bus_emit_use_constants.md
-all emit/match sites must reference these constants, never string literals.
-
-rFP: titan-docs/rFP_microkernel_v2_shadow_core.md §347-357
-PLAN: titan-docs/PLAN_microkernel_phase_b1_shadow_swap.md §1
-"""
+"""Tests for Microkernel bus message types."""
 import pytest
 
 from titan_hcl import bus
 
 
-# Canonical list of B.1 message-type constants (the contract).
+# Canonical list of message-type constants (the contract).
 B1_MESSAGE_CONSTANTS = (
     "SYSTEM_UPGRADE_QUEUED",
     "SYSTEM_UPGRADE_PENDING",
@@ -52,7 +43,7 @@ class TestB1MessageTypesNamingConvention:
 
 
 class TestB1MessageTypesUniqueness:
-    """No B.1 type collides with another B.1 type or any pre-existing constant."""
+    """No type collides with another type or any pre-existing constant."""
 
     def test_b1_types_unique_among_themselves(self):
         values = [getattr(bus, n) for n in B1_MESSAGE_CONSTANTS]
@@ -61,7 +52,7 @@ class TestB1MessageTypesUniqueness:
         )
 
     def test_b1_types_dont_collide_with_existing(self):
-        # Collect every public string-valued constant in bus that isn't a B.1 one.
+        # Collect every public string-valued constant in bus that isn't a one.
         b1_set = set(B1_MESSAGE_CONSTANTS)
         existing = {}
         for attr in dir(bus):
@@ -80,11 +71,7 @@ class TestB1MessageTypesUniqueness:
 
 
 class TestB1NotInStateMsgTypes:
-    """B.1 messages are NOT state messages — they're routed events with rid/payload.
-
-    State messages route through the SharedBlackboard (latest-value, no queue).
-    B.1 messages need real queues + request/response (rid) semantics.
-    """
+    """messages are NOT state messages — they're routed events with rid/payload."""
 
     @pytest.mark.parametrize("name", B1_MESSAGE_CONSTANTS)
     def test_not_in_state_msg_types(self, name):
@@ -97,7 +84,7 @@ class TestB1NotInStateMsgTypes:
 
 
 class TestB1MakeMsgRoundTrip:
-    """make_msg builds valid envelopes with B.1 types — sanity check integration."""
+    """make_msg builds valid envelopes with types — sanity check integration."""
 
     def test_make_msg_with_each_b1_type(self):
         from titan_hcl.bus import make_msg
@@ -114,17 +101,7 @@ class TestB1MakeMsgRoundTrip:
 
 
 class TestB1NoStringLiteralsInBus:
-    """Per feedback_bus_emit_use_constants.md, bus.py itself should
-    only USE these strings via the constant names, never as literals
-    in handler/match code (this test file is a literal-OK exception).
-
-    This is a static-grep heuristic — guards against future regressions
-    where a developer might write bus.publish(make_msg("HIBERNATE", ...))
-    with a string literal instead of bus.HIBERNATE.
-
-    Scope: only checks bus.py itself (not the whole codebase — that's
-    arch_map's job). Allows the constant-definition lines themselves.
-    """
+    """"""
 
     def test_bus_py_uses_constants_not_literals(self):
         from pathlib import Path

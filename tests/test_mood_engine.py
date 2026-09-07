@@ -1,7 +1,5 @@
-"""
-tests/test_mood_engine.py
-Unit tests for the Titan V1.3 "Divine Growth" Mood Engine and Addon SDK.
-Includes the user-requested "Ghost-Addon Test".
+"""tests/test_mood_engine.py Unit tests for the Titan V1.3 "Divine Growth" Mood Engine and Addon SDK. Includes
+the user-requested "Ghost-Addon Test".
 """
 import unittest
 import asyncio
@@ -17,10 +15,6 @@ except ModuleNotFoundError:
 import sys
 from unittest.mock import MagicMock
 
-# Mock out heavy dependencies that aren't installed in this bare environment.
-# IMPORTANT: We save original modules and restore them in tearDown to avoid 
-# polluting sys.modules for other test files (e.g., httpx being replaced by 
-# MagicMock breaks huggingface_hub.errors' HTTPError metaclass).
 _MOCKED_MODULES = ['solana.rpc.async_api', 'solana.rpc.commitment', 'solders.pubkey', 'cognee']
 _saved_modules = {}
 for mod in _MOCKED_MODULES:
@@ -80,7 +74,7 @@ active = []
             os.remove(self.test_config_path)
 
     def test_base_growth_average(self):
-        """ Test calculation of internal metrics without any active addons. """
+        """Test calculation of internal metrics without any active addons."""
         engine = MoodEngine(metabolism_client=self.mock_metabolism, config_path=self.test_config_path)
         
         # Run the async calculation
@@ -90,7 +84,7 @@ active = []
         self.assertAlmostEqual(mood, 0.66, places=2)
 
     def test_divine_override(self):
-        """ Test that DI: memo forces a 1.0 state. """
+        """Test that DI: memo forces a 1.0 state."""
         engine = MoodEngine(metabolism_client=self.mock_metabolism, config_path=self.test_config_path)
         
         engine.force_zen()
@@ -103,7 +97,7 @@ active = []
         self.assertFalse(engine.is_zen)
 
     def test_addon_resiliency(self):
-        """ Test that a crashing addon returns 0.0 impact and doesn't break the engine. """
+        """Test that a crashing addon returns 0.0 impact and doesn't break the engine."""
         engine = MoodEngine(metabolism_client=self.mock_metabolism, config_path=self.test_config_path)
         
         # Inject our failing mock directly into the registry
@@ -112,17 +106,11 @@ active = []
         # Run calculation
         mood = asyncio.run(engine.get_current_mood())
         
-        # If the failing addon defaults to 0.0 impact:
-        # Base is 0.66
-        # Modifier = (0.0 average - 0.5) * 0.4 = -0.5 * 0.4 = -0.2
-        # Final should be 0.66 - 0.20 = 0.46
         self.assertAlmostEqual(mood, 0.46, places=2)
 
     def test_ghost_addon(self):
-        """ 
-        [USER REQUEST] The "Ghost-Addon Test"
-        Simulates an addon listed in config.toml that does not exist in the /addons directory.
-        The registry should log the error but continue running without crashing.
+        """[USER REQUEST] The "Ghost-Addon Test" Simulates an addon listed in config.toml that does not exist in the
+        /addons directory. The registry should log the error but continue running without crashing.
         """
         # Update config to demand a non-existent file
         config_data = """

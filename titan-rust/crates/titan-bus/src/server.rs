@@ -1,28 +1,4 @@
-//! server — Unix socket accept loop + HMAC challenge handshake +
-//! per-connection async tasks.
-//!
-//! Byte-identical port of Python `BusSocketServer._accept_loop` +
-//! `_handle_client` + `_handshake` + `_recv_loop` + `_send_loop`.
-//!
-//! # Handshake (SPEC §8 + B.2)
-//!
-//! 1. Server sends 32 random bytes (`FRAME_CHALLENGE_BYTES`) RAW (no length
-//!    prefix; this is pre-frame).
-//! 2. Client sends back `HMAC-SHA256(authkey, challenge)` (32 bytes raw).
-//! 3. Server verifies with `constant_time_eq`. On mismatch → close.
-//! 4. Both sides switch to length-prefix + msgpack framing.
-//!
-//! # Per-connection tasks
-//!
-//! After a successful handshake, the broker spawns:
-//! - **recv task**: `read_frame()` loop; decodes msgpack header; routes to
-//!   control handlers (BUS_SUBSCRIBE/UNSUBSCRIBE/PONG) or to the broker's
-//!   fanout path.
-//! - **send task**: waits on a `Notify`; drains the subscriber's ring;
-//!   writes batched frames out the socket.
-//!
-//! Both tasks die when the connection closes; broker purges the subscriber
-//! from the map.
+//! server — Unix socket accept loop + HMAC challenge handshake + per-connection async tasks.
 
 use std::sync::Arc;
 
@@ -61,9 +37,6 @@ pub enum ServerError {
 }
 
 /// Server-side handshake (challenge + verify response).
-///
-/// Returns `Ok(())` on success; otherwise closes the connection (caller
-/// drops the stream).
 pub async fn perform_handshake(stream: &mut UnixStream, authkey: &[u8]) -> Result<(), ServerError> {
     // 1. Generate + send challenge (raw, no length prefix)
     let mut challenge = [0u8; FRAME_CHALLENGE_BYTES as usize];
@@ -116,8 +89,8 @@ const _LENGTH_PREFIX_REMINDER: u64 = FRAME_LENGTH_PREFIX_BYTES;
 // Per-connection recv + send tasks
 // ─────────────────────────────────────────────────────────────────────────
 
-/// Inbound control event detected by the recv task. The broker dispatches
-/// these to per-subscriber state updates without going through the ring.
+/// Inbound control event detected by the recv task. The broker dispatches these to per-subscriber state updates
+/// without going through the ring.
 #[derive(Debug, Clone)]
 pub enum InboundEvent {
     /// Client identified itself + subscribed to topics.
@@ -126,10 +99,8 @@ pub enum InboundEvent {
         name: String,
         /// Topics to add to subscribed set.
         topics: Vec<String>,
-        /// D-SPEC-42 (SPEC v1.4.0, 2026-05-12) subscriber-intent flag.
-        /// When true, broker silently skips this subscriber from
-        /// `dst="all"` broadcast fan-out (targeted routing still works).
-        /// Connection-level — last value wins on multi-name subscribe.
+        /// When true, broker silently skips this subscriber from `dst="all"` broadcast fan-out (targeted routing still
+        /// works). Connection-level — last value wins on multi-name subscribe.
         reply_only: bool,
     },
     /// Client unsubscribed from topics.
@@ -139,46 +110,22 @@ pub enum InboundEvent {
     },
     /// Heartbeat reply.
     Pong,
-    /// Generic message published by the client — broker fanouts to other
-    /// subscribers.
+    /// Generic message published by the client — broker fanouts to other subscribers.
     Publish {
         /// Decoded header (msg_type, src, dst).
         header: MsgHeader,
-        /// Original raw msgpack bytes — broker forwards unchanged for
-        /// byte-identical fanout.
+        /// Original raw msgpack bytes — broker forwards unchanged for byte-identical fanout.
         raw_bytes: Vec<u8>,
     },
 }
 
 /// Run the per-connection recv loop until EOF or error.
-///
-/// Sends events to the broker via `inbound_tx`. Broker holds the receiver
-/// + dispatches to per-subscriber state.
 pub async fn run_recv_loop(
     mut read_half: tokio::net::unix::OwnedReadHalf,
     sub_name: String,
     inbound_tx: mpsc::UnboundedSender<(String, InboundEvent)>,
-    // SPEC §8.0.quat / D-SPEC-131 (2026-05-26): broker-side close-state
-    // channel (level-triggered). Set ONCE by
-    // `BrokerSubscriber::signal_close()` when the subscriber is marked
-    // closed (heartbeat timeout / send-loop write failure / explicit
-    // shutdown). `wait_for(|v| *v)` resolves immediately if already
-    // true at subscribe time, so the H1 race (signal_close fires before
-    // recv_loop reaches its select) cannot lose the signal.
-    //
-    // **Distinct from the data-wake `notify`** — recv_loop MUST NOT
-    // listen to the data-wake notify (SPEC §8.0.quat invariant 2). The
-    // D-SPEC-130 partial fix re-used the data-wake notify for shutdown
-    // signaling; that caused recv_loop to be probabilistically woken
-    // by every fanout's `notify_one()` (undefined choice-of-waiter
-    // semantics) → recv_loop exited thinking it was a shutdown → fleet
-    // cascade. D-SPEC-131 separates the two primitives.
     mut close_rx: watch::Receiver<bool>,
 ) {
-    // We re-create a UnixStream-like read API on the half. tokio's
-    // OwnedReadHalf supports AsyncRead but not the full UnixStream API
-    // expected by `read_frame`. Cleaner fix: have `read_frame` take any
-    // AsyncRead — generic. For C2-2.b we use a small helper.
     use tokio::io::AsyncReadExt;
     loop {
         // Read length prefix (4 bytes). Wrapped in tokio::select! with
@@ -191,11 +138,6 @@ pub async fn run_recv_loop(
             // (carries an `RwLockReadGuard`, not `Send`) is dropped INSIDE
             // the block and the select's `Out` enum only stores `()`.
             _ = async { let _ = close_rx.wait_for(|v| *v).await; } => {
-                // SPEC §8.0.quat exit-reason: authoritative close-state
-                // transition observed by recv_loop. Surfaced at INFO per
-                // SPEC error-cascade discipline (Maker 2026-05-25,
-                // extended 2026-05-26) so kernel logs retain a single
-                // unambiguous trace of every connection exit reason.
                 tracing::info!(
                     name = %sub_name,
                     reason = "broker_close_signal",
@@ -205,8 +147,6 @@ pub async fn run_recv_loop(
             }
         };
         if prefix_result.is_err() {
-            // Promoted DEBUG→INFO: peer-close is normal but the kernel
-            // log MUST retain a marker (SPEC error-cascade discipline).
             tracing::info!(
                 name = %sub_name,
                 reason = "peer_eof_prefix",
@@ -217,10 +157,6 @@ pub async fn run_recv_loop(
         let n = match decode_length_prefix(&prefix) {
             Ok(n) => n as usize,
             Err(e) => {
-                // Promoted WARN→ERROR with structured fields: a
-                // malformed length-prefix means the wire protocol is
-                // broken (auth bypass attempt? client bug? memory
-                // corruption?) — operator MUST see this.
                 tracing::error!(
                     name = %sub_name,
                     err = ?e,
@@ -264,24 +200,6 @@ pub async fn run_recv_loop(
 
         let event = match header.msg_type.as_deref() {
             Some("BUS_SUBSCRIBE") => {
-                // SPEC §8.2 (v1.3.0): BUS_SUBSCRIBE payload is
-                // `{name: str, topics: [str]}`. The CANONICAL subscriber
-                // name is `payload.name` — NOT `header.src`. Multi-name
-                // BUS_SUBSCRIBE relies on this: a single connection can
-                // register under multiple names by sending repeated
-                // BUS_SUBSCRIBE frames over the SAME connection, each
-                // with a different `payload.name`. Pre-v1.3.0 code that
-                // wrote `header.src` as the name worked for single-name
-                // callers by coincidence (Python BusSocketClient sets
-                // both header.src and payload.name to self.name) but
-                // dropped multi-name aliases on the floor (the broker
-                // saw N frames all naming "titan_HCL"). Falls back to
-                // header.src if payload.name is missing to preserve
-                // backward-compat with any client that omits it.
-                // D-SPEC-42 (SPEC v1.4.0): decode_bus_subscribe_payload
-                // returns a 3-tuple including reply_only intent. Backward
-                // compatible: pre-v1.4.0 clients omit the field, decoder
-                // returns reply_only=false (broadcast-consumer intent).
                 let (payload_name, payload_topics, payload_reply_only) =
                     match decode_bus_subscribe_payload(&payload) {
                         Ok(t) => t,
@@ -322,11 +240,6 @@ pub async fn run_recv_loop(
 // Send loop lives in `broker::run_send_loop_via_map` since it reads via the
 // shared subscriber map (matches Python `BusSocketServer._send_loop` design).
 
-// Suppress unused-import warning when this module is built without a broker
-// driving it (tests etc.). `Notify` retained for backward-compat with any
-// downstream crate still importing it from titan_bus::server; the actual
-// shutdown primitive used by run_recv_loop is `watch::Receiver<bool>`
-// (SPEC §8.0.quat / D-SPEC-131).
 #[allow(dead_code)]
 const _UNUSED: Option<(Arc<Mutex<BrokerSubscriber>>, Arc<Notify>)> = None;
 

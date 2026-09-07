@@ -1,15 +1,4 @@
-"""
-Tests for Phase B.2.1 /v4/state.bus_broker exposure + kernel_rpc proxy.
-
-Covers:
-- TitanKernel.bus_broker_stats() returns None when broker is None
-- TitanKernel.bus_broker_stats() returns broker.stats() when broker is set
-- TitanKernel.bus_broker_stats() returns None on broker.stats() exception
-- KERNEL_RPC_EXPOSED_METHODS includes both "bus_broker_stats" and
-  "kernel.bus_broker_stats" so api_subprocess can proxy through
-- /v4/state.bus_broker == None when no broker (mocked FakePlugin)
-- /v4/state.bus_broker == broker.stats() dict when broker is mocked
-"""
+"""Tests for /v4/state.bus_broker exposure + kernel_rpc proxy."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock
@@ -96,17 +85,10 @@ class _FakePluginWithBroker:
 
 def _make_client(plugin):
     app = FastAPI()
-    # dashboard.py reads two app.state attributes:
-    #   - titan_state for typed sub-accessors (guardian.get_status, spirit, etc.)
-    #   - titan_hcl for the kernel_rpc proxy that exposes kernel methods
-    #     like kernel.bus_broker_stats (added in Phase B.2.1 hot-fix).
-    # Our _FakePluginWithBroker stub plays both roles in tests — its .kernel
-    # attribute is reached via either the StateAccessor (legacy) or the
-    # kernel_rpc proxy (api_subprocess mode).
     app.state.titan_state = plugin
     app.state.titan_hcl = plugin
     app.include_router(router)
-    # Phase E: mount the v6 roof + legacy /v3,/v4→/v6 redirects so
+    # mount the v6 roof + legacy /v3,/v4→/v6 redirects so
     # deprecated paths resolve via 301/308 to the live v6 handler.
     from titan_hcl.api.v6 import router as _v6_router
     from titan_hcl.api.v6_deprecation import router as _v6_dep_router

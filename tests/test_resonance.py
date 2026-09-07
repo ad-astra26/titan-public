@@ -1,9 +1,4 @@
-"""
-Tests for V4 Time Awareness — ResonanceDetector (Proof of Harmony).
-
-Tests phase alignment detection, resonance streaks, BIG PULSE generation,
-GREAT PULSE condition, persistence, and edge cases.
-"""
+"""Tests for V4 Time Awareness — ResonanceDetector (Proof of Harmony)."""
 import math
 import tempfile
 import time
@@ -237,10 +232,6 @@ class TestResonanceDetector:
         detector.record_pulse(_make_pulse("inner_body", 1, now))
         detector.record_pulse(_make_pulse("outer_body", 1, now + 0.5))
 
-        # Body had BIG PULSE which resets streak, but the pair recorded resonance
-        # After BIG PULSE, is_resonant stays True until broken
-        # Actually, _consecutive_resonant resets but _is_resonant was set True during check
-        # Let's verify the state
         assert detector.pairs["body"]._big_pulse_count == 1
 
     def test_all_resonant_false_initially(self):

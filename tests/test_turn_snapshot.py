@@ -1,12 +1,4 @@
-"""Tests — synthesis.turn_snapshot (Phase 3 P3.A).
-
-Covers `capture_turn_snapshot` (felt-state at chat-turn time) and
-`extract_tool_calls` (agno RunOutput.tools → arch §7 §8.2 shape).
-
-Both helpers MUST soft-fail to empty/zero values — no exception
-reaches the caller. OVG.build_timechain_payload runs in the
-chat-hot-path and must never raise.
-"""
+"""Tests — synthesis.turn_snapshot."""
 from __future__ import annotations
 
 import hashlib
@@ -138,9 +130,9 @@ class TestCaptureTurnSnapshot(unittest.TestCase):
         self.assertEqual(snap["neuromods"], {"DA": 0.5})
 
     def test_no_reader_bank_arg_constructs_real_one(self):
-        """When called with no arg, falls back to ShmReaderBank() —
-        which may fail in test env (no SHM). Either way: returns safe
-        defaults, no exception."""
+        """When called with no arg, falls back to ShmReaderBank() — which may fail in test env (no SHM). Either way:
+        returns safe defaults, no exception.
+        """
         snap = capture_turn_snapshot()
         # Stable keys present regardless of SHM availability.
         self.assertIn("neuromods", snap)
@@ -173,7 +165,7 @@ class TestHash132D(unittest.TestCase):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# extract_tool_calls — agno ToolExecution → §7 §8.2 shape
+# extract_tool_calls — agno ToolExecution → shape
 # ─────────────────────────────────────────────────────────────────────
 
 

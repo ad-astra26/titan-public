@@ -1,29 +1,4 @@
-"""dim_firing_state_specs — Phase 2.5.A.2 SHM slot specs for the
-producer-firing tracker.
-
-Six per-block slots, one per tensor block. Single-writer per slot
-per G21 — the worker process that owns each tensor function (e.g.
-body_worker for inner_body) is the sole writer. Reader is the
-api_subprocess (`/v4/debug/dim-sources` endpoint).
-
-Filed 2026-05-08 by `rFP_trinity_130d_phase2_5_closure §2` after the
-deploy revealed `api_process_separation_enabled=true` makes a
-process-singleton in-memory tracker invisible to the API process.
-
-Per slot payload shape (msgpack-encoded dict):
-
-    {
-      "block": "inner_body" | "inner_mind" | ...,
-      "block_calls_total": int,
-      "block_last_call_ts": float | None,
-      "inputs_state": {input_name: "real" | "default" | "absent"},
-      "dims": [
-        {"v": float | None, "ts": float | None},
-        ...  # length = block size (5 / 15 / 45)
-      ],
-      "ts": float,  # publish wall-clock
-    }
-"""
+"""dim_firing_state_specs — SHM slot specs for the producer-firing tracker."""
 from __future__ import annotations
 
 import numpy as np
@@ -66,7 +41,7 @@ def _spec(name: str, max_bytes: int, schema_version: int) -> RegistrySpec:
 
 # Per-block specs — single source of truth for both writer (DimFiringTracker
 # in each tensor producer's worker process) and reader (api_subprocess
-# /v4/debug/dim-sources endpoint). G21 single-writer-per-slot is the contract.
+# v4/debug/dim-sources endpoint). single-writer-per-slot is the contract.
 INNER_BODY_FIRING_SPEC = _spec(
     INNER_BODY_FIRING_SLOT,
     INNER_BODY_FIRING_MAX_BYTES,

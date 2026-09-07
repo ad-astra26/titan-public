@@ -1,21 +1,4 @@
-"""rFP β Stage 4 — Regression CI tests.
-
-Lock-in tests for the Phase 2 + Phase 3 foundation. These tests would
-have caught the original collapse-to-zero bug and several other failure
-modes that the rFP β diagnoses. Run as part of pre-commit / CI gate.
-
-Coverage:
-  § 4e (persistence regression):
-    - 11 program files all persisted after warmup
-    - record_outcome(program=X) routes to correct buffer
-    - Audit log entries are well-formed JSON
-
-  § 4f (learning verification):
-    - Soft-fire propagation moves not-fired program toward threshold
-    - Stratified sampling prevents zero-target collapse
-    - Per-program reward routing isolates updates correctly
-    - Z-score normalization equalizes magnitudes
-"""
+"""β Stage 4 — Regression CI tests."""
 import json
 import os
 import tempfile
@@ -43,7 +26,7 @@ def _make_test_config(n_programs: int = 3) -> dict:
     }
 
 
-# ── § 4e PERSISTENCE REGRESSION TESTS ─────────────────────────────
+# ── PERSISTENCE REGRESSION TESTS ─────────────────────────────
 
 
 class TestPersistenceRegression:
@@ -79,7 +62,7 @@ class TestPersistenceRegression:
         assert entry["source"] == "test"
 
 
-# ── § 4f LEARNING VERIFICATION TESTS ──────────────────────────────
+# ── LEARNING VERIFICATION TESTS ──────────────────────────────
 
 
 class TestSoftFirePropagation:
@@ -242,9 +225,6 @@ class TestZScoreNormalization:
         assert z_outlier <= 3.0, "Should be clipped at +3"
 
 
-# ── 2026-04-19 _compute_targets refactor (autonomous-collapse fix) ──
-# Locks in the residual-learning formula that replaced the discrete-case
-# classifier. These tests would have caught the sigmoid(-10) collapse.
 
 
 class TestResidualTargetFormula:
@@ -281,8 +261,9 @@ class TestResidualTargetFormula:
         assert targets[0] <= urgencies[0] + nns._nn_target_fire_gain + 1e-6
 
     def test_negative_reward_pushes_target_down(self, tmp_path):
-        """Negative reward + fired → target drops below current urgency
-        (the prior discrete formula silently lost negative-reward signal)."""
+        """Negative reward + fired → target drops below current urgency (the prior discrete formula silently lost
+        negative-reward signal).
+        """
         nns = self._ns(tmp_path)
         urgencies = np.array([0.5])
         rewards = np.array([-1.0])
@@ -294,8 +275,9 @@ class TestResidualTargetFormula:
             f"Negative reward didn't discourage: {urgencies[0]} → {targets[0]}")
 
     def test_fired_has_stronger_gain_than_not_fired(self, tmp_path):
-        """Same reward magnitude: fired transitions shift more than not-fired
-        (fire means the NN's decision caused the outcome)."""
+        """Same reward magnitude: fired transitions shift more than not-fired (fire means the NN's decision caused the
+        outcome).
+        """
         nns = self._ns(tmp_path)
         urgencies = np.array([0.3, 0.3])
         rewards = np.array([1.0, 1.0])
@@ -307,9 +289,9 @@ class TestResidualTargetFormula:
             "Fired gain not stronger than not-fired gain")
 
     def test_sparse_reward_regression_no_collapse(self, tmp_path):
-        """Regression: 98%+ reward=0 transitions must NOT drive targets to 0.
-        Prior discrete formula: all r=0 → target=0 → NN collapse to
-        sigmoid(-10) = 4.5e-05. Residual formula keeps target = urgency."""
+        """Regression: 98%+ reward=0 transitions must NOT drive targets to 0. Prior discrete formula: all r=0 → target=0
+        → NN collapse to sigmoid(-10) = 4.5e-05. Residual formula keeps target = urgency.
+        """
         nns = self._ns(tmp_path)
         n = 100
         urgencies = np.full(n, 0.4)  # Current healthy urgency
@@ -326,8 +308,7 @@ class TestResidualTargetFormula:
         assert targets[0] > 0.4
 
     def test_tanh_bounds_extreme_rewards(self, tmp_path):
-        """Very large |r| doesn't cause target spike beyond ±gain —
-        tanh saturates smoothly."""
+        """Very large |r| doesn't cause target spike beyond ±gain — tanh saturates smoothly."""
         nns = self._ns(tmp_path)
         urgencies = np.array([0.5])
         rewards = np.array([100.0])  # Extreme outlier
@@ -340,8 +321,7 @@ class TestResidualTargetFormula:
         assert abs(targets[0] - expected_cap) < 1e-6
 
     def test_warmup_phase_still_uses_vm_supervision(self, tmp_path):
-        """During warmup (supervision_weight=1.0), VM baseline dominates —
-        outcome component is fully suppressed."""
+        """During warmup (supervision_weight=1.0), VM baseline dominates — outcome component is fully suppressed."""
         nns = self._ns(tmp_path)
         urgencies = np.array([0.1])  # Low urgency
         rewards = np.array([1.0])  # High reward
@@ -353,10 +333,6 @@ class TestResidualTargetFormula:
         np.testing.assert_allclose(targets, vm_baselines)
 
 
-# ── 2026-04-19 Sigmoid-trap liberation (residual-learning rescue) ──
-# Residual target formula alone can't escape sigmoid saturation because
-# σ'(−10) ≈ 4.5e-5 makes gradients vanishingly small. Liberation resets
-# the output layer when saved b3 indicates saturation.
 
 
 class TestSigmoidTrapLiberation:
@@ -385,8 +361,7 @@ class TestSigmoidTrapLiberation:
             "w3 unchanged — reinit didn't happen")
 
     def test_liberation_preserves_hidden_layers(self, tmp_path):
-        """Hidden layer weights (w1, w2, b1, b2) must NOT be touched —
-        they carry learned feature representations."""
+        """Hidden layer weights (w1, w2, b1, b2) must NOT be touched — they carry learned feature representations."""
         nns = self._ns(tmp_path)
         net = nns.programs["TEST_A"]
         # Snapshot hidden layers

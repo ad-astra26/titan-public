@@ -1,13 +1,4 @@
-"""Tests for the Inner Turn primitives (RFP_introspective_inner_turn Phase A).
-
-Asserts the LOAD-BEARING invariants:
-  • INV-IT-1 — r_inner is pure measured-telemetry error (no LLM/judge/quality).
-  • Q1/INV-IT-4 — the inner domain is a SEPARATE net/predictor/level (own dims).
-  • G2 — the inner level CLIMBS from self-prediction accuracy (engagement-indep).
-  • INV-IT-9 — the local refractory: WIN→θ−α / LOSE→θ+β, bounded.
-  • G6 — firing is great-pulse-gated, never a timer.
-  • None-safety of the SHM-reader assembly (cold-start → zeros).
-"""
+"""Tests for the Inner Turn primitives."""
 import inspect
 
 import numpy as np
@@ -35,7 +26,6 @@ def test_assemble_shapes_and_none_safety():
     neuro = {"modulators": {n: {"level": 0.5} for n in ii.NEUROMOD_ORDER}}
     s = ii.assemble_inner_state(body, mind, spirit, neuro)
     assert s.shape == (71,)
-    # cold-start: every reader None → all-zero, never raises (INV-IT-3 step 1).
     sN = ii.assemble_inner_state(None, None, None, None)
     assert sN.shape == (71,) and np.allclose(sN, 0.0)
 
@@ -54,9 +44,9 @@ def test_znorm_per_channel_scales_blocks_comparably():
 
 
 def test_reward_kernel_is_pure_telemetry():
-    """INV-IT-1 / G3 — the reward is a deterministic function of the four numeric
-    inputs ONLY. Static guard: the kernel source contains no judge/score/LLM/
-    provider call."""
+    """the reward is a deterministic function of the four numeric inputs ONLY. Static guard: the kernel source
+    contains no judge/score/LLM/ provider call.
+    """
     # Scan the EXECUTABLE body only (strip the docstring, which legitimately
     # describes what the kernel must NOT do).
     fn = ii.inner_reward_kernel
@@ -91,8 +81,9 @@ def test_self_predictor_learns_and_reduces_error():
 
 
 def test_inner_level_climbs_from_accuracy_engagement_independent():
-    """G2/INV-IT-4 — with ZERO chat traffic, the InnerMasteryLevel level rises as
-    self-prediction accuracy improves. Uses a SEPARATE MasteryLevel instance."""
+    """with ZERO chat traffic, the InnerMasteryLevel level rises as self-prediction accuracy improves. Uses a
+    SEPARATE MasteryLevel instance.
+    """
     rng = _rng()
     pred = ii.InnerSelfPredictor()
     iq = ii.InnerIQL()
@@ -132,8 +123,7 @@ def test_inner_iql_trains_and_persists():
 
 
 def test_drive_refractory_direction_and_gating():
-    """INV-IT-9 — WIN lowers θ, LOSE raises θ, bounded. G6 — firing needs a
-    great pulse (never a timer)."""
+    """WIN lowers θ, LOSE raises θ, bounded. firing needs a great pulse (never a timer)."""
     drv = ii.IntrospectiveDrive()
     t0 = drv.theta
     drv.record_outcome(win=True, reward=0.8)
@@ -161,8 +151,7 @@ def test_curiosity_blend_from_neuromod():
 
 
 def test_inner_voice_prompts_grounded_and_pure():
-    """Phase B — the voice prompts are PURE + GROUNDED in the measured signals
-    (neuromod names + body magnitude), and carry no fabricated content."""
+    """"""
     s_raw = np.concatenate([np.array([0.9, 0.1, 0.2, 0.3, 0.1]),  # body
                             np.full(15, 0.2), np.full(45, 0.1),
                             np.array([0.8, 0.5, 0.7, 0.5, 0.5, 0.2])]).astype("float32")
@@ -176,9 +165,9 @@ def test_inner_voice_prompts_grounded_and_pure():
 
 
 def test_inv_it2_reward_kernel_has_no_narration_input():
-    """INV-IT-2 / G3 (hard guard) — the reward kernel's signature accepts ONLY
-    numeric telemetry; there is structurally no way for the LLM voice text to
-    influence r_inner."""
+    """(hard guard) — the reward kernel's signature accepts ONLY numeric telemetry; there is structurally no way for
+    the LLM voice text to influence r_inner.
+    """
     import inspect
     params = set(inspect.signature(ii.inner_reward_kernel).parameters)
     assert params == {"descr_pred", "delta_pred", "s0_norm", "s1_norm",

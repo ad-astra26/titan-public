@@ -1,79 +1,32 @@
 //! ground_up — GROUND_UP grounding-enrichment primitives.
-//!
-//! Per Preamble G5 (FILTER_DOWN + GROUND_UP symmetry = Middle Path) + G10
-//! (GROUND_UP modifies Body all 5D + Mind WILLING ONLY).
-//!
-//! # Architectural role
-//!
-//! The substrate writes `topology_30d.bin` (per SPEC §10.G step 5) which is
-//! the source of the grounding signal. Daemons (titan-inner-body-rs +
-//! titan-inner-mind-rs in C-S5; outer pair in C-S6) read their topology slice
-//! and APPLY the ground_up nudge per SPEC §10.G step 6. C-S3 ships the
-//! coordination primitives here so:
-//!
-//! - daemons in C-S5/C-S6 import `compute_nudge` + `apply_nudge` directly;
-//! - the substrate's body-tick observability records `GroundUpCoordinator`
-//!   state (`_total_applications`, `_total_body_delta`, `_total_mind_delta`)
-//!   for diagnostics — Phase D may surface via `/v4/admin/substrate-state`.
-//!
-//! # Byte-identical port (per SPEC §11.6)
-//!
-//! Implementation byte-identical to `titan_hcl/logic/ground_up.py` lines
-//! 51–147 + Preamble G10 dim mask. Verified by parity vectors at
-//! `tests/parity/vectors.json::ground_up_nudge`.
-//!
-//! # Constants
-//!
-//! - `GROUND_UP_DEFAULT_STRENGTH = 0.1` — daemon-applied multiplier on nudge
-//! - `GROUND_UP_DEFAULT_DAMPING = 0.95` — smoothing of prev with raw signal
-//! - `GROUND_UP_MAX_NUDGE = 0.05` — per-tick safety clamp
-//!
-//! All from `titan_core::constants` (auto-generated from SPEC TOML v0.1.4).
 
 use titan_core::constants::{
     GROUND_UP_DEFAULT_DAMPING, GROUND_UP_DEFAULT_STRENGTH, GROUND_UP_MAX_NUDGE,
 };
 use tracing::trace;
 
-/// Dimensions of the body tensor — per Preamble G1.
+/// Dimensions of the body tensor — per Preamble.
 pub const BODY_5D: usize = 5;
-/// Dimensions of the mind tensor — per Preamble G1.
+/// Dimensions of the mind tensor — per Preamble.
 pub const MIND_15D: usize = 15;
-/// Mind willing dim range — per Preamble G10 (the only mind dims grounded).
+/// Mind willing dim range — per Preamble (the only mind dims grounded).
 pub const MIND_WILLING_RANGE: std::ops::Range<usize> = 10..15;
 /// Grounding signal length: body[0:5] + mind willing[5:10] = 10D.
 pub const GROUNDING_SIGNAL_10D: usize = 10;
 
 /// One nudge result — body[5] + mind[5] vectors + total magnitude.
-///
-/// Mirrors Python `compute_nudge()` return value:
-/// `{"body_nudge": [5], "mind_nudge": [5], "total_magnitude": float}`
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NudgeResult {
     /// Body nudge vector (5D), already clamped to ±`GROUND_UP_MAX_NUDGE`.
     pub body_nudge: [f32; BODY_5D],
     /// Mind willing nudge vector (5D), already clamped to ±`GROUND_UP_MAX_NUDGE`.
     pub mind_nudge: [f32; BODY_5D],
-    /// L2 magnitude across both nudge vectors. Python `total_magnitude`
-    /// rounded to 6 decimals; Rust returns full precision (caller rounds if
-    /// needed for parity vector comparison).
+    /// L2 magnitude across both nudge vectors. Python `total_magnitude` rounded to 6 decimals; Rust returns full
+    /// precision (caller rounds if needed for parity vector comparison).
     pub total_magnitude: f32,
 }
 
 /// Pure compute_nudge — byte-identical port of `ground_up.py:51-101`.
-///
-/// Stateless: caller passes `prev_nudge_body` + `prev_nudge_mind` from
-/// previous tick. Used by [`GroundUpEnricher`] (stateful) AND by daemons
-/// directly when they have their own enricher state.
-///
-/// # Algorithm
-///
-/// 1. `signal = grounding_signal_10d` (already 10D)
-/// 2. `raw_body = signal[0..5]`, `raw_mind = signal[5..10]`
-/// 3. `body_nudge[i] = damping × prev_body[i] + (1 − damping) × raw_body[i]`
-/// 4. `mind_nudge[i] = damping × prev_mind[i] + (1 − damping) × raw_mind[i]`
-/// 5. Clamp both to ±`GROUND_UP_MAX_NUDGE`
-/// 6. `total_mag = sqrt(Σ body² + Σ mind²)`
 pub fn compute_nudge(
     grounding_signal_10d: &[f32; GROUNDING_SIGNAL_10D],
     prev_nudge_body: &[f32; BODY_5D],
@@ -104,19 +57,7 @@ pub fn compute_nudge(
     }
 }
 
-/// Pure apply_nudge — byte-identical port of `ground_up.py:103-147` per
-/// Preamble G10 dim mask.
-///
-/// **Modifies in-place**:
-/// - `body_5d[0..5]` — all 5 dims grounded
-/// - `mind_15d[10..15]` — willing dims only
-///
-/// **Does NOT touch**:
-/// - `mind_15d[0..10]` (thinking + feeling) — not grounded per G10
-/// - `spirit_45d[..]` — not grounded per G10 (caller doesn't pass spirit here)
-///
-/// `dt` is clamped to `[0.0, 30.0]` (matches Python `min(dt, 30.0)`); typical
-/// substrate body cycle ≈ 1.149 s.
+/// Pure apply_nudge — byte-identical port of `ground_up.py:103-147` per Preamble dim mask.
 pub fn apply_nudge(
     body_5d: &mut [f32; BODY_5D],
     mind_15d: &mut [f32; MIND_15D],
@@ -129,7 +70,7 @@ pub fn apply_nudge(
         let delta = nudge.body_nudge[i] * strength * dt_clamped;
         *slot = (*slot + delta).clamp(0.0, 1.0);
     }
-    // Per G10: ONLY mind[10:15] willing dims. mind[0:10] thinking + feeling
+    // Per: ONLY mind[10:15] willing dims. mind[0:10] thinking + feeling
     // remain untouched.
     for (i, slot) in mind_15d[MIND_WILLING_RANGE.start..MIND_WILLING_RANGE.end]
         .iter_mut()
@@ -140,13 +81,8 @@ pub fn apply_nudge(
     }
 }
 
-/// Stateful enricher that tracks `prev_nudge_body` + `prev_nudge_mind` across
-/// ticks (for damping continuity per SPEC §10.G + Python `ground_up.py`
-/// constructor).
-///
-/// Substrate constructs ONE per inner/outer trinity (because each trinity
-/// produces its own grounding signal). Daemons in C-S5/C-S6 may construct
-/// their own per-daemon enricher instead — interchangeable.
+/// Stateful enricher that tracks `prev_nudge_body` + `prev_nudge_mind` across ticks (for damping continuity per +
+/// Python `ground_up.py` constructor).
 #[derive(Debug, Clone)]
 pub struct GroundUpEnricher {
     strength: f32,
@@ -172,8 +108,8 @@ impl GroundUpEnricher {
         }
     }
 
-    /// Construct with default constants from SPEC TOML
-    /// (`GROUND_UP_DEFAULT_STRENGTH=0.1`, `GROUND_UP_DEFAULT_DAMPING=0.95`).
+    /// Construct with default constants from TOML (`GROUND_UP_DEFAULT_STRENGTH=0.1`,
+    /// `GROUND_UP_DEFAULT_DAMPING=0.95`).
     pub fn with_defaults() -> Self {
         Self::new(
             GROUND_UP_DEFAULT_STRENGTH as f32,
@@ -196,8 +132,8 @@ impl GroundUpEnricher {
         self.total_applications
     }
 
-    /// Cumulative L1 norm of body nudges applied. Useful for substrate-side
-    /// telemetry per `/v4/admin/substrate-state` (Phase D).
+    /// Cumulative L1 norm of body nudges applied. Useful for substrate-side telemetry per `/v4/admin/substrate-
+    /// state`.
     pub fn total_body_delta(&self) -> f64 {
         self.total_body_delta
     }
@@ -207,8 +143,7 @@ impl GroundUpEnricher {
         self.total_mind_delta
     }
 
-    /// Compute the next nudge given the current grounding signal. Updates
-    /// internal `prev_nudge_*` state.
+    /// Compute the next nudge given the current grounding signal. Updates internal `prev_nudge_*` state.
     pub fn compute_nudge(
         &mut self,
         grounding_signal_10d: &[f32; GROUNDING_SIGNAL_10D],
@@ -252,14 +187,13 @@ impl Default for GroundUpEnricher {
     }
 }
 
-/// Substrate-side coordination state — one inner enricher + one outer
-/// enricher, since inner trinity and outer trinity each produce their own
-/// grounding signal (per Preamble G1 + SPEC §9.A).
+/// Substrate-side coordination state — one inner enricher + one outer enricher, since inner trinity and outer
+/// trinity each produce their own grounding signal (per Preamble).
 #[derive(Debug, Clone, Default)]
 pub struct GroundUpCoordinator {
-    /// Inner-trinity enricher (drives inner-body + inner-mind grounding in C-S5).
+    /// Inner-trinity enricher (drives inner-body + inner-mind grounding).
     pub inner: GroundUpEnricher,
-    /// Outer-trinity enricher (drives outer-body + outer-mind grounding in C-S6).
+    /// Outer-trinity enricher (drives outer-body + outer-mind grounding).
     pub outer: GroundUpEnricher,
 }
 
@@ -344,7 +278,6 @@ mod tests {
         // Signal[0..5] feeds body_nudge, signal[5..10] feeds mind_nudge
         let signal = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
         let r = compute_nudge(&signal, &[0.0; 5], &[0.0; 5], 0.95);
-        // Each body[i] = 0.05 * signal[i]; clamp to [-0.05, 0.05]
         for (i, sig) in signal.iter().take(5).enumerate() {
             let expected = (0.05 * sig).clamp(-0.05, 0.05);
             assert!(approx(r.body_nudge[i], expected, 1e-6));
@@ -383,7 +316,7 @@ mod tests {
             total_magnitude: 0.0,
         };
         apply_nudge(&mut body, &mut mind, &nudge, 0.1, 1.0);
-        // Per G10: thinking[0..5] + feeling[5..10] UNTOUCHED
+        // Per: thinking[0..5] + feeling[5..10] UNTOUCHED
         for (i, v) in mind.iter().take(10).enumerate() {
             assert_eq!(*v, 0.5, "mind[{i}] (thinking/feeling) must be unchanged");
         }
@@ -448,7 +381,7 @@ mod tests {
     #[test]
     fn apply_nudge_does_not_touch_spirit_or_thinking_or_feeling() {
         // The function signature only takes body[5] + mind[15]; the absence of
-        // any spirit parameter is the contract that proves G10. This test is a
+        // any spirit parameter is the contract that proves. This test is a
         // structural sanity check + documents the invariant.
         let mut body = [0.5; 5];
         let mut mind = [0.42; 15]; // distinctive value

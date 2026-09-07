@@ -1,56 +1,4 @@
-"""Phase 6 — `x_oracle` TruthOraclePlug (§P6.E; SPEC §25.3 + §25.5).
-
-Wraps the existing `SocialXGateway`
-(`titan_hcl/logic/social_x_gateway.py`) read methods as a
-`TruthOraclePlug` for X (Twitter) social-truth claims.
-
-Per memory rule `feedback_social_x_gateway_post_is_sole_sanctioned_x_path`:
-**all X traffic flows through SocialXGateway** — this oracle is a
-read-only consumer; it never posts. SocialXGateway's write surface is
-reserved for the matching `x_research` ToolPlug (P6.I).
-
-Per SPEC §25.3 day-one set + arch §11.1: metered oracle (cost class
-``"metered"``; oracle_id ``x_api``). The INV-Syn-13 gate enforces
-``daily_sol_budget["x_api"]`` from
-``titan_params.toml [synthesis.oracle.daily_sol_budget]``.
-
-Claim domains served (SPEC §25.3 + arch §11.1):
-
-- **topic_trending** — "is this topic actually trending on X right now?"
-  Payload: ``{"topic": "<phrase>"}``. The plug calls
-  ``search_tweets(query=topic, queryType="Latest", count=20)`` and
-  counts distinct authors in the last 24h. Verdict:
-    - ``"true"`` if distinct-author count ≥ ``min_distinct_authors`` (default 5).
-    - ``"false"`` if < that threshold.
-    - ``"unknown"`` on gateway error / missing api_key / circuit-open.
-
-- **account_exists** — "is X handle Y a real, live account?"
-  Payload: ``{"handle": "<username without @>"}``. The plug calls
-  ``fetch_recent_tweets(handle, count=1)``. Verdict:
-    - ``"true"`` if response carries ≥ 1 tweet OR a recognizable user
-      object.
-    - ``"false"`` if the gateway returns the upstream "user not found"
-      marker.
-    - ``"unknown"`` on gateway error / malformed response.
-
-- **post_real** — "does post id P exist and resolve to non-deleted state?"
-  Payload: ``{"post_id": "<tweet_id>"}``. The plug calls
-  ``search_tweets(query=post_id, queryType="Latest", count=5)`` and
-  looks for the id in returned results. Verdict:
-    - ``"true"`` on direct id match in results.
-    - ``"false"`` if response is empty or no result matches.
-    - ``"unknown"`` on gateway error.
-
-- **x_event_real** — "is this event/topic real per a live-conversation
-  signal threshold?" Payload: ``{"event_query": "<query>"}``. Same
-  search call as `topic_trending` but with a stricter recency lens
-  (≥ 3 posts from distinct accounts in last 24h). Verdict mapping
-  parallels `topic_trending`.
-
-The gateway's responses are dicts shaped by twitterapi.io — keys
-vary (``tweets`` / ``data`` / ``items``); the plug parses defensively
-so a schema drift surfaces as ``"unknown"`` (not a hard crash).
-"""
+"""`x_oracle` TruthOraclePlug."""
 from __future__ import annotations
 
 import hashlib
@@ -175,16 +123,10 @@ def _gateway_error(resp: dict) -> bool:
 
 
 class XOracle:
-    """TruthOraclePlug wrapping SocialXGateway read methods.
-
-    Constructed with a `gateway` instance (real `SocialXGateway` in
-    production; mock in unit tests) and the api_key the gateway needs
-    for outbound calls. The api_key resolution belongs to the
-    synthesis_worker boot path (P6.F); the oracle treats it opaquely.
-    """
+    """TruthOraclePlug wrapping SocialXGateway read methods."""
 
     oracle_id: str = "x_api"           # matches daily_sol_budget key
-    cost_class: str = "metered"        # INV-Syn-13 gated
+    cost_class: str = "metered"
 
     def __init__(
         self,

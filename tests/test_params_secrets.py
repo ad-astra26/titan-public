@@ -1,11 +1,5 @@
-"""Tests for the params helpers relocated from the retired config_loader
-(RFP_config_as_shm_state §7.C / C.5): ``update_secret`` (the one runtime config
-WRITE path) and ``_bootstrap_merge`` (the SHM-absent params⊎config fallback).
-
-These cover the functions that used to live in titan_hcl/config_loader.py and
-now live in titan_hcl/params.py. The legacy 4-layer ``load_titan_config`` merge,
-its cache, and the per-titan override layer are GONE (the in-kernel config
-daemon owns the merge in SHM); only the bootstrap fallback survives.
+"""Tests for the params helpers relocated from the retired config_loader: update_secret (the one runtime config
+WRITE path) and _bootstrap_merge (the SHM-absent params⊎config fallback).
 """
 from __future__ import annotations
 
@@ -63,9 +57,9 @@ auth_session = "placeholder_old_sess"
 
 
 def test_bootstrap_merge_overlays_config_over_params(tmp_path):
-    """``_bootstrap_merge`` deep-merges config.toml (Layer 2) over
-    titan_params.toml (Layer 1) — the SHM-absent equivalent of what the daemon
-    seeds into the per-section slots (GB1 parity-verified)."""
+    """``_bootstrap_merge`` deep-merges config.toml (Layer 2) over titan_params.toml (Layer 1) — the SHM-absent
+    equivalent of what the daemon seeds into the per-section slots (GB1 parity-verified).
+    """
     _write_toml(
         tmp_path / "titan_params.toml",
         "[reflexes]\nfire_threshold = 0.10\ncooldown_ms = 250\n",

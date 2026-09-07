@@ -1,21 +1,4 @@
-"""
-Cross-language parity test for outer-spirit 45D projection.
-
-Verifies that Rust ``titan_outer_spirit_rs::tick_loop::project_outer_spirit_45d``
-and Python ``outer_spirit_tensor::collect_outer_spirit_45d`` (wrapped by
-``outer_trinity::_collect_extended`` preprocessing) produce numerically-
-equivalent 45D outputs for the same set of msgpack source dict + outer-body
-+ outer-mind.
-
-Closes rFP_phase_c_definitive_runtime_closure D1 (GAP-CS6-001).
-
-Why fixtures + JSON-not-msgpack on the wire:
-- The Rust example binary takes JSON on stdin (deterministic, hand-editable);
-  it converts JSON → rmpv::Value internally before invoking the project fn,
-  so the test harness exercises the same msgpack→[f32;45] path that the
-  daemon uses on T3 with a real ``sensor_cache_outer_spirit.bin`` payload.
-- Tolerance |Δ| < 1e-3 mirrors the chi / outer_mind parity convention.
-"""
+"""Cross-language parity test for outer-spirit 45D projection."""
 from __future__ import annotations
 
 import json
@@ -27,10 +10,6 @@ from typing import Any
 import pytest
 
 
-# ── Python reference (inlined mirror of _collect_extended → collect_outer_spirit_45d) ──
-#
-# Inlined rather than imported because outer_trinity.py pulls heavy deps;
-# test only needs the math.
 
 
 def _clamp(v: float) -> float:
@@ -42,12 +21,7 @@ def _clamp(v: float) -> float:
 def compute_outer_spirit_45d_python(
     sources: dict[str, Any], outer_body: list[float], outer_mind: list[float]
 ) -> list[float]:
-    """Python reference — mirrors Rust ``project_outer_spirit_45d``.
-
-    Implements both the ``_collect_extended`` preprocessing
-    (``outer_trinity.py:600-697``) and ``collect_outer_spirit_45d``
-    formulas (``outer_spirit_tensor.py:53-302``) inline.
-    """
+    """Python reference — mirrors Rust ``project_outer_spirit_45d``."""
     agency = sources.get("agency_stats") or {}
     assessment = sources.get("assessment_stats") or {}
     memory_status = sources.get("memory_status") or {}
@@ -336,8 +310,9 @@ def test_rust_python_parity_within_float32_tolerance(fixture: dict[str, Any]) ->
 
 @pytest.mark.parametrize("fixture", FIXTURES, ids=lambda f: f["name"])
 def test_distinct_dim_count_under_realistic_input(fixture: dict[str, Any]) -> None:
-    """Under realistic input, 45D output must contain ≥10 distinct values
-    (closes the GAP-CS6-001 stub that produced only 4 distinct values)."""
+    """Under realistic input, 45D output must contain ≥10 distinct values (closes the GAP-CS6-001 stub that produced
+    only 4 distinct values).
+    """
     if fixture["name"] != "active_realistic":
         pytest.skip("only checks the realistic fixture")
     rust_spirit = _rust_compute(fixture)

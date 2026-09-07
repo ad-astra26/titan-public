@@ -1,16 +1,4 @@
-"""Phase 6 — `knowledge` ToolPlug (§P6.I).
-
-Wraps the existing knowledge_router + StealthSage research path as a
-`ToolPlug`. Pure tool — does NOT double as an oracle (web_api / P6.D
-covers the web-fact verification surface).
-
-Capabilities: ``["web_search", "doc_search"]``.
-
-The knowledge_router invocation surface is async in production; the
-ToolPlug takes a synchronous ``invoke_fn`` callable injected at
-construction (synthesis_worker wires this to the sage_researcher /
-knowledge_dispatcher path; unit tests stub).
-"""
+"""`knowledge` ToolPlug."""
 from __future__ import annotations
 
 import logging

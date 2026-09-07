@@ -1,20 +1,6 @@
 """Emergent reward-surprise gate for peer CGN_CROSS_INSIGHT emission
-(cgn_consumer_client.emit_chain_outcome_insight) — the language/social emitter
-that feeds emot_cgn's `received` counter.
-
-Replaces the old fixed `|reward-0.5|>0.3` gate, which the agent's reward regime
-(rewards cluster well inside [0.2,0.8]) rarely crossed → the peer cross-insight
-channel was muted fleet-wide (diagnosed 2026-06-10). The new gate is RELATIVE:
-emit when a reward surprises THIS consumer's own running baseline
-(|reward - running_mean| >= k·running_std) — no fixed reward constant.
-
-Pins:
-  1. warm-up (< MIN_N samples) builds a baseline WITHOUT emitting.
-  2. after warm-up, a reward that surprises the baseline emits (insight_type
-     == chain_outcome, so emot's receiver accepts it).
-  3. a reward WITHIN the baseline does not emit (relative, not fixed-threshold).
-
-Run: python -m pytest tests/test_cgn_cross_insight_gate.py -v -p no:anchorpy
+(cgn_consumer_client.emit_chain_outcome_insight) — the language/social emitter that feeds emot_cgn's
+`received` counter.
 """
 import warnings
 warnings.filterwarnings("ignore")

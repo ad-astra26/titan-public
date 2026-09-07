@@ -1,14 +1,4 @@
-"""Cognitive-strategy primitive → flowing English mapper.
-
-rFP_x_voice_enrichment §4.3.6. Used by PRACTICED_RESPONSE Pool A — translates
-`meta_wisdom.strategy_sequence` (a JSON list of program codes like
-`["FORMULATE.define", "RECALL.lookup", "HYPOTHESIZE.test"]`) into the kind of
-prose Titan would actually use to talk about a learned move.
-
-Coverage target: ≥ 90 % of observed strategy primitives (Phase 1 §4.8 gate 15).
-The fallback (program code → "framework subaction" with dots → spaces) keeps
-the prompt readable when an unknown primitive shows up.
-"""
+"""Cognitive-strategy primitive → flowing English mapper."""
 from __future__ import annotations
 
 from typing import Iterable, Sequence
@@ -88,11 +78,7 @@ def _dedupe_consecutive(steps: Sequence[str]) -> list[str]:
 
 
 def humanize_strategy(strategy_seq: Iterable[str] | None) -> str:
-    """Translate a strategy_sequence list → flowing English chain.
-
-    Empty or missing input returns ''. Unknown primitives are surfaced as
-    a generic "program subaction" phrase so the prompt is never broken.
-    """
+    """Translate a strategy_sequence list → flowing English chain."""
     if not strategy_seq:
         return ""
     raw = [str(s).strip() for s in strategy_seq if str(s).strip()]
@@ -104,8 +90,9 @@ def humanize_strategy(strategy_seq: Iterable[str] | None) -> str:
 
 
 def coverage_for(strategy_seqs: Iterable[Iterable[str]]) -> float:
-    """Return the fraction of primitives in `strategy_seqs` that have an
-    explicit (non-fallback) translation. Used by acceptance gate 15 (§4.8)."""
+    """Return the fraction of primitives in `strategy_seqs` that have an explicit (non-fallback) translation. Used by
+    acceptance gate 15.
+    """
     seen = 0
     covered = 0
     for seq in strategy_seqs:

@@ -1,27 +1,4 @@
-"""
-titan_hcl.logic.llm_distill_client — shared HTTP client for /v4/llm-distill.
-
-D-SPEC-88 Phase 3 Chunk χ (2026-05-18). Multiple in-kernel callers (meditation
-scoring, TitanCognify entity extraction) need to invoke the centralized LLM
-worker via the HTTP proxy endpoint. This helper consolidates the boilerplate:
-
-  • async + sync variants
-  • internal-key auth header
-  • payload assembly
-  • response unwrap
-  • error / timeout handling
-
-Per the architectural rule (rFP §10.2 Chunk Ω SPEC v1.20.0):
-
-    In-kernel hot path (chat)         → inference.get_provider() direct
-    In-kernel background workers      → LLMProxy (bus)
-    Out-of-kernel cron / scripts      → POST /v4/llm-distill (HTTP)
-    Helpers running in subprocess     → POST /v4/llm-distill (HTTP) ← this module
-
-The pattern matches Chunk ω-bis's `PostDispatchOrchestrator._compose_post_text`
-+ Chunk ω's `events_teacher._distill_content`. All external LLM traffic
-appears in `llm_state.bin` regardless of caller process.
-"""
+"""titan_hcl.logic.llm_distill_client — shared HTTP client for /v4/llm-distill."""
 from __future__ import annotations
 
 import logging
@@ -42,14 +19,7 @@ def distill_via_http_sync(
     consumer: str = "internal",
     timeout_s: float = 30.0,
 ) -> str:
-    """Synchronous HTTP call to {api_base}/v4/llm-distill.
-
-    For use from sync code paths (worker tick loops, subprocess scoring,
-    sync TitanCognify call sites). The LLM round-trip itself blocks but
-    these callers are not on user-facing latency paths.
-
-    Returns the distilled text, or "" on timeout / error / auth failure.
-    """
+    """Synchronous HTTP call to {api_base}/v4/llm-distill."""
     if not internal_key:
         logger.debug("[llm_distill_http] no internal_key configured — skipping")
         return ""
@@ -99,11 +69,8 @@ async def distill_via_http_async(
     consumer: str = "internal",
     timeout_s: float = 30.0,
 ) -> str:
-    """Async sibling of `distill_via_http_sync`. Same semantics, uses
-    `httpx.AsyncClient` so callers in async contexts don't block the
-    event loop.
-
-    Returns the distilled text, or "" on timeout / error / auth failure.
+    """Async sibling of `distill_via_http_sync`. Same semantics, uses `httpx.AsyncClient` so callers in async
+    contexts don't block the event loop.
     """
     if not internal_key:
         logger.debug("[llm_distill_http] no internal_key configured — skipping")

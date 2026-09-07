@@ -1,19 +1,4 @@
-"""RFP_synthesis_agno_hot_path_optimization §1.2 P1 — enrichment cache correctness.
-
-The P1 fix wraps the two expensive enrichment DB reads (own_language [17],
-experience_sources [22]) in the existing PreHook TTL cache. Two non-obvious
-behaviors the edits rely on, verified here (gate GO3 — cached == fresh):
-
-  1. `_pre_hook_cache_get` returns None ONLY when absent/expired — a cached
-     empty string ("" own_language for a Titan with no compositions) round-trips
-     as "", NOT None. (If it returned None for "", every empty turn would re-hit
-     the DB — the cache would be useless for the common case.)
-  2. The experience read caches a (lines, topics) TUPLE; on a hit the topics
-     must round-trip intact so the per-turn CGN_KNOWLEDGE_USAGE emission still
-     fires from cache (INV-OPT-1 — behavior preserved, only the DB read skipped).
-
-Run isolated: python -m pytest tests/test_enrichment_cache.py -v -p no:anchorpy
-"""
+"""P1 — enrichment cache correctness."""
 import time
 
 from titan_hcl.modules import agno_hooks
@@ -50,7 +35,7 @@ def test_nonempty_string_roundtrips_identical():
 
 def test_experience_tuple_roundtrips_with_topics():
     # [22] caches (lines, topics); the topics must survive so the per-turn
-    # CGN_KNOWLEDGE_USAGE emission fires identically from cache (INV-OPT-1).
+    # CGN_KNOWLEDGE_USAGE emission fires identically from cache.
     _clear()
     lines = ["In the last hour: 2 INSIGHT(s).", "Recently acquired: \"CRISPR\"."]
     topics = ["CRISPR", "aurora"]
@@ -79,7 +64,7 @@ def test_default_ttl_helper_still_works():
     assert _pre_hook_cache_get("cgn_grounding") == "g"
 
 
-# ── INV-OPT-4 kill-switch: chat.enrichment_cache_enabled ──────────────────────
+# ── kill-switch: chat.enrichment_cache_enabled ──────────────────────
 def test_enrichment_cache_enabled_default_on(monkeypatch):
     # No config / key absent → default ON (Maker flag rule).
     monkeypatch.setattr(agno_hooks, "get_params", lambda s: {} if s == "chat" else {})
@@ -106,11 +91,10 @@ def test_enrichment_cache_enabled_soft_fails_on(monkeypatch):
 def test_local_api_base_default():
     # Bare default matches config.toml [api] (127.0.0.1:7777).
     assert agno_hooks._local_api_base() in (
-        "http://127.0.0.1:7777",)  # no monkeypatch → real get_params, T1 default
+        "http://127.0.0.1:7777",)
 
 
 def test_local_api_base_uses_configured_port(monkeypatch):
-    # T3 runs on 7778 — the call MUST follow config, not a hardcoded 7777.
     monkeypatch.setattr(
         agno_hooks, "get_params",
         lambda s: {"host": "127.0.0.1", "port": 7778} if s == "api" else {})

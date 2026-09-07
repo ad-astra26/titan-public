@@ -1,10 +1,4 @@
-"""Tests for META_CHAIN_COMPLETE Phase A payload extension.
-
-Per rFP_meta_teacher_v2_content_awareness_memory.md §2 + §4:
-  - outer_summary + step_arguments ride along in META_CHAIN_COMPLETE
-  - legacy payloads (no outer_context) still emit without the new fields
-  - emit helper signature backwards-compatible (kwargs default to None/[])
-"""
+"""Tests for META_CHAIN_COMPLETE payload extension."""
 from __future__ import annotations
 
 from queue import Queue

@@ -1,21 +1,4 @@
-"""Tests for Phase B (rFP §3.4.1) MEMORY_INGEST_REQUEST/COMPLETED event
-protocol replacing the work-RPC `add` action.
-
-Covers:
-  * memory_proxy.add_memory publishes MEMORY_INGEST_REQUEST one-way
-    (no work-RPC, no rid, no waiter).
-  * memory_proxy.add_memory_with_completion registers a Future for the
-    request_id BEFORE publishing, then resolves on matching
-    MEMORY_INGEST_COMPLETED broadcast.
-  * memory_proxy.inject_memory backward-compat alias returns the
-    full dict (node_id + weight + status + cognified).
-  * memory_worker._handle_memory_ingest_request runs inject_memory under
-    write_lock and emits MEMORY_INGEST_COMPLETED with matching request_id.
-  * memory_worker handler skips COMPLETED broadcast when producer omits
-    request_id (fire-and-forget producers like spirit_worker).
-  * Timeout cancels the Future + cleans up the registry.
-  * Concurrent ingest requests don't interleave their Futures.
-"""
+"""Tests for MEMORY_INGEST_REQUEST/COMPLETED event protocol replacing the work-RPC `add` action."""
 from __future__ import annotations
 
 import asyncio
@@ -44,8 +27,9 @@ from titan_hcl.proxies.memory_proxy import (
 
 @pytest.fixture
 def stub_bus():
-    """In-process bus stub: subscribers stored in a dict, publish fans out
-    to every subscriber whose `types` filter includes the msg type."""
+    """In-process bus stub: subscribers stored in a dict, publish fans out to every subscriber whose `types` filter
+    includes the msg type.
+    """
 
     class _StubBus:
         def __init__(self):
@@ -291,8 +275,9 @@ def test_handle_memory_ingest_request_runs_inject_and_broadcasts_completed():
 
 
 def test_handle_memory_ingest_request_no_request_id_skips_completed_broadcast():
-    """Fire-and-forget producer (spirit_worker dream bridge) omits request_id —
-    handler must not noise every subscriber with an unfilterable COMPLETED."""
+    """Fire-and-forget producer (spirit_worker dream bridge) omits request_id — handler must not noise every
+    subscriber with an unfilterable COMPLETED.
+    """
 
     class _StubMemory:
         async def inject_memory(self, text, source="bus", weight=1.0,
@@ -384,9 +369,6 @@ def test_ingest_completion_registry_duplicate_rid_raises(stub_bus):
         reg.register("rid-dup")
 
 
-# ── add_to_mempool felt plumbing (Phase C / RFP_synthesis_engram_grounding §7.C) ──
-# Regression guard for the proxy hop the offline tests originally missed (the
-# felt crux failed live on T3: MemoryProxy.add_to_mempool rejected neuromod_context).
 
 
 @pytest.mark.asyncio
@@ -411,9 +393,9 @@ async def test_add_to_mempool_neuromod_context_defaults_none(proxy, stub_bus):
 
 
 def test_handle_mempool_add_forwards_neuromod_context_to_core():
-    """memory_worker._handle_mempool_add forwards payload neuromod_context +
-    provenance (source/tags, INV-SD-15) to core add_to_mempool (the worker hop
-    of the felt chain + the soul-diary enrich provenance)."""
+    """memory_worker._handle_mempool_add forwards payload neuromod_context + provenance (source/tags) to core
+    add_to_mempool (the worker hop of the felt chain + the soul-diary enrich provenance).
+    """
     import threading
     from types import SimpleNamespace
     from titan_hcl.modules.memory_worker import _handle_mempool_add

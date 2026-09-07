@@ -1,17 +1,4 @@
-"""
-Tests for DivineBus dual-mode integration (Phase B.2 C6).
-
-Covers:
-- Flag default false: byte-identical legacy behavior (no broker attached)
-- attach_broker() makes DivineBus.publish() fan out to broker subscribers
-  ALONG WITH in-process subscribers — both code paths active simultaneously
-- detach_broker() cleanly reverts behavior
-- has_socket_broker property
-- Broker exception during fan-out doesn't break in-process delivery
-- All BUS_* constants exist in bus.py and are registered in MSG_SPECS
-- bus_specs.audit_against_bus_constants returns clean (drift detection)
-- titan_params.toml has bus_ipc_socket_enabled = false default
-"""
+"""Tests for DivineBus dual-mode integration ( C6)."""
 from __future__ import annotations
 
 import queue
@@ -32,7 +19,7 @@ from titan_hcl.bus_specs import (
 
 
 def test_b2_bus_constants_exist():
-    """All B.2 message constants must be defined in bus.py."""
+    """All message constants must be defined in bus.py."""
     for name in ("BUS_SUBSCRIBE", "BUS_UNSUBSCRIBE", "BUS_PING", "BUS_PONG",
                  "BUS_SLOW_CONSUMER", "BUS_HANDOFF"):
         assert hasattr(bus_module, name), f"bus.{name} missing"
@@ -48,23 +35,13 @@ def test_msg_specs_includes_b2_constants_as_p0():
 
 
 def test_audit_against_bus_constants_clean_with_b2():
-    """After C6, the spec table includes BUS_* and bus.py defines them.
-    Drift detection must return zero issues."""
+    """After C6, the spec table includes BUS_* and bus.py defines them. Drift detection must return zero issues."""
     issues = audit_against_bus_constants()
     assert issues == [], f"drift detected: {issues}"
 
 
 def test_bus_ipc_socket_enabled_flag_registered():
-    """Verify the microkernel bus-mode flag is registered.
-
-    RELOCATED 2026-04-27 from titan_params.toml → config.toml (box-tunable
-    microkernel flag; see the titan_params.toml note at the old site). It is now
-    declared fleet-wide in config_schema.toml [config] (type=bool) and set
-    per-box in config.toml. The old test loaded ONLY titan_params.toml → it broke
-    the moment the flag moved (stale test). This checks the canonical schema
-    registration (box-agnostic, always present) + that the box config.toml, when
-    resolvable, declares the live value as a bool.
-    """
+    """Verify the microkernel bus-mode flag is registered."""
     import tomllib
     from pathlib import Path
     repo = Path(__file__).resolve().parents[1]
@@ -93,18 +70,10 @@ def test_divinebus_default_has_no_broker():
     assert bus.has_socket_broker is False
 
 
-# ── Phase B.2 §D12 _is_kernel_internal discriminator (added 2026-05-02) ────
 
 
 def test_is_kernel_internal_known_names():
-    """Every kernel-internal name in the canonical allowlist returns True.
-
-    NOTE: "meditation" + "sovereignty" were REMOVED from the allowlist by
-    Phase 10K (rFP §3G; D-SPEC-57/60/64) — they became separate worker
-    subprocesses with their own BusSocketClient primary names, so no
-    kernel-side subscriber uses those names anymore. See the negative
-    assertion in test_is_kernel_internal_retired_names below.
-    """
+    """Every kernel-internal name in the canonical allowlist returns True."""
     from titan_hcl.bus import _is_kernel_internal
     for name in [
         "guardian", "core", "kernel",
@@ -115,9 +84,9 @@ def test_is_kernel_internal_known_names():
 
 
 def test_is_kernel_internal_retired_names():
-    """meditation + sovereignty are NO LONGER kernel-internal — they're
-    standalone worker subprocesses (Phase 10K rFP §3G / D-SPEC-57/60/64).
-    Locks in the retirement so a future refactor can't silently re-add them."""
+    """meditation + sovereignty are NO LONGER kernel-internal — they're standalone worker subprocesses (Phase 10K /
+    /60/64). Locks in the retirement so a future refactor can't silently re-add them.
+    """
     from titan_hcl.bus import _is_kernel_internal
     for name in ["meditation", "sovereignty"]:
         assert not _is_kernel_internal(name), (
@@ -159,7 +128,7 @@ def test_is_kernel_internal_worker_names_return_false():
 
 
 def test_subscribe_under_socket_mode_with_worker_name_is_loud():
-    """Phase B.2 §D12: contract violation logs warning + increments counter."""
+    """contract violation logs warning + increments counter."""
     bus = DivineBus()
     # Fake a broker attach so the discriminator branch fires.
     bus._broker = object()
@@ -211,8 +180,9 @@ def test_divinebus_publish_unaffected_when_no_broker_attached():
 
 
 class _FakeBroker:
-    """Minimal stand-in for BusSocketServer used in attach/detach tests
-    (avoids spinning up a real socket in unit tests)."""
+    """Minimal stand-in for BusSocketServer used in attach/detach tests (avoids spinning up a real socket in unit
+    tests).
+    """
     def __init__(self):
         self.sock_path = "/tmp/fake_bus.sock"
         self.received: list[dict] = []
@@ -226,8 +196,9 @@ class _FakeBroker:
 
 
 def test_attach_broker_routes_publishes_to_both_paths():
-    """When broker is attached, publish() delivers to BOTH the in-process
-    subscriber AND the broker (cross-process subscribers will pick it up)."""
+    """When broker is attached, publish() delivers to BOTH the in-process subscriber AND the broker (cross-process
+    subscribers will pick it up).
+    """
     bus = DivineBus()
     q = bus.subscribe("local_sub")
     fake_broker = _FakeBroker()
@@ -266,9 +237,9 @@ def test_detach_broker_reverts_to_legacy_only():
 
 
 def test_broker_exception_does_not_break_in_process_delivery():
-    """If the broker.publish raises (transient socket issue, etc.),
-    in-process subscribers still receive their message — broker fan-out
-    is best-effort."""
+    """If the broker.publish raises (transient socket issue, etc.), in-process subscribers still receive their
+    message — broker fan-out is best-effort.
+    """
     bus = DivineBus()
     q = bus.subscribe("local_sub")
     fake_broker = _FakeBroker()
@@ -296,18 +267,13 @@ def test_broadcast_publish_routes_to_broker_too():
     assert fake_broker.received[0]["type"] == "BCAST"
 
 
-# test_dual_mode_with_real_broker_e2e retired with D8-1 2026-05-16 —
-# Python BusSocketServer class deleted (titan-kernel-rs owns the bus
-# broker under fleet-wide Phase C since 2026-05-14). The dual-mode
-# attach-broker pattern is now tested with a _StubBroker (above) which
-# preserves the DivineBus integration contract without depending on
-# the retired Python broker class.
-@pytest.mark.skip(reason="D8-1 retirement — Python BusSocketServer deleted; titan-kernel-rs (Rust) owns the bus broker under fleet-wide Phase C since 2026-05-14.")
+@pytest.mark.skip(reason="D8-1 retirement — Python BusSocketServer deleted; titan-kernel-rs (Rust) owns the bus broker under fleet-wide "
+                         "since 2026-05-14.")
 def test_dual_mode_with_real_broker_e2e(tmp_path):
-    """Real socket-mode test: in-process subscriber receives via ThreadQueue,
-    cross-process-style BusSocketClient receives via socket. Both off the
-    same DivineBus.publish() call."""
-    from titan_hcl.core.bus_socket import BusSocketClient  # BusSocketServer DELETED D8-1
+    """Real socket-mode test: in-process subscriber receives via ThreadQueue, cross-process-style BusSocketClient
+    receives via socket. Both off the same DivineBus.publish() call.
+    """
+    from titan_hcl.core.bus_socket import BusSocketClient
 
     sock = tmp_path / "bus.sock"
     authkey = b"x" * 32
@@ -320,13 +286,6 @@ def test_dual_mode_with_real_broker_e2e(tmp_path):
     inproc_q = bus.subscribe("inproc_sub")
     bus.attach_broker(broker)
 
-    # External client.
-    # SPEC §8.2 v1.4.0 D-SPEC-42: broker silently skips subscribers with
-    # empty broadcast_topics AND reply_only=False from dst="all" fanout.
-    # This test publishes a "DUAL" broadcast that the external_sub MUST
-    # receive — declare broadcast_topics=["DUAL"] to keep the subscriber
-    # eligible. (Pre-D-SPEC-42 the broker fanned to ALL subscribers
-    # regardless; the test predated the v1.4.0 contract change.)
     client = BusSocketClient(titan_id="testT", authkey=authkey,
                              name="external_sub", sock_path=sock,
                              topics=["DUAL"])

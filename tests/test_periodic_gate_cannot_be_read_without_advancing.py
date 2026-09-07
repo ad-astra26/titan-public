@@ -1,29 +1,4 @@
-"""A periodic gate must ADVANCE when it fires — reading without writing is what floods a bus.
-
-🚨 **Measured on T1, 2026-08-29.** `language_worker`'s WORD_ASSOCIATION discovery is commented
-*"every 10 min"*. It fired **9,042 times in 6 hours** — every one of them the identical pair
-`'dark' <-> 'magic'` — and 7,244 of the resulting meta-requests came back `rate_limited`.
-
-The mechanism, traced to the line:
-
-    line 812  if (now - _consolidation_last_check >= _consolidation_interval ...):
-    line 815      _consolidation_last_check = now          # <- the ONLY writer
-    line 1024 if (now - _consolidation_last_check >= _consolidation_interval * 0.5 ...):
-                  # reads the same variable, NEVER writes it
-
-So for 300 s of every 600 s cycle the second condition is permanently true and fires on every tick
-of a 1 Hz loop. The arithmetic confirms it rather than merely fitting: half of six hours at 1 Hz is
-~10,800 ticks, and 9,042 were observed.
-
-**The `rate_limited` responses were a SYMPTOM of the flood, not an independent fault** — worth
-stating because it is exactly the kind of nearby-and-plausible thing that gets reported as a cause.
-
-**Why a gate object and not a fixed line.** Fixing the one call site leaves the shape intact:
-"read a timestamp someone else owns" is available everywhere, and a borrowed timer is invisible in
-review because both halves look correct in isolation. A gate where the CHECK performs the ADVANCE
-makes read-without-write unrepresentable — you cannot ask "is it due?" without the answer costing
-you the interval.
-"""
+"""A periodic gate must ADVANCE when it fires — reading without writing is what floods a bus."""
 from __future__ import annotations
 
 import sys
@@ -46,8 +21,7 @@ def test_it_fires_once_then_holds_for_the_interval():
 
 
 def test_a_tight_polling_loop_cannot_make_it_fire_more_than_once_per_interval():
-    """🚨 The actual defect, reproduced as a loop. At 1 Hz over one 600 s interval the old code
-    fired ~300 times; this must fire exactly once."""
+    """At 1 Hz over one 600 s interval the old code fired ~300 times; this must fire exactly once."""
     g = PeriodicGate(600.0)
     fires = sum(1 for t in range(1000, 1600) if g.due(float(t)))
     assert fires == 1, (
@@ -56,16 +30,18 @@ def test_a_tight_polling_loop_cannot_make_it_fire_more_than_once_per_interval():
 
 
 def test_the_answer_IS_the_advance():
-    """A `due()` that returned True without advancing would be the original bug wearing a class
-    name. Two calls at the same instant must not both fire."""
+    """A `due()` that returned True without advancing would be the original bug wearing a class name. Two calls at
+    the same instant must not both fire.
+    """
     g = PeriodicGate(600.0)
     assert g.due(5000.0)
     assert not g.due(5000.0), "the same instant fired twice — checking did not advance the gate."
 
 
 def test_a_long_stall_does_not_bank_up_a_burst():
-    """After a 10-interval stall it must fire ONCE, not ten times. Catch-up bursts are how a
-    recovering worker DDoSes the very service it was waiting on."""
+    """After a 10-interval stall it must fire ONCE, not ten times. Catch-up bursts are how a recovering worker DDoSes
+    the very service it was waiting on.
+    """
     g = PeriodicGate(600.0)
     assert g.due(1000.0)
     assert g.due(7000.0)

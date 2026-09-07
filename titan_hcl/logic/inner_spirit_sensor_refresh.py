@@ -1,64 +1,4 @@
-"""
-inner_spirit_sensor_refresh — Phase C C-S5 Python sensor cache writer for inner spirit.
-
-SPEC §G1 (Inner-Spirit 45D) + §23.6 (formulas) + §9.A line 1055.
-
-Writes 45 × float32 LE = 180 bytes raw inner spirit tensor (SAT[0:15]
-+ CHIT[15:30] + ANANDA[30:45]) to
-``/dev/shm/titan_<id>/sensor_cache_inner_spirit.bin`` at Schumann
-spirit rate (70.47 Hz = Schumann body × 9).
-
-The Rust daemon ``titan-inner-spirit-rs`` reads this slot every Schumann
-spirit tick, applies UNIFIED filter_down to content[5:45] (observer
-[0:5] NEVER filtered per SPEC §G8), and writes ``inner_spirit_45d.bin``.
-
-──────────────────────────────────────────────────────────────────────
-Why 45D, not 5D
-──────────────────────────────────────────────────────────────────────
-Per SPEC §G1 (Preamble, LOAD-BEARING ground truth) the entire
-inner-spirit dimension is 45D. Architectural geometry doesn't change
-between Phase A+B and Phase C; what changes is WHO writes which slot,
-not the dim count. Earlier C-S5 Rust implementation
-(``inner-spirit-rs/tick_loop.rs::read_spirit_cache``) read only 5
-floats — that is a bug to be fixed alongside this module landing
-(see §17 task: ``read_spirit_cache`` widen to ``[f32; 45]``).
-
-──────────────────────────────────────────────────────────────────────
-Producer + reuse of Phase A+B Python compute
-──────────────────────────────────────────────────────────────────────
-Tensor compute is ``spirit_tensor.collect_spirit_45d`` (logic/spirit_tensor.py).
-This is the canonical 130D-Trinity Phase 2.5 implementation just
-shipped on T1+T2. Reusing it directly here means the Rust port (when
-it lands) stays byte-identical with the Python ground truth — no
-formula drift between languages.
-
-──────────────────────────────────────────────────────────────────────
-Cadence + Slot byte layout
-──────────────────────────────────────────────────────────────────────
-- Period: 1 / SCHUMANN_SPIRIT_HZ ≈ 14.2 ms (locked by SPEC §G13)
-- Payload: 45 × float32 LE = 180 bytes
-  - [0:15]   SAT — self_recognition, authenticity, sovereignty, ...
-  - [15:30]  CHIT — self_awareness_depth, observation_clarity, ...
-  - [30:45]  ANANDA — purpose_alignment, meaning_depth, creative_joy, ...
-  (Full names + formulas per SPEC §23.6)
-- Slot variable_size up to 4096B per Rust spec.rs.
-
-──────────────────────────────────────────────────────────────────────
-Threading model
-──────────────────────────────────────────────────────────────────────
-Hosted INSIDE the spirit_worker subprocess. Under l0_rust_enabled=true
-spirit_worker enters "spirit-cache mode" (replaces heartbeat-stub):
-keeps the spirit_tensor compute path live but writes to
-``sensor_cache_inner_spirit.bin`` instead of ``inner_spirit_45d.bin``.
-This is the cleanest architectural fit because spirit_worker already
-has all the inputs spirit_tensor.collect_spirit_45d needs (body, mind,
-consciousness, topology, hormones, hormone_fires, sphere_clocks,
-memory stats, expression stats, unified_spirit_stats — all populated
-by spirit_loop's snapshot-builder threads).
-
-Failure semantics, drift recovery, throttled WARN logs — same pattern
-as ``inner_body_sensor_refresh``. See that module for prose.
-"""
+"""inner_spirit_sensor_refresh — Python sensor cache writer for inner spirit."""
 from __future__ import annotations
 
 import logging
@@ -80,13 +20,12 @@ from titan_hcl.core.state_registry import (
 logger = logging.getLogger(__name__)
 
 
-# ── Constants (SPEC-bound) ──────────────────────────────────────────
 
 SLOT_NAME: str = "sensor_cache_inner_spirit"
 SCHEMA_VERSION: int = 1
-DIMS: int = 45  # SPEC §G1 — Inner-Spirit 45D
+DIMS: int = 45
 PAYLOAD_BYTES: int = DIMS * 4  # 180
-MAX_PAYLOAD_BYTES: int = 16384  # Sprint 7 §4.6 raw-inputs schema (was 4096 for legacy {tensor:[45D]} payload); now carries consciousness + hormone_levels + hormone_fires + unified_spirit_stats + sphere_clocks + memory_stats + topology + expression_stats + composites + birth_state → ~5-6KB typical
+MAX_PAYLOAD_BYTES: int = 16384  # Sprint 7 raw-inputs schema (was 4096 for legacy {tensor:[45D]} payload); now carries consciousness + hormone_levels + hormone_fires + unified_spirit_stats + sphere_clocks + memory_stats + topology + expression_stats + composites + birth_state → ~5-6KB typical
 PERIOD_S: float = 1.0 / SCHUMANN_SPIRIT_HZ  # ≈ 0.01419
 _WARN_THROTTLE_EVERY: int = 100
 _DRIFT_RECOVERY_PERIODS: int = 5
@@ -100,11 +39,9 @@ TensorProvider = Callable[[], Optional[np.ndarray]]
 
 
 class InnerSpiritSensorRefresh:
-    """
-    SPEC §9.A inner-spirit sensor cache writer. Hosts the canonical
-    spirit_tensor.collect_spirit_45d compute under l0_rust=true mode
-    (replaces direct inner_spirit_45d.bin write that legacy
-    spirit_worker performed under l0_rust=false).
+    """inner-spirit sensor cache writer. Hosts the canonical spirit_tensor.collect_spirit_45d compute under
+    l0_rust=true mode (replaces direct inner_spirit_45d.bin write that legacy spirit_worker performed under
+    l0_rust=false).
     """
 
     def __init__(
@@ -239,8 +176,6 @@ class InnerSpiritSensorRefresh:
         )
 
     def _tick_once(self) -> None:
-        # Step 9 §4.6 schema migration v1→v2: provider may return msgpack
-        # bytes (Phase C source-dict pattern) OR np.ndarray (legacy float32 LE).
         try:
             tensor = self._tensor_provider()
         except Exception:

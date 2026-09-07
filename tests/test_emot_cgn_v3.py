@@ -1,17 +1,4 @@
-"""Tests for EMOT-CGN v3 — emergent emotion substrate (rFP §19–§21).
-
-Covers:
-- emot_bundle_protocol: native-first schema, torn-read protection,
-  per-Titan paths, Plug A/Plug C helpers.
-- emot_thin_encoder: pure assembly, valence/arousal/novelty derivation,
-  per-Titan determinism.
-- emot_region_clusterer: HDBSCAN region discovery, NOISE acceptance,
-  signature-stable IDs across reloads.
-- emot_kin_protocol: payload roundtrip, validation, MSL binding rules.
-- CGNConsumerClient Plug B: note_incoming_cross_insight EMA + filtering.
-
-Run with: python -m pytest tests/test_emot_cgn_v3.py -v -p no:anchorpy
-"""
+"""Tests for EMOT-CGN v3 — emergent emotion substrate."""
 import os
 import shutil
 import tempfile
@@ -245,10 +232,9 @@ class TestThinEncoder:
         assert out["novelty"] == 0.5
 
     def test_novelty_tier1_dynamic_range(self):
-        """Tier-1 fix (2026-04-22): novelty must produce real dynamic range
-        during the pre-emergence phase. Prior cosine-on-cumulative-mean
-        implementation flat-lined near 0 (<0.01) regardless of input,
-        starving observers of signal during the 14-day soak window."""
+        """Prior cosine-on-cumulative-mean implementation flat-lined near 0 (<0.01) regardless of input, starving
+        observers of signal during the 14-day soak window.
+        """
         import numpy as np
         enc = ThinEmotEncoder(titan_id="T1")
         rng = np.random.default_rng(42)
@@ -294,8 +280,7 @@ class TestThinEncoder:
                 f"novelty {out['novelty']} out of [0,1] for input {v}")
 
     def test_novelty_still_state_low(self):
-        """Titan in a very stable trajectory should converge to low novelty,
-        not hover at 0.5 forever."""
+        """Titan in a very stable trajectory should converge to low novelty, not hover at 0.5 forever."""
         import numpy as np
         enc = ThinEmotEncoder(titan_id="T1")
         rng = np.random.default_rng(7)
@@ -318,7 +303,6 @@ class TestThinEncoder:
 
 class TestRegionClusterer:
     def test_state_dim(self):
-        # Schema v2 (2026-04-21): pi_phase 4D → 6D; STATE_DIM 208 → 210.
         assert STATE_DIM == 210
         assert NATIVE_CORE_DIM == 168
         assert SIDE_CHANNEL_DIM == 42
@@ -458,8 +442,9 @@ class TestKinProtocol:
         assert NO > YES  # negative valence
 
     def test_msl_zero_signature_no_we(self):
-        """Two Titans with region_signature=0 (both unclustered) should
-        NOT activate WE — it'd be a spurious 'we're both in no-region.'"""
+        """Two Titans with region_signature=0 (both unclustered) should NOT activate WE — it'd be a spurious 'we're both
+        in no-region.'
+        """
         msl = compute_msl_activations(
             self_region_confidence=0.0, self_region_signature=0,
             self_valence=0,

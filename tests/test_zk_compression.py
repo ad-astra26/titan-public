@@ -1,11 +1,4 @@
-"""
-tests/test_zk_compression.py
-ZK Compression test suite for Phase 8 — Light Protocol integration.
-
-Offline tests (batch root, instruction builders, decoders, dual-mode fallback)
-run without any RPC connection. Live tests (Photon client, integrity loop)
-require a Helius devnet endpoint and skip gracefully if unavailable.
-"""
+"""tests/test_zk_compression.py ZK Compression test suite for — Light Protocol integration."""
 import asyncio
 import hashlib
 import json
@@ -422,15 +415,6 @@ class TestPhotonClient:
 
         # Use a real devnet pubkey — may return empty list
         result = await client.fetch_compressed_accounts_by_owner(
-# 🚨 A SYNTHETIC 32-byte base58 pubkey, and it must stay synthetic HERE specifically.
-# These tests PARSE the value (`Pubkey.from_string` / PDA derivation), and `tests/` is published:
-# the public sanitiser rewrites our real Deployer key to `YOUR_DEPLOYER_PUBKEY`, which is 20 chars
-# and not valid base58, so the published copy raises `ValueError: Invalid Base58 string`.
-# `[V]` 2026-08-26: 18 tests across four files were FAILING in the public repo for exactly this.
-# Maker's steer was right that the key itself is public and harmless — it is left in place in the
-# files that never parse it (test_backup_crypto, test_backup_restore_encryption,
-# test_genesis_ceremony). It cannot stay in these, because here the value has to survive as a
-# well-formed key. Decoded from b"TitanTestFixtureNotARealWallet!!" so it is reproducible.
             "6gWWehFWBH4RGpEV9XZqwdCo18XEMAFFKhkNCkjRLbdz"
         )
         assert isinstance(result, list)

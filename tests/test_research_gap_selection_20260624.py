@@ -1,10 +1,4 @@
-"""RFP_titan_research_agent §1.4 step 1 — autonomous research-curiosity gap selector.
-
-Unit-tests `rank_research_gaps` (pure ranking) + `EngramStore.lowest_grounded_concepts`
-(spine read → rank). The gap selector picks declarative concepts Titan has ENCOUNTERED
-but understands LEAST (high `used` × low `groundedness`), each carrying its current
-groundedness as the verifiable-research BASELINE.
-"""
+"""step 1 — autonomous research-curiosity gap selector."""
 from __future__ import annotations
 
 from titan_hcl.synthesis.engram_store import EngramStore, rank_research_gaps
@@ -18,9 +12,9 @@ def _c(cid, *, used, g, version=1, name="", domain="general"):
 # ── rank_research_gaps (pure) ────────────────────────────────────────────────
 
 def test_hypothesis_fork_hash_concepts_excluded():
-    """RFP §1.4 — internal hypothesis-fork concepts (16-hex sha256 concept_id from
-    hypothesis_fork_store) must NOT be picked as research gaps, even though they're
-    low-grounded + high-used. Only named knowledge concepts are valid targets."""
+    """internal hypothesis-fork concepts (16-hex sha256 concept_id from hypothesis_fork_store) must NOT be picked as
+    research gaps, even though they're low-grounded + high-used. Only named knowledge concepts are valid targets.
+    """
     rows = [
         _c("1e1c02d9c4f333cc", used=0.9, g=0.01),   # hypothesis-fork hash — exclude
         _c("3ad272386d8e8ec3", used=0.9, g=0.02),   # hypothesis-fork hash — exclude
@@ -104,12 +98,7 @@ class _FakeGraph:
 
 
 class _InlineWriter:
-    """@on_writer routes through `_db_writer.submit_sync` — run it inline for tests.
-
-    Signature MUST track the real SynthesisWriter/InlineWriter: since INV-Syn-32
-    the decorator passes `op_class`, and a hand-rolled double that omits it fails
-    with a TypeError that looks like a product bug rather than a stale fake.
-    """
+    """@on_writer routes through `_db_writer.submit_sync` — run it inline for tests."""
     def submit_sync(self, fn, timeout=None, op_class=None):
         return fn()
 

@@ -1,18 +1,4 @@
-"""
-Sovereign Tool Reflexes — Architecture-driven tool invocation.
-
-Tools fire as bodily reflexes driven by Trinity Intuition convergence.
-Each Trinity worker (Body, Mind, Spirit) independently computes a confidence
-signal for each possible reflex. Signals multiply together — only when the
-whole self agrees does a reflex fire.
-
-The LLM never "calls" tools. Reflex results arrive as a perceptual field
-in the LLM's context — Titan perceives tool results like environmental
-data, not function outputs.
-
-FOCUS PID controller amplifies reflex Intuition when the system is actively
-correcting drift (adrenaline-like override for engaged states).
-"""
+"""Sovereign Tool Reflexes — Architecture-driven tool invocation."""
 import asyncio
 import logging
 import time
@@ -112,13 +98,8 @@ class PerceptualField:
 # ── Reflex Collector ──────────────────────────────────────────────
 
 class ReflexCollector:
-    """
-    Gathers Intuition signals from all Trinity workers within a timeout,
-    multiplies confidences per reflex, fires those above threshold.
-
-    FOCUS integration: when FOCUS nudge magnitude is high (system actively
-    correcting), reflex confidences are boosted — like adrenaline making
-    reflexes sharper during engagement.
+    """Gathers Intuition signals from all Trinity workers within a timeout, multiplies confidences per reflex, fires
+    those above threshold.
     """
 
     def __init__(self, config: dict = None):
@@ -154,14 +135,8 @@ class ReflexCollector:
         stimulus_features: dict,
         focus_magnitude: float,
     ) -> list[tuple]:
-        """Steps 1-4: group → guardian-shield → combine → threshold + cooldown
-        filter → top-N selection. Returns list of (ReflexType, combined_conf,
-        signal_dicts).
-
-        A.8.5 — Extracted as an overridable hook so ReflexProxy can replace
-        aggregation with a bus.request round-trip to reflex_worker while
-        inheriting executor registration + cooldown bookkeeping + the
-        execute step from this base class.
+        """Steps 1-4: group → guardian-shield → combine → threshold + cooldown filter → top-N selection. Returns list of
+        (ReflexType, combined_conf, signal_dicts).
         """
         # ── Step 1: Group signals by reflex type ──
         grouped: dict[str, list[dict]] = {}
@@ -264,17 +239,7 @@ class ReflexCollector:
         stimulus_features: dict,
         start: float,
     ) -> PerceptualField:
-        """Step 5: execute selected reflexes in parallel via asyncio.gather.
-
-        Modifies `field` in place (fired_reflexes + reflex_notices +
-        total_duration_ms) and returns it. Updates `self._cooldowns`
-        on successful executor completion. Per `feedback_architectural_
-        decisions_no_drift.md`, this step stays in the base class so
-        ReflexProxy can inherit it unchanged — executors are parent-
-        resident (they reference plugin.soul / plugin.metabolism /
-        plugin.memory_proxy etc.) and must run where they were
-        registered.
-        """
+        """Step 5: execute selected reflexes in parallel via asyncio.gather."""
         async def execute_one(rt: ReflexType, confidence: float, sigs: list) -> FiredReflex:
             fired = FiredReflex(
                 reflex_type=rt,
@@ -333,18 +298,7 @@ class ReflexCollector:
         focus_magnitude: float = 0.0,
         trinity_state: dict = None,
     ) -> PerceptualField:
-        """
-        Process Intuition signals from Trinity workers, fire selected reflexes.
-
-        Args:
-            signals: List of ReflexSignal dicts from workers
-            stimulus_features: InputExtractor features for the message
-            focus_magnitude: Current FOCUS nudge magnitude (for boost)
-            trinity_state: Current Trinity tensor summary
-
-        Returns:
-            PerceptualField with fired reflex results and notices.
-        """
+        """Process Intuition signals from Trinity workers, fire selected reflexes."""
         start = time.time()
         field = PerceptualField(
             stimulus_features=stimulus_features,
@@ -367,12 +321,8 @@ class ReflexCollector:
 # ── Perceptual Field Formatter ────────────────────────────────────
 
 def format_perceptual_field(pf: PerceptualField) -> str:
-    """
-    Format reflex results as natural language [INNER STATE] block.
-    This becomes part of the LLM system prompt for this interaction.
-
-    The format is an internal monologue — Titan describing what he
-    perceives about himself and the situation.
+    """Format reflex results as natural language [INNER STATE] block. This becomes part of the LLM system prompt for
+    this interaction.
     """
     if not pf.fired_reflexes and not pf.reflex_notices:
         return ""

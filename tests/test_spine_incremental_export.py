@@ -1,31 +1,4 @@
-"""Shorten each spine export, because thinning them provably did not help.
-
-**Shape 2 measured (2026-09-07):** 89% of passes now skip the scan and the
-writer-blocked duty cycle halved, 8.6% → 4.3% — and `submit_sync MISSED ITS
-DEADLINE` stayed at **0.9/h, unchanged**. A 30 s deadline is blown by ANY SINGLE
-20-60 s scan that overlaps it, so thinning events from ~12/h to ~7/h cannot help
-while each survivor is still long enough alone. **The events must get shorter.**
-
-**Why a dirty SET and not `WHERE c.version > X`:** the Engram table's only index
-is ``PRIMARY KEY(pk)``. `version` is unindexed, so a version predicate still scans
-all 22,472 rows — the filter reduces rows RETURNED, not the cost. The mutators
-already know which rows they touched, and `pk` IS indexed.
-
-**What makes a patch safe here — checked, not assumed:** `DETACH DELETE` in the
-graph layer applies only to `HypothesisFork`, never to `Engram`. The exported node
-set is append/update-only, so a patch can never miss a removal. That is the
-hardest patch-correctness problem and it does not apply.
-
-🔒 **Two invariants the design must carry:**
-
-1. **Structural change ⇒ FULL rebuild.** A new concept, a version bump or a new
-   composition edge changes the SHAPE of the snapshot (new rows, new edges), not
-   just values in existing rows. Only value updates are patchable.
-2. **Periodic RE-ANCHOR.** A patch-maintained artifact is state that can drift
-   from its source, silently — the failure mode this codebase keeps meeting. A
-   bounded number of incremental exports must be followed by a full rebuild, so
-   any drift has a hard upper bound in time rather than living forever.
-"""
+"""Shorten each spine export, because thinning them provably did not help."""
 import json
 
 import pytest
@@ -34,9 +7,10 @@ import pytest
 class _FakeGraph:
     @staticmethod
     def _spine_pk(concept_id: str, version: int) -> str:
-        """Mirrors DirectMemory._spine_pk — Kuzu 0.11 has no composite PK, so the
-        node table uses a synthetic `<concept_id>:v<version>` primary key. It is
-        the ONLY indexed column, which is why the dirty set is keyed on it."""
+        """Mirrors DirectMemory._spine_pk — Kuzu 0.11 has no composite PK, so the node table uses a synthetic
+        `<concept_id>:v<version>` primary key. It is the ONLY indexed column, which is why the dirty set is keyed on
+        it.
+        """
         return f"{concept_id}:v{int(version)}"
 
     def __init__(self, rows=None):
@@ -61,10 +35,6 @@ class _FakeGraph:
         class _C:
             def execute(self, q, *a, **kw):
                 outer.scans += 1
-                # Mirror the real graph: only the CONCEPT queries return concept
-                # rows. Returning them for the edge queries too (as an earlier
-                # version of this fake did) fed 12-column rows into the 4-column
-                # edge parser — a fake that lies about shape tests nothing.
                 if "c.concept_id" in q:
                     if "$pks" in q:
                         outer.pk_fetches.append(kw)
@@ -79,13 +49,7 @@ class _InlineWriter:
 
 
 def _store(**kw):
-    """Built through the REAL __init__.
-
-    ⚠️ An earlier version used __new__ and hand-set the attributes it thought
-    mattered. That makes the fixture a MIRROR of __init__ which silently drifts
-    from it — every new field has to be remembered twice — and it is the same
-    testing-a-mirror trap that let two sabotages pass earlier in this arc.
-    """
+    """Built through the REAL __init__."""
     from titan_hcl.synthesis.engram_store import EngramStore
     st = EngramStore(kw.pop("graph", _FakeGraph()), _InlineWriter())
     st._writer = _InlineWriter()
@@ -131,11 +95,7 @@ def test_a_value_update_AND_a_structural_change_is_full():
 # ── invariant 2: the re-anchor bounds drift in time ──────────────────
 
 def test_incremental_exports_are_bounded_by_a_reanchor():
-    """🔒 A patch-maintained artifact must be re-anchored on a bounded cadence.
-
-    Without this, a snapshot that drifts from the graph stays drifted forever, and
-    silently — which is strictly worse than an expensive-but-correct one.
-    """
+    """🔒 A patch-maintained artifact must be re-anchored on a bounded cadence."""
     from titan_hcl.synthesis.engram_store import SPINE_REANCHOR_EVERY
 
     st = _store()
@@ -165,9 +125,9 @@ def test_the_reanchor_counter_resets_on_a_full_export():
 # ── the mode must be OBSERVABLE, or we are guessing again ────────────
 
 def test_the_export_mode_is_reported(caplog):
-    """RULE 2's sibling: if we cannot see which mode ran, we cannot tell whether
-    incremental is doing anything. Shape 2 taught this — its skip was DEBUG-only
-    and the skip rate had to be reconstructed from an unrelated systematic sample.
+    """RULE 2's sibling: if we cannot see which mode ran, we cannot tell whether incremental is doing anything. Shape
+    2 taught this — its skip was DEBUG-only and the skip rate had to be reconstructed from an unrelated systematic
+    sample.
     """
     import inspect
     from titan_hcl.synthesis import engram_store as mod
@@ -181,13 +141,7 @@ def test_the_export_mode_is_reported(caplog):
 # ── no deletions: the assumption the patch rests on ──────────────────
 
 def test_engram_rows_are_never_deleted_so_a_patch_cannot_miss_one():
-    """🔒 The load-bearing assumption, asserted where it can be checked.
-
-    A patch merges changed rows into a previous snapshot; it can never notice a
-    row that VANISHED. That is safe only while nothing deletes Engram nodes. If a
-    delete path is ever added, incremental export becomes unsound and this test is
-    where that must be discovered.
-    """
+    """🔒 The load-bearing assumption, asserted where it can be checked."""
     import inspect
     from titan_hcl.core import direct_memory
 
@@ -202,22 +156,13 @@ def test_engram_rows_are_never_deleted_so_a_patch_cannot_miss_one():
 # ── the correctness claim that matters: patch == rebuild ─────────────
 
 def test_a_patched_snapshot_equals_what_a_full_rebuild_would_produce(tmp_path):
-    """🔒 THE claim. A patch is only worth having if it is INDISTINGUISHABLE
-    from the rebuild it replaces — otherwise it is a fast way to be wrong.
-
-    Full-export a two-row graph, change one row's groundedness, patch, and
-    compare against a full rebuild of the same changed graph. The `concepts`
-    lists must be identical.
+    """🔒 THE claim. A patch is only worth having if it is INDISTINGUISHABLE from the rebuild it replaces — otherwise
+    it is a fast way to be wrong.
     """
     import json
     from titan_hcl.synthesis.engram_store import EngramStore
 
     def row(cid, ver, g):
-        # ⚠️ Deliberately uses values where the mapping's COERCION matters: an
-        # int groundedness, an int created_at, and None axes/domain_hint. With
-        # already-float values both a coercing and a non-coercing mapper produce
-        # identical output, so the test could not catch the two definitions
-        # drifting apart — which is exactly what it exists to catch.
         return [cid, ver, f"name-{cid}", "declarative", g, "", 0,
                 None, 2, None, 4, None]
 
@@ -251,11 +196,7 @@ def test_a_patched_snapshot_equals_what_a_full_rebuild_would_produce(tmp_path):
 
 
 def test_a_patch_is_declined_when_the_row_is_not_in_the_previous_snapshot(tmp_path):
-    """A 'changed' row absent from the previous file is a NEW row — structural.
-
-    The patch must decline and let the caller rebuild, never invent the row and
-    never drop it.
-    """
+    """A 'changed' row absent from the previous file is a NEW row — structural."""
     import json
     from titan_hcl.synthesis.engram_store import EngramStore
 
@@ -270,20 +211,9 @@ def test_a_patch_is_declined_when_the_row_is_not_in_the_previous_snapshot(tmp_pa
         "would either invent or silently drop it")
 
 
-# ── why is an export FULL? measured, not guessed ─────────────────────
 
 def test_a_full_export_names_the_reason_that_forced_it():
-    """THE CLAIM: `mode=full` must say WHICH mutation forced the rebuild.
-
-    Measured live 2026-09-07, 87 min after shape 1 deployed: 9 full exports and
-    11 incremental. The re-anchor was NOT responsible (`incr_since_full` never
-    exceeded 6 against a budget of 20), so all 9 were structural — but nothing
-    records WHICH structural change, so "why is half the work still a 22,621-row
-    scan?" is an investigation instead of a read.
-
-    That is the same gap shape 2 left (its skip was DEBUG-only and the skip rate
-    had to be reconstructed from an unrelated systematic sample). Not repeating it.
-    """
+    """THE CLAIM: `mode=full` must say WHICH mutation forced the rebuild."""
     st = _store()
     st.mark_spine_clean()
     st.mark_spine_dirty("create_concept")
@@ -308,8 +238,7 @@ def test_multiple_reasons_in_one_window_are_all_kept():
 
 
 def test_the_reasons_clear_with_the_flag():
-    """Reasons describe the CURRENT window; carrying them over would misattribute
-    the next export."""
+    """Reasons describe the CURRENT window; carrying them over would misattribute the next export."""
     st = _store()
     st.mark_spine_dirty("create_concept")
     st.begin_spine_export()
@@ -336,17 +265,7 @@ def test_every_structural_mark_site_passes_a_reason():
 
 
 def test_a_completed_export_leaves_nothing_to_do(tmp_path):
-    """🔒 THE POST-CONDITION whose absence hid a real bug.
-
-    `begin_spine_export` originally cleared only the FLAG, not the dirty SET. So
-    after one incremental export the pks stayed set, `spine_export_mode()`
-    returned "incremental" forever, and every pass re-patched the same rows and
-    rewrote the whole 8.5 MB snapshot. Nine tests passed throughout, because not
-    one of them asserted what must be true AFTER an export completes.
-
-    Found by reading the code while adding unrelated instrumentation — which is
-    an argument for the instrumentation, not for the reading.
-    """
+    """🔒 THE POST-CONDITION whose absence hid a real bug."""
     from titan_hcl.synthesis.engram_store import EngramStore
 
     def row(cid, ver, g):

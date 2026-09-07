@@ -1,13 +1,4 @@
-"""
-tests/test_t2_state_registries.py — T2: Three State Registries tests.
-
-8 tests covering:
-  - OuterState backward compatible with StateRegister
-  - InnerState stores/retrieves observables
-  - SpiritState assembles full view
-  - is_active flag pauses OuterState updates
-  - Three registries are independent
-"""
+""""""
 import pytest
 
 

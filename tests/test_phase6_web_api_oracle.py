@@ -1,9 +1,4 @@
-"""Phase 6 — `web_api` TruthOraclePlug tests (§P6.D).
-
-Covers `titan_hcl/synthesis/oracles/web_api_oracle.py`. Both `search_fn`
-and `judge_fn` are injected, so tests don't touch the real web search +
-dispatch infra (that's exercised end-to-end in §P6.M live runtime gate).
-"""
+"""`web_api` TruthOraclePlug tests."""
 from __future__ import annotations
 
 import hashlib
@@ -91,8 +86,9 @@ def test_verify_unknown_when_judge_says_unknown():
 
 
 def test_judge_returns_garbage_collapses_to_unknown():
-    """Defensive: a misbehaving LLM-judge returning 'maybe' / '' / None
-    must not propagate into the verdict — collapse to 'unknown'."""
+    """Defensive: a misbehaving LLM-judge returning 'maybe' / '' / None must not propagate into the verdict —
+    collapse to 'unknown'.
+    """
     o = WebApiOracle(
         search_fn=lambda q: ["e"],
         judge_fn=lambda c, e: "maybe-yes-no",

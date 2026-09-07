@@ -1,18 +1,4 @@
-"""
-titan_hcl/logic/outer_mind_tensor.py — 15D Outer Mind Tensor (OT1).
-
-Expands Outer Mind from 5D to 15D following the Rosicrucian trinity:
-  Thinking (5D) — What Outer Mind KNOWS from the world (practical cognition)
-  Feeling  (5D) — What Outer Mind SENSES from the world (material perception)
-  Willing  (5D) — What Outer Mind DOES in the world (material execution)
-
-The Outer Mind is more MATERIAL than Inner Mind — it solves real-world
-problems, executes with real tools, and senses the actual environment.
-Inner Mind DRIVES (hormonal will). Outer Mind EXECUTES (practical action).
-
-Density gradient: Outer Mind is denser than Inner Mind but lighter than
-Outer Body (the densest layer in the entire architecture).
-"""
+"""titan_hcl/logic/outer_mind_tensor.py — 15D Outer Mind Tensor (OT1)."""
 from titan_hcl.utils.silent_swallow import swallow_warn
 import logging
 import time
@@ -45,7 +31,7 @@ def collect_outer_mind_15d(
     twin_state: Optional[dict] = None,
     anchor_state: Optional[dict] = None,
     bus_stats: Optional[dict] = None,
-    # rFP_trinity_130d_awakening §12 / SPEC §23.8 — rich producer kwargs
+    # rich producer kwargs
     cgn_stats: Optional[dict] = None,
     meta_cgn_stats: Optional[dict] = None,
     language_stats: Optional[dict] = None,
@@ -55,36 +41,7 @@ def collect_outer_mind_15d(
     social_x_gateway_stats: Optional[dict] = None,
     uptime_seconds: float = 1.0,
 ) -> list:
-    """
-    Collect 15D Outer Mind tensor from world-facing sources.
-
-    Args (legacy):
-        current_5d: Existing 5D outer mind tensor
-        action_stats: {total, success_count, success_rate, per_window}
-        creative_stats: {total, art_count, audio_count, per_window}
-        guardian_stats: {threats_detected, rejections, severity_avg}
-        social_stats: {interactions, unique_users, sentiment_avg}
-        research_stats: {queries, useful_results, usage_rate}
-        assessment_stats: {mean_score, trend, count}
-        body_state: Outer body values for infrastructure strain
-
-    Args (Phase 1 rich producers — SPEC §23.1 numbered):
-        cgn_stats (#7): {avg_reward, grounded_density (per_min), consolidations, ...}
-        meta_cgn_stats (#8): {knowledge_helpful_by_source, knowledge_responses_received,
-                              usage_gini, primitives_grounded, primitives_total,
-                              eureka_accelerated_updates, knowledge_requests_emitted,
-                              knowledge_requests_finalized, ...}
-        language_stats (#10): {vocab_total, vocab_producible, avg_confidence,
-                               teacher_sessions_last_hour, composition_level, ...}
-        memory_growth_metrics (#6): {learning_velocity, directive_alignment, ...}
-        events_teacher_stats (#9): {felt_experiences, windows_completed, ...}
-        knowledge_graph_stats (#6): {node_count, edge_count, ...}
-        social_x_gateway_stats (#12): {posts_last_hour, posts_last_day, ...}
-        uptime_seconds: process uptime, used for per-hour rate normalization
-
-    Returns:
-        15D tensor [thinking(5) + feeling(5) + willing(5)]
-    """
+    """Collect 15D Outer Mind tensor from world-facing sources."""
     acts = action_stats or {}
     crea = creative_stats or {}
     guard = guardian_stats or {}
@@ -99,11 +56,6 @@ def collect_outer_mind_15d(
     events = events_teacher_stats or {}
     sx = social_x_gateway_stats or {}
 
-    # Helpers (Phase 1 — SPEC §23.1) — producer-published SPEC-named fields.
-    # `knowledge_helpful_ratio` (meta_cgn.get_stats) + `avg_reward_norm`
-    # (cgn.get_stats) consumed identically by Phase A+B Python L2 here and
-    # Phase C Rust L1 outer-mind-rs (rFP_phase_c_130d_rust_l1_port §4.2).
-    # Fallback path preserves correctness during producer-publish transition.
     def _knowledge_helpful_ratio() -> float:
         ratio = mcgn.get("knowledge_helpful_ratio")
         if ratio is not None:
@@ -125,10 +77,6 @@ def collect_outer_mind_15d(
     # ── THINKING (5D) — practical world-knowledge ──
     thinking = [0.5] * 5
 
-    # [0] Research effectiveness — REDESIGNED (SPEC §23.8 / rFP §12.1).
-    # Old formula read res.usage_rate which no producer wrote. New: weighted
-    # blend of meta-CGN knowledge helpfulness, CGN reward signal, and
-    # memory directive alignment.
     thinking[0] = _clamp(
         0.4 * _knowledge_helpful_ratio()
         + 0.3 * _cgn_avg_reward_norm()
@@ -146,12 +94,6 @@ def collect_outer_mind_15d(
         + 0.20 * (1.0 - usage_gini)
     )
 
-    # [2] Situational awareness — REDESIGNED. World-model freshness across
-    # multiple awareness streams. NOTE: do NOT use `or` for default —
-    # 0.0 is a valid (perfectly fresh) value, and `0.0 or 3600.0` would
-    # silently demote it to "stale" via Python falsiness. Pinned by
-    # test_situational_awareness_combines_event_freshness_and_velocity
-    # (rFP_trinity_130d_awakening §3.7).
     _v_age = res.get("seconds_since_last")
     last_event_age = 3600.0 if _v_age is None else float(_v_age)
     _v_felt = events.get("felt_experiences")
@@ -162,7 +104,7 @@ def collect_outer_mind_15d(
         + 0.2 * _clamp(mem_growth.get("learning_velocity", 0.5))
     )
 
-    # [3] Problem-solving: tool execution success rate (schema bridge §3.1)
+    # [3] Problem-solving: tool execution success rate (schema bridge)
     thinking[3] = _clamp(acts.get("success_rate", 0.5))
 
     # [4] Communication clarity: response assessment scores
@@ -242,17 +184,9 @@ def collect_outer_mind_15d(
     creative_per_window = crea.get("per_window", 0)
     willing[2] = _clamp(min(1.0, creative_per_window / 5.0))
 
-    # [13] Protective response: rejections-per-hour aggregated from real
-    # producers (output_verifier, jailbreak_alerts.json, reflex boundary
-    # blocks). Worker-side aggregation populates guard.rejections_per_window.
-    # Saturation raised to /5.0 (was /3.0) since we now count more sources.
     rejections = guard.get("rejections_per_window", 0)
     willing[3] = _clamp(min(1.0, rejections / 5.0))
 
-    # [14] Exploration drive — REDESIGNED. Three real exploration signals:
-    # CGN grounding density (active concept exploration), language teacher
-    # sessions (active learning), meta-CGN eureka acceleration (insight
-    # bursts).
     grounded_density = float(cgn_s.get("grounded_density", 0.0) or 0.0)
     teacher_sessions_lh = float(lang.get("teacher_sessions_last_hour", 0) or 0)
     eureka_total = float(mcgn.get("eureka_accelerated_updates", 0) or 0)
@@ -265,7 +199,7 @@ def collect_outer_mind_15d(
     )
 
     tensor_15d = thinking + feeling + willing
-    # Phase 2.5.A — record firing for /v4/debug/dim-sources diagnostics.
+    # record firing for /v4/debug/dim-sources diagnostics.
     try:
         from titan_hcl.api.dim_registry import get_firing_tracker
         get_firing_tracker().record_block(
@@ -299,22 +233,7 @@ def collect_outer_mind_5d(
     memory_status: Optional[dict] = None,
     uptime_seconds: float = 1.0,
 ) -> list:
-    """
-    Collect 5D Outer Mind tensor — creative/social levers.
-
-    Pure function used by outer_mind_worker subprocess on each tick.
-    Extracted from OuterTrinityCollector._collect_outer_mind.
-
-    Args:
-        art_count: recent art archive count (last 100)
-        audio_count: recent audio archive count (last 100)
-        memory_status: dict with persistent_count, total_nodes, research_nodes,
-            unique_interactors
-        uptime_seconds: process uptime in seconds
-
-    Returns:
-        [5 floats] normalized to [0.0, 1.0].
-    """
+    """Collect 5D Outer Mind tensor — creative/social levers."""
     EXPECTED_ART_PER_DAY = 5
     EXPECTED_AUDIO_PER_DAY = 3
     EXPECTED_RESEARCH_PER_DAY = 5

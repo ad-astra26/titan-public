@@ -1,30 +1,4 @@
 //! checkpoint — per-part traveling-tensor state persistence.
-//!
-//! Per SPEC §G5.2 item 4 + PLAN_trinity_homeostasis_p0 §1.3 (Maker override
-//! 2026-05-23: full closure, no deferral): each of the 6 trinity-part daemons
-//! writes a fixed-layout `<part>_checkpoint.bin` sidecar periodically
-//! containing the exact `prev` (= x[t-1]), `prev2` (= x[t-2]) and the latest
-//! 5D observable signature. At boot the daemon retry-loads the checkpoint —
-//! if present + valid, restores tensor state so a restart never erases the
-//! §G5.2 traveling tensor's journey. If absent / invalid: cold-start at 0.5
-//! (the prior behavior — substrate continues per §11.B).
-//!
-//! G21/INV-4: each daemon is the SOLE writer of its own `<part>_checkpoint.bin`.
-//! Atomic write via tmp + `rename(2)` so a crash can't leave the sidecar half-
-//! written; readers either see the prior snapshot or the new one, never garbage.
-//!
-//! ## Byte layout (all `f32` little-endian, fixed-size per part)
-//!
-//! ```text
-//!   [0..4]               schema version (currently 1.0)
-//!   [4..8]               ts (Unix seconds, host clock)
-//!   [8..8+4N]            prev      (N floats — N = 5 / 15 / 45)
-//!   [8+4N..8+8N]         prev2     (N floats)
-//!   [8+8N..8+8N+20]      last_obs  (5 floats: coh, mag, vel, dir, pol)
-//! ```
-//!
-//! `N` is the layer's dim count (5 body / 15 mind / 45 spirit). Total payload
-//! `= 4 + 4 + 8N + 20 = 28 + 8N` bytes (= 68 / 148 / 388 for body / mind / spirit).
 
 use std::fs;
 use std::io::Write;
@@ -34,9 +8,8 @@ use tracing::{info, warn};
 
 use crate::homeostasis::LayerObs;
 
-/// Current checkpoint payload schema version. Bump when the byte layout
-/// changes; readers fall back to cold-start when they see a mismatched
-/// version (substrate continues per §11.B).
+/// Current checkpoint payload schema version. Bump when the byte layout changes; readers fall back to cold-start
+/// when they see a mismatched version (substrate continues).
 pub const CHECKPOINT_SCHEMA_VERSION_F32: f32 = 1.0;
 
 /// Per-part checkpoint sidecar names. Each daemon owns its own (single writer).
@@ -46,7 +19,7 @@ pub fn checkpoint_filename(part: &str) -> String {
 
 /// Compute the fixed payload size for an N-dim layer's checkpoint.
 pub const fn payload_bytes(n: usize) -> usize {
-    4 /*ver*/ + 4 /*ts*/ + 8 * n /*prev + prev2*/ + 20 /*last_obs*/
+    4  + 4  + 8 * n  + 20
 }
 
 /// A loaded checkpoint snapshot — what [`load_for_part`] returns on success.
@@ -74,10 +47,9 @@ pub fn checkpoint_path(shm_dir: &Path, part: &str) -> PathBuf {
     shm_dir.join(checkpoint_filename(part))
 }
 
-/// Atomically write the checkpoint for one part. Writes to a same-FS tmp file
-/// + `rename(2)` so daemons that mid-tick crash can never publish a torn
-/// payload. Surfaces I/O failures (`directive_error_visibility`) — caller logs
-/// + continues; never blocks the tick loop.
+/// Atomically write the checkpoint for one part. Writes to a same-FS tmp file + `rename(2)` so daemons that mid-
+/// tick crash can never publish a torn payload. Surfaces I/O failures (`directive_error_visibility`) — caller
+/// logs + continues; never blocks the tick loop.
 pub fn write_for_part<const N: usize>(
     shm_dir: &Path,
     part: &str,
@@ -114,8 +86,8 @@ pub fn write_for_part<const N: usize>(
     Ok(())
 }
 
-/// Load + parse the checkpoint for one part. Returns `None` on absent /
-/// short / version-mismatched payload — caller cold-starts at 0.5 (no panic).
+/// Load + parse the checkpoint for one part. Returns `None` on absent / short / version-mismatched payload —
+/// caller cold-starts at 0.5 (no panic).
 pub fn load_for_part<const N: usize>(shm_dir: &Path, part: &str) -> Option<CheckpointSnapshot<N>> {
     let path = checkpoint_path(shm_dir, part);
     let bytes = match fs::read(&path) {

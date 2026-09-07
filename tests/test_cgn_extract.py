@@ -1,18 +1,4 @@
-"""Tests for CGN-EXTRACT (rFP_cgn_cognitive_kernel_v2.md) — Phase 7 integration tests.
-
-Covers the Phase 3a/3b fixes shipped 2026-04-12:
-  - Phase 3a: meta-reasoning topic extraction quality (primitive.submode names
-              no longer sent as SearXNG queries — 3-tier fallback returns
-              conceptual queries or None).
-  - Phase 3b: language short-word query enrichment (single-word topics like
-              "own", "noun" get "{word} meaning definition" suffix).
-
-LIVE integration testing uses `python scripts/arch_map.py verify cgn-pipeline`
-on a running Titan — checks /dev/shm state, consumer registration, HAOV
-activity, knowledge pipeline, dream consolidation in one command.
-
-Run: python -m pytest tests/test_cgn_extract.py -v -p no:anchorpy --tb=short
-"""
+"""Tests for CGN-EXTRACT — integration tests."""
 import os
 import tempfile
 
@@ -20,7 +6,7 @@ import numpy as np
 import pytest
 
 
-# ── Phase 3a: meta-reasoning topic extraction fix ────────────────────
+# ──: meta-reasoning topic extraction fix ────────────────────
 
 class _MockState:
     """Minimal MetaChainState stand-in for topic extraction tests."""
@@ -36,11 +22,7 @@ class _MockState:
 
 
 def _make_engine_with_state(state, soar_config=None):
-    """Build a minimal MetaReasoningEngine wrapper to invoke detect_chain_impasse.
-
-    Avoids expensive full-engine init by monkey-patching just what the method
-    reads. Tests the 3-tier fallback logic directly.
-    """
+    """Build a minimal MetaReasoningEngine wrapper to invoke detect_chain_impasse."""
     from titan_hcl.logic import meta_reasoning as mr
 
     class _Engine:
@@ -126,10 +108,7 @@ def test_phase_3a_no_garbage_query():
 
 
 def test_phase_3a_all_known_primitives_have_mappings():
-    """Every meta primitive must have a Tier 3 conceptual-query mapping.
-
-    Otherwise impasses on that primitive produce no knowledge request.
-    """
+    """Every meta primitive must have a Tier 3 conceptual-query mapping."""
     from titan_hcl.logic import meta_reasoning as mr
     for primitive in mr.META_PRIMITIVES:
         state = _MockState(
@@ -146,7 +125,7 @@ def test_phase_3a_all_known_primitives_have_mappings():
             f"topic for {primitive} still leaking submode notation")
 
 
-# ── Phase 3b: language short-word query enrichment ────────────────────
+# ──: language short-word query enrichment ────────────────────
 
 def test_phase_3b_short_words_get_enriched():
     """Words ≤6 chars get '{word} meaning definition' suffix for SearXNG."""
@@ -170,7 +149,7 @@ def test_phase_3b_short_words_get_enriched():
 # ── CGN core: imports + basic instantiation ──────────────────────────
 
 def test_cgn_core_imports():
-    """Phase 0: all CGN-EXTRACT core modules import without error."""
+    """all CGN-EXTRACT core modules import without error."""
     from titan_hcl.logic import cgn  # noqa: F401
     from titan_hcl.logic import cgn_consumer_client  # noqa: F401
     from titan_hcl.logic import cgn_shm_protocol  # noqa: F401
@@ -179,13 +158,13 @@ def test_cgn_core_imports():
 
 
 def test_cgn_worker_entry_function_exists():
-    """Phase 0: cgn_worker_main is callable (Guardian module entry point)."""
+    """cgn_worker_main is callable (Guardian module entry point)."""
     from titan_hcl.modules.cgn_worker import cgn_worker_main
     assert callable(cgn_worker_main), "cgn_worker_main must be callable"
 
 
 def test_cgn_consumer_client_constructor():
-    """Phase 1: CGNConsumerClient instantiates without requiring a live CGN worker."""
+    """CGNConsumerClient instantiates without requiring a live CGN worker."""
     from titan_hcl.logic.cgn_consumer_client import CGNConsumerClient
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -201,11 +180,7 @@ def test_cgn_consumer_client_constructor():
 
 
 def test_shm_protocol_header_format():
-    """Phase 0: ShmWeightWriter/Reader use consistent 16-byte header format.
-
-    Regression guard for 2026-04-12 verification confusion where header
-    `total_size` was mis-interpreted as total file size (it's payload-only).
-    """
+    """ShmWeightWriter/Reader use consistent 16-byte header format."""
     from titan_hcl.logic.cgn_shm_protocol import HEADER_SIZE
     assert HEADER_SIZE == 16, (
         "HEADER_SIZE changed — any reader/writer update must stay consistent")
@@ -214,7 +189,7 @@ def test_shm_protocol_header_format():
 # ── Sanity: rewards module primitives match declared meta primitives ──
 
 def test_reward_helpers_cover_compound_primitives():
-    """Phase A compound rewards: reward_recall, reward_formulate etc. exist."""
+    """compound rewards: reward_recall, reward_formulate etc. exist."""
     from titan_hcl.logic.meta_reasoning_rewards import PRIMITIVE_REWARD_HELPERS
 
     # Compound rewards defined for core primitives; others fall back to legacy

@@ -1,16 +1,4 @@
-"""
-Tests for the SHM-direct migration of ``titan_hcl.proxies.memory_proxy``.
-
-Phase C Session 2 of rFP_phase_c_async_shm_consumer_migration §4.C.13.
-
-Validates that the 3 migrated state-lookup methods read from SHM (not
-bus.request) and return schema-compatible dicts. Includes the G19
-zero-bus-request assertion that proves the deadlock surface
-(memory_proxy.get_growth_metrics — the post-Session-1 sidecar blocker)
-is closed.
-
-Run: ``python -m pytest tests/test_memory_proxy_shm_direct.py -v -p no:anchorpy``
-"""
+"""Tests for the SHM-direct migration of ``titan_hcl.proxies.memory_proxy``."""
 from __future__ import annotations
 
 import logging
@@ -93,14 +81,14 @@ def test_get_persistent_count_after_publish(proxy_with_data):
     proxy, bus = proxy_with_data
     n = proxy.get_persistent_count()
     assert n == 42
-    assert bus.request_call_count == 0  # G19
+    assert bus.request_call_count == 0
 
 
 def test_get_persistent_count_cold_boot_returns_zero(proxy_cold):
     proxy, bus = proxy_cold
     n = proxy.get_persistent_count()
     assert n == 0
-    assert bus.request_call_count == 0  # G19
+    assert bus.request_call_count == 0
 
 
 # ── 3. get_memory_status ──────────────────────────────────────────────
@@ -113,7 +101,7 @@ def test_get_memory_status_after_publish(proxy_with_data):
     assert status["cognee_ready"] is True
     assert status["mempool_size"] == 3
     assert "backend_ready" in status  # API-compat field
-    assert bus.request_call_count == 0  # G19
+    assert bus.request_call_count == 0
 
 
 def test_get_memory_status_cold_boot(proxy_cold):
@@ -122,15 +110,14 @@ def test_get_memory_status_cold_boot(proxy_cold):
     assert status["persistent_count"] == 0
     assert status["cognee_ready"] is False
     assert status["mempool_size"] == 0
-    assert bus.request_call_count == 0  # G19
+    assert bus.request_call_count == 0
 
 
 # ── 4. get_growth_metrics (THE deadlock-causing method) ───────────────
 
 
 def test_get_growth_metrics_default_saturation_after_publish(proxy_with_data):
-    """Default node_saturation_24h=30 → fast path, returns
-    publisher-precomputed values."""
+    """Default node_saturation_24h=30 → fast path, returns publisher-precomputed values."""
     proxy, bus = proxy_with_data
     metrics = proxy.get_growth_metrics()
     assert "learning_velocity" in metrics
@@ -139,14 +126,14 @@ def test_get_growth_metrics_default_saturation_after_publish(proxy_with_data):
     # Raw counts also exposed
     assert metrics["total_persistent"] == 8
     assert metrics["high_quality_count"] == 4
-    # G19 — THE assertion: the deadlock-causing call now NEVER touches bus
+    # THE assertion: the deadlock-causing call now NEVER touches bus
     assert bus.request_call_count == 0
 
 
 def test_get_growth_metrics_non_default_saturation_recomputes(proxy_with_data):
-    """Non-default saturation → slow path; learning_velocity recomputed
-    locally from raw effective_nodes_24h. directive_alignment unchanged
-    (saturation-independent)."""
+    """Non-default saturation → slow path; learning_velocity recomputed locally from raw effective_nodes_24h.
+    directive_alignment unchanged (saturation-independent).
+    """
     proxy, bus = proxy_with_data
     metrics_default = proxy.get_growth_metrics(node_saturation_24h=30)
     metrics_lower = proxy.get_growth_metrics(node_saturation_24h=5)
@@ -169,14 +156,11 @@ def test_get_growth_metrics_cold_boot_returns_neutral_defaults(proxy_cold):
     assert bus.request_call_count == 0
 
 
-# ── 5. G19 zero-bus-request assertion (the deadlock-surface proof) ────
+# ── 5. zero-bus-request assertion (the deadlock-surface proof) ────
 
 
 def test_zero_bus_request_calls_during_state_lookup(proxy_with_data):
-    """G19 enforcement: memory_proxy state-lookup methods MUST NOT
-    issue bus.request. This is the architectural assertion that the
-    second-layer T3 sidecar deadlock surface (memory_proxy.get_growth_metrics
-    — proven blocking by py-spy 2026-05-07 post-Session-1) is closed."""
+    """enforcement: memory_proxy state-lookup methods MUST NOT issue bus.request."""
     proxy, bus = proxy_with_data
     proxy.get_persistent_count()
     proxy.get_memory_status()
@@ -184,10 +168,8 @@ def test_zero_bus_request_calls_during_state_lookup(proxy_with_data):
     proxy.get_growth_metrics(node_saturation_24h=10)
     proxy.get_growth_metrics(node_saturation_24h=50)
     assert bus.request_call_count == 0, (
-        f"G19 VIOLATION: memory_proxy state-lookup made "
-        f"{bus.request_call_count} bus.request calls. The post-Session-1 "
-        f"py-spy proof showed get_growth_metrics blocking sidecars on "
-        f"sock.sendall — Session 2 SHM migration MUST eliminate them.")
+        f"VIOLATION: memory_proxy state-lookup made {bus.request_call_count} bus.request calls. The post-Session-1 py-spy proof showed "
+        f"get_growth_metrics blocking sidecars on sock.sendall — Session 2 SHM migration MUST eliminate them.")
 
 
 # ── 6. Diagnostics ────────────────────────────────────────────────────

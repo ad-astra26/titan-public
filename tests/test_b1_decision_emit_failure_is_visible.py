@@ -1,19 +1,4 @@
-"""Falsifier: the B.1 decision emit must not fail silently.
-
-`_emit_nonverifiable_decision` is the SOLE producer of the `reasoning_id` that
-carries `TURN_REASONING_RECORD` — and that event is what the Maker-fact
-extractor gate rides on (`synthesis_worker.py:4816/4882`). So a failure here
-disables the whole chain while every upstream check still logs success:
-`_router_active` True, `_self_learning_enabled` True, a decision made and
-logged (`[PreHook] outer-policy → …`). Nothing looks wrong.
-
-It was `logger.debug(...)`, invisible at production log level. That is why
-`BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD` survived two months of "the gate never
-opens" with no explanation available — the explanation was being written to a
-level nobody reads.
-
-A swallowed exception on a load-bearing path must be visible and countable.
-"""
+"""Falsifier: the decision emit must not fail silently."""
 from __future__ import annotations
 
 import logging
@@ -76,8 +61,7 @@ def test_a_successful_emit_still_returns_a_reasoning_id():
 
 
 def test_a_verifiable_action_is_not_an_error():
-    """action=tool is handled by the Phase-1 reward path; returning None there
-    is correct and must stay quiet."""
+    """action=tool is handled by the Phase-1 reward path; returning None there is correct and must stay quiet."""
     class _P:
         bus = _BrokenBus()
     # index 1 == "tool" — a VERIFIABLE lane, returns before touching the bus.

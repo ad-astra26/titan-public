@@ -1,13 +1,4 @@
-"""
-D-SPEC-73 (SPEC v1.18.0) — AgnoBridgeClient unit tests.
-
-Covers:
-  - sync chat: rid match round-trip, timeout → 504, send_queue full → 503
-  - stream chat: chunk dispatch by rid, done sentinel, overflow handling
-  - handle_response: rid mismatch returns False (falls through), type mismatch
-    returns False, claimed messages return True
-  - pending_count() + get_stats() diagnostics
-"""
+"""AgnoBridgeClient unit tests."""
 import asyncio
 from queue import Queue
 

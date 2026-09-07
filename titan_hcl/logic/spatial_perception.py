@@ -1,20 +1,4 @@
-"""
-titan_hcl/logic/spatial_perception.py — General-Purpose Spatial Perception.
-
-Extracts 30D visual features from RGB images, mapped to Titan's outer Trinity.
-Pure function: no bus access, no state mutation beyond internal frame tracking.
-
-Feature groups (6 x 5D = 30D):
-  Physical (5D) → outer_body[0:5]       — what the image LOOKS like
-  Pattern  (5D) → oMind Feeling[5:10]   — what PATTERNS exist
-  Spatial  (5D) → modulates Physical     — WHERE things change
-  Semantic (5D) → logged, not wired yet  — what the image MEANS
-  Journey  (5D) → logged, not wired yet  — visual experience over time
-  Resonance(5D) → logged, not wired yet  — cross-modal harmony
-
-Wired to Trinity: 10D (Physical + Pattern). Spatial modulates Physical.
-Remaining 15D available via creative journal and future enrichment paths.
-"""
+"""titan_hcl/logic/spatial_perception.py — General-Purpose Spatial Perception."""
 import hashlib
 import logging
 import math
@@ -34,16 +18,7 @@ class SpatialPerception:
         self._novelty_history: list[float] = []
 
     def perceive(self, rgb_array: np.ndarray) -> dict:
-        """
-        Extract 30D features from an RGB image array (H, W, 3).
-
-        Args:
-            rgb_array: numpy array of shape (H, W, 3), dtype float64, values 0-255.
-
-        Returns:
-            Dict with keys: physical, pattern, spatial, semantic, journey,
-            resonance (each list[5 floats] in [0,1]), and flat_30d (list[30]).
-        """
+        """Extract 30D features from an RGB image array (H, W, 3)."""
         # Convert to grayscale for structural features
         gray = np.mean(rgb_array, axis=2)
 
@@ -92,11 +67,8 @@ class SpatialPerception:
     # ── Physical (5D): What the image LOOKS like ─────────────────────
 
     def _extract_physical(self, rgb: np.ndarray, gray: np.ndarray) -> list[float]:
-        """
-        [0] color_entropy:  information density of RGB histogram
-        [1] edge_density:   fraction of strong gradient pixels
-        [2] symmetry:       left-right mirror correlation
-        [3] spatial_freq:   FFT high-frequency energy ratio
+        """[0] color_entropy:  information density of RGB histogram [1] edge_density:   fraction of strong gradient
+        pixels [2] symmetry:       left-right mirror correlation [3] spatial_freq:   FFT high-frequency energy ratio
         [4] harmony:        combined beauty measure
         """
         color_entropy = self._rgb_color_entropy(rgb)
@@ -111,12 +83,9 @@ class SpatialPerception:
 
     def _extract_pattern(self, gray: np.ndarray, gray_q: np.ndarray,
                          small: np.ndarray) -> list[float]:
-        """
-        [0] object_count:      connected components (normalized)
-        [1] size_variance:     variance in object sizes
-        [2] color_count:       chromatic diversity (distinct gray levels)
-        [3] delta_from_prev:   change from previous image
-        [4] pattern_regularity: repeating row/column patterns
+        """[0] object_count:      connected components (normalized) [1] size_variance:     variance in object sizes [2]
+        color_count:       chromatic diversity (distinct gray levels) [3] delta_from_prev:   change from previous
+        image [4] pattern_regularity: repeating row/column patterns
         """
         # [0] Object count via BFS on quantized 16x16
         objects = self._count_objects(small)
@@ -148,12 +117,9 @@ class SpatialPerception:
     # ── Spatial (5D): WHERE things change ────────────────────────────
 
     def _extract_spatial(self, gray: np.ndarray) -> list[float]:
-        """
-        [0] change_centroid_x: horizontal center of changes
-        [1] change_centroid_y: vertical center of changes
-        [2] change_dispersion: clustered vs scattered changes
-        [3] change_direction:  dominant movement direction
-        [4] new_regions_ratio: fraction of significantly changed regions
+        """[0] change_centroid_x: horizontal center of changes [1] change_centroid_y: vertical center of changes [2]
+        change_dispersion: clustered vs scattered changes [3] change_direction:  dominant movement direction [4]
+        new_regions_ratio: fraction of significantly changed regions
         """
         if self._prev_gray is None or self._prev_gray.shape != gray.shape:
             return [0.5, 0.5, 0.0, 0.5, 0.0]
@@ -198,13 +164,10 @@ class SpatialPerception:
 
     def _extract_semantic(self, physical: list[float],
                           pattern: list[float]) -> list[float]:
-        """
-        Derived from Physical + Pattern (no new computation).
-        [0] complexity:      cognitive demand (edges x colors x objects)
-        [1] beauty:          harmony from physical
-        [2] warmth:          warm vs cool (derived from color entropy + harmony)
-        [3] structural_order: symmetry x regularity
-        [4] narrative_weight: delta (how much this differs from last)
+        """Derived from Physical + Pattern (no new computation). [0] complexity:      cognitive demand (edges x colors x
+        objects) [1] beauty:          harmony from physical [2] warmth:          warm vs cool (derived from color
+        entropy + harmony) [3] structural_order: symmetry x regularity [4] narrative_weight: delta (how much this
+        differs from last)
         """
         complexity = min(1.0, physical[1] * pattern[2] * pattern[0] * 8.0)
         beauty = physical[4]  # harmony
@@ -217,12 +180,9 @@ class SpatialPerception:
     # ── Journey (5D): Visual experience over time ────────────────────
 
     def _extract_journey(self, is_new: bool) -> list[float]:
-        """
-        [0] exploration_rate:  unique images / total images seen
-        [1] novelty_trend:     recent novelty direction
-        [2] stuck_indicator:   seeing same things repeatedly
-        [3] source_diversity:  (placeholder, always 0.5)
-        [4] image_count_norm:  how many images seen (normalized)
+        """[0] exploration_rate:  unique images / total images seen [1] novelty_trend:     recent novelty direction [2]
+        stuck_indicator:   seeing same things repeatedly [3] source_diversity:  (placeholder, always 0.5) [4]
+        image_count_norm:  how many images seen (normalized)
         """
         total = max(1, self._seen_count)
         exploration_rate = min(1.0, len(self._seen_hashes) / total)
@@ -252,10 +212,7 @@ class SpatialPerception:
     @staticmethod
     def _extract_resonance(physical: list[float],
                            semantic: list[float]) -> list[float]:
-        """
-        Cross-products of Physical and Semantic features.
-        Not wired to Trinity yet — logged for future use.
-        """
+        """Cross-products of Physical and Semantic features. Not wired to Trinity yet — logged for future use."""
         harmony = physical[4]
         felt_impact = semantic[4]  # narrative_weight (delta)
         creative_resonance = min(1.0, harmony * semantic[0])  # beauty × complexity

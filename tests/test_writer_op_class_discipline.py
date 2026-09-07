@@ -1,15 +1,4 @@
-"""INV-Syn-32 — writer-queue op-class + admission discipline (D-SPEC-172).
-
-INV-Syn-28 fixed WHICH THREAD may touch the DuckDB/Kuzu/FAISS handles. It said
-nothing about what may be QUEUED for that thread, or when a queued op may be
-dropped — and that gap produced a congestion collapse on T1 2026-08-22: an
-unbounded queue of undifferentiated ops whose deadline abandoned the CALLER but
-not the WORK, so overload INCREASED load (depth 5→55 in one dream cycle).
-
-The load-bearing asymmetry these tests exist to pin:
-    cancelling a READ  is free.
-    cancelling a WRITE is SILENT DATA LOSS.
-"""
+"""writer-queue op-class + admission discipline."""
 import threading
 import time
 
@@ -37,9 +26,9 @@ def _block(w, release, entered):
 
 # ── the safe default ──────────────────────────────────────────────────
 def test_undeclared_on_writer_is_write_not_read():
-    """A misclassification must fail toward DURABILITY. If undeclared meant
-    READ, migrating the 87 existing call sites would silently make every one
-    of them droppable."""
+    """A misclassification must fail toward DURABILITY. If undeclared meant READ, migrating the 87 existing call
+    sites would silently make every one of them droppable.
+    """
     class Store:
         _writer = InlineWriter()
 
@@ -64,8 +53,7 @@ def test_unknown_op_class_is_rejected_at_decoration_and_at_submit(writer):
 
 # ── the asymmetry: READ may be dropped, WRITE may NOT ─────────────────
 def test_read_is_skipped_after_its_caller_gives_up(writer):
-    """Retry amplification is the growth engine: a timed-out op that still
-    runs means one unit of work costs two."""
+    """Retry amplification is the growth engine: a timed-out op that still runs means one unit of work costs two."""
     release, entered = threading.Event(), threading.Event()
     _block(writer, release, entered)
     ran = threading.Event()
@@ -80,8 +68,9 @@ def test_read_is_skipped_after_its_caller_gives_up(writer):
 
 
 def test_write_still_runs_after_its_caller_gives_up(writer):
-    """THE data-loss guard. The caller is told it failed; the write MUST land.
-    Dropping an enqueued write is strictly worse than the backlog it relieves."""
+    """THE data-loss guard. The caller is told it failed; the write MUST land. Dropping an enqueued write is strictly
+    worse than the backlog it relieves.
+    """
     release, entered = threading.Event(), threading.Event()
     _block(writer, release, entered)
     ran = threading.Event()
@@ -89,8 +78,7 @@ def test_write_still_runs_after_its_caller_gives_up(writer):
         writer.submit_sync(lambda: ran.set(), timeout=0.2, op_class=WRITE)
     release.set()
     assert ran.wait(timeout=5.0), (
-        "an abandoned WRITE was DROPPED — this is silent data loss, the exact "
-        "failure INV-Syn-32 forbids")
+        "an abandoned WRITE was DROPPED")
     writer.flush(timeout=5.0)
     assert writer.stats()["abandoned_ran"] >= 1
 
@@ -111,9 +99,9 @@ def test_queue_is_bounded_and_refuses_loudly(writer):
 
 def test_bulk_is_refused_above_the_watermark_while_interactive_is_admitted(
         writer, monkeypatch):
-    """Bulk is periodic and self-correcting, so shedding one cycle is safe.
-    Interactive work must still get in — otherwise the watermark would just be
-    a lower queue bound."""
+    """Bulk is periodic and self-correcting, so shedding one cycle is safe. Interactive work must still get in —
+    otherwise the watermark would just be a lower queue bound.
+    """
     monkeypatch.setattr("titan_hcl.synthesis.writer.SYNTHESIS_WRITER_BULK_WATERMARK", 3)
     release, entered = threading.Event(), threading.Event()
     _block(writer, release, entered)
@@ -140,9 +128,9 @@ def test_bulk_yields_to_interactive(writer):
 
 
 def test_bulk_is_promoted_when_starved(writer, monkeypatch):
-    """Strict priority alone would let a permanently busy interactive lane
-    silently disable export/recompute — the same invisible-stall class as a
-    fork GC that never runs."""
+    """Strict priority alone would let a permanently busy interactive lane silently disable export/recompute — the
+    same invisible-stall class as a fork GC that never runs.
+    """
     monkeypatch.setattr(
         "titan_hcl.synthesis.writer.SYNTHESIS_WRITER_BULK_STARVATION_S", 0.0)
     release, entered = threading.Event(), threading.Event()
@@ -170,20 +158,17 @@ def test_close_drains_queued_writes_rather_than_dropping_them():
 
 # ── wiring: the PRODUCT must actually use the lanes ───────────────────
 def test_fork_gc_read_is_declared_read_on_the_real_store():
-    """The method whose starvation motivated INV-Syn-32. If this reverts to
-    WRITE it becomes uncancellable again and the retry amplification returns."""
+    """The method whose starvation motivated. If this reverts to WRITE it becomes uncancellable again and the retry
+    amplification returns.
+    """
     from titan_hcl.synthesis.hypothesis_fork_store import HypothesisForkStore
     assert HypothesisForkStore.pending_gc_targets._titan_op_class == READ
 
 
 def test_export_pass_enters_the_bulk_lane():
-    """A call-site check, and honest about being one: it inspects the COMPILED
-    code of `_export_loop`'s inner `_timed`, so deleting the `with bulk_lane():`
-    turns it RED — which a docstring or a text grep would not.
-
-    Without this the bulk lane would be shipped unwired: implemented, tested in
-    isolation, and never entered by the product. That is the exact failure mode
-    RULE 2 exists for."""
+    """A call-site check, and honest about being one: it inspects the COMPILED code of `_export_loop`'s inner
+    `_timed`, so deleting the `with bulk_lane():` turns it RED — which a docstring or a text grep would not.
+    """
     from titan_hcl.modules import synthesis_worker
 
     def _names(code):
@@ -194,8 +179,7 @@ def test_export_pass_enters_the_bulk_lane():
 
     names = set(_names(synthesis_worker._export_loop.__code__))
     assert "bulk_lane" in names, (
-        "the export pass no longer enters the BULK lane — every export step "
-        "would compete with interactive work again (D-SPEC-172)")
+        "the export pass no longer enters the BULK lane — every export step would compete with interactive work again")
     assert "WriterQueueFull" in names, (
         "the export pass no longer handles admission refusal, so a deferred "
         "bulk step would surface as a generic failure instead of 'deferred'")
@@ -203,10 +187,9 @@ def test_export_pass_enters_the_bulk_lane():
 
 # ── per-op attribution ────────────────────────────────────────────────
 def test_slow_ops_are_attributed_to_a_NAMED_method(writer):
-    """`max_op` alone told us an op took 366 s and could not say WHICH — the
-    culprit had to be found by hand-correlating log timestamps (2026-08-23).
-    A number that cannot name its source costs a session, so the decorator
-    labels every op with the real method qualname."""
+    """A number that cannot name its source costs a session, so the decorator labels every op with the real method
+    qualname.
+    """
     import time as _t
 
     class Store:
@@ -237,13 +220,9 @@ def test_slow_ops_are_attributed_to_a_NAMED_method(writer):
 
 
 def test_direct_submits_name_their_caller_not_question_mark(writer):
-    """The decorator covers the ~87 decorated methods; DIRECT submit() calls
-    had no label and all collapsed into one `?` bucket.
-
-    Measured on T1 2026-08-23, that bucket was the single largest consumer of
-    the writer thread — 280 calls, 980 seconds. The thing most needing a name
-    was the one thing that had none, which makes the ranking useless exactly
-    where it matters."""
+    """The decorator covers the ~87 decorated methods; DIRECT submit() calls had no label and all collapsed into one
+    `?` bucket.
+    """
     import time as _t
 
     def a_named_producer():
@@ -264,8 +243,6 @@ def test_direct_submits_name_their_caller_not_question_mark(writer):
         f"direct submits still collapse into the anonymous bucket: {top}")
 
 
-# ── submit_batch: bulk work is ONE unit, sliced by the WRITER ─────────
-# RFP_writer_batch_unit (LOCKED 2026-08-23).
 
 def test_batch_is_sliced_by_the_writer_and_resolves_once(writer):
     from titan_hcl._phase_c_constants import SYNTHESIS_WRITER_BATCH_SLICE
@@ -281,8 +258,9 @@ def test_batch_is_sliced_by_the_writer_and_resolves_once(writer):
 
 
 def test_interactive_op_IS_scheduled_during_a_batch(writer):
-    """THE outcome test. A batch must yield to interactive work between
-    slices, or we have rebuilt the 366-second block."""
+    """THE outcome test. A batch must yield to interactive work between slices, or we have rebuilt the 366-second
+    block.
+    """
     import time as _t
     writer.submit_batch(list(range(4000)),
                         apply=lambda rows: (_t.sleep(0.03), len(rows))[1],
@@ -331,14 +309,8 @@ def test_close_DRAINS_an_in_flight_batch():
 
 
 def test_starved_bulk_is_promoted_ABOVE_a_running_batch(writer, monkeypatch):
-    """A batch outranks ordinary bulk, but NOT starved bulk. Without this a
-    long batch silently disables periodic maintenance — the exact failure the
-    promotion window exists to prevent.
-
-    The first version of this test used a batch that finished in ~0.2s, so
-    bulk ran *after* it either way and the test could not tell the two
-    orderings apart — it passed under sabotage. The batch must outlive the
-    observation, and the assertion must be about ORDER, not eventual arrival.
+    """A batch outranks ordinary bulk, but NOT starved bulk. Without this a long batch silently disables periodic
+    maintenance — the exact failure the promotion window exists to prevent.
     """
     import time as _t
     monkeypatch.setattr(

@@ -1,16 +1,4 @@
-"""
-Self-Exploration Mini-Reasoner — Titan's introspective cognitive module.
-
-Primitives:
-  INTROSPECT:    Compare current felt-state vs recent EMA → state description
-  COMPARE_SELF:  Evaluate neuromod balance vs known productive states → alignment
-  HYPOTHESIZE:   Generate hypothesis about what improves current state → action proposal
-
-Runs at Spirit rate (70.47 Hz computation gate). Slow and reflective.
-Feeds self-understanding to main reasoning via MiniReasonerRegistry.query("self_exploration").
-
-Critical: This module serves TITAN'S OWN self-understanding, not just outer interactions.
-"""
+"""Self-Exploration Mini-Reasoner — Titan's introspective cognitive module."""
 import logging
 import numpy as np
 

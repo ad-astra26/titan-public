@@ -1,23 +1,4 @@
-"""Phase H (RFP_cgn_enhancements §H / Inner Teacher Protocol) — events-teacher → CGN grounding.
-
-The events-teacher is outer/narrative-oriented; the non-linguistic inner Titan (§11.4)
-cannot read its prose. H translates recurring social concepts into the inner Titan's
-native CGN modality across two of the three Inner-Teacher-Protocol channels:
-  • FELT ("feel it")        — the window's felt signature rides each grounding.
-  • SEMANTIC ("understand it") — co-occurring concepts become CGN associations.
-(The PROCEDURAL channel — social.concept_grounded → SIGNAL_TO_PRIMITIVE — is the
-consumer-side signal; here we assert the contract is registered.)
-
-Covers the producer (the testable salience gate):
-  1. recurrence gate — a concept grounds only after recurring ≥2 windows.
-  2. relevance floor — low-relevance windows don't count toward recurrence.
-  3. felt signature + associations attached to each grounding.
-  4. per-window cap.
-  5. recurrence persists across the cron's from_state/save_state lifecycle.
-  6. social.concept_grounded is a registered (non-orphan) META-CGN signal.
-
-Run: python -m pytest tests/test_cgn_phaseH_events_grounding.py -v -p no:anchorpy
-"""
+"""(Inner Teacher Protocol) — events-teacher → CGN grounding."""
 import os
 import tempfile
 import warnings
@@ -108,8 +89,9 @@ def test_recurrence_persists_across_state():
 
 
 def test_social_concept_grounded_signal_registered():
-    """The PROCEDURAL channel contract — social.concept_grounded must be a known
-    (non-orphan) META-CGN signal, else handle_cross_consumer_signal drops it."""
+    """The PROCEDURAL channel contract — social.concept_grounded must be a known (non-orphan) META-CGN signal, else
+    handle_cross_consumer_signal drops it.
+    """
     from titan_hcl.logic.meta_cgn import SIGNAL_TO_PRIMITIVE
     mapping = SIGNAL_TO_PRIMITIVE.get(("social", "concept_grounded"))
     assert mapping is not None

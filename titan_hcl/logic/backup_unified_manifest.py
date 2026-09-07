@@ -1,42 +1,4 @@
-"""SPEC §24.3 — Unified backup manifest (Arweave plane).
-
-Per-Titan append-only event index at `data/backup_unified_manifest_{titan_id}.json`.
-This file IS the index for crash recovery; losing it costs months of backup
-history. Indefinite retention. Atomic-write per SPEC §11.H.2 with 2-generation
-.bak retention.
-
-Coexists with the L5 LOCAL plane manifest (`data/backups/local_diff_manifest_
-{titan_id}.json`, shipped 2026-05-14): one BackupWorker owns both planes; two
-manifests; two restore walk paths. See SPEC §24.1.
-
-Schema (§24.3):
-    {
-      "titan_id": "T1",
-      "schema_version": 1,
-      "current_baseline_event_id": "uuid-of-most-recent-baseline",
-      "current_baseline_date": "YYYY-MM-DD",
-      "events": [
-        {
-          "event_id": "uuid4",
-          "ts_unix": float,
-          "type": "baseline" | "incremental",
-          "baseline_trigger": "month_boundary" | "depth_cap" | null,
-          "prev_event_id": "uuid4 | null",
-          "personality": {tx_id, merkle_root, size_bytes, diff_mode,
-                          diff_against_event_id, skipped_files, encryption_tier},
-          "timechain":   {tx_id, merkle_root, size_bytes, diff_mode,
-                          block_range, prev_offset_bytes},
-          "soul":        {tx_id, merkle_root, size_bytes, diff_mode,
-                          diff_against_event_id} | null,
-          "zk_commit_tx": str,
-          "zk_memo_prev_short": str
-        }
-      ]
-    }
-
-Rebase trigger (SPEC §24.2 — Maker decision Q3 2026-05-15): FIRST-WINS of
-(1st of UTC month) OR (chain depth ≥ BACKUP_INCREMENTAL_MAX_CHAIN_DEPTH=30).
-"""
+"""Unified backup manifest (Arweave plane)."""
 
 from __future__ import annotations
 
@@ -55,39 +17,21 @@ from titan_hcl._phase_c_constants import (
 
 logger = logging.getLogger(__name__)
 
-# §24.2 fresh-baseline guard (2026-06-01): the month-boundary rebase is
-# suppressed when the current baseline is younger than this. Prevents a
-# first_event/depth-cap baseline that lands days before the 1st from
-# immediately re-baselining (a full re-ship of barely-changed tiers).
-# Python-L2 policy threshold (should_rebase is pure-Python; no Rust parity) —
-# kept out of the generated _phase_c_constants. ~1 week; depth-cap (30) and the
-# next month boundary still force a rebase once the baseline ages past it.
 BACKUP_BASELINE_MIN_AGE_DAYS: int = 7
 
 
-# SPEC §24.3 — current schema version. Bump only when manifest event shape
+# current schema version. Bump only when manifest event shape
 # changes incompatibly (older readers can't decode). Additive fields are
 # fine without bumping.
 UNIFIED_MANIFEST_SCHEMA_VERSION = 1
 
 
-# ── atomic write per SPEC §11.H.2 ─────────────────────────────────────────
+# ── atomic write per ─────────────────────────────────────────
 
 
 def _atomic_write_json(path: str, data: dict,
                        keep_backups: int = DATA_BACKUP_RETENTION_GENERATIONS) -> None:
-    """Write `data` (JSON-serialized) to `path` atomically per SPEC §11.H.2.
-
-    Steps:
-      1. Write `<path>.tmp` with data + fsync
-      2. Rotate: `<path>.bak.prev` → DELETE; `<path>.bak` → `<path>.bak.prev`;
-                 `<path>` → `<path>.bak`
-      3. `rename(<path>.tmp, <path>)` (POSIX atomic on Linux)
-      4. fsync(parent_dir_fd)
-
-    A crash at any step leaves the previous valid `<path>` or its `.bak`
-    intact — restore walks back per §11.H.4 boot integrity check.
-    """
+    """Write `data` (JSON-serialized) to `path` atomically"""
     payload = json.dumps(data, indent=2, sort_keys=False).encode("utf-8")
     parent = os.path.dirname(path) or "."
     os.makedirs(parent, exist_ok=True)
@@ -149,28 +93,20 @@ class _suppress:
 
 
 class UnifiedManifest:
-    """SPEC §24.3 unified backup manifest (Arweave plane) — per-Titan.
-
-    Append-only events[] indexed for restore walk. Atomic-write per §11.H.2.
-    """
+    """unified backup manifest (Arweave plane) — per-Titan."""
 
     def __init__(self, titan_id: str, base_dir: str = "data"):
         self.titan_id = titan_id
         self.base_dir = base_dir
         self.path = os.path.join(base_dir, f"backup_unified_manifest_{titan_id}.json")
         self._data: dict = self._empty_skeleton()
-        # Rebase-cadence policy (mode-aware §24.2, 2026-06-11). Default = legacy
-        # monthly; RebirthBackup calls configure_rebase() right after load to set
-        # the per-mode policy (mainnet "none"/90 = incremental-forever; devnet/local
-        # "weekly"/30). Stored on the manifest so EVERY should_rebase() caller
-        # (precheck, plan_build, build_unified_event) is mode-aware via the one
-        # configured object — no per-callsite threading to miss.
         self._rebase_cadence: str = "monthly"
         self._rebase_depth_cap: int = BACKUP_INCREMENTAL_MAX_CHAIN_DEPTH
 
     def configure_rebase(self, cadence: str, depth_cap: int) -> None:
-        """Set the rebase-cadence policy (the backup MODE's params). Called by
-        RebirthBackup after load so should_rebase() reflects the mode fleet-wide."""
+        """Set the rebase-cadence policy (the backup MODE's params). Called by RebirthBackup after load so
+        should_rebase() reflects the mode fleet-wide.
+        """
         self._rebase_cadence = cadence
         self._rebase_depth_cap = int(depth_cap)
 
@@ -187,19 +123,7 @@ class UnifiedManifest:
 
     @classmethod
     def load(cls, titan_id: str, base_dir: str = "data") -> "UnifiedManifest":
-        """Load manifest from disk (or create empty skeleton if absent).
-
-        On JSON decode error, attempts to fall through to `.bak`, then
-        `.bak.prev` per SPEC §11.H.4 boot integrity check. If all 3 fail
-        to decode, raises — manifest corruption is load-bearing and must
-        surface to the supervisor, not be silently re-initialized
-        (initialization would orphan the on-chain ZK Vault hash chain).
-
-        Schema-validation errors (titan_id mismatch / unknown schema version
-        / non-list events) propagate IMMEDIATELY — these are not transient
-        corruption recoverable from a .bak file but architectural drift /
-        cross-titan contamination that must halt the supervisor.
-        """
+        """Load manifest from disk (or create empty skeleton if absent)."""
         obj = cls(titan_id=titan_id, base_dir=base_dir)
         primary_exists = os.path.exists(obj.path)
         for candidate in (obj.path, obj.path + ".bak", obj.path + ".bak.prev"):
@@ -231,13 +155,12 @@ class UnifiedManifest:
         return obj
 
     def save(self) -> None:
-        """Atomic-write the manifest to disk per SPEC §11.H.2."""
+        """Atomic-write the manifest to disk"""
         self._validate_schema()
         _atomic_write_json(self.path, self._data)
 
     def _validate_schema(self) -> None:
-        """Defensive schema check — catches malformed entries before they
-        rot in the on-chain hash chain."""
+        """Defensive schema check — catches malformed entries before they rot in the on-chain hash chain."""
         d = self._data
         if not isinstance(d, dict):
             raise ValueError("UnifiedManifest data must be a dict")
@@ -282,12 +205,7 @@ class UnifiedManifest:
         return None
 
     def walk_chain(self, from_event_id: Optional[str] = None) -> Iterator[dict]:
-        """Walk events newest → oldest via prev_event_id chain.
-
-        If `from_event_id` is None, starts at the latest event. Yields each
-        event in chain order. Stops when prev_event_id is None or the
-        pointed-to event isn't found (chain break — restore halts).
-        """
+        """Walk events newest → oldest via prev_event_id chain."""
         cursor = self.get_event(from_event_id) if from_event_id else self.get_latest_event()
         while cursor is not None:
             yield cursor
@@ -295,17 +213,18 @@ class UnifiedManifest:
             cursor = self.get_event(prev) if prev else None
 
     def get_baseline_for_event(self, event_id: str) -> Optional[dict]:
-        """Walk backward from `event_id` to the most recent baseline event
-        in its chain. Returns None if no baseline reachable (chain break)."""
+        """Walk backward from `event_id` to the most recent baseline event in its chain. Returns None if no baseline
+        reachable (chain break).
+        """
         for ev in self.walk_chain(from_event_id=event_id):
             if ev.get("type") == "baseline":
                 return ev
         return None
 
     def incrementals_since_baseline(self, baseline_event_id: Optional[str] = None) -> list:
-        """Return list of incremental events between the given baseline
-        (or current baseline if None) and the latest event, in chronological
-        order. Used to compute chain depth for the rebase trigger."""
+        """Return list of incremental events between the given baseline (or current baseline if None) and the latest
+        event, in chronological order. Used to compute chain depth for the rebase trigger.
+        """
         target_baseline = baseline_event_id or self.current_baseline_event_id
         if not target_baseline:
             return []
@@ -321,16 +240,9 @@ class UnifiedManifest:
         return incs
 
     def prune_before_current_baseline(self) -> list:
-        """devnet/local RETENTION (Maker 2026-06-11): drop events that PRECEDE the
-        current baseline — the new weekly baseline supersedes them. Returns the
-        pruned events (chronological) so the caller can delete their local tarballs.
-        Persists on a non-empty prune.
-
-        SAFETY (memory-preservation): events are chronological (oldest first); the
-        current baseline sits at index `idx` and everything from `idx` onward (the
-        baseline + its incrementals + the latest event) is KEPT. No-op when there's
-        no baseline, the baseline isn't found, or it's already the first event — so
-        the prune can NEVER remove the current baseline or leave zero backups."""
+        """Returns the pruned events (chronological) so the caller can delete their local tarballs. Persists on a non-
+        empty prune.
+        """
         base_id = self.current_baseline_event_id
         if not base_id:
             return []
@@ -347,12 +259,8 @@ class UnifiedManifest:
     # ── append / rebase ──────────────────────────────────────────────────
 
     def append_event(self, event: dict) -> None:
-        """Append a new event to the manifest in-memory. Does NOT persist —
-        caller must call .save() once the on-chain ZK Vault commit lands.
-
-        Validates: event_id present, type ∈ {baseline, incremental},
-        prev_event_id matches the current latest event (or None if first).
-        Sets current_baseline_event_id + current_baseline_date if baseline.
+        """Append a new event to the manifest in-memory. Does NOT persist — caller must call .save() once the on-chain ZK
+        Vault commit lands.
         """
         if "event_id" not in event:
             raise ValueError("event must have event_id")
@@ -380,27 +288,7 @@ class UnifiedManifest:
                       cadence: Optional[str] = None,
                       depth_cap: Optional[int] = None
                       ) -> tuple[bool, Optional[str]]:
-        """MODE-AWARE baseline-vs-incremental decision (§24.2; mode-aware 2026-06-11).
-
-        The caller (RebirthBackup) maps the backup MODE → (cadence, depth_cap):
-          • mainnet_arweave → cadence="none", depth_cap=90 — incrementals run AS
-            LONG AS POSSIBLE; a full baseline (expensive on Arweave) fires ONLY on
-            first_event, self_heal (integrity-fail, decided in _precheck_diff_base),
-            or the depth_cap restore-chain-length safety. NO calendar trigger — a
-            missed daily incremental (e.g. low Irys SOL) is NOT a rebase reason; the
-            next incremental diffs against the last SHIPPED state and covers the gap.
-          • devnet/local     → cadence="weekly", depth_cap=30 — re-baseline once the
-            current baseline is ≥7 days old (then prune older events); local disk is
-            cheap so a weekly full baseline + retention is fine.
-          • legacy default   → cadence="monthly" — 1st-of-UTC-month, grace-suppressed.
-
-        Returns (should_rebase, reason ∈ {first_event, week_boundary, month_boundary,
-        depth_cap, None}). first-ever event → (True, "first_event").
-
-        cadence/depth_cap default to the manifest's configured policy
-        (configure_rebase, set by RebirthBackup per mode); explicit args override
-        (tests). So every caller is mode-aware via the one configured manifest.
-        """
+        """"""
         if cadence is None:
             cadence = self._rebase_cadence
         if depth_cap is None:
@@ -438,8 +326,7 @@ class UnifiedManifest:
         return (False, None)
 
     def _baseline_age_days(self, now: datetime) -> Optional[float]:
-        """Age of the current baseline in days (from current_baseline_date,
-        YYYY-MM-DD UTC). None if unparseable."""
+        """Age of the current baseline in days (from current_baseline_date, YYYY-MM-DD UTC). None if unparseable."""
         bdate = self.current_baseline_date
         if not bdate:
             return None
@@ -471,12 +358,7 @@ def make_event(
     zk_memo_prev_short: Optional[str] = None,
     ts_unix: Optional[float] = None,
 ) -> dict:
-    """Construct a SPEC §24.3 event dict with required fields validated.
-
-    `personality`, `timechain`: dicts with tx_id, merkle_root, size_bytes,
-    diff_mode, plus subtype-specific fields per §24.3.
-    `soul`: weekly events only — None otherwise.
-    """
+    """Construct a event dict with required fields validated."""
     if event_type not in ("baseline", "incremental"):
         raise ValueError(f"event_type must be 'baseline' or 'incremental', got {event_type!r}")
     if event_type == "baseline" and baseline_trigger not in (

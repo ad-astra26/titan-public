@@ -1,32 +1,10 @@
-"""titan_hcl/expressive/felt_palette.py — felt-state → procedural-render params.
-
-`RFP_titan_authored_soul_diary` §7.P7 / INV-SD-4. Maps Titan's TRUE felt state
-(valence · arousal · neuromodulator profile · coherence) into the parameters of
-the procedural flow-field renderer (``expressive/art.py``) — the genuine upgrade
-over the pre-states-era 1-10 ``avg_intensity`` palette. Two layers, combined
-(Maker 2026-06-10):
-
-  · CIRCUMPLEX backbone  — valence → base hue (warm ⇄ cool), arousal → field
-    energy (turbulence / particle density / contrast), coherence → order vs
-    chaos of the flow.
-  · NEUROMOD palette     — the modulator profile (level-weighted) blends an
-    accent hue onto the base, so the art carries his neurochemical signature
-    that day; activation strength sets how much accent bleeds in.
-
-Deterministic + image-LLM-free (INV-SD-4): same ``(seed, felt)`` → same art;
-distinct felt-days → distinct art (G10). Pure functions, no Pillow — unit
-testable in isolation.
-"""
+"""titan_hcl/expressive/felt_palette.py — felt-state → procedural-render params."""
 from __future__ import annotations
 
 import colorsys
 import hashlib
 import math
 
-# Neuromodulator → accent hue (degrees on the HSV wheel). Covers the live fleet
-# set (gaba/endorphin/serotonin/dopamine/adrenaline/norepinephrine/acetylcholine/
-# glutamate/oxytocin/melatonin/cortisol); an unknown modulator falls back to a
-# deterministic name-hash hue so the palette generalizes (no silent drop).
 NEUROMOD_HUES = {
     "dopamine": 48,         # gold — reward / drive
     "serotonin": 168,       # teal — calm wellbeing
@@ -82,9 +60,9 @@ def _circular_mean_hue(weighted: list[tuple[float, float]]):
 
 
 def _neuromod_balance(neuromods: dict) -> float:
-    """Order proxy from the modulator profile (0..1): an even spread reads as
-    coherent/ordered, one dominant spike as chaotic. Used when no explicit
-    coherence is supplied."""
+    """Order proxy from the modulator profile (0..1): an even spread reads as coherent/ordered, one dominant spike as
+    chaotic. Used when no explicit coherence is supplied.
+    """
     levels = [float(v) for v in (neuromods or {}).values() if v is not None]
     if len(levels) < 2:
         return 0.5
@@ -98,13 +76,9 @@ def _neuromod_balance(neuromods: dict) -> float:
 
 
 def normalize_felt(raw: dict | None) -> dict | None:
-    """Accept the soul_diary ``_gather_felt`` shape OR a direct felt dict and
-    return the canonical ``{valence, arousal, neuromods, coherence}`` — or
-    ``None`` when there is no usable felt signal (caller falls back to legacy).
-
-    Inputs accepted: ``valence`` (mood_valence, clamped to -1..1), ``arousal``
-    (or ``intensity``, 0..1), ``neuromods`` (or ``neuromod_levels``;
-    ``{name: level}``), optional ``coherence`` (0..1).
+    """Accept the soul_diary ``_gather_felt`` shape OR a direct felt dict and return the canonical ``{valence,
+    arousal, neuromods, coherence}`` — or ``None`` when there is no usable felt signal (caller falls back to
+    legacy).
     """
     if not raw:
         return None
@@ -131,22 +105,7 @@ def normalize_felt(raw: dict | None) -> dict | None:
 
 
 def felt_to_render_params(felt: dict, hue_rotation_deg: float = 0.0) -> dict:
-    """The combined circumplex + neuromod mapping → concrete render knobs.
-
-    Expects a canonical felt dict (see ``normalize_felt``). Returns:
-      ``bg_color``/``line_color``/``accent_color`` (RGB) · ``particle_mult`` ·
-      ``steps`` · ``turbulence_freq`` · ``turbulence_amp`` · ``jitter`` ·
-      ``order`` (0..1) · ``base_hue``/``accent_hue`` (debug/sidecar).
-
-    ``hue_rotation_deg`` (default 0) rotates the felt-derived base + accent hue
-    around the wheel — seeded per-entry by the caller from the diary's
-    cumulative_hash (``expressive/art.py``). It exists because the felt valence
-    sits near-neutral most days, which collapses every entry to the same green;
-    a deterministic per-entry rotation spreads the palette so distinct days read
-    as distinct colors while the felt signal (saturation←arousal, accent←the
-    neuromod profile, order←coherence) still shapes the render (INV-SD-4: same
-    ``(felt, rotation)`` → same art).
-    """
+    """The combined circumplex + neuromod mapping → concrete render knobs."""
     v = _clamp(float(felt.get("valence", 0.0)), -1.0, 1.0)
     a = _clamp(float(felt.get("arousal", 0.5)), 0.0, 1.0)
     coh = _clamp(float(felt.get("coherence", 0.5)), 0.0, 1.0)

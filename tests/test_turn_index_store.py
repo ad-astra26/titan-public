@@ -1,8 +1,4 @@
-"""Tests — synthesis.turn_index_store (Phase 3 P3.B).
-
-Per-chat-session monotonic turn_index counter; persists across restart;
-LRU-evicts at MAX_TRACKED_SESSIONS; soft-fails to 0 on any error.
-"""
+"""Tests — synthesis.turn_index_store."""
 from __future__ import annotations
 
 import json

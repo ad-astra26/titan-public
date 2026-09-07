@@ -1,16 +1,4 @@
-"""Rolling sovereignty read-out (RFP_synthesis_decision_authority P3).
-
-The ONE sovereignty score `S = 0.7·E + 0.3·V` is recorded per reply by the
-synthesis `SovereigntyRatioMeter` and exported (rolling, with its E/V
-components) to the observation-only metrics snapshot
-(`data/synthesis_metrics_snapshot.json`, INV-Syn-25). The parent-side consumers
-— the soul-Chronicle re-source, the meditation on-chain ZK-vault anchor, and the
-backup persistence — read the rolling S from that snapshot: a cross-process FILE
-read, never a recompute or an RPC (G18). This module is the ONE place that read
-+ the basis-points conversion live, so the three consumers can never drift on
-the metric (the exact failure mode the RFP's "4 disagreeing sovereignty scores"
-came from).
-"""
+"""Rolling sovereignty read-out ( P3)."""
 from __future__ import annotations
 
 import json
@@ -33,10 +21,10 @@ SOVEREIGNTY_BP_SCALE = 10000
 
 
 def read_rolling_sovereignty(data_dir: str = ".") -> dict:
-    """Return `{window, replies, s, e, v, trend}` from the synthesis metrics
-    snapshot. Prefers the 7d window (a stable "who I've been lately"), falls back
-    to 24h then all (the first window with ≥1 reply). Returns a zeroed dict when
-    the snapshot is missing/unreadable/empty. Never raises (observation-only)."""
+    """Return `{window, replies, s, e, v, trend}` from the synthesis metrics snapshot. Prefers the 7d window (a
+    stable "who I've been lately"), falls back to 24h then all (the first window with ≥1 reply). Returns a zeroed
+    dict when the snapshot is missing/unreadable/empty. Never raises (observation-only).
+    """
     zero = {"window": "7d", "replies": 0, "s": 0.0, "e": 0.0, "v": 0.0,
             "trend": 0.0}
     path = os.path.join(data_dir, SNAPSHOT_REL_PATH)
@@ -61,9 +49,9 @@ def read_rolling_sovereignty(data_dir: str = ".") -> dict:
 
 
 def rolling_sovereignty_bp(data_dir: str = ".") -> int:
-    """The rolling S as on-chain basis points (0..10000) — the ONE value the
-    meditation ZK-vault anchor + backup persistence commit. Clamped defensively
-    (the chain instruction takes a bounded int)."""
+    """The rolling S as on-chain basis points (0..10000) — the ONE value the meditation ZK-vault anchor + backup
+    persistence commit. Clamped defensively (the chain instruction takes a bounded int).
+    """
     s = read_rolling_sovereignty(data_dir).get("s", 0.0)
     bp = int(round(_f(s) * SOVEREIGNTY_BP_SCALE))
     if bp < 0:

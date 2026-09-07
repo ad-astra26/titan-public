@@ -1,39 +1,4 @@
-"""
-life_force_inputs_builder — pure helper aggregating 16 LifeForceEngine inputs.
-
-Phase C v1.8.3 (D-SPEC-57) per rFP_titan_hcl_l2_separation_strategy §4.G.
-
-EXTRACTED FROM `cognitive_worker.py:2370-2473` (the chi-evaluate block that
-shipped under 2026-05-10 Track 1 drift). The extraction is BYTE-IDENTICAL to
-the pre-§4.G compute path — every input collected here matched the kwargs
-passed to `life_force_engine.evaluate(...)` at `cognitive_worker.py:2474`
-pre-retirement. No logic changes; just relocation + an explicit pure
-function signature that cognitive_worker now calls before writing
-`life_force_inputs.bin` for life_force_worker to consume.
-
-Why a builder helper (not just inline code):
-  - testability: 16 input fields × per-field test (G14 test_life_force_inputs_builder.py)
-  - parity guarantee: life_force_worker.evaluate uses these exact inputs
-    (downstream byte-identical chi math vs. pre-extraction)
-  - graceful degradation: each input has a fallback when its upstream source
-    is cold/absent; the builder is the single place that policy lives
-
-Known stub inputs (preserved verbatim from pre-extraction code):
-  - sol_balance = 13.0 — hardcoded stub at `cognitive_worker.py:2434`
-    (real SOL balance comes via SOLANA_BALANCE_UPDATED bus event, but
-     pre-§4.G code never wired it; follow-up rFP target)
-  - anchor_freshness = 0.5 — hardcoded stub at `cognitive_worker.py:2435`
-    (real value comes from TimeChain anchor age delta; follow-up rFP target)
-  - sovereignty_index = 0 — hardcoded stub at `cognitive_worker.py:2384`
-    (real value comes from `sovereignty.get_post_mint_count()`; follow-up
-     rFP target — listed in master plan §10 D17/D22)
-  - infrastructure_health = 0.8 — life_force_engine.evaluate default
-    (not passed in pre-extraction code either)
-
-These are documented as known stubs so the follow-up rFP can wire real
-values without touching this builder's signature. life_force_worker
-receives them as-is.
-"""
+"""life_force_inputs_builder — pure helper aggregating 16 LifeForceEngine inputs."""
 from __future__ import annotations
 
 import logging
@@ -49,7 +14,7 @@ from titan_hcl.logic.life_force import (
 logger = logging.getLogger(__name__)
 
 
-# ── Known-stub defaults (preserved from cognitive_worker.py pre-§4.G) ─────
+# ── Known-stub defaults (preserved from cognitive_worker.py pre) ─────
 _STUB_SOL_BALANCE: float = 13.0
 _STUB_ANCHOR_FRESHNESS: float = 0.5
 _STUB_SOVEREIGNTY_INDEX: int = 0
@@ -70,18 +35,7 @@ def compute_life_force_inputs(
     anchor_freshness: Optional[float] = None,
     sovereignty_index: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Aggregate the 16 LifeForceEngine.evaluate inputs into a single dict.
-
-    Pure function — no side effects, no SHM writes. Caller (cognitive_worker)
-    feeds result to `LifeForceInputsPublisher.publish(...)`.
-
-    All inputs gracefully degrade to safe defaults on upstream cold-boot or
-    missing sub-component. The pre-extraction code at
-    `cognitive_worker.py:2370-2473` did exactly this — preserved verbatim.
-
-    Returns dict with the 16 schema-v1 keys (see
-    `life_force_inputs_specs.py` docstring for the full schema).
-    """
+    """Aggregate the 16 LifeForceEngine.evaluate inputs into a single dict."""
     # ── Spirit inputs (4) ──────────────────────────────────────────────
     _sv = latest_epoch.get("state_vector", [])
     if hasattr(_sv, "to_list"):
@@ -94,14 +48,6 @@ def compute_life_force_inputs(
     developmental_age = (
         int(pi_monitor.developmental_age) if pi_monitor is not None else 0
     )
-    # sovereignty_index — REAL: the ONE synthesis sovereignty score
-    # S = 0.7·E + 0.3·V in basis points (int(S×10000)), read by cognitive_worker
-    # via synthesis.sovereignty_readout (G18 snapshot file read, no recompute /
-    # no RPC — the same canonical source backup/meditation consume). life_force.py
-    # recovers S via its `sovereignty_index / 10000` normalization; the >=5000
-    # developmental-regime gate becomes S >= 0.5. There is only ONE sovereignty
-    # score (synthesis S, SDA INV-SDA-3); this input joins its consumers. Falls
-    # back to the stub only on cold-boot (BUG-LIFEFORCE-INPUT-STUBS).
     sovereignty_index = (
         int(sovereignty_index) if sovereignty_index is not None
         else _STUB_SOVEREIGNTY_INDEX)
@@ -169,7 +115,7 @@ def compute_life_force_inputs(
         except Exception:
             mind_coherence = 0.5
 
-    # §4.B Track 3 — read composite stats from expression_state.bin SHM slot
+    # read composite stats from expression_state.bin SHM slot
     # (expression_worker is canonical writer under l0_rust=true).
     expression_fire_rate = 0.0
     _expr_stats: dict[str, Any] = {}
@@ -186,16 +132,8 @@ def compute_life_force_inputs(
     except Exception:
         expression_fire_rate = 0.0
 
-    # ── Body inputs (6) ────────────────────────────────────────────────
-    # sol_balance — REAL cached SOL (network_state.bin balance_sol, passed by
-    # the caller) replacing the 13.0 stub (BUG-LIFEFORCE-INPUT-STUBS 2026-06-05).
-    # Falls back to the stub ONLY on cold-boot before the first balance fetch.
     sol_balance = (
         float(sol_balance) if sol_balance is not None else _STUB_SOL_BALANCE)
-    # anchor_freshness — REAL: linear-over-24h freshness from the cached
-    # on-chain anchor age (timechain_state.bin.recent_anchor_age_s; a cheap G18
-    # SHM read passed by cognitive_worker). 1.0 = just anchored, 0.0 = ≥24h
-    # stale. Falls back to the stub only on cold-boot (BUG-LIFEFORCE-INPUT-STUBS).
     anchor_freshness = (
         float(anchor_freshness) if anchor_freshness is not None
         else _STUB_ANCHOR_FRESHNESS)
@@ -220,12 +158,6 @@ def compute_life_force_inputs(
         except Exception:
             body_coherence = 0.5
 
-    # Topology grounding via topology_30d.bin layout per
-    # `titan-trinity-rs/src/topology.rs:337` assemble_topology_30d:
-    #   [0:10]  outer_lower.topology_10d
-    #   [10:20] inner_lower.topology_10d
-    #   [20:30] whole_10d
-    # Coherence = cosine similarity of inner_lower vs balanced ref [0.5]*10.
     topology_grounding = 0.5
     try:
         _topo_values = (

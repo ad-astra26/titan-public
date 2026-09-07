@@ -1,16 +1,4 @@
-"""
-Tests for shadow_orchestrator preflight_disk_check.
-
-Closes BUG-SHADOW-SWAP-NO-PRE-FLIGHT-DISK-CHECK-20260504. The preflight
-must refuse a swap when free disk < computed real-copy + safety margin
-to prevent the disk-full cascade observed on T1 2026-05-04 (orchestrator
-audit/rollback both depend on writable disk).
-
-Companion fix shadow_data_dir.py (2026-05-04 PM): mtime-gated
-hardlink-break — only real-copy files actively written. Preflight
-predictor (`_compute_real_copy_bytes`) mirrors the same predicate so
-its estimate matches actual swap consumption.
-"""
+"""Tests for shadow_orchestrator preflight_disk_check."""
 from __future__ import annotations
 
 import os

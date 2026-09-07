@@ -1,12 +1,4 @@
 //! event — `SupervisionEvent` enum + `SupervisionPublisher` trait.
-//!
-//! Per SPEC §8.1 (kernel + supervision messages, all P0). Every event the
-//! supervisor emits ends up as a message on the main bus AND a JSONL line
-//! in `data/supervision.jsonl` (per SPEC §11.G.4).
-//!
-//! The `SupervisionPublisher` trait abstracts the broker so the supervisor
-//! is testable with `NoopPublisher` / `RecordingPublisher` and the kernel
-//! binary in C2-6 wires it to `titan-bus::BusBroker`.
 
 use std::time::SystemTime;
 
@@ -16,8 +8,6 @@ use uuid::Uuid;
 use crate::supervisor::types::SupervisionReason;
 
 /// Per-supervision event emitted to the bus + supervision.jsonl.
-///
-/// Variant names + field names match SPEC §8.1 message catalog.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SupervisionEvent {
@@ -51,8 +41,8 @@ pub enum SupervisionEvent {
         ts: SystemTime,
     },
 
-    /// `SUPERVISION_ESCALATION` — max_restarts exceeded; supervisor
-    /// requesting kernel decision (continue / terminate / halt).
+    /// `SUPERVISION_ESCALATION` — max_restarts exceeded; supervisor requesting kernel decision (continue / terminate
+    /// / halt).
     Escalation {
         /// UUID correlating request → response.
         escalation_id: Uuid,
@@ -74,8 +64,8 @@ pub enum SupervisionEvent {
         ts: SystemTime,
     },
 
-    /// `SUPERVISION_DEPENDENCY_BLOCKED` — pre-respawn check failed; child
-    /// stays dead until dep recovers (or escalation timeout).
+    /// `SUPERVISION_DEPENDENCY_BLOCKED` — pre-respawn check failed; child stays dead until dep recovers (or
+    /// escalation timeout).
     DependencyBlocked {
         /// Child whose respawn was blocked.
         child_name: String,
@@ -89,14 +79,13 @@ pub enum SupervisionEvent {
         severity: String,
         /// When the block began.
         since_ts: SystemTime,
-        /// Recheck interval per SPEC §11.G.3.
+        /// Recheck interval
         recheck_interval_s: f64,
         /// When escalation will fire if dep stays blocked.
         escalation_at_ts: SystemTime,
     },
 
-    /// `SUPERVISION_DEPENDENCY_RECOVERED` — dep came back; supervisor
-    /// proceeds with respawn.
+    /// `SUPERVISION_DEPENDENCY_RECOVERED` — dep came back; supervisor proceeds with respawn.
     DependencyRecovered {
         /// Child whose respawn is unblocked.
         child_name: String,
@@ -110,8 +99,8 @@ pub enum SupervisionEvent {
         total_blocked_s: f64,
     },
 
-    /// `SUPERVISION_DEPENDENCY_DEGRADED` — soft dep failed; respawn
-    /// continued with degraded service. Informational (P1).
+    /// `SUPERVISION_DEPENDENCY_DEGRADED` — soft dep failed; respawn continued with degraded service. Informational
+    /// (P1).
     DependencyDegraded {
         /// Child name.
         child_name: String,
@@ -123,8 +112,7 @@ pub enum SupervisionEvent {
         degraded_since_ts: SystemTime,
     },
 
-    /// `SUPERVISION_DATA_RESTORE` — boot integrity check failed; restored
-    /// from `.bak` per SPEC §11.H.4.
+    /// `SUPERVISION_DATA_RESTORE` — boot integrity check failed; restored from `.bak`
     DataRestore {
         /// File path that was restored.
         path: String,
@@ -144,8 +132,8 @@ pub enum SupervisionEvent {
         ts: SystemTime,
     },
 
-    /// `SUPERVISION_FORCED_KILL` — critical-data writer SIGKILL'd after
-    /// shutdown grace exhausted (only acceptable kill path per G16).
+    /// `SUPERVISION_FORCED_KILL` — critical-data writer SIGKILL'd after shutdown grace exhausted (only acceptable
+    /// kill path).
     ForcedKill {
         /// Child SIGKILL'd.
         child_name: String,
@@ -161,7 +149,7 @@ pub enum SupervisionEvent {
 }
 
 impl SupervisionEvent {
-    /// Canonical bus message type (matches SPEC §8.1 names).
+    /// Canonical bus message type (matches names).
     pub fn msg_type(&self) -> &'static str {
         match self {
             SupervisionEvent::ChildDown { .. } => "SUPERVISION_CHILD_DOWN",
@@ -178,13 +166,9 @@ impl SupervisionEvent {
 }
 
 /// Trait abstracting how supervision events are published.
-///
-/// Implemented by the kernel binary against `titan-bus::BusBroker` (C2-6).
-/// Tests use [`NoopPublisher`] or [`RecordingPublisher`].
 pub trait SupervisionPublisher: Send + Sync {
-    /// Publish one event. Returning an error logs but does NOT halt the
-    /// supervisor — supervision events are best-effort under bus pressure;
-    /// `data/supervision.jsonl` is the durable record.
+    /// Publish one event. Returning an error logs but does NOT halt the supervisor — supervision events are best-
+    /// effort under bus pressure; `data/supervision.jsonl` is the durable record.
     fn publish(&self, event: &SupervisionEvent) -> Result<(), String>;
 }
 

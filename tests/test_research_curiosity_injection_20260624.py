@@ -1,9 +1,4 @@
-"""RFP_titan_research_agent §1.4 step 2b — research-curiosity target injection.
-
-Tests the two bounded new units: AgencyModule._pick_research_gap (anti-repeat
-rotation over the gap pool) + agency_worker._make_research_gap_provider (throttled,
-last-good snapshot read of `research_gaps`).
-"""
+"""step 2b — research-curiosity target injection."""
 from __future__ import annotations
 
 import json
@@ -77,8 +72,9 @@ def test_provider_throttle_caches_within_ttl(tmp_path):
 # ── allowlist survival (the bug the 100%-lock caught) ────────────────────────
 
 def test_research_target_survives_build_result_allowlist():
-    """_build_result's helper_params allowlist MUST keep `_research_target` — else
-    2b's target never reaches the 3a scorer / 3c credit (silent drop)."""
+    """_build_result's helper_params allowlist MUST keep `_research_target` — else 2b's target never reaches the 3a
+    scorer / 3c credit (silent drop).
+    """
     m = AgencyModule.__new__(AgencyModule)
     m._action_counter = 0
     m._history = deque()

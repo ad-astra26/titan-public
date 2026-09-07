@@ -1,13 +1,4 @@
-"""Write-liveness + emergent-significance tests for the ACT-R Episodic faculty
-restoration (RFP_phase_c_actr_memory_rehoming Phase 1).
-
-These tests close the exact blind spot that let the faculty die unnoticed: the old
-boot-driver-parity test asserted episodic_mem was *referenced*, not that record_episode
-was ever *called*. Here we assert the WRITE path is live end-to-end, and that
-significance is EMERGENT (surprise that habituates), never a hardcoded constant.
-
-Run isolated:  python -m pytest tests/test_episodic_rehoming.py -v -p no:anchorpy
-"""
+"""Write-liveness + emergent-significance tests for the ACT-R Episodic faculty restoration."""
 import os
 import tempfile
 
@@ -17,9 +8,7 @@ from titan_hcl.logic.episodic_memory import (
 
 # ── 1. Emergent significance = surprise, and it HABITUATES (no constants) ──────
 def test_significance_is_emergent_surprise_and_habituates():
-    """Repeated identical events produce a *decreasing* significance (the affective
-    loop's surprise habituating), proving significance is earned per-event — not a
-    hardcoded magnitude. RFP §6 acceptance."""
+    """acceptance."""
     with tempfile.TemporaryDirectory() as d:
         sp = os.path.join(d, "episodic_significance_state.json")
 
@@ -43,8 +32,9 @@ def test_significance_is_emergent_surprise_and_habituates():
 
 
 def test_significance_baselines_are_per_event_type():
-    """Each event_type keys its OWN baseline — pi_cluster's history does not bleed
-    into kin_exchange's surprise (RFP §4.1: separate _SignalBaseline per trigger)."""
+    """Each event_type keys its OWN baseline — pi_cluster's history does not bleed into kin_exchange's surprise
+    (separate _SignalBaseline per trigger).
+    """
     with tempfile.TemporaryDirectory() as d:
         sp = os.path.join(d, "sig.json")
         # Saturate pi_cluster at a high value.
@@ -81,8 +71,9 @@ def test_record_episode_appends_and_recalls():
 
 # ── 3. The owner dispatch is a LIVE caller (write-liveness, end-to-end) ────────
 def test_dispatch_episode_record_is_a_live_writer():
-    """_dispatch_episode_record (cognitive_worker) enriches + scores + persists a
-    real row — the proof the faculty has a live writer, not a parity-anchor."""
+    """_dispatch_episode_record (cognitive_worker) enriches + scores + persists a real row — the proof the faculty
+    has a live writer, not a parity-anchor.
+    """
     from titan_hcl.modules.cognitive_worker import _dispatch_episode_record
     with tempfile.TemporaryDirectory() as d:
         mem = EpisodicMemory(db_path=os.path.join(d, "episodic_memory.db"))
@@ -102,7 +93,6 @@ def test_dispatch_episode_record_is_a_live_writer():
                 "epoch_id": 11,
             })
 
-        # Warm-up (seed + on-baseline) writes nothing — honest "no earned surprise".
         for _ in range(4):
             emit(1.0)
         assert mem.count() == 0, "on-baseline events must not be recorded"
@@ -119,10 +109,10 @@ def test_dispatch_episode_record_is_a_live_writer():
 
 # ── 3b. action_completed gate inside _dispatch_experience_record ──────────────
 def test_action_completed_episodic_gate():
-    """A high-scoring autonomous ACTION (context.helper present + outcome_score>0.7)
-    records an `action_completed` episode via _dispatch_experience_record; a
-    non-action experience (no helper) or a low score does NOT. Faithful port of
-    spirit_worker L7406 (RFP §4.1)."""
+    """A high-scoring autonomous ACTION (context.helper present + outcome_score>0.7) records an `action_completed`
+    episode via _dispatch_experience_record; a non-action experience (no helper) or a low score does NOT. Faithful
+    port of spirit_worker L7406.
+    """
     from titan_hcl.modules.cognitive_worker import _dispatch_experience_record
 
     class _StubOrch:
@@ -216,10 +206,10 @@ def test_emit_word_learned_is_targeted_and_coalesced():
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Phase 2 (§7.2) — affective-signal + conversation episodes via the synthesis hook
+# affective-signal + conversation episodes via the synthesis hook
 # ══════════════════════════════════════════════════════════════════════════════
 
-# ── P2.1 — schema migration: felt_impact + person_id persist + deserialize ─────
+# ── — schema migration: felt_impact + person_id persist + deserialize ─────
 def test_record_episode_persists_felt_impact_and_person_id():
     import json
     with tempfile.TemporaryDirectory() as d:
@@ -241,7 +231,7 @@ def test_record_episode_persists_felt_impact_and_person_id():
         _ = json  # silence lint; felt_state round-trips via _deserialize already
 
 
-# ── P2.2 — backward-compat: a PRE-Phase-2 DB is migrated in place, rows survive ─
+# ── — backward-compat: a PRE-Phase-2 DB is migrated in place, rows survive ─
 def test_old_schema_db_is_migrated_and_rows_survive():
     import sqlite3
     with tempfile.TemporaryDirectory() as d:
@@ -270,13 +260,12 @@ def test_old_schema_db_is_migrated_and_rows_survive():
             felt_impact=0.05, person_id="") is not None
 
 
-# ── P2.3 — recorder PASSTHROUGH: synthesis-computed surprise is used verbatim ───
+# ── — recorder PASSTHROUGH: synthesis-computed surprise is used verbatim ───
 def test_dispatch_passthrough_significance_skips_recompute():
-    """When the producer passes a pre-computed `significance` (the affective signals
-    already folded Nudge.surprise), the recorder uses it DIRECTLY — it does NOT
-    re-fold `metric` into the episodic EMA. Proven by recording on the FIRST-EVER
-    event (the metric path would return None → no record), and by storing felt_impact
-    + person_id (§7.2)."""
+    """When the producer passes a pre-computed `significance` (the affective signals already folded Nudge.surprise),
+    the recorder uses it DIRECTLY — it does NOT re-fold `metric` into the episodic EMA. Proven by recording on the
+    FIRST-EVER event (the metric path would return None → no record), and by storing felt_impact + person_id.
+    """
     from titan_hcl.modules.cognitive_worker import _dispatch_episode_record
     with tempfile.TemporaryDirectory() as d:
         mem = EpisodicMemory(db_path=os.path.join(d, "episodic_memory.db"))
@@ -308,10 +297,11 @@ def test_dispatch_passthrough_significance_skips_recompute():
         assert mem.count() == 1, "below-threshold passthrough is gated like Phase 1"
 
 
-# ── P2.4 — recorder still honours the Phase-1 metric path when no passthrough ───
+# ── — recorder still honours the Phase-1 metric path when no passthrough ───
 def test_dispatch_metric_path_unchanged_without_passthrough():
-    """A Phase-1-style payload (no significance/felt_impact/person_id) records
-    exactly as before — the metric→EMA surprise path, byte-identical behaviour."""
+    """A Phase-1-style payload (no significance/felt_impact/person_id) records exactly as before — the metric→EMA
+    surprise path, byte-identical behaviour.
+    """
     from titan_hcl.modules.cognitive_worker import _dispatch_episode_record
     with tempfile.TemporaryDirectory() as d:
         mem = EpisodicMemory(db_path=os.path.join(d, "episodic_memory.db"))
@@ -334,7 +324,7 @@ def test_dispatch_metric_path_unchanged_without_passthrough():
         assert mem.get_autobiography(limit=1)[0]["felt_impact"] is None
 
 
-# ── P2.5 — emit_episode_record carries the §7.2 passthrough fields ─────────────
+# ── — emit_episode_record carries the passthrough fields ─────────────
 def test_emit_episode_record_carries_passthrough_fields():
     import titan_hcl.bus as bus
 
@@ -362,7 +352,7 @@ def test_emit_episode_record_carries_passthrough_fields():
     assert p2["person_id"] == ""
 
 
-# ── P2.6 — emit_turn_context: targeted, per-interlocutor coalesced, skips anon ──
+# ── — emit_turn_context: targeted, per-interlocutor coalesced, skips anon ──
 def test_emit_turn_context_targeted_coalesced_anon_skip():
     import titan_hcl.bus as bus
 
@@ -391,15 +381,15 @@ def test_emit_turn_context_targeted_coalesced_anon_skip():
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# §5.2 — Recall wired into cognition (Leg 1 ambient + Leg 2 meta-reasoning RECALL)
+# Recall wired into cognition (Leg 1 ambient + Leg 2 meta-reasoning RECALL)
 # ══════════════════════════════════════════════════════════════════════════════
 
-# ── R.1 — Leg 2: meta_reasoning RECALL dispatches to the REAL episodic faculty ──
+# ── — Leg 2: meta_reasoning RECALL dispatches to the REAL episodic faculty ──
 def test_meta_reasoning_recall_dispatches_to_episodic_faculty():
-    """`autobiographical_relevant` → get_autobiography (significance-ranked);
-    `episodic_specific` → recall_by_feeling (resonant). Both leave the session-1
-    stub (recruitment_resolved=True / session_1_stub=False). Without the faculty,
-    they gracefully fall back to the exp_orchestrator stub."""
+    """`autobiographical_relevant` → get_autobiography (significance-ranked); `episodic_specific` → recall_by_feeling
+    (resonant). Both leave the session-1 stub (recruitment_resolved=True / session_1_stub=False). Without the
+    faculty, they gracefully fall back to the exp_orchestrator stub.
+    """
     from titan_hcl.logic.meta_reasoning import MetaReasoningEngine
     with tempfile.TemporaryDirectory() as d:
         mem = EpisodicMemory(db_path=os.path.join(d, "episodic_memory.db"))
@@ -437,12 +427,12 @@ def test_meta_reasoning_recall_dispatches_to_episodic_faculty():
         assert out3["recruitment_resolved"] is False
 
 
-# ── R.2 — Leg 1 condition: recall_by_feeling yields the (sig + similarity) the ──
+# ── — Leg 1 condition: recall_by_feeling yields the (sig + similarity) the ──
 #          ambient `episodic_echo` attend gates on ─────────────────────────────
 def test_recall_by_feeling_yields_significant_resonant_echo():
-    """The Leg-1 episodic_echo attend fires only for episodes that are BOTH
-    significant (≥0.5) AND resonant (similarity ≥0.5). Assert recall_by_feeling
-    surfaces such a row when one exists, carrying both fields."""
+    """The Leg-1 episodic_echo attend fires only for episodes that are BOTH significant (≥0.5) AND resonant
+    (similarity ≥0.5). Assert recall_by_feeling surfaces such a row when one exists, carrying both fields.
+    """
     with tempfile.TemporaryDirectory() as d:
         mem = EpisodicMemory(db_path=os.path.join(d, "episodic_memory.db"))
         # a significant episode whose felt_state matches the probe exactly

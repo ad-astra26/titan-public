@@ -1,12 +1,4 @@
-"""Phase 8 / EEL B1 — ProceduralSkillReader + EngineRecall('procedural') tests.
-
-Re-pointed 2026-06-09 to the EEL B1 outcome × cells model (SPEC v0.29.0 /
-D-SPEC-153): skills are built via the per-oracle-verified-use path
-(enqueue_score_event + drain_score_events) rather than the retired `persist_skill`;
-read_for_match returns POSITIVE cells only (the INV-EEL-5 polarity guard at
-source); delegate-eligibility is `promoted OR verified_at` (a per-use-promoted
-cell is oracle-verified by construction — INV-EEL-2).
-"""
+"""EEL B1 — ProceduralSkillReader + EngineRecall('procedural') tests."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock
@@ -47,8 +39,9 @@ def _deterministic_embedder():
 
 def _promote(store, *, goal_class, desc, n_success=1, n_fail=0, verify=True,
              oracle_id="o"):
-    """Build an OUTCOME with a scored positive (or mixed) cell via the per-use
-    path. Returns its skill_id (= sha256(oracle_id|goal_class))."""
+    """Build an OUTCOME with a scored positive (or mixed) cell via the per-use path. Returns its skill_id (=
+    sha256(oracle_id|goal_class)).
+    """
     sid = store.ensure_outcome(oracle_id=oracle_id, goal_class=goal_class,
                                nl_description=desc)
     ts = 0.0

@@ -1,45 +1,4 @@
-"""
-Kernel RPC — Unix-socket transport for cross-process plugin attribute access.
-
-Microkernel v2 Phase A §A.4 (S5) — when the Observatory FastAPI app runs as
-a Guardian-supervised L3 subprocess, it accesses kernel-owned objects
-(plugin.guardian, plugin.soul, plugin._full_config, etc.) through this RPC
-layer. The wire protocol is intentionally lean and Phase-C-portable: a Rust
-kernel server in Phase C reimplements the same Unix-socket + length-prefixed
-msgpack + HMAC-challenge protocol with `tokio` + `rmp-serde` + zero changes
-to the Python API client.
-
-Protocol (per PLAN_microkernel_phase_a_s5.md §2.2):
-
-  Connection lifecycle:
-    1. Client connects to /tmp/titan_kernel_{titan_id}.sock (mode 0600).
-    2. Server sends 32-byte challenge (random per-connection).
-    3. Client sends HMAC-SHA256(authkey, challenge) (32 bytes).
-    4. Server verifies HMAC matches; on mismatch, closes connection.
-    5. Connection enters request/response loop.
-
-  Request frame (client → server):
-    [4 bytes: little-endian uint32 length]
-    [N bytes: msgpack(["call", method_path, args, kwargs])]
-
-  Response frame (server → client):
-    [4 bytes: little-endian uint32 length]
-    [N bytes: msgpack(["ok", result]) or msgpack(["err", type_name, message])]
-
-  method_path is a dotted string like "guardian.get_status" — server resolves
-  by walking attributes from self._plugin_ref. Only paths present in
-  exposed_methods are callable; others return ["err", "MethodNotExposed", "..."].
-
-Resource benchmarks (vs multiprocessing.managers.BaseManager, the rejected
-stdlib alternative): +0.3MB RSS per process (vs +7.1MB), 1117μs per call (vs
-1983μs), 895 calls/sec (vs 504). msgpack vs pickle: ~30-50% smaller payloads,
-~1.8× faster serialize. Phase C portable. See PLAN §1 for full benchmarks +
-rationale.
-
-Single-client architecture: the API subprocess is the only connection. Server
-spawns one worker thread on accept; multi-client support is intentionally
-not implemented (would add overhead without use case).
-"""
+"""Kernel RPC — Unix-socket transport for cross-process plugin attribute access."""
 from __future__ import annotations
 
 import asyncio
@@ -80,11 +39,7 @@ CONNECT_TIMEOUT_S = 30.0    # client connect retry window
 
 
 def kernel_sock_path(titan_id: str) -> Path:
-    """Per-titan Unix socket path. Matches per-titan shm convention.
-
-    Critical for T2/T3 shared VPS — without per-titan suffix, both Titans'
-    kernels would attempt to bind the same socket and conflict.
-    """
+    """Per-titan Unix socket path. Matches per-titan shm convention."""
     return Path(f"/tmp/titan_kernel_{titan_id}.sock")
 
 
@@ -94,32 +49,14 @@ def kernel_authkey_path(titan_id: str) -> Path:
 
 
 def generate_authkey() -> bytes:
-    """Per-boot 32-byte authkey via secrets.token_bytes.
-
-    Ephemeral by design — kernel restart issues a fresh key, invalidating
-    any cached client connection state. Phase B (shadow-core swap) will
-    need persistent authkey rotation; that's out of scope for Phase A.
-    """
+    """Per-boot 32-byte authkey via secrets.token_bytes."""
     return secrets.token_bytes(32)
 
 
-# ── Wire-protocol helpers ──────────────────────────────────────────
-# Framing primitives (_send_frame, _recv_frame, _recv_exact, _compute_hmac)
-# moved to titan_hcl/core/_frame.py in Phase B.2 (commit C1) so both
-# kernel_rpc (RPC) and bus_socket (pub/sub) share the same wire encoding.
-# Aliases above re-export them under the legacy names used here.
 
 
 def _resolve_method(plugin_ref: Any, method_path: str) -> Callable | None:
-    """Walk dotted path against plugin_ref; return callable or None.
-
-    Example: "guardian.get_status" → plugin_ref.guardian.get_status
-
-    Falls through to dict subscript when getattr fails — required for chained
-    proxy paths like "_proxies.spirit.get_coordinator" where `_proxies` is a
-    dict (not an object) and `spirit` is a key. Without this, RPC would never
-    reach the bus-backed proxy methods.
-    """
+    """Walk dotted path against plugin_ref; return callable or None."""
     obj = plugin_ref
     for part in method_path.split("."):
         if hasattr(obj, part):
@@ -142,16 +79,15 @@ _PROXY_CLASS_SUFFIX = "Proxy"
 
 
 def _is_proxy_object(obj: Any) -> bool:
-    """True if obj's class name ends with 'Proxy' — heuristic that matches
-    BodyProxy, MindProxy, MemoryProxy, LLMProxy, MediaProxy,
-    TimechainProxy. Avoids hardcoding the full proxy class list.
+    """True if obj's class name ends with 'Proxy' — heuristic that matches BodyProxy, MindProxy, MemoryProxy,
+    LLMProxy, MediaProxy, TimechainProxy. Avoids hardcoding the full proxy class list.
     """
     return type(obj).__name__.endswith(_PROXY_CLASS_SUFFIX)
 
 
 def _proxy_name_for(plugin_ref: Any, obj: Any) -> str | None:
-    """Find which key in plugin._proxies maps to obj. Returns None if obj is
-    not in plugin._proxies (e.g., it's a proxy from somewhere else).
+    """Find which key in plugin._proxies maps to obj. Returns None if obj is not in plugin._proxies (e.g., it's a
+    proxy from somewhere else).
     """
     proxies = getattr(plugin_ref, "_proxies", None)
     if not isinstance(proxies, dict):
@@ -166,12 +102,7 @@ def _proxy_name_for(plugin_ref: Any, obj: Any) -> str | None:
 
 
 class KernelRPCServer:
-    """Listens on Unix socket; serves transparent RPC against plugin_ref.
-
-    Single accept loop in a daemon thread; one worker thread per connection.
-    Single-client expected (the API subprocess); concurrent connections are
-    handled but not optimized.
-    """
+    """Listens on Unix socket; serves transparent RPC against plugin_ref."""
 
     def __init__(
         self,
@@ -187,10 +118,6 @@ class KernelRPCServer:
         self._authkey = authkey or generate_authkey()
         self.sock_path = kernel_sock_path(titan_id)
         self.authkey_path = kernel_authkey_path(titan_id)
-        # Optional reference to the kernel's asyncio loop. When set, async
-        # RPC method results are awaited on the kernel loop via
-        # run_coroutine_threadsafe instead of asyncio.run() (which would
-        # spin up a fresh loop and break loop-bound resources).
         self._kernel_loop = kernel_loop
 
         self._sock: socket.socket | None = None
@@ -267,17 +194,7 @@ class KernelRPCServer:
                 pass
 
     def _is_path_allowed(self, method_path: str) -> bool:
-        """Method-path access policy.
-
-        Allows:
-          - exact match against EXPOSED_METHODS frozenset (canonical paths)
-          - chained proxy access: `_proxies.<known_name>.<anything>` where
-            <known_name> is a key currently in plugin._proxies. This lets
-            endpoint code do `plugin._proxies.get("spirit").get_state()` —
-            the first call returns a remote ref (path=`_proxies.spirit`),
-            the second fires RPC `_proxies.spirit.get_state` which is then
-            dispatched here.
-        """
+        """Method-path access policy."""
         if method_path in self._exposed_methods:
             return True
         parts = method_path.split(".", 2)
@@ -288,29 +205,13 @@ class KernelRPCServer:
         return False
 
     def _maybe_await(self, result: Any) -> Any:
-        """If `result` is a coroutine/awaitable, await it on the kernel's
-        event loop and return the actual value. Otherwise return as-is.
-
-        The RPC server thread runs outside the kernel asyncio loop. Naive
-        `asyncio.run(result)` would spawn a fresh loop and likely break
-        loop-bound resources (DB connections, websocket clients, bus state).
-        We use `run_coroutine_threadsafe` to schedule on the kernel loop and
-        block until done. Falls back to `asyncio.run` only if no kernel loop
-        is configured (single-shot test fixtures).
+        """If `result` is a coroutine/awaitable, await it on the kernel's event loop and return the actual value.
+        Otherwise return as-is.
         """
         if not inspect.iscoroutine(result):
             return result
         if self._kernel_loop is not None and self._kernel_loop.is_running():
             future = asyncio.run_coroutine_threadsafe(result, self._kernel_loop)
-            # 2026-05-11 — bumped 30.0 → 180.0 to support /chat + /v4/pitch-chat
-            # cold-start round-trips. plugin.run_chat() over kernel_rpc invokes
-            # the full persona pipeline (memory recall + 671B-parameter LLM
-            # inference + post-hooks) which legitimately takes 6-90s, with
-            # T2's cold-start observed at 32s (just over the previous 30s
-            # cap → TimeoutError surfacing in pitch_chat as decline_reason=
-            # "exception"). 180s mirrors the in-endpoint timeout convention
-            # used by chat.py + pitch_chat.py. All faster RPC calls are
-            # unaffected (they complete well under 30s and return immediately).
             return future.result(timeout=180.0)
         return asyncio.run(result)
 
@@ -340,13 +241,6 @@ class KernelRPCServer:
                             # async (e.g., network.get_balance). Run them on
                             # the kernel loop and ship the actual value.
                             result = self._maybe_await(result)
-                            # Proxy-return handling: when result is a bus-backed
-                            # Proxy object (MemoryProxy etc.) returned from
-                            # `_proxies.get(name)`, ship a chainable remote-ref
-                            # marker instead of the unserializable proxy. The
-                            # client converts this to a _RPCRemoteRef pointing
-                            # at `_proxies.<name>`, and subsequent .method()
-                            # calls fire RPCs that hit the proxy on this side.
                             if _is_proxy_object(result):
                                 proxy_name = _proxy_name_for(
                                     self._plugin_ref, result)
@@ -371,11 +265,6 @@ class KernelRPCServer:
             payload = msgpack.packb(response, use_bin_type=True)
             _send_frame(conn, payload)
         except Exception as e:
-            # Robustness: when result isn't msgpack-serializable (e.g., method
-            # returns a proxy object that wasn't caught above), the prior code
-            # logged a warning and silently dropped the response — leaving the
-            # client blocked on recv forever. Now we send back a structured
-            # error so the client gets a RuntimeError it can handle.
             logger.warning(
                 "[KernelRPC] response serialization failed for %r: %s "
                 "(sending SerializationError to client)",
@@ -420,13 +309,7 @@ class KernelRPCServer:
 
 
 class KernelRPCClient:
-    """Connects to KernelRPCServer; performs HMAC handshake; serves proxy.
-
-    Single connection; serializes calls via a lock for thread safety
-    (the API subprocess may have multiple uvicorn worker threads issuing
-    plugin attr access simultaneously, but the wire protocol is request/
-    response — we serialize at the client side).
-    """
+    """Connects to KernelRPCServer; performs HMAC handshake; serves proxy."""
 
     def __init__(self, titan_id: str, connect_timeout_s: float = CONNECT_TIMEOUT_S):
         self._titan_id = titan_id
@@ -435,10 +318,7 @@ class KernelRPCClient:
         self._lock = threading.Lock()
 
     def connect(self) -> None:
-        """Block until kernel socket is ready, then perform HMAC handshake.
-
-        Retries up to connect_timeout_s for kernel boot completion.
-        """
+        """Block until kernel socket is ready, then perform HMAC handshake."""
         import time
 
         sock_path = kernel_sock_path(self._titan_id)
@@ -455,15 +335,6 @@ class KernelRPCClient:
             )
 
         authkey = authkey_path.read_bytes()
-        # Build + handshake on a LOCAL socket, then expose self._sock only
-        # after the handshake completes. Under the Phase 11 standalone-L3
-        # api (api_subprocess), connect() runs in a background thread while
-        # uvicorn request handlers call `.call()` concurrently. If self._sock
-        # were assigned before the HMAC exchange, a concurrent call() could
-        # send a request frame into the challenge/response window → the
-        # server reads it as the HMAC → auth failure. Atomic late-assign
-        # closes that race (call() sees either None → "not connected" or a
-        # fully-handshaked socket).
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.connect(str(sock_path))
         challenge = _recv_exact(sock, CHALLENGE_SIZE)
@@ -489,11 +360,6 @@ class KernelRPCClient:
         if response[0] == "ok":
             return response[1]
         if response[0] == "ok_proxy_ref":
-            # Server detected a Proxy return (e.g. MemoryProxy from
-            # `_proxies.get("memory")`). It can't ship the proxy itself, so
-            # it returned a path string we can use to construct a chainable
-            # remote ref. Future attribute access + calls on this ref fire
-            # RPCs at `_proxies.<name>.<method>` paths.
             ref_path = response[1]
             if not isinstance(ref_path, str) or not ref_path:
                 raise RuntimeError(
@@ -502,15 +368,12 @@ class KernelRPCClient:
         # ["err", type_name, message]
         type_name = response[1] if len(response) > 1 else "RuntimeError"
         message = response[2] if len(response) > 2 else "(no detail)"
-        # Re-create as a RuntimeError with the original type name embedded.
-        # We don't try to recreate the exact exception class — type may live
-        # in code the API process doesn't import. RuntimeError + msg covers
-        # the canonical "kernel call failed" case.
         raise RuntimeError(f"[{type_name}] {message}")
 
     def get_plugin_proxy(self) -> "_RPCRemoteRef":
-        """Return the transparent proxy. Endpoint code uses it like a normal
-        plugin reference; attribute access + method calls route over RPC."""
+        """Return the transparent proxy. Endpoint code uses it like a normal plugin reference; attribute access + method
+        calls route over RPC.
+        """
         return _RPCRemoteRef(self, ())
 
     def close(self) -> None:
@@ -523,26 +386,7 @@ class KernelRPCClient:
 
 
 class _RPCRemoteRef:
-    """Transparent client proxy.
-
-    Endpoint code reads `plugin.guardian.get_status()` and the proxy
-    chains the attribute path (no RPC during chaining), then issues ONE
-    RPC call when the chain resolves to `__call__`.
-
-    Attribute reads that don't end in a call (e.g. `plugin._full_config`)
-    are translated by the kernel side into "callable that returns the
-    value" via _resolve_method's lambda wrapper. The client invokes
-    the proxy as `plugin._full_config()` instead of `plugin._full_config`.
-
-    For the legacy attribute-read pattern, callers use:
-      cfg = plugin._full_config        # was: dict
-      cfg = plugin._full_config()      # NEW: triggers RPC, returns dict
-
-    To keep endpoint code unchanged, we make __getattr__ also accessible
-    as a property-like read via a special sentinel — but simpler is to
-    require endpoints that read attributes directly to call them. The
-    API endpoint migration is documented separately.
-    """
+    """Transparent client proxy."""
 
     __slots__ = ("_client", "_path")
 
@@ -556,18 +400,9 @@ class _RPCRemoteRef:
         return _RPCRemoteRef(self._client, self._path + (name,))
 
     def __getitem__(self, key: Any) -> "_RPCRemoteRef":
-        # Subscript support — endpoint code like
-        # `plugin.network.rpc_urls[0]` chains a __getitem__ that we treat
-        # the same as attribute access. For string keys we extend the path;
-        # for non-string keys we still extend with str(key) since the
-        # server-side _resolve_method falls through to dict subscript.
         return _RPCRemoteRef(self._client, self._path + (str(key),))
 
     def __bool__(self) -> bool:
-        # Endpoint code does `if not memory_proxy:` to skip when proxy is
-        # missing. Always-True keeps the existing pattern working when the
-        # server-side proxy genuinely exists; when it doesn't, the server
-        # returns None (not a remote ref), so this dunder isn't reached.
         return True
 
     def __call__(self, *args, **kwargs) -> Any:

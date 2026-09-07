@@ -1,19 +1,4 @@
-"""Tests for ModuleSpec.broadcast_topics — per-worker broadcast filter.
-
-Closes the 2026-04-30 backup-queue flood regression: spawn_graduated workers
-connected via Unix socket broker received ALL `dst="all"` broadcasts because
-the broker treats empty subscribed_topics as "subscribe-all" (legacy mode).
-
-Backup worker only handles MEDITATION_COMPLETE + BACKUP_TRIGGER_MANUAL but
-was getting flooded with SPHERE_PULSE/SPIRIT_STATE/SAGE_STATS/PI_HEARTBEAT/
-DREAMING_STATE/etc.
-
-Architecture: ModuleSpec.broadcast_topics list → Guardian.spawn → ctx.Process
-arg → _module_wrapper → setup_worker_bus(topics=...) → BusSocketClient(topics=...)
-→ broker filters at publish time.
-
-Empty list = legacy subscribe-all (preserves backward compat).
-"""
+"""Tests for ModuleSpec.broadcast_topics — per-worker broadcast filter."""
 from titan_hcl.guardian_hcl import ModuleSpec
 
 

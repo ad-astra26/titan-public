@@ -1,7 +1,4 @@
-"""IMW metrics — simple thread/async-safe counters + gauges for observability.
-
-Exposed at GET /v4/imw-health. Also used by arch_map services/health checks.
-"""
+"""IMW metrics — simple thread/async-safe counters + gauges for observability."""
 from __future__ import annotations
 
 import threading
@@ -12,11 +9,7 @@ from typing import Deque
 
 
 class IMWMetrics:
-    """Lightweight metrics registry for the service process.
-
-    All counters are ints; all gauges are floats. Thread-safe via a single lock
-    (low-contention: metrics updates are far less frequent than writes).
-    """
+    """Lightweight metrics registry for the service process."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -43,7 +36,6 @@ class IMWMetrics:
         self.last_error: str | None = None
         self.last_error_ts: float | None = None
 
-        # Canonical tables (Phase 3 state)
         self.tables_canonical: list[str] = []
 
     # ── counter ops ──────────────────────────────────────────────────

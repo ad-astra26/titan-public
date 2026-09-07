@@ -1,18 +1,4 @@
-"""rFP_universal_sqlite_writer 2026-04-27 expansion bundle — tests.
-
-Covers the 3 new IMW writer instances (social_graph + events_teacher +
-consciousness) plus the inner_memory full-canonical config flip:
-
-  1. inner_memory.db config — all writer-using tables in tables_canonical
-  2. social_graph.db / events_teacher.db / consciousness.db config sections
-     loadable via IMWConfig.from_titan_config_section
-  3. Each owner class auto-constructs writer client when enabled
-  4. consciousness.db fully migrated — insert_epoch routes through writer
-  5. social_graph + events_teacher infrastructure shipped (per-call-site
-     refactor is followup work; for now `_route_write` exists + writer
-     client is constructed but most call sites still use direct sqlite3 —
-     verify the helper is fallback-safe)
-"""
+""""""
 
 from __future__ import annotations
 
@@ -81,8 +67,7 @@ def test_new_writer_sections_loadable_canonical_default(section, expected_db):
 def test_consciousness_db_constructs_writer_client_in_production(
     monkeypatch, tmp_path,
 ):
-    """ConsciousnessDB() in production constructs writer client when
-    [persistence_consciousness].enabled = true."""
+    """ConsciousnessDB() in production constructs writer client when [persistence_consciousness].enabled = true."""
     from titan_hcl.persistence import config as cfg_mod
     from titan_hcl.persistence import writer_client as wc_mod
     from titan_hcl.logic.consciousness import ConsciousnessDB
@@ -137,8 +122,9 @@ def test_consciousness_insert_epoch_routes_through_writer():
 
 
 def test_social_graph_constructs_writer_client(monkeypatch, tmp_path):
-    """SocialGraph() constructs writer client when [persistence_social_graph]
-    is enabled — infrastructure presence (per-site refactor is followup)."""
+    """SocialGraph() constructs writer client when [persistence_social_graph] is enabled — infrastructure presence
+    (per-site refactor is followup).
+    """
     from titan_hcl.persistence import config as cfg_mod
     from titan_hcl.persistence import writer_client as wc_mod
     from titan_hcl.core.social_graph import SocialGraph
@@ -204,8 +190,9 @@ def test_events_teacher_db_constructs_writer_client(monkeypatch, tmp_path):
 
 
 def test_social_graph_route_write_direct_fallback_when_no_writer(tmp_path):
-    """SocialGraph._route_write must fall back to direct sqlite3 when
-    writer is None (current state for most call sites pre-refactor)."""
+    """SocialGraph._route_write must fall back to direct sqlite3 when writer is None (current state for most call
+    sites pre-refactor).
+    """
     from titan_hcl.core.social_graph import SocialGraph
 
     db_file = tmp_path / "social_graph.db"

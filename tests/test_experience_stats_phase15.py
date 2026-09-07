@@ -1,16 +1,4 @@
-"""
-test_experience_stats_phase15 — §3L Phase 15 chunk 15.1 (D-SPEC-PHASE15).
-
-Covers the ExperienceMemory→ExperienceOrchestrator retirement:
-  - ExperienceOrchestrator.get_experience_stats_payload() — by_domain aggregate
-    from the INCREMENTAL action_stats table (attempt-weighted avg_score;
-    success_rate = successes / attempts); never a per-read GROUP BY over records.
-  - ExperienceOrchestrator.recall_similar() — live recall from experience_records
-    (successor to the retired ExperienceMemory.recall_similar), incl. optional
-    cosine re-rank on inner_state.
-  - ExperienceStatsPublisher._compute_payload / _stub — slot payload shape +
-    schema_version, oversize-safe.
-"""
+"""test_experience_stats_phase15 — chunk 15.1 (D--PHASE15)."""
 import time
 
 import pytest

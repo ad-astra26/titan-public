@@ -1,9 +1,4 @@
-"""P4 — level-driven reward shaping (ARCHITECTURE_mastery_leveling.md §4).
-
-Pins: only POSITIVE `direct` rewards decay with level (floor>0, INV-MC-4); other
-actions + negative rewards are untouched; ungrounded direct is damped MORE;
-mastered (graduated) goal_classes get eased damping; the buffered reward_tuples
-stay RAW (the shaping is on training transitions only — INV-ML-3)."""
+"""P4 — level-driven reward shaping."""
 import os
 import tempfile
 
@@ -37,7 +32,7 @@ def test_direct_damping_decays_with_level_and_respects_floor():
     d20 = _direct_damping(20.0, floor=0.3, slope=0.07, graduated=False, graduated_floor=0.6)
     assert d0 == pytest.approx(1.0)
     assert d5 < d0
-    assert d20 == pytest.approx(0.3)  # floored, never below (INV-MC-4)
+    assert d20 == pytest.approx(0.3)  # floored, never below
 
 
 def test_graduated_class_eases_damping():

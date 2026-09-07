@@ -3,7 +3,7 @@
   "version": 1,
   "contract_type": "genesis",
   "author": "titan",
-  "description": "R3 — TUNING-012 v2 Sub-phase C escape-pressure contract. Detects when meta-reasoning is in primitive monoculture and emits META_DIVERSITY_PRESSURE so spirit_worker can apply a directed negative bias on the dominant primitive (decaying over ~50 chains). This is the active control loop that turns Phase C from passive observers into diversity enforcement.",
+  "description": "Notices when his thinking about thinking keeps choosing the same first step, and reports it, so that this step is made less likely for about 50 chains.",
   "rules": [
     {
       "op": "AND",

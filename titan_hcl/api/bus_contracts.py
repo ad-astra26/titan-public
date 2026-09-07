@@ -1,23 +1,4 @@
-"""Bus contract registry — single source of truth for msg type → schema +
-size-limit + producer/consumer wiring.
-
-Per `rFP_bus_payload_contracts.md` (2026-05-01).
-
-A bus contract binds:
-  - msg_type           — bus.X constant string
-  - schema             — Pydantic model from cache_schemas.py
-  - max_payload_bytes  — hard cap; oversize → fail at send (default 100 KB)
-  - producer_module    — for arch_map static cross-check
-  - consumer_modules   — same
-  - delivery           — broadcast | targeted | both
-  - summary            — human description for arch_map docs
-
-Lookup by msg_type via `get_contract(msg_type)`. Returns None if no
-contract registered (legacy / unschematized — validation skipped).
-
-`arch_map bus-contracts --audit` cross-references this REGISTRY against
-the AST-derived publish/consume wiring + reports gaps.
-"""
+"""Bus contract registry — single source of truth for msg type → schema + size-limit + producer/consumer wiring."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -34,12 +15,9 @@ from titan_hcl.api.cache_schemas import (
 
 
 DEFAULT_MAX_PAYLOAD_BYTES = 100_000
-"""Default per-msg-type payload size limit. Anything larger should go
-through SHM (like inner trinity tensors) or RPC-on-demand (like
-memory_proxy bulk fetches). The bus is for events + light state.
-
-Tighter per-contract limits override this (e.g. MemoryStatus is just
-counts + flags — 4 KB is plenty)."""
+"""Default per-msg-type payload size limit. Anything larger should go through SHM (like inner trinity tensors) or
+RPC-on-demand (like memory_proxy bulk fetches). The bus is for events + light state.
+"""
 
 
 @dataclass(frozen=True)
@@ -54,7 +32,6 @@ class BusContract:
 
 
 REGISTRY: tuple[BusContract, ...] = (
-    # ── Memory events (rFP §3.1) ─────────────────────────────────────
     BusContract(
         msg_type="MEMORY_STATUS_UPDATED",
         schema=MemoryStatus,
@@ -116,12 +93,7 @@ _BY_MSG_TYPE: dict[str, BusContract] = {c.msg_type: c for c in REGISTRY}
 
 
 def get_contract(msg_type: str) -> BusContract | None:
-    """Return the contract for msg_type, or None if no contract registered.
-
-    Untrusted callers (broker boundary on receive side) MUST handle None
-    by passing the message through untouched (legacy compat during
-    migration window — full coverage rolls in via follow-up sessions).
-    """
+    """Return the contract for msg_type, or None if no contract registered."""
     return _BY_MSG_TYPE.get(msg_type)
 
 

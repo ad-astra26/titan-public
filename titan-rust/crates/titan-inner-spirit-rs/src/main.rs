@@ -1,20 +1,4 @@
 //! titan-inner-spirit-rs — Inner-spirit trinity daemon.
-//!
-//! Per SPEC §9.A `titan-inner-spirit-rs` row + master plan §10.5 chunk C5-4:
-//! 70.47 Hz Schumann tick (G13 — body × 9, the full Schumann spectrum,
-//! period 14.19 ms), reads inner_body_5d + inner_mind_15d sibling slots
-//! per Observer Principle (G8 — spirit observes Trinity, NOT pure compute),
-//! reads sensor_cache_inner_spirit (Python sidecar pre-aggregated state),
-//! writes inner_spirit_45d.bin (204 bytes — SAT[0:15] + CHIT[15:30] +
-//! ANANDA[30:45]), publishes:
-//!
-//! - **SPIRIT_STATE** (P1, src=inner) — the full 45D tensor every tick.
-//! - **INNER_SPIRIT_FILTER_DOWN** (P1, LOCAL bias to inner_body + inner_mind)
-//!   — observer dims `[0:5]` MASKED at output per G8 (the
-//!   inner_spirit_content field carries 40D, not 45D).
-//!
-//! Subscribes only to KERNEL_SHUTDOWN_ANNOUNCE + UNIFIED_SPIRIT_FILTER_DOWN
-//! (no topology — Observer is not grounded per G10 + G8).
 
 mod tick_loop;
 

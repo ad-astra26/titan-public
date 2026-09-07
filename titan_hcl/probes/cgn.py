@@ -1,14 +1,4 @@
-"""titan_hcl.probes.cgn — cgn_worker probe (Chunk 11N body).
-
-Phase 11 §11.I.3 contract: returns `ProbeResult.ok_()` IFF cgn_worker's
-in-process readiness sentinel (`_WORKER_READY`) is True. False ⇒ failing
-probe with a typed `ModuleError` envelope so titan_hcl + observatory
-`/v6/errors` surface the cause.
-
-Lazy import keeps this module orchestrator-side-safe — importing
-`titan_hcl.probes.cgn` from titan_hcl never pulls in the torch / CGN
-model dependency stack.
-"""
+"""titan_hcl.probes.cgn — cgn_worker probe ( body)."""
 from __future__ import annotations
 
 import time
@@ -19,12 +9,7 @@ from ..errors import ModuleError, ModuleErrorCode, Severity
 
 
 def cgn_probe(bus_client: Optional[Any] = None) -> ProbeResult:
-    """Probe cgn — model.forward(zero_input) ok ≤1s.
-
-    Returns `ProbeResult.ok_()` only if the module-level `_WORKER_READY`
-    sentinel has been flipped True by the cgn_worker entry function
-    (which happens AFTER the CGN model load + warmup completes).
-    """
+    """Probe cgn — model.forward(zero_input) ok ≤1s."""
     t0 = time.perf_counter()
     try:
         from titan_hcl.modules import cgn_worker as _cgn_mod

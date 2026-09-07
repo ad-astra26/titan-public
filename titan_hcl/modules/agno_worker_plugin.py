@@ -1,35 +1,4 @@
-"""
-agno_worker_plugin — WorkerPlugin shim for agno_worker subprocess.
-
-D-SPEC-72 / SPEC v1.17.0. The `WorkerPlugin` class exposes the same
-attribute surface that `agno_hooks.py` + `agno_tools.py` + `agno_guardrails.py`
-expect on the `plugin` parameter, backed by:
-
-  - bus-callable proxies   (memory / social_graph / neuromod / mind /
-                            recorder / soul / studio / metabolism / agency /
-                            sage_researcher / output_verifier — via bus QUERY)
-  - worker-local caches    (replaces parent's plugin._last_X / _pre_chat_X /
-                            _current_X / _pending_X / _limbo_mode attrs;
-                            flow pre_hook → post_hook within a single chat.
-                            ⚠ Chat dispatch is NO LONGER serial: RFP §7.B0
-                            (B0-dispatch) runs the chats concurrently on one
-                            asyncio loop, so the PER-TURN subset of these
-                            fields is request-scoped via a ContextVar bag —
-                            see `_REQUEST_SCOPED_FIELDS` / `enter_request_scope`
-                            at the top of this module. Singletons + cross-turn
-                            accumulators + chat_id-keyed dicts stay plain attrs.)
-  - inline stateless tools (maker_engine + _skill_registry — Q4 LOCKED;
-                            constructed once at worker boot)
-
-Replaces the in-parent `TitanHCL` reference for the agno_worker context.
-The hook code in `agno_hooks.py` is UNCHANGED at the body level — it sees
-`plugin` regardless of context (parent TitanHCL OR worker WorkerPlugin).
-Minimum-diff carve, maximum architectural correctness.
-
-This pattern mirrors the approach taken in past worker carves (cognitive_worker,
-social_graph_worker, studio_worker) where in-process objects are replaced by
-bus-callable proxies behind the same attribute surface.
-"""
+"""agno_worker_plugin — WorkerPlugin shim for agno_worker subprocess."""
 from __future__ import annotations
 
 import contextvars
@@ -43,43 +12,6 @@ from titan_hcl.params import get_params
 logger = logging.getLogger(__name__)
 
 
-# ════════════════════════════════════════════════════════════════════════
-# Request-scoped per-turn state (RFP_load_adaptive_inference_routing §7.B0)
-# ════════════════════════════════════════════════════════════════════════
-#
-# B0-dispatch (agno_worker) runs ONE asyncio event loop in ONE daemon thread
-# and schedules each chat via `run_coroutine_threadsafe`, so multiple chats
-# now overlap. asyncio is single-threaded cooperative concurrency — the hazard
-# is NOT a data race but INTERLEAVING across `await agent.arun()`: chat A sets
-# `plugin._current_user_id = alice`, yields at the await, chat B sets it to
-# `bob`, then A's PostHook reads `bob` → every synthesis record (presence /
-# conversation episode / maker-fact / reasoning) tagged with the wrong user.
-#
-# Fix: the ~38 fields that live for exactly ONE turn (set on entry / in the
-# PreHook or a tool, read later the same turn in the PostHook or
-# `_handle_chat_request` tail) are backed by a per-task ContextVar bag instead
-# of plain plugin attributes. Each chat coroutine installs its OWN bag via
-# `enter_request_scope()` before its first await; asyncio.Task copies the
-# context at creation so the `.set()` only affects that task. Outside any chat
-# task (boot, keepalive thread, tests, non-chat handlers) `_request_bag()`
-# returns the process-global fallback bag → byte-identical to the
-# pre-concurrency single-flight behavior.
-#
-# Per-field classification (VERIFIED in code 2026-06-24 — traced, not inferred;
-# supersedes the RFP §7.B0 list where they differ, per the trace-over-RFP rule):
-#   • MIGRATE (scalar per-turn, read across the await → contaminates): the 11
-#     `_current_*`, the 16 scalar `_last_*`, and the per-turn `_pre_chat_*` /
-#     telemetry / research / stream fields enumerated below.
-#   • LEAVE (already safe-by-key): `_last_surfaced_items` / `_last_cited_use`
-#     are dicts keyed by f"{user_id}:{session_id}"; once `_current_user_id` is
-#     task-local their keys are correct-per-task and never collide across users.
-#     (Migrating them would break the worker's cross-call `.pop(chat_id)`.)
-#   • LEAVE (cross-turn accumulators, shared BY DESIGN): `_p2_gibberish_baseline`
-#     / `_p2_gibberish_turn_count` (every-N-turns calibration probe) — scoping
-#     would reset them each turn and break the probe.
-#   • LEAVE (singletons/caches set once at boot): proxies, `engine_recall`,
-#     `_tier_classifier_cache`, `_verified_context_builder`, `_chat_ctx`,
-#     `_cited_use_detector`, resolvers, `_limbo_mode`, etc.
 
 # name → default value (matches the pre-B0 WorkerPlugin.__init__ literals; any
 # field absent from __init__ defaulted None — its readers all use getattr/None).
@@ -97,11 +29,11 @@ _REQUEST_SCOPED_FIELDS: dict[str, Any] = {
     "_current_chat_tier": None,
     "_current_chat_model_class": None,
     "_current_chat_features": None,
-    # B.2 — the CONCRETE model id the adaptive router served this turn (not the
+    # the CONCRETE model id the adaptive router served this turn (not the
     # coarse `_current_chat_model_class`); read in the PostHook to attribute the
     # turn-judge quality reward to the serving model. Per-turn ⇒ request-scoped.
     "_current_served_model": None,
-    # §7.C — the session heaviness ∈ [0,1] used at THIS turn's routing decision;
+    # the session heaviness ∈ [0,1] used at THIS turn's routing decision
     # carried to the completion-feedback so the reward lands in the same
     # (load × heaviness) bucket the decision used. Per-turn ⇒ request-scoped.
     "_current_turn_heaviness": 0.0,
@@ -123,8 +55,6 @@ _REQUEST_SCOPED_FIELDS: dict[str, Any] = {
     "_last_sovereignty_s": 0.0,
     "_last_ovg_result": None,
     "_last_interface_input": None,
-    # ── per-turn `_pre_chat_*` / telemetry / research / stream fields the RFP
-    #    list missed but which trace as per-turn-set-then-read-across-await ──
     "_pre_chat_user_id": "",
     "_pre_chat_ku": None,
     "_pre_chat_neuromods": {},       # fresh copy on get
@@ -151,25 +81,12 @@ def _request_bag() -> dict:
 
 
 def enter_request_scope() -> None:
-    """Install a FRESH per-task state bag for the current chat coroutine.
-
-    MUST be called at the top of each chat coroutine (`_handle_chat_request`,
-    `_handle_chat_stream_request`, `_handle_dream_inbox_replay`) BEFORE its
-    first `await`, so concurrent chats never share the per-turn fields. Because
-    asyncio.Task copies the context at creation, this `.set()` is visible only
-    to the calling task and its descendants. Idempotent per task.
-    """
+    """Install a FRESH per-task state bag for the current chat coroutine."""
     _REQUEST_STATE.set({})
 
 
 class _RequestScopedAttr:
-    """Data descriptor backing a per-turn WorkerPlugin field with the
-    `_REQUEST_STATE` ContextVar bag (RFP §7.B0 B0-state).
-
-    Reads/writes hit the calling task's bag under a chat request scope, else
-    the process-global fallback bag. There is exactly one WorkerPlugin per
-    worker process, so keying the bag by attribute name alone is sufficient.
-    """
+    """Data descriptor backing a per-turn WorkerPlugin field with the `_REQUEST_STATE` ContextVar bag ( B0-state)."""
 
     __slots__ = ("name", "default")
 
@@ -200,18 +117,7 @@ class _RequestScopedAttr:
 
 
 def extract_sources_from_findings(findings: str) -> list[str]:
-    """Heuristic source extraction from [SAGE_RESEARCH_FINDINGS] block.
-
-    Lifted verbatim from `titan_hcl/__init__.py:912 TitanHCL._extract_sources_from_findings`
-    so both legacy parent (TitanHCL) and worker (WorkerPlugin) call the
-    same canonical implementation. Used to populate research_sources metadata
-    in post_resolution_hook without an extra async call or shared mutable state.
-
-    Web (SearXNG + Crawl4AI) is always the base when findings are non-empty;
-    X and Document blocks are detected independently — sources are additive.
-
-    Returns: list[str] of source-type strings e.g. ["Web", "Document", "X"].
-    """
+    """Heuristic source extraction from [SAGE_RESEARCH_FINDINGS] block."""
     if not findings:
         return []
     sources = ["Web"]
@@ -223,12 +129,7 @@ def extract_sources_from_findings(findings: str) -> list[str]:
 
 
 class WorkerPlugin:
-    """Plugin shim for the agno_worker subprocess context.
-
-    Exposes the surface that agno_hooks / agno_tools / agno_guardrails
-    expect on the `plugin` parameter. All proxy-backed attributes go
-    through the bus; all state-cache attributes are worker-local mutable.
-    """
+    """Plugin shim for the agno_worker subprocess context."""
 
     def __init__(
         self,
@@ -271,21 +172,10 @@ class WorkerPlugin:
         self.maker_engine: Any = None
         self._skill_registry: Any = None
 
-        # ── v3_core back-compat ──
-        # agno_hooks.py:217 + :1821 do `v3_core = getattr(plugin, 'v3_core', None) or plugin`.
-        # Pointing v3_core at self preserves the alias semantics — the legacy
-        # parent had v3_core as the "Phase C plugin under l0_rust=true" backing
-        # object; here we're already that, so the alias is self-referential.
         self.v3_core = self
 
-        # ── Optional collectors (best-effort under WorkerPlugin) ──
-        # agno_hooks.py:218 / :235-274 access these via getattr-with-None
-        # fallback. The reflex/state-register infra lives in the parent
-        # process today; under Phase C worker isolation it's accessed via
-        # SHM reads or bus.QUERY. For C2, leave None — hooks degrade
-        # gracefully. Wiring these is a Chunk-K post-C2 optimization.
         self.reflex_collector: Any = None
-        # state_register RETIRED (RFP_g18 §7.B) — getattr(self, "state_register",
+        # state_register RETIRED — getattr(self, "state_register"
         # None) returns None; reflex/felt readers already degrade gracefully.
 
     # ────────────────────────────────────────────────────────────────
@@ -320,14 +210,7 @@ class WorkerPlugin:
         from titan_hcl.proxies.mind_proxy import MindProxy
         return self._proxy("mind", lambda b: MindProxy(b, None))
 
-    # recorder proxy RETIRED with the offline-RL subsystem
-    # (RFP_synthesis_decision_authority P1).
 
-    # spirit proxy property retired Phase B.5 (2026-05-18) — callers now
-    # use plugin._shm_reader_bank.compose_trinity() / .compose_v4_state()
-    # (Rust L0+L1 canonical SHM-direct read). Accessing plugin.spirit
-    # returns None so any straggler caller in worker context degrades
-    # gracefully (same pattern as plugin.consciousness).
     @property
     def spirit(self):
         return None
@@ -347,14 +230,6 @@ class WorkerPlugin:
     @property
     def metabolism(self):
         from titan_hcl.proxies.metabolism_proxy import MetabolismProxy
-        # MetabolismProxy.__init__(bus, guardian). The agno subprocess has no
-        # in-process Guardian, so pass None — guardian is only touched in
-        # _ensure_started(), which degrades gracefully on None (same contract as
-        # the sibling proxies above, all constructed `(b, None)`).
-        # BUGFIX 2026-06-24: the prior `MetabolismProxy(b)` (1 arg) raised
-        # TypeError on EVERY access; `_proxy()` caught it internally and cached
-        # None, so the 2-arg `except TypeError` fallback was DEAD CODE and
-        # `plugin.metabolism` was permanently None. One correct call, no retry.
         return self._proxy("metabolism", lambda b: MetabolismProxy(b, None))
 
     @property
@@ -364,17 +239,10 @@ class WorkerPlugin:
 
     @property
     def soul(self):
-        # soul is L0/L1 kernel-level per SPEC §10.A B1 — not extracted; for
-        # WorkerPlugin we expose a bus.QUERY-backed shim. agno_hooks.py
-        # only accesses `plugin.soul.get_active_directives()` — handled
-        # via _SoulShim.
         if "soul" not in self._proxy_cache:
             self._proxy_cache["soul"] = _SoulShim(self.bus)
         return self._proxy_cache["soul"]
 
-    # mood_engine — parent maps this to the mind proxy (get_mood_label()).
-    # gatekeeper proxy RETIRED with the offline-RL subsystem
-    # (RFP_synthesis_decision_authority P1).
     @property
     def mood_engine(self):
         return self.mind
@@ -388,17 +256,6 @@ class WorkerPlugin:
 
     @property
     def sage_researcher(self):
-        # The chat research lane (agno_hooks STATE_NEED_RESEARCH) runs in THIS
-        # agno_worker process, so it needs a real researcher HERE. Construct
-        # StealthSageResearcher IN-PROCESS — the same decision as _output_verifier
-        # below (worker-context bus-RPC to knowledge_worker is unreliable — RESPONSE
-        # delivery to agno_worker's recv_queue times out). Stateless (SearXNG httpx
-        # + LLM-distill, no DB) → safe + cheap in-process. Lazy + cached. Returns
-        # None on init failure → the research lane degrades to internal-recall-only.
-        # 2026-06-15 FIX: this property previously hardcoded `return None`, so every
-        # chat research request (router → STATE_NEED_RESEARCH) silently degraded to
-        # empty ("research pipeline returned no results") — the web-fetch backend was
-        # healthy the whole time; the researcher object was just never wired here.
         if not hasattr(self, "_local_sage_instance"):
             self._local_sage_instance = None
             try:
@@ -409,14 +266,6 @@ class WorkerPlugin:
                 _cfg.update(get_params("inference") or {})
                 _cfg.update(get_params("stealth_sage") or {})
                 _sage_cfg = _build_sage_config(_cfg)
-                # Research DISTILLATION (turning scraped pages into an answer) goes
-                # through /v4/llm-distill, which StealthSage reads from config["api"]
-                # (internal_key + port). _build_sage_config drops the api section, so
-                # without this the distiller logs "No internal_key … distillation
-                # disabled" → research gathers data but returns EMPTY (2026-06-15).
-                # The internal_key lives in secrets.toml; this worker's _full_config
-                # may not carry the merged secret, so resolve it canonically
-                # (load_titan_config merges secrets) when _full_config lacks it.
                 _api_cfg = dict(get_params("api") or {})
                 if not _api_cfg.get("internal_key"):
                     try:
@@ -438,33 +287,6 @@ class WorkerPlugin:
                     "to internal recall only", exc_info=True)
         return self._local_sage_instance
 
-    # ── output_verifier — LOCAL instance (D-SPEC-75 hotfix 2026-05-18) ──
-    #
-    # Pre-2026-05-18: this returned an `OutputVerifierProxy` that routed
-    # verify_safety / sign_and_commit over the bus to `output_verifier_worker`.
-    # Production T3 diagnosis revealed the worker-side bus-RPC path is
-    # unreliable from inside agno_worker (the `_WorkerBusClient` does not
-    # actually register subscriber names on subscribe; even after fixing
-    # the src-override hack, RESPONSE delivery to agno_worker's recv_queue
-    # times out at 5s for reasons that need deeper investigation). The
-    # output_verifier_worker correctly processed the request (verify_safety
-    # PASS in 8.4ms per its journalctl log) — but agno_worker's
-    # request_async loop never saw the reply.
-    #
-    # Decision: agno_worker constructs OutputVerifier IN-PROCESS — same
-    # pattern as the inference module (titan_hcl.inference imported
-    # directly in agno_worker). OVG is fast (50-300ms safety + ~ms signing)
-    # and stateless modulo the keypair file + TimeChain reader — both
-    # safe to use in-process. No bus hop, no race conditions, no proxy.
-    #
-    # The output_verifier_worker subprocess continues to serve OTHER
-    # callers (social_x_gateway from social_worker, studio_worker, etc.)
-    # via the canonical bus path. Only agno_worker (which is the busiest
-    # OVG caller — every chat goes through it) sidesteps the proxy.
-    #
-    # Future: when worker-context bus-RPC is hardened (separate reply
-    # queue per worker, subscribed names actually registered, etc.) we
-    # can revisit. Tracked in a follow-up rFP.
     @property
     def _output_verifier(self):
         if not hasattr(self, "_local_ovg_instance"):
@@ -484,7 +306,7 @@ class WorkerPlugin:
         return self._proxy_cache["neuromod"]
 
     # ── _proxies dict back-compat ──
-    # Phase B.5: spirit entry retired (None) — callers migrate to
+    # spirit entry retired (None) — callers migrate to
     # plugin._shm_reader_bank.compose_trinity / .compose_v4_state.
     @property
     def _proxies(self) -> dict[str, Any]:
@@ -492,7 +314,7 @@ class WorkerPlugin:
             "memory": self.memory,
             "social_graph": self.social_graph,
             "mind": self.mind,
-            "spirit": None,  # retired Phase B.5 — see _shm_reader_bank
+            "spirit": None,  # retired — see _shm_reader_bank
             "studio": self.studio,
             "metabolism": self.metabolism,
             "agency": self.agency,
@@ -507,21 +329,10 @@ class WorkerPlugin:
 
     @staticmethod
     def _extract_sources_from_findings(findings: str) -> list[str]:
-        """Delegate to the canonical implementation in this module.
-
-        Preserves the legacy `plugin._extract_sources_from_findings(...)`
-        call surface used by `agno_hooks.py:1471` + `agno_tools.py:56`.
-        """
+        """Delegate to the canonical implementation in this module."""
         return extract_sources_from_findings(findings)
 
 
-# ── RFP §7.B0 B0-state — install the per-turn request-scoped descriptors ──
-# Routes the ~38 per-turn fields through the `_REQUEST_STATE` ContextVar bag so
-# concurrent chats (B0-dispatch) never cross-contaminate. Done after the class
-# body so every existing `plugin._current_user_id = …` / read site (136 across
-# the codebase) is unchanged — the descriptor intercepts get/set transparently.
-# `__init__`'s own assignments of these names run OUTSIDE a request scope, so
-# they seed the process-global fallback bag with the same defaults.
 for _rsf_name, _rsf_default in _REQUEST_SCOPED_FIELDS.items():
     setattr(WorkerPlugin, _rsf_name, _RequestScopedAttr(_rsf_name, _rsf_default))
 del _rsf_name, _rsf_default
@@ -532,10 +343,10 @@ del _rsf_name, _rsf_default
 # ────────────────────────────────────────────────────────────────────
 
 class _SoulShim:
-    """Bus-RPC shim for plugin.soul.get_active_directives() (used at
-    agno_hooks.py:651). Soul lives at L0/L1 (kernel-level per SPEC §10.A B1)
-    and is accessible via bus.QUERY action='get_active_directives' to the
-    kernel handler. Returns [] gracefully on RPC failure."""
+    """Bus-RPC shim for plugin.soul.get_active_directives() (used at agno_hooks.py:651). Soul lives at L0/L1 (kernel-
+    level per B1) and is accessible via bus.QUERY action='get_active_directives' to the kernel handler. Returns []
+    gracefully on RPC failure.
+    """
 
     def __init__(self, bus_client: DivineBus):
         self._bus = bus_client
@@ -557,16 +368,12 @@ class _SoulShim:
 
 
 class _NeuromodShim:
-    """Bus-RPC shim for neuromod proxy access. hooks access surface is
-    narrow — mostly get_stats / nudge. Other workers fully migrated to
-    neuromod_worker per D-SPEC-54; we route via bus."""
+    """Bus-RPC shim for neuromod proxy access. hooks access surface is narrow — mostly get_stats / nudge. Other
+    workers fully migrated to neuromod_worker; we route via bus.
+    """
 
     def __init__(self, bus_client: DivineBus):
         self._bus = bus_client
 
     def get_stats(self) -> dict:
-        # Stats are SHM-read in the real neuromod_proxy; the shim returns
-        # empty dict so hooks degrade gracefully. The actual stats lookup
-        # in hooks happens via the dashboard.cached_coordinator path which
-        # reads SHM directly.
         return {}

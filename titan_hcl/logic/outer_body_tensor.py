@@ -1,24 +1,4 @@
-"""
-titan_hcl/logic/outer_body_tensor.py — 5D Outer Body Tensor (pure function).
-
-Extracted from OuterTrinityCollector._collect_outer_body (outer_trinity.py)
-as a module-level pure function for use by outer_body_worker subprocess.
-
-Outer Body 5DT — V6 body-felt semantics:
-  [0] interoception   — SOL balance (0.4) + block_delta (0.3) + anchor_fresh (0.3)
-  [1] proprioception  — peer_entropy (0.5) + helper_health (0.3) + bus_module_div (0.2)
-  [2] somatosensation — TX latency (0.4) + creation_nudge (0.3) + CPU spike rate (0.3)
-  [3] entropy         — ping variance (0.4) + bus drop rate (0.3) + error rate (0.3)
-  [4] thermal         — CPU thermal (0.35) + circadian (0.25) + hormonal_heat (0.40)
-                        where hormonal_heat = mean(IMPULSE, VIGILANCE)
-
-Thermal REDESIGNED 2026-05-06 per rFP_trinity_130d_awakening §12.1 + SPEC §23.7:
-LLM-latency was the wrong signal (network/inference performance, not body
-warmth). Hormonal heat (sympathetic-arousal — fight/flight pressure +
-alertness) is the natural body-felt analog of warmth/cold.
-
-All values normalized to [0.0, 1.0] where 0.5 = center (Middle Path).
-"""
+"""titan_hcl/logic/outer_body_tensor.py — 5D Outer Body Tensor (pure function)."""
 import logging
 import math
 import time
@@ -33,20 +13,7 @@ def collect_outer_body_5d(
     sources: dict,
     last_outer_body: Optional[list] = None,
 ) -> list:
-    """
-    Collect Outer Body 5D tensor from sources dict.
-
-    Args:
-        sources: dict with keys matching OuterTrinityCollector.collect() contract:
-            sol_balance, anchor_state, network_monitor_stats, system_sensor_stats,
-            tx_latency_stats, block_delta_stats, agency_stats, helper_statuses,
-            bus_stats, llm_avg_latency
-        last_outer_body: previous outer_body [5 floats] for somatosensation
-            creation_nudge proxy (self-reference with decay). None → 0.5 neutral.
-
-    Returns:
-        [5 floats] normalized to [0.0, 1.0].
-    """
+    """Collect Outer Body 5D tensor from sources dict."""
     agency = sources.get("agency_stats") or {}
     helper_statuses = sources.get("helper_statuses") or {}
     bus = sources.get("bus_stats") or {}
@@ -96,11 +63,6 @@ def collect_outer_body_5d(
     error_rate = failed_actions / total_actions if total_actions > 0 else 0.0
     entropy = _clamp(0.4 * ping_var + 0.3 * bus_drop_rate + 0.3 * error_rate)
 
-    # ── [4] thermal: arousal / temperature (REDESIGNED 2026-05-06) ──
-    # SPEC §23.7 — hormonal_heat = mean(IMPULSE, VIGILANCE). Pure
-    # sympathetic-arousal signal. FOCUS intentionally excluded (deep
-    # concentration is more cool-sustained than hot). LLM latency
-    # dropped (it's not thermal — it's inference performance).
     cpu_thermal = sys_stats.get("cpu_thermal", 0.5)
     circadian = sys_stats.get("circadian_phase", 0.5)
     hormones = sources.get("hormone_levels") or {}
@@ -112,7 +74,7 @@ def collect_outer_body_5d(
     tensor_5d = [round(v, 4) for v in [
         interoception, proprioception, somatosensation, entropy, thermal
     ]]
-    # Phase 2.5.A — record firing for /v4/debug/dim-sources diagnostics.
+    # record firing for /v4/debug/dim-sources diagnostics.
     try:
         from titan_hcl.api.dim_registry import get_firing_tracker
         get_firing_tracker().record_block(

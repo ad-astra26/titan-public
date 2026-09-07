@@ -1,6 +1,5 @@
-"""G3 routing tests — resurrection.phase_2_3_restore defaults to the SOVEREIGN
-v=3 chain (no manifest) and uses the legacy --manifest path ONLY when a manifest
-is explicitly supplied (INV-MBR-12). No network — the body engines are stubbed.
+"""routing tests — resurrection.phase_2_3_restore defaults to the SOVEREIGN v=3 chain (no manifest) and uses the
+legacy --manifest path ONLY when a manifest is explicitly supplied. No network — the body engines are stubbed.
 """
 from __future__ import annotations
 

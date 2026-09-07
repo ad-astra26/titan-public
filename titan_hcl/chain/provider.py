@@ -1,21 +1,4 @@
-"""ChainProvider — one lean async interface for all on-chain I/O.
-
-RFP_chain_provider §1.2. This module holds the ABSTRACT interface every
-component will depend on, plus the real `ArweaveChainProvider` (Phase A: the
-Arweave/Irys data plane). The Solana trust plane (Phase B) and funding plane
-(Phase C) are declared on the ABC and raise NotImplementedError until built.
-
-Design rules (the invariants this realizes):
-  • INV-CP-2 — transfer is STREAMED by default: `put` of a path streams through
-    the Irys daemon; `get_to_file` streams the gateway response to disk in 1 MiB
-    chunks (constant RAM). `get_bytes` is for SMALL objects (memos/JSON) only.
-  • INV-CP-3 — NO per-call `subprocess node`: Irys I/O goes through the
-    persistent daemon (`IrysPersistentClient`). Daemon-down ⇒ HARD-FAIL (loud),
-    never a subprocess fallback (Q-CP-1).
-  • INV-CP-6 — devnet ≠ mainnet: on devnet `put` writes the local
-    `data/arweave_devnet/` cache + a `devnet_*` pseudo-tx; it never claims
-    immutability, and `get_*`/`head` read that cache.
-"""
+"""ChainProvider — one lean async interface for all on-chain I/O."""
 from __future__ import annotations
 
 import abc
@@ -38,56 +21,54 @@ _GATEWAYS = (
     "https://arweave.net",
 )
 _DEVNET_CACHE = "data/arweave_devnet"
-_CHUNK = 1 << 20  # 1 MiB streaming chunk (INV-CP-2)
+_CHUNK = 1 << 20  # 1 MiB streaming chunk
 
 PutSource = Union[bytes, bytearray, str]  # bytes/bytearray ⇒ data; str ⇒ a path
 
 
 class ChainProvider(abc.ABC):
-    """The only chain verbs the codebase needs. Inject one per process; tests use
-    `FakeChainProvider`. See RFP_chain_provider §1.2."""
+    """The only chain verbs the codebase needs. Inject one per process; tests use `FakeChainProvider`."""
 
-    # ── DATA plane (Phase A) — immutable bytes on Arweave/Irys ──────────────
+    # ── DATA plane — immutable bytes on Arweave/Irys ──────────────
     @abc.abstractmethod
     async def put(self, src: PutSource, *,
                   content_type: str = "application/octet-stream",
                   tags: Optional[dict] = None) -> str:
-        """Store `src` (a path → streamed, or bytes → in-memory) and return its
-        tx_id. Honors INV-CP-2/3/6."""
+        """Store `src` (a path → streamed, or bytes → in-memory) and return its tx_id. Honors /3/6."""
 
     @abc.abstractmethod
     async def get_to_file(self, tx_id: str, dest_path: str) -> bool:
-        """Stream the object to `dest_path` in fixed chunks (constant RAM).
-        Returns True on success (file fully written), False otherwise."""
+        """Stream the object to `dest_path` in fixed chunks (constant RAM). Returns True on success (file fully written),
+        False otherwise.
+        """
 
     @abc.abstractmethod
     async def get_bytes(self, tx_id: str) -> Optional[bytes]:
-        """Fetch a SMALL object (memo/JSON) whole. Do NOT use for tarballs —
-        use `get_to_file` (INV-CP-2)."""
+        """Fetch a SMALL object (memo/JSON) whole. Do NOT use for tarballs — use `get_to_file`."""
 
     @abc.abstractmethod
     async def head(self, tx_id: str) -> HeadStatus:
-        """Reachability without download: `present` (HTTP 200) / `missing`
-        (definitive 404/410) / `unverified` (timeout/transient — NOT proven
-        gone). Propagation-tolerant."""
+        """Reachability without download: `present` (HTTP 200) / `missing` (definitive 404/410) / `unverified`
+        (timeout/transient — NOT proven gone). Propagation-tolerant.
+        """
 
-    # ── TRUST plane (Phase B — Solana v3 ZK-memo chain) ─────────────────────
+    # ── TRUST plane (Solana v3 ZK-memo chain) ─────────────────────
     async def commit_memo(self, memo_text: str, *, state_root: Optional[str] = None,
                           sovereignty_bp: Optional[int] = None) -> Optional[str]:
-        raise NotImplementedError("ChainProvider.commit_memo — RFP Phase B")
+        raise NotImplementedError("ChainProvider.commit_memo — plan")
 
     async def read_memo(self, tx_sig: str) -> Optional[str]:
-        raise NotImplementedError("ChainProvider.read_memo — RFP Phase B")
+        raise NotImplementedError("ChainProvider.read_memo — plan")
 
     async def list_memos(self, address: str, *, limit: Optional[int] = None) -> list[str]:
-        raise NotImplementedError("ChainProvider.list_memos — RFP Phase B")
+        raise NotImplementedError("ChainProvider.list_memos — plan")
 
-    # ── FUNDING plane (Phase C — Irys deposit) ──────────────────────────────
+    # ── FUNDING plane (Irys deposit) ──────────────────────────────
     async def balance(self) -> float:
-        raise NotImplementedError("ChainProvider.balance — RFP Phase C")
+        raise NotImplementedError("ChainProvider.balance — plan")
 
     async def fund(self, amount_sol: float, *, daily_cap_sol: float = 0.0) -> Optional[str]:
-        raise NotImplementedError("ChainProvider.fund — RFP Phase C")
+        raise NotImplementedError("ChainProvider.fund — plan")
 
 
 def _is_devnet_tx(tx_id: str) -> bool:
@@ -95,8 +76,8 @@ def _is_devnet_tx(tx_id: str) -> bool:
 
 
 class ArweaveChainProvider(ChainProvider):
-    """Real data-plane provider: persistent Irys daemon (mainnet) + local cache
-    (devnet). Absorbs `ArweaveStore`'s upload/fetch I/O (RFP §5).
+    """Real data-plane provider: persistent Irys daemon (mainnet) + local cache (devnet). Absorbs `ArweaveStore`'s
+    upload/fetch I/O.
     """
 
     def __init__(self, *, keypair_path: str, network: str, rpc_url: str = "",
@@ -105,7 +86,7 @@ class ArweaveChainProvider(ChainProvider):
         self._network = (network or "devnet").strip().lower()
         self._rpc_url = rpc_url
         self._devnet = self._network not in ("mainnet", "mainnet-beta")
-        # Solana TRUST plane (Phase B): the signer/sender (a HybridNetworkClient
+        # Solana TRUST plane: the signer/sender (a HybridNetworkClient
         # exposing `.pubkey` + `.send_sovereign_transaction`). `commit_memo`
         # REQUIRES it; reads (`read_memo`/`list_memos`) need only `rpc_url`.
         self._network_client = network_client
@@ -123,8 +104,7 @@ class ArweaveChainProvider(ChainProvider):
             daemon = await get_daemon(self._keypair_path, self._rpc_url)
         except Exception as e:  # daemon unavailable
             raise IrysDaemonError(
-                f"Irys daemon unavailable for put — HARD-FAIL (INV-CP-3, no "
-                f"subprocess fallback): {e}") from e
+                f"Irys daemon unavailable for put — HARD-FAIL (no subprocess fallback): {e}") from e
         if isinstance(src, str):
             res = await daemon.upload_file(src, content_type=content_type, tags=tags)
         else:
@@ -222,9 +202,6 @@ class ArweaveChainProvider(ChainProvider):
                 try:
                     import asyncio
                     req = urllib.request.Request(f"{gw}/{tx_id}", method="HEAD")
-                    # async-block fix (2026-06-13): the blocking HEAD must not run
-                    # on the event loop — run it in a worker thread. Behavior is
-                    # unchanged (HTTPError still propagates to the except below).
                     def _head_status(r=req):
                         with urllib.request.urlopen(r, timeout=timeout) as resp:
                             return resp.status
@@ -241,13 +218,13 @@ class ArweaveChainProvider(ChainProvider):
         logger.debug("[ChainProvider] head(%s) unverified: %s", tx_id[:16], last)
         return "unverified"
 
-    # ── TRUST plane (Phase B) — absorbs the I/O tail of commit_event_v3_chain ──
+    # ── TRUST plane — absorbs the I/O tail of commit_event_v3_chain ──
     async def commit_memo(self, memo_text: str, *, state_root: Optional[str] = None,
                           sovereignty_bp: Optional[int] = None) -> Optional[str]:
-        """Send ONE memo-bearing Solana tx (RFP §1.2). state_root set ⇒ bundle the
-        ZK-Vault commit_state on the same tx (the event HEAD). Mirrors the live
-        commit pattern: ixs = [commit_ix, memo_ix] for the head, [memo_ix] for a
-        tail; priority="LOW". Memo BUILDING stays in the caller (`build_v3_memo`)."""
+        """Send ONE memo-bearing Solana tx. state_root set ⇒ bundle the ZK-Vault commit_state on the same tx (the event
+        HEAD). Mirrors the live commit pattern: ixs = [commit_ix, memo_ix] for the head, [memo_ix] for a tail;
+        priority="LOW". Memo BUILDING stays in the caller (`build_v3_memo`).
+        """
         if self._network_client is None:
             raise RuntimeError(
                 "ChainProvider.commit_memo needs a network_client (Solana signer) "
@@ -277,17 +254,18 @@ class ArweaveChainProvider(ChainProvider):
         return await get_memo_for_tx(tx_sig, rpc_url=self._rpc_url or None)
 
     async def list_memos(self, address: str, *, limit: Optional[int] = None) -> list[str]:
-        """Signatures for `address`, newest→oldest (the resurrection-walk order).
-        `limit=None` walks the WHOLE chain (paginated) — required so a sovereign
-        resurrection sees back to the genesis anchor, not just the latest page."""
+        """Signatures for `address`, newest→oldest (the resurrection-walk order). `limit=None` walks the WHOLE chain
+        (paginated) — required so a sovereign resurrection sees back to the genesis anchor, not just the latest page.
+        """
         from titan_hcl.utils.solana_client import get_signatures_for_address
         return await get_signatures_for_address(
             address, rpc_url=self._rpc_url or None, limit=limit)
 
-    # ── FUNDING plane (Phase C) — Irys deposit, bounded (INV-CP-5) ──────────
+    # ── FUNDING plane — Irys deposit, bounded ──────────
     async def balance(self) -> float:
-        """Irys deposit balance in SOL. Daemon-only (INV-CP-3); devnet has no real
-        deposit (returns +inf so the cap/runway logic treats it as unlimited)."""
+        """Irys deposit balance in SOL. Daemon-only; devnet has no real deposit (returns +inf so the cap/runway logic
+        treats it as unlimited).
+        """
         if self._devnet:
             return float("inf")
         from titan_hcl.utils.irys_persistent_client import get_daemon, IrysDaemonError
@@ -295,16 +273,15 @@ class ArweaveChainProvider(ChainProvider):
             daemon = await get_daemon(self._keypair_path, self._rpc_url)
         except Exception as e:
             raise IrysDaemonError(
-                f"Irys daemon unavailable for balance — HARD-FAIL (INV-CP-3): {e}") from e
+                f"Irys daemon unavailable for balance — HARD-FAIL: {e}") from e
         _atomic, readable = await daemon.balance()
         return float(readable)
 
     async def fund(self, amount_sol: float, *, daily_cap_sol: float = 0.0) -> Optional[str]:
-        """Top up the Irys deposit by `amount_sol`, BOUNDED: trimmed to the
-        remaining daily cap (when `daily_cap_sol` > 0), and every top-up recorded
-        to the audit log atomically. Returns the fund tx, or None (capped to zero /
-        devnet / no-tx). The runway/target DECISION (how much, when) is the
-        caller's — this is the bounded primitive (INV-CP-5)."""
+        """Top up the Irys deposit by `amount_sol`, BOUNDED: trimmed to the remaining daily cap (when `daily_cap_sol` >
+        0), and every top-up recorded to the audit log atomically. Returns the fund tx, or None (capped to zero /
+        devnet / no-tx). The runway/target DECISION (how much, when) is the caller's — this is the bounded primitive.
+        """
         if amount_sol <= 0 or self._devnet:
             return None
         if daily_cap_sol > 0:
@@ -320,7 +297,7 @@ class ArweaveChainProvider(ChainProvider):
             daemon = await get_daemon(self._keypair_path, self._rpc_url)
         except Exception as e:
             raise IrysDaemonError(
-                f"Irys daemon unavailable for fund — HARD-FAIL (INV-CP-3): {e}") from e
+                f"Irys daemon unavailable for fund — HARD-FAIL: {e}") from e
         res = await daemon.fund(int(round(amount_sol * 1e9)))
         tx = None
         if isinstance(res, dict):

@@ -90,15 +90,7 @@ def test_scan_orphan_journals_skips_live_pid(tmp_path):
 
 
 def test_scan_orphan_journals_filters_by_instance_prefix(tmp_path):
-    """Per-instance journal naming: each daemon's scan only picks up
-    journals belonging to its own writer instance.
-
-    Pre-fix bug: both inner_memory_client and observatory_writer_client
-    wrote to `imw_<pid>.jrn` and the inner_memory daemon's
-    `scan_orphan_journals` globbed `imw_*.jrn`, so observatory writes
-    were replayed against `inner_memory.db` → "no such table" failures.
-    Fixed by deriving the prefix from `Path(cfg.socket_path).stem`.
-    """
+    """Per-instance journal naming: each daemon's scan only picks up journals belonging to its own writer instance."""
     own_pid = os.getpid()
     # Create journals from BOTH writer instances for a guaranteed-dead pid.
     # 999999 is well above the pid_max on Linux (typically 32768 or 4194304)
@@ -128,9 +120,9 @@ def test_scan_orphan_journals_filters_by_instance_prefix(tmp_path):
 
 
 def test_scan_orphan_journals_default_prefix_is_backward_compat(tmp_path):
-    """Existing callers (none in-repo, but to avoid surprises) that don't
-    pass instance_prefix get the legacy "imw" default — same behavior as
-    before the multi-instance fix."""
+    """Existing callers (none in-repo, but to avoid surprises) that don't pass instance_prefix get the legacy "imw"
+    default — same behavior as before the multi-instance fix.
+    """
     own_pid = os.getpid()
     DEAD_PID = 999998
     p = tmp_path / f"imw_{DEAD_PID}.jrn"
@@ -140,8 +132,9 @@ def test_scan_orphan_journals_default_prefix_is_backward_compat(tmp_path):
 
 
 def test_scan_orphan_journals_parses_pid_from_multiword_prefix(tmp_path):
-    """Underscore-containing instance prefixes (e.g. observatory_writer)
-    must still parse the trailing pid correctly — uses rsplit(_,1)."""
+    """Underscore-containing instance prefixes (e.g. observatory_writer) must still parse the trailing pid correctly
+    — uses rsplit(_,1).
+    """
     own_pid = os.getpid()
     p = tmp_path / "observatory_writer_42.jrn"
     CallerJournal(str(p), pid=42).close()

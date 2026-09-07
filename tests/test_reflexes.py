@@ -1,13 +1,4 @@
-"""
-Tests for Sovereign Tool Reflexes — R1 (infrastructure), R2 (worker Intuition), R3 (executors).
-
-Tests cover:
-  - ReflexCollector: signal multiplication, threshold, cooldown, FOCUS boost
-  - Worker Intuition: Body, Mind, Spirit compute correct signals
-  - PerceptualField: formatting for LLM context
-  - ReflexExecutors: registration and mock execution
-  - End-to-end: stimulus → signals → fire → collect → format
-"""
+"""Tests for Sovereign Tool Reflexes — R1 (infrastructure), R2 (worker Intuition), R3 (executors)."""
 import asyncio
 import pytest
 import time

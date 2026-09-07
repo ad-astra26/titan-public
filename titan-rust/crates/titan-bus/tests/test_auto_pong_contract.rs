@@ -1,19 +1,4 @@
 //! Auto-PONG-on-PING contract test for `BusClient`.
-//!
-//! Per SPEC §3.1 D10 + §10.B 3-layer heartbeat hierarchy: subscriber MUST
-//! pong on every BUS_PING; broker drops connection after 15s of missed
-//! pongs (3-missed-pings rule per `BUS_PING_TIMEOUT_S = 15.0`).
-//!
-//! Closes rFP_phase_c_close_all_runtime_gaps chunk 9D. Before this fix
-//! the recv loop forwarded BUS_PING to events_tx but no Rust daemon
-//! handled it → every subscriber's `last_pong_ts` aged past 15s → broker
-//! purged all of them simultaneously → cascade-killed the kernel within
-//! 25-30s of every T3 boot.
-//!
-//! Tests in this file:
-//! 1. Auto-PONG within 100ms of receiving BUS_PING (recv loop short-circuits).
-//! 2. Connection survives across multiple PING/PONG rounds (full broker).
-//! 3. BUS_PING is NOT forwarded to the caller's events stream.
 
 use std::path::Path;
 use std::time::Duration;
@@ -41,11 +26,9 @@ async fn wait_for_socket(sock_path: &Path) {
     panic!("broker socket never appeared");
 }
 
-/// Test 1: focused unit-style test against a fake broker that sends one
-/// BUS_PING and verifies the client writes back a BUS_PONG within 100ms,
-/// without the caller doing anything. This exercises the recv loop's
-/// auto-PONG short-circuit in isolation, with no dependency on the full
-/// broker's heartbeat scheduler.
+/// Test 1: focused unit-style test against a fake broker that sends one BUS_PING and verifies the client writes
+/// back a BUS_PONG within 100ms, without the caller doing anything. This exercises the recv loop's auto-PONG
+/// short-circuit in isolation, with no dependency on the full broker's heartbeat scheduler.
 #[tokio::test]
 async fn recv_loop_auto_pongs_within_100ms_of_ping() {
     let dir = tempfile::tempdir().unwrap();
@@ -111,13 +94,11 @@ async fn recv_loop_auto_pongs_within_100ms_of_ping() {
     client.shutdown().await;
 }
 
-/// Test 2: full broker — connection survives multiple PING/PONG cycles
-/// without being marked closed. Uses `BusBroker::start` so the real
-/// heartbeat scheduler is exercised. Runs short (1.5s) — the broker's
-/// `BUS_PING_INTERVAL_S=5.0`, so we cannot wait for a real ping in unit
-/// time, but we CAN verify that across the connection lifecycle the
-/// subscriber count stays at 1 (the auto-PONG path doesn't break the
-/// existing handshake/subscribe flow).
+/// Test 2: full broker — connection survives multiple PING/PONG cycles without being marked closed. Uses
+/// `BusBroker::start` so the real heartbeat scheduler is exercised. Runs short (1.5s) — the broker's
+/// `BUS_PING_INTERVAL_S=5.0`, so we cannot wait for a real ping in unit time, but we CAN verify that across the
+/// connection lifecycle the subscriber count stays at 1 (the auto-PONG path doesn't break the existing
+/// handshake/subscribe flow).
 #[tokio::test]
 async fn full_broker_subscriber_stays_alive_with_auto_pong() {
     let dir = tempfile::tempdir().unwrap();
@@ -152,8 +133,8 @@ async fn full_broker_subscriber_stays_alive_with_auto_pong() {
     broker.stop().await;
 }
 
-/// Test 3: BUS_PING is NOT forwarded to the caller's events stream.
-/// Caller can `recv()` and only see real messages, never PINGs.
+/// Test 3: BUS_PING is NOT forwarded to the caller's events stream. Caller can `recv()` and only see real
+/// messages, never PINGs.
 #[tokio::test]
 async fn bus_ping_not_forwarded_to_caller_events() {
     let dir = tempfile::tempdir().unwrap();

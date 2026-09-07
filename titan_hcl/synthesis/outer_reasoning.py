@@ -1,32 +1,4 @@
-"""titan_hcl/synthesis/outer_reasoning.py — OML Phase C, piece 3.
-
-The OUTER lower chain-builder that ``OuterMetaReasoningEngine``'s ``DELEGATE``
-targets (RFP_synthesis_self_learning_meta_reasoning §7.C, both-engines reuse).
-
-It REUSES ``logic/reasoning.py``'s logic-primitive machinery with **zero inner
-touch** — it only *imports* the module-level primitive functions + the
-``ReasoningPolicyNet`` / ``ReasoningTransitionBuffer`` classes; it never
-instantiates ``ReasoningEngine`` (the inner, neuromod/spirit-coupled engine
-that lives in ``cognitive_worker``). The inner Titan reasoning loop is therefore
-untouched (the §7.C "structural-safety" binding).
-
-What is OUTER here (vs the inner engine):
-  • the observation is an **outer-problem signature** — the 30-D outer feature
-    vector (``OUTER_POLICY_INPUT_DIM``; what ``mean_features`` /
-    ``recent_reward_tuples`` produce, RFP §7.C #4) — NOT the inner
-    ``CognitivePerception`` / ``gut_signals`` / ``body_state``.
-  • there is **no neuromod / spirit coupling** — the primitive functions are
-    fed a neutral constant neuromod dict (0.5 = honest "no signal"; nothing
-    fabricated). No ``CognitivePerception``, no ``SpiritReasoningObserver``,
-    no rFP-α reward shaping.
-  • the terminal reward is supplied from OUTSIDE — the OuterMeta's oracle
-    ``EVALUATE`` (piece 5) calls ``train_terminal(reward)``.
-
-The OuterMeta ``DELEGATE.{full,quick,biased}_chain`` steers primitive selection
-via ``set_strategy_bias(8D)`` — the SAME 8-D bias surface the inner engine
-exposes at ``reasoning.py:set_strategy_bias`` — so ``DELEGATE`` stays WHOLE
-(no cherry-pick).
-"""
+"""titan_hcl/synthesis/outer_reasoning.py — OML, piece 3."""
 import logging
 import os
 import time
@@ -68,13 +40,7 @@ _CONCLUDE_IDX = PRIMITIVES.index("CONCLUDE")
 
 
 class OuterReasoningEngine:
-    """Outer logic-primitive chain-builder (piece 3).
-
-    Mirrors the inner ``ReasoningEngine`` chain loop — select a primitive →
-    execute → update confidence → conclude COMMIT/HOLD/ABANDON — but over an
-    outer-problem observation, with its OWN fresh ``ReasoningPolicyNet`` +
-    ``ReasoningTransitionBuffer`` and no inner neuromod/spirit/body coupling.
-    """
+    """Outer logic-primitive chain-builder (piece 3)."""
 
     def __init__(self, config: Optional[dict] = None, save_dir: Optional[str] = None):
         cfg = config or {}
@@ -107,12 +73,6 @@ class OuterReasoningEngine:
         self.chain: list[str] = []
         self.chain_results: list[dict] = []
         self.confidence: float = 0.5
-        # `gut_agreement` is part of the reasoning-engine interface the meta
-        # DELEGATE/_check_delegate seam reads (meta_reasoning.py:_check_delegate
-        # reads `reasoning_engine.gut_agreement`). The OUTER reasoner has NO gut
-        # coupling (no NS-program urgencies) → it stays a neutral constant 0.5
-        # ("no signal", honest; nothing fabricated). Kept as an attribute so the
-        # shared meta DELEGATE seam treats the outer engine as a drop-in.
         self.gut_agreement: float = 0.5
         self.is_active: bool = False
         self._last_result: Optional[dict] = None
@@ -130,8 +90,9 @@ class OuterReasoningEngine:
 
     # ── DELEGATE injection surface (parity with reasoning.py set_strategy_bias) ──
     def set_strategy_bias(self, bias) -> None:
-        """Set the 8-D strategy bias from the OuterMeta DELEGATE. Applied to
-        primitive selection; cleared on chain conclusion."""
+        """Set the 8-D strategy bias from the OuterMeta DELEGATE. Applied to primitive selection; cleared on chain
+        conclusion.
+        """
         self._strategy_bias = (
             np.array(bias, dtype=np.float32) if bias is not None else None)
         if self._strategy_bias is not None:
@@ -144,9 +105,9 @@ class OuterReasoningEngine:
         self._strategy_bias = None
 
     def set_problem(self, problem_obs) -> None:
-        """Seed the chain with an outer-problem observation — the 30-D outer
-        feature vector (``mean_features`` / a recalled ``Reasoning`` signature).
-        Pad/trim/NaN-safe so a malformed input never breaks a chain."""
+        """Seed the chain with an outer-problem observation — the 30-D outer feature vector (``mean_features`` / a
+        recalled ``Reasoning`` signature). Pad/trim/NaN-safe so a malformed input never breaks a chain.
+        """
         arr = np.asarray(list(problem_obs) if problem_obs is not None else [],
                          dtype=np.float64).ravel()
         obs = np.zeros(OUTER_OBS_DIM, dtype=np.float64)
@@ -170,15 +131,7 @@ class OuterReasoningEngine:
         self._total_chains += 1
 
     def _build_policy_input(self) -> np.ndarray:
-        """Outer input-builder — the OUTER analog of reasoning.py:_build_policy_input.
-
-        [ problem_obs (30-D outer feature signature) ]
-        ⊕ [ chain_len_norm, confidence, momentum ]   (3-D generic chain state)
-
-        ``momentum`` = fraction of executed steps that raised confidence — an
-        emergent, neuromod-free replacement for the inner persistence_ratio
-        (which was 5-HT/GABA-derived; outer has no neuromods).
-        """
+        """Outer input-builder — the OUTER analog of reasoning.py:_build_policy_input."""
         n = max(1, len(self.chain))
         momentum = self._confidence_gains / n
         chain_state = np.array([
@@ -211,8 +164,9 @@ class OuterReasoningEngine:
         return result
 
     def _update_confidence(self, result: dict) -> None:
-        """Outer Mind-Feeling update — the inner _update_confidence logic MINUS
-        the spirit nudge + gut-agreement (those are inner-coupled)."""
+        """Outer Mind-Feeling update — the inner _update_confidence logic MINUS the spirit nudge + gut-agreement (those
+        are inner-coupled).
+        """
         primitive = result.get("primitive", "")
         gained = False
         if result.get("significant") or result.get("eureka") or result.get("condition_met"):
@@ -240,8 +194,9 @@ class OuterReasoningEngine:
         return list(self.chain)
 
     def step(self, temperature: float = 1.0) -> dict:
-        """Advance the chain one primitive (or conclude). Returns a dict whose
-        ``action`` is CONTINUE / COMMIT / HOLD / ABANDON."""
+        """Advance the chain one primitive (or conclude). Returns a dict whose ``action`` is CONTINUE / COMMIT / HOLD /
+        ABANDON.
+        """
         if not self.is_active:
             self.start_chain()
 
@@ -322,8 +277,9 @@ class OuterReasoningEngine:
 
     def run_chain(self, problem_obs=None, strategy_bias=None,
                   temperature: float = 1.0, max_steps: Optional[int] = None) -> dict:
-        """Run a full chain to conclusion in one call — the surface the OuterMeta
-        DELEGATE invokes. Returns the COMMIT/HOLD/ABANDON conclusion dict."""
+        """Run a full chain to conclusion in one call — the surface the OuterMeta DELEGATE invokes. Returns the
+        COMMIT/HOLD/ABANDON conclusion dict.
+        """
         if problem_obs is not None:
             self.set_problem(problem_obs)
         self.start_chain()
@@ -339,11 +295,10 @@ class OuterReasoningEngine:
         return self._conclude(self._build_policy_input())
 
     def train_terminal(self, reward: float, baseline: float = 0.3) -> dict:
-        """Train the fresh outer ReasoningPolicyNet toward the OuterMeta
-        EVALUATE reward, crediting every action taken in the chain just
-        concluded (policy-gradient with a fixed baseline). Also back-fills the
-        chain's buffer transitions with the terminal reward for later
-        dream-consolidation."""
+        """Train the fresh outer ReasoningPolicyNet toward the OuterMeta EVALUATE reward, crediting every action taken in
+        the chain just concluded (policy-gradient with a fixed baseline). Also back-fills the chain's buffer
+        transitions with the terminal reward for later dream-consolidation.
+        """
         transitions = self._chain_transitions
         if not transitions:
             return {"trained": 0, "reason": "no_transitions"}

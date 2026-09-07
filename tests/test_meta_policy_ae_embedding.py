@@ -1,8 +1,5 @@
-"""Tests for nn_iql_rl audit C1 fix — meta_autoencoder embedding wired
-into MetaPolicy input (replaces hash-based 16D stub when AE is trained).
-
-Per titan-docs/audits/COMPONENT_1_MetaPolicy.md and
-titan-docs/audits/COMPONENT_14_Meta_Autoencoder.md.
+"""Tests for nn_iql_rl audit C1 fix — meta_autoencoder embedding wired into MetaPolicy input (replaces hash-based
+16D stub when AE is trained).
 """
 
 from __future__ import annotations

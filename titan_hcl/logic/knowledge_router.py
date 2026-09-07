@@ -1,15 +1,4 @@
-"""
-knowledge_router — single canonical entry for all external-knowledge queries.
-
-Classifies a query into one of seven types and resolves a per-type preferred
-backend chain. Caching, budgets, error taxonomy, decision logging and smart
-routing plug in on top in later KP phases.
-
-See: titan-docs/rFP_knowledge_pipeline_v2.md §3.1.
-
-KP-0 scope: pure classification + normalization + hash + backend-chain
-resolution. No network, no cache, no fetch — those land in KP-1..KP-8.
-"""
+"""knowledge_router — single canonical entry for all external-knowledge queries."""
 
 from __future__ import annotations
 
@@ -20,11 +9,7 @@ from typing import List, Optional
 
 
 class QueryType(str, Enum):
-    """Seven mutually-exclusive query types per rFP §3.1.
-
-    Values are stable strings so they survive serialization to the cache DB
-    and the decision log without coupling to integer ordinals.
-    """
+    """Seven mutually-exclusive query types"""
     DICTIONARY = "dictionary"              # single word lookup
     DICTIONARY_PHRASE = "dictionary_phrase"  # "{word} meaning" / "{word} definition"
     WIKIPEDIA_LIKE = "wikipedia_like"      # 2-4 word encyclopedic noun phrase
@@ -81,12 +66,7 @@ _STOPWORDS = frozenset({
 # ── Public helpers ───────────────────────────────────────────────────
 
 def normalize_query(topic: str) -> str:
-    """Canonicalize a query string for hashing + classification.
-
-    Lower-cases, strips, collapses internal whitespace to single spaces.
-    Keeps meaningful characters (letters, digits, hyphens, underscores,
-    apostrophes). Empty/None → "".
-    """
+    """Canonicalize a query string for hashing + classification."""
     if not topic:
         return ""
     s = topic.strip().lower()
@@ -96,11 +76,7 @@ def normalize_query(topic: str) -> str:
 
 
 def query_hash(normalized: str, qt: QueryType, backend: str) -> str:
-    """Stable sha256 hash used as cache key.
-
-    Combines normalized query + query type + backend so the same topic
-    routed to different backends caches independently (rFP §3.2 schema).
-    """
+    """Stable sha256 hash used as cache key."""
     payload = f"{normalized}\x1f{qt.value}\x1f{backend}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -111,23 +87,7 @@ _INTERNAL_DOT_RE = re.compile(r"^[A-Za-z][\w]*\.[A-Za-z_]+$")
 
 
 def _is_titan_internal(topic_raw: str, normalized: str) -> bool:
-    """Stage-A internal-name heuristics (now owned by router entry).
-
-    Catches the specific Titan-internal code patterns that leak from
-    primitive-output pipelines and waste bandwidth externally:
-
-      * underscore-no-space:   inner_spirit, outer_perception, self_reasoning
-      * primitive.submode:     FORMULATE.load_wisdom, META.state_audit
-      * ≤ 2 chars:             DA, NE (neuromod codes; too short for search)
-      * 3 chars mixed-case:    ACh (neuromod), 5HT (has digit)
-      * 3 chars all-upper:     CGN, MSL, DNA, API (acronyms/subsystem codes)
-      * 3 chars with digit:    5HT, 6PO
-
-    3-char all-lowercase-alpha words (own, chi, ...) PASS — they are valid
-    dictionary queries even if "chi" is ambiguous with the internal chi
-    concept. Internal code emits "chi_total"/"chi_coherence" underscored
-    which fall under the underscore-no-space rule.
-    """
+    """Stage-A internal-name heuristics (now owned by router entry)."""
     if not normalized:
         return False
     # ≤ 2 chars → too short for any external query
@@ -173,14 +133,6 @@ def _has_marker(tokens: List[str], markers: frozenset) -> bool:
     return False
 
 
-# Phase C (RFP §7.C) — leading interrogative/imperative prefixes stripped before
-# classification so a `what is X` / `define X` / `tell me about X Y` chat gap
-# classifies on its CORE (X) and reaches the DIRECT REST backends, instead of
-# defaulting to CONCEPTUAL→sage. Longest-first so a longer phrase wins over a
-# shorter head (e.g. "definition of" before "define"). ADDITIVE (INV-RR-5):
-# normalize_query / query_hash are untouched — only the classifier's internal
-# token view changes; cache keys (computed from normalize_query at the
-# dispatcher) stay byte-identical.
 _QUESTION_PREFIXES = (
     "tell me about", "definition of", "meaning of", "the word",
     "what is", "what's", "what are", "who is", "who's",
@@ -191,14 +143,9 @@ _LEADING_ARTICLES = frozenset(("the", "a", "an"))
 
 
 def _strip_question_form(normalized: str) -> str:
-    """Strip ONE leading interrogative/imperative prefix (and, if one matched, a
-    following article) + a trailing '?'. Returns the core for Stages 2-7.
-
-    ADDITIVE coverage for the common `what is X` / `define X` / `tell me about
-    X Y` forms whose core is a single word or short no-stopword phrase. NOT full
-    entity extraction (RFP §6 Q1): stopword-bearing cores (e.g. "capital of
-    france") correctly stay CONCEPTUAL→sage. No-prefix input is returned
-    unchanged. Never touches normalize_query / query_hash (INV-RR-5)."""
+    """Strip ONE leading interrogative/imperative prefix (and, if one matched, a following article) + a trailing '?'.
+    Returns the core for Stages 2-7.
+    """
     if not normalized:
         return normalized
     core = normalized.rstrip("?").strip()
@@ -219,21 +166,7 @@ def _strip_question_form(normalized: str) -> str:
 
 
 def classify_query(topic: str) -> QueryType:
-    """Map a raw topic string to a QueryType (rFP §3.1, Layer 1).
-
-    Detection precedence (first match wins):
-      1. INTERNAL_REJECTED — Titan-internal names
-      2. NEWS — time-sensitive markers
-      3. TECHNICAL — programming / system markers
-      4. DICTIONARY_PHRASE — "{word} meaning/definition"
-      5. DICTIONARY — single alpha word, 3-20 chars
-      6. WIKIPEDIA_LIKE — 2-4 noun-phrase words without abstract markers
-      7. CONCEPTUAL — default for any multi-word query
-
-    Phase C (RFP §7.C): a leading question/imperative prefix is stripped (the
-    Stage-1 internal guard still runs on the FULL normalized string first) so
-    full-question chat gaps classify on their core.
-    """
+    """Map a raw topic string to a QueryType (Layer 1)."""
     topic_raw = topic or ""
     normalized = normalize_query(topic_raw)
     if not normalized:
@@ -245,7 +178,6 @@ def classify_query(topic: str) -> QueryType:
     if _is_titan_internal(topic_raw, normalized):
         return QueryType.INTERNAL_REJECTED
 
-    # Phase C — classify on the question-stripped core (INV-RR-5 additive).
     core = _strip_question_form(normalized)
     tokens = _tokens(core)
 
@@ -281,7 +213,7 @@ def classify_query(topic: str) -> QueryType:
 
 # ── Backend-chain resolver ───────────────────────────────────────────
 
-# Per rFP §3.1 table: ordered preference chain per query type.
+# Per table: ordered preference chain per query type.
 # Backend names are stable strings; actual implementations land in KP-1.
 # Last entry in each chain is the fallback of last resort.
 
@@ -309,15 +241,7 @@ _BACKEND_CHAINS = {
 
 
 def route(topic: str, qt: Optional[QueryType] = None) -> List[str]:
-    """Return the ordered backend preference chain for a query.
-
-    If qt is omitted, classify_query() determines it. Returned list is the
-    caller's fallback order: try backend[0] first, backend[1] if that
-    fails, and so on. Empty list for INTERNAL_REJECTED signals "do not
-    fetch externally".
-
-    KP-3+ consumers wrap this with actual fetch + cache + budget logic.
-    """
+    """Return the ordered backend preference chain for a query."""
     if qt is None:
         qt = classify_query(topic)
     return list(_BACKEND_CHAINS.get(qt, []))

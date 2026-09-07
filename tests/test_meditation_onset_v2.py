@@ -1,10 +1,4 @@
-"""
-tests/test_meditation_onset_v2.py — rFP_meditation_emergent_onset_redesign / D-SPEC-107.
-
-Sleep-symmetric meditation onset: emergent drive competition on the homeostatic-
-balance axis (neuromod gain-deviation) + a hard cadence floor. Tests the pure
-decision function `evaluate_meditation_onset`.
-"""
+"""tests/test_meditation_onset_v2.py — /."""
 import pytest
 
 from titan_hcl.modules.meditation_worker import (
@@ -61,10 +55,6 @@ class TestNaturalBalanceTrigger:
         assert d["fire"] is False
 
     def test_time_floor_blocks_early_fire(self):
-        # 2026-05-29 fix: meditation is a SPARSE ~4×/day event. Even perfectly
-        # balanced + well past min_epochs, it must NOT fire before the TIME floor
-        # (min_interval_s) — this is what stopped the ~every-30min runaway caused
-        # by the ~3Hz epoch tick vs the 7s/epoch the epoch gate assumed.
         d = _eval(gains=[1.0] * 6, balance_ema=1.0, epoch_gap=100000,
                   time_since_last=120.0, min_interval_s=14400.0)
         assert d["fire"] is False, "time floor must block emergent fire before min_interval_s"

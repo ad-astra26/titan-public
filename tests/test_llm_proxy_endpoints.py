@@ -1,13 +1,4 @@
-"""Tests for D-SPEC-88 HTTP proxy endpoints (Chunk ω).
-
-Covers the handler logic of /v4/llm-distill + /v4/llm-score:
-  • Pydantic request validation
-  • no_proxy / ok / timeout / error response shapes
-  • Forwarding of optional model + max_tokens + temperature overrides
-
-We don't boot the full FastAPI app — these are direct function tests of the
-endpoint handlers with a mocked `request.app.state.titan_hcl.llm_proxy`.
-"""
+"""Tests for HTTP proxy endpoints (Chunk ω)."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -199,7 +190,7 @@ class TestScoreEndpoint:
         assert kwargs["model"] == "gemma3:4b"
 
 
-# ── llm_proxy.distill signature regression (D-SPEC-88) ─────────────
+# ── llm_proxy.distill signature regression ─────────────
 
 
 class TestLLMProxyDistillSignature:

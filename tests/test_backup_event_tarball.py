@@ -1,4 +1,4 @@
-"""SPEC §24 — backup_event_tarball pack/unpack round-trip tests."""
+"""backup_event_tarball pack/unpack round-trip tests."""
 
 from __future__ import annotations
 
@@ -59,8 +59,8 @@ def _tail_dict(tail: bytes, prev_offset: int, post_hash: str,
 
 
 def test_pack_creates_zstd_tar_with_metadata(tmp_path):
-    """Phase 5 chunk 5F: pack now emits zstd-3 (was gzip-9). Verifies the
-    magic bytes + that unpack_event_tarball can round-trip its own output.
+    """chunk 5F: pack now emits zstd-3 (was gzip-9). Verifies the magic bytes + that unpack_event_tarball can round-
+    trip its own output.
     """
     out = tmp_path / f"event{EVENT_TARBALL_EXT}"
     specs = [
@@ -95,10 +95,10 @@ def test_pack_creates_zstd_tar_with_metadata(tmp_path):
 
 
 def test_get_patch_bytes_verify_hash_advisory(tmp_path):
-    """A stale per-file patch_bytes_sha256 (pre-ed5f4d0c pack race) HARD-RAISES
-    under verify_hash=True (default) but is DOWNGRADED to advisory under
-    verify_hash=False — for an arc-already-on-chain-verified caller (the sovereign
-    restore). The bytes are still returned intact."""
+    """A stale per-file patch_bytes_sha256 (pre-ed5f4d0c pack race) HARD-RAISES under verify_hash=True (default) but
+    is DOWNGRADED to advisory under verify_hash=False — for an arc-already-on-chain-verified caller (the sovereign
+    restore). The bytes are still returned intact.
+    """
     out = tmp_path / f"event{EVENT_TARBALL_EXT}"
     pack_event_tarball(
         event_id="evt_adv", event_type="baseline", component="personality",
@@ -169,10 +169,10 @@ def test_pack_rejects_diff_missing_required_fields(tmp_path):
 
 
 def test_pack_rejects_non_bytes_patch(tmp_path):
-    """Phase 5 — pack_event_tarball requires patch_path (streaming) OR
-    patch_bytes (legacy). A diff_dict carrying a `patch_bytes` value of
-    the wrong type with no `patch_path` falls through to the legacy
-    branch and is rejected there."""
+    """pack_event_tarball requires patch_path (streaming) OR patch_bytes (legacy). A diff_dict carrying a
+    `patch_bytes` value of the wrong type with no `patch_path` falls through to the legacy branch and is rejected
+    there.
+    """
     out = tmp_path / "event.tar.gz"
     bad = {
         "diff_mode": "full", "patch_bytes": "not bytes",
@@ -287,9 +287,9 @@ def test_unpack_rejects_missing_metadata_member(tmp_path):
 
 
 def test_unpack_rejects_unknown_schema_version(tmp_path):
-    """Surgically rewrite a tarball with a bogus schema_version. Uses gzip
-    for the tampered output (cheaper to construct in-test); unpack_event_tarball
-    auto-detects either compression so the path is exercised regardless."""
+    """Surgically rewrite a tarball with a bogus schema_version. Uses gzip for the tampered output (cheaper to
+    construct in-test); unpack_event_tarball auto-detects either compression so the path is exercised regardless.
+    """
     import io as _io
     import json
     import zstandard as _zst
@@ -327,8 +327,9 @@ def test_unpack_get_patch_bytes_unknown_arc(tmp_path):
 
 
 def test_unpack_detects_tarball_member_tamper(tmp_path):
-    """If the patch_bytes_sha256 in metadata mismatches the actual file
-    member's bytes, get_patch_bytes raises ValueError (tarball corruption)."""
+    """If the patch_bytes_sha256 in metadata mismatches the actual file member's bytes, get_patch_bytes raises
+    ValueError (tarball corruption).
+    """
     import io as _io
     import json
     import zstandard as _zst
@@ -374,9 +375,9 @@ def test_unpack_detects_tarball_member_tamper(tmp_path):
 
 
 def test_unpack_reads_legacy_gzip_path(tmp_path):
-    """Phase 5 chunk 5F backwards-compat: the 17 pre-flip Arweave entries
-    (gzip-9) plus the Day 1 genesis anchor remain decodable through the same
-    unpack API after the zstd swap on the write side."""
+    """chunk 5F backwards-compat: the 17 pre-flip Arweave entries (gzip-9) plus the Day 1 genesis anchor remain
+    decodable through the same unpack API after the zstd swap on the write side.
+    """
     import io as _io
     import json
 

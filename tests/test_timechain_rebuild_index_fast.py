@@ -1,12 +1,4 @@
-"""Tests for the rewritten TimeChain.rebuild_index() (2026-04-27 PM).
-
-The rewrite replaces per-block sqlite3 connections with a single transaction
-+ executemany INSERT, plus calls _register_primary_forks before scanning
-so all 7 primary forks end up registered (the prior version silently left
-forks 0..5 unregistered if fork_registry was empty post-DELETE).
-
-Measured speedup on T1's chain set: 30+ minutes → 20 seconds (90× faster).
-"""
+""""""
 from __future__ import annotations
 
 import os
@@ -65,9 +57,9 @@ class TestRebuildIndexFast(unittest.TestCase):
         return tc
 
     def test_rebuild_recovers_all_forks_in_fork_registry(self):
-        """After rebuild on a fresh DB, fork_registry must contain ALL 7
-        primary forks (regression: prior implementation only had FORK_SYSTEM
-        when fork_registry was empty pre-rebuild)."""
+        """After rebuild on a fresh DB, fork_registry must contain ALL 7 primary forks (regression: prior implementation
+        only had FORK_SYSTEM when fork_registry was empty pre-rebuild).
+        """
         tc = self._seed_chain_with_blocks()
         # Wipe the index to simulate corruption recovery
         tc._index_db_path.unlink()
@@ -157,8 +149,7 @@ class TestRebuildIndexFast(unittest.TestCase):
         self.assertEqual(count1, count2)
 
     def test_rebuild_speed_sanity(self):
-        """Sanity: rebuild on a small chain completes in <2s. Bigger
-        speedup (~90×) is verified manually on T1 production data."""
+        """Sanity: rebuild on a small chain completes in <2s."""
         tc = self._seed_chain_with_blocks(n_main=1, n_decl=20, n_epi=50)
         tc._index_db_path.unlink()
         tc._init_index_db()
@@ -170,8 +161,7 @@ class TestRebuildIndexFast(unittest.TestCase):
                         f"~70 blocks (per-block sqlite-connect would be ~5s+)")
 
     def test_rebuild_after_main_db_unlink(self):
-        """Rebuild after unlinking + re-init recovers usable state.
-        Simulates the recovery flow used 2026-04-27 PM on T1."""
+        """Rebuild after unlinking + re-init recovers usable state."""
         tc = self._seed_chain_with_blocks()
 
         # Save reference state

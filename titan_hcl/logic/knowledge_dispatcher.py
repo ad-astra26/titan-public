@@ -1,19 +1,4 @@
-"""
-knowledge_dispatcher — shared orchestrator for the knowledge pipeline.
-
-Composes knowledge_router (classification) + knowledge_cache (persistence) +
-knowledge_backends (direct REST) + optional StealthSageResearcher
-(SearXNG-based backends) into a single async entry point used by both
-knowledge_worker (subprocess consumer) and WebSearchHelper (agno-tool in
-titan_hcl — wired in KP-3.5).
-
-Per rFP_knowledge_pipeline_v2.md §3 — the architectural win is one canonical
-pipeline for every external-knowledge query in the codebase.
-
-KP-3 scope: dispatch flow + request coalescing (Essential A) + SearXNG
-delegation to existing Sage. Error taxonomy lift + circuit breaker +
-decision log + budget tracking wrap on top in KP-4.
-"""
+"""knowledge_dispatcher — shared orchestrator for the knowledge pipeline."""
 
 from __future__ import annotations
 
@@ -47,15 +32,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class DispatchResult:
-    """End-to-end outcome of a single dispatch() call.
-
-    `attempts` records (backend_name, outcome) pairs for every backend the
-    dispatcher tried, in order. Outcome is "cache_hit", "success", the
-    backend's error_type on fetch failure, or "skipped" when a backend in
-    the chain isn't implemented (e.g. news_api without a key).
-
-    Used by KP-4's decision log + KP-8's smart-routing learning.
-    """
+    """End-to-end outcome of a single dispatch() call."""
     topic: str
     normalized: str
     query_type: QueryType
@@ -91,13 +68,7 @@ SageLike = Any
 async def _invoke_sage_backend(sage: SageLike, topic: str,
                                 backend_name: str,
                                 timeout: float) -> BackendResult:
-    """Wrap sage.research(topic) as a BackendResult.
-
-    Sage returns a string like "[SAGE_RESEARCH_FINDINGS]: <body>" on
-    success, empty string on no-results/error. It already bundles
-    discovery (SearXNG) + scrape + LLM distillation. We treat its entire
-    pipeline as a single backend from the dispatcher's point of view.
-    """
+    """Wrap sage.research(topic) as a BackendResult."""
     result = BackendResult(backend=backend_name, query=topic)
     t0 = time.monotonic()
     try:
@@ -127,23 +98,7 @@ async def _invoke_sage_backend(sage: SageLike, topic: str,
 # ── Per-backend query transformation ─────────────────────────────────
 
 def _transform_for_backend(topic: str, qt: QueryType, backend: str) -> str:
-    """Prepare the query string for a specific backend.
-
-    Phase C (RFP §7.C completion): strip the leading question/imperative form so
-    the FETCH targets the CORE — "antikythera mechanism", not "what is the
-    antikythera mechanism" (which 404s wikipedia_direct → the direct hit is
-    defeated and the gap falls to sage). The classifier already strips for
-    ROUTING (classify_query); the fetch MUST strip too or Phase C never reaches
-    a direct backend (verified live T3 2026-06-15: qt=wikipedia_like but "no
-    direct hit" because the backend got the full question). No-op on already-
-    terse topics (knowledge_worker's META-CGN topics) — INV-RR-5 additive. Does
-    NOT affect cache keys (computed from normalize_query(topic) at the
-    dispatcher, independent of this fetch string).
-
-    Dictionary_phrase queries ("own meaning", "chi definition") additionally
-    drop the definition marker for the REST dictionary backends, which look up
-    single words. SearXNG and Wikipedia handle phrases directly.
-    """
+    """Prepare the query string for a specific backend."""
     core = _strip_question_form(normalize_query(topic))
     if backend in ("wiktionary", "free_dictionary"):
         if qt == QueryType.DICTIONARY_PHRASE:
@@ -165,22 +120,7 @@ async def _run_chain(topic: str,
                      searxng_url: str = "",
                      health: Optional[HealthTracker] = None,
                      learner: Optional[RoutingLearner] = None) -> DispatchResult:
-    """Walk the routing chain until one backend yields a cacheable hit.
-
-    Order of operations per backend:
-      1. Cache lookup by (normalized, qt, backend) — immediate return on hit.
-      2. Fetch via BACKEND_REGISTRY (direct REST) OR sage delegation
-         (SearXNG family) OR skip if unimplemented.
-      3. Cache the result (cache.put() short-circuits for 0-TTL errors).
-      4. Return on success; otherwise continue to next backend.
-
-    If a learner is wired, the static chain from route() is reordered by
-    observed reputation per (qt, backend). Cold-start returns the static
-    chain unchanged; warm stats surface promotions + demotions per rFP §3.4.
-
-    If the entire chain exhausts, return a DispatchResult with result=None
-    so the caller can decide whether to fall back to an unstructured path.
-    """
+    """Walk the routing chain until one backend yields a cacheable hit."""
     t_start = time.monotonic()
     out = DispatchResult(topic=topic, normalized=normalized, query_type=qt)
     static_chain = route(topic, qt)
@@ -191,7 +131,7 @@ async def _run_chain(topic: str,
 
     # KP-8 smart routing learning: reorder chain by observed reputation.
     # learner.learned_chain() returns None when stats are cold so we fall
-    # back to the static rFP §3.1 preference order.
+    # back to the static preference order.
     chain = static_chain
     if learner is not None:
         learned = learner.learned_chain(qt, static_chain)
@@ -281,11 +221,6 @@ async def _run_chain(topic: str,
                 latency_ms=result.latency_ms,
             )
 
-        # 3b) Routing learner — record per-(qt, backend) outcome so future
-        # chains can reorder by reputation. Quality score arrives from the
-        # knowledge_worker gate later via learner.record_outcome() with a
-        # refreshed quality arg; dispatcher sends 0.0 here so only attempt/
-        # success/latency counters move. See KP-8.
         if learner is not None:
             learner.record_outcome(
                 query_type=qt,
@@ -342,23 +277,7 @@ async def dispatch(topic: str,
                    learner: Optional[RoutingLearner] = None,
                    requestor: str = ""
                    ) -> DispatchResult:
-    """Run the full knowledge-pipeline flow for a topic.
-
-    Steps:
-      1. Normalize + classify (skip if classify_override supplied).
-      2. INTERNAL_REJECTED short-circuit — no cache, no fetch, no
-         bandwidth. Caller inspects `.rejected` + emits its own telemetry.
-      3. Request coalescing (Essential A) — if `inflight` dict is provided
-         and the same normalized query is already running, await that
-         future instead of launching a duplicate.
-      4. Walk the routing chain (cache → fetch → cache-write → next).
-
-    `inflight` is caller-owned. knowledge_worker runs sequential message
-    processing so the dict will mostly stay empty; WebSearchHelper (KP-3.5)
-    processes agno-tool calls concurrently and benefits more. The dict is
-    keyed by normalized string + query-type so different types of the same
-    string don't falsely coalesce.
-    """
+    """Run the full knowledge-pipeline flow for a topic."""
     t_start = time.monotonic()
     normalized = normalize_query(topic)
 
@@ -507,12 +426,7 @@ def dispatch_sync(topic: str,
                   learner: Optional[RoutingLearner] = None,
                   requestor: str = ""
                   ) -> DispatchResult:
-    """Synchronous adapter for sync callers (e.g. knowledge_worker's main loop).
-
-    Dispatches dispatch() to `async_loop` via run_coroutine_threadsafe and
-    blocks the caller up to `timeout` seconds. `timeout_per_backend` is the
-    per-backend HTTP timeout passed into the async dispatch.
-    """
+    """Synchronous adapter for sync callers (e.g. knowledge_worker's main loop)."""
     fut = asyncio.run_coroutine_threadsafe(
         dispatch(topic=topic, cache=cache, sage=sage,
                  timeout_per_backend=timeout_per_backend,

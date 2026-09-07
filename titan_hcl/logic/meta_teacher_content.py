@@ -1,29 +1,4 @@
-"""
-titan_hcl/logic/meta_teacher_content.py — Phase A of rFP_meta_teacher_v2.
-
-Surfaces the content of a meta-reasoning chain to the teacher. Two helpers:
-
-  build_teacher_outer_summary(chain_state) -> dict | None
-      Distills MetaChainState.outer_context (composed by the outer-layer) into
-      a teacher-safe ~300-token summary: entity labels, per-source status,
-      top felt_summaries, peer_cgn_beta across consumers, sentiment/arousal/
-      relevance averages. Returns None when outer_context is absent (graceful
-      fallback — teacher reverts to syntactic critique).
-
-  build_step_arguments(chain_state) -> list[dict]
-      Lightweight per-step summary: primitive + sub_mode + short arg_summary
-      + result shape. Works even when outer_context is empty — inner-state-only
-      chains still get step-level content surfaced to the teacher.
-
-Redaction philosophy (rFP §2, §3): no new redaction module. We apply truncation
-caps + safe label handling only (handles kept for referent stability; raw
-quoted text capped to 60 chars per felt_summary, overall dict bounded by
-caller's outer_summary_max_tokens config). The OVG/Guardian trust boundary
-for outbound LLM calls is enforced at the worker level — this module produces
-content the worker can pass through that pipeline.
-
-See rFP_meta_teacher_v2_content_awareness_memory.md §2 Phase A.
-"""
+"""titan_hcl/logic/meta_teacher_content.py —."""
 from __future__ import annotations
 
 import logging
@@ -32,10 +7,6 @@ from typing import Any, Optional
 logger = logging.getLogger("titan.meta_teacher_content")
 
 
-# ── Redaction / truncation caps ────────────────────────────────────────────
-# Conservative defaults; caller overrides via config (outer_summary_max_tokens
-# and step_arguments_max_tokens in [meta_teacher]). These caps are field-level
-# belts on top of the token-level caps the caller applies.
 _FELT_SUMMARY_MAX_CHARS = 60
 _FELT_TOP_N = 2
 _INNER_NARR_TOP_N = 2
@@ -62,11 +33,7 @@ def _safe_str(v: Any, max_chars: int) -> str:
 
 
 def _source_status_map(outer: dict) -> dict[str, str]:
-    """Condense sources_queried/failed/timed_out into per-source status.
-
-    Values: "ok" (present + no failure), "timeout", "failed", "absent".
-    Keys cover the label set from OuterContextReader._compose_sync().
-    """
+    """Condense sources_queried/failed/timed_out into per-source status."""
     queried = set(outer.get("sources_queried") or [])
     failed = set(outer.get("sources_failed") or [])
     timed_out = set(outer.get("sources_timed_out") or [])
@@ -88,12 +55,7 @@ def _avg_or_none(values: list[float]) -> Optional[float]:
 
 
 def _extract_felt_averages(felt_history: list[dict]) -> dict[str, Optional[float]]:
-    """Averages across felt_history rows for sentiment/arousal/relevance.
-
-    Each row is a dict from FeltExperiencesReader.get_for_* (events_teacher.db
-    felt_experiences columns). Missing values are skipped per-field; empty
-    history yields all None.
-    """
+    """Averages across felt_history rows for sentiment/arousal/relevance."""
     sent, aro, rel = [], [], []
     for row in felt_history or []:
         if not isinstance(row, dict):
@@ -116,10 +78,7 @@ def _extract_felt_averages(felt_history: list[dict]) -> dict[str, Optional[float
 
 
 def _top_felt_summaries(felt_history: list[dict], n: int = _FELT_TOP_N) -> list[str]:
-    """Pick top-N felt_summaries by relevance desc, cap each at 60 chars.
-
-    Fallback to chronological (first N) if no relevance signal present.
-    """
+    """Pick top-N felt_summaries by relevance desc, cap each at 60 chars."""
     if not felt_history:
         return []
     scored: list[tuple[float, str]] = []
@@ -147,12 +106,7 @@ def _top_felt_summaries(felt_history: list[dict], n: int = _FELT_TOP_N) -> list[
 def _peer_cgn_beta_for_topic(
     peer_cgn: dict, topic: str,
 ) -> dict[str, Optional[float]]:
-    """Extract β per consumer for the current topic, if present in peer_cgn.
-
-    peer_cgn shape (from PeerCGNReader.peer_cgn_summary): {consumer: {...}}.
-    When a consumer doesn't carry the topic, returns None for that slot (not
-    the same as "present but zero"). Callers treat None as "not grounded".
-    """
+    """Extract β per consumer for the current topic, if present in peer_cgn."""
     if not isinstance(peer_cgn, dict) or not topic:
         return {c: None for c in _PEER_CGN_CONSUMERS}
     topic_key = str(topic).strip().lower()
@@ -193,12 +147,7 @@ def _peer_cgn_beta_for_topic(
 
 
 def _inner_narrative_snippets(outer: dict) -> list[str]:
-    """Top-N inner_narrative snippets (if any), each capped to 80 chars.
-
-    outer["inner_narrative"] items are dicts from InnerMemoryReader; each row
-    carries a "text"/"snippet"/"summary" string depending on query variant.
-    We probe common fields; empty list if nothing text-shaped.
-    """
+    """Top-N inner_narrative snippets (if any), each capped to 80 chars."""
     items = outer.get("inner_narrative") or []
     if not items:
         return []
@@ -218,11 +167,7 @@ def _inner_narrative_snippets(outer: dict) -> list[str]:
 
 
 def _titan_self_pick(titan_self: dict) -> dict[str, Any]:
-    """Pick a small set of teacher-relevant self-state fields.
-
-    Used for context — NOT for "what should Titan do" critique. Helps the
-    teacher ground tone (e.g., low chi + high impasse → be gentle).
-    """
+    """Pick a small set of teacher-relevant self-state fields."""
     if not isinstance(titan_self, dict):
         return {}
     picked: dict[str, Any] = {}
@@ -236,32 +181,7 @@ def _titan_self_pick(titan_self: dict) -> dict[str, Any]:
 # ── Public API ─────────────────────────────────────────────────────────────
 
 def build_teacher_outer_summary(chain_state) -> Optional[dict]:
-    """Distill MetaChainState.outer_context for the teacher.
-
-    Returns None when outer_context is empty / missing — the caller should
-    then NOT include an outer_summary in the META_CHAIN_COMPLETE payload,
-    and the teacher's user_prompt will omit the "Chain content" section
-    gracefully.
-
-    The returned dict is teacher-safe: string fields are length-capped,
-    numeric fields bounded. Do NOT pass raw SQL rows through this function;
-    it assumes outer_context was already composed by OuterContextReader
-    and carries only its published schema.
-
-    Shape (omits None/empty fields):
-        {
-          "primary_person":  <handle or None>,
-          "current_topic":   <topic string or None>,
-          "current_event":   <event id or None>,
-          "sources_status":  {"person": "ok", "felt_person": "timeout", ...},
-          "felt_summaries":  ["...", "..."],        # top 2 by relevance
-          "felt_averages":   {"sentiment_avg": 0.42, "arousal_avg": ...},
-          "peer_cgn_beta":   {"meta": 0.6, "emot": None, ...},
-          "titan_self":      {"mood": ..., "chi_remaining": ...},
-          "inner_narrative": ["snippet1", "snippet2"],
-          "fetch_ms":        123.4,
-        }
-    """
+    """Distill MetaChainState.outer_context for the teacher."""
     try:
         outer = getattr(chain_state, "outer_context", None) or {}
         refs = getattr(chain_state, "entity_refs", None) or {}
@@ -323,27 +243,7 @@ def build_teacher_outer_summary(chain_state) -> Optional[dict]:
 
 
 def build_step_arguments(chain_state) -> list[dict]:
-    """Per-step summary: primitive + sub_mode + arg_summary + result shape.
-
-    Complementary to outer_summary — steps carry step-level intent regardless
-    of whether outer-layer is active. Inner-state-only chains still produce
-    meaningful step_arguments (e.g., FORMULATE.goal_setting with the goal
-    label, HYPOTHESIZE.extend_pattern with the hypothesis seed).
-
-    chain_state.chain is list[str] of "PRIMITIVE.sub_mode" keys — populated
-    by MetaEngine._dispatch after each step. chain_state.chain_results is
-    list[dict] aligned index-wise (one result per step).
-
-    Returns a list one-per-step, same length as chain_state.chain. Each
-    entry:
-        {
-          "step": <int, 0-based>,
-          "primitive": <PRIMITIVE name>,
-          "sub_mode": <sub-mode string>,
-          "arg_summary": "<short, <=50 chars>",     # optional
-          "result_shape": {"count": N, ...}          # optional; result fields
-        }
-    """
+    """Per-step summary: primitive + sub_mode + arg_summary + result shape."""
     try:
         chain = list(getattr(chain_state, "chain", None) or [])
         results = list(getattr(chain_state, "chain_results", None) or [])
@@ -382,17 +282,7 @@ def build_step_arguments(chain_state) -> list[dict]:
 def _derive_arg_summary(
     prim: str, sub: str, refs: dict, results: list, idx: int,
 ) -> Optional[str]:
-    """Compose a short label for a step's "subject" for teacher visibility.
-
-    Convention:
-      - RECALL.entity / RECALL.topic → the referent entity / topic from refs
-      - FORMULATE.* → result's goal_label if present
-      - HYPOTHESIZE.* → result's hypothesis_seed if present
-      - SYNTHESIZE.* → result's synthesis_label if present
-      - DELEGATE.gap_fill → refs["current_topic"]
-      - EVALUATE.* → "quality=<float>" from result
-      - Otherwise: None (teacher sees primitive + sub_mode only)
-    """
+    """Compose a short label for a step's "subject" for teacher visibility."""
     refs = refs if isinstance(refs, dict) else {}
     primary_person = refs.get("primary_person")
     current_topic = refs.get("current_topic")
@@ -442,10 +332,7 @@ def _derive_arg_summary(
 
 
 def _result_shape(result: dict) -> dict:
-    """Pick a minimal "shape" from a step's result dict.
-
-    Keeps the payload bounded — caller's token cap is the ultimate authority.
-    """
+    """Pick a minimal "shape" from a step's result dict."""
     shape: dict[str, Any] = {}
     for key in ("count", "found", "wisdom_found", "confidence",
                  "quality_score", "result_type"):
@@ -466,14 +353,7 @@ def _result_shape(result: dict) -> dict:
 def render_chain_content_prompt_section(
     outer_summary: Optional[dict], step_arguments: list[dict],
 ) -> str:
-    """Render the "Chain content" prompt section for the teacher.
-
-    Returns an empty string when neither outer_summary nor step_arguments
-    carry meaningful content. Caller (build_user_prompt) inserts this into
-    the per-chain user prompt.
-
-    Format keeps lines short for LLM parsing reliability.
-    """
+    """Render the "Chain content" prompt section for the teacher."""
     has_outer = bool(outer_summary)
     has_steps = bool(step_arguments)
     if not has_outer and not has_steps:

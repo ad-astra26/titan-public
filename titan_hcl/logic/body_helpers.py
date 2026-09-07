@@ -1,16 +1,4 @@
-"""titan_hcl/logic/body_helpers.py — pure Body-worker reflex intuition.
-
-rFP §3G Phase 10J — extracted from ``titan_hcl/modules/body_worker.py`` so that
-``agno_hooks`` (via ``logic/reflex_intuition``) imports the reflex helper from a
-torch/cgn-free ``logic/`` surface rather than reaching into the worker module
-body (SPEC §11.B.4 — agno_hooks must contain ZERO
-``from titan_hcl.modules.*_worker`` imports). ``body_worker`` self-imports this
-back for its own internal reflex callsite.
-
-Pure compute — keyword matching + scalar arithmetic over the Body 5D tensor
-(interoception / proprioception / somatosensation / entropy / thermal). No bus,
-no I/O, no state mutation.
-"""
+"""titan_hcl/logic/body_helpers.py — pure Body-worker reflex intuition."""
 from __future__ import annotations
 
 import logging
@@ -19,14 +7,7 @@ logger = logging.getLogger(__name__)
 
 
 def _compute_body_reflex_intuition(stimulus: dict, tensor: list) -> list:
-    """
-    Body's Intuition about which reflexes should fire.
-
-    Body senses infrastructure stress and maps it to reflex confidence:
-    - identity_check: Body feels identity stress (low interoception + threat)
-    - metabolism_check: Body detects energy concerns (low energy + energy topics)
-    - infra_check: Body senses infrastructure problems (low resources/network)
-    """
+    """Body's Intuition about which reflexes should fire."""
     signals = []
     threat = stimulus.get("threat_level", 0.0)
     intensity = stimulus.get("intensity", 0.0)

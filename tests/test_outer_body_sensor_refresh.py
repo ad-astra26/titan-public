@@ -1,20 +1,4 @@
-"""
-Tests for ``titan_hcl.logic.outer_body_sensor_refresh``.
-
-Covers:
-  1. Slot bytes round-trip — write a synthetic source-dict, read shm,
-     assert msgpack-decoded payload matches.
-  2. Source-dict normalization — missing keys → None; extra keys dropped.
-  3. Cadence — sidecar advances tick_count at REFRESH_PERIOD_S.
-  4. sources_provider raise — caught, counter advances, no crash.
-  5. Oversize payload — slot retains last-known; counter advances.
-  6. Graceful stop — stop() unblocks run() within tick.
-  7. Wall_ns advancement — every successful write bumps wall_ns
-     (consumer freshness preserved per SPEC §18.1).
-  8. Restart-on-crash — uncaught exception in inner loop triggers
-     CRITICAL log + backoff + restart (in-process exception handler
-     per SPEC §11.B line 1236).
-"""
+"""Tests for ``titan_hcl.logic.outer_body_sensor_refresh``."""
 from __future__ import annotations
 
 import asyncio
@@ -57,11 +41,7 @@ def shm_root(tmp_path, monkeypatch):
 
 
 def _read_slot_payload(shm_path: Path) -> tuple[int, int, int, bytes]:
-    """Read header + payload from v1.0.0 triple-buffer slot.
-
-    Returns (version, schema, wall_ns, payload) — `version` is the
-    monotonically-incrementing publish counter extracted from header_seq.
-    """
+    """Read header + payload from triple-buffer slot."""
     raw = shm_path.read_bytes()
     header_seq, schema, payload_cap = struct.unpack(
         HEADER_STRUCT, raw[:HEADER_SIZE]
@@ -197,7 +177,7 @@ def test_oversize_payload_skipped(shm_root):
     assert sidecar.oversize_failure_count == 1
     assert sidecar.last_payload_bytes == 0  # no write happened
 
-    # v1.0.0 triple-buffer init publishes a zero-payload snapshot at seq=1;
+    # triple-buffer init publishes a zero-payload snapshot at seq=1
     # oversize skip means no further publish — seq retained at 1.
     seq, _, _, _ = _read_slot_payload(shm_root / f"{SLOT_NAME}.bin")
     assert seq == 1
@@ -231,7 +211,7 @@ async def test_graceful_stop_returns_within_tick(shm_root):
 
 
 def test_wall_ns_advances_per_tick(shm_root):
-    """Every successful write produces a strictly larger wall_ns (per SPEC §18.1)."""
+    """Every successful write produces a strictly larger wall_ns."""
     sidecar = OuterBodySensorRefresh(sources_provider=lambda: _make_sources())
     sidecar._writer = sidecar._build_writer()
 

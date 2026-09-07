@@ -1,16 +1,4 @@
-//! prctl_unix — Linux `prctl` syscall wrappers per SPEC §11.C.
-//!
-//! Per SPEC §11.C(1):
-//! - `PR_SET_PDEATHSIG` — every Rust binary calls this at startup so kernel
-//!   children automatically die when their parent dies. Replaces the
-//!   monitor-loop pattern Python had to use.
-//! - `PR_SET_CHILD_SUBREAPER` — `titan-kernel-rs` ONLY calls this so any
-//!   orphaned Python L2/L3 module gets reparented to the kernel rather
-//!   than systemd/init. Cleaner than systemd-as-reaper.
-//!
-//! Both syscalls are no-ops on non-Linux (the binaries are Linux-only per
-//! `feedback_t2t3_deployment_via_git_pull.md`; the wrappers degrade
-//! gracefully so unit tests can run on macOS/etc. dev machines).
+//! prctl_unix — Linux `prctl` syscall wrappers
 
 use nix::sys::signal::Signal;
 
@@ -29,15 +17,6 @@ pub enum PrctlError {
 }
 
 /// Set the parent-death signal for the current process.
-///
-/// When the parent dies (any way — clean exit, crash, SIGKILL), the kernel
-/// will deliver `signal` to this process. By convention, we send `SIGTERM`
-/// so the child can shut down gracefully.
-///
-/// **Important:** the kernel sends the signal exactly once; if the child
-/// changes its parent (e.g. via `prctl(PR_SET_CHILD_SUBREAPER)` somewhere
-/// in the tree), the signal also fires. Per SPEC §11.C(1) every Rust
-/// binary calls this at startup.
 #[cfg(target_os = "linux")]
 pub fn set_pdeathsig(signal: Signal) -> Result<(), PrctlError> {
     use nix::sys::prctl;
@@ -47,23 +26,14 @@ pub fn set_pdeathsig(signal: Signal) -> Result<(), PrctlError> {
     })
 }
 
-/// On non-Linux platforms, this is a no-op (returns `Ok(())` immediately).
-/// Lets unit tests run on macOS dev machines without `cfg(target_os)`
-/// gates everywhere.
+/// On non-Linux platforms, this is a no-op (returns `Ok(())` immediately). Lets unit tests run on macOS dev
+/// machines without `cfg(target_os)` gates everywhere.
 #[cfg(not(target_os = "linux"))]
 pub fn set_pdeathsig(_signal: Signal) -> Result<(), PrctlError> {
     Ok(())
 }
 
 /// Set this process as a child subreaper.
-///
-/// When set, descendant processes that lose their parent are reparented to
-/// THIS process instead of init/systemd. The kernel binary calls this so
-/// orphaned Python L2/L3 modules end up reaped by the kernel-rs supervisor
-/// rather than systemd. Per SPEC §11.C(1).
-///
-/// Only `titan-kernel-rs` should call this. Calling it from a non-kernel
-/// Rust binary is harmless but pointless.
 #[cfg(target_os = "linux")]
 pub fn set_child_subreaper(enabled: bool) -> Result<(), PrctlError> {
     // nix doesn't expose set_child_subreaper directly — call libc::prctl.

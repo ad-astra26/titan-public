@@ -1,29 +1,4 @@
-"""
-titan_hcl/logic/meta_reasoning.py — Meta-reasoning: thinking about thinking.
-
-Crown jewel of Titan's cognitive architecture. Runs at epoch rate (one step per
-consciousness epoch, ~3-5s). Chains span 5-100 epochs (resource-aware budget).
-
-8 meta-primitives with 28 sub-modes (M1-M10):
-  FORMULATE   — define/refine problems from 132D anomalies
-  RECALL      — multi-source memory query
-  HYPOTHESIZE — generate/refine/compare strategy hypotheses
-  DELEGATE    — inject strategy bias into main reasoning
-  SYNTHESIZE  — integrate insights, save proven strategies
-  EVALUATE    — assess meta-strategy quality
-  BREAK       — backtrack mid-chain (M7: rewind, checkpoint, restart)
-  SPIRIT_SELF — felt-state nudge via neuromod adjustment (M8: maturity-gated)
-
-Events (not primitives):
-  EUREKA      — DA burst + wisdom crystallization on high-conf SYNTHESIZE (M9)
-
-Orchestration:
-  PARALLEL    — multi-chain scheduler with resource-aware budget (M10)
-
-System 1 learning: per-step NN policy gradient (fast, ~0.1ms).
-Used by: spirit_worker epoch loop (_t3_should_fire block).
-Depends on: M1 chain_archive, M2 meta_wisdom, M3 meta_autoencoder.
-"""
+"""titan_hcl/logic/meta_reasoning.py — Meta-reasoning: thinking about thinking."""
 
 import json
 import logging
@@ -51,11 +26,6 @@ META_PRIMITIVES = [
 NUM_META_ACTIONS = 9
 
 SUB_MODES = {
-    # F-phase (rFP §6 / Upgrade C): compositional sub-modes added to
-    # FORMULATE, RECALL, HYPOTHESIZE. Other primitives keep current lists —
-    # expand later from usage data. New entries route via the Recruitment
-    # Layer when resolvers land (Session 2); Session 1 falls back to the
-    # nearest existing sub-mode's behavior + compositional metadata tag.
     "FORMULATE":   ["define", "refine", "load_wisdom",
                     "compose_intersection", "compose_union",
                     "compose_difference", "narrow_to_subset",
@@ -125,9 +95,9 @@ STEP_REWARDS = {
     "INTROSPECT.vocabulary_probe": 0.03,
     "INTROSPECT.architecture_query": 0.04,
     "INTROSPECT.maker_alignment": 0.04,
-    # F-phase (rFP §6 / Upgrade C): compositional sub-modes. Values set to
+    # F-phase (Upgrade C): compositional sub-modes. Values set to
     # each primitive's existing average so these aren't preferred or
-    # penalized vs. current modes until emergent rewards ramp in (rFP §7).
+    # penalized vs. current modes until emergent rewards ramp.
     "FORMULATE.compose_intersection": 0.06,
     "FORMULATE.compose_union": 0.06,
     "FORMULATE.compose_difference": 0.06,
@@ -141,11 +111,6 @@ STEP_REWARDS = {
     "HYPOTHESIZE.contrast_with": 0.04,
     "HYPOTHESIZE.propose_by_inversion": 0.04,
     "HYPOTHESIZE.extend_pattern": 0.04,
-    # rFP_titan_meta_outer_layer sub-modes — Bridge 1 (RECALL.topic),
-    # Bridge 2 (EVALUATE.peer_cgn), §3 (DELEGATE.gap_fill). Values mirror
-    # each primitive's existing average so these aren't preferred or
-    # penalized vs. current modes until emergent rewards ramp in
-    # (RFP_meta-reasoning_CGN_FIX.md §4.4 α-ramp).
     "RECALL.topic": 0.02,
     "EVALUATE.peer_cgn": 0.02,
     "DELEGATE.gap_fill": 0.0,
@@ -156,8 +121,9 @@ SUB_MODE_INPUT_DIM = 30
 
 
 def _softmax(x: "np.ndarray", temperature: float = 1.0) -> "np.ndarray":
-    """Numerically-stable softmax over a 1-D logit vector (temperature ≥ 0.1).
-    Shared by the Phase-B Option-β grounded-V selection blend."""
+    """Numerically-stable softmax over a 1-D logit vector (temperature ≥ 0.1). Shared by the Phase-B Option-β
+    grounded-V selection blend.
+    """
     t = max(0.1, float(temperature))
     z = np.asarray(x, dtype=np.float32) / t
     e = np.exp(z - z.max())
@@ -185,7 +151,7 @@ class MetaChainState:
     trigger_reason: str = ""
     awaiting_delegate: bool = False
     delegate_start_chains: int = 0
-    delegate_wait_ticks: int = 0   # diagnostic (2026-06-10): how long a DELEGATE has waited
+    delegate_wait_ticks: int = 0
     pre_state_132d: list = field(default_factory=list)
     # M7: BREAK checkpoints
     checkpoints: list = field(default_factory=list)
@@ -196,10 +162,6 @@ class MetaChainState:
     pre_nudge_confidence: float = 0.0
     # INTROSPECT state (max 1 per chain)
     introspect_used: bool = False
-    # ── TUNING-012 v2: Sub-phase A — Compound reward context ──
-    # Each primitive's compound reward needs context. These fields are
-    # populated during chain execution and consumed by reward helpers in
-    # meta_reasoning_rewards.py. See rFP §7.A step 1.
     recall_history: list = field(default_factory=list)        # source names per RECALL
     pre_eval_confidence: float = 0.0                          # captured before each EVALUATE
     pre_break_avg_reward: float = 0.0                         # captured before each BREAK
@@ -208,58 +170,26 @@ class MetaChainState:
     eureka_fired: bool = False                                # any EUREKA during this chain
     eureka_trigger: str = ""                                  # primitive that fired the EUREKA
     chain_succeeded: float = 0.0                              # set at conclusion (0.0-1.0)
-    # Phase D.1: chain_id for external reward correlation.
-    # Assigned monotonically at _start_chain, round-trips through
-    # META_LANGUAGE_RESULT → language_worker → META_LANGUAGE_REWARD →
-    # meta_engine.add_external_reward → chain_iql.apply_external_reward.
     chain_id: int = -1
-    # Phase D.2: SOAR impasse tracking — consecutive declining step rewards
+    # SOAR impasse tracking — consecutive declining step rewards
     step_rewards: list = field(default_factory=list)
     impasse_detected: bool = False
     impasse_topic: str = ""
     knowledge_injected: bool = False
-    # ── rFP_titan_meta_outer_layer — Bridges 1/2/3 ──────────────────────
-    # entity_refs maps symbolic names ("primary_person", "current_topic",
-    # "current_event") to concrete IDs. Set by FORMULATE when the intent
-    # references a known entity. Read by RECALL.entity / .topic,
-    # HYPOTHESIZE / EVALUATE / SYNTHESIZE — making chains carry specific
-    # entity references end-to-end (not just abstract context).
     entity_refs: dict = field(default_factory=dict)
-    # needs_outer is the hint FORMULATE emits to trigger async composed
-    # recall in spirit_worker. When non-empty, spirit_worker dispatches
-    # OuterContextReader.compose_recall_query() and stashes the future
-    # on the chain state for later primitives to read.
     needs_outer: dict = field(default_factory=dict)
     # outer_context is populated by spirit_worker once the composed
     # recall future resolves (at first primitive that needs it, or at
-    # budget deadline). See rFP §5 for shape.
+    # budget deadline). See for shape.
     outer_context: dict = field(default_factory=dict)
     # outer_context_used flips True on first primitive that reads a
     # non-empty outer_context. Drives META_OUTER_REWARD at conclude.
     outer_context_used: bool = False
-    # ── Phase A (RFP_cgn_enhancements §9.1) — learning-event grounding ──
-    # Set by _start_chain when the chain was triggered by a consumer learning
-    # event (Path #0). grounding_concept also seeds entity_refs["current_topic"]
-    # so existing concept-aware primitives walk it; entry_primitive biases the
-    # first step toward the SIGNAL_TO_PRIMITIVE primitive (the §5.3/§11.6 fix).
     grounding_concept: str = ""
     grounding_consumer: str = ""
     entry_primitive: str = ""
-    # RFP_cgn_loop_closure §7.A (ARC-4) — the originating request's id +
-    # question_type, carried so _conclude_chain can emit a META_REASON_OUTCOME
-    # back to the emergent-reward accumulator (handle_outcome REQUIRES a
-    # request_id). Empty for the mechanical experience_pressure/periodic
-    # chains, which therefore emit no outcome (only concept-seeded Level-A
-    # chains feed the loop).
     grounding_request_id: str = ""
     grounding_question_type: str = ""
-    # ── Phase G (RFP_cgn_enhancements §9.3) — teacher-binding outcome tracking ──
-    # The strongest ReasoningBinding that matched this chain's context (highest
-    # sim×conf), plus whether the chain CHOSE its recommended primitive
-    # (recognized) and whether the UNBIASED policy already ranked it top
-    # (produced — the curriculum-graduation signal). Emitted in
-    # META_CHAIN_COMPLETE.binding_outcome so the teacher (sole writer) applies
-    # the G.iv counters without the policy writing to the store.
     binding_match_id: int = -1
     binding_match_sim: float = 0.0
     binding_recognized: bool = False
@@ -449,11 +379,6 @@ class SubModePolicy:
         self.b2 = np.array(d["b2"], dtype=np.float32)
         w3 = np.array(d["w3"], dtype=np.float32)
         b3 = np.array(d["b3"], dtype=np.float32)
-        # Shape migration: SUB_MODES dict can grow when a new sub-mode is added
-        # (e.g. INTROSPECT gained `maker_alignment` after weights were saved).
-        # Without migration, w3/b3 shape mismatches self.n_modes and crashes
-        # np.random.choice with "'a' and 'p' must have same size" on every
-        # invocation. Mirrors MetaPolicy.load migration logic.
         if w3.shape[1] < self.n_modes:
             pad = self.n_modes - w3.shape[1]
             w3 = np.hstack([w3, np.random.randn(w3.shape[0], pad).astype(np.float32) * 0.01])
@@ -566,7 +491,7 @@ def should_trigger_meta(reasoning_engine, neuromods: dict,
         return False, ""
 
     total_chains = reasoning_engine._total_chains
-    total_commits = reasoning_engine._total_commits  # renamed 2026-06-11 (was _total_conclusions)
+    total_commits = reasoning_engine._total_commits
 
     # 1. Low commit rate
     threshold = config.get("trigger_commit_rate_threshold", 0.30)
@@ -733,28 +658,9 @@ class MultiChainScheduler:
         self.total_steps_used = 0
 
 
-# ── Primitive Handlers Mixin (OML Phase C — shared inner/outer) ───────
+# ── Primitive Handlers Mixin (OML — shared inner/outer) ───────
 class PrimitiveHandlersMixin:
-    """Meta-reasoning PRIMITIVE HANDLERS — the plane-agnostic execution layer.
-
-    Relocated here (OML Phase C piece 4, RFP §7.C) so BOTH the inner
-    ``MetaReasoningEngine`` (which inherits this mixin — byte-identical, additive)
-    and the outer ``OuterMetaReasoningEngine`` (piece 5) reuse the SAME handler
-    code with NO duplication and NO cherry-pick.
-
-    Behavior-preserving relocation: ``self`` resolves identically via inheritance.
-    These methods read ONLY ``self.state`` (a ``MetaChainState``) + deps injected
-    as args (``reasoning_engine`` / ``meta_wisdom`` / ``autoencoder`` / ``sv`` /
-    ``nm`` / ``chain_archive`` / ``exp_orchestrator``) + a few instance attrs the
-    host sets in __init__ (``_delegate_max_bias`` / ``_baseline_confidence`` /
-    ``_ema_state`` / ``_outer_reader`` / ``_spirit_self_cooldown_max`` / …).
-    ZERO ``self._meta_cgn`` ([V] census 2026-06-11) — the inner CGN/meta-CGN/
-    neuromod coupling lives in the TICK orchestration + conclude, which stay in
-    ``MetaReasoningEngine`` and are UNTOUCHED. ``_check_delegate`` /
-    ``_save_checkpoint`` are the delegate/checkpoint helpers physically co-located
-    in this execution block (verified ``self``-only; the host's orchestration
-    calls them via ``self``).
-    """
+    """Meta-reasoning PRIMITIVE HANDLERS — the plane-agnostic execution layer."""
 
     def _prim_formulate(self, sub, sv, nm, meta_wisdom, autoencoder):
         """Define or refine the problem being investigated."""
@@ -815,11 +721,6 @@ class PrimitiveHandlersMixin:
             return {"primitive": "FORMULATE", "sub_mode": "load_wisdom",
                     "wisdom_found": wisdom_found, "confidence": 0.6 if wisdom_found else 0.4}
 
-        # ── F-phase compositional sub-modes (rFP §6) ────────────────────
-        # Session 1: each new sub-mode extends `define` (anomaly-based problem
-        # formulation) with a compositional operator tag. Session 2 dispatches
-        # these through the Recruitment Layer to reasoning primitives
-        # (DECOMPOSE / CONTRAST / GENERALIZE) + pattern_primitives.merge/abstract.
         elif sub in ("compose_intersection", "compose_union",
                      "compose_difference", "narrow_to_subset",
                      "generalize_from_instance"):
@@ -863,7 +764,7 @@ class PrimitiveHandlersMixin:
         """Query memory sources."""
         results = []
         best_match = None
-        # §5.2 — set True when episodic_specific/autobiographical_relevant resolve to
+        # set True when episodic_specific/autobiographical_relevant resolve to
         # the real ACT-R Episodic faculty (no longer the session-1 exp_orchestrator stub).
         _episodic_resolved = False
 
@@ -892,11 +793,6 @@ class PrimitiveHandlersMixin:
                 best_match = results[0]
 
         elif sub == "entity":
-            # rFP_titan_meta_outer_layer Bridge 1+2 — composed RECALL across
-            # heterogeneous stores keyed by entity_refs["primary_person"].
-            # Blocks up to 200ms on the async composed-recall future that
-            # FORMULATE dispatched. Falls back to inner-only gracefully if
-            # outer_reader not wired or is_active() is False.
             outer = self._await_outer_context(timeout_s=0.2)
             if outer:
                 person = (outer.get("person") or {})
@@ -915,7 +811,7 @@ class PrimitiveHandlersMixin:
                         self.state.outer_context_used = True
 
         elif sub == "topic":
-            # rFP_titan_meta_outer_layer Bridge 1 — topic-scoped composed recall.
+            # Bridge 1 — topic-scoped composed recall.
             # Pulls concept (via knowledge_worker bus-RPC) + felt_experiences
             # mentioning the topic + inner narrative snippets.
             outer = self._await_outer_context(timeout_s=0.2)
@@ -935,15 +831,7 @@ class PrimitiveHandlersMixin:
                         best_match = results[0]
                         self.state.outer_context_used = True
 
-        # ── F-phase compositional sub-modes (rFP §6) ────────────────────
-        # Session 1: each new sub-mode falls back to the closest existing
-        # retrieval path. Session 2 dispatches through Recruitment Layer
-        # to episodic_memory / semantic_graph / chain_archive / timechain.
         elif sub == "episodic_specific":
-            # §5.2 (Recall) — resonant autobiographical recall: the episodes where
-            # Titan FELT like he does now (cosine over the current state_vector).
-            # Dispatches to the real ACT-R Episodic faculty; falls back to the
-            # session-1 exp_orchestrator stub only if the faculty is unwired.
             _em = getattr(self, "_episodic_mem", None)
             _sv = getattr(self, "_cur_state_132d", None)
             if _em is not None and _sv:
@@ -973,7 +861,7 @@ class PrimitiveHandlersMixin:
                                  throttle=100)
 
         elif sub == "semantic_neighbors":
-            pass  # Session 2: semantic_graph.neighbors resolver
+            pass
 
         elif sub == "procedural_matching" and chain_archive:
             domain = self.state.formulate_output.get("domain", "general")
@@ -983,7 +871,7 @@ class PrimitiveHandlersMixin:
                 best_match = results[0]
 
         elif sub == "autobiographical_relevant":
-            # §5.2 (Recall) — the life story: Titan's most SIGNIFICANT episodes
+            # (Recall) — the life story: Titan's most SIGNIFICANT episodes
             # (get_autobiography, significance-ranked). Real faculty; stub fallback.
             _em = getattr(self, "_episodic_mem", None)
             if _em is not None:
@@ -1021,11 +909,11 @@ class PrimitiveHandlersMixin:
                "count": len(results), "best_match": best_match is not None,
                "confidence": min(0.7, 0.4 + len(results) * 0.03)}
         if is_new_mode:
-            # §5.2 — episodic sub-modes are no longer stubs once the faculty resolves.
+            # episodic sub-modes are no longer stubs once the faculty resolves.
             out["session_1_stub"] = not _episodic_resolved
             out["recruitment_resolved"] = _episodic_resolved
             if _episodic_resolved:
-                # Verifiability (§5.2) — throttled confirmation the deliberate recall
+                # Verifiability — throttled confirmation the deliberate recall
                 # leg dispatched to the real Episodic faculty live (not the stub).
                 _rn = int(getattr(self, "_episodic_recall_log_n", 0)) + 1
                 self._episodic_recall_log_n = _rn
@@ -1094,11 +982,6 @@ class PrimitiveHandlersMixin:
             return {"primitive": "HYPOTHESIZE", "sub_mode": "compare",
                     "count": len(self.state.hypotheses), "confidence": self.state.confidence}
 
-        # ── F-phase compositional sub-modes (rFP §6) ────────────────────
-        # Session 1: fall back to closest existing mode + tag the hypothesis
-        # with the compositional operator. Session 2 routes via Recruitment
-        # Layer to reasoning.ANALOGIZE / CONTRAST / IF_THEN + CREATIVITY
-        # for richer downstream strategies.
         elif sub in ("analogize_from", "contrast_with",
                      "propose_by_inversion", "extend_pattern"):
             domain = self.state.formulate_output.get("domain", "general")
@@ -1132,10 +1015,6 @@ class PrimitiveHandlersMixin:
 
     def _prim_delegate(self, sub, reasoning_engine):
         """Inject strategy bias into main reasoning."""
-        # rFP_titan_meta_outer_layer Bridge 3 — active search / gap-fill.
-        # When chain hit impasse OR composed recall returned thin, DELEGATE
-        # can invoke external fetchers: knowledge_search, X timeline,
-        # events_window_poll. Result flows into outer_context.gap_fill.
         if sub == "gap_fill":
             return self._prim_delegate_gap_fill()
 
@@ -1171,16 +1050,7 @@ class PrimitiveHandlersMixin:
                 "strategy": strategy, "confidence": self.state.confidence}
 
     def _prim_delegate_gap_fill(self):
-        """DELEGATE.gap_fill — pull fresh external data when chain is thin.
-
-        Invokes knowledge_search, X timeline search, or events window poll
-        based on what the chain seems to need. Config-gated per source:
-          - active_search_knowledge (default True)
-          - active_search_x (default False)
-          - active_search_events (default False)
-
-        Result stored in outer_context["gap_fill"] for subsequent primitives.
-        """
+        """DELEGATE.gap_fill — pull fresh external data when chain is thin."""
         if not self._outer_enabled():
             return {"primitive": "DELEGATE", "sub_mode": "gap_fill",
                     "gap_filled": False, "reason": "outer_inactive"}
@@ -1232,13 +1102,6 @@ class PrimitiveHandlersMixin:
 
         chains_since = reasoning_engine._total_chains - self.state.delegate_start_chains
         if chains_since < 1:
-            # DIAGNOSTIC (2026-06-10): an unbounded DELEGATE wait wedges the whole
-            # meta-chain (tick early-returns here every epoch → no step → frozen).
-            # Latent for ages; only surfaced once meta-reasoning ran long enough to
-            # hit a DELEGATE. Log WHY it never resolves (throttled): if chains_since
-            # is stuck/negative, delegate_start_chains is stale vs the live reasoning
-            # _total_chains (e.g. reasoning's lifetime counter was restored LOWER
-            # than the baseline captured at delegate time → never reaches +1).
             self.state.delegate_wait_ticks += 1
             if (self.state.delegate_wait_ticks == 1
                     or self.state.delegate_wait_ticks % 20 == 0):
@@ -1250,14 +1113,6 @@ class PrimitiveHandlersMixin:
                     int(getattr(reasoning_engine, "_total_chains", -1)),
                     int(self.state.delegate_start_chains),
                     len(self.state.chain))
-            # FIX (2026-06-10): bound the wait so a stale baseline or a stuck/slow
-            # reasoning engine can NEVER wedge the whole meta-chain again (the
-            # weeks-long freeze). Abandon the delegate gracefully and CONTINUE on:
-            #   - chains_since < 0 : the reasoning lifetime counter was restored/reset
-            #     BELOW delegate_start_chains → the +1 condition is UNREACHABLE
-            #     (the exact stuck-chain wedge confirmed on T2); OR
-            #   - delegate_wait_ticks >= max : a chronically-slow/stuck reasoning
-            #     engine (a normal delegate resolves in ~1 tick).
             if (chains_since < 0
                     or self.state.delegate_wait_ticks
                     >= self._delegate_max_wait_ticks):
@@ -1392,10 +1247,6 @@ class PrimitiveHandlersMixin:
                     "confidence": self.state.confidence}
 
         elif sub == "peer_cgn":
-            # rFP_titan_meta_outer_layer Bridge 4 — weight meta confidence
-            # by peer CGN consumers' β-posterior on current topic. When
-            # peers are well-grounded on the topic, meta should be more
-            # confident; when peers are uncertain, meta tempers down.
             if not self._outer_enabled():
                 return {"primitive": "EVALUATE", "sub_mode": "peer_cgn",
                         "grounded": False, "reason": "outer_inactive",
@@ -1524,12 +1375,7 @@ class PrimitiveHandlersMixin:
     # ── INTROSPECT Primitive ───────────────────────────────────
 
     def _prim_introspect(self, sub, sv, nm):
-        """Self-reasoning: observe and model own cognitive state.
-
-        Delegates to SelfReasoningEngine for actual introspection.
-        If no engine attached, returns a minimal self-observation from
-        the 132D state vector and neuromod levels.
-        """
+        """Self-reasoning: observe and model own cognitive state."""
         self.state.introspect_used = True  # Max 1 per chain
 
         # Tier 3: maker_alignment queries the Maker-Titan bond state
@@ -1564,21 +1410,6 @@ class PrimitiveHandlersMixin:
                 "note": "TitanMaker not available",
             }
 
-        # ── D-SPEC-70 v1.15.0 (2026-05-17) SHM-bridge pattern ──
-        # Pre-Phase-C: in-process `sr = self._self_reasoning` → sr.introspect.
-        # Post-D8-3 spirit_worker retirement: SelfReasoningEngine lives in
-        # self_reflection_worker (separate process). _prim_introspect:
-        #   1. Reads pre-warmed inner_self_insight.bin SHM slot for the
-        #      latest insight (cognitive_worker's last-tick request).
-        #   2. Fires a fire-and-forget META_INTROSPECT_REQUEST bus event
-        #      for next tick's result (send_queue.put_nowait per §8.0.ter
-        #      D-SPEC-48; no awaiting Future — preserves G20 hot-path).
-        #   3. Populates META-CGN Producer #13/#14 queues from the cached
-        #      insight (deduped per epoch to avoid drain-side double-emit).
-        #   4. Returns the cached result (or synthetic placeholder on
-        #      cold-start — matches the legacy "fallback" shape; zero
-        #      regression vs broken state).
-        # Closes F-8 fleet-wide.
 
         ctx = getattr(self, '_introspect_context', {})
         epoch = int(ctx.get("epoch", 0))
@@ -1594,11 +1425,6 @@ class PrimitiveHandlersMixin:
                     "[META] inner_self_insight SHM read failed: %s "
                     "(falling back to cold-start placeholder)", _read_err)
 
-        # Step 2: fire-and-forget next-tick request.
-        # The handler in self_reflection_worker calls sr.introspect with
-        # this payload + writes the result to SHM for cognitive_worker's
-        # next tick. No correlation_id, no Future — pure fire-and-forget
-        # per Maker Q1 greenlight (NEW META_INTROSPECT_REQUEST event).
         if self._send_queue is not None:
             try:
                 # Local import to avoid module-import cycle at MetaReasoning
@@ -1634,10 +1460,6 @@ class PrimitiveHandlersMixin:
                         "[META] META_INTROSPECT_REQUEST publish failed "
                         "(#%d): %s", _err_count, _pub_err)
 
-        # Step 3: handle cold-start (SHM empty) — return synthetic placeholder
-        # matching the legacy fallback shape. The placeholder's confidence=0.3
-        # is preserved to maintain numerical compatibility with downstream
-        # consumers that previously saw the same value when sr was None.
         if not isinstance(cached, dict) or not cached:
             sv_arr = np.array(sv[:132], dtype=np.float32) if sv else np.zeros(132, dtype=np.float32)
             inner_avg = float(np.mean(sv_arr[:65]))
@@ -1668,11 +1490,6 @@ class PrimitiveHandlersMixin:
             float(cached.get("confidence", 0.0)),
             str(cached.get("mode_trigger", "default")))
 
-        # Producer #13/#14 dedup: enqueue only when SHM epoch advances
-        # past the last consumed epoch. Without this, every _prim_introspect
-        # call between SR worker publishes would re-enqueue the same result
-        # → drainage emits duplicate META-CGN signals → EdgeDetector still
-        # dedupes downstream but the queue churn is wasted.
         if cached_epoch > self._last_shm_insight_epoch:
             self._last_shm_insight_epoch = cached_epoch
             # META-CGN Producer #13: self_reasoning.reflection_depth
@@ -1707,44 +1524,15 @@ class PrimitiveHandlersMixin:
 
 # ── Meta-Reasoning Engine ─────────────────────────────────────────
 
-# PERSISTENCE_BY_DESIGN: MetaReasoningEngine._chain_iql + _meta_cgn are
-# sub-component object references that own their own persistence paths
-# (chain_iql state + primitive_grounding.json). _subsystem_cache_pending is
-# a transient async-fetch flag. None are state the MetaReasoningEngine
-# should restore itself.
 class MetaReasoningEngine(PrimitiveHandlersMixin):
-    """Meta-reasoning: thinking about thinking.
-
-    Runs at epoch rate. Resource-aware chain budget (20-100 steps).
-    System 1 learning per step (NN policy gradient).
-    """
+    """Meta-reasoning: thinking about thinking."""
 
     def __init__(self, config: dict = None, send_queue=None):
         cfg = config or {}
-        # send_queue is the DivineBus send handle (set by spirit_worker). Used
-        # by META-CGN to register as the 7th CGN consumer and emit transitions.
-        # None in standalone/test contexts — META-CGN falls back to local-only
-        # grounding accumulation with no CGN worker interaction.
         self._send_queue = send_queue
-        # ── Phase A (RFP_cgn_enhancements §9.1) — learning-event chain trigger ──
-        # Consumer learning events (concept_grounded / impasse_resolved / …) are
-        # appended here as concept-grounding payloads via enqueue_grounding()
-        # (called by MetaService._grounding_sink). should_trigger_meta Path #0
-        # drains this queue and _start_chain seeds the popped concept so the
-        # chain walks a REAL concept (the §5.3 FORMULATE-collapse fix). deque
-        # append/popleft are thread-safe (bus-recv thread appends, cognitive
-        # loop pops). Bounded so a producer burst can't grow unbounded.
         self._pending_groundings = deque(maxlen=50)
         self._active_grounding = None
-        # Strength of the first-step bias toward the SIGNAL_TO_PRIMITIVE entry
-        # primitive (monoculture-aware entry per §11.6). Config gain, not a
-        # hardcoded behavioural floor (feedback_no_hardcoded_values).
         self._entry_bias_strength = float(cfg.get("entry_primitive_bias", 0.5))
-        # ── Phase B (RFP_cgn_enhancements §9.2) — Level-B cross-consumer abstraction ──
-        # CGN_CONCEPT_GROUNDED events (concepts matured across ≥2 consumers, from
-        # cgn_worker) accumulate here; when enough have matured AND a neuromod gate
-        # opens (CURIOSITY/REFLECTION high), the Level-B step synthesizes a
-        # cross-consumer composition into the store ABOVE CGN (§11.3/§12.2).
         self._pending_concept_grounded: list = []
         self._concept_grounded_since_levelb = 0
         self._levelb_count_threshold = int(cfg.get("level_b_concept_threshold", 3))
@@ -1756,47 +1544,18 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             self._composition_store = CrossConsumerCompositionStore()
         except Exception:
             self._composition_store = None
-        # ── Phase G (RFP_cgn_enhancements §9.3 / proto-SPEC §9.5c) — teacher→policy binding ──
-        # The meta-teacher mints ReasoningBindings ("in context X, the proper next
-        # primitive is Y") to reasoning_bindings.db (sole writer). The policy opens
-        # that store READ-ONLY and, each pre-step, retrieves top-k bindings by cosine
-        # sim on the current numeric context_signature and adds a logit bias toward
-        # the taught primitive — the strong cross-process channel the pre-G scalar
-        # reward_bonus (≤0.05) never provided. Non-linguistic inner loop (§11.4): the
-        # bias is a precomputed scalar vector, no LLM. The legacy reward_bonus +
-        # suggested_primitives template path is KEPT (feedback_never_delete_live_logic).
         self._teacher_bias_max = float(cfg.get("teacher_binding_bias_max", 0.5))
         self._teacher_binding_topk = int(cfg.get("teacher_binding_topk", 3))
         self._teacher_binding_sim_floor = float(cfg.get("teacher_binding_sim_floor", 0.6))
         self._teacher_bias_fires_count = 0
-        # ── RFP_cgn_loop_closure §7.B (Q1 Option-β) — grounded V drives per-step
-        # primitive SELECTION. When on, the blend
-        #   final[i] = conf[i]·softmax(composed_V)[i] + (1−conf[i])·softmax(policy)[i]
-        # replaces the compound-reward selection bias; repeat_bias +
-        # diversity_pressure (the §12.3/INV-EMERGENCE hardcoded mono crutches)
-        # are NOT applied and ε-greedy is capped to a minimal floor. Flag-gated
-        # so the arc is independently revertable (§5 rollback). _g_sel_fires
-        # counts how often the blend actually drove the pick (live G6 signal).
         self._grounded_v_selection_enabled = bool(
             cfg.get("grounded_v_selection_enabled", True))
         self._grounded_v_epsilon_floor = float(
             cfg.get("grounded_v_epsilon_floor", 0.05))
         self._g_sel_fires = 0
-        # ── §3/§7.B redesign-escalation gains (2026-06-10) — strengthen the
-        # grounded-V blend so concept-carrying chains break the +3..+5 FORMULATE
-        # policy advantage (driven-soak: seeded chains stalled at 0.54-0.66, not
-        # <0.50). temp<1 sharpens the grounded-V preference; concept_authority is
-        # the grounded-V floor for concept-carrying chains (they walk the matrix,
-        # §1.3). Config GAINS — V still decides WHICH primitive (INV-EMERGENCE).
         self._grounded_v_temp = float(cfg.get("grounded_v_temperature", 0.5))
         self._grounded_v_concept_authority = float(
             cfg.get("grounded_v_concept_authority", 0.7))
-        # ── AUDIT_cgn_trigger_wiring_design_20260610 M3 (SPEC §5.4 matrix-seed)
-        # — when a mechanical trigger fires with no pending consumer-grounding,
-        # seed the chain with a recent matured CGN-matrix concept so it walks a
-        # real concept (§1.3) instead of FORMULATE-collapsing (§5.3). Round-robin
-        # over _pending_concept_grounded for breadth. Flag-gated (§5 rollback);
-        # _matrix_seed_fires = live counter (surfaced in get_audit_stats).
         self._matrix_seed_enabled = bool(cfg.get("matrix_seed_enabled", True))
         self._matrix_seed_idx = 0
         self._matrix_seed_fires = 0
@@ -1813,45 +1572,16 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             swallow_warn('[META] reasoning binding store unavailable', _rb_err,
                          key="logic.meta_reasoning.reasoning_binding_store_unavailable", throttle=100)
             self._binding_store = None
-        # ── TUNING-012 v2: DNA (per-primitive compound reward coefficients) ──
-        # Sourced from [meta_reasoning_dna] in titan_params.toml, merged with
-        # per-Titan overrides ([meta_reasoning_dna.T1/T2/T3]) by the engine's
-        # construct site in cognitive_worker._init_cognitive_engines (via
-        # _merge_per_titan_dna). NOTE: meta-reasoning moved spirit→cognitive;
-        # the merge moved with it (2026-05-20 regression fix — the cognitive
-        # construct site had been passing the bare [meta_reasoning] section,
-        # leaving this dict empty fleet-wide).
-        # Empty dict means compound rewards are disabled (legacy flat reward path).
         self._dna: dict = cfg.get("dna", {}) or {}
         self._titan_id: str = cfg.get("titan_id", "T1")
-        # TUNING-012 v2 Phase D pre-flight: blend ratio between legacy and
-        # compound reward paths is now DNA-tunable (was hardcoded 0.5).
-        # Per-Titan overrides in [meta_reasoning_dna.T1/T2/T3]:
-        #   T1=0.4 (cautious), T2=0.6 (aggressive escape), T3=0.5 (balanced).
         self._compound_blend_alpha: float = float(
             self._dna.get("compound_legacy_blend_alpha", 0.5))
-        # Phase D.1 — external reward blend (META_LANGUAGE closed loop).
-        # Weight applied to language_worker-measured grounding delta when
-        # blending into chain_iql buffer entries via add_external_reward.
         self._external_reward_blend_alpha: float = float(
             self._dna.get("external_reward_blend_alpha", 0.5))
-        # Phase D.1 — monotonic chain_id counter. Assigned at _start_chain,
+        # monotonic chain_id counter. Assigned at _start_chain
         # round-trips through bus messages for external reward correlation.
         self._next_chain_id: int = 1
-        # TUNING-012 v2 Sub-phase C: cognitive contracts DNA (R7 — per-Titan
-        # contract thresholds, R5 — per-primitive eureka thresholds, R3 —
-        # diversity pressure magnitudes). Loaded by spirit_worker DNA loader,
-        # passed in cfg["contracts_dna"]. Empty dict means contracts/handlers
-        # use code defaults (graceful degradation).
         self._contracts_dna: dict = cfg.get("contracts_dna", {}) or {}
-        # Subsystem cache (refreshed at chain start, used per primitive).
-        # A-finish (2026-04-09): TTL is now DNA-tunable, not hardcoded 30s.
-        # Refresh flow: spirit_worker checks is_subsystem_cache_stale() each
-        # epoch tick, sends TIMECHAIN_QUERY + CONTRACT_LIST async, response
-        # handlers (TIMECHAIN_QUERY_RESP / CONTRACT_LIST_RESP) call
-        # update_subsystem_cache() to populate the 10 wireable signals.
-        # 2 INTROSPECT signals (self_prediction_accuracy, self_profile_divergence)
-        # remain stubbed until Sub-phase E.
         self._subsystem_cache: dict = {}
         self._subsystem_cache_ts: float = 0.0
         self._subsystem_cache_ttl: float = float(
@@ -1860,7 +1590,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # arrive. Prevents re-firing identical queries while in-flight.
         self._subsystem_cache_pending: bool = False
         self._subsystem_cache_pending_ts: float = 0.0
-        # TUNING-012 v2 Sub-phase C (R3): directed diversity pressure on a
+        # directed diversity pressure on a
         # dominant primitive, applied via apply_diversity_pressure() from the
         # META_DIVERSITY_PRESSURE handler in spirit_worker. Decays per chain.
         self._primitive_bias = np.zeros(NUM_META_ACTIONS, dtype=np.float32)
@@ -1870,16 +1600,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self._diversity_pressure_initial_decay = 0
         self._diversity_pressure_total_applied = 0
 
-        # ── Task 4 P1: in-engine monoculture control loop config ──
-        # Architectural principle (per discussion 2026-04-12): contracts
-        # declare invariants and fire on genesis seals (~4-5x/day); control
-        # loops live with the controlled subsystem and run at the cadence of
-        # the controlled signal (per chain). The contract framework's
-        # genesis-seal cadence is for state checkpointing, not high-frequency
-        # control. monoculture_detector contract still fires as state-invariant
-        # safety net; this in-engine check does the actual responsive control.
-        # Permanent (NOT transitional) — separation of concerns is the
-        # right architecture, independent of META-CGN.
         self._inengine_mono_threshold: float = float(
             self._dna.get("inengine_mono_dominance_threshold", 0.80))
         self._inengine_mono_min_actions: int = int(
@@ -1891,12 +1611,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self._inengine_mono_last_fire_chain: int = -1
         self._inengine_mono_total_fires: int = 0
 
-        # ── Consecutive-repeat decay (TUNING-017) ──
-        # Penalizes selecting the same primitive N times in a row within a chain.
-        # Real thinking has natural flow: FORMULATE→EVALUATE→RECALL, not
-        # FORMULATE→FORMULATE→FORMULATE. Each consecutive repeat gets a
-        # multiplicative logit penalty: -decay_per_repeat * consecutive_count.
-        # 1st repeat: small penalty. 3rd+: nearly impossible.
         self._repeat_decay_per_step: float = float(
             self._dna.get("repeat_decay_per_step", 1.5))
         self._repeat_decay_max: float = float(
@@ -1905,10 +1619,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # ── Audit telemetry (Task 3 observability — feeds /v4/meta-reasoning/audit) ──
         # Last 10 diversity pressure fires with timestamps for cadence analysis.
         self._diversity_pressure_fire_history: deque = deque(maxlen=10)
-        # INTROSPECT health: picks vs successful executions vs rerouted-at-gate.
-        # Divergence between (executions + rerouted) and picks indicates the
-        # SubModePolicy shape-migration bug returned (or a new INTROSPECT bug).
-        # Reroute reasons are by-design (max 1 per chain, gate not met, cooldown).
         self._introspect_picks_lifetime: int = 0
         self._introspect_executions_lifetime: int = 0
         self._introspect_rerouted_lifetime: int = 0
@@ -1927,7 +1637,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # Last 100 chain rewards for trend analysis.
         self._recent_chain_rewards: deque = deque(maxlen=100)
 
-        # ── TUNING-012 v2 Sub-phase D.2: SOAR impasse → knowledge loop ──
+        # ──.2: SOAR impasse → knowledge loop ──
         # Tracks impasse events and knowledge requests for gating.
         self._soar_config = {
             "threshold_consec": int(self._dna.get("soar_impasse_threshold_consec", 3)),
@@ -1961,9 +1671,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self.save_dir = cfg.get("save_dir", "./data/reasoning")
         self._delegate_bias_strength = cfg.get("delegate_bias_strength", 0.5)
         self._delegate_max_bias = cfg.get("delegate_max_bias", 3.0)
-        # Bounded DELEGATE wait (2026-06-10 fix): a normal delegate resolves in ~1
-        # tick; this is the watchdog for the pathological case (stale baseline /
-        # chronically-stuck reasoning) that wedged meta-reasoning for weeks.
         self._delegate_max_wait_ticks = cfg.get("delegate_max_wait_ticks", 12)
         self._config = cfg
 
@@ -1996,18 +1703,9 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self._spirit_self_gate = cfg.get("gate_spirit_self_chains", 50)
         self._spirit_self_cooldown_max = cfg.get("spirit_self_cooldown", 5)
 
-        # M9: EUREKA config — per-primitive thresholds
-        # Different cognitive styles produce insights through different primitives:
-        # T1 (Hypothesizer) → SYNTHESIZE, T2 (Delegator) → via RECALL→connection,
-        # T3 (Formulator) → FORMULATE. EUREKA must reward all paths to insight.
-        # TUNING-012 v2 Sub-phase C (R5): rare primitives (RECALL, INTROSPECT,
-        # BREAK) get a LOWER bar so EUREKA rewards diversity-of-insight, not
-        # just insight-magnitude on whichever primitive currently dominates.
-        # Per-primitive thresholds come from cognitive_contracts_dna when
-        # present (titan_params.toml [cognitive_contracts_dna]).
         _default_eureka_thresholds = {
             "SYNTHESIZE": 0.70,     # Combining ideas — original EUREKA gate
-            "FORMULATE": 0.72,      # Articulation insight (T3's strength)
+            "FORMULATE": 0.72,
             "HYPOTHESIZE": 0.75,    # Speculative — higher bar
             "EVALUATE": 0.78,       # Critique must be decisive — highest bar
             "SPIRIT_SELF": 0.65,    # Self-insight is rare and valuable — lower bar
@@ -2049,11 +1747,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self.buffer = MetaTransitionBuffer(max_size=cfg.get("buffer_size", 1000))
         self.state = MetaChainState()
 
-        # ── TUNING-012 v2 Sub-phase B: Chain-level IQL hierarchy ──
-        # The chain Q-net learns "given THIS task, which CHAIN TEMPLATE
-        # works best?". Records outcomes per chain, trains during dream
-        # consolidation, biases primitive selection at chain start.
-        # Lazy-imported to keep meta_reasoning module-load fast.
         self._chain_iql = None
         if self._dna.get("chain_iql_enabled", False):
             try:
@@ -2068,10 +1761,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             except Exception as _ciql_err:
                 logger.warning("[META] Chain IQL init failed: %s", _ciql_err)
                 self._chain_iql = None
-        # ── META-CGN Phase 1 (rFP_meta_cgn_v2.md) ──
-        # Registers primitives as 7th CGN consumer via /dev/shm spine.
-        # Shadow mode only — observes but doesn't influence selection yet.
-        # Failsafe: if init fails, meta-reasoning continues via chain_iql alone.
         self._meta_cgn = None
         if self._dna.get("meta_cgn_enabled", True):
             try:
@@ -2081,7 +1770,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     titan_id=self._titan_id,
                     save_dir=cfg.get("meta_cgn_save_dir", "data/meta_cgn"),
                     module_name="spirit",
-                    # Microkernel v2 §A.2 part 2 (S4): pass cgn_config so
+                    # Microkernel v2 part 2 (S4): pass cgn_config so
                     # CGNConsumerClient.ShmWeightReader picks correct mode.
                     cgn_config=cfg,
                 )
@@ -2098,17 +1787,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                                _mcgn_err)
                 self._meta_cgn = None
 
-        # ── EMOT-CGN — standalone worker (Phase 1.6h cutover 2026-04-20) ──
-        # EmotCGNConsumer now lives in `titan_hcl/modules/emot_cgn_worker.py`
-        # (standalone Guardian-supervised L2 subprocess) per rFP_emot_cgn_v2
-        # §10 ADR. Meta-reasoning emits EMOT_CHAIN_EVIDENCE +
-        # FELT_CLUSTER_UPDATE bus messages; downstream consumers read
-        # state via ShmEmotReader (`/dev/shm/titan/emot_state.bin`) per
-        # rFP_microkernel_v2 §State Registries.
-        #
-        # `self._emot_cgn = None` kept as sentinel for code paths that
-        # still check truthiness during cutover window; removed entirely
-        # in Phase 1.7+ once all call-sites converted to shm reads.
         self._emot_cgn = None
 
         # Per-chain task context (set in _start_chain, used in _conclude_chain)
@@ -2119,10 +1797,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self._suggested_template = None
         self._suggested_template_q = 0.0
 
-        # ── rFP_titan_meta_outer_layer — Bridges 1-5 ───────────────────
-        # OuterContextReader is wired by spirit_worker at its own init time
-        # via set_outer_reader(). Engine stays constructible in standalone
-        # test contexts (no reader → outer-layer paths return early).
         self._outer_reader = None
         # In-flight composed-recall future per active chain. Written by
         # _start_chain/FORMULATE when needs_outer fires; consumed by the
@@ -2145,34 +1819,12 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self._total_meta_steps = 0
         self._total_wisdom_saved = 0
         self._total_eurekas = 0
-        # RFP_cgn_loop_closure §7.A — ARC-4 outcome-emit counter (G3/G4 live
-        # check) + last-chain audit fields (G5; surfaced in get_audit_stats →
-        # meta_reasoning_state.bin so the SHM readout carries real values).
         self._meta_outcomes_emitted = 0
         self._last_chain_reason = ""
         self._last_chain_succeeded = False
-        # META-CGN Producer #4 — pending eureka events queue.
-        # _fire_eureka appends here (decoupled from bus/send_queue); spirit_worker
-        # drains after each meta_engine.tick() and emits via emit_meta_cgn_signal.
-        # Keeps this logic module ignorant of the bus while preserving full event
-        # context (novelty, trigger_primitive, chain, etc.).
         self._pending_cgn_events: list[dict] = []
-        # META-CGN Producer #13 — pending reflection_depth events queue.
-        # _prim_introspect appends (sub_mode, confidence) after each result.
-        # spirit_worker drains + applies EdgeDetector.observe_new_max per sub_mode
-        # so only NEW maxima per introspection sub_mode emit signals.
         self._pending_cgn_reflection_events: list[dict] = []
-        # META-CGN Producer #14 — pending coherence_gain events queue.
-        # _prim_introspect appends (chi_coh, ts) when sub=="coherence_check".
-        # spirit_worker drains + applies EdgeDetector.observe(key, value, threshold)
-        # at 4 thresholds [0.3, 0.5, 0.7, 0.9] so each threshold fires once per
-        # crossing (up to 4 lifetime emissions per Titan plus re-crossings).
         self._pending_cgn_coherence_events: list[dict] = []
-        # META-CGN Producer #15 — pending crystallized wisdom events queue.
-        # _conclude_chain appends on high-reward chain completion. spirit_worker
-        # drains + applies EdgeDetector.observe_first_time on chain signature so
-        # only NEW (domain, chain_sequence) tuples fire signals (repeat-signature
-        # high-conf crystallizations also fire per rFP § 12 row 15 secondary gate).
         self._pending_cgn_wisdom_events: list[dict] = []
 
         # Adaptive epsilon-greedy state — escapes policy collapse when softmax
@@ -2183,36 +1835,14 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # significant social perception arrives. Consumed once by should_trigger_meta.
         self._social_trigger: str | None = None
 
-        # Self-reasoning engine bridge (D-SPEC-70 v1.15.0 — closes F-8 fleet-wide).
-        # Pre-Phase-C: meta_reasoning.set_self_reasoning(engine) was called
-        # by spirit_worker at boot; introspect ran in-process. Post-D8-3
-        # (commit 72f95a6b 2026-05-16): SelfReasoningEngine lives in
-        # self_reflection_worker (separate process). _prim_introspect now
-        # reads the latest result from inner_self_insight.bin SHM slot
-        # (pre-warmed cache per G20) and fires a fire-and-forget
-        # META_INTROSPECT_REQUEST bus event for the next tick's result.
-        # _inner_self_insight_reader is attached by cognitive_worker post
-        # construction (passes ShmReaderBank instance from state_refs).
-        # _last_shm_insight_epoch tracks the last SHM payload epoch consumed
-        # so Producer #13/#14 queues are populated once per insight, not
-        # per read.
         self._inner_self_insight_reader = None
         self._last_shm_insight_epoch: int = -1
 
         os.makedirs(self.save_dir, exist_ok=True)
         self._load()
 
-    # ── Phase G (RFP_cgn_enhancements §9.3) — context signature ──────
     def _current_context_signature(self):
-        """Numeric context signature for ReasoningBinding retrieval/mint.
-
-        Reads the SAME state fields at the bias site (partial chain, retrieval)
-        and at conclude (full chain, mint-emit) so both vectors live in one
-        cosine space — the consistency guarantee for cross-process binding
-        match. Domain = grounding_consumer (set at chain start for learning-event
-        chains; "" otherwise). Returns an L2-normalized float32 vector, or None
-        if the binding subsystem is unavailable.
-        """
+        """Numeric context signature for ReasoningBinding retrieval/mint."""
         try:
             from titan_hcl.logic.reasoning_binding import build_context_signature
             return build_context_signature(
@@ -2220,9 +1850,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 dominant_emotion=getattr(self, "_emot_dom_at_chain_start", "FLOW"),
                 chain_so_far=list(self.state.chain),
                 domain=self.state.grounding_consumer or "",
-                # Concept-aware (Maker 2026-05-31): the concept this chain is
-                # reasoning about (Phase A learning-event chains carry it) keys
-                # the binding so the teacher learns per-concept reasoning.
                 grounding_concept=self.state.grounding_concept or "",
             )
         except Exception as _sig_err:
@@ -2231,14 +1858,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             return None
 
     def _compute_teacher_bias(self):
-        """Phase G (§9.3): logit bias from the taught ReasoningBinding curriculum.
-
-        Returns ``(bias_vec[NUM_META_ACTIONS] float32, top_hit | None)`` where each
-        matched binding contributes ``bias[recommended_primitive] += min(max, sim×conf)``.
-        ``top_hit`` is the strongest ``(binding, sim)`` — used for the G.iv
-        recognized/produced outcome. Read-only store; refresh is internally
-        rate-limited. Never raises into the hot loop.
-        """
+        """logit bias from the taught ReasoningBinding curriculum."""
         bias = np.zeros(NUM_META_ACTIONS, dtype=np.float32)
         top = None
         if self._binding_store is None:
@@ -2264,18 +1884,8 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return bias, top
 
     def _grounded_primitive_vectors(self):
-        """RFP_cgn_loop_closure §7.B (Q1 Option-β) — build (composed_V, conf)
-        9-vectors aligned to META_PRIMITIVES from meta_cgn's grounded
-        per-primitive Beta posteriors.
-
-        composed_V[i] = primitive.V  (grounded value [0,1], = beta_mean(α,β))
-        conf[i]       = primitive.confidence  (= _posterior_confidence(α,β),
-                        n_eff/(n_eff+500) → 1 as evidence accumulates)
-
-        conf[i] is the per-primitive λ: a well-grounded primitive competes at
-        full authority while an unproven one defers to the policy. Returns
-        (None, None) when meta_cgn is absent/empty (cold) so the caller falls
-        back to the raw policy — grounded V only takes over once it exists.
+        """(Q1 Option-β) — build (composed_V, conf) 9-vectors aligned to META_PRIMITIVES from meta_cgn's grounded per-
+        primitive Beta posteriors.
         """
         mcgn = self._meta_cgn
         if mcgn is None:
@@ -2298,11 +1908,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
              chain_archive, meta_wisdom, exp_orchestrator, meta_autoencoder,
              episodic_mem=None) -> dict:
         """One meta-reasoning step per epoch."""
-        # RFP_phase_c_actr_memory_rehoming §5.2 (Recall) — stash the ACT-R Episodic
-        # faculty + the current felt-state so _prim_recall's episodic_specific /
-        # autobiographical_relevant sub-modes dispatch to real episodes
-        # (recall_by_feeling over `state_132d`; get_autobiography by significance)
-        # instead of the session-1 exp_orchestrator stub.
         self._episodic_mem = episodic_mem
         self._cur_state_132d = state_132d
         # Cache the lower reasoning layer's lifetime commit telemetry — the
@@ -2323,15 +1928,11 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self._ema_state = self._ema_alpha * sv_arr + (1 - self._ema_alpha) * self._ema_state
 
         nm = self._normalize_neuromods(neuromods)
-        # Stash for _conclude_chain → _emot_ctx producer wiring (rFP §23.6):
+        # Stash for _conclude_chain → _emot_ctx producer wiring
         # EMOT-CGN's bundle needs real 6D neuromod state, not the 0.5-default
         # stubs from _subsystem_cache. `nm` is the canonical per-tick reading.
         self._last_neuromods_dict = nm
 
-        # Phase B (RFP_cgn_enhancements §9.2) — Level-B cross-consumer abstraction
-        # trigger (one-shot synthesis, not a chain in v1; runs independent of the
-        # Level-A chain machinery so it never blocks a chain). Fires when enough
-        # multi-consumer concepts have matured AND a neuromod gate opens.
         try:
             if self.should_trigger_level_b(nm):
                 _lb_bid = self.synthesize_level_b()
@@ -2346,10 +1947,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
 
         # If no active chain, check trigger
         if not self.state.is_active:
-            # Phase A (RFP_cgn_enhancements §9.1) — Path #0: a consumer learning
-            # event (concept-grounding) takes priority over the 5 mechanical
-            # paths in should_trigger_meta. The popped payload is stashed on
-            # self._active_grounding for _start_chain to seed the concept.
             if self._pending_groundings:
                 _g = self._pending_groundings.popleft()
                 self._active_grounding = _g
@@ -2359,20 +1956,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             else:
                 should, reason = should_trigger_meta(
                     reasoning_engine, neuromods, chain_archive, self._config)
-                # ── AUDIT_cgn_trigger_wiring_design_20260610 M3 (SPEC §5.4
-                # matrix-seed / Path#0.5) — the dominant mechanical triggers
-                # (experience_pressure 89.7%) fire with NO concept → chains
-                # collapse to FORMULATE.define (§5.3) → the weeks-old monoculture.
-                # SEED them with a recent matured concept from the populated CGN
-                # matrix (_pending_concept_grounded = concepts grounded across ≥2
-                # consumers, live ~65/day) so EVERY chain walks a real concept
-                # (§1.3 "walk the populated matrix") — decoupled from the sparse
-                # external producer trigger. Round-robin for breadth. No
-                # request_id → no ARC-4 outcome emit (correct: no consumer
-                # request to attribute); NO hardcoded entry primitive — the walk
-                # (incl. step 1) EMERGES from grounded V per-Titan (a fixed entry
-                # would suppress sovereign divergence + reinforce a monoculture).
-                # Flag-gated (§5 rollback).
                 if (should and self._matrix_seed_enabled
                         and not self.state.is_active
                         and self._pending_concept_grounded):
@@ -2384,14 +1967,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                         self._active_grounding = {
                             "consumer": "",          # self-driven matrix walk
                             "concept_id": _seed_cid,
-                            # entry_primitive EMPTY (no hardcoded first-step) —
-                            # the grounded-V selection picks the first step from
-                            # the concept's matrix neighbourhood, so the walk
-                            # (incl. step 1) EMERGES per-Titan from its own V
-                            # (INV-EMERGENCE). A hardcoded entry (e.g. RECALL)
-                            # would (a) be a common cross-Titan nudge → suppress
-                            # the sovereign divergence we WANT, and (b) reinforce
-                            # T2's RECALL-monoculture. Let it emerge.
                             "entry_primitive": "",
                             # no request_id/question_type → ARC-4 emit stays gated
                         }
@@ -2409,10 +1984,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         meta_input = self._build_meta_input(sv, nm, chain_archive, meta_autoencoder)
         temperature = self._get_temperature(nm)
 
-        # ── TUNING-017: consecutive-repeat decay ──
-        # Count how many times the last primitive repeated at the tail of the
-        # current chain. Apply a logit penalty proportional to the repeat count.
-        # FORMULATE→FORMULATE→FORMULATE is penalized; FORMULATE→EVALUATE→FORMULATE is not.
         _repeat_bias = np.zeros(NUM_META_ACTIONS, dtype=np.float32)
         if self.state.chain:
             _last = self.state.chain[-1]
@@ -2423,13 +1994,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 else:
                     break
             if _consec >= 1:
-                # Chain entries are compound "PRIMITIVE.subtype" names
-                # (FORMULATE.define, RECALL.episodic_specific, etc.) but
-                # META_PRIMITIVES only holds the 9 base primitives — strip
-                # the sub-mode before lookup. Without this strip, every
-                # compound-chain repeat penalty silently failed (1000+
-                # ValueErrors logged once Pattern C migration surfaced
-                # them 2026-04-25).
                 _last_base = _last.split(".", 1)[0]
                 try:
                     _last_idx = META_PRIMITIVES.index(_last_base)
@@ -2440,17 +2004,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     swallow_warn('[logic.meta_reasoning] MetaReasoningEngine.tick: META_PRIMITIVES.index(_last_base)', _swallow_exc,
                                  key='logic.meta_reasoning.MetaReasoningEngine.tick.line1107', throttle=100)
 
-        # TUNING-012 v2 Sub-phase C (R3): apply diversity pressure if active.
-        # When monoculture_detector contract has fired and the handler called
-        # apply_diversity_pressure(), we re-roll the primitive selection with
-        # the directed negative bias added to the policy logits. This is the
-        # active escape pressure that turns Phase C into a closed control loop.
-        # ── Phase A (RFP_cgn_enhancements §9.1) — first-step entry-primitive bias ──
-        # When a chain was triggered by a learning event (Path #0), bias the
-        # FIRST primitive toward the SIGNAL_TO_PRIMITIVE entry primitive (a
-        # non-FORMULATE primitive by construction — SYNTHESIZE/BREAK/HYPOTHESIZE
-        # etc.). This is the monoculture-aware entry per §11.6: chains enter on
-        # the right primitive instead of defaulting to FORMULATE.
         _entry_bias = np.zeros(NUM_META_ACTIONS, dtype=np.float32)
         if self.state.entry_primitive and not self.state.chain:
             try:
@@ -2460,26 +2013,9 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 swallow_warn('[logic.meta_reasoning] entry_primitive bias lookup', _eb_err,
                              key='logic.meta_reasoning.entry_bias', throttle=100)
 
-        # ── Phase G (RFP_cgn_enhancements §9.3 / §9.5c) — teacher binding logit bias ──
-        # Retrieve top-k taught bindings matching the current numeric context
-        # signature; each contributes bias[recommended_primitive] += sim×confidence
-        # (clamped). This is the strong cross-process teacher→policy channel that the
-        # pre-G scalar reward_bonus (≤0.05) never provided. Non-linguistic (§11.4):
-        # precomputed scalar vector, no LLM. Read-only store, refresh is internally
-        # rate-limited (~60s) so this is cheap per tick.
         _teacher_bias, _g_binding = self._compute_teacher_bias()
 
         _unbiased_argmax = -1
-        # ── RFP_cgn_loop_closure §7.B (Q1 Option-β) — grounded V drives the
-        # per-step primitive SELECTION (THE crux). When the grounded matrix has
-        # any confidence, blend per-primitive BEFORE the pick:
-        #   final[i] = conf[i]·softmax(composed_V)[i] + (1−conf[i])·softmax(policy)[i]
-        # entry_bias (Path#0 first-step, INV-LOOP-1) + teacher_bias (Phase G
-        # LEARNED) ride the policy logits; repeat_bias + diversity_pressure (the
-        # §12.3/INV-EMERGENCE hardcoded mono crutches) are NOT applied — diversity
-        # now EMERGES from the grounded distribution + its sampling. Sampling
-        # final (not argmax) is the organic exploration that replaces ε-as-primary
-        # (§12.4). Flag-gated for independent revertability (§5 rollback).
         _g_composed_V, _g_conf = (
             self._grounded_primitive_vectors()
             if self._grounded_v_selection_enabled else (None, None))
@@ -2493,19 +2029,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 _scores = self.meta_policy.forward(np.array(meta_input, dtype=np.float32))
                 _unbiased_argmax = int(np.argmax(_scores))
                 _policy_logits = _scores + _entry_bias + _teacher_bias
-                # ── §3/§7.B redesign-escalation (2026-06-10, Maker-greenlit) ──
-                # Driven-soak proof: matrix-seeded chains DID drop FORMULATE
-                # (0.75→0.54-0.66) but not below G1's 0.50 — at current grounded-V
-                # CONFIDENCE the +3..+5 FORMULATE policy logit still leaks through
-                # the blend (RFP §6 Q1: "grounded V MUST enter at full authority
-                # when confident"). Two emergence-safe config GAINS (V still decides
-                # WHICH primitive — INV-EMERGENCE intact):
-                #  (1) SHARPEN the grounded-V distribution (temp<1) so the overused
-                #      FORMULATE's low V is decisively suppressed (softmax over the
-                #      [0,1] V range is otherwise near-flat → weak signal).
-                #  (2) For a concept-carrying chain (it SHOULD walk the populated
-                #      matrix, §1.3), RAISE the grounded-V authority floor so V leads
-                #      the walk rather than deferring to the FORMULATE attractor.
                 _sv = _softmax(_g_composed_V, self._grounded_v_temp)
                 _sp = _softmax(_policy_logits, temperature)
                 _conf_eff = _g_conf
@@ -2541,12 +2064,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # Adaptive epsilon-greedy: force exploration when policy is collapsed.
         # Self-decays as diversity recovers (no manual disable needed).
         self._adaptive_epsilon = self._compute_adaptive_epsilon()
-        # RFP_cgn_loop_closure §7.B.4 — when grounded-V drives selection, the
-        # adaptive ε-ramp (up to 0.25 = 77.8% FORMULATE noise, §12.4) would
-        # actively DILUTE the grounded signal. Cap ε to a minimal floor: the
-        # blend's own sampling is now the organic exploration. A small floor
-        # stays as the §5 rollback backstop until B is soak-proven (then ε
-        # retires fully per INV-LOOP-4).
         if _g_sel_active and self._adaptive_epsilon > self._grounded_v_epsilon_floor:
             self._adaptive_epsilon = self._grounded_v_epsilon_floor
         _epsilon_picked_introspect = False
@@ -2565,13 +2082,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
 
         prim_name = META_PRIMITIVES[prim_idx]
 
-        # ── Phase G (RFP_cgn_enhancements §9.3 G.iv) — record binding outcome ──
-        # Track the strongest binding that matched this chain (highest sim) and
-        # whether the chain CHOSE its recommended primitive (recognized) and
-        # whether the UNBIASED policy already ranked it top (produced — the
-        # curriculum-graduation signal). ε-greedy random picks don't count (the
-        # choice wasn't policy/teacher driven). Emitted in META_CHAIN_COMPLETE so
-        # the teacher (sole writer) applies the counters — the policy never writes.
         if _g_binding is not None and not _epsilon_overrode:
             _gb, _gsim = _g_binding
             if float(_gsim) > self.state.binding_match_sim:
@@ -2584,23 +2094,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 if self.state.binding_recognized:
                     self._teacher_bias_fires_count += 1
 
-        # ── TUNING-012 v2 Sub-phase B: chain template soft bias ──
-        # If we have a high-Q suggested template AND we're at a step where
-        # the template specifies a different primitive, override with
-        # probability proportional to (Q - 0.5) * blend_alpha. This lets
-        # the chain Q-net steer behavior without fully overriding the policy.
-        # 2026-04-19: explicit `is not None` + `> 0` guards instead of
-        # truthy checks — avoids `ValueError: truth value ambiguous` if
-        # _suggested_template ever becomes a numpy array (same class
-        # of bug as BUG-META-STATS-PERSISTENCE; see
-        # memory/feedback_numpy_truthy_persistence.md).
-        # RFP_cgn_loop_closure §7.B — the β-rerank "re-adds FORMULATE" (§5.6:
-        # 74%→81%) HERE: a FORMULATE-biased template (chain_iql Q trained on the
-        # FORMULATE-biased compound) overrides the per-step pick. When grounded-V
-        # drives selection, SUPPRESS this override so the template path can't
-        # re-add FORMULATE over the grounded-V choice (the β-rerank itself stays
-        # composed_V-ranked + Phase A keeps primitive_V fresh, fixing the §5.6
-        # stale-V root cause). Skipped entirely under the grounded-V regime.
         if (not _g_sel_active
                 and self._chain_iql is not None
                 and self._suggested_template is not None
@@ -2627,11 +2120,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 swallow_warn('[logic.meta_reasoning] MetaReasoningEngine.tick: from titan_hcl.logic.task_embedding import template_to...', _tb_err,
                              key='logic.meta_reasoning.MetaReasoningEngine.tick.line1181', throttle=100)
 
-        # Audit telemetry: if ε-greedy picked INTROSPECT but template-bias
-        # just rerouted to something else, count as rerouted. Preserves the
-        # invariant picks == exec + rerouted. Placed HERE (before gates) so
-        # that a subsequent INTROSPECT gate reroute doesn't double-count.
-        # 2026-04-12 fix: previously template bias silently stole picks.
         if _epsilon_picked_introspect and prim_name != "INTROSPECT":
             self._introspect_rerouted_lifetime += 1
 
@@ -2652,10 +2140,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 prim_name = "EVALUATE"
                 prim_idx = META_PRIMITIVES.index("EVALUATE")
 
-        # INTROSPECT gate: maturity-gated + per-chain de-dup (max 1 per chain).
-        # Pre-D-SPEC-70: also gated on `_sr.can_introspect` in-process cooldown
-        # check (retired — engine now lives in self_reflection_worker; cooldown
-        # is enforced inside that worker, request is fire-and-forget here).
         if prim_name == "INTROSPECT":
             _introspect_gate = self._config.get("gate_introspect_chains", 20)
             _reason = None
@@ -2691,7 +2175,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         sub_idx = self.sub_mode_policies[prim_name].select_action(sub_input, temperature)
         sub_name = SUB_MODES[prim_name][sub_idx]
 
-        # ── TUNING-012 v2: Capture pre-state for compound rewards ──
+        # ──: Capture pre-state for compound rewards ──
         # EVALUATE needs to know the confidence BEFORE the eval happens
         # so the info_gain component can measure delta.
         if prim_name == "EVALUATE":
@@ -2714,7 +2198,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         if prim_name == "INTROSPECT":
             self._introspect_executions_lifetime += 1
 
-        # ── TUNING-012 v2: Capture post-state for compound rewards ──
+        # ──: Capture post-state for compound rewards ──
         # RECALL: track which source we recalled from for entropy calculation
         if prim_name == "RECALL":
             self.state.recall_history.append({
@@ -2762,7 +2246,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 eureka_event = self._fire_eureka(
                     step_conf, sv, meta_wisdom, meta_autoencoder,
                     trigger_primitive=prim_name)
-                # TUNING-012 v2: BREAK→EUREKA recovery signal for reward_break
+                # BREAK→EUREKA recovery signal for reward_break
                 if self.state.break_count > 0:
                     self.state.eureka_after_break = True
                 # P7: carry EUREKA tags through chain state to META-CGN hook.
@@ -2823,10 +2307,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self.meta_policy.lr = original_lr
         n = len(states)
 
-        # ── TUNING-012 v2 Sub-phase B: Chain-level IQL training ──
-        # Train the chain template Q-net on the buffer of chain outcomes
-        # collected since the last dream. Runs alongside the per-step
-        # MetaPolicy training.
         chain_iql_stats = {"trained": False}
         if self._chain_iql and self._chain_iql.enabled:
             try:
@@ -2856,59 +2336,30 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             json.dump(sub_data, f)
         os.replace(tmp, path)
         self.buffer.save(os.path.join(self.save_dir, "meta_buffer.json"))
-        # TUNING-012 v2 Sub-phase B: persist chain IQL state
+        # persist chain IQL state
         if self._chain_iql:
             try:
                 self._chain_iql.save()
             except Exception as _ce_err:
                 logger.warning("[META] Chain IQL save failed: %s", _ce_err)
-        # META-CGN Phase 1: persist primitive grounding state
+        # META-CGN: persist primitive grounding state
         if self._meta_cgn is not None:
             try:
                 self._meta_cgn.save_state()
             except Exception as _mcgn_save_err:
                 logger.warning("[META] META-CGN save failed: %s",
                                _mcgn_save_err)
-        # Phase B (RFP_cgn_enhancements §9.2): persist the cross-consumer
-        # composition store (the Level-B abstraction output) so accumulated
-        # compositions survive restart (SPEC §line277 — statefulness mandates
-        # periodic + graceful-shutdown persistence). The store loads on boot in
-        # its __init__; this is the periodic save half of the contract.
         if self._composition_store is not None:
             try:
                 self._composition_store.save()
             except Exception as _ccc_err:
                 logger.warning("[META] CrossConsumerComposition save failed: %s",
                                _ccc_err)
-        # Save stats — bulletproof pre-flight write.
-        # 2026-04-19 CRITICAL FIX: prior atomic-write pattern (open(w) +
-        # os.replace) was fundamentally fragile — open("w") truncates
-        # tmp to 0 bytes BEFORE any serialization check, so any
-        # json.dump exception left a 0-byte tmp that could corrupt the
-        # path file on os.replace. All 3 Titans lost meta-reasoning
-        # counter persistence since 2026-04-17 18:40-ish because a
-        # non-serializable attribute (likely numpy/torch leak into
-        # _diversity_pressure_target / _suggested_template) made
-        # json.dump raise on every dream cycle.
-        #
-        # Bulletproof fix:
-        #   1. Pre-flight: json.dumps() to an in-memory STRING. No file
-        #      touched. Uses default=_jsonable_default — a catch-all
-        #      that NEVER raises (falls back to repr() of the value).
-        #      Result: json.dumps always succeeds, even on exotic types.
-        #   2. Atomic write with PRE-SERIALIZED string. We only open(w)
-        #      tmp after we know the content is valid, so the tmp file
-        #      can't be 0 bytes.
-        #   3. os.replace only on successful write (same as before).
-        #   4. Outer try/except still wraps everything with WARN + tmp
-        #      cleanup as defense-in-depth against disk-full / permission
-        #      / other I/O failures.
         stats_path = os.path.join(self.save_dir, "meta_stats.json")
         tmp_stats = stats_path + ".tmp"
 
         def _jsonable_default(x):
-            """json.dumps default= handler. NEVER raises.
-            Coerces any unknown type to a JSON-safe value with progressively
+            """json.dumps default= handler. NEVER raises. Coerces any unknown type to a JSON-safe value with progressively
             more lossy fallbacks — tolist → item → to_dict → repr → placeholder.
             """
             try:
@@ -2934,24 +2385,10 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             except Exception:
                 return "<unrepresentable>"
 
-        # Wrap EVERYTHING (payload construction + serialize + write) in
-        # one try/except. The prior fix only wrapped json.dumps+write;
-        # payload construction could raise (e.g., numpy truth-value
-        # ambiguous error when an attribute unexpectedly became an
-        # array — confirmed as the actual failure mode from brain log
-        # analysis: "[Coordinator] Meta-reasoning consolidation error:
-        # The truth value of an array with more than one element is
-        # ambiguous. Use a.any() or a.all()" firing every consolidation
-        # since 16:34 on 2026-04-19).
-        #
-        # Also: replace `and X` truthy checks with explicit isinstance
-        # type guards so a numpy-array leak can't trigger the truth-value
-        # error. Bool conversions go through `_safe_bool_nonempty()`
-        # which handles dicts, sequences, and arrays correctly.
         def _safe_nonempty_dict(attr_name: str) -> dict:
-            """Return {k: float(v)} for a dict-attribute, else {}.
-            Guards against the attribute being a non-dict (e.g., numpy
-            array leak) by explicit isinstance check."""
+            """Return {k: float(v)} for a dict-attribute, else {}. Guards against the attribute being a non-dict (e.g., numpy
+            array leak) by explicit isinstance check.
+            """
             x = getattr(self, attr_name, None)
             if isinstance(x, dict) and len(x) > 0:
                 try:
@@ -3001,25 +2438,10 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     "_suggested_template_q"),
                 "subsystem_cache_pending": bool(
                     getattr(self, "_subsystem_cache_pending", False)),
-                # Phase B (§9.2) — persist the Level-B accumulator so matured
-                # concepts already counted toward the trigger aren't lost on
-                # restart (matured_emitted dedups emission, so they would never
-                # re-arrive — they MUST persist here or the Level-B progress
-                # "starts over" every restart).
                 "concept_grounded_since_levelb": _safe_int(
                     "_concept_grounded_since_levelb"),
                 "pending_concept_grounded": list(
                     getattr(self, "_pending_concept_grounded", []))[:50],
-                # Cognitive-contract handler counters. Before 2026-04-21 these
-                # were in-memory only, so every restart reset them to 0 —
-                # dashboard showed fires=0 even when the CONTRACTS fired
-                # correctly (orchestrator log proves firings, handler log
-                # proves handlers ran). Root cause of BUG-CONTRACT-GATE-
-                # STARVATION's "fires=0" symptom. Counters now persist so
-                # lifetime accounting survives the frequent restarts caused
-                # by other bugs being fixed. Plain lists/dicts are passed
-                # through (json.dumps handles them); _jsonable_default would
-                # repr() them into strings.
                 "cc_strategy_drift_fires": _safe_int("_cc_strategy_drift_fires"),
                 "cc_strategy_drift_last_top": list(
                     getattr(self, "_cc_strategy_drift_last_top", []) or []),
@@ -3029,16 +2451,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 "cc_monoculture_fires": _safe_int("_cc_monoculture_fires"),
                 "cc_monoculture_last": dict(
                     getattr(self, "_cc_monoculture_last", {}) or {}),
-                # --- Audit-driven additions (2026-04-21) ---
-                # Systematic sweep of MetaReasoningEngine lifetime/stateful
-                # attributes not previously persisted. Surfaced during the
-                # BUG-CONTRACT-GATE-STARVATION investigation — `save_all`
-                # had grown incrementally with 20 keys while __init__
-                # carries 30+ stateful attributes, most of them exposed
-                # in get_stats() as "*_lifetime" or mid-decay state. Every
-                # restart silently reset them to 0. Fix parallels cc_*
-                # counters: persist the ones clearly lifetime/stateful,
-                # skip the ones that are recomputable or short-lived.
                 "inengine_mono_total_fires":
                     _safe_int("_inengine_mono_total_fires"),
                 "inengine_mono_last_fire_chain":
@@ -3078,11 +2490,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 f.write(payload_str)
             os.replace(tmp_stats, stats_path)
         except Exception as _ss_err:
-            # Catches ANYTHING — payload construction, serialization, I/O.
-            # Before this, numpy truth-value errors in payload construction
-            # escaped all wrappers and propagated to the coordinator level
-            # ("Meta-reasoning consolidation error" logged there every
-            # dream cycle, but meta_stats save silently skipped).
             logger.warning(
                 "[META] meta_stats.json save FAILED: %s — previous file "
                 "preserved (no overwrite). Attr types: "
@@ -3113,13 +2520,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             "total_steps": self._total_meta_steps,
             "total_wisdom_saved": self._total_wisdom_saved,
             "total_eurekas": self._total_eurekas,
-            # commit telemetry — additively exposed for self_reasoning Layer A
-            # novelty-gap detection (rFP_coding_explorer_activation.md §4.1)
-            # Lower reasoning-layer commit telemetry (the counter lives on
-            # reasoning_engine, the layer meta delegates to), cached each tick
-            # — see tick(). self_reasoning Layer A reads this for novelty-gap
-            # detection (rFP coding_explorer §4.1). The 2026-04-21 hotfix read
-            # getattr(self, …) → always 0; properly wired 2026-06-11.
             "total_commits": self._last_reasoning_commits,
             "commit_rate": round(
                 self._last_reasoning_commits
@@ -3135,20 +2535,20 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             "parallel_enabled": self._parallel_enabled,
             "resource_budget": self.max_chain_length,
             "introspect_unlocked": self._total_meta_chains >= self._config.get("gate_introspect_chains", 20),
-            # TUNING-012 v2 Sub-phase A: compound rewards status
+            # compound rewards status
             "compound_rewards_enabled": self._compound_rewards_enabled(),
             "dna_param_count": len(self._dna),
         }
-        # TUNING-012 v2 Sub-phase B: chain IQL stats
+        # chain IQL stats
         if self._chain_iql:
             stats["chain_iql"] = self._chain_iql.get_stats()
-        # META-CGN Phase 1 — primitive grounding telemetry
+        # META-CGN — primitive grounding telemetry
         if self._meta_cgn is not None:
             try:
                 stats["meta_cgn"] = self._meta_cgn.get_stats()
             except Exception as _mcgn_stats_err:
                 stats["meta_cgn"] = {"error": str(_mcgn_stats_err)}
-        # TUNING-012 v2 Sub-phase C: cognitive contracts + diversity pressure
+        # cognitive contracts + diversity pressure
         stats["cognitive_contracts"] = {
             "dna_param_count": len(self._contracts_dna),
             "eureka_thresholds": dict(self._eureka_thresholds),
@@ -3162,11 +2562,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 "initial_decay_chains": int(self._diversity_pressure_initial_decay),
                 "total_applied": int(self._diversity_pressure_total_applied),
             },
-            # R2 cosmetic fix: handler fire counts + last-fire data, set by
-            # spirit_worker on each contract trigger. These attributes live on
-            # meta_engine (same sub-process as spirit_worker), so they flow
-            # through the cached coordinator naturally without cross-process
-            # bus plumbing.
             "handlers": {
                 "strategy_drift": {
                     "fires": int(getattr(self, "_cc_strategy_drift_fires", 0)),
@@ -3187,14 +2582,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return stats
 
     def get_audit_stats(self) -> dict:
-        """Observability snapshot for /v4/meta-reasoning/audit (Task 3).
-
-        Surface for diagnosing meta-reasoning healing dynamics:
-        diversity, monoculture pressure, per-primitive reward components,
-        contract fire history, INTROSPECT health. The `meta_cgn` block is
-        intentionally a stub here; it will be populated when META-CGN
-        (Task 7) lands and chain templates become CGN concepts.
-        """
+        """Observability snapshot for /v4/meta-reasoning/audit (Task 3)."""
         # ── Diversity ────────────────────────────────────────────────
         recent_uniques = list(self._recent_chain_uniques)
         unique_ema = (
@@ -3255,15 +2643,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         }
 
         return {
-            # ── RFP_cgn_loop_closure §7.A telemetry fix (G5) ──
-            # The publisher (meta_reasoning_state_publisher.py:167) reads these
-            # straight from get_audit_stats() but they were NEVER provided here
-            # (the lifetime counter lives only in get_stats() as "total_chains")
-            # → the SHM slot, hence /v6/cognition/meta-reasoning, has reported 0
-            # since the slot was created (cd755d197), the exact stale-0 the RFP
-            # §0.1 flags. Surface them from the live engine counters so the
-            # readout stops lying. (Schema field total_meta_chains already
-            # reserved in meta_reasoning_state.bin v2 / D-SPEC-91 — no SPEC bump.)
             "total_meta_chains": int(self._total_meta_chains),
             "last_chain_id": int(self.get_last_chain_id()),
             "last_chain_reason": str(getattr(self, "_last_chain_reason", "") or ""),
@@ -3271,13 +2650,11 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 getattr(self, "_last_chain_succeeded", False)),
             "meta_outcomes_emitted": int(
                 getattr(self, "_meta_outcomes_emitted", 0)),
-            # RFP_cgn_loop_closure §7.B (G6) — grounded-V Option-β selection:
+            # grounded-V Option-β selection
             # whether it's enabled + how many times it actually drove the pick.
             "grounded_v_selection_enabled": bool(
                 getattr(self, "_grounded_v_selection_enabled", False)),
             "grounded_v_selection_fires": int(getattr(self, "_g_sel_fires", 0)),
-            # M3 (§5.4 matrix-seed) — how many chains were seeded with a matured
-            # matrix concept (vs starting contentless); the live G1/G11 driver.
             "matrix_seed_enabled": bool(
                 getattr(self, "_matrix_seed_enabled", False)),
             "matrix_seed_fires": int(getattr(self, "_matrix_seed_fires", 0)),
@@ -3347,13 +2724,11 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         }
 
     def _compute_subsystem_signals_status(self) -> dict:
-        """P3 (Task 4): which compound-reward subsystem signals are alive vs
-        stubbed at default. The compound reward design has 14 signals; if
-        most are 0/default, minority primitives (RECALL, INTROSPECT, BREAK)
-        can never earn comparable rewards to FORMULATE no matter what
-        diversity machinery we apply. This block makes the dead-signal
-        problem visible in the audit so we can reason about whether to
-        accelerate Sub-phase D wiring vs wait for META-CGN to replace it.
+        """P3 (Task 4): which compound-reward subsystem signals are alive vs stubbed at default. The compound reward
+        design has 14 signals; if most are 0/default, minority primitives (RECALL, INTROSPECT, BREAK) can never earn
+        comparable rewards to FORMULATE no matter what diversity machinery we apply. This block makes the dead-signal
+        problem visible in the audit so we can reason about whether to accelerate Sub-phase D wiring vs wait for META-
+        CGN to replace it.
         """
         try:
             from titan_hcl.logic.meta_reasoning_rewards import (
@@ -3389,22 +2764,14 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         except Exception as e:
             return {"error": str(e)}
 
-    # set_self_reasoning() RETIRED in D-SPEC-70 v1.15.0 (2026-05-17).
-    # Pre-Phase-C this setter was called by spirit_worker at boot to
-    # attach a SelfReasoningEngine instance for in-process introspect
-    # dispatch. Under Phase C the engine lives in self_reflection_worker
-    # (separate process) and introspect dispatch flows via the
-    # META_INTROSPECT_REQUEST bus event + inner_self_insight.bin SHM
-    # slot bridge per §9.B + G18-G22. _prim_introspect reads the SHM
-    # pre-warmed cache. Closes F-8 fleet-wide.
 
     # ── Private: Chain Lifecycle ──────────────────────────────────
 
     def enqueue_grounding(self, payload: dict) -> None:
-        """Phase A (RFP_cgn_enhancements §9.1) — append a learning-event
-        concept-grounding payload. Called by MetaService._grounding_sink on the
-        bus-recv thread; drained by Path #0 in tick() on the cognitive loop.
-        deque.append is atomic in CPython, so no extra lock is needed."""
+        """append a learning-event concept-grounding payload. Called by MetaService._grounding_sink on the bus-recv
+        thread; drained by Path #0 in tick() on the cognitive loop. deque.append is atomic in CPython, so no extra
+        lock is needed.
+        """
         try:
             if isinstance(payload, dict) and payload.get("concept_id"):
                 self._pending_groundings.append(payload)
@@ -3412,11 +2779,10 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             swallow_warn('[logic.meta_reasoning] enqueue_grounding', _eg_err,
                          key='logic.meta_reasoning.enqueue_grounding', throttle=100)
 
-    # ── Phase B (RFP_cgn_enhancements §9.2) — Level-B abstraction ───────────
     def note_concept_grounded(self, payload: dict) -> None:
-        """Record a CGN_CONCEPT_GROUNDED (a concept matured across ≥2 consumers,
-        emitted by cgn_worker). Accumulates toward the Level-B abstraction trigger.
-        Called from cognitive_worker's bus handler."""
+        """Record a CGN_CONCEPT_GROUNDED (a concept matured across ≥2 consumers, emitted by cgn_worker). Accumulates
+        toward the Level-B abstraction trigger. Called from cognitive_worker's bus handler.
+        """
         try:
             cid = (payload or {}).get("concept_id")
             if not cid:
@@ -3432,8 +2798,9 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                          key='logic.meta_reasoning.note_concept_grounded', throttle=100)
 
     def should_trigger_level_b(self, neuromods: dict) -> bool:
-        """Level-B fires when ≥ threshold multi-consumer concepts have matured
-        AND a neuromod gate opens (CURIOSITY high OR REFLECTION high) — §5.2/§10.3."""
+        """Level-B fires when ≥ threshold multi-consumer concepts have matured AND a neuromod gate opens (CURIOSITY high
+        OR REFLECTION high)
+        """
         if self._concept_grounded_since_levelb < self._levelb_count_threshold:
             return False
         cur = _nm_level(neuromods, "CURIOSITY")
@@ -3441,15 +2808,10 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return cur > self._levelb_curiosity_gate or refl > self._levelb_reflection_gate
 
     def synthesize_level_b(self, k: int = 5) -> Optional[str]:
-        """The Level-B abstraction step: take the K most-recent matured multi-
-        consumer concepts, synthesize a cross-consumer composition, and store it
-        ABOVE CGN (CrossConsumerCompositionStore — NOT a CGN row, §11.3/§12.2).
-        Resets the trigger counter. Returns the binding_id (or None).
-
-        v1 = structural grouping (concepts co-grounded across consumers). The full
-        primitive-walk abstraction (RECALL.wisdom → HYPOTHESIZE.analogize →
-        SYNTHESIZE.abstract → FORMULATE.generalize, which NAMES the pattern) is B-4,
-        enriched once Phase A is producing multi-consumer concepts live."""
+        """The Level-B abstraction step: take the K most-recent matured multi- consumer concepts, synthesize a cross-
+        consumer composition, and store it ABOVE CGN (CrossConsumerCompositionStore — NOT a CGN row). Resets the
+        trigger counter. Returns the binding_id (or None).
+        """
         self._concept_grounded_since_levelb = 0
         if self._composition_store is None or not self._pending_concept_grounded:
             return None
@@ -3474,39 +2836,23 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self.state.trigger_reason = reason
         self.state.start_time = time.time()
         self.state.pre_state_132d = list(state_132d[:132])
-        # Phase A (RFP_cgn_enhancements §9.1) — seed the concept payload when
-        # this chain was triggered by a learning event (Path #0). Setting
-        # entity_refs["current_topic"] makes the existing RECALL.topic /
-        # DELEGATE / HYPOTHESIZE primitives walk the ACTUAL concept instead of
-        # collapsing to FORMULATE.define (proto-SPEC §5.3). entry_primitive
-        # biases the first step toward the SIGNAL_TO_PRIMITIVE primitive (§11.6).
         _g = self._active_grounding
         if _g is not None:
             self.state.grounding_concept = str(_g.get("concept_id", ""))
             self.state.grounding_consumer = str(_g.get("consumer", ""))
             self.state.entry_primitive = str(_g.get("entry_primitive", ""))
-            # RFP_cgn_loop_closure §7.A (ARC-4) — keep the request id +
-            # question_type so _conclude_chain can emit the outcome that
-            # feeds the emergent-reward accumulator (the half that was missing
-            # → α-ramp starved). The grounding payload carries both
-            # (meta_service.handle_request:949).
             self.state.grounding_request_id = str(_g.get("request_id", ""))
             self.state.grounding_question_type = str(_g.get("question_type", ""))
             if self.state.grounding_concept:
                 self.state.entity_refs["current_topic"] = self.state.grounding_concept
             self._active_grounding = None  # consume once
-        # Phase D.1 — assign monotonic chain_id for external reward correlation.
+        # assign monotonic chain_id for external reward correlation.
         self.state.chain_id = self._next_chain_id
         self._next_chain_id += 1
         self._total_meta_chains += 1
-        # rFP_titan_meta_outer_layer — clear in-flight outer future from prior chain.
+        # clear in-flight outer future from prior chain.
         self._reset_outer_state()
 
-        # EMOT-CGN: emit FELT_CLUSTER_UPDATE to worker (Phase 1.6h cutover).
-        # Worker's clusterer assigns primitive + updates shm. Meta-reasoning
-        # reads dominant-at-start via ShmEmotReader so H5 drift hypothesis
-        # still works without an in-process EmotCGNConsumer reference.
-        # Failsafe: emit failures don't break chain flow.
         try:
             from titan_hcl.bus import emit_felt_cluster_update
             if self._send_queue is not None and len(state_132d) >= 130:
@@ -3528,11 +2874,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         except Exception:
             self._emot_dom_at_chain_start = "FLOW"
 
-        # ── TUNING-012 v2 Sub-phase B: encode task + query best template ──
-        # The task domain is unknown until FORMULATE.define runs (it sets
-        # state.formulate_output["domain"]). At chain START we use the
-        # trigger reason as a proxy and refine later. The task embedding
-        # gets updated in _conclude_chain with the final domain.
         self._suggested_template = None
         self._suggested_template_q = 0.0
         if self._chain_iql and self._chain_iql.enabled:
@@ -3546,12 +2887,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 )
                 self._chain_task_emb = task_emb
                 self._chain_task_domain = "pending"
-                # P4: β-aware template selection. In shadow mode this is
-                # identical to chain_iql's top pick. In graduating/active,
-                # β reranks the top-3 candidates by blended score.
-                # min_q=0 for β path — β needs full visibility to score; the
-                # min_q=0.4 gate is re-applied via fallback below when β
-                # declines/errors.
                 best = None
                 q = 0.0
                 if self._meta_cgn is not None and hasattr(
@@ -3561,11 +2896,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                             task_emb, k=3, min_q=0.0)
                         if candidates:
                             self._resolve_dominant_primitive()
-                            # P6 I3: expose current domain so β composition can
-                            # use per-domain V when available (falls back to
-                            # pooled otherwise). Best guess at selection time:
-                            # formulate_output.domain if FORMULATE already ran,
-                            # else "general".
                             _dom_guess = "general"
                             if isinstance(self.state.formulate_output, dict):
                                 _dom_guess = str(self.state.formulate_output.get(
@@ -3619,12 +2949,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             except Exception as _se_err:
                 logger.warning("[META] Chain IQL task encoding failed: %s", _se_err)
 
-        # TUNING-012 v2 Phase D pre-flight: log subsystem signal population.
-        # Today (Phase A) all signals are stubbed at 0/0.5 by empty_subsystem_signals().
-        # When D.1 wires live bus queries to TimeChain + Contracts, this same
-        # log will show the live count, making it trivial to spot which
-        # subsystem queries returned data vs stayed empty. Critical for D.1
-        # debugging.
         try:
             from titan_hcl.logic.meta_reasoning_rewards import (
                 empty_subsystem_signals,
@@ -3638,10 +2962,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             _total = len(_stub_signals)
             if not _live_keys:
                 logger.info(
-                    "[META] Subsystem signals: 0/%d live — all stubbed "
-                    "by design (graceful α<1.0 fallback per "
-                    "RFP_meta-reasoning_CGN_FIX.md §4.5; static-reward "
-                    "path retired when α reaches 1.0)", _total,
+                    "[META] Subsystem signals: 0/%d live — all stubbed by design (static-reward path retired when α reaches 1.0)", _total,
                 )
             else:
                 _summary = " ".join(
@@ -3669,12 +2990,11 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 return True
         return False
 
-    # ── Subsystem signal cache (A-finish per rFP §7.A) ──────────────
+    # ── Subsystem signal cache (A-finish) ──────────────
 
     def is_subsystem_cache_stale(self, now: Optional[float] = None) -> bool:
-        """True if the subsystem cache is past its TTL OR has never been
-        populated. Used by spirit_worker to decide whether to fire fresh
-        TIMECHAIN_QUERY + CONTRACT_LIST messages.
+        """True if the subsystem cache is past its TTL OR has never been populated. Used by spirit_worker to decide
+        whether to fire fresh TIMECHAIN_QUERY + CONTRACT_LIST messages.
         """
         if now is None:
             now = time.time()
@@ -3684,9 +3004,8 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return (now - self._subsystem_cache_ts) >= self._subsystem_cache_ttl
 
     def is_subsystem_cache_pending(self, now: Optional[float] = None) -> bool:
-        """True if a refresh is currently in flight (queries sent, responses
-        not yet arrived). Used to prevent re-firing while waiting. Pending
-        flag auto-expires after 2x TTL as a safety net against lost responses.
+        """True if a refresh is currently in flight (queries sent, responses not yet arrived). Used to prevent re-firing
+        while waiting. Pending flag auto-expires after 2x TTL as a safety net against lost responses.
         """
         if not self._subsystem_cache_pending:
             return False
@@ -3700,9 +3019,8 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return True
 
     def mark_subsystem_cache_pending(self, now: Optional[float] = None) -> None:
-        """Mark that a refresh has been initiated. Spirit_worker calls this
-        immediately after sending TIMECHAIN_QUERY + CONTRACT_LIST so we don't
-        re-fire on the next epoch tick before the responses arrive.
+        """Mark that a refresh has been initiated. Spirit_worker calls this immediately after sending TIMECHAIN_QUERY +
+        CONTRACT_LIST so we don't re-fire on the next epoch tick before the responses arrive.
         """
         if now is None:
             now = time.time()
@@ -3719,34 +3037,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self_profile_divergence: Optional[float] = None,
         now: Optional[float] = None,
     ) -> dict:
-        """Populate the subsystem cache from bus query responses.
-
-        Called by spirit_worker's TIMECHAIN_QUERY_RESP and CONTRACT_LIST_RESP
-        handlers (and any future Inner Memory query response). Each call
-        merges into the existing cache, so partial responses don't wipe
-        previously-populated signals.
-
-        Mappings (heuristic, intentionally simple — to be tuned with telemetry):
-
-        TimeChain (5 signals derived from query_blocks results):
-          - timechain_depth        ← count(thought_type="recall") / 10, clipped
-          - timechain_novelty      ← 1 - count(thought_type="formulate") / 10, clipped
-          - timechain_eval_consistency ← avg significance of thought_type="evaluate"
-          - timechain_self_continuity  ← avg significance of self-observation blocks
-          - timechain_break_pattern    ← avg significance of thought_type="break"
-
-        Contracts (5 signals derived from list_contracts results):
-          - contract_ratified         ← active genesis count, normalized
-          - contract_priority         ← active filter count, normalized
-          - contract_compliance       ← same as contract_priority (proxy)
-          - contract_identity_alignment ← genesis count tagged "identity"
-          - contract_break_trigger    ← 1.0 if homeostatic_alert active, else 0.0
-
-        Inner Memory (2 signals; left as 0 in this pass — Phase D follow-up):
-          - inner_relevance, kuzu_centrality
-
-        Returns the updated cache dict for observability.
-        """
+        """Populate the subsystem cache from bus query responses."""
         from titan_hcl.logic.meta_reasoning_rewards import (
             empty_subsystem_signals,
         )
@@ -3845,11 +3136,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         if self_profile_divergence is not None:
             cache["self_profile_divergence"] = float(max(0.0, min(1.0, self_profile_divergence)))
 
-        # Bump cache_ts on ANY response. TIMECHAIN_QUERY_RESP and
-        # CONTRACT_LIST_RESP always arrive as separate update_subsystem_cache
-        # calls, never with both args set. The prior "bump only when both"
-        # branch never fired past the first response, so is_subsystem_cache_stale
-        # stayed True forever and the audit displayed 24h-old timestamps.
         if timechain_results is not None or contract_results is not None:
             self._subsystem_cache_ts = now
         # Clear pending only when BOTH have arrived in the same call, OR when
@@ -3865,23 +3151,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         magnitude: float,
         decay_chains: int,
     ) -> bool:
-        """TUNING-012 v2 Sub-phase C (R3): apply directed negative bias.
-
-        Called by spirit_worker's META_DIVERSITY_PRESSURE handler when the
-        monoculture_detector contract has identified primitive monoculture.
-        Adds a NEGATIVE logit penalty on the dominant primitive that decays
-        linearly over `decay_chains` chains. This is the active control loop
-        that pushes meta-reasoning out of collapse without random ε-greedy
-        noise (which is undirected).
-
-        Args:
-            primitive_name: e.g. "FORMULATE", "RECALL" — must be in META_PRIMITIVES.
-            magnitude: positive float; applied as -magnitude to that primitive's logit.
-            decay_chains: number of chains over which the bias persists.
-
-        Returns:
-            True if applied, False if primitive_name unknown or magnitude<=0.
-        """
+        """apply directed negative bias."""
         if primitive_name not in META_PRIMITIVES:
             logger.warning(
                 "[META] apply_diversity_pressure: unknown primitive '%s'",
@@ -3915,22 +3185,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return True
 
     def _inengine_monoculture_check(self) -> None:
-        """Task 4 P1: per-chain monoculture control loop.
-
-        Runs every chain conclusion. Fires diversity_pressure when:
-          - Buffer has at least min_actions actions (signal stable)
-          - Dominant primitive share >= threshold (monoculture present)
-          - No active diversity_pressure (don't stack)
-          - Chains since last in-engine fire >= pressure_decay_chains (cooldown
-            == decay so coverage is continuous when monoculture persists, no
-            stacking when monoculture is fading)
-
-        Architectural rationale: contracts evaluate on genesis seals
-        (~4-5x/day, dream-cycle-bound) which is too sparse for meta-reasoning
-        control. Genesis seals serve state-checkpoint purpose; control loops
-        belong with the controlled subsystem. The monoculture_detector
-        contract still fires as a safety net at slower cadence.
-        """
+        """Task 4 P1: per-chain monoculture control loop."""
         actions = self.buffer._actions[-500:] if hasattr(self.buffer, '_actions') else []
         if len(actions) < self._inengine_mono_min_actions:
             return
@@ -3971,13 +3226,9 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 self._inengine_mono_total_fires,
             )
 
-    # ── rFP_titan_meta_outer_layer wiring ─────────────────────────
 
     def set_outer_reader(self, reader) -> None:
-        """Wire the OuterContextReader. Called by spirit_worker at boot.
-
-        reader may be None — engine continues with outer paths inert.
-        """
+        """Wire the OuterContextReader. Called by spirit_worker at boot."""
         self._outer_reader = reader
 
     def _outer_enabled(self) -> bool:
@@ -3990,11 +3241,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             return False
 
     def _dispatch_outer_fetch(self) -> None:
-        """Submit compose_recall_query if needs_outer is populated + flag on.
-
-        Called at chain start (after FORMULATE populates needs_outer).
-        No-op if already dispatched or gate off.
-        """
+        """Submit compose_recall_query if needs_outer is populated + flag on."""
         if self._outer_future is not None:
             return
         if not self._outer_enabled():
@@ -4010,11 +3257,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             self._outer_future = None
 
     def _await_outer_context(self, timeout_s: float = 0.2) -> Optional[dict]:
-        """Block up to timeout_s on the in-flight composed-recall future.
-
-        Returns the composed outer_context dict (also stashed onto
-        self.state.outer_context), or None if unavailable.
-        """
+        """Block up to timeout_s on the in-flight composed-recall future."""
         if not self._outer_enabled():
             return None
         if self.state.outer_context:
@@ -4042,20 +3285,8 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self._outer_future = None
 
     def _post_formulate_detect_entities(self) -> None:
-        """After FORMULATE, detect entity/topic references in the formulated
-        intent. Populate state.entity_refs + state.needs_outer; dispatch
-        composed-recall future if gate on.
-
-        Sources scanned (most-specific first):
-          - state.formulate_output["participant_person_id"] (direct set by
-            upstream formulate paths that already know the person)
-          - state.impasse_topic (set by SOAR impasse detection at §D.2)
-          - state.trigger_reason (free-text; contains @handle or topic hints)
-          - state.formulate_output["problem_template"] (fallback)
-
-        Conservative: only populate entity_refs if a pattern confidently
-        matches (starts with '@' → person; explicit "topic:" prefix → topic).
-        No false positives on pure anomaly-dim formulations.
+        """After FORMULATE, detect entity/topic references in the formulated intent. Populate state.entity_refs +
+        state.needs_outer; dispatch composed-recall future if gate on.
         """
         if not self._outer_enabled():
             return
@@ -4097,12 +3328,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self._dispatch_outer_fetch()
 
     def _emit_meta_outer_reward(self) -> None:
-        """Emit META_OUTER_REWARD bus msg at chain conclude if outer was used.
-
-        Reward shape: +config.reward_weight on successful use, -0.5*weight
-        on hint-emitted-but-timeout (debit for wasted fetch). Wrapped in
-        try/except — reward emission never breaks chain conclude.
-        """
+        """Emit META_OUTER_REWARD bus msg at chain conclude if outer was used."""
         try:
             if self._send_queue is None:
                 return
@@ -4141,21 +3367,12 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         unique_in_chain = len(set(prims_in_chain)) if prims_in_chain else 0
         self._recent_chain_uniques.append(unique_in_chain)
 
-        # ── Task 4 P1: in-engine monoculture control loop ──
-        # Per discussion 2026-04-12: contracts declare invariants and fire on
-        # genesis seals (~4-5x/day, way too sparse for meta-reasoning control);
-        # control loops live with the controlled subsystem and run at the
-        # cadence of the controlled signal (per chain). This check fires
-        # diversity_pressure responsively when monoculture persists, with a
-        # cooldown = decay duration so we never stack pressure. The contract
-        # `monoculture_detector` keeps firing on genesis seals as a state-
-        # invariant safety net — both coexist permanently.
         try:
             self._inengine_monoculture_check()
         except Exception as _ime_err:
             logger.warning("[META] In-engine monoculture check failed: %s", _ime_err)
 
-        # TUNING-012 v2 Sub-phase C (R3): decay diversity pressure per chain.
+        # decay diversity pressure per chain.
         # Linear decay: each chain reduces magnitude by initial/decay_chains
         # so by the end of decay_chains the bias is fully cleared.
         if self._diversity_pressure_remaining > 0:
@@ -4201,11 +3418,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 w_leg, w_comp, w_grd = self._meta_cgn.compute_blend_weights(
                     current_domain=final_domain_p9)
                 if w_grd > 0.001:
-                    # Scale existing terminal_reward (which embodies
-                    # legacy+compound already) by (w_leg + w_comp), add
-                    # w_grd * r_grounded. This preserves the internal
-                    # legacy/compound ratio from self._compound_blend_alpha
-                    # while introducing r_grounded as a third signal.
                     legacy_plus_compound_weight = max(0.001, w_leg + w_comp)
                     blended_terminal = (
                         legacy_plus_compound_weight * terminal_reward +
@@ -4229,21 +3441,12 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self.buffer.record(
             [0.0] * META_POLICY_INPUT_DIM, 0, 0, terminal_reward, done=True)
 
-        # ── RFP_cgn_loop_closure §7.A telemetry (G5) — last-chain audit ──
+        # ── telemetry — last-chain audit ──
         # Surfaced via get_audit_stats → meta_reasoning_state.bin so the SHM
         # readout stops lying (the endpoint reported last_chain_*=empty).
         self._last_chain_reason = str(self.state.trigger_reason or "")
         self._last_chain_succeeded = True
 
-        # ── RFP_cgn_loop_closure §7.A (ARC-4) — emit META_REASON_OUTCOME ──
-        # THE root-cause fix: concept-seeded Level-A chains concluded but emitted
-        # NO outcome (grep-confirmed 0 emissions), so the emergent-reward
-        # accumulator was never fed by the loop → α-ramp starved forever. Emit
-        # the chain's terminal_reward (the §1.3 worked-example value, signed
-        # [-1,+1]) tagged with the full primitive_sequence for multi-step credit
-        # (record_outcome). ONLY concept-seeded chains carry a request_id (the
-        # mechanical experience_pressure/periodic chains don't, and handle_outcome
-        # requires one) — so this fires exactly for the Level-A loop, by design.
         if self.state.grounding_request_id and self.state.grounding_consumer:
             try:
                 from titan_hcl.logic.meta_service_client import send_meta_outcome
@@ -4266,7 +3469,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     _oc_err,
                     key='logic.meta_reasoning.conclude.outcome_emit', throttle=100)
 
-        # ── TUNING-012 v2 Sub-phase B: record chain outcome for IQL training ──
+        # ──: record chain outcome for IQL training ──
         # Refine the task embedding with the actual final domain (was "pending"
         # at chain start since FORMULATE.define hadn't run yet).
         if self._chain_iql and self._chain_iql.enabled:
@@ -4296,13 +3499,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             except Exception as _ro_err:
                 logger.warning("[META] Chain IQL record_chain_outcome failed: %s", _ro_err)
 
-        # ── META-CGN Phase 1+2: transitions + grounding + HAOV evidence ──
-        # Shadow-mode: observe chain outcomes, feed CGN worker's SharedValueNet
-        # training, accumulate local primitive V(s) via EMA, push HAOV evidence
-        # per-chain. Never influences chain selection in Phase 1/2 — enables
-        # Phase 4+ graduation based on HAOV-confirmed rules.
-        # Reward attribution: uniform across primitives in chain (Phase 1 choice;
-        # position-weighted comes in Phase 6 per rFP §16).
         if self._meta_cgn is not None and prims_in_chain:
             try:
                 task_success_mcgn = max(0.0, min(1.0, float(terminal_reward)))
@@ -4356,19 +3552,9 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                             "domain": final_domain_mcgn,
                             "epoch": self.state.start_epoch,
                             "chain_length": len(prims_in_chain),
-                            # Fix 2 (BUG-CGN-CAUSAL-EFFECT-METADATA-DROPPED): the
-                            # real domain-effect the meta extractor reads
-                            # (_extract_meta → chain_success/chain_failure), so the
-                            # causal generator forms on chain-outcome rather than
-                            # the degenerate reward-bucket. Criterion mirrors the
-                            # established terminal-success gate (:4536, reward>0.3).
                             "chain_success": bool(task_success_mcgn > 0.3),
                         },
                     )
-                    # Upgrade III peer publishing (audit 2026-04-23 Q2) —
-                    # broadcast meta chain-outcome so emot_cgn + other peer
-                    # consumers can learn from it. Rate-gated + informative
-                    # filter inside emit_cross_insight.
                     if getattr(self._meta_cgn, "_cgn_client", None):
                         try:
                             self._meta_cgn._cgn_client.emit_cross_insight(
@@ -4382,7 +3568,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                         except Exception as _ci_err:
                             swallow_warn('[MetaReasoning] meta cross-insight emit failed', _ci_err,
                                          key="logic.meta_reasoning.meta_cross_insight_emit_failed", throttle=100)
-                # Phase 2 — HAOV evidence per chain (one record, not per-prim)
+                # HAOV evidence per chain (one record, not per-prim)
                 self._meta_cgn.observe_chain_evidence({
                     "ts": time.time(),
                     "chain_id": self.state.chain_id,
@@ -4399,27 +3585,15 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     "eureka_fired": _eureka_fired,
                     "eureka_trigger": _eureka_trigger,
                 })
-                # Phase 4+5 per-chain hooks — graduation ramp, rollback check,
-                # impasse detection, failsafe cooldown decrement.
-                # Pass RAW reward — rollback detector is scale-invariant
-                # (compares post-grad mean to baseline_mean − k·σ).
                 self._meta_cgn.record_chain_outcome(task_success_mcgn)
-                # Track last-concluded chain_id so late-arriving cross-system
-                # reward signals (persona session quality, events teacher
-                # outcomes, etc.) can correlate to the most recent chain via
-                # get_last_chain_id().
                 self._last_concluded_chain_id = int(self.state.chain_id)
-                # COMPLETE-9 HAOV telemetry — log chain outcome for
-                # signal↔chain correlation analysis (next-session
-                # META-CGN-V2-HAOV-REFINEMENT will learn SIGNAL_TO_PRIMITIVE
-                # quality_nudge values from this data).
                 self._meta_cgn.log_haov_chain(
                     chain_id=self.state.chain_id,
                     primitives=list(prims_in_chain),
                     dominant=dominant_primitive,
                     terminal_reward=task_success_mcgn,
                     domain=final_domain_mcgn,
-                    # RFP_cgn_loop_closure §7.A — make G5/G11 checkable from jsonl
+                    # make checkable from jsonl
                     trigger_reason=self.state.trigger_reason,
                     grounding_concept=self.state.grounding_concept,
                 )
@@ -4444,12 +3618,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 logger.warning("[META] META-CGN hook failed: %s "
                                "(chain continues unaffected)", _mcgn_err)
 
-        # ── EMOT-CGN chain evidence (Phase 1.6h cutover) ──
-        # Emit EMOT_CHAIN_EVIDENCE to worker — it owns β-posterior update,
-        # neuromod EMA, and HAOV accumulation. Worker reads dom_end from
-        # its own clusterer state (we don't need to query it). dom_start
-        # snapshot was taken in _start_chain from shm.
-        # Failsafe: emit errors don't break chain flow.
         try:
             def _share(chain_prims, target):
                 if not chain_prims:
@@ -4470,18 +3638,9 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 swallow_warn('[logic.meta_reasoning] MetaReasoningEngine._conclude_chain: from titan_hcl.logic.emot_shm_protocol import ShmEmotR...', _swallow_exc,
                              key='logic.meta_reasoning.MetaReasoningEngine._conclude_chain.line2832', throttle=100)
 
-            # Neuromods: prefer `self._last_neuromods_dict` (real per-tick
-            # reading stashed in tick()) over mcgn_ctx (which pulls from
-            # _subsystem_cache — currently stubbed to 0.5 for all 6). Falls
-            # back to mcgn_ctx / 0.5 if the stash is somehow absent.
             _nm_live = getattr(self, "_last_neuromods_dict", None) or {}
             def _nmval(k):
                 return float(_nm_live.get(k, mcgn_ctx.get(k, 0.5)))
-            # Trajectory 2D: per consciousness.py:46, state_132d = Inner 65D +
-            # Outer 65D + curvature + density. [130:132] are the two global
-            # meta-scalars — curvature (rate-of-change of inner-space volume)
-            # and density (compactness). These ARE Titan's phase-space
-            # trajectory signal; feeding real values to HDBSCAN.
             _traj_2d = (
                 [float(state_132d[130]), float(state_132d[131])]
                 if state_132d is not None and len(state_132d) >= 132
@@ -4496,18 +3655,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 "ACh": _nmval("ACh"),
                 "Endorphin": _nmval("Endorphin"),
                 "GABA": _nmval("GABA"),
-                # Substrate fields (trajectory_2d, space_topology_30d,
-                # ns_urgencies_11d, pi_phase_6d, neuromod_state_6d) are no
-                # longer carried in EMOT_CHAIN_EVIDENCE ctx as of
-                # RFP_meta-reasoning_CGN_FIX.md §8 (SPEC v1.9.6 D-SPEC-65,
-                # 2026-05-16). emot_cgn_worker now caches them via
-                # dedicated direct subscriptions to TRAJECTORY_UPDATE +
-                # SPACE_TOPOLOGY_UPDATE + NS_URGENCIES_UPDATE +
-                # PI_PHASE_UPDATE + NEUROMOD_LEVELS_UPDATE, retiring the
-                # spirit_worker._attach_emot_producer_ctx bridge (D8).
-                # The EMOT_CHAIN_EVIDENCE handler's `if "X" in ctx:`
-                # checks gracefully skip these absent fields and preserve
-                # the worker_state cache populated by direct subs.
                 "monoculture_share": mcgn_ctx.get("monoculture_share", 0.0),
                 "incomplete": float(terminal_reward) < 0.25,
                 "spirit_self_share": _share(prims_in_chain, "SPIRIT_SELF"),
@@ -4527,13 +3674,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     dominant_at_end=dom_end,
                     terminal_reward=float(terminal_reward),
                     ctx=_emot_ctx)
-                # TRAJECTORY_UPDATE bus emit RETIRED in rFP_dead_dim_wiring_fix
-                # §2.E / SPEC §7.1 + D-SPEC-69 v1.14.0 — trajectory_2d now
-                # flows via `trajectory_state.bin` SHM slot, written by
-                # cognitive_worker (G21 single-writer) per consciousness
-                # epoch directly from coordinator's freshly-computed
-                # curvature + density (bypassing the broken state_vector
-                # snapshot pipe that caused [0.5, 0.5] degenerate emit).
         except Exception as _emot_err:
             swallow_warn('[META] EMOT_CHAIN_EVIDENCE emit error', _emot_err,
                          key="logic.meta_reasoning.emot_chain_evidence_emit_error", throttle=100)
@@ -4569,10 +3709,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             self._total_wisdom_saved += 1
             logger.info("[META] Wisdom saved: reward=%.3f, chain=%s",
                         terminal_reward, self.state.chain[:5])
-            # META-CGN Producer #15: meta_wisdom.crystallized (rFP v3 § 12 row 15).
-            # Queue for spirit_worker drain. Fires on NEW chain signature OR
-            # repeated signature with conf≥0.9 (per rFP secondary gate — keeps
-            # the HIGH-confidence repeats flowing even after signature is seen).
             try:
                 _p15_domain = self.state.formulate_output.get("domain", "general")
                 _p15_sig = f"{_p15_domain}:{hash(tuple(self.state.chain))}"
@@ -4593,10 +3729,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     self._total_meta_chains, terminal_reward, len(self.state.chain),
                     duration, self.state.trigger_reason)
 
-        # Close wisdom reuse loop: if this chain loaded prior wisdom via
-        # FORMULATE.load_wisdom, feed the chain outcome back so confidence
-        # and crystallization can update. Without this, wisdom accumulates
-        # with times_reused=0 forever (dead-wiring bug found 2026-04-16).
         if meta_wisdom and self.state.formulate_output:
             prior = self.state.formulate_output.get("prior_strategy")
             if prior and isinstance(prior, dict) and "id" in prior:
@@ -4632,10 +3764,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                         self._total_meta_chains, total, dist_str,
                     )
 
-        # ── TUNING-012 v2 Sub-phase C (R1): chain outcome fields for contracts ──
-        # The cognitive contracts (strategy_evolution, monoculture_detector,
-        # abstract_pattern_extraction) AGGREGATE these fields from meta-fork
-        # blocks. Without them, the contracts have nothing to read.
         chain_template = "→".join(prims_in_chain) if prims_in_chain else ""
         # Normalize terminal reward → task_success [0, 1]
         chain_task_success = max(0.0, min(1.0, float(terminal_reward)))
@@ -4661,20 +3789,10 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             "impasse_detected": self.state.impasse_detected,
         }
 
-        # D.2: curiosity momentum — successful chains with knowledge injection
+        # curiosity momentum — successful chains with knowledge injection
         # lower the impasse threshold for the next window (emergent curiosity).
         self.record_curiosity_success(terminal_reward)
 
-        # ── Meta-Reasoning Teacher: META_CHAIN_COMPLETE emission ──
-        # Per rFP_titan_meta_reasoning_teacher §3.3. Emitted unconditionally
-        # after all existing chain-conclude hooks — teacher worker decides
-        # whether to critique (sampling + rate cap). dst="all". No subscriber
-        # when teacher is disabled → silent drop per documented behavior.
-        #
-        # rFP_meta_teacher_v2 Phase A (2026-04-24): outer_summary +
-        # step_arguments now ride along so the teacher sees what each step
-        # was reasoning ABOUT, not just which primitives were used. Both
-        # optional in the payload; graceful fallback when absent.
         try:
             from titan_hcl.bus import emit_meta_chain_complete
             from titan_hcl.logic.meta_teacher_content import (
@@ -4695,7 +3813,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     swallow_warn('[logic.meta_reasoning] MetaReasoningEngine._conclude_chain: if self._meta_cgn is not None and hasattr(self._meta_cgn,...', _swallow_exc,
                                  key='logic.meta_reasoning.MetaReasoningEngine._conclude_chain.line3068', throttle=100)
                 _mcgn_ctx_local = locals().get("mcgn_ctx") or {}
-                # Phase A: build content helpers — defensive try/except so
+                # build content helpers — defensive try/except so
                 # a helper bug never blocks teacher emission.
                 try:
                     outer_summary = build_teacher_outer_summary(self.state)
@@ -4737,10 +3855,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     },
                     outer_summary=outer_summary,
                     step_arguments=step_arguments,
-                    # Phase G (RFP §9.3): emit the FULL-chain context signature
-                    # (same _current_context_signature helper the bias site uses
-                    # → one cosine space) + the per-chain binding outcome so the
-                    # teacher mints/refines + applies G.iv counters.
                     context_signature=(
                         _g_sig.tolist() if (_g_sig := self._current_context_signature())
                         is not None else None),
@@ -4754,7 +3868,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             swallow_warn('[META] META_CHAIN_COMPLETE emit failed', _mtc_err,
                          key="logic.meta_reasoning.meta_chain_complete_emit_failed", throttle=100)
 
-        # rFP_titan_meta_outer_layer — emit META_OUTER_REWARD before reset
+        # emit META_OUTER_REWARD before reset
         # so chain_id + outer_context_used are still on self.state.
         self._emit_meta_outer_reward()
         # Observability — include outer-layer stats in the returned result
@@ -4767,12 +3881,12 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         self._reset_outer_state()
         return result
 
-    # ── Phase D.1 — External reward injection (META_LANGUAGE loop) ────
+    # ── — External reward injection (META_LANGUAGE loop) ────
     def get_last_chain_id(self) -> int:
-        """Most-recently-concluded chain_id, for correlating late-arriving
-        external reward signals (e.g. persona session quality events that
-        fire after a chain already concluded). Returns -1 if no chain
-        concluded yet or chain_id unavailable."""
+        """Most-recently-concluded chain_id, for correlating late-arriving external reward signals (e.g. persona session
+        quality events that fire after a chain already concluded). Returns -1 if no chain concluded yet or chain_id
+        unavailable.
+        """
         try:
             return int(getattr(self, "_last_concluded_chain_id", -1))
         except Exception:
@@ -4781,22 +3895,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
     def add_external_reward(
         self, chain_id: int, external_reward: float
     ) -> bool:
-        """Apply an external reward to a previously-concluded chain.
-
-        Called by spirit_worker's META_LANGUAGE_REWARD handler after
-        language_worker measures vocab/grounding delta from a chain's
-        downstream effects. Routes to chain_iql.apply_external_reward
-        using the DNA-tuned blend alpha.
-
-        Args:
-            chain_id: the chain to correlate (from the result dict).
-            external_reward: reward in [0, 1] (will be clipped by IQL).
-
-        Returns:
-            True if the chain was still in the buffer and got updated,
-            False if it was already evicted (late-drop; counted in
-            chain_iql stats).
-        """
+        """Apply an external reward to a previously-concluded chain."""
         if not (self._chain_iql and self._chain_iql.enabled):
             return False
         applied = self._chain_iql.apply_external_reward(
@@ -4816,28 +3915,13 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             )
         return applied
 
-    # ── Phase D.2 — SOAR Impasse Detection + Knowledge Research Loop ────
+    # ── — SOAR Impasse Detection + Knowledge Research Loop ────
 
     def detect_chain_impasse(self) -> dict | None:
-        """Detect impasse within the current chain (declining step rewards).
-
-        Returns impasse dict with topic + urgency if detected, None otherwise.
-        Called by spirit_worker after each meta step to check if the chain
-        is stuck and needs external knowledge.
-
-        Gating:
-        - Requires soar_impasse_threshold_consec+ declining steps
-        - Respects per-hour rate limits (internal + external separately)
-        - Respects per-concept cooldown
-        - Curiosity momentum lowers threshold after successful research
-        """
+        """Detect impasse within the current chain (declining step rewards)."""
         if not self.state.chain or self.state.impasse_detected:
             return None
 
-        # ── Check 1: Primitive-repeat impasse (TUNING-017 / SOAR rFP) ──
-        # Detects F→F→F as "stuck in a loop" — independent of reward trends.
-        # A chain can have stable rewards from passive signals (spirit drift)
-        # while being cognitively stuck in the same primitive.
         repeat_thresh = int(self._soar_config.get("repeat_threshold", 3))
         if len(self.state.chain) >= repeat_thresh:
             _tail = self.state.chain[-repeat_thresh:]
@@ -4880,7 +3964,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     "chain_step": len(self.state.chain),
                 }
 
-        # ── Check 2: Declining-reward impasse (original D.2) ──
+        # ── Check 2: Declining-reward impasse (original) ──
         rewards = self.state.step_rewards
         threshold = self._soar_config["threshold_consec"]
         # Curiosity momentum: lower threshold by bonus after successful research
@@ -4906,19 +3990,8 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         if total_requests >= max_total:
             return None
 
-        # Extract topic from chain context. Must produce a semantically-meaningful
-        # conceptual query that SearXNG can actually return results for.
-        # Prior bug (fixed 2026-04-12): fell back to primitive.submode names like
-        # "FORMULATE.load_wisdom" which SearXNG correctly returns 0 results for
-        # — they're Titan-internal API names, not world topics. 60+ knowledge
-        # requests were silently producing "no content" during verification.
-        # Fix: 3-tier fallback to conceptual queries, returning None if none applies.
         topic = ""
 
-        # Tier 1 — FORMULATE.define output (best signal when available).
-        # Note: formulate_output["domain"] is always a Titan-internal label
-        # (inner_spirit / outer_perception / outer_spirit) from _prim_formulate,
-        # so we skip it here and let Tier 1b map it to a conceptual query.
         if isinstance(self.state.formulate_output, dict):
             topic = self.state.formulate_output.get("topic",
                     self.state.formulate_output.get("problem", ""))
@@ -5015,15 +4088,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
 
     def inject_knowledge(self, topic: str, knowledge: dict,
                          relevance: float = 0.5) -> bool:
-        """Inject externally-acquired knowledge into the chain state.
-
-        Called by spirit_worker when CGN_KNOWLEDGE_RESP arrives for an
-        impasse we triggered. The knowledge enriches the formulate_output
-        so subsequent chain steps can use it.
-
-        Returns True if injected (chain still active), False if chain
-        already concluded.
-        """
+        """Inject externally-acquired knowledge into the chain state."""
         if not self.state.chain or self.state.knowledge_injected:
             return False
 
@@ -5054,11 +4119,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return True
 
     def record_curiosity_success(self, chain_reward: float):
-        """Called at chain conclusion if knowledge was injected.
-
-        If the chain that received knowledge had above-average reward,
-        activate curiosity momentum (lower impasse threshold for a window).
-        """
+        """Called at chain conclusion if knowledge was injected."""
         if not self.state.knowledge_injected:
             return
         # Compare to recent average
@@ -5080,7 +4141,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                  chain_archive, meta_wisdom, exp_orchestrator, autoencoder):
         if prim == "FORMULATE":
             result = self._prim_formulate(sub, sv, nm, meta_wisdom, autoencoder)
-            # rFP_titan_meta_outer_layer Bridge 2 — detect entity/topic refs
+            # Bridge 2 — detect entity/topic refs
             # from the formulated intent; populate entity_refs + needs_outer;
             # dispatch composed-recall future so later primitives can read it.
             self._post_formulate_detect_entities()
@@ -5107,33 +4168,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
 
     def _fire_eureka(self, confidence, sv, meta_wisdom, autoencoder,
                      trigger_primitive: str = "SYNTHESIZE"):
-        """Fire EUREKA pulse: DA burst + wisdom crystallization.
-
-        trigger_primitive: which primitive triggered the EUREKA (SYNTHESIZE,
-        FORMULATE, HYPOTHESIZE, EVALUATE, SPIRIT_SELF). Different cognitive
-        styles produce insights through different primitives — T1 via SYNTHESIZE,
-        T2 via recall-connection, T3 via FORMULATE articulation.
-        """
-        # Compute novelty — two complementary signals:
-        # 1. Wisdom-embedding novelty: cosine distance to nearest stored wisdom
-        # 2. Prediction novelty: from the Prediction engine's running EMA
-        # The max of both is used so that even when the wisdom store is
-        # saturated (novelty→0), the prediction novelty can still drive DA.
-        #
-        # A1 stop-bleed (2026-04-21 audit §A1, shipped afternoon):
-        # Pre-audit every eureka fired with novelty=1.000 because
-        # `query_by_embedding` returned empty (for reasons narrowed to 4
-        # candidates — autoencoder drift, missing problem_embedding on old
-        # rows, JSON encoding, wrong shape — needs live SQL inspection)
-        # AND the permissive `else: wisdom_novelty = 1.0` fallback treated
-        # "no match" as "fully novel." Combined with `pred_novelty=0.0`
-        # (self_prediction_accuracy defaults to 1.0 → surprise=0) and the
-        # permissive `max()` combiner, every eureka got novelty=1.0.
-        # Stop-bleed: change the fallback to 0.5 (neutral — "we don't know
-        # how novel this is") and count the empty-return events so we can
-        # distinguish "wisdom store truly empty" from "query pathway
-        # broken" during investigation. Proper fix to `query_by_embedding`
-        # empty-return needs separate live-SQL work (A1.4).
+        """Fire EUREKA pulse: DA burst + wisdom crystallization."""
         wisdom_novelty = 0.5
         if meta_wisdom and autoencoder and autoencoder.is_trained:
             try:
@@ -5190,9 +4225,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             "domain": self.state.formulate_output.get("domain", "general"),
             "wisdom_id": wisdom_id,
         }
-        # META-CGN Producer #4: queue for spirit_worker drain (rFP v3 § 12 row 4).
-        # Decoupled queue pattern — this logic module stays ignorant of the bus;
-        # spirit_worker drains after each tick() and emits via emit_meta_cgn_signal.
         try:
             self._pending_cgn_events.append(event)
         except Exception as _cgn_queue_err:
@@ -5247,13 +4279,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         inp.extend([float(d / 132.0) for d in top5])
         # Total: 20D
 
-        # [20:36] Problem embedding (16D).
-        # nn_iql_rl audit C1 fix 2026-04-20: prefer trained meta_autoencoder
-        # (Component 14 — 7,968+ training steps on disk) which maps 132D felt
-        # state → 16D contrastive embedding. Fall back to hash stub only if
-        # the autoencoder is unavailable or not yet trained (< 100 steps).
-        # AE output is tanh-bounded [-1, 1]; rescale to [0, 1] to match the
-        # range expected by the rest of the input vector.
         emb_wired = False
         if meta_autoencoder is not None and getattr(meta_autoencoder, "is_trained", False):
             try:
@@ -5386,21 +4411,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return max(0.3, 1.0 - da * 0.5 + ne * 0.3)
 
     def _compute_adaptive_epsilon(self) -> float:
-        """Forced exploration when meta-policy is collapsed.
-
-        Task 4 P2 (2026-04-12): switched from unique-prims-count ramp to
-        dominance-share ramp. Reason: empirical baseline showed T1 with
-        unique_prims_ema=3.12 (looks healthy) but dominant_share=90%
-        simultaneously — chains with FORMULATE×9 + RECALL×1 average
-        "3 unique" while still being 90% one primitive. Unique-count
-        rewards "pick something different occasionally" rather than
-        "actually break out of dominance". Dominance is the honest signal.
-
-        Returns 0.0 when dominance is healthy (≤0.50 — no monoculture),
-        ramping linearly up to 0.40 when fully collapsed (≥0.90 dominance).
-
-        Architecturally permanent — replaces the flawed unique-count metric.
-        """
+        """Forced exploration when meta-policy is collapsed."""
         actions = self.buffer._actions[-500:] if hasattr(self.buffer, '_actions') else []
         if len(actions) < 50:
             return 0.0
@@ -5436,11 +4447,10 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
     # ── Private: Meta-Reward ──────────────────────────────────────
 
     def _compute_legacy_meta_reward(self) -> float:
-        """Pre-TUNING-012 reward computation. Used as fallback when DNA is
-        disabled (all toggles off) and as a safety net component when DNA
-        is enabled. The legacy reward provides high-level structure rewards
-        (strategy_improvement, insight_novelty) that the per-primitive
-        compound rewards do not cover."""
+        """Pre- reward computation. Used as fallback when DNA is disabled (all toggles off) and as a safety net component
+        when DNA is enabled. The legacy reward provides high-level structure rewards (strategy_improvement,
+        insight_novelty) that the per-primitive compound rewards do not cover.
+        """
         reward = 0.0
 
         # strategy_improvement (0.30)
@@ -5478,16 +4488,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             unique_prims = len(set(step.split(".")[0] for step in self.state.chain))
             reward += min((unique_prims - 1) * 0.05, 0.15)
 
-        # 2026-04-13 (Phase 3 of foundational healing rFP): legacy M7
-        # BREAK penalty REMOVED. Combined with the cost_weight in the
-        # compound reward (also zeroed in same commit), this gave BREAK
-        # a baseline of ~-0.13 per use that trained the policy to never
-        # select BREAK. BREAK is a meta-cognitive escape tool; it should
-        # be rewarded for breaking patterns, not punished for trying.
-        # Per-primitive reward symmetry is restored (all primitives now
-        # clamped at 0 baseline).
-        # OLD: if self.state.break_count > 0:
-        #          reward -= self._break_base_cost * self.state.break_count
 
         # M8: SPIRIT_SELF effectiveness (retroactive)
         if self.state.last_spirit_self_step >= 0:
@@ -5497,24 +4497,12 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return reward
 
     def _compute_compound_per_primitive_reward(self) -> tuple[float, dict]:
-        """TUNING-012 v2 Sub-phase A: per-primitive compound rewards.
-
-        Replays each primitive in the completed chain through its compound
-        reward helper. Sources signals from Inner Memory + TimeChain +
-        Smart Contracts (currently from cached subsystem signals — full bus
-        wiring deferred to Sub-phase D next session).
-
-        Returns (compound_reward, per_primitive_breakdown).
-        """
+        """per-primitive compound rewards."""
         from titan_hcl.logic.meta_reasoning_rewards import (
             compute_primitive_reward,
             empty_subsystem_signals,
         )
 
-        # Subsystem signals: this session uses cached defaults. Sub-phase D
-        # next session will replace this with live bus queries to TimeChain
-        # and Smart Contracts. The reward functions degrade gracefully when
-        # signals are 0 — the base + state-dependent components still fire.
         if self._subsystem_cache and self._subsystem_cache_ts > 0:
             signals = self._subsystem_cache
         else:
@@ -5564,8 +4552,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return compound_total, breakdown_per_step
 
     def _compound_rewards_enabled(self) -> bool:
-        """Compound rewards fire when DNA is loaded AND at least one
-        subsystem signal source toggle is true."""
+        """Compound rewards fire when DNA is loaded AND at least one subsystem signal source toggle is true."""
         if not self._dna:
             return False
         return bool(
@@ -5575,12 +4562,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         )
 
     def _parse_template_primitives(self, template_id: str) -> list:
-        """Extract primitive names from a chain_iql template string.
-
-        Templates are stored as arrow-joined strings like
-        "FORMULATE→RECALL→SYNTHESIZE→EVALUATE". Returns ordered primitives,
-        filtering out anything not in META_PRIMITIVES.
-        """
+        """Extract primitive names from a chain_iql template string."""
         if not template_id:
             return []
         # Support both unicode arrow and ASCII fallback
@@ -5588,12 +4570,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return [p.strip() for p in parts if p.strip() in META_PRIMITIVES]
 
     def _resolve_dominant_primitive(self) -> str:
-        """Return the primitive with highest action count in the buffer.
-
-        Used by META-CGN HAOV evidence + context encoding. Mirrors the
-        dominance calculation at meta_reasoning.py:1376-1384 (buffer slice).
-        Returns "" if no actions recorded yet.
-        """
+        """Return the primitive with highest action count in the buffer."""
         try:
             recent_actions = list(self.buffer._actions) if self.buffer else []
             if not recent_actions:
@@ -5615,12 +4592,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
 
     def _build_meta_cgn_ctx(self, final_domain: str,
                             terminal_reward: float) -> dict:
-        """Build the 30D encoding context for META-CGN (rFP §3 state schema).
-
-        Populates the dict consumed by MetaCGNConsumer.encode_state. Missing
-        fields fall back to safe defaults inside the encoder; we best-effort
-        extract available signals from engine + spirit state.
-        """
+        """Build the 30D encoding context for META-CGN ( state schema)."""
         # At _conclude_chain, chain has just completed — chain_step equals
         # chain_len (MetaChainState doesn't track them separately).
         _chain_len = len(self.state.chain)
@@ -5637,7 +4609,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             "is_in_soar_impasse": bool(
                 getattr(self, "_in_soar_impasse", False)),
         }
-        # Neuromod + chi from subsystem cache (TUNING-012 Phase D signals)
         sc = self._subsystem_cache or {}
         ctx["DA"] = sc.get("neuromod_DA", 0.5)
         ctx["5HT"] = sc.get("neuromod_5HT", 0.5)
@@ -5685,12 +4656,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         return ctx
 
     def _compute_meta_reward(self) -> float:
-        """Compute terminal reward for completed meta-chain.
-
-        TUNING-012 v2: When DNA is loaded with subsystem toggles enabled,
-        BLEND legacy structural reward with per-primitive compound rewards.
-        Without DNA (or all toggles off), falls back to pure legacy path.
-        """
+        """Compute terminal reward for completed meta-chain."""
         legacy = self._compute_legacy_meta_reward()
 
         if not self._compound_rewards_enabled():
@@ -5698,11 +4664,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
 
         compound, breakdown = self._compute_compound_per_primitive_reward()
 
-        # Blend: legacy provides chain-level structure (delegate improvement,
-        # synthesis novelty, efficiency, patience). Compound provides
-        # per-primitive context-dependent shaping. Blend ratio is DNA-tunable
-        # (compound_legacy_blend_alpha in [meta_reasoning_dna], per-Titan
-        # overrides for T1/T2/T3 cognitive personalities).
         blend_alpha = self._compound_blend_alpha
         blended = (1 - blend_alpha) * legacy + blend_alpha * compound
 
@@ -5718,13 +4679,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     prim, bd.get("base", 0.0), comps, bd.get("total", 0.0),
                 )
 
-        # ── Monoculture reward correction (Task 4 TRANSITIONAL) ─────
-        # P13: gated behind `sunset_task4` config flag. When META-CGN's
-        # structural monoculture prevention (P6 F anti-monoculture + UCB
-        # composition + per-domain V) proves sufficient, Maker flips the
-        # flag and mono_adj hardcoded penalty is skipped entirely. Default
-        # False preserves current (working) behavior; Maker opts in post-
-        # P6 soak when diversity healing is reliable.
         sunset_task4 = bool(self._dna.get("sunset_task4", False)) if hasattr(
             self, "_dna") else False
         mono_adj = 0.0
@@ -5743,18 +4697,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 chain_prims = [str(s).split(".")[0] for s in self.state.chain]
                 chain_dom_frac = chain_prims.count(dominant_name) / max(len(chain_prims), 1)
                 if dom_share > 0.80:
-                    # Penalty: chains dominated by the monoculture primitive get punished
-                    # proportional to how much of the chain was that primitive.
-                    # 2026-04-11: raised -0.08→-0.18 — previous value left dominant
-                    # with highest net reward even after penalty (FORMULATE 0.239-0.064=0.175
-                    # > RECALL 0.142). New value inverts the ranking.
-                    # Task 4 T1 (2026-04-12): bumped -0.18 → -0.30. Baseline showed
-                    # -0.18 gave avg penalty ~-0.15 vs FORMULATE 0.22, RECALL 0.09 — net
-                    # FORMULATE 0.07 vs RECALL 0.09, ranking just barely flipped. -0.30
-                    # gives clear inversion (FORMULATE -0.05 vs RECALL +0.09) so policy
-                    # gradient has a real signal to learn from.
-                    # TRANSITIONAL 2026-04-12: sunset when META-CGN lands — META-CGN's
-                    # grounded V(s) replaces hardcoded reward-shaping coefficients.
                     mono_adj = -0.30 * chain_dom_frac
                     # Bonus: chains with minority primitives (<5% share) get rewarded
                     minority_count = sum(
@@ -5811,10 +4753,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         # Stats
         stats_path = os.path.join(self.save_dir, "meta_stats.json")
         if os.path.exists(stats_path):
-            # 2026-04-19: surface empty/corrupt-file case at WARN level
-            # (was silent except pass, which hid T1's 0-byte file for
-            # 2 days — counters restarted from 0 every boot). See
-            # save_all defensive type coercion fix for the write side.
             file_size = os.path.getsize(stats_path)
             if file_size == 0:
                 logger.warning(
@@ -5831,7 +4769,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 self._total_wisdom_saved = s.get("total_wisdom_saved", 0)
                 self._total_eurekas = s.get("total_eurekas", 0)
                 self._baseline_confidence = s.get("baseline_confidence", 0.5)
-                # Phase B (§9.2) — restore the Level-B accumulator (don't start over).
+                # restore the Level-B accumulator (don't start over).
                 self._concept_grounded_since_levelb = int(
                     s.get("concept_grounded_since_levelb", 0) or 0)
                 _pcg = s.get("pending_concept_grounded", [])
@@ -5848,7 +4786,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     self._recent_chain_uniques = deque(
                         (int(u) for u in saved_uniques), maxlen=50
                     )
-                # v4 persistence gap fixes (2026-04-17)
                 saved_bias = s.get("primitive_bias", {})
                 if saved_bias and hasattr(self, '_primitive_bias'):
                     self._primitive_bias = {k: float(v) for k, v in saved_bias.items()}
@@ -5860,9 +4797,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                     self._suggested_template = s["suggested_template"]
                 if s.get("suggested_template_q") and hasattr(self, '_suggested_template_q'):
                     self._suggested_template_q = float(s["suggested_template_q"])
-                # Cognitive-contract counters (2026-04-21 fix for
-                # BUG-CONTRACT-GATE-STARVATION — handler fires restored
-                # across restarts so dashboard lifetime accounting is honest)
                 if s.get("cc_strategy_drift_fires"):
                     self._cc_strategy_drift_fires = int(s["cc_strategy_drift_fires"])
                 _saved_sd_top = s.get("cc_strategy_drift_last_top")
@@ -5878,11 +4812,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 _saved_mono_last = s.get("cc_monoculture_last")
                 if isinstance(_saved_mono_last, dict):
                     self._cc_monoculture_last = _saved_mono_last
-                # --- Audit-driven additions (2026-04-21): lifetime counters
-                # + mid-decay state that were silently reset on every restart.
-                # Pattern mirrors cc_* restoration — only assign if key
-                # present, with type guards so old meta_stats.json without
-                # these fields loads cleanly (backward compat).
                 if s.get("inengine_mono_total_fires"):
                     self._inengine_mono_total_fires = int(
                         s["inengine_mono_total_fires"])
@@ -5929,11 +4858,6 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 if isinstance(_saved_slt, str) and _saved_slt:
                     self._soar_last_successful_topic = _saved_slt
             except Exception as _ld_err:
-                # 2026-04-19: surface the parse failure at WARN instead of
-                # silent pass. Prior behavior hid T1's 0-byte file for 2
-                # days. Legitimate reasons to reach here: empty file (handled
-                # above with 0-byte WARN), genuinely corrupt JSON,
-                # schema-mismatch after a save format change.
                 logger.warning(
                     "[META] meta_stats.json load FAILED: %s — counters "
                     "start from defaults this boot. Investigate file size "

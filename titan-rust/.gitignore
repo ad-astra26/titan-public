@@ -1,4 +1,4 @@
-# Cargo build artifacts (per SPEC §13.1: `target/` regenerated, never committed)
+# Cargo build artifacts (`target/` regenerated, never committed)
 target/
 
 # Editor cruft
@@ -10,4 +10,4 @@ target/
 .DS_Store
 Thumbs.db
 
-# NOT gitignored: Cargo.lock (committed for reproducible builds across T1/T2/T3 per PLAN §4.4)
+# NOT gitignored: Cargo.lock

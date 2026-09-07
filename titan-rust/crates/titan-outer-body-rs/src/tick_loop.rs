@@ -1,23 +1,4 @@
 //! tick_loop — outer-body Schumann-locked tick (7.83 Hz) + state machine.
-//!
-//! Per SPEC §9.A `titan-outer-body-rs` row + §18.1 outer cadence
-//! resolution + master plan §10.6 chunk C6-3. Logic flow per tick:
-//!
-//! 1. Read `sensor_cache_outer_body.bin` → msgpack-decode source dict
-//!    written by Python sidecar `outer_body_sensor_refresh.py`. Project
-//!    to a 5D base body vector via the V6 body-felt formula
-//!    (interoception / proprioception / somatosensation / entropy /
-//!    thermal — port of `outer_trinity.py:_collect_outer_body`). On
-//!    cache miss / stale (per SPEC §18.1 `wall_ns < now − 3 × cadence`),
-//!    fall back to last-known + emit confidence=0.0 log.
-//! 2. Read `topology_30d.bin[0:10]` → outer_lower 10D (when last
-//!    TRINITY_SUBSTRATE_TOPOLOGY_UPDATED was received).
-//! 3. Apply UNIFIED + LOCAL filter_down (multipliers from
-//!    UNIFIED_SPIRIT_FILTER_DOWN.outer_body[5] +
-//!    OUTER_SPIRIT_FILTER_DOWN.body[5] bus events; G7 [0.3, 3.0] clamp).
-//! 4. Apply ground_up nudge to all 5D per G10 (body all dims grounded).
-//! 5. Content-hash gate: if payload differs from previous tick, write
-//!    `outer_body_5d.bin` via SeqLock + publish BODY_STATE (src=outer).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -46,12 +27,11 @@ use titan_trinity_daemon::{
     EXTREME_IMBALANCE_DETECTED_TOPIC, OUTER_BODY_TOPICS,
 };
 
-/// §G5.2 item 4 checkpoint cadence (outer-body @ 7.83 Hz → ~10s).
+/// item 4 checkpoint cadence (outer-body @ 7.83 Hz → ~10s).
 const CHECKPOINT_WRITE_EVERY_N_TICKS: u64 = 80;
 const CHECKPOINT_PART: &str = "outer_body";
 
-/// Boot the daemon's runtime + drive the tick loop until SIGTERM /
-/// disconnect.
+/// Boot the daemon's runtime + drive the tick loop until SIGTERM / disconnect.
 pub async fn run(bus_socket: &Path, authkey: &[u8], shm_dir: &Path, data_dir: &Path) -> Result<()> {
     let client = BusClient::connect(bus_socket, authkey, "outer-body")
         .await
@@ -71,7 +51,7 @@ pub async fn run(bus_socket: &Path, authkey: &[u8], shm_dir: &Path, data_dir: &P
         sensor_cache_path = ?sensor_cache_path,
     );
 
-    // Phase C 130D dim-live tracker bridge (rFP §4.7).
+    // 130D dim-live tracker bridge.
     let firing_writer = FiringSlotWriter::new(
         "outer_body",
         shm_dir,
@@ -116,8 +96,7 @@ pub async fn run(bus_socket: &Path, authkey: &[u8], shm_dir: &Path, data_dir: &P
     tick_result
 }
 
-/// Per-daemon mutable state — protected by Mutex; tick loop + dispatcher
-/// both touch it.
+/// Per-daemon mutable state — protected by Mutex; tick loop + dispatcher both touch it.
 #[derive(Debug, Default)]
 struct DaemonState {
     /// Most recent UNIFIED_SPIRIT_FILTER_DOWN.outer_body multipliers.
@@ -126,15 +105,14 @@ struct DaemonState {
     local: Option<[f32; 5]>,
     /// Most recent topology_lower from TRINITY_SUBSTRATE_TOPOLOGY_UPDATED.
     topology_signaled: bool,
-    /// Set true on each KERNEL_EPOCH_TICK; consumed by the tick loop to
-    /// recompute the ground_up held nudge once per epoch (SPEC §G5.1 / 0E).
+    /// Set true on each KERNEL_EPOCH_TICK; consumed by the tick loop to recompute the ground_up held nudge once per
+    /// epoch (0E).
     epoch_pending: bool,
     /// Set true when KERNEL_SHUTDOWN_ANNOUNCE arrives.
     shutdown_requested: bool,
-    /// P0.6-C / D-SPEC-132 one-shot CORRECTIVE_NUDGE from outer-spirit-rs.
+    /// C / one-shot CORRECTIVE_NUDGE from outer-spirit-rs.
     pending_nudge: Option<(usize, f32)>,
-    /// Last successfully-computed 5D body vector — fall-back when sensor
-    /// cache is stale per SPEC §18.1.
+    /// Last successfully-computed 5D body vector — fall-back when sensor cache is stale
     last_body: [f32; 5],
 }
 
@@ -210,7 +188,7 @@ fn handle_bus_message(msg_type: &str, raw_bytes: &[u8], state: &Arc<Mutex<Daemon
         }
         "KERNEL_EPOCH_TICK" => {
             // 0E: mark an epoch boundary — tick loop recomputes the held
-            // ground_up nudge once per epoch (SPEC §G5.1).
+            // ground_up nudge once per epoch.
             if let Ok(mut s) = state.lock() {
                 s.epoch_pending = true;
             }
@@ -241,12 +219,10 @@ fn handle_bus_message(msg_type: &str, raw_bytes: &[u8], state: &Arc<Mutex<Daemon
     }
 }
 
-/// Decode `UNIFIED_SPIRIT_FILTER_DOWN.multipliers.outer_body[5]` from a
-/// structured payload. Sibling of `decode_filter_down_payload` in
-/// titan-trinity-daemon::subscriptions which only extracts inner fields;
-/// outer daemons need the outer slice from the same message. SPEC §8.2
-/// line 789 + §8.10 line 900: payload is `rmpv::Value::Map` per §8.6 schema.
-/// Closure of `rFP_worker_broadcast_topics_completion §4.C-ter` (2026-05-13).
+/// Decode `UNIFIED_SPIRIT_FILTER_DOWN.multipliers.outer_body[5]` from a structured payload. Sibling of
+/// `decode_filter_down_payload` in titan-trinity-daemon::subscriptions which only extracts inner fields; outer
+/// daemons need the outer slice from the same message. line 789 + line 900: payload is `rmpv::Value::Map` per
+/// schema.
 fn decode_unified_outer_body(payload: &rmpv::Value) -> Result<[f32; 5]> {
     use rmpv::Value;
     let map = match payload {
@@ -316,9 +292,9 @@ async fn run_tick_loop(
     shm_dir: std::path::PathBuf,
     data_dir: std::path::PathBuf,
 ) -> Result<()> {
-    // Post-A.S8 D2 cadence migration (rFP §4.2): Schumann body (7.83 Hz)
+    // Post-A.S8 cadence migration: Schumann body (7.83 Hz)
     // tick + bus publish throttled to OUTER_BODY_BUS_PUBLISH_INTERVAL_S.
-    // Body-slowest G13 invariant: this throttle (45s) > mind (15s) > spirit (5s).
+    // Body-slowest invariant: this throttle (45s) > mind (15s) > spirit (5s).
     let epoch_t0 = tokio::time::Instant::now();
     let generator = SchumannGenerator::new(SchumannRole::Body, epoch_t0);
     let period_ns = generator.period_ns();
@@ -327,7 +303,7 @@ async fn run_tick_loop(
     let mut content_gate = ContentGate::new();
     let mut ground_up = GroundUpEnricher::new(Side::Body);
     let mut publish_throttle = PublishThrottle::new(OUTER_BODY_BUS_PUBLISH_INTERVAL_S);
-    // §G5.2 item 4 — restore exact tensor + observable state from checkpoint
+    // item 4 — restore exact tensor + observable state from checkpoint
     // on boot; cold-start at 0.5 only when sidecar absent/invalid.
     let (mut prev, mut prev2, mut last_obs_restored) =
         match load_checkpoint_for_part::<5>(&data_dir, CHECKPOINT_PART) {
@@ -339,16 +315,16 @@ async fn run_tick_loop(
             }) => (prev, prev2, Some(last_obs)),
             None => ([0.5_f32; 5], [0.5_f32; 5], None),
         };
-    // §G5.2 item 5 + item 2: per-Titan gains + live neuromod-gain.
+    // item 5 + item 2: per-Titan gains + live neuromod-gain.
     let mut cfg = load_restoring_cfg(&shm_dir, Layer::Body);
     let mut neuromod_slot = open_neuromod_slot_if_present(&shm_dir);
     let neuromod_path = shm_dir.join("neuromod_state.bin");
     let mut focus_input_slot = open_focus_input_if_present(&shm_dir);
     let focus_input_path = shm_dir.join("focus_input.bin");
-    // P0.5 / D-SPEC-131 §G5.1 UP-leg gift state (outer mirror of inner-body).
+    // UP-leg gift state (outer mirror of inner-body).
     let mut pulse_watcher = PulseWatcher::open(&shm_dir);
     let mut journey_acc: JourneyAccumulator<5> = JourneyAccumulator::new();
-    // P0.6-C / D-SPEC-132 PolarityHomeostat for outer_body.
+    // C / PolarityHomeostat for outer_body.
     let mut polarity_homeostat: PolarityHomeostat<5> =
         PolarityHomeostat::new(PolarityHomeostatCfg::for_body());
     let mut tick_count: u64 = 0;
@@ -417,17 +393,12 @@ async fn run_tick_loop(
                         &mut journey_acc, &balanced_pulse_edges,
                         &mut polarity_homeostat,
                     ).await {
-                        // BUG-KERNEL-STATE-PUBLISH-BROKEN-PIPE-HOTLOOP-20260816:
-                        // this was unthrottled. A dead bus peer made it fire
-                        // ~105x/second for two days — 4.3M identical lines that
-                        // filled /var/log on a disk at 98%. Loud once, then
-                        // every 1000th, always carrying the running total.
                         if let Some(total) = tick_fail_log.record() {
                             warn!(err = ?e, total_failures = total,
                                   "tick failed (continuing)");
                         }
                     }
-                    // §G5.2 item 4 — periodic checkpoint write.
+                    // item 4 — periodic checkpoint write.
                     if tick_count.is_multiple_of(CHECKPOINT_WRITE_EVERY_N_TICKS) {
                         if let Some(o) = last_obs_restored.as_ref() {
                             if let Err(e) = write_checkpoint_for_part::<5>(
@@ -464,7 +435,7 @@ async fn run_tick_loop(
     Ok(())
 }
 
-/// Stale threshold per SPEC §18.1 = 3 × natural_cadence (= 30s for outer-body).
+/// Stale threshold per = 3 × natural_cadence (= 30s for outer-body).
 fn outer_body_stale_threshold_s() -> f64 {
     OUTER_BODY_TICK_BASE_S * 3.0
 }
@@ -490,9 +461,6 @@ async fn run_one_tick(
     balanced_pulse_edges: &BalancedPulseEdges,
     polarity_homeostat: &mut PolarityHomeostat<5>,
 ) -> Result<()> {
-    // 1. Read sensor cache (msgpack source dict from Python sidecar) +
-    //    project to 5D body vector. On stale or missing, use last-known.
-    //    This is raw[t] per §G5.2 — the un-enriched producer output.
     let last_body = {
         let s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
         s.last_body
@@ -505,7 +473,7 @@ async fn run_one_tick(
         let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
         let epoch_due = s.epoch_pending;
         s.epoch_pending = false;
-        // D-SPEC-121 (v1.54.0): one-shot consume-and-clear (see inner-body).
+        // one-shot consume-and-clear (see inner-body).
         (
             s.unified.take(),
             s.local.take(),
@@ -522,13 +490,8 @@ async fn run_one_tick(
         (None, None) => vec![1.0_f32; 5],
     };
 
-    // 4. Apply filter_down multipliers (G7 clamp [0.3, 3.0] enforced by lib).
     apply_multipliers(&mut body, &composed);
 
-    // 5. ground_up — 0E held-nudge model (SPEC §G5.1, D-SPEC-97 refinement):
-    //    RECOMPUTE the damped nudge ONCE per kernel epoch (so the 0.95 EMA
-    //    evolves at epoch cadence), then APPLY the held nudge every tick.
-    //    Per G10 ground_up_body_range=0:5 — body all 5D grounded.
     if topology_fresh {
         if epoch_due {
             if let Ok(topology_lower) = read_topology_outer_lower(topology_slot) {
@@ -543,23 +506,17 @@ async fn run_one_tick(
         s.last_body = body;
     }
 
-    // 6b. §G5.2 traveling-tensor update (Layer::Body). `last_body` (step 6) keeps
-    //     the producer/drive value for stale fallback; the traveling state `x` is
-    //     what is written/published.
-    //     enrichment = (enriched − raw) — filter_down + ground_up delta, applied
-    //     as a SEPARATE full-weight additive term per §G5.2 equation. Spring is
-    //     modulated by live neuromod gain (§G5.2 item 2).
     let mut enrichment = [0.0_f32; 5];
     for i in 0..5 {
         enrichment[i] = body[i] - raw[i];
     }
-    // §G12 FOCUS cascade: amplified nudge composes into enrichment_force.
+    // FOCUS cascade: amplified nudge composes into enrichment_force.
     let focus = read_focus_nudge::<5>(focus_input_slot, FocusPart::OuterBody);
     compose_focus_into_enrichment(&mut enrichment, &focus);
     cfg.neuromod_gain = read_neuromod_gain(neuromod_slot);
     let obs = observe(&prev[..], &prev2[..]);
     *last_obs_restored = Some(obs);
-    // P0.6-C / D-SPEC-132: apply pending CORRECTIVE_NUDGE before stateful_update.
+    // C / apply pending CORRECTIVE_NUDGE before stateful_update.
     let pending_nudge = {
         let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
         s.pending_nudge.take()
@@ -578,14 +535,14 @@ async fn run_one_tick(
     *prev = body_state;
     let body = body_state;
 
-    // 6c. P0.5 / D-SPEC-131 §G5.1 UP-leg balance gift — outer mirror of inner.
+    // 6c. / UP-leg balance gift — outer mirror of inner.
     let tick_ts = now_secs();
     journey_acc.tick(JourneyTickInputs {
         x: &body,
         obs,
         now_secs: tick_ts as f32,
     });
-    // P0.6-C / D-SPEC-132: PolarityHomeostat tick (outer mirror).
+    // C / PolarityHomeostat tick (outer mirror).
     if let Some(ev) = polarity_homeostat.tick(obs.polarity, &body) {
         let payload = encode_extreme_imbalance("body", TrinitySide::Outer, &ev, tick_ts);
         if let Err(e) = bus
@@ -636,16 +593,8 @@ async fn run_one_tick(
             .map_err(|e| anyhow!("slot write: {e}"))?;
     }
 
-    // 7b. Phase C dim-live tracker bridge (rFP §4.7) — record per tick
-    //     at full Schumann body cadence (independent of bus publish
-    //     throttle). dim-live needs the per-tick firing signal even
-    //     though BODY_STATE bus publish is throttled to every ~45s.
     firing_writer.record_tick(&body, &[], now_secs());
 
-    // 8. Bus publish throttled per OUTER_BODY_BUS_PUBLISH_INTERVAL_S (post-A.S8
-    //    D2 — rFP §4.2). Tick fires at Schumann body (7.83 Hz) but
-    //    BODY_STATE publishes only every ~45s. Slot writes (above) remain
-    //    at full tick cadence under content-hash gating.
     if publish_throttle.should_publish() {
         let payload = encode_body_state_payload(&body);
         bus.publish("BODY_STATE", Some("all"), Some(payload))
@@ -657,10 +606,6 @@ async fn run_one_tick(
 }
 
 /// Read the outer_body sensor cache + project msgpack source dict to 5D.
-///
-/// Cold boot / stale fallback: returns `last_body` (last successful
-/// compute). On Python sidecar source-dict shape parsing failure,
-/// returns `last_body` and logs WARN (rate-limited by tracing).
 fn read_outer_body_from_cache(path: &Path, last_body: [f32; 5]) -> [f32; 5] {
     match read_sensor_cache(path, outer_body_stale_threshold_s()) {
         Ok(SensorCacheRead::Fresh { payload, .. }) => {
@@ -690,27 +635,10 @@ fn read_outer_body_from_cache(path: &Path, last_body: [f32; 5]) -> [f32; 5] {
     }
 }
 
-// ── V6 outer_body_5d full port ─────────────────────────────────────
-//
-// Byte-identical port of `titan_hcl/logic/outer_trinity.py::_collect_outer_body`
-// (lines 372–478). 5DT V6 body-felt semantics with weighted blends + clamp.
-//
-// Parity bar: |Δ| < 1e-4 (the Python output is `round(v, 4)`, so f32 cast
-// preserves all 4-decimal-place values within 1e-4 of f64).
-//
-// Closes rFP_phase_c_close_all_runtime_gaps chunk 9G — supersedes the
-// stub-port that read only `sol_balance` for dim[0]. Per Prime Directive #1
-// "if a function exists, it MUST do the work its name claims".
 
-/// V6 5DT body-felt projection. Pure compute — caller passes the
-/// msgpack-encoded source dict from the Python sidecar plus the
-/// previous-tick `last_body` (used by dim[2] somatosensation per
-/// `outer_trinity.py:434` `current_ob2 = self._last_outer_body[2]`,
-/// with the 9G decay-fix applied — see [`apply_dim2_decay`]).
-///
-/// Returns `Err` only when the msgpack envelope is fundamentally malformed
-/// (not a map). Missing individual fields contribute their documented
-/// neutral defaults (0.5 for ratios / scalars, 0.0 for rates).
+/// V6 5DT body-felt projection. Pure compute — caller passes the msgpack-encoded source dict from the Python
+/// sidecar plus the previous-tick `last_body` (used by dim[2] somatosensation per `outer_trinity.py:434`
+/// `current_ob2 = self._last_outer_body[2]`, with the 9G decay-fix applied — see [`apply_dim2_decay`]).
 fn project_outer_body_5d(payload: &[u8], last_body: [f32; 5]) -> Result<[f32; 5]> {
     use rmpv::Value;
     let v: Value = rmpv::decode::read_value(&mut std::io::Cursor::new(payload))
@@ -725,29 +653,12 @@ fn project_outer_body_5d(payload: &[u8], last_body: [f32; 5]) -> Result<[f32; 5]
     let sys_stats = lookup_map(map, "system_sensor_stats");
     let net_stats = lookup_map(map, "network_monitor_stats");
     let tx_lat = lookup_map(map, "tx_latency_stats");
-    // D-SPEC-101 Phase-2: minutes-scale rate-of-change breath for entropy[68]
+    // Phase-2: minutes-scale rate-of-change breath for entropy[68]
     // + thermal[69] (computed + tracked by the plugin ChangeBreathTracker).
     let outer_body_change = lookup_map(map, "outer_body_change");
 
-    // ── [0] interoception RE-GROUNDED (D-SPEC-101 Phase-2) ────────────
-    //   π-cluster heartbeat variance over a rolling 24h window (HRV-like) —
-    //   the Titan's awareness of its own fluctuating inner cadence. The plugin
-    //   EmaVarianceTracker emits the scale-free CV² of the π-heartbeat pulse
-    //   rate (`pi_heartbeat_hrv`). Was 0.4*sol_norm + 0.3*block_rate +
-    //   0.3*anchor_fresh (a chain/wallet-liveness blend — that signal lives in
-    //   the SAT origin/transactional dims; topology rate-of-change is used
-    //   elsewhere). Source: top-level pi_heartbeat_hrv. Per Maker 2026-05-21.
     let interoception: f64 = safe_clamp(field_or_default(Some(map), "pi_heartbeat_hrv", 0.5));
 
-    // ── [1] proprioception RE-GROUNDED (P0.6-B / Maker call 2026-05-26) ──
-    //   D-SPEC-104 pattern: the legacy composite formula (peer_entropy +
-    //   helper_health + bus_module_diversity) produced a near-constant 0.7
-    //   under steady fleet conditions → std=0.02 fleet-wide per audit
-    //   2026-05-25. Re-ground to ChangeBreathTracker's `proprioception_change`
-    //   (computed L2-side by outer_sidecar_providers from the SAME composite
-    //   level — so the dim now breathes on |Δlevel|/dt instead of the level
-    //   itself). Falls back to the legacy composite when outer_body_change
-    //   field is absent (graceful pre-D-SPEC-104 producer compatibility).
     let proprioception_change_opt: Option<f64> = outer_body_change.as_ref().and_then(|m| {
         for (k, v) in m.iter() {
             if let rmpv::Value::String(s) = k {
@@ -768,13 +679,6 @@ fn project_outer_body_5d(payload: &[u8], last_body: [f32; 5]) -> Result<[f32; 5]
         safe_clamp(0.5 * peer_entropy + 0.3 * helper_health + 0.2 * bus_module_diversity)
     };
 
-    // ── [2] somatosensation RE-GROUNDED (P0.6-B / Maker call 2026-05-26) ──
-    //   D-SPEC-104 pattern: legacy formula included `current_ob2` (self-reference
-    //   with decay-toward-0.5) which dominated → dim saturated at ~0.5 fleet-wide
-    //   per audit 2026-05-25. Re-ground to ChangeBreathTracker's
-    //   `somatosensation_change` (L2 composite: tx_lat_norm + cpu_spikes, NO
-    //   self-reference). Falls back to a stateless composite (no current_ob2)
-    //   when the change field is absent.
     let somatosensation_change_opt: Option<f64> = outer_body_change.as_ref().and_then(|m| {
         for (k, v) in m.iter() {
             if let rmpv::Value::String(s) = k {
@@ -797,21 +701,12 @@ fn project_outer_body_5d(payload: &[u8], last_body: [f32; 5]) -> Result<[f32; 5]
     // re-grounded path no longer depends on it).
     let _retired_current_ob2 = apply_dim2_decay(last_body[2] as f64);
 
-    // ── [3] entropy RE-GROUNDED (D-SPEC-101 Phase-2) ──────────────────
-    //   RATE OF CHANGE of the system-entropy level over a minutes-scale window
-    //   (breath), not the instantaneous value. The plugin composes the level
-    //   (ping_var/bus_drop/error_rate) + tracks |Δ|/dt via ChangeBreathTracker
-    //   (old instantaneous Rust formula deleted — no shim). Source:
-    //   outer_body_change.entropy_change. Per Maker 2026-05-21.
     let entropy: f64 = safe_clamp(field_or_default(
         outer_body_change.as_ref(),
         "entropy_change",
         0.0,
     ));
 
-    // ── [4] thermal RE-GROUNDED (D-SPEC-101 Phase-2) ──────────────────
-    //   RATE OF CHANGE of the thermal level (cpu_thermal/circadian/hormonal_heat)
-    //   over a minutes-scale window (breath). Source: outer_body_change.thermal_change.
     let thermal: f64 = safe_clamp(field_or_default(
         outer_body_change.as_ref(),
         "thermal_change",
@@ -831,8 +726,8 @@ fn project_outer_body_5d(payload: &[u8], last_body: [f32; 5]) -> Result<[f32; 5]
 
 // ── V6 helpers (named to mirror Python semantics) ─────────────────
 
-/// `_safe_clamp(value, lo=0.0, hi=1.0)` from `outer_trinity.py:749-756`.
-/// Defaults to 0.5 on NaN/Inf; otherwise clamps to [0, 1].
+/// `_safe_clamp(value, lo=0.0, hi=1.0)` from `outer_trinity.py:749-756`. Defaults to 0.5 on NaN/Inf; otherwise
+/// clamps to [0, 1].
 fn safe_clamp(v: f64) -> f64 {
     if v.is_nan() || v.is_infinite() {
         return 0.5;
@@ -840,19 +735,17 @@ fn safe_clamp(v: f64) -> f64 {
     v.clamp(0.0, 1.0)
 }
 
-/// Round to 4 decimal places (Python `round(v, 4)`) and return as f32.
-/// Python 3 uses banker's rounding (half-to-even); for f32-precision
-/// values the difference vs round-half-away-from-zero is below f32 ε
-/// for nearly all inputs. Tolerance check in parity tests = 1e-4.
+/// Round to 4 decimal places (Python `round(v, 4)`) and return as f32. Python 3 uses banker's rounding (half-to-
+/// even); for f32-precision values the difference vs round-half-away-from-zero is below f32 ε for nearly all
+/// inputs. Tolerance check in parity tests = 1e-4.
 fn round4_f32(v: f64) -> f32 {
     let scaled = v * 10_000.0;
     let rounded = scaled.round_ties_even();
     (rounded / 10_000.0) as f32
 }
 
-/// Look up a top-level key; if value is a map, return its entries.
-/// Missing or non-map values return None — callers treat that as
-/// "field absent → use defaults" (matches Python `sources.get("k") or {}`).
+/// Look up a top-level key; if value is a map, return its entries. Missing or non-map values return None —
+/// callers treat that as "field absent → use defaults" (matches Python `sources.get("k") or {}`).
 fn lookup_map(
     map: &[(rmpv::Value, rmpv::Value)],
     key: &str,
@@ -888,8 +781,8 @@ fn field_or_default(map: Option<&Vec<(rmpv::Value, rmpv::Value)>>, key: &str, de
     default
 }
 
-/// Compute helper_health = (count "available") / total per Python lines 415-417.
-/// total_helpers = max(1, len(helper_statuses)); empty/None → 0.5 neutral.
+/// Compute helper_health = (count "available") / total per Python lines 415-417. total_helpers = max(1,
+/// len(helper_statuses)); empty/None → 0.5 neutral.
 fn compute_helper_health(helper_statuses: Option<&Vec<(rmpv::Value, rmpv::Value)>>) -> f64 {
     let helpers = match helper_statuses {
         Some(h) => h,
@@ -911,20 +804,9 @@ fn compute_helper_health(helper_statuses: Option<&Vec<(rmpv::Value, rmpv::Value)
     available as f64 / total as f64
 }
 
-/// 9G decay-fix: dim[2] (somatosensation) reads its own previous-tick
-/// value (`current_ob2`) which without decay creates a self-reinforcing
-/// loop that saturates upward — Python's `_collect_outer_body` line
-/// 427 explicitly flagged this as "decay fix shipping in next commit;
-/// until then, saturates". Per rFP §4 + Maker decision 2026-05-06
-/// "no deferrals", the fix lands here:
-///
-///   `current_ob2 = 0.5 + (last_ob2 - 0.5) × DECAY_FACTOR`
-///
-/// `DECAY_FACTOR = 0.95` per tick (10s cadence) gives a half-life of
-/// log(0.5)/log(0.95) ≈ 13.5 ticks ≈ 2.25 minutes — long enough that
-/// genuine cumulative load still registers, short enough that
-/// transient spikes don't pin the dim. Both Python `outer_trinity.py`
-/// and Rust port apply identical decay so parity tests stay green.
+/// 9G decay-fix: dim[2] (somatosensation) reads its own previous-tick value (`current_ob2`) which without decay
+/// creates a self-reinforcing loop that saturates upward — Python's `_collect_outer_body` line 427 explicitly
+/// flagged this as "decay fix shipping in next commit; until then, saturates".
 fn apply_dim2_decay(last_ob2: f64) -> f64 {
     const DECAY_FACTOR: f64 = 0.95;
     0.5 + (last_ob2 - 0.5) * DECAY_FACTOR
@@ -935,8 +817,7 @@ fn open_slot(shm_dir: &Path, name: &str) -> Result<Slot> {
     Slot::open(&path).with_context(|| format!("open slot {}", path.display()))
 }
 
-/// Build a SPEC §8.5 outer `BODY_STATE` payload as `rmpv::Value::Map` per
-/// SPEC §8.10 line 900 byte-identical guarantee.
+/// Build a outer `BODY_STATE` payload as `rmpv::Value::Map` per line 900 byte-identical guarantee.
 fn encode_body_state_payload(body: &[f32; 5]) -> rmpv::Value {
     use rmpv::Value;
     let values = Value::Array(body.iter().map(|f| Value::F64(*f as f64)).collect());
@@ -964,9 +845,8 @@ mod tests {
     use tempfile::tempdir;
     use titan_core::constants::OUTER_BODY_5D_SCHEMA_VERSION;
 
-    /// Helper: pure-compute "what does run_one_tick produce given inputs"
-    /// — extracted so unit tests exercise the transformation pipeline
-    /// without spinning up tokio + bus + slots.
+    /// Helper: pure-compute "what does run_one_tick produce given inputs" — extracted so unit tests exercise the
+    /// transformation pipeline without spinning up tokio + bus + slots.
     fn pure_compute(
         raw_body: [f32; 5],
         unified: Option<[f32; 5]>,
@@ -1041,7 +921,7 @@ mod tests {
         let topo: [f32; 10] = [0.04, 0.04, 0.04, 0.04, 0.04, 0.0, 0.0, 0.0, 0.0, 0.0];
         let out = pure_compute(raw, None, None, Some(topo), &mut g);
         // Body all 5D nudged: delta = 0.002 * 0.1 * 1.0 = 0.0002 each
-        // (matches inner-body test pattern from C-S5; G10 ground_up_body_range=0:5)
+        // (matches inner-body test pattern; ground_up_body_range=0:5)
         for (i, val) in out.iter().enumerate() {
             assert!(
                 (val - 0.5002).abs() < 1e-5,
@@ -1066,7 +946,7 @@ mod tests {
         let body = [0.1, 0.2, 0.3, 0.4, 0.5];
         let bytes = encode_body_state_payload(&body);
         use rmpv::Value;
-        let v: Value = bytes; // §4.C-ter: encode_*_payload now returns Value directly
+        let v: Value = bytes; // encode_*_payload now returns Value directly
         let map = match v {
             Value::Map(items) => items,
             _ => panic!("not a map"),
@@ -1092,7 +972,7 @@ mod tests {
         let body = [0.0; 5];
         let bytes = encode_body_state_payload(&body);
         use rmpv::Value;
-        let v: Value = bytes; // §4.C-ter: encode_*_payload now returns Value directly
+        let v: Value = bytes; // encode_*_payload now returns Value directly
         if let Value::Map(items) = v {
             for (k, val) in items {
                 if let Value::String(s) = k {
@@ -1120,12 +1000,6 @@ mod tests {
 
     #[test]
     fn project_outer_body_returns_neutral_on_empty_dict() {
-        // Empty msgpack map → defaults dominate. D-SPEC-101 Phase-2:
-        // dim[0] interoception = pi_heartbeat_hrv default 0.5
-        // dim[1] = 0.5·0.5 + 0.3·0.5 + 0.2·0.5 = 0.5
-        // dim[2] = 0.4·0.5 + 0.3·apply_dim2_decay(0.5) + 0.3·0.0 = 0.35
-        // dim[3] entropy = outer_body_change.entropy_change absent → 0.0
-        // dim[4] thermal = outer_body_change.thermal_change absent → 0.0
         use rmpv::Value;
         let mut payload = Vec::new();
         rmpv::encode::write_value(&mut payload, &Value::Map(vec![])).unwrap();
@@ -1133,7 +1007,7 @@ mod tests {
         let body = project_outer_body_5d(&payload, last_body).unwrap();
         assert!((body[0] - 0.5).abs() < 1e-4);
         assert!((body[1] - 0.5).abs() < 1e-4);
-        // [2] somatosensation P0.6-B re-ground (D-SPEC-104): stateless fallback
+        // [2] somatosensation -B re-ground: stateless fallback
         // 0.6·tx_lat(0.5) + 0.4·cpu_spikes(0.0) = 0.3 (was 0.35 under the retired
         // self-referential decay formula).
         assert!((body[2] - 0.3).abs() < 1e-4);
@@ -1143,8 +1017,6 @@ mod tests {
 
     #[test]
     fn project_outer_body_interoception_reads_pi_heartbeat_hrv() {
-        // D-SPEC-101 Phase-2 (Maker 2026-05-21): interoception[0] = π-heartbeat
-        // 24h HRV (top-level pi_heartbeat_hrv), NOT the sol/block/anchor blend.
         use rmpv::Value;
         let mut payload = Vec::new();
         let map = Value::Map(vec![(
@@ -1162,7 +1034,7 @@ mod tests {
 
     #[test]
     fn project_outer_body_entropy_thermal_read_change_breath() {
-        // D-SPEC-101 Phase-2: entropy[3] + thermal[4] read the minutes-scale
+        // Phase-2: entropy[3] + thermal[4] read the minutes-scale
         // rate-of-change breath (outer_body_change.{entropy,thermal}_change).
         use rmpv::Value;
         let map = Value::Map(vec![(
@@ -1181,13 +1053,6 @@ mod tests {
 
     #[test]
     fn project_outer_body_dim2_reads_somatosensation_change() {
-        // P0.6-B re-grounding (Maker 2026-05-26, D-SPEC-104): somatosensation[2]
-        // reads ChangeBreathTracker's `somatosensation_change` (L2-computed) when
-        // present, with NO self-reference to last_body[2] — the legacy decay term
-        // was removed because the self-reference saturated the dim at ~0.5
-        // fleet-wide (audit 2026-05-25). Replaces the retired
-        // `project_outer_body_dim2_decay_pulls_toward_neutral` (the decay behaviour
-        // no longer exists).
         use rmpv::Value;
         let map = Value::Map(vec![(
             Value::String("outer_body_change".into()),
@@ -1280,7 +1145,7 @@ mod tests {
                     ),
                 ]),
             ),
-            // D-SPEC-101 Phase-2 source keys: interoception[0] = π HRV,
+            // Phase-2 source keys: interoception[0] = π HRV
             // entropy[3]/thermal[4] = minutes-scale rate-of-change breath.
             (Value::String("pi_heartbeat_hrv".into()), Value::F64(0.55)),
             (
@@ -1293,17 +1158,9 @@ mod tests {
         ]);
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &payload).unwrap();
-        let last_body = [0.0_f32, 0.0, 0.6, 0.0, 0.0]; // last_body[2] no longer affects dim[2] (P0.6-B; decay term removed)
+        let last_body = [0.0_f32, 0.0, 0.6, 0.0, 0.0]; // last_body[2] no longer affects dim[2] (B; decay term removed)
         let body = project_outer_body_5d(&bytes, last_body).unwrap();
 
-        // Hand-computed expected:
-        //   d0 interoception = pi_heartbeat_hrv = 0.55                         (D-SPEC-101 Phase-2)
-        //   helper_health = 2/3 ≈ 0.6667
-        //   d1 proprioception (no change field → composite fallback) = 0.5·0.8 + 0.3·0.6667 + 0.2·0.6 = 0.72
-        //   d2 somatosensation (P0.6-B / D-SPEC-104, no change field → stateless fallback, no last_body):
-        //        0.6·tx_lat(0.4) + 0.4·cpu_spikes(0.2) = 0.32
-        //   d3 entropy = outer_body_change.entropy_change = 0.33               (D-SPEC-101 Phase-2 breath)
-        //   d4 thermal = outer_body_change.thermal_change = 0.66
         let expected = [0.55_f32, 0.72_f32, 0.32_f32, 0.33_f32, 0.66_f32];
         for i in 0..5 {
             assert!(
@@ -1396,24 +1253,24 @@ mod tests {
 
     #[test]
     fn stale_threshold_is_3x_cadence() {
-        // SPEC §18.1 + D-SPEC-100: outer_body cadence 45s × 3 = 135s
+        // outer_body cadence 45s × 3 = 135s
         assert_eq!(outer_body_stale_threshold_s(), 135.0);
     }
 
     #[test]
     fn cadence_constants_match_spec() {
-        // Sensor sidecar source-refresh cadence (D-SPEC-100: stale threshold source).
-        // G13 body-slowest: 45s = strict 1:3:9 (spirit 5 / mind 15 / body 45).
+        // Sensor sidecar source-refresh cadence (stale threshold source).
+        // body-slowest: 45s = strict 1:3:9 (spirit 5 / mind 15 / body 45).
         assert_eq!(OUTER_BODY_TICK_BASE_S, 45.0);
         // Bus publish throttle (Schumann body × 39 ≈ 45s) — now mirrors TICK_BASE.
-        // Body-slowest G13 invariant: 45 > 15 (mind) > 5 (spirit).
+        // Body-slowest invariant: 45 > 15 (mind) > 5 (spirit).
         assert_eq!(OUTER_BODY_BUS_PUBLISH_INTERVAL_S, 45.0);
     }
 
     #[test]
     fn schumann_body_period_is_canonical() {
         // Daemon ticks at SCHUMANN_BODY_HZ (7.83 Hz, ~127.7ms) per
-        // post-A.S8 D2 cadence migration.
+        // post-A.S8 cadence migration.
         let g = SchumannGenerator::new(SchumannRole::Body, tokio::time::Instant::now());
         let period_ns = g.period_ns();
         assert!(

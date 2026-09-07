@@ -1,10 +1,4 @@
-"""Phase D.1 (RFP_supervision_lifecycle §7.D) — bus-independent worker self-save.
-
-Verifies worker_shutdown's registry + run-once semantics + the floor SIGTERM
-handler. These are the unit-level guarantees behind "a worker persists its
-state on SIGTERM without the bus" — the foundation that makes graceful shutdown
-survive a dead/slow bus (no hang, no data loss → no SIGKILL).
-"""
+"""bus-independent worker self-save."""
 import importlib
 import signal
 
@@ -85,8 +79,9 @@ def test_floor_handler_converts_sigterm_to_keyboardinterrupt(_fresh_module):
 
 
 def test_floor_handler_actually_interrupts_a_blocking_wait(_fresh_module):
-    """End-to-end: a real SIGTERM raises KeyboardInterrupt in the main thread,
-    exactly as it would interrupt a worker blocked in recv_queue.get()."""
+    """End-to-end: a real SIGTERM raises KeyboardInterrupt in the main thread, exactly as it would interrupt a worker
+    blocked in recv_queue.get().
+    """
     import os
     import threading
     import time

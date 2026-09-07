@@ -53,7 +53,6 @@ class TestPluginRegistration:
         assert set(stats["plugins"]) == {"arc_puzzle", "language", "creative", "communication"}
 
 
-# ── Phase 1: Record ───────────────────────────────────────────────
 
 class TestRecord:
     def test_record_basic(self, orchestrator):
@@ -96,7 +95,6 @@ class TestRecord:
         assert rid > 0
 
 
-# ── Phase 2: Distill ──────────────────────────────────────────────
 
 class TestDistill:
     def _seed_records(self, eo, domain, n=10, score_range=(0.3, 0.9)):
@@ -152,7 +150,6 @@ class TestDistill:
         assert insights2 == []  # already distilled
 
 
-# ── Phase 3: Bias ─────────────────────────────────────────────────
 
 class TestBias:
     def _seed_and_distill(self, eo, domain="arc_puzzle", n=20):

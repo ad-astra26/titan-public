@@ -1,45 +1,4 @@
-"""Phase 6 — OracleRouter (§P6.F).
-
-The synthesis_worker-owned orchestration layer for `TruthOraclePlug`
-invocations. Per SPEC §25.1 INV-Syn-12 + INV-Syn-13:
-
-- **Routes** ``OracleClaim.domain → plug.can_handle()`` selecting which
-  registered `TruthOraclePlug` handles the claim.
-- **Applies** the INV-Syn-13 metabolic gate (via `OracleGate` from
-  §P6.A) before any metered plug fires; gate-denied claims STILL get
-  an anchored ``OracleVerdict(verdict="unknown", evidence_ref=
-  "metabolic_gate_denied"|"daily_budget_exhausted")`` per the
-  "rejection is auditable" rule.
-- **Tracks** per-day spend in ``data/synthesis.duckdb ::
-  oracle_daily_spend`` (sole writer = synthesis_worker per INV-Syn-3
-  / G21).
-- **Anchors** the verdict per INV-Syn-12 routing:
-    - **Standalone** verdicts (caller did NOT pass a
-      ``parent_tool_call_tx``) ride the canonical fork that matches
-      the claim domain (table below).
-    - **Tool-call companion** verdicts (caller passed a
-      ``parent_tool_call_tx``) are buffered + Merkle-batched into a
-      single ``OracleVerdictBatch`` TX per dream window per fork
-      (per §16.1 micro-event tier; bounds chain growth per §B.7).
-- **Is the sole emitter** of standalone OracleVerdict TXs — INV-4
-  single-canonical-write-path extends through the router via
-  ``OuterMemoryWriter``.
-
-Construction takes injected dependencies so unit tests can stub
-each independently:
-- ``gate``: an ``OracleGate`` (already configured from §P6.A).
-- ``spend_store``: an ``OracleSpendStore`` reading/writing
-  ``oracle_daily_spend``.
-- ``outer_memory_writer``: the synthesis_worker's
-  ``OuterMemoryWriter`` instance (sole canonical write path —
-  INV-4).
-- ``balance_provider``: callable ``() -> float`` returning current
-  Titan SOL balance (the worker passes a closure over
-  ``network.balance`` typically).
-- ``now_fn``: callable ``() -> float`` returning wall-clock epoch
-  seconds (injectable for deterministic tests around the dream-
-  window batch flush cadence).
-"""
+"""OracleRouter."""
 from __future__ import annotations
 
 import datetime
@@ -68,23 +27,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# ─────────────────────────────────────────────────────────────────────────
-# INV-Syn-12 — claim domain → canonical fork routing table.
-# Tool-call companion verdicts override this and ride the parent fork.
-# ─────────────────────────────────────────────────────────────────────────
 
 CLAIM_DOMAIN_TO_FORK: dict[str, str] = {
-    # P6.B coding_sandbox
     "code_correctness": "procedural",
     "math_correctness": "procedural",
-    # P6.C solana_rpc
     "solana_tx_confirmed": "procedural",
     "solana_account_balance_gte": "procedural",
     "solana_program_invoked": "procedural",
-    # P6.D web_api
     "web_fact": "declarative",
     "wiki_fact": "declarative",
-    # P6.E x_oracle
     "topic_trending": "declarative",
     "account_exists": "declarative",
     "post_real": "declarative",
@@ -96,28 +47,22 @@ CLAIM_DOMAIN_TO_FORK: dict[str, str] = {
 
 # Default fork when the router sees a claim domain not in the table
 # (e.g. a plug registers a brand-new domain via can_handle pre-route-table
-# update). Choose "meta" — symmetric with tombstone routing per INV-Syn-9.
+# update). Choose "meta" — symmetric with tombstone routing.
 _UNKNOWN_DOMAIN_FORK: str = "meta"
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# OracleSpendStore — sole writer to oracle_daily_spend (INV-Syn-3 / G21)
+# OracleSpendStore — sole writer to oracle_daily_spend
 # ─────────────────────────────────────────────────────────────────────────
 
 
 class OracleSpendStore:
-    """Wraps the ``oracle_daily_spend`` table on ``data/synthesis.duckdb``.
-
-    All writes are serialized through an internal lock so the router
-    can be invoked from multiple coroutines/threads inside the
-    synthesis_worker process; INV-Syn-3 sole-writer is preserved
-    because only this process holds the DB handle.
-    """
+    """Wraps the ``oracle_daily_spend`` table on ``data/synthesis.duckdb``."""
 
     def __init__(self, conn, writer=None):
         self._conn = conn
         # Single-writer-thread (Option C): the conn is touched only on the one
-        # SynthesisWriter thread (the @on_writer methods below). INV-Syn-3 sole
+        # SynthesisWriter thread (the @on_writer methods below). sole
         # writer preserved. Tests inject no writer → InlineWriter runs inline.
         self._writer = resolve_writer(writer)
         # Vestigial after Option C (writer thread serializes); reentrant guard.
@@ -151,11 +96,7 @@ class OracleSpendStore:
         *,
         now: Optional[float] = None,
     ) -> float:
-        """UPSERT today's row; return the new cumulative ``spent_sol``.
-
-        ``cost_sol = 0.0`` is a valid call (free oracle / gate-denied path
-        still bumps ``n_calls`` so the audit log shows the attempt).
-        """
+        """UPSERT today's row; return the new cumulative ``spent_sol``."""
         now = now or time.time()
         today = self._today(now)
         with self._lock:
@@ -184,8 +125,7 @@ class OracleSpendStore:
 
     @on_writer
     def export_snapshot(self, *, now: Optional[float] = None) -> dict:
-        """Today's per-oracle spend snapshot for the Observatory
-        ``/v6/synthesis/oracles/budget`` route (P6.K)."""
+        """Today's per-oracle spend snapshot for the Observatory /v6/synthesis/oracles/budget route."""
         now = now or time.time()
         today = self._today(now)
         with self._lock:
@@ -205,29 +145,28 @@ class OracleSpendStore:
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Companion-batch buffer — INV-Syn-12 tool-call companion verdicts
+# Companion-batch buffer — tool-call companion verdicts
 # ─────────────────────────────────────────────────────────────────────────
 
 
 @dataclass
 class _CompanionEntry:
-    """One buffered (parent_tool_call_tx_hash, verdict_hash) leaf for the
-    next ``OracleVerdictBatch`` TX flush. ``verdict`` is the full verdict
-    payload — included so the flushed batch carries enough audit detail
+    """One buffered (parent_tool_call_tx_hash, verdict_hash) leaf for the next ``OracleVerdictBatch`` TX flush.
+    ``verdict`` is the full verdict payload — included so the flushed batch carries enough audit detail
     (oracle_id, evidence_ref, cost) without needing to walk CAS.
     """
 
     parent_tool_call_tx: str
     verdict: OracleVerdict
-    fork: str           # parent tool-call's fork — INV-Syn-12 routing
+    fork: str           # parent tool-call's fork — routing
     parent_goal: str = ""   # EEL B1 — the goal this tool-use served (→ goal_class)
     tool_id: str = ""       # EEL B1 — the tool used (→ task_shape)
 
 
 @dataclass
 class _CompanionBuffer:
-    """In-memory buffer per (fork). Flushed at dream boundary by the
-    synthesis_worker into one ``OracleVerdictBatch`` TX per fork.
+    """In-memory buffer per (fork). Flushed at dream boundary by the synthesis_worker into one ``OracleVerdictBatch``
+    TX per fork.
     """
 
     by_fork: dict[str, list[_CompanionEntry]] = field(default_factory=lambda: defaultdict(list))
@@ -241,11 +180,9 @@ class _CompanionBuffer:
 
 @dataclass
 class RouterResult:
-    """What the router returns to the caller — both the verdict (for any
-    downstream logic the caller may want) AND the anchored TX hash
-    (so the caller can FORK_READ it back, attach it to a procedural
-    record, etc.). For tool-call companion path: ``anchor_tx`` is None
-    until the dream-boundary batch flush emits the rollup TX.
+    """What the router returns to the caller — both the verdict (for any downstream logic the caller may want) AND
+    the anchored TX hash (so the caller can FORK_READ it back, attach it to a procedural record, etc.). For tool-
+    call companion path: ``anchor_tx`` is None until the dream-boundary batch flush emits the rollup TX.
     """
 
     verdict: OracleVerdict
@@ -255,15 +192,7 @@ class RouterResult:
 
 
 class OracleRouter:
-    """Sole emitter of standalone OracleVerdict TXs (INV-Syn-12, extending INV-4).
-
-    Invoked by:
-    - the synthesis_worker's verify-claim entry point (standalone)
-    - the ToolPlug invocation path in P6.I (tool-call companion)
-    - the §P5 graduation path (NOT this router — Phase 5 uses
-      ``OuterMemoryWriter.write_concept_version_with_proof`` directly;
-      Phase 6 does NOT change that path).
-    """
+    """Sole emitter of standalone OracleVerdict TXs (extending)."""
 
     def __init__(
         self,
@@ -280,24 +209,21 @@ class OracleRouter:
         self._balance_provider = balance_provider
         self._now_fn = now_fn
 
-        # Registered plugs indexed by oracle_id. The router asks each plug
-        # `can_handle(domain)` at verify time — domain→plug is dynamic so
-        # plugs can be hot-swapped (P4.K future).
         self._plugs: dict[str, TruthOraclePlug] = {}
 
-        # Companion-batch buffer for tool-call verdicts (INV-Syn-12).
+        # Companion-batch buffer for tool-call verdicts.
         self._companions = _CompanionBuffer()
-        # EEL B1 (D-SPEC-153) — optional skill-score capture sink, fired per
+        # EEL B1 — optional skill-score capture sink, fired
         # canonical companion verdict at flush. None = no capture (back-compat).
         self._score_event_sink = None
 
     # ── registry ────────────────────────────────────────────────────────
 
     def register(self, plug: TruthOraclePlug) -> None:
-        """Register a TruthOraclePlug instance. ``oracle_id`` must be unique
-        (registering the same id twice overwrites — last-write-wins; the
-        synthesis_worker registers each plug exactly once at boot, so
-        this is intentional simplicity)."""
+        """Register a TruthOraclePlug instance. ``oracle_id`` must be unique (registering the same id twice overwrites —
+        last-write-wins; the synthesis_worker registers each plug exactly once at boot, so this is intentional
+        simplicity).
+        """
         self._plugs[plug.oracle_id] = plug
         logger.info(
             "[OracleRouter] registered plug oracle_id=%s cost_class=%s",
@@ -305,7 +231,7 @@ class OracleRouter:
         )
 
     def registered_oracles(self) -> list[dict]:
-        """Snapshot for ``/v6/synthesis/oracles/router`` (P6.K)."""
+        """Snapshot for /v6/synthesis/oracles/router."""
         return [
             {
                 "oracle_id": p.oracle_id,
@@ -325,23 +251,12 @@ class OracleRouter:
         parent_goal: Optional[str] = None,
         tool_id: Optional[str] = None,
     ) -> RouterResult:
-        """Run a claim through gate + plug + verdict emission.
-
-        ``parent_tool_call_tx`` set → tool-call companion path (verdict
-        buffered for batch emission at dream boundary). ``parent_tool_call_
-        fork`` is the parent tool-call TX's fork (typically ``procedural``
-        for tool calls); the batched verdict rides the same fork per
-        INV-Syn-12. Defaults to ``procedural`` when not given.
-
-        ``parent_tool_call_tx`` unset → standalone path (verdict anchored
-        immediately on the fork determined by claim.domain).
-        """
+        """Run a claim through gate + plug + verdict emission."""
         # ── 1. plug selection ──
         plug = self._select_plug(claim.domain)
         if plug is None:
             return self._anchor_unsupported(claim, parent_tool_call_tx, parent_tool_call_fork)
 
-        # ── 2. metabolic gate (INV-Syn-13) ──
         oracle_id = plug.oracle_id
         balance = float(self._balance_provider() or 0.0)
         # remaining_daily_sol pulled from the spend ledger
@@ -391,7 +306,7 @@ class OracleRouter:
         except Exception:
             logger.exception("[OracleRouter] record_spend failed (oracle=%s)", oracle_id)
 
-        # ── 5. route + anchor per INV-Syn-12 ──
+        # ── 5. route + anchor per ──
         if parent_tool_call_tx is not None:
             return self._buffer_companion(
                 verdict, parent_tool_call_tx, parent_tool_call_fork,
@@ -418,9 +333,9 @@ class OracleRouter:
         parent_tool_call_tx: Optional[str],
         parent_tool_call_fork: Optional[str],
     ) -> RouterResult:
-        """No registered plug handles this domain — anchor an unknown
-        verdict so the unsupported attempt is auditable (still per INV-4
-        single canonical write path)."""
+        """No registered plug handles this domain — anchor an unknown verdict so the unsupported attempt is auditable
+        (still per single canonical write path).
+        """
         verdict = OracleVerdict(
             oracle_id="router",
             verdict="unknown",
@@ -487,16 +402,7 @@ class OracleRouter:
         parent_goal: Optional[str] = None,
         tool_id: Optional[str] = None,
     ) -> None:
-        """Buffer a PRE-COMPUTED companion verdict (operator-closure C2 / W7).
-
-        For a tool that IS its own truth oracle (e.g. coding_sandbox — §11.1),
-        the tool's execution already produced the verdict; re-running it through
-        ``verify()`` would double-execute (and, for the sandbox, block up to 30s,
-        violating G19). The chat-time tool emits its already-known verdict here
-        (via the bus → synthesis_worker), and it is buffered for the same
-        dream-boundary OracleVerdictBatch flush as router-produced verdicts —
-        so chat-driven tool calls count toward §A.6 coverage. No plug re-run.
-        """
+        """Buffer a PRE-COMPUTED companion verdict (operator-closure C2)."""
         v = OracleVerdict(
             oracle_id=str(oracle_id),
             verdict=str(verdict),
@@ -512,12 +418,8 @@ class OracleRouter:
     # ── companion batch flush (called at dream boundary) ────────────────
 
     def flush_companion_batches(self) -> dict[str, str]:
-        """Emit one ``OracleVerdictBatch`` TX per fork that has buffered
-        entries. Returns ``{fork_name: anchor_tx_hash}`` for the synthesis_
-        worker's audit log.
-
-        Called from the synthesis_worker's DREAM_STATE_CHANGED dreaming=True
-        handler (mirrors P4 ConsolidationPass + P5 ForkGC cadence).
+        """Emit one ``OracleVerdictBatch`` TX per fork that has buffered entries. Returns ``{fork_name: anchor_tx_hash}``
+        for the synthesis_ worker's audit log.
         """
         with self._companions.lock:
             # Snapshot + drain atomically.
@@ -559,11 +461,6 @@ class OracleRouter:
                 "[OracleRouter] flushed companion batch fork=%s n=%d merkle=%s tx=%s",
                 fork, len(entries), merkle_root[:16], tx[:16],
             )
-            # EEL B1 (D-SPEC-153 / INV-Syn-29) — feed the off-hot-path skill-score
-            # queue: each CANONICAL companion verdict that names its (goal, tool)
-            # becomes a (outcome, task-shape) score event. Fired AFTER the batch
-            # anchors so only on-chain verdicts score (INV-EEL-2). The sink is set
-            # by the synthesis_worker → skill_store.enqueue_score_event (INV-Syn-19).
             sink = self._score_event_sink
             if sink is not None:
                 for e in entries:
@@ -583,10 +480,10 @@ class OracleRouter:
             return sum(len(v) for v in self._companions.by_fork.values())
 
     def set_score_event_sink(self, sink) -> None:
-        """EEL B1 (D-SPEC-153) — wire the skill-score capture. The synthesis_worker
-        sets this to a closure over `skill_store.enqueue_score_event`; at each
-        companion-batch flush, every canonical verdict naming its (goal, tool) is
-        forwarded as an off-hot-path score event. None (default) = no capture."""
+        """EEL B1 — wire the skill-score capture. The synthesis_worker sets this to a closure over
+        `skill_store.enqueue_score_event`; at each companion-batch flush, every canonical verdict naming its (goal,
+        tool) is forwarded as an off-hot-path score event. None (default) = no capture.
+        """
         self._score_event_sink = sink
 
 

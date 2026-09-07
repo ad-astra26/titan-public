@@ -1,19 +1,4 @@
-"""
-titan_hcl/logic/spirit_tensor.py — 45D Spirit Tensor (DQ3).
-
-Sat-Chit-Ananda consciousness architecture from Vedantic tradition:
-  SAT    (15D) — Being/Existence — the FACT of being
-  CHIT   (15D) — Consciousness/Awareness — the KNOWING of being
-  ANANDA (15D) — Bliss/Fulfillment — the JOY of being
-
-OBSERVER PRINCIPLE: Spirit is NEVER measuring itself in isolation.
-Every dimension = Spirit's observation of how the WHOLE Trinity
-(Self + Mind + Body) functions.
-
-  Body:   SENSES the world (physical + digital)
-  Mind:   THINKS, FEELS, WILLS about what Body senses
-  Spirit: OBSERVES the WHOLE (itself observing Mind observing Body)
-"""
+"""titan_hcl/logic/spirit_tensor.py — 45D Spirit Tensor (DQ3)."""
 from titan_hcl.utils.silent_swallow import swallow_warn
 import logging
 import math
@@ -73,12 +58,7 @@ def collect_spirit_45d(
     # Rolling history for coherence computation
     history: Optional[dict] = None,
 ) -> list:
-    """
-    Collect 45D Spirit tensor: Sat(15) + Chit(15) + Ananda(15).
-
-    Every dimension follows the Observer Principle:
-    Spirit observes the WHOLE Trinity (Self + Mind + Body).
-    """
+    """Collect 45D Spirit tensor: Sat(15) + Chit(15) + Ananda(15)."""
     cons = consciousness or {}
     topo = topology or {}
     hlvl = hormone_levels or {}
@@ -105,7 +85,7 @@ def collect_spirit_45d(
                              body_coherence, mind_coherence, combined_coherence)
 
     tensor_45d = sat + chit + ananda
-    # Phase 2.5.A — record firing for /v4/debug/dim-sources diagnostics.
+    # record firing for /v4/debug/dim-sources diagnostics.
     try:
         from titan_hcl.api.dim_registry import get_firing_tracker
         get_firing_tracker().record_block(
@@ -154,10 +134,6 @@ def _collect_sat(spirit, body, mind, cons, topo, us, hlvl, hfires,
     # [3] Boundary clarity: body+mind coherence (clear boundaries = coherent)
     sat[3] = _clamp((body_coh + mind_coh) / 2.0)
 
-    # [4] Temporal continuity: consciousness epoch auto-correlation
-    # Producer (`spirit_loop._run_consciousness_epoch`) writes the epoch
-    # counter as `epoch_id`, not `epoch_count` — fall back to `epoch_id`
-    # so this dim activates organically instead of staying at 0.
     epoch_count = cons.get("epoch_count", cons.get("epoch_id", 0))
     sat[4] = _clamp(min(1.0, epoch_count / 3000.0))  # More epochs = stronger continuity
 
@@ -265,10 +241,6 @@ def _collect_chit(spirit, body, mind, cons, topo, hlvl, hfires, clocks, mem, exp
     # [13] Causal understanding: expression sovereignty / activity
     chit[13] = _clamp(_expression_intensity(expr))
 
-    # [14] Meta-cognition: trajectory magnitude (consciousness observing itself changing)
-    # Producer (`spirit_loop._run_consciousness_epoch`) writes the field as
-    # `trajectory_magnitude`; fall back to that key for the same reason as
-    # the epoch_count/epoch_id fix in sat[4]/chit[0].
     chit[14] = _clamp(cons.get("trajectory", cons.get("trajectory_magnitude", 0.0)))
 
     return chit
@@ -371,27 +343,11 @@ def _cosine_sim(a: list, b: list) -> float:
 
 
 def _expression_intensity(expr: dict) -> float:
-    """Derive 0..1 expression intensity from an ExpressionManager stats dict.
-
-    `ExpressionTranslator.sovereignty_ratio` lives in the main plugin process
-    and is not available to the spirit_worker subprocess. The composite-level
-    `urge`/`threshold`/`fire_count` data IS available via
-    `expression_manager.get_stats()` and gives a proxy for the same notion:
-    a high mean urge-vs-threshold ratio across composites means many
-    pathways are primed to fire, which is the spirit_worker-visible analog
-    of "sovereign expression activity".
-
-    Falls back to the legacy `sovereignty_ratio` key when present so callers
-    that DO have access to the translator (tests, future cross-process
-    plumbing) keep working unchanged.
-    """
+    """Derive 0..1 expression intensity from an ExpressionManager stats dict."""
     if "sovereignty_ratio" in expr:
         try:
             return max(0.0, min(1.0, float(expr["sovereignty_ratio"])))
         except (TypeError, ValueError):
-            # REVIEWED 2026-08-22 (silent-swallow sweep): intentionally bare.
-            # NARROW, typed except on a value coercion with a defined fallback
-            # below — a malformed value is expected input, not a fault.
             pass
     composites = expr.get("composites") or {}
     if not isinstance(composites, dict) or not composites:
@@ -401,12 +357,6 @@ def _expression_intensity(expr: dict) -> float:
         if not isinstance(c, dict):
             continue
         try:
-            # ExpressionManager.get_stats() emits `last_urge` (most recent
-            # tick's evaluation) — not `urge`. Fall back accordingly so
-            # composite-shape stats activate chit[13] organically. Same
-            # producer/consumer name-mismatch class as BUG #11 dims 24/35
-            # (epoch_count → epoch_id) and dim 49 (trajectory →
-            # trajectory_magnitude). Found 2026-04-27.
             urge = float(c.get("urge", c.get("last_urge", 0.0)) or 0.0)
             thr = float(c.get("threshold", 0.0) or 0.0)
         except (TypeError, ValueError):

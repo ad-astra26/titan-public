@@ -1,14 +1,4 @@
-//! slow_consumer — Per-subscriber drop-rate detection + rate-limited
-//! `BUS_SLOW_CONSUMER` emission.
-//!
-//! Per SPEC §3.1 D22 + §8.2:
-//! - Threshold: `BUS_SLOW_CONSUMER_DROP_RATE_RATIO = 0.05` (5%)
-//! - Warn rate-limit: `BUS_SLOW_CONSUMER_WARN_INTERVAL_S = 60.0`
-//! - Window reset: `60s` (counters cleared each minute)
-//!
-//! The drop-rate computation lives on
-//! [`crate::subscriber::BrokerSubscriber::is_slow_consumer`]. This module
-//! provides the periodic sweep + emission loop.
+//! slow_consumer — Per-subscriber drop-rate detection + rate-limited `BUS_SLOW_CONSUMER` emission.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -25,11 +15,6 @@ use crate::subscriber::SubscriberMap;
 pub const DROP_RATE_WINDOW: Duration = Duration::from_secs(60);
 
 /// One iteration of the slow-consumer sweep. Exposed for unit testing.
-///
-/// Returns the names of subscribers that crossed the threshold + had not
-/// been warned within `BUS_SLOW_CONSUMER_WARN_INTERVAL_S`. Caller emits
-/// `BUS_SLOW_CONSUMER` to all subscribers (or just the broker's
-/// observability channel).
 pub async fn slow_consumer_sweep(subs: &Arc<Mutex<SubscriberMap>>) -> Vec<String> {
     let now = SystemTime::now();
     let warn_interval = Duration::from_secs_f64(BUS_SLOW_CONSUMER_WARN_INTERVAL_S);
@@ -64,10 +49,6 @@ pub async fn slow_consumer_sweep(subs: &Arc<Mutex<SubscriberMap>>) -> Vec<String
 }
 
 /// Run the slow-consumer detection loop forever.
-///
-/// Cadence: every 10s walk the subscriber map; emit `BUS_SLOW_CONSUMER` for
-/// any subscriber whose drop-rate crossed the threshold AND hasn't been
-/// warned within the last `BUS_SLOW_CONSUMER_WARN_INTERVAL_S=60` seconds.
 pub async fn run_slow_consumer_loop(
     subs: Arc<Mutex<SubscriberMap>>,
     shutdown: Arc<tokio::sync::Notify>,

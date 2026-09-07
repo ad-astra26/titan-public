@@ -1,17 +1,4 @@
-"""Unit tests for `take_heap_snapshot()` and `TitanKernel.dump_heap`.
-
-Validates that the heap-snapshot helper:
-  - Returns the expected schema
-  - Counts known objects we plant in the heap
-  - Surfaces large containers in `top_containers`
-  - Filters containers below `container_min_len`
-  - Does not raise on weird C-level objects (frames, generators)
-  - Honors `top_types` and `top_containers` limits
-
-These tests run in-process (no subprocess) so the heap is whatever the
-test process happens to hold — we only assert on planted objects we
-control, not absolute counts.
-"""
+"""Unit tests for `take_heap_snapshot()` and `TitanKernel.dump_heap`."""
 from __future__ import annotations
 
 import gc

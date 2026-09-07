@@ -1,10 +1,4 @@
-"""Phase C guard — the canonical root bootstrap `setup_titan.sh` (W1.h, hardened).
-
-Static checks only: the script apt-installs + clones + execs the wizard, so it
-isn't safely runnable in CI. These guard the PUBLIC one-liner against syntax
-errors + the base-deps / handoff contract, and assert the Phase-C duplicate is
-gone (one canonical bootstrap, at repo root, where filter_lib.sh ships it).
-"""
+"""guard — the canonical root bootstrap `setup_titan.sh` (hardened)."""
 from __future__ import annotations
 
 import os

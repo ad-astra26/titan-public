@@ -1,20 +1,5 @@
-"""
-CRITICAL GATE: /v4/trinity-shm must return byte-identical Trinity state
-whether served from shm (microkernel.shm_trinity_enabled=true) or from
-the legacy state_register path (flag=false).
-
-If this test fails, shm_trinity_enabled MUST NOT be flipped on any Titan.
-
-Strategy:
-  1. Build a deterministic state_register populated with known 130D felt
-     + 30D topology + consciousness curvature/density values.
-  2. Instantiate the endpoint against that state_register with flag=false →
-     captures legacy JSON.
-  3. Write the same state to a test shm registry via StateRegistryWriter.
-  4. Instantiate the endpoint with flag=true → captures shm JSON.
-  5. Assert numerical equivalence (within float32 round-trip tolerance).
-
-Reference: titan-docs/PLAN_microkernel_phase_a.md §5.5.2
+"""CRITICAL GATE: /v4/trinity-shm must return byte-identical Trinity state whether served from shm
+(microkernel.shm_trinity_enabled=true) or from the legacy state_register path (flag=false).
 """
 from __future__ import annotations
 
@@ -91,7 +76,7 @@ def _make_client(plugin):
     app.state.titan_hcl = plugin
     app.state.titan_state = plugin
     app.include_router(router)
-    # Phase E: mount the v6 roof + legacy /v3,/v4→/v6 redirects so
+    # mount the v6 roof + legacy /v3,/v4→/v6 redirects so
     # deprecated paths resolve via 301/308 to the live v6 handler.
     from titan_hcl.api.v6 import router as _v6_router
     from titan_hcl.api.v6_deprecation import router as _v6_dep_router
@@ -159,12 +144,8 @@ def test_shm_path_returns_same_layout_when_flag_on(deterministic_state, shm_root
 
 def test_shm_and_legacy_paths_produce_numerically_equivalent_output(
         deterministic_state, shm_root):
-    """
-    CRITICAL GATE: endpoint output must be numerically equivalent whether
-    served from shm (flag=on) or legacy (flag=off).
-
-    This is THE test that determines whether shm_trinity_enabled=true is
-    safe to flip on a production Titan.
+    """CRITICAL GATE: endpoint output must be numerically equivalent whether served from shm (flag=on) or legacy
+    (flag=off).
     """
     felt_130, topo_30, curv, dens = deterministic_state
 

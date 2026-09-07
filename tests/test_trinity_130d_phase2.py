@@ -1,15 +1,4 @@
-"""
-test_trinity_130d_phase2.py — unit tests for Phase 2 of
-rFP_trinity_130d_awakening / SPEC §23.
-
-Scope: 13 new dims + their producers. Each test pins a specific
-formula against the SPEC §23 contract. Pure-function tests; no DB,
-no bus, no plugin instance — they protect the producer + tensor
-layers from regression as the architecture evolves.
-
-Run:
-  python -m pytest tests/test_trinity_130d_phase2.py -v -p no:anchorpy --tb=short
-"""
+"""test_trinity_130d_phase2.py — unit tests for"""
 from __future__ import annotations
 
 import math
@@ -19,9 +8,6 @@ from collections import deque
 import pytest
 
 
-# ─────────────────────────────────────────────────────────────────────
-# §4.4 — InnerPerceptionState (SPEC §23.5 inner_mind[5,7,9])
-# ─────────────────────────────────────────────────────────────────────
 
 class TestAudioPerception:
     def test_record_and_count_recent(self):
@@ -94,11 +80,11 @@ class TestInnerPerceptionStateNotifyCreate:
 
 
 # ─────────────────────────────────────────────────────────────────────
-# SPEC §23.5 — mind_tensor inner_mind feeling formulas
+# mind_tensor inner_mind feeling formulas
 # ─────────────────────────────────────────────────────────────────────
 
 class TestMindTensorPhase2Formulas:
-    """Pin SPEC §23.5 inner_mind[5,7,9] formulas."""
+    """Pin inner_mind[5,7,9] formulas."""
 
     def test_inner_hearing_full_creates_no_ambient(self):
         from titan_hcl.logic.mind_tensor import collect_mind_15d
@@ -141,7 +127,7 @@ class TestMindTensorPhase2Formulas:
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §4.2 — Agency surrender_capacity producers
+# Agency surrender_capacity producers
 # ─────────────────────────────────────────────────────────────────────
 
 class TestAgencySurrenderProducers:
@@ -201,9 +187,6 @@ class TestAgencySurrenderProducers:
         assert "burst_frequency" in s
 
 
-# ─────────────────────────────────────────────────────────────────────
-# §4.5 — OuterSpiritHistory trackers (SPEC §23.9 SAT[11], CHIT[25,26,29], ANANDA[10])
-# ─────────────────────────────────────────────────────────────────────
 
 class TestEnvironmentalAdaptationTracker:
     def _make(self):
@@ -267,7 +250,7 @@ class TestCircadianAlignmentTracker:
         return CircadianAlignmentTracker()
 
     def test_cold_start_neutral(self):
-        # RE-GROUNDED (rFP_trinity_dim_resonance): π-pulse cadence regularity.
+        # RE-GROUNDED: π-pulse cadence regularity.
         # < MIN_INTERVALS observed → 0.5.
         t = self._make()
         t.record_cluster(0, 0)    # baseline seed (no interval)
@@ -370,7 +353,7 @@ class TestOuterSpiritHistoryAggregator:
         from titan_hcl.logic.outer_spirit_history import OuterSpiritHistory
         h = OuterSpiritHistory(lambda: None)
         s = h.get_stats()
-        # v1.32.0 / D-SPEC-94 — outer_spirit_trajectory added to OSH
+        # outer_spirit_trajectory added to OSH
         # output to close CHIT[14] self_trajectory missing-field gap.
         assert set(s.keys()) == {
             "environmental_adaptation",
@@ -381,9 +364,9 @@ class TestOuterSpiritHistoryAggregator:
         }
 
     def test_self_trajectory_in_get_stats_v1_32_0(self):
-        """v1.32.0 / D-SPEC-94 — outer_spirit_trajectory populated from
-        SelfTrajectoryTracker after 45D snapshots ingested via
-        ``ingest_outer_spirit_45d``."""
+        """outer_spirit_trajectory populated from SelfTrajectoryTracker after 45D snapshots ingested via
+        ingest_outer_spirit_45d.
+        """
         import time
         from titan_hcl.logic.outer_spirit_history import (
             OuterSpiritHistory, SELF_TRAJ_SNAPSHOT_INTERVAL_S)
@@ -401,9 +384,9 @@ class TestOuterSpiritHistoryAggregator:
         assert 0.05 < traj < 0.30, f"expected ~0.134, got {traj}"
 
     def test_ingest_outer_spirit_45d_throttle(self):
-        """v1.32.0 / D-SPEC-94 — back-to-back ingests within
-        ``SELF_TRAJ_SNAPSHOT_INTERVAL_S`` window should drop the second
-        snapshot (deque stays at length 1)."""
+        """back-to-back ingests within SELF_TRAJ_SNAPSHOT_INTERVAL_S window should drop the second snapshot (deque stays
+        at length 1).
+        """
         from titan_hcl.logic.outer_spirit_history import OuterSpiritHistory
         h = OuterSpiritHistory(lambda: None)
         h.ingest_outer_spirit_45d([0.1] * 45)
@@ -413,7 +396,7 @@ class TestOuterSpiritHistoryAggregator:
 
 
 # ─────────────────────────────────────────────────────────────────────
-# SPEC §23.9 — outer_spirit Phase 2 dim formulas (tensor layer)
+# outer_spirit dim formulas (tensor layer)
 # ─────────────────────────────────────────────────────────────────────
 
 class TestOuterSpiritPhase2Formulas:
@@ -485,10 +468,6 @@ class TestOuterSpiritPhase2Formulas:
         assert abs(v[42] - 0.5) < 1e-6
 
     def test_ananda44_flow_state_gated_by_surrender(self):
-        # body_coh=mind_coh=0.5, error_rate=0.2 (factor=0.8),
-        # mean_score=0.5, surrender_gate from ANANDA[42].
-        # acts: failed_retry=0, burst=0; body_coh=0.5; surrender = 1-(0+0.5+0)/3 = 0.833...
-        # flow = 0.5 * 0.8 * 0.5 * 0.833... ≈ 0.1666...
         v = self._build(
             acts={"failed_retry_rate": 0.0, "burst_frequency": 0.0,
                   "success_rate": 0.8, "error_rate": 0.2},
@@ -514,7 +493,7 @@ class TestOuterSpiritPhase2Formulas:
 
 
 # ─────────────────────────────────────────────────────────────────────
-# §4.4 — SocialXGateway Phase 2 producer (community + reach)
+# SocialXGateway producer (community + reach)
 # ─────────────────────────────────────────────────────────────────────
 
 class TestSocialXGatewayCommunityProducer:
@@ -543,8 +522,7 @@ class TestSocialXGatewayCommunityProducer:
             assert stats["gateway_role"] == "canonical"
 
     def test_non_x_gateway_returns_delegation_marker(self):
-        """T2/T3 don't have local X data — producer must short-circuit
-        when is_x_gateway=False, NOT touch the local DB."""
+        """"""
         import tempfile, os
         from titan_hcl.logic.social_x_gateway import SocialXGateway
 
@@ -559,8 +537,7 @@ class TestSocialXGatewayCommunityProducer:
             assert stats["expression_reach_norm"] == 0.0
 
     def test_x_gateway_true_does_query_db(self):
-        """Sanity check that is_x_gateway=True still reaches the DB layer
-        (so the canonical T1 path doesn't accidentally short-circuit)."""
+        """"""
         import tempfile, os
         from titan_hcl.logic.social_x_gateway import SocialXGateway
 

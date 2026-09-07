@@ -1,65 +1,29 @@
-//! content_hash — Per-slot content-hash gating per SPEC §7.1.
-//!
-//! Slots marked "Content-hash gated: Yes" in SPEC §7.1 are written ONLY when
-//! the payload bytes differ from the previous write. Saves ~99% of slot
-//! writes when state is steady — matches `state_registry.py:103-115`'s
-//! gating logic byte-identically.
-//!
-//! # Why xxh3_64
-//!
-//! - Non-cryptographic — we only need collision avoidance for "did the
-//!   payload change?", not security.
-//! - ~1.7 GB/s on x86_64 — negligible cost at 70.47 Hz × 180 bytes
-//!   (worst-case: spirit at ~12 MB/s peak demand).
-//! - Same hash family as Python `xxhash.xxh3_64_intdigest()` used in
-//!   `state_registry.py` content-gate (byte-identical hash output for
-//!   identical payload bytes — verified in tests/parity_xxhash.rs of C-S2).
-//!
-//! # Usage
-//!
-//! ```ignore
-//! let mut gate = ContentGate::new();
-//! let payload = [0u8; 20];
-//! if gate.should_write(&payload) {
-//!     slot.write(&payload)?;
-//! }
-//! // Subsequent calls with same payload return false.
-//! assert!(!gate.should_write(&payload));
-//! ```
+//! content_hash — Per-slot content-hash gating
 
 use xxhash_rust::xxh3::xxh3_64;
 
-/// Per-slot content-hash gate. Holds the last-written hash and returns
-/// false on subsequent calls with identical payload.
-///
-/// The gate is single-writer (one daemon per slot per SPEC §7.1 writer
-/// column) so no synchronization is needed.
+/// Per-slot content-hash gate. Holds the last-written hash and returns false on subsequent calls with identical
+/// payload.
 #[derive(Debug, Clone, Default)]
 pub struct ContentGate {
-    /// Hash of the last payload that returned `should_write(true)`.
-    /// `None` until the first call.
+    /// Hash of the last payload that returned `should_write(true)`. `None` until the first call.
     last_hash: Option<u64>,
-    /// Number of times `should_write` was called and returned true (i.e.
-    /// the slot would be written). Used by daemon stats endpoints.
+    /// Number of times `should_write` was called and returned true (i.e. the slot would be written). Used by daemon
+    /// stats endpoints.
     write_count: u64,
-    /// Number of times `should_write` was called and returned false (i.e.
-    /// the slot write was suppressed because content unchanged).
+    /// Number of times `should_write` was called and returned false (i.e. the slot write was suppressed because
+    /// content unchanged).
     suppress_count: u64,
 }
 
 impl ContentGate {
-    /// New gate with no prior payload — first `should_write` call always
-    /// returns true.
+    /// New gate with no prior payload — first `should_write` call always returns true.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Returns `true` if `payload` differs from the previously gated
-    /// payload (or if this is the first call). On `true`, updates the
-    /// internal hash.
-    ///
-    /// On `false`, the gate state is unchanged but `suppress_count`
-    /// increments.
+    /// Returns `true` if `payload` differs from the previously gated payload (or if this is the first call). On
+    /// `true`, updates the internal hash.
     pub fn should_write(&mut self, payload: &[u8]) -> bool {
         let hash = xxh3_64(payload);
         let changed = self.last_hash != Some(hash);
@@ -72,9 +36,8 @@ impl ContentGate {
         changed
     }
 
-    /// Force the gate to forget its last hash — next call always returns
-    /// true. Used during graceful resume from a snapshot where we want
-    /// the first post-resume tick to write regardless.
+    /// Force the gate to forget its last hash — next call always returns true. Used during graceful resume from a
+    /// snapshot where we want the first post-resume tick to write regardless.
     pub fn reset(&mut self) {
         self.last_hash = None;
     }
@@ -84,8 +47,7 @@ impl ContentGate {
         self.write_count
     }
 
-    /// Number of writes that were SUPPRESSED by the gate (content
-    /// unchanged).
+    /// Number of writes that were SUPPRESSED by the gate (content unchanged).
     pub fn suppress_count(&self) -> u64 {
         self.suppress_count
     }
@@ -95,9 +57,8 @@ impl ContentGate {
         self.write_count.saturating_add(self.suppress_count)
     }
 
-    /// Suppress ratio: fraction of calls that returned false. Returns 0.0
-    /// if no calls yet. Useful for stats: a healthy steady-state daemon
-    /// shows >90% suppression.
+    /// Suppress ratio: fraction of calls that returned false. Returns 0.0 if no calls yet. Useful for stats: a
+    /// healthy steady-state daemon shows >90% suppression.
     pub fn suppress_ratio(&self) -> f64 {
         let total = self.total_calls();
         if total == 0 {

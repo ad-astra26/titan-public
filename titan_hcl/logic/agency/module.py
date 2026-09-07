@@ -1,19 +1,4 @@
-"""
-titan_hcl/logic/agency/module.py — Agency Module (Step 7.4).
-
-Orchestrator that listens for INTENT events on the bus, selects a helper
-from the registry via lightweight LLM call, executes it asynchronously,
-and publishes ACTION_RESULT with enrichment data.
-
-This is Titan's executive function — the bridge between inner desire
-(IMPULSE → INTENT) and outer action (Helper execution).
-
-Design:
-  - Non-blocking: helpers run in background asyncio tasks
-  - LLM call is lightweight (~200 token prompt, JSON response)
-  - Budget-capped: max LLM calls per hour (sovereignty setting)
-  - Errors never crash the module — they get recorded as failed outcomes
-"""
+"""titan_hcl/logic/agency/module.py — Agency Module (Step 7.4)."""
 import asyncio
 import json
 import logging
@@ -38,10 +23,6 @@ AVAILABLE HELPERS:
 Respond with JSON only: {{"helper": "name", "params": {{}}, "reasoning": "..."}}
 If no suitable helper exists, respond: {{"helper": "none", "reasoning": "..."}}"""
 
-# Helper-name → action_type mapping (rFP_trinity_130d_awakening §3.1).
-# Used by `_build_result` to tag every action_result with a stable
-# action_type so downstream consumers (creative_this_hour filter,
-# expressive_authenticity coherence check) don't have to re-derive.
 _HELPER_ACTION_TYPES = {
     "art_generate": "art",
     "audio_generate": "audio",
@@ -50,18 +31,13 @@ _HELPER_ACTION_TYPES = {
     "coding_sandbox": "compute",
     "infra_inspect": "infra",
     "memo_inscribe": "inscription",
-    # §7.P-B — introspection (research pointed inward: grep own telemetry → SELF concept).
+    # introspection (research pointed inward: grep own telemetry → SELF concept).
     "introspect": "introspect",
 }
 
 
 def _derive_action_type(helper_name, posture: str) -> str:
-    """Map helper_name to a stable action_type for history dicts.
-
-    Falls back to posture when helper is None or unmapped — e.g. a
-    "no_suitable_helper" outcome still gets action_type='meditate' (or
-    whichever posture). Returns lowercase string.
-    """
+    """Map helper_name to a stable action_type for history dicts."""
     if helper_name and helper_name in _HELPER_ACTION_TYPES:
         return _HELPER_ACTION_TYPES[helper_name]
     return (posture or "unknown").lower()
@@ -78,18 +54,7 @@ _POSTURE_REASONS = {
 
 
 class AgencyModule:
-    """
-    Orchestrates helper selection and execution based on INTENT events.
-
-    Flow:
-      1. Receive INTENT (enriched IMPULSE from Interface)
-      2. Query HelperRegistry for available tools
-      3. Call LLM to select helper + params (~200 token prompt)
-      4. Execute helper async (non-blocking)
-      5. Publish ACTION_RESULT with enrichment data
-
-    The module maintains a budget counter to limit LLM calls per hour.
-    """
+    """Orchestrates helper selection and execution based on INTENT events."""
 
     def __init__(
         self,
@@ -98,17 +63,11 @@ class AgencyModule:
         budget_per_hour: int = 10,
         research_gap_provider=None,
     ):
-        """
-        Args:
-            registry: HelperRegistry instance
-            llm_fn: Async callable(prompt: str) -> str for LLM inference.
-                     If None, uses a no-op that returns {"helper": "none"}.
-            budget_per_hour: Max LLM calls for Agency per hour
-            research_gap_provider: optional `() -> list[dict]` returning the current
-                knowledge-graph research gaps (RFP_titan_research_agent §1.4 step 2b).
-                When present + a gap exists, a `research` posture TARGETS the
-                least-grounded concept Z instead of an open-ended deficit, so the
-                outcome is verifiable (groundedness-delta). None → legacy behaviour.
+        """Args: registry: HelperRegistry instance llm_fn: Async callable(prompt: str) -> str for LLM inference. If None,
+        uses a no-op that returns {"helper": "none"}. budget_per_hour: Max LLM calls for Agency per hour
+        research_gap_provider: optional ` -> list[dict]` returning the current knowledge-graph research gaps ( step
+        2b). When present + a gap exists, a `research` posture TARGETS the least-grounded concept Z instead of an
+        open-ended deficit, so the outcome is verifiable (groundedness-delta). None → legacy behaviour.
         """
         from .registry import HelperRegistry
         self._registry = registry or HelperRegistry()
@@ -122,18 +81,6 @@ class AgencyModule:
         self._llm_calls_this_hour = 0
         self._hour_start = time.time()
         self._pending_action: Optional[dict] = None
-        # L3 Phase A.8.1: deque(maxlen=50) replaces manual `[-50:]` trim —
-        # auto-eviction at data-structure level, no per-append slicing.
-        # SPEC §23.8 D-SPEC-87 Phase 3.F wave 3a (2026-05-18): bumped
-        # maxlen 50→500 so actions_this_day rolling-window query can see
-        # a full 24h of actions for active Titans (T2 ~150 posts/day).
-        # Memory cost: 500 dicts × ~500B ≈ 250KB per Titan — acceptable.
-        #
-        # SPEC §23.8 D-SPEC-87 Phase 3.E wave 3b (2026-05-18): persist
-        # _history via RollingStateStore. Without persistence the deque
-        # reset to empty on every restart, so actions_this_day stayed at
-        # 0 for 24h post-cascade → outer_mind willing[10,12] frozen.
-        # Restore-on-boot loads up to 500 entries ≤24h old.
         try:
             from titan_hcl.core.rolling_state_persistence import (
                 RollingStateStore)
@@ -149,11 +96,6 @@ class AgencyModule:
             self._history_store = None
             restored = []
         self._history: deque = deque(restored, maxlen=500)
-        # rFP_trinity_130d_awakening Phase 2 (SPEC §23.9 ANANDA[42] surrender_capacity).
-        # Heuristic-detected retries: a new action sharing (helper, posture)
-        # with a FAILED action in the prior 30s counts as a retry. Track
-        # only retry outcomes here (deque of (ts, success)) so failed_retry_rate
-        # is fraction-of-retries-that-failed, not fraction-of-all-actions.
         self._retry_history: deque = deque(maxlen=50)
         # Inter-action timestamps for burst_frequency (coefficient of
         # variation of deltas; high CV → bursty → low surrender_capacity).
@@ -164,8 +106,8 @@ class AgencyModule:
         # V5: Expression dispatch cooldowns (loaded from titan_params.toml)
         self._dispatch_cooldowns: dict[str, float] = {}
         self._last_dispatch_ts: dict[str, float] = {}
-        # RFP_config_as_shm_state §7.C/C.3b: read [expression_dispatch_cooldowns]
-        # from the SHM slot (config-as-state, INV-CFG-7).
+        # C.3b: read [expression_dispatch_cooldowns]
+        # from the SHM slot (config-as-state).
         try:
             from titan_hcl.params import get_params
             self._dispatch_cooldowns = get_params("expression_dispatch_cooldowns")
@@ -180,15 +122,7 @@ class AgencyModule:
         return self._registry
 
     async def handle_intent(self, intent: dict) -> Optional[dict]:
-        """
-        Process an INTENT event and execute the selected helper.
-
-        Args:
-            intent: INTENT payload from the bus (enriched IMPULSE)
-
-        Returns:
-            ACTION_RESULT payload dict, or None if no action taken.
-        """
+        """Process an INTENT event and execute the selected helper."""
         posture = intent.get("posture", "meditate")
         urgency = intent.get("urgency", 0.0)
         impulse_id = intent.get("impulse_id", 0)
@@ -215,11 +149,6 @@ class AgencyModule:
         if learned and learned.get("helper"):
             helper_name = learned["helper"]
             params = dict(learned.get("params", {}))
-            # Fix #2 (EEL-B2 / mastery §7.P9): a failure-replay revisit replays the
-            # ORIGINAL research-helper input params (query/file/…, captured at enqueue
-            # in intent.helper_params) so the re-run faithfully re-attempts the real
-            # query/inspection — not a posture-paraphrase. `code` was deliberately not
-            # captured → coding_sandbox still regenerates corrected code below.
             if isinstance(intent.get("_revisit"), dict) and intent.get("helper_params"):
                 params.update(intent["helper_params"])
             reasoning = learned.get("reasoning", "learned")
@@ -248,11 +177,6 @@ class AgencyModule:
         params["trinity_snapshot"] = trinity_snapshot
         params["posture"] = posture
 
-        # RFP_titan_research_agent §1.4 step 2b — TARGET the least-grounded concept Z
-        # so autonomous research is VERIFIABLE (groundedness-delta), not open-ended.
-        # Only fires when the gap provider is wired (agency_worker passes it only when
-        # the kill-switch `research_curiosity_enabled` is on) AND this is a research
-        # helper AND a gap exists. Fallback-safe: otherwise the LLM-chosen query stands.
         if (self._research_gap_provider is not None
                 and _derive_action_type(helper_name, posture) == "research"):
             _gap = self._pick_research_gap()
@@ -293,10 +217,10 @@ class AgencyModule:
                                   reasoning, trinity_snapshot, helper_params=params)
 
     def _pick_research_gap(self) -> Optional[dict]:
-        """Pick a knowledge-graph gap to ground (RFP_titan_research_agent §1.4 step
-        2b): the highest-salience gap that isn't the one just researched (simple
-        anti-repeat so curiosity rotates instead of fixating). None on no gaps / a
-        provider error (research then falls back to the LLM-chosen topic). Soft."""
+        """Pick a knowledge-graph gap to ground ( step 2b): the highest-salience gap that isn't the one just researched
+        (simple anti-repeat so curiosity rotates instead of fixating). None on no gaps / a provider error (research
+        then falls back to the LLM-chosen topic). Soft.
+        """
         try:
             gaps = self._research_gap_provider() or []
         except Exception as e:  # noqa: BLE001 — provider is advisory, never fatal
@@ -321,11 +245,7 @@ class AgencyModule:
         urgency: float,
         manifest: str,
     ) -> Optional[dict]:
-        """
-        Use LLM to select the best helper for this intent.
-
-        Falls back to rule-based selection if LLM is unavailable.
-        """
+        """Use LLM to select the best helper for this intent."""
         if not self._llm_fn:
             # No LLM — use rule-based fallback
             return self._rule_based_select(posture)
@@ -351,11 +271,7 @@ class AgencyModule:
             return self._rule_based_select(posture)
 
     def _rule_based_select(self, posture: str) -> Optional[dict]:
-        """
-        Simple rule-based helper selection when LLM is unavailable.
-
-        Maps postures to helper names based on enrichment targets.
-        """
+        """Simple rule-based helper selection when LLM is unavailable."""
         posture_to_helper = {
             "research": "web_search",
             "socialize": "web_search",  # social posting via SocialPressureMeter only
@@ -388,14 +304,7 @@ class AgencyModule:
         deficit_values: list,
         correction: str = "",
     ) -> dict:
-        """
-        Use LLM to generate Python code for the coding sandbox.
-
-        Called when coding_sandbox is selected but no code was provided.
-        Returns params dict with 'code' key. `correction` (P8.2 solve-until-correct)
-        appends the task-completion judge's concrete fix so the retry regenerates code
-        that actually solves the task (not just runs clean).
-        """
+        """Use LLM to generate Python code for the coding sandbox."""
         if not self._llm_fn:
             return {}
 
@@ -438,11 +347,11 @@ class AgencyModule:
 
     async def p8_rerun(self, helper_name: str, intent: dict,
                        correction: str) -> Optional[dict]:
-        """P8.2 (solve-until-correct) — re-run a routing helper applying the task-
-        completion judge's correction. coding_sandbox → REGENERATE code incorporating
-        the correction; web_search/code_knowledge → re-query with the correction as a
-        refinement. Budget-gated (counts against the agency LLM budget). Returns the
-        helper result dict, or None (budget exhausted / helper missing / no code)."""
+        """(solve-until-correct) — re-run a routing helper applying the task- completion judge's correction.
+        coding_sandbox → REGENERATE code incorporating the correction; web_search/code_knowledge → re-query with the
+        correction as a refinement. Budget-gated (counts against the agency LLM budget). Returns the helper result
+        dict, or None (budget exhausted / helper missing / no code).
+        """
         self._check_budget_reset()
         if self._llm_calls_this_hour >= self._budget_per_hour:
             return None
@@ -530,27 +439,15 @@ class AgencyModule:
             "error": error,
             "reasoning": reasoning,
             "trinity_before": trinity_snapshot,
-            # Failure-replay fix #2 (EEL-B2/P9): the RESEARCH helper's RE-POSE input
-            # fields, so a revisit faithfully replays the ORIGINAL attempt (the real
-            # query/file the search/inspection used) instead of a posture-paraphrase.
-            # JSON-safe subset only (excludes the big trinity_snapshot). NB `code` is
-            # deliberately EXCLUDED — for coding_sandbox the revisit must REGENERATE
-            # corrected code (the solve-until-correct loop), never replay the code
-            # that already failed. RFP §7.P9.
             "helper_params": {k: v for k, v in (helper_params or {}).items()
                               if k in ("query", "what", "file", "page",
                                        "refinement", "topic", "url", "max_results",
-                                       # RFP_titan_research_agent §1.4 step 2b — the
-                                       # research-curiosity target (concept_id +
-                                       # baseline) MUST survive to the scorer (3a) +
-                                       # the synthesis seed/credit (3c).
                                        "_research_target")},
             "ts": time.time(),
         }
 
-        # deque(maxlen=500) handles eviction automatically (D-SPEC-87 wave 3a).
         self._history.append(action_result)
-        # Phase 3.E wave 3b — persist via RollingStateStore. append_and_save
+        # wave 3b — persist via RollingStateStore. append_and_save
         # batches per save_every_n=5 so we don't I/O-spam on every action.
         if self._history_store is not None:
             try:
@@ -559,8 +456,6 @@ class AgencyModule:
             except Exception:
                 pass  # best-effort; persistence shouldn't block actions
 
-        # rFP_trinity_130d_awakening Phase 2 — heuristic retry detection +
-        # burst-pattern timestamp tracking (SPEC §23.9 ANANDA[42,44]).
         now_ts = action_result["ts"]
         self._action_timestamps.append(now_ts)
         # Look back through history (excluding the current append) for a
@@ -579,16 +474,7 @@ class AgencyModule:
         return action_result
 
     def flush(self) -> None:
-        """Force-persist the action history immediately (rFP §P2 — AUDIT §C).
-
-        `_record_*` persists via append_and_save which batches per
-        save_every_n=5, so up to 4 recent actions sit only in the in-memory
-        `_history` deque. On MODULE_SHUTDOWN the worker calls this to flush them
-        durably before exit — otherwise a hot-reload / kill-respawn loses 1-4
-        action_results (which drive helper-completion, mood delta, trinity
-        enrichment). RollingStateStore.save() writes atomically (tmp+fsync+
-        os.replace). SelfAssessment uses save_every_n=1 and needs no flush.
-        """
+        """Force-persist the action history immediately (AUDIT)."""
         if self._history_store is not None:
             try:
                 self._history_store.save(list(self._history))
@@ -609,18 +495,7 @@ class AgencyModule:
         outer_signals: list[dict],
         trinity_snapshot: dict = None,
     ) -> list[dict]:
-        """
-        Autonomy-first dispatch: execute helpers directly from outer
-        nervous system program signals. NO LLM involved.
-
-        Args:
-            outer_signals: from NeuralNervousSystem.get_outer_dispatch_signals()
-                Each: {"system": "CREATIVITY", "urgency": 0.8, "helpers": ["art_generate"]}
-            trinity_snapshot: current Trinity state for context
-
-        Returns:
-            List of ACTION_RESULT dicts for each dispatched action.
-        """
+        """Autonomy-first dispatch: execute helpers directly from outer nervous system program signals. NO LLM involved."""
         results = []
         trinity_snapshot = trinity_snapshot or {}
 
@@ -702,19 +577,13 @@ class AgencyModule:
         return results
 
     def get_stats(self) -> dict:
-        """Return agency statistics.
-
-        Schema bridge for Trinity 130D consumers (rFP_trinity_130d_awakening §3.1):
-        outer_body[3], outer_mind[3,10,12,13], outer_spirit SAT[7,9,14],
-        ANANDA[30,33,42,44] read total_actions / failed_actions /
-        actions_this_hour / creative_this_hour from this dict.
-        """
+        """Return agency statistics."""
         self._check_budget_reset()
 
         now = time.time()
         hist = list(self._history)
         last_hour = [h for h in hist if h.get("ts", 0) > now - 3600]
-        # SPEC §23.8 D-SPEC-87 Phase 3.F wave 3a — 24h rolling-window for
+        # wave 3a — 24h rolling-window for
         # outer_mind willing[10] action_throughput / willing[12] creative_output.
         last_day = [h for h in hist if h.get("ts", 0) > now - 86400]
         total_actions = self._action_counter
@@ -735,7 +604,6 @@ class AgencyModule:
             "registered_helpers": self._registry.list_all_names(),
             "helper_statuses": self._registry.get_all_statuses(),
             "recent_actions": len(self._history),
-            # Phase 1 schema bridge (rFP_trinity_130d_awakening §3.1)
             "total_actions": total_actions,
             "failed_actions": failed_actions,
             "actions_this_hour": len(last_hour),
@@ -743,19 +611,11 @@ class AgencyModule:
                 1 for h in last_hour
                 if h.get("action_type") in ("art", "audio", "music")
             ),
-            # SPEC §23.8 D-SPEC-87 Phase 3.F wave 3a — 24h smoothing
-            # counterparts consumed by outer_mind willing[10,12] (Rust
-            # outer-mind-rs reads with divisor /240 = 10 × 24).
             "actions_this_day": len(last_day),
             "creative_this_day": sum(
                 1 for h in last_day
                 if h.get("action_type") in ("art", "audio", "music")
             ),
-            # SPEC §23.9 SAT[1] expressive_authenticity — exposes the 30
-            # most recent action_results with the posture + dominant hormone
-            # at action time so outer_spirit_worker can compute the
-            # inner-outer coherence ratio. Trinity_before is trimmed to
-            # just hormone_levels to keep the broadcast small.
             "recent_actions_detail": [
                 {
                     "posture": h.get("posture"),
@@ -768,33 +628,19 @@ class AgencyModule:
                 }
                 for h in hist[-30:]
             ],
-            # Phase 2 schema bridge (SPEC §23.9 ANANDA[42] surrender_capacity).
             "failed_retry_rate": self._compute_failed_retry_rate(),
             "burst_frequency": self._compute_burst_frequency(),
         }
 
     def _compute_failed_retry_rate(self) -> float:
-        """Fraction of retries that failed.
-
-        SPEC §23.9 ANANDA[42] surrender_capacity input. Cold-start (no
-        retries observed) → 0.0 — the SPEC-correct value: with no retries
-        there is no struggle, so no contribution to gripping.
-        """
+        """Fraction of retries that failed."""
         recent = list(self._retry_history)
         if not recent:
             return 0.0
         return sum(1 for _, ok in recent if not ok) / len(recent)
 
     def _compute_burst_frequency(self) -> float:
-        """Burst score from coefficient of variation of inter-action deltas.
-
-        High CV → bursty (many actions clustered in time, then long gaps)
-        → high score (gripping pattern). Low CV → regular cadence → low
-        score (releasing pattern). Cold-start (n<10 timestamps) → 0.0.
-        Returned in [0, 1] via min(1.0, CV) — CV>1 saturates.
-
-        SPEC §23.9 ANANDA[42] surrender_capacity input.
-        """
+        """Burst score from coefficient of variation of inter-action deltas."""
         ts = list(self._action_timestamps)
         if len(ts) < 10:
             return 0.0

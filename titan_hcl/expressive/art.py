@@ -1,7 +1,5 @@
-"""
-expressive/art.py
-Uses Pillow to generate procedural art seeded by epoch hashes.
-V2.0: Resolution scaling, NFT composite rendering, RGBA support.
+"""expressive/art.py Uses Pillow to generate procedural art seeded by epoch hashes. V2.0: Resolution scaling, NFT
+composite rendering, RGBA support.
 """
 import math
 import hashlib
@@ -16,9 +14,8 @@ logger = logging.getLogger(__name__)
 
 
 class ProceduralArtGen:
-    """
-    Generates abstract, procedurally generated artwork reflecting
-    the agent's internal state using the Pillow library.
+    """Generates abstract, procedurally generated artwork reflecting the agent's internal state using the Pillow
+    library.
     """
 
     def __init__(self, output_dir="./art_exports"):
@@ -32,45 +29,16 @@ class ProceduralArtGen:
         resolution: int = 512, num_particles: int = 0,
         felt: dict | None = None,
     ):
-        """
-        Generate a Flow Field reflecting Titan's felt state.
-
-        Args:
-            state_root: Cryptographic seed string (deterministic art).
-            age_nodes: Node count determining complexity.
-            avg_intensity: Legacy emotion value (1-10) → color palette; used only
-                when ``felt`` is None (the pre-states-era fallback).
-            return_image: If True, return PIL Image instead of saving.
-            resolution: Canvas size (width=height).
-            num_particles: Override particle count (0 = auto-scale from age_nodes).
-            felt: TRUE felt state ``{valence, arousal, neuromods, coherence}``
-                (RFP §7.P7 / INV-SD-4). When present, his real affect drives the
-                render — valence→hue, arousal→field energy, the neuromod profile→
-                accent palette, coherence→order — replacing the 1-10 palette. The
-                same ``(state_root, felt)`` always render identically.
-
-        Returns:
-            str | Image: Path to generated image, or PIL Image if return_image=True.
-        """
+        """Generate a Flow Field reflecting Titan's felt state."""
         random.seed(state_root)
         width = height = resolution
 
-        # ── seed → STRUCTURE (RFP §7.P7): the cumulative_hash drives a distinct
-        # flow TOPOLOGY per entry — global rotation, anisotropic frequency warp,
-        # and a set of swirl vortices — not merely a phase shift of one fixed grid
-        # (the pre-fix renderer made every diary day the same spiral grid). sha256
-        # gives independent 8-hex slices; the vortices come from the seeded RNG, so
-        # the same (seed, felt) still renders identically (INV-SD-4).
         _sh = hashlib.sha256(state_root.encode()).hexdigest()
         seed_val = int(_sh[0:8], 16) / 100000.0                     # base flow-field phase
         field_rot = (int(_sh[8:16], 16) % 360) * math.pi / 180.0    # global flow rotation
         warp_x = 0.6 + (int(_sh[16:24], 16) % 1000) / 1000.0 * 1.3  # 0.6..1.9× x-frequency
         warp_y = 0.6 + (int(_sh[24:32], 16) % 1000) / 1000.0 * 1.3  # 0.6..1.9× y-frequency
         hue_rotation = float(int(_sh[32:40], 16) % 360)             # palette spread (neutral days)
-        # Seed-driven DOMAIN WARP — displaces the (x,y) lattice with a turbulent
-        # field BEFORE the flow, so the base pattern is no longer a regular grid
-        # (this is what turns a low-arousal day from square spirals into organic
-        # forms; without it the sin·cos base stays grid-shaped regardless of seed).
         warp_amp = 18.0 + (int(_sh[48:56], 16) % 1000) / 1000.0 * 40.0     # 18..58 px
         warp_freq = 0.004 + (int(_sh[56:64], 16) % 1000) / 1000.0 * 0.014  # 0.004..0.018
         n_vortices = 3 + (int(_sh[40:48], 16) % 5)                  # 3..7 swirl centers
@@ -156,18 +124,6 @@ class ProceduralArtGen:
         if return_image:
             return img
 
-        # rFP_meditation_worker_latency Fix #F (2026-05-07): include enough
-        # of state_root + a timestamp suffix to guarantee per-cycle
-        # uniqueness. Pre-fix used `state_root[:8]` which collided to the
-        # literal "MEDITATI" prefix on every cycle (plugin passes
-        # `f"MEDITATION_V3_E{epoch}"`), so all 556 entries on T2 and 704
-        # on T3 pointed to the same file `flow_meditation_MEDITATI.jpg` —
-        # each new cycle overwrote the previous render. Real Solana
-        # signatures (used by the rebirth tree path) survive this fix
-        # because their first 16 chars are unique hex; only the synthetic
-        # MEDITATION_V3_* prefix needed disambiguation. Adding the epoch
-        # timestamp suffix also ensures uniqueness even if two different
-        # callers happened to pass the same state_root.
         import re as _re
         _safe_root = _re.sub(r"[^A-Za-z0-9_-]", "_", state_root)[:24]
         filepath = os.path.join(
@@ -182,19 +138,7 @@ class ProceduralArtGen:
         self, tx_signature: str, total_nodes: int, beliefs_strength: int,
         resolution: int = 512, return_image: bool = False,
     ):
-        """
-        Generate a Botanical L-System tree representing the daily Rebirth.
-
-        Args:
-            tx_signature: Cryptographic signature seeding the branching.
-            total_nodes: Age factor scaling recursive iterations.
-            beliefs_strength: Emotion factor for trunk thickness.
-            resolution: Canvas size (width=height).
-            return_image: If True, return PIL Image instead of saving.
-
-        Returns:
-            str | Image: Path to generated image, or PIL Image if return_image=True.
-        """
+        """Generate a Botanical L-System tree representing the daily Rebirth."""
         random.seed(tx_signature)
         width = height = resolution
         img = Image.new("RGB", (width, height), color=(10, 12, 10))
@@ -245,19 +189,8 @@ class ProceduralArtGen:
         self, state_root: str, age_nodes: int, avg_intensity: int,
         tree_path: str, resolution: int = 2048,
     ) -> str:
-        """
-        Render a high-res RGBA composite for NFT minting:
-        Flow field aura (60% opacity background) + L-system tree (100% foreground).
-
-        Args:
-            state_root: Seed for flow field generation.
-            age_nodes: Node count for complexity.
-            avg_intensity: Emotional intensity for color palette.
-            tree_path: Path to pre-rendered L-system tree image.
-            resolution: Target resolution (typically 2048).
-
-        Returns:
-            str: Path to the composite PNG image.
+        """Render a high-res RGBA composite for NFT minting: Flow field aura (60% opacity background) + L-system tree
+        (100% foreground).
         """
         # Generate flow field as RGBA background layer
         random.seed(state_root)
@@ -318,11 +251,7 @@ class ProceduralArtGen:
         self, state_root: str, age_nodes: int, avg_intensity: int,
         resolution: int = 512, return_image: bool = False,
     ):
-        """
-        Generate a Mandelbrot/Julia fractal reflecting consciousness depth.
-
-        Body entropy → zoom level, Spirit magnitude → Julia constant.
-        """
+        """Generate a Mandelbrot/Julia fractal reflecting consciousness depth."""
         random.seed(state_root)
         width = height = resolution
         seed_val = int(hashlib.md5(state_root.encode()).hexdigest()[:8], 16)
@@ -371,12 +300,7 @@ class ProceduralArtGen:
         self, state_root: str, age_nodes: int, avg_intensity: int,
         resolution: int = 512, return_image: bool = False,
     ):
-        """
-        Generate cellular automata art — emergent organic patterns.
-
-        Body entropy → rule number, steps → from age_nodes.
-        Uses numpy for fast neighbor counting.
-        """
+        """Generate cellular automata art — emergent organic patterns."""
         import numpy as np
 
         random.seed(state_root)
@@ -457,11 +381,7 @@ class ProceduralArtGen:
         self, state_root: str, age_nodes: int, avg_intensity: int,
         resolution: int = 512, return_image: bool = False,
     ):
-        """
-        Generate sacred geometry — concentric circles, polygons, golden spirals.
-
-        Mind symmetry → polygon sides, Spirit → layer count.
-        """
+        """Generate sacred geometry — concentric circles, polygons, golden spirals."""
         random.seed(state_root)
         width = height = resolution
         seed_val = int(hashlib.md5(state_root.encode()).hexdigest()[:8], 16)
@@ -519,11 +439,7 @@ class ProceduralArtGen:
         self, state_root: str, age_nodes: int, avg_intensity: int,
         resolution: int = 512, return_image: bool = False,
     ):
-        """
-        Generate Perlin-like noise landscape — terrain/cloud textures.
-
-        Uses octave noise for natural-looking gradients.
-        """
+        """Generate Perlin-like noise landscape — terrain/cloud textures."""
         random.seed(state_root)
         width = height = resolution
         seed_val = int(hashlib.md5(state_root.encode()).hexdigest()[:8], 16) / 100000.0

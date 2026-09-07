@@ -1,34 +1,4 @@
-//! restoring_cfg — boot-time loader for the §G5.2 restoring-force gains.
-//!
-//! Per SPEC §G5.2 item 5 + PLAN §1.5 / §6.6.2 + D-SPEC-129 (per-layer
-//! extension, v1.59.2, 2026-05-25): the gain coefficients live in
-//! `titan_hcl/titan_params.toml [trinity_restoring.{body,mind,spirit}]`
-//! (per-Titan, per-layer tunable, NOT hardcoded). Inner+outer of a layer
-//! share one tuning unit. Rather than parse TOML inside the daemon (would
-//! add a runtime dep + path-discovery), Python L2 reads the three subsections
-//! at startup and writes a fixed-layout SHM sidecar `trinity_restoring.bin`
-//! (3 layers × 8 floats × 4 bytes LE = 96 bytes) in `shm_dir/`. Daemons
-//! retry-load it at boot — if absent or short, they fall back to the
-//! crate-default `DEFAULT_*` constants in [`homeostasis`].
-//!
-//! Layout (must match `titan_hcl/logic/trinity_restoring_publisher.py`):
-//! ```text
-//!   bytes [ 0:32) — body  (8 × f32 LE)
-//!   bytes [32:64) — mind  (8 × f32 LE)
-//!   bytes [64:96) — spirit(8 × f32 LE)
-//! ```
-//!
-//! Per-layer field order:
-//! ```text
-//!   [0] k_drive       [4] k_dir
-//!   [1] k_restore     [5] a_mag
-//!   [2] k_damp        [6] a_drift
-//!   [3] k_mom         [7] a_dmag
-//! ```
-//!
-//! The per-layer quant→qual gradient (INV-9 body 0.7/0.3, mind 0.5/0.5,
-//! spirit 0.3/0.7) is structural — fixed in [`homeostasis::gradient`], not in
-//! the TOML.
+//! restoring_cfg — boot-time loader for the restoring-force gains.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -40,13 +10,13 @@ use crate::homeostasis::{Layer, RestoringCfg};
 
 /// Per-layer slice size: 8 × float32 LE.
 pub const TRINITY_RESTORING_PER_LAYER_BYTES: usize = 32;
-/// Full sidecar payload: 3 layers × 32 bytes (D-SPEC-129).
+/// Full sidecar payload: 3 layers × 32 bytes.
 pub const TRINITY_RESTORING_PAYLOAD_BYTES: usize = 96;
 /// Sidecar file name under `shm_dir/`.
 pub const TRINITY_RESTORING_SIDECAR: &str = "trinity_restoring.bin";
 
-/// Offset (in bytes) of a layer's 32-byte slice within the sidecar.
-/// Must match the order Python writes (body → mind → spirit).
+/// Offset (in bytes) of a layer's 32-byte slice within the sidecar. Must match the order Python writes (body →
+/// mind → spirit).
 const fn layer_offset(layer: Layer) -> usize {
     match layer {
         Layer::Body => 0,
@@ -55,19 +25,9 @@ const fn layer_offset(layer: Layer) -> usize {
     }
 }
 
-/// Read this layer's 8 floats from `shm_dir/trinity_restoring.bin` and merge
-/// into a per-layer [`RestoringCfg`] (gradient comes from [`Layer`]). Falls
-/// back to crate defaults on any read/parse failure — substrate continues
-/// (`feedback_no_hardcoded_values_emergence_over_determinism` — config
-/// gains OK, defaults are a safe baseline, not a signal floor).
+/// Read this layer's 8 floats from `shm_dir/trinity_restoring.bin` and merge into a per-layer [`RestoringCfg`]
+/// (gradient comes from [`Layer`]).
 pub fn load_for_layer(shm_dir: &Path, layer: Layer) -> RestoringCfg {
-    // Log-on-change cache (BUG-TRINITY-RESTORING-CFG-LOG-PER-RELOAD-SPAM-20260530):
-    // the trinity tick loops re-read this sidecar on a retry cadence to pick up
-    // Python L2 gain re-publishes without a restart. The read is intentional, but
-    // the gains almost never change between reads, so an unconditional INFO here
-    // spammed /var/log (~3300/20k syslog lines × 6 daemons). Remember the last
-    // value LOGGED per layer (thread-local — each daemon ticks on one thread) and
-    // emit INFO only when the effective cfg actually changes; otherwise trace!.
     thread_local! {
         static LAST_LOGGED: RefCell<HashMap<Layer, RestoringCfg>> =
             RefCell::new(HashMap::new());
@@ -145,7 +105,7 @@ pub fn load_for_layer(shm_dir: &Path, layer: Layer) -> RestoringCfg {
                     reason = %reason,
                     path = %path.display(),
                     layer = ?layer,
-                    "using crate-default §G5.2 gains until sidecar present"
+                    "using crate-default gains until sidecar present"
                 );
             } else {
                 trace!(
@@ -160,10 +120,10 @@ pub fn load_for_layer(shm_dir: &Path, layer: Layer) -> RestoringCfg {
             // read so a persistent truncation stays visible.
             warn!(
                 event = "TRINITY_RESTORING_CFG_FALLBACK",
-                reason = "sidecar payload < 96 bytes (D-SPEC-129 per-layer)",
+                reason = "sidecar payload < 96 bytes",
                 path = %path.display(),
                 layer = ?layer,
-                "falling back to crate-default §G5.2 gains"
+                "falling back to crate-default gains"
             );
         }
     }
@@ -190,7 +150,7 @@ mod tests {
         bytes
     }
 
-    /// Build a full 96-byte D-SPEC-129 sidecar from per-layer gains.
+    /// Build a full 96-byte sidecar from per-layer gains.
     fn pack_full(body: [f32; 8], mind: [f32; 8], spirit: [f32; 8]) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(TRINITY_RESTORING_PAYLOAD_BYTES);
         bytes.extend(pack_slice(body));
@@ -227,7 +187,6 @@ mod tests {
         assert!((cfg.a_mag - 0.55).abs() < 1e-6);
         assert!((cfg.a_drift - 1.10).abs() < 1e-6);
         assert!((cfg.a_dmag - 0.45).abs() < 1e-6);
-        // Gradient is structural per INV-9 — Spirit = (0.3, 0.7).
         assert!((cfg.w_quant - 0.3).abs() < 1e-6);
         assert!((cfg.w_qual - 0.7).abs() < 1e-6);
     }
@@ -243,7 +202,7 @@ mod tests {
 
         // Each layer's loader returns its OWN k_drive, not body's. This
         // catches the offset-table regression class (reading slice 0 for
-        // every layer = the pre-D-SPEC-129 bug).
+        // every layer = the pre- bug).
         let body_cfg = load_for_layer(dir.path(), Layer::Body);
         let mind_cfg = load_for_layer(dir.path(), Layer::Mind);
         let spirit_cfg = load_for_layer(dir.path(), Layer::Spirit);
@@ -265,7 +224,7 @@ mod tests {
     fn short_sidecar_falls_back() {
         let dir = tempdir().unwrap();
         let path = dir.path().join(TRINITY_RESTORING_SIDECAR);
-        // A pre-D-SPEC-129 32-byte sidecar is now considered too-short —
+        // A pre- 32-byte sidecar is now considered too-short
         // daemons fall back to crate defaults rather than risk reading
         // garbage past the end of a stale file.
         fs::write(&path, vec![0_u8; 32]).unwrap();

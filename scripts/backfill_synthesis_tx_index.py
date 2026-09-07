@@ -1,26 +1,5 @@
 #!/usr/bin/env python3
-"""Backfill the tx_hash-native synthesis FAISS index from the existing chain.
-
-Synthesis Engine Operator Closure, Phase A4. Populates the per-fork
-`data/synthesis_vectors_<fork>.faiss` shards from the historical
-conversation / declarative / procedural fork TXs already on the canonical
-chain — so SEARCH returns hits over real history from the first soak, not just
-forward from boot.
-
-DESIGN DISCIPLINE (PLAN §A4):
-  * Dry-run FIRST (the default). Reports how many blocks WOULD be embedded per
-    fork, with zero writes, so you eyeball the scope before paying the embed cost.
-  * Read-only on the canonical chain — ADDS the new index, never mutates
-    chain_*.bin or block_index (INV-3; G16 no integrity-for-perf trade).
-  * Idempotent — re-running is safe; a tx already in a shard is skipped, and the
-    per-fork height watermark resumes where the last pass stopped.
-
-Run ON each Titan against its local data/ (T3 first, then T1):
-    source /home/youruser/projects/titan/test_env/bin/activate
-    python scripts/backfill_synthesis_tx_index.py                 # dry-run report
-    python scripts/backfill_synthesis_tx_index.py --execute       # populate
-    python scripts/backfill_synthesis_tx_index.py --execute --data-dir data --max 200000
-"""
+"""Backfill the tx_hash-native synthesis FAISS index from the existing chain."""
 from __future__ import annotations
 
 import argparse
@@ -33,12 +12,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def _build_embedders(threads: int = 2):
-    """Fleet-standard llama.cpp BAAI/bge-small-en-v1.5 — the one engine embedding
-    path (§3J.1). Returns (single, batch) — the batch path embeds a whole list in
-    one call. Vectors are L2-normalized by the singleton. `threads` / OMP_NUM_THREADS
-    (set in main() before import) caps CPU usage so the backfill leaves cores for
-    the live Titans on a small/shared box (load discipline — devnet T2+T3 share 4
-    cores); the singleton's n_threads is fixed, OMP still bounds the kernels."""
+    """Fleet-standard llama.cpp BAAI/bge-small-en-v1.5 — the one engine embedding path. Returns (single, batch) — the
+    batch path embeds a whole list in one call. Vectors are L2-normalized by the singleton.
+    """
     import numpy as np
     from titan_hcl.utils.text_embedder import get_text_embedder
     model = get_text_embedder()

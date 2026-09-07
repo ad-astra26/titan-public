@@ -1,31 +1,4 @@
-"""
-Centralized parameter loader for Titan — config-as-SHM-state (INV-CFG-7).
-
-``get_params(section)`` reads the per-section SHM slot the in-kernel config
-daemon seeds + maintains (``/dev/shm/titan_<id>/config/<section>.bin``, msgpack)
-— config IS SHM-state. ``load_titan_params()`` assembles the whole config by
-enumerating every ``config/*.bin`` slot. This is the ONLY worker config read
-path (RFP_config_as_shm_state §7.C / Phase C, 2026-06-18).
-
-When the SHM stack is unavailable — pytest with no daemon, or birth/installer
-before the daemon seeds slots — both fall back to ``_bootstrap_merge`` (the
-minimal ``titan_params.toml ⊎ config.toml`` + ``~/.titan/secrets.toml`` overlay,
-mirroring the Rust daemon, NO microkernel layer). 🚫 ``_bootstrap_merge`` is NOT
-a worker runtime path (INV-CFG-1): on a live box every worker reads SHM.
-
-The legacy ``config_loader.load_titan_config`` 4-layer merge + the per-section
-``_legacy_get_params`` fallback are RETIRED in Phase C (C.4) — the merged view a
-worker sees comes from the daemon's slots, not a Python re-merge.
-
-``register_config_reload`` + ``poll_config_reloads`` give a worker's heartbeat a
-cheap version-poll so a cached/derived ``hot`` value can be re-applied on a slot
-bump (the §1.2 "worker reads on heartbeat" model).
-
-Usage:
-    from titan_hcl.params import get_params
-    cfg = get_params("reflexes")
-    threshold = cfg["fire_threshold"]   # 0.15
-"""
+"""Centralized parameter loader for Titan — config-as-SHM-state."""
 import logging
 import os
 import threading
@@ -53,15 +26,7 @@ _watch_lock = threading.Lock()
 
 
 def _config_shm_enabled() -> bool:
-    """Whether ``get_params`` reads the SHM slot (vs the ``_bootstrap_merge`` fallback).
-
-    DEFAULT-ON (RFP_config_as_shm_state §7.C / C.4, 2026-06-18): SHM is the canonical
-    worker config read path fleet-wide (Phase B verified parity 100% on all 3 boxes;
-    overrides folded). The ``TITAN_CONFIG_SHM_READ=0`` env kill-switch is retained for
-    emergencies only — the per-box ``.titan_env`` gate that used to flip this ON is
-    removed at deploy (SHM is the only path, no env dependency). When SHM is genuinely
-    unavailable (pytest/birth/pre-daemon) the slot read returns None and the caller
-    bootstraps; the flag does not need to be off for those paths to work."""
+    """Whether ``get_params`` reads the SHM slot (vs the ``_bootstrap_merge`` fallback)."""
     return os.environ.get("TITAN_CONFIG_SHM_READ", "1").lower() in ("1", "true", "yes", "on")
 
 
@@ -115,8 +80,9 @@ def _read_config_slot(section: str) -> Optional[dict]:
 
 
 def _deep_merge_into(base: dict, overlay: dict) -> None:
-    """Table-deep, later-wins merge of ``overlay`` into ``base`` (in place) — mirrors the
-    Rust config daemon's ``deep_merge`` and the retired ``config_loader._deep_merge``."""
+    """Table-deep, later-wins merge of ``overlay`` into ``base`` (in place) — mirrors the Rust config daemon's
+    ``deep_merge`` and the retired ``config_loader._deep_merge``.
+    """
     for k, v in overlay.items():
         if isinstance(base.get(k), dict) and isinstance(v, dict):
             _deep_merge_into(base[k], v)
@@ -125,16 +91,9 @@ def _deep_merge_into(base: dict, overlay: dict) -> None:
 
 
 def _bootstrap_merge(base_dir: Optional[str] = None) -> dict:
-    """Minimal whole-config merge: ``titan_params.toml ⊎ config.toml`` + the
-    ``~/.titan/secrets.toml`` overlay — table-deep, later-wins, NO microkernel layer
-    (matching the Rust config daemon, which dropped the override layer in Phase 0).
-
-    🚫 NOT a worker runtime path (INV-CFG-1). Used ONLY when the SHM config stack is
-    unavailable: pytest with no daemon, or birth/installer before the daemon seeds slots.
-    On a live box every worker reads SHM (``get_params`` / ``load_titan_params`` assembly).
-
-    ``base_dir`` overrides where the two config TOMLs are read from (tests only; the
-    secrets overlay path is unaffected). Production callers pass nothing → titan_hcl/."""
+    """Minimal whole-config merge: titan_params.toml ⊎ config.toml + the ~/.titan/secrets.toml overlay — table-deep,
+    later-wins, NO microkernel layer (matching the Rust config daemon, which dropped the override layer).
+    """
     import tomllib
     if base_dir is None:
         base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -158,18 +117,9 @@ def _bootstrap_merge(base_dir: Optional[str] = None) -> dict:
 
 # ── Runtime secrets writer ──────────────────────────────────────────────────
 # The ONLY runtime config WRITE path (config is otherwise read-only SHM-state).
-# Relocated from the retired config_loader.py (RFP_config_as_shm_state §7.C/C.5).
+# Relocated from the retired config_loader.py.
 def update_secret(section: str, key: str, value) -> bool:
-    """Atomically update a single ``[section].key`` field in ``~/.titan/secrets.toml``.
-
-    Creates ``~/.titan/`` with mode 700 and the file with mode 600 if absent.
-    Preserves all other keys. Returns True on success.
-
-    Used by code paths that rotate secrets at runtime (e.g. SocialXGateway
-    refreshing an X session cookie). In config-as-SHM-state the in-kernel config
-    daemon watches ``secrets.toml``'s mtime (CONFIG_WATCH_POLL_MS=1s) and re-seeds
-    the affected section slots, so a subsequent ``get_params(section)`` sees the
-    new value within ~1s — no in-process cache to clear (INV-CFG-7)."""
+    """Atomically update a single ``[section].key`` field in ``~/.titan/secrets.toml``."""
     import tomllib
     import tomli_w
 
@@ -209,9 +159,9 @@ def update_secret(section: str, key: str, value) -> bool:
 
 
 def _all_config_sections() -> Optional[list]:
-    """Top-level config section names from the SHM ``config/`` dir (one ``<section>.bin``
-    slot per section, seeded by the in-kernel daemon). ``None`` ⇒ SHM unavailable ⇒ the
-    caller bootstraps."""
+    """Top-level config section names from the SHM ``config/`` dir (one ``<section>.bin`` slot per section, seeded by
+    the in-kernel daemon). ``None`` ⇒ SHM unavailable ⇒ the caller bootstraps.
+    """
     global _shm_root, _shm_unavailable
     if _shm_unavailable:
         return None
@@ -229,15 +179,7 @@ def _all_config_sections() -> Optional[list]:
 
 
 def load_titan_params(force_reload: bool = False) -> dict:
-    """Return the full merged Titan config as ``{section: dict}``.
-
-    SHM-assembled (Phase C / INV-CFG-7): reads every per-section config slot the in-kernel
-    daemon seeds (``/dev/shm/titan_<id>/config/*.bin``) and assembles them — config IS
-    SHM-state. Falls back to ``_bootstrap_merge`` (the minimal file merge) ONLY when SHM is
-    unavailable (pytest with no daemon, or birth/installer before the daemon seeds slots).
-
-    ``force_reload`` is accepted for backwards-compatibility but is a no-op: SHM reads are
-    always fresh (no cache); the bootstrap path re-reads each call."""
+    """Return the full merged Titan config as ``{section: dict}``."""
     if _config_shm_enabled():
         sections = _all_config_sections()
         if sections:
@@ -252,11 +194,9 @@ def load_titan_params(force_reload: bool = False) -> dict:
 
 
 def get_params(section: str) -> dict:
-    """Get a section's config dict — from the per-section SHM slot (config-as-state,
-    INV-CFG-7). Falls back to ``_bootstrap_merge`` ONLY when the SHM slot is absent
-    (pytest with no daemon, or birth/installer before the daemon seeds slots).
-
-    Returns a fresh dict so callers cannot mutate cached state in place.
+    """Get a section's config dict — from the per-section SHM slot (config-as-state). Falls back to
+    ``_bootstrap_merge`` ONLY when the SHM slot is absent (pytest with no daemon, or birth/installer before the
+    daemon seeds slots).
     """
     if _config_shm_enabled():
         d = _read_config_slot(section)
@@ -266,17 +206,18 @@ def get_params(section: str) -> dict:
 
 
 def register_config_reload(section: str, callback: Callable[[dict], None]) -> None:
-    """Register ``callback(new_section_dict)`` to fire when ``section``'s slot version
-    bumps (call ``poll_config_reloads`` from the worker's heartbeat). Only needed for
-    values a worker DERIVES/caches at boot; per-call ``get_params`` readers see live
-    values for free. ``restart_required`` sections are never hot-applied (INV-CFG-4)."""
+    """Register ``callback(new_section_dict)`` to fire when ``section``'s slot version bumps (call
+    ``poll_config_reloads`` from the worker's heartbeat). Only needed for values a worker DERIVES/caches at boot;
+    per-call ``get_params`` readers see live values for free. restart_required sections are never hot-applied.
+    """
     _reload_callbacks.setdefault(section, []).append(callback)
 
 
 def poll_config_reloads() -> list:
-    """Heartbeat hook: for each registered section, if its slot version bumped since the
-    last poll, re-read it and fire the callbacks. Returns the list of sections re-applied.
-    Cheap (one int version-compare per registered section); never raises."""
+    """Heartbeat hook: for each registered section, if its slot version bumped since the last poll, re-read it and
+    fire the callbacks. Returns the list of sections re-applied. Cheap (one int version-compare per registered
+    section); never raises.
+    """
     applied = []
     for section, callbacks in list(_reload_callbacks.items()):
         reader = _reader_for(section)
@@ -303,17 +244,15 @@ def poll_config_reloads() -> list:
 
 
 def start_config_watch(interval_s: float = 3.0):
-    """Start the UNIVERSAL heartbeat config-watch daemon thread (idempotent per
-    process). Installed once per worker at the orchestrator's ``_module_wrapper``
-    (RFP_config_as_shm_state §7.B): a daemon thread that, while SHM reads are
-    enabled, calls ``poll_config_reloads`` every ``interval_s`` so a slot version
-    bump fires the worker's registered ``hot`` reload callbacks (the §1.2 "worker
-    reads on heartbeat" model). Per-call ``get_params`` readers already see live
-    values for free — this thread exists ONLY to re-apply values a worker derived
-    once at boot. ``restart_required`` sections are surfaced by the daemon
-    (``CONFIG_RESTART_REQUIRED``) and carry no hot callback, so they are never
-    hot-applied here (INV-CFG-4). The thread is a no-op (cheap version-poll) when
-    no callback is registered, and sleeps harmlessly when the flag is off."""
+    """Start the UNIVERSAL heartbeat config-watch daemon thread (idempotent per process). Installed once per worker
+    at the orchestrator's _module_wrapper: a daemon thread that, while SHM reads are enabled, calls
+    poll_config_reloads every interval_s so a slot version bump fires the worker's registered hot reload callbacks
+    (the "worker reads on heartbeat" model). Per-call ``get_params`` readers already see live values for free —
+    this thread exists ONLY to re-apply values a worker derived once at boot. restart_required sections are
+    surfaced by the daemon (CONFIG_RESTART_REQUIRED) and carry no hot callback, so they are never hot-applied
+    here. The thread is a no-op (cheap version-poll) when no callback is registered, and sleeps harmlessly when
+    the flag is off.
+    """
     global _watch_thread
     with _watch_lock:
         if _watch_thread is not None and _watch_thread.is_alive():

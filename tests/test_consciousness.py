@@ -1,18 +1,13 @@
-"""Tests for consciousness.py — rFP #1.5 state vector tail meta cleanup.
-
-Covers:
-  - _meta_indices helper: 9D / 67D / 132D / unsupported sizes
-  - state[7:8] pollution cleanup — for 67D and 132D, writes must go to tail
-  - backward compat — 9D legacy path still uses [7:8] (STATE_DIMS canonical)
-"""
+"""Tests for consciousness.py — #1.5 state vector tail meta cleanup."""
 import pytest
 
 
 # ── _meta_indices helper ────────────────────────────────────────────
 
 def test_meta_indices_9d_legacy_returns_7_8():
-    """9D legacy state has curvature/density canonically at [7:8]
-    (STATE_DIMS[7]=curvature, [8]=density). Helper preserves this."""
+    """9D legacy state has curvature/density canonically at [7:8] (STATE_DIMS[7]=curvature, [8]=density). Helper
+    preserves this.
+    """
     from titan_hcl.logic.consciousness import _meta_indices
     assert _meta_indices(9) == (7, 8)
 
@@ -162,8 +157,9 @@ def test_first_epoch_initialises_meta_tail_to_zero():
 
 
 def test_run_write_back_writes_meta_to_tail_132d():
-    """The run()'s feedback write (state[ci]=curvature, state[di]=density)
-    lands at tail positions for 132D state — simulates the post-distill write."""
+    """The run()'s feedback write (state[ci]=curvature, state[di]=density) lands at tail positions for 132D state —
+    simulates the post-distill write.
+    """
     from titan_hcl.logic.consciousness import StateVector, _meta_indices
     state = StateVector(values=[0.3] * 132)
     curvature = 1.57  # π/2
@@ -185,12 +181,10 @@ def test_run_write_back_writes_meta_to_tail_132d():
 
 
 def test_route_write_falls_back_to_direct_on_writer_failure(tmp_path):
-    """§11.H / AUDIT §C (rFP_module_hot_reload_persistence_program §P2) —
-    ConsciousnessDB._route_write must NOT silently drop a write when the writer
-    daemon returns WriteResult(ok=False). It logs + falls back to a direct
-    durable write, so Trinity corrective/journey events survive a transient
-    daemon outage. Closes the WriteResult-discard bug that left
-    corrective_events_persistence + journey_persistence NOT_READY for hot-reload.
+    """AUDIT — ConsciousnessDB._route_write must NOT silently drop a write when the writer daemon returns
+    WriteResult(ok=False). It logs + falls back to a direct durable write, so Trinity corrective/journey events
+    survive a transient daemon outage. Closes the WriteResult-discard bug that left corrective_events_persistence
+    + journey_persistence NOT_READY for hot-reload.
     """
     import sqlite3
     from titan_hcl.persistence.writer_client import WriteResult

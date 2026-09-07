@@ -1,9 +1,4 @@
-"""Unit tests for titan_hcl.logic.knowledge_dispatcher (KP-3).
-
-Covers: end-to-end dispatch flow, cache-hit short-circuit, chain-fallback
-semantics, INTERNAL_REJECTED short-circuit, SearXNG→Sage delegation,
-request coalescing (Essential A), and dispatch_sync adapter.
-"""
+"""Unit tests for titan_hcl.logic.knowledge_dispatcher (KP-3)."""
 
 import asyncio
 import os
@@ -33,11 +28,7 @@ def cache():
 # ── Helpers ──────────────────────────────────────────────────────────
 
 def _mk_backend_fn(results_by_query):
-    """Build a fake backend fetcher that returns pre-programmed results.
-
-    results_by_query: dict[str, BackendResult] — key is the normalized
-    query string the backend will be called with.
-    """
+    """Build a fake backend fetcher that returns pre-programmed results."""
     async def fn(topic, timeout=10.0):
         r = results_by_query.get(topic)
         if r is None:
@@ -333,12 +324,10 @@ class TestDispatchResult:
         assert r.success is False
 
 
-# ── Phase C completion (RFP §7.C): the FETCH topic is question-stripped ──────
+# ── completion: the FETCH topic is question-stripped ──────
 
 class TestTransformStripsQuestionForm:
-    """Phase C must strip the question form for the BACKEND FETCH, not only for
-    classification — else wikipedia_direct/wiktionary get the full question and
-    404 (verified live T3 2026-06-15: qt=wikipedia_like but "no direct hit")."""
+    """"""
 
     def test_wikipedia_direct_gets_stripped_core(self):
         out = _transform_for_backend(
@@ -358,7 +347,7 @@ class TestTransformStripsQuestionForm:
         assert out == "own"
 
     def test_terse_topic_is_noop(self):
-        # knowledge_worker's META-CGN terse topics are unaffected (INV-RR-5)
+        # knowledge_worker's META-CGN terse topics are unaffected
         out = _transform_for_backend(
             "mitochondrial biogenesis", QueryType.WIKIPEDIA_LIKE, "wikipedia_direct")
         assert out == "mitochondrial biogenesis"

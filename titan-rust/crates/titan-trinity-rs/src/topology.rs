@@ -1,78 +1,40 @@
-//! topology — 30D Space Topology computation per Preamble G4 + SPEC §9.A.
-//!
-//! # Layout (per Preamble G4 + SPEC §7.1 topology_30d.bin)
-//!
-//! ```text
-//! [0:10]  outer_lower  — outer_body[0:5] + outer_mind willing[10:15] → 10D + grounding signal
-//! [10:20] inner_lower  — inner_body[0:5] + inner_mind willing[10:15] → 10D + grounding signal
-//! [20:30] WHOLE        — synthesis: volume, curvature, density, mean_distance,
-//!                        cross_layer_mirror, cluster_count, grounding_tension,
-//!                        matter_spirit_ratio, willing_coherence, field_polarity
-//! ```
-//!
-//! # Byte-identical port (per SPEC §11.6)
-//!
-//! - `LowerTopology` ports `titan_hcl/logic/lower_topology.py:64-204`
-//! - `compute_whole_10d` ports `titan_hcl/logic/topology.py:241-338`
-//! - Anchor-freshness handling (Option B per PLAN §10.5.1) — substrate uses
-//!   `anchor_factor = 1.0` constant when `data/anchor_state.json` absent;
-//!   matches Python's `except` swallow path. C-S7 may upgrade to a Python
-//!   sidecar (Option C) if `OBS-c-s3-topology-byte-identical` flags drift.
-//!
-//! # Cluster_count + cross_layer_mirror inputs (C-S3 simplification)
-//!
-//! C-S3 substrate reads daemon slots that are zero-initialized at boot
-//! (daemons ship in C-S5/C-S6). Without per-body-part observable data, the
-//! substrate populates `BasicTopology` with zeros for cluster-count, volume,
-//! curvature, mean_distance, and cross_layer_mirror. This produces a
-//! computable, valid `topology_30d.bin` in C-S3 — same path Python takes
-//! when called with empty observables (per `topology.py:57-59`).
-//!
-//! Phase D enhancement: substrate may add body-part observable derivation
-//! from daemon tensors to compute non-trivial basic topology.
+//! topology — 30D Space Topology computation per Preamble
 
 use titan_core::constants::{GROUND_UP_DEFAULT_STRENGTH, TOPOLOGY_VOLUME_HISTORY_SIZE};
 
-/// Body dim count per Preamble G1.
+/// Body dim count per Preamble.
 pub const BODY_5D: usize = 5;
-/// Mind dim count per Preamble G1.
+/// Mind dim count per Preamble.
 pub const MIND_15D: usize = 15;
-/// Mind willing dim range per Preamble G10 (the only mind dims the lower
-/// topology incorporates).
+/// Mind willing dim range per Preamble (the only mind dims the lower topology incorporates).
 pub const MIND_WILLING_RANGE: std::ops::Range<usize> = 10..15;
-/// Spirit dim count per Preamble G1 (per inner OR outer; total Trinity = 2×).
+/// Spirit dim count per Preamble (per inner OR outer; total Trinity = 2×).
 pub const SPIRIT_45D: usize = 45;
 /// Lower topology dim count.
 pub const LOWER_10D: usize = 10;
 /// Whole-topology dim count.
 pub const WHOLE_10D: usize = 10;
-/// Total topology output per Preamble G4 (3 × 10D = 30D).
+/// Total topology output per Preamble (3 × 10D = 30D).
 pub const TOPOLOGY_30D: usize = 30;
 
-/// Per-Titan ground-equilibrium reference state — matches Python
-/// `lower_topology.py:29 GROUND_REFERENCE = [0.5] * 10`.
+/// Per-Titan ground-equilibrium reference state — matches Python `lower_topology.py:29 GROUND_REFERENCE = [0.5] *
+/// 10`.
 pub const GROUND_REFERENCE: [f32; LOWER_10D] = [0.5; LOWER_10D];
 
 /// Numerical-zero threshold matching Python `1e-10` magnitude check.
 pub const MIN_MAGNITUDE: f32 = 1e-10;
 
-/// Lower-topology variant — affects anchor modulation + ground-center bias
-/// per `lower_topology.py:35-42`.
+/// Lower-topology variant — affects anchor modulation + ground-center bias per `lower_topology.py:35-42`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LowerVariant {
     /// "Inner" — ethereal matter; ground center stays close to reference.
     Inner,
-    /// "Outer" — dense/physical matter; willing dims modulated by anchor
-    /// freshness (Option B in C-S3 = constant 1.0; Phase D may switch to
-    /// Python sidecar).
+    /// "Outer" — dense/physical matter; willing dims modulated by anchor freshness (Option B in = constant 1.0; may
+    /// switch to Python sidecar).
     Outer,
 }
 
 /// Observable metrics produced by `LowerTopology::compute()`.
-///
-/// Mirrors Python `lower_topology.py:53-58 _observables` dict. All values
-/// rounded to 6 decimals at construction time (matches Python `round(_, 6)`
-/// in `LowerTopology._observables` final assignment).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LowerObservables {
     /// Cosine similarity with reference balanced state (1.0 = balanced).
@@ -94,13 +56,12 @@ pub struct LowerResult {
     pub topology_10d: [f32; LOWER_10D],
     /// Derived observables from the 10D state.
     pub observables: LowerObservables,
-    /// Grounding signal (gradient toward ground center). Drives ground_up
-    /// nudge in C-S5/C-S6 daemons per Preamble G5 + G10.
+    /// Grounding signal (gradient toward ground center). Drives ground_up nudge in / daemons per Preamble +.
     pub grounding_signal_10d: [f32; LOWER_10D],
 }
 
-/// Stateful lower-topology engine — tracks rolling history for velocity
-/// computation. Mirrors Python `LowerTopology` class structure.
+/// Stateful lower-topology engine — tracks rolling history for velocity computation. Mirrors Python
+/// `LowerTopology` class structure.
 #[derive(Debug, Clone)]
 pub struct LowerTopology {
     variant: LowerVariant,
@@ -122,8 +83,7 @@ impl LowerTopology {
         }
     }
 
-    /// Inner variant with default grounding strength
-    /// (`GROUND_UP_DEFAULT_STRENGTH = 0.1`).
+    /// Inner variant with default grounding strength (`GROUND_UP_DEFAULT_STRENGTH = 0.1`).
     pub fn inner_default() -> Self {
         Self::new(LowerVariant::Inner, GROUND_UP_DEFAULT_STRENGTH as f32)
     }
@@ -134,14 +94,6 @@ impl LowerTopology {
     }
 
     /// Compute the 10D lower topology + observables + grounding signal.
-    ///
-    /// Inputs:
-    /// - `body_5d` — daemon body tensor (inner or outer per variant)
-    /// - `mind_willing_5d` — daemon mind[10..15] willing dims per Preamble G10
-    /// - `whole_10d` — last computed whole topology (None on first tick)
-    ///
-    /// Per `lower_topology.py:64-167`. Outer variant in C-S3 uses
-    /// `anchor_factor = 1.0` (Option B per PLAN §10.5.1 — C3 no-file fallback).
     pub fn compute(
         &mut self,
         body_5d: &[f32; BODY_5D],
@@ -153,11 +105,6 @@ impl LowerTopology {
         state[..BODY_5D].copy_from_slice(body_5d);
         state[BODY_5D..].copy_from_slice(mind_willing_5d);
 
-        // Outer variant in C-S3 applies anchor-factor = 1.0 default per PLAN §10.5.1.
-        // The Python outer-variant modulates state[5,7,9] by anchor data; C3 with
-        // anchor_factor=1.0 leaves them unchanged. C-S7 may switch to Option C
-        // (Python sidecar) if OBS-c-s3-topology-byte-identical flags drift.
-        // (No code change here — anchor_factor=1.0 is identity.)
 
         // Magnitude (L2 norm).
         let magnitude = l2_norm_5d_pair(&state);
@@ -186,7 +133,7 @@ impl LowerTopology {
         };
 
         // Coherence = `1 - variance/0.25` per Python `middle_path.layer_coherence`.
-        // SPEC §G4 + §G11 + D-SPEC-84 — cosine-vs-uniform was port-time drift.
+        // cosine-vs-uniform was port-time drift.
         let coherence = layer_coherence(&state);
 
         // Polarity = cosine_sim with whole_10d (or 0.0 if not provided).
@@ -243,44 +190,24 @@ impl LowerTopology {
     }
 }
 
-/// Basic-topology inputs to [`compute_whole_10d`]. Per `topology.py:241-309`
-/// signature. Substrate populates these from body-part observables when
-/// available (Phase D); C-S3 supplies zeros (substrate has no body-part
-/// observable derivation today).
+/// Basic-topology inputs to [`compute_whole_10d`]. Per `topology.py:241-309` signature. Substrate populates these
+/// from body-part observables when available; supplies zeros (substrate has no body-part observable derivation
+/// today).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct BasicTopology {
-    /// Sum of pairwise distances between body parts. Zero in C-S3.
+    /// Sum of pairwise distances between body parts. Zero.
     pub volume: f32,
-    /// Rate of volume change (per `_compute_curvature`). Zero in C-S3.
+    /// Rate of volume change (per `_compute_curvature`). Zero.
     pub curvature: f32,
-    /// Mean of all pairwise distances. Zero in C-S3.
+    /// Mean of all pairwise distances. Zero.
     pub mean_distance: f32,
-    /// Number of body-part clusters at threshold 0.3. Zero in C-S3.
+    /// Number of body-part clusters at threshold 0.3. Zero.
     pub cluster_count: u32,
-    /// Last cross-layer mirror from extended topology. Zero in C-S3.
+    /// Last cross-layer mirror from extended topology. Zero.
     pub cross_layer_mirror: f32,
 }
 
 /// Compute the 10-D WHOLE topology per `topology.py:241-338`.
-///
-/// Per Preamble G4 layout (the third 10D in the 30D output):
-///
-/// ```text
-/// [0] volume
-/// [1] curvature
-/// [2] density            = 1 / max(0.01, mean_distance)  if mean_distance > 0 else 0
-/// [3] mean_distance
-/// [4] cross_layer_mirror
-/// [5] cluster_count
-/// [6] grounding_tension  = |inner_mag − outer_mag| × anchor_factor (=1.0 in C-S3)
-/// [7] matter_spirit_ratio= mean_lower_mag / max(0.01, mean_spirit_mag)
-/// [8] willing_coherence  = cosine_sim(inner_mind_willing, outer_mind_willing)
-/// [9] field_polarity     = curvature  (Python reuses volume curvature here)
-/// ```
-///
-/// Anchor-factor handling per PLAN §10.5.1 Option B: C-S3 substrate uses
-/// `anchor_factor = 1.0` constant. Matches Python's fallback when
-/// `data/anchor_state.json` is absent.
 pub fn compute_whole_10d(
     basic: &BasicTopology,
     inner_lower: &LowerResult,
@@ -301,11 +228,6 @@ pub fn compute_whole_10d(
     let cluster_count = basic.cluster_count as f32;
     let cross_mirror = basic.cross_layer_mirror;
 
-    // [6] Grounding tension — anchor_factor passed in by caller. Read from
-    // data/anchor_state.json via AnchorReader per
-    // rFP_phase_c_substrate_observable_closure.md §2.2; caller computes
-    // per-tick or via 60s cache. Default 1.0 (no anchor activity → full
-    // tension) preserves topology.py:288-302 no-file fallback semantics.
     let inner_mag = inner_lower.observables.magnitude;
     let outer_mag = outer_lower.observables.magnitude;
     let base_tension = (inner_mag - outer_mag).abs();
@@ -336,9 +258,7 @@ pub fn compute_whole_10d(
     ]
 }
 
-/// Assemble 30D topology vector per Preamble G4 + SPEC §9.A.
-///
-/// `[0:10]` outer_lower + `[10:20]` inner_lower + `[20:30]` whole.
+/// Assemble 30D topology vector per Preamble
 pub fn assemble_topology_30d(
     outer_lower: &LowerResult,
     inner_lower: &LowerResult,
@@ -363,8 +283,7 @@ pub fn l2_norm(v: &[f32]) -> f32 {
     v.iter().map(|x| x * x).sum::<f32>().sqrt()
 }
 
-/// Cosine similarity between two 10D vectors. Matches Python `_cosine_sim`
-/// in lower_topology.py:262-269.
+/// Cosine similarity between two 10D vectors. Matches Python `_cosine_sim` in lower_topology.py:262-269.
 fn cosine_sim_10d(a: &[f32; LOWER_10D], b: &[f32; LOWER_10D]) -> f32 {
     let dot = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum::<f32>();
     let mag_a = l2_norm_5d_pair(a);
@@ -388,35 +307,20 @@ fn cosine_sim_5d(a: &[f32; BODY_5D], b: &[f32; BODY_5D]) -> f32 {
     }
 }
 
-/// Round to 6 decimal places (matches Python `round(_, 6)` semantics on f32
-/// after f64 widening — close-enough for parity within 1e-6 tolerance).
+/// Round to 6 decimal places (matches Python `round(_, 6)` semantics on f32 after f64 widening — close-enough for
+/// parity within 1e-6 tolerance).
 fn round6(v: f32) -> f32 {
     (v * 1_000_000.0).round() / 1_000_000.0
 }
 
-// ── TopologyEngine — basic + extended scalar derivation per SPEC §G4 ──────────
-//
-// rFP_phase_c_substrate_observable_closure.md §2.1: ports Python
-// `titan_hcl/logic/topology.py::TopologyEngine.compute()` + the
-// `compute_extended` cross_layer_mirror scalar (lines 384-392) into Rust so
-// `BasicTopology` is populated with real values instead of zeros at
-// `tick_loop.rs:153`.
-//
-// State carried across ticks: `volume_history` for curvature rate-of-change
-// computation. Threshold for cluster_count is SPEC-locked at
-// `TOPOLOGY_CLUSTER_THRESHOLD` (`titan-core::constants:38`).
-//
-// Chunk A (this commit): struct scaffolding + constructor + state holders.
-// Chunks B-E will fill in the compute methods. Chunk F wires it into the body
-// cycle.
 
 use std::collections::VecDeque;
 use titan_core::constants::TOPOLOGY_CLUSTER_THRESHOLD;
 
-/// One layer's 5D observable signature — coherence/magnitude/velocity/direction/polarity.
-/// Matches Python `topology.py:23-24 OBSERVABLE_KEYS` field order. The 6 layers
-/// (inner_body/mind/spirit + outer_body/mind/spirit) each produce one of these
-/// per body cycle. `TopologyEngine::compute` consumes 6 of them.
+/// One layer's 5D observable signature — coherence/magnitude/velocity/direction/polarity. Matches Python
+/// `topology.py:23-24 OBSERVABLE_KEYS` field order. The 6 layers (inner_body/mind/spirit +
+/// outer_body/mind/spirit) each produce one of these per body cycle. `TopologyEngine::compute` consumes 6 of
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LayerObservable {
     /// `coherence` ∈ [0, 1].
@@ -432,8 +336,8 @@ pub struct LayerObservable {
 }
 
 impl LayerObservable {
-    /// View as a 5D `[f32; 5]` slice in `OBSERVABLE_KEYS` order — used for
-    /// pairwise-distance + cosine_sim computations.
+    /// View as a 5D `[f32; 5]` slice in `OBSERVABLE_KEYS` order — used for pairwise-distance + cosine_sim
+    /// computations.
     pub fn as_array(self) -> [f32; 5] {
         [
             self.coherence,
@@ -445,35 +349,31 @@ impl LayerObservable {
     }
 }
 
-/// Cadence for the willing_coherence diagnostic logger (per
-/// rFP_phase_c_substrate_observable_closure.md §2.3). At a body cycle of
-/// ~1.149s, 1000 ticks ≈ 19 minutes between diagnostic emits — low-noise.
+/// Cadence for the willing_coherence diagnostic logger. At a body cycle of ~1.149s, 1000 ticks ≈ 19 minutes
+/// between diagnostic emits — low-noise.
 pub const WILLING_DIAGNOSTIC_TICK_CADENCE: u64 = 1000;
 
-/// Engine that computes the 5 `BasicTopology` fields (volume, curvature,
-/// mean_distance, cluster_count, cross_layer_mirror) from per-tick substrate
-/// inputs. Stateful across ticks via `volume_history` + `prev_magnitudes`.
+/// Engine that computes the 5 `BasicTopology` fields (volume, curvature, mean_distance, cluster_count,
+/// cross_layer_mirror) from per-tick substrate inputs. Stateful across ticks via `volume_history` +
+/// `prev_magnitudes`.
 #[derive(Debug, Clone)]
 pub struct TopologyEngine {
-    /// Rolling-window of recent volumes for curvature rate-of-change.
-    /// Max length = `TOPOLOGY_VOLUME_HISTORY_SIZE` (20 per SPEC constants).
+    /// Rolling-window of recent volumes for curvature rate-of-change. Max length = `TOPOLOGY_VOLUME_HISTORY_SIZE` (20
+    /// per constants).
     volume_history: VecDeque<f32>,
-    /// Cluster threshold for single-linkage edge-count. Locked at
-    /// `TOPOLOGY_CLUSTER_THRESHOLD` = 0.3 by default.
+    /// Cluster threshold for single-linkage edge-count. Locked at `TOPOLOGY_CLUSTER_THRESHOLD` = 0.3 by default.
     cluster_threshold: f32,
-    /// Previous tick's normalized magnitude per layer (inner_body, inner_mind,
-    /// inner_spirit, outer_body, outer_mind, outer_spirit). Used to derive
-    /// `velocity` + `direction` observable fields. `None` on first tick.
+    /// Previous tick's normalized magnitude per layer (inner_body, inner_mind, inner_spirit, outer_body, outer_mind,
+    /// outer_spirit). Used to derive `velocity` + `direction` observable fields. `None` on first tick.
     prev_magnitudes: Option<[f32; 6]>,
-    /// Body-cycle tick counter — monotonically incremented on each `compute()`
-    /// call. Drives the willing_coherence diagnostic cadence per
-    /// rFP_phase_c_substrate_observable_closure.md §2.3.
+    /// Body-cycle tick counter — monotonically incremented on each `compute()` call. Drives the willing_coherence
+    /// diagnostic cadence
     tick_count: u64,
 }
 
 impl TopologyEngine {
-    /// Construct with SPEC-locked defaults. `volume_history` starts empty;
-    /// curvature returns 0.0 until the second `compute()` call.
+    /// Construct with -locked defaults. `volume_history` starts empty; curvature returns 0.0 until the second
+    /// `compute()` call.
     pub fn new() -> Self {
         Self {
             volume_history: VecDeque::with_capacity(TOPOLOGY_VOLUME_HISTORY_SIZE as usize),
@@ -483,9 +383,9 @@ impl TopologyEngine {
         }
     }
 
-    /// Returns true when the current tick should emit the willing_coherence
-    /// diagnostic log (every `WILLING_DIAGNOSTIC_TICK_CADENCE` ticks, starting
-    /// at tick 1). Caller (substrate body_tick) gates the log emit on this.
+    /// Returns true when the current tick should emit the willing_coherence diagnostic log (every
+    /// `WILLING_DIAGNOSTIC_TICK_CADENCE` ticks, starting at tick 1). Caller (substrate body_tick) gates the log emit
+    /// on this.
     pub fn should_log_willing_diagnostic(&self) -> bool {
         self.tick_count > 0
             && self
@@ -498,20 +398,9 @@ impl TopologyEngine {
         self.tick_count
     }
 
-    /// Derive 6 `LayerObservable` (one per trinity layer) from the 6 daemon
-    /// tensors. Each tensor produces a 5D observable matching the Python
-    /// `OBSERVABLE_KEYS = (coherence, magnitude, velocity, direction, polarity)`
+    /// Derive 6 `LayerObservable` (one per trinity layer) from the 6 daemon tensors. Each tensor produces a 5D
+    /// observable matching the Python `OBSERVABLE_KEYS = (coherence, magnitude, velocity, direction, polarity)`
     /// contract (topology.py:23-24):
-    ///
-    /// - `coherence`  = `1 - variance(tensor) / 0.25` clamped [0, 1]
-    ///   (per Python `middle_path.layer_coherence` — SPEC §G4 + D-SPEC-84)
-    /// - `magnitude`  = l2_norm(tensor) / sqrt(N) clamped [0, 1] (normalized)
-    /// - `velocity`   = |magnitude - prev_magnitude[layer]| clamped [0, 1]
-    /// - `direction`  = sign(magnitude - prev_magnitude[layer]) ∈ {-1, 0, +1}
-    /// - `polarity`   = clamp((mean(tensor) - 0.5) * 2, -1, 1)
-    ///
-    /// Updates `prev_magnitudes` for next call. On first call (prev_magnitudes
-    /// = None), velocity + direction default to 0.
     pub fn derive_layer_observables(
         &mut self,
         inner_body_5d: &[f32; BODY_5D],
@@ -565,9 +454,8 @@ impl TopologyEngine {
         obs
     }
 
-    /// Convenience: produce a full `BasicTopology` from the 6 daemon tensors
-    /// (canonical entry point used by `SubstrateState::body_tick`). Wires
-    /// chunks B+C+D+E together: derives layer observables, computes volume,
+    /// Convenience: produce a full `BasicTopology` from the 6 daemon tensors (canonical entry point used by
+    /// `SubstrateState::body_tick`). Wires chunks B+C+D+E together: derives layer observables, computes volume,
     /// curvature, cluster_count, cross_layer_mirror.
     pub fn compute(
         &mut self,
@@ -629,15 +517,10 @@ impl Default for TopologyEngine {
 }
 
 impl TopologyEngine {
-    // ── Chunk B: volume + mean_distance (ports topology.py:67-87) ─────────
+    // ──: volume + mean_distance (ports topology.py:67-87) ─────────
 
-    /// Compute (volume, mean_distance, all_15_distances) from 6 layer-observable
-    /// 5D vectors. Volume = sum of all 15 pairwise L2 distances. mean_distance =
-    /// volume / 15. Mirrors `topology.py:67-87`.
-    ///
-    /// The layer order is fixed (matches `topology.py:67 sorted(vectors.keys())`):
-    /// inner_body, inner_mind, inner_spirit, outer_body, outer_mind, outer_spirit.
-    /// 6 layers → C(6,2) = 15 unordered pairs.
+    /// Compute (volume, mean_distance, all_15_distances) from 6 layer-observable 5D vectors. Volume = sum of all 15
+    /// pairwise L2 distances. mean_distance = volume / 15. Mirrors `topology.py:67-87`.
     pub fn compute_volume_and_mean(
         &mut self,
         observables: &[LayerObservable; 6],
@@ -667,11 +550,10 @@ impl TopologyEngine {
         (round6(volume), round6(mean_distance), distances)
     }
 
-    // ── Chunk C: curvature (ports topology.py:98-115 _compute_curvature) ──
+    // ──: curvature (ports topology.py:98-115 _compute_curvature) ──
 
-    /// Rate of volume change. Positive = contracting (prev > curr), negative =
-    /// expanding. Returns 0.0 when fewer than 2 volumes recorded OR when prev
-    /// volume is below `MIN_MAGNITUDE` (1e-10). Mirrors `topology.py:98-115`.
+    /// Rate of volume change. Positive = contracting (prev > curr), negative = expanding. Returns 0.0 when fewer than
+    /// 2 volumes recorded OR when prev volume is below `MIN_MAGNITUDE` (1e-10). Mirrors `topology.py:98-115`.
     pub fn compute_curvature(&self) -> f32 {
         if self.volume_history.len() < 2 {
             return 0.0;
@@ -685,16 +567,11 @@ impl TopologyEngine {
         round6((prev - curr) / prev)
     }
 
-    // ── Chunk D: cluster_count (ports topology.py:117-162 _find_clusters) ─
+    // ──: cluster_count (ports topology.py:117-162 _find_clusters) ─
 
-    /// Count of connected components of size ≥ 2 in the single-linkage
-    /// adjacency graph at `cluster_threshold`. Each node = one layer; edge
-    /// exists when pairwise distance ≤ threshold. Mirrors `topology.py:117-162`
-    /// `_find_clusters` (returns cluster count only — full cluster lists not
-    /// part of the SPEC §G4 WHOLE-10D output).
-    ///
-    /// `distances` MUST be the 15-element pairwise array returned from
-    /// `compute_volume_and_mean` (canonical layer-order: ib-im-is-ob-om-os).
+    /// Count of connected components of size ≥ 2 in the single-linkage adjacency graph at `cluster_threshold`. Each
+    /// node = one layer; edge exists when pairwise distance ≤ threshold. Mirrors `topology.py:117-162_find_clusters`
+    /// (returns cluster count only — full cluster lists not part of the WHOLE-10D output).
     pub fn compute_cluster_count(&self, distances: &[f32; 15]) -> u32 {
         // Adjacency by union-find over the 6 layer-nodes.
         let mut parent: [usize; 6] = [0, 1, 2, 3, 4, 5];
@@ -734,11 +611,10 @@ impl TopologyEngine {
         sizes.iter().filter(|&&s| s >= 2).count() as u32
     }
 
-    // ── Chunk E: cross_layer_mirror (ports topology.py:384-392) ───────────
+    // ──: cross_layer_mirror (ports topology.py:384-392) ───────────
 
-    /// `cosine_sim(inner_65d, outer_65d)` per `topology.py:384-392`. Returns
-    /// 0.0 if either magnitude falls below `MIN_MAGNITUDE` (1e-10). The 65D
-    /// vectors are `body_5d ++ mind_15d ++ spirit_45d` per Preamble G1.
+    /// `cosine_sim(inner_65d, outer_65d)` per `topology.py:384-392`. Returns 0.0 if either magnitude falls below
+    /// `MIN_MAGNITUDE` (1e-10). The 65D vectors are `body_5d ++ mind_15d ++ spirit_45d` per Preamble.
     pub fn compute_cross_layer_mirror(&self, inner_65d: &[f32; 65], outer_65d: &[f32; 65]) -> f32 {
         let mut dot = 0.0f32;
         let mut mag_i_sq = 0.0f32;
@@ -769,9 +645,8 @@ fn l2_distance_5d(a: &[f32; 5], b: &[f32; 5]) -> f32 {
     sum.sqrt()
 }
 
-/// `l2_norm(tensor) / sqrt(N)` — normalized magnitude in roughly [0, 1] when
-/// tensor values are in [0, 1]. Used by `derive_layer_observables` for the
-/// magnitude observable field.
+/// `l2_norm(tensor) / sqrt(N)` — normalized magnitude in roughly [0, 1] when tensor values are in [0, 1]. Used by
+/// `derive_layer_observables` for the magnitude observable field.
 fn norm_magnitude(tensor: &[f32]) -> f32 {
     let n = tensor.len() as f32;
     if n < 1.0 {
@@ -782,20 +657,6 @@ fn norm_magnitude(tensor: &[f32]) -> f32 {
 }
 
 /// Per-layer coherence — `1 - variance / 0.25` clamped [0, 1].
-///
-/// SPEC §G4 + §G11 + D-SPEC-84: canonical formula mirrors Python
-/// `titan_hcl/logic/middle_path.py:51 layer_coherence`. Measures how
-/// aligned the dimensions are with each other (low variance → high
-/// coherence). Position-independent: `[0.1, 0.1, 0.1]` and `[0.9, 0.9, 0.9]`
-/// are both perfectly coherent (1.0). The previous cosine-vs-uniform-0.5
-/// formula was a port-time drift that stalled the fleet 2026-05-13 → 2026-05-18
-/// (4 of 6 sphere clocks stuck at radius=1.0 because real-world tensors
-/// rarely cross the 0.80 cosine threshold while keeping reasonable variance).
-///
-/// Single in-process source of truth — used by `derive_layer_observables`
-/// (per-layer 5D/15D/45D), `LowerTopology::compute` (combined 10D), and
-/// `tick_loop::body_tick` (inner_spirit_45d + outer_spirit_45d sphere clock
-/// coherence input). Single name keeps SPEC §G4 lock-in trivially auditable.
 pub fn layer_coherence(tensor: &[f32]) -> f32 {
     let n = tensor.len();
     if n < 2 {
@@ -807,12 +668,10 @@ pub fn layer_coherence(tensor: &[f32]) -> f32 {
     (1.0 - variance / 0.25).clamp(0.0, 1.0)
 }
 
-/// Polarity = (mean(tensor) - 0.5) * 2 clamped to [-1, +1]. Captures
-/// whether the layer's average value sits above (+) or below (-) the
-/// neutral 0.5 center. Returns 0.0 when the tensor has zero magnitude
-/// (matches Python "zero observables → zero topology" parity — empty
-/// observables produce a zero-vector after `obs.get(k, 0.0)` defaulting,
-/// so the basic compute output is all zeros, not a -1 polarity bias).
+/// Polarity = (mean(tensor) - 0.5) * 2 clamped to [-1, +1]. Captures whether the layer's average value sits above
+/// (+) or below (-) the neutral 0.5 center. Returns 0.0 when the tensor has zero magnitude (matches Python "zero
+/// observables → zero topology" parity — empty observables produce a zero-vector after `obs.get(k, 0.0)`
+/// defaulting, so the basic compute output is all zeros, not a -1 polarity bias).
 fn tensor_polarity(tensor: &[f32]) -> f32 {
     if tensor.is_empty() {
         return 0.0;
@@ -825,8 +684,8 @@ fn tensor_polarity(tensor: &[f32]) -> f32 {
     ((mean - 0.5) * 2.0).clamp(-1.0, 1.0)
 }
 
-/// Trait shim for f32 — strict sign (returns 0.0 at 0.0 instead of f32's
-/// default ±1.0 for ±0.0). Matches Python `1 if x > 0 else -1 if x < 0 else 0`.
+/// Trait shim for f32 — strict sign (returns 0.0 at 0.0 instead of f32's default ±1.0 for ±0.0). Matches Python
+/// `1 if x > 0 else -1 if x < 0 else 0`.
 trait SignumOrZero {
     fn signum_or_zero(self) -> Self;
 }
@@ -860,10 +719,6 @@ mod tests {
         assert_eq!(r.observables.magnitude, 0.0);
         assert_eq!(r.observables.velocity, 0.0);
         assert_eq!(r.observables.direction, 0.0);
-        // Post-D-SPEC-84: coherence = `1 - variance/0.25` per middle_path.py:51.
-        // [0;10] is position-independent uniform (variance=0) → coherence=1.0.
-        // (Pre-D-SPEC-84 cosine-vs-uniform returned 0 for zero-magnitude — that
-        // was the port-time drift that stalled the fleet 2026-05-13→2026-05-18.)
         assert_eq!(r.observables.coherence, 1.0);
         // No whole_10d → polarity = 0
         assert_eq!(r.observables.polarity, 0.0);
@@ -1153,7 +1008,7 @@ mod tests {
         assert_eq!(cosine_sim_5d(&[0.5; 5], &[0.0; 5]), 0.0);
     }
 
-    // ── layer_coherence parity with middle_path.py:51 (SPEC §G4 + D-SPEC-84) ──
+    // ── layer_coherence parity with middle_path.py:51 ──
 
     #[test]
     fn layer_coherence_uniform_is_one() {
@@ -1166,10 +1021,6 @@ mod tests {
 
     #[test]
     fn layer_coherence_max_variance_is_zero() {
-        // [0,0,1,1] — mean=0.5, variance = ((0.5)²·2 + (0.5)²·2)/4 = 0.25
-        // (the theoretical max for [0,1]-bounded values) → coherence =
-        // 1 - 0.25/0.25 = 0.0. Matches middle_path.py:51 doctrine "0.0
-        // when variance is maximal (half at 0, half at 1)".
         assert!(approx(layer_coherence(&[0.0, 0.0, 1.0, 1.0]), 0.0, 1e-6));
     }
 
@@ -1182,19 +1033,13 @@ mod tests {
 
     #[test]
     fn layer_coherence_python_parity_case() {
-        // Specific case verified against middle_path.py:51 in Python:
-        // tensor = [0.5, 0.6, 0.4, 0.55, 0.45]
-        // mean = 0.5
-        // variance = ((0)² + (0.1)² + (-0.1)² + (0.05)² + (-0.05)²) / 5
-        //          = (0 + 0.01 + 0.01 + 0.0025 + 0.0025) / 5 = 0.005
-        // coherence = 1 - 0.005/0.25 = 0.98
         let tensor = [0.5_f32, 0.6, 0.4, 0.55, 0.45];
         assert!(approx(layer_coherence(&tensor), 0.98, 1e-5));
     }
 
     #[test]
     fn layer_coherence_15d_mind_realistic() {
-        // Realistic inner_mind 15D with willing dims populated (post-D-SPEC-81):
+        // Realistic inner_mind 15D with willing dims populated (post)
         // SENS [0..5] ≈ 0.5, ASSESS [5..10] ≈ 0.5, WILLING [10..15] varied.
         let mut tensor = [0.5_f32; 15];
         tensor[10] = 0.503; // IMPULSE
@@ -1203,8 +1048,6 @@ mod tests {
         tensor[13] = 0.633; // VIGILANCE
         tensor[14] = 0.448; // CURIOSITY
         let coh = layer_coherence(&tensor);
-        // Real production data on T1 — coherence should comfortably exceed 0.80
-        // (cosine-vs-uniform formula gave 0.806; variance-based gives ~0.99+).
         assert!(
             coh > 0.95,
             "expected >0.95 for realistic mind 15D, got {}",
@@ -1302,7 +1145,6 @@ mod tests {
         assert_eq!(eng.last_volume(), Some(vol));
     }
 
-    // ── Chunk C: curvature ────────────────────────────────────────────────
 
     #[test]
     fn topology_engine_curvature_empty_history_is_zero() {
@@ -1317,8 +1159,8 @@ mod tests {
         assert_eq!(eng.compute_curvature(), 0.0);
     }
 
-    /// Two volumes: contracting (smaller curr) → positive curvature.
-    /// Expanding (larger curr) → negative curvature. Matches `topology.py:113-115`.
+    /// Two volumes: contracting (smaller curr) → positive curvature. Expanding (larger curr) → negative curvature.
+    /// Matches `topology.py:113-115`.
     #[test]
     fn topology_engine_curvature_contracting_is_positive() {
         let mut eng = TopologyEngine::new();
@@ -1340,7 +1182,6 @@ mod tests {
         assert!(curv > 0.99);
     }
 
-    // ── Chunk D: cluster_count ────────────────────────────────────────────
 
     /// All-identical layers (distances all 0) → 1 component of size 6.
     #[test]
@@ -1364,13 +1205,6 @@ mod tests {
     #[test]
     fn topology_engine_cluster_count_two_pairs() {
         let eng = TopologyEngine::new();
-        // Pair 0-1 close, pair 2-3 close, 4 and 5 isolated.
-        // Pair indices in 15-distance array (i,j) iteration order:
-        //   (0,1)=0  (0,2)=1  (0,3)=2  (0,4)=3  (0,5)=4
-        //   (1,2)=5  (1,3)=6  (1,4)=7  (1,5)=8
-        //   (2,3)=9  (2,4)=10 (2,5)=11
-        //   (3,4)=12 (3,5)=13
-        //   (4,5)=14
         let mut dists = [1.0; 15]; // start everything far
         dists[0] = 0.1; // (0,1) close
         dists[9] = 0.1; // (2,3) close
@@ -1392,7 +1226,7 @@ mod tests {
         assert_eq!(cc_above, 0);
     }
 
-    // ── Chunk E: cross_layer_mirror ───────────────────────────────────────
+    // ──: cross_layer_mirror ───────────────────────────────────────
 
     #[test]
     fn topology_engine_cross_mirror_identical_is_one() {
@@ -1428,7 +1262,7 @@ mod tests {
         assert!(approx(m, 0.0, 1e-5));
     }
 
-    // ── Chunk H: willing_coherence diagnostic cadence ────────────────────
+    // ──: willing_coherence diagnostic cadence ────────────────────
 
     #[test]
     fn topology_engine_willing_diagnostic_does_not_fire_on_tick_zero() {

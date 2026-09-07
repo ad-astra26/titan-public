@@ -1,13 +1,4 @@
-"""Active idle action-space exploration — the G5/GB8 closer (deadlock fix step 2).
-
-The verifiable structural oracle (`structural_target_action`) scores a
-Boltzmann-explored action on an idle tick (off the live path, INV-OML-9), so the
-under-used actions get tried + credited — esp. `IDK`, which has NO live reward
-stream. The know/don't-know axis is the memory-search signal (recall_top_cosine —
-"does a dereferenceable thought exist?"); research-vs-IDK is metabolic
-affordability. These tests pin the oracle's ladder + that idle exploration
-actually teaches the policy IDK/research on no-recall contexts and direct on
-known ones (the routing the always-tool collapse destroyed)."""
+"""Active idle action-space exploration — the /GB8 closer (deadlock fix step 2)."""
 import numpy as np
 
 from titan_hcl.synthesis.outer_meta_policy import (
@@ -65,11 +56,11 @@ def test_oracle_know_threshold_boundary():
 
 # ── idle exploration actually learns the routing ────────────────────────────
 def _teach_structural(policy, sampler, *, affordable, iters):
-    """Run the step-2 idle bootstrap: teach the VERIFIABLE structural target
-    directly via cross-entropy (`train_step`), mirroring `_structural_explore`.
-    (Boltzmann-sample-and-reward provably collapses here — REINFORCE's advantage
-    decays to 0 before the conditional routing is learned; the target is
-    verifiable, so we teach it directly. Robust 8/8 seeds.)"""
+    """Run the step-2 idle bootstrap: teach the VERIFIABLE structural target directly via cross-entropy
+    (`train_step`), mirroring `_structural_explore`. (Boltzmann-sample-and-reward provably collapses here —
+    REINFORCE's advantage decays to 0 before the conditional routing is learned; the target is verifiable, so we
+    teach it directly. Robust 8/8 seeds.)
+    """
     for _ in range(iters):
         vec = sampler()
         target = structural_target_action(vec, affordable=affordable)
@@ -77,10 +68,10 @@ def _teach_structural(policy, sampler, *, affordable, iters):
 
 
 def test_idle_exploration_teaches_research_and_direct():
-    """The closer (soak-like): over DIVERSE recalled contexts (the live
-    multi-feature recall signal — cosine AND count) the idle bootstrap teaches
-    the recall discriminator — doesn't-know → research over BOTH always-`tool`
-    AND the fabrication-risk `direct`; knows → direct; tool-intent → tool."""
+    """The closer (soak-like): over DIVERSE recalled contexts (the live multi-feature recall signal — cosine AND
+    count) the idle bootstrap teaches the recall discriminator — doesn't-know → research over BOTH always-`tool`
+    AND the fabrication-risk `direct`; knows → direct; tool-intent → tool.
+    """
     np.random.seed(0)
     policy = OuterMetaPolicy()
 
@@ -104,8 +95,9 @@ def test_idle_exploration_teaches_research_and_direct():
 
 
 def test_idle_exploration_teaches_honest_idk_when_starved():
-    """G5 directly: when research is NOT affordable, a no-recall context learns
-    the honest IDK route — the action that had no reward stream at all before."""
+    """directly: when research is NOT affordable, a no-recall context learns the honest IDK route — the action that
+    had no reward stream at all before.
+    """
     np.random.seed(1)
     policy = OuterMetaPolicy()
     _teach_structural(

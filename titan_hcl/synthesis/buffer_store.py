@@ -1,32 +1,4 @@
-"""ActrBufferStore — sole writer of `actr_buffers` on `synthesis.duckdb`.
-
-INV-Syn-16 (Phase 7, D-SPEC-PHASE7): the `synthesis_worker` process is the
-only writer to `actr_buffers`. The agno_worker holds a `BufferCache` for fast
-per-chat read + write during an active chat and emits `SYNTHESIS_BUFFER_COMMAND`
-bus events on every write; this module's `persist()` / `clear()` are the
-sole landing surface for those commands inside synthesis_worker.
-
-Schema (matches SPEC §25.6):
-
-    CREATE TABLE actr_buffers (
-        chat_id        TEXT    NOT NULL,
-        buffer_name    TEXT    NOT NULL,
-        content        TEXT,
-        concept_ids    TEXT,              -- JSON array
-        embedding_hash TEXT,              -- sha256(canonical_json({content, concept_ids}))
-        updated_at     DOUBLE  NOT NULL,
-        PRIMARY KEY (chat_id, buffer_name)
-    );
-
-Cross-process surface = `data/buffers_snapshot.json` (atomic tmp+rename;
-mirrors P4 spine_snapshot / P5 forks_snapshot). The api process reads the
-snapshot for `/v6/synthesis/buffers/*`; agno_worker reads it on first cold
-access via `BufferCache._hydrate(chat_id)`.
-
-In-process spreading-activation reader: `buffer_entities(chat_id)` returns
-the union of `concept_ids` across the 4 rows for that chat (INV-Syn-18).
-Replaces `BufferStub.current_entities()` in P7.
-"""
+"""ActrBufferStore — sole writer of `actr_buffers` on `synthesis.duckdb`."""
 from __future__ import annotations
 
 import hashlib
@@ -54,13 +26,6 @@ DEFAULT_MAX_ENTITIES: int = 20
 # truncation applied in the pre-LLM goal hook.
 MAX_CONTENT_BYTES: int = 8192
 
-# Degradation observability (D-SPEC-154). A healthy actr_buffers persist is
-# sub-millisecond; sustained latency growth is the early signature of DuckDB
-# ART-index churn re-accruing (the precursor — days ahead — of the FATAL
-# crash-loop the index-removal fix targets). When the rolling-avg persist
-# latency crosses the threshold we fire the `on_degraded` callback → the
-# synthesis_worker emits a WARN MODULE_ERROR onto the kernel journal (the
-# SPEC error cascade, INV-SDA-12). Rate-limited so the journal isn't flooded.
 PERSIST_LATENCY_WINDOW: int = 128
 PERSIST_DEGRADE_AVG_MS: float = 50.0      # ~10× a healthy persist — a clear creep
 DEGRADE_EMIT_COOLDOWN_S: float = 300.0    # at most one degradation alert / 5 min
@@ -74,9 +39,10 @@ class _DuckDBConnLike:
 
 
 def _canonical_payload_hash(content: str, concept_ids: list[str]) -> str:
-    """sha256(canonical_json({content, concept_ids})). Content fingerprint —
-    NOT a FAISS vector hash (FAISS embeddings are computed on demand from
-    content; storing a vector hash here would force a FAISS call per write)."""
+    """sha256(canonical_json({content, concept_ids})). Content fingerprint — NOT a FAISS vector hash (FAISS
+    embeddings are computed on demand from content; storing a vector hash here would force a FAISS call per
+    write).
+    """
     payload = json.dumps(
         {"content": content, "concept_ids": list(concept_ids)},
         sort_keys=True, ensure_ascii=False, separators=(",", ":"),
@@ -95,14 +61,7 @@ def _truncate(content: str) -> str:
 
 
 class ActrBufferStore:
-    """Sole writer of `actr_buffers`. INV-Syn-16.
-
-    Constructor params:
-      duckdb_conn: open connection to `synthesis.duckdb` (sole-writer).
-      snapshot_path: path to `data/buffers_snapshot.json` (atomic
-                     tmp+rename written after every persist/clear).
-      clock: time source (overridable for tests).
-    """
+    """Sole writer of `actr_buffers`."""
 
     def __init__(
         self,
@@ -116,24 +75,17 @@ class ActrBufferStore:
         self._db = duckdb_conn
         self._snapshot_path = str(snapshot_path)
         self._clock = clock
-        # Degradation observability (D-SPEC-154): rolling persist-latency window;
-        # a sustained rise → `on_degraded(avg_ms, max_ms, samples)` → the worker
-        # emits a WARN MODULE_ERROR (SPEC cascade). None (tests/default) = off.
         self._on_degraded = on_degraded
         self._persist_latencies: deque = deque(maxlen=PERSIST_LATENCY_WINDOW)
         self._max_persist_ms = 0.0
         self._slow_persists = 0
         self._last_degrade_emit = 0.0
-        # Single-writer-thread (Option C): every DuckDB op runs on the one
-        # SynthesisWriter thread (the @on_writer methods below) → the writer IS
-        # the serializer. INV-Syn-16 sole writer preserved. Tests inject no
-        # writer → InlineWriter runs ops inline.
         self._writer = resolve_writer(writer)
         # Vestigial after Option C (the writer thread already serializes); kept
         # as a reentrant no-contention guard so the method bodies are unchanged
         # and a nested store call on the writer thread never self-deadlocks.
         self._lock = threading.RLock()
-        # Cheap counter exposed via `stats()` for the A.7 acceptance gate
+        # Cheap counter exposed via `stats()` for the acceptance gate
         # (synthesis_worker counter cross-checks agno emit counter).
         self._writes_seen = 0
         self._clears_seen = 0
@@ -156,24 +108,12 @@ class ActrBufferStore:
                 "  PRIMARY KEY (chat_id, buffer_name)"
                 ")"
             )
-            # Root-cause fix (D-SPEC-154 / INV-Syn-30): NO secondary ART indexes
-            # on this high-churn UPSERT'd table. `idx_actr_buffers_updated` churned
-            # the ART tree on EVERY write (updated_at changes each persist) and was
-            # never queried; `idx_actr_buffers_chat` is redundant with the PK prefix
-            # (PK = (chat_id, buffer_name)). DuckDB secondary indexes degrade
-            # pathologically under sustained UPSERT churn → the runtime FATAL
-            # crash-loop (reproduced 2026-06-09: ~2.5× slowdown WITH indexes, clean
-            # + fast WITHOUT). The 2026-06-01 INSERT-OR-REPLACE→ON-CONFLICT fix only
-            # closed the PK churn, not these. actr_buffers is tiny (4 buffers ×
-            # active chats) → the PK index covers every query. DROP IF EXISTS
-            # self-heals existing fleet DBs (removes the corruption source on boot).
             for _idx in ("idx_actr_buffers_chat", "idx_actr_buffers_updated"):
                 try:
                     self._db.execute(f"DROP INDEX IF EXISTS {_idx}")
                 except Exception:  # pragma: no cover — defensive
                     pass
 
-    # ── Write surface (INV-Syn-16) ──────────────────────────────────────
 
     @on_writer
     def persist(
@@ -185,12 +125,7 @@ class ActrBufferStore:
         concept_ids: list[str],
         ts: Optional[float] = None,
     ) -> None:
-        """INSERT OR REPLACE one row + re-export the snapshot.
-
-        Raises ValueError on unknown buffer_name or empty chat_id —
-        agno's BufferCache validates ahead of time, so a raise here is a
-        programmer-error signal worth surfacing (caller logs at WARN).
-        """
+        """INSERT OR REPLACE one row + re-export the snapshot."""
         if not chat_id:
             raise ValueError("chat_id must be non-empty")
         if buffer_name not in BUFFER_NAMES:
@@ -204,13 +139,6 @@ class ActrBufferStore:
         concepts_json = json.dumps(concept_ids, ensure_ascii=False)
         _t0 = time.perf_counter()
         with self._lock:
-            # In-place UPSERT (ON CONFLICT DO UPDATE, NOT `INSERT OR REPLACE` —
-            # OR REPLACE is DELETE+INSERT, re-touching the PK index every write).
-            # The table also carries NO secondary ART indexes (removed D-SPEC-154 /
-            # INV-Syn-30): they churned on every UPSERT (updated_at changes each
-            # write) and were the runtime corruption source behind the
-            # actr_buffers FATAL crash-loop. PK-only + in-place update = no ART
-            # churn. INV-Syn-16 (sole writer) preserved.
             self._db.execute(
                 "INSERT INTO actr_buffers "
                 "(chat_id, buffer_name, content, concept_ids, embedding_hash, updated_at) "
@@ -223,7 +151,7 @@ class ActrBufferStore:
                 [chat_id, buffer_name, content, concepts_json, emb_hash, ts_val],
             )
             self._writes_seen += 1
-            # Degradation observability (D-SPEC-154) — record persist latency.
+            # Degradation observability — record persist latency.
             _lat_ms = (time.perf_counter() - _t0) * 1000.0
             self._persist_latencies.append(_lat_ms)
             if _lat_ms > self._max_persist_ms:
@@ -234,10 +162,10 @@ class ActrBufferStore:
         self.snapshot_export()
 
     def _maybe_emit_degraded(self) -> None:
-        """Fire `on_degraded` when the rolling-avg persist latency crosses the
-        threshold (rate-limited). The early-warning signature of ART-index churn
-        re-accruing — days ahead of the FATAL crash (D-SPEC-154). Soft: never
-        raises into the persist path."""
+        """Fire `on_degraded` when the rolling-avg persist latency crosses the threshold (rate-limited). The early-
+        warning signature of ART-index churn re-accruing — days ahead of the FATAL crash. Soft: never raises into the
+        persist path.
+        """
         if self._on_degraded is None:
             return
         with self._lock:
@@ -258,8 +186,9 @@ class ActrBufferStore:
 
     @on_writer
     def clear(self, *, chat_id: str, buffer_name: str) -> None:
-        """DELETE one row + re-export the snapshot. Idempotent — clearing
-        an absent row is not an error (agno may emit clear without prior set)."""
+        """DELETE one row + re-export the snapshot. Idempotent — clearing an absent row is not an error (agno may emit
+        clear without prior set).
+        """
         if not chat_id:
             raise ValueError("chat_id must be non-empty")
         if buffer_name not in BUFFER_NAMES:
@@ -278,9 +207,7 @@ class ActrBufferStore:
 
     @on_writer
     def read_all_for_chat(self, chat_id: str) -> dict[str, dict]:
-        """Return {buffer_name: {content, concept_ids, embedding_hash, updated_at}}.
-
-        Missing buffers are simply absent from the dict (no stub rows)."""
+        """Return {buffer_name: {content, concept_ids, embedding_hash, updated_at}}."""
         if not chat_id:
             return {}
         with self._lock:
@@ -309,13 +236,9 @@ class ActrBufferStore:
         *,
         cap: int = DEFAULT_MAX_ENTITIES,
     ) -> list[str]:
-        """INV-Syn-18: union of `concept_ids` across the 4 buffer rows for
-        `chat_id`, dedup'd preserving first-seen order, capped at `cap`.
-
-        Order = goal → perception → retrieval → imaginal (matches ACT-R
-        spreading intuition: explicit goal beats incidental observation;
-        retrieved memories beat freeform scratchpad). Replaces
-        `BufferStub.current_entities()` (deleted in P7)."""
+        """union of `concept_ids` across the 4 buffer rows for `chat_id`, dedup'd preserving first-seen order, capped at
+        `cap`.
+        """
         rows = self.read_all_for_chat(chat_id)
         ordered = ("goal", "perception", "retrieval", "imaginal")
         out: list[str] = []
@@ -370,12 +293,7 @@ class ActrBufferStore:
         }
 
     def snapshot_export(self) -> str:
-        """Atomic tmp+rename write of `buffers_snapshot.json`.
-
-        Returns the path actually written. Soft-fail (logs WARN + returns
-        the intended path) on filesystem errors so the persist surface
-        does not raise on transient disk issues — the next persist will
-        retry the export automatically."""
+        """Atomic tmp+rename write of `buffers_snapshot.json`."""
         payload = self._build_snapshot_payload()
         target = self._snapshot_path
         try:
@@ -399,7 +317,7 @@ class ActrBufferStore:
     # ── Observability ───────────────────────────────────────────────────
 
     def stats(self) -> dict:
-        """Counters for the A.7 acceptance gate + Observatory."""
+        """Counters for the acceptance gate + Observatory."""
         with self._lock:
             n = len(self._persist_latencies)
             avg = (sum(self._persist_latencies) / n) if n else 0.0
@@ -407,7 +325,7 @@ class ActrBufferStore:
                 "writes_seen": self._writes_seen,
                 "clears_seen": self._clears_seen,
                 "snapshot_path": self._snapshot_path,
-                # D-SPEC-154 degradation observability — flat = healthy; a rising
+                # degradation observability — flat = healthy; a rising
                 # avg signals ART-index churn re-accruing (the FATAL precursor).
                 "persist_avg_ms": round(avg, 3),
                 "persist_max_ms": round(self._max_persist_ms, 3),

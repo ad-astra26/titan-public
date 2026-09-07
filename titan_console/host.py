@@ -1,10 +1,4 @@
-"""Host resource readouts — stdlib only (no psutil).
-
-Everything here reads Linux /proc + os + shutil so the Console Agent carries
-zero third-party dependency surface. CPU pressure is reported as load average
-(the meaningful Linux signal) plus a sampled busy-percent derived from two
-/proc/stat reads.
-"""
+"""Host resource readouts — stdlib only (no psutil)."""
 from __future__ import annotations
 
 import os
@@ -69,11 +63,7 @@ def _uptime_s() -> float | None:
 
 
 def read_host_resources(disk_path: str = "/", *, sample_cpu: bool = True) -> dict:
-    """Snapshot host CPU / memory / swap / disk / load / uptime (stdlib only).
-
-    Sizes are bytes; percentages are 0-100 floats. Missing signals come back
-    as None rather than raising — the agent must degrade, never crash.
-    """
+    """Snapshot host CPU / memory / swap / disk / load / uptime (stdlib only)."""
     mem = _read_meminfo()
     kb = 1024
     mem_total = mem.get("MemTotal", 0) * kb

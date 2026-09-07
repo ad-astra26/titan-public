@@ -1,22 +1,4 @@
-"""
-tests/test_llm_pipeline.py — Chunk B regression tests for the
-new titan_hcl.llm_pipeline library (D-SPEC-72).
-
-Covers:
-  - state_gather: gather_chain_state defaults + override + coordinator snapshot
-  - state_gather: build_hormone_shifts from InputExtractor signal
-  - state_gather: gather_felt_state_and_vocab with mocked sqlite_async
-  - compose_pre: full pipeline with mocked DialogueComposer + InputExtractor
-  - compose_pre: graceful fallback when state is empty
-  - compose_pre: confidence-gated output (below threshold → composed=False)
-  - verify_post: verified path (text + guard_message + signature)
-  - verify_post: blocked path (replaced with guard_message)
-  - verify_post: soft alert path
-  - verify_post: missing verifier → unverified VerifiedResult
-  - verify_post: TIMECHAIN_COMMIT publish via bus
-  - wrap_llm_call: compose + chat + verify integration
-  - Public exports stability
-"""
+"""tests/test_llm_pipeline.py — regression tests for the new titan_hcl.llm_pipeline library."""
 from __future__ import annotations
 
 import asyncio
@@ -61,12 +43,8 @@ class TestGatherChainState:
         assert s == custom
 
     def test_override_isolates_top_level_keys(self):
-        """gather_chain_state returns a shallow copy — caller's top-level
-        keys cannot be added/removed by downstream mutation.
-
-        OVG verifier reads chain_state only (no mutation), so shallow
-        copy is sufficient. Nested mutation of neuromods dict is not
-        prevented but never occurs in practice.
+        """gather_chain_state returns a shallow copy — caller's top-level keys cannot be added/removed by downstream
+        mutation.
         """
         custom = {"neuromods": {"DA": 0.9}, "vocab_size": 9999}
         s = state_gather.gather_chain_state(override=custom)
@@ -554,8 +532,9 @@ class TestWrapLLMCall:
         assert called_messages[-1]["content"] == "hello"
 
     def test_integration_with_composition_prepends(self, monkeypatch):
-        """compose_pre returns high-confidence → prefix gets prepended both
-        to provider.chat input and to verified.text output."""
+        """compose_pre returns high-confidence → prefix gets prepended both to provider.chat input and to verified.text
+        output.
+        """
         async def fake_gather(**kwargs):
             return ([0.5] * 130, [{"word": "hi", "confidence": 0.9}])
 
@@ -628,7 +607,7 @@ class TestPublicSurface:
 
 
 # ═════════════════════════════════════════════════════════════════════
-# D-SPEC-74 (SPEC v1.18.0) — verify_post_async with safety/sign split
+# verify_post_async with safety/sign split
 # ═════════════════════════════════════════════════════════════════════
 
 import asyncio as _aio_test  # noqa: E402
@@ -708,8 +687,9 @@ async def test_verify_post_async_no_verifier_returns_unverified():
 
 @_pytest.mark.asyncio
 async def test_verify_post_async_routes_through_async_proxy_methods():
-    """When passed an OutputVerifierProxy-shaped object with *_async
-    methods, the facade uses them (NOT the sync verify_safety fallback)."""
+    """When passed an OutputVerifierProxy-shaped object with *_async methods, the facade uses them (NOT the sync
+    verify_safety fallback).
+    """
 
     class _AsyncProxy:
         """Mimics OutputVerifierProxy minimal surface for verify_post_async."""

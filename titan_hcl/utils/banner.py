@@ -1,6 +1,5 @@
-"""
-Titan Info Banner — single-line cognitive status display.
-Renders cached metrics as a compact Unicode bar for injection into pre_prompt_hook responses.
+"""Titan Info Banner — single-line cognitive status display. Renders cached metrics as a compact Unicode bar for
+injection into pre_prompt_hook responses.
 """
 
 
@@ -19,20 +18,7 @@ def build_banner(
     epoch: int,
     style: str = "compact",
 ) -> str:
-    """
-    Build the Titan info banner string.
-
-    Args:
-        life_pct: Life force percentage (0-100), or -1 if unavailable.
-        sovereignty_pct: Sovereignty score (0-100).
-        memory_pct: Memory contribution percentage (0-100).
-        mood: Current mood string.
-        epoch: Current meditation epoch counter.
-        style: "compact" (default), "minimal" (numbers only).
-
-    Returns:
-        Single-line banner string.
-    """
+    """Build the Titan info banner string."""
     if style == "minimal":
         life_str = f"{life_pct:.0f}%" if life_pct >= 0 else "--%"
         return (

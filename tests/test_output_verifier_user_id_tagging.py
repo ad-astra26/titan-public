@@ -1,22 +1,4 @@
-"""arch §7 conformance — `build_timechain_payload` tag + content shape.
-
-Phase 2 closure (D-SPEC-125 follow-up, 2026-05-25). Verifies the pass-path
-conversation-fork TX carries arch §7 normative tags
-`["chat", f"chat:<id>", f"user:<hash>"] + topic_tags + [channel]` and
-content fields `{chat_id, user_id_hash, turn_index, ...existing OVG audit
-fields}`. Also verifies backward-compat: system-internal callers passing
-no user_id get a stable, anonymous-safe payload (no `user:` tag, empty
-user_id_hash) — needed for OVG callers like backup/dream/X-post that
-don't have a user.
-
-Cross-references:
-  - arch §7 (tag list + content shape)
-  - PLAN_synthesis_engine_Phase2.md §B (closure scope)
-  - actr_user_conversation_bundle.json (the standing contract that
-    matches on STARTSWITH_ANY "user:")
-
-PLAN §B.5.
-"""
+"""arch conformance — `build_timechain_payload` tag + content shape."""
 from __future__ import annotations
 
 import unittest
@@ -27,8 +9,9 @@ from titan_hcl.synthesis import user_id_hash as uih
 
 
 class _OVGStub:
-    """Just enough OutputVerifier to test build_timechain_payload in
-    isolation — avoids needing an Ed25519 keypair / Solana cluster."""
+    """Just enough OutputVerifier to test build_timechain_payload in isolation — avoids needing an Ed25519 keypair /
+    Solana cluster.
+    """
 
     def __init__(self) -> None:
         self._titan_id = "T_TEST"
@@ -53,7 +36,7 @@ def _pass_result(channel: str = "chat", signature: str = "sig_xyz") -> OVGResult
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Arch §7 tag list — pass path
+# Arch tag list — pass path
 # ─────────────────────────────────────────────────────────────────────────
 
 class TestPassPathTags(unittest.TestCase):
@@ -77,7 +60,7 @@ class TestPassPathTags(unittest.TestCase):
             turn_index=0,
         )
         tags = payload["tags"]
-        # arch §7: "chat" literal first
+        # arch: "chat" literal first
         assert tags[0] == "chat"
         # Composite chat:<id>
         assert "chat:sess-1" in tags
@@ -89,11 +72,11 @@ class TestPassPathTags(unittest.TestCase):
         int(hex_part, 16)  # must be valid hex
         # Channel still present (backward audit trail)
         assert "chat" in tags  # the channel value
-        # verified_output is GONE (Option B strict arch §7)
+        # verified_output is GONE (Option B strict arch)
         assert "verified_output" not in tags
 
     def test_anonymous_user_id_omits_user_tag(self) -> None:
-        """Per arch §7 + hash module contract: anonymous → no user: tag."""
+        """Per arch + hash module contract: anonymous → no user: tag."""
         payload = self.ov.build_timechain_payload(
             _pass_result(),
             user_id="anonymous",
@@ -109,12 +92,11 @@ class TestPassPathTags(unittest.TestCase):
         assert not any(t.startswith("user:") for t in tags)
         # And no chat:<id> tag either (no chat_id provided).
         assert not any(t.startswith("chat:") for t in tags)
-        # "chat" literal is still present (arch §7 baseline).
+        # "chat" literal is still present (arch baseline).
         assert "chat" in tags
 
     def test_empty_chat_id_omits_chat_id_tag(self) -> None:
-        """Missing chat_id → no `chat:` composite tag; literal `chat`
-        always present per arch §7."""
+        """Missing chat_id → no `chat:` composite tag; literal `chat` always present per arch"""
         payload = self.ov.build_timechain_payload(
             _pass_result(),
             user_id="maker",
@@ -161,7 +143,7 @@ class TestPassPathTags(unittest.TestCase):
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Arch §7 content shape — pass path
+# Arch content shape — pass path
 # ─────────────────────────────────────────────────────────────────────────
 
 class TestPassPathContent(unittest.TestCase):
@@ -181,7 +163,7 @@ class TestPassPathContent(unittest.TestCase):
             user_id="maker", chat_id="sess-X", turn_index=3,
         )
         content = payload["content"]
-        # NEW Phase 2 closure fields
+        # NEW closure fields
         assert content["chat_id"] == "sess-X"
         assert content["turn_index"] == 3
         # user_id_hash is the raw 16-hex digest (NO `user:` prefix)
@@ -204,9 +186,9 @@ class TestPassPathContent(unittest.TestCase):
         assert payload["content"]["user_id_hash"] == ""
 
     def test_user_id_hash_in_content_matches_tag(self) -> None:
-        """The content.user_id_hash field is the raw hex form of the
-        same hash that appears in the user:<hash> tag — readers can
-        cross-correlate."""
+        """The content.user_id_hash field is the raw hex form of the same hash that appears in the user:<hash> tag —
+        readers can cross-correlate.
+        """
         payload = self.ov.build_timechain_payload(
             _pass_result(),
             user_id="alice", chat_id="s1",
@@ -223,9 +205,9 @@ class TestPassPathContent(unittest.TestCase):
 # ─────────────────────────────────────────────────────────────────────────
 
 class TestBackwardCompat(unittest.TestCase):
-    """OVG is called from many places besides chat (backup, dream events,
-    self-thought TXs, etc.). Those callers don't pass user_id and MUST
-    continue to get a valid payload."""
+    """OVG is called from many places besides chat (backup, dream events, self-thought TXs, etc.). Those callers
+    don't pass user_id and MUST continue to get a valid payload.
+    """
 
     def setUp(self) -> None:
         self.ov = _OVGStub()
@@ -252,8 +234,7 @@ class TestBackwardCompat(unittest.TestCase):
         assert not any(t.startswith("chat:") for t in payload["tags"])
 
     def test_blocked_path_unchanged(self) -> None:
-        """Blocked path routes to meta fork — NOT affected by Phase 2
-        closure (security alerts don't have per-user bundles)."""
+        """Blocked path routes to meta fork — NOT affected by closure (security alerts don't have per-user bundles)."""
         blocked = OVGResult(
             passed=False, output_text="blocked",
             signature=None,
@@ -272,10 +253,10 @@ class TestBackwardCompat(unittest.TestCase):
 # ─────────────────────────────────────────────────────────────────────────
 
 class TestStandingContractMatch(unittest.TestCase):
-    """The closure's whole point: TX tags produced by build_timechain_payload
-    must satisfy actr_user_conversation_bundle's rule (AND event=tx_sealed,
-    fork=conversation, tags STARTSWITH_ANY 'user:'). We exercise the rule
-    against a fresh payload to confirm end-to-end conformance."""
+    """The closure's whole point: TX tags produced by build_timechain_payload must satisfy
+    actr_user_conversation_bundle's rule (AND event=tx_sealed, fork=conversation, tags STARTSWITH_ANY 'user:'). We
+    exercise the rule against a fresh payload to confirm end-to-end conformance.
+    """
 
     def setUp(self) -> None:
         self.ov = _OVGStub()
@@ -287,8 +268,7 @@ class TestStandingContractMatch(unittest.TestCase):
         uih.clear_cache()
 
     def test_payload_tags_match_actr_user_conversation_bundle_rule(self) -> None:
-        """Live-run the standing contract's rule against a fresh payload —
-        this is the bug we set out to fix."""
+        """Live-run the standing contract's rule against a fresh payload — this is the bug we set out to fix."""
         import json, os
         from titan_hcl.logic.timechain_v2 import RuleEvaluator
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

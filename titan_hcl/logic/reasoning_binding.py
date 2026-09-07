@@ -1,27 +1,4 @@
-"""reasoning_binding.py — Meta-teacher → policy ReasoningBinding store (RFP_cgn_enhancements Phase G).
-
-The meta-teacher produces high-quality diagnostic prose, but pre-G only a *scalar*
-``reward_bonus`` (≤0.05) + a soft template-bias crossed to the meta-reasoning policy —
-ε-greedy noise (0.25) dwarfed it and teacher quality scores declined (0.391→0.365).
-
-Phase G (proto-SPEC §9.5c, LOCKED 2026-05-30) is the language-teacher analog: the teacher
-accumulates a *curriculum of bindings* — "when the inner context looks like X, the proper
-next primitive is Y" — and each matching binding contributes a **logit bias** to the policy's
-primitive selection, exactly as the language teacher biases the language head in felt states
-matching a taught word.
-
-Cross-process design (no bus in the hot loop, no sync RPC — §11.5):
-  * meta_teacher_worker is the SOLE writer (§G21 one-writer) → ``reasoning_bindings.db`` (WAL).
-  * MetaReasoningEngine (cognitive_worker) is a cached read-only consumer: it recomputes the
-    current ``context_signature`` each pre-step and retrieves top-k bindings by cosine sim.
-
-The ``context_signature`` is **numeric only** (§11.4 non-linguistic inner loop — no
-sentence-transformer): a normalized primitive-histogram of the chain-so-far concatenated with
-process-stable hashed one-hots of (trigger_reason, dominant_emotion, domain). Both sides call
-the same ``build_context_signature`` so mint-time and retrieval-time vectors live in one space.
-
-Pure-logic module — no bus, no worker imports — so it is unit-testable in isolation.
-"""
+"""reasoning_binding.py — Meta-teacher → policy ReasoningBinding store."""
 
 from __future__ import annotations
 
@@ -38,10 +15,6 @@ from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
-# ── Canonical signature geometry ────────────────────────────────────────────
-# BINDING_PRIMITIVES MUST mirror meta_reasoning.META_PRIMITIVES (same order).
-# Kept as a local copy to avoid importing the heavy meta_reasoning module into
-# the teacher worker; test_cgn_phaseG asserts the two stay in lockstep.
 BINDING_PRIMITIVES: Tuple[str, ...] = (
     "FORMULATE", "RECALL", "HYPOTHESIZE", "DELEGATE",
     "SYNTHESIZE", "EVALUATE", "BREAK", "SPIRIT_SELF", "INTROSPECT",
@@ -51,12 +24,6 @@ N_PRIM = len(BINDING_PRIMITIVES)            # 9
 N_TRIG_BUCKETS = 8
 N_EMOT_BUCKETS = 8
 N_DOM_BUCKETS = 8
-# Concept-aware (Maker 2026-05-31): the grounding_concept the inner Titan is
-# reasoning about (Phase A puts it on every learning-event chain) keys the
-# binding too — so the teacher learns "when reasoning about THIS concept, use
-# primitive Y", not just "in this context-shape". Highest-cardinality categorical
-# → the most buckets. Empty concept (non-grounding chains) → bucket 0, so those
-# chains behave exactly as the pre-concept-aware context-only binding.
 N_CONCEPT_BUCKETS = 24
 SIG_DIM = (N_PRIM + N_TRIG_BUCKETS + N_EMOT_BUCKETS + N_DOM_BUCKETS
            + N_CONCEPT_BUCKETS)             # 57
@@ -70,15 +37,16 @@ MINT_MERGE_THRESHOLD = 0.92
 BASE_CONFIDENCE = 0.30
 MAX_BINDINGS = 2000
 
-# Curriculum (§9.5c / RFP G.iv): promote when productive ≥ 50% of receptive.
+# Curriculum (G.iv): promote when productive ≥ 50% of receptive.
 PRODUCED_PROMOTE_RATIO = 0.50
 MAX_LEVEL = 9
 
 
 def _stable_bucket(label: str, n_buckets: int) -> int:
-    """Process-stable hash → bucket. Python's builtin hash() is PYTHONHASHSEED-salted
-    and differs across processes — fatal here because the teacher (writer) and the
-    policy (reader) run in separate processes and MUST agree on the signature."""
+    """Process-stable hash → bucket. Python's builtin hash() is PYTHONHASHSEED-salted and differs across processes —
+    fatal here because the teacher (writer) and the policy (reader) run in separate processes and MUST agree on
+    the signature.
+    """
     if not label:
         return 0
     digest = hashlib.blake2b(label.strip().lower().encode("utf-8"), digest_size=8).digest()
@@ -92,19 +60,7 @@ def build_context_signature(
     domain: str,
     grounding_concept: str = "",
 ) -> np.ndarray:
-    """Deterministic numeric context signature (L2-normalized, float32, dim=SIG_DIM).
-
-    Context + chain-prefix scope (Maker decision 2026-05-31): bindings can fire mid-chain
-    (e.g. "after a FORMULATE loop, recommend EVALUATE") not just at entry — matches the
-    §9.5c ``post_formulate_loop_breaker`` example. ``chain_so_far`` is the partial chain at
-    retrieval-time and the full chain at mint-time; cosine sim degrades gracefully on the
-    prefix overlap.
-
-    Concept-aware (Maker 2026-05-31): ``grounding_concept`` (the concept the inner Titan is
-    reasoning about — Phase A puts it on every learning-event chain) keys the binding too,
-    via a process-stable hashed one-hot. Empty concept → bucket 0 (non-grounding chains
-    behave exactly as the pre-concept-aware signature).
-    """
+    """Deterministic numeric context signature (L2-normalized, float32, dim=SIG_DIM)."""
     vec = np.zeros(SIG_DIM, dtype=np.float32)
 
     # [0:9] normalized primitive histogram of chain-so-far (base primitive only —
@@ -175,12 +131,7 @@ def _blob_to_sig(blob: bytes) -> np.ndarray:
 
 
 class ReasoningBindingStore:
-    """Bounded, WAL-persisted curriculum of ReasoningBindings.
-
-    ``read_only=True`` (the policy side) opens no writer client and serves cached,
-    periodically-refreshed reads. The teacher side (``read_only=False``) routes writes
-    through the universal writer when configured, else direct sqlite.
-    """
+    """Bounded, WAL-persisted curriculum of ReasoningBindings."""
 
     def __init__(
         self,
@@ -220,14 +171,6 @@ class ReasoningBindingStore:
         try:
             from titan_hcl.persistence.config import IMWConfig
             from titan_hcl.persistence.writer_client import get_client
-            # Dotted sub-section, matching the config format
-            # (`[persistence.observatory]` etc). This read spelled it
-            # `persistence_meta_teacher` — the pre-rename underscore form — which
-            # matches NO section, so `from_titan_config_section` returned a DISABLED
-            # default and the writer opt-in below could never be taken. Not even by
-            # adding the section later, because the lookup spelled it the old way.
-            # Behaviour is unchanged today (no such section exists, so direct writes
-            # remain the fallback) — but the opt-in is now REACHABLE.
             cfg = IMWConfig.from_titan_config_section("persistence.meta_teacher")
             if cfg.enabled and cfg.mode != "disabled":
                 if cfg.db_path:
@@ -359,10 +302,7 @@ class ReasoningBindingStore:
         recommended_sub_action: str = "",
         principle_label: str = "",
     ) -> int:
-        """Mint a new binding or refine a near-identical existing one. Returns binding_id.
-
-        Refine = same recommended primitive AND cosine sim ≥ MINT_MERGE_THRESHOLD:
-        bump n_taught, corroborate confidence (asymptotic→1), refresh timestamp."""
+        """Mint a new binding or refine a near-identical existing one. Returns binding_id."""
         if recommended_primitive not in _PRIM_INDEX:
             raise ValueError(f"unknown primitive: {recommended_primitive}")
         self.refresh(force=True)

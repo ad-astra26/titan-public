@@ -1,28 +1,10 @@
-"""§8 wiring regression — emot_cgn substrate direct-subscription cache.
-
-RFP_meta-reasoning_CGN_FIX.md §8 retires the spirit_worker
-`_attach_emot_producer_ctx` bridge by giving emot_cgn_worker direct
-subscriptions to 5 Phase C producer events:
-
-  - TRAJECTORY_UPDATE      (cognitive_worker → emot_cgn)
-  - NS_URGENCIES_UPDATE    (ns_worker → emot_cgn)
-  - SPACE_TOPOLOGY_UPDATE  (cognitive_worker → emot_cgn)
-  - NEUROMOD_LEVELS_UPDATE (neuromod_worker → emot_cgn)
-  - PI_PHASE_UPDATE        (cognitive_worker → emot_cgn)
-
-This test asserts the 5 bus constants exist, the emot_cgn ModuleSpec
-broadcast_topics includes them, and the spirit_worker
-`_attach_emot_producer_ctx` symbol no longer exists.
-
-Run isolated:
-    python -m pytest tests/test_emot_cgn_substrate_subscriptions.py -v -p no:anchorpy --tb=short
-"""
+"""wiring regression — emot_cgn substrate direct-subscription cache."""
 
 # ── Bus constants exist + correct names ──────────────────────────────
 
 
 def test_substrate_bus_events_exist():
-    """All 5 §8 substrate bus events must be defined as string constants."""
+    """All 5 substrate bus events must be defined as string constants."""
     from titan_hcl import bus
     for evt in (
         "TRAJECTORY_UPDATE",
@@ -41,15 +23,9 @@ def test_substrate_bus_events_exist():
 
 
 def test_emot_cgn_broadcast_topics_includes_substrate_events():
-    """The emot_cgn ModuleSpec must register the substrate §8 events in
-    broadcast_topics — otherwise the broker won't fanout the substrate
-    updates to the emot_cgn subscriber and DEAD-DIM persists.
-
-    2026-06-10: repointed `plugin.py` → `module_catalog.py` (the emot_cgn
-    ModuleSpec moved there), matched against `_bus_constants.<EVT>` (the symbol
-    module_catalog actually uses), and dropped TRAJECTORY_UPDATE — RETIRED
-    v1.14.0 / D-SPEC-69, now flows via the trajectory_state.bin SHM slot, NOT
-    broadcast_topics (module_catalog.py:2078)."""
+    """The emot_cgn ModuleSpec must register the substrate events in broadcast_topics — otherwise the broker won't
+    fanout the substrate updates to the emot_cgn subscriber and DEAD-DIM persists.
+    """
     # Static read of module_catalog.py — instantiating the full TitanHCL from a
     # unit test would require config + bus + SHM boot, out of scope here. Static
     # check mirrors the emot_cgn ModuleSpec(...) registration.
@@ -75,19 +51,16 @@ def test_emot_cgn_broadcast_topics_includes_substrate_events():
             f"emot_cgn ModuleSpec broadcast_topics missing {evt}")
 
 
-# ── D8 retirement — _attach_emot_producer_ctx must be deleted ────────
+# ── retirement — _attach_emot_producer_ctx must be deleted ────────
 
 
 def test_attach_emot_producer_ctx_retired():
-    """RFP §8 + D8 retirement: the spirit_worker emot-producer bridge must be
-    gone. D-SPEC-116 (2026-05-22) completes this — spirit_worker.py is fully
-    DELETED, so the strongest invariant is that the module no longer exists;
-    emot_cgn now uses direct Phase C subscriptions."""
+    """retirement: the spirit_worker emot-producer bridge must be gone."""
     import importlib.util
     assert importlib.util.find_spec(
         "titan_hcl.modules.spirit_worker") is None, (
-        "spirit_worker.py (which hosted _attach_emot_producer_ctx) must stay "
-        "deleted per D-SPEC-116; emot_cgn uses direct Phase C subscriptions")
+        "spirit_worker.py (which hosted _attach_emot_producer_ctx) must stay deleted; emot_cgn uses direct "
+        "subscriptions")
 
 
 # ── Handler shape — cached values must be flat ordered vectors ──────

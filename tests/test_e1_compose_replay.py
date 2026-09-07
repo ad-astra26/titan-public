@@ -1,14 +1,4 @@
-"""§7.E (E.1) — compose-from-composite hot-path replay.
-
-Two layers: (1) OuterCompositeReader.match() exposes a matched MACRO composite's
-replay recipe / research source / goal_class lock-free (faiss FILE + snapshot);
-(2) _e1_recipe_replay binds THIS prompt's numeric params into the templated recipe
-and returns runnable code (skip the LLM router), or '' (fall through) on any
-miss / below-floor / non-tool / literal / non-numeric. The oracle re-verify is the
-live final net; these prove the deref + safe-bind glue.
-
-Run: python -m pytest tests/test_e1_compose_replay.py -v -p no:anchorpy
-"""
+"""compose-from-composite hot-path replay."""
 import json
 
 import numpy as np

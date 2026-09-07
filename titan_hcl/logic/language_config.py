@@ -1,12 +1,4 @@
-"""
-titan_hcl/logic/language_config.py — Per-Titan Language Configuration.
-
-Reads [language] base config + [language.T1]/[language.T2]/[language.T3]
-overrides from titan_params.toml. Returns a flat merged dict for the
-current Titan's identity.
-
-Used by both spirit_worker (Phase 0) and language_worker (Phase 1+).
-"""
+"""titan_hcl/logic/language_config.py — Per-Titan Language Configuration."""
 import json
 import logging
 import os
@@ -43,30 +35,19 @@ def _get_titan_id() -> str:
 
 
 def load_config(titan_id: str | None = None) -> dict:
-    """Load language config with per-Titan overrides.
-
-    Args:
-        titan_id: Override Titan identity (default: read from titan_identity.json)
-
-    Returns:
-        Flat dict with all resolved language config values.
-    """
+    """Load language config with per-Titan overrides."""
     if titan_id is None:
         titan_id = _get_titan_id()
 
     base = dict(DEFAULTS)
 
-    # RFP_config_as_shm_state §7.C/C.3b: read [language] from the SHM slot
-    # (config-as-state, INV-CFG-7) instead of re-parsing titan_params.toml.
-    # The section still carries the per-Titan T1/T2/T3 sub-tables; the daemon
-    # stores the section verbatim, so the base + override merge is unchanged.
     try:
         from titan_hcl.params import get_params
         lang_section = get_params("language")
 
         # Merge [language] base section
         for k, v in lang_section.items():
-            if not isinstance(v, dict):  # Skip sub-tables (T1/T2/T3)
+            if not isinstance(v, dict):
                 base[k] = v
 
         # Merge per-Titan overrides

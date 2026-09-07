@@ -1,16 +1,4 @@
-"""Credit-leak defense for the X write path (2026-06-18).
-
-While X has @your_x_handle write-blocked (every create_tweet → 422) yet reads keep
-succeeding, the fleet was burning paid twitterapi.io credits: failed
-create_tweets (200cr), needless re-logins (~500cr, mis-triggered by treating a
-write-422 as session expiry), and 3× redundant mention polls of one shared
-inbox. These tests pin the four defenses:
-
-  1. Persistent, restart-surviving auto-suspension after N decisive write rejects.
-  2. write-422 no longer triggers a login while reads are healthy + 6h throttle.
-  3. A config kill-switch that halts all writes before any API call.
-  4. Single-owner mention polling for the shared account.
-"""
+""""""
 import json
 import pytest
 

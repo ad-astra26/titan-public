@@ -1,27 +1,4 @@
-"""PatternParticleStore — the proto-BRAIN verified-transition + particle store.
-
-RFP_pattern_logic.md §1.2 / §7.1 (LOCKED 2026-06-24). Owner / G21 sole-writer:
-the `pattern_logic_worker` process. Storage: `data/pattern_logic.duckdb` — its OWN
-dedicated DB (DuckDB 1.5+ holds an exclusive file lock; no other process opens it,
-arch §0 v0.5.0 lesson 1). The worker is single-threaded over its recv loop, so this
-store is single-threaded too — no writer-thread machinery needed (cf.
-StandingBundleStore's cross-process snapshot dance, which we do NOT need: the OFFER
-path reaches synthesis/CGN through reasoning-composites + a φ(s) feature, NOT by a
-cross-process read of this DB).
-
-Two tables:
-  • `transitions` — append-only log of normalized verified-transitions
-        (signature × operation × frame × verdict × substrate). The raw evidence.
-  • `particles`  — PATTERN (low-c clustered hunch) / MODEL (high-c oracle-verified
-        rule), BRAIN §3.4-aligned: signature(proto-hv) · operation(proto-link) ·
-        frame · Beta(α,β)→(f,c) · time_cost · use_count · lineage · verdict_history.
-
-Lifecycle (BRAIN §4 mutate-not-update):
-  • evidence merge moves the SCALARS (α,β,f,c) in place — BRAIN §3.4 "c rises on new
-    evidence" is scalar movement, not a new particle.
-  • PROMOTION (PATTERN→MODEL) is a LIFECYCLE mutation → a SUCCESSOR row (new id,
-    parent_id=old), parent marked SUPERSEDED. The chain + tombstone are preserved.
-"""
+"""PatternParticleStore — the proto-BRAIN verified-transition + particle store."""
 
 from __future__ import annotations
 
@@ -57,12 +34,7 @@ def beta_to_f(alpha: float, beta: float) -> float:
 
 
 def beta_to_c(alpha: float, beta: float, c0: float) -> float:
-    """Confidence c = how much total evidence backs it (BRAIN §3.4 semantics).
-
-    c = n/(n + c0), where n = (α+β) − (α0+β0) is the observed-evidence mass beyond
-    the uniform prior. Saturating in [0,1): more evidence → higher c. With c0=1,
-    n=5 → c≈0.83, n=6 → c≈0.86 (pairs with the Q2 ≥5-transitions / c≥0.85 gate).
-    """
+    """Confidence c = how much total evidence backs it (BRAIN semantics)."""
     n = max(0.0, (alpha + beta) - (_ALPHA0 + _BETA0))
     return float(n / (n + c0)) if (n + c0) > 0 else 0.0
 
@@ -78,13 +50,7 @@ def _blob_to_vec(blob: Optional[bytes]) -> np.ndarray:
 
 
 class PatternParticleStore:
-    """Sole-writer (pattern_logic_worker, G21) persistence for verified-transitions
-    + pattern/model particles.
-
-    `c0` (confidence saturation constant), `promote_floor`, `min_transitions`,
-    `f_floor` are passed from config (`[pattern_logic]`) — NOT hardcoded floors
-    (INV: emergence over determinism). Defaults match RFP §6/Q2.
-    """
+    """Sole-writer (pattern_logic_worker) persistence for verified-transitions + pattern/model particles."""
 
     def __init__(
         self,
@@ -236,11 +202,7 @@ class PatternParticleStore:
         n_sources: int,
         tx_ids: Optional[Sequence[int]] = None,
     ) -> str:
-        """Create a PATTERN (low-c) from a recognised cluster.
-
-        `evidence` = the contributing transitions [{verdict, source, ts}, ...]; the
-        Beta(α,β) is seeded by tallying TRUE→α, FALSE→β over the cluster.
-        """
+        """Create a PATTERN (low-c) from a recognised cluster."""
         alpha, beta = _ALPHA0, _BETA0
         history: List[list] = []
         for e in evidence:
@@ -267,8 +229,9 @@ class PatternParticleStore:
 
     def merge_evidence(self, particle_id: str, *, verdict: bool, source: str,
                        ts: Optional[float] = None) -> Dict[str, Any]:
-        """Fold one new verified-transition into a particle's Beta(α,β) IN PLACE
-        (scalar movement — BRAIN §3.4). Returns the updated {f, c, alpha, beta}."""
+        """Fold one new verified-transition into a particle's Beta(α,β) IN PLACE (scalar movement — BRAIN). Returns the
+        updated {f, c, alpha, beta}.
+        """
         row = self._conn.execute(
             "SELECT alpha, beta, verdict_history FROM particles WHERE id = ?",
             (particle_id,),
@@ -293,8 +256,9 @@ class PatternParticleStore:
         return {"f": f, "c": c, "alpha": alpha, "beta": beta}
 
     def eligible_for_promotion(self, particle_id: str) -> bool:
-        """Q2 gate: c ≥ promote_floor AND evidence-mass ≥ min_transitions AND the op
-        is reliably TRUE (f ≥ f_floor — you only 'apply' an op that works)."""
+        """Q2 gate: c ≥ promote_floor AND evidence-mass ≥ min_transitions AND the op is reliably TRUE (f ≥ f_floor — you
+        only 'apply' an op that works).
+        """
         row = self._conn.execute(
             "SELECT kind, alpha, beta, f, c FROM particles WHERE id = ?",
             (particle_id,),
@@ -307,8 +271,9 @@ class PatternParticleStore:
                 and f >= self._f_floor)
 
     def promote_to_model(self, particle_id: str) -> str:
-        """Mutate-not-update: insert a MODEL successor (new id, parent_id=old),
-        mark the PATTERN parent SUPERSEDED. Returns the new model id."""
+        """Mutate-not-update: insert a MODEL successor (new id, parent_id=old), mark the PATTERN parent SUPERSEDED.
+        Returns the new model id.
+        """
         row = self._conn.execute(
             "SELECT signature, operation, frame, alpha, beta, f, c, time_cost, "
             "use_count, n_sources, verdict_history FROM particles WHERE id = ?",
@@ -365,21 +330,21 @@ class PatternParticleStore:
         return models
 
     def inner_rules_for_particle(self, particle_id: str) -> List[tuple]:
-        """Provenance for the INNER offer: the distinct (consumer, rule) pairs of
-        the INNER transitions that fed this particle. For an inner transition the
-        `frame` is the CGN consumer name and `source` is the HAOV rule name (set by
-        the collector). Pass the PATTERN id (a MODEL's parent_id) — transitions are
-        attached to the pattern, not its model successor."""
+        """Provenance for the INNER offer: the distinct (consumer, rule) pairs of the INNER transitions that fed this
+        particle. For an inner transition the `frame` is the CGN consumer name and `source` is the HAOV rule name (set
+        by the collector). Pass the PATTERN id (a MODEL's parent_id) — transitions are attached to the pattern, not
+        its model successor.
+        """
         rows = self._conn.execute(
             "SELECT DISTINCT frame, source FROM transitions "
             "WHERE particle_id = ? AND substrate = 'inner'", (particle_id,)).fetchall()
         return [(r[0], r[1]) for r in rows if r[1]]
 
     def inner_ingest_counts(self) -> Dict[str, tuple]:
-        """Restart-safety (kill-respawn): reconstruct the per-rule (n_true, n_false)
-        already-ingested counts of INNER transitions from the durable store, so the
-        worker's HAOV-snapshot delta dedup survives a respawn (the duckdb is the single
-        source of truth — no separate sidecar). Keyed by `source` (= the HAOV rule)."""
+        """Restart-safety (kill-respawn): reconstruct the per-rule (n_true, n_false) already-ingested counts of INNER
+        transitions from the durable store, so the worker's HAOV-snapshot delta dedup survives a respawn (the duckdb
+        is the single source of truth — no separate sidecar). Keyed by `source` (= the HAOV rule).
+        """
         rows = self._conn.execute(
             "SELECT source, "
             "SUM(CASE WHEN verdict THEN 1 ELSE 0 END), "

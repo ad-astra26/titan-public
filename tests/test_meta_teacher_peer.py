@@ -1,18 +1,4 @@
-"""Tests for titan_hcl.logic.meta_teacher_peer — Phase D.1 + D.2 of
-rFP_meta_teacher_v2_content_awareness_memory.md.
-
-Covers:
-  - validate_outbound_envelope — whitelist, size cap, PII guard, schema
-  - validate_inbound_response — whitelist match, rid round-trip, free-text
-    cap, size cap
-  - build_response_for_query — quality_trajectory / adoption_rate /
-    still_needs_push_similar_topics / voice_summary against on-disk state
-  - PeerQueryPolicy.record_peer_query / consume_chain_marker / record_outcome
-  - PeerQueryPolicy.should_peer_query gate (off by default; on when
-    reward_learning_enabled)
-  - PeerExchangeClient rate limit, per-topic cooldown, log append + prune
-  - PeerExchangeClient.handle_inbound_query end-to-end
-"""
+"""Tests for titan_hcl.logic.meta_teacher_peer — +."""
 from __future__ import annotations
 
 import json
@@ -394,7 +380,6 @@ class TestPolicy:
 class TestClient:
     def test_self_filtered_from_peers(self, client):
         snap = client.snapshot()
-        # client is t3, peer dict had t1 + t2
         assert "t3" not in snap["peer_endpoints"]
         assert set(snap["peer_endpoints"].keys()) == {"t1", "t2"}
 

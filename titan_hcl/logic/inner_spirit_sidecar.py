@@ -1,42 +1,4 @@
-"""
-inner_spirit_sidecar — shared Sprint 7 §4.6 raw-inputs sensor cache writer
-for inner_spirit_45d.
-
-Encapsulates the InnerSpiritSensorRefresh wiring + `_provide_spirit_45d`
-callback so the same code path runs on:
-  - T1 + T2 (Phase A+B): hosted inside `spirit_worker` subprocess
-  - T3 (Phase C, D8-3 partial retirement): hosted inside `cognitive_worker`
-    subprocess (spirit_worker is no longer a separate process on T3 —
-    per `feedback_phase_c_spirit_worker_d8_retirement.md` + the D8-3
-    chunk in rFP_microkernel_v2_definitive_closure)
-
-Per `feedback_verify_worker_runs_on_target_before_implementing.md` —
-this module exists specifically because Sprint 7+8 of
-rFP_phase_c_130d_rust_l1_port were initially wired ONLY into
-spirit_worker.py, which left T3 (the deploy target) with a missing
-sensor_cache_inner_spirit.bin → all 45 inner_spirit dims stuck at 0.5
-PARTIAL. This shared sidecar relocates the logic so it runs wherever
-the host worker boots it, independent of which worker that is per
-target.
-
-# Usage
-
-```python
-from titan_hcl.logic.inner_spirit_sidecar import (
-    start_inner_spirit_sensor_refresh)
-
-stop_event = threading.Event()
-sensor_thread = start_inner_spirit_sensor_refresh(
-    config=config,
-    stop_event=stop_event,
-    logger=logger,
-    log_prefix="[CognitiveWorker]",
-)
-```
-
-Returns the thread handle (or None on failure). The caller is
-responsible for stop_event lifecycle.
-"""
+"""inner_spirit_sidecar — shared Sprint 7 raw-inputs sensor cache writer for inner_spirit_45d."""
 from __future__ import annotations
 
 import math
@@ -46,24 +8,11 @@ from typing import Optional
 from titan_hcl.params import get_params
 
 
-# ── D-SPEC-101 (rFP Dims Redesign Closure Phase 1) ──────────────────────
-#: Identity cluster (inner_spirit local idx) whose movement defines how the
-#: Titan's *authenticity* breathes — excludes authenticity[1] itself.
 _AUTHENTICITY_CLUSTER = (0, 2, 9, 12, 13)  # self_recog, sovereignty, essence, uniqueness, integrity
-#: hormones whose recent FIRE-RATE feeds re-grounded inner_spirit dims.
-#: D-SPEC-101 Phase-1 completion (2026-05-21): extended from the original
-#: INTUITION/REFLECTION/CREATIVITY trio with EMPATHY/CURIOSITY/INSPIRATION so
-#: the second class of saturated counters (connection_fulfillment[36],
-#: exploration_joy[39], truth_seeking[22], creative_tension[41]) can read a
-#: breathing fire-RATE instead of a pinned cumulative count / frozen level.
 _TRACKED_FIRE_HORMONES = (
     "INTUITION", "REFLECTION", "CREATIVITY",
     "EMPATHY", "CURIOSITY", "INSPIRATION",
 )
-#: fast/slow EMA half-lives. Fast = the felt "recent window" (~90s, the
-#: rFP's 1–2 min at the 70 Hz spirit cadence). Slow = a per-Titan activity
-#: baseline (~30 min) so dims read CHANGE-relative-to-typical, not an
-#: absolute magic-scale rate → self-calibrating, no per-host tuning.
 _FAST_HALF_LIFE_S = 90.0
 _SLOW_HALF_LIFE_S = 1800.0
 _DT_MIN_S = 1e-3
@@ -78,24 +27,7 @@ def _alpha(dt: float, half_life_s: float) -> float:
 
 
 class InnerSpiritWindowTracker:
-    """Short-window self-observation tracker for inner_spirit (D-SPEC-101).
-
-    Sampled per ``_provide_spirit_45d`` call (~70 Hz Schumann spirit). For
-    each tracked signal it maintains a FAST time-decay EMA (~90s, the felt
-    recent window) and a SLOW baseline EMA (~30 min). The emitted value is
-
-        breath = fast / (fast + baseline + eps)   ∈ [0, 1)
-
-    which reads ~0 when quiet, rises toward 1 on a fresh burst, and settles
-    to ~0.5 under sustained activity (the baseline habituates). This makes
-    every fed dim *breathe* with current activity — true variance from
-    self-observation — without a fixed magic rate-scale (self-calibrating
-    per Titan + per signal). Replaces the saturating ``min(1, count/N)`` and
-    pinned ``epoch/N`` formulas that contributed zero variance.
-
-    All state is per-process and resets on restart (a felt "recent window"
-    has no meaning across a rebirth) — dims warm up over ~minutes.
-    """
+    """Short-window self-observation tracker for inner_spirit."""
 
     __slots__ = (
         "_last_ts", "_last_fires", "_last_45d", "_last_topo10",
@@ -128,10 +60,10 @@ class InnerSpiritWindowTracker:
 
     @staticmethod
     def _coherence_depth(spirit_45d: list, exclude_idx: int) -> float:
-        """Self-observed coherence across the OTHER 44 inner_spirit dims:
-        ``1 − var(44)/0.25`` (var of values in [0,1] maxes at 0.25). High when
-        the felt dims hold together (deep self-awareness), low when they
-        scatter. Excludes the dim this feeds (self_awareness_depth[15])."""
+        """Self-observed coherence across the OTHER 44 inner_spirit dims: ``1 − var(44)/0.25`` (var of values in [0,1]
+        maxes at 0.25). High when the felt dims hold together (deep self-awareness), low when they scatter. Excludes
+        the dim this feeds (self_awareness_depth[15]).
+        """
         vals = [float(spirit_45d[i]) for i in range(len(spirit_45d))
                 if i != exclude_idx]
         n = len(vals)
@@ -243,10 +175,6 @@ class InnerSpiritWindowTracker:
                 out["hormone_velocity"] = self._observe(
                     "hormone_vel", hv, a_f, a_s)
 
-        # clock_pulse_rate (feeds [26] temporal_awareness): recent sphere-clock
-        # pulse RATE — temporal awareness BREATHES with how actively the clocks
-        # are pulsing, replacing the cumulative min(1, Σpulses/50) that
-        # saturates once the canonical pulse_count is read correctly.
         if clock_pulses is not None and self._last_clock_pulses is not None:
             cp_rate = max(0.0, float(clock_pulses) - self._last_clock_pulses) / dt
             out["clock_pulse_rate"] = self._observe(
@@ -277,21 +205,8 @@ def start_inner_spirit_sensor_refresh(
     logger,
     log_prefix: str = "[InnerSpiritSidecar]",
 ) -> Optional[threading.Thread]:
-    """
-    Boot the InnerSpiritSensorRefresh sidecar that publishes the
-    raw-inputs source dict to sensor_cache_inner_spirit.bin at
-    Schumann spirit rate. Idempotent — safe to call once per host
-    worker boot.
-
-    Per SPEC §G1 (Inner-Spirit 45D) + §23.6 collect_spirit_45d. Phase C
-    is the canonical architecture (l0_rust permanently true) — Rust
-    inner-spirit-rs reads this sensor cache; the legacy Phase A+B inline
-    writer in spirit_worker was retired (D-SPEC-116 / config-shm Phase D).
-
-    Returns:
-        threading.Thread on success, None on failure (the host worker
-        should log_critical when None — Rust inner-spirit-rs will starve
-        without this writer).
+    """Boot the InnerSpiritSensorRefresh sidecar that publishes the raw-inputs source dict to
+    sensor_cache_inner_spirit.bin at Schumann spirit rate. Idempotent — safe to call once per host worker boot.
     """
 
     try:
@@ -309,15 +224,11 @@ def start_inner_spirit_sensor_refresh(
         from titan_hcl.logic.expression_state_specs import (
             EXPRESSION_STATE_SPEC,
         )
-        # rFP_trinity_dim_resonance — output_verifier_state.bin for
+        # output_verifier_state.bin for
         # inner_spirit[17] discernment_quality re-grounding.
         from titan_hcl.logic.session3_state_specs import (
             OUTPUT_VERIFIER_STATE_SPEC,
         )
-        # D-SPEC-101 Phase-1 completion: language_state.bin for the rich
-        # expression-window word_rate (vocab_total cumulative) feeding
-        # inner_spirit sovereignty[2] / causal_understanding[28] /
-        # expression_quality[38].
         from titan_hcl.logic.session4_state_specs import (
             LANGUAGE_STATE_SPEC,
         )
@@ -325,11 +236,6 @@ def start_inner_spirit_sensor_refresh(
             ExpressionWindowTracker,
         )
         from titan_hcl.logic.spirit_helpers import _load_birth_state  # Phase 10C relocation
-        # Phase B.5 (2026-05-18): HORMONE_NAMES tuple migrated from the
-        # retired spirit_proxy.py to spirit_state_specs.py as
-        # SPIRIT_PROXY_LEGACY_HORMONE_NAMES — semantics unchanged
-        # (preserved verbatim for back-compat with this sidecar's
-        # hormonal_state.bin row labeling).
         from titan_hcl.logic.spirit_state_specs import (
             SPIRIT_PROXY_LEGACY_HORMONE_NAMES as HORMONE_NAMES,
         )
@@ -338,18 +244,6 @@ def start_inner_spirit_sensor_refresh(
         _shm_bank = RegistryBank(titan_id=None, config=config)
         _body_reader = _shm_bank.reader(INNER_BODY_5D)
         _mind_reader = _shm_bank.reader(INNER_MIND_15D)
-        # Phase 3.A wave 2 (D-SPEC-86 follow-up, 2026-05-18): read
-        # NNS_HORMONAL_STATE (cognitive_worker's authoritative in-process
-        # NeuralNervousSystem hormonal state — all 11 hormones populated
-        # by NS evaluate ticks) instead of HORMONAL_STATE (only contains
-        # IMPULSE from ns_worker's HORMONE_STIMULUS bus stream; other 10
-        # hormones perpetually 0.0). Live audit 2026-05-18 confirmed:
-        # HORMONAL_STATE.IMPULSE=0.6, all others=0.0; NNS_HORMONAL_STATE
-        # has CURIOSITY=2.68, REFLECTION=2.71, FOCUS=0.26, INSPIRATION=0.02
-        # all alive. Unblocks inner_spirit dims [22] truth_seeking,
-        # [23] attention_depth, [41] creative_tension fleet-wide. Mirrors
-        # the §4.B Track 3 expression_worker rationale documented at
-        # state_registry.py:691.
         _hormonal_reader = _shm_bank.reader(NNS_HORMONAL_STATE)
         _sphere_clocks_reader = _shm_bank.reader(SPHERE_CLOCKS_STATE)
         _topology_reader = _shm_bank.reader(TOPOLOGY_30D)
@@ -359,36 +253,21 @@ def start_inner_spirit_sensor_refresh(
             UNIFIED_SPIRIT_METADATA_SPEC)
         _memory_state_reader = _shm_bank.reader(MEMORY_STATE_SPEC)
         _expression_state_reader = _shm_bank.reader(EXPRESSION_STATE_SPEC)
-        # rFP_trinity_dim_resonance — output_verifier judgment stats feed
+        # output_verifier judgment stats feed
         # inner_spirit[17] discernment_quality (re-grounded from action_chains).
         _ov_reader = _shm_bank.reader(OUTPUT_VERIFIER_STATE_SPEC)
         # language_state.bin (LanguageTeacher.get_stats) — vocab_total cumulative
         # feeds the expression-window word_rate.
         _language_reader = _shm_bank.reader(LANGUAGE_STATE_SPEC)
-        # Wave 4a Cat A fix (D-SPEC-89, 2026-05-18): inner_spirit_45d.bin
-        # reader for `current_5d` self-update. Pre-fix `_last_spirit_45d`
-        # was declared nonlocal but never assigned, staying [0.5]*45
-        # permanently → uniqueness dim=0 fleet-wide (l2_dist of [0.5]*5
-        # vs [0.5]*5 = 0). Read back the Rust-computed 45D each tick so
-        # current_5d reflects actual spirit drift.
         _inner_spirit_45d_reader = _shm_bank.reader(INNER_SPIRIT_45D)
         _birth_state_cached = _load_birth_state()
 
-        # SPEC §7.1 sphere_clocks.bin canonical layout (6 clocks × 7 fields).
-        # FIX (D-SPEC-101 Phase-1 completion, 2026-05-21): the prior names
-        # (body/spirit/mind/energy/fire/soul) + field order (pulse_count first)
-        # were WRONG — both writers (spirit_worker._write_sphere_clocks_shm +
-        # titan-trinity-rs) emit rows inner_body…outer_spirit with fields
-        # [radius, scalar_position, phase, contraction_velocity, pulse_count,
-        # consecutive_balanced, last_pulse_age_s]. The mismap fed [26]
-        # temporal_awareness a sum of RADII (≈const 0.1) instead of pulses,
-        # and blocked any inner_spirit/outer_spirit resonance read.
         _SPHERE_CLOCK_NAMES = ("inner_body", "inner_mind", "inner_spirit",
                                 "outer_body", "outer_mind", "outer_spirit")
         _SPHERE_CLOCK_FIELDS = ("radius", "scalar_position", "phase",
                                  "contraction_velocity", "pulse_count",
                                  "consecutive_balanced", "last_pulse_age_s")
-        #: sphere clock geometry (SPEC §7.1) — min radius a contracted clock
+        # sphere clock geometry — min radius a contracted clock
         #: reaches; BIG PULSE fires after this many consecutive balanced cycles.
         _CLOCK_MIN_RADIUS = 0.3
         _BIG_PULSE_CONSEC = 3.0
@@ -405,8 +284,9 @@ def start_inner_spirit_sensor_refresh(
             return None
 
         def _read_hormone_fires():
-            """hormone_fires.bin payload is `{"fires":{HORMONE:count}, "ts":}`.
-            Unwrap the inner dict so consumers see flat `{HORMONE:count}`."""
+            """hormone_fires.bin payload is `{"fires":{HORMONE:count}, "ts":}`. Unwrap the inner dict so consumers see flat
+            `{HORMONE:count}`.
+            """
             outer = _read_msgpack_slot(_hormone_fires_reader)
             if outer is None:
                 return None
@@ -443,8 +323,9 @@ def start_inner_spirit_sensor_refresh(
                 return None
 
         def _clock_proximity(clk):
-            """Per-clock BIG-PULSE readiness ∈ [0,1]: contraction toward min
-            radius + balance toward the 3-consecutive threshold."""
+            """Per-clock BIG-PULSE readiness ∈ [0,1]: contraction toward min radius + balance toward the 3-consecutive
+            threshold.
+            """
             if not isinstance(clk, dict):
                 return 0.0
             radius = float(clk.get("radius", 1.0))
@@ -455,10 +336,10 @@ def start_inner_spirit_sensor_refresh(
             return 0.5 * contraction + 0.5 * balance
 
         def _spirit_pair_resonance(clocks):
-            """[44] transcendence_glimpse source: inner_spirit ↔ outer_spirit
-            sphere-clock pair resonance = BIG-PULSE proximity. A pair is only
-            as resonant as its weaker clock, so take the MIN — the BIG PULSE
-            fires only when BOTH spirit clocks are contracted + balanced."""
+            """[44] transcendence_glimpse source: inner_spirit ↔ outer_spirit sphere-clock pair resonance = BIG-PULSE
+            proximity. A pair is only as resonant as its weaker clock, so take the MIN — the BIG PULSE fires only when
+            BOTH spirit clocks are contracted + balanced.
+            """
             if not isinstance(clocks, dict):
                 return 0.0
             inner = _clock_proximity(clocks.get("inner_spirit"))
@@ -472,9 +353,8 @@ def start_inner_spirit_sensor_refresh(
                        for c in clocks.values() if isinstance(c, dict))
 
         def _trim_expression_stats(expr_state):
-            """Keep only the fields SPEC §23.6 + outer_spirit formulas
-            consume. Drops top_mappings (largest payload component, no
-            SPEC consumer) to keep sensor_cache_inner_spirit under cap.
+            """Keep only the fields + outer_spirit formulas consume. Drops top_mappings (largest payload component, no
+            consumer) to keep sensor_cache_inner_spirit under cap.
             """
             if not isinstance(expr_state, dict):
                 return None
@@ -490,10 +370,10 @@ def start_inner_spirit_sensor_refresh(
             return {k: expr_state[k] for k in keep_keys if k in expr_state}
 
         def _build_expression_history(expr_state):
-            """SAT[2] sovereignty path: spirit_tensor.collect_spirit_45d
-            reads `history.expression.sovereignty_ratio` (path 1) before
-            falling through to expression_stats. Construct that nested
-            shape so the primary path activates cleanly."""
+            """SAT[2] sovereignty path: spirit_tensor.collect_spirit_45d reads `history.expression.sovereignty_ratio` (path
+            1) before falling through to expression_stats. Construct that nested shape so the primary path activates
+            cleanly.
+            """
             if not isinstance(expr_state, dict):
                 return None
             sov = expr_state.get("sovereignty_ratio")
@@ -506,7 +386,7 @@ def start_inner_spirit_sensor_refresh(
                 arr = _topology_reader.read()
                 if arr is None or arr.shape != (30,):
                     return None
-                # SPEC §G14: topology_30d flat array carries summary
+                # topology_30d flat array carries summary
                 # stats. Index 0 = volume, index 1 = curvature.
                 v = arr.tolist()
                 curv = float(v[1]) if len(v) > 1 else 0.0
@@ -519,8 +399,7 @@ def start_inner_spirit_sensor_refresh(
                 return None
 
         def _read_topology_10d():
-            """Inner topology 10D (topology_30d[0:10] = inner_lower per
-            §G14) for D-SPEC-101 spatial-dim short-window change."""
+            """Inner topology 10D (topology_30d[0:10] = inner_lower) for spatial-dim short-window change."""
             try:
                 arr = _topology_reader.read()
                 if arr is None or arr.shape != (30,):
@@ -530,10 +409,10 @@ def start_inner_spirit_sensor_refresh(
                 return None
 
         def _read_expr_counts():
-            """Cumulative expressive-output counters → {image, sound, speak,
-            word} for the rich expression-window. image←ART, sound←MUSIC,
-            speak←SPEAK composite fire_count (cumulative, persisted across
-            restart per expression_translator); word←language vocab_total."""
+            """Cumulative expressive-output counters → {image, sound, speak, word} for the rich expression-window. image←ART,
+            sound←MUSIC, speak←SPEAK composite fire_count (cumulative, persisted across restart per
+            expression_translator); word←language vocab_total.
+            """
             counts = {"image": 0.0, "sound": 0.0, "speak": 0.0, "word": 0.0}
             expr = _read_msgpack_slot(_expression_state_reader)
             if isinstance(expr, dict):
@@ -556,29 +435,18 @@ def start_inner_spirit_sensor_refresh(
             return counts
 
         _last_spirit_45d: list = [0.5] * 45  # current_5d bootstrap
-        # D-SPEC-101 short-window self-observation tracker (Phase 1).
+        # short-window self-observation tracker.
         _window_tracker = InnerSpiritWindowTracker()
-        # D-SPEC-101 Phase-1 completion: rich expression rolling-window breath.
+        # Phase-1 completion: rich expression rolling-window breath.
         _expr_window_tracker = ExpressionWindowTracker()
-        # RFP_synthesis_decision_authority P3/P5 (INV-SDA-3): the ONE sovereignty
-        # metric S = 0.7·E + 0.3·V feeds the live Rust CHIT[17] discernment_quality
-        # dim (replacing the retired output_verifier sovereignty_score). The rolling
-        # S lives in the synthesis metrics snapshot (a cross-process FILE) — too
-        # expensive to read on this 70 Hz path, so TTL-cache it and pass it into the
-        # source dict as `sovereignty.s`. `replies==0` (no scored reply yet) → the
-        # key is omitted → Rust uses its neutral 0.5 default (dim never collapses).
         _sov_cache = {"s": 0.0, "replies": 0, "ts": 0.0}
         _SOV_TTL_S = 30.0
 
         def _provide_spirit_45d():
-            """tensor_provider for InnerSpiritSensorRefresh — Sprint 7
-            §4.6 FULL Rust formula port. Publishes raw inputs as
-            msgpack source dict for titan-inner-spirit-rs."""
+            """tensor_provider for InnerSpiritSensorRefresh — Sprint 7 FULL Rust formula port. Publishes raw inputs as
+            msgpack source dict for titan-inner-spirit-rs.
+            """
             nonlocal _last_spirit_45d
-            # Wave 4a Cat A fix (D-SPEC-89) — read back the Rust-computed
-            # 45D so current_5d reflects actual spirit drift. Pre-fix
-            # _last_spirit_45d stayed [0.5]*45 permanently → uniqueness
-            # dim=0 fleet-wide. Cheap O(1) SHM read.
             try:
                 _spirit_arr = _inner_spirit_45d_reader.read()
                 if _spirit_arr is not None and _spirit_arr.shape == (45,):
@@ -589,12 +457,8 @@ def start_inner_spirit_sensor_refresh(
             try:
                 _hlevels = _read_hormone_levels()
                 _hfires = _read_hormone_fires()
-                # D-SPEC-101: advance the short-window self-observation
-                # tracker and emit normalized 0..1 breath signals that feed
-                # the re-grounded inner_spirit dims (replaces saturating
-                # cumulative-count / pinned-epoch formulas).
                 _now = time.time()
-                # P3/P5 (INV-SDA-3): refresh the rolling-sovereignty cache at
+                # P3/P5: refresh the rolling-sovereignty cache at
                 # most every _SOV_TTL_S — the synthesis metrics snapshot is a
                 # cross-process file; never read it per-tick on this 70 Hz path.
                 if _now - _sov_cache["ts"] > _SOV_TTL_S:
@@ -647,7 +511,7 @@ def start_inner_spirit_sensor_refresh(
                     "history": _build_expression_history(
                         _read_msgpack_slot(_expression_state_reader)),
                 }
-                # INV-SDA-3: feed the ONE synthesis sovereignty S → Rust CHIT[17].
+                # feed the ONE synthesis sovereignty S → Rust CHIT[17].
                 # Omit until the first scored reply so Rust keeps its neutral 0.5.
                 if _sov_cache["replies"] > 0:
                     payload["sovereignty"] = {"s": _sov_cache["s"]}
@@ -668,8 +532,7 @@ def start_inner_spirit_sensor_refresh(
         )
         _sensor_thread = _sensor_writer.start_thread(stop_event)
         logger.info(
-            "%s sensor_cache_inner_spirit.bin writer started "
-            "(45×f32 @ Schumann spirit rate; SPEC §G1 + §23.6)",
+            "%s sensor_cache_inner_spirit.bin writer started (45×f32 @ Schumann spirit rate)",
             log_prefix)
         return _sensor_thread
     except Exception:

@@ -1,19 +1,4 @@
-"""
-Tests for Phase B.2.1 orchestrator extensions.
-
-Covers:
-- HealthCriteria.min_adopted_workers default 0 (disabled gate)
-- _check_adopted_workers_criteria returns None when min=0 (back-compat)
-- _check_adopted_workers_criteria pass when adopted count meets threshold
-- _check_adopted_workers_criteria fail when below threshold
-- _check_adopted_workers_criteria fail when /v4/state.guardian missing
-- _phase_b2_1_wait_adoption returns True with no spawn-mode workers
-- _phase_b2_1_wait_adoption returns True when expected adopted set seen
-- _phase_b2_1_wait_adoption returns False on timeout
-- _unwind_b2_1_handoff publishes BUS_HANDOFF_CANCELED when broker present
-- _unwind_b2_1_handoff is no-op when no socket broker
-- orchestrate_shadow_swap accepts b2_1_forced + b2_1_adoption_timeout_s
-"""
+"""Tests for orchestrator extensions."""
 from __future__ import annotations
 
 import time
@@ -89,13 +74,7 @@ def test_check_adopted_workers_criteria_fail_when_guardian_missing():
 
 
 def _make_kernel_with_specs(specs: list[ModuleSpec]):
-    """Build a minimal kernel stub holding a Guardian with registered specs.
-
-    M4 (2026-04-27 PM): _phase_b2_1_wait_adoption now skips workers with
-    info.pid is None (autostart=False or never started). Test fixtures
-    set info.pid to a fake PID so the worker is treated as 'live' and
-    expected to adopt — preserving the existing test semantics.
-    """
+    """Build a minimal kernel stub holding a Guardian with registered specs."""
     div = bus.DivineBus(maxsize=100)
     g = Guardian(div)
     for s in specs:
@@ -212,16 +191,10 @@ def test_unwind_b2_1_handoff_noop_without_broker():
 
 
 def test_orchestrate_shadow_swap_accepts_b2_1_kwargs():
-    """The function signature must accept b2_1_forced + b2_1_adoption_timeout_s.
-
-    We don't run the full swap — just verify the kwargs are accepted and
-    dispatched into the function without TypeError.
-    """
+    """The function signature must accept b2_1_forced + b2_1_adoption_timeout_s."""
     import inspect
     sig = inspect.signature(orchestrate_shadow_swap)
     assert "b2_1_forced" in sig.parameters
     assert sig.parameters["b2_1_forced"].default is False
     assert "b2_1_adoption_timeout_s" in sig.parameters
-    # M2 (2026-04-27 PM audit): bumped 15s → 30s. 5-7s typical adoption
-    # latency leaves plenty of headroom; 15s was tight under load.
     assert sig.parameters["b2_1_adoption_timeout_s"].default == 30.0

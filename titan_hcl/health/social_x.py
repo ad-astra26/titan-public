@@ -1,29 +1,4 @@
-"""titan_hcl/health/social_x.py — MVP first plugin for the L3
-health-monitor framework.
-
-Per rFP_health_monitor_worker.md + SPEC v1.12.0 D-SPEC-67 (2026-05-17).
-
-Closes the silent X-posting failure surfaced 2026-05-16: twitterapi.io
-returned "could not extract tweet_id" → verifier false-matched old
-tweets → social_x.db marked posts "verified" → X timeline showed nothing
-for 8h → user noticed manually.
-
-Two layers (Layer 2 "auth" collapsed into Layer 3 per Maker Q5 fallback
-captured in SPEC §21 D-SPEC-67 — no twitterapi.io endpoint exists today
-that requires session-cookies but doesn't post; refresh_session heal
-still fires when posting-layer detects zero verified-posts-in-6h):
-
-  Layer "pipeline" — twitterapi.io reachability via X-API-Key-only GET.
-    Non-mutating, no session required. status=OK on HTTP 200,
-    DOWN otherwise. heal_recommended=False (network failures aren't
-    healable from here; escalation is operator-visible via the bus event).
-
-  Layer "posting" — local social_x.db actions count for verified posts
-    in the last 6h. status=OK on ≥1, DEGRADED on 0. heal_recommended=True
-    on DEGRADED — emits HEAL_REQUEST(action="refresh_session") to
-    social_worker which calls SocialXGateway._refresh_session against
-    its live in-proc session state.
-"""
+"""titan_hcl/health/social_x.py — MVP first plugin for the L3 health-monitor framework."""
 from __future__ import annotations
 
 import logging
@@ -47,26 +22,10 @@ _DEFAULT_SOCIAL_X_DB_PATH = "data/social_x.db"
 
 
 class SocialXHealthCheck(HealthCheckPlugin):
-    """X (Twitter via twitterapi.io) pipeline + posting health check.
-
-    Only runs on the canonical poller Titan (T1 by default). Other Titans
-    skip this plugin at registry-load via the applies_on filter.
-    """
+    """X (Twitter via twitterapi.io) pipeline + posting health check."""
 
     name = "social_x"
-    # Each Titan posts independently via its own SocialXGateway and writes to
-    # its own local data/social_x.db. So each Titan should monitor its own
-    # X health. The "canonical_poller" pattern is specifically for POLLING X
-    # mentions/snapshots (avoiding 3x API spend) — POSTING is per-Titan.
-    # Verified live 2026-05-17: T1 db has 486 own + 217 T2-posts + 158 T3-posts
-    # (cross-Titan visibility from canonical poll); T2 db has 12 own; T3 has 13
-    # own — confirming per-Titan posting and per-Titan DB writes.
     applies_on = "all"
-    # MUST match the ModuleSpec name social_worker subscribes under
-    # (verified live 2026-05-17: bus broker subscriber name is "social_worker",
-    # NOT "social" — SOCIAL_CATALYST works via dst="all"+topic filter, not
-    # via a "social" alias). HEAL_REQUEST is targeted dst=owning_worker, so
-    # this MUST be the exact subscriber name or the message is silently dropped.
     owning_worker = "social_worker"
 
     # 4h cadence — X-policy-friendly and matches the rhythm at which a
@@ -82,11 +41,6 @@ class SocialXHealthCheck(HealthCheckPlugin):
 
     def __init__(self, config: dict | None = None) -> None:
         super().__init__(config)
-        # Each Titan filters posts to its own titan_id so cross-Titan rows
-        # (T1's canonical-poller visibility into T2+T3 posts) don't falsely
-        # flip T1's posting layer to OK when T1 itself has gone silent.
-        # resolve_titan_id() reads /etc/titan/titan_id or env per
-        # feedback_titan_id_canonical_resolve.md (R-PORT-1).
         try:
             from titan_hcl.core.state_registry import resolve_titan_id
             self._titan_id = resolve_titan_id() or ""
@@ -96,27 +50,11 @@ class SocialXHealthCheck(HealthCheckPlugin):
         if (config or {}).get("titan_id"):
             # Test fixture override.
             self._titan_id = str(config["titan_id"])
-        # api_key MUST come from the secrets-merged config (Layer 3 =
-        # ~/.titan/secrets.toml per feedback_external_secrets.md). The
-        # raw config dict passed to the worker (whatever `self._full_config`
-        # was at boot) does NOT include the secrets layer, so direct
-        # `self.config["api_key"]` is empty in production. Mirror
-        # SocialXGateway._refresh_session pattern: call
-        # `load_titan_config(force_reload=True)` to get the 3-layer merge.
-        # Layer-1+2 fallbacks (user_name, db_path) can come from either.
         try:
             full_cfg = load_titan_params(force_reload=True)
         except Exception:
             full_cfg = {}
         sx_secrets = (full_cfg.get("social_x") or {}) if full_cfg else {}
-        # twitterapi.io key resolution mirrors SocialXGateway production
-        # wiring exactly: `sx.api_key` first, then `[sage].twitterapi_io_key`
-        # fallback (logic/social_x_gateway.py:473). Without this fallback
-        # the plugin's pipeline probe always reports
-        # `api_key_missing_in_config` because the canonical key today
-        # lives under [sage], not [social_x] (verified live on T1 2026-05-17).
-        # Section name is `stealth_sage` per logic/social_x_gateway.py:449
-        # (NOT `sage` — common naming confusion; verified live 2026-05-17).
         sage_secrets = (full_cfg.get("stealth_sage") or {}
                          ) if full_cfg else {}
         # Allow ctor `config` to override secrets (test fixture path —
@@ -162,8 +100,6 @@ class SocialXHealthCheck(HealthCheckPlugin):
 
     def _check_pipeline(self) -> HealthResult:
         """Hit twitterapi.io with X-API-Key only — no session, no mutation."""
-        # Master switch (2026-06-18): when social_x.enabled=false the whole X
-        # subsystem is off, so don't spend even the user/info probe credit.
         try:
             from titan_hcl.params import get_params
             if not bool((get_params("social_x") or {}).get("enabled", True)):
@@ -229,28 +165,6 @@ class SocialXHealthCheck(HealthCheckPlugin):
                 )
             conn = sqlite3.connect(self._db_path, timeout=5.0)
             try:
-                # Filter by titan_id so each Titan only counts its OWN
-                # verified posts. T1 sees cross-Titan rows from canonical
-                # polling — without this filter, T1's posting layer would
-                # falsely show OK whenever T2 or T3 posted, even if T1
-                # itself had gone silent for 24h.
-                #
-                # Phase 1.9 (2026-05-17): use COALESCE across timestamp
-                # columns because `posted_at` is NULL for many verified
-                # rows in production. SocialXGateway has two write paths:
-                #   - logic/social_x_gateway.py:707 sets (status, tweet_id,
-                #     posted_at) — the "post-then-verify" flow
-                #   - logic/social_x_gateway.py:717+722 set (status,
-                #     verified_at) — the "verify-only" flow that bypasses
-                #     posted_at
-                # The verify-only path is what's used today for most posts,
-                # leaving posted_at NULL even though the post landed and was
-                # verified on X. Filtering on posted_at alone returned 0
-                # despite 5 verified posts/6h on T1 — false silent-failure
-                # alarm against a healthy pipeline (verified live 2026-05-17).
-                # COALESCE picks the first non-NULL: verified_at first
-                # (most accurate "when did verification complete"), then
-                # posted_at (older path), then created_at (always set).
                 if self._titan_id:
                     cur = conn.execute(
                         "SELECT COUNT(*) FROM actions "
@@ -280,11 +194,6 @@ class SocialXHealthCheck(HealthCheckPlugin):
                     "window_hours": _POSTING_WINDOW_HOURS,
                     "titan_id": self._titan_id or "<unfiltered>",
                 },
-                # Heal only when zero posts AND the pipeline was OK —
-                # but we can't reference the pipeline result from here;
-                # the worker emits HEAL_REQUEST only when heal_recommended=
-                # True, so we err on the side of attempting a refresh
-                # (it's idempotent + gated by daily cap upstream).
                 heal_recommended=(not ok),
             )
         except Exception as e:

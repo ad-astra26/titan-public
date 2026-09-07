@@ -1,13 +1,6 @@
-"""Phase E — OVG verified-context integration. Proves §7.E: the presence block makes
-an HONEST recognition claim PASS the real OVG `_check_qualia`, while a claim with NO
-record stays blocked. `output_verifier.py` is UNCHANGED — we feed the gate.
-
-  • CHAINED + crypto → block carries recognition+recency keywords → "I recognize you,
-    last spoke ~2 days ago" passes Q2 (no HARD memory-claim violation);
-  • UNSEALED + crypto (the 5-min-ago case) → STILL passes (recognize-on-validity);
-  • no record → empty block → "I recognize you" with no context → HARD-blocked;
-  • the block lands within the OVG's first-500-char window;
-  • honesty gradient: crypto → confident wording; asserted → tentative/hedge wording.
+"""OVG verified-context integration. Proves: the presence block makes an HONEST recognition claim PASS the real
+OVG `_check_qualia`, while a claim with NO record stays blocked. `output_verifier.py` is UNCHANGED — we feed
+the gate.
 """
 import pytest
 

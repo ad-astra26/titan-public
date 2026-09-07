@@ -1,9 +1,4 @@
-"""
-tests/test_channels.py — Unit tests for channel adapters.
-
-All external channel libraries and the Titan API are mocked — no live
-services required.
-"""
+"""tests/test_channels.py — Unit tests for channel adapters."""
 import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch

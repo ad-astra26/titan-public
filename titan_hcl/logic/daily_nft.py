@@ -1,13 +1,4 @@
-"""
-titan_hcl/logic/daily_nft.py — MyDay NFT: Daily Artifact Generation.
-
-After 4 meditations, mints an NFT capturing Titan's day:
-- 2×2 composite of 4 meditation art pieces
-- Top memories, diary reflection, state summary
-- Extended JSON permanently on Arweave
-
-Trigger: meditation_tracker["count_since_nft"] >= meditations_per_daily_nft
-"""
+"""titan_hcl/logic/daily_nft.py — MyDay NFT: Daily Artifact Generation."""
 import hashlib
 import json
 import logging
@@ -20,10 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 def should_mint_daily_nft(meditation_tracker: dict, config: dict = None) -> bool:
-    """Check if it's time to mint a MyDay NFT.
-
-    Fires when meditation count since last NFT >= threshold (default 4).
-    """
+    """Check if it's time to mint a MyDay NFT."""
     cfg = config or {}
     threshold = cfg.get("meditations_per_daily_nft", 4)
     count = meditation_tracker.get("count_since_nft", 0)
@@ -40,11 +28,7 @@ def build_daily_nft_metadata(
     diary_text: str = "",
     state_summary: dict = None,
 ) -> dict:
-    """Build Metaplex-compatible metadata for MyDay NFT.
-
-    On-chain: compact attributes.
-    Extended JSON (Arweave): full meditation records + diary + state.
-    """
+    """Build Metaplex-compatible metadata for MyDay NFT."""
     # Compute Merkle root of meditation state hashes
     med_hashes = []
     for m in meditation_records:
@@ -100,16 +84,7 @@ def build_soul_diary_nft_metadata(
     distillation: str = "", sovereignty: Optional[dict] = None,
     felt: Optional[dict] = None, art_uri: Optional[str] = None,
 ) -> dict:
-    """Build the Metaplex-standard off-chain metadata JSON for a Soul-Diary
-    DailyNFT (`RFP_titan_authored_soul_diary` §7.P8 / §6.7 / INV-SD-10).
-
-    This is the rich JSON uploaded to Arweave; its ``ar://`` URI becomes the
-    minted asset's ``uri`` (the on-chain attributes stay minimal — see
-    ``mint_epoch_nft``). It carries BOTH verification hashes + the privacy-clean
-    distillation + felt/sovereignty attributes + the art image ref. INV-SD-3: the
-    ``distillation`` passed here MUST already be sanitized (the caller's job); the
-    hashes commit to the PRIVATE entry. Pure — no I/O, unit-testable.
-    """
+    """Build the Metaplex-standard off-chain metadata JSON for a Soul-Diary DailyNFT."""
     sov = sovereignty or {}
     flt = felt or {}
     attributes = [
@@ -153,11 +128,7 @@ def build_soul_diary_nft_metadata(
 
 
 def create_art_composite(image_paths: list, output_path: str) -> bool:
-    """Create 2×2 grid composite from 4 meditation art pieces.
-
-    Uses PIL/Pillow. Each image is resized to fit in a 512×512 cell
-    for a final 1024×1024 composite.
-    """
+    """Create 2×2 grid composite from 4 meditation art pieces."""
     try:
         from PIL import Image
 
@@ -229,16 +200,7 @@ async def mint_epoch_nft(network, *, epoch: int, sovereignty_idx: float,
                          diary_entry: str, total_nodes: int,
                          art_path: Optional[str] = None,
                          permanent_url: Optional[str] = None) -> Optional[str]:
-    """Mint a MyDay Epoch NFT via Metaplex Core.
-
-    RFP_backup_redesign_spine Phase E (INV-BRS-10): evicted from the RebirthBackup
-    god-class (audit §1.1: "NFT minting has no business living in a backup
-    class") to its proper owner. `network` is the in-process HybridNetworkClient
-    (holds the keypair); `permanent_url` is the metadata URI (the latest
-    personality backup's Arweave URL, else an ar://titan/epoch_<epoch>.json
-    placeholder). Returns the asset pubkey string on success, else None. (Dormant
-    pending a re-wire from the epoch owner — its old backup caller, the legacy
-    on_meditation_complete tail, was deleted in Phase B-1.)"""
+    """Mint a MyDay Epoch NFT via Metaplex Core."""
     from datetime import datetime
 
     if getattr(network, "keypair", None) is None:

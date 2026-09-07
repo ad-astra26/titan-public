@@ -1,25 +1,4 @@
-"""
-tests/test_state_accessor.py — TitanStateAccessor surface tests.
-
-Post-Phase-D (D-SPEC-80): the bus-cache → CachedState pipeline is RETIRED.
-Every sub-accessor is SHM-direct per Preamble G18; the legacy CachedState +
-BusSubscriber files no longer exist. These tests cover the
-production-grade contracts left after the retirement:
-  - _CacheGetter empty-default fallback for unenumerated sub-accessors
-  - _CallableValue serialization + await contract
-  - TitanStateAccessor.__getattr__ private/public fallback
-  - _BusShim.publish routes via CommandSender (legacy plugin.bus.publish
-    callsites in api/__init__.py + maker module)
-  - _EventBusShim.emit publishes OBSERVATORY_EVENT
-  - SpiritAccessor SHM-direct typed methods (Phase B Rust canonical slots)
-  - CommandSender.emit + publish
-
-All tests use fake send_queue + mocked ShmReaderBank — no real bus, shm, or
-subprocess overhead. Run via:
-
-  source test_env/bin/activate
-  python -m pytest tests/test_state_accessor.py -v -p no:anchorpy
-"""
+"""tests/test_state_accessor.py — TitanStateAccessor surface tests."""
 
 import asyncio
 import json
@@ -56,8 +35,9 @@ def commands():
 
 @pytest.fixture
 def state(commands):
-    """Build a TitanStateAccessor with stub deps. ShmReaderBank is bare;
-    sub-accessors that touch shm degrade gracefully (return defaults)."""
+    """Build a TitanStateAccessor with stub deps. ShmReaderBank is bare; sub-accessors that touch shm degrade
+    gracefully (return defaults).
+    """
     return TitanStateAccessor(
         shm=ShmReaderBank(titan_id="TEST"),
         commands=commands,
@@ -69,10 +49,9 @@ def state(commands):
 
 
 def test_cache_getter_call_returns_empty_dict_g18_neutralized():
-    """Phase A.4 / Phase D closure (D-SPEC-71 / D-SPEC-80): _CacheGetter
-    returns empty default per Preamble G18 (state transport is SHM, never
-    bus). The fallback exists only as a backward-compat hedge for
-    unenumerated sub-accessor names."""
+    """closure: _CacheGetter returns empty default per Preamble (state transport is SHM, never bus). The fallback
+    exists only as a backward-compat hedge for unenumerated sub-accessor names.
+    """
     g = _CacheGetter("metabolism")
     result = g()
     assert isinstance(result, dict)
@@ -89,7 +68,7 @@ def test_cache_getter_call_empty_returns_empty_dict():
 
 
 def test_cache_getter_await_resolves_to_empty_g18_neutralized():
-    """`await titan_state.X` resolves to empty dict per Preamble G18."""
+    """`await titan_state.X` resolves to empty dict per Preamble."""
     g = _CacheGetter("metabolism")
 
     async def _t():
@@ -100,8 +79,7 @@ def test_cache_getter_await_resolves_to_empty_g18_neutralized():
 
 
 def test_callable_value_await_resolves_to_inner():
-    """`await _CallableValue(x)` resolves to x — defensive cover for
-    legacy `await titan_state.X.Y` (no parens)."""
+    """`await _CallableValue(x)` resolves to x — defensive cover for legacy `await titan_state.X.Y` (no parens)."""
     cv = _CallableValue({"a": 1})
 
     async def _t():
@@ -112,22 +90,23 @@ def test_callable_value_await_resolves_to_inner():
 
 
 def test_callable_value_call_returns_inner_for_json():
-    """`titan_state.X.Y()` returns raw inner value, not wrapped — endpoints
-    that JSON-serialize must not see _CallableValue leaks."""
+    """`titan_state.X.Y()` returns raw inner value, not wrapped — endpoints that JSON-serialize must not see
+    _CallableValue leaks.
+    """
     cv = _CallableValue([1, 2, 3])
     result = cv()
     assert result == [1, 2, 3]
     json.dumps(result)
 
 
-# ── TitanStateAccessor.__getattr__ fallback (Phase D) ─────────────────
+# ── TitanStateAccessor.__getattr__ fallback ─────────────────
 
 
 def test_titan_state_private_attr_raises_attributeerror(state):
-    """Missing private attribute raises AttributeError so hasattr() returns
-    False — preserves legacy mode-detection patterns like
-    `if hasattr(plugin, '_proxies')`. (Phase D retired the cache fallback;
-    private names now always AttributeError.)"""
+    """Missing private attribute raises AttributeError so hasattr() returns False — preserves legacy mode-detection
+    patterns like `if hasattr(plugin, '_proxies')`. ( retired the cache fallback; private names now always
+    AttributeError.)
+    """
     with pytest.raises(AttributeError):
         _ = state._never_published_attr
     assert hasattr(state, "_never_published_attr") is False
@@ -198,10 +177,9 @@ def test_bus_shim_publish_invalid_returns_zero(commands):
 
 
 def test_bus_shim_stats_empty_dict(commands):
-    """Phase A.4 / D closure: _BusShim.stats returns empty dict per
-    Preamble G18. Canonical bus stats come from kernel_rpc proxy at
-    `app.state.titan_hcl.kernel.bus_broker_stats()` per
-    dashboard.py /v4/state."""
+    """D closure: _BusShim.stats returns empty dict per Preamble. Canonical bus stats come from kernel_rpc proxy at
+    `app.state.titan_hcl.kernel.bus_broker_stats()` per dashboard.py /v4/state.
+    """
     bus = _BusShim(commands)
     assert bus.stats == {}
 
@@ -213,13 +191,12 @@ def test_bus_shim_truthy(commands):
     assert bus is not None
 
 
-# ── SpiritAccessor SHM-direct typed methods (Phase B Rust canonical) ─
 
 
 def test_spirit_accessor_get_nervous_system_reads_shm():
-    """Phase B.5: SpiritAccessor.get_nervous_system reads SHM-direct via
-    ShmReaderBank.read_titanvm_registers() (ns_worker L2 publisher;
-    titanvm_registers.bin slot)."""
+    """SpiritAccessor.get_nervous_system reads SHM-direct via ShmReaderBank.read_titanvm_registers() (ns_worker L2
+    publisher; titanvm_registers.bin slot).
+    """
     from unittest.mock import MagicMock
     expected = {"version": "v5_neural", "total_transitions": 14_000_000}
     shm = MagicMock(spec=ShmReaderBank)
@@ -231,8 +208,7 @@ def test_spirit_accessor_get_nervous_system_reads_shm():
 
 
 def test_spirit_accessor_get_expression_composites_reads_shm():
-    """Phase A.3: get_expression_composites reads SHM-direct via
-    ShmReaderBank.read_expression_state()."""
+    """get_expression_composites reads SHM-direct via ShmReaderBank.read_expression_state()."""
     from unittest.mock import MagicMock
     expected = {"SPEAK": {"urge": 0.5, "fire_count": 7}}
     shm = MagicMock(spec=ShmReaderBank)
@@ -244,9 +220,9 @@ def test_spirit_accessor_get_expression_composites_reads_shm():
 
 
 def test_spirit_accessor_get_unified_spirit_reads_shm():
-    """Phase B.5: SpiritAccessor.get_unified_spirit reads SHM-direct via
-    ShmReaderBank.read_unified_spirit_metadata() (Rust-owned
-    unified_spirit_metadata.bin slot, Python→Rust ownership flipped at B.0)."""
+    """SpiritAccessor.get_unified_spirit reads SHM-direct via ShmReaderBank.read_unified_spirit_metadata() (Rust-
+    owned unified_spirit_metadata.bin slot, Python→Rust ownership flipped at).
+    """
     from unittest.mock import MagicMock
     expected = {"epoch_count": 1040, "tensor_magnitude": 5.72}
     shm = MagicMock(spec=ShmReaderBank)

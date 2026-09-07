@@ -1,15 +1,4 @@
-"""
-titan_hcl.inference.venice — Venice AI provider (API key + session cookie variants).
-
-Two subclasses share the OpenAI-compatible Venice API surface:
-  - VeniceProvider          → static API key authentication (paid credits)
-  - VeniceSessionProvider   → Pro plan session cookie (rotates JWT via Clerk)
-
-VeniceSessionProvider wraps `inference/venice_session.py:VeniceSessionClient`
-for direct HTTP inference. For Agno Agent use (chat agent path), Venice
-returns an `OpenAILike` model wrapper; the Pro-plan variant keeps a
-background token refresher alive that updates the wrapper's api_key.
-"""
+"""titan_hcl.inference.venice — Venice AI provider (API key + session cookie variants)."""
 from __future__ import annotations
 
 import asyncio
@@ -29,16 +18,10 @@ class VeniceProvider(InferenceProvider):
     """Venice AI inference via static API key (paid credits)."""
 
     def __init__(self, cfg: dict[str, Any]):
-        """Build from [inference] config block.
-
-        Required: venice_api_key (or api_key).
-        Optional: venice_model_id (default 'llama-3.3-70b'),
-                 venice_base_url (default Venice API endpoint).
-        """
+        """Build from [inference] config block."""
         self._api_key = cfg.get("venice_api_key", cfg.get("api_key", ""))
         self._model = cfg.get("venice_model_id", _DEFAULT_MODEL)
         self._base_url = cfg.get("venice_base_url", VENICE_API_BASE).rstrip("/")
-        # Phase 2 Chunk ζ.0 (D-SPEC-79, 2026-05-18) — model-class registry.
         self._model_class_map = {
             "fast":  cfg.get("venice_fast_model",  self._model),
             "light": cfg.get("venice_light_model", self._model),
@@ -175,24 +158,13 @@ class VeniceProvider(InferenceProvider):
 
 
 class VeniceSessionProvider(InferenceProvider):
-    """Venice Pro plan via Clerk session cookie (no API credits charged).
-
-    Uses `VeniceSessionClient` for both direct HTTP inference (chat/distill)
-    and as the underlying refresher when get_agno_model() is called.
-    Background refresh loop keeps the JWT alive (~60s TTL).
-    """
+    """Venice Pro plan via Clerk session cookie (no API credits charged)."""
 
     def __init__(self, cfg: dict[str, Any]):
-        """Build from [inference] config block.
-
-        Required: venice_session_token (the __session JWT).
-        Optional: venice_client_cookie (the __client cookie for auto-refresh),
-                 venice_model_id (default 'llama-3.3-70b').
-        """
+        """Build from [inference] config block."""
         self._session_token = cfg.get("venice_session_token", "")
         self._client_cookie = cfg.get("venice_client_cookie", "")
         self._model = cfg.get("venice_model_id", _DEFAULT_MODEL)
-        # Phase 2 Chunk ζ.0 (D-SPEC-79, 2026-05-18) — model-class registry.
         self._model_class_map = {
             "fast":  cfg.get("venice_fast_model",  self._model),
             "light": cfg.get("venice_light_model", self._model),
@@ -262,10 +234,6 @@ class VeniceSessionProvider(InferenceProvider):
         max_tokens: int = 4096,
         timeout: float = 60.0,
     ) -> AsyncIterator[str]:
-        # VeniceSessionClient does not currently expose a stream API.
-        # Fall back to non-streaming and yield the entire response as one
-        # chunk so callers using `async for` still work. When Venice
-        # streaming is wired into the session client, this delegates.
         full = await self.chat(
             messages,
             model=model,
@@ -277,13 +245,7 @@ class VeniceSessionProvider(InferenceProvider):
             yield full
 
     def get_agno_model(self) -> Any:
-        """Return Agno OpenAILike model + start background token refresher.
-
-        The refresher updates `model.api_key` every ~45s by calling
-        VeniceSessionClient._refresh_token. Agno Agent picks up the new
-        key on its next request (we clear cached async_client + client
-        attrs so the connection is rebuilt with the fresh JWT).
-        """
+        """Return Agno OpenAILike model + start background token refresher."""
         if self._agno_model is not None:
             return self._agno_model
 

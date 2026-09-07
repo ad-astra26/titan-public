@@ -1,41 +1,20 @@
-//! chi_read — SHM-direct reader for the substrate-scoped `chi_state.bin`
-//! slot, used by spirit daemons to source `chi_health` for the §6.6.4
-//! emergent CORRECTIVE_NUDGE amplitude formula.
-//!
-//! Slot layout per SPEC §7.1 + `titan-trinity-rs::chi_state` writer: 6 ×
-//! float32 LE = 24 bytes, in canonical order:
-//!
-//! ```text
-//! [0]  total      ∈ [0, 1]  ← `chi_health` per PLAN §6.6.4
-//! [1]  spirit     ∈ [0, 1]
-//! [2]  mind       ∈ [0, 1]
-//! [3]  body       ∈ [0, 1]
-//! [4]  coherence  ∈ [0, 1]
-//! [5]  urgency    ∈ [0, 1]
-//! ```
-//!
-//! Spirit only needs `total`. The shape mirrors [`crate::neuromod_read`]
-//! so the spirit tick can fold both reads into a single per-tick SHM
-//! traversal (the daemon's existing `~retry_every_n` cadence is enough —
-//! chi_state updates at body-cycle 1 Hz so reading it every spirit tick
-//! is light over-sampling, not stale).
+//! chi_read — SHM-direct reader for the substrate-scoped `chi_state.bin` slot, used by spirit daemons to source
+//! `chi_health` for the emergent CORRECTIVE_NUDGE amplitude formula.
 
 use std::path::Path;
 
 use titan_state::Slot;
 use tracing::debug;
 
-/// Total `chi_state.bin` payload bytes per SPEC §7.1.
+/// Total `chi_state.bin` payload bytes
 pub const CHI_STATE_PAYLOAD_BYTES: usize = 24;
 
-/// Default chi_health when the slot is absent or short-read (graceful
-/// degradation: low-chi amplifier no-ops, nudge formula still computes
-/// from excess + chronicity factors per PLAN §6.6.4).
+/// Default chi_health when the slot is absent or short-read (graceful degradation: low-chi amplifier no-ops,
+/// nudge formula still computes from excess + chronicity factors per PLAN).
 pub const CHI_HEALTH_DEFAULT: f32 = 1.0;
 
-/// Try to open `chi_state.bin` under `shm_dir/`. Returns `None` when the
-/// slot doesn't exist yet (substrate writer may boot after the consumer);
-/// caller retries via [`retry_open`] at the daemon's slot-retry cadence.
+/// Try to open `chi_state.bin` under `shm_dir/`. Returns `None` when the slot doesn't exist yet (substrate writer
+/// may boot after the consumer); caller retries via [`retry_open`] at the daemon's slot-retry cadence.
 pub fn open_if_present(shm_dir: &Path) -> Option<Slot> {
     Slot::open(shm_dir.join("chi_state.bin")).ok()
 }
@@ -47,8 +26,8 @@ pub fn retry_open(slot: &mut Option<Slot>, shm_dir: &Path) {
     }
 }
 
-/// Read `chi.total` from the slot or return [`CHI_HEALTH_DEFAULT`] when the
-/// slot is absent / short / unreadable. Never errors — graceful default.
+/// Read `chi.total` from the slot or return [`CHI_HEALTH_DEFAULT`] when the slot is absent / short / unreadable.
+/// Never errors — graceful default.
 pub fn read_chi_health(slot: Option<&Slot>) -> f32 {
     let Some(s) = slot else {
         return CHI_HEALTH_DEFAULT;

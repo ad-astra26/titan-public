@@ -1,14 +1,4 @@
-"""Regression guard for nn_iql_rl audit C9 finding.
-
-Agent 2's audit of Component 9 (CGN Sigma) reported `_consumer_freq`
-was not persisted. That finding was wrong — the dict IS saved at
-cgn.py:1501 and restored at cgn.py:1582. This test is a
-belt-and-braces round-trip check that the save/load actually works,
-so if someone later refactors cgn._save_state / _load_state, they
-don't silently reintroduce the flaw the audit worksheet warned about.
-
-See: titan-docs/audits/COMPONENT_9_CGN_Sigma.md §Severity (corrected).
-"""
+"""Regression guard for nn_iql_rl audit C9 finding."""
 
 from __future__ import annotations
 
@@ -39,8 +29,9 @@ def cgn_in_tmpdir():
 
 
 def test_consumer_freq_roundtrips_through_save_load(cgn_in_tmpdir):
-    """_consumer_freq survives save + reload — prevents frequency-scaling
-    factor from resetting on every Titan restart."""
+    """_consumer_freq survives save + reload — prevents frequency-scaling factor from resetting on every Titan
+    restart.
+    """
     cgn, state_dir = cgn_in_tmpdir
     # Simulate a skewed runtime: test_reader has fired many more times
     cgn._consumer_freq["test_reader"] = 487
@@ -59,8 +50,9 @@ def test_consumer_freq_roundtrips_through_save_load(cgn_in_tmpdir):
 
 
 def test_consumer_freq_empty_is_safe(cgn_in_tmpdir):
-    """Fresh CGN with no frequency data saves + loads a clean empty dict
-    (no attribute error when the Sigma update path reads it)."""
+    """Fresh CGN with no frequency data saves + loads a clean empty dict (no attribute error when the Sigma update
+    path reads it).
+    """
     cgn, state_dir = cgn_in_tmpdir
     # Don't touch _consumer_freq; it should still be persistable as {}
     assert cgn._consumer_freq == {}
@@ -72,11 +64,7 @@ def test_consumer_freq_empty_is_safe(cgn_in_tmpdir):
 
 
 def test_haov_sidecar_includes_consumer_freq(cgn_in_tmpdir):
-    """The torch-free JSON sidecar (read by the api/v6 cgn-haov-stats
-    handler) must carry consumer_freq under the reserved "_consumer_freq"
-    key — otherwise /v6/cognition/cgn-haov-stats reports {} for it even
-    though the in-memory counter is healthy
-    (BUG-CGN-CONSUMER-FREQ-INVISIBLE-VIA-API-SIDECAR-20260526)."""
+    """"""
     import json
     import os
 

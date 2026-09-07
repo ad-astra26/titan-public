@@ -1,20 +1,4 @@
-"""
-Reflex Executors — Maps ReflexType → actual tool execution.
-
-Each executor is a lightweight async wrapper around an existing subsystem.
-Executors are registered with ReflexCollector at boot time via
-`register_reflex_executors(collector, plugin)`.
-
-Executors receive `stimulus_features` (from InputExtractor) and return
-a dict with the reflex result. Results are assembled into the PerceptualField
-and formatted as natural language [INNER STATE] for the LLM.
-
-Design principles:
-  - Executors OBSERVE, they don't ACT (no tweets, no art — that's Agency)
-  - Each has a hard timeout enforced by ReflexCollector (1-2s)
-  - Failures degrade gracefully (reflex_notices in PerceptualField)
-  - No side effects beyond reading/querying
-"""
+"""Reflex Executors — Maps ReflexType → actual tool execution."""
 import logging
 import time
 
@@ -25,12 +9,7 @@ logger = logging.getLogger(__name__)
 
 
 def register_reflex_executors(collector, plugin) -> int:
-    """
-    Register all reflex executors with the ReflexCollector.
-
-    Called once at boot from v3_core.py after plugin and collector are ready.
-    Returns the number of executors registered.
-    """
+    """Register all reflex executors with the ReflexCollector."""
     count = 0
 
     # ── Body reflexes ──
@@ -270,7 +249,7 @@ def register_reflex_executors(collector, plugin) -> int:
                 "state_magnitude": 0.0,
             }
 
-            # Phase B.5: SpiritProxy retired in favor of ShmReaderBank
+            # SpiritProxy retired in favor of ShmReaderBank
             # (Rust L0+L1 canonical SHM-direct read). No timeout needed
             # — SHM reads are sub-µs and never block.
             try:
@@ -310,7 +289,7 @@ def register_reflex_executors(collector, plugin) -> int:
                 "great_pulse_count": 0,
             }
 
-            # Phase B.5: SpiritProxy retired in favor of ShmReaderBank
+            # SpiritProxy retired in favor of ShmReaderBank
             # (Rust L0+L1 canonical SHM-direct read).
             try:
                 from titan_hcl.api.shm_reader_bank import ShmReaderBank
@@ -394,12 +373,7 @@ def register_reflex_executors(collector, plugin) -> int:
     # ── Action reflex executors ──
 
     async def execute_art_generate(stimulus: dict) -> dict:
-        """Generate procedural artwork reflecting current consciousness state.
-
-        v1.8.3 / D-SPEC-57: routes via StudioProxy._with_completion (D-SPEC-46
-        event model) instead of in-process StudioCoordinator. Return contract
-        unchanged for callers: {art_path, success | error}.
-        """
+        """Generate procedural artwork reflecting current consciousness state."""
         try:
             if not hasattr(plugin, 'studio') or not plugin.studio:
                 return {"art_path": "", "error": "studio not available"}
@@ -426,11 +400,7 @@ def register_reflex_executors(collector, plugin) -> int:
     count += 1
 
     async def execute_audio_generate(stimulus: dict) -> dict:
-        """Generate blockchain sonification from current state.
-
-        v1.8.3 / D-SPEC-57: routes via StudioProxy._with_completion. Return
-        contract unchanged: {audio_path, success | error}.
-        """
+        """Generate blockchain sonification from current state."""
         try:
             if not hasattr(plugin, 'studio') or not plugin.studio:
                 return {"audio_path": "", "error": "studio not available"}
@@ -470,11 +440,6 @@ def register_reflex_executors(collector, plugin) -> int:
             if not query:
                 return {"findings": ""}
 
-            # Phase F (RFP §7.F): shared per-turn cap + route through the unified
-            # knowledge_dispatcher (direct REST first, ONE sage run on miss) — the
-            # same helper the agno tool + PreHook use. The cap counter is reset at
-            # PreHook entry and shared with the agno research tool, so the combined
-            # research runs per turn are bounded (stops agent-level multi-round).
             from titan_hcl.modules.agno_hooks import (
                 _research_cap_allow, _dispatch_knowledge_research)
             if not _research_cap_allow(plugin):
@@ -482,9 +447,6 @@ def register_reflex_executors(collector, plugin) -> int:
 
             findings = await _dispatch_knowledge_research(plugin, query)
             if findings:
-                # EEL-A1: mark research provenance so the PostHook tags the
-                # node acquired:research → confirm window → self-learning seed
-                # (the reflex research path lacked this — 2026-06-15).
                 try:
                     from titan_hcl.modules.agno_tools import (
                         _set_eel_research_provenance)

@@ -1,11 +1,4 @@
-"""Phase 8 / EEL B1 — SkillVerifier unit tests (INV-Syn-20).
-
-Re-pointed 2026-06-09 to the EEL B1 outcome × cells model (SPEC v0.29.0 /
-D-SPEC-153): the skill under test is built via the per-oracle-verified-use path
-(its positive cell's `compiled_from` = the scoring tool-call TXs), `read_skill`
-exposes that merged lineage for the INV-Syn-20 re-verify, and "rejected" now
-flips the cells negative (utility_score → 0.0) rather than setting -1.0.
-"""
+"""EEL B1 — SkillVerifier unit tests."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock

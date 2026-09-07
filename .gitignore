@@ -1,9 +1,13 @@
 # Data (training state, memories, consciousness)
-data/
+data/*
+!data/restricted_keywords.json
+!data/word_resonance.json
+!data/word_resonance_phase2.json
+!data/word_resonance_phase3.json
 cognee_data/
 
 # Config with secrets (use config.toml.example as template)
-titan_plugin/config.toml
+titan_hcl/config.toml
 
 # Python
 __pycache__/

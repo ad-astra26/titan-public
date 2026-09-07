@@ -1,22 +1,4 @@
-"""Periodic dream-cycle work must declare itself BULK; operator-triggered work must not.
-
-`bulk_lane()` marks WRITEs from the calling thread as BULK so they yield to interactive
-(chat-path) work on the single synthesis writer thread. Before this it had exactly ONE call
-site — inside the export loop — so the heaviest dream-cycle phases submitted into the
-INTERACTIVE lane and competed head-on with chat.
-
-🔑 **Why only two phases, and not the whole dream sequence.** A refused BULK op RAISES
-`WriterQueueFull` (`writer.py:_admit`) rather than dropping silently, so a deferral is visible —
-but it is still a deferral, and only work that is genuinely re-runnable may be deferred. Two
-phases assert that in their own comments: `presence_rollup` (*"idempotent; raw atoms retained"*)
-and `fork_gc` (a GC sweep is re-runnable by definition). `consolidation`, `procedural_miner` and
-`skill_verify` were NOT verified idempotent and are deliberately left interactive — *fixing a
-shared root does not entitle you to claim every site that shares the symptom.*
-
-⚠️ **The negative is the load-bearing half.** The admin-triggered `fork_gc.sweep` serves a
-request an operator is blocked on. Deferring that would be a regression dressed as an
-optimisation, so this file fails if it ever becomes BULK.
-"""
+"""Periodic dream-cycle work must declare itself BULK; operator-triggered work must not."""
 import ast
 import pathlib
 
@@ -69,8 +51,9 @@ def test_the_ADMIN_triggered_sweep_is_NOT_bulk():
 
 
 def test_the_boot_recompute_is_NOT_bulk():
-    """Also negative: a refusal at boot would silently skip the groundedness migration
-    the comment says must happen 'immediately on deploy'."""
+    """Also negative: a refusal at boot would silently skip the groundedness migration the comment says must happen
+    'immediately on deploy'.
+    """
     src = SRC.read_text()
     i = src.index("recompute_population_groundedness(")
     window = src[max(0, i - 500):i]

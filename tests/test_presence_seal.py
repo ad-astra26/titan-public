@@ -1,16 +1,5 @@
-"""Phase C — circadian Merkle-seal to fork 0. Proves §7.C for
-`titan_hcl/synthesis/autobiography_seal.py` + `OuterMemoryWriter.write_presence_seal`
-+ `PresenceRollup.fold_closed_cycle`:
-
-  • the closed cycle is final-folded (end-bounded) + Merkle-rooted over its interaction
-    tx_hashes, and ONE `presence_seal` fork-main TX is emitted with the right content;
-  • the seal ledger records the cycle WIRED (idempotent: a re-seal is a no-op);
-  • an EMPTY cycle still seals (merkle = SHA-256(b""), empty rollups) — INV-PAM-NO-GAPS;
-  • end-bound partitions: atoms at/after end_epoch are excluded from merkle + rollups;
-  • CHAINED flips on a fork=main TIMECHAIN_SEALED with ts ≥ emit_ts (not before).
-
-Real DuckDB conn + InlineWriter + the real OuterMemoryWriter wired to a capturing
-queue (so the genuine TIMECHAIN_COMMIT emit path is exercised, not a mock).
+"""circadian Merkle-seal to fork 0. Proves for `titan_hcl/synthesis/autobiography_seal.py` +
+`OuterMemoryWriter.write_presence_seal` + `PresenceRollup.fold_closed_cycle`
 """
 import hashlib
 
@@ -126,7 +115,7 @@ def test_idempotent_reseal_is_noop(setup):
     assert first is not None
     assert len(q.seals()) == 1
     again = seal.seal_closed_cycle(5, 0, 100)       # same cycle
-    assert again is None                            # INV-PAM-SEAL-IDEMPOTENT
+    assert again is None
     assert len(q.seals()) == 1                      # no second emit
 
 

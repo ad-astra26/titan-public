@@ -1,23 +1,4 @@
-"""
-titan_hcl/utils/arweave_store.py — Permanent storage on Arweave via Irys.
-
-Uploads data permanently to Arweave using Irys Node 2 REST API.
-Payment in SOL — no bridging, no AR tokens needed.
-
-Uses httpx for REST calls — no Irys SDK dependency.
-
-Architecture:
-  upload_permanent(data, tags) → Arweave TX ID (permanent URL: https://arweave.net/{tx_id})
-  fetch_permanent(tx_id) → data
-  upload_file(filepath, tags) → Arweave TX ID
-
-Irys Node 2 (Solana):
-  - Endpoint: https://node2.irys.xyz
-  - Fund with SOL, upload bytes, get Arweave TX ID
-  - Data is permanent and immutable once uploaded
-
-Cost: ~$0.005/MB (varies with Arweave network demand)
-"""
+"""titan_hcl/utils/arweave_store.py — Permanent storage on Arweave via Irys."""
 import hashlib
 import json
 import logging
@@ -33,18 +14,7 @@ logger = logging.getLogger(__name__)
 IRYS_NODE_URL = "https://node2.irys.xyz"
 IRYS_DEVNET_URL = "https://devnet.irys.xyz"  # For devnet testing
 
-# Arweave gateway for fetching. Primary + fallbacks: a sovereign restore must
-# retrieve every component tarball, and individual public gateways are flaky
-# (transient 5xx / Cloudflare 52x / rate limits), so `fetch` tries them in order
-# with retry-with-backoff before giving up.
 ARWEAVE_GATEWAY = "https://arweave.net"
-# Gateway order matters: Titans UPLOAD their backup tarballs via Irys
-# (scripts/irys_upload.js), so the Irys gateway is the canonical, most-reliable
-# retrieval host (it serves the bundle the moment it's posted; arweave.net can be
-# minutes-to-hours behind finalizing the bundle to base layer, and intermittently
-# 5xx/Cloudflare-52x's — e.g. 572 on a T1 restore 2026-06-02). Arweave is immutable,
-# so the DATA is never gone; a fetch "miss" is always a flaky-gateway problem —
-# hence Irys first, then base-layer gateways as fallbacks.
 _ARWEAVE_GATEWAYS = [
     "https://gateway.irys.xyz",
     ARWEAVE_GATEWAY,
@@ -56,10 +26,8 @@ class ArweaveStore:
     """Permanent storage on Arweave via Irys REST API."""
 
     def __init__(self, keypair_path: str = None, network: str = "devnet"):
-        """
-        Args:
-            keypair_path: Path to Solana keypair JSON (for funding/signing)
-            network: "devnet" or "mainnet" — determines Irys endpoint
+        """Args: keypair_path: Path to Solana keypair JSON (for funding/signing) network: "devnet" or "mainnet" —
+        determines Irys endpoint
         """
         self._keypair_path = keypair_path
         self._network = network
@@ -78,17 +46,7 @@ class ArweaveStore:
         tags: dict = None,
         content_type: str = "application/json",
     ) -> Optional[str]:
-        """Upload JSON data permanently to Arweave.
-
-        Args:
-            data: Dict to serialize as JSON
-            tags: Optional metadata tags (key→value)
-            content_type: MIME type
-
-        Returns:
-            Arweave TX ID on success, None on failure.
-            Permanent URL: https://arweave.net/{tx_id}
-        """
+        """Upload JSON data permanently to Arweave."""
         payload = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
         return await self._upload_bytes(payload, tags, content_type)
 
@@ -98,16 +56,7 @@ class ArweaveStore:
         tags: dict = None,
         content_type: str = "application/octet-stream",
     ) -> Optional[str]:
-        """Upload a file permanently to Arweave.
-
-        Args:
-            filepath: Local file path
-            tags: Optional metadata tags
-            content_type: MIME type
-
-        Returns:
-            Arweave TX ID on success, None on failure.
-        """
+        """Upload a file permanently to Arweave."""
         if not os.path.exists(filepath):
             logger.error("[ArweaveStore] File not found: %s", filepath)
             return None
@@ -139,16 +88,7 @@ class ArweaveStore:
         tags: dict = None,
         content_type: str = "application/octet-stream",
     ) -> Optional[str]:
-        """Upload raw bytes to Arweave via Irys.
-
-        Irys upload flow:
-        1. Sign the data with Solana keypair
-        2. POST to /tx/solana with signed data
-        3. Get back Arweave TX ID
-
-        For devnet: uses free uploads (no funding needed for small payloads)
-        For mainnet: requires funded Irys account (SOL)
-        """
+        """Upload raw bytes to Arweave via Irys."""
         import httpx
 
         content_hash = hashlib.sha256(payload).hexdigest()
@@ -170,10 +110,6 @@ class ArweaveStore:
             all_tags.update(tags)
 
         try:
-            # For devnet/testing: use the simple upload endpoint
-            # For production: would need Irys SDK signing flow
-            # This implementation provides the interface — actual Irys signing
-            # requires the @irys/sdk or manual Ed25519 signing of the upload receipt
 
             if self._network == "devnet":
                 # Devnet: store locally as fallback + log what would be uploaded
@@ -188,14 +124,7 @@ class ArweaveStore:
     async def _devnet_upload(
         self, payload: bytes, content_hash: str, tags: dict
     ) -> str:
-        """Devnet mode: store locally and return a deterministic pseudo-TX ID.
-
-        In devnet, we don't actually upload to Arweave (costs real AR on mainnet Irys).
-        Instead, store the payload locally and return a deterministic ID that can be
-        used for testing the full flow.
-
-        When switching to mainnet, _mainnet_upload() handles real Irys uploads.
-        """
+        """Devnet mode: store locally and return a deterministic pseudo-TX ID."""
         # Store locally for devnet testing
         store_dir = Path("data/arweave_devnet")
         store_dir.mkdir(parents=True, exist_ok=True)
@@ -218,14 +147,7 @@ class ArweaveStore:
     async def _mainnet_upload(
         self, payload: bytes, content_hash: str, tags: dict
     ) -> Optional[str]:
-        """Mainnet mode: upload to Arweave via Irys Node 2 using @irys/sdk.
-
-        Phase 5 chunk 5E: prefer the persistent `irys_upload_daemon.js`
-        path (single long-lived Node process per keypair, ~2 s SDK
-        startup paid once); fall through to one-shot
-        `scripts/irys_upload.js` if the daemon is unavailable or fails.
-        Requires: npm install -g @irys/sdk, funded Irys account.
-        """
+        """Mainnet mode: upload to Arweave via Irys Node 2 using @irys/sdk."""
         import asyncio
         import tempfile
 
@@ -297,12 +219,7 @@ class ArweaveStore:
     async def _daemon_upload_file(
         self, file_path: str, content_type: str, tags: dict, rpc_url: str,
     ) -> Optional[str]:
-        """Phase 5 chunk 5E — try the persistent Irys daemon for one upload.
-
-        Returns the Arweave tx_id on success; None on any daemon error so
-        the caller falls through to the legacy one-shot path. We never let
-        a daemon failure surface as an unhandled exception in the cascade.
-        """
+        """chunk 5E — try the persistent Irys daemon for one upload."""
         try:
             from titan_hcl.utils.irys_persistent_client import (
                 IrysDaemonError, get_daemon,
@@ -330,12 +247,7 @@ class ArweaveStore:
 
     async def upload_file_mainnet(self, filepath: str, tags: dict = None,
                                    content_type: str = "application/octet-stream") -> Optional[str]:
-        """Upload a file directly to Arweave (mainnet only, uses Irys SDK).
-
-        More efficient than upload_file() for large files — streams directly
-        without loading into memory. Phase 5 chunk 5E prefers the persistent
-        daemon path; falls through to one-shot helper if unavailable.
-        """
+        """Upload a file directly to Arweave (mainnet only, uses Irys SDK)."""
         import asyncio
 
         if not self._keypair_path:
@@ -389,10 +301,7 @@ class ArweaveStore:
             return "https://api.mainnet-beta.solana.com"
 
     async def fetch(self, tx_id: str) -> Optional[bytes]:
-        """Fetch data from Arweave by TX ID.
-
-        Works for both devnet (local) and mainnet (Arweave gateway).
-        """
+        """Fetch data from Arweave by TX ID."""
         import httpx
 
         # Devnet: fetch from local store
@@ -402,13 +311,6 @@ class ArweaveStore:
                 return local_path.read_bytes()
             return None
 
-        # Mainnet: fetch from an Arweave gateway, with MULTI-GATEWAY FALLBACK +
-        # retry-with-backoff. A sovereign restore MUST retrieve every component
-        # tarball or it halts, but public gateways are individually flaky (transient
-        # 5xx / Cloudflare 52x / rate limits — e.g. arweave.net returned 572 on a T1
-        # restore 2026-06-02). Try each gateway a few times before giving up.
-        # follow_redirects=True is REQUIRED — gateways 302-redirect {tx_id} to a
-        # content-addressed subdomain. Large timeout for multi-hundred-MB tarballs.
         import asyncio
         for gw in _ARWEAVE_GATEWAYS:
             for attempt in range(3):
@@ -435,11 +337,11 @@ class ArweaveStore:
         return None
 
     async def fetch_to_file(self, tx_id: str, dest_path: str) -> bool:
-        """STREAM a tarball from Arweave to `dest_path` in fixed-size chunks —
-        constant memory regardless of tarball size (a sovereign restore fetches
-        multi-hundred-MB component tarballs; loading them whole OOMs a small box).
-        Same multi-gateway + retry-with-backoff policy as `fetch`. Returns True on
-        success (file fully written), False otherwise."""
+        """STREAM a tarball from Arweave to `dest_path` in fixed-size chunks — constant memory regardless of tarball size
+        (a sovereign restore fetches multi-hundred-MB component tarballs; loading them whole OOMs a small box). Same
+        multi-gateway + retry-with-backoff policy as `fetch`. Returns True on success (file fully written), False
+        otherwise.
+        """
         import asyncio
         import httpx
 

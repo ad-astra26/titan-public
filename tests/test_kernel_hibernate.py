@@ -1,11 +1,4 @@
-"""
-Tests for TitanKernel.hibernate_runtime + restore_from_snapshot — B.1 §3.
-
-Mocks Soul + Guardian + RegistryBank to avoid full kernel boot. Verifies
-the snapshot serialization path + the restore-time compat check.
-
-PLAN: titan-docs/PLAN_microkernel_phase_b1_shadow_swap.md §3
-"""
+"""Tests for TitanKernel.hibernate_runtime + restore_from_snapshot"""
 from __future__ import annotations
 
 import time
@@ -25,13 +18,7 @@ def _make_minimal_kernel(
     registry_writers: dict[str, int] | None = None,
     bus_subscribers: dict[str, list] | None = None,
 ):
-    """Build a TitanKernel-like mock with just the attributes hibernate_runtime
-    + restore_from_snapshot read.
-
-    We don't call TitanKernel.__init__ — that boots Soul + Guardian + bus
-    + registers shm writers, all of which require disk/secrets/network.
-    Instead we manufacture the minimal duck-type the hibernate methods need.
-    """
+    """Build a TitanKernel-like mock with just the attributes hibernate_runtime + restore_from_snapshot read."""
     from titan_hcl.core.kernel import TitanKernel
 
     kernel = TitanKernel.__new__(TitanKernel)

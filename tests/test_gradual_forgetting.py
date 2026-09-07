@@ -1,7 +1,5 @@
-"""
-tests/test_gradual_forgetting.py
-Phase 14: Gradual Forgetting — sigmoid mempool decay, per-node scoring,
-          lightweight mempool embeddings, reinforcement mechanics.
+"""tests/test_gradual_forgetting.py: Gradual Forgetting — sigmoid mempool decay, per-node scoring, lightweight
+mempool embeddings, reinforcement mechanics.
 """
 import asyncio
 import math

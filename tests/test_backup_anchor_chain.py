@@ -1,11 +1,4 @@
-"""Tests for rFP_backup_worker Phase 8.1 — anchor chain (prev_anchor_hash + chain file).
-
-Covers:
-  1. Chain file write/read roundtrip (append-only, atomic via tmp+rename)
-  2. verify_chain: genesis (prev=""), valid chain, break detection
-  3. Memo text v=2 format: verified by inspecting built string
-  4. Chain-tip hash feeds next prev correctly
-"""
+"""Tests for — anchor chain (prev_anchor_hash + chain file)."""
 import asyncio
 import json
 import os

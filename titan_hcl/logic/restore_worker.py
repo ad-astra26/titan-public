@@ -1,15 +1,4 @@
-"""RestoreWorker — the ONE cold+warm restore pipeline (RFP_backup_redesign_spine §7.C).
-
-Relocated VERBATIM from scripts/backup_restore_sovereign.py — the proven 5J-3
-sovereign resurrection engine (INV-MBR-0/12: "a Maker restores their Titan with
-ONLY Shard-1"). The engine logic (resurrect_from_chain / restore_body_from_chain
-/ the streamed fetch→verify(arc+mrkl)→apply) is UNCHANGED — a byte-identical move
-into the logic layer so the live module + the standalone scripts share ONE
-engine (INV-BRS-8). RestoreWorker wraps it with a unified restore(*, mode) entry
-+ a process-wide single-flight guard (INV-BRS-6 — closes the audit H-bug that the
-weekly restore-test was not lock-guarded). The apply goes through
-apply_event_components (== what DiffEngine.apply wraps).
-"""
+"""RestoreWorker — the ONE cold+warm restore pipeline."""
 from __future__ import annotations
 
 import asyncio
@@ -87,13 +76,7 @@ async def resurrect_from_chain(
     best_effort: bool = False,
     verbose: bool = True,
 ) -> ResurrectionResult:
-    """Reconstruct a Titan's data/ from the on-chain v=3 backup chain alone.
-
-    `keypair_bytes` is the reconstructed 64-byte soul keypair (≥32-byte seed) —
-    its seed derives the Mode-A URL key. Returns a ResurrectionResult; on any
-    integrity failure it halts (status="halted", halt_reason set) WITHOUT
-    touching the live tree (writes only into `scratch_dir`).
-    """
+    """Reconstruct a Titan's data/ from the on-chain v=3 backup chain alone."""
     out = ResurrectionResult(titan_id=titan_id, target_dir=scratch_dir)
     log = _print if verbose else (lambda *_a, **_k: None)
 
@@ -167,10 +150,6 @@ async def resurrect_from_chain(
             ev["mrkl"] = p["mrkl"]
             ev["type"] = p.get("type")      # authoritative event type (typ=B|I)
 
-    # ── 3. order via the prev= chain (cryptographic linkage); anchor latest baseline
-    # Walk genesis → latest by following each event-head's prev pointer. The
-    # prev= linkage is the tamper-evident chain (ts is only a fallback when the
-    # on-chain chain is incomplete, e.g. a truncated visibility window).
     next_by_parent: dict = {}
     for e in events.values():
         if e.get("prev") and e["prev"] != "genesis":
@@ -200,14 +179,6 @@ async def resurrect_from_chain(
             f"earliest event {genesis['event_id'][:8]} prev={genesis.get('prev')!r} "
             f"≠ genesis — chain may be truncated above the earliest visible memo")
 
-    # Anchor at the LATEST chain typ=B baseline (a full re-ship) and apply forward
-    # (§R4 / INV-MBR-12) — canonical + minimal, no pre-baseline history needed. A
-    # properly-born Titan ships a typ=B shortly after birth, so the v=3 chain always
-    # carries at least the genesis baseline. A chain with only increments and NO
-    # walkable typ=B is unrestorable (its body data has no anchor) — HALT loudly
-    # rather than fabricate. (T1's historical typ=B was committed as a v=2 memo
-    # pre-dating the v=3 format; it is backfilled to v=3 out-of-band so this walk
-    # finds it — see scripts/backup_chain_backfill_v3.py.)
     baselines = [e for e in ordered if e.get("type") == "baseline"]
     if not baselines:
         out.status = "halted"
@@ -224,10 +195,6 @@ async def resurrect_from_chain(
 
     os.makedirs(scratch_dir, exist_ok=True)
 
-    # Net-of-overwrites skip tracking: a file skipped in an early event but later
-    # FULL-SHIPPED by a downstream event is fully recovered, so it must NOT count as
-    # "kept at last-good". Key = "component/arc"; value = the event it was last
-    # skipped in. A later successful apply of the same path removes it.
     net_skipped: dict = {}
 
     # ── 4-6. fetch + verify + apply baseline → latest in chronological order ──
@@ -242,11 +209,6 @@ async def resurrect_from_chain(
                 f"have {sorted(comps)}")
             return out
 
-        # STREAMING restore (no whole-tarball-in-RAM): fetch each component tarball
-        # to a temp file on disk, verify + unpack from the PATH. A sovereign restore
-        # pulls multi-hundred-MB component tarballs; holding them (+ their decompressed
-        # form) in memory OOMs a small box (T1: 537MB soul + 403MB personality → 4.68GB
-        # peak, 2026-06-02). component_paths carries paths, not bytes.
         component_paths: dict = {}
         component_sha: dict = {}
         fetch_tmp = os.path.join(scratch_dir, ".fetch_tmp")
@@ -349,13 +311,6 @@ async def resurrect_from_chain(
                     f"{recomposed[:32]} ≠ memo mrkl={ev['mrkl']}")
                 return out
 
-            # Apply from the on-disk tarball PATHS — unpack_event_tarball(str) streams
-            # member-by-member from disk (no full decompression held in memory).
-            # verify_patch_hash=False: each component tarball was ALREADY verified
-            # against its on-chain arc (sha256[:32]==arc) above, which authenticates
-            # every member byte (INV-MBR-4/12). The per-file patch_bytes_sha256 is
-            # then redundant — and STALE for pre-2026-05-31 baselines (the live-log
-            # pack race fixed in ed5f4d0c), so a mismatch is logged, not fatal.
             try:
                 _ares = apply_event_components(
                     component_paths, scratch_dir, arc_to_target,
@@ -428,35 +383,15 @@ def restore_body_from_chain(
     best_effort: bool = False,
     verbose: bool = True,
 ) -> ResurrectionResult:
-    """Canonical sovereign body-restore (INV-MBR-12): rebuild `data/` from the
-    on-chain v=3 backup chain — NO manifest, NO local files.
-
-    Builds the production seams (Solana signature walk + memo fetch + Arweave
-    fetch) and runs `resurrect_from_chain` into a scratch dir; on success +
-    `commit`, atomically swaps the reconstruction into `install_root/data/`
-    (backing up any existing tree). The SHARED engine for this module's `main()`
-    and `resurrection.py` phase 2+3 — one sovereign path, no manifest crutch.
-    Returns the `ResurrectionResult`.
+    """Canonical sovereign body-restore: rebuild `data/` from the on-chain v=3 backup chain — NO manifest, NO local
+    files.
     """
-    # The body is reconstructed under a scratch CONTAINER, then atomically swapped
-    # into install_root/data on commit. build_arc_to_target resolves the tier paths
-    # (which start with "data/…") against a root, so the files land at <root>/data/…
-    # — therefore the scratch container is the root and the body lands at
-    # <container>/data, which is exactly what we swap into install_root/data. (The
-    # earlier bug: arc_to_target was rooted at install_root, so the apply wrote the
-    # body into the LIVE install_root/data and the swap then moved THAT aside,
-    # leaving install_root/data empty.)
     scratch_container = scratch_dir or os.path.join(install_root, "data.resurrect")
     scratch_data = os.path.join(scratch_container, "data")
     os.makedirs(scratch_data, exist_ok=True)
     from titan_hcl.chain import ArweaveChainProvider
     from titan_hcl.logic.backup_restore import build_arc_to_target
 
-    # All restore-side chain I/O through the ONE provider (RFP_chain_provider):
-    # signature walk (`list_memos`, limit=None ⇒ whole chain to genesis) + memo
-    # fetch (`read_memo`) + Arweave fetch (`get_to_file` streams large tarballs to
-    # disk at constant RAM; `get_bytes` is the test/fallback seam). Reads need no
-    # signer/keypair — construct read-only.
     provider = ArweaveChainProvider(keypair_path="", network=network,
                                     rpc_url=rpc_url or "")
     arc_to_target = build_arc_to_target(scratch_container)
@@ -487,10 +422,6 @@ def restore_body_from_chain(
         best_effort=best_effort,
         verbose=verbose))
 
-    # Commit a full OR a best-effort partial recovery (the latter is still the
-    # maximum restorable state — the unreplayable files kept their last-good bytes).
-    # Swap the reconstructed <container>/data (where the body actually landed) into
-    # install_root/data.
     if result.status in ("resurrected", "resurrected_partial") and commit:
         _atomic_swap_into_data(scratch_data, install_root)
         # tidy the now-empty scratch container
@@ -503,17 +434,9 @@ def restore_body_from_chain(
 
 
 class RestoreWorker:
-    """Unified cold+warm restore pipeline (RFP §7.C). Wraps the proven sovereign
-    engine (restore_body_from_chain) byte-identical; adds a process-wide
-    single-flight guard (INV-BRS-6) + an explicit mode. The engine is sync
-    (asyncio.run internally), so restore() is sync — the cold scripts + the warm
-    stager thread are both sync contexts.
-
-    mode:
-      "full"        → reconstruct + atomically COMMIT into install_root/data
-                       (cold resurrection / live recovery).
-      "verify_test" → reconstruct into a scratch dir, NO commit (the §24.12
-                       Sunday byte-for-byte test compares scratch vs live).
+    """Unified cold+warm restore pipeline. Wraps the proven sovereign engine (restore_body_from_chain) byte-
+    identical; adds a process-wide single-flight guard + an explicit mode. The engine is sync (asyncio.run
+    internally), so restore() is sync — the cold scripts + the warm stager thread are both sync contexts.
     """
     _restore_lock = threading.Lock()
 

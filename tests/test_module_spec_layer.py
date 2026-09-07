@@ -1,18 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.5 — layer assignment on ModuleSpec.
-
-Covers:
-  - ModuleSpec has a `layer` field with default L3
-  - Guardian.register() validates layer ∈ {L0, L1, L2, L3}
-  - Every Guardian-registered module matches LAYER_CANON
-  - layer_stats() returns accurate per-layer counts
-  - get_layer() / get_modules_by_layer() queries
-
-Does NOT boot a real TitanCore — uses mocked Guardian + mocked entry_fn
-to avoid touching heavy imports.
-
-Reference: titan-docs/PLAN_microkernel_phase_a.md §4.2
-"""
+"""Tests for Microkernel — layer assignment on ModuleSpec."""
 from __future__ import annotations
 
 import pytest
@@ -83,18 +69,10 @@ def test_register_accepts_all_valid_layers(guardian):
 
 
 def test_layer_canon_covers_canonical_production_modules():
-    """LAYER_CANON pins the canonical supervised-module roster (core/plugin.py
-    is the sole registration site; legacy_core.py / v5_core.py retired).
-
-    26 modules: the original Phase-A 17 grew with the outer trinity (A.S8),
-    output_verifier (A.8.3), reflex (A.8.5), agency_worker (A.8.6), and the 3
-    universal SQLite writers (consciousness/social_graph/events_teacher).
-    Adding a module here must be a deliberate edit, not silent drift.
+    """LAYER_CANON pins the canonical supervised-module roster (core/plugin.py is the sole registration site;
+    legacy_core.py / v5_core.py retired).
     """
     expected_modules = {
-        # L1 trinity daemons + IMW + outer trinity (A.S8)
-        # "spirit" RETIRED by D-SPEC-116 — no longer a supervised module
-        # (_layer_canon.py:47). Trinity spirit production moved to Rust L0/L1.
         "body", "mind", "imw",
         "outer_body", "outer_mind", "outer_spirit",
         # L2
@@ -109,10 +87,10 @@ def test_layer_canon_covers_canonical_production_modules():
 
 
 def test_layer_canon_distribution():
-    """L1 has 6, L2 has 8, L3 has 11, L0 has 0 (spirit retired — D-SPEC-116)."""
+    """L1 has 6, L2 has 8, L3 has 11, L0 has 0 (spirit retired)."""
     from collections import Counter
     counts = Counter(LAYER_CANON.values())
-    # 7 -> 6: "spirit" was RETIRED as a supervised module by D-SPEC-116, so this
+    # 7 -> 6: "spirit" was RETIRED as a supervised module, so this
     # assertion had been red ever since that decision shipped. The count is the
     # point of the test, so it is corrected rather than loosened.
     assert counts["L1"] == 6  # body, mind, imw, outer_{body,mind,spirit}
@@ -122,7 +100,7 @@ def test_layer_canon_distribution():
 
 
 def test_layer_canon_trinity_daemons_at_l1():
-    # "spirit" dropped — retired by D-SPEC-116 (see _layer_canon.py:47). The
+    # "spirit" dropped — retired by (see _layer_canon.py:47). The
     # remaining inner trinity daemons must still be pinned at L1.
     for name in ("body", "mind"):
         assert LAYER_CANON[name] == "L1"
@@ -134,7 +112,7 @@ def test_layer_canon_cgn_at_l2():
 
 
 def test_layer_canon_knowledge_at_l3():
-    """rFP L3 explicitly lists 'Knowledge search'."""
+    """L3 explicitly lists 'Knowledge search'."""
     assert LAYER_CANON["knowledge"] == "L3"
 
 
@@ -144,12 +122,12 @@ def test_layer_canon_timechain_at_l2():
 
 
 def test_layer_canon_imw_at_l1():
-    """IMW writes inner_memory.db which is L1's DB per rFP Q2."""
+    """IMW writes inner_memory.db which is L1's DB per Q2."""
     assert LAYER_CANON["imw"] == "L1"
 
 
 def test_layer_canon_observatory_writer_at_l3():
-    """observatory.db is L3's DB per rFP Q2."""
+    """observatory.db is L3's DB per Q2."""
     assert LAYER_CANON["observatory_writer"] == "L3"
 
 

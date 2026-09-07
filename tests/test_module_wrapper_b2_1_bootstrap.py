@@ -1,25 +1,4 @@
-"""Phase B.2.1 chunk C1 — Guardian._module_wrapper centralization tests.
-
-Verifies the per-process B.2.1 bootstrap path:
-
-  1. set_active_swap_state / get_active_swap_state work as a process global
-  2. start_supervision_thread for spawn-mode starts a daemon that:
-        • ticks supervision_check
-        • detects bus_client.reconnect_count increase + is_connected=True
-          while _swap_pending and calls request_adoption
-        • exits cleanly when state._adopted=True
-        • survives transient errors in supervision_check
-  3. start_supervision_thread for fork-mode returns a no-op daemon
-  4. _module_wrapper invokes setup_worker_bus, registers SwapHandlerState
-     when bus_client is non-None, falls through to legacy mp.Queue mode
-     gracefully when env vars are absent
-  5. _module_wrapper passes start_method through to SwapHandlerState
-  6. _module_wrapper finally-block stops bus_client + clears active state
-
-Tests use mocks for setup_worker_bus + bus_client so they don't depend on
-a live broker. Real-subprocess swap behaviour is covered by chunk C4 and
-test_b2_1_supervision_transfer_e2e.py.
-"""
+"""chunk C1 — Guardian._module_wrapper centralization tests."""
 from __future__ import annotations
 
 import threading
@@ -217,13 +196,10 @@ class _RecordingEntry:
 
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE (2026-05-26): module-wrapper / swap-state "
-    "contract evolved per D-SPEC-49 v1.7.0 (per-module hot-reload protocol — "
-    "Guardian + supervision-suppression contract §11.B.3) + D-SPEC-93 v1.32.0 "
-    "(MODULE_SHUTDOWN pid-targeting under reload). The legacy "
-    "`start_method`/`swap_state` keyword threading was superseded by the "
-    "Guardian shadow-swap orchestration. Shadow infra verified working live "
-    "(ran this session's deploys). Re-enable with a current §11.G/§12 fixture."
+    "POST-PHASE-C-STALE-TEST-HYGIENE: module-wrapper / swap-state contract evolved per (per-module hot-reload "
+    "protocol — Guardian).32.0 (MODULE_SHUTDOWN pid-targeting under reload). The legacy "
+    "`start_method`/`swap_state` keyword threading was superseded by the Guardian shadow-swap orchestration. "
+    "Shadow infra verified working live (ran this session's deploys). Re-enable with a current / fixture."
 ))
 def test_module_wrapper_passes_start_method_to_swap_state():
     entry = _RecordingEntry()
@@ -278,9 +254,8 @@ def test_module_wrapper_legacy_mode_no_swap_state():
 
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE (2026-05-26): same D-SPEC-49 / D-SPEC-93 "
-    "contract evolution as test_module_wrapper_passes_start_method_to_swap_state. "
-    "Live behavior verified via reload-module integration."
+    "POST-PHASE-C-STALE-TEST-HYGIENE: same / contract evolution as "
+    "test_module_wrapper_passes_start_method_to_swap_state. Live behavior verified via reload-module integration."
 ))
 def test_module_wrapper_clears_active_state_on_exit():
     entry = _RecordingEntry()
@@ -325,7 +300,7 @@ def test_module_wrapper_handles_setup_failure_gracefully():
 
 
 def test_module_wrapper_default_start_method_is_fork():
-    """Backward compat: pre-B.2.1 callers (none today, but tests etc.) get fork."""
+    """Backward compat: pre- callers (none today, but tests etc.) get fork."""
     entry = _RecordingEntry()
 
     def fake_setup(name, recv_q, send_q):
@@ -342,19 +317,11 @@ def test_module_wrapper_default_start_method_is_fork():
 
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE (2026-05-26): Guardian spawn site "
-    "args list evolved per D-SPEC-49 v1.7.0 + §11.G dependency-driven "
-    "activation at first-start (D-SPEC-90 v1.29.0). The static drift "
-    "guard regex no longer matches current spawn call shape. Live "
-    "behavior verified: all 45/45 modules ACTIVE across fleet."
+    "POST-PHASE-C-STALE-TEST-HYGIENE: Guardian spawn site args list evolved. The static drift guard regex no "
+    "longer matches current spawn call shape. Live behavior verified: all 45/45 modules ACTIVE across fleet."
 ))
 def test_guardian_spawn_site_passes_start_method():
-    """Drift guard: Guardian's ctx.Process(args=...) must include start_method.
-
-    AST-walks guardian.py to find the args= literal in the spawn site
-    and verifies info.spec.start_method appears as the 6th element.
-    Catches any future regression that drops the parameter.
-    """
+    """Drift guard: Guardian's ctx.Process(args=...) must include start_method."""
     import ast
     import inspect
 

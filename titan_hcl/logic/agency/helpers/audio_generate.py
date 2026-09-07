@@ -1,31 +1,10 @@
-"""
-audio_generate helper — Sonic expression of Titan's inner state.
-
-Two modes:
-  - "blockchain": TX hash → pentatonic chime (wraps existing V1 sonification)
-  - "trinity": Body/Mind/Spirit tensors → layered musical composition (V3)
-
-Bidirectional enrichment:
-  - Outer→Inner: Generated WAV → media_queue → MediaWorker → Mind[1] hearing enriched
-  - Inner→Outer: Trinity tensors → musical parameters → sonic expression
-  Loop: CLOSED (via MediaWorker auto-digest)
-
-Enriches: Mind[1] (hearing via MediaWorker feedback), Spirit[2] (creative expression)
-Consumes: Body[0-4], Mind[0-4], Spirit[0-4], Middle Path loss
-"""
+"""audio_generate helper — Sonic expression of Titan's inner state."""
 import logging
 import os
 import shutil
 
 logger = logging.getLogger(__name__)
 
-# Retention cap for expression audio outputs. Each call generates one .wav
-# (trinity sonification or blockchain chime) that is consumed by MediaWorker
-# and fed back to Mind[1] hearing — the archive has limited cognitive value
-# after that, so we keep a bounded rolling window instead of letting this
-# grow unbounded (14 GB observed on T2/T3 2026-04-14, 9814 trinity_*.wav
-# files accumulated because the retention-aware StudioCoordinator subdirs
-# were bypassed by this helper writing straight to the root).
 EXPRESSION_RETENTION = 150
 
 
@@ -47,10 +26,9 @@ class AudioGenerateHelper:
         self._sample_rate = sample_rate
 
     def _prune_retention(self) -> None:
-        """Keep only the most recent EXPRESSION_RETENTION files (+ their .json
-        sidecars) in the output directory. Called after each write to bound
-        disk use. Errors are non-fatal — audio generation must not fail
-        because pruning did."""
+        """Keep only the most recent EXPRESSION_RETENTION files (+ their .json sidecars) in the output directory. Called
+        after each write to bound disk use. Errors are non-fatal — audio generation must not fail because pruning did.
+        """
         try:
             entries = [
                 e for e in os.scandir(self._output_dir)
@@ -99,21 +77,7 @@ class AudioGenerateHelper:
         return False
 
     async def execute(self, params: dict) -> dict:
-        """
-        Generate audio based on mode and parameters.
-
-        Params:
-            mode: "trinity" (default) or "blockchain"
-            --- trinity mode ---
-            body: 5-dim Body tensor (defaults to [0.5]*5)
-            mind: 5-dim Mind tensor (defaults to [0.5]*5)
-            spirit: 5-dim Spirit tensor (defaults to [0.5]*5)
-            middle_path_loss: float 0-1 (defaults to 0.5)
-            duration: int seconds (capped by config max_duration)
-            --- blockchain mode ---
-            tx_signature: Solana TX hash string
-            sol_balance: float SOL balance
-        """
+        """Generate audio based on mode and parameters."""
         mode = params.get("mode", "trinity")
 
         try:
@@ -202,9 +166,8 @@ class AudioGenerateHelper:
         }
 
     def _enqueue_for_perception(self, filepath: str) -> None:
-        """
-        Copy generated audio to media_queue for MediaWorker to digest.
-        This closes the enrichment loop: audio → MediaWorker → Mind[1] hearing.
+        """Copy generated audio to media_queue for MediaWorker to digest. This closes the enrichment loop: audio →
+        MediaWorker → Mind[1] hearing.
         """
         try:
             os.makedirs(self._media_queue_dir, exist_ok=True)

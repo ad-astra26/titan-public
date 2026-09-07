@@ -1,12 +1,6 @@
-"""§24.11 — tiered Stealth-Sage research: snippet-first (Tier 1) + trafilatura
-main-content extraction (Tier 2), with the heavy Playwright crawl4ai path retired.
-
-The pre-2026-06-12 pipeline discarded SearXNG's per-result snippets and always
-scraped whole pages via html2text (nav/TOC boilerplate → the distiller choked) —
-~11s for often-empty answers. These tests pin: Tier-1 answers from snippets without
-scraping when they suffice; falls through to the scrape tier on the INSUFFICIENT
-sentinel or thin snippets; trafilatura extracts main content (html2text fallback);
-and crawl4ai is gone."""
+"""tiered Stealth-Sage research: snippet-first (Tier 1) + trafilatura main-content extraction (Tier 2), with the
+heavy Playwright crawl4ai path retired.
+"""
 import asyncio
 
 from titan_hcl.logic.sage.researcher import (

@@ -1,5 +1,6 @@
-"""P3 — worker wiring: scale-free competence signals, graduation map, and the
-MasteryLevel update/publish path in the idle explore tick."""
+"""P3 — worker wiring: scale-free competence signals, graduation map, and the MasteryLevel update/publish path in
+the idle explore tick.
+"""
 
 import os
 import tempfile

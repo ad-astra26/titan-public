@@ -1,8 +1,4 @@
-"""Tests for the content-addressed store (Synthesis Engine Phase 0 / 0B).
-
-Run isolated per project convention:
-    python -m pytest tests/test_content_store.py -v -p no:anchorpy --tb=short
-"""
+"""Tests for the content-addressed store (Synthesis Engine / 0B)."""
 import hashlib
 
 import pytest

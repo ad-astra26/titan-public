@@ -1,15 +1,4 @@
-"""tests/test_expression_translator_bridge.py — L3 housekeeping closure.
-
-Pins the cross-process ExpressionTranslator stats bridge:
-  - bus event constant EXPRESSION_TRANSLATOR_STATS_UPDATED exists
-  - ExpressionStatePublisher.publish accepts translator_stats kwarg
-  - Snapshot path produces a payload with real (non-default) values
-
-Closes the long-standing SPEC line 2577 "ExpressionTranslator migration
-(deferred)" via a low-overhead bus-event bridge (translator stays in
-the main plugin process — its translate() is on the impulse-handling
-hot path; an RPC migration would add unacceptable latency).
-"""
+"""tests/test_expression_translator_bridge.py — L3 housekeeping closure."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock

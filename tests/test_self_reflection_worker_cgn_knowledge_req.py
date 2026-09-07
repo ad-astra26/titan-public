@@ -1,8 +1,4 @@
-"""Chunk B.4 (RFP_meta-reasoning_CGN_FIX.md §4.2 rows 8/9) — verify
-self_reflection_worker hosts the Session 3 CGN_KNOWLEDGE_REQ responder
-for kind ∈ {prediction, self_reasoning} per Track 2 v1.2.1 commit B8
-canonical relocation.
-"""
+""""""
 from __future__ import annotations
 
 import pytest
@@ -21,8 +17,7 @@ from titan_hcl.modules.self_reflection_worker import (
 
 
 def test_cgn_knowledge_req_in_self_reflection_subscribe_topics():
-    """self_reflection_worker must subscribe to CGN_KNOWLEDGE_REQ for
-    Session 3 prediction + self_reasoning kind dispatch."""
+    """"""
     assert bus.CGN_KNOWLEDGE_REQ in _SELF_REFLECTION_WORKER_SUBSCRIBE_TOPICS
 
 

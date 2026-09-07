@@ -1,14 +1,4 @@
-"""RFP_inner_outer_felt_teaching_bridge §7.3 — Phase 3: producer (gap → queue + emit).
-
-Covers:
-  • FeltBridge.queue_candidate — §3.4 Object-shaped row, idempotent, returns
-    True-on-new (so the producer emits the bus handoff once)
-  • ConsolidationPass._queue_felt_gaps — ungrounded Object → candidate + emit;
-    grounded Object → skipped (mismatch/frame_dependent deferral); felt seeded from
-    agg_felt; emit fires once (not every dream)
-  • PROPOSE-ONLY: the producer touches synthesis.duckdb + the emit fn ONLY — there is
-    no CGN handle in the path, so zero CGN writes by construction (INV-Syn-ENG-4)
-"""
+"""producer (gap → queue + emit)."""
 from __future__ import annotations
 
 import json
@@ -75,7 +65,7 @@ def _cluster():
     ])
 
 
-# ── queue_candidate (the §3.4 row) ────────────────────────────────────────
+# ── queue_candidate (the row) ────────────────────────────────────────
 def test_queue_candidate_inserts_idempotent(bridge):
     fb, conn = bridge
     new1 = fb.queue_candidate(
@@ -126,7 +116,7 @@ def test_gap_queues_and_emits(bridge):
                        "source_version", "domain_hint", "status"}
     assert e0["source_engram"] == "glacier_x" and e0["source_version"] == 2
     assert e0["domain_hint"] == "biology"
-    assert e0["status"] == "candidate"  # ungrounded → fresh candidate (CGN-felt Phase C)
+    assert e0["status"] == "candidate"  # ungrounded → fresh candidate (CGN-felt)
     assert e0["felt_state"] == agg_felt(_cluster().members)
 
 
@@ -140,10 +130,6 @@ def test_felt_state_json_persisted(bridge):
 
 
 def test_grounded_object_skipped_no_candidate(bridge):
-    # A grounded Object with NO stored felt centroid (label-only grounding) is
-    # skip-safe: the producer has nothing to compare, so it skips (no candidate,
-    # no emit). The divergent→frame_dependent case (grounded WITH a centroid) is
-    # covered in test_felt_bridge_frame_dependent_conflict (CGN-felt RFP Phase C).
     fb, conn = bridge
     fb.record_grounded("glacier")  # grounded, label-only (no centroid)
     emitted = []

@@ -1,11 +1,4 @@
-"""P7 — soul-diary procedural felt-art wiring
-(`RFP_titan_authored_soul_diary` §7.P7 / §1.0 ⑨ / INV-SD-4).
-
-The worker renders the day's art seeded by the entry's cumulative_hash
-(deterministic + cryptographically tied to the entry), driven by his TRUE felt
-state, and records the path on the ledger row (the P8 NFT / P10 X-post source).
-Soft-fail — a render failure never blocks the cascade (INV-SD-13).
-"""
+"""P7 — soul-diary procedural felt-art wiring (⑨)."""
 import os
 
 from titan_hcl.core import soul_diary_chain
@@ -55,7 +48,7 @@ def test_render_art_records_path_and_renders_file(tmp_path, monkeypatch):
 
 
 def test_render_art_softfails_without_cumulative_hash(tmp_path, monkeypatch):
-    """No cumulative_hash (no ledger row) → no-op, no crash (INV-SD-13)."""
+    """No cumulative_hash (no ledger row) → no-op, no crash."""
     monkeypatch.setenv("TITAN_DATA_DIR", str(tmp_path))
     orch = SoulDiaryOrchestrator(ledger_path=str(tmp_path / "chain.json"))
     # should simply return without raising

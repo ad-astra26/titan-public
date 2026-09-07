@@ -1,17 +1,4 @@
-"""
-titan_hcl/logic/self_exploration_advisor.py — Self-governing exploration timing.
-
-Controls WHEN self-exploration fires, governed entirely by Titan's own state.
-ZERO hardcoded human time constants — only Schumann floor + DNA base values.
-
-Refractory = DNA_BASE × GABA / CURIOSITY / chi_circulation
-All timing derived from internal architecture: neuromodulators, Chi, hormones.
-
-DNA_BASE values are starting parameters (like newborn reflexes from genesisNFT).
-Over time, these can be learned via IQL/RL based on action outcomes.
-
-Part of the Self-Exploration Outer Interface (ACTION→REACTION→OBSERVATION).
-"""
+"""titan_hcl/logic/self_exploration_advisor.py — Self-governing exploration timing."""
 import logging
 import time
 
@@ -25,14 +12,7 @@ SCHUMANN_FLOOR = SCHUMANN_MIND * 3  # 3.45s
 
 
 class SelfExplorationAdvisor:
-    """Self-governing exploration rate — ZERO human time constants.
-
-    All timing derived from Titan's internal state:
-    - DNA_BASE: initial refractory per action type (from genesisNFT / birth params)
-    - GABA: high inhibition → longer refractory → less exploration (calm = rest)
-    - CURIOSITY: high curiosity → shorter refractory → more exploration
-    - Chi circulation: stagnant Chi → longer refractory (energy conservation)
-    """
+    """Self-governing exploration rate — ZERO human time constants."""
 
     # DNA defaults — fallback if titan_params.toml not loaded.
     # Production values loaded from [self_exploration] section.
@@ -68,18 +48,7 @@ class SelfExplorationAdvisor:
                        gaba_level: float,
                        curiosity_level: float,
                        chi_circulation: float) -> bool:
-        """Check if enough time has passed for this action type.
-
-        Refractory formula (all from Titan's state):
-            refractory = base × GABA / CURIOSITY / chi_circulation
-            clamped to SCHUMANN_FLOOR minimum
-
-        Args:
-            action_type: helper name (art_generate, web_search, etc.)
-            gaba_level: current GABA neuromodulator level (0-1)
-            curiosity_level: CURIOSITY hormonal level (0-2+)
-            chi_circulation: Chi circulation rate (0-3)
-        """
+        """Check if enough time has passed for this action type."""
         base = self._base_refractory.get(action_type, 60.0)
 
         # Self-governing refractory: DNA × inhibition / drive / energy-flow

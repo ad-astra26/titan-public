@@ -1,31 +1,4 @@
-"""journey_persistence_worker — L2 subscriber for §G5.1 UP-leg balance gifts.
-
-Per PLAN_trinity_homeostasis_p0 §6.5.6 + SPEC D-SPEC-131 (P0.5). Sole
-consumer of `BODY_BALANCE_GIFT` + `MIND_BALANCE_GIFT` events on the
-persistence side — translates each event into one row of
-`trinity_journey_gifts` in `consciousness.db` so the per-cycle journey
-history survives a Titan restart and inherits the §24 Arweave-backed
-sovereign-backup chain.
-
-The Rust body / mind daemons (titan-{inner,outer}-{body,mind}-rs) publish
-gifts on their own sphere clock's balanced rising-edge (sub-1% of
-Schumann ticks). Spirit daemons consume the amplitude-only field for
-mask-weighted enrichment; THIS worker stores the full digest (per-dim
-contribution, journey metadata, snapshot ring) for later analysis.
-
-Bus subscriptions:
-  REQUIRED — BODY_BALANCE_GIFT (all sides), MIND_BALANCE_GIFT (all sides),
-             MODULE_SHUTDOWN, SAVE_NOW.
-
-Bus publications:
-  - MODULE_HEARTBEAT / MODULE_SHUTDOWN (standard per §11; legacy MODULE_READY
-    retired per Phase 11 §11.I.2 — SHM slot state=booted is the contract).
-
-Best-effort delivery: gift events are enrichment + journey-history, NOT
-load-bearing for any tick. Queue overflow → drop oldest (per PLAN
-§6.5.6); SQL failures → warn-and-continue. The Rust source-of-truth is
-the spirit daemon's per-dim mask application, not this row.
-"""
+"""journey_persistence_worker — L2 subscriber for UP-leg balance gifts."""
 from __future__ import annotations
 
 import logging
@@ -46,10 +19,6 @@ _HEARTBEAT_INTERVAL_S = 10.0
 _POLL_INTERVAL_S = 0.2
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel
-# mirrored to per-process SHM slot via ModuleStateWriter. Set False at
-# import; flipped True after DB connect attempt completes (whether or
-# not the DB connected — worker stays alive in DB-disconnected mode).
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -65,7 +34,7 @@ _JOURNEY_PERSISTENCE_SUBSCRIBE_TOPICS: list[str] = [
     bus.SAVE_NOW,
 ]
 
-# Per PLAN §6.5.2 body=5D, mind=15D, snapshot ring 32 slots.
+# Per PLAN body=5D, mind=15D, snapshot ring 32 slots.
 _RING_LEN = 32
 _BODY_DIMS = 5
 _MIND_DIMS = 15
@@ -86,7 +55,7 @@ def _send_msg(send_queue, msg_type: str, src: str, dst: str,
 
 def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None,
                     state_writer: Optional[Any] = None) -> None:
-    """MODULE_HEARTBEAT to guardian_HCL + SHM state-slot heartbeat (Phase 11)."""
+    """MODULE_HEARTBEAT to guardian_HCL + SHM state-slot heartbeat."""
     try:
         import resource
         rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
@@ -124,18 +93,7 @@ def _u8_quantise_seq(values, *, n: int) -> bytes:
 
 
 def _pack_journey_metadata(payload: Dict[str, Any], dims: int) -> bytes:
-    """Pack the per-cycle metadata BLOB.
-
-    Layout (1 byte per value):
-      [0:dims]                peak_excursion (u8, [0,1])
-      [dims:2·dims]           path_length    (u8, saturated [0,1])
-      [2·dims:3·dims]         excursion_integral (u8, normalised by dividing
-                              by max for the layer so it lands in [0,1])
-      [3·dims:4·dims]         direction_flips_norm (u8 = flips / cycle_ticks)
-      [4·dims]                polarity_max (u8, [0,1])
-      [4·dims+1]              polarity_at_balance (u8, [0,1])
-      [4·dims+2]              coherence_climb_max (u8, [0,1])  (0 for body payloads)
-    """
+    """Pack the per-cycle metadata BLOB."""
     peak = payload.get("peak_excursion") or []
     path = payload.get("path_length") or []
     integ = payload.get("excursion_integral") or []
@@ -157,11 +115,9 @@ def _pack_journey_metadata(payload: Dict[str, Any], dims: int) -> bytes:
 
 
 def _extract_snapshot_bytes(payload: Dict[str, Any], dims: int) -> bytes:
-    """The Rust encoder already u8-quantises the snapshot ring per
-    `gift_events::encode_*_balance_gift` (using `u8_quantise_ring`).
-    Python bus client surfaces msgpack Binary as `bytes` — pass through
-    verbatim when length matches the expected 32·N bytes; otherwise
-    return zero-filled (warn at caller).
+    """The Rust encoder already u8-quantises the snapshot ring per `gift_events::encode_*_balance_gift` (using
+    `u8_quantise_ring`). Python bus client surfaces msgpack Binary as `bytes` — pass through verbatim when length
+    matches the expected 32·N bytes; otherwise return zero-filled (warn at caller).
     """
     raw = payload.get("snapshots")
     expected = _RING_LEN * dims
@@ -173,12 +129,7 @@ def _extract_snapshot_bytes(payload: Dict[str, Any], dims: int) -> bytes:
 
 
 def _decode_gift_event(msg: dict, *, expected_part: str) -> Optional[Dict[str, Any]]:
-    """Validate + extract the gift fields needed for SQL insert.
-
-    `expected_part` is 'body' or 'mind' — fed from the msg_type the worker
-    received (BODY_BALANCE_GIFT vs MIND_BALANCE_GIFT). Returns None on
-    schema drift so the caller can warn-and-continue.
-    """
+    """Validate + extract the gift fields needed for SQL insert."""
     payload = msg.get("payload") or {}
     if not isinstance(payload, dict):
         return None
@@ -206,12 +157,7 @@ def _decode_gift_event(msg: dict, *, expected_part: str) -> Optional[Dict[str, A
 @with_error_envelope(module_name="journey_persistence", subsystem="entry", severity=_phase11_sev.FATAL)
 def journey_persistence_worker_main(recv_queue, send_queue, name: str,
                                     config: dict) -> None:
-    """Main loop for the journey_persistence_worker subprocess.
-
-    Subscribes to BODY_BALANCE_GIFT + MIND_BALANCE_GIFT, decodes the
-    Rust-published digest, and writes one `trinity_journey_gifts` row to
-    `consciousness.db` per event.
-    """
+    """Main loop for the journey_persistence_worker subprocess."""
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
@@ -235,7 +181,7 @@ def journey_persistence_worker_main(recv_queue, send_queue, name: str,
         swallow_warn('[JourneyPersistence] pdeathsig install skipped', _err,
                      key="modules.journey_persistence_worker.pdeathsig_install_skipped", throttle=100)
 
-    # Phase 11 §11.I.5 (Chunk 11N) — reset module-level readiness sentinel.
+    # reset module-level readiness sentinel.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -246,7 +192,7 @@ def journey_persistence_worker_main(recv_queue, send_queue, name: str,
         or resolve_titan_id()
     )
 
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21) ──
+    # ── / — SHM state-slot writer ──
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -277,11 +223,6 @@ def journey_persistence_worker_main(recv_queue, send_queue, name: str,
                      "restart to resume persistence.",
                      _err, exc_info=True)
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ─────────
-    # Legacy MODULE_READY bus emit retired per locked D2. The worker
-    # stays alive even when db is None (warned mode), so the slot still
-    # transitions to "booted" — DB-disconnected mode is operational, just
-    # degraded (every gift dropped with WARN).
     _WORKER_READY = True
     if _state_writer is not None:
         try:
@@ -326,7 +267,7 @@ def journey_persistence_worker_main(recv_queue, send_queue, name: str,
 
         msg_type = msg.get("type") if isinstance(msg, dict) else None
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ────────
+        # ── — MODULE_PROBE_REQUEST handler ────────
         if msg_type == bus.MODULE_PROBE_REQUEST:
             try:
                 from titan_hcl.core.probe_dispatcher import (

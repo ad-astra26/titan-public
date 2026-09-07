@@ -1,37 +1,4 @@
-"""SPEC §24.5 — TimeChain append-only tail-byte diff encoder.
-
-TimeChain `.bin` chains are fixed-record append-only files: every block is
-written as a deterministic byte sequence at a deterministic offset, and the
-file only ever grows at the tail. Diff = tail bytes since the previous
-event's recorded `prev_offset_bytes`.
-
-§24 / Phase 5 (2026-05-19) — STREAMING refactor: upload-side returns
-`patch_path` (on-disk pointer) instead of `patch_bytes`. Closes the 67×
-memory amplification bug. For "full" mode patch_path = source file
-(patch_owned=False). For "tail" mode we stream the tail bytes into a temp
-file (patch_owned=True) so the chain file never gets fully read into RAM.
-
-Restore: concat baseline chain bytes + all tail bytes from incrementals in
-chronological order. Per-event merkle_root verifies the post-event state.
-
-Upload-side diff dict shape (consumed by pack_event_tarball):
-    {
-      "diff_mode": "tail" | "full",
-      "patch_path": <str>,             # on-disk path to upload-time bytes
-      "patch_owned": bool,             # True iff caller must unlink (temp tail)
-      "patch_size_bytes": <int>,       # tar info.size (= tail length OR file size)
-      "merkle_root": <str>,            # sha256 over uncompressed current content
-      "size_bytes": <int>,             # uncompressed current size
-      "prev_offset_bytes": <int>,      # offset at which patch_bytes start
-                                       # (== baseline size for incremental;
-                                       #     0 for full/baseline event)
-      "block_range": [first, last],    # block-number range covered by this event
-      "encoder": "timechain_tail",
-    }
-
-Restore-side diff dict keeps `patch_bytes` field (rebuilt from tarball
-member at extract time).
-"""
+"""TimeChain append-only tail-byte diff encoder."""
 
 from __future__ import annotations
 
@@ -53,10 +20,8 @@ def _sha256_file(path: str) -> str:
 
 
 def _stream_tail_to_temp(current_path: str, start_offset: int) -> tuple[str, int]:
-    """Copy bytes [start_offset:] from current_path into a temp file. Streams
-    in 1 MiB chunks so tail bytes never fully materialize in RAM.
-
-    Returns (temp_path, byte_count).
+    """Copy bytes [start_offset:] from current_path into a temp file. Streams in 1 MiB chunks so tail bytes never
+    fully materialize in RAM.
     """
     with tempfile.NamedTemporaryFile(suffix=".tail.bin", delete=False) as tmp:
         tail_path = tmp.name
@@ -81,20 +46,7 @@ def _stream_tail_to_temp(current_path: str, start_offset: int) -> tuple[str, int
 
 def encode_diff(current_path: str, baseline_path: Optional[str] = None,
                 block_range: Optional[tuple] = None, **opts) -> dict:
-    """Encode tail-byte diff vs baseline (streaming).
-
-    Args:
-        current_path: Path to the current `.bin` chain file.
-        baseline_path: Path to the baseline `.bin` chain (the file as it
-            existed at the most recent baseline event). If None or the
-            baseline file is empty/missing → produces a FULL event
-            (patch_path = current_path).
-        block_range: (first_block, last_block) tuple covered by this event.
-            Caller passes through from the chain index/header. Stored in
-            diff_dict for restore-time §3.3 surgical_repair targeting.
-
-    Returns: diff_dict (shape documented at module level).
-    """
+    """Encode tail-byte diff vs baseline (streaming)."""
     current_size = os.path.getsize(current_path)
     current_root = _sha256_file(current_path)
 
@@ -159,18 +111,8 @@ def encode_diff(current_path: str, baseline_path: Optional[str] = None,
 
 def apply_diff(baseline_path: Optional[str], diff_dict: dict,
                output_path: str, verify_output: bool = True) -> None:
-    """Reverse of encode_diff.
-
-    For diff_mode="full": writes diff_dict["patch_bytes"] directly to output_path.
-    For diff_mode="tail": copies baseline_path[0:prev_offset_bytes] then appends
-                          diff_dict["patch_bytes"].
-
-    After write, post-condition checked: sha256(output) == diff_dict["merkle_root"].
-    Mismatch raises ValueError — caller halts restore + emits BACKUP_MERKLE_MISMATCH.
-    """
+    """Reverse of encode_diff."""
     mode = diff_dict["diff_mode"]
-    # Phase 5 (2026-05-19) — accept either patch_path (streaming) or
-    # patch_bytes (legacy/restore-side via UnpackedEvent.diff_dict_for).
     patch_path = diff_dict.get("patch_path")
     patch = diff_dict.get("patch_bytes")
     expected_root = diff_dict["merkle_root"]

@@ -1,22 +1,4 @@
-"""SkillFailureTracker — repair-fork-on-failure orchestration (Synthesis Engine Phase 9).
-
-arch §9.3 / rFP §11.5: "after N consecutive failures, auto-flag for LLM re-review
-(or spawn a repair fork)." This wires the failure counter to the P5 hypothesis-fork
-machinery — no new fork class, no new invariant (it orchestrates the already-RATIFIED
-INV-3 / INV-9 / INV-10).
-
-When a delegated compiled skill (P8) fails `failure_threshold` times in a row, Titan
-spawns a **repair fork** rooted at the skill's parent concept (resolved via the skill's
-`compiled_from` lineage → spine concept). The fork explores the failure without polluting
-the canonical chain; on oracle-verified resolution it graduates to a parent version bump
-(INV-10), on abandonment it leaves a tombstone scar (INV-3). The worked example (arch §9.4)
-is the Metaplex undocumented-bug loop made autonomous + verifiable.
-
-Sole writer is synthesis_worker (the fork is created via HypothesisForkStore — INV-Syn-8).
-Guard rail (§9.4): spawning is computational only; a fork whose exploration would execute
-a consequential action inherits the existing metabolic + approval gates. P9 spawns + records;
-it does NOT auto-execute.
-"""
+"""SkillFailureTracker — repair-fork-on-failure orchestration (Synthesis Engine)."""
 
 from __future__ import annotations
 
@@ -29,12 +11,7 @@ __all__ = ["SkillFailureTracker"]
 
 
 class SkillFailureTracker:
-    """Counts consecutive failures per skill_id; spawns a repair fork at threshold.
-
-    `concept_resolver(skill_id) -> Optional[tuple[root_anchor_tx, parent_concept_id]]`
-    resolves the skill's parent concept for a repair fork. Returns None when the skill
-    has no spine concept (→ net-new exploration fork, both anchors None).
-    """
+    """Counts consecutive failures per skill_id; spawns a repair fork at threshold."""
 
     def __init__(
         self,
@@ -60,14 +37,7 @@ class SkillFailureTracker:
     # ── public API ────────────────────────────────────────────────────
 
     def record_outcome(self, skill_id: str, *, success: bool) -> Optional[str]:
-        """Record one delegated-skill invocation outcome.
-
-        success → reset the consecutive counter, return None.
-        failure → increment; at threshold (and no live repair fork) spawn a
-                  repair fork, emit SKILL_REPAIR_FORK_SPAWNED, reset counter,
-                  return the new fork_id. Otherwise return None.
-        Soft, total: never raises (a fork-spawn failure logs + returns None).
-        """
+        """Record one delegated-skill invocation outcome."""
         if not skill_id:
             return None
 
@@ -97,8 +67,9 @@ class SkillFailureTracker:
         return fork_id
 
     def resolve_repair_fork(self, skill_id: str) -> None:
-        """Clear the live-repair-fork guard for a skill once its repair fork
-        graduated or was abandoned (called by the fork lifecycle). Idempotent."""
+        """Clear the live-repair-fork guard for a skill once its repair fork graduated or was abandoned (called by the
+        fork lifecycle). Idempotent.
+        """
         self._live_repair_fork.pop(skill_id, None)
 
     def consecutive_failures(self, skill_id: str) -> int:

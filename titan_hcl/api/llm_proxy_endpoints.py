@@ -1,28 +1,4 @@
-"""
-titan_hcl.api.llm_proxy_endpoints — HTTP proxy for the LLM_DISTILL_REQUEST
-+ LLM_SCORE_REQUEST bus topics.
-
-D-SPEC-88 (Phase 3 Chunk ω, 2026-05-18). Out-of-kernel callers (cron scripts:
-events_teacher_run.py, persona_endurance.py, persona_social_v2.py, any future
-tooling) cannot publish to the bus directly — they run as standalone processes
-without a bus client. This module exposes:
-
-    POST /v4/llm-distill   →  plugin.llm_proxy.distill(...)
-    POST /v4/llm-score     →  plugin.llm_proxy.score(...)
-
-Both endpoints internally publish the corresponding bus topic, so every
-external LLM call appears in `llm_state.bin` and `arch_map llm-stats`
-regardless of caller type.
-
-Auth: `X-Titan-Internal-Key` header matching `[api] internal_key` in
-config.toml (same pattern as other internal-script endpoints — see
-api/auth.py:127 verify_maker_auth).
-
-Architectural rule (codified in Chunk Ω SPEC §9.B v1.20.0):
-  • In-kernel hot path (chat)         → inference.get_provider() direct
-  • In-kernel background workers      → LLMProxy (bus)
-  • Out-of-kernel cron / scripts      → these HTTP endpoints
-"""
+"""titan_hcl.api.llm_proxy_endpoints — HTTP proxy for the LLM_DISTILL_REQUEST + LLM_SCORE_REQUEST bus topics."""
 from __future__ import annotations
 
 import inspect
@@ -37,16 +13,7 @@ from titan_hcl.api.auth import verify_maker_auth
 
 
 async def _await_if_coroutine(result):
-    """Return `result` unwrapped if it's a coroutine, else as-is.
-
-    In api_subprocess context, plugin._proxies access goes through
-    kernel_rpc — which already awaits async methods on the kernel loop
-    and ships the resolved value back. So `llm_proxy.distill(...)`
-    returns a `str` directly there.
-
-    In in-process / test context, the proxy method IS a coroutine and
-    must be awaited locally. This helper handles both transparently.
-    """
+    """Return `result` unwrapped if it's a coroutine, else as-is."""
     if inspect.iscoroutine(result):
         return await result
     return result
@@ -89,9 +56,7 @@ class DistillRequest(BaseModel):
     channel: str = Field("agent", max_length=64,
                          description="OVG channel when post_hook=True.")
     timeout_s: float = Field(30.0, ge=1.0, le=120.0,
-                             description="Bus-RPC timeout. Phase C exemption: "
-                                         "30s > §1.B 5s default (allowlisted as "
-                                         "LLM work-RPC).")
+                             description="Bus-RPC timeout. exemption: 30s > 5s default (allowlisted as LLM work-RPC).")
     consumer: str = Field("external", max_length=64,
                           description="Caller identifier for telemetry / "
                                       "llm_state.bin counters (e.g. "
@@ -138,16 +103,8 @@ class ScoreResponse(BaseModel):
 @router.post("/v4/llm-distill", response_model=DistillResponse,
              dependencies=[Depends(verify_maker_auth)])
 async def llm_distill_endpoint(req: DistillRequest, request: Request) -> DistillResponse:
-    """Proxy external HTTP request to the in-kernel `LLM_DISTILL_REQUEST` bus topic.
-
-    See module docstring for the architectural rule. Internal-key auth via
-    `X-Titan-Internal-Key` (same as other internal-script endpoints).
-    """
+    """Proxy external HTTP request to the in-kernel `LLM_DISTILL_REQUEST` bus topic."""
     plugin = getattr(request.app.state, "titan_hcl", None)
-    # Use _proxies["llm"] access — this matches kernel_rpc._is_path_allowed's
-    # chained-proxy escape (`_proxies.<known>.<method>` allowed when <known>
-    # is in plugin._proxies). Direct `plugin.llm_proxy` would generate path
-    # `llm_proxy.distill` which would need explicit allowlisting.
     llm_proxy = None
     if plugin is not None:
         # Prefer dict-style access on _proxies (works in both in-process
@@ -171,12 +128,6 @@ async def llm_distill_endpoint(req: DistillRequest, request: Request) -> Distill
 
     t0 = time.perf_counter()
     try:
-        # Two contexts:
-        #   • api_subprocess (production): kernel_rpc resolves the awaitable
-        #     on the kernel loop and ships back a string. result is a str.
-        #   • in-process (tests, fallback): result is a coroutine that
-        #     must be awaited locally.
-        # _await_if_coroutine handles both.
         raw = llm_proxy.distill(
             text=req.text,
             instruction=req.instruction,
@@ -222,12 +173,7 @@ async def llm_distill_endpoint(req: DistillRequest, request: Request) -> Distill
 @router.post("/v4/llm-score", response_model=ScoreResponse,
              dependencies=[Depends(verify_maker_auth)])
 async def llm_score_endpoint(req: ScoreRequest, request: Request) -> ScoreResponse:
-    """Proxy external HTTP request to the in-kernel `LLM_SCORE_REQUEST` bus topic.
-
-    Same auth + architectural-rule semantics as `/v4/llm-distill`.
-    Used by persona scoring + future caller patterns that need a constrained
-    1-token-style answer (0.0-1.0, yes/no, classification).
-    """
+    """Proxy external HTTP request to the in-kernel `LLM_SCORE_REQUEST` bus topic."""
     plugin = getattr(request.app.state, "titan_hcl", None)
     # Same _proxies["llm"] preference as /v4/llm-distill — see comment there.
     llm_proxy = None

@@ -1,12 +1,4 @@
-"""Tests for OuterState (state_register) — rFP #1 foundation methods.
-
-Covers:
-  - _pad_to helper: boundary behaviour
-  - get_full_130dt: dim stability across maturity levels, layout match
-    with unified_spirit tensor slicing, correct zero-pad with 0.5
-
-Style mirrors tests/test_t1_coherence_observables.py.
-"""
+"""Tests for OuterState (state_register) — #1 foundation methods."""
 import pytest
 
 from titan_hcl.logic.state_register import OuterState, _pad_to
@@ -155,12 +147,7 @@ def test_observables_snapshot_handler_rejects_wrong_dim():
 
 
 def test_state_snapshot_payload_has_four_dim_keys():
-    """Phase 3: emitted STATE_SNAPSHOT payload includes all 4 atomic signals.
-
-    Populates extended state first so full_65dt emits at its canonical
-    65D size (without extension keys, legacy code yields 15D — pre-existing
-    behaviour, not changed by rFP #1).
-    """
+    """emitted STATE_SNAPSHOT payload includes all 4 atomic signals."""
     reg = OuterState()
     # Populate extended dims so full_65dt reaches its canonical size.
     reg._state["body_tensor"]       = [0.1] * 5
@@ -204,7 +191,7 @@ def test_state_snapshot_payload_has_four_dim_keys():
     # Exact dims
     assert len(payload["full_30dt"]) == 30
     assert len(payload["full_65dt"]) == 65     # inner 5+15+45 when extended
-    assert len(payload["full_130dt"]) == 130    # always 130, per rFP #1
+    assert len(payload["full_130dt"]) == 130
     assert len(payload["full_30d_topology"]) == 30
 
 

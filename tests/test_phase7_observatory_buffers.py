@@ -1,13 +1,4 @@
-"""Phase 7 — Observatory `/v6/synthesis/buffers/*` handler tests (§P7.G).
-
-Covers:
-- 4 handlers honor the soft-fail contract (200 + snapshot status on missing)
-- list_chats returns chat ids from the snapshot
-- read returns the requested buffer's payload; missing chat → empty defaults
-- recent_writes sorts by updated_at desc; respects limit
-- snapshot caps chats; reports counters
-- read rejects unknown buffer name with ok=false
-"""
+"""Observatory `/v6/synthesis/buffers/*` handler tests."""
 from __future__ import annotations
 
 import json

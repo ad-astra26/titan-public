@@ -1,19 +1,4 @@
-"""
-titan_hcl/logic/grammar_validator.py — Learned Grammar Correction Rules.
-
-Accumulates grammar rules from LLM spot-check corrections.
-Applied AFTER composition, BEFORE output. No LLM at runtime — only learned rules.
-
-Rules are persistent (SQLite) and grow over time as the LLM spot-checker
-identifies patterns. This is Titan's Broca's area learning grammar from
-exposure, not from pre-programming.
-
-Example rules learned:
-  - "want" → "want to" (before verb)
-  - After "feel", next word must be adjective
-  - "I" always capitalized
-  - Double adjective needs "and" between them
-"""
+"""titan_hcl/logic/grammar_validator.py — Learned Grammar Correction Rules."""
 import json
 import logging
 import os
@@ -136,10 +121,7 @@ class GrammarValidator:
             logger.warning("[GrammarValidator] Failed to load rules: %s", e)
 
     def validate(self, sentence: str) -> str:
-        """Apply all grammar rules to a sentence.
-
-        Returns corrected sentence.
-        """
+        """Apply all grammar rules to a sentence."""
         self._total_validations += 1
         original = sentence
 
@@ -158,19 +140,7 @@ class GrammarValidator:
         corrected: str,
         source: str = "llm_spot_check",
     ) -> Optional[GrammarRule]:
-        """Learn a new grammar rule from a correction.
-
-        Extracts the pattern→replacement from comparing original and corrected.
-        Simple heuristic: find the first difference and create a local rule.
-
-        Args:
-            original: The sentence before correction
-            corrected: The corrected sentence
-            source: Where the correction came from
-
-        Returns:
-            The new GrammarRule if one was created, None otherwise
-        """
+        """Learn a new grammar rule from a correction."""
         if original == corrected:
             return None
 
@@ -207,10 +177,6 @@ class GrammarValidator:
                 r.confidence = min(1.0, r.confidence + 0.1)
                 return r
 
-        # Create new rule — write directly to grammar_rules.db (mirrors _init_db
-        # pattern). This table lives in its own SQLite file, NOT in inner_memory.db,
-        # so it must NOT be routed through the IMW persistence client (which would
-        # misroute the write to the shadow DB and fail with "no such table").
         try:
             conn = sqlite3.connect(self._db_path, timeout=5.0)
             conn.execute("PRAGMA journal_mode=WAL")

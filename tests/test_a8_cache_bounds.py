@@ -1,16 +1,4 @@
-"""
-L3 Phase A.8.1 — Cache bounds regression tests.
-
-Tests the three real fixes shipped in this phase:
-  1. plugin._dream_inbox: list → deque(maxlen=256)
-  2. AgencyModule._history: list with manual trim → deque(maxlen=50)
-  3. DivineBus._timeout_warned_at: dict → OrderedDict + cap 2048
-
-Skipped (no fix needed):
-  - agno session: already config-bounded via history_runs config
-  - OutputVerifier: has no signature cache to bound
-  - ReflexCollector: has no events buffer to bound
-"""
+"""L3 — Cache bounds regression tests."""
 from __future__ import annotations
 
 import time
@@ -19,18 +7,12 @@ from collections import OrderedDict, deque
 
 
 class TestDreamInboxBound(unittest.TestCase):
-    """A.8.1.1 — the chat-during-dream inbox is a bounded deque.
-
-    v1.8.2 / D-SPEC-56 (rFP_titan_hcl_l2_separation_strategy §4.I): ownership
-    of `_dream_inbox` moved OUT of TitanHCL.__init__ into the
-    dream_state_worker subprocess (G21 single writer). The bound therefore
-    lives in dream_state_worker.py now (deque(maxlen=DREAM_INBOX_MAX_ENTRIES),
-    capped at 50), not in plugin.__init__."""
+    """the chat-during-dream inbox is a bounded deque."""
 
     def test_dream_state_worker_inbox_is_bounded_deque(self):
-        """dream_state_worker bounds the chat-during-dream inbox with
-        deque(maxlen=DREAM_INBOX_MAX_ENTRIES) — the migrated A.8.1.1 cache
-        bound (was plugin._dream_inbox pre-D-SPEC-56)."""
+        """dream_state_worker bounds the chat-during-dream inbox with deque(maxlen=DREAM_INBOX_MAX_ENTRIES) — the
+        migrated cache bound (was plugin._dream_inbox pre).
+        """
         from titan_hcl import _phase_c_constants
         import inspect
         from titan_hcl.modules import dream_state_worker
@@ -42,9 +24,9 @@ class TestDreamInboxBound(unittest.TestCase):
         self.assertGreater(_phase_c_constants.DREAM_INBOX_MAX_ENTRIES, 0)
 
     def test_plugin_no_longer_owns_dream_inbox(self):
-        """Regression guard for D-SPEC-56: TitanHCL.__init__ must NOT
-        re-create a parent-owned _dream_inbox (would re-introduce a second
-        writer of dream state, violating G21)."""
+        """Regression guard for: TitanHCL.__init__ must NOT re-create a parent-owned _dream_inbox (would re-introduce a
+        second writer of dream state, violating).
+        """
         from titan_hcl.core.plugin import TitanHCL
         import inspect
         src = inspect.getsource(TitanHCL.__init__)
@@ -80,7 +62,7 @@ class TestDreamInboxBound(unittest.TestCase):
 
 
 class TestAgencyHistoryBound(unittest.TestCase):
-    """A.8.1.2 — AgencyModule._history is deque(maxlen=50)."""
+    """AgencyModule._history is deque(maxlen=50)."""
 
     def test_history_field_is_bounded_deque(self):
         """AgencyModule.__init__ declares _history as deque(maxlen=50)."""
@@ -111,7 +93,7 @@ class TestAgencyHistoryBound(unittest.TestCase):
 
 
 class TestBusTimeoutWarnedAtBound(unittest.TestCase):
-    """A.8.1.6 — DivineBus._timeout_warned_at is OrderedDict + cap 2048."""
+    """DivineBus._timeout_warned_at is OrderedDict + cap 2048."""
 
     def test_field_is_ordered_dict(self):
         """DivineBus.__init__ creates OrderedDict, not regular dict."""
@@ -162,14 +144,10 @@ class TestBusTimeoutWarnedAtBound(unittest.TestCase):
 
 
 class TestSkippedFixes(unittest.TestCase):
-    """Audit notes for the 3 rFP items that turned out NOT to need fixing."""
+    """Audit notes for the 3 items that turned out NOT to need fixing."""
 
     def test_agno_history_runs_already_config_bounded(self):
-        """agno session uses num_history_runs from config (default 5).
-
-        The agno agent construction moved from titan_hcl/agent.py into
-        titan_hcl/modules/agno_agent_factory.py during the Phase C L2
-        carve-out; the config-bounded history invariant lives there now."""
+        """agno session uses num_history_runs from config (default 5)."""
         from titan_hcl.modules import agno_agent_factory
         import inspect
         src = inspect.getsource(agno_agent_factory)

@@ -1,16 +1,4 @@
-"""Tests for the 2026-05-30 X-archetype fixes (Maker session):
-
-  * #B proof_day delete-refire: already_posted_today counts 'deleted' (so
-        deleting a dup on X doesn't reopen the once-per-day slot) but NOT
-        'failed' (a post that never reached X may still retry today).
-  * #D per-author 7-day cross-archetype cooldown (ArchetypeBase) — checks
-        both metadata.author and metadata.handle keys.
-  * #E @handle guarantee (ensure_handle_mention) — prepend the literal
-        @handle when the LLM dropped it ("Lopp's"), no-op when present.
-  * #8 AMPLIFY archetype — fires on a high-relevance followed-account post
-        with a retweetable last_tweet_id; respects cooldown, relevance floor,
-        and the requirement that a tweet id exists.
-"""
+""""""
 
 import json
 import sqlite3
@@ -101,9 +89,6 @@ def test_cooldown_detects_both_metadata_keys(tmp_path):
                    metadata={"handle": "VitalikButerin"})
     ab = _Dummy(gateway=None, social_x_db_path=db)
     cd = ab.authors_on_cooldown(titan_id="T1", now=now)
-    # Both metadata keys (author + handle) detected for external authors. The set
-    # is also seeded with Titan's own handles (B1/INV-XENG-1, 2026-06-03), so test
-    # for subset rather than exact equality.
     assert {"lopp", "vitalikbuterin"} <= cd
     assert ab.author_on_cooldown("lopp", titan_id="T1", now=now)
     assert ab.author_on_cooldown("vitalikbuterin", titan_id="T1", now=now)
@@ -121,10 +106,6 @@ def test_cooldown_expires_after_window(tmp_path):
 
 
 def test_cooldown_window_is_24h():
-    # History: 7d → 48h (2026-06-03) → 24h (2026-06-13, RFP_fleet_x_engagement_
-    # coordination INV-FX-2 — the owned-author re-engage floor). Under the
-    # deterministic author partition a given author is engaged by only ONE
-    # Titan, so this LOCAL 24h window bounds the shared account fleet-wide.
     assert DEFAULT_AUTHOR_COOLDOWN_S == 24 * 3600
     assert "amplify" in OUTER_ENGAGEMENT_POST_TYPES
 
@@ -158,14 +139,10 @@ def test_proof_day_verified_counts(tmp_path):
     assert pd.already_posted_today(titan_id="T1") is True
 
 
-# ── proof_day archive_hash freshness/dedup (2026-06-01) ──────────────────
 
 
 def test_proof_day_archive_hash_dedup_blocks_recycled_anchor(tmp_path):
-    """proof_day must never re-announce an anchor already posted (it recycled
-    archive ad0300… on 2026-05-31 AND 2026-06-01 because nothing deduped the
-    anchor). A prior post of the same archive_hash (even days ago, even
-    deleted) blocks re-announcement."""
+    """A prior post of the same archive_hash (even days ago, even deleted) blocks re-announcement."""
     db = str(tmp_path / "sx.db")
     _make_actions_db(db)
     h = "ad0300b832258382f73f9fb980feb186ccf663083898108ba7669a29a14329d7"
@@ -185,8 +162,9 @@ def test_proof_day_archive_hash_dedup_blocks_recycled_anchor(tmp_path):
 
 
 def test_proof_day_archive_hash_allows_fresh_anchor(tmp_path):
-    """A genuinely new anchor (different archive_hash) is NOT blocked, and a
-    failed prior attempt of the same hash does not block (never reached X)."""
+    """A genuinely new anchor (different archive_hash) is NOT blocked, and a failed prior attempt of the same hash
+    does not block (never reached X).
+    """
     db = str(tmp_path / "sx.db")
     _make_actions_db(db)
     old = "fce766806cff72bc0db7e279a3e82051680b6377eed8cff2e7afd2a406b06134"
@@ -240,10 +218,6 @@ def _ctx(titan_id="T1"):
 
 def test_amplify_fires_on_eligible_followed_post(tmp_path):
     sx, et, sg = _amplify_dbs(tmp_path)
-    # This test verifies amplify *eligibility* logic, not the fleet author
-    # partition — disable partitioning so "vitalik" (which hashes to a non-T1
-    # owner) isn't filtered out. (Partition behavior is covered in
-    # tests/test_engagement_partition.py.)
     _gw = types.SimpleNamespace(
         _load_config=lambda: {"engagement_partition_enabled": False})
     a = AmplifyArchetype(gateway=_gw, social_x_db_path=sx,
@@ -289,8 +263,9 @@ def test_amplify_requires_following(tmp_path):
 
 
 def test_all_archetype_post_types_registered():
-    """Every archetype the dispatcher can fire is in ARCHETYPE_POST_TYPES so
-    the gateway's archetype-only hard guard accepts it (and nothing else)."""
+    """Every archetype the dispatcher can fire is in ARCHETYPE_POST_TYPES so the gateway's archetype-only hard guard
+    accepts it (and nothing else).
+    """
     from titan_hcl.logic.social_x.archetypes import ARCHETYPE_POST_TYPES
     from titan_hcl.logic.social_x.dispatcher import PRIORITY_ORDER
     # Every dispatchable archetype must be a registered post type.
@@ -303,8 +278,9 @@ def test_all_archetype_post_types_registered():
 
 
 def test_non_archetype_post_type_not_registered():
-    """A made-up / legacy post type must NOT be in the registry — the guard
-    relies on this to refuse ungoverned posts."""
+    """A made-up / legacy post type must NOT be in the registry — the guard relies on this to refuse ungoverned
+    posts.
+    """
     from titan_hcl.logic.social_x.archetypes import ARCHETYPE_POST_TYPES
     for bogus in ("vulnerability", "creative", "bilingual", "milestone",
                   "self_quote", "connective", "full_stack", ""):

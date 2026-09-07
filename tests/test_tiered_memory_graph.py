@@ -1,25 +1,4 @@
-"""
-tests/test_tiered_memory_graph.py — TieredMemoryGraph integration tests.
-
-Tests the live memory backend (FAISS + Kuzu + DuckDB) which replaced the
-legacy Cognee backend. Renamed + cleaned from `test_cognee_memory.py`
-2026-05-12 — dropped the 4 stale Cognee-era tests:
-
-  * test_cognee_initialization (asserted `mem._cognee_ready is True` —
-    legacy attribute that the new backend doesn't expose)
-  * test_local_only_migrate_and_decay (weight-decay arithmetic check
-    that drifted as the formula was refined)
-  * test_persistent_count (relied on fixture isolation that no longer
-    holds with FAISS index files persisting between tests in the same
-    process)
-  * test_mock_db_backward_compat (back-compat alias for the pre-FAISS
-    `_mock_db` attribute — no longer needed)
-
-The 6 tests below exercise general TieredMemoryGraph API that survived
-the Cognee → FAISS+Kuzu+DuckDB replacement: mempool lifecycle, system
-pulses, social metrics, keyword search, ingest + search, and
-consolidate-without-LLM graceful path.
-"""
+"""tests/test_tiered_memory_graph.py — TieredMemoryGraph integration tests."""
 import os
 import shutil
 import sys

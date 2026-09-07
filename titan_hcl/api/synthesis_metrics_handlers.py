@@ -1,17 +1,4 @@
-"""API handlers for `/v6/synthesis/metrics/*` (Phase 10 §P10.C, D-SPEC-PHASE10).
-
-Backs the Observatory "Synthesis" panel: the headline sovereignty ratio,
-groundedness heatmap, skill-library stats, retrieval p99 + chi compliance, and
-chain-growth trend.
-
-**Read source (INV-Syn-25, observation-only):** synthesis_worker (the metrics
-aggregator) exports `data/synthesis_metrics_snapshot.json` atomically at the tail
-of each 60s recompute pass. The api process reads this JSON only — never the
-canonical stores.
-
-Soft-fail contract: missing / stale / corrupt snapshot → 200 with
-`{"ok": true, "snapshot": "missing|stale|corrupt", ...}`.
-"""
+"""API handlers for `/v6/synthesis/metrics/*` (D--PHASE10)."""
 from __future__ import annotations
 
 import json
@@ -100,7 +87,7 @@ async def get_v6_synthesis_metrics(request: Request):
 
 
 async def get_v6_synthesis_metrics_sovereignty(request: Request):
-    """Headline sovereignty ratio + windows + trend (B.6 readout)."""
+    """Headline sovereignty ratio + windows + trend ( readout)."""
     return _sub("sovereignty", request)
 
 
@@ -110,7 +97,7 @@ async def get_v6_synthesis_metrics_groundedness(request: Request):
 
 
 async def get_v6_synthesis_metrics_retrieval(request: Request):
-    """Retrieval p50/p95/p99 (B.4) + chi compliance (B.5)."""
+    """Retrieval p50/p95/p99 + chi compliance."""
     payload, status = _load_with_status()
     if payload is None:
         return {"ok": True, "snapshot": status, "ts": 0.0,
@@ -123,25 +110,16 @@ async def get_v6_synthesis_metrics_retrieval(request: Request):
 
 
 async def get_v6_synthesis_metrics_chain_growth(request: Request):
-    """Chain-growth bytes-per-fork + total (B.7 bounded-growth readout)."""
+    """Chain-growth bytes-per-fork + total ( bounded-growth readout)."""
     return _sub("chain_growth", request)
 
 
-# ── POST — Tier-2 explicit user feedback (INV-Syn-24 producer) ────
 
 VALID_FEEDBACK_VERDICTS = ("positive", "negative")
 
 
 async def post_v6_synthesis_feedback(request: Request):
-    """POST /v6/synthesis/feedback — explicit Tier-2 user feedback (INV-Syn-24).
-
-    Body: {tool_call_tx: str, verdict: "positive"|"negative", skill_id?: str}
-
-    Publishes USER_FEEDBACK_SIGNAL{source:"explicit"} to the bus → synthesis_worker
-    (sole consumer) applies the override via UserFeedbackOverride: patches
-    scored_by="user" (supersedes oracle/llm, provenance-preserved) + adjusts the
-    skill utility. Fire-and-forget (HTTP 202-style): returns {ok, accepted}.
-    """
+    """POST /v6/synthesis/feedback — explicit Tier-2 user feedback."""
     try:
         body = await request.json()
     except Exception:
@@ -176,21 +154,13 @@ async def post_v6_synthesis_feedback(request: Request):
     return {"ok": True, "accepted": True}
 
 
-# ── POST — §7.B (B.3) per-turn user/Maker rating (non-verifiable lane) ────
+# ── POST — per-turn user/Maker rating (non-verifiable lane) ────
 
 VALID_TURN_SCALES = ("stars5", "research3")
 
 
 def turn_feedback_reward(scale: str, score) -> tuple[Optional[float], Optional[str]]:
-    """Map a per-lane rating to the OuterMetaPolicy reward ∈ [−1, 1] (§7.B B.3).
-
-    stars5   → (score−3)/2  ∈ [−1, 1]
-    research3 (1=wrong / 2=good / 3=excellent) → score−2 ∈ {−1, 0, +1}
-
-    Returns (reward, None) on success or (None, error_code) on a bad scale or
-    out-of-range score. Shared by POST /v6/synthesis/turn_feedback (wallet-gated)
-    and the wallet-less POST /v6/pitch/rate so the two rating surfaces can never
-    drift on the reward formula."""
+    """Map a per-lane rating to the OuterMetaPolicy reward ∈ [−1, 1]."""
     if scale not in VALID_TURN_SCALES:
         return None, "scale_must_be_stars5_or_research3"
     try:
@@ -208,16 +178,12 @@ def turn_feedback_reward(scale: str, score) -> tuple[Optional[float], Optional[s
 
 
 async def post_v6_synthesis_turn_feedback(request: Request):
-    """POST /v6/synthesis/turn_feedback — §7.B (B.3). A user/Maker rates a
-    NON-verifiable turn (direct/research/IDK) → a reward for the OuterMetaPolicy,
-    keyed by `reasoning_id`. Per-lane: stars5 → (score−3)/2 ∈ [−1,1]; research3
-    (1=wrong/2=good/3=excellent) → score−2 ∈ {−1,0,+1}. Maker (user_id=="maker")
-    → a LARGER delta (maker_reward_weight in self_learning) AND a graphed
-    `MakerAssessment` bond record under `Self`; an ordinary user is reward-only.
-    A later/Maker rating SUPERSEDES a prior judge reward via the corrective-delta.
-
-    Body: {reasoning_id, score, scale: "stars5"|"research3", goal_class?, turn_summary?}.
-    Fire-and-forget. Returns {ok, accepted, reward, source}."""
+    """POST /v6/synthesis/turn_feedback —. A user/Maker rates a NON-verifiable turn (direct/research/IDK) → a reward
+    for the OuterMetaPolicy, keyed by `reasoning_id`. Per-lane: stars5 → (score−3)/2 ∈ [−1,1]; research3
+    (1=wrong/2=good/3=excellent) → score−2 ∈ {−1,0,+1}. Maker (user_id=="maker") → a LARGER delta
+    (maker_reward_weight in self_learning) AND a graphed `MakerAssessment` bond record under `Self`; an ordinary
+    user is reward-only. A later/Maker rating SUPERSEDES a prior judge reward via the corrective-delta.
+    """
     try:
         body = await request.json()
     except Exception:

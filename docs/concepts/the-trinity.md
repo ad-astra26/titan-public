@@ -91,9 +91,8 @@ Spirit observes the trinity's state and emits **small corrective
 multipliers** to Mind and Body. Two kinds:
 
 - **Small filter-down** — event-driven, fires on balanced sphere-pulse.
-  Inner-spirit balance pulses target inner-body + inner-mind. Outer
-  similarly. Applied one-shot per pulse event (event-only contract,
-  per SPEC §G5.1).
+  Inner-spirit balance pulses target inner-body + inner-mind. Outer similarly.
+  Applied one-shot per pulse event (event-only contract).
 - **GREAT filter-down** — the unified V5 model fires on the unified
   GREAT pulse (all three pairs coherent). One-shot, whole-trinity scope.
 
@@ -113,9 +112,8 @@ designed so Spirit's correction is *small* — meaningful but never
 overpowering. Too strong a correction would homogenize the layer's
 distinct variance signature; too weak and the system drifts off-center.
 
-This middle-path tuning is what's currently the live design subject of
-the **Trinity Middle-Path Homeostasis** rFP (the user's active design
-work, captured internally in `titan-docs/specs/ARCHITECTURE_trinity.md`).
+This middle-path tuning is what's currently the live design subject of the
+**Trinity Middle-Path Homeostasis** plan (the user's active design work).
 
 ---
 

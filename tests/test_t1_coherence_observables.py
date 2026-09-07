@@ -1,19 +1,8 @@
-"""
-tests/test_t1_coherence_observables.py — T1: Coherence + Observables tests.
-
-12 tests covering:
-  - layer_coherence correctness + backward compat with layer_loss
-  - Each of the 5 observables
-  - ObservableEngine processes all 6 parts
-  - Sphere clock uses coherence correctly
-  - Balanced tensor → fast clock, incoherent tensor → slow clock
-  - Clock still pulses at min_velocity when incoherent
-"""
+""""""
 import math
 import pytest
 
 
-# ── T1.1: layer_coherence ──────────────────────────────────────────────
 
 class TestLayerCoherence:
     def test_uniform_tensor_returns_one(self):
@@ -56,7 +45,6 @@ class TestLayerCoherence:
         assert layer_coherence([0.7]) == 1.0
 
 
-# ── T1.2: Individual observables ──────────────────────────────────────
 
 class TestObservables:
     def test_coherence_observable(self):
@@ -112,7 +100,6 @@ class TestObservables:
         assert result["polarity"] == pytest.approx(-0.3, abs=1e-4)
 
 
-# ── T1.2: ObservableEngine ────────────────────────────────────────────
 
 class TestObservableEngine:
     def test_processes_all_six_parts(self):
@@ -127,7 +114,6 @@ class TestObservableEngine:
             assert obs["coherence"] == pytest.approx(1.0, abs=1e-6)
 
 
-# ── T1.1 + T1.3: Sphere clock coherence wiring ──────────────────────
 
 class TestSphereClockCoherence:
     def test_coherent_tensor_fast_clock(self):
@@ -162,7 +148,7 @@ class TestSphereClockCoherence:
         assert pulse["pulse_count"] == 1
 
 
-# ── rFP #1 Phase 2: get_observations_30d pure helper ────────────────
+# ── #1: get_observations_30d pure helper ────────────────
 
 class TestGetObservations30D:
     """Pure flattening helper — used by state_register for the 30D topology key."""

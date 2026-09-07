@@ -1,12 +1,4 @@
-"""Tests for Phase B v3 graduation state machine (rFP §23.5).
-
-Covers:
-  - SHADOW → OBSERVING transition when a region persists ≥4 reclusters
-  - OBSERVING → GRADUATED blocked by age gate + naming gate
-  - Dissolution drops a region out of persistent_regions on next pass
-  - Persistence bookkeeping survives save_state / _load_state roundtrip
-  - graduation_snapshot blockers list matches the gate state
-"""
+"""Tests for v3 graduation state machine."""
 from __future__ import annotations
 
 import json
@@ -38,8 +30,7 @@ def _seed_two_clusters(rc, seed=0, n_per=60):
 
 
 def _feed_consistent_points(rc, seed=0, n=30):
-    """Add more observations near the two established clusters so
-    the centroids stay stable across reclusters."""
+    """Add more observations near the two established clusters so the centroids stay stable across reclusters."""
     rng = np.random.default_rng(seed + 100)
     for _ in range(n):
         rc.observe(rng.normal(0.2, 0.01, STATE_DIM).astype(np.float32))
@@ -56,8 +47,9 @@ class TestGraduationStateMachine:
         assert rc._recluster_count == 0
 
     def test_first_emergence_not_yet_observing(self, tmp_path):
-        """A region that appeared in ONE recluster hasn't persisted yet —
-        status stays SHADOW until PERSISTENCE_THRESHOLD is met."""
+        """A region that appeared in ONE recluster hasn't persisted yet — status stays SHADOW until PERSISTENCE_THRESHOLD
+        is met.
+        """
         rc = _make_clusterer(tmp_path)
         _seed_two_clusters(rc, seed=1)
         rc.recluster()  # 1st recluster — regions appear for first time
@@ -83,8 +75,9 @@ class TestGraduationStateMachine:
         assert rc.graduation_status() == GRAD_OBSERVING
 
     def test_graduation_requires_named_and_age_and_count(self, tmp_path):
-        """Full GRAD_GRADUATED requires: ≥3 persistent regions AND
-        ≥14 days age AND ≥1 named region. Test each gate blocks."""
+        """Full GRAD_GRADUATED requires: ≥3 persistent regions AND ≥14 days age AND ≥1 named region. Test each gate
+        blocks.
+        """
         rc = _make_clusterer(tmp_path)
         _seed_two_clusters(rc, seed=3)
         for i in range(4):
@@ -104,8 +97,9 @@ class TestGraduationStateMachine:
         assert any("persistent regions" in b for b in snap["blocking"])
 
     def test_dissolution_drops_from_persistent(self, tmp_path):
-        """If a region's signature fails to match next recluster, it drops
-        out of persistent_regions even if it had persisted before."""
+        """If a region's signature fails to match next recluster, it drops out of persistent_regions even if it had
+        persisted before.
+        """
         rc = _make_clusterer(tmp_path)
         _seed_two_clusters(rc, seed=4)
         rc.recluster()
@@ -137,8 +131,7 @@ class TestGraduationSnapshot:
         assert snap["persistent_regions"] == 0
 
     def test_blockers_enumerated_before_graduation(self, tmp_path):
-        """Before graduation, snapshot.blocking names exactly which gate
-        fails. Useful for UI and operator diagnosis."""
+        """Before graduation, snapshot.blocking names exactly which gate fails. Useful for UI and operator diagnosis."""
         rc = _make_clusterer(tmp_path)
         _seed_two_clusters(rc, seed=5)
         for i in range(4):
@@ -154,8 +147,9 @@ class TestGraduationSnapshot:
 class TestGraduationPersistence:
 
     def test_persistence_bookkeeping_survives_reload(self, tmp_path):
-        """save_state → _load_state roundtrip preserves recluster_count,
-        first_boot_ts, and per-region first_seen/last_seen counters."""
+        """save_state → _load_state roundtrip preserves recluster_count, first_boot_ts, and per-region
+        first_seen/last_seen counters.
+        """
         sd = str(tmp_path)
         rc1 = _make_clusterer(tmp_path, min_cluster_size=5)
         _seed_two_clusters(rc1, seed=6)
@@ -176,19 +170,16 @@ class TestGraduationPersistence:
         assert counters_after == counters_before
 
     def test_persistence_threshold_constant(self):
-        """Pin the graduation constants — changing these shifts the
-        meaning of 'emergent emotion' across Titans. Changes require
-        rFP §23.5 amendment."""
+        """Pin the graduation constants — changing these shifts the meaning of 'emergent emotion' across Titans. Changes
+        require amendment.
+        """
         assert RegionClusterer.PERSISTENCE_THRESHOLD_RECLUSTERS == 4
         assert RegionClusterer.GRADUATION_MIN_PERSISTENT_REGIONS == 3
         assert RegionClusterer.GRADUATION_MIN_AGE_S == 14 * 86400
 
 
 class TestBufferPersistence:
-    """Buffer persistence (rFP §23.6+, 2026-04-22): rolling trajectory
-    buffer survives restarts so dev-cycle restarts don't wipe ~50 min
-    of HDBSCAN warmup each time.
-    """
+    """"""
 
     def test_buffer_saves_and_restores(self, tmp_path):
         """End-to-end: seed, save, recreate, verify buffer restored."""
@@ -250,8 +241,9 @@ class TestBufferPersistence:
             "empty-buffer save should remove stale file")
 
     def test_restored_buffer_enables_fast_recluster(self, tmp_path):
-        """Integration benefit: restart → full buffer immediately available
-        → HDBSCAN can recluster right away, not wait for 50 fresh samples."""
+        """Integration benefit: restart → full buffer immediately available → HDBSCAN can recluster right away, not wait
+        for 50 fresh samples.
+        """
         sd = str(tmp_path)
         rc1 = _make_clusterer(tmp_path, min_cluster_size=5)
         _seed_two_clusters(rc1, seed=300, n_per=60)

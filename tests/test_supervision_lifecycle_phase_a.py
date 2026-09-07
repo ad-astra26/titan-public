@@ -1,19 +1,4 @@
-"""RFP_supervision_lifecycle §7.A — restart-window 60s + boot-grace + sustained-uptime-reset.
-
-Proves the over-eager-disable fixes that ended the disable→full-restart vicious
-circle (synthesis OOM-flap incident 2026-06-15):
-
-  1. BOOT-GRACE — a transient rss_* fault inside a module's boot window is NOT
-     counted toward escalation and does NOT trigger kill→respawn (let it finish
-     booting). heartbeat_timeout + post-boot rss faults are still counted.
-  2. 60s WINDOW — flaps spread over minutes age out (no false crash-loop), while
-     a genuine tight loop within 60s still disables.
-  3. SUSTAINED-UPTIME-RESET — a module stable for >300s since its last restart
-     has its restart history cleared (was wired to config but never applied).
-
-Drives the supervised fault path `Guardian.restart(name, reason)` directly with
-`start`/`stop` mocked, manipulating ModuleInfo timestamps relative to now.
-"""
+"""restart-window 60s + boot-grace + sustained-uptime-reset."""
 from __future__ import annotations
 
 import time
@@ -33,8 +18,9 @@ def _spec(name: str) -> ModuleSpec:
 
 
 def _guardian(name: str = "m"):
-    """A Guardian with one registered module; start/stop mocked so restart()
-    exercises only the counting/escalation logic, never a real spawn."""
+    """A Guardian with one registered module; start/stop mocked so restart() exercises only the counting/escalation
+    logic, never a real spawn.
+    """
     g = Guardian(DivineBus())
     g.register(_spec(name))
     g.start = MagicMock(return_value=True)
@@ -63,8 +49,9 @@ def test_boot_grace_exempts_rss_fault_during_boot():
 
 
 def test_boot_grace_does_not_exempt_heartbeat_timeout():
-    """A heartbeat_timeout during boot-grace is NOT exempt — a genuinely hung
-    boot must still be caught (boot-grace 45s < heartbeat_timeout 90s)."""
+    """A heartbeat_timeout during boot-grace is NOT exempt — a genuinely hung boot must still be caught (boot-grace
+    45s < heartbeat_timeout 90s).
+    """
     g, info = _guardian()
     now = time.time()
     info.start_time = now            # inside boot-grace
@@ -96,8 +83,9 @@ def test_rss_fault_after_boot_grace_is_counted():
 # ── 2. 60s WINDOW ─────────────────────────────────────────────────────────
 
 def test_60s_window_ages_out_spread_flaps_no_disable():
-    """5 flaps spread over ~200s (today's synthesis pattern) do NOT disable —
-    the 60s window prunes the old ones below the escalation threshold."""
+    """5 flaps spread over ~200s (today's synthesis pattern) do NOT disable — the 60s window prunes the old ones
+    below the escalation threshold.
+    """
     g, info = _guardian()
     now = time.time()
     info.start_time = now - 300.0    # past boot-grace
@@ -130,8 +118,9 @@ def test_60s_window_disables_tight_crash_loop():
 # ── 3. SUSTAINED-UPTIME-RESET ─────────────────────────────────────────────
 
 def test_sustained_uptime_reset_clears_history_prevents_disable():
-    """5 recent faults WOULD disable, but >300s sustained uptime since the last
-    restart clears the history first → not disabled (the previously-dead reset)."""
+    """5 recent faults WOULD disable, but >300s sustained uptime since the last restart clears the history first →
+    not disabled (the previously-dead reset).
+    """
     g, info = _guardian()
     now = time.time()
     info.start_time = now - 500.0    # past boot-grace

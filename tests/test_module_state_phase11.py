@@ -1,11 +1,4 @@
-"""Tests for Phase 11 Chunk 11D: module-state SHM contract + probe RPC.
-
-Per RFP_phase_c_enhancements.md §3H.2 chunk 11D verification:
-  SHM-write → titan_hcl-poll-detection → probe-RPC → SHM-RUNNING happy path
-  probe-fails → 3-state escalation per locked D4
-
-Per SPEC §11.I.2 / §11.I.3 / §11.I.5 / §11.I.8 (D-SPEC-141 / v1.65.0).
-"""
+"""Tests for: module-state SHM contract + probe RPC."""
 from __future__ import annotations
 
 import asyncio
@@ -52,7 +45,7 @@ class TestModuleStateEnumExtension:
         assert ModuleState.PROBING.value == "probing"
 
     def test_existing_states_preserved(self):
-        # Regression: Chunk 11D additions must not remove pre-existing states.
+        # Regression: additions must not remove pre-existing states.
         for name in ("STOPPED", "STARTING", "RUNNING", "UNHEALTHY", "CRASHED", "DISABLED"):
             assert hasattr(ModuleState, name)
 
@@ -310,7 +303,7 @@ class _FakeSendQueue:
 
 class TestHandleModuleProbeRequest:
     def test_trivial_pass_when_probe_fn_none(self, shm_root):
-        # Legacy worker: no probe_fn defined → trivial-pass per SPEC §11.I.2.
+        # Legacy worker: no probe_fn defined → trivial-pass
         writer = ModuleStateWriter(
             module_name="probe_legacy", layer="L2",
             boot_priority=BootPriority.OPTIONAL_POST_BOOT,

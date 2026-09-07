@@ -1,17 +1,4 @@
-"""Off-site backup config R/W for the TC² System tab (W8, decision #15).
-
-Writes the ``[backup_offsite]`` section of ``~/.titan/secrets.toml`` and
-installs/removes the cron entry that runs ``scripts/offsite_backup.py``.
-
-Sovereignty axiom (LOCKED): this configures only the *convenience* off-site
-COPY of local snapshot tarballs. The sovereign restore path (Arweave + ZK
-Vault) is mainnet-only, automatic, and is never configured or triggered here.
-This module refuses to expose or alter anything on the sovereign path.
-
-stdlib-only — no Titan runtime imports, no third-party deps (tomllib reads;
-a small comment-preserving section writer handles writes so we don't pull in
-tomli_w and don't clobber the user's other secrets/comments).
-"""
+"""Off-site backup config R/W for the TC² System tab (decision #15)."""
 from __future__ import annotations
 
 import os

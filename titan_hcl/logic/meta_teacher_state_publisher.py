@@ -1,10 +1,4 @@
-"""
-meta_teacher_state_publisher — MetaTeacherStatePublisher writes
-meta_teacher_state.bin SHM slot.
-
-Producer for meta_teacher_state slot per SPEC §7.1 (D-SPEC-71 v1.10.0).
-G21 single-writer contract: only cognitive_worker publishes here.
-"""
+"""meta_teacher_state_publisher — MetaTeacherStatePublisher writes meta_teacher_state.bin SHM slot."""
 from __future__ import annotations
 
 import time
@@ -34,9 +28,6 @@ class MetaTeacherStatePublisher(BaseStatePublisher):
         per_domain = stats.get("per_domain_critiques", {}) or {}
         if not isinstance(per_domain, dict):
             per_domain = {}
-        # rFP_teachers_update F5 (2026-05-26): additive msgpack fields per
-        # the D-SPEC-103 dream_state precedent (no schema bump — variable
-        # msgpack, backward-compat). Older readers ignore unknown keys.
         adoption_by_domain = stats.get("adoption_rate_by_domain", {}) or {}
         if not isinstance(adoption_by_domain, dict):
             adoption_by_domain = {}
@@ -63,7 +54,7 @@ class MetaTeacherStatePublisher(BaseStatePublisher):
             "schema_version": META_TEACHER_STATE_SCHEMA_VERSION,
             "ts": time.time(),
             # F5 additive: full dashboard payload moved from API file-scan
-            # to G21 in-worker computation.
+            # to in-worker computation.
             "enabled": bool(stats.get("enabled", False)),
             "sample_mode": str(
                 stats.get("sample_mode", "uncertainty_plus_random")),

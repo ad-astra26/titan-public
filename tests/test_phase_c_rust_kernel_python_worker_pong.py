@@ -1,32 +1,4 @@
-"""
-Cross-language Phase C regression test — Rust kernel survives heartbeat
-window without crashing.
-
-This test would have caught the BusClient PONG-on-PING contract violation
-that produced the T3 crash-loop. Per rFP_phase_c_close_all_runtime_gaps
-chunk 9D §1.3:
-
-  - Every Rust subscriber inside titan-kernel-rs (anon-1..anon-7) connects
-    to the in-process broker via `BusClient::connect`.
-  - Pre-fix `run_recv_loop` forwarded BUS_PING frames to events_tx but no
-    Rust binary handled them — none of `titan-trinity-rs / titan-unified-
-    spirit-rs / titan-inner-body-rs / titan-outer-body-rs` had a
-    `send_pong` call site.
-  - Broker pings every 5s (BUS_PING_INTERVAL_S=5.0); drops a subscriber
-    when last_pong_ts ages past 15s (BUS_PING_TIMEOUT_S=15.0).
-  - At t≈15s every internal subscriber's last_pong_ts ages out
-    simultaneously → broker closes all 7 → next publish on any of them
-    fails with "Broken pipe (os error 32)" → kernel exits clean (code=0)
-    with "broker still referenced at shutdown".
-  - systemd hits StartLimitBurst after 5-6 retries → service marked failed.
-
-This test boots the real binary, holds it for >30s (well past the 25-30s
-crash window), and asserts the process is still alive at the end.
-
-Pre-fix: this test fails — kernel exits within 30s of boot.
-Post-fix (chunk 9D auto-PONG in client.rs): test passes — kernel survives
-indefinitely.
-"""
+"""Cross-language regression test — Rust kernel survives heartbeat window without crashing."""
 from __future__ import annotations
 
 import json
@@ -47,9 +19,8 @@ KERNEL_BIN_CANDIDATES = [
 
 
 def _find_kernel_bin() -> Path | None:
-    """Locate kernel binary. Test also requires `titan-trinity-rs` in same
-    directory because the kernel boots and spawns substrate from sibling
-    binary. Returns the kernel path only if BOTH exist + executable.
+    """Locate kernel binary. Test also requires `titan-trinity-rs` in same directory because the kernel boots and
+    spawns substrate from sibling binary. Returns the kernel path only if BOTH exist + executable.
     """
     for cand in KERNEL_BIN_CANDIDATES:
         full = Path.cwd() / cand
@@ -68,9 +39,9 @@ pytestmark = pytest.mark.skipif(
 
 
 def _generate_solana_byte_array_identity(path: Path) -> bytes:
-    """Generate a Solana CLI byte-array-format identity keypair (64 bytes,
-    [seed:32] + [pub:32]). Returns the secret seed for parity sanity if
-    needed."""
+    """Generate a Solana CLI byte-array-format identity keypair (64 bytes, [seed:32] + [pub:32]). Returns the secret
+    seed for parity sanity if needed.
+    """
     from solders.keypair import Keypair  # type: ignore[import-not-found]
 
     kp = Keypair()
@@ -153,29 +124,16 @@ def kernel_subprocess(tmp_path: Path) -> Generator[dict, None, None]:
 
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE (2026-05-26): integration test — "
-    "requires a live Rust kernel-rs subprocess to exercise the heartbeat "
-    "auto-PONG broker fanout path. Under pytest the Rust kernel is not "
-    "started so the subprocess emits Broken-pipe WARNs (handshake io: "
-    "Broken pipe os error 32). Per SPEC §22 sign-off, this gate belongs "
-    "in the integration suite (`tests/integration/` once that lane is "
-    "stood up). Live behavior verified via D-SPEC-131 / D-SPEC-118 broker "
-    "fanout fix shipped fleet-wide this session (e1fd606e)."
+    "POST-PHASE-C-STALE-TEST-HYGIENE: integration test — requires a live Rust kernel-rs subprocess to exercise the "
+    "heartbeat auto-PONG broker fanout path. Under pytest the Rust kernel is not started so the subprocess emits "
+    "Broken-pipe WARNs (handshake io: Broken pipe os error 32). Per sign-off, this gate belongs in the integration "
+    "suite (`tests/integration/` once that lane is stood up). Live behavior verified via / broker fanout fix "
+    "shipped fleet-wide this session (e1fd606e)."
 ))
 def test_kernel_survives_past_heartbeat_timeout_window(
     kernel_subprocess: dict,
 ) -> None:
-    """Kernel must stay alive past the 15s heartbeat timeout window.
-
-    Pre-fix: every internal Rust subscriber missed PONGs → at t≈15s broker
-    drops all of them → "Broken pipe" on next publish → kernel exits clean
-    with "broker still referenced at shutdown".
-
-    Post-fix: BusClient::run_recv_loop auto-PONGs on every BUS_PING; broker
-    never marks any subscriber as timed-out; kernel runs indefinitely.
-
-    We hold for 30s — twice the 15s timeout window — to be conclusive.
-    """
+    """Kernel must stay alive past the 15s heartbeat timeout window."""
     proc = kernel_subprocess["proc"]
     log_path: Path = kernel_subprocess["log_path"]
 
@@ -201,9 +159,7 @@ def test_kernel_survives_past_heartbeat_timeout_window(
     # client was dead — auto-PONG is broken.
     log_text = log_path.read_text() if log_path.exists() else ""
     assert "heartbeat timeout — closing subscriber" not in log_text, (
-        "Broker logged a heartbeat-timeout — chunk 9D auto-PONG path is "
-        "not engaging on internal Rust subscribers.\n\n"
-        "Last 40 lines of kernel log:\n"
+        "Broker logged a heartbeat-timeout.\n\nLast 40 lines of kernel log:\n"
         + "\n".join(log_text.splitlines()[-40:])
     )
     assert "Broken pipe" not in log_text, (

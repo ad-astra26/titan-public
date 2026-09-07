@@ -1,60 +1,5 @@
-"""
-studio_worker — Python L2 module hosting StudioCoordinator + the
+"""studio_worker — Python L2 module hosting StudioCoordinator + the
 data/studio_exports/{meditation,epoch,eureka}/ output directories.
-
-Phase C v1.8.3 (D-SPEC-57) per `rFP_titan_hcl_l2_separation_strategy.md §4.K`.
-Maker greenlit Q1-Q4 inline 2026-05-15.
-
-What this worker owns:
-  1. StudioCoordinator instance (`titan_hcl/expressive/studio.py`, 454 LOC)
-     — all creative-render pipelines: meditation flow-field art, Greater-Epoch
-     L-system + sonification + NFT composite bundles, Eureka discovery
-     neural-map + pulse + haiku.
-  2. data/studio_exports/{meditation,epoch,eureka}/ output directories
-     (G21 single writer).
-  3. studio_state.bin SHM slot (G21 single writer) — dual-trigger republish on
-     KERNEL_EPOCH_TICK + immediately after every successful render.
-  4. _HaikuLLMBridge — provider-agnostic via bus.request_async to llm_proxy.distill.
-     studio_worker constructs ZERO provider-specific inference clients (Maker
-     direction 2026-05-15).
-  5. Render dispatch — STUDIO_RENDER_REQUEST events dispatched by `type` field
-     to the matching StudioCoordinator method; renders run in a dedicated
-     ThreadPoolExecutor (max 2 concurrent) so the main bus loop never blocks.
-  6. Gallery serving — bus.QUERY action="get_gallery" parameterized read
-     (work-RPC ≤2s per G19; allowlisted in phase_c_rpc_exemptions.yaml).
-
-Bus subscriptions (REQUIRED):
-  • STUDIO_RENDER_REQUEST       — P3 coalesced; dispatches by `type` field
-  • KERNEL_EPOCH_TICK           — 1.0 Hz refresh_counts + republish SHM
-  • bus.QUERY action=get_gallery — parameterized read work-RPC (≤2s)
-  • MODULE_SHUTDOWN             — graceful drain
-  • SAVE_NOW                    — forces SHM republish + dir refresh
-
-Bus publications (non-blocking per §8.0.ter D-SPEC-48):
-  • STUDIO_WORKER_READY     — once on boot (after StudioCoordinator init)
-  • STUDIO_RENDER_COMPLETED — per render (dst="all"; request_id in payload
-                              for D-SPEC-46 Future-registry resolution)
-  • MODULE_HEARTBEAT        — every 30s
-  • (MODULE_READY retired — Phase 11 §11.I.2 SHM slot state=booted is the contract)
-
-Persisted state: data/studio_exports/{meditation,epoch,eureka}/*.{png,wav,json}
-— creative artifacts under GFS-retention pruning. studio_state.bin in /dev/shm.
-
-External I/O: bus client only (no direct provider HTTP — haiku calls route
-through llm_proxy work-RPC).
-
-Dependencies (boot order via guardian_HCL — see SPEC §10.A):
-  • SOFT: llm_worker         (REQUIRED for Tier-1 haiku; eureka Tier-2 + 3
-                              fallbacks are pure-Python templates)
-  • SOFT: metabolism_worker  (REQUIRED for budget-aware resolution scaling;
-                              absence falls back to STARVATION-mode skip)
-
-See:
-  - SPEC v1.8.3 §9.B `studio_worker` block
-  - SPEC v1.8.3 §7.1 `studio_state.bin` SHM slot row (msgpack-variable)
-  - SPEC v1.8.3 §8.7 3 new bus events (STUDIO_WORKER_READY / RENDER_REQUEST / RENDER_COMPLETED)
-  - SPEC v1.8.3 §21 D-SPEC-57
-  - PLAN_microkernel_phase_c_studio_worker_extraction.md (committed c44129ae)
 """
 from __future__ import annotations
 
@@ -89,10 +34,10 @@ logger = logging.getLogger(__name__)
 
 HEARTBEAT_INTERVAL_S = 30.0
 MAX_CONCURRENT_RENDERS = 2  # ThreadPoolExecutor cap — avoids GPU/disk thrash
-GALLERY_QUERY_TIMEOUT_S = 2.0  # work-RPC ≤2s per G19
+GALLERY_QUERY_TIMEOUT_S = 2.0
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel
+# module-level readiness sentinel
 # mirrored to the per-process SHM slot via ModuleStateWriter. Set False at
 # import time; flipped True after StudioCoordinator + publisher init.
 from titan_hcl.modules._heartbeat_grace import (
@@ -104,13 +49,13 @@ _WORKER_READY: bool = False
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 
-# Valid render types per SPEC §8.7 STUDIO_RENDER_REQUEST schema.
+# Valid render types per STUDIO_RENDER_REQUEST schema.
 _VALID_RENDER_TYPES = ("meditation", "epoch", "eureka")
 
 
 def _send(send_queue, msg_type: str, src: str, dst: str,
           payload: dict, rid: Optional[str] = None) -> None:
-    """Non-blocking publish helper (§8.0.ter D-SPEC-48 publish-non-blocking)."""
+    """Non-blocking publish helper ( publish-non-blocking)."""
     try:
         send_queue.put_nowait(make_msg(msg_type, src, dst, payload, rid=rid))
     except Exception as e:
@@ -142,13 +87,7 @@ def _send_response(send_queue, src_name: str, dst: str, payload: dict,
 def _heartbeat_loop(send_queue, name: str, stop_event: threading.Event,
                     stats_ref: dict,
                     state_writer: Optional[Any] = None) -> None:
-    """Daemon thread — MODULE_HEARTBEAT every 30s with render-volume stats.
-
-    Phase 11 §11.I.5 (Chunk 11N): also publishes ModuleStateWriter.heartbeat()
-    on the SHM slot when `state_writer` is provided AND `_WORKER_READY` is
-    True so guardian_HCL's SHM-staleness detector + observatory /v6/readiness
-    see fresh data on the same cadence as the legacy bus path.
-    """
+    """Daemon thread — MODULE_HEARTBEAT every 30s with render-volume stats."""
     while not stop_event.is_set():
         _send(send_queue, MODULE_HEARTBEAT, name, "guardian", {
             "alive": True,
@@ -167,18 +106,8 @@ def _heartbeat_loop(send_queue, name: str, stop_event: threading.Event,
 
 
 class _HaikuLLMBridge:
-    """Provider-agnostic haiku-generation adapter installed onto
-    StudioCoordinator._ollama_cloud (the attribute name is preserved for
-    minimum-diff compatibility with the existing _generate_haiku Tier-1 path).
-
-    Routes via `bus.request_async("studio_worker", "llm", {"action": "distill",
-    ...}, 30s)` to the canonical llm_proxy.distill path — same surface as
-    `LLMProxy.distill`. Future provider swaps happen in llm_worker, never in
-    studio (Maker direction 2026-05-15 — Q2 greenlight).
-
-    StudioCoordinator._generate_haiku Tier-1 calls
-    `self._ollama_cloud.complete(prompt, model, temperature, max_tokens, timeout)`.
-    This bridge exposes that same `complete` signature.
+    """Provider-agnostic haiku-generation adapter installed onto StudioCoordinator._ollama_cloud (the attribute name
+    is preserved for minimum-diff compatibility with the existing _generate_haiku Tier-1 path).
     """
 
     def __init__(self, send_queue, name: str):
@@ -193,49 +122,17 @@ class _HaikuLLMBridge:
         max_tokens: int = 60,
         timeout: float = 15.0,
     ) -> str:
-        """Route haiku gen via llm_proxy.distill. Returns the model output text,
-        or empty string on timeout / error (StudioCoordinator falls through to
-        Tier-2 template).
-
-        NOTE: this method runs INSIDE the per-render asyncio.run() event loop
-        (StudioCoordinator.express_eureka calls it). We need a way to fire a
-        bus.request_async-equivalent from this nested loop. Since the worker's
-        send_queue is thread-safe + the proxy registers a reply_queue at boot,
-        the cleanest path is to publish a QUERY directly and await a RESPONSE
-        via a per-call Future. But that requires a RESPONSE bridge.
-        SIMPLER alternative used here: bracket the LLM call as a one-way
-        publish + sync poll on a reply_queue — but we don't have a reply
-        socket here.
-        Cleanest: skip work-RPC entirely from the worker's render thread —
-        delegate to llm_proxy by routing through StudioProxy's reply channel.
-        Since this would require a roundtrip back through the proxy, AND
-        haiku generation is best-effort with template fallback, we simply
-        return "" to fall through to Tier-2/3 in-worker templates. Future
-        enhancement: wire a dedicated llm-reply socket inside studio_worker.
+        """Route haiku gen via llm_proxy.distill. Returns the model output text, or empty string on timeout / error
+        (StudioCoordinator falls through to Tier-2 template).
         """
-        # Best-effort tier-1 disabled in v1.8.3 initial ship — Tier-2 keyword
-        # templates + Tier-3 static fallback in StudioCoordinator handle the
-        # haiku generation path entirely in-worker (no external dep).
-        # Provider abstraction is in place via this bridge surface (future:
-        # wire to llm_worker via a dedicated reply socket inside the worker —
-        # tracked in `OBS-studio-haiku-llm-bridge` follow-up).
         logger.debug(
-            "[StudioWorker._HaikuLLMBridge] complete() called — "
-            "returning '' to defer to in-worker template fallback "
-            "(provider-agnostic bridge surface preserved per Maker Q2 "
-            "direction; llm-worker wire-up follow-up)")
+            "[StudioWorker._HaikuLLMBridge] complete() called — returning '' to defer to in-worker template fallback")
         return ""
 
 
 def _dispatch_render(coordinator, render_type: str, args: dict) -> dict:
-    """Run a single render synchronously (called from ThreadPoolExecutor
-    worker thread). Each render gets its own asyncio loop (cheap; ~5ms
-    overhead) and isolated error handling.
-
-    Returns a `paths` dict per SPEC §8.7 STUDIO_RENDER_COMPLETED schema:
-      meditation: {"art_path": str|None}
-      epoch:      {"tree_path": str|None, "audio_path": str|None, "composite_path": str|None}
-      eureka:     {"neural_map_path": str|None, "pulse_path": str|None}  (+ haiku_text alongside)
+    """Run a single render synchronously (called from ThreadPoolExecutor worker thread). Each render gets its own
+    asyncio loop (cheap; ~5ms overhead) and isolated error handling.
     """
     if render_type == "meditation":
         coro = coordinator.generate_meditation_art(
@@ -277,41 +174,21 @@ def _dispatch_render(coordinator, render_type: str, args: dict) -> dict:
 @with_error_envelope(module_name="studio", subsystem="entry", severity=_phase11_sev.FATAL)
 def studio_worker_main(recv_queue, send_queue, name: str,
                        config: dict) -> None:
-    """L2 module entry — Guardian supervised.
-
-    Boot sequence:
-      1. Resolve titan_id, read [expressive] + [inference] config
-      2. Build StudioCoordinator (with _HaikuLLMBridge wired to _ollama_cloud)
-      3. Build StudioStatePublisher (initial dir scan + first SHM write)
-      4. Emit STUDIO_WORKER_READY + transition SHM slot starting → booted
-         (Phase 11 §11.I.2; legacy MODULE_READY retired per locked D2)
-      5. Start heartbeat thread (30s) — actually started EARLY before
-         StudioCoordinator init so the SHM-slot last_heartbeat stays fresh
-         during the slow coordinator + publisher boot window
-      6. Main loop: drain recv_queue, dispatch by msg_type:
-           - STUDIO_RENDER_REQUEST → submit to render ThreadPoolExecutor;
-             on completion publish STUDIO_RENDER_COMPLETED + record + SHM
-           - KERNEL_EPOCH_TICK → refresh_counts + publish SHM
-           - bus.QUERY action="get_gallery" → reply with serialized gallery
-           - SAVE_NOW → refresh_counts + publish SHM (forced)
-           - MODULE_SHUTDOWN → graceful exit (wait in-flight ≤ grace, then kill)
-    """
-    # Phase 11 §11.I.5 (Chunk 11N) — reset module-level readiness sentinel.
+    """L2 module entry — Guardian supervised."""
+    # reset module-level readiness sentinel.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
 
-    # Resolve titan_id (feedback_titan_id_canonical_resolve.md — SPEC §23.17 R-PORT-1)
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = resolve_titan_id(
         (config or {}).get("titan_id") if config else None)
 
     logger.info(
-        "[StudioWorker] booting — titan_id=%s name=%s "
-        "(SPEC v1.8.3 §9.B / D-SPEC-57 / rFP §4.K)",
+        "[StudioWorker] booting — titan_id=%s name=%s",
         titan_id, name)
 
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21) ──
+    # ── / — SHM state-slot writer ──
     # Built BEFORE the slow StudioCoordinator init so titan_hcl's 1Hz SHM
     # poll sees the worker is alive while it warms.
     _state_writer = None
@@ -331,10 +208,6 @@ def studio_worker_main(recv_queue, send_queue, name: str,
             "[StudioWorker] Phase 11 ModuleStateWriter init failed "
             "(continuing — SHM slot disabled): %s", _sw_err)
 
-    # Stats dict shared with heartbeat thread (forward-declared so the
-    # early-start heartbeat closure can reference it before render loop
-    # mutates it). Phase 11 §11.I.5 — heartbeat needs to start BEFORE the
-    # slow StudioCoordinator + StudioStatePublisher init.
     stats: dict[str, int] = {
         "renders_total": 0,
         "renders_success": 0,
@@ -345,7 +218,7 @@ def studio_worker_main(recv_queue, send_queue, name: str,
     }
     stats_lock = threading.Lock()
 
-    # ── Heartbeat daemon — started EARLY (Phase 11 §11.I.5) ──
+    # ── Heartbeat daemon — started EARLY ──
     stop_event = threading.Event()
     hb_thread = threading.Thread(
         target=_heartbeat_loop,
@@ -353,8 +226,7 @@ def studio_worker_main(recv_queue, send_queue, name: str,
         daemon=True, name=f"studio-hb-{name}")
     hb_thread.start()
     logger.info(
-        "[StudioWorker] Heartbeat thread started EARLY (Phase 11 §11.I.5 — "
-        "bus + SHM cadence covers slow StudioCoordinator boot)")
+        "[StudioWorker] Heartbeat thread started EARLY (bus + SHM cadence covers slow StudioCoordinator boot)")
 
     # ── StudioCoordinator init (replicates plugin.py:_wire_studio inline) ──
     from titan_hcl.expressive.studio import StudioCoordinator
@@ -362,15 +234,10 @@ def studio_worker_main(recv_queue, send_queue, name: str,
     expressive_cfg = get_params("expressive") or {}
     output_root = Path(expressive_cfg.get("output_path", "./data/studio_exports"))
 
-    # Build coordinator — no metabolism proxy yet (would require bus.request_async
-    # to metabolism_worker; budget-aware resolution scaling deferred to a follow-up
-    # since render budgets are already gated upstream by reflex_executors /
-    # meditation flows before requests arrive).
     coordinator = StudioCoordinator(
         config=expressive_cfg,
         metabolism=None,
     )
-    # Provider-agnostic haiku bridge (Q2 greenlit 2026-05-15).
     coordinator._ollama_cloud = _HaikuLLMBridge(send_queue, name)
 
     logger.info(
@@ -379,7 +246,6 @@ def studio_worker_main(recv_queue, send_queue, name: str,
         output_root, coordinator._default_res, coordinator._highres_res,
         coordinator._nft_composite_enabled)
 
-    # ── SHM publisher init (G21 single writer for studio_state.bin) ──
     publisher = StudioStatePublisher(
         titan_id=titan_id,
         output_root=output_root,
@@ -393,9 +259,9 @@ def studio_worker_main(recv_queue, send_queue, name: str,
     # First cold publish — readers can now mmap the slot.
     publisher.publish()
 
-    # Phase A.4 (D-SPEC-70 v1.10.0) — media_state.bin sibling publisher.
-    # G21 single-writer; consumed by api_subprocess StateAccessor.media
-    # (replaces media.stats bus-cache per Preamble G18).
+    # media_state.bin sibling publisher.
+    # single-writer; consumed by api_subprocess StateAccessor.media
+    # (replaces media.stats bus-cache per Preamble).
     media_publisher = None
     try:
         from titan_hcl.logic.media_state_publisher import (
@@ -404,8 +270,7 @@ def studio_worker_main(recv_queue, send_queue, name: str,
         media_publisher = MediaStatePublisher(titan_id=titan_id)
         media_publisher.publish(coordinator)  # cold-boot first publish
         logger.info(
-            "[StudioWorker] media_state publisher attached "
-            "(G21 single-writer; Phase A.4 / D-SPEC-70)")
+            "[StudioWorker] media_state publisher attached")
     except Exception as _err:
         logger.warning(
             "[StudioWorker] media_state publisher init failed: %s — "
@@ -425,16 +290,12 @@ def studio_worker_main(recv_queue, send_queue, name: str,
         "ts": time.time(),
     })
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ─────────
-    # Replaces the legacy MODULE_READY bus emit per locked D2 — the SHM
-    # slot state=booted is the contract.
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[StudioWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[StudioWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[StudioWorker] Phase 11 write_state(booted) failed: %s",
@@ -524,7 +385,7 @@ def studio_worker_main(recv_queue, send_queue, name: str,
             if not isinstance(payload, dict):
                 payload = {}
 
-            # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ────────
+            # ── — MODULE_PROBE_REQUEST handler ────────
             if msg_type == MODULE_PROBE_REQUEST:
                 try:
                     from titan_hcl.core.probe_dispatcher import (

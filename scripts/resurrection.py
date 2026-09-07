@@ -1,48 +1,5 @@
 #!/usr/bin/env python3
-"""
-resurrection.py — The Titan Resurrection SDK (The "Defibrillator").
-
-Reconstructs a mainnet-born Titan from a "Zero-Disk" state using only the
-Maker's offline shard + the Solana blockchain + the sovereign Arweave backup
-chain. Modernized 2026-05-30 (W1.5): the dead Shadow-Drive / Cognee body has
-been replaced by the canonical §24.8 / rFP §3.1 restore engine
-(`titan_hcl.logic.backup_restore.restore_full`), and First Breath now writes
-the real kernel-boot identity artifacts.
-
-Recovery model (SPEC §G16(8) Shamir 2-of-3) — NO ENVELOPE (INV-MBR-0/10):
-  Fresh box  → raw Shard-1 (Maker, offline) + the PUBLIC titan address. From the
-               address alone the protocol discovers the GenesisNFT and the
-               on-chain Shard-3 memo (wallet-only), decrypts Shard-3 (key =
-               public pubkey), and reconstructs the keypair (Shard-1 + Shard-3).
-  Disk-alive → Shard-1 (Maker) + Shard-2 (local data/genesis_record.json).
-  Any 2 of the 3 reconstruct the 64-byte Ed25519 keypair. The Maker's shard
-  carries no locators — the wallet + chain are self-describing.
-
-Phases:
-  1. Identity Discovery  — collect shards, reconstruct + verify the keypair.
-  2+3. Re-Bodying + Re-Hydration — by DEFAULT walk the on-chain v=3 sovereign
-       backup chain (`backup_restore_sovereign.restore_body_from_chain`,
-       INV-MBR-12): no manifest, no local files — the chain IS the catalogue.
-       Each event's tarballs are fetched from Arweave + sha256/event-Merkle
-       verified, baseline→incrementals applied into a scratch dir, then atomically
-       swapped into data/. `--manifest <path>` selects the LEGACY non-sovereign
-       manifest path (debug/fallback only — needs the Maker's off-site copy).
-  4. First Breath — materialize bootable identity (plaintext 0600 keypair +
-       hardware-bound soul_keypair.enc + identity json), set RECOVERY flag.
-
-Body restore (INV-MBR-12): the v=3 memos put the backup catalogue ON-CHAIN
-(co-bundled with the ZK-Vault commit_state TXs), so a sovereign restore needs no
-manifest at all — Shard-1 + the wallet are enough. `--manifest` is retained only
-as an explicit legacy fallback.
-
-Usage:
-    # Fresh box — sovereign, wallet-only (NO envelope, NO manifest):
-    python scripts/resurrection.py --shard1 <raw_hex> --titan-pubkey <address>
-    python scripts/resurrection.py --shard1-file <path> --titan-pubkey <address>
-    python scripts/resurrection.py --shard2-local          # disk-alive recovery
-    # add --verify-only to install setup_titan's verify-only gate on first boot
-    # legacy/debug only: append --manifest <path> to use the non-sovereign path
-"""
+"""resurrection.py — The Titan Resurrection SDK (The "Defibrillator")."""
 import argparse
 import asyncio
 import json
@@ -88,16 +45,10 @@ def _config_rpc_url() -> str:
 
 
 # ---------------------------------------------------------------------------
-# Phase 1: Identity Discovery — Collect shards and reconstruct keypair
+# Identity Discovery — Collect shards and reconstruct keypair
 # ---------------------------------------------------------------------------
 def _parse_shard1(hex_str: str) -> tuple:
-    """Accept a RAW Shard-1 (canonical — NO envelope) or a legacy JSON envelope.
-
-    The sovereign input (INV-MBR-0) is the raw shard hex + the PUBLIC
-    `--titan-pubkey`; the shard carries no locators. A legacy v2.0 envelope is
-    still tolerated (its embedded pubkey is read), but is never required and is
-    never the documented path. Returns (shard_bytes, titan_pubkey_or_None).
-    """
+    """Accept a RAW Shard-1 (canonical — NO envelope) or a legacy JSON envelope."""
     try:
         raw = bytes.fromhex("".join(hex_str.split()))
     except ValueError:
@@ -125,12 +76,7 @@ def _report_identity(discovery: dict) -> None:
 
 
 def phase_1_identity(args, install_root: str) -> tuple:
-    """Collect available shards and reconstruct the Titan's keypair.
-
-    Envelope-free (INV-MBR-0/10): the Maker provides raw Shard-1 + the PUBLIC
-    Titan address; Shard-3 is discovered ON-CHAIN from the wallet alone (the
-    GenesisNFT → Shard-3 memo). Returns (key_bytes, titan_pubkey, keypair, titan_id).
-    """
+    """Collect available shards and reconstruct the Titan's keypair."""
     from titan_hcl.utils.shamir import combine_shares, decrypt_shard3
     from titan_hcl.utils import genesis_discovery
 
@@ -239,15 +185,10 @@ def phase_1_identity(args, install_root: str) -> tuple:
 
 
 # ---------------------------------------------------------------------------
-# Phase 2+3: Re-Bodying + Re-Hydration — Arweave restore via restore_full
+# 3: Re-Bodying + Re-Hydration — Arweave restore via restore_full
 # ---------------------------------------------------------------------------
 def _load_manifest(titan_id: str, install_root: str, manifest_path: str | None):
-    """Discover + load the UnifiedManifest.
-
-    Priority: --manifest <path> (Maker-supplied off-site copy) → local
-    data/backup_unified_manifest_<id>.json (disk-alive). On-chain pointer
-    discovery is a SPEC §24.13 follow-up and is NOT fabricated here.
-    """
+    """Discover + load the UnifiedManifest."""
     import shutil
     import tempfile
     from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
@@ -278,11 +219,11 @@ def _load_manifest(titan_id: str, install_root: str, manifest_path: str | None):
 
 
 def _build_memo_fetch(verify_zk: bool):
-    """Return an async memo_fetch for the legacy --manifest ZK round-trip, or a
-    guard. Memo reads route through ChainProvider.read_memo (the one sanctioned
-    chain-read path — RFP_chain_provider). The sovereign v=3 default path fetches
-    its own memos via the provider inside restore_body_from_chain; this seam is
-    only the manifest-fallback's --verify-zk check."""
+    """Return an async memo_fetch for the legacy --manifest ZK round-trip, or a guard. Memo reads route through
+    ChainProvider.read_memo (the one sanctioned chain-read path). The sovereign v=3 default path fetches its own
+    memos via the provider inside restore_body_from_chain; this seam is only the manifest-fallback's --verify-zk
+    check.
+    """
     if not verify_zk:
         async def _unused(sig: str) -> str:  # never called when verify_zk=False
             raise RuntimeError("memo_fetch invoked while verify_zk disabled")
@@ -300,9 +241,9 @@ def phase_2_3_restore(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
                        install_root: str, manifest_path: str | None,
                        network: str, verify_zk: bool, force: bool,
                        rpc_url: str | None = None):
-    """Re-body `data/` — the SOVEREIGN on-chain v=3 chain by DEFAULT (INV-MBR-12,
-    no manifest / no local files / Shard-1-only), or the LEGACY `--manifest` path
-    ONLY when a manifest is explicitly supplied (non-sovereign fallback)."""
+    """Re-body `data/` — the SOVEREIGN on-chain v=3 chain by DEFAULT (no manifest / no local files / Shard-1-only),
+    or the LEGACY `--manifest` path ONLY when a manifest is explicitly supplied (non-sovereign fallback).
+    """
     print_phase("2+3", "Re-Bodying + Re-Hydration")
 
     data_dir = os.path.join(install_root, "data")
@@ -319,7 +260,7 @@ def phase_2_3_restore(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
     if manifest_path:
         print("  [legacy] --manifest supplied → NON-sovereign manifest restore.")
         print("  (The sovereign default needs no manifest — the v=3 chain IS the")
-        print("   catalogue; INV-MBR-12. Use --manifest only for debug/legacy.)")
+        print("   catalogue;. Use --manifest only for debug/legacy.)")
         return _restore_via_manifest(
             key_bytes, titan_pubkey, titan_id, install_root=install_root,
             manifest_path=manifest_path, network=network, verify_zk=verify_zk)
@@ -346,12 +287,7 @@ def phase_2_3_restore(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
 def _restore_via_manifest(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
                            install_root: str, manifest_path: str | None,
                            network: str, verify_zk: bool):
-    """LEGACY non-sovereign body-restore via an off-site UnifiedManifest copy.
-
-    Retained ONLY as an explicit `--manifest` fallback; the sovereign v=3 chain
-    (the `phase_2_3_restore` default) needs no manifest (INV-MBR-12). This path
-    requires the Maker's off-site manifest, so it does NOT satisfy Shard-1-only.
-    """
+    """LEGACY non-sovereign body-restore via an off-site UnifiedManifest copy."""
     from titan_hcl.logic.backup_restore import build_arc_to_target, restore_full
     from titan_hcl.chain import ArweaveChainProvider
 
@@ -363,7 +299,7 @@ def _restore_via_manifest(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
     print(f"  Manifest loaded: {len(manifest.events)} event(s), "
           f"baseline={manifest.current_baseline_event_id}")
 
-    # Restore reads through the ONE provider (RFP_chain_provider).
+    # Restore reads through the ONE provider.
     provider = ArweaveChainProvider(keypair_path="", network=network)
 
     async def _arweave_fetch(tx_id: str) -> bytes:
@@ -415,7 +351,7 @@ def _restore_via_manifest(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
 
 
 # ---------------------------------------------------------------------------
-# Phase 4: First Breath — materialize bootable identity + RECOVERY flag
+# First Breath — materialize bootable identity + RECOVERY flag
 # ---------------------------------------------------------------------------
 def phase_4_first_breath(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
                           install_root: str, verify_only: bool):

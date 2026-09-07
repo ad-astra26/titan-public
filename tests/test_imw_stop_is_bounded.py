@@ -1,36 +1,4 @@
-"""Falsifier: a writer's shutdown must not hang behind an unbounded wait.
-
-CONTEXT — the D-SPEC-163 live verification (2026-08-22). The phase-split drain
-now reaches every module, but five still missed the window and were SIGKILLed:
-`imw`, `observatory_writer`, `events_teacher_writer` (all IMW-class writers),
-plus `agno_worker` and `synthesis`.
-
-`IMWDaemon.stop()` opens with:
-
-    self._server.close()
-    await self._server.wait_closed()        # <- UNBOUNDED
-
-`wait_closed()` waits for every active client connection to finish. The clients
-are other Titan workers, which under the phase-split drain are being SIGTERM'd
-at the same moment — so the writer waits on peers that are themselves shutting
-down. Live at 08:51:33, as `imw` was closing:
-
-    [cognitive_worker] [imw.client] transport broken: connection closed; reconnecting
-
-WHY THIS IS A DATA BUG, not a slow-shutdown nuisance. That await is the FIRST
-one in `stop()`, so everything behind it is blocked:
-
-    await asyncio.wait_for(self._commit_task, timeout=5.0)   # never reached
-    c.close()  for conn + shadow_conn                        # never reached
-    self._wal.close()                                        # never reached
-
-A hang there means the WAL is never closed — and then SIGKILL arrives at the
-drain deadline. That is precisely the torn-write the Phase-D.1/G16 machinery
-exists to prevent.
-
-Note the file's OWN convention already bounds the very next wait
-(`wait_for(..., timeout=5.0)`). Line 167 is the outlier, not the precedent.
-"""
+"""Falsifier: a writer's shutdown must not hang behind an unbounded wait."""
 from __future__ import annotations
 
 import asyncio
@@ -98,15 +66,15 @@ def test_stop_completes_even_when_a_client_never_disconnects():
 
 
 def test_the_wal_is_closed_even_when_the_server_hangs():
-    """THE POINT. Bounding the wait is only worth anything if the teardown
-    BEHIND it still runs — the WAL close is the data-safety step."""
+    """THE POINT. Bounding the wait is only worth anything if the teardown BEHIND it still runs — the WAL close is
+    the data-safety step.
+    """
     d = _daemon_with_hanging_server()
     asyncio.run(asyncio.wait_for(d.stop(), timeout=60))
 
     assert d._wal.closed, (
-        "the WAL was NOT closed — everything after the unbounded wait is "
-        "unreachable, so a hung client leaves the WAL open until SIGKILL. "
-        "That is the torn write Phase D.1 / G16 exists to prevent.")
+        "the WAL was NOT closed — everything after the unbounded wait is unreachable, so a hung client leaves the WAL "
+        "open until SIGKILL. That is the torn write / exists to prevent.")
     assert d._conn.closed and d._shadow_conn.closed, "DB connections left open"
 
 

@@ -1,6 +1,5 @@
-"""Phase H tests — research services (services.py) + the [research] pip install
-(phases._pip_install_research). Gates G8/G9/G10 (offline). Every shell-out is
-mocked; the live SearXNG/health check is Phase E.
+"""tests — research services (services.py) + the [research] pip install (phases._pip_install_research). Gates /
+(offline). Every shell-out is mocked; the live SearXNG/health check is.
 """
 from __future__ import annotations
 
@@ -13,7 +12,7 @@ from scripts.setup_titan import services as svc
 from scripts.setup_titan.modes import Mode
 
 
-# ── run_services_phase: SearXNG + OCR (INV-PROV-8) ───────────────────────────
+# ── run_services_phase: SearXNG + OCR ───────────────────────────
 
 def _wire(monkeypatch, *, state="absent", apt_ok=True, docker=True, run_ok=True):
     """Fake host: container `state`, apt success, docker presence, docker-run success."""
@@ -91,7 +90,7 @@ def test_searxng_settings_json_format_and_stable_secret(tmp_path):
     assert (cfg / "settings.yml").read_text() == first
 
 
-# ── _pip_install_research: [research] extra, CPU-only, --minimal-gated (G8/G10) ─
+# ── _pip_install_research: [research] extra, CPU-only, --minimal-gated ─
 
 def test_research_install_minimal_skips(monkeypatch, tmp_path):
     called = []
@@ -119,11 +118,10 @@ def test_research_install_failure_is_fail_result(monkeypatch, tmp_path):
     assert out[0].severity == "fail" and "[research]" in out[0].detail
 
 
-# ── pyproject pin-drift guard (INV-PROV-10 / gate G8 offline) ─────────────────
+# ── pyproject pin-drift guard (gate offline) ─────────────────
 
 def test_research_pyproject_pins_match_t1_set():
-    """The [research] extra is ==-pinned to T1's live venv (§6); html2text is in
-    BASE (load-bearing for the default fast scrape, not behind --minimal)."""
+    """"""
     import tomllib
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]

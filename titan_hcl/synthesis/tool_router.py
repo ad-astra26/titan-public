@@ -1,23 +1,4 @@
-"""titan_hcl.synthesis.tool_router — lean fast-model tool-decision router.
-
-Part of the 2026-06-01 tool-backstop fix (Maker-greenlit). The main agno chat
-model, buried under the heavy narration context ("the Trinity decides, the LLM
-narrates"), role-plays tool execution instead of emitting real `tool_calls`.
-Rather than coercing that model, the deterministic control plane decides:
-
-    cheap regex gate (tool_intent)  →  this fast-model router  →  plug execution
-
-The router is invoked ONLY when the regex gate detects a compute/verify signal
-(≈5% of turns), so the fast-model call's cost + latency never touch the ~95% of
-pure-conversation turns. It does NOT use OpenAI tool-calling (which the heavy
-path can't reliably trigger); instead it asks a small model to emit the exact
-Python to run as structured JSON. We then execute that through the
-`coding_sandbox` ToolPlug ourselves — deterministic, coverage-anchoring, and an
-honest verdict (the truth oracle runs the model's own code).
-
-The generated code runs in the AST-gated 256MB/30s sandbox (validate_code
-blocks os/sys/subprocess/network), so model-authored code is safe to execute.
-"""
+"""titan_hcl.synthesis.tool_router — lean fast-model tool-decision router."""
 from __future__ import annotations
 
 import json
@@ -80,9 +61,10 @@ def _parse(text: str) -> RouteDecision:
 
 
 class ToolRouter:
-    """Fast-model code router. Reuses the worker's inference provider; calls the
-    'fast' model class (resolved live per [inference] ollama_cloud_fast_models). Soft-fails to a no-tool decision
-    so the chat path never breaks on a router hiccup."""
+    """Fast-model code router. Reuses the worker's inference provider; calls the 'fast' model class (resolved live
+    per [inference] ollama_cloud_fast_models). Soft-fails to a no-tool decision so the chat path never breaks on a
+    router hiccup.
+    """
 
     def __init__(self, provider, model_class: str = "fast", timeout: float = 12.0):
         self._provider = provider

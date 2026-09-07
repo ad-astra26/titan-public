@@ -1,12 +1,4 @@
-"""PROFILING.md F4 — neural_reflex_net binary (msgpack/f32) persistence.
-
-Replaces JSON float-array serialization (~27% of cognitive_worker CPU on the
-save_all background thread) with msgpack + f32-LE blobs. Verifies:
-  1. NeuralReflexNet weights round-trip (binary).
-  2. NervousTransitionBuffer round-trip (binary).
-  3. Saved file is binary (NOT JSON — no leading `{`).
-  4. Dual-read: legacy JSON files still load (no migration step).
-"""
+"""PROFILING.md F4 — neural_reflex_net binary (msgpack/f32) persistence."""
 import json
 import os
 
@@ -72,8 +64,9 @@ def test_empty_buffer_roundtrip(tmp_path):
 
 
 def test_f4b_binary_load_keeps_ndarray_rows_and_stays_usable(tmp_path):
-    """F4b: binary load keeps observation rows as 1D ndarrays (no per-float tolist);
-    mixed ndarray(loaded)+list(added) rows must still sample/save/json-dump cleanly."""
+    """F4b: binary load keeps observation rows as 1D ndarrays (no per-float tolist); mixed
+    ndarray(loaded)+list(added) rows must still sample/save/json-dump cleanly.
+    """
     buf = NervousTransitionBuffer(max_size=50)
     for i in range(4):
         buf.add([float(i), float(i) * 2, 0.5], urgency=0.1 * i,

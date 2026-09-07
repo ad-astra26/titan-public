@@ -1,11 +1,4 @@
-"""
-social_pressure.py — Urge-driven social posting for Titan's X presence.
-
-Titan doesn't post on a schedule. He posts when accumulated SOCIAL expression
-pressure meets a meaningful inner catalyst (EUREKA, strong composition, dream
-reflection, emotion shift, on-chain anchor, etc.). This creates posts that
-emerge from genuinely different felt-states each time.
-"""
+"""social_pressure.py — Urge-driven social posting for Titan's X presence."""
 import base64
 import json
 import os
@@ -22,28 +15,8 @@ logger = logging.getLogger(__name__)
 
 # ── X Session Manager ─────────────────────────────────────────────────────
 
-# PERSISTENCE_BY_DESIGN: XSessionManager state is intentionally reset on
-# restart — circuit-breaker state (consecutive_failures, circuit_open_until)
-# is recomputed from live refresh attempts, session validity is re-derived
-# from _cached_session via _validate_session(), refresh timestamps are
-# session-scoped. The actual session cookie persists via config.toml regex-
-# write path (not self-assignment). See Tier B triage 2026-04-19.
 class XSessionManager:
-    """Permanent session lifecycle management for X/Twitter API.
-
-    Handles: validation, periodic refresh, circuit breaking, config persistence.
-    Wired into SocialPressureMeter and X_POST_DISPATCH handler.
-
-    A valid session is a base64-encoded JSON with these 8 keys:
-    __cuid, kdt, guest_id, __cf_bm, att, twid, ct0, auth_token
-
-    Sessions with only 4 keys (missing auth_token/ct0/kdt/twid) are
-    guest-only and CANNOT post tweets. The auto-refresh via twitterapi.io
-    user_login_v2 is flaky — sometimes returns full sessions, sometimes
-    guest-only. This manager retries periodically and only saves valid ones.
-
-    See: titan-docs/social_x_architecture.md
-    """
+    """Permanent session lifecycle management for X/Twitter API."""
 
     REQUIRED_KEYS = {"auth_token", "ct0"}  # Minimum for posting
     FULL_KEYS = {"auth_token", "ct0", "kdt", "twid", "__cuid", "guest_id", "__cf_bm", "att"}
@@ -89,10 +62,7 @@ class XSessionManager:
 
     @staticmethod
     def _validate_session(session: str) -> tuple[bool, list[str]]:
-        """Validate that a session has real auth cookies, not just guest-level.
-
-        Returns (is_valid, list_of_keys).
-        """
+        """Validate that a session has real auth cookies, not just guest-level."""
         if not session:
             return False, []
         try:
@@ -105,11 +75,7 @@ class XSessionManager:
             return False, []
 
     def get_session(self) -> str | None:
-        """Get the current valid session, or None if no valid session available.
-
-        This is the main entry point — call this before every API call.
-        If session is invalid or stale, triggers a background refresh attempt.
-        """
+        """Get the current valid session, or None if no valid session available."""
         # If we have a valid cached session, return it
         if self._cached_session and self._session_valid:
             return self._cached_session
@@ -152,10 +118,7 @@ class XSessionManager:
         return True
 
     def periodic_check(self) -> None:
-        """Called from the main tick loop. Attempts refresh if due.
-
-        Wire this into spirit_worker's periodic checkpoint block.
-        """
+        """Called from the main tick loop. Attempts refresh if due."""
         if self.should_attempt_refresh():
             self._maybe_refresh()
 
@@ -174,8 +137,8 @@ class XSessionManager:
         self._total_refresh_attempts += 1
 
         try:
-            # RFP_config_as_shm_state §7.C/C.3b: creds + api key resolve from the
-            # SHM slots (the daemon merges secrets.toml over config), INV-CFG-7.
+            # C.3b: creds + api key resolve from the
+            # SHM slots (the daemon merges secrets.toml over config),.
             tc = get_params("twitter_social")
             api_key = get_params("stealth_sage").get("twitterapi_io_key", "")
 
@@ -284,12 +247,8 @@ class CatalystEvent:
 
 
 class SocialPressureMeter:
-    """
-    Accumulates SOCIAL expression fires as urge pressure. When pressure
-    crosses threshold AND a catalyst event is present, a post is dispatched.
-
-    Rate-limited by hourly, daily, and minimum interval constraints.
-    Tracks recent art for co-posting and cues dreams for meditation-only posts.
+    """Accumulates SOCIAL expression fires as urge pressure. When pressure crosses threshold AND a catalyst event is
+    present, a post is dispatched.
     """
 
     _LAST_POST_FILE = "./data/last_social_post_time.txt"
@@ -350,11 +309,7 @@ class SocialPressureMeter:
         self.urge_accumulator = min(MAX_URGE, self.urge_accumulator + urge_value)
 
     def on_social_relief(self, relief_value: float):
-        """Relieve social pressure from meaningful conversation.
-
-        Conversation satisfies social urge without requiring public posting.
-        Called by persona social system after quality conversation exchanges.
-        """
+        """Relieve social pressure from meaningful conversation."""
         self.urge_accumulator = max(0.0, self.urge_accumulator - relief_value)
 
     # ── Catalyst Registration ──
@@ -413,11 +368,7 @@ class SocialPressureMeter:
     # ── Post Decision ──
 
     def _get_rolling_counts(self) -> tuple[int, int]:
-        """Rolling post counts from SQLite ledger (survives restarts).
-
-        Returns (posts_last_hour, posts_last_24h) from engagement_ledger.
-        Falls back to volatile counters if DB unavailable.
-        """
+        """Rolling post counts from SQLite ledger (survives restarts)."""
         try:
             import sqlite3
             db = sqlite3.connect("./data/social_graph.db", timeout=2)
@@ -442,13 +393,7 @@ class SocialPressureMeter:
             return self.posts_this_hour, self.posts_today
 
     def should_post(self) -> tuple[bool, Optional[CatalystEvent]]:
-        """
-        Check if accumulated urge + catalyst = time to post.
-
-        Returns (should_post, best_catalyst_or_None).
-        Requires BOTH sufficient urge AND at least one catalyst event.
-        Uses SQLite rolling window for rate limits (survives restarts).
-        """
+        """Check if accumulated urge + catalyst = time to post."""
         now = time.time()
 
         # Boot settling: suppress posts during startup transients
@@ -476,10 +421,7 @@ class SocialPressureMeter:
         return True, best_catalyst
 
     def record_post(self, post_id: str = ""):
-        """Called after successful post. Resets pressure and catalysts.
-
-        Also records in SQLite ledger for rolling window rate limiting.
-        """
+        """Called after successful post. Resets pressure and catalysts."""
         self.urge_accumulator = 0.0
         self.catalyst_events.clear()
         self.posts_this_hour += 1
@@ -528,11 +470,7 @@ class SocialPressureMeter:
     # ── Full State Persistence (continuity across restarts) ──
 
     def save_state(self) -> None:
-        """Persist full social pressure state for continuity across restarts.
-
-        Restarts are the Maker's event, not Titan's — his inner social state
-        (urge accumulation, pending catalysts, emotional context) should survive.
-        """
+        """Persist full social pressure state for continuity across restarts."""
         try:
             state = {
                 "urge_accumulator": self.urge_accumulator,
@@ -549,14 +487,6 @@ class SocialPressureMeter:
                 ],
                 "recent_post_ids": self.recent_post_ids,
                 "timestamp": time.time(),
-                # AUDIT §C closure (rFP §P2): the old "circuit_open_until" entry
-                # was VESTIGIAL — _circuit_open_until lives on XSessionManager,
-                # not on the meter (the hasattr guard was always False → wrote
-                # 0.0). Circuit-breaker state is INTENTIONALLY reset-on-restart
-                # anyway (PERSISTENCE_BY_DESIGN, Tier B triage 2026-04-19:
-                # recomputed live from refresh attempts). Removed to match the
-                # design + stop misleading persistence audits. (Superseded the
-                # 2026-04-17 "survives restarts" attempt.)
             }
             os.makedirs(os.path.dirname(self._STATE_FILE) or ".", exist_ok=True)
             tmp = self._STATE_FILE + ".tmp"

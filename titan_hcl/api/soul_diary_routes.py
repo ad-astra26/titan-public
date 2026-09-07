@@ -1,18 +1,4 @@
-"""titan_hcl/api/soul_diary_routes.py — the public Soul-Diary archive API.
-
-`RFP_titan_authored_soul_diary` §7.P9 / §6.8 / INV-SD-3. A read-only, PUBLIC
-surface (the target of the daily X-post link + the example.com archive route)
-that serves the **sanitized public projection** of each daily entry from the
-hash-chain ledger — NEVER the private chronicle. The ledger only ever holds the
-public projection + the verification hashes (the private entry lives in
-`titan_chronicles.md` + self-memory, off this surface), so the API is
-private-safe by construction; we additionally re-run `sanitize_for_public` at the
-edge as the fail-closed backstop (G9). Sequenced BEFORE P10 so the X-post link
-resolves.
-
-Isolated `APIRouter` (mirrors `chat.py`/`pitch_chat.py`) — no auth (public read),
-no coupling to the big v6 route table.
-"""
+"""titan_hcl/api/soul_diary_routes.py — the public Soul-Diary archive API."""
 from __future__ import annotations
 
 import logging
@@ -46,8 +32,9 @@ def _arweave_gateway(arweave_uri: str | None) -> str | None:
 
 
 def build_public_view(row: dict) -> dict:
-    """The PUBLIC projection of a ledger row (INV-SD-3) — sanitized at the edge,
-    with resolvable explorer/gateway links. Never exposes the private entry."""
+    """The PUBLIC projection of a ledger row — sanitized at the edge, with resolvable explorer/gateway links. Never
+    exposes the private entry.
+    """
     pub_entry, _ = sanitize_for_public(row.get("public_entry") or "")
     distillation, _ = sanitize_for_public(row.get("distillation") or "")
     nft_addr = row.get("nft_addr")
@@ -118,8 +105,9 @@ def soul_diary_entry(date: str) -> dict:
 
 @router.get("/{date}/art")
 def soul_diary_art(date: str):
-    """Serve the day's procedural felt-art image (INV-SD-4 — no private data, so
-    public-safe). The archive page <img> renders this."""
+    """Serve the day's procedural felt-art image (no private data, so public-safe). The archive page <img> renders
+    this.
+    """
     try:
         row = _row_for_date(date)
     except Exception:  # noqa: BLE001

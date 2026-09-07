@@ -1,12 +1,5 @@
-"""Chunk D (RFP_meta-reasoning_CGN_FIX.md §4.4) — verify the gentler
-α-ramp warm-up tier + time-escape hatch added to DynamicRewardAccumulator.
-
-5-tier schedule:
-  0–500     → α=0.10  (NEW warm-up tier)
-  500–2000  → α=0.25
-  2000–5000 → α=0.50
-  5000–10K  → α=0.75
-  10K–20K   → α=1.00  (steady)
+"""(reasoning_CGN_FIX.md) — verify the gentler α-ramp warm-up tier + time-escape hatch added to
+DynamicRewardAccumulator.
 """
 from __future__ import annotations
 
@@ -39,7 +32,7 @@ from titan_hcl.logic.meta_dynamic_rewards import DynamicRewardAccumulator
     (50000,  1.00, "steady"),
 ])
 def test_alpha_ramp_5_tier_schedule(count, expected_alpha, expected_phase):
-    """Verify 5-tier schedule per RFP §4.4 (gentler than original 4-tier)."""
+    """Verify 5-tier schedule per (gentler than original 4-tier)."""
     acc = DynamicRewardAccumulator(alpha_ramp_enabled=True)
     acc._total_outcomes = count
     assert acc.current_alpha() == pytest.approx(expected_alpha)
@@ -47,8 +40,7 @@ def test_alpha_ramp_5_tier_schedule(count, expected_alpha, expected_phase):
 
 
 def test_alpha_ramp_disabled_returns_zero():
-    """When alpha_ramp_enabled=False, α is hard-wired to 0.0 regardless
-    of outcome count (Session 1 safety interlock)."""
+    """"""
     acc = DynamicRewardAccumulator(alpha_ramp_enabled=False)
     acc._total_outcomes = 50000
     assert acc.current_alpha() == 0.0
@@ -56,12 +48,10 @@ def test_alpha_ramp_disabled_returns_zero():
 
 
 def test_alpha_warmup_tier_is_new_in_chunk_d():
-    """Pre-Chunk-D the schedule jumped from 0→0.25 at count=500. Chunk D
-    inserts a 0.10 warm-up tier for the first 500 outcomes to prevent
-    policy thrashing when the policy is 100% FORMULATE-dominant."""
+    """Pre-Chunk-D the schedule jumped from 0→0.25 at count=500. inserts a 0.10 warm-up tier for the first 500
+    outcomes to prevent policy thrashing when the policy is 100% FORMULATE-dominant.
+    """
     acc = DynamicRewardAccumulator(alpha_ramp_enabled=True)
-    # At count=0, pre-Chunk-D would have returned 0.0 (warm_up=no-α);
-    # Chunk D returns 0.10.
     acc._total_outcomes = 0
     assert acc.current_alpha() == 0.10
     acc._total_outcomes = 1
@@ -79,8 +69,7 @@ def test_alpha_warmup_tier_is_new_in_chunk_d():
 
 
 def test_time_escape_no_boost_before_threshold():
-    """Time-escape boost only kicks in after `time_escape_seconds_per_step`
-    elapses since the last tier promotion."""
+    """Time-escape boost only kicks in after `time_escape_seconds_per_step` elapses since the last tier promotion."""
     acc = DynamicRewardAccumulator(
         alpha_ramp_enabled=True,
         time_escape_seconds_per_step=10.0,  # tight for fast test
@@ -135,8 +124,7 @@ def test_time_escape_disabled_returns_count_based_only():
 
 
 def test_time_escape_resets_on_tier_promotion():
-    """When count-based α promotes to a higher tier, the escape timer
-    resets and the accumulated boost clears."""
+    """When count-based α promotes to a higher tier, the escape timer resets and the accumulated boost clears."""
     acc = DynamicRewardAccumulator(
         alpha_ramp_enabled=True,
         time_escape_seconds_per_step=10.0,
@@ -180,15 +168,14 @@ def test_time_escape_first_tier_promotion_seen(caplog):
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Acceptance criteria from RFP §4.4 expected outcomes
+# Acceptance criteria from expected outcomes
 # ──────────────────────────────────────────────────────────────────────
 
 
 def test_worst_case_reaches_alpha_one_within_nine_weeks():
-    """RFP §4.4: 'Worst-case the system reaches α=1.0 within 9 weeks of
-    activation regardless of outcome rate.' Verified: at default settings
-    (7d per step × 0.10 increment), 10 steps × 0.10 = 1.0 → 70 days ≈ 10
-    weeks. Some headroom built in.
+    """'Worst-case the system reaches α=1.0 within 9 weeks of activation regardless of outcome rate.' Verified: at
+    default settings (7d per step × 0.10 increment), 10 steps × 0.10 = 1.0 → 70 days ≈ 10 weeks. Some headroom
+    built in.
     """
     acc = DynamicRewardAccumulator(
         alpha_ramp_enabled=True,

@@ -1,15 +1,8 @@
 //! exit — Substrate exit code taxonomy.
-//!
-//! Per SPEC §15: shared canonical taxonomy across all Rust binaries. Substrate
-//! uses the same codes as kernel-rs so kernel's supervisor can interpret child
-//! exit consistently per §11.B.2 escalation policy.
 
 use std::process::ExitCode;
 
-/// Canonical substrate exit codes per SPEC §15.
-///
-/// Codes 0..=8 match `titan-kernel-rs::exit::KernelExitCode` semantics; codes
-/// ≥ 64 are reserved supervision codes.
+/// Canonical substrate exit codes
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(u8)]
 pub enum SubstrateExitCode {
@@ -19,31 +12,26 @@ pub enum SubstrateExitCode {
     Generic = 1,
     /// Config error (invalid CLI / missing required env). Maker must fix.
     ConfigError = 2,
-    /// Identity-related error. Substrate doesn't load identity directly
-    /// (kernel passes authkey via env per §3 D08); this code is reserved
-    /// for future use + parity with kernel.
+    /// Identity-related error. Substrate doesn't load identity directly (kernel passes authkey via env); this code is
+    /// reserved for future use + parity with kernel.
     IdentityError = 3,
     /// Bus connect failure — can't connect to `/tmp/titan_bus_<id>.sock`.
     BusConnectFailure = 4,
-    /// Shm open / fastbus attach failure — can't open kernel-pre-created
-    /// slot file or fastbus.bin.
+    /// Shm open / fastbus attach failure — can't open kernel-pre-created slot file or fastbus.bin.
     ShmOpenFailure = 5,
-    /// Child spawn limit reached — substrate couldn't spawn
-    /// `titan-unified-spirit-rs` (or future real
-    /// `titan-unified-spirit-rs`).
+    /// Child spawn limit reached — substrate couldn't spawn `titan-unified-spirit-rs` (or future real `titan-unified-
+    /// spirit-rs`).
     ChildLimitReached = 6,
     /// `prctl(PR_SET_PDEATHSIG, SIGTERM)` syscall failed at boot.
     PdeathSigFailure = 7,
-    /// Adoption rejected (unused in C-S3 — substrate has no spawn-mode peer
-    /// today; reserved for parity with B.2.1 supervision-transfer).
+    /// Adoption rejected (unused in — substrate has no spawn-mode peer today; reserved for parity with supervision-
+    /// transfer).
     AdoptionRejected = 8,
-    /// Supervisor self-terminated after escalation `terminate` decision.
-    /// Per SPEC §15 + §11.B.1 step 6b — kernel cascades a fresh substrate
-    /// when this code is observed.
+    /// Supervisor self-terminated after escalation `terminate` decision. Per + step 6b — kernel cascades a fresh
+    /// substrate when this code is observed.
     SupervisorSelfTerminate = 64,
-    /// Boot didn't reach `MODULE_READY` within budget. SPEC §15 supervision
-    /// range (64..=127). Was 64 pre-C-S7; bumped to 65 to free 64 for the
-    /// canonical SupervisorSelfTerminate semantic per SPEC §15.
+    /// Boot didn't reach `MODULE_READY` within budget. supervision range (64..=127). Was 64 pre-; bumped to 65 to
+    /// free 64 for the canonical SupervisorSelfTerminate semantic
     BootFailure = 65,
 }
 

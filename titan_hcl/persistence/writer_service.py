@@ -1,12 +1,4 @@
-"""IMW daemon — single-writer asyncio service.
-
-Runs as a Guardian-supervised module. Owns the ONLY write connection to
-data/inner_memory.db. Accepts framed msgpack requests over a unix domain
-socket, journals via service_wal, group-commits batches to the DB, and
-responds to callers with ACK/NAK.
-
-See titan-docs/PLAN_inner_memory_writer_service.md §8 for full design.
-"""
+"""IMW daemon — single-writer asyncio service."""
 from __future__ import annotations
 
 import asyncio
@@ -80,29 +72,14 @@ class IMWDaemon:
     # ── lifecycle ────────────────────────────────────────────────────
 
     async def start(self) -> None:
-        # BOOT RESILIENCE (V+C): `ServiceWAL.__init__` runs `_scan_last_checkpoint`,
-        # a SYNCHRONOUS full-wal scan (read + msgpack-unpack every record). On a large
-        # wal that blocks the event-loop thread → starves the supervision threads.
-        # Build it in an executor so the scan runs off the loop thread (the heartbeat +
-        # bus-watcher threads keep running via GIL time-slicing). The replay itself is
-        # made cooperative in _replay_service_wal.
         _loop = asyncio.get_running_loop()
         self._wal = await _loop.run_in_executor(
             None, ServiceWAL, self._cfg.wal_path, self._cfg.service_wal_max_mb)
         self._conn = self._open_db(self._cfg.db_path)
-        # Optional shadow connection — needed by any mode that fires shadow
-        # writes (Phase 1 shadow mode + Phase 3 hybrid mode for non-canonical
-        # tables). Without this, target_db="shadow" requests silently fall
-        # back to the primary connection in _get_conn(), corrupting primary
-        # with duplicate rows.
         if self._cfg.mode in ("shadow", "hybrid") and self._cfg.shadow_db_path:
             self._shadow_conn = self._open_db(self._cfg.shadow_db_path)
             logger.info("[imw] %s mode: secondary DB at %s",
                         self._cfg.mode, self._cfg.shadow_db_path)
-            # Replicate primary schema → shadow so shadow writes land against
-            # the right tables. Without this, every shadow INSERT fails with
-            # "no such table: X" until someone runs the DDL manually.
-            # Learned the hard way 2026-04-20 on the first shadow-mode boot.
             self._sync_shadow_schema()
         await self._replay_service_wal()
         await self._replay_orphan_caller_journals()
@@ -127,10 +104,7 @@ class IMWDaemon:
         )
 
     def _sync_shadow_schema(self) -> None:
-        """Copy all CREATE TABLE/INDEX statements from primary to shadow.
-
-        Idempotent — uses IF NOT EXISTS. Only touches schema, not data.
-        """
+        """Copy all CREATE TABLE/INDEX statements from primary to shadow."""
         if self._conn is None or self._shadow_conn is None:
             return
         schema_rows = self._conn.execute(
@@ -164,18 +138,6 @@ class IMWDaemon:
         self._stop_event.set()
         if self._server is not None:
             self._server.close()
-            # BOUNDED — `wait_closed()` waits for every active client connection
-            # to finish, and the clients are other Titan workers that the
-            # phase-split drain (SPEC §11.B.6) SIGTERMs at the same moment. So
-            # this waited on peers that were themselves shutting down, and it is
-            # the FIRST await in stop(): a hang here makes the commit-task wait,
-            # the DB closes and — critically — `self._wal.close()` below
-            # unreachable, so the WAL stays open until the drain deadline
-            # SIGKILLs the process. That is the torn write Phase D.1 / G16
-            # exists to prevent. Live 2026-08-22: imw, observatory_writer and
-            # events_teacher_writer all missed the 45s window this way.
-            # 5.0s matches the commit-task bound immediately below — this file's
-            # own convention; the unbounded call was the outlier.
             try:
                 await asyncio.wait_for(self._server.wait_closed(), timeout=5.0)
             except asyncio.TimeoutError as _swallow_exc:
@@ -235,23 +197,8 @@ class IMWDaemon:
         return conn
 
     def _online_backup_to(self, dest_path: str) -> int:
-        """Write a transactionally-consistent point-in-time snapshot of the owned
-        (primary) DB to `dest_path` via `VACUUM INTO` (RFP_backup_redesign_spine
-        A.0; §24.5.a v0.4.1).
-
-        Runs in a worker thread (via `asyncio.to_thread` in `_handle_request`) on
-        its OWN connection — NOT `self._conn` — so the daemon's commit loop is
-        untouched (INV: IMW write path untouched). `VACUUM INTO` is one atomic
-        statement = one consistent read transaction: it converges in a SINGLE pass
-        regardless of concurrent writes, and in WAL mode the read transaction never
-        blocks the writer (verified: 256 commits landed during a 609 ms vacuum of a
-        123 MB DB). It SUPERSEDES the stepped `conn.backup(pages,sleep)` online
-        backup, which restarted from page 1 on every external commit and so
-        LIVELOCKED on a continuously-written DB (never converged → ~50% CPU spin +
-        300 s IPC timeout + GB of partial `.snap.` litter). Bonus: a defragmented,
-        often-smaller image.
-
-        Returns the snapshot's size in bytes.
+        """Write a transactionally-consistent point-in-time snapshot of the owned (primary) DB to `dest_path` via `VACUUM
+        INTO`.
         """
         src_db = self._cfg.db_path
         dest = Path(dest_path)
@@ -281,16 +228,6 @@ class IMWDaemon:
     async def _replay_service_wal(self) -> None:
         if self._wal is None or self._conn is None:
             return
-        # BOOT RESILIENCE (V+C): the OLD path did per-record BEGIN/COMMIT inside an
-        # `async` loop that NEVER `await`ed. For a large uncommitted wal (e.g. 61MB
-        # after an unclean shutdown) that is tens of thousands of one-row txns run as
-        # ONE synchronous GIL-holding block → it starves the heartbeat + bus-watcher
-        # threads (persistence_entry.py) → guardian's hb_timeout fires mid-replay →
-        # imw is killed and restarts the replay from scratch → an infinite boot loop
-        # (observed live on T1, 2026-06-18). Fix: chunk into batched transactions
-        # (one COMMIT per _REPLAY_BATCH records) AND `await asyncio.sleep(0)` at each
-        # batch boundary so the GIL is released and the supervision threads run. Same
-        # work, applied cooperatively + far fewer commits → boots regardless of size.
         _REPLAY_BATCH = 1000
         count = 0
         in_batch = 0
@@ -347,10 +284,6 @@ class IMWDaemon:
     async def _replay_orphan_caller_journals(self) -> None:
         if self._conn is None:
             return
-        # Match the writer client's per-instance journal naming: each daemon
-        # only scans journals owned by its own writer client (derived from
-        # the same cfg.socket_path stem). See journal.scan_orphan_journals
-        # for the rationale.
         instance = Path(self._cfg.socket_path).stem or "imw"
         for path, pid in scan_orphan_journals(
             self._cfg.journal_dir, instance_prefix=instance):
@@ -477,11 +410,6 @@ class IMWDaemon:
             ))
             return
         if req.op == "snapshot":
-            # RFP_backup_redesign_spine A.0 (ARCHITECTURE_backup_restore §24.5.a):
-            # write a transactionally-consistent online backup of the owned DB to
-            # req.dest_path. Runs OFF the event loop (to_thread) on a SEPARATE
-            # read-only connection so the commit loop / write latency are unchanged.
-            # NOT journaled (a snapshot must never be replayed on reconnect).
             if not req.dest_path:
                 await ack_queue.put(WriteResponse(
                     req_id=req.req_id, ok=False,
@@ -540,11 +468,9 @@ class IMWDaemon:
     # ── commit loop ──────────────────────────────────────────────────
 
     def _warn_if_wal_backing_up(self) -> None:
-        """B (observability): if the service-wal is filling while commits aren't
-        draining it, surface a LOUD throttled warning BEFORE it silently approaches
-        the rotation cap (the 61MB silent-stall condition that boot-looped T1). Names
-        the failure so the guardian/operator sees it early instead of only on the next
-        restart. Soft — never raises into the commit loop."""
+        """Names the failure so the guardian/operator sees it early instead of only on the next restart. Soft — never
+        raises into the commit loop.
+        """
         try:
             if self._wal is None:
                 return
@@ -561,25 +487,10 @@ class IMWDaemon:
                         "(queue_depth=%d) — commits are not draining the wal",
                         backlog_mb, self._cfg.service_wal_max_mb, self._queue.qsize())
         except Exception:  # noqa: BLE001
-            # REVIEWED 2026-08-22 (silent-swallow sweep): intentionally bare.
-            # This guards a LOGGING call about WAL backlog — failing to log is not
-            # data loss, and raising would break the very commit loop the warning
-            # exists to describe.
             pass
 
     def _maybe_truncate_sqlite_wal(self) -> None:
-        """Periodically TRUNCATE-checkpoint the owned SQLite WAL file(s).
-
-        `_open_db` sets wal_autocheckpoint=1000 so the WAL's LIVE content stays
-        tiny (passive checkpoint, in-place), but passive autocheckpoint never
-        shrinks the *file* — only close() did. A long-lived writer therefore pins
-        `.db-wal` at a historical high-water mark (consciousness.db-wal reached
-        2.3GB, 2026-07-07). This bounds the file. Runs INLINE on the commit-loop
-        task → serialized with commits on these exact connections (no cross-thread
-        race). Best-effort: any error is swallowed so it can NEVER break the write
-        path. Cheap: the live backlog is already checkpointed by autocheckpoint,
-        so TRUNCATE just flushes the small tail + ftruncates the file.
-        """
+        """Periodically TRUNCATE-checkpoint the owned SQLite WAL file(s)."""
         interval = self._cfg.wal_truncate_interval_s
         if interval <= 0:   # kill-switch → old behavior (only close() truncates)
             return
@@ -590,25 +501,12 @@ class IMWDaemon:
         for conn in (self._conn, self._shadow_conn):
             if conn is None:
                 continue
-            # BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816: this used to be
-            # `conn.execute(...)` inside `except sqlite3.Error`. The pragma does
-            # not RAISE on failure — it reports in its return row — so a
-            # checkpoint pinned by a leaked reader was invisible for 3 days
-            # while consciousness.db-wal grew to 1.82 GB. checkpoint_wal reads
-            # that row and counts an incomplete checkpoint on the warning monitor.
             checkpoint_wal(conn, "TRUNCATE", label="[imw] periodic",
                            key="persistence.writer_service.wal_truncate")
 
     async def _commit_loop(self) -> None:
         batch_window = self._cfg.batch_window_ms / 1000.0
         max_batch = self._cfg.max_batch_size
-        # B (boot-resilience guard): the per-iteration body is wrapped so an
-        # UNEXPECTED exception (anything _commit_batch / acks / metrics could raise)
-        # can NEVER terminate the commit loop. Before this guard, a single unguarded
-        # exception silently killed the loop → commits stopped → the wal accumulated
-        # unbounded (the 61MB → boot-loop root condition, T1 2026-06-18). On error we
-        # log (throttled) + continue; the offending batch's writes stay in the wal and
-        # are replayed on the next pass/boot — never lost.
         _consecutive_errors = 0
         while not self._stop_event.is_set():
             try:
@@ -646,9 +544,6 @@ class IMWDaemon:
                 try:
                     self._metrics.incr_errors(f"commit_loop: {e}")
                 except Exception:  # noqa: BLE001
-                    # REVIEWED 2026-08-22 (silent-swallow sweep): intentionally bare.
-                    # A metrics counter failing inside an error path must not mask or
-                    # replace the real error `e` that is being handled.
                     pass
                 logger.error("[imw] commit-loop iteration error (#%d, loop survives): "
                              "%s", _consecutive_errors, e,
@@ -783,8 +678,6 @@ class _BatchError(Exception):
         self.err = err
 
 
-# Generic alias — preferred name for new code.
-# Per rFP_universal_sqlite_writer Phase 4 (2026-04-27).
 SqliteWriterDaemon = IMWDaemon
 
 

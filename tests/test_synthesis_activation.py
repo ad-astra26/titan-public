@@ -1,6 +1,4 @@
-"""Phase 1 base-level activation tests — D-SPEC-123 (SPEC v1.56.0 §25 /
-arch §5.2). Pure-math validation of B_i and the Petrov tail.
-"""
+"""base-level activation tests — (arch). Pure-math validation of B_i and the Petrov tail."""
 from __future__ import annotations
 
 import math
@@ -18,7 +16,7 @@ from titan_hcl.synthesis.activation import (
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# record_access — use-gated reinforcement (INV-Syn-5)
+# record_access — use-gated reinforcement
 # ─────────────────────────────────────────────────────────────────────────
 
 def test_record_access_increments_count_and_log():

@@ -1,14 +1,4 @@
-"""
-tests/test_t3_inner_coordinator.py — T3: Inner Trinity Coordinator tests.
-
-6 tests covering:
-  - Coordinator tick computes observables
-  - Coordinator buffers outer snapshots
-  - SpiritState updated after tick
-  - InnerState updated after tick
-  - Coordinator works without TitanVM (graceful degradation)
-  - Backward compatible with existing spirit_worker behavior
-"""
+""""""
 import pytest
 
 

@@ -1,13 +1,4 @@
-"""
-reasoning_state_publisher — ReasoningStatePublisher writes
-reasoning_state.bin SHM slot.
-
-Producer for reasoning_state slot per SPEC §7.1 (D-SPEC-71 v1.10.0). G21
-single-writer contract: only cognitive_worker publishes here (ReasoningEngine
-lives in cognitive_worker per SPEC §1 glossary line 321).
-
-Closes the reasoning.stats bus-cache state-lookup per Preamble G18.
-"""
+"""reasoning_state_publisher — ReasoningStatePublisher writes reasoning_state.bin SHM slot."""
 from __future__ import annotations
 
 import time
@@ -58,11 +49,6 @@ class ReasoningStatePublisher(BaseStatePublisher):
             "last_outcome": str(stats.get("last_outcome", "") or ""),
             "action_distribution": {str(k): int(v) for k, v in action_dist.items()
                                     if isinstance(v, (int, float))},
-            # ── Additive: live reasoning telemetry the Observatory
-            # ReasoningTab consumes (ConfidenceGauge + NeuromodPanel +
-            # Technical panel). ReasoningEngine.get_stats() produces all of
-            # these; the publisher previously dropped them. Additive msgpack
-            # extension — v1 readers tolerate missing keys.
             "total_conclusions": int(stats.get("total_conclusions", 0) or 0),
             "total_reasoning_steps": int(stats.get("total_reasoning_steps", 0) or 0),
             "is_active": bool(stats.get("is_active", False)),

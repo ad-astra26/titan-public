@@ -1,14 +1,4 @@
-"""titan_hcl.probes.expression — expression_worker probe (Chunk 11N body).
-
-Phase 11 §11.I.3 contract: returns `ProbeResult.ok_()` IFF expression_worker's
-in-process readiness sentinel (`_WORKER_READY`) is True. False ⇒ failing
-probe with a typed `ModuleError` envelope so titan_hcl + observatory
-`/v6/errors` surface the cause.
-
-Lazy import keeps this module orchestrator-side-safe — importing
-`titan_hcl.probes.expression` from titan_hcl never pulls in the
-ExpressionManager / composer dependency stack.
-"""
+"""titan_hcl.probes.expression — expression_worker probe ( body)."""
 from __future__ import annotations
 
 import time
@@ -19,12 +9,7 @@ from ..errors import ModuleError, ModuleErrorCode, Severity
 
 
 def expression_worker_probe(bus_client: Optional[Any] = None) -> ProbeResult:
-    """Probe expression_worker — ExpressionManager.evaluate_all dry-run ≤500ms.
-
-    Returns `ProbeResult.ok_()` only if the module-level `_WORKER_READY`
-    sentinel has been flipped True by the expression_worker entry function
-    (which happens AFTER ExpressionManager init completes).
-    """
+    """Probe expression_worker — ExpressionManager.evaluate_all dry-run ≤500ms."""
     t0 = time.perf_counter()
     try:
         from titan_hcl.modules import expression_worker as _expr_mod

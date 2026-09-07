@@ -1,13 +1,4 @@
-"""
-tests/test_arc_goal_detector.py — ARC goal detector unit tests.
-
-Covers G1 empirical capture + G2 ls20 character/target detection + goal-distance
-reward per rFP_arc_training_fix (2026-04-13).
-
-Run:
-    source test_env/bin/activate
-    python -m pytest tests/test_arc_goal_detector.py -v -p no:anchorpy
-"""
+"""tests/test_arc_goal_detector.py — ARC goal detector unit tests."""
 import json
 import os
 
@@ -30,7 +21,7 @@ def gd(tmp_path, monkeypatch):
     return GoalDetector(persist_dir=str(tmp_path / "data" / "arc_agi_3"))
 
 
-# ── G1: Empirical goal capture ───────────────────────────────────────
+# ──: Empirical goal capture ───────────────────────────────────────
 
 def test_no_goal_before_first_win(gd):
     assert gd.get_goal("ls20") is None
@@ -123,7 +114,7 @@ def test_goal_distance_reward_no_change(gd):
     assert gd.goal_distance_delta(prev, new, goal) == 0.0
 
 
-# ── G2: ls20 character detection ─────────────────────────────────────
+# ──: ls20 character detection ─────────────────────────────────────
 
 def test_detect_ls20_character_simple_move(gd):
     """Character is a single cell that moves between frames."""

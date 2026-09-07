@@ -1,16 +1,4 @@
-"""
-titan_hcl/logic/neural_reflex_net.py — V5 Neural Reflex Micro-Network.
-
-Tiny feedforward network for one nervous system program.
-Pure NumPy — no PyTorch dependency (follows FilterDown pattern).
-
-Architecture: input_dim → hidden_1 → hidden_2 → 1 (sigmoid)
-Default: 55 → 48 → 24 → 1 (~2,900 parameters, <0.1ms inference)
-
-Each of the 5 nervous system programs (REFLEX, FOCUS, INTUITION, IMPULSE,
-INSPIRATION) gets its own independent NeuralReflexNet that learns from
-experience which situations deserve which urgency response.
-"""
+"""titan_hcl/logic/neural_reflex_net.py — V5 Neural Reflex Micro-Network."""
 import json
 import logging
 import math
@@ -29,12 +17,6 @@ except Exception:  # pragma: no cover — msgpack is a core dep; fall back to JS
 logger = logging.getLogger(__name__)
 
 
-# ── Binary persistence (PROFILING.md F4 — f64-LE lossless (cf. D-SPEC-144 f32-BLOB)) ──────
-# JSON-dumping float arrays (`floatstr` per float) across 24+ programs on the
-# save_all() background thread was ~27% of cognitive_worker CPU (2026-05-30
-# py-spy). These helpers persist float arrays as little-endian f32 bytes inside
-# one msgpack frame instead — ~10-50x faster encode, smaller files. `load`
-# stays dual-read: legacy JSON files (first non-space byte `{`/`[`) still load.
 
 def _pack_arrays(arrays: dict) -> dict:
     """{name: ndarray-like} → {name: [shape, f64-LE bytes]} for msgpack."""
@@ -57,8 +39,9 @@ def _save_bin(path: str, meta: dict, arrays: dict) -> None:
 
 
 def _load_any(path: str) -> dict:
-    """Dual-read → flat dict (meta keys + array keys as np.float64 arrays).
-    Detects legacy JSON (first non-space byte `{`/`[`) vs the msgpack binary."""
+    """Dual-read → flat dict (meta keys + array keys as np.float64 arrays). Detects legacy JSON (first non-space byte
+    `{`/`[`) vs the msgpack binary.
+    """
     with open(path, "rb") as f:
         raw = f.read()
     head = raw.lstrip()[:1]
@@ -81,13 +64,7 @@ GRAD_CLIP = 5.0
 
 
 class NeuralReflexNet:
-    """
-    Tiny feedforward network for one nervous system program.
-
-    Forward:  input → Linear(H1) → ReLU → Linear(H2) → ReLU → Linear(1) → Sigmoid
-    Training: MSE loss with manual backprop, gradient clipping.
-    Persistence: JSON (weights as lists, same as FilterDown).
-    """
+    """Tiny feedforward network for one nervous system program."""
 
     def __init__(
         self,
@@ -135,16 +112,7 @@ class NeuralReflexNet:
         return _sigmoid_vec(z)                                  # (B, 1)
 
     def train_step(self, inputs: np.ndarray, targets: np.ndarray) -> float:
-        """
-        Single training step with MSE loss + backprop.
-
-        Args:
-            inputs:  (batch, input_dim) observation vectors
-            targets: (batch, 1) target urgencies ∈ [0, 1]
-
-        Returns:
-            MSE loss value.
-        """
+        """Single training step with MSE loss + backprop."""
         inputs = np.asarray(inputs, dtype=np.float64)
         targets = np.asarray(targets, dtype=np.float64).reshape(-1, 1)
         batch_size = inputs.shape[0]
@@ -211,8 +179,9 @@ class NeuralReflexNet:
                 self.hidden_2 * 1 + 1)
 
     def save(self, path: str) -> None:
-        """Save weights + stats as binary msgpack (f64-LE arrays, lossless). Atomic write
-        (tmp→rename). load() stays dual-read (legacy JSON still loads). PROFILING.md F4."""
+        """Save weights + stats as binary msgpack (f64-LE arrays, lossless). Atomic write (tmp→rename). load() stays
+        dual-read (legacy JSON still loads). PROFILING.md F4.
+        """
         meta = {
             "name": self.name,
             "input_dim": self.input_dim,
@@ -274,14 +243,7 @@ class NeuralReflexNet:
             return False
 
     def _migrate_weights(self, data: dict, old_dim: int, old_h1: int, old_h2: int) -> None:
-        """Migrate weights when input_dim or hidden sizes changed.
-
-        Strategy: preserve as much learned knowledge as possible.
-        - w1: copy old rows, Xavier-init new rows scaled ×0.1 (minimize disruption)
-        - b1: copy old values, zero-init new
-        - w2: copy old block, Xavier-init expansion scaled ×0.1
-        - b2, w3, b3: copy if h2 unchanged, expand if needed
-        """
+        """Migrate weights when input_dim or hidden sizes changed."""
         old_w1 = np.array(data["w1"], dtype=np.float64)
         old_b1 = np.array(data["b1"], dtype=np.float64)
         old_w2 = np.array(data["w2"], dtype=np.float64)
@@ -350,10 +312,7 @@ class NeuralReflexNet:
 # recomputed from buffer contents on load — tracks position within the
 # ring-buffer, not an independently-persistable state field.
 class NervousTransitionBuffer:
-    """
-    Per-program transition buffer for neural training.
-    Follows TransitionBuffer pattern from filter_down.py.
-    """
+    """Per-program transition buffer for neural training. Follows TransitionBuffer pattern from filter_down.py."""
 
     def __init__(self, max_size: int = 2000):
         self.max_size = max_size
@@ -403,14 +362,7 @@ class NervousTransitionBuffer:
 
     def update_recent_rewards(self, reward: float, k: int = 1,
                               decay: float = 0.5) -> int:
-        """rFP β Stage 2: eligibility-trace credit assignment.
-
-        Apply `reward` to the last K fired transitions with exponential
-        decay: reward(0)=reward, reward(1)=reward*decay, reward(2)=reward*decay^2,
-        etc. Walks backward from the most recent fire.
-
-        Returns the number of transitions actually updated (≤ K).
-        """
+        """β Stage 2: eligibility-trace credit assignment."""
         updated = 0
         decay_factor = 1.0
         # Walk backward through buffer finding fired transitions
@@ -425,20 +377,7 @@ class NervousTransitionBuffer:
 
     def update_soft_reward(self, reward: float, fire_threshold: float,
                             soft_factor: float = 0.5) -> bool:
-        """rFP β Stage 2: soft-fire propagation.
-
-        For a NOT-FIRED most-recent transition, apply a scaled reward
-        proportional to how close the urgency was to the fire threshold.
-
-        urgency_ratio = last_urgency / fire_threshold (clamped [0, 1])
-        soft_reward = reward * urgency_ratio * soft_factor
-
-        This breaks the class imbalance (target=0 dominance for not-fired
-        samples) by giving the network gradient signal for "close to firing"
-        states without polluting the genuinely-restraint cases.
-
-        Returns True if a soft reward was applied (urgency was meaningful).
-        """
+        """β Stage 2: soft-fire propagation."""
         if not self._urgencies:
             return False
         last_urg = self._urgencies[-1]
@@ -452,15 +391,7 @@ class NervousTransitionBuffer:
         return True
 
     def sample_stratified(self, batch_size: int) -> tuple:
-        """rFP β Stage 2: 50/50 fired-vs-not-fired stratified sampling.
-
-        Combats class imbalance during training (97-99% of transitions
-        are not-fired by default). Falls back to uniform `sample()` if
-        one class is empty (e.g., very early training).
-
-        Returns same tuple shape as sample(): (obs, urgencies, vm_baselines,
-        rewards, fired) — each as np.ndarray.
-        """
+        """β Stage 2: 50/50 fired-vs-not-fired stratified sampling."""
         import numpy as _np
         fired_idx = [i for i, f in enumerate(self._fired) if f]
         not_fired_idx = [i for i, f in enumerate(self._fired) if not f]
@@ -487,13 +418,7 @@ class NervousTransitionBuffer:
         )
 
     def sample(self, batch_size: int) -> tuple:
-        """
-        Random sample for training.
-
-        Returns:
-            (observations, urgencies, vm_baselines, rewards, fired)
-            Each as np.ndarray.
-        """
+        """Random sample for training."""
         n = len(self._observations)
         if n == 0:
             return (np.array([]), np.array([]), np.array([]),
@@ -546,12 +471,6 @@ class NervousTransitionBuffer:
 
             def _tolist(x):
                 return x.tolist() if hasattr(x, "tolist") else (x or [])
-            # PROFILING.md F4b — observations is the 2D hot array. For the binary
-            # path keep its rows as 1D ndarrays (list(arr) = N row-views) instead
-            # of arr.tolist() (which materializes N×D Python floats — ~27% of a
-            # booting cognitive_worker). add() appends list rows; mixed list/ndarray
-            # rows are fine for index/sample/save (np.asarray stacks either). Rows
-            # are read-only views and never mutated in place (verified usages).
             _obs = data.get("observations", [])
             self._observations = list(_obs) if hasattr(_obs, "shape") else (_obs or [])
             self._urgencies = _tolist(data.get("urgencies", []))

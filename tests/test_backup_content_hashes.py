@@ -1,11 +1,4 @@
-"""Tests for SPEC §24.6 skip-if-unchanged content_hash cache.
-
-Per rFP §5.2 test coverage:
-  - Skip behavior (cheap mtime path + SHA256 confirm path)
-  - Cache invalidation on hash change
-  - Skipped_file pointer construction for manifest event
-  - Cache corruption / cross-titan rejection → rebuild from scratch
-"""
+"""Tests for skip-if-unchanged content_hash cache."""
 
 import json
 import os
@@ -55,8 +48,9 @@ def test_load_missing_file_starts_fresh(tmp_path):
 
 
 def test_load_corrupt_file_starts_fresh(tmp_path):
-    """Cache is rebuildable from disk + manifest — corruption → fresh start
-    (NOT a hard error like manifest corruption per §24.3)."""
+    """Cache is rebuildable from disk + manifest — corruption → fresh start (NOT a hard error like manifest
+    corruption).
+    """
     p = os.path.join(str(tmp_path), "backup_content_hashes_T1.json")
     Path(p).parent.mkdir(parents=True, exist_ok=True)
     with open(p, "w") as f:
@@ -113,8 +107,7 @@ def test_cheap_path_unchanged_when_mtime_le_last_upload(tmp_path):
 
 
 def test_recompute_path_unchanged_when_mtime_moved_but_content_same(tmp_path):
-    """File touched (mtime bumped) but content same → recompute confirms
-    unchanged → True, recomputed_sha."""
+    """File touched (mtime bumped) but content same → recompute confirms unchanged → True, recomputed_sha."""
     src = tmp_path / "data/x.db"
     _write(str(src), b"content_xyz")
     c = ContentHashCache(titan_id="T1", base_dir=str(tmp_path))
@@ -170,8 +163,7 @@ def test_make_skipped_file_pointer_for_known(tmp_path):
 
 
 def test_skipped_pointer_for_local_event_id_only(tmp_path):
-    """Local plane records event_id but tx_id may be None
-    (local-only Titans have no Arweave tx)."""
+    """Local plane records event_id but tx_id may be None (local-only Titans have no Arweave tx)."""
     c = ContentHashCache(titan_id="T2", base_dir=str(tmp_path))
     c.record_upload("data/foo.db", sha256="dd" * 32,
                     event_id="ev_local_7", tx_id=None)

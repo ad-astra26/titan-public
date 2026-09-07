@@ -1,20 +1,4 @@
-"""Cross-language parity test for SPEC §7.0 v1.0.0 triple-buffer wire format
-(D-SPEC-35).
-
-Verifies:
-  1. Python `StateRegistryWriter` produces byte sequences that the Rust
-     `titan-state::Slot::open` + `Slot::read` accepts as valid published
-     buffers — i.e. cross-language wire-format compatibility.
-  2. Rust-produced slot files (via the `titan-state` crate's `Slot::create`
-     + `Slot::write`) are read by the Python `StateRegistryReader` cleanly.
-  3. The `vectors.json` `shm_layout` totals match the Python `RegistrySpec.total_bytes`
-     formula for every Phase-C kernel-owned slot.
-
-Per `feedback_function_parity_vs_contract_parity.md` — function-level parity
-isn't enough; this is a CONTRACT parity test that exercises the actual
-production write/read path. If Rust and Python disagree on any wire-format
-field (offset, struct format, atomic ordering, CRC scope), this test fails.
-"""
+"""Cross-language parity test for triple-buffer wire format."""
 from __future__ import annotations
 
 import json
@@ -60,19 +44,19 @@ def shm_root(tmp_path, monkeypatch):
 
 
 def test_header_size_matches_vectors(vectors):
-    """16-byte fixed header per SPEC v1.0.0."""
+    """16-byte fixed header"""
     assert vectors["shm_layout"]["header_bytes"] == 16
     assert vectors["shm_layout"]["header_bytes"] == HEADER_SIZE
 
 
 def test_buffer_meta_size_matches_vectors(vectors):
-    """16-byte per-buffer metadata per SPEC v1.0.0."""
+    """16-byte per-buffer metadata"""
     assert vectors["shm_layout"]["buffer_meta_bytes"] == 16
     assert vectors["shm_layout"]["buffer_meta_bytes"] == BUFFER_META_SIZE
 
 
 def test_buffer_count_matches_vectors(vectors):
-    """3 buffers per slot per SPEC v1.0.0 (race-elimination requirement)."""
+    """3 buffers per slot per (race-elimination requirement)."""
     assert vectors["shm_layout"]["buffer_count"] == 3
     assert vectors["shm_layout"]["buffer_count"] == BUFFER_COUNT
 
@@ -92,8 +76,9 @@ def test_buffer_meta_struct_matches_vectors(vectors):
 
 
 def test_per_slot_total_bytes_match_formula(vectors):
-    """Every kernel-owned slot's total_bytes = 16 + 3 × (16 + payload_bytes).
-    fastbus.bin is excluded — self-contained SPSC ring."""
+    """Every kernel-owned slot's total_bytes = 16 + 3 × (16 + payload_bytes). fastbus.bin is excluded — self-
+    contained SPSC ring.
+    """
     slots = vectors["shm_layout"]["slots"]
     for name, spec in slots.items():
         if name == "fastbus.bin":
@@ -131,8 +116,7 @@ def test_header_seq_idx_truncation():
 
 
 def test_buffer_crc_known_vectors(vectors):
-    """CRC32 over (wall_ns_le8 || payload_bytes_le4 || payload) — Python
-    zlib.crc32 == Rust titan-core::shm::crc32."""
+    """CRC32 over (wall_ns_le8 || payload_bytes_le4 || payload) — Python zlib.crc32 == Rust titan-core::shm::crc32."""
     for v in vectors["shm_layout"]["crc32_known_vectors"]:
         input_bytes = v["input_ascii"].encode("ascii")
         expected_hex = v["expected_crc32_hex"]
@@ -145,9 +129,9 @@ def test_buffer_crc_known_vectors(vectors):
 
 
 def test_compute_buffer_crc32_matches_concatenated_form():
-    """`_compute_buffer_crc32(wall_ns, n, payload)` ==
-    crc32(wall_ns_le8 || n_le4 || payload). Required for Rust parity:
-    Rust `BufferMeta::compute_crc32` uses the exact same formula."""
+    """`_compute_buffer_crc32(wall_ns, n, payload)` == crc32(wall_ns_le8 || n_le4 || payload). Required for Rust
+    parity: Rust `BufferMeta::compute_crc32` uses the exact same formula.
+    """
     import zlib
 
     wall_ns = 1_700_000_000_000_000_000
@@ -164,8 +148,9 @@ def test_compute_buffer_crc32_matches_concatenated_form():
 
 
 def test_python_writer_produces_readable_slot(shm_root):
-    """A slot written via Python StateRegistryWriter must be readable by
-    a fresh Python StateRegistryReader (sanity — same-language)."""
+    """A slot written via Python StateRegistryWriter must be readable by a fresh Python StateRegistryReader (sanity —
+    same-language).
+    """
     spec = RegistrySpec(
         name="parity_slot_162d",
         dtype=np.dtype("<f4"),
@@ -182,9 +167,9 @@ def test_python_writer_produces_readable_slot(shm_root):
 
 
 def test_python_writer_byte_layout_matches_spec(shm_root):
-    """Inspect the raw byte layout: fixed header at [0:16] + buffer 1 at
-    offset _buffer_offset(1, N) (Python writer's first user-write lands
-    on idx 1 because __init__ publishes idx 0 zero-fill)."""
+    """Inspect the raw byte layout: fixed header at [0:16] + buffer 1 at offset _buffer_offset(1, N) (Python writer's
+    first user-write lands on idx 1 because __init__ publishes idx 0 zero-fill).
+    """
     N = 162 * 4  # 648 byte payload
     spec = RegistrySpec(
         name="layout_check",
@@ -227,9 +212,9 @@ def test_python_writer_byte_layout_matches_spec(shm_root):
 
 
 def test_python_initial_publish_zero_fills_buffer_0(shm_root):
-    """StateRegistryWriter.__init__ publishes version=1 at idx=0 with a
-    zero-filled capacity payload. This matches Rust Slot::create's
-    initial publish behavior so first-readers see a valid empty snapshot."""
+    """StateRegistryWriter.__init__ publishes version=1 at idx=0 with a zero-filled capacity payload. This matches
+    Rust Slot::create's initial publish behavior so first-readers see a valid empty snapshot.
+    """
     spec = RegistrySpec(
         name="initial_publish_check",
         dtype=np.dtype("<f4"),
@@ -323,10 +308,10 @@ def test_reader_rejects_corrupt_ready_idx(shm_root):
 
 
 def test_concurrent_writer_reader_zero_torn_data(shm_root):
-    """Sustained writer at high rate + reader from a separate thread.
-    Per-buffer-metadata triple-buffer eliminates torn metadata reads
-    entirely. Reader either gets a valid snapshot, gets None on the
-    rare ReaderLapped case (≥3 cycles preempted), but NEVER gets torn data."""
+    """Sustained writer at high rate + reader from a separate thread. Per-buffer-metadata triple-buffer eliminates
+    torn metadata reads entirely. Reader either gets a valid snapshot, gets None on the rare ReaderLapped case (≥3
+    cycles preempted), but NEVER gets torn data.
+    """
     import threading
     import time
 

@@ -1,17 +1,4 @@
-"""Phase 4 — Observatory /v6/synthesis/engrams/* handler tests (§P4.I + FU-1).
-
-Covers `titan_hcl/api/synthesis_engram_handlers.py`:
-- list endpoint: pagination, memory_type filter, ordering by groundedness DESC
-- get-one endpoint: returns all versions + composition edges
-- heatmap endpoint: 4x10 grid bucketed by (memory_type, groundedness decile)
-- soft-fail: missing snapshot → empty response with snapshot="missing"
-
-FU-1 swapped the read source from direct Kuzu to data/spine_snapshot.json
-(written by synthesis_worker each 60s tick). Tests build the spine via
-EngramStore in a tmp dir, call engram_store.export_snapshot() to write
-the JSON, then close the Kuzu writer and exercise the handlers (which read
-the JSON only — no Kuzu open).
-"""
+"""Observatory /v6/synthesis/engrams/* handler tests (FU-1)."""
 from __future__ import annotations
 
 import os
@@ -28,8 +15,9 @@ from titan_hcl.synthesis.outer_memory_writer import OuterMemoryWriter
 
 @pytest.fixture()
 def seeded_kuzu(monkeypatch):
-    """Real Kuzu graph in tmp + 4 spine concepts spanning all memory_types.
-    Sets TITAN_DATA_DIR so the handlers resolve the same Kuzu path."""
+    """Real Kuzu graph in tmp + 4 spine concepts spanning all memory_types. Sets TITAN_DATA_DIR so the handlers
+    resolve the same Kuzu path.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         monkeypatch.setenv("TITAN_DATA_DIR", tmp)
         handlers._reset_cache_for_tests()
@@ -58,10 +46,6 @@ def seeded_kuzu(monkeypatch):
         )
         store.bump_version("linux_terminal")  # produces v=2
 
-        # FU-1: export the spine to JSON snapshot at the canonical path
-        # the handlers will look for (data_dir/spine_snapshot.json under
-        # TITAN_DATA_DIR=tmp). Close Kuzu writer; handlers read only the
-        # JSON.
         snapshot_path = os.path.join(tmp, "spine_snapshot.json")
         store.export_snapshot(snapshot_path)
         g.close()
@@ -169,9 +153,9 @@ def test_heatmap_buckets_by_memory_type_and_decile(seeded_kuzu):
 
 
 def test_heatmap_solana_rpc_lands_in_mid_decile(seeded_kuzu):
-    """solana_rpc has the highest groundedness in the seed set
-    (epi=50 + proc=10 → g ≈ 0.54 with default weights). Lands in the
-    procedural row's decile 5+."""
+    """solana_rpc has the highest groundedness in the seed set (epi=50 + proc=10 → g ≈ 0.54 with default weights).
+    Lands in the procedural row's decile 5+.
+    """
     resp = handlers.get_synthesis_engrams_heatmap()
     proc_row = resp["heatmap"]["procedural"]
     # At least one procedural concept in decile 5+ (solana_rpc).
@@ -182,8 +166,9 @@ def test_heatmap_solana_rpc_lands_in_mid_decile(seeded_kuzu):
 
 
 def test_missing_snapshot_returns_empty_response(monkeypatch):
-    """No spine snapshot file → handler returns ok=True with empty list
-    (the frontend renders an empty state, not an error toast)."""
+    """No spine snapshot file → handler returns ok=True with empty list (the frontend renders an empty state, not an
+    error toast).
+    """
     with tempfile.TemporaryDirectory() as tmp:
         monkeypatch.setenv("TITAN_DATA_DIR", tmp)
         handlers._reset_cache_for_tests()
@@ -206,9 +191,9 @@ def test_missing_snapshot_returns_empty_response(monkeypatch):
 
 
 def test_stale_snapshot_returns_data_with_stale_flag(monkeypatch):
-    """Snapshot present but mtime > SNAPSHOT_STALENESS_SECONDS old →
-    payload still returned, with snapshot="stale" so callers can decide
-    how to react (UI can show a warning ribbon)."""
+    """Snapshot present but mtime > SNAPSHOT_STALENESS_SECONDS old → payload still returned, with snapshot="stale" so
+    callers can decide how to react (UI can show a warning ribbon).
+    """
     import json
     import os
     import time
@@ -238,8 +223,9 @@ def test_stale_snapshot_returns_data_with_stale_flag(monkeypatch):
 
 
 def test_corrupt_snapshot_returns_empty_response(monkeypatch):
-    """Snapshot file exists but is unparseable → ok=True with empty list
-    and snapshot="corrupt" so the frontend can render an empty state."""
+    """Snapshot file exists but is unparseable → ok=True with empty list and snapshot="corrupt" so the frontend can
+    render an empty state.
+    """
     import os
 
     with tempfile.TemporaryDirectory() as tmp:

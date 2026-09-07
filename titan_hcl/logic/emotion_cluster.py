@@ -1,56 +1,4 @@
-"""Emotion Cluster — k-means clustering of felt-state vectors for EMOT-CGN.
-
-⚠ TRANSITIONAL (audit 2026-04-23 Q3): The 8 hand-seeded primitive slots
-below are transitional display labels pending the v3 attractor model
-(`rFP_titan_emotion_attractor_model.md`, in draft). Root cause of the
-WONDER monoculture + LOVE-never-fires symptoms observed in audit:
-
-  - FLOW / IMPASSE_TENSION / RESOLUTION have meaningful centroid
-    perturbations (inner_mind +0.12, DA +0.10, etc.)
-  - PEACE / CURIOSITY / GRIEF / WONDER / LOVE are initialized with pure
-    rng.normal(0, 0.02, 150D) — the RNG lottery (seed 20260420) happens
-    to place WONDER nearest to typical neutral observations, so WONDER
-    wins ~all non-anchored assignments (70-95% in 3-day archaeology).
-    LOVE's random position is never the nearest for any observation.
-
-DO NOT TUNE individual primitive seeds or add new ones. The legacy
-design (hardcoded categories + nearest-centroid assignment) is being
-replaced by the v3 attractor-state model (emotion as multi-level
-equilibrium over composite state, named after stable recurrence).
-§16 Options A-D in rFP_emot_cgn_v2.md are superseded by that work.
-
-✅ DEAD-CLUSTER TRAP FIXED 2026-05-31 (Maker: the live system must work, not
-wait for the weeks-away attractor model). `maybe_recenter` previously skipped
-any cluster with <5 hard-wins (`if len(vecs)<5: continue`) — so a slot that
-never won (LOVE on T1) was never moved → frozen at RNG-seed → never won
-(self-reinforcing monoculture; the 2026-04-24 fix repaired the wiring, not this).
-Now: anchors hard-update toward their won obs (keep semantic seed, never
-rescued); emergent slots soft-update by responsibility OR, when dead (<3 wins),
-are RESCUED to the worst-served observation (k-means++). This is clustering-
-algorithm hygiene, NOT the forbidden seed-tuning — fully data-driven. The v3
-attractor model remains the eventual successor; this makes the legacy layer
-function correctly meanwhile. See `tests/test_emot_cgn_dead_cluster_rescue.py`.
-
-Each cluster is a candidate emotion primitive. Seeded from hand-crafted
-anchors (FLOW, IMPASSE_TENSION, RESOLUTION) + 5 emergent slots (PEACE,
-CURIOSITY, GRIEF, WONDER, LOVE). Centroids drift as experience
-accumulates; re-centered periodically (default: weekly during dreams).
-
-Feature vector layout (150D total):
-    [0:130]   130D felt tensor (inner_body[5] + inner_mind[15] +
-              inner_spirit[45] + outer_body[5] + outer_mind[15] +
-              outer_spirit[45])
-    [130:136] 6D neuromod EMA deltas (DA, 5HT, NE, ACh, Endorphin, GABA)
-              — computed over ~100-epoch window, NOT instantaneous
-    [136:144] 8D cluster-membership history (last 8 emits × one-hot)
-    [144:145] 1D terminal-reward recency (mean of last 5)
-    [145:149] 4D sphere-clock / π-heartbeat context
-    [149:150] 1D kin emotional resonance (0.0 if no kin signal yet — always
-              present so post-kin-maturation we don't need a schema change)
-
-See: titan-docs/rFP_emot_cgn_v2.md §4.1
-See: titan-docs/rFP_emot_cgn_wiring_audit_20260423.md (audit finding)
-"""
+"""Emotion Cluster — k-means clustering of felt-state vectors for EMOT-CGN."""
 from __future__ import annotations
 
 import json
@@ -79,15 +27,8 @@ EMOT_PRIMITIVES = [
     "CURIOSITY",      # emergent
     "GRIEF",          # emergent
     "WONDER",         # emergent
-    "LOVE",           # emergent — Heart (Maker addition 2026-04-19)
-    # RFP_affective_grounding_loop §7.D (D.4) — the inner Maker concept. A new
-    # emergent primitive grounded by cryptographically-verified Maker-presence
-    # (any of the four bond channels) that ALSO feeds LOVE via a native
-    # EmotHypothesis (specific Maker-recognition + colours the general capacity
-    # for love). Append-only (last index) so the existing 8 keep their saved
-    # dict-state + centroids; the central CGN action-head grows 8→9 by zero-init
-    # append (preserving the learned-8 weights) at re-registration (cgn.py).
-    "MAKER_PRESENCE",  # emergent — bonded recognition of the Maker (2026-06-17)
+    "LOVE",
+    "MAKER_PRESENCE",
 ]
 # Derived (NOT hardcoded) so appending a primitive can never desync the count —
 # the source of the prior 8/9 drift this migration had to be careful around.
@@ -107,17 +48,8 @@ def _neutral_centroid() -> np.ndarray:
 
 
 def _seed_centroids() -> np.ndarray:
-    """Initialize 8 centroids. Hand-seed 3 anchors with distinct signatures;
-    5 emergent initialized near-neutral with small perturbation so k-means
-    can differentiate them as experience arrives.
-
-    Signatures (felt-tensor substructure indices roughly mirror perturbation
-    patterns seen in existing dream clusters):
-      - FLOW: inner_mind slightly elevated (positive cognitive flow),
-              inner_spirit elevated, low GABA delta
-      - IMPASSE_TENSION: inner_body elevated (somatic stress), NE delta +,
-                         GABA delta -
-      - RESOLUTION: inner_mind spike, DA delta +, ACh delta +
+    """Initialize 8 centroids. Hand-seed 3 anchors with distinct signatures; 5 emergent initialized near-neutral with
+    small perturbation so k-means can differentiate them as experience arrives.
     """
     centroids = np.stack([_neutral_centroid() for _ in range(NUM_PRIMITIVES)])
     # FLOW (idx=0)
@@ -147,12 +79,7 @@ def _seed_centroids() -> np.ndarray:
 
 @dataclass
 class EmotionCluster:
-    """A single k-means cluster — represents one emotion primitive.
-
-    Centroid drifts with experience; a "label" (proposed name) is set by
-    Language Teacher + Titan's naming gate (ref rFP §7.2). Initial labels
-    are the hand-seeded / emergent slot names; Titan may rename later.
-    """
+    """A single k-means cluster — represents one emotion primitive."""
     primitive_id: str                   # slot id (FLOW, LOVE, …)
     label: str = ""                     # Titan's chosen name (may be same
                                         # as primitive_id or different if
@@ -163,25 +90,12 @@ class EmotionCluster:
     # Rolling mean of distances at assignment (smaller = tighter cluster)
     mean_assignment_distance: float = 0.0
     # Whether this cluster has "emerged" — i.e. accumulated enough
-    # observations to be considered real (threshold = 100 per rFP)
+    # observations to be considered real (threshold = 100)
     is_emerged: bool = False
 
 
-# PERSISTENCE_BY_DESIGN: EmotionClusterer._clusters is saved as a dict and
-# reloaded via indexed assignment (self._clusters[p_id] = EmotionCluster(...))
-# rather than a single attribute-set. Dead-wiring's asymmetry detector reads
-# this as "saved not loaded" — suppressed here.
 class EmotionClusterer:
-    """K-means clusterer over 150D emotion feature vectors.
-
-    Seeded with 3 anchor centroids (FLOW, IMPASSE_TENSION, RESOLUTION) + 5
-    emergent slots. Observations accumulate into the nearest cluster;
-    centroids are re-centered periodically (during dream cycles).
-
-    Persistence: cluster snapshots written to
-    `data/emot_cgn/cluster_snapshots.jsonl` + live state at
-    `data/emot_cgn/clusters_state.json` (atomic write).
-    """
+    """K-means clusterer over 150D emotion feature vectors."""
 
     def __init__(self, save_dir: str = "data/emot_cgn",
                  recenter_interval_s: float = 7 * 86400):
@@ -206,31 +120,9 @@ class EmotionClusterer:
         self._emergence_threshold = 100   # n_observations to emerge
         self._recent_assignments: deque = deque(maxlen=CLUSTER_HISTORY_LEN)
         self._observation_buffer: deque = deque(maxlen=2000)  # for recenter
-        # ── Dead-cluster rescue + soft-assignment (2026-05-31, Maker) ──
-        # FIX for the k-means dead-cluster trap: the old recenter only updated
-        # clusters that hard-won ≥5 obs, so a slot that never wins (LOVE on T1)
-        # was never moved → frozen at its RNG-seed → never wins (self-reinforcing
-        # monoculture). Now recenter (a) soft-updates every centroid by
-        # responsibility (softmax over -distance, adaptive temperature) so dead
-        # slots drift, AND (b) RESCUES a still-starved EMERGENT slot by reseeding
-        # it to the worst-served buffered observation (k-means++ style). Anchors
-        # (FLOW/IMPASSE/RESOLUTION) keep their semantic seeds — soft-updated but
-        # never rescued. Data-driven (no hand-set positions) → honours
-        # emergence-over-determinism; this is a clustering-algorithm bug fix, NOT
-        # the forbidden seed-tuning.
         self._starved_resp_frac = 0.05    # cluster is "starved" if its soft-mass
                                           # share < 5% of uniform (12.5% for 8)
         self._recenter_rescues = 0        # lifetime telemetry
-        # ── Recenter reachability fix (2026-05-31, Maker) ──
-        # The dead-cluster rescue above was DORMANT in production: the recenter
-        # that contains it needs ≥50 buffered obs, but the buffer is in-memory and
-        # wiped on every restart (RSS kills / redeploys) before it ever reaches 50
-        # → recenter hadn't fired in 14.6 days → LOVE stayed cold 40+ days. Three
-        # fixes make the rescue reachable:
-        #  (1) PERSIST the observation buffer (survives restarts → accumulates).
-        #  (2) ADAPTIVE heal cadence — daily (not weekly) recenter while any
-        #      emergent slot is dead, reverting to weekly once all have healed.
-        #  (3) very-overdue → low buffer threshold (cold-path safety net).
         self._buffer_path = os.path.join(save_dir, "observation_buffer.npz")
         self._heal_recenter_interval_s = 86400.0   # 1 day while a slot is dead
         self._heal_nobs_floor = 50                 # emergent n_obs < this ⇒ "dead"
@@ -242,14 +134,7 @@ class EmotionClusterer:
     # ── Assignment ─────────────────────────────────────────────────
 
     def assign(self, feature_vec: np.ndarray) -> tuple[str, float, float]:
-        """Assign a feature vector to the nearest cluster.
-
-        Returns (primitive_id, distance, confidence). Confidence derived
-        from margin vs second-nearest cluster (softmax over neg-distances).
-
-        Failsafe: returns ('FLOW', 0.0, 0.0) on any error (FLOW as default
-        since it's the most neutrally-positive anchor).
-        """
+        """Assign a feature vector to the nearest cluster."""
         try:
             if feature_vec is None or len(feature_vec) < FEATURE_DIM:
                 return ("FLOW", 0.0, 0.0)
@@ -271,11 +156,7 @@ class EmotionClusterer:
             return ("FLOW", 0.0, 0.0)
 
     def observe(self, feature_vec: np.ndarray) -> tuple[str, float, float]:
-        """Assign + accumulate for future recentering.
-
-        Called each time EMOT-CGN sees a new felt-tensor emit. Updates
-        assignment history + observation buffer. Returns assignment tuple.
-        """
+        """Assign + accumulate for future recentering."""
         p_id, dist, conf = self.assign(feature_vec)
         try:
             cluster = self._clusters[p_id]
@@ -324,20 +205,9 @@ class EmotionClusterer:
     # ── Re-centering ───────────────────────────────────────────────
 
     def maybe_recenter(self, force: bool = False) -> bool:
-        """Re-center cluster centroids from accumulated observations.
-
-        Invoked during dream cycles (natural fit — Titan already clusters
-        then). Uses simple k-means update: new_centroid = mean of
-        observations assigned to that cluster in the last recenter window.
-
-        Returns True if recentering happened, False if skipped.
-        """
+        """Re-center cluster centroids from accumulated observations."""
         try:
             now = time.time()
-            # ── Adaptive heal cadence — daily while any EMERGENT slot is dead
-            # (n_obs below the heal floor / not emerged), reverting to the normal
-            # weekly interval once all have healed. Lets LOVE recover in days, not
-            # weeks, then stops over-drifting healthy clusters.
             has_dead = any(
                 (not self._clusters[p].is_emerged)
                 or self._clusters[p].n_observations < self._heal_nobs_floor
@@ -347,17 +217,6 @@ class EmotionClusterer:
                                   else self._recenter_interval_s)
             if not force and (now - self._last_recenter_ts) < effective_interval:
                 return False
-            # BUG #10 follow-up (2026-04-24): observation_buffer is in-memory
-            # only (not persisted across restarts). Post-restart, it fills at
-            # ~1/5 of the observation rate — at typical T1 chain-conclude rate
-            # (~2/3min), reaching the normal 50-obs threshold takes ~6 hours.
-            # For the FIRST recenter after a fresh start (last_recenter_ts
-            # still at legacy 0.0 sentinel), lower the threshold to 10 so the
-            # initial centroid unfreeze happens within ~1 hour. After that,
-            # the full 50-obs threshold applies per the original design.
-            # Buffer threshold: normally 50 (confident recenter). First-fire OR
-            # very-overdue (>2× the effective interval — buffer not accumulating
-            # for some reason) → drop to 10 so the recenter still makes progress.
             very_overdue = (now - self._last_recenter_ts) > 2.0 * effective_interval
             min_buffer = 10 if (self._last_recenter_ts == 0.0 or very_overdue) else 50
             if len(self._observation_buffer) < min_buffer:
@@ -409,10 +268,6 @@ class EmotionClusterer:
                     running[k] = blended
                     updates += 1
                 else:
-                    # ── DEAD emergent slot — rescue: reseed to the worst-served
-                    # buffered observation (max distance to nearest running
-                    # centroid) so it moves to where real under-served felt-states
-                    # are and starts winning. The fix for LOVE-never-fires.
                     rdist = np.linalg.norm(
                         vecs[:, None, :] - running[None, :, :], axis=2).min(axis=1)
                     rdist[used] = -1.0
@@ -444,12 +299,9 @@ class EmotionClusterer:
             return False
 
     def seed_from_dream_clusters(self, dream_clusters: list) -> int:
-        """Optionally seed initial centroids from existing dream clusters
-        (rFP §7.3). Each dream_cluster is expected to be a dict with a
-        'tensor' key (130D vector). We pad/truncate to 150D and assign to
-        emergent slots (indices 3..7) round-robin. Returns count seeded.
-
-        Idempotent-ish: only seeds if an emergent slot has n_observations=0.
+        """Optionally seed initial centroids from existing dream clusters. Each dream_cluster is expected to be a dict
+        with a 'tensor' key (130D vector). We pad/truncate to 150D and assign to emergent slots (indices 3..7) round-
+        robin. Returns count seeded.
         """
         seeded = 0
         try:
@@ -548,11 +400,7 @@ class EmotionClusterer:
             logger.warning("[EmotCluster] _load_state failed: %s", e)
 
     def _save_buffer(self) -> None:
-        """Persist the observation buffer (compressed npz) so it survives restarts.
-
-        Capped to the most-recent 600 obs (plenty for the ≤50-obs recenter, keeps
-        the file small). Writes even when empty so a post-recenter clear is durable.
-        """
+        """Persist the observation buffer (compressed npz) so it survives restarts."""
         try:
             items = list(self._observation_buffer)[-600:]
             tmp = self._buffer_path + ".tmp"
@@ -638,12 +486,7 @@ class EmotionClusterer:
         return dict(self._clusters)
 
     def set_label(self, primitive_id: str, label: str) -> bool:
-        """Rename a cluster (Titan-led naming — rFP §7.2).
-
-        Returns True if renamed, False if primitive_id unknown. Called
-        when Language Teacher + Titan converge on a name for a novel
-        cluster.
-        """
+        """Rename a cluster (Titan-led naming)."""
         if primitive_id not in self._clusters or not label:
             return False
         old = self._clusters[primitive_id].label

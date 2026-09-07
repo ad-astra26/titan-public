@@ -1,22 +1,4 @@
-"""Neuromod inputs builder — cognitive_worker side of the §4.Q bridge.
-
-Lifted from `spirit_worker.py:4074-4327` (DEAD under Phase C) with the same
-math preserved exactly. Builds the 11 emergent inputs that
-`compute_emergent_inputs(...)` consumes, plus chi_health + topology_velocity
-+ dt, and packs them into a single payload that cognitive_worker writes to
-the `neuromod_inputs.bin` SHM slot for `neuromod_worker` to consume in its
-evaluate driver.
-
-The state cache (prev_drift, prev_curvature, EMA epoch interval/regularity,
-prev NS transitions, prev filter_down count, last epoch time/id) was
-formerly attached to `NeuromodulatorSystem` (the live in-process instance
-in spirit_worker). Under §4.Q, that instance lives in neuromod_worker —
-cognitive_worker keeps its OWN cache here because the deltas are computed
-on cognitive_worker's epoch tick, not on neuromod_worker's tick.
-
-Added 2026-05-15 (§4.Q neuromod_worker.evaluate migration) — see
-`titan-docs/PLAN_microkernel_phase_c_neuromod_worker_evaluate_migration.md`.
-"""
+"""Neuromod inputs builder — cognitive_worker side of the bridge."""
 from __future__ import annotations
 
 import math
@@ -27,13 +9,7 @@ from titan_hcl.logic.neuromodulator import compute_emergent_inputs
 
 
 class NeuromodInputsBuilder:
-    """Per-tick aggregator + state cache for the 11 emergent neuromod inputs.
-
-    Construction is cheap (no I/O). One instance per cognitive_worker. Call
-    `build(...)` each consciousness epoch with the current engine snapshot
-    + a cached bundle of bus-event payloads (expression composites,
-    prediction stats, kin signature).
-    """
+    """Per-tick aggregator + state cache for the 11 emergent neuromod inputs."""
 
     def __init__(self, dna: dict | None = None):
         # DNA — neuromodulator coupling weights from titan_params.toml
@@ -41,7 +17,7 @@ class NeuromodInputsBuilder:
         # per-modulator fallback values when keys are absent.
         self.dna: dict = dict(dna or {})
 
-        # State cache (mirrors what NeuromodulatorSystem held pre-§4.Q).
+        # State cache (mirrors what NeuromodulatorSystem held pre).
         self._prev_drift: float = 0.0
         self._prev_curvature: float = 0.0
         self._prev_ns_transitions: int = 0
@@ -51,19 +27,9 @@ class NeuromodInputsBuilder:
         self._ema_epoch_interval: float = 7.5
         self._ema_epoch_regularity: float = 0.5
 
-    # ─────────────────────────────────────────────────────────────────────
-    # Snapshot extraction helpers — each returns one of the 9 input subdicts.
-    # All defensive against None engines (default values match the spirit
-    # implementation pre-§4.Q).
-    # ─────────────────────────────────────────────────────────────────────
 
     def _sphere_balance(self, sphere_clocks_snap: dict | None) -> dict[str, float]:
-        """sphere_balance dict from SHM-read sphere_clocks payload.
-
-        sphere_clocks_snap shape:
-            {"inner_body": {"consecutive_balanced": int, ...},
-             "outer_body": {...}, "inner_mind": {...}, "outer_mind": {...}, ...}
-        """
+        """sphere_balance dict from SHM-read sphere_clocks payload."""
         bal_norm = float(self.dna.get("balance_streak_normalization", 100))
         out: dict[str, float] = {}
         for name in ("inner_body", "inner_mind", "outer_body", "outer_mind"):
@@ -161,13 +127,12 @@ class NeuromodInputsBuilder:
 
     def _prediction_state(self, prediction_stats: dict | None,
                           exp_orchestrator) -> dict[str, float]:
-        """prediction_state dict from cached PREDICTION_STATS_UPDATED + the LIVE
-        ExperienceOrchestrator aggregate. §3L Phase 15 chunk 15.1: replaces the
-        retired frozen ExperienceMemory.get_stats — action_outcome/success_rate
-        now derive from incrementally-maintained action_stats (by_domain),
-        read in-process (cognitive_worker owns the orchestrator)."""
+        """prediction_state dict from cached PREDICTION_STATS_UPDATED + the LIVE ExperienceOrchestrator aggregate. chunk
+        15.1: replaces the retired frozen ExperienceMemory.get_stats — action_outcome/success_rate now derive from
+        incrementally-maintained action_stats (by_domain), read in-process (cognitive_worker owns the orchestrator).
+        """
         # surprise — from cached PREDICTION_STATS_UPDATED bus event (now lives
-        # in self_reflection_worker per Track 2). Falls back to 0.0 on cold start.
+        # in self_reflection_worker). Falls back to 0.0 on cold start.
         surprise = float((prediction_stats or {}).get("novelty_signal", 0.0) or 0.0)
 
         action_outcome = 0.5
@@ -211,13 +176,7 @@ class NeuromodInputsBuilder:
         }
 
     def _expression_state(self, expression_stats: dict | None) -> dict[str, float]:
-        """expression_state dict from cached EXPRESSION_COMPOSITES_UPDATED payload.
-
-        Expected payload shape (per expression_worker §4.B): a dict keyed by
-        composite name → per-composite stats dict containing fire_count +
-        evaluation_count fields. Default (no composites): fire_rate=0.0,
-        alignment=0.5.
-        """
+        """expression_state dict from cached EXPRESSION_COMPOSITES_UPDATED payload."""
         fire_rate = 0.0
         alignment = 0.5
         if expression_stats:
@@ -228,15 +187,15 @@ class NeuromodInputsBuilder:
                       if isinstance(c, dict)]
                 if ec and sum(ec) > 0:
                     alignment = sum(fc) / sum(ec)
-                    fire_rate = alignment  # fire/eval ratio IS the fire rate (pre-§4.Q math)
+                    fire_rate = alignment  # fire/eval ratio IS the fire rate (pre- math)
             except Exception:
                 pass
         return {"fire_rate": min(1.0, fire_rate), "alignment": alignment}
 
     def _resonance_state(self, kin_signature: dict | None, resonance_count: int) -> dict[str, float]:
         """resonance_state dict — Endorphin-source field from kin resonance."""
-        # resonant_fraction = resonance.resonant_count() / 3.0 in spirit pre-§4.Q.
-        # Under Phase C, the kin signature payload (from outer_interface_worker)
+        # resonant_fraction = resonance.resonant_count() / 3.0 in spirit pre
+        # the kin signature payload (from outer_interface_worker)
         # carries resonant_count + last_resonance.
         return {"resonant_fraction": min(1.0, resonance_count / 3.0)}
 
@@ -264,20 +223,7 @@ class NeuromodInputsBuilder:
         dt: float = 1.0,
         now: float | None = None,
     ) -> dict[str, Any]:
-        """Build the SHM payload for `neuromod_inputs.bin`.
-
-        Returns a msgpack-friendly dict with:
-            inputs: {DA, 5HT, NE, ACh, Endorphin, GABA} ∈ [0, 1]
-            chi_health: float ∈ [0.1, 1.0]
-            topology_velocity: float ∈ [0, 1]
-            developmental_age: float
-            dt: float
-            kin_overrides: optional dict for the 4 dead-but-preserved kin_*
-                           keys (kin_da/kin_endorphin/kin_5ht/kin_ne — never
-                           read by NeuromodulatorSystem.evaluate but written
-                           for pre-§4.Q parity)
-            ts: float (wall time of build)
-        """
+        """Build the SHM payload for `neuromod_inputs.bin`."""
         now_t = float(now or time.time())
 
         # NOTE: call order matters — _pi_state reads self._last_epoch_id BEFORE
@@ -307,7 +253,7 @@ class NeuromodInputsBuilder:
             dna=self.dna,
         )
 
-        # chi_health = derived from metabolic drain (preserves pre-§4.Q math).
+        # chi_health = derived from metabolic drain (preserves pre- math).
         drain = chi_state.get("drain", 0.0)
         chi_health = max(0.1, 1.0 - drain * 0.6)
 

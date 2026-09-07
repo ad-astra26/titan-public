@@ -1,19 +1,4 @@
-"""
-Phase C Rust parity vectors for titan_hcl/core/_frame.py.
-
-This file locks the wire protocol against silent drift between Python (Phase A/B)
-and Rust (Phase C). Every test below pins fixed inputs to fixed outputs. When
-the Rust kernel is implemented, its `tests/parity.rs` MUST produce byte-identical
-results for the same inputs.
-
-If a test in this file fails, the protocol changed — either revert the change
-or bump a versioned salt/constant and update both Python and Rust simultaneously.
-
-Why this matters: B.2's promise is "kernel can be replaced under live workers".
-If a future kernel build subtly differs in framing or HMAC, workers will
-disconnect with HMAC failures and never reconnect — visible to observability
-but very hard to root-cause without these vectors.
-"""
+"""Rust parity vectors for titan_hcl/core/_frame.py."""
 from __future__ import annotations
 
 import struct
@@ -31,7 +16,7 @@ from titan_hcl.core._frame import (
 
 
 def test_parity_constants_v1():
-    """Wire protocol v1 constants. Phase C Rust impl MUST use these exact values."""
+    """Wire protocol v1 constants. Rust impl MUST use these exact values."""
     assert CHALLENGE_SIZE == 32
     assert AUTH_TAG_SIZE == 32
     assert LENGTH_PREFIX_SIZE == 4
@@ -40,11 +25,11 @@ def test_parity_constants_v1():
 
 # ── HMAC-SHA256 fixed vectors ──────────────────────────────────────────────
 # Generated with Python's hmac.new(key, msg, hashlib.sha256).digest().
-# Verified against RFC 4231 § Test Case 2 + custom Titan vectors.
+# Verified against RFC 4231 Case 2 + custom Titan vectors.
 
 
 def test_parity_hmac_rfc_test_case_2():
-    """RFC 4231 § Test Case 2 — HMAC-SHA256("Jefe", "what do ya want for nothing?")."""
+    """RFC 4231 Case 2 — HMAC-SHA256("Jefe", "what do ya want for nothing?")."""
     key = b"Jefe"
     msg = b"what do ya want for nothing?"
     expected = bytes.fromhex(
@@ -54,7 +39,7 @@ def test_parity_hmac_rfc_test_case_2():
 
 
 def test_parity_hmac_rfc_test_case_1():
-    """RFC 4231 § Test Case 1 — HMAC-SHA256(0x0b * 20, "Hi There")."""
+    """RFC 4231 Case 1 — HMAC-SHA256(0x0b * 20, "Hi There")."""
     key = bytes.fromhex("0b" * 20)
     msg = b"Hi There"
     expected = bytes.fromhex(
@@ -74,11 +59,7 @@ def test_parity_hmac_titan_zero_key_zero_challenge():
 
 
 def test_parity_hmac_titan_canonical():
-    """A Titan-canonical vector — uses ASCII bytes that are easy to inspect.
-
-    Both Python and Rust impls must produce this exact digest. If either side
-    diverges, this test fails immediately and the divergence is visible.
-    """
+    """A Titan-canonical vector — uses ASCII bytes that are easy to inspect."""
     key = b"titan-bus-authkey-vector-32bytes"  # 32 bytes
     challenge = b"abcdefghijklmnopqrstuvwxyz012345"  # 32 bytes
     assert len(key) == 32
@@ -92,7 +73,7 @@ def test_parity_hmac_titan_canonical():
 
 
 # ── Length-prefix encoding fixed vectors ───────────────────────────────────
-# Length prefix is 4-byte little-endian uint32. Phase C Rust impl uses
+# Length prefix is 4-byte little-endian uint32. Rust impl uses
 # u32::to_le_bytes() which produces identical bytes.
 
 
@@ -115,19 +96,10 @@ def test_parity_length_prefix_max():
     assert struct.pack("<I", MAX_FRAME_SIZE) == b"\x00\x00\x00\x01"
 
 
-# ── Documentation hint for Phase C implementer ─────────────────────────────
+# ── Documentation hint for implementer ─────────────────────────────
 
 
 def test_parity_documentation_present():
-    """Reminder for Phase C: this file documents the wire protocol.
-
-    Rust impl reference (planned for Phase C):
-      - hmac::Hmac<sha2::Sha256>            — HMAC-SHA256
-      - u32::to_le_bytes() / from_le_bytes() — length prefix
-      - tokio::net::UnixListener            — socket transport
-      - rmp_serde                           — msgpack encode/decode
-
-    All vectors above must produce byte-identical output in Rust.
-    """
+    """Reminder for: this file documents the wire protocol."""
     # This test exists to surface the documentation in `pytest -v` output.
     assert True

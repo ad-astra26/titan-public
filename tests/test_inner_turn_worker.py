@@ -1,13 +1,4 @@
-"""Integration test for the Inner Turn worker loop (Phase A.2).
-
-Drives `_IntrospectionRoutine` with a FAKE ShmReaderBank across two great pulses
-and asserts the end-to-end event-to-event loop:
-  • G6  — nothing fires without a great-pulse delta (event-driven, no timer).
-  • G1  — a real inner_reward_tuple accrues with ZERO chat traffic.
-  • INV-IT-8 — predict at pulse N, verify at pulse N+1.
-  • G5  — the OUTER reward_tuples table is provably untouched.
-  • the inner MasteryLevel SHM slot is published (Phase D readout source).
-"""
+"""Integration test for the Inner Turn worker loop."""
 import os
 import tempfile
 
@@ -86,7 +77,7 @@ def test_inner_turn_event_to_event_loop(monkeypatch):
         routine.bank = fb
         life = _FakeLife()
 
-        # gp=0 first poll establishes the baseline — nothing fires (G6).
+        # gp=0 first poll establishes the baseline — nothing fires.
         routine.tick(life, chat_active=False)
         assert store.inner_reward_count() == 0
 
@@ -100,7 +91,7 @@ def test_inner_turn_event_to_event_loop(monkeypatch):
             np.linspace(-1, 1, 45), _seeking_neuromod()]).astype(np.float32)
         fb.gp = 1
         routine.tick(life, chat_active=False)
-        assert store.inner_reward_count() == 0          # not verified yet (INV-IT-8)
+        assert store.inner_reward_count() == 0          # not verified yet
         pend = store._conn.execute(
             "SELECT COUNT(*) FROM inner_pending_prediction").fetchone()[0]
         assert pend == 1, "a prediction should be stashed"
@@ -113,13 +104,13 @@ def test_inner_turn_event_to_event_loop(monkeypatch):
         n_updates_before = routine.predictor.updates
         routine.tick(life, chat_active=False)
 
-        assert store.inner_reward_count() >= 1, "G1 — inner reward accrued"
+        assert store.inner_reward_count() >= 1, "inner reward accrued"
         assert routine.predictor.updates > n_updates_before, "self-model learned"
         assert routine.level_writer.last is not None, "inner level published to SHM"
-        # G5 — the OUTER reward_tuples table is untouched.
+        # the OUTER reward_tuples table is untouched.
         outer = store._conn.execute("SELECT COUNT(*) FROM reward_tuples").fetchone()[0]
-        assert outer == 0, "G5 — outer routing store untouched"
-        # the reward is bounded telemetry (INV-IT-1).
+        assert outer == 0, "outer routing store untouched"
+        # the reward is bounded telemetry.
         r = store._conn.execute(
             "SELECT reward, goal_class FROM inner_reward_tuples LIMIT 1").fetchone()
         assert -1.0 <= float(r[0]) <= 1.0 and r[1] == "inner:introspection"
@@ -147,15 +138,16 @@ def test_no_fire_when_dreaming(monkeypatch):
                                    _seeking_neuromod()]).astype(np.float32)
         fb.gp = 1
         routine.tick(_Dreaming(), chat_active=False)
-        # dreaming → the luxury of rest is denied → no prediction stashed (INV-IT-3).
+        # dreaming → the luxury of rest is denied → no prediction stashed.
         pend = store._conn.execute(
             "SELECT COUNT(*) FROM inner_pending_prediction").fetchone()[0]
         assert pend == 0
 
 
 def test_self_anchor_emitted_and_classified(monkeypatch):
-    """Phase C / INV-IT-5 — VERIFY emits a one-way MEMORY_MEMPOOL_ADD tagged for
-    the SELF node, and the consolidation classifier routes it to domain='self'."""
+    """VERIFY emits a one-way MEMORY_MEMPOOL_ADD tagged for the SELF node, and the consolidation classifier routes it
+    to domain='self'.
+    """
     monkeypatch.setattr(_srb, "ShmReaderBank", _FakeBank)
     cfg = dict(slw._DEFAULTS)
     cfg["inner_turn_enabled"] = True

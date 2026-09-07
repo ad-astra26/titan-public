@@ -1,11 +1,4 @@
-"""FX.4 — a hard-capped must-post archetype ABSTAINS (RFP_social_x §5.FX.4).
-
-When a must-post (soul_diary/proof_day) has hit MUST_POST_DAILY_HARD_CAP (3 attempts
-in 24h, ANY status incl 'failed'), `must_post_hard_capped()` returns True so
-find_candidate abstains — the dispatcher then falls through to other archetypes
-instead of re-selecting a blocked must-post every tick (the 2026-07 outage that
-silenced a whole Titan for a day when its diary X-post failed 3x).
-"""
+"""FX.4 — a hard-capped must-post archetype ABSTAINS."""
 import sqlite3
 import time
 import types
@@ -55,7 +48,6 @@ def test_old_attempts_not_counted():
 
 
 def test_scoped_to_this_titan_and_post_type():
-    # 3 for T2 + 3 verified soul_diary don't count toward T3's soul_diary
     db = _mkdb([("soul_diary", "T2", "failed", 3600 * i) for i in (1, 2, 3)]
                + [("proof_day", "T3", "failed", 3600 * i) for i in (1, 2, 3)])
     assert _Arch(db).must_post_hard_capped(titan_id="T3") is False

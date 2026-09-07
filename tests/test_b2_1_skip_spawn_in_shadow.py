@@ -1,25 +1,4 @@
-"""Phase B.2.1 Path B' (2026-04-27 PM) — shadow Guardian skip-spawn + relaxed health.
-
-Validates the architectural fix that lets graduated workers truly outlive
-a kernel swap:
-
-  1. Guardian.start_all() reads TITAN_B2_1_ADOPTION_PENDING from env.
-     When set: spawn-mode autostart modules are SKIPPED. Adoption phase
-     covers them via BUS_WORKER_ADOPT_REQUEST → Guardian.adopt_worker.
-     Fork-mode workers + non-graduated specials still start normally.
-
-  2. _phase_shadow_boot accepts b2_1_active=True. When True:
-       • TITAN_B2_1_ADOPTION_PENDING=1 is set in shadow's env
-       • HealthCriteria(min_modules_running=5) — relaxed gate so the 9
-         graduated workers' absence (until adoption) doesn't fail boot
-
-  3. orchestrate_shadow_swap computes b2_1_active BEFORE shadow_boot and
-     passes it down. (Same value used by adoption_wait phase 3.6.)
-
-These were the two missing pieces that caused the first true-outlive E2E
-test on T1 (16:25 UTC) to fail: shadow respawned the 9 graduated workers
-fresh, creating duplicates that fought for shm/locks.
-"""
+""""""
 from __future__ import annotations
 
 import ast
@@ -54,8 +33,7 @@ def _clear_env():
 
 
 def test_start_all_no_env_starts_everything_autostart():
-    """Without TITAN_B2_1_ADOPTION_PENDING: legacy behaviour, all autostart
-    modules start regardless of start_method."""
+    """Without TITAN_B2_1_ADOPTION_PENDING: legacy behaviour, all autostart modules start regardless of start_method."""
     div = bus_mod.DivineBus(maxsize=100)
     g = Guardian(div)
     g.register(ModuleSpec(name="m_fork", layer="L3", entry_fn=_noop_entry,
@@ -105,8 +83,9 @@ def test_start_all_env_zero_does_not_skip():
 
 
 def test_start_all_skipping_does_not_skip_explicit_start():
-    """The skip is at start_all() boot time only — explicit Guardian.start(name)
-    still works (e.g., orchestrator fallback after adoption window closes)."""
+    """The skip is at start_all() boot time only — explicit Guardian.start(name) still works (e.g., orchestrator
+    fallback after adoption window closes).
+    """
     os.environ["TITAN_B2_1_ADOPTION_PENDING"] = "1"
     div = bus_mod.DivineBus(maxsize=100)
     g = Guardian(div)
@@ -126,10 +105,8 @@ def test_start_all_skipping_does_not_skip_explicit_start():
 
 
 def test_phase_shadow_boot_b2_1_sets_env_and_relaxes_health():
-    """When b2_1_active=True:
-       (a) subprocess.Popen receives env TITAN_B2_1_ADOPTION_PENDING=1
-       (b) _wait_for_health is called with relaxed HealthCriteria
-           (min_modules_running=5)
+    """When b2_1_active=True: (a) subprocess.Popen receives env TITAN_B2_1_ADOPTION_PENDING=1 (b) _wait_for_health is
+    called with relaxed HealthCriteria (min_modules_running=5)
     """
     from titan_hcl.core import shadow_orchestrator as so
 
@@ -187,10 +164,10 @@ def test_phase_shadow_boot_b2_1_sets_env_and_relaxes_health():
     assert "timechain" not in crit.critical_modules
     assert "body" not in crit.critical_modules
     assert "mind" not in crit.critical_modules
-    # cognitive_worker (consciousness host; D-SPEC-116 spirit→cognitive_worker)
+    # cognitive_worker (consciousness host; spirit→cognitive_worker)
     # + imw + api still must be in shadow at boot time.
     assert "cognitive_worker" in crit.critical_modules
-    assert "spirit" not in crit.critical_modules  # retired (D-SPEC-116)
+    assert "spirit" not in crit.critical_modules
     assert "imw" in crit.critical_modules
     assert "api" in crit.critical_modules
 
@@ -245,9 +222,9 @@ def test_phase_shadow_boot_legacy_no_env_no_relaxation():
 
 
 def test_orchestrator_passes_b2_1_active_to_shadow_boot():
-    """AST guard: orchestrate_shadow_swap must compute b2_1_active BEFORE
-    calling _phase_shadow_boot and pass it as kwarg. Without this, the
-    skip-spawn + relaxed-health path is dead code."""
+    """AST guard: orchestrate_shadow_swap must compute b2_1_active BEFORE calling _phase_shadow_boot and pass it as
+    kwarg. Without this, the skip-spawn + relaxed-health path is dead code.
+    """
     import inspect, titan_hcl.core.shadow_orchestrator as so_mod
     src = inspect.getsource(so_mod.orchestrate_shadow_swap)
     # Find the _phase_shadow_boot call. It must contain b2_1_active=

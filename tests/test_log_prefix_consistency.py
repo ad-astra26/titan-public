@@ -1,24 +1,4 @@
-"""AST scan: forbid hardcoded `[T1:` / `[T2:` / `[T3:` log-prefix literals.
-
-Background. On 2026-04-21 we discovered spirit_worker.py had three
-logger.info() calls with hardcoded `[T2:EXPRESSION...]`, `[T2:SELF_EXPLORE]`,
-and `[T1:SPEAK-CHECK]` prefixes — introduced 2026-03-22 / 2026-03-29 when
-multi-Titan logic was rolled out, undetected for 30 days. T1 had been
-emitting 8000+ `[T2:...]` mislabeled log lines per ~2 hours.
-
-Canonical titan-id source is `data/titan_identity.json`; in worker code the
-loaded value is bound to a local like `_TID` or `_titan_identity["titan_id"]`.
-Hardcoded `[T1:...]/[T2:...]/[T3:...]` prefixes will be wrong on at least
-two of the three Titans.
-
-This test scans every `.py` file under `titan_hcl/` and `scripts/`,
-parses with AST, and fails if any logger call has a string-literal first
-argument starting with `[T1:`, `[T2:`, or `[T3:`.
-
-Allow-list: a call may be excluded by appending `# noqa: log-prefix` on
-the same source line as the literal — use only for genuinely titan-specific
-diagnostic logs (rare).
-"""
+""""""
 
 from __future__ import annotations
 

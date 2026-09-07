@@ -1,64 +1,4 @@
-//! shm — Universal triple-buffer slot wire format (§7.0 v1.0.0).
-//!
-//! Per SPEC §7.0 (D-SPEC-35 v0.2.0 → v1.0.0 MAJOR). Replaces the legacy
-//! 24-byte SeqLock header. Closes
-//! `titan-docs/rFP_rust_seqlock_retry_exhaustion.md`.
-//!
-//! # Wire format
-//!
-//! Slot = 16-byte fixed header + 3 × (16-byte per-buffer metadata + N-byte payload).
-//!
-//! Total slot size = `SHM_HEADER_BYTES + SHM_BUFFER_COUNT × (SHM_BUFFER_META_BYTES + N) = 16 + 3·(16+N) = 64 + 3·N`.
-//!
-//! ## Fixed header (16 bytes, `SHM_HEADER_STRUCT="<QII"`)
-//!
-//! ```text
-//! [0:8]    uint64 LE   header_seq        — atomic publish word: bits[63:8]=version (monotonic), bits[7:0]=ready_idx ∈ {0,1,2}
-//! [8:12]   uint32 LE   schema_version    — per-slot version (SPEC §3.1 D05); CONSTANT post-create
-//! [12:16]  uint32 LE   payload_capacity  — per-buffer max payload bytes (= N); CONSTANT post-create
-//! ```
-//!
-//! ## Per-buffer block (16 + N bytes, `SHM_BUFFER_META_STRUCT="<QII"` + payload)
-//!
-//! ```text
-//! [0:8]    uint64 LE   wall_ns           — time.time_ns() at this buffer's publish completion
-//! [8:12]   uint32 LE   payload_bytes     — actual bytes used in this buffer's payload (≤ payload_capacity)
-//! [12:16]  uint32 LE   buffer_crc32      — CRC32 over buffer's [0:12] metadata + payload[0:payload_bytes]
-//! [16:16+N]            payload           — up to N bytes
-//! ```
-//!
-//! Buffer offset within slot mmap: `16 + idx × (16+N)` for `idx ∈ {0,1,2}`.
-//!
-//! # Why per-buffer metadata
-//!
-//! Earlier draft v1.0.0 placed metadata in the fixed header [8:32] and
-//! atomically published only `header_seq`. Under sustained writer
-//! contention, readers Acquire-loading the OLD header_seq could observe
-//! the writer's mid-update of metadata fields, producing torn metadata
-//! reads (CRC mismatch). Co-locating metadata with payload makes the
-//! entire buffer state atomic with the publish: writer fills
-//! `buf[next_idx]` ENTIRELY (metadata + payload + CRC) BEFORE
-//! atomic-Release-storing `header_seq`; readers Acquire-load and read
-//! from the published buffer with zero torn reads.
-//!
-//! # Sentinel values
-//!
-//! - `version == 0` ⇒ slot uninitialized (never published). Reader returns
-//!   `Uninitialized`. First successful writer publish sets `version = 1`.
-//! - `ready_idx > 2` ⇒ corrupt header_seq. Reader returns
-//!   `ReadyIdxOutOfRange`.
-//!
-//! # Race-elimination proof
-//!
-//! Writer rotates 0→1→2→0. After publishing idx=K (version V), the next
-//! 2 publishes target (K+1)%3 and (K+2)%3 — neither is K. The 3rd publish
-//! reuses K with version V+3. Reader who copied buf[K] at version V is
-//! safe iff version2 < V+3 ⇔ delta ≤ 2.
-//!
-//! # Endianness
-//!
-//! All multi-byte fields little-endian. Rust uses explicit `to_le_bytes()`
-//! / `from_le_bytes()` for portability.
+//! shm — Universal triple-buffer slot wire format.
 
 pub use crate::constants::{SHM_BUFFER_COUNT, SHM_BUFFER_META_BYTES, SHM_HEADER_BYTES};
 
@@ -75,14 +15,14 @@ pub fn pack_header_seq(version: u64, ready_idx: u8) -> u64 {
     (version << HEADER_SEQ_VERSION_SHIFT) | (ready_idx as u64 & HEADER_SEQ_IDX_MASK)
 }
 
-/// Compute the byte offset of buffer `idx` within a slot's mmap, given
-/// per-buffer payload capacity `payload_capacity` (= N).
+/// Compute the byte offset of buffer `idx` within a slot's mmap, given per-buffer payload capacity
+/// `payload_capacity` (= N).
 #[inline]
 pub fn buffer_offset(idx: u8, payload_capacity: usize) -> usize {
     SHM_HEADER_BYTES as usize + (idx as usize) * (SHM_BUFFER_META_BYTES as usize + payload_capacity)
 }
 
-/// 16-byte fixed slot header (§7.0 v1.0.0).
+/// 16-byte fixed slot header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotHeader {
     /// Atomic publish word — `(version << 8) | ready_idx`.
@@ -179,9 +119,8 @@ impl BufferMeta {
         buf
     }
 
-    /// Compute the CRC32 that should be stored in `buffer_crc32`, given
-    /// the buffer's wall_ns + payload_bytes (the first 12 bytes of the
-    /// 16-byte metadata block) and the actual payload bytes.
+    /// Compute the CRC32 that should be stored in `buffer_crc32`, given the buffer's wall_ns + payload_bytes (the
+    /// first 12 bytes of the 16-byte metadata block) and the actual payload bytes.
     pub fn compute_crc32(wall_ns: u64, payload_bytes: u32, payload: &[u8]) -> u32 {
         // CRC over [0:12] metadata prefix + payload[0:payload_bytes].
         let mut hdr = [0u8; 12];
@@ -243,9 +182,8 @@ pub enum SlotError {
     #[error("slot uninitialized — never published")]
     Uninitialized,
 
-    /// Reader was preempted long enough that writer lapped through all
-    /// 3 buffers during the read — buffer the reader copied was overwritten.
-    /// Extraordinarily rare in practice.
+    /// Reader was preempted long enough that writer lapped through all 3 buffers during the read — buffer the reader
+    /// copied was overwritten. Extraordinarily rare in practice.
     #[error(
         "slot reader lapped — version delta {delta} > 2 (writer overwrote buffer during read)"
     )]
@@ -269,10 +207,6 @@ pub enum SlotError {
 }
 
 /// Standard CRC32 (IEEE 802.3 / Ethernet polynomial), table-driven.
-///
-/// Matches Python `binascii.crc32()` and `zlib.crc32()` — both use the same
-/// polynomial. Verified by parity vectors at
-/// `tests/parity/vectors.json::shm_layout`.
 pub fn crc32(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
     for &byte in data {

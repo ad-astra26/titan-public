@@ -1,10 +1,4 @@
-"""Tests for the self_learning_worker reward loop — RFP §7.A.3.
-
-The load-bearing detail: the reward is ASYNC (the oracle verdict arrives at the
-dream-flush, NOT at turn time), so the decision and reward are two events joined
-on `parent_tool_call_tx`. We test the store + join + macro-distillation logic
-directly (no subprocess spin).
-"""
+"""Tests for the self_learning_worker reward loop"""
 import json
 
 import numpy as np
@@ -40,10 +34,6 @@ def _feat(**kw):
     return OuterFeatures(**kw).to_vector().tolist()
 
 
-# Flag-off cfg: with IQL on (the default, P2) _handle_reward BUFFERS instead of
-# training per-turn, so these legacy per-turn-REINFORCE-training contract tests
-# run with oml_iql_enabled=False — they double as the INV-MC-7 flag-off parity
-# guard (the legacy path must stay byte-identical).
 _LEGACY = {"synthesis": {"self_learning": {"oml_iql_enabled": False}}}
 
 
@@ -64,8 +54,8 @@ def test_decision_stash_then_reward_join_trains(tmp_path):
 
     assert trained is True
     assert policy.total_updates == updates_before + 1
-    assert float(np.linalg.norm(policy.to_flat())) != w_before  # weights moved (G3)
-    # Phase B (§7.B): the join no longer POPS the decision — it MARKS it rewarded
+    assert float(np.linalg.norm(policy.to_flat())) != w_before
+    # the join no longer POPS the decision — it MARKS it rewarded
     # (kept so a higher-authority reward can correct it; TTL-pruned otherwise).
     peeked = store.peek_decision("tx_abc")
     assert peeked is not None and peeked[4] == "llm_judge"  # applied_source set
@@ -74,7 +64,7 @@ def test_decision_stash_then_reward_join_trains(tmp_path):
 
 
 def test_direct_reward_trains_without_stash(tmp_path):
-    # v1.1 (INV-OML-12): the C1 capture emits (features, action, reward) DIRECTLY
+    # v1.1: the C1 capture emits (features, action, reward) DIRECTLY
     # — no decision stash, no tx join. The worker trains on it immediately.
     store = _store(tmp_path)
     policy = OuterMetaPolicy(lr=0.05)
@@ -114,10 +104,6 @@ def test_iql_default_buffers_join_without_per_turn_train(tmp_path):
 
 
 def test_direct_reward_distills_macro(tmp_path):
-    # enough direct verified wins of one (goal_class, action) → macro emitted.
-    # Phase-C piece 6: the reactive `_maybe_distill_macro` is now the FALLBACK,
-    # superseded by the explore-tick deliberative path when `outer_meta_enabled`
-    # (the default). This test covers the reactive fallback → flag it off.
     store = _store(tmp_path)
     cfg = _cfg({"synthesis": {"self_learning": {"outer_meta_enabled": False}}})
     q = _Q()
@@ -158,7 +144,7 @@ def test_negative_reward_trains(tmp_path):
     assert policy.reward_baseline < 0.0  # EMA tracked the −1
 
 
-# ── Phase B (§7.B) — source weights + corrective-delta ───────────────────────
+# ── — source weights + corrective-delta ───────────────────────
 
 def test_maker_weight_larger_than_user(tmp_path):
     # Same raw rating (+1), but Maker carries a larger weight → larger effective

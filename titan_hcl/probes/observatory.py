@@ -1,12 +1,4 @@
-"""titan_hcl.probes.observatory — observatory_worker probe (Chunk 11N body).
-
-Phase 11 §11.I.3 contract: returns `ProbeResult.ok_()` IFF observatory_worker's
-in-process readiness sentinel (`_WORKER_READY`) is True. False ⇒ failing
-probe with a typed `ModuleError` envelope so titan_hcl + observatory
-`/v6/errors` surface the cause.
-
-Lazy import keeps this module orchestrator-side-safe.
-"""
+"""titan_hcl.probes.observatory — observatory_worker probe ( body)."""
 from __future__ import annotations
 
 import time
@@ -17,12 +9,7 @@ from ..errors import ModuleError, ModuleErrorCode, Severity
 
 
 def observatory_probe(bus_client: Optional[Any] = None) -> ProbeResult:
-    """Probe observatory — in-process snapshot read ≤200ms.
-
-    Returns `ProbeResult.ok_()` only if the module-level `_WORKER_READY`
-    sentinel has been flipped True by the observatory_worker entry function
-    (which happens AFTER the snapshot DB + SHM reader bank init completes).
-    """
+    """Probe observatory — in-process snapshot read ≤200ms."""
     t0 = time.perf_counter()
     try:
         from titan_hcl.modules import observatory_worker as _obs_mod

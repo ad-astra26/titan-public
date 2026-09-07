@@ -1,31 +1,4 @@
-"""
-tests/test_agno_proxy.py — AgnoProxy unit tests (post D-SPEC-73).
-
-After D-SPEC-73 (SPEC v1.18.0), AgnoProxy has TWO backends behind one
-public surface:
-
-  - bus_client=DivineBus   →  parent-process backend (publish + subscribe
-                              reply_queue + poll for CHAT_RESPONSE by rid)
-  - bridge=AgnoBridgeClient → api_subprocess backend (forwards to bridge)
-
-The legacy `_ensure_reply_queue` + `bus.request_async(msg_type=...)` path
-was deleted (no shim) because it 500'd fleet-wide on the api_subprocess
-kernel_rpc boundary.
-
-Tests cover:
-  - Construction XOR validation (exactly one of bus_client / bridge)
-  - bus backend: publish CHAT_REQUEST + drain CHAT_RESPONSE by rid
-  - bus backend: timeout returns 504, no reply received
-  - bus backend: error payload → 500 envelope
-  - bridge backend: forwards to AgnoBridgeClient.chat
-  - OVG headers extraction from response
-  - get_stats() reports backend + counters
-
-Heavyweight CHAT_STREAM bus-backend path is exercised end-to-end in
-agno_proxy itself (parent-mode stream uses DivineBus.subscribe + publish
-in-process — works in the parent context; deferred coverage to integration
-tests since the production path is bridge-backend).
-"""
+"""tests/test_agno_proxy.py — AgnoProxy unit tests (post)."""
 from __future__ import annotations
 
 import asyncio
@@ -48,9 +21,8 @@ from titan_hcl.proxies.agno_proxy import (
 # ────────────────────────────────────────────────────────────────────────
 
 class _FakeBus:
-    """Fake DivineBus exposing publish + subscribe matching the parent-
-    process backend contract (publish CHAT_REQUEST → drain reply_queue
-    for matching CHAT_RESPONSE by rid).
+    """Fake DivineBus exposing publish + subscribe matching the parent- process backend contract (publish
+    CHAT_REQUEST → drain reply_queue for matching CHAT_RESPONSE by rid).
     """
     def __init__(self):
         self.published: list = []

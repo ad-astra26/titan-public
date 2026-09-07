@@ -1,11 +1,4 @@
-"""Tests for titan_hcl/core/reload_status.py — the SHM-native hot-reload
-result slot (RFP_shm_native_hot_reload.md Phase A).
-
-Verifies the orchestrator-owned `reload_status.bin` writer/reader that REPLACES
-the deleted `dst="all"` MODULE_RELOAD_ACK bus broadcast (SPEC §8.2 / G18):
-per-module ring, dedup-by-swap_id (intermediate→terminal updates in place),
-evict-oldest at N, and the result-dict shape the initiator returns.
-"""
+"""Tests for titan_hcl/core/reload_status.py — the SHM-native hot-reload result slot."""
 import shutil
 
 import pytest
@@ -54,8 +47,9 @@ def test_roundtrip_single_entry(slot):
 
 
 def test_intermediate_then_terminal_updates_in_place(slot):
-    """spawning → adopted → ready for ONE swap_id collapses to a single ring
-    entry holding the latest status (dedup by swap_id)."""
+    """spawning → adopted → ready for ONE swap_id collapses to a single ring entry holding the latest status (dedup
+    by swap_id).
+    """
     writer, reader = slot
     writer.write("m", _entry("s1", "spawning"))
     writer.write("m", _entry("s1", "adopted", new_pid=99))
@@ -106,8 +100,7 @@ def test_terminal_classification():
 
 
 def test_as_result_dict_shape():
-    """The dict GuardianHCLClient.reload_module returns — SPEC §8.3 shape +
-    new_pid for pid-swap confirmation."""
+    """The dict GuardianHCLClient.reload_module returns — shape + new_pid for pid-swap confirmation."""
     entry = ReloadStatusEntry(
         module_name="m", swap_id="s1", status="ready", reason=None,
         new_pid=5, old_pid=2, total_elapsed_ms=123)

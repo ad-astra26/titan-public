@@ -1,25 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.4 (S5) — EXPOSED_METHODS drift detection.
-
-Statically analyzes titan_hcl/api/{dashboard,chat,maker,webhook}.py for
-runtime `plugin.X.Y(...)` and `plugin.X` access patterns and asserts every
-unique path is in KERNEL_RPC_EXPOSED_METHODS. Catches future endpoint
-additions that forget to update the exposed list (which would cause the
-new endpoint to fail with MethodNotExposed at runtime once the API
-subprocess flag is on).
-
-Approach (intentionally pragmatic, not full AST):
-  - Read each API file
-  - Extract `plugin.X` and `plugin.X.Y` patterns via regex
-  - Filter out obvious false positives (modules: plugin.core, plugin.utils,
-    plugin.logic, plugin.api, plugin.expressive, plugin.channels, plugin.maker
-    — when used as `from titan_hcl.X import ...`)
-  - Assert each remaining path is in EXPOSED_METHODS
-
-Reference:
-  - titan-docs/PLAN_microkernel_phase_a_s5.md §5.4
-  - titan_hcl/core/kernel.py:KERNEL_RPC_EXPOSED_METHODS
-"""
+"""Tests for Microkernel (S5) — EXPOSED_METHODS drift detection."""
 from __future__ import annotations
 
 import re
@@ -72,20 +51,8 @@ API_FILES = [
 
 
 def _strip_comments_and_backticks(source: str) -> str:
-    """Remove Python line comments + backtick-quoted spans so they cannot
-    contribute false-positive plugin.X matches to the regex below.
-
-    Stale-test-hygiene fix (POST-PHASE-C-STALE-TEST-HYGIENE, 2026-05-26):
-    the D-SPEC-110 cognitive_worker carve-out left a documentation comment
-    at `dashboard.py:623` referencing the now-moved `\\`plugin.consciousness\\``
-    instance. That comment was triggering the regex below as if it were a
-    runtime call. The regex semantics (per the docstring) only target
-    RUNTIME `plugin.X` access, so comments + backtick-quoted spans must be
-    stripped first.
-
-    SPEC anchor: D-SPEC-110 (SPEC v1.48.0, §21) — package rename
-    `titan_plugin`→`titan_hcl` + class `TitanHCL`; the `plugin.consciousness`
-    instance moved to the `cognitive_worker` L2 module per §9.B.
+    """Remove Python line comments + backtick-quoted spans so they cannot contribute false-positive plugin.X matches
+    to the regex below.
     """
     out_lines = []
     for line in source.splitlines():
@@ -103,12 +70,7 @@ def _strip_comments_and_backticks(source: str) -> str:
 
 
 def _extract_plugin_paths(source: str) -> set[str]:
-    """Pragmatic regex extraction of plugin.X.Y patterns from source.
-
-    Captures dotted access of up to 3 levels. Strips trailing whitespace
-    and parens. Filters out module-import-prefix paths. Comments and
-    backtick-quoted spans are removed first (see helper above).
-    """
+    """Pragmatic regex extraction of plugin.X.Y patterns from source."""
     source = _strip_comments_and_backticks(source)
     # Match plugin.X or plugin.X.Y or plugin.X.Y.Z (up to 3 levels)
     pattern = re.compile(
@@ -199,8 +161,9 @@ def test_no_drift_in_api_webhook():
 
 
 def test_no_unused_exposed_methods():
-    """Sanity: warn (don't fail) if EXPOSED_METHODS contains paths NOT used
-    anywhere in the API code. These could be safely removed."""
+    """Sanity: warn (don't fail) if EXPOSED_METHODS contains paths NOT used anywhere in the API code. These could be
+    safely removed.
+    """
     all_src = "\n".join(f.read_text() for f in API_FILES if f.exists())
     used_paths = _extract_plugin_paths(all_src)
     used_normalized = {_normalize(p) for p in used_paths}

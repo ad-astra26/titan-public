@@ -1,14 +1,4 @@
-"""IMW writer_service periodic SQLite-WAL truncate (WAL-hygiene).
-
-Proves the fix for the 2026-07-07 finding — consciousness.db-wal pinned at a
-2.3GB high-water mark because autocheckpoint keeps the WAL functionally small
-(passive, in-place) but never shrinks the *file*; only close() truncated it, so a
-long-lived writer's `.db-wal` grew to GBs. `IMWDaemon._maybe_truncate_sqlite_wal`
-runs a cadence-gated `PRAGMA wal_checkpoint(TRUNCATE)` on the daemon's own
-connection to bound the file. Verifies: (1) TRUNCATE shrinks a grown WAL file,
-(2) the cadence gate suppresses a too-soon second truncate, (3) the interval<=0
-kill-switch disables it entirely.
-"""
+"""IMW writer_service periodic SQLite-WAL truncate (WAL-hygiene)."""
 import os
 import sqlite3
 

@@ -1,31 +1,4 @@
-"""EMOT-CGN — Emotion as 8th CGN Consumer (rFP_emot_cgn_v2.md).
-
-Adds emotion primitives (FLOW, PEACE, CURIOSITY, GRIEF, WONDER,
-IMPASSE_TENSION, RESOLUTION, LOVE) as grounded concepts with V(s).
-Emotion is a cognitive REGIME, not a primitive in the reasoning layer —
-so EMOT-CGN grounds "what emotional state am I in?" rather than "what
-should I do?".
-
-The 8th CGN consumer. Consumer pattern mirrors MetaCGNConsumer but with
-a simplified α-layer (linear combination of β-outputs + direct features,
-no shared ValueNet dependency — EMOT-CGN is fully self-contained).
-
-Lifecycle:
-  1. __init__ — load grounding + HAOV state + clusterer; start in shadow mode
-  2. handle_felt_tensor(feature_vec) — compute cluster assignment each emit
-  3. observe_chain_evidence(chain_id, primitives_used, terminal_reward, ctx)
-     — per chain conclude, update β posterior for the dominant emotion at
-     chain start/end + test HAOV hypotheses
-  4. get_current_emotion_state() — gated by is_active(); returns 10D for
-     META-CGN context augmentation
-  5. save_state() — atomic writes of grounding + HAOV + watchdog + clusters
-
-Gate: `is_active()` returns False until graduation (rFP §6 criteria met).
-All consumer integration sites MUST check the gate — behaviour is
-identical to pre-EMOT-CGN until graduation (wire-now-gate-later).
-
-See: titan-docs/rFP_emot_cgn_v2.md
-"""
+"""EMOT-CGN — Emotion as 8th CGN Consumer."""
 from __future__ import annotations
 
 import json
@@ -52,20 +25,14 @@ logger = logging.getLogger("titan.emot_cgn")
 
 # Internal identifier for logs/stats (short form matches module name).
 CONSUMER_NAME = "emot_cgn"
-# CGN worker registration name — matches rFP_cgn_orchestrator_promotion.md §4.1
+# CGN worker registration name — matches
 # ("emotional" is the family-conventional short name like language/social/etc).
 # cgn_worker pre-registers this name at boot (see cgn_worker.py:151+).
 CGN_CONSUMER_NAME = "emotional"
 BETA_PARAM_FLOOR = 1.0
 MIGRATION_N_EFF_CAP = 200
 
-# State vector dimensions.
-# - FEATURE_DIMS (30D): sent to cgn_worker's SharedValueNet. Schema per
-#   rFP_cgn_orchestrator_promotion §4.2 + Upgrade II (clusterer features).
-# - Internal 150D feature vector (via build_feature_vec): used by the
-#   local clusterer for fine-grained "which emotion am I in" detection.
-#   Distinct from the 30D CGN state.
-ACTION_DIMS = NUM_PRIMITIVES            # 9 emotion primitives (8 + MAKER_PRESENCE, §7.D D.4)
+ACTION_DIMS = NUM_PRIMITIVES            # 9 emotion primitives (8 + MAKER_PRESENCE)
 FEATURE_DIMS = 30                       # 30D for shared CGN ValueNet
 
 # Seed hypothesis IDs
@@ -78,19 +45,10 @@ SEED_HYPOTHESES = [
     "H6_curiosity_drives_knowledge",
     "H7_impasse_v_above_resolution",       # improvement: added for graduation reachability
     "H8_curiosity_precedes_knowledge_growth",  # improvement: added for graduation reachability
-    "H9_maker_presence_love",              # §7.D D.4 — MAKER_PRESENCE feeds LOVE
+    "H9_maker_presence_love",              # MAKER_PRESENCE feeds LOVE
 ]
 
 
-# ── Bus signal mapping (for orphan-detection guard) ───────────────────
-# Kept here (not in bus.py) so emit_emot_cgn_signal can import without cycles.
-# Each entry: (consumer_key, event_type) → {primitive: weight_shift}
-# Primitive name is here purely for provenance; actual update target uses
-# EMOT_PRIMITIVES. weight=0.5 is a neutral Beta nudge (doesn't shift V
-# while still satisfying consumer-side `if not mapping:` truthiness).
-#
-# Lesson from 2026-04-20 META-CGN Producer #16 orphan bug:
-# NEVER use empty {} — consumer truthiness check rejects.
 EMOT_SIGNAL_TO_PRIMITIVE = {
     ("emot_cgn", "cluster_assignment"):       {"FLOW": 0.5},
     ("emot_cgn", "chain_emotion_context"):    {"FLOW": 0.5},
@@ -98,16 +56,11 @@ EMOT_SIGNAL_TO_PRIMITIVE = {
     ("emot_cgn", "cluster_emerged"):          {"FLOW": 0.5},
     ("emot_cgn", "graduation_transition"):    {"FLOW": 0.5},
     ("emot_cgn", "rollback_fired"):           {"FLOW": 0.5},
-    # RFP_affective_grounding_loop §7.D (D.4) — the verified Maker-presence
+    # the verified Maker-presence
     # grounding evidence route (provenance for the orphan-detection guard).
     ("emot_cgn", "maker_presence"):           {"MAKER_PRESENCE": 0.5},
 }
 
-# RFP §7.D (D.4) — intrinsic continuity-positivity of a verified Maker presence.
-# A high-positive Beta outcome (NOT 1.0 — leaves headroom); MAKER_PRESENCE's V
-# EMERGES via posterior accumulation, never a hardcoded level. The LOVE coupling
-# weight mirrors the neutral 0.5 Beta-nudge convention above (the "ALSO feeds
-# LOVE": specific recognition AND colouring the general capacity for love).
 _MAKER_PRESENCE_OUTCOME = 0.85
 _MAKER_PRESENCE_LOVE_COUPLING = 0.5
 
@@ -120,8 +73,7 @@ def _beta_mean(a: float, b: float) -> float:
 
 
 def _posterior_confidence(a: float, b: float, ref_n: float = 500.0) -> float:
-    """Confidence: how much do α,β concentrate posterior vs prior?
-    0.0 at Beta(1,1); asymptotes to 1.0 as n→∞."""
+    """Confidence: how much do α,β concentrate posterior vs prior? 0.0 at Beta(1,1); asymptotes to 1.0 as n→∞."""
     n = (a - BETA_PARAM_FLOOR) + (b - BETA_PARAM_FLOOR)
     return float(min(1.0, n / ref_n))
 
@@ -144,10 +96,6 @@ class EmotPrimitive:
     variance: float = 0.25
     last_updated_ts: float = 0.0
     last_updated_chain: int = 0
-    # NOTE: emot has NO per-primitive haov_rules list (that field exists only on
-    # META-CGN's PrimitiveConcept). EMOT-CGN's hypotheses live in self._hypotheses
-    # (the 8 seed EmotHypothesis objects); graduation reads those. The vestigial
-    # field + its serialization were dropped 2026-06-10.
 
     def recompute_derived(self) -> None:
         a = max(BETA_PARAM_FLOOR, float(self.alpha))
@@ -176,12 +124,7 @@ class EmotHypothesis:
 
 
 def _build_seed_hypotheses() -> dict[str, EmotHypothesis]:
-    """Return 8 initial HAOV hypotheses (rFP §4.5 + 2 improvements for
-    graduation reachability).
-
-    Graduation requires ≥4 of 8 confirmed (50%) — matches META-CGN's
-    difficulty without making the bar unreachable.
-    """
+    """Return 8 initial HAOV hypotheses (2 improvements for graduation reachability)."""
     return {
         "H1_flow_neuromod": EmotHypothesis(
             hypothesis_id="H1_flow_neuromod",
@@ -245,10 +188,6 @@ def _build_seed_hypotheses() -> dict[str, EmotHypothesis]:
             min_samples=30, evidence_window=500,
             confirmation_threshold=0.10,
         ),
-        # RFP_affective_grounding_loop §7.D (D.4) — the native MAKER_PRESENCE→LOVE
-        # coupling as a grounded/testable/emergent hypothesis (NOT a hardcoded
-        # edge; mirrors H2's RESOLUTION←IMPASSE_TENSION shape): does LOVE's V rise
-        # as verified Maker-presence groundings accumulate?
         "H9_maker_presence_love": EmotHypothesis(
             hypothesis_id="H9_maker_presence_love",
             description="LOVE V rises across accumulating verified "
@@ -262,29 +201,9 @@ def _build_seed_hypotheses() -> dict[str, EmotHypothesis]:
 
 # ── Main consumer ────────────────────────────────────────────────────
 
-# PERSISTENCE_BY_DESIGN: EmotCGNConsumer persistence uses indexed-assignment
-# loading pattern for _primitives (per-key into existing dict) and _hypotheses
-# (same). _clusterer + _titan_id are set in __init__ from constructor args —
-# never re-assigned from disk (identity is established at boot, not loaded).
-# These are flagged by dead-wiring's "saved but never loaded" heuristic;
-# suppressed here because the actual data IS restored correctly.
 class EmotCGNConsumer:
-    """8th CGN consumer — grounds emotion primitives.
+    """8th CGN consumer — grounds emotion primitives."""
 
-    Lifecycle (mirrors MetaCGNConsumer):
-      1. __init__: load state + clusterer
-      2. handle_felt_tensor(fv): cluster assignment → emit bus signal
-      3. observe_chain_evidence(...): per-chain update of emotion V(s)
-      4. test_hypotheses: periodic HAOV accumulation
-      5. check_graduation: evaluate gate criteria
-      6. save_state: atomic persistence
-
-    Thread-safety: single-caller pattern (runs inside meta_engine which
-    is single-threaded within spirit_worker). No locks needed.
-    """
-
-    # Graduation window minimum (14 days per rFP §6 — deliberately slower
-    # than META-CGN's ~7 days; emotions carry deeper stakes)
     GRAD_MIN_OBSERVATION_WINDOW_S = 14 * 86400
 
     def __init__(self, send_queue=None, titan_id: str = "T1",
@@ -330,8 +249,6 @@ class EmotCGNConsumer:
         # ── Clusterer ──────────────────────────────────────────────
         self._clusterer = EmotionClusterer(save_dir=save_dir)
 
-        # ── Neuromod EMA window (rFP improvement #2) ────────────────
-        # Rate-of-change computed over ~100-epoch window, not instantaneous.
         self._neuromod_ema: dict = {}   # name → EMA value
         self._neuromod_prev_ema: dict = {}  # name → EMA value 100-epoch ago
         self._neuromod_ema_alpha = 0.02   # ~50-epoch equivalent window
@@ -343,16 +260,11 @@ class EmotCGNConsumer:
         self._last_cluster_assignment: tuple = ("FLOW", 0.0, 0.0)
         self._last_kin_resonance: float = 0.0   # wire-now default 0.0
 
-        # Emotional dynamics tracking (for encode_state_30d per rFP §4.2)
+        # Emotional dynamics tracking (for encode_state_30d)
         self._dominant_emotion_start_ts: float = time.time()
         self._dominant_emotion_transitions: deque = deque(maxlen=100)
         self._emotion_history_100: deque = deque(maxlen=100)
 
-        # ── CGN integration (rFP_cgn_orchestrator_promotion §4 — 8th consumer) ──
-        # Local β-posterior remains AUTHORITATIVE source of primitive V (mirrors
-        # MetaCGNConsumer pattern). cgn_worker's SharedValueNet provides a
-        # SHARED V(s) signal learned across all 8 consumers — blended into
-        # get_blended_V per Upgrade I.
         self._cgn_client = None             # CGNConsumerClient (lazy-init)
         self._cgn_registered = False        # True after CGN_REGISTER sent
         self._cgn_transitions_sent = 0
@@ -401,11 +313,6 @@ class EmotCGNConsumer:
         self._init_cgn_client()
         self._send_register()
 
-        # Save immediately on init so persistence files exist from the
-        # first boot moment. Without this, /v4/emot-cgn returns empty
-        # until save_cadence_chains is reached — opaque for operators
-        # wanting to verify the consumer is live. Cheap write (~30KB
-        # across 4 files).
         try:
             self.save_state()
         except Exception as _save_err:
@@ -417,44 +324,10 @@ class EmotCGNConsumer:
                     titan_id, self._status, NUM_PRIMITIVES,
                     len(self._hypotheses))
 
-    # ── CGN integration (rFP §4, 8th consumer) ─────────────────────
+    # ── CGN integration (8th consumer) ─────────────────────
 
     def encode_state_30d(self, primitive_id: str, ctx: dict) -> np.ndarray:
-        """Build 30D state vector for cgn_worker's SharedValueNet.
-
-        Schema (rFP_cgn_orchestrator_promotion §4.2 + Upgrade II clusterer slots):
-          [0:6]   Neuromods: DA, 5HT, NE, ACh, Endorphin, GABA
-          [6:14]  Emotional dynamics (8D):
-                  [6]  cluster_confidence      (Upgrade II)
-                  [7]  cluster_distance/4.0    (Upgrade II)
-                  [8]  emotion_stability       (time since dominant last changed)
-                  [9]  emotion_richness        (distinct primitives in last 100 obs)
-                  [10] emotion_transition_rate (transitions / 100)
-                  [11] dominant_emotion_share  (monoculture in emotions)
-                  [12] felt_intensity          (|β_V - 0.5| × 2)
-                  [13] valence                 (sign of β_V - 0.5)
-          [14:24] Cross-system echoes (10D):
-                  [14] language_grounding_rate
-                  [15] social_quality_delta
-                  [16] knowledge_acq_rate
-                  [17] reasoning_chain_reward  (EMA of last-5 terminal_rewards)
-                  [18] monoculture_share       (meta)
-                  [19] success_rate_20
-                  [20] chi_total
-                  [21] confidence_avg_20
-                  [22] DA_delta                (neuromod rate-of-change)
-                  [23] 5HT_delta
-          [24:30] Context (6D):
-                  [24] time_since_dream (normalized)
-                  [25] metabolic_energy (1 - drain)
-                  [26] sleep_drive
-                  [27] wake_drive
-                  [28] developmental_age_normalized
-                  [29] primitive_idx / 7 (which primitive this transition is for)
-
-        All fields bounded to [0, 1]. Failsafe — returns zeros on error.
-        Called per `observe_chain_evidence` to build the transition state.
-        """
+        """Build 30D state vector for cgn_worker's SharedValueNet."""
         try:
             vec = np.zeros(FEATURE_DIMS, dtype=np.float32)
             # ── [0:6] Neuromods ────
@@ -537,9 +410,9 @@ class EmotCGNConsumer:
             return np.zeros(FEATURE_DIMS, dtype=np.float32)
 
     def _init_cgn_client(self) -> None:
-        """Lazy-create the CGNConsumerClient. Failsafe — if CGN infra is
-        down, consumer still accumulates local β grounding (no shm V reads
-        + CGN_TRANSITION sends drop). Mirrors MetaCGNConsumer pattern."""
+        """Lazy-create the CGNConsumerClient. Failsafe — if CGN infra is down, consumer still accumulates local β
+        grounding (no shm V reads + CGN_TRANSITION sends drop). Mirrors MetaCGNConsumer pattern.
+        """
         try:
             from titan_hcl.logic.cgn_consumer_client import CGNConsumerClient
             self._cgn_client = CGNConsumerClient(
@@ -556,13 +429,7 @@ class EmotCGNConsumer:
                            "(local β grounding still accumulates)", e)
 
     def _send_register(self) -> None:
-        """Send CGN_REGISTER to register as 8th CGN consumer.
-
-        Idempotent: cgn_worker pre-registers "emotional" at boot, so this
-        is a defensive fallback if pre-registration didn't land (restart
-        ordering, fresh data/cgn/). CGN worker's register_consumer is
-        tolerant of re-registration with matching config.
-        """
+        """Send CGN_REGISTER to register as 8th CGN consumer."""
         if self._send_queue is None:
             logger.info("[EmotCGN] No send_queue — skipping CGN_REGISTER "
                         "(standalone/test mode)")
@@ -576,7 +443,7 @@ class EmotCGNConsumer:
                 "payload": {
                     "name": CGN_CONSUMER_NAME,         # "emotional"
                     "feature_dims": FEATURE_DIMS,       # 30
-                    "action_dims": ACTION_DIMS,         # 9 (§7.D D.4)
+                    "action_dims": ACTION_DIMS,
                     "action_names": list(EMOT_PRIMITIVES),
                     # v1 uses chain terminal_reward. True coherence metric in
                     # TUNING_DATABASE.md#TUNING-EMOT-COHERENCE for v1.6+.
@@ -599,16 +466,8 @@ class EmotCGNConsumer:
     def _maybe_emit_cross_insight(self, p_start: str, p_end: str,
                                     terminal_reward: float,
                                     ctx: dict) -> None:
-        """Emit CGN_CROSS_INSIGHT when emotional state produces a signal
-        informative to other CGN consumers. Rate-limited to 0.2 Hz.
-
-        Emission conditions (any informative):
-          - |terminal_reward - 0.5| > 0.3 (strongly positive OR negative)
-          - Emotion transition with strategy_shift (meta-level signal)
-
-        Routed to dst="all" — META-CGN + language + social + knowledge
-        consumers can consume per their own handlers. Skipped by self
-        via origin_consumer check in the incoming handler.
+        """Emit CGN_CROSS_INSIGHT when emotional state produces a signal informative to other CGN consumers. Rate-limited
+        to 0.2 Hz.
         """
         if self._send_queue is None:
             return
@@ -616,16 +475,6 @@ class EmotCGNConsumer:
         if now - self._last_cross_insight_ts < 5.0:
             return
         try:
-            # Emergent informative gate (RFP emergence-over-determinism rule).
-            # Replaces the old fixed |reward-0.5|>0.3, which was mismatched to
-            # Titan's reward regime (rewards cluster ~0.2-0.35) and muted this
-            # channel — and got WORSE as reward healed toward 0.5. The
-            # cross-consumer signal is an emotion TRANSITION whose V-contrast
-            # exceeds the current spread of grounded V across sampled emotions:
-            # the felt-value shifted by more than the population's own
-            # variability. The bar scales with what the agent has actually
-            # learned — no hardcoded reward floor. strategy_shift stays an
-            # independent OR-signal.
             informative = False
             if p_start != p_end:
                 _ps = self._primitives.get(p_start)
@@ -669,17 +518,9 @@ class EmotCGNConsumer:
                          key="emot_cgn.maybe_emit_cross_insight")
 
     def handle_incoming_cross_insight(self, payload: dict) -> None:
-        """Handle CGN_CROSS_INSIGHT from OTHER consumers (META-CGN,
-        language, social, knowledge, etc.) — uses it to nudge the
-        currently-dominant emotion's β-posterior. Indirect evidence →
-        small weight (w=0.25, 1/4 of direct observation).
-
-        Own emissions bouncing via dst="all" are ignored by origin check.
-        v1 consumes only 'chain_outcome' insight_type from META-CGN.
-        Other insight types become informative in future iterations.
-
-        Routed via spirit_worker's CGN_CROSS_INSIGHT message handler
-        (dispatched to meta_engine._emot_cgn on receipt).
+        """Handle CGN_CROSS_INSIGHT from OTHER consumers (META-CGN, language, social, knowledge, etc.) — uses it to nudge
+        the currently-dominant emotion's β-posterior. Indirect evidence → small weight (w=0.25, 1/4 of direct
+        observation).
         """
         try:
             origin = str(payload.get("origin_consumer", ""))
@@ -694,16 +535,6 @@ class EmotCGNConsumer:
                 return
             p = self._primitives[dom]
             outcome_01 = _clip01(reward)
-            # §11 Q3 Option B (2026-04-24) — anti-dominance correction.
-            # Previous static w=0.25 compounded monoculture: WONDER dominant
-            # 74% of time → 74% of positive peer outcomes hit WONDER, further
-            # reinforcing its β posterior. Audit 2026-04-23 §11 Q3 flagged
-            # this semantic issue. Fix: scale w by (1 - current_V) so a
-            # dominant primitive gets small updates, while an edge-case
-            # primitive (briefly dominant during its moment) gets larger
-            # updates. Preserves peer-outcome learning but de-biases toward
-            # diversity when monoculture is active. Base weight kept at
-            # 0.25 (1/4 of direct observation) — only scaling is new.
             base_w = 0.25
             w = base_w * max(0.05, 1.0 - float(p.V))  # floor 0.05 prevents zero-update
             p.alpha += w * outcome_01
@@ -717,13 +548,8 @@ class EmotCGNConsumer:
     # ── Dual-authority V (Upgrade I) ──────────────────────────────
 
     def get_blended_V(self, primitive_id: str, ctx: Optional[dict] = None) -> float:
-        """Blended V combining local β-posterior (authoritative) with
-        shm-read CGN ValueNet V (shared learning across 8 consumers).
-
-        V_final = α·β_V + (1-α)·shm_V    (default α=0.6, β dominates)
-        Falls back to β_V if shm unavailable OR ctx missing.
-        Used by get_current_emotion_state-like queries when consumers want
-        the blended signal. Safe fallback in all failure modes.
+        """Blended V combining local β-posterior (authoritative) with shm-read CGN ValueNet V (shared learning across 8
+        consumers).
         """
         p = self._primitives.get(primitive_id)
         beta_v = float(p.V) if p is not None else 0.5
@@ -749,31 +575,15 @@ class EmotCGNConsumer:
     # ── Gate (THE wire-now-gate-later API) ─────────────────────────
 
     def is_active(self) -> bool:
-        """Return True if EMOT-CGN has graduated and consumers should
-        incorporate its state. False during shadow / graduating / disabled.
-
-        This is THE gate. Every consumer integration site checks this.
+        """Return True if EMOT-CGN has graduated and consumers should incorporate its state. False during shadow /
+        graduating / disabled.
         """
         return self._status == "active"
 
     # ── Primary state-query API (consumers read these) ─────────────
 
     def get_current_emotion_state(self) -> dict:
-        """Return 10D-encoded state suitable for META-CGN augmentation.
-
-        Format (rFP improvement #4 — richer than single scalar):
-          {
-            "one_hot": [8 floats],       # 8D primitive one-hot (normalized)
-            "intensity": float,           # 1D cluster-assignment confidence
-            "confidence": float,          # 1D primitive V confidence
-            "dominant": "FLOW",           # str for logging
-            "dominant_V": float,          # gauge of how "good" the state is
-            "active": bool,               # gate status (for caller awareness)
-          }
-
-        Failsafe: returns neutral state on any error (callers can ignore
-        the `active` flag if they're already gated upstream).
-        """
+        """Return 10D-encoded state suitable for META-CGN augmentation."""
         try:
             dominant = self._dominant_emotion
             cluster_p, cluster_d, cluster_conf = self._last_cluster_assignment
@@ -807,9 +617,9 @@ class EmotCGNConsumer:
             }
 
     def get_emotion_for_narration(self, recent_window_n: int = 5) -> str:
-        """Return a short descriptor of emotional context for narrator
-        coloring. Fallback to empty string if inactive (consumer pre-check
-        also gates, but we're defensive)."""
+        """Return a short descriptor of emotional context for narrator coloring. Fallback to empty string if inactive
+        (consumer pre-check also gates, but we're defensive).
+        """
         if not self.is_active():
             return ""
         try:
@@ -821,19 +631,15 @@ class EmotCGNConsumer:
             return ""
 
     def get_dominant_emotion(self) -> str:
-        """Return current dominant emotion primitive (always available,
-        even pre-graduation — for logging / shadow-mode telemetry)."""
+        """Return current dominant emotion primitive (always available, even pre-graduation — for logging / shadow-mode
+        telemetry).
+        """
         return self._dominant_emotion
 
     # ── Felt-tensor handler (primary input) ────────────────────────
 
     def handle_felt_tensor(self, feature_vec, emit_bus_signal: bool = True) -> dict:
-        """Process a 150D feature vector from spirit_worker (built via
-        build_emot_feature_vec).
-
-        Returns {primitive_id, distance, confidence}. Always safe — callers
-        don't need to handle exceptions.
-        """
+        """Process a 150D feature vector from spirit_worker (built via build_emot_feature_vec)."""
         try:
             p_id, dist, conf = self._clusterer.observe(feature_vec)
             self._last_cluster_assignment = (p_id, dist, conf)
@@ -863,12 +669,8 @@ class EmotCGNConsumer:
             return {"primitive": "FLOW", "distance": 0.0, "confidence": 0.0}
 
     def update_neuromod_ema(self, neuromods: dict) -> None:
-        """Feed neuromod levels every epoch — we maintain EMA + delta to
-        compute rate-of-change over ~100-epoch window (rFP improvement #2).
-
-        neuromods: {"DA": float, "5HT": float, "NE": float, "ACh": float,
-                    "Endorphin": float, "GABA": float}
-        Unknown keys are ignored. Failsafe.
+        """Feed neuromod levels every epoch — we maintain EMA + delta to compute rate-of-change over ~100-epoch window (
+        improvement #2).
         """
         try:
             for key, val in neuromods.items():
@@ -895,8 +697,9 @@ class EmotCGNConsumer:
         return deltas
 
     def set_kin_resonance(self, resonance: float) -> None:
-        """Optional hook — kin protocol may share emotional state across
-        Titans. Default 0.0 until wired. Rate-limited callers welcome."""
+        """Optional hook — kin protocol may share emotional state across Titans. Default 0.0 until wired. Rate-limited
+        callers welcome.
+        """
         try:
             self._last_kin_resonance = _clip01(float(resonance) * 0.5 + 0.5)
             # store as clipped 0..1 (from -1..1 range)
@@ -909,15 +712,7 @@ class EmotCGNConsumer:
     def build_feature_vec(self, felt_tensor_130d,
                           terminal_reward_mean: Optional[float] = None,
                           sphere_clock_4d=None) -> np.ndarray:
-        """Build the 150D feature vector from inputs spirit_worker has.
-
-        felt_tensor_130d: the canonical 130D felt vector
-        terminal_reward_mean: mean of last-5 terminal rewards (optional;
-            uses internal _recent_rewards if None)
-        sphere_clock_4d: 4D sphere-clock / π-heartbeat (optional; 0.5 default)
-
-        Returns 150D numpy array. Failsafe — returns neutral vector on error.
-        """
+        """Build the 150D feature vector from inputs spirit_worker has."""
         try:
             v = np.full(CLUSTER_FEATURE_DIM, 0.5, dtype=np.float32)
             if felt_tensor_130d is not None and len(felt_tensor_130d) >= 130:
@@ -926,13 +721,6 @@ class EmotCGNConsumer:
             deltas = self.get_neuromod_deltas()
             for i, key in enumerate(["DA", "5HT", "NE", "ACh", "Endorphin", "GABA"]):
                 v[130 + i] = float(deltas.get(key, 0.0))
-            # 8D cluster history one-hot. RFP §7.D (D.4): the 150-D clusterer
-            # feature layout is FIXED + exactly packed (saved centroids are 150-D;
-            # changing CLUSTER_FEATURE_DIM would discard every Titan's learned
-            # centroids), so this region stays the original-8 primitives. The new
-            # MAKER_PRESENCE (idx 8) is NOT a 150-D history feature dim — its
-            # grounding flows via the Beta posterior + the 30-D CGN state, not this
-            # internal felt-substrate histogram. hist may be 9-wide → take [:8].
             hist = self._clusterer.get_cluster_history_onehot()
             v[136:144] = np.asarray(hist, dtype=np.float32)[:8]
             # 1D terminal reward recency
@@ -962,12 +750,7 @@ class EmotCGNConsumer:
                                dominant_at_end: str,
                                terminal_reward: float,
                                ctx: Optional[dict] = None) -> None:
-        """Update β posterior for the dominant emotion(s) based on chain
-        terminal reward.
-
-        Both start and end primitives get updated. If different, we also
-        record a transition observation for H5 (emotion_drift_strategy).
-        """
+        """Update β posterior for the dominant emotion(s) based on chain terminal reward."""
         try:
             if ctx is None:
                 ctx = {}
@@ -1005,17 +788,7 @@ class EmotCGNConsumer:
                 p.last_updated_chain = self._chain_counter
                 self._total_updates += 1
 
-            # ── CGN_TRANSITION send (8th consumer, rFP §4) ────────
-            # Send one transition per primitive touched so cgn_worker's
-            # SharedValueNet sees both start + end primitive evidence.
-            # Failsafe: client None OR queue None → skip silently without
-            # incrementing counter (no silent lies about sends).
             if self._cgn_client is not None and self._send_queue is not None:
-                # Fix 2 emotional effect-delta (RFP_cgn_causal_effect_deltas, D1):
-                # urgency = arousal composite of the DA+NE neuromod EMA deltas
-                # (get_neuromod_deltas = EMA-now − EMA-100-epochs). _extract_emotional
-                # reads urgency_delta (abs>=0.05) → next_urgency_rose/fell, so the
-                # causal candidate forms on a real arousal shift, not reward-bucket.
                 _nm_d = self.get_neuromod_deltas()
                 _urgency_delta = round(
                     (_nm_d.get("DA", 0.0) + _nm_d.get("NE", 0.0)) / 2.0, 4)
@@ -1026,7 +799,7 @@ class EmotCGNConsumer:
                         state_30d = self.encode_state_30d(prim_id, ctx)
                         action_idx = EMOT_PRIMITIVE_INDEX.get(prim_id, 0)
                         transition = {
-                            "type": "experience",  # (b) complete transition → record_experience → observe_for (DEFERRED G1)
+                            "type": "experience",  # (b) complete transition → record_experience → observe_for (DEFERRED)
                             "consumer": CGN_CONSUMER_NAME,
                             "concept_id": prim_id,
                             "state": state_30d.tolist(),
@@ -1056,10 +829,6 @@ class EmotCGNConsumer:
                 self._dominant_emotion_transitions.append(time.time())
             self._emotion_history_100.append(dominant_at_end)
 
-            # ── Outgoing cross-consumer insight (Upgrade III) ────
-            # Emit CGN_CROSS_INSIGHT when emotional state produces an
-            # informative signal other consumers can learn from.
-            # Rate-limited to 0.2 Hz to avoid bus flood.
             self._maybe_emit_cross_insight(dominant_at_start, dominant_at_end,
                                             tr, ctx)
 
@@ -1093,17 +862,7 @@ class EmotCGNConsumer:
     def observe_maker_presence(self, channel: str = "",
                                *, outcome: Optional[float] = None,
                                ctx: Optional[dict] = None) -> None:
-        """RFP_affective_grounding_loop §7.D (D.4) — ground the inner Maker concept.
-
-        A CRYPTOGRAPHICALLY-VERIFIED Maker-presence (web/app/TCC/chain — D.2)
-        grounds the MAKER_PRESENCE primitive's Beta posterior (specific
-        Maker-recognition) AND colours LOVE (the "ALSO feeds LOVE" coupling — a
-        bond can persist without warmth during conflict yet normally strengthens
-        love), records the H9 "LOVE V rises when MAKER_PRESENCE active"
-        observation (grounded/testable, NOT a hardcoded edge), and feeds the
-        central SharedValueNet a transition so the matured concept emits
-        CGN_CONCEPT_GROUNDED with V(s) (cgn_worker). The body learns "this signal
-        = my Maker," not just a transient DA bump. Soft (never raises)."""
+        """ground the inner Maker concept."""
         try:
             if ctx is None:
                 ctx = {}
@@ -1137,7 +896,7 @@ class EmotCGNConsumer:
             if self._cgn_client is not None and self._send_queue is not None:
                 try:
                     state_30d = self.encode_state_30d("MAKER_PRESENCE", ctx)
-                    # Fix 2 emotional effect-delta (D1) — arousal composite of DA+NE.
+                    # Fix 2 emotional effect-delta — arousal composite of DA+NE.
                     _nm_d = self.get_neuromod_deltas()
                     _urgency_delta = round(
                         (_nm_d.get("DA", 0.0) + _nm_d.get("NE", 0.0)) / 2.0, 4)
@@ -1355,10 +1114,9 @@ class EmotCGNConsumer:
         return (share - 0.2, True)
 
     def _test_maker_presence_love(self, h) -> tuple[float, bool]:
-        """H9 (§7.D D.4) — does LOVE's V rise as MAKER_PRESENCE groundings
-        accumulate? Compare LOVE V across the earliest vs latest observations
-        (an EMERGENT correlation measured from real grounded state, not an
-        asserted edge). Positive effect = LOVE rises with the Maker's presence."""
+        """H9 — does LOVE's V rise as MAKER_PRESENCE groundings accumulate? Positive effect = LOVE rises with the Maker's
+        presence.
+        """
         obs = list(h.observations)
         if len(obs) < 10:
             return (0.0, False)
@@ -1370,7 +1128,7 @@ class EmotCGNConsumer:
     # ── Graduation + rollback state machine ────────────────────────
 
     def _check_graduation_and_rollback(self) -> None:
-        """Evaluate graduation criteria (rFP §6) or rollback detector."""
+        """Evaluate graduation criteria or rollback detector."""
         try:
             if self._status == "shadow_mode":
                 if self._graduation_progress == 0:
@@ -1431,8 +1189,7 @@ class EmotCGNConsumer:
             logger.warning("[EmotCGN] _check_graduation_and_rollback failed: %s", e)
 
     def graduation_readiness(self) -> dict:
-        """Evaluate each graduation criterion. Returns dict with per-
-        criterion status + overall eligible flag."""
+        """Evaluate each graduation criterion. Returns dict with per- criterion status + overall eligible flag."""
         try:
             updates_ok = self._total_updates >= self._grad_min_updates
             confirmed = sum(1 for h in self._hypotheses.values()
@@ -1482,12 +1239,7 @@ class EmotCGNConsumer:
             return {"eligible": False, "status": self._status}
 
     def _check_override_flags(self) -> None:
-        """Pick up pending operator overrides written by API endpoints.
-
-        API endpoints write flag files to data/emot_cgn/ because they run
-        in a different process from meta_reasoning. This method checks for
-        them on each chain conclude + applies + deletes the flag.
-        """
+        """Pick up pending operator overrides written by API endpoints."""
         try:
             grad_flag = os.path.join(self._save_dir,
                                      "_pending_force_graduate.flag")
@@ -1512,8 +1264,7 @@ class EmotCGNConsumer:
                          key="logic.emot_cgn.check_override_flags_failed", throttle=100)
 
     def force_graduate(self) -> bool:
-        """Operator override: force graduation regardless of criteria.
-        Use only via /v4/emot-cgn/force-graduate endpoint."""
+        """Operator override: force graduation regardless of criteria. Use only via /v4/emot-cgn/force-graduate endpoint."""
         try:
             if self._status == "active":
                 return False
@@ -1552,11 +1303,7 @@ class EmotCGNConsumer:
 
     def _emit_signal(self, event_type: str, intensity: float = 1.0,
                      narrative_context: Optional[dict] = None) -> bool:
-        """Emit an EMOT_CGN_SIGNAL via the shared helper in bus.py.
-
-        Uses emit_emot_cgn_signal which enforces the same orphan-detection
-        + rate-gate invariants as emit_meta_cgn_signal.
-        """
+        """Emit an EMOT_CGN_SIGNAL via the shared helper in bus.py."""
         if self._send_queue is None:
             return False
         try:
@@ -1598,8 +1345,7 @@ class EmotCGNConsumer:
     # ── Kin Protocol export / import ───────────────────────────────
 
     def export_kin_snapshot(self) -> dict:
-        """Return signable snapshot for cross-Titan priors sharing.
-        Mirrors MetaCGNConsumer.export_kin_snapshot."""
+        """Return signable snapshot for cross-Titan priors sharing. Mirrors MetaCGNConsumer.export_kin_snapshot."""
         try:
             for p in self._primitives.values():
                 p.recompute_derived()
@@ -1624,10 +1370,7 @@ class EmotCGNConsumer:
 
     def import_kin_snapshot(self, snapshot: dict,
                              confidence_scale: float = 0.5) -> int:
-        """Import peer Titan's kin snapshot as priors (NOT overrides).
-
-        Treats peer α,β as soft priors, scaled by confidence_scale.
-        """
+        """Import peer Titan's kin snapshot as priors (NOT overrides)."""
         try:
             if not snapshot:
                 return 0
@@ -1709,10 +1452,6 @@ class EmotCGNConsumer:
 
     def _save_watchdog_state(self) -> None:
         try:
-            # Graduation + rollback state (always persist — correctness-critical)
-            # + feature-continuity state (persist to avoid post-restart degradation
-            # of the feature vector for first ~100 epochs / 5 chains until EMAs
-            # rebuild). See persistence audit 2026-04-20.
             data = {
                 "status": self._status,
                 "graduation_progress": self._graduation_progress,

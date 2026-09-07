@@ -1,31 +1,5 @@
-"""FailedAttemptStore — sole writer of the `failed_attempts` table on
-`synthesis.duckdb` (the unified EEL-B2 / mastery-P9 failure-replay store).
-
-INV-Syn-19 / INV-OML-8: synthesis_worker is the only process that writes this
-table; the IQL `self_learning` worker stays numpy-only and owns only its own
-duckdb. The failure-replay loop adds NO new learning authority — it is the
-existing P8.2 corrector + OracleRouter + skill_store, wired around a durable
-unresolved-problem queue (the 2026-06-19 VC-audit; RFP_emergent_mastery_curriculum
-§7.P9, the canonical mechanic; EEL RFP §7.B2 points there).
-
-Lifecycle of one row (status):
-    pending      — enqueued (a P8.2 solve-until-correct EXHAUSTED, or a Phase-2
-                   procedural_miner negative cluster); awaiting an idle revisit.
-    in_progress  — handed to a revisit (IMPULSE dispatched to the agency corrector).
-                   Durable save/resume: reset to `pending` on every boot — an
-                   in-flight revisit interrupted by a restart is simply retried.
-    resolved     — the corrector solved it; a positive skill cell was anchored
-                   (Sink 1, EEL-G3) and a boosted IQL reward emitted (Sink 2, P9).
-    abandoned    — `revisit_count` reached `max_revisits` without a solve (→ the
-                   P10 ask-the-Maker escalation hook; not built here).
-
-PK-only (INV-Syn-30 — no secondary ART index on a churn table; this one is small
-and every query rides the PK or a bounded `WHERE status=` scan over few rows).
-Never deleted (audit trail / re-feed); resolved/abandoned rows are terminal.
-
-`problem_id` is a content hash of the normalized `(problem, goal_class)` so the
-SAME unsolved problem re-enqueued (a later exhaustion of the same task) bumps the
-existing row's `enqueue_count` instead of forking a duplicate — idempotent enqueue.
+"""FailedAttemptStore — sole writer of the `failed_attempts` table on `synthesis.duckdb` (the unified EEL-B2 /
+mastery-P9 failure-replay store).
 """
 from __future__ import annotations
 
@@ -56,8 +30,9 @@ DEFAULT_MAX_REVISITS: int = 3
 
 
 def compute_problem_id(problem: str, goal_class: str) -> str:
-    """Deterministic id from the normalized `(problem, goal_class)` — idempotent
-    enqueue (the same unsolved problem never forks a duplicate row)."""
+    """Deterministic id from the normalized `(problem, goal_class)` — idempotent enqueue (the same unsolved problem
+    never forks a duplicate row).
+    """
     payload = json.dumps(
         {"p": (problem or "").strip().lower(), "g": (goal_class or "").strip()},
         sort_keys=True, separators=(",", ":"),
@@ -66,9 +41,9 @@ def compute_problem_id(problem: str, goal_class: str) -> str:
 
 
 class FailedAttemptStore:
-    """Sole-writer store for the failure-replay queue. Every DuckDB op runs on the
-    one SynthesisWriter thread (@on_writer) — the writer is the serializer, exactly
-    like ProceduralSkillStore (Option C / INV-Syn-19)."""
+    """Sole-writer store for the failure-replay queue. Every DuckDB op runs on the one SynthesisWriter thread
+    (@on_writer) — the writer is the serializer, exactly like ProceduralSkillStore (Option C).
+    """
 
     def __init__(
         self,
@@ -93,9 +68,9 @@ class FailedAttemptStore:
     # ── Schema bootstrap + boot save/resume ──────────────────────────────
 
     def _init_schema(self) -> None:
-        """Boot-critical DDL, writer-routed with a generous timeout (matches
-        skill_store). Also performs the save/resume reset of any `in_progress`
-        rows left by a restart mid-revisit → `pending` (durable, never lost)."""
+        """Boot-critical DDL, writer-routed with a generous timeout (matches skill_store). Also performs the save/resume
+        reset of any `in_progress` rows left by a restart mid-revisit → `pending` (durable, never lost).
+        """
         self._writer.submit_sync(self._init_schema_body, timeout=SCHEMA_INIT_TIMEOUT_S)
 
     def _init_schema_body(self) -> None:
@@ -144,11 +119,11 @@ class FailedAttemptStore:
         known_target: Optional[str] = None,
         ts: Optional[float] = None,
     ) -> str:
-        """Append (or idempotently re-touch) an unresolved problem. Returns the
-        problem_id. A re-enqueue of the SAME `(problem, goal_class)` that is still
-        pending/in_progress bumps `enqueue_count` (it failed again) rather than
-        forking a duplicate; a re-enqueue of a resolved/abandoned row REOPENS it
-        to pending (it regressed — worth revisiting again)."""
+        """Append (or idempotently re-touch) an unresolved problem. Returns the problem_id. A re-enqueue of the SAME
+        `(problem, goal_class)` that is still pending/in_progress bumps `enqueue_count` (it failed again) rather than
+        forking a duplicate; a re-enqueue of a resolved/abandoned row REOPENS it to pending (it regressed — worth
+        revisiting again).
+        """
         if not problem or not goal_class:
             raise ValueError("problem and goal_class required")
         pid = compute_problem_id(problem, goal_class)
@@ -186,10 +161,10 @@ class FailedAttemptStore:
 
     @on_writer
     def next_unresolved(self, *, limit: int = 1) -> list[dict]:
-        """Claim the next `limit` pending problems for a revisit (oldest-first =
-        fair), marking them `in_progress` so a concurrent tick never double-hands
-        the same one. Returns full row dicts (the driver builds the IMPULSE from
-        them). ONE-at-a-time by default (the driver's bounded discipline)."""
+        """Claim the next `limit` pending problems for a revisit (oldest-first = fair), marking them `in_progress` so a
+        concurrent tick never double-hands the same one. Returns full row dicts (the driver builds the IMPULSE from
+        them). ONE-at-a-time by default (the driver's bounded discipline).
+        """
         with self._lock:
             rows = self._db.execute(
                 "SELECT problem_id, problem, goal_class, action, helper, features, "
@@ -220,8 +195,9 @@ class FailedAttemptStore:
     @on_writer
     def mark_resolved(self, problem_id: str, *, skill_id: str = "",
                       ts: Optional[float] = None) -> bool:
-        """The corrector solved it → terminal `resolved` + the anchored skill_id.
-        Returns False if the row is gone/already terminal (never re-resolve)."""
+        """The corrector solved it → terminal `resolved` + the anchored skill_id. Returns False if the row is
+        gone/already terminal (never re-resolve).
+        """
         now = float(ts) if ts is not None else float(self._clock())
         with self._lock:
             # DuckDB rowcount is unreliable → gate on the current status explicitly
@@ -242,9 +218,10 @@ class FailedAttemptStore:
     @on_writer
     def bump_attempt(self, problem_id: str, *, correction: str = "",
                      verdict: str = "", ts: Optional[float] = None) -> str:
-        """A revisit did NOT solve it → record the correction/verdict, increment
-        `revisit_count`, and return the resulting status: back to `pending` for
-        another try, or `abandoned` once `revisit_count` reaches `max_revisits`."""
+        """A revisit did NOT solve it → record the correction/verdict, increment `revisit_count`, and return the
+        resulting status: back to `pending` for another try, or `abandoned` once `revisit_count` reaches
+        `max_revisits`.
+        """
         now = float(ts) if ts is not None else float(self._clock())
         with self._lock:
             row = self._db.execute(

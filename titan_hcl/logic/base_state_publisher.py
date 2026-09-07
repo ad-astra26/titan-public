@@ -1,36 +1,4 @@
-"""
-base_state_publisher — shared scaffolding for the per-worker SHM state
-publishers introduced in Phase C Sessions 1-3 of
-rFP_phase_c_async_shm_consumer_migration.
-
-A subclass implements:
-  - ``_compute_payload(*args, **kwargs) -> dict[str, Any]`` — produce the
-    msgpack-encodable payload for THIS slot. Always returns a dict (cold-
-    boot stub if state is unavailable — never raise; let the caller decide
-    if a write should happen).
-
-The base class provides:
-  - lazy writer attach + first-attach INFO log (slot path + max_bytes +
-    schema_version)
-  - encode → oversize-guard → write_variable pipeline
-  - per-slot fail counters (encode / oversize / write) with throttled WARN +
-    exc_info=True for first-occurrence diagnostics
-  - first-publish-success INFO log (proves consumer-side deadlock-surface
-    closure for that slot)
-  - heartbeat INFO logs at canonical tick milestones (1, 10, 60, 600, 3600)
-  - ``get_stats()`` introspection for test harnesses + diagnostics
-
-This file deliberately mirrors the pattern that landed in Sessions 1+2
-(SpiritStatePublisher + MemoryStatePublisher) — it does NOT replace those
-existing publishers (they keep their fully-inlined shape because they
-were written first and live-verified on T3 already; lifting them onto
-this base class is a cleanup that can land in Session 5 §4.F.2 if we
-choose).
-
-Per Preamble G21 single-writer: each publisher instance is the SOLE
-producer of its slot. Multi-instance is a SPEC violation and would
-corrupt the SeqLock state.
-"""
+"""base_state_publisher — shared scaffolding for the per-worker SHM state publishers introduced in Sessions 1-3."""
 from __future__ import annotations
 
 import logging
@@ -53,20 +21,7 @@ _HEARTBEAT_TICKS = (1, 10, 60, 600, 3600)
 
 
 class BaseStatePublisher:
-    """Single-slot SHM publisher base class.
-
-    Subclasses MUST set:
-      - ``slot_name`` (str)         — class attribute matching the SPEC §7.1 row
-      - ``slot_spec`` (RegistrySpec) — single-source-of-truth from a *_state_specs
-                                       module shared with the consuming proxy
-
-    Subclasses MUST override:
-      - ``_compute_payload(*args, **kwargs) -> dict[str, Any]``
-
-    Subclasses MAY override:
-      - ``_payload_for_logger() -> str`` — short identifying suffix used in
-        the first-publish-success INFO log (defaults to slot_name)
-    """
+    """Single-slot SHM publisher base class."""
 
     # Subclass-set
     slot_name: str = ""
@@ -86,8 +41,7 @@ class BaseStatePublisher:
         self._oversize_fails = 0
         self._write_fails = 0
         logger.info(
-            "[%s] initialized — titan_id=%s shm_root=%s slot=%s "
-            "(SPEC §7.1 / Preamble G18)",
+            "[%s] initialized — titan_id=%s shm_root=%s slot=%s",
             self.__class__.__name__, titan_id, self._shm_root,
             self.slot_name)
 
@@ -112,9 +66,9 @@ class BaseStatePublisher:
     # -- top-level entry point ------------------------------------------
 
     def publish(self, *args, **kwargs) -> None:
-        """Compute payload + write to SHM. Defensive against subclass-side
-        compute failure — top-level try/except guards the publisher thread
-        from dying on a producer bug. Never raises."""
+        """Compute payload + write to SHM. Defensive against subclass-side compute failure — top-level try/except guards
+        the publisher thread from dying on a producer bug. Never raises.
+        """
         self._publish_count += 1
         try:
             payload = self._compute_payload(*args, **kwargs)
@@ -195,17 +149,9 @@ class BaseStatePublisher:
 
 
 class MultiSlotStatePublisher:
-    """Composes multiple BaseStatePublisher instances behind a single
-    publish() entry point — used when one worker owns multiple slots
-    (e.g., agency_worker owns both agency_state.bin and
-    assessment_state.bin since SelfAssessment is held by AgencyModule).
-
-    Subclasses or instantiations supply a list of (publisher, label)
-    pairs; publish() invokes each with the same args/kwargs (each
-    publisher's _compute_payload extracts what it needs from the args).
-
-    Failure of one slot's publish does NOT affect the others (each is
-    guarded by BaseStatePublisher's own try/except).
+    """Composes multiple BaseStatePublisher instances behind a single publish() entry point — used when one worker
+    owns multiple slots (e.g., agency_worker owns both agency_state.bin and assessment_state.bin since
+    SelfAssessment is held by AgencyModule).
     """
 
     def __init__(self, publishers: list["BaseStatePublisher"]):

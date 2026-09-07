@@ -1,22 +1,4 @@
-"""
-Cross-language parity test for outer-mind 15D projection.
-
-Verifies that Rust `titan_outer_mind_rs::tick_loop::project_outer_mind_15d`
-and Python `outer_mind_tensor::collect_outer_mind_15d` (wrapped by
-`outer_trinity::_collect_extended` preprocessing) produce numerically-
-equivalent 15D outputs for the same set of msgpack source dict + outer-body.
-
-Closes rFP_phase_c_close_all_runtime_gaps chunk 9I (§4.4 expanded).
-
-Why fixtures + JSON-not-msgpack on the wire:
-- The Rust example binary takes JSON on stdin (deterministic, hand-editable);
-  it converts JSON → rmpv::Value internally before invoking the project fn,
-  so the test harness exercises the same msgpack→[f32;15] path that the
-  daemon uses on T3 with a real `sensor_cache_outer_mind.bin` payload.
-- Tolerance |Δ| < 1e-3 mirrors the chi parity convention shipped 2026-05-06
-  + the 9G outer_body convention. f32 cast + Python float cast both
-  preserve >7 significant digits; 1e-3 is comfortable.
-"""
+"""Cross-language parity test for outer-mind 15D projection."""
 from __future__ import annotations
 
 import json
@@ -52,11 +34,10 @@ def _compute_blockchain_active(anchor: dict | None, now: float) -> float:
 
 def compute_outer_mind_15d_python(sources: dict[str, Any], outer_body: list[float],
                                   now: float) -> list[float]:
-    """Python reference — mirrors Rust `project_outer_mind_15d`. `now`
-    parameter is wired so anchor freshness is deterministic across the
-    Rust/Python boundary (Rust calls SystemTime::now()) — fixtures must
-    pass anchor `last_anchor_time` close enough to `now` (or omit anchor)
-    that the freshness lookup is stable for the test window.
+    """Python reference — mirrors Rust `project_outer_mind_15d`. `now` parameter is wired so anchor freshness is
+    deterministic across the Rust/Python boundary (Rust calls SystemTime::now()) — fixtures must pass anchor
+    `last_anchor_time` close enough to `now` (or omit anchor) that the freshness lookup is stable for the test
+    window.
     """
     agency = sources.get("agency_stats") or {}
     assessment = sources.get("assessment_stats") or {}
@@ -208,8 +189,8 @@ PARITY_BIN = (
 
 
 def _rust_compute(fixture: dict[str, Any]) -> list[float] | None:
-    """Invoke the Rust parity helper if built; return its 15D output or
-    None when the binary isn't available (skip rather than fail).
+    """Invoke the Rust parity helper if built; return its 15D output or None when the binary isn't available (skip
+    rather than fail).
     """
     if not PARITY_BIN.exists():
         return None
@@ -252,14 +233,7 @@ def test_python_reference_clamps_to_unit_range(fixture: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("fixture", FIXTURES, ids=lambda f: f["name"])
 def test_rust_python_parity_within_float32_tolerance(fixture: dict[str, Any]) -> None:
-    """Rust ↔ Python: |Δ| < 1e-3 per dim. Skips when example binary not built.
-
-    Note: anchor freshness is time-dependent — fixtures with anchor_state
-    must use a `last_anchor_time` close to `time.time()` at test invocation
-    or omit the field. Current fixtures avoid live anchors entirely; if
-    one is added later, set `last_anchor_time` = the harness's `time.time()`
-    capture and re-pass that into `compute_outer_mind_15d_python`.
-    """
+    """Rust ↔ Python: |Δ| < 1e-3 per dim. Skips when example binary not built."""
     import time
 
     rust_mind = _rust_compute(fixture)

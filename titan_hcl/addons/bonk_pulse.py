@@ -1,7 +1,4 @@
-"""
-addons/bonk_pulse.py
-A reference Mood SDK Addon.
-Fetches the current price of BONK and SOL from CoinGecko.
+"""addons/bonk_pulse.py A reference Mood SDK Addon. Fetches the current price of BONK and SOL from CoinGecko.
 High volume/positive ratio = Higher Mood.
 """
 import urllib.request
@@ -16,15 +13,13 @@ class BonkPulseAddon(AbstractMoodAddon):
         return "BonkPulse"
         
     async def calculate_impact(self) -> float:
-        """
-        Looks at the Solana ecosystem vibe by checking BONK's 24h change.
-        """
+        """Looks at the Solana ecosystem vibe by checking BONK's 24h change."""
         import asyncio
         try:
             url = "https://api.coingecko.com/api/v3/simple/price?ids=bonk&vs_currencies=usd&include_24hr_change=true"
             req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
 
-            # Phase E.2.1 fix: urllib.urlopen is sync — wrap to keep
+            # fix: urllib.urlopen is sync — wrap to keep
             # event loop responsive (was blocking up to 5s on slow API).
             def _fetch():
                 with urllib.request.urlopen(req, timeout=5) as response:

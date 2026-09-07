@@ -1,13 +1,4 @@
-"""P7 — felt-driven procedural art (`RFP_titan_authored_soul_diary` §7.P7 / INV-SD-4).
-
-Two layers:
-  1. ``felt_palette`` — the pure felt→render-params core (circumplex + neuromod
-     palette): valence→hue, arousal→energy, neuromod profile→accent, coherence→
-     order; deterministic; generalizes to unknown modulators.
-  2. ``ProceduralArtGen.generate_flow_field`` — felt drives the render; the
-     legacy ``felt=None`` path is unchanged (backward-compat); same (seed, felt)
-     renders identically (INV-SD-4, no image-LLM).
-"""
+"""P7 — felt-driven procedural art."""
 from titan_hcl.expressive import felt_palette as fp
 from titan_hcl.expressive.art import ProceduralArtGen
 
@@ -97,7 +88,7 @@ def test_render_deterministic_legacy_and_felt(tmp_path):
     # legacy (felt=None): two identical calls → identical pixels
     assert _img_bytes(gen) == _img_bytes(gen)
     felt = {"valence": 0.7, "arousal": 0.6, "neuromods": {"dopamine": 0.8}}
-    # felt: same (seed, felt) → identical (INV-SD-4)
+    # felt: same (seed, felt) → identical
     assert _img_bytes(gen, felt=felt) == _img_bytes(gen, felt=dict(felt))
 
 
@@ -109,11 +100,12 @@ def test_felt_changes_render_and_distinct_felt_distinct_art(tmp_path):
     cool = _img_bytes(gen, felt={"valence": -0.9, "arousal": 0.2,
                                  "neuromods": {"serotonin": 0.9}})
     assert warm != legacy            # felt actually drives the render
-    assert warm != cool              # distinct felt-days → distinct art (G10)
+    assert warm != cool              # distinct felt-days → distinct art
 
 
 def test_empty_felt_falls_back_to_legacy(tmp_path):
-    """A felt dict with no usable signal normalizes to None → legacy palette
-    (identical to felt=None) — no crash, graceful degradation."""
+    """A felt dict with no usable signal normalizes to None → legacy palette (identical to felt=None) — no crash,
+    graceful degradation.
+    """
     gen = ProceduralArtGen(output_dir=str(tmp_path))
     assert _img_bytes(gen, felt={}) == _img_bytes(gen, felt=None)

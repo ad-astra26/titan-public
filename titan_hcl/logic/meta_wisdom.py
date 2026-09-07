@@ -1,12 +1,4 @@
-"""
-titan_hcl/logic/meta_wisdom.py — Distilled reasoning strategy store.
-
-Stores proven reasoning strategies from successful meta-reasoning chains.
-Strategies have a lifecycle: creation → reuse → crystallization or decay.
-
-Used by: FORMULATE.load_wisdom, dream consolidation (decay/prune),
-         KIN_SENSE (cross-instance transfer).
-"""
+"""titan_hcl/logic/meta_wisdom.py — Distilled reasoning strategy store."""
 
 import json
 import logging
@@ -303,12 +295,7 @@ class MetaWisdomStore:
         return imported
 
     def prune_to_cap(self, max_entries: int = 500) -> int:
-        """Prune low-confidence wisdom to prevent embedding space saturation.
-
-        Keeps the top *max_entries* by confidence, deleting the rest.
-        Crystallized entries get a 0.2 confidence bonus for ranking.
-        Returns the number of entries deleted.
-        """
+        """Prune low-confidence wisdom to prevent embedding space saturation."""
         try:
             db = self._get_db()
             try:

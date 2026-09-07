@@ -1,13 +1,4 @@
-"""P3 — MasteryLevel primitive (ARCHITECTURE_mastery_leveling.md §2.2).
-
-Pins the load-bearing behaviors:
-  - the ratchet is GATED by the scale-free competence_rate (a value rise WITHOUT
-    competence — reward-scale inflation — never advances the level: INV-ML-2/3);
-  - the ratchet is monotone (a value dip never lowers the level: INV-ML-2);
-  - higher grades demand more competence (rising floor);
-  - chunk-graduation fires milestone ticks but is NOT the primary driver (INV-ML-5);
-  - persistence round-trips; schema/grade mismatch → safe relearn.
-"""
+"""P3 — MasteryLevel primitive."""
 import numpy as np
 import pytest
 
@@ -68,7 +59,7 @@ def test_chunk_graduation_fires_milestone_not_primary_level():
     out = ml.update(v_symlog=-5.0, competence_rate=0.2, n_chunks=3)
     assert "chunk" in out["milestones"]
     assert out["chunk_milestones"] == 3
-    assert out["grade"] == 0, "chunks do NOT drive the primary grade (INV-ML-5)"
+    assert out["grade"] == 0, "chunks do NOT drive the primary grade"
     # no new chunks → no new chunk milestone
     out2 = ml.update(v_symlog=-5.0, competence_rate=0.2, n_chunks=3)
     assert "chunk" not in out2["milestones"]

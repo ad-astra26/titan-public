@@ -1,27 +1,4 @@
-//! resonance — Phase-aligned inner↔outer pair detector + GREAT PULSE
-//! gating.
-//!
-//! Full Rust port of `titan_hcl/logic/resonance.py` per SPEC §10.F G11
-//! + Decision Log D-SPEC-26 (resonance lives inside unified-spirit-rs).
-//!
-//! Three pairs tracked per `PAIRS` constant (`body`, `mind`, `spirit`):
-//! - Body pair:   `inner_body` ↔ `outer_body`
-//! - Mind pair:   `inner_mind` ↔ `outer_mind`
-//! - Spirit pair: `inner_spirit` ↔ `outer_spirit`
-//!
-//! Resonance detection mechanics (mirroring Python):
-//! 1. Each pair tracks the last pulse timestamp + phase from each side.
-//! 2. When BOTH sides have a fresh pulse (received-since-last-check):
-//!    - If `time_diff > pulse_window` → reset streak (out-of-time).
-//!    - Else if `phase_diff <= phase_threshold` → resonant cycle, ++streak.
-//!    - Else → reset streak (phase misalignment).
-//! 3. After `required_cycles` (=3) consecutive resonant cycles → **BIG PULSE**.
-//! 4. When all 3 pairs are simultaneously resonant after any BIG PULSE →
-//!    **GREAT PULSE** condition met (consumed by `UnifiedSpirit::advance()`
-//!    in C4-2b2).
-//!
-//! Persistence: `data/resonance_state.json` via `titan-core::atomic_write`
-//! per SPEC §11.H.1 critical-data row (added v0.1.3 D-SPEC-26).
+//! resonance — Phase-aligned inner↔outer pair detector + GREAT PULSE gating.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,18 +9,9 @@ use titan_core::constants::{
     RESONANCE_CYCLES_REQUIRED, RESONANCE_PHASE_THRESHOLD_RAD, RESONANCE_PULSE_WINDOW_S,
 };
 
-/// Canonical pair names per resonance.py:42 + SPEC.
+/// Canonical pair names per resonance.py:42 +.
 pub const PAIRS: [&str; 3] = ["body", "mind", "spirit"];
 
-// §G11 HARMONY_TICKS retired by D-SPEC-122 (v1.55.0, 2026-05-23): the
-// sustained-balance level + rising-edge BIG/GREAT mechanic from D-SPEC-114
-// (v1.50.1, commit cf2a617e) was reverted to the original D-SPEC-112 "3
-// consecutive simultaneous-balance coincidences" gate (commit a103e073).
-// Reason: live observation that the rising-edge gate silenced BIG/GREAT
-// pulses under sustained perfect balance (T1 ~1.88h gap with consec_balanced
-// in the thousands). The D-SPEC-114 mechanic is preserved in git history +
-// in ARCHITECTURE_trinity.md §9.4a as a future tuning option, retrievable
-// via `git show cf2a617e:titan-rust/crates/titan-unified-spirit-rs/src/resonance.rs`.
 
 /// Errors during resonance state persistence + restore.
 #[derive(Debug, thiserror::Error)]
@@ -78,13 +46,13 @@ pub struct ResonancePairState {
     pub inner_pulse_count: u64,
     /// Total outer-side SPHERE_PULSE events received.
     pub outer_pulse_count: u64,
-    /// Whether the pair is currently in a resonant state (last check
-    /// passed thresholds — flips false on out-of-time / phase miss).
+    /// Whether the pair is currently in a resonant state (last check passed thresholds — flips false on out-of-time /
+    /// phase miss).
     pub is_resonant: bool,
 }
 
-/// One inner↔outer pair's full runtime state. Records pulses + checks
-/// resonance + emits BIG PULSE when streak threshold reached.
+/// One inner↔outer pair's full runtime state. Records pulses + checks resonance + emits BIG PULSE when streak
+/// threshold reached.
 #[derive(Debug, Clone)]
 pub struct ResonancePair {
     /// Name (one of `PAIRS`).
@@ -98,16 +66,15 @@ pub struct ResonancePair {
 
     inner_last_pulse_ts: f64,
     inner_last_phase: f64,
-    /// §G11 balance-coincidence (D-SPEC-112): whether the last inner pulse
-    /// fired in a balanced regime. The pair counts a resonant coincidence
-    /// only when BOTH sides' last pulses were balanced (and both fresh).
+    /// balance-coincidence: whether the last inner pulse fired in a balanced regime. The pair counts a resonant
+    /// coincidence only when BOTH sides' last pulses were balanced (and both fresh).
     inner_last_balanced: bool,
-    /// Set true on receipt of an inner pulse; reset to false when the pair
-    /// has consumed it in `check_resonance` (avoids double-counting).
+    /// Set true on receipt of an inner pulse; reset to false when the pair has consumed it in `check_resonance`
+    /// (avoids double-counting).
     inner_fresh: bool,
     outer_last_pulse_ts: f64,
     outer_last_phase: f64,
-    /// §G11 balance-coincidence (D-SPEC-112): last outer pulse balanced?
+    /// balance-coincidence: last outer pulse balanced?
     outer_last_balanced: bool,
     /// Set true on receipt of an outer pulse; reset on consumption.
     outer_fresh: bool,
@@ -132,8 +99,7 @@ pub struct BigPulse {
     pub big_pulse_count: u64,
     /// Phase difference (radians) at the moment of resonance.
     pub phase_diff: f64,
-    /// Time difference (seconds) between the inner + outer pulse that
-    /// triggered the BIG PULSE.
+    /// Time difference (seconds) between the inner + outer pulse that triggered the BIG PULSE.
     pub time_diff: f64,
     /// Total inner pulses observed.
     pub inner_pulse_count: u64,
@@ -143,18 +109,16 @@ pub struct BigPulse {
     pub total_resonant_cycles: u64,
     /// Wall clock seconds of emission.
     pub ts: f64,
-    /// Set true by `ResonanceDetector` when this BIG PULSE coincides
-    /// with all 3 pairs being simultaneously resonant — gates GREAT
-    /// PULSE crystallization in `UnifiedSpirit::advance()` (C4-2b2).
+    /// Set true by `ResonanceDetector` when this BIG PULSE coincides with all 3 pairs being simultaneously resonant —
+    /// gates GREAT PULSE crystallization in `UnifiedSpirit::advance()` (C4-2b2).
     pub great_pulse_ready: bool,
-    /// GREAT PULSE counter at emission time (only meaningful when
-    /// `great_pulse_ready == true`).
+    /// GREAT PULSE counter at emission time (only meaningful when `great_pulse_ready == true`).
     pub great_pulse_count: u64,
 }
 
 impl ResonancePair {
-    /// Construct with explicit thresholds. Use `ResonancePair::with_defaults`
-    /// for the SPEC-default phase/cycles/window triplet.
+    /// Construct with explicit thresholds. Use `ResonancePair::with_defaults` for the -default phase/cycles/window
+    /// triplet.
     pub fn new(
         name: impl Into<String>,
         phase_threshold: f64,
@@ -185,8 +149,7 @@ impl ResonancePair {
         }
     }
 
-    /// SPEC-default constructor — uses constants from
-    /// `titan_core::constants` (sourced from SPEC v0.1.3 TOML).
+    /// default constructor — uses constants from `titan_core::constants` (sourced from TOML).
     pub fn with_defaults(name: impl Into<String>) -> Self {
         Self::new(
             name,
@@ -196,26 +159,8 @@ impl ResonancePair {
         )
     }
 
-    /// Record a SPHERE_PULSE event with explicit phase + balance state.
-    /// `component` is the full name (`"inner_body"`, `"outer_mind"`, etc.).
-    ///
-    /// §G11 Proof-of-Harmony gate (D-SPEC-112, restored by D-SPEC-122 v1.55.0
-    /// — supersedes the D-SPEC-114 sustained-balance level + rising-edge
-    /// mechanic; that alternative is preserved at git ref `cf2a617e` and in
-    /// `ARCHITECTURE_trinity.md` §9.4a as a future tuning option):
-    ///
-    /// A pair is resonant on a check when BOTH sides have pulsed since the
-    /// last check (`*_fresh = true`), neither pulse is older than
-    /// `pulse_window`, AND both pulses fired in a balanced regime
-    /// (`*_last_balanced = true`). After `required_cycles` (default 3)
-    /// consecutive resonant coincidences → **BIG PULSE** fires. The streak
-    /// resets to 0 on any non-resonant check (out-of-time or either side
-    /// unbalanced). `phase_diff` is computed for `/v6/trinity/resonance`
-    /// telemetry only — no longer in the gate (the phase mechanic was
-    /// replaced by balance-coincidence in D-SPEC-112).
-    ///
-    /// Returns `Some(BigPulse)` iff the streak just crossed `required_cycles`,
-    /// `None` otherwise.
+    /// Record a SPHERE_PULSE event with explicit phase + balance state. `component` is the full name (`"inner_body"`,
+    /// `"outer_mind"`, etc.).
     pub fn record_pulse_with_phase(
         &mut self,
         component: &str,
@@ -241,12 +186,10 @@ impl ResonancePair {
         self.check_resonance(pulse_ts)
     }
 
-    /// §G11 PoH check — requires both sides fresh-since-last-check, both
-    /// recent, both balanced. On a passing check: `consecutive_resonant++`;
-    /// when the streak reaches `required_cycles`, BIG PULSE fires + streak
-    /// resets to 0. On a failing check: streak resets to 0 (out-of-time OR
-    /// either side unbalanced). Both `*_fresh` flags clear after consumption
-    /// so the next check requires a NEW pulse on each side.
+    /// PoH check — requires both sides fresh-since-last-check, both recent, both balanced. On a passing check:
+    /// `consecutive_resonant++`; when the streak reaches `required_cycles`, BIG PULSE fires + streak resets to 0. On
+    /// a failing check: streak resets to 0 (out-of-time OR either side unbalanced). Both `*_fresh` flags clear after
+    /// consumption so the next check requires a NEW pulse on each side.
     fn check_resonance(&mut self, now: f64) -> Option<BigPulse> {
         // Both sides must have a NEW pulse since the last check. Without
         // this guard a single side's pulse stream would spin up consecutive
@@ -267,7 +210,7 @@ impl ResonancePair {
             return None;
         }
 
-        // §G11 PoH gate: both sides balanced AT pulse time.
+        // PoH gate: both sides balanced AT pulse time.
         if !(self.inner_last_balanced && self.outer_last_balanced) {
             self.consecutive_resonant = 0;
             self.is_resonant = false;
@@ -340,10 +283,6 @@ impl ResonancePair {
         self.inner_pulse_count = state.inner_pulse_count;
         self.outer_pulse_count = state.outer_pulse_count;
         self.is_resonant = state.is_resonant;
-        // D-SPEC-122 (v1.55.0): the rising-edge mechanic from D-SPEC-114 has
-        // been reverted to the D-SPEC-112 "3 consecutive coincidences" gate;
-        // no edge state to restore. `*_fresh` start false — the next check
-        // waits for a NEW pulse on each side.
         self.inner_fresh = false;
         self.outer_fresh = false;
     }
@@ -362,39 +301,30 @@ pub fn phase_difference(phase_a: f64, phase_b: f64) -> f64 {
 /// Persisted state for the entire ResonanceDetector.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ResonanceDetectorState {
-    /// Schema version per SPEC §11.H.4 boot integrity check.
+    /// Schema version per boot integrity check.
     pub schema_version: u32,
     /// Per-pair state, keyed by pair name.
     pub pairs: std::collections::BTreeMap<String, ResonancePairState>,
-    /// Total GREAT PULSEs (all-3-resonant BIG-PULSE coincidences) since
-    /// detector init.
+    /// Total GREAT PULSEs (all-3-resonant BIG-PULSE coincidences) since detector init.
     pub great_pulse_count: u64,
     /// Wall clock seconds of last GREAT PULSE — 0.0 if never.
     pub last_great_pulse_ts: f64,
 }
 
-/// Schema version for `data/resonance_state.json` per SPEC §11.H.4.
+/// Schema version for `data/resonance_state.json`
 pub const RESONANCE_STATE_SCHEMA_VERSION: u32 = 1;
 
-/// 3-pair orchestrator. Routes `SPHERE_PULSE` events to pairs by
-/// component-name match, emits BIG PULSEs, gates GREAT PULSE on
-/// all-3-resonant coincidence.
+/// 3-pair orchestrator. Routes `SPHERE_PULSE` events to pairs by component-name match, emits BIG PULSEs, gates
+/// GREAT PULSE on all-3-resonant coincidence.
 pub struct ResonanceDetector {
     pairs: std::collections::BTreeMap<String, ResonancePair>,
     great_pulse_count: u64,
     last_great_pulse_ts: f64,
-    // D-SPEC-122 (v1.55.0): `all_harmonious_prev` rising-edge state removed
-    // with the revert from D-SPEC-114 → D-SPEC-112. GREAT now fires whenever
-    // a BIG PULSE coincides with all 3 pairs being resonant (the original
-    // V4 mechanic). Pair-level streak resets after each BIG handle the
-    // re-arming naturally — a fresh 3-coincidence sequence has to build up
-    // again on each pair.
     state_path: PathBuf,
 }
 
 impl ResonanceDetector {
-    /// Construct with SPEC defaults; loads `data/resonance_state.json`
-    /// if present. Per SPEC §11.H.4 boot integrity check: corrupt
+    /// Construct with defaults; loads `data/resonance_state.json` if present. Per boot integrity check: corrupt
     /// canonical → try `.bak` → try `.bak.prev` → start fresh.
     pub fn with_defaults(data_dir: &Path) -> Self {
         let mut pairs = std::collections::BTreeMap::new();
@@ -436,21 +366,8 @@ impl ResonanceDetector {
         }
     }
 
-    /// Record a SPHERE_PULSE event. `component` parsed from
-    /// `pulse_event.clock_name` field per SPEC §8.6 payload (in our
-    /// payload schema, the "clock_name" is e.g. `"inner_body"` matching
-    /// PAIR-prefix convention).
-    ///
-    /// `phase` is from the SPHERE_PULSE payload float; `balanced` is the
-    /// per-pulse balance flag (§G11 D-SPEC-112 balance-coincidence gate;
-    /// D-SPEC-122 v1.55.0 restored this from the D-SPEC-114 sustained-level
-    /// mechanic — `consecutive_balanced` is no longer in the gate).
-    ///
-    /// Returns `Some(BigPulse)` when the pair has accumulated
-    /// `required_cycles` consecutive balanced coincidences. GREAT PULSE
-    /// gating: if this BIG PULSE coincides with all 3 pairs being currently
-    /// resonant, `great_pulse_ready` is set on the emitted BigPulse and
-    /// `UnifiedSpirit::advance()` is triggered by the caller.
+    /// Record a SPHERE_PULSE event. `component` parsed from `pulse_event.clock_name` field per payload (in our
+    /// payload schema, the "clock_name" is e.g. `"inner_body"` matching PAIR-prefix convention).
     pub fn record_pulse_with_phase(
         &mut self,
         component: &str,
@@ -464,11 +381,6 @@ impl ResonanceDetector {
             None => return None,
         };
 
-        // GREAT PULSE gate (§G11 D-SPEC-112, restored by D-SPEC-122): any
-        // time a BIG PULSE fires AND all 3 pairs are simultaneously resonant,
-        // GREAT PULSE crystallizes and `UnifiedSpirit::advance()` triggers.
-        // Pair-level 3-cycle streaks reset after each BIG, so the next GREAT
-        // requires fresh 3-coincidence sequences to build up on all 3 pairs.
         big_opt.map(|mut bp| {
             if self.all_resonant() {
                 self.great_pulse_count += 1;
@@ -480,8 +392,8 @@ impl ResonanceDetector {
         })
     }
 
-    /// True iff all 3 pairs are currently harmonious (§G11 sustained-balance).
-    /// Used by callers to invoke `UnifiedSpirit::advance(...)` (C4-2b2).
+    /// True iff all 3 pairs are currently harmonious ( sustained-balance). Used by callers to invoke
+    /// `UnifiedSpirit::advance(...)` (C4-2b2).
     pub fn all_resonant(&self) -> bool {
         self.pairs.values().all(|p| p.is_resonant())
     }
@@ -501,10 +413,8 @@ impl ResonanceDetector {
         self.last_great_pulse_ts
     }
 
-    /// Phase B: msgpack-serializable snapshot for `resonance_metadata.bin`
-    /// SHM slot (rFP_phase_c_state_read_unification §B / D-SPEC-72).
-    /// Mirrors Python `ResonanceDetector.get_stats()` 1:1 so the ownership
-    /// flip Python → Rust is transparent to consumers.
+    /// msgpack-serializable snapshot for `resonance_metadata.bin` SHM slot. Mirrors Python
+    /// `ResonanceDetector.get_stats()` 1:1 so the ownership flip Python → Rust is transparent to consumers.
     pub fn get_stats(&self, ts: f64) -> crate::metadata_publisher::ResonanceMetadata {
         use crate::metadata_publisher::{
             ResonanceConfigSummary, ResonanceMetadata, ResonancePairStats,
@@ -584,14 +494,9 @@ impl ResonanceDetector {
         }
         self.great_pulse_count = state.great_pulse_count;
         self.last_great_pulse_ts = state.last_great_pulse_ts;
-        // D-SPEC-122 (v1.55.0): rising-edge GREAT state removed with the
-        // revert to the D-SPEC-112 mechanic. Per-pair `*_fresh` flags clear
-        // on restore, so the next GREAT requires fresh 3-coincidence
-        // sequences on all 3 pairs — no spurious crystallization.
     }
 
-    /// Persist state to `data/resonance_state.json` via atomic_write +
-    /// 2-backup retention per SPEC §11.H.1.
+    /// Persist state to `data/resonance_state.json` via atomic_write + 2-backup retention
     pub fn save_state(&self) -> Result<(), ResonanceError> {
         let state = self.to_state();
         let bytes = serde_json::to_vec_pretty(&state)?;
@@ -603,8 +508,7 @@ impl ResonanceDetector {
         Ok(())
     }
 
-    /// Load state from `data/resonance_state.json`, falling back to
-    /// `.bak` then `.bak.prev` per SPEC §11.H.4. Missing file = clean
+    /// Load state from `data/resonance_state.json`, falling back to `.bak` then `.bak.prev` Missing file = clean
     /// start (returns Ok). Corrupt-everywhere returns last error.
     pub fn load_state(&mut self) -> Result<(), ResonanceError> {
         let candidates = [
@@ -654,8 +558,7 @@ impl ResonanceDetector {
     }
 }
 
-/// Map full component name to pair name. `"inner_body"` → `"body"`,
-/// `"outer_spirit"` → `"spirit"`, etc.
+/// Map full component name to pair name. `"inner_body"` → `"body"`, `"outer_spirit"` → `"spirit"`, etc.
 pub fn component_to_pair(component: &str) -> Option<&'static str> {
     PAIRS.iter().copied().find(|name| component.contains(name))
 }
@@ -698,17 +601,9 @@ mod tests {
         }
     }
 
-    // ── D-SPEC-122 (v1.55.0) RESONANCE TESTS — 3 consecutive coincidences ─
-    // The D-SPEC-114 sustained-balance + rising-edge tests are preserved in
-    // git history at `git show cf2a617e -- titan-rust/crates/titan-unified-spirit-rs/src/resonance.rs`
-    // and in `ARCHITECTURE_trinity.md` §9.4a as a future tuning option.
 
     #[test]
     fn record_pulse_inner_only_no_resonance() {
-        // A single inner pulse (outer never seen) → no resonance check yet
-        // (both sides must be fresh-since-last-check). `*_fresh` accounting
-        // means `total_checks` only increments when BOTH sides have a fresh
-        // pulse pair to evaluate.
         let mut pair = ResonancePair::with_defaults("body");
         let result = pair.record_pulse_with_phase("inner_body", 0.0, true, 100.0);
         assert!(result.is_none());
@@ -718,14 +613,10 @@ mod tests {
         assert_eq!(pair.outer_pulse_count, 0);
     }
 
-    // ── 3-consecutive-coincidence BIG PULSE gate (D-SPEC-122) ────────────
+    // ── 3-consecutive-coincidence BIG PULSE gate ────────────
 
     #[test]
     fn pair_emits_big_pulse_after_3_consecutive_coincidences() {
-        // §G11 D-SPEC-112 (restored by D-SPEC-122): BIG fires when both sides
-        // have pulsed since the last check, both pulses balanced, both within
-        // pulse_window, AND the streak reaches `required_cycles = 3`. Streak
-        // resets to 0 after firing → next BIG needs another 3-streak.
         let mut pair = ResonancePair::with_defaults("body");
         // Coincidence #1: inner+outer balanced → streak 1, no BIG yet
         let _ = pair.record_pulse_with_phase("inner_body", 0.0, true, 100.0);
@@ -839,11 +730,6 @@ mod tests {
 
     #[test]
     fn great_pulse_count_increments_when_big_coincides_with_all_3_resonant() {
-        // §G11 D-SPEC-112 (restored by D-SPEC-122): GREAT PULSE fires when a
-        // BIG PULSE coincides with all 3 pairs being currently resonant. Drive
-        // body + mind + spirit each to a 3-coincidence streak; the BIG from
-        // the 3rd pair (whichever fires last) closes all-3-resonant and
-        // crystallizes GREAT.
         let dir = tempdir().unwrap();
         let mut det = ResonanceDetector::with_defaults(dir.path());
 
@@ -886,10 +772,6 @@ mod tests {
 
     #[test]
     fn save_and_load_state_roundtrip() {
-        // D-SPEC-122: save → load preserves all per-pair state across the
-        // 3-consecutive-coincidence mechanic. Four coincidences → BIG fires
-        // at the 3rd (streak resets to 0), then a 4th coincidence starts a
-        // new streak at 1.
         let dir = tempdir().unwrap();
         let mut det = ResonanceDetector::with_defaults(dir.path());
 
@@ -911,7 +793,7 @@ mod tests {
 
     #[test]
     fn load_state_falls_back_to_bak_when_canonical_corrupt() {
-        // D-SPEC-122: corrupt canonical → restore from .bak
+        // corrupt canonical → restore.bak
         let dir = tempdir().unwrap();
         let mut det = ResonanceDetector::with_defaults(dir.path());
 
@@ -948,7 +830,7 @@ mod tests {
         let _ = det2.load_state();
     }
 
-    // ── DEFAULT THRESHOLDS MATCH SPEC (1) ──────────────────────────────
+    // ── DEFAULT THRESHOLDS MATCH (1) ──────────────────────────────
 
     #[test]
     fn default_thresholds_match_spec_constants() {
@@ -957,7 +839,7 @@ mod tests {
         assert_eq!(pair.phase_threshold, RESONANCE_PHASE_THRESHOLD_RAD);
         assert_eq!(pair.required_cycles, RESONANCE_CYCLES_REQUIRED as u32);
         assert_eq!(pair.pulse_window, RESONANCE_PULSE_WINDOW_S);
-        // Sanity vs SPEC TOML values
+        // Sanity vs TOML values
         assert!((pair.phase_threshold - PI / 6.0).abs() < 1e-10);
         assert_eq!(pair.required_cycles, 3);
         assert_eq!(pair.pulse_window, 120.0);

@@ -1,16 +1,4 @@
-"""
-Tests for TitanVM — stack-based micro-instruction set and R5 scoring programs.
-
-Tests cover:
-  - VM stack operations (PUSH, POP, DUP, SWAP, ROT)
-  - Math operations (ADD, SUB, MUL, DIV, ABS, CLAMP)
-  - Compare operations (CMP_GT, CMP_LT, CMP_EQ)
-  - Flow control (JMP, BRANCH_IF, HALT, labels)
-  - State access (LOAD from StateRegister, STORE/LOAD registers)
-  - Special opcodes (SCORE, CLOCK, AGE, EMIT)
-  - R5 scoring programs (reflex_score, valence_boost)
-  - Integration: VM + StateRegister + scoring flow
-"""
+"""Tests for TitanVM — stack-based micro-instruction set and R5 scoring programs."""
 import time
 import pytest
 from unittest.mock import MagicMock, patch

@@ -1,30 +1,4 @@
-"""titan_hcl/utils/text_embedder.py — fleet-standard text embedder (llama.cpp).
-
-Phase 13 §3J.1 — the single shared text-embedding entry point. Model is
-`BAAI/bge-small-en-v1.5` (384-d), unchanged and SPEC-anchored. Only the *runtime*
-changed: `sentence_transformers` (broken — torch/torchvision ABI mismatch,
-`operator torchvision::nms does not exist` → silent ZERO vectors fleet-wide) was
-replaced by `fastembed` (ONNX), which in turn leaked unbounded RSS on the big
-mainnet chain — onnxruntime's CPU memory arena never returns memory to the OS, so
-the synthesis backfill drove RSS to ~5 GB → guardian restart-loop. The runtime is
-now **`llama-cpp-python`** (llama.cpp): same bge-small model, **identical vectors**
-(cosine 1.0000 vs fastembed), **flat ~197 MB**, and — like fastembed — **torch-free**
-(torch is reserved for RL/NN/IQL only).
-
-llama.cpp's native `embed()` is NOT thread-safe — concurrent calls on one model
-segfault uncatchably. The singleton therefore serialises every `embed()` behind a
-module `threading.Lock` (proven 120/120 concurrent, 0 errors). bge is a CLS-pooled
-model, so we construct with `pooling_type=2` (CLS) — this is what reproduces the
-fastembed vectors exactly. Vectors are L2-normalised in numpy (llama.cpp returns
-unnormalised pooled embeddings).
-
-Drop-in for the `.encode()` surface the consumers use:
-`encode(str | list[str], convert_to_numpy=True)`. Single `str` → 1-D (dim,)
-vector; `list[str]` → 2-D (N, dim) — matching SentenceTransformer/fastembed
-semantics so call-sites need no shape changes. The legacy lazy-torch
-`convert_to_tensor` branch is GONE — callers that need a tensor do
-`torch.from_numpy(...)` at their own RL boundary (Phase 13 §3J.3 / migration P4).
-"""
+"""titan_hcl/utils/text_embedder.py — fleet-standard text embedder (llama.cpp)."""
 from __future__ import annotations
 
 import logging
@@ -57,11 +31,7 @@ def _gguf_path() -> str:
 
 
 class LlamaCppEncoder:
-    """llama.cpp embedder with a SentenceTransformer-compatible `.encode()`.
-
-    Construction fails LOUD (no silent zero-vector fallback): a missing GGUF or a
-    failed model load raises, so the zero-vector regression can never return.
-    """
+    """llama.cpp embedder with a SentenceTransformer-compatible `.encode()`."""
 
     def __init__(self, model_name: str = DEFAULT_MODEL) -> None:
         from llama_cpp import Llama  # llama.cpp — no torch
@@ -116,12 +86,7 @@ class LlamaCppEncoder:
 
 
 def get_text_embedder(model_name: str = DEFAULT_MODEL) -> LlamaCppEncoder:
-    """Process-wide singleton encoder. Constructs on first call (lazy model load).
-
-    Raises on construction failure — callers that previously swallowed
-    `ImportError` into zero vectors must NOT do so anymore; a broken embedder must
-    be loud, not silent (Phase 13 §3J.1).
-    """
+    """Process-wide singleton encoder. Constructs on first call (lazy model load)."""
     global _singleton
     if _singleton is None:
         with _init_lock:
@@ -134,10 +99,10 @@ def get_text_embedder(model_name: str = DEFAULT_MODEL) -> LlamaCppEncoder:
 
 
 def self_test() -> bool:
-    """Boot health-check — fail LOUD if the embedder can't produce a non-zero,
-    semantically-meaningful vector. Returns True iff healthy. Logs ERROR on
-    failure so the zero-vector regression can never go silent again. Also serves
-    as the boot pre-warm (forces model construction off the hot path)."""
+    """Boot health-check — fail LOUD if the embedder can't produce a non-zero, semantically-meaningful vector.
+    Returns True iff healthy. Logs ERROR on failure so the zero-vector regression can never go silent again. Also
+    serves as the boot pre-warm (forces model construction off the hot path).
+    """
     try:
         enc = get_text_embedder()
         a, b, c = enc.encode(

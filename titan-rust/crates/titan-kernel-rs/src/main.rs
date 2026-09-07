@@ -1,15 +1,4 @@
-//! titan-kernel-rs — Microkernel v2 Phase C Rust L0 binary.
-//!
-//! Per SPEC §10.A boot sequence (T+0ms → T+1000ms steady state) +
-//! §13 CLI contract + §15 exit codes + §16 logging + §17 process discipline.
-//!
-//! C-S2 chunks shipping incrementally:
-//! - **C2-6.a**: skeleton + CLI + logging + exit codes
-//! - **C2-6.b**: boot sequence integration (identity, shm, clocks, bus)
-//! - **C2-6.c**: spawn + supervision.jsonl + L0 persistence + shutdown
-//!
-//! With C2-6.c shipped, the kernel boots end-to-end behind the
-//! `microkernel.l0_rust_enabled` flag (default false until C-S7).
+//! titan-kernel-rs — Microkernel Rust L0 binary.
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
@@ -45,10 +34,9 @@ use crate::kernel::{run, KernelRunOptions};
 async fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    // SPEC §16 logging init
     let _log_guard = logging::init(cli.log_level.to_tracing(), cli.titan_id.as_str());
 
-    // SPEC §11.C(1): kernel sets PR_SET_CHILD_SUBREAPER so orphaned
+    // (1): kernel sets PR_SET_CHILD_SUBREAPER so orphaned
     // descendants get reparented here instead of init/systemd.
     if let Err(e) = titan_core::supervisor::prctl_unix::set_child_subreaper(true) {
         tracing::warn!(err = ?e, "set_child_subreaper failed (non-Linux dev?); continuing");
@@ -76,30 +64,9 @@ async fn main() -> ExitCode {
         "boot configuration resolved"
     );
 
-    // Phase C C-S7 activation prep (2026-05-05): production runs MUST spawn
-    // the Python plugin (titan_HCL — runs Guardian + L2/L3 modules + API).
-    // KernelRunOptions::default() ships with spawn_guardian_hcl=false because tests
-    // construct it without overrides; production explicitly flips it on here.
-    // Per SPEC §10.A B9 + §9.B titan_HCL row.
-    //
-    // Cross-language integration tests (rFP_phase_c_bus_authkey_contract_fix.md
-    // §3) need to boot a kernel with a tmp-dir data path and check Python
-    // worker handshake. They CAN'T spawn python_main (it would conflict with
-    // the production T1 PID file at the canonical CWD). Setting env var
-    // `TITAN_KERNEL_SKIP_PYTHON=1` disables the spawn for those tests.
-    // Production never sets this var.
     let skip_python = std::env::var("TITAN_KERNEL_SKIP_PYTHON")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
-    // Phase 11 §11.I.1 / D-SPEC-141 — kernel-rs peer-spawns titan_hcl +
-    // titan_hcl_api as siblings to guardian_hcl. Python side shipped:
-    //   * scripts/titan_hcl.py owns Orchestrator + start_all + lifecycle
-    //   * scripts/guardian_hcl.py reduced to Supervisor (no Popen)
-    //   * scripts/titan_hcl_api.py is the L3 peer entry-point
-    // INV-PROC-3 / INV-PROC-5 hold: independent crash domains, titan_hcl_api
-    // stays UP through titan_hcl restart. TITAN_KERNEL_SKIP_PYTHON remains
-    // the test-only escape hatch (rFP_phase_c_bus_authkey_contract_fix §3
-    // cross-language integration tests).
     let options = KernelRunOptions {
         spawn_guardian_hcl: !skip_python,
         spawn_titan_hcl: !skip_python,

@@ -1,22 +1,4 @@
-"""Phase 6 — `coding_sandbox` TruthOraclePlug tests (§P6.B).
-
-Covers `titan_hcl/synthesis/oracles/coding_sandbox_oracle.py` against
-SPEC §25.3 + arch §11.1 + the TruthOraclePlug protocol in `plugs.py`:
-
-- can_handle covers {code_correctness, math_correctness} and nothing else
-- cost_class == "free" (INV-Syn-13: always admits)
-- code_correctness verdict mapping (expected_stdout match → true; mismatch → false; AST rejection → unknown; runtime exception → false)
-- assertion mode (assert pass → true; assert fail → false)
-- math_correctness lowering (expression evaluates + matches expected → true; tolerance honored)
-- evidence_ref is content-addressed (same payload → same ref; different payload → different ref)
-- latency_ms + ts populated
-- defensive: unsupported-domain claim returns clean "unknown" not exception
-- defensive: empty code returns "unknown"
-
-These tests RUN the real sandbox subprocess (cheap math). They're tagged
-as integration-flavored — but the subprocess work is bounded to <2s per
-test, so the suite stays fast.
-"""
+"""`coding_sandbox` TruthOraclePlug tests."""
 from __future__ import annotations
 
 import time
@@ -107,7 +89,7 @@ def test_code_correctness_expected_stdout_mismatch(oracle):
 
 
 def test_code_correctness_no_expectation_returns_true_when_runs(oracle):
-    """No assertion + no expected_stdout = "did it execute without raising?" """
+    'No assertion + no expected_stdout = "did it execute without raising?"'
     v = oracle.verify(
         OracleClaim(
             domain="code_correctness",

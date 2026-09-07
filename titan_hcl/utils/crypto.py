@@ -1,17 +1,4 @@
-"""
-utils/crypto.py
-Cryptographic Root of Trust for the Titan V2.0 Sovereign Stack.
-
-Centralizes all hash, signing, and verification primitives used across:
-  - Meditation Epoch (state root hashing for ZK-compressed accounts)
-  - Rebirth Backup (file hashing, Shadow Drive payload signing)
-  - Sovereign Soul (Maker signature verification, directive inscription)
-  - Resurrection Protocol (downloaded snapshot integrity verification)
-
-All functions degrade gracefully when `solders` is unavailable (test envs,
-minimal installs). Upgrading to post-quantum signatures in V3.0 only
-requires changes to this single file.
-"""
+"""utils/crypto.py Cryptographic Root of Trust for the Titan V2.0 Sovereign Stack."""
 import hashlib
 import json
 import logging
@@ -32,19 +19,7 @@ _HW_SALT_FILE = "data/hw_salt.bin"
 # State Hashing — Deterministic SHA-256 for on-chain anchoring
 # ---------------------------------------------------------------------------
 def generate_state_hash(data: Union[dict, bytes, str]) -> str:
-    """
-    Deterministic SHA-256 hash of the Titan's cognitive state.
-
-    Used to generate the ``latest_memory_hash`` stored in ZK-compressed
-    Solana accounts during Meditation Epochs.
-
-    Args:
-        data: Cognitive state payload — dict (serialized to sorted JSON),
-              bytes (hashed directly), or str (UTF-8 encoded then hashed).
-
-    Returns:
-        Hex-encoded SHA-256 digest string.
-    """
+    """Deterministic SHA-256 hash of the Titan's cognitive state."""
     if isinstance(data, dict):
         # Sorted keys for determinism across Python versions/runs
         raw = json.dumps(data, sort_keys=True, default=str).encode("utf-8")
@@ -60,21 +35,7 @@ def generate_state_hash(data: Union[dict, bytes, str]) -> str:
 # File Hashing — Streaming SHA-256 for large archives
 # ---------------------------------------------------------------------------
 def hash_file(file_path: Union[str, Path]) -> str:
-    """
-    Stream a file and return its SHA-256 hex digest.
-
-    Used by Rebirth Backup to compute the archive hash that gets
-    committed on-chain and verified during Resurrection.
-
-    Args:
-        file_path: Path to the file to hash.
-
-    Returns:
-        Hex-encoded SHA-256 digest string.
-
-    Raises:
-        FileNotFoundError: If the file does not exist.
-    """
+    """Stream a file and return its SHA-256 hex digest."""
     sha256 = hashlib.sha256()
     with open(file_path, "rb") as f:
         for chunk in iter(lambda: f.read(_HASH_CHUNK_SIZE), b""):
@@ -83,19 +44,7 @@ def hash_file(file_path: Union[str, Path]) -> str:
 
 
 def verify_file_integrity(file_path: Union[str, Path], expected_hash: str) -> bool:
-    """
-    Verify a file's SHA-256 hash against an expected value.
-
-    Essential for the Resurrection Protocol: ensures the downloaded
-    Cognee DB snapshot from Shadow Drive hasn't been tampered with.
-
-    Args:
-        file_path: Path to the file to verify.
-        expected_hash: Expected hex-encoded SHA-256 digest.
-
-    Returns:
-        True if the computed hash matches the expected hash.
-    """
+    """Verify a file's SHA-256 hash against an expected value."""
     try:
         actual = hash_file(file_path)
         if actual == expected_hash:
@@ -115,18 +64,7 @@ def verify_file_integrity(file_path: Union[str, Path], expected_hash: str) -> bo
 # Solana Message Signing — Unified keypair.sign_message wrapper
 # ---------------------------------------------------------------------------
 def sign_solana_payload(keypair, payload: str) -> str | None:
-    """
-    Sign an arbitrary message with a Solana Ed25519 keypair.
-
-    Used for Memo program inscriptions and Shadow Drive authentication.
-
-    Args:
-        keypair: A ``solders.keypair.Keypair`` instance.
-        payload: The message string to sign.
-
-    Returns:
-        Base58-encoded signature string, or None on failure.
-    """
+    """Sign an arbitrary message with a Solana Ed25519 keypair."""
     if keypair is None:
         logger.error("[Crypto] Cannot sign — no keypair provided.")
         return None
@@ -145,21 +83,7 @@ def sign_solana_payload(keypair, payload: str) -> str | None:
 def sign_shadow_drive_message(
     keypair, storage_account: str, filename: str,
 ) -> tuple[str, str] | None:
-    """
-    Construct and sign the exact message format required by GenesysGo
-    Shadow Drive for file upload authentication.
-
-    Prevents "Signature Drift" by centralizing the message template
-    that both add_file and edit_file operations share.
-
-    Args:
-        keypair: A ``solders.keypair.Keypair`` instance.
-        storage_account: The Shadow Drive storage account public key.
-        filename: The target filename on Shadow Drive.
-
-    Returns:
-        Tuple of (signature_string, signer_pubkey_string), or None on failure.
-    """
+    """Construct and sign the exact message format required by GenesysGo Shadow Drive for file upload authentication."""
     if keypair is None:
         logger.error("[Crypto] Cannot sign Shadow Drive request — no keypair.")
         return None
@@ -188,17 +112,8 @@ def sign_shadow_drive_message(
 def verify_maker_signature(
     message: str, signature: str, maker_pubkey_str: str,
 ) -> bool:
-    """
-    Verify that a Prime Directive update was signed by the Maker's
-    Ed25519 key. Protects the Sovereign Soul from identity hijacking.
-
-    Args:
-        message: The directive payload to verify.
-        signature: Base58-encoded Ed25519 signature from the Maker.
-        maker_pubkey_str: Base58-encoded Maker public key string.
-
-    Returns:
-        True if the signature is valid and from the specified Maker.
+    """Verify that a Prime Directive update was signed by the Maker's Ed25519 key. Protects the Sovereign Soul from
+    identity hijacking.
     """
     if not maker_pubkey_str:
         logger.warning("[Crypto] No maker pubkey provided — cannot verify.")
@@ -231,23 +146,7 @@ def verify_maker_signature(
 # Hardware-Bound Encryption — Machine-specific key for "warm reboot" persistence
 # ---------------------------------------------------------------------------
 def get_hardware_fingerprint(salt_path: str = _HW_SALT_FILE) -> bytes:
-    """
-    Generate a composite hardware fingerprint unique to this machine.
-
-    Combines multiple sources to prevent VPS cloning attacks:
-      1. /etc/machine-id (stable across reboots, unique per install)
-      2. hostname (additional entropy)
-      3. A local random salt (prevents rainbow table attacks)
-
-    The local salt is generated once and stored alongside the encrypted
-    keypair. It is NOT secret — it's a diversifier, not a key.
-
-    Args:
-        salt_path: Path to the salt file (relative to project root).
-
-    Returns:
-        32-byte hardware fingerprint suitable as AES-256 key material.
-    """
+    """Generate a composite hardware fingerprint unique to this machine."""
     components = []
 
     # Source 1: /etc/machine-id (Linux standard, stable across reboots)
@@ -300,21 +199,7 @@ def get_hardware_fingerprint(salt_path: str = _HW_SALT_FILE) -> bytes:
 def encrypt_for_machine(
     data: bytes, salt_path: str = _HW_SALT_FILE,
 ) -> bytes:
-    """
-    Encrypt data using a hardware-bound AES-256-GCM key.
-
-    The ciphertext is useless on any other machine because the hardware
-    fingerprint (and thus the AES key) will be different.
-
-    Output format: 12-byte nonce + ciphertext + 16-byte GCM tag.
-
-    Args:
-        data: Plaintext bytes to encrypt (e.g., keypair JSON).
-        salt_path: Path to the hardware salt file.
-
-    Returns:
-        Encrypted bytes (nonce + ciphertext + tag).
-    """
+    """Encrypt data using a hardware-bound AES-256-GCM key."""
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     key = get_hardware_fingerprint(salt_path)
@@ -328,24 +213,7 @@ def encrypt_for_machine(
 def decrypt_for_machine(
     encrypted: bytes, salt_path: str = _HW_SALT_FILE,
 ) -> bytes:
-    """
-    Decrypt hardware-bound AES-256-GCM ciphertext.
-
-    Will fail with InvalidTag if run on different hardware than the
-    encryption machine (because the fingerprint-derived key differs).
-
-    Args:
-        encrypted: Encrypted bytes (nonce + ciphertext + tag).
-        salt_path: Path to the hardware salt file.
-
-    Returns:
-        Decrypted plaintext bytes.
-
-    Raises:
-        cryptography.exceptions.InvalidTag: If the hardware fingerprint
-            doesn't match (wrong machine or tampered data).
-        ValueError: If the encrypted data is too short.
-    """
+    """Decrypt hardware-bound AES-256-GCM ciphertext."""
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
     if len(encrypted) < 28:  # 12 nonce + 16 tag minimum

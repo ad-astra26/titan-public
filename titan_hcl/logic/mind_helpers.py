@@ -1,17 +1,4 @@
-"""titan_hcl/logic/mind_helpers.py — pure Mind-worker reflex intuition.
-
-rFP §3G Phase 10J — extracted from ``titan_hcl/modules/mind_worker.py`` so that
-``agno_hooks`` (via ``logic/reflex_intuition``) imports the reflex helper from a
-torch/cgn-free ``logic/`` surface rather than reaching into the worker module
-body (SPEC §11.B.4 — agno_hooks must contain ZERO
-``from titan_hcl.modules.*_worker`` imports). ``mind_worker`` self-imports this
-back for its own internal reflex callsite.
-
-Pure compute — keyword matching + scalar arithmetic over the Mind 5D tensor
-(vision / hearing / taste / smell / touch). ``mood_engine``/``social_graph`` are
-optional duck-typed refs (only ``social_graph.get_stats()`` is touched, guarded).
-No bus, no I/O, no state mutation.
-"""
+"""titan_hcl/logic/mind_helpers.py — pure Mind-worker reflex intuition."""
 from __future__ import annotations
 
 import logging
@@ -21,14 +8,7 @@ logger = logging.getLogger(__name__)
 
 def _compute_mind_reflex_intuition(stimulus: dict, tensor: list,
                                     mood_engine, social_graph) -> list:
-    """
-    Mind's Intuition about which reflexes should fire.
-
-    Mind senses cognitive/social patterns and maps to reflex confidence:
-    - memory_recall: Mind detects familiar patterns, questions, references
-    - knowledge_search: Mind recognizes knowledge gaps or research topics
-    - social_context: Mind senses social dynamics needing context
-    """
+    """Mind's Intuition about which reflexes should fire."""
     signals = []
     message = stimulus.get("message", "")
     msg_lower = message.lower()

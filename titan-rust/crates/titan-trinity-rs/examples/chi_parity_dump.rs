@@ -1,10 +1,4 @@
 //! chi_parity_dump — Cross-language parity helper for substrate-scoped chi.
-//!
-//! Reads a JSON fixture from stdin (per `tests/parity/test_chi_compute_parity.py`
-//! schema), invokes `ChiState::compute(...)`, emits the 6 fields as a JSON
-//! object on stdout. Used by `test_chi_compute_parity.py::test_rust_python_parity_within_float32_tolerance`.
-//!
-//! Build: `cargo build -p titan-trinity-rs --example chi_parity_dump`.
 
 use std::io::Read;
 

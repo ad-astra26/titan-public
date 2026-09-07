@@ -1,13 +1,4 @@
-"""Chunk B.1 (RFP_meta-reasoning_CGN_FIX.md §4.1) — verify MetaService's
-Session 3 live-dispatch infrastructure: asyncio loop thread, pending
-response registry, _dispatch_to_resolver, handle_response correlation,
-sweep_timeouts.
-
-The async coroutine dispatch pattern is the SPEC-correct path per
-Preamble G19 + §8.0.ter D-SPEC-48. Tests exercise the full
-resolver-coroutine → publish → await Future → response → emit flow with
-a mocked send_queue + mocked async resolver.
-"""
+""""""
 from __future__ import annotations
 
 import asyncio
@@ -200,10 +191,7 @@ def _make_async_resolver_that_uses_registry(
     pending_registry, published_list, dst="cognitive_worker",
     kind="reasoning", succeed=True,
 ):
-    """Build a stand-in async resolver that mimics what the real Session 3
-    resolvers do: publish (via append to list, no real bus), register a
-    pending Future via the registry, await it, return formatted result.
-    """
+    """"""
 
     async def _resolver(name: str, ctx: dict) -> dict:
         cid = pending_registry.next_correlation_id()
@@ -250,18 +238,14 @@ def _build_request_msg(consumer_id="reasoning", question_type="formulate_strateg
 
 
 def test_dispatch_to_resolver_round_trip_success():
-    """Full flow: handle_request → dispatch → resolver publishes →
-    handle_response correlates → coroutine completes → META_REASON_RESPONSE
-    emitted with insight from the response payload."""
+    """Full flow: handle_request → dispatch → resolver publishes → handle_response correlates → coroutine completes →
+    META_REASON_RESPONSE emitted with insight from the response payload.
+    """
     emitter = _MockResponseEmitter()
     recruitment = MetaRecruitment()
     ms = MetaService(response_emitter=emitter, recruitment=recruitment)
     published: List[Dict[str, Any]] = []
     try:
-        # FORMULATE.define has 3 candidate recruiters in the catalog
-        # (reasoning.DECOMPOSE / language_reasoner.formulate_query /
-        # pattern_primitives.extract_structure). Thompson selector picks
-        # one — register ALL three categories so any pick succeeds.
         for cat in ("reasoning", "language_reasoner", "pattern_primitives"):
             resolver = _make_async_resolver_that_uses_registry(
                 ms.pending_registry, published, kind=cat)
@@ -310,9 +294,9 @@ def test_dispatch_to_resolver_round_trip_success():
 
 
 def test_dispatch_resolver_timeout_emits_failure_mode():
-    """If the response never arrives, sweep_timeouts() resolves the Future
-    with a _timeout=True payload; the resolver returns failure_mode=
-    resolver_timeout; META_REASON_RESPONSE is emitted accordingly."""
+    """If the response never arrives, sweep_timeouts() resolves the Future with a _timeout=True payload; the resolver
+    returns failure_mode= resolver_timeout; META_REASON_RESPONSE is emitted accordingly.
+    """
     emitter = _MockResponseEmitter()
     recruitment = MetaRecruitment()
     ms = MetaService(response_emitter=emitter, recruitment=recruitment)
@@ -354,8 +338,7 @@ def test_dispatch_resolver_timeout_emits_failure_mode():
 
 
 def test_dispatch_no_recruitment_falls_back_to_dry_run():
-    """Without a recruitment layer wired, _dispatch_to_resolver falls back
-    to _resolve_dry_run for Session 1 backward compatibility."""
+    """"""
     emitter = _MockResponseEmitter()
     ms = MetaService(response_emitter=emitter, recruitment=None)
     try:
@@ -370,8 +353,7 @@ def test_dispatch_no_recruitment_falls_back_to_dry_run():
 
 
 def test_dispatch_no_resolver_registered_emits_unavailable():
-    """If recruitment has no resolver for the selected category, dispatch
-    surfaces failure_mode=resolver_unavailable."""
+    """If recruitment has no resolver for the selected category, dispatch surfaces failure_mode=resolver_unavailable."""
     emitter = _MockResponseEmitter()
     recruitment = MetaRecruitment()  # no resolvers registered
     ms = MetaService(response_emitter=emitter, recruitment=recruitment)
@@ -392,8 +374,7 @@ def test_dispatch_no_resolver_registered_emits_unavailable():
 
 
 def test_dispatch_handle_response_unknown_correlation_id_drops():
-    """handle_response with an unknown correlation_id increments
-    responses_uncorrelated and returns False (no crash)."""
+    """handle_response with an unknown correlation_id increments responses_uncorrelated and returns False (no crash)."""
     emitter = _MockResponseEmitter()
     ms = MetaService(response_emitter=emitter)
     try:

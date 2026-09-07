@@ -1,26 +1,4 @@
-"""
-titan_hcl/utils/network_monitor.py — peer entropy, ping variance, bus drop rate.
-
-Produces three independent rich sources for outer_body V6 5DT composites:
-- Peer entropy — Shannon entropy of Solana RPC cluster peer count buckets
-  (measures topology diversity; stable cluster + even distribution = high
-  entropy; monoculture = low)
-- Ping variance — rolling variance of RPC request latencies (measures
-  network chaos / jitter)
-- Bus drop rate — DivineBus drops / published ratio (measures internal
-  bus pressure)
-
-Used by outer_trinity._collect_outer_body for:
-  dim [1] proprioception: peer entropy (0.5) + helper availability (0.3) +
-         bus module diversity (0.2)
-  dim [3] entropy: ping variance (0.4) + bus drop rate (0.3) + error rate (0.3)
-
-Sample-on-demand with rolling buffer for variance. Peer entropy uses a
-10-min TTL cache (cluster changes rarely). One internal ping per
-get_ping_variance() call (never more than once per 30s due to TTL).
-
-Thread-safe. No background thread.
-"""
+"""titan_hcl/utils/network_monitor.py — peer entropy, ping variance, bus drop rate."""
 import json
 import logging
 import math
@@ -59,11 +37,7 @@ def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
 
 
 def _post_json(url: str, payload: dict, timeout: float = _RPC_TIMEOUT_S) -> Optional[dict]:
-    """Minimal sync JSON-RPC POST. Returns parsed response dict or None on failure.
-
-    Intentionally uses stdlib urllib instead of httpx/aiohttp so this module
-    has zero heavy imports — it gets imported from outer_trinity hot path.
-    """
+    """Minimal sync JSON-RPC POST. Returns parsed response dict or None on failure."""
     try:
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
@@ -92,12 +66,7 @@ def _ping_once(rpc_url: str) -> Optional[float]:
 
 
 def get_ping_variance(rpc_url: Optional[str] = None) -> float:
-    """Rolling normalized variance of recent RPC ping latencies.
-
-    Returns [0, 1] where 0 = very stable network, 1 = highly chaotic.
-    Triggers at most one RPC ping per 30s (TTL-gated).
-    Returns 0.5 neutral if buffer is empty or all pings failed.
-    """
+    """Rolling normalized variance of recent RPC ping latencies."""
     global _last_ping_ts
 
     rpc = rpc_url or _FALLBACK_RPC_URL
@@ -131,18 +100,7 @@ def get_ping_variance(rpc_url: Optional[str] = None) -> float:
 
 
 def get_peer_entropy(rpc_url: Optional[str] = None) -> float:
-    """Shannon entropy of Solana RPC cluster peer distribution.
-
-    Queries getClusterNodes and buckets peers by version string to measure
-    validator-version diversity (proxy for ecosystem health).
-
-    Returns [0, 1] where:
-      0.0 = all peers same version (monoculture, fragile)
-      1.0 = maximum diversity across N buckets
-
-    Cached for 10min (cluster peer list rarely changes).
-    Returns 0.5 neutral on RPC failure.
-    """
+    """Shannon entropy of Solana RPC cluster peer distribution."""
     rpc = rpc_url or _FALLBACK_RPC_URL
 
     with _lock:
@@ -196,10 +154,7 @@ def get_peer_entropy(rpc_url: Optional[str] = None) -> float:
 
 
 def get_bus_drop_rate(bus_stats: Optional[dict]) -> float:
-    """DivineBus drop rate: dropped / max(1, published).
-
-    Returns [0, 1] clamped. Healthy bus = 0.0 (no drops); saturated = near 1.0.
-    """
+    """DivineBus drop rate: dropped / max(1, published)."""
     if not isinstance(bus_stats, dict):
         return 0.0
 
@@ -213,11 +168,7 @@ def get_bus_drop_rate(bus_stats: Optional[dict]) -> float:
 
 
 def get_bus_module_diversity(bus_stats: Optional[dict]) -> float:
-    """Fraction of expected bus modules currently registered.
-
-    Feeds outer_body[1] proprioception (ecosystem width). Expected 8+ modules
-    in a healthy V6 Titan (body/mind/spirit/memory/llm/cgn/knowledge/media/...).
-    """
+    """Fraction of expected bus modules currently registered."""
     if not isinstance(bus_stats, dict):
         return 0.5
 
@@ -233,11 +184,7 @@ def get_bus_module_diversity(bus_stats: Optional[dict]) -> float:
 
 def get_all_stats(rpc_url: Optional[str] = None,
                    bus_stats: Optional[dict] = None) -> dict:
-    """Single-call snapshot for outer_trinity.
-
-    `rpc_url` — Solana RPC endpoint (caller passes from NetworkClient)
-    `bus_stats` — DivineBus.stats dict
-    """
+    """Single-call snapshot for outer_trinity."""
     return {
         "peer_entropy": get_peer_entropy(rpc_url),
         "ping_variance": get_ping_variance(rpc_url),

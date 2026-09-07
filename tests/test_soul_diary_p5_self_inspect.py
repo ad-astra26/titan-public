@@ -1,9 +1,4 @@
-"""Soul-Diary P5 — scaffolding self-inspection tests.
-
-RFP_titan_authored_soul_diary §7.P5 / INV-SD-9: read-only, bounded self-inspection
-(journal errors + error→code correlation + structural glance) → grounds the diary
-GATHER + is promoted as a `domain="self"` self-Engram (source="self_inspect").
-"""
+"""Soul-Diary P5 — scaffolding self-inspection tests."""
 from __future__ import annotations
 
 import os

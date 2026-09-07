@@ -1,11 +1,4 @@
-"""tests/test_backup_myday_nft_gate.py — L12 housekeeping closure.
-
-Pins the `daily_nft_enabled` config gate that was previously orphaned.
-Before this fix, RebirthBackup attempted MyDay NFT minting on every
-4th meditation regardless of the gate, and the resulting failures were
-silenced by `swallow_warn` — making the feature look "working but
-flaky" when it was structurally disabled.
-"""
+"""tests/test_backup_myday_nft_gate.py — L12 housekeeping closure."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock

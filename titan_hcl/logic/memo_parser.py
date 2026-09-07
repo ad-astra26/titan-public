@@ -1,29 +1,4 @@
-"""
-titan_hcl/logic/memo_parser.py — Parse incoming Solana memo transactions.
-
-Classifies memos as:
-  DI:        — Divine Inspiration from Maker (verified by pubkey)
-  DI:URGENT  — Immediate attention required (interrupt dreaming)
-  DI:REFLECT — Process during next meditation
-  DI:ADD_DIRECTIVE — Triggers soul evolution (nextGenNFT mint)
-  I:         — Inspiration from anyone else
-  DONATION   — SOL transfer with no memo (gratitude)
-  UNKNOWN    — Unrecognized format
-
-Neuromod wiring per type (base values, scaled by SOL amount):
-  DI: from Maker   → +0.3 relevant hormone, +0.15 DA
-  DI: ADD_DIRECTIVE → triggers nextGenNFT mint, +0.2 DA
-  DI:URGENT        → +0.4 relevant hormone, +0.2 DA, +0.15 NE (alertness)
-  I: from known     → +0.15 relevant hormone, +0.08 DA
-  I: from stranger  → +0.08 CURIOSITY, +0.04 DA
-  DONATION          → +0.05 Chi, +0.03 Endorphin
-
-SOL-proportional scaling: boost * (1 + log2(sol_amount + 1))
-  0.001 SOL → 1.0x (base)
-  0.1 SOL   → 1.1x
-  1 SOL     → 2.0x
-  10 SOL    → 4.5x
-"""
+"""titan_hcl/logic/memo_parser.py — Parse incoming Solana memo transactions."""
 import logging
 import math
 import re
@@ -40,11 +15,7 @@ _I_PATTERN = re.compile(r'^I:\s*(.*)', re.DOTALL)
 
 
 def _sol_multiplier(sol_amount: float) -> float:
-    """Logarithmic SOL-proportional scaling.
-
-    Returns multiplier >= 1.0. Larger transfers = stronger boost.
-    0.001 SOL → 1.0x, 1 SOL → 2.0x, 10 SOL → 4.5x
-    """
+    """Logarithmic SOL-proportional scaling."""
     if sol_amount <= 0:
         return 1.0
     return 1.0 + math.log2(sol_amount + 1)
@@ -70,10 +41,7 @@ class ParsedMemo:
         self.tx_signature = tx_signature
 
     def get_neuromod_boost(self) -> dict:
-        """Calculate neuromod + hormone boosts for this memo type.
-
-        Boosts are scaled by SOL amount (logarithmic).
-        """
+        """Calculate neuromod + hormone boosts for this memo type."""
         mult = _sol_multiplier(self.sol_amount)
 
         if self.memo_type == "DI_DIRECTIVE":
@@ -168,15 +136,7 @@ def parse_memo(
     sol_amount: float = 0,
     tx_signature: str = "",
 ) -> ParsedMemo:
-    """Parse a raw memo string into structured ParsedMemo.
-
-    Args:
-        memo_data: Raw memo text from transaction
-        sender_pubkey: Base58 sender address
-        maker_pubkey: Expected maker pubkey (from config/GenesisNFT)
-        sol_amount: SOL transferred in this transaction
-        tx_signature: Transaction signature for proof
-    """
+    """Parse a raw memo string into structured ParsedMemo."""
     is_maker = sender_pubkey == maker_pubkey
 
     if not memo_data or not memo_data.strip():
@@ -287,11 +247,7 @@ def parse_chat_message(
     user_id: str,
     is_maker: bool = False,
 ) -> Optional[ParsedMemo]:
-    """Parse a chat message for DI:/I: prefixes.
-
-    Returns ParsedMemo if message has a recognized prefix, None otherwise.
-    This allows chat messages to carry the same intent as on-chain memos.
-    """
+    """Parse a chat message for DI:/I: prefixes."""
     text = message.strip()
 
     # DI: in chat — only honored if sender is verified maker

@@ -1,38 +1,4 @@
 //! filter_down — V5 TrinityValueNet + TransitionBuffer + FilterDownV5Engine.
-//!
-//! Full Rust port of `titan_hcl/logic/filter_down.py:89-842` per SPEC
-//! §10.F G6+G7+G8+G9 (V5 sole live FILTER_DOWN engine since 2026-04-25).
-//!
-//! Chunk decomposition:
-//! - **C4-3a (this commit):** `TrinityValueNet` (162→128→64→1 ReLU MLP) +
-//!   Xavier init via `rand_distr::Normal` + `forward` + `forward_batch` +
-//!   `gradient_wrt_input` (manual ReLU backprop, returns 162-D attention
-//!   vector) + JSON save/load via `serde_json` + `titan-core::atomic_write`.
-//!   Pure compute — no bus, no shm, no buffer, no training.
-//! - **C4-3b:** `TransitionBuffer` (capped ring) + `train_step` (TD(0)) +
-//!   `record_transition` + persistence.
-//! - **C4-3c:** `FilterDownV5Engine` orchestrator + `compute_multipliers`
-//!   (clamp + spirit weakening + observer mask) + cold-start gate +
-//!   `UNIFIED_SPIRIT_FILTER_DOWN` bus publish + body-cycle integration.
-//!
-//! Network architecture per `filter_down.py:483-486` (V5 dims, locked v0.1.5):
-//! ```text
-//! 162D state (TITAN_SELF tensor)
-//!   │
-//!   ▼ w1 (162×128)  + b1 (128)  + ReLU
-//! 128D
-//!   │
-//!   ▼ w2 (128×64)   + b2 (64)   + ReLU
-//! 64D
-//!   │
-//!   ▼ w3 (64×1)     + b3 (1)
-//! Scalar value V(s)
-//! ```
-//!
-//! `gradient_wrt_input(state)` returns ∂V/∂state (162-D attention vector).
-//! Used downstream by `compute_multipliers` to derive per-dim multipliers
-//! (clipped + observer-masked) per SPEC §10.F V5 cascade. Manual backprop
-//! mirrors numpy chain rule exactly (no autograd framework dependency).
 
 use std::path::{Path, PathBuf};
 
@@ -44,15 +10,14 @@ use titan_core::constants::{FILTER_DOWN_INPUT_DIM, FILTER_DOWN_OUTPUT_DIM};
 use titan_core::transition_buffer::TransitionBuffer;
 use titan_core::trinity_value_net::{FilterDownError, TrinityValueNet};
 
-/// Network input dim = 162 (130D Trinity + 30D topology + 2D journey).
-/// This is the const-generic `N` for the unified engine's `TrinityValueNet<INPUT_DIM>`.
+/// Network input dim = 162 (130D Trinity + 30D topology + 2D journey). This is the const-generic `N` for the
+/// unified engine's `TrinityValueNet<INPUT_DIM>`.
 pub const INPUT_DIM: usize = FILTER_DOWN_INPUT_DIM as usize;
-/// Multiplier output dim = 120 (5+15+40+5+15+40 — observer 10 dims masked
-/// per SPEC §10.F G8); referenced by C4-3c `compute_multipliers`.
+/// Multiplier output dim = 120 (5+15+40+5+15+40 — observer 10 dims masked); referenced by C4-3c
+/// `compute_multipliers`.
 pub const OUTPUT_DIM: usize = FILTER_DOWN_OUTPUT_DIM as usize;
 
-/// Default path under `data_dir` for V5 weights (matches Python
-/// `filter_down.py:559`).
+/// Default path under `data_dir` for V5 weights (matches Python `filter_down.py:559`).
 pub fn default_weights_path(data_dir: &Path) -> PathBuf {
     data_dir.join("filter_down_v5_weights.json")
 }
@@ -70,33 +35,31 @@ use titan_core::constants::{
     FILTER_DOWN_SPIRIT_STRENGTH_MULT, FILTER_DOWN_TRAIN_EVERY_N,
 };
 
-/// EMA smoothing coefficient — `new = α·old + (1-α)·raw`. Per
-/// `filter_down.py:52 SMOOTHING = 0.9`.
+/// EMA smoothing coefficient — `new = α·old + (1-α)·raw`. Per `filter_down.py:52 SMOOTHING = 0.9`.
 pub const FILTER_DOWN_SMOOTHING: f64 = 0.9;
 /// Multiplier normalization scale — Python:727 `g / max_grad * 2.0`.
 pub const FILTER_DOWN_NORM_SCALE: f64 = 2.0;
-/// Round-to-decimals for wire output (Python:753-758 `round(m, 4)`).
-/// Used only in the published payload, not in EMA state.
+/// Round-to-decimals for wire output (Python:753-758 `round(m, 4)`). Used only in the published payload, not in
+/// EMA state.
 pub const FILTER_DOWN_OUTPUT_ROUND_DECIMALS: u32 = 4;
 
-/// 120-multiplier dict — output of `compute_multipliers`. Always has all
-/// 6 fields populated (no `Option`), unlike the legacy [`crate::unified_spirit::V5Multipliers`]
-/// which uses `Option<Vec<f64>>` for partial-update scenarios.
+/// 120-multiplier dict — output of `compute_multipliers`. Always has all 6 fields populated (no `Option`), unlike
+/// the legacy [`crate::unified_spirit::V5Multipliers`] which uses `Option<Vec<f64>>` for partial-update
+/// scenarios.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Multipliers {
     /// 5 multipliers for inner_body[0:5].
     pub inner_body: Vec<f64>,
     /// 15 multipliers for inner_mind[0:15].
     pub inner_mind: Vec<f64>,
-    /// 40 multipliers for inner_spirit content dims [25:65] of TITAN_SELF
-    /// (Python skips inner_spirit[20:25] observer dims per G8).
+    /// 40 multipliers for inner_spirit content dims [25:65] of TITAN_SELF (Python skips inner_spirit[20:25] observer
+    /// dims).
     pub inner_spirit_content: Vec<f64>,
     /// 5 multipliers for outer_body[0:5].
     pub outer_body: Vec<f64>,
     /// 15 multipliers for outer_mind[0:15].
     pub outer_mind: Vec<f64>,
-    /// 40 multipliers for outer_spirit content dims [90:130] of TITAN_SELF
-    /// (skips outer_spirit[85:90] observer dims).
+    /// 40 multipliers for outer_spirit content dims [90:130] of TITAN_SELF (skips outer_spirit[85:90] observer dims).
     pub outer_spirit_content: Vec<f64>,
 }
 
@@ -113,7 +76,7 @@ impl Multipliers {
         }
     }
 
-    /// Total multiplier count = 120 (5+15+40+5+15+40). Matches SPEC §10.F V5.
+    /// Total multiplier count = 120 (5+15+40+5+15+40). Matches V5.
     pub fn total_count(&self) -> usize {
         self.inner_body.len()
             + self.inner_mind.len()
@@ -123,8 +86,7 @@ impl Multipliers {
             + self.outer_spirit_content.len()
     }
 
-    /// Round all multipliers to 4 decimal places — Python parity for wire
-    /// payload + cross-Titan byte-equality.
+    /// Round all multipliers to 4 decimal places — Python parity for wire payload + cross-Titan byte-equality.
     pub fn rounded(&self) -> Self {
         let r = |slice: &[f64]| -> Vec<f64> {
             slice
@@ -143,8 +105,7 @@ impl Multipliers {
     }
 }
 
-/// Convert from [`Multipliers`] to legacy [`crate::unified_spirit::V5Multipliers`]
-/// (always-Some shape).
+/// Convert from [`Multipliers`] to legacy [`crate::unified_spirit::V5Multipliers`] (always-Some shape).
 impl From<&Multipliers> for crate::unified_spirit::V5Multipliers {
     fn from(m: &Multipliers) -> Self {
         Self {
@@ -164,12 +125,11 @@ fn round_n(v: f64, decimals: u32) -> f64 {
     (v * scale).round() / scale
 }
 
-/// Sidecar state schema for `data/filter_down_v5_state.json`. Persists
-/// graduation-critical counters separately from weights/buffer per
-/// Python `filter_down.py:823-836`.
+/// Sidecar state schema for `data/filter_down_v5_state.json`. Persists graduation-critical counters separately
+/// from weights/buffer per Python `filter_down.py:823-836`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FilterDownV5StateFile {
-    /// Schema version per SPEC §11.H.4.
+    /// Schema version
     pub schema_version: u32,
     /// Total TD(0) train_step calls (gates cold-start).
     pub total_train_steps: u64,
@@ -177,14 +137,13 @@ pub struct FilterDownV5StateFile {
     pub last_loss: f64,
     /// Last 20 losses (rolling).
     pub recent_losses: Vec<f64>,
-    /// Whether Phase 8 baseline snapshot has been taken (RFP2-PHASE8 gate).
+    /// Whether baseline snapshot has been taken (RFP2-PHASE8 gate).
     pub phase8_snapshot_taken: bool,
     /// EMA multiplier state — preserves drift across restarts.
     pub multipliers_ema: MultipliersEma,
 }
 
-/// EMA state for multipliers — survives restart so Gate #9 divergence
-/// progress isn't lost.
+/// EMA state for multipliers — survives restart so Gate #9 divergence progress isn't lost.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MultipliersEma {
     /// Inner body EMA (5).
@@ -209,8 +168,8 @@ pub fn default_state_path(data_dir: &Path) -> PathBuf {
     data_dir.join("filter_down_v5_state.json")
 }
 
-/// V5 FilterDown orchestrator — owns network + buffer + EMA multipliers
-/// + counters. Mirrors `filter_down.py:489-842` (FilterDownV5Engine class).
+/// V5 FilterDown orchestrator — owns network + buffer + EMA multipliers + counters. Mirrors
+/// `filter_down.py:489-842` (FilterDownV5Engine class).
 pub struct FilterDownV5Engine {
     /// Value network.
     pub net: TrinityValueNet<INPUT_DIM>,
@@ -224,15 +183,15 @@ pub struct FilterDownV5Engine {
     last_loss: f64,
     /// Rolling last-20 losses for stats.
     recent_losses: Vec<f64>,
-    /// Phase 8 baseline snapshot flag.
+    /// baseline snapshot flag.
     phase8_snapshot_taken: bool,
     /// New transitions since last train (gates `maybe_train`).
     transitions_since_train: u64,
-    /// Cold-start floor (constant from SPEC).
+    /// Cold-start floor (constant).
     cold_start_floor: u64,
-    /// Min transitions before training starts (constant from SPEC).
+    /// Min transitions before training starts (constant).
     min_transitions: usize,
-    /// Train every N records (constant from SPEC).
+    /// Train every N records (constant).
     train_every_n: u64,
     /// Training batch size.
     batch_size: usize,
@@ -255,8 +214,7 @@ pub struct FilterDownV5Engine {
 }
 
 impl FilterDownV5Engine {
-    /// Construct with SPEC defaults; loads weights/buffer/state from
-    /// `data_dir` if files present (per SPEC §11.H.4 boot integrity).
+    /// Construct with defaults; loads weights/buffer/state from `data_dir` if files present (per boot integrity).
     pub fn with_defaults(data_dir: &Path) -> Result<Self, FilterDownError> {
         let mut net = TrinityValueNet::<INPUT_DIM>::default();
         let mut buffer = TransitionBuffer::with_defaults();
@@ -265,7 +223,7 @@ impl FilterDownV5Engine {
         let state_path = default_state_path(data_dir);
 
         // Best-effort loads — fresh start on missing/corrupt; halt only
-        // on shape mismatch (legacy V3) per SPEC §11.H.4.
+        // on shape mismatch (legacy V3)
         let _ = net.load(&weights_path);
         let _ = buffer.load(&buffer_path);
 
@@ -296,15 +254,8 @@ impl FilterDownV5Engine {
         Ok(engine)
     }
 
-    /// Record a transition `s → s'`. Reward computed from raw 130D `felt_curr`
-    /// via `middle_path_loss` per Python:625-666.
-    ///
-    /// `titan_self_prev` + `titan_self_curr` are 162D TITAN_SELF snapshots
-    /// at consecutive body cycles. `felt_curr` is the 130D inner+outer
-    /// trinity snapshot (matches `assemble_felt_130` output from C4-2).
-    ///
-    /// Caller (body_cycle_loop in C4-3c-orchestration-wiring) is expected
-    /// to invoke each body cycle when a previous SELF + felt are available.
+    /// Record a transition `s → s'`. Reward computed from raw 130D `felt_curr` via `middle_path_loss` per
+    /// Python:625-666.
     pub fn record_transition(
         &mut self,
         titan_self_prev: &[f64; INPUT_DIM],
@@ -331,8 +282,8 @@ impl FilterDownV5Engine {
         self.transitions_since_train += 1;
     }
 
-    /// Train if buffer has enough data + enough new transitions since
-    /// last train. Returns `Some(loss)` on training step, `None` otherwise.
+    /// Train if buffer has enough data + enough new transitions since last train. Returns `Some(loss)` on training
+    /// step, `None` otherwise.
     pub fn maybe_train<R: Rng + ?Sized>(&mut self, rng: &mut R) -> Option<f64> {
         if self.buffer.len() < self.min_transitions {
             return None;
@@ -385,13 +336,8 @@ impl FilterDownV5Engine {
         Some(loss)
     }
 
-    /// Compute 120-multiplier dict from a 162D TITAN_SELF snapshot. Per
-    /// Python:693-759. Returns all-1.0 multipliers if cold-start gate
-    /// hasn't been crossed.
-    ///
-    /// **Side effect:** updates internal EMA state. Caller invoking
-    /// twice on the same input gets DIFFERENT outputs (the second is
-    /// closer to the new raw values per `(1-α)` weighting).
+    /// Compute 120-multiplier dict from a 162D TITAN_SELF snapshot. Per Python:693-759. Returns all-1.0 multipliers
+    /// if cold-start gate hasn't been crossed.
     pub fn compute_multipliers(&mut self, titan_self_162d: &[f64; INPUT_DIM]) -> Multipliers {
         if self.total_train_steps < self.cold_start_floor {
             return self.multipliers.clone();
@@ -483,7 +429,7 @@ impl FilterDownV5Engine {
         self.total_train_steps >= self.cold_start_floor
     }
 
-    /// Persist weights + buffer + state to disk per SPEC §11.H.1.
+    /// Persist weights + buffer + state to disk
     pub fn persist(&self) -> Result<(), FilterDownError> {
         self.net.save(&self.weights_path)?;
         self.buffer.save(&self.buffer_path)?;
@@ -553,11 +499,8 @@ impl FilterDownV5Engine {
         Ok(true)
     }
 
-    /// Phase B: msgpack-serializable snapshot for `filter_down_state.bin`
-    /// SHM slot (rFP_phase_c_state_read_unification §B / D-SPEC-72). Mirrors
-    /// Python `FilterDownV5Engine.get_stats()` 1:1. `publish_enabled` is
-    /// always `true` in Rust (V4 retired per SPEC G6 2026-04-25; V5 is the
-    /// sole engine).
+    /// msgpack-serializable snapshot for `filter_down_state.bin` SHM slot. Mirrors Python
+    /// `FilterDownV5Engine.get_stats()` 1:1.
     pub fn get_stats(&self, ts: f64) -> crate::metadata_publisher::FilterDownStateMetadata {
         use crate::metadata_publisher::{
             FilterDownStateMetadata, MultipliersBands, MultipliersMean,
@@ -606,15 +549,9 @@ impl FilterDownV5Engine {
     }
 }
 
-/// Build UNIFIED_SPIRIT_FILTER_DOWN bus payload as `rmpv::Value::Map` per
-/// SPEC §8.6 schema + §8.10 line 900 byte-identical guarantee. Caller
-/// publishes via `BusClient::publish` with msg_type
-/// `"UNIFIED_SPIRIT_FILTER_DOWN"`, src `"unified_spirit"`, P1 priority.
-///
-/// Pre-2026-05-13 returned `Vec<u8>` (msgpack-encoded). Closure of
-/// `rFP_worker_broadcast_topics_completion §4.C-ter`: now returns the
-/// structured Value so `BusClient::publish` / `encode_simple` can embed it
-/// directly into the envelope as a nested Map (matching Python ground truth).
+/// Build UNIFIED_SPIRIT_FILTER_DOWN bus payload as `rmpv::Value::Map` per schema + line 900 byte-identical
+/// guarantee. Caller publishes via `BusClient::publish` with msg_type `"UNIFIED_SPIRIT_FILTER_DOWN"`, src
+/// `"unified_spirit"`, P1 priority.
 pub fn encode_filter_down_payload(
     multipliers: &Multipliers,
     epoch_id: u64,
@@ -772,10 +709,6 @@ mod tests {
 
     #[test]
     fn gradient_wrt_input_zeros_when_all_relu_dead() {
-        // C4-3a test 7: with all-negative pre-activations (achieved by
-        // negative input * positive zero weights → zeros, but flip with
-        // zeroed net + non-zero biases set negative), all gradients
-        // through ReLU should be 0.
         let mut net = ValueNet::zeros();
         // Force all z1, z2 negative by setting biases to -1 and zero weights
         for v in net.b1.iter_mut() {
@@ -827,10 +760,6 @@ mod tests {
 
     #[test]
     fn save_and_load_round_trip_preserves_weights() {
-        // C4-3a test 9: save → load preserves all weights within f64
-        // serde_json round-trip precision (~ULP-level drift acceptable).
-        // Tighter byte-equality is impractical due to JSON float formatting
-        // (matches GreatEpoch timestamp fix pattern in unified_spirit.rs).
         let mut rng = seeded_rng(0xCAFEF00D);
         let net = ValueNet::new(&mut rng);
         let dir = tempdir().unwrap();
@@ -1062,10 +991,6 @@ mod tests {
         let next_states = vec![ones_batch_state(); 2];
         let rewards = vec![1.0, 2.0];
         let _ = net.train_step(&states, &rewards, &next_states, 0.5, 0.95);
-        // With zero weights: V(s)=0, V(s')=0, target = r.
-        // dz3[i] = 2*(0 - r_i)/N = -r_i (for N=2: -1.0, -2.0)
-        // db3 = sum(dz3) = -3.0
-        // b3_new = 0 - lr * db3 = 0 - 0.5*(-3.0) = +1.5
         assert!(
             (net.b3[0] - 1.5).abs() < 1e-12,
             "b3 should be 1.5, got {}",
@@ -1260,12 +1185,6 @@ mod tests {
 
     #[test]
     fn spirit_content_pulled_toward_one() {
-        // C4-3c test 31: spirit weakening — verify content multipliers
-        // closer to 1.0 than they would be without the strength multiplier.
-        // Construct an engine with deterministic 1-step EMA (smoothing=0)
-        // and a network producing known gradients. We assert spirit
-        // multipliers fall closer to 1.0 than non-spirit by inspecting
-        // the formula effect.
         let dir = tempdir().unwrap();
         let mut engine = engine_with_trained_net(dir.path(), 9999);
         engine.smoothing = 0.0; // skip EMA
@@ -1399,7 +1318,7 @@ mod tests {
 
     #[test]
     fn encode_filter_down_payload_round_trip() {
-        // C4-3c test 38: structured payload exposes expected SPEC §8.6 schema
+        // C4-3c test 38: structured payload exposes expected schema
         let m = Multipliers::ones();
         let payload = encode_filter_down_payload(&m, 42, 1234567890.5);
         let entries = match payload {

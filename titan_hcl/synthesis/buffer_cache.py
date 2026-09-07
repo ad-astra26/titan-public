@@ -1,32 +1,4 @@
-"""BufferCache — agno_worker-side per-chat in-mem buffer cache.
-
-SPEC §25.6 / D-SPEC-PHASE7 (v1.66.0): the agno_worker process holds an
-in-process dict of `{chat_id: {buffer_name: {content, concept_ids, ts}}}`
-for fast read + write on the active chat. Sole DuckDB writer remains
-`synthesis_worker` (INV-Syn-16) — every cache write publishes a
-`SYNTHESIS_BUFFER_COMMAND` bus event so persistence is durable.
-
-Read path:
-  - **Active chat**: `BufferCache.get(chat_id, buf)` reads from the dict;
-    if `chat_id` has never been seen, the cache lazily hydrates from
-    `data/buffers_snapshot.json` (atomic JSON, written by synthesis_worker).
-  - **Cold chat (post-restart)**: same path; the snapshot read happens
-    once per `chat_id` per process lifetime.
-  - **Stale chat** (last touched > `hydration_warm_threshold_s`): hydration
-    skipped — treat as a fresh chat, no spurious DuckDB-snapshot reads
-    for week-old session_ids.
-
-Write path:
-  - `BufferCache.set(chat_id, buf, content=, concept_ids=)` → updates the
-    local dict + emits `SYNTHESIS_BUFFER_COMMAND op="set"` via the
-    bus_emit callable.
-  - `BufferCache.clear(chat_id, buf)` → drops the dict entry + emits
-    `SYNTHESIS_BUFFER_COMMAND op="clear"`.
-  - Bus-emit failures soft-fail (logged at DEBUG, no raise — INV-Syn-17).
-
-Snapshot read is best-effort: missing / corrupt snapshot → cache stays
-empty for that chat (returns None on get); next chat tick re-tries.
-"""
+"""BufferCache — agno_worker-side per-chat in-mem buffer cache."""
 from __future__ import annotations
 
 import json
@@ -44,26 +16,11 @@ BUFFER_NAMES: tuple[str, ...] = ("goal", "retrieval", "imaginal", "perception")
 DEFAULT_HYDRATION_WARM_THRESHOLD_S: float = 3600.0
 
 
-# Type alias for the bus_emit callable. Receives the SYNTHESIS_BUFFER_COMMAND
-# payload (already shaped with `op` field); the binder lives in agno_worker
-# and wraps `bus.publish(make_msg(SYNTHESIS_BUFFER_COMMAND, src, "synthesis",
-# payload))`.
 BusEmit = Callable[[dict], None]
 
 
 class BufferCache:
-    """Per-chat in-mem cache + write-through bus emit + lazy hydrate.
-
-    Constructor params:
-      bus_emit: callable that publishes the SYNTHESIS_BUFFER_COMMAND payload.
-                Pass `lambda payload: None` to disable persistence (tests).
-      snapshot_path: path to `data/buffers_snapshot.json` (written by
-                synthesis_worker; agno reads on first cold access).
-      hydration_warm_threshold_s: chats whose snapshot-recorded
-                `updated_at` is older than `now - this` skip hydration
-                (treated as fresh).
-      clock: time source (overridable for tests).
-    """
+    """Per-chat in-mem cache + write-through bus emit + lazy hydrate."""
 
     def __init__(
         self,
@@ -88,12 +45,7 @@ class BufferCache:
     # ── Hydration ──────────────────────────────────────────────────────
 
     def _hydrate(self, chat_id: str) -> None:
-        """Read `buffers_snapshot.json` once + pull this chat's rows.
-
-        Skips silently on missing / corrupt snapshot. Skips per-chat
-        hydration if `updated_at` is older than warm threshold (the chat
-        is treated as fresh — no spurious DuckDB reads for week-old
-        session_ids)."""
+        """Read `buffers_snapshot.json` once + pull this chat's rows."""
         if chat_id in self._hydrated:
             return
         self._hydrated.add(chat_id)
@@ -140,9 +92,7 @@ class BufferCache:
     # ── Read surface ────────────────────────────────────────────────────
 
     def get(self, chat_id: str, buffer_name: str) -> Optional[dict]:
-        """Return {content, concept_ids, ts} or None if unset.
-
-        Triggers lazy hydration on first access of an unseen chat_id."""
+        """Return {content, concept_ids, ts} or None if unset."""
         if not chat_id or buffer_name not in BUFFER_NAMES:
             return None
         self._hydrate(chat_id)
@@ -182,11 +132,7 @@ class BufferCache:
         content: str,
         concept_ids: Optional[list[str]] = None,
     ) -> None:
-        """Update local dict + emit SYNTHESIS_BUFFER_COMMAND(op="set").
-
-        Soft-fails on bus emit error (INV-Syn-17 — chat NEVER fails because
-        of a buffer-write failure; the local cache stays correct in-process,
-        durable persistence is lost for this single write but logged)."""
+        """Update local dict + emit SYNTHESIS_BUFFER_COMMAND(op="set")."""
         if not chat_id:
             raise ValueError("chat_id must be non-empty")
         if buffer_name not in BUFFER_NAMES:
@@ -221,9 +167,7 @@ class BufferCache:
             )
 
     def clear(self, chat_id: str, buffer_name: str) -> None:
-        """Drop the local entry + emit SYNTHESIS_BUFFER_COMMAND(op="clear").
-
-        Idempotent — clearing an absent buffer is not an error."""
+        """Drop the local entry + emit SYNTHESIS_BUFFER_COMMAND(op="clear")."""
         if not chat_id:
             raise ValueError("chat_id must be non-empty")
         if buffer_name not in BUFFER_NAMES:
@@ -254,7 +198,7 @@ class BufferCache:
     # ── Observability ───────────────────────────────────────────────────
 
     def stats(self) -> dict:
-        """Counters for the A.7 acceptance gate cross-check."""
+        """Counters for the acceptance gate cross-check."""
         with self._lock:
             return {
                 "writes_emitted": self._writes_emitted,

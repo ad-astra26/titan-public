@@ -1,21 +1,4 @@
-"""UserFeedbackOverride — Tier-2 explicit-feedback override (Synthesis Engine Phase 9).
-
-rFP §11.3 success-signal tiers: Tier-0 (implicit pre-filter), Tier-1 (objective
-oracle), Tier-1-LLM (fuzzy-domain fallback), **Tier-2 (explicit user feedback —
-overrides when present)**. INV-Syn-24: when an explicit `USER_FEEDBACK_SIGNAL`
-exists for a tool-call TX, `scored_by="user"` is canonical for that TX regardless
-of any prior oracle/llm verdict.
-
-The override is **provenance-preserving** (INV-5): the prior verdict TX stays
-on-chain, readable, marked superseded — the override is a new meta-fork patch that
-supersedes without erasing. Explicit feedback applies a larger utility delta
-(`user_feedback_delta`, default 0.15) than the 0.05 oracle/invocation delta,
-because a human signal is the strongest tier.
-
-v1 is explicit-only (a thumbs-up/down or recognized explicit-feedback message,
-emitted agno-side as `USER_FEEDBACK_SIGNAL{..., source:"explicit"}`); implicit
-sentiment is out of scope. Sole writer is synthesis_worker.
-"""
+"""UserFeedbackOverride — Tier-2 explicit-feedback override (Synthesis Engine)."""
 
 from __future__ import annotations
 
@@ -30,11 +13,7 @@ VALID_VERDICTS = ("positive", "negative")
 
 
 class UserFeedbackOverride:
-    """Applies Tier-2 explicit user feedback to a tool-call TX + (optionally) a skill.
-
-    `skill_store` may be None (feedback on a tool call that didn't resolve through a
-    compiled skill). `outer_memory_writer` anchors the superseding meta-fork patch.
-    """
+    """Applies Tier-2 explicit user feedback to a tool-call TX + (optionally) a skill."""
 
     def __init__(
         self,
@@ -55,13 +34,7 @@ class UserFeedbackOverride:
         skill_id: Optional[str] = None,
         source: str = "explicit",
     ) -> Optional[dict]:
-        """Apply Tier-2 feedback. Returns a summary dict, or None on bad input.
-
-        - Anchors a `scored_by="user"` patch on the meta fork (supersedes prior
-          oracle/llm verdict without erasing it; OracleCoverage reads it).
-        - When `skill_id` is given, adjusts that skill's utility by ±delta.
-        Soft, total: never raises (anchoring/utility failures log + degrade).
-        """
+        """Apply Tier-2 feedback. Returns a summary dict, or None on bad input."""
         if source != "explicit":
             # v1 is explicit-only; implicit sentiment is ignored.
             logger.debug(

@@ -1,25 +1,5 @@
-"""
-titan_hcl/api/state_mapping.py — canonical map from legacy `plugin.X.Y`
-patterns to TitanStateAccessor `titan_state.X.Y` targets.
-
-Microkernel v2 Phase A §A.4 S5 amendment (2026-04-25), Phase 3.
-
-This is the single source of truth for the codemod. Each entry is a
-TUPLE of (source_path_parts, target_replacement_str).
-
-The codemod walks every Attribute/Call chain rooted at `plugin` (or its
-aliases like `request.app.state.titan_hcl`) and looks up the chain
-in this map. Match found → replace with the target. No match → leave
-in place (Category C, manual handling).
-
-Source path encoding:
-  Plain attribute:    ("plugin", "network", "pubkey")
-  Subscript literal:  ("plugin", "_proxies", "[spirit]")
-  Method call literal arg:  ("plugin", "_proxies", "get", "(spirit)")
-
-Target encoding:
-  Plain string that replaces the chain. Trailing parens are preserved
-  by the codemod when the original was a call.
+"""titan_hcl/api/state_mapping.py — canonical map from legacy `plugin.X.Y` patterns to TitanStateAccessor
+`titan_state.X.Y` targets.
 """
 from __future__ import annotations
 
@@ -49,8 +29,6 @@ PROXY_NAMES = [
     "timechain", "metabolism", "sovereignty", "studio", "social",
     "mood_engine", "social_graph",
 ]
-# Note: "recorder" + "gatekeeper" proxy entries RETIRED with the offline-RL
-# subsystem (RFP_synthesis_decision_authority P1).
 
 
 # ── Special-case patterns ─────────────────────────────────────────────
@@ -90,11 +68,6 @@ SPECIAL_PATTERNS: list[tuple[tuple[str, ...], str]] = [
     # titan_state.memory.X — these were previously plugin._proxies.get("memory").X)
     # Already handled by MemoryAccessor sub-accessor; codemod handles the prefix.
 
-    # Plugin-private attrs — Phase D D-SPEC-82 retired the bus-cache that
-    # used to source these. Codemod now produces literal-default reads;
-    # endpoints that need live values must read SHM-direct per Preamble
-    # G18 (the residual reads matched the empty-cache behavior under
-    # Phase A.4 G18 neutralization).
     (("plugin", "_limbo_mode"), "False"),
     (("plugin", "_current_user_id"), '""'),
     (("plugin", "_pending_self_composed"), "None"),
@@ -121,15 +94,7 @@ SPECIAL_PATTERNS: list[tuple[tuple[str, ...], str]] = [
 
 
 def build_simple_replacements() -> dict[str, str]:
-    """Generate string-level replacements for the most common patterns.
-
-    The codemod (libcst) handles structured edits; this dict is for the
-    SAFETY-NET text replacement pass that catches tail patterns the
-    structured codemod might miss (e.g. patterns inside f-strings,
-    string concatenations, etc.).
-
-    Used by: scripts/s5_endpoint_codemod.py text_pass()
-    """
+    """Generate string-level replacements for the most common patterns."""
     repl = {}
 
     # _proxies.get("X") → titan_state.X

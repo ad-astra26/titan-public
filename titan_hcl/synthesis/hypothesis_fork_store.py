@@ -1,75 +1,4 @@
-"""HypothesisForkStore — sole writer of the hypothesis-fork lifecycle (Phase 5).
-
-Per `ARCHITECTURE_synthesis_engine.md §9` (RATIFIED — INV-3 locked) +
-`PLAN_synthesis_engine_Phase5.md §P5.A` + INV-Syn-8 (proposed P5.K).
-
-This module is the ONLY surface authorized to create, transition, or close
-hypothesis forks. The synthesis_worker instantiates a singleton at startup;
-all reads from other processes go via `forks_snapshot.json` (P5.I).
-
-Invariants enforced HERE:
-
-- **INV-3** — only never-canonical probationary data is collected. The
-  fork's `hypothesis_forks` row is updated through its lifecycle but the
-  row history (`graduated_anchor_tx`, `abandoned_tombstone_tx`) is preserved
-  for audit; only the Kuzu `HypothesisFork` *index* node is DETACH-DELETE'd
-  by the cascade-GC sweep (it's a hot index, not canonical data — the
-  canonical record is the chain TX).
-
-- **INV-10** — a repair fork NEVER mutates its parent concept. Reuses
-  `EngramStore.bump_version()` insert-only contract (Phase 4 hard test).
-
-- **INV-Syn-3** — synthesis_worker is the sole writer to `synthesis.duckdb`.
-  HypothesisForkStore is only ever instantiated inside that process.
-
-- **INV-Syn-8 (proposed P5.K)** — sole writer to `hypothesis_forks` (DuckDB)
-  + `HypothesisFork` Kuzu nodes + `EXPLORES` edges.
-
-- **INV-Syn-9 (proposed P5.K)** — tombstone TX is canonical (Arweave-
-  eligible) even though the fork's exploration TXs are not. The scar is
-  provably-non-empty.
-
-- **INV-Syn-10 (proposed P5.K)** — cascade-GC predicate is conjunctive
-  (sole-inbound AND never-canonical AND below-floor). Implemented in
-  the companion `fork_gc.py` (P5.H).
-
-- **INV-Syn-11 (proposed P5.K)** — repair-fork graduation reuses Phase 4
-  insert-only `bump_version`. Asserted by the `_graduate_repair` path.
-
-Constructor dependencies (all duck-typed — tests inject fakes):
-
-- `duckdb_conn`: open DuckDB connection to `synthesis.duckdb` (the shared
-  ActivationStore connection). All access routes through the single
-  SynthesisWriter thread (`writer` param) — "same process" does NOT imply
-  "same lock"; the writer thread IS the serializer (Option C, AUDIT 2026-06-02).
-- `kuzu_graph`: `TitanKnowledgeGraph` with the Phase 5 fork-helper methods
-  (`fork_create_node`, `fork_update_status`, ...).
-- `engram_store`: `EngramStore` instance for graduation-path concept writes
-  (reuses Phase 4's create_concept / bump_version — INV-10 enforced there).
-- `outer_memory_writer`: `OuterMemoryWriter` for tombstone + graduation TXs.
-- `activation_store`: `ActivationStore` (synthesis_worker.py) for the
-  `fork:<id>` namespace + B_i tracking.
-- `clock`: injectable `time.time`-compatible callable.
-
-Public API surface (see `PLAN_synthesis_engine_Phase5.md §P5.A`):
-
-  - `create_fork(...)` → fork_id
-  - `graduate_oracle(...)` → concept_anchor_tx
-  - `graduate_used(...)` → concept_anchor_tx
-  - `abandon(...)` → tombstone_anchor_tx
-  - `on_fork_read(fork_id)` → None (FORK_READ observer; auto-triggers graduate_used at threshold)
-  - `find_below_floor(floor, window_sec)` → list[fork_id]
-  - `get_fork(fork_id)` → HypothesisFork | None
-  - `list_active()` → list[HypothesisFork]
-  - `export_snapshot(path)` → int (atomic JSON, mirrors EngramStore.export_snapshot)
-  - `pending_gc_targets()` → list[fork_id] (graduated/abandoned awaiting cascade sweep)
-
-`fork_class="hypothesis"` is encoded on the chain TX *metadata* (the
-`OuterMemoryEvent.fork` field) — a hypothesis-fork's exploration TXs MUST
-ride a dedicated logical fork that the Arweave-cascade encoder filters out
-(§P5.D Maker-greenlit decision). Net-new vs repair forks share the same
-fork-id namespace; the differentiator is `root_anchor` (None vs canonical TX).
-"""
+"""HypothesisForkStore — sole writer of the hypothesis-fork lifecycle."""
 from __future__ import annotations
 
 import hashlib
@@ -98,12 +27,11 @@ class GraduationGateError(Exception):
     """Graduation preconditions not met (oracle verdict false / use_count <3)."""
 
 
-# ── Use-count threshold for graduate_used (arch §8.5 default; P5.F) ──
+# ── Use-count threshold for graduate_used (arch default) ──
 
 USE_COUNT_GRADUATION_THRESHOLD = 3
 
 
-# ── Default activation TTL params (Maker-locked 2026-05-27) ────────
 
 DEFAULT_ACTIVATION_FLOOR = -3.0    # B_i below -3.0 = roughly one access >1 day stale
 DEFAULT_WINDOW_SEC = 7.0 * 86400.0  # 7 days quiet → abandon-eligible
@@ -114,8 +42,9 @@ DEFAULT_WINDOW_SEC = 7.0 * 86400.0  # 7 days quiet → abandon-eligible
 
 @dataclass(frozen=True)
 class HypothesisFork:
-    """The materialized state of one fork. Immutable snapshot; mutations
-    happen via HypothesisForkStore methods which write through to DuckDB."""
+    """The materialized state of one fork. Immutable snapshot; mutations happen via HypothesisForkStore methods which
+    write through to DuckDB.
+    """
 
     fork_id: str
     root_anchor: Optional[str]              # None = net-new; tx_hash = repair fork
@@ -176,10 +105,10 @@ class _OuterMemoryWriterLike(Protocol):
 
 
 def _make_fork_id(intent: str, ts: float, root_anchor: Optional[str]) -> str:
-    """sha256(intent || ts || root_anchor or '')[:16] — 64-bit space, collision
-    probability negligible at fleet scale, opaque to outside observers
-    (intent + ts not directly reversible). The 16-hex (8-byte) length matches
-    the convention used by Phase-4 EngramStore for concept_id collisions."""
+    """sha256(intent || ts || root_anchor or '')[:16] — 64-bit space, collision probability negligible at fleet
+    scale, opaque to outside observers (intent + ts not directly reversible). The 16-hex (8-byte) length matches
+    the convention used by Phase-4 EngramStore for concept_id collisions.
+    """
     seed = f"{intent}|{ts:.6f}|{root_anchor or ''}".encode()
     return hashlib.sha256(seed).hexdigest()[:16]
 
@@ -188,7 +117,7 @@ def _make_fork_id(intent: str, ts: float, root_anchor: Optional[str]) -> str:
 
 
 class HypothesisForkStore:
-    """Sole writer of hypothesis-fork lifecycle. INV-Syn-8."""
+    """Sole writer of hypothesis-fork lifecycle."""
 
     def __init__(
         self,
@@ -201,13 +130,6 @@ class HypothesisForkStore:
         activation_floor: float = DEFAULT_ACTIVATION_FLOOR,
         ttl_window_sec: float = DEFAULT_WINDOW_SEC,
         clock: Any = time.time,
-        # P8.X (D-SPEC-PHASE8 fold-in): write-through snapshot path. When set,
-        # every lifecycle mutator (create/record/graduate/abandon) calls
-        # `export_snapshot(snapshot_path)` synchronously after the DuckDB
-        # transaction commits. Closes the "new fork visible in snapshot
-        # never appeared after 6s" P5 cascade flake (the 60s recompute-loop
-        # snapshot stays as a heartbeat but is no longer load-bearing for
-        # visibility). Mirrors the P7 ActrBufferStore.persist() pattern.
         snapshot_path: Optional[str] = None,
         writer: Any = None,
     ):
@@ -215,35 +137,16 @@ class HypothesisForkStore:
         self._graph = kuzu_graph
         self._concepts = engram_store
         self._writer = outer_memory_writer
-        # Single-writer-thread (Option C): the DuckDB + Kuzu handles are touched
-        # only on the one SynthesisWriter thread (the @on_writer methods below),
-        # so the create/graduate/abandon ops that mutate BOTH substrates run
-        # atomically on one thread — no lock-ordering deadlock. Named
-        # `_db_writer` because `_writer` already holds the bus-only
-        # OuterMemoryWriter. INV-Syn-8 sole writer preserved. Tests inject no
-        # writer → InlineWriter runs ops inline.
         self._db_writer = resolve_writer(writer)
         self._activation = activation_store
         self._floor = float(activation_floor)
         self._window = float(ttl_window_sec)
         self._clock = clock
         self._snapshot_path = snapshot_path
-        # Exploration-TX tracker: in-memory map of fork_id -> list[tx_hash].
-        # Populated by `record_exploration_tx()` (called by the synthesis
-        # engine when it anchors a TX inside a fork) and consumed at
-        # graduation (Merkle root over the list) + abandonment (Merkle
-        # root over the list before cascade-prune).
-        # NOT persisted to DuckDB pre-graduation: per §9.2 the exploration
-        # data is HDD-only and probationary. After graduation, the Merkle
-        # root + the TX hash list (if needed for audit replay) survive as
-        # part of the canonical concept-version TX's `derivation_evidence`.
-        # After abandonment, only the Merkle root survives (in the tombstone
-        # TX's `exploration_root`); the list itself is pruned.
         self._exploration_txs: dict[str, list[str]] = {}
         self._init_schema()
         self._load_exploration_log_from_durable_state()
 
-    # ── Schema bootstrap (P5.B) ──────────────────────────────────────
 
     @on_writer
     def _init_schema(self) -> None:
@@ -276,12 +179,6 @@ class HypothesisForkStore:
             "CREATE INDEX IF NOT EXISTS hf_last_touched_idx "
             "ON hypothesis_forks(last_touched)"
         )
-        # Companion table: persisted exploration-TX log for crash resilience.
-        # Without this, a synthesis_worker crash mid-fork would lose the
-        # Merkle leaves and the eventual graduation/tombstone could not
-        # cryptographically prove what was explored. The log is durable but
-        # SMALL (just (fork_id, tx_hash) pairs); GC'd alongside the fork
-        # at graduation/abandonment by `_purge_exploration_log`.
         self._db.execute("""
             CREATE TABLE IF NOT EXISTS hypothesis_fork_explorations (
                 fork_id   TEXT NOT NULL,
@@ -293,8 +190,7 @@ class HypothesisForkStore:
 
     @on_writer
     def _load_exploration_log_from_durable_state(self) -> None:
-        """Rehydrate the in-memory exploration map from
-        hypothesis_fork_explorations after a worker restart."""
+        """Rehydrate the in-memory exploration map from hypothesis_fork_explorations after a worker restart."""
         try:
             rows = self._db.execute(
                 "SELECT fork_id, tx_hash FROM hypothesis_fork_explorations "
@@ -323,27 +219,7 @@ class HypothesisForkStore:
         root_anchor: Optional[str] = None,
         parent_concept_id: Optional[str] = None,
     ) -> str:
-        """Create a fresh hypothesis fork (status='open') and return its id.
-
-        Net-new fork: `root_anchor` and `parent_concept_id` both None.
-        Repair fork: BOTH non-None; `parent_concept_id` MUST resolve in Kuzu
-        Concept (latest version is auto-resolved at graduation time).
-
-        Side effects:
-          1. INSERT hypothesis_forks row (status='open', use_count=0,
-             activation=0.0, created_at=last_touched=now).
-          2. INSERT Kuzu HypothesisFork node (status='open').
-          3. If repair fork: INSERT Kuzu EXPLORES edge to the parent concept's
-             *latest* version.
-          4. Touch the activation_state row for `fork:<fork_id>` (initial
-             access). Subsequent B_i computes happen in the synthesis_worker
-             60s recompute loop.
-
-        Returns the fork_id. Raises:
-          - ValueError if intent is empty or root_anchor/parent_concept_id
-            args are inconsistent.
-          - ForkStateError if parent_concept_id doesn't resolve in Kuzu.
-        """
+        """Create a fresh hypothesis fork (status='open') and return its id."""
         if not intent or not intent.strip():
             raise ValueError("intent must be a non-empty string")
         if (root_anchor is None) != (parent_concept_id is None):
@@ -415,17 +291,16 @@ class HypothesisForkStore:
             (root_anchor[:16] + "...") if root_anchor else "∅",
             intent[:64],
         )
-        # P8.X write-through: closes P5 cascade flake (snapshot lag on create)
+        # write-through: closes P5 cascade flake (snapshot lag on create)
         self._maybe_write_through_snapshot()
         return fork_id
 
     @on_writer
     def record_exploration_tx(self, fork_id: str, tx_hash: str) -> None:
-        """Track one exploration TX hash inside an active fork. Called by
-        the synthesis engine when it anchors a TX with `fork_class="hypothesis"`
-        + matching fork_id. Stored in-memory + DuckDB durable; consumed at
-        graduation (Merkle root over the list) or abandonment (proof of
-        what existed before pruning)."""
+        """Track one exploration TX hash inside an active fork. Called by the synthesis engine when it anchors a TX with
+        `fork_class="hypothesis"` + matching fork_id. Stored in-memory + DuckDB durable; consumed at graduation
+        (Merkle root over the list) or abandonment (proof of what existed before pruning).
+        """
         fork = self.get_fork(fork_id)
         if fork is None:
             raise ForkNotFound(
@@ -450,7 +325,7 @@ class HypothesisForkStore:
                 "write failed: %s — in-memory list preserved",
                 fork_id, tx_hash, e,
             )
-        # P8.X write-through: closes P5 cascade flake (snapshot lag on record)
+        # write-through: closes P5 cascade flake (snapshot lag on record)
         self._maybe_write_through_snapshot()
 
     @on_writer
@@ -461,27 +336,7 @@ class HypothesisForkStore:
         oracle_verdict: dict,
         concept_name: Optional[str] = None,
     ) -> str:
-        """Graduate a fork via oracle-verified path (arch §9.3 + §11.2).
-
-        Preconditions:
-          - fork.status == 'open'
-          - oracle_verdict['verdict'] == 'true' (string literal per plugs.py
-            `OracleVerdict.verdict: Literal["true","false","unknown"]`)
-
-        Side effects:
-          - Computes Merkle root over the fork's exploration TXs.
-          - Repair fork: calls EngramStore.bump_version (INV-10, INV-Syn-11).
-          - Net-new fork: calls EngramStore.create_concept (caller must
-            supply `concept_name`; raises ValueError if missing).
-          - Calls OuterMemoryWriter.write_concept_version_with_proof
-            (anchors concept-version TX + OracleVerdict TX on chain).
-          - Marks fork status='graduated', records anchor_tx + graduated_at.
-          - Removes EXPLORES edges, leaves the HypothesisFork node + DuckDB
-            row in place for the cascade-GC sweep to clean up alongside any
-            never-canonical subnodes (P5.H).
-
-        Returns the concept-version anchor_tx.
-        """
+        """Graduate a fork via oracle-verified path (arch)."""
         fork = self.get_fork(fork_id)
         if fork is None:
             raise ForkNotFound(f"graduate_oracle: no fork {fork_id!r}")
@@ -507,22 +362,7 @@ class HypothesisForkStore:
         fork_id: str,
         concept_name: Optional[str] = None,
     ) -> str:
-        """Graduate a fork via use-count path (arch §9.3, threshold from
-        P5.F = 3).
-
-        Preconditions:
-          - fork.status == 'open'
-          - fork.use_count >= USE_COUNT_GRADUATION_THRESHOLD
-
-        The use_count is the store's own observed count (incremented only by
-        `on_fork_read()`), so callers cannot fake it.
-
-        Constructs a synthetic OracleVerdict for the audit trail:
-        `{oracle_id: "use_threshold", verdict: "true", evidence_ref:
-        "use_count=<n>", cost: 0, latency_ms: 0, ts: now}`.
-
-        Returns the concept-version anchor_tx.
-        """
+        """Graduate a fork via use-count path (arch, threshold from = 3)."""
         fork = self.get_fork(fork_id)
         if fork is None:
             raise ForkNotFound(f"graduate_used: no fork {fork_id!r}")
@@ -556,17 +396,7 @@ class HypothesisForkStore:
         fork_id: str,
         reason: str = "activation_below_floor",
     ) -> Optional[str]:
-        """Abandon a fork: write tombstone TX, mark status='abandoned'.
-
-        Idempotent: if status is already 'abandoned' or 'graduated', returns
-        None and logs at INFO (no-op). Otherwise returns the tombstone TX hash.
-
-        Cascade-pruning of subnodes is NOT done here — it's the job of the
-        nightly sweep in `fork_gc.py` (P5.H), which runs the conservative
-        reference-counted predicate and writes a tombstone batch event. The
-        per-fork tombstone TX (this method's output) is the per-fork scar;
-        the batch event is the operational audit log.
-        """
+        """Abandon a fork: write tombstone TX, mark status='abandoned'."""
         fork = self.get_fork(fork_id)
         if fork is None:
             raise ForkNotFound(f"abandon: no fork {fork_id!r}")
@@ -578,7 +408,7 @@ class HypothesisForkStore:
             return None
 
         # Compute the Merkle root over exploration TXs — proves what was
-        # tried even after the underlying TXs are forgotten (§9.3, §P5.G).
+        # tried even after the underlying TXs are forgotten.
         from titan_hcl.synthesis.merkle import merkle_root_hex
         exploration_tx_list = list(self._exploration_txs.get(fork_id, ()))
         exploration_root = merkle_root_hex(exploration_tx_list)
@@ -617,23 +447,16 @@ class HypothesisForkStore:
             fork_id, reason, tombstone_tx[:16], exploration_root[:16],
             len(exploration_tx_list),
         )
-        # P8.X write-through: closes P5 cascade flake (snapshot lag on abandon)
+        # write-through: closes P5 cascade flake (snapshot lag on abandon)
         self._maybe_write_through_snapshot()
         return tombstone_tx
 
-    # ── Public surface — FORK_READ observer (P5.F) ────────────────────
+    # ── Public surface — FORK_READ observer ────────────────────
 
     @on_writer
     def on_fork_read(self, fork_id: str) -> Optional[str]:
-        """Increment use_count + touch activation for a fork the SC handler
-        just FORK_READ-ed. Auto-fires graduate_used() at the threshold.
-
-        Returns the concept_anchor_tx if graduation auto-fired this call,
-        else None.
-
-        Per arch §5.4 + §P5.F: only deliberate FORK_READ invocations count
-        — incidental composite-score retrieval does NOT touch this (rich-
-        get-richer trap).
+        """Increment use_count + touch activation for a fork the SC handler just FORK_READ-ed. Auto-fires graduate_used()
+        at the threshold.
         """
         fork = self.get_fork(fork_id)
         if fork is None:
@@ -722,15 +545,7 @@ class HypothesisForkStore:
         floor: Optional[float] = None,
         window_sec: Optional[float] = None,
     ) -> list[str]:
-        """Return fork_ids whose activation has been below `floor` with no
-        touch within `window_sec`. Both args default to the store's locked-
-        in TTL params (Maker 2026-05-27).
-
-        Implementation: the activation column is updated by the recompute
-        loop (synthesis_worker.py extension P5.C) at each 60s pass; this
-        method simply scans rows where status='open' AND activation < floor
-        AND last_touched < (now - window_sec).
-        """
+        """Return fork_ids whose activation has been below `floor` with no touch within `window_sec`."""
         floor_v = self._floor if floor is None else float(floor)
         window_v = self._window if window_sec is None else float(window_sec)
         cutoff = self._clock() - window_v
@@ -744,24 +559,14 @@ class HypothesisForkStore:
 
     @on_writer(READ)
     def pending_gc_targets(self) -> list[str]:
-        """Forks whose lifecycle has ended (graduated or abandoned) but the
-        Kuzu HypothesisFork node + cascade subnodes still exist. The nightly
-        sweep (P5.H) reads this and pruges them."""
+        """Forks whose lifecycle has ended (graduated or abandoned) but the Kuzu HypothesisFork node + cascade subnodes
+        still exist. The nightly sweep reads this and pruges them.
+        """
         rows = self._db.execute(
             "SELECT fork_id FROM hypothesis_forks "
             "WHERE status IN ('graduated','abandoned') "
             "ORDER BY graduated_at NULLS LAST, abandoned_at NULLS LAST"
         ).fetchall()
-        # TWO bounded handle ops, never 1+N. This loop used to issue one Kuzu
-        # `fork_get_node` per ended fork — on the single writer thread, which
-        # `@on_writer` explicitly forbids ("PURE native-handle op with no heavy
-        # compute"). With nothing ever pruned the row count only grew, so the
-        # sweep sat permanently over the 30s submit_sync timeout and had never
-        # once completed (BUG-FORK-GC-NEVER-COMPLETES-20260822).
-        #
-        # fork_ids_all() RAISES rather than returning an empty set on failure:
-        # "no nodes exist" and "the query failed" must not look alike here, or
-        # the sweep silently prunes nothing and reports success.
         live = self._graph.fork_ids_all()
         # Existence check only, deliberately status-agnostic — the Kuzu status
         # may lag DuckDB's, and DuckDB is the lifecycle source of truth.
@@ -770,9 +575,9 @@ class HypothesisForkStore:
 
     @on_writer
     def update_activation(self, fork_id: str, base_level: float) -> None:
-        """Called by the synthesis_worker recompute loop to persist the
-        fork's latest B_i to DuckDB + Kuzu (so find_below_floor and the
-        Observatory readout reflect current activation)."""
+        """Called by the synthesis_worker recompute loop to persist the fork's latest B_i to DuckDB + Kuzu (so
+        find_below_floor and the Observatory readout reflect current activation).
+        """
         if not self._db.execute(
             "SELECT 1 FROM hypothesis_forks WHERE fork_id=?",
             (fork_id,),
@@ -792,10 +597,9 @@ class HypothesisForkStore:
 
     @on_writer
     def purge_durable_state(self, fork_id: str) -> None:
-        """Called by the cascade-GC sweep after Kuzu cleanup: drop the
-        durable exploration log + Kuzu fork node. The DuckDB lifecycle row
-        is preserved (canonical audit trail; see INV-3 comment in module
-        docstring)."""
+        """Called by the cascade-GC sweep after Kuzu cleanup: drop the durable exploration log + Kuzu fork node. The
+        DuckDB lifecycle row is preserved (canonical audit trail; see comment in module docstring).
+        """
         try:
             self._db.execute(
                 "DELETE FROM hypothesis_fork_explorations WHERE fork_id=?",
@@ -817,10 +621,10 @@ class HypothesisForkStore:
     # ── Snapshot export (cross-process read surface — mirrors P4 FU-1) ─
 
     def _maybe_write_through_snapshot(self) -> None:
-        """P8.X write-through: if `snapshot_path` was supplied at construction,
-        export the snapshot synchronously after a lifecycle mutator commits.
-        Soft-fail — logs WARN; never raises (export errors must not block
-        the caller's transaction)."""
+        """write-through: if `snapshot_path` was supplied at construction, export the snapshot synchronously after a
+        lifecycle mutator commits. Soft-fail — logs WARN; never raises (export errors must not block the caller's
+        transaction).
+        """
         if not self._snapshot_path:
             return
         try:
@@ -832,24 +636,7 @@ class HypothesisForkStore:
 
     @on_writer
     def export_snapshot(self, snapshot_path: str) -> int:
-        """Atomic JSON export of all hypothesis_forks rows + summary stats.
-
-        Schema:
-            {
-              "version": 1,
-              "exported_at": <wall-clock seconds>,
-              "forks": [
-                {fork_id, root_anchor, parent_concept_id, intent, status,
-                 created_at, last_touched, use_count, activation,
-                 graduated_at, graduated_concept_id, graduated_anchor_tx,
-                 abandoned_at, abandoned_tombstone_tx, abandonment_reason},
-                ...
-              ],
-              "summary": {open: int, graduated: int, abandoned: int}
-            }
-
-        Atomic via tmp + os.replace. Returns total fork-row count written.
-        """
+        """Atomic JSON export of all hypothesis_forks rows + summary stats."""
         import json
         import os
 
@@ -918,12 +705,8 @@ class HypothesisForkStore:
         oracle_verdict: dict,
         concept_name: Optional[str],
     ) -> str:
-        """Shared graduation path consumed by both `graduate_oracle` and
-        `graduate_used`. Encapsulates the repair-vs-net-new branching +
-        Merkle-root computation + canonical-TX emission + DuckDB/Kuzu state
-        update.
-
-        Returns the concept-version anchor_tx.
+        """Shared graduation path consumed by both `graduate_oracle` and `graduate_used`. Encapsulates the repair-vs-net-
+        new branching + Merkle-root computation + canonical-TX emission + DuckDB/Kuzu state update.
         """
         from titan_hcl.synthesis.merkle import merkle_root_hex
         exploration_tx_list = list(self._exploration_txs.get(fork.fork_id, ()))
@@ -937,7 +720,7 @@ class HypothesisForkStore:
             )
 
         if is_repair:
-            # Reuse Phase 4 EngramStore.bump_version — INV-10 enforced by
+            # Reuse EngramStore.bump_version — enforced
             # the existing hard test (`test_bump_version_inserts_new_row_"
             # "without_mutating_parent`).
             parent_id = fork.parent_concept_id
@@ -949,7 +732,7 @@ class HypothesisForkStore:
                 )
 
             # Use bump_version directly — it handles the OuterMemoryWriter
-            # call internally via the standard Phase 4 path, returning a
+            # call internally via the standard path, returning a
             # Engram whose anchor_tx is the canonical write hash.
             new_cv = self._concepts.bump_version(
                 parent_id,
@@ -958,13 +741,6 @@ class HypothesisForkStore:
                 derivation_merkle_root=derivation_merkle_root,
                 oracle_verdict=oracle_verdict,
             )
-            # G4 (AUDIT §5.3): bump_version now emits the SINGLE canonical
-            # concept-version TX WITH the merkle root + companion OracleVerdict
-            # (INV-4 single write, arch §11.1). The prior second
-            # write_concept_version_with_proof call here emitted a DUPLICATE,
-            # NON-byte-identical concept-version TX (content-hash idempotency did
-            # NOT hold — it carried the proof the first lacked), polluting the
-            # chain + derivation graph. Removed.
             concept_anchor_tx = new_cv.anchor_tx
             new_concept_id = new_cv.concept_id
             new_version = new_cv.version
@@ -978,16 +754,12 @@ class HypothesisForkStore:
             new_cv = self._concepts.create_concept(
                 new_concept_id,
                 str(concept_name),
-                "declarative",   # net-new earned concepts default to declarative
+                "declarative",
                 composed_from=[],
                 derivation_evidence=exploration_tx_list,
                 derivation_merkle_root=derivation_merkle_root,
                 oracle_verdict=oracle_verdict,
             )
-            # G4 (AUDIT §5.3): create_concept now emits the SINGLE canonical
-            # concept-version TX WITH the merkle root + companion OracleVerdict
-            # (INV-4 single write); the prior separate write_concept_version_
-            # with_proof here emitted a DUPLICATE concept-version TX — removed.
             concept_anchor_tx = new_cv.anchor_tx
             new_version = new_cv.version
 
@@ -1016,7 +788,7 @@ class HypothesisForkStore:
             new_concept_id, new_version, concept_anchor_tx[:16],
             oracle_verdict.get("oracle_id", "?"),
         )
-        # P8.X write-through: closes P5 cascade flake (snapshot lag on graduate)
+        # write-through: closes P5 cascade flake (snapshot lag on graduate)
         self._maybe_write_through_snapshot()
         return concept_anchor_tx
 

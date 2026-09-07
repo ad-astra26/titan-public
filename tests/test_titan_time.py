@@ -1,15 +1,4 @@
-"""Phase 0 — Titan-time spine. Proves the §7.0.5 DONE-contract for
-`titan_hcl/logic/titan_time.py` (RFP_verifiable_autobiographical_presence_memory):
-
-  (a) the counter SEEDS cycle_start_epoch from a real get_age_epochs();
-  (b) latch_if_trough is edge-triggered — exactly ONCE per trough, with re-arm;
-  (c) state round-trips through a persist + reload (survives restart);
-  (d) the translator derives a LIVE per-Titan rate from a 2-point (epoch,ts) anchor
-      and buckets epochs→human phrase; cold-start hedges honestly to "recently"
-      (never a hardcoded rate).
-
-Pure-unit: a fake age reader injects (age_epochs, ts) so no SHM/worker is needed.
-"""
+"""Titan-time spine. Proves the DONE-contract for `titan_hcl/logic/titan_time.py`"""
 import os
 
 import pytest
@@ -99,13 +88,12 @@ def test_translator_live_rate(tmp_path):
     r = _FakeAgeReader(epochs=1000, ts=10_000.0)
     t = TitanTimeTranslator(save_dir=str(tmp_path), age_reader=r)
 
-    # advance: 8348 epochs elapsed over 86_400 s → rate ≈ 10.35 s/epoch (measured, live)
     r.epochs = 1000 + 8348
     r.ts = 10_000.0 + 86_400.0
     rate = t.measured_sec_per_epoch()
     assert rate == pytest.approx(86_400.0 / 8348.0, rel=1e-6)
 
-    # gap of ~2 days worth of epochs → "~2 days ago" (the RFP §1.3 worked phrasing)
+    # gap of ~2 days worth of epochs → "~2 days ago" (the worked phrasing)
     assert t.to_human(2 * 8348) == "~2 days ago"
     # a small gap → minutes
     assert "minutes ago" in t.to_human(100)

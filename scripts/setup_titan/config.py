@@ -1,20 +1,4 @@
-"""`setup_titan config` — browse + edit config.toml + titan_params.toml (W1.f).
-
-CLI-first, comment-driven (the help text IS each key's own inline comment — no
-parallel doc, no drift). Consistent with the project's W1.b.2 decision: the CLI
-is the canonical engine; a Textual presentation layer is deferred to post-v0.0.1
-(the brand UI primitives already live in ui.py).
-
-Surfaces:
-    config                      interactive browse/edit loop
-    config --list               dump every section.key = value + help
-    config --get <sec.key>      print one key's value + help
-    config --set <sec.key>=val  edit one key non-interactively (scriptable)
-
-Both files are addressed by the same dotted `section.key`. Edits go through
-config_model.set_value (single-line, comment-preserving). Multi-line arrays are
-shown read-only with a pointer to edit them in the file directly.
-"""
+"""`setup_titan config` — browse + edit config.toml + titan_params.toml."""
 from __future__ import annotations
 
 from pathlib import Path

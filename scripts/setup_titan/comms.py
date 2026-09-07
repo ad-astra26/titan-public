@@ -1,16 +1,4 @@
-"""Phase 5 — comm channel selection.
-
-Per locked W2 substrate inventory:
-- Telegram is the **guaranteed** comm channel — always prompted, always required.
-- X (Twitter) is **opt-in** — needs a twitterapi.io key + a static Webshare proxy URL.
-
-The owner UI (TC² Console Agent) is NOT a comm channel and NOT opt-in: it installs
-unconditionally in its own `phase_console`. The heavy Observatory web UI no longer
-ships to users (2026-05-30) — TC² replaces it.
-
-All credentials land in `~/.titan/secrets.toml` via `inference.upsert_secret`
-(flat-TOML upsert, no library dep). Format is validated at prompt time.
-"""
+"""comm channel selection."""
 from __future__ import annotations
 
 import re
@@ -38,15 +26,7 @@ def _matcher(pattern: re.Pattern[str]):
 
 def run_comms_phase(*, default: bool, state: dict | None = None,
                     prompter: Prompter | None = None) -> list[Result]:
-    """Phase 5 body — prompt for Telegram (required) and X (opt-in).
-
-    `--default`: still asks. Telegram cannot be auto-defaulted (no key to detect
-    locally); X in --default skips unless the user explicitly opts in.
-
-    All input goes through ``prompter`` (CLI stdin by default; the TUI seeds a
-    ScriptedPrompter). Prompt keys: ``telegram_bot_token`` (until), ``enable_x``
-    (confirm), ``twitterapi_key`` / ``webshare_url`` (until).
-    """
+    """body — prompt for Telegram (required) and X (opt-in)."""
     state = state if state is not None else {}
     prompter = prompter or StdinPrompter()
     results: list[Result] = []

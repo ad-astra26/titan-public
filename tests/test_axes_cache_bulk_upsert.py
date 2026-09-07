@@ -1,26 +1,4 @@
-"""`BUG-AXES-CACHE-REPEATS-THE-SAME-N-PLUS-1-20260823` — the axes cache must be written in BULK.
-
-🚨 **The defect.** `RecallAttribution.update_axes_cache` is handed all ~19.4k rows by the dream
-recompute and does, **per row**, a `SELECT 1 FROM engram_recall_stats …` followed by an `INSERT` or
-an `UPDATE` — **~38 750 DuckDB queries inside ONE fire-and-forget writer op**.
-
-⚠️ **Why it is less visible than its twin** (`BUG-WRITER-OPS-AVERAGE-10-SECONDS`, fixed): it is
-`submit()`, not `submit_sync()`, so **no caller ever times out on it and nothing logs**. It still
-occupies the single writer thread for the whole pass.
-
-**Two things this test pins that a naive fix gets wrong:**
-
-1. **The existence probe is not needed at all.** `engram_recall_stats` declares
-   `PRIMARY KEY (engram_id, version)`, so DuckDB's native `ON CONFLICT … DO UPDATE` does insert-or-
-   update in one statement. The probe asks the database a question its own constraint already
-   answers.
-
-2. **The caller must NOT pre-chunk.** `submit_batch`'s own docstring records what that cost:
-   *"Caller-side chunking forced 39 round-trips, inflated the recompute 366s→457s and consolidation
-   83–192s→790s, and silently dropped 1,000 rows when two chunks reported a missed deadline."*
-   The writer slices; the caller hands over raw rows. The bug entry's phrase "chunked submission" is
-   therefore a trap if read as "chunk it yourself".
-"""
+""""""
 from __future__ import annotations
 
 import pytest
@@ -32,11 +10,7 @@ from titan_hcl.synthesis.writer import InlineWriter  # noqa: E402
 
 
 class _CountingConn:
-    """Passes through to a real DuckDB connection, counting statements.
-
-    The count IS the assertion. A test that only checked the resulting rows would pass just as
-    happily over 38 750 queries as over 2 — which is the entire bug.
-    """
+    """Passes through to a real DuckDB connection, counting statements."""
 
     def __init__(self, inner):
         self._inner = inner
@@ -95,9 +69,10 @@ def test_absent_rows_are_INSERTED_and_present_rows_are_UPDATED():
 
 
 def test_the_other_counters_on_an_existing_row_are_NOT_clobbered():
-    """🚨 The subtle one. `engram_recall_stats` also holds `surfaced_count` / `cited_count`, which
-    this method does not own. An UPSERT that lists every column would reset a live counter to its
-    default on every dream — silent data loss that no axes assertion would ever catch."""
+    """`engram_recall_stats` also holds `surfaced_count` / `cited_count`, which this method does not own. An UPSERT
+    that lists every column would reset a live counter to its default on every dream — silent data loss that no
+    axes assertion would ever catch.
+    """
     conn, ra, rows = _fixture(1)
     conn.execute("INSERT INTO engram_recall_stats (engram_id, version, surfaced_count, "
                  "cited_count) VALUES ('e0', 1, 42, 7)")
@@ -111,8 +86,7 @@ def test_the_other_counters_on_an_existing_row_are_NOT_clobbered():
 
 
 def test_the_caller_hands_over_RAW_ROWS_and_lets_the_writer_slice():
-    """`submit_batch`'s invariant, asserted rather than trusted: the caller passes the whole row
-    list. Caller-side chunking is what silently dropped 1 000 rows on 2026-08-23."""
+    """`submit_batch`'s invariant, asserted rather than trusted: the caller passes the whole row list."""
     seen = {}
 
     class _SpyWriter(InlineWriter):
@@ -148,27 +122,12 @@ def test_rows_without_a_concept_id_are_skipped_not_written():
 # ── the assertion whose ABSENCE let a regression ship ───────────────────────
 
 def test_the_write_is_SET_BASED_not_row_at_a_time():
-    """🚨 THE TEST THAT WAS MISSING, and its absence is why a slower implementation shipped.
-
-    On 2026-08-26 this method was 'fixed' with `executemany` + `ON CONFLICT`. Every test above
-    passed — the values were right, the counters survived, the statement count collapsed. And it was
-    **0.5-0.8x, i.e. SLOWER than the per-row loop it replaced**, which only showed up in production
-    telemetry as `update_axes_cache` jumping from 10.8 s to 119.3 s and becoming the top consumer.
-
-    **Fewer statements is not the same claim as faster.** DuckDB is columnar: resolving a conflict
-    per row is its worst case. The durable property is therefore not a count but a SHAPE — stage the
-    rows, then act on them as a set.
-    """
+    """"""
     import ast
     import inspect
     import textwrap
     from titan_hcl.synthesis import recall_attribution
 
-    # ⚠️ Check the SQL ACTUALLY EXECUTED, not the prose around it. Two earlier drafts of this very
-    # assertion failed on the method's own explanation: first on a `#` comment mentioning
-    # `ON CONFLICT`, then on the DOCSTRING mentioning it — both while explaining why it was removed.
-    # (Third variant of the prose-vs-code trap today, after "DETACH DELETE handles this" and
-    # `kuzu_node_will_drop`.) So: only string arguments passed to execute/executemany count.
     tree = ast.parse(textwrap.dedent(inspect.getsource(
         recall_attribution.RecallAttribution.update_axes_cache)))
     queries = []
@@ -189,13 +148,7 @@ def test_the_write_is_SET_BASED_not_row_at_a_time():
 
 
 def test_staged_actually_BEATS_the_per_row_loop_on_this_box(tmp_path):
-    """A RATIO, not a threshold — deliberately.
-
-    An absolute timing assertion on a shared, swap-thrashing box is a flaky test that eventually
-    gets deleted. Measuring BOTH implementations in the same run under the same load makes the
-    comparison sound while the absolute numbers stay meaningless. This is the check that would have
-    failed the ON CONFLICT change on the day it was written.
-    """
+    """A RATIO, not a threshold — deliberately."""
     import time
 
     conn = _CountingConn(duckdb.connect(":memory:"))

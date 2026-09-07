@@ -1,28 +1,4 @@
-"""titan_hcl.synthesis.prompt_signature — §7.E (E.2) self-verifying prompt→solution cache.
-
-The TOP tier of the decide-time cache hierarchy: an identical, durable, non-stale
-prompt is answered from a STORED verified answer with ZERO LLM/oracle/sandbox — even
-cheaper than E.1's recipe replay (which still runs the sandbox). Below E.2 sits E.1
-(replay the recipe for a *similar* prompt, different params); below that, the normal
-route.
-
-Two halves:
-  • PromptSignatureStore — sole-writer (SynthesisWriter), synthesis-side: persists a
-    verified (prompt → answer) as a `PromptSignature` (DuckDB scalars + faiss signature
-    + lock-free snapshot). Mutate-not-update (INV-OML-5): a CONFLICTING answer for the
-    same prompt mints a successor `::v{n}`, never overwrites.
-  • PromptSignatureReader — lock-free (faiss FILE + snapshot), agno-side: SC-search the
-    live prompt → serve the literal answer ONLY when durable + params identical + not
-    stale. Else None → fall through to E.1.
-
-🔒 Durability is the DK.3-shared canonical mechanic (`research_volatility` + the emergent-
-epoch `ConsciousnessAgeReader`), NOT a divergent decay scheme (the Maker's shared-cache
-lock, 2026-06-13). Params = numeric tokens (`recipe_template.extract_numeric_params`,
-consistent with E.1) — a durable conceptual ask has no numeric params → [] → literal on
-a semantic match; a compute re-ask with different numbers → params differ → not literal
-→ E.1 replays. Scope = the verifiable lane (the verified `literal_answer`); research /
-durable-knowledge recall stays Phase D's live DK.4 concept path.
-"""
+"""titan_hcl.synthesis.prompt_signature — self-verifying prompt→solution cache."""
 from __future__ import annotations
 
 import hashlib
@@ -46,15 +22,16 @@ _NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
 
 def normalize_prompt(prompt: str) -> str:
-    """Lowercased, whitespace-collapsed prompt — the literal-cache identity key
-    (params INCLUDED: distinct param-sets are distinct cache entries, each with its
-    own verified answer; E.1 handles param-variation by replay)."""
+    """Lowercased, whitespace-collapsed prompt — the literal-cache identity key (params INCLUDED: distinct param-sets
+    are distinct cache entries, each with its own verified answer; handles param-variation by replay).
+    """
     return _WS_RE.sub(" ", (prompt or "").strip().lower())
 
 
 def prompt_template(prompt: str) -> str:
-    """The param-slotted prompt (numbers → {pN}) — for display/provenance; the
-    matching uses the embedding + param-identity, not this string."""
+    """The param-slotted prompt (numbers → {pN}) — for display/provenance; the matching uses the embedding + param-
+    identity, not this string.
+    """
     out = prompt or ""
     for i, val in enumerate(extract_numeric_params(prompt)):
         out = re.sub(r"(?<![\w.])" + re.escape(val) + r"(?![\w.])",
@@ -68,9 +45,9 @@ def signature_id_for(prompt: str) -> str:
 
 # ─────────────────────────────────────────────────────────────────────────────
 class PromptSignatureStore:
-    """Synthesis-side writer for the E.2 prompt→solution cache. Single-writer via
-    the injected SynthesisWriter (INV-Syn-19/28); owns its own duckdb table, faiss
-    file, and snapshot. Mirrors ReasoningStore's faiss/snapshot mechanics."""
+    """Synthesis-side writer for the prompt→solution cache. Single-writer via the injected SynthesisWriter (28); owns
+    its own duckdb table, faiss file, and snapshot. Mirrors ReasoningStore's faiss/snapshot mechanics.
+    """
 
     def __init__(self, conn: Any, *, faiss_path: str, snapshot_path: str = "",
                  embedder: Optional[Callable[[str], Any]] = None, writer: Any = None,
@@ -88,10 +65,6 @@ class PromptSignatureStore:
         self.written = 0
         self._clock = time.time
         self._init_schema()
-        # §7.E — write the (initially empty) snapshot at construction so its mere
-        # EXISTENCE after boot proves the store wired (constructor reached the end →
-        # prompt_signature_store ≠ None). A clean observability signal on a fleet
-        # whose module logs are not readily reachable.
         try:
             self.snapshot_export()
         except Exception:  # noqa: BLE001
@@ -117,9 +90,6 @@ class PromptSignatureStore:
         try:
             self._writer.submit_sync(_create)
         except Exception:  # noqa: BLE001
-            # exc_info (not "%s", e): some exceptions stringify EMPTY — the bare "%s"
-            # warning printed nothing during the 2026-06-13 debug. Always emit the
-            # full traceback for a feature-disabling failure.
             logger.warning("[PromptSignatureStore] schema init failed", exc_info=True)
 
     # ── faiss ──
@@ -165,9 +135,9 @@ class PromptSignatureStore:
     # ── write ──
     def write_signature(self, *, prompt: str, literal_answer: str, solved_by: str,
                         durability: str, created_epoch: float) -> bool:
-        """Persist a verified (prompt → answer). Idempotent on an identical
-        re-verify; a CONFLICTING answer for the same prompt mints a successor
-        (mutate-not-update, INV-OML-5). Soft-fail."""
+        """Persist a verified (prompt → answer). Idempotent on an identical re-verify; a CONFLICTING answer for the same
+        prompt mints a successor (mutate-not-update). Soft-fail.
+        """
         if not prompt or not literal_answer:
             return False
         params = extract_numeric_params(prompt)
@@ -286,9 +256,9 @@ class PromptSignatureStore:
 
 # ─────────────────────────────────────────────────────────────────────────────
 class PromptSignatureReader:
-    """Lock-free agno-side reader for the E.2 cache (faiss FILE + snapshot; the
-    SPEC-canonical cross-process pattern — no DuckDB open in agno). Serves a literal
-    answer ONLY when the match is durable + params identical + not stale."""
+    """Lock-free agno-side reader for the cache (faiss FILE + snapshot; the -canonical cross-process pattern — no
+    DuckDB open in agno). Serves a literal answer ONLY when the match is durable + params identical + not stale.
+    """
 
     def __init__(self, faiss_path: str, snapshot_path: str, refresh_s: float = 60.0,
                  sim_floor: float = 0.93):
@@ -325,17 +295,10 @@ class PromptSignatureReader:
 
     def lookup(self, prompt: str, prompt_vec,
                now: Optional[float] = None) -> Optional[dict]:
-        """Return `{literal_answer, solved_by, signature_id}` when the live prompt
-        hits a DURABLE, params-IDENTICAL, semantically-near cached signature; else
-        None (→ caller falls through to E.1). Reuses the agno embed-once `prompt_vec`.
-
-        🔒 Durability is the DK.3-shared canonical mechanic (`classify_volatility`,
-        stamped at write): a DURABLE fact is evergreen → served literally; a VOLATILE
-        fact is NEVER served literally (its value may have moved → E.3 re-fetches it
-        fresh). The epoch-TTL/`is_stale` is the VOLATILE class's decay (DK.3 idle pass +
-        E.3 re-fetch), so it does NOT gate the durable literal serve — applying the
-        volatile 417-epoch lifetime to a durable fact would wrongly expire evergreen
-        answers. The shared seam E.2 reuses = the detector + the param-identity rule."""
+        """Return `{literal_answer, solved_by, signature_id}` when the live prompt hits a DURABLE, params-IDENTICAL,
+        semantically-near cached signature; else None (→ caller falls through to). Reuses the agno embed-once
+        `prompt_vec`.
+        """
         if now is None:
             now = time.time()
         self._refresh(now)
@@ -355,8 +318,8 @@ class PromptSignatureReader:
             if cos < self._sim_floor:
                 return None                            # not the same prompt
             if str(sig.get("durability", "durable")) != "durable":
-                return None                            # volatile → never literal (value may have moved → E.3)
-            # params must match exactly (a compute re-ask with new numbers → E.1)
+                return None                            # volatile → never literal (value may have moved →)
+            # params must match exactly (a compute re-ask with new numbers →)
             if [str(p) for p in (sig.get("param_values") or [])] != \
                     [str(p) for p in extract_numeric_params(prompt)]:
                 return None

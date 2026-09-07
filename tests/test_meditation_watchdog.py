@@ -1,13 +1,4 @@
-"""
-tests/test_meditation_watchdog.py — unit tests for MeditationWatchdog.
-
-Covers F1-F8 detection, I1 self-test, I3 safety floor, and diagnose-first
-classification per rFP_self_healing_meditation_cadence.md.
-
-Run:
-    source test_env/bin/activate
-    python -m pytest tests/test_meditation_watchdog.py -v -p no:anchorpy
-"""
+"""tests/test_meditation_watchdog.py — unit tests for MeditationWatchdog."""
 import os
 import time
 
@@ -199,7 +190,7 @@ def test_expected_interval_wide_window_stability():
 
 
 # classify_overdue tests REMOVED — method retired with the F1/F2 watchdog
-# force-trigger (rFP_meditation_emergent_onset_redesign / D-SPEC-107); cadence
+# force-trigger; cadence
 # now owned by the onset-v2 hard floor.
 
 

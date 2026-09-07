@@ -1,15 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.5 — layer exposure in dashboard endpoints.
-
-Covers:
-  - /v3/guardian returns layer_stats + per-module layer
-  - /v4/layers returns layer_stats + modules_by_layer
-
-Uses FastAPI TestClient against an in-process Guardian fixture (no real
-subprocess spawn).
-
-Reference: titan-docs/PLAN_microkernel_phase_a.md §4.1.3
-"""
+"""Tests for Microkernel — layer exposure in dashboard endpoints."""
 from __future__ import annotations
 
 import pytest
@@ -58,7 +47,7 @@ def client():
     app.state.titan_hcl = plugin
     app.state.titan_state = plugin
     app.include_router(router)
-    # Phase E: mount the v6 roof + legacy /v3,/v4→/v6 redirects so
+    # mount the v6 roof + legacy /v3,/v4→/v6 redirects so
     # deprecated paths resolve via 301/308 to the live v6 handler.
     from titan_hcl.api.v6 import router as _v6_router
     from titan_hcl.api.v6_deprecation import router as _v6_dep_router

@@ -1,26 +1,4 @@
-"""
-studio_state_publisher — owns studio_state.bin SHM writer.
-
-Phase C v1.8.3 (D-SPEC-57) per `rFP_titan_hcl_l2_separation_strategy.md §4.K`.
-
-Invoked from studio_worker on dual-trigger cadence per Maker Q3 greenlight
-(2026-05-15): on every `KERNEL_EPOCH_TICK` (1.0 Hz adaptive cadence — keeps
-counts fresh against external dir scans) AND immediately after every successful
-render completion (updates counts + `last_render_ts` / `last_render_type`).
-Single-threaded (G21 single-writer-per-slot).
-
-Hot-path stats reads (`/v4/studio/stats` Observatory route, future dashboards)
-bypass the bus entirely via this slot per G18+G20.
-
-Cold-boot safe — first publish before any render completes uses defaults
-(meditation/epoch/eureka counts read from disk, last_render_ts=0,
-last_render_type="none"). Readers see the cold values and proceed.
-
-Failure modes mirror DreamStatePublisher + MemoryStatePublisher +
-SocialGraphStatePublisher + MetabolismStatePublisher precedents:
-  - encode/oversize/write fails handled per-tick; first WARN with exc_info,
-    subsequent throttled to every 60 ticks.
-"""
+"""studio_state_publisher — owns studio_state.bin SHM writer."""
 from __future__ import annotations
 
 import logging
@@ -45,22 +23,12 @@ logger = logging.getLogger(__name__)
 _WARN_THROTTLE_EVERY = 60
 _HEARTBEAT_TICKS = (1, 10, 60, 600, 3600)
 
-# Valid `last_render_type` enum values per SPEC §7.1 studio_state.bin schema.
+# Valid `last_render_type` enum values per studio_state.bin schema.
 _VALID_RENDER_TYPES = ("none", "meditation", "epoch", "eureka")
 
 
 class StudioStatePublisher:
-    """Owns studio_state.bin SHM writer (G21 single-writer).
-
-    Stateful: tracks (meditation_count, epoch_count, eureka_count,
-    last_render_ts, last_render_type) across calls so the KERNEL_EPOCH_TICK
-    republish path always has the freshest values.
-
-    Directory scanning is done lazily — the dirs are scanned on every
-    `refresh_counts()` call (cheap: stat-only listdir, no file content read).
-    Callers should refresh before every publish OR rely on post-render
-    `record_render(...)` to bump counters directly.
-    """
+    """Owns studio_state.bin SHM writer ( single-writer)."""
 
     def __init__(
         self,
@@ -109,9 +77,8 @@ class StudioStatePublisher:
                 "publishing zeros until next refresh", e, exc_info=True)
 
         logger.info(
-            "[StudioStatePublisher] initialized — titan_id=%s shm_root=%s "
-            "(slot=%s — SPEC §7.1 v1.8.3 / Preamble G18 + G21 / D-SPEC-57) "
-            "initial counts: meditation=%d epoch=%d eureka=%d",
+            "[StudioStatePublisher] initialized — titan_id=%s shm_root=%s (slot=%s) initial counts: meditation=%d epoch=%d "
+            "eureka=%d",
             titan_id, self._shm_root, STUDIO_STATE_SLOT,
             self._meditation_count, self._epoch_count, self._eureka_count)
 
@@ -129,9 +96,7 @@ class StudioStatePublisher:
 
     @staticmethod
     def _count_artifacts(directory: Path) -> int:
-        """Count non-sidecar files in a directory. Cheap: listdir + extension
-        filter, no content read.
-        """
+        """Count non-sidecar files in a directory. Cheap: listdir + extension filter, no content read."""
         if not directory.exists():
             return 0
         count = 0
@@ -141,21 +106,16 @@ class StudioStatePublisher:
         return count
 
     def refresh_counts(self) -> None:
-        """Re-scan the three output dirs and update sticky counts. Called
-        on every KERNEL_EPOCH_TICK so external dir scans / out-of-band
-        deletes are reflected.
+        """Re-scan the three output dirs and update sticky counts. Called on every KERNEL_EPOCH_TICK so external dir
+        scans / out-of-band deletes are reflected.
         """
         self._meditation_count = self._count_artifacts(self._meditation_dir)
         self._epoch_count = self._count_artifacts(self._epoch_dir)
         self._eureka_count = self._count_artifacts(self._eureka_dir)
 
     def record_render(self, render_type: str) -> None:
-        """Record a successful render — bumps the matching counter + updates
-        last_render_ts / last_render_type. Called from studio_worker after
-        every successful StudioCoordinator.* completion.
-
-        Cheaper than re-scanning the dir; the dir-scan refresh_counts() still
-        runs on KERNEL_EPOCH_TICK as the safety net.
+        """Record a successful render — bumps the matching counter + updates last_render_ts / last_render_type. Called
+        from studio_worker after every successful StudioCoordinator.* completion.
         """
         if render_type not in _VALID_RENDER_TYPES or render_type == "none":
             logger.warning(
@@ -173,9 +133,8 @@ class StudioStatePublisher:
         self._last_render_type = render_type
 
     def publish(self) -> None:
-        """Encode current sticky state + write SHM. Called from worker on
-        KERNEL_EPOCH_TICK + immediately after every successful render
-        (via record_render then publish).
+        """Encode current sticky state + write SHM. Called from worker on KERNEL_EPOCH_TICK + immediately after every
+        successful render (via record_render then publish).
         """
         self._publish_count += 1
         payload = self._compute_payload()
@@ -238,10 +197,7 @@ class StudioStatePublisher:
             self._publish_success += 1
             if self._publish_success == 1:
                 logger.info(
-                    "[StudioStatePublisher] FIRST PUBLISH SUCCESS — "
-                    "slot=%s payload_bytes=%d meditation=%d epoch=%d eureka=%d "
-                    "(consumers can now read via StudioStateShmReader per "
-                    "G18 + D-SPEC-57)",
+                    "[StudioStatePublisher] FIRST PUBLISH SUCCESS — slot=%s payload_bytes=%d meditation=%d epoch=%d eureka=%d",
                     STUDIO_STATE_SLOT, len(encoded),
                     self._meditation_count, self._epoch_count, self._eureka_count)
         except Exception as e:

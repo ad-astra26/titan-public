@@ -1,40 +1,4 @@
-"""
-Mind Module Worker — 5DT cognitive/emotional sensor array.
-
-Runs MoodEngine and SocialGraph in isolation. Produces a 5-dimensional
-Mind tensor reflecting Titan's emotional, social, and perceptual state.
-
-Each sense has two sub-senses:
-  sub_a: Ambient metric (always active, lightweight)
-  sub_b: Media digest (from MediaWorker via SENSE_VISUAL/SENSE_AUDIO bus messages)
-  Combined: sense = sub_a * 0.5 + sub_b * 0.5 (weights become learnable via FILTER_DOWN)
-
-5DT Mind Senses:
-  [0] Vision — sub_a: research freshness | sub_b: image pattern digest
-  [1] Hearing — sub_a: conversation quality | sub_b: audio pattern digest
-  [2] Taste — social signal quality (SocialGraph)
-  [3] Smell — environmental awareness (BonkPulse + WeatherVibe + circadian)
-  [4] Touch — emotional state (MoodEngine valence)
-
-S7 (microkernel v2 §A.7 / §L1, 2026-04-26): when
-``microkernel.shm_mind_fast_enabled`` is true, this worker runs the
-3-layer Trinity Daemon Internal Design pattern: per-sense background
-refresh threads at native cadences populate a SensorCache; the tick
-layer reads cache only and writes the 5D tensor to /dev/shm at
-Schumann × 3 = 23.49 Hz (42.6 ms period). Pre-S7 inline sensor calls
-(73 ms/call worst-case) drop to ~100 μs/tick.
-
-The sub_a ambient senses (vision_ambient, hearing_ambient, smell)
-are the I/O-heavy ones (sqlite3 connect, fs walk, http urlopen with
-3s timeout); these are extracted into refresh threads. The sub_b
-media digest is updated by SENSE_VISUAL/SENSE_AUDIO bus messages
-on the main loop and read directly by the tick (no extra refresh
-needed — bus arrival is already the natural cadence).
-
-Default flag-OFF preserves byte-identical pre-S7 behavior.
-
-Entry point: mind_worker_main(recv_queue, send_queue, name, config)
-"""
+"""Mind Module Worker — 5DT cognitive/emotional sensor array."""
 import logging
 import math
 import os
@@ -50,12 +14,6 @@ from titan_hcl.errors import Severity as _phase11_sev
 logger = logging.getLogger(__name__)
 
 
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel; mirrored to
-# `module_mind_state.bin` via ModuleStateWriter so titan_hcl's 1Hz SHM
-# poll + the orchestrator's MODULE_PROBE_REQUEST dispatcher see real
-# liveness. Under `l0_rust_enabled=true` mind_worker runs as a SHADOW
-# providing sensor_cache_inner_mind.bin input — the SHM slot tracks the
-# Python shadow lifecycle, not the Rust daemon's.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -69,17 +27,10 @@ _DIGEST_HALFLIFE_S = 1800.0
 _SUB_WEIGHT_A = 0.5
 _SUB_WEIGHT_B = 0.5
 
-# ── S7 Schumann shm writer cadence (microkernel v2 §A.7 / §L1) ─────
+# ── S7 Schumann shm writer cadence (microkernel v2) ─────
 _MIND_SCHUMANN_HZ = 23.49  # Schumann × 3
 _MIND_TICK_PERIOD_S = 1.0 / _MIND_SCHUMANN_HZ  # ≈ 0.0426 s
 
-# ── S7 per-sense refresh cadences (matches sensor's natural timescale) ──
-# - vision_ambient:  fs walk (kuzu dir) + 2 file mtimes; 5s captures research-job batches
-# - hearing_ambient: sqlite3 connect + COUNT; 3s — INTERFACE_INPUT is the push path
-# - taste:           in-process social_graph.get_stats; 2s
-# - smell:           bonk + weather http (≤6s) + circadian; 30s, rate-limit friendly
-# - touch:           in-process mood_engine attribute; 1s — but mood updates per
-#                    epoch (10-30s) so the read is essentially free either way
 _MIND_REFRESH_PERIODS_S = {
     "vision": 5.0,
     "hearing": 3.0,
@@ -90,18 +41,7 @@ _MIND_REFRESH_PERIODS_S = {
 
 
 class _SocialGraphStatsShmReader:
-    """Lightweight stats-only reader for social_graph_state.bin SHM slot.
-
-    Replaces the in-process SocialGraph instance that mind_worker used to
-    host (rFP_titan_hcl_l2_separation_strategy §4.P + D-SPEC-50, v1.7.1).
-    SocialGraph is now hosted by social_graph_worker (G21 single-writer);
-    mind_worker only needs `.get_stats()` for _sense_taste (~2s tick) +
-    _compute_mind_reflex_intuition. Read via SHM per G18 (state via SHM,
-    never bus).
-
-    Exposes the same `.get_stats()` shape SocialGraph.get_stats() did so
-    downstream callsites need no signature change.
-    """
+    """Lightweight stats-only reader for social_graph_state.bin SHM slot."""
 
     def __init__(self, titan_id: str):
         from titan_hcl.core.state_registry import (
@@ -168,12 +108,11 @@ def _load_mind_state(config: dict):
 
 
 def _save_mind_state(config: dict, severity_multipliers, focus_nudges) -> None:
-    """Atomically persist Mind's Spirit-learned FILTER_DOWN weights + focus
-    nudges (§11.H.2 tmp+os.replace). AUDIT §C fix (rFP §P2): like body_worker,
-    these were never persisted (only `_b1_save_state`, the B1 readiness-reporter
-    noop) → reset to [1.0]*5 / [0.0]*5 on every respawn until the next
-    event-only FILTER_DOWN. media_state re-accumulates from SENSE_VISUAL/
-    SENSE_AUDIO events → intentionally not persisted."""
+    """Atomically persist Mind's Spirit-learned FILTER_DOWN weights + focus nudges ( tmp+os.replace). AUDIT fix: like
+    body_worker, these were never persisted (only `_b1_save_state`, the B1 readiness-reporter noop) → reset to
+    [1.0]*5 / [0.0]*5 on every respawn until the next event-only FILTER_DOWN. media_state re-accumulates from
+    SENSE_VISUAL/ SENSE_AUDIO events → intentionally not persisted.
+    """
     import json
     path = _mind_state_path(config)
     try:
@@ -192,7 +131,7 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     """Main loop for the Mind module process."""
     from queue import Empty
 
-    # Phase 11 §11.I.5 — reset module-level readiness flags.
+    # reset module-level readiness flags.
     global _WORKER_READY, _BOOT_DEADLINE, _state_writer
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -204,7 +143,6 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
     logger.info("[MindWorker] Initializing 5DT cognitive sensors...")
 
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 single-writer) ──
     try:
         from titan_hcl.core.module_state import (
             BootPriority, ModuleStateWriter,
@@ -228,36 +166,13 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     except Exception as e:
         logger.warning("[MindWorker] MoodEngine init failed: %s", e)
 
-    # rFP_titan_hcl_l2_separation_strategy §4.P + D-SPEC-50 (v1.7.1, 2026-05-14).
-    # SocialGraph was previously instantiated here directly — that instance
-    # is now hosted in social_graph_worker (its own subprocess); G21
-    # single-writer of data/social_graph.db. mind_worker no longer touches
-    # the DB; the 4 _handle_query SocialGraph action handlers (record_interaction,
-    # get_or_create_user, should_engage, save_profile) + the get_social_stats
-    # handler were REMOVED — callers route via SocialGraphProxy →
-    # social_graph_worker now.
-    #
-    # The only mind_worker dependency on SocialGraph is `_sense_taste` (5DT
-    # mind-tensor taste sense, ~2s tick cadence) which reads {users, edges}
-    # counts. This now reads social_graph_state.bin SHM slot directly per
-    # G18 (state via SHM, never bus) — closes the legacy G22 violation
-    # (`get_social_stats` orphan-handler "full migration deferred").
-    #
-    # `social_graph` symbol below is a lightweight SHM-reading shim with
-    # only `.get_stats()` defined. Keeps existing `_sense_taste` /
-    # `_compute_mind_reflex_intuition` signatures intact (they only call
-    # get_stats); the shim returns the same {users, edges, donations,
-    # total_donated_sol, inspirations} shape the in-process SocialGraph
-    # used to.
     social_graph = None
     try:
         from titan_hcl.core.state_registry import resolve_titan_id
         social_graph = _SocialGraphStatsShmReader(
             titan_id=resolve_titan_id())
         logger.info(
-            "[MindWorker] SocialGraph stats reader initialized — SHM slot "
-            "social_graph_state.bin (G18 path; replaces in-process SocialGraph "
-            "instance per rFP §4.P + D-SPEC-50)")
+            "[MindWorker] SocialGraph stats reader initialized — SHM slot social_graph_state.bin")
     except Exception as e:
         logger.warning(
             "[MindWorker] SocialGraph stats reader init failed: %s — "
@@ -278,7 +193,7 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     # FOCUS nudges from Spirit PID controller
     focus_nudges = [0.0] * 5
 
-    # AUDIT §C fix (rFP §P2): restore Spirit-learned FILTER_DOWN weights + focus
+    # AUDIT fix: restore Spirit-learned FILTER_DOWN weights + focus
     # nudges from disk so they survive hot-reload / kill-respawn instead of
     # resetting to defaults until the next event-only FILTER_DOWN.
     _saved_sm, _saved_fn = _load_mind_state(config)
@@ -287,11 +202,6 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     if _saved_fn is not None:
         focus_nudges = _saved_fn
 
-    # Outer-sources cache feeding collect_mind_15d's hormone_levels /
-    # interaction_quality / assessment_quality / inner_perception args (inner_mind
-    # feeling dims). Phase C dissolution (2026-05-22): refreshed SHM-direct via
-    # the §9.F outer_source_assembly helper (was OUTER_SOURCES_SNAPSHOT bus
-    # broadcast — a G18 state-over-bus violation, now retired).
     plugin_cache: dict = {}
     _MIND_PLUGIN_KEYS = {
         "social_perception_stats", "assessment_stats",
@@ -325,23 +235,12 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     data_dir = config.get("data_dir", "./data")
     session_db = os.path.join(data_dir, "agno_sessions.db")
 
-    # ── S7: §L1 fast-path setup (flag-gated) ──────────────────────
-    # When microkernel.shm_mind_fast_enabled is true, start per-sense
-    # refresh threads + 23.49 Hz shm writer thread. Tick layer reads
-    # from cache (no I/O on hot path).
     sensor_cache = None
     refresh_threads = []
     shm_writer_thread = None
     fast_stop_event = threading.Event()
 
     fast_enabled = _read_flag(config, "microkernel.shm_mind_fast_enabled", False)
-    # Phase C/D: l0_rust is permanently true → _start_fast_path always runs.
-    # mind_worker provides the sensor compute + 23.49 Hz cadence; the Rust
-    # titan-inner-mind-rs daemon owns inner_mind_15d.bin output but NEEDS
-    # sensor_cache_inner_mind.bin as input. _start_fast_path's internal
-    # if/elif redirects the write target from inner_mind_15d.bin (Phase A+B,
-    # gated by the separate shm_mind_fast_enabled flag) to
-    # sensor_cache_inner_mind.bin (Phase C — the canonical path).
     try:
         sensor_cache, refresh_threads, shm_writer_thread = _start_fast_path(
             mood_engine, social_graph, media_state, data_dir, session_db,
@@ -351,15 +250,12 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         )
         if fast_enabled:
             logger.info(
-                "[MindWorker] §L1 fast path ON: 5 refresh threads + "
-                "23.49 Hz inner_mind_15d.bin writer (Phase A+B)"
+                "[MindWorker] fast path ON: 5 refresh threads + 23.49 Hz inner_mind_15d.bin writer"
             )
         else:
             logger.info(
-                "[MindWorker] Phase C path ON: 5 refresh threads + "
-                "23.49 Hz sensor_cache_inner_mind.bin writer "
-                "(l0_rust_enabled=true; Rust titan-inner-mind-rs owns "
-                "inner_mind_15d.bin output)"
+                "[MindWorker] path ON: 5 refresh threads + 23.49 Hz sensor_cache_inner_mind.bin writer (l0_rust_enabled=true; "
+                "Rust titan-inner-mind-rs owns inner_mind_15d.bin output)"
             )
     except Exception as exc:
         logger.warning(
@@ -370,18 +266,12 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         refresh_threads = []
         shm_writer_thread = None
 
-    # ── Phase 11 §11.I.2 — SHM slot transition starting → booted ─────
-    # MODULE_READY bus emit DELETED per D-SPEC-141 / v1.65.0 locked D2.
-    # mind_worker is a shadow under l0_rust_enabled=true (Rust owns
-    # inner_mind_15d.bin); the SHM slot tracks the Python shadow's
-    # lifecycle so the orchestrator can probe it independently.
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[MindWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[MindWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[MindWorker] Phase 11 write_state(booted) failed: %s",
@@ -389,9 +279,6 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     logger.info("[MindWorker] 5DT cognitive sensors online (fast=%s)",
                 bool(sensor_cache))
 
-    # Phase C Session 4 (rFP §4.B.6) — SHM-direct mind_state.bin publisher.
-    # Closes the deadlock-prone sync bus.request paths for mind_proxy
-    # methods get_mood_label/get_mood_valence/get_current_reward.
     try:
         from titan_hcl.core.state_registry import resolve_titan_id
         from titan_hcl.logic.mind_state_publisher import MindStatePublisher
@@ -415,7 +302,7 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     last_heartbeat = 0.0
     publish_count = 0  # observability — periodic summary cadence
 
-    # ── Microkernel v2 Phase B.1 §6 — readiness/hibernate reporter ──
+    # ── Microkernel — readiness/hibernate reporter ──
     from titan_hcl.core.readiness_reporter import trivial_reporter
     def _b1_save_state():
         return []
@@ -437,7 +324,7 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         except Empty:
             now = time.time()
             # Refresh outer-source cache SHM-direct (≤10s staleness) — replaces
-            # the retired OUTER_SOURCES_SNAPSHOT broadcast (Phase C / G18).
+            # the retired OUTER_SOURCES_SNAPSHOT broadcast.
             if now - _last_plugin_refresh >= 10.0:
                 _refresh_plugin_cache_from_shm()
                 _last_plugin_refresh = now
@@ -470,19 +357,19 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
         msg_type = msg.get("type", "")
 
-        # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────
+        # ── Microkernel — shadow swap dispatch ────
         if _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
             if _b1_reporter.should_exit():
                 break
             continue
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
+        # ── Microkernel — supervision-transfer dispatch ──
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
+        # ── — MODULE_PROBE_REQUEST handler ─────────────
         if msg_type == "MODULE_PROBE_REQUEST":
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -500,7 +387,7 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[MindWorker] Shutdown: %s", msg.get("payload", {}).get("reason"))
-            # AUDIT §C fix (rFP §P2): flush Spirit-learned weights + focus nudges
+            # AUDIT fix: flush Spirit-learned weights + focus nudges
             # before exit so a hot-reload / kill-respawn restores them.
             _save_mind_state(config, severity_multipliers, focus_nudges)
             # Stop S7 fast-path threads cleanly so they don't keep
@@ -513,9 +400,6 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 stop_threads(fast_stop_event, _all, timeout_s=2.0)
             break
 
-        # OUTER_SOURCES_SNAPSHOT handler RETIRED (Phase C dissolution 2026-05-22):
-        # outer-source cache is now refreshed SHM-direct in the publish branch
-        # (_refresh_plugin_cache_from_shm) — the bus broadcast was a G18 violation.
 
         # Receive FILTER_DOWN severity multipliers from Spirit
         if msg_type == bus.FILTER_DOWN:
@@ -525,11 +409,6 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 logger.info("[MindWorker] FILTER_DOWN received: %s",
                             [round(m, 2) for m in severity_multipliers])
 
-        # Phase 10K (rFP §3G / audit §5.3): the FOCUS_NUDGE bus-consumer branch
-        # was removed — its sole producer (spirit_loop._run_focus) is deleted and
-        # the live focus path is focus_input.bin SHM (FocusPIDPublisher @7.83 Hz),
-        # which the Rust trinity daemons read + apply as the cascade directly. The
-        # bus message never arrives, so the handler was unreachable dead code.
 
         # Receive conversation stimulus → compute Mind reflex Intuition
         elif msg_type == bus.CONVERSATION_STIMULUS:
@@ -540,7 +419,6 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 cache=sensor_cache,
             )
             signals = _compute_mind_reflex_intuition(stimulus, tensor, mood_engine, social_graph)
-            # REFLEX_SIGNAL broadcast removed — no consumer exists (audit 2026-03-26)
 
         # Receive Interface input signals (human conversation → cognitive impact)
         elif msg_type == bus.INTERFACE_INPUT:
@@ -609,20 +487,6 @@ def _handle_query(msg: dict, mood_engine, social_graph, media_state: dict,
     src = msg.get("src", "")
 
     try:
-        # Phase C Session 5 (rFP §4.D.2): get_tensor / get_mood /
-        # get_valence / get_current_reward handlers RETIRED — proxy
-        # consumers migrated to SHM-direct via mind_state.bin (Session 4
-        # §4.C.2). Static caller graph (G-RPC-4) confirms zero remaining
-        # callers.
-        #
-        # v1.7.1 (D-SPEC-50, rFP_titan_hcl_l2_separation_strategy §4.P):
-        # SocialGraph action handlers RETIRED — `record_interaction`,
-        # `get_or_create_user`, `should_engage`, `save_profile`, and the
-        # legacy G22-violation `get_social_stats` are now served by
-        # social_graph_worker (its own subprocess) via SocialGraphProxy.
-        # mind_worker no longer hosts SocialGraph; stats read via
-        # social_graph_state.bin SHM (G18 path) — see
-        # _SocialGraphStatsShmReader above + _sense_taste.
         if action == "get_media_state":
             _send_response(send_queue, name, src, {
                 "visual_features": media_state.get("last_visual"),
@@ -646,24 +510,7 @@ def _collect_mind_tensor(mood_engine, social_graph, media_state: dict,
                          severity_multipliers: list | None = None,
                          focus_nudges: list | None = None,
                          cache=None) -> list:
-    """
-    Collect 5DT Mind tensor with dual-layer perception.
-
-    Each sense = sub_a * weight_a + sub_b * weight_b
-    sub_b decays over time (half-life 30 min) when no new media arrives.
-
-    FILTER_DOWN multipliers modulate final sense values:
-      - multiplier > 1.0 = amplify deviations from center (more sensitive)
-      - multiplier < 1.0 = dampen deviations from center (less sensitive)
-    FOCUS nudges apply gentle bias toward center.
-
-    cache (S7 §L1):
-      - None  → call _sense_X(...) inline (pre-S7 byte-identical)
-      - SensorCache → read sub_a values from cache (populated by
-        background refresh threads); sub_b reads from media_state
-        directly since SENSE_VISUAL/SENSE_AUDIO bus arrival drives
-        media_state at its own natural cadence.
-    """
+    """Collect 5DT Mind tensor with dual-layer perception."""
     if severity_multipliers is None:
         severity_multipliers = [1.0] * 5
     if focus_nudges is None:
@@ -734,13 +581,7 @@ def _get_decayed_feature(media_state: dict, key: str, ts_key: str, index: int) -
 # ── Individual Senses (sub_a: Ambient) ─────────────────────────────
 
 def _sense_vision_ambient(data_dir: str) -> float:
-    """
-    Vision sub_a: How fresh is Titan's knowledge?
-
-    Checks research-related file ages in data directory.
-    Fresh research = high vision (sees clearly), stale = fading.
-    Sigmoid decay with 12h midpoint.
-    """
+    """Vision sub_a: How fresh is Titan's knowledge?"""
     try:
         research_indicators = [
             os.path.join(data_dir, "research_results.json"),
@@ -779,12 +620,7 @@ def _sense_vision_ambient(data_dir: str) -> float:
 
 
 def _sense_hearing_ambient(session_db: str) -> float:
-    """
-    Hearing sub_a: How well is Titan connecting with people?
-
-    Checks recent chat session activity from Agno's SQLite sessions DB.
-    Active conversations = good hearing, silence = hearing fading.
-    """
+    """Hearing sub_a: How well is Titan connecting with people?"""
     try:
         if not os.path.exists(session_db):
             return 0.4  # No session DB — quiet
@@ -829,12 +665,7 @@ def _sense_taste(social_graph) -> float:
 
 
 def _sense_smell() -> float:
-    """
-    Smell: environmental awareness.
-
-    Combines BonkPulse (crypto sentiment) + WeatherVibe (weather mood)
-    with circadian rhythm fallback.
-    """
+    """Smell: environmental awareness."""
     bonk = _get_bonk_sentiment()
     weather = _get_weather_mood()
     circadian = _get_circadian_rhythm()
@@ -925,15 +756,7 @@ def _publish_mind_state(send_queue, name: str, tensor: list,
                         plugin_cache: dict | None = None,
                         data_dir: str | None = None,
                         session_db: str | None = None) -> None:
-    """Publish MIND_STATE to the bus with 5D legacy + 15D extended.
-
-    rFP_trinity_130d_awakening §12.4 / SPEC §23.5 — pulls
-    interaction_quality and assessment_quality from plugin_cache (populated
-    by OUTER_SOURCES_SNAPSHOT) so inner_mind feeling[6] inner_touch and
-    feeling[8] inner_taste read real upstream values instead of defaulting
-    to 0.5. hormone_levels for willing[10-14] also pulled from cache when
-    not passed directly.
-    """
+    """Publish MIND_STATE to the bus with 5D legacy + 15D extended."""
     center = [0.5] * 5
     center_dist = sum((t - c) ** 2 for t, c in zip(tensor, center)) ** 0.5
 
@@ -950,7 +773,6 @@ def _publish_mind_state(send_queue, name: str, tensor: list,
     try:
         from titan_hcl.logic.mind_tensor import collect_mind_15d
 
-        # Pull rich-producer values from plugin_cache (Phase 1 wiring).
         cache = plugin_cache or {}
         # interaction_quality ← social_perception_stats.sentiment_ema
         soc_perc = cache.get("social_perception_stats") or {}
@@ -962,15 +784,6 @@ def _publish_mind_state(send_queue, name: str, tensor: list,
         # plugin every 10s via OUTER_SOURCES_SNAPSHOT.hormone_levels).
         hormones = hormone_levels if hormone_levels else cache.get("hormone_levels")
 
-        # Phase 2 (rFP_trinity_130d_awakening §4.4 + SPEC §23.5):
-        # Build audio_state / visual_state / ambient_change. Per SPEC:
-        #   inner_hearing = 0.5*min(1,audio_creates_recent/5) + 0.5*sense_hearing_ambient
-        #   inner_sight   = 0.5*min(1,art_creates_recent/5)   + 0.5*sense_vision_ambient
-        #   inner_smell   = ambient_change (rolling stddev cpu+circ)
-        # creates_recent + ambient_change come from plugin-side
-        # InnerPerceptionState (broadcast via inner_perception_stats);
-        # the *_ambient sub-signals come from mind_worker's own producers
-        # since data_dir / session_db live in this worker's scope.
         ip_stats = cache.get("inner_perception_stats") or {}
         audio_state = {
             "creates_recent": int(
@@ -1038,26 +851,15 @@ def _send_response(send_queue, src: str, dst: str, payload: dict, rid: str) -> N
     _send_msg(send_queue, bus.RESPONSE, src, dst, payload, rid)
 
 
-# Phase 10J — Mind reflex intuition relocated to logic/mind_helpers.py (pure,
-# torch/cgn-free) so agno_hooks (via logic/reflex_intuition) no longer imports
-# from this worker module body per SPEC §11.B.4. mind_worker self-imports it
-# back for its own internal reflex callsite.
 from titan_hcl.logic.mind_helpers import _compute_mind_reflex_intuition  # noqa: E402
 from titan_hcl.params import get_params
 
 
-# Heartbeat throttle (Phase E Fix 2): 3s min interval per process.
 _last_hb_ts: float = 0.0
 
 
 def _send_heartbeat(send_queue, name: str) -> None:
-    """Send MODULE_HEARTBEAT on bus + Phase 11 SHM-slot heartbeat sidecar.
-
-    Phase 11 §11.I.5 — when `_state_writer` is set AND `_WORKER_READY` is
-    True, also publish `state_writer.heartbeat()` so guardian_hcl's
-    SHM-staleness detector + observatory /v6/readiness see fresh data on
-    the same cadence as the legacy bus path. SHM publish is best-effort.
-    """
+    """Send MODULE_HEARTBEAT on bus + SHM-slot heartbeat sidecar."""
     global _last_hb_ts
     now = time.time()
     if now - _last_hb_ts < 3.0:
@@ -1076,14 +878,12 @@ def _send_heartbeat(send_queue, name: str) -> None:
             pass
 
 
-# ── S7 §L1 fast-path helpers ────────────────────────────────────────
+# ── S7 fast-path helpers ────────────────────────────────────────
 
 
 def _read_cached_value(cache, name: str, fallback_fn) -> float:
-    """
-    Read a single float sub_a value from cache. Cache stores
-    {"value": float, ...}. Defensive fallback to inline sense fn if
-    cache cold (boot warmup makes this rare in practice).
+    """Read a single float sub_a value from cache. Cache stores {"value": float, ...}. Defensive fallback to inline
+    sense fn if cache cold (boot warmup makes this rare in practice).
     """
     cached = cache.get(name)
     if cached is not None and "value" in cached:
@@ -1109,15 +909,7 @@ def _read_flag(config: dict, dotted_path: str, default: bool) -> bool:
 def _start_fast_path(mood_engine, social_graph, media_state, data_dir,
                      session_db, config, stop_event, get_modulators,
                      plugin_cache: dict | None = None) -> tuple:
-    """
-    Start the §L1 fast-path threads for mind. Returns:
-      (sensor_cache, refresh_threads, shm_writer_thread)
-
-    get_modulators: callable returning current (severity_multipliers,
-    focus_nudges) so the shm writer always uses live values.
-
-    Synchronous warmup runs BEFORE refresh threads start.
-    """
+    """Start the fast-path threads for mind. Returns: (sensor_cache, refresh_threads, shm_writer_thread)"""
     from titan_hcl.core.sensor_cache import (
         RefreshSpec, SensorCache, start_refresh_threads, start_shm_writer_thread,
     )
@@ -1169,18 +961,14 @@ def _start_fast_path(mood_engine, social_graph, media_state, data_dir,
         specs, cache, stop_event, thread_name_prefix="mind_refresh",
     )
 
-    # Two modes per Phase A+B vs Phase C — same architecture as body_worker
-    # post-l0_rust flag flip. See body_worker.py inline comment for context.
-    # SPEC §G1 + §23.5 + §9.A line 1034.
     shm_bank = RegistryBank(titan_id=None, config=config)
     shm_writer_thread = None
 
     def _compute_mind_15d(
         severity_multipliers: list, focus_nudges: list,
     ) -> "np.ndarray":
-        """Single canonical compute fn — used by both Phase A+B writer +
-        Phase C sensor cache writer so they produce byte-identical output.
-        Reuses the SPEC §23.5 collect_mind_15d formula.
+        """Single canonical compute fn — used by both +B writer + sensor cache writer so they produce byte-identical
+        output. Reuses the collect_mind_15d formula.
         """
         import numpy as np
         tensor_5d = _collect_mind_tensor(
@@ -1223,7 +1011,7 @@ def _start_fast_path(mood_engine, social_graph, media_state, data_dir,
         return np.asarray(tensor_15d, dtype="<f4")
 
     if shm_bank.is_enabled(INNER_MIND_15D):
-        # Phase A+B path — direct write to inner_mind_15d.bin.
+        # B path — direct write to inner_mind_15d.bin.
         mind_15d_writer = shm_bank.writer(INNER_MIND_15D)
 
         def tick():
@@ -1236,22 +1024,12 @@ def _start_fast_path(mood_engine, social_graph, media_state, data_dir,
             tick, _MIND_TICK_PERIOD_S, stop_event, "mind_shm_writer",
         )
     else:
-        # Phase C path (l0_rust permanently true) — Sprint 6 §4.5 FULL Rust formula port:
-        # Publish msgpack source dict of RAW INPUTS only. Rust
-        # `project_inner_mind_15d` (titan-inner-mind-rs) decodes the
-        # inputs and computes the 15D per SPEC §23.5 collect_mind_15d.
-        # No tensor compute on the Python side.
         try:
             from titan_hcl.logic.inner_mind_sensor_refresh import (
                 InnerMindSensorRefresh)
             import msgpack as _msgpack
 
             def _provide_mind_source_dict() -> bytes:
-                # Raw 5D thinking tensor (pre-substrate). Severity = 1.0
-                # + nudges = 0.0 so substrate-correct values flow from
-                # _collect_mind_tensor without local modulation; Rust
-                # daemon applies UNIFIED⊗LOCAL filter_down + ground_up
-                # (willing only per SPEC §G10) downstream.
                 tensor_5d = _collect_mind_tensor(
                     mood_engine, social_graph, media_state, data_dir,
                     session_db,
@@ -1299,12 +1077,9 @@ def _start_fast_path(mood_engine, social_graph, media_state, data_dir,
             )
             shm_writer_thread = sensor_cache_writer.start_thread(stop_event)
             logger.info(
-                "[MindWorker] sensor_cache_inner_mind.bin raw-inputs writer "
-                "started (l0_rust_enabled=true; Sprint 6 §4.5 full Rust "
-                "formula port; Python publishes thinking_5d + audio_state + "
-                "interaction_quality + visual_state + assessment_quality + "
-                "ambient_change + hormone_levels; Rust titan-inner-mind-rs "
-                "computes 15D via project_inner_mind_15d + substrate)")
+                "[MindWorker] sensor_cache_inner_mind.bin raw-inputs writer started (l0_rust_enabled=true; Python publishes "
+                "thinking_5d + audio_state + interaction_quality + visual_state + assessment_quality + ambient_change + "
+                "hormone_levels; Rust titan-inner-mind-rs computes 15D via project_inner_mind_15d + substrate)")
         except Exception:
             logger.critical(
                 "[MindWorker] failed to start inner_mind sensor cache writer — "

@@ -1,24 +1,4 @@
-"""
-Interface Input — Heuristic pattern extraction from human messages.
-
-Extracts directional signals from conversation text and publishes them
-to the Divine Bus as INTERFACE_INPUT messages. Body/Mind workers absorb
-these signals on their next tick, making Titan's internal state respond
-to conversation — not just hardware metrics.
-
-All extraction is pure Python heuristics (< 0.5ms per message, zero deps).
-Accuracy doesn't need to be NLP-grade — EMA smoothing in the tensor
-system washes out occasional misclassification.
-
-Signals extracted:
-  - valence:    emotional tone (-1..+1) from keyword bags + punctuation
-  - intensity:  message energy (0..1) from length, caps, emoji, punctuation
-  - topic:      dominant topic cluster (crypto/art/philosophy/social/technical)
-  - engagement: depth of interaction (0..1) from questions, code, links
-  - momentum:   conversation trajectory (accelerating/decelerating/stable)
-
-Entry point: InputExtractor.extract(message, user_id) -> dict
-"""
+"""Interface Input — Heuristic pattern extraction from human messages."""
 import re
 import time
 from collections import deque
@@ -92,12 +72,7 @@ _URL_RE = re.compile(r'https?://\S+')
 
 
 class InputExtractor:
-    """
-    Pure-Python heuristic extractor for human message patterns.
-
-    Maintains a sliding window of recent messages for momentum tracking.
-    Thread-safe for single-writer usage (one extractor per conversation flow).
-    """
+    """Pure-Python heuristic extractor for human message patterns."""
 
     def __init__(self, momentum_window: int = 10, advisor=None):
         # Rolling window of (timestamp, length, question_count) for momentum
@@ -106,23 +81,7 @@ class InputExtractor:
         self._advisor = advisor
 
     def extract(self, message: str, user_id: str = "anonymous") -> dict:
-        """
-        Extract all signals from a single message.
-
-        Returns:
-            {
-                "valence": float,      # -1..+1 (negative..positive)
-                "intensity": float,    # 0..1 (calm..intense)
-                "topic": str,          # dominant topic or "general"
-                "topic_scores": dict,  # {topic: score} for all clusters
-                "engagement": float,   # 0..1 (shallow..deep)
-                "momentum": str,       # "accelerating" | "decelerating" | "stable"
-                "momentum_value": float,  # -1..+1
-                "user_id": str,
-                "message_length": int,
-                "ts": float,
-            }
-        """
+        """Extract all signals from a single message."""
         words = _tokenize(message)
         lower_msg = message.lower()
 
@@ -156,11 +115,7 @@ class InputExtractor:
     # ── Signal Extractors ─────────────────────────────────────────
 
     def _extract_valence(self, words: list[str], raw: str) -> float:
-        """
-        Emotional valence from keyword bags + punctuation density.
-
-        Returns -1.0 (very negative) to +1.0 (very positive).
-        """
+        """Emotional valence from keyword bags + punctuation density."""
         pos_count = sum(1 for w in words if w in _POSITIVE_WORDS)
         neg_count = sum(1 for w in words if w in _NEGATIVE_WORDS)
         total = pos_count + neg_count
@@ -186,11 +141,7 @@ class InputExtractor:
         return max(-1.0, min(1.0, base))
 
     def _extract_intensity(self, words: list[str], raw: str) -> float:
-        """
-        Message energy/intensity from length, caps, emoji, punctuation.
-
-        Returns 0.0 (calm) to 1.0 (very intense).
-        """
+        """Message energy/intensity from length, caps, emoji, punctuation."""
         score = 0.0
 
         # Length component (longer = more invested, diminishing returns)
@@ -222,11 +173,7 @@ class InputExtractor:
         return min(1.0, score)
 
     def _extract_topic(self, words: list[str]) -> tuple[str, dict]:
-        """
-        Dominant topic cluster from keyword matching.
-
-        Returns (topic_name, {topic: score}).
-        """
+        """Dominant topic cluster from keyword matching."""
         scores = {}
         word_set = set(words)
 
@@ -244,11 +191,7 @@ class InputExtractor:
         return best_topic, scores
 
     def _extract_engagement(self, raw: str, words: list[str]) -> float:
-        """
-        Depth of interaction from questions, code blocks, links.
-
-        Returns 0.0 (shallow) to 1.0 (deep engagement).
-        """
+        """Depth of interaction from questions, code blocks, links."""
         score = 0.0
 
         # Questions indicate curiosity
@@ -272,11 +215,7 @@ class InputExtractor:
         return min(1.0, score)
 
     def _extract_momentum(self, raw: str) -> tuple[str, float]:
-        """
-        Conversation momentum from message length/frequency trends.
-
-        Returns ("accelerating"|"decelerating"|"stable", float -1..+1).
-        """
+        """Conversation momentum from message length/frequency trends."""
         if len(self._history) < 3:
             return "stable", 0.0
 
@@ -302,11 +241,7 @@ class InputExtractor:
 
 
     def check_rate(self, msg_type: str, source: str = "") -> dict | None:
-        """
-        Check InterfaceAdvisor for rate limit feedback.
-
-        Returns RATE_LIMIT feedback dict if exceeded, None if within limits.
-        """
+        """Check InterfaceAdvisor for rate limit feedback."""
         if not self._advisor:
             return None
         return self._advisor.check(msg_type, source)

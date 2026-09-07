@@ -1,17 +1,4 @@
-"""
-meditation_state_reader — sub-µs G18 SHM-direct reader for meditation_state.bin.
-
-Phase C v1.8.3 (D-SPEC-57) per `rFP_titan_hcl_l2_separation_strategy.md §4.D`.
-
-Used by dashboard `/v4/meditation/health` + daily_nft trigger + soul-NFT mint
-cron + meditation_proxy.get_tracker() — all of these bypass the bus per G18+G20
-and read meditation_worker's authoritative state directly via shared memory.
-
-Cold-boot safe — if the slot hasn't been written yet (meditation_worker not
-booted, or boot-race), returns None and callers fall back to defaults.
-
-Failure mode mirrors DreamStateReader: any decode failure returns None.
-"""
+"""meditation_state_reader — sub-µs SHM-direct reader for meditation_state.bin."""
 from __future__ import annotations
 
 import logging
@@ -32,12 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 class MeditationStateReader:
-    """Sub-µs SHM reader for meditation_state.bin.
-
-    Reusable across many call sites — the underlying mmap survives across
-    publisher rewrites (triple-buffered atomic swap per G15 +
-    StateRegistryReader contract).
-    """
+    """Sub-µs SHM reader for meditation_state.bin."""
 
     def __init__(self, titan_id: str):
         self._titan_id = titan_id

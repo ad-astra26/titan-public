@@ -1,18 +1,4 @@
-"""v0 app-inbox consumer — RFP_titan_app_event_channel §7.3 (minimal, observability-only).
-
-When the Maker taps a Channel-2 action button or a feedback chip, or sets his
-availability ("busy"), the response lands durably in the Console Agent's per-device
-inbox / presence record (the transport — survives a kernel-down, AG-EVT-3). This is the
-KERNEL-side reader: it periodically drains the inbox over the local internal-key route,
-LOGS each item, and acks it — so the phone→kernel round-trip is observable. It logs the
-declared availability on change too.
-
-🚩 SCOPE FENCE (load-bearing): this is **observability ONLY**. It does NOT act on busy
-(no ``if busy: don't_speak`` — that hardcoded mute is exactly INV-MIS-EMERGENCE's
-forbidden case), does NOT shape speak-frequency, does NOT learn. The real consumer —
-self-regulation + learning what "busy" *means* — is RFP_missions_and_the_maker_model
-Phase 4. This proves the wire and gives that future engine a live feed to attach to.
-"""
+"""v0 app-inbox consumer — (minimal, observability-only)."""
 from __future__ import annotations
 
 import json
@@ -33,8 +19,8 @@ def _titan_dir() -> str:
 
 
 def _internal_key() -> str | None:
-    # RFP_config_as_shm_state §7.C/C.3b: read api.internal_key from the SHM slot
-    # (config-as-state, INV-CFG-7) — the daemon merges secrets.toml into the slot.
+    # C.3b: read api.internal_key from the SHM slot
+    # (config-as-state) — the daemon merges secrets.toml into the slot.
     try:
         from titan_hcl.params import get_params
         return (get_params("api") or {}).get("internal_key")
@@ -126,12 +112,11 @@ def _loop(interval_s: int, stop_event: threading.Event) -> None:
 
 
 def start_app_inbox_consumer(interval_s: int = _DEFAULT_INTERVAL_S) -> threading.Event:
-    """Spawn the daemon drain loop. Returns its stop Event. Idempotent-safe to call once
-    per worker boot. I/O-bound (a short HTTP poll) → releases the GIL, never starves the
-    worker heartbeat."""
+    """Spawn the daemon drain loop. Returns its stop Event. Idempotent-safe to call once per worker boot. I/O-bound
+    (a short HTTP poll) → releases the GIL, never starves the worker heartbeat.
+    """
     stop = threading.Event()
     threading.Thread(target=_loop, args=(interval_s, stop),
                      name="app_inbox_consumer", daemon=True).start()
-    logger.info("[AppInbox] v0 consumer started (interval=%ds, observability-only — "
-                "self-regulation is missions RFP Phase 4)", interval_s)
+    logger.info("[AppInbox] v0 consumer started (interval=%ds, observability-only — self-regulation is missions plan Phase 4)", interval_s)
     return stop

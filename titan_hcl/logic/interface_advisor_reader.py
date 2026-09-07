@@ -1,32 +1,4 @@
-"""
-interface_advisor_reader — sub-µs G18 SHM-direct reader for
-interface_advisor_state.bin.
-
-Phase C v1.8.5 (D-SPEC-59) per `rFP_titan_hcl_l2_separation_strategy.md §4.H`.
-Maker greenlit 2026-05-15 inline (SHM-rate-oracle pattern).
-
-Used by parent `_handle_impulse` (and any future caller wanting rate-state
-visibility) on hot paths — no bus RPC, no kernel_rpc, just mmap read.
-
-Replaces the in-proc `self._interface_advisor.check()` synchronous path
-that was retired in v1.8.5 §4.H. The pre-carve check was atomic (record +
-return feedback in one in-proc µs-scale call); the post-carve replacement
-is split:
-  - Hot caller (parent): read SHM rates → if rate >= limit, skip + emit
-    RATE_LIMIT feedback locally; else emit IMPULSE_RECEIVED + proceed.
-  - Worker (subprocess): receives IMPULSE_RECEIVED → records timestamp in
-    deque (advisor.check) → republishes SHM (rate-throttled).
-
-100ms cache to absorb hot-path call volume (parent _handle_impulse may fire
-many times per second under impulse storms; cache prevents thrashing mmap
-reads at >Hz rate).
-
-Cold-boot safe: returns defaults (empty rates dict, INITIAL_LIMITS, zero
-rate_limit_count) if the slot hasn't been written yet. Readers see the cold
-values and effectively pass all rate checks (no current_rate ⇒ rate=0 ⇒
-within limit) — eventually-consistent behavior matches what would happen
-if the InterfaceAdvisor were freshly instantiated.
-"""
+"""interface_advisor_reader — sub-µs SHM-direct reader for interface_advisor_state.bin."""
 from __future__ import annotations
 
 import logging
@@ -66,11 +38,7 @@ _DEFAULT_PAYLOAD: dict[str, Any] = {
 
 
 class InterfaceAdvisorStateReader:
-    """Sub-µs G18 SHM reader for interface_advisor_state.bin.
-
-    Per-process singleton — instantiate once at boot, call `read()` /
-    `get_current_rate(msg_type)` / `check(msg_type, source)` from hot paths.
-    """
+    """Sub-µs SHM reader for interface_advisor_state.bin."""
 
     def __init__(self, titan_id: Optional[str] = None):
         self._titan_id = titan_id or resolve_titan_id()
@@ -90,8 +58,7 @@ class InterfaceAdvisorStateReader:
         return self._reader
 
     def read(self) -> dict[str, Any]:
-        """Read the full interface_advisor state payload. Cached for
-        `_READ_CACHE_TTL_S`. Returns defensive copy."""
+        """Read the full interface_advisor state payload. Cached for `_READ_CACHE_TTL_S`. Returns defensive copy."""
         now = time.time()
         if (self._cached_payload is not None
                 and (now - self._cached_at) < _READ_CACHE_TTL_S):
@@ -141,8 +108,9 @@ class InterfaceAdvisorStateReader:
         return dict(payload)
 
     def get_current_rate(self, msg_type: str) -> int:
-        """Hot-path shortcut — return the current rate count in the active
-        window for the given message type. 0 if not yet recorded."""
+        """Hot-path shortcut — return the current rate count in the active window for the given message type. 0 if not
+        yet recorded.
+        """
         payload = self.read()
         rates = payload.get("rates", {}) or {}
         try:
@@ -151,21 +119,8 @@ class InterfaceAdvisorStateReader:
             return 0
 
     def check(self, msg_type: str, source: str = "") -> Optional[dict]:
-        """Parent-side rate check using SHM-read rates. Mirrors the
-        InterfaceAdvisor.check() return contract: None if within limits,
-        or a RATE_LIMIT feedback dict if exceeded.
-
-        Semantics shift from in-proc advisor.check():
-          - Pre-carve: atomic record + check in one in-proc call.
-          - Post-carve: this is a READ-ONLY check using the SHM snapshot.
-            The recording happens at the worker after the caller emits
-            IMPULSE_RECEIVED. Eventually-consistent up to bus latency
-            (~10-50ms).
-
-        Returns:
-            None if within limits — caller should emit IMPULSE_RECEIVED
-            and proceed. RATE_LIMIT feedback dict if exceeded — caller
-            should emit RATE_LIMIT bus event locally + skip the action.
+        """Parent-side rate check using SHM-read rates. Mirrors the InterfaceAdvisor.check() return contract: None if
+        within limits, or a RATE_LIMIT feedback dict if exceeded.
         """
         payload = self.read()
         limits = payload.get("limits") or dict(INITIAL_LIMITS)
@@ -184,10 +139,6 @@ class InterfaceAdvisorStateReader:
         except (TypeError, ValueError):
             current_rate = 0
 
-        # Caller is ABOUT to add 1 to the rate by emitting IMPULSE_RECEIVED.
-        # Use >= limit so the about-to-be-emitted impulse is captured (matches
-        # InterfaceAdvisor.check semantics where `current_rate > limit` AFTER
-        # append; here we mimic by comparing current_rate + 1 > limit).
         if current_rate + 1 > int(limit):
             suggested_backoff = window_s / max(1, int(limit))
             return {
@@ -202,10 +153,9 @@ class InterfaceAdvisorStateReader:
         return None
 
     def get_stats(self) -> dict[str, Any]:
-        """Compat shim for callers that previously held the in-proc
-        InterfaceAdvisor reference and called `.get_stats()` — returns the
-        same shape (limits + current_rates + window_seconds + rate_limit_count)
-        from SHM."""
+        """Compat shim for callers that previously held the in-proc InterfaceAdvisor reference and called `.get_stats()`
+        — returns the same shape (limits + current_rates + window_seconds + rate_limit_count) from SHM.
+        """
         payload = self.read()
         return {
             "limits": payload.get("limits", {}) or {},

@@ -1,36 +1,4 @@
-"""titan_hcl/health/timechain_guardian.py — Phase 14 (§3K.7) Timechain Guardian.
-
-The timechain analogue of GuardianHCL: a periodic in-process verifier so
-structural divergences are detected automatically, not by chance review. (Had
-this existed, the T2/T3 `conversation`-fork divergence — BUG-FORK-CONVERSATION-
-MISSING-T2T3 — would have alerted at the first cycle.)
-
-Three layers per pass, all READ-ONLY against `data/timechain/index.db`
-(NEVER constructs a TimeChain — that would trigger the idempotent reseed write
-and violate the side-effect-free check() contract):
-
-  Layer "fork_completeness" (auto-healable) — every chain must have all 6
-    primary forks (main/declarative/procedural/episodic/meta/conversation) and
-    each must resolve BY NAME via fork_registry to a real row (directly enforces
-    INV-Syn-26 + catches the T2/T3 class). status OK / DEGRADED. On a missing
-    primary, heal_recommended=True → HEAL_REQUEST(action="reseed_primary_fork",
-    dst="timechain_worker") → the idempotent additive reseed (the ONE self-heal
-    we trust — purely additive, never touches existing data).
-
-  Layer "chain_integrity" (ALERT-ONLY) — bounded tip + structural consistency:
-    every fork_registry row claiming tip_height >= 0 must have a chain file that
-    exists and is larger than one header. Detects truncation / orphaned tips.
-    NEVER auto-mutates sovereign chain data; deep prev-hash/merkle/PoT walks are
-    delegated to the on-demand `/v6/timechain/verify` + `ChainIntegrity` repair
-    engine (those exceed the 30s check() budget on large forks). status OK/DOWN.
-
-  Layer "block_inclusion" (ALERT-ONLY) — fork-registry hygiene: no duplicate
-    fork_names (would break name-resolution), no primary fork sharing an id.
-    status OK / DEGRADED.
-
-SPEC anchor: §9.B health_monitor_worker block (timechain_guardian) + INV-Syn-26
-+ synthesis arch §5.1/§7/§13.2 (fork model).
-"""
+"""titan_hcl/health/timechain_guardian.py — Timechain Guardian."""
 from __future__ import annotations
 
 import logging
@@ -138,14 +106,13 @@ class TimechainGuardianHealthCheck(HealthCheckPlugin):
                 "missing": missing,
                 "resolved": {n: name_to_id.get(n) for n in PRIMARY_FORK_NAMES},
             },
-            # Missing primary → reseed (additive self-heal). This is the layer
-            # that would have FLAGGED + auto-fixed the T2/T3 conversation fork.
             heal_recommended=not ok,
         )
 
     def _check_chain_integrity(self, rows) -> HealthResult:
-        """Bounded tip/structural consistency (alert-only). Deep merkle/PoT
-        verification is delegated to /v6/timechain/verify + ChainIntegrity."""
+        """Bounded tip/structural consistency (alert-only). Deep merkle/PoT verification is delegated to
+        /v6/timechain/verify + ChainIntegrity.
+        """
         truncated = []
         for fork_id, fork_name, _ftype, tip_height in rows:
             if tip_height is None or tip_height < 0:
@@ -191,14 +158,8 @@ class TimechainGuardianHealthCheck(HealthCheckPlugin):
     # ── helpers ─────────────────────────────────────────────────────────
 
     def _chain_file(self, fork_id: int, fork_name: str) -> Path:
-        """EXACT mirror of TimeChain._get_chain_file_path so the integrity layer
-        probes the real on-disk file (never false-alarms).
-
-        That function keys the chain-file name off the canonical FORK_NAMES
-        id→name map, NOT the registry name: a primary at its canonical id →
-        chain_<name>.bin; anything else (incl. a `conversation` reseeded at a
-        relocated id) → sidechains/sc_NNNN.bin. We import FORK_NAMES (a plain
-        constant — no TimeChain construction, so check() stays side-effect-free).
+        """EXACT mirror of TimeChain._get_chain_file_path so the integrity layer probes the real on-disk file (never
+        false-alarms).
         """
         from titan_hcl.logic.timechain import FORK_NAMES
         canonical_name = FORK_NAMES.get(fork_id)

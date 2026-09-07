@@ -1,17 +1,4 @@
-"""Felt-state compact summarizer.
-
-Used by Phase 1 X-voice enrichment to capture a 1-line, human-readable
-felt-state at moments that matter (vocabulary grounding, mention reply,
-person interaction). The output is deterministic — no LLM call on the hot
-path. The string is designed to read naturally in archetype prompt
-templates (e.g., GROUNDED_TODAY's `grounded_felt_summary` slot).
-
-Format examples:
-    "warm-still-precise (emotion=flow, DA 72%, 5HT 65%, GABA 80%)"
-    "sharp-alert (emotion=focus, NE 81%, DA 71%)"
-    "open-curious (emotion=wondering, DA 68%, ACh 60%)"
-    "balanced (emotion=neutral)"
-"""
+"""Felt-state compact summarizer."""
 from __future__ import annotations
 
 from typing import Mapping
@@ -52,12 +39,7 @@ def compact_felt_summary(
     max_tags: int = 3,
     max_neuromod_parts: int = 3,
 ) -> str:
-    """Deterministic 1-line felt-state summary.
-
-    Returns a short, prompt-ready string that names the dominant felt
-    qualities and highlights the most prominent neuromod readings.
-    Robust to missing/malformed inputs — never raises.
-    """
+    """Deterministic 1-line felt-state summary."""
     nm: dict[str, float] = {}
     if neuromods:
         for k, v in neuromods.items():

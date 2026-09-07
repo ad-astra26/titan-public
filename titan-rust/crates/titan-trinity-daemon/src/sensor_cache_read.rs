@@ -1,39 +1,4 @@
-//! sensor_cache_read — Phase C C-S6 outer-daemon sensor cache reader.
-//!
-//! Outer trinity daemons (titan-outer-{body,mind,spirit}-rs) consume
-//! Python-written sensor caches per SPEC §9.D — variable-size
-//! msgpack-encoded source dicts at:
-//!
-//!   /dev/shm/titan_<id>/sensor_cache_outer_body.bin    (≤ 8192 B msgpack)
-//!   /dev/shm/titan_<id>/sensor_cache_outer_mind.bin    (≤ 8192 B msgpack)
-//!   /dev/shm/titan_<id>/sensor_cache_outer_spirit.bin  (≤ 8192 B msgpack)
-//!
-//! These slots use the same 24-byte SeqLock header as fixed-size slots
-//! (per SPEC §7.0); only the payload is variable + msgpack-encoded.
-//!
-//! # Stale check (SPEC §18.1 line 1867)
-//!
-//! Daemon-side: if `wall_ns < now − OUTER_CACHE_STALE_CADENCE_MULTIPLIER ×
-//! cadence` the cache is treated as STALE; the daemon writes its slot
-//! with last-known dims + emits structured-log line `confidence=0.0`.
-//!
-//! Per cadence in SPEC §18.1 + D-SPEC-100 (G13 1:3:9, spirit fastest):
-//!
-//!   - outer_body : stale at 135s (3 × OUTER_BODY_TICK_BASE_S = 45 s)
-//!   - outer_mind : stale at  45s (3 × OUTER_MIND_TICK_BASE_S = 15 s)
-//!   - outer_spirit: stale at 15s (3 × OUTER_SPIRIT_TICK_BASE_S =  5 s)
-//!
-//! # API
-//!
-//! [`read_sensor_cache`] returns a [`SensorCacheRead`] enum:
-//!   - `Fresh { payload, age_s, wall_ns }` — slot is fresh; payload is
-//!     msgpack-encoded source dict for caller to decode.
-//!   - `Stale { age_s, wall_ns }` — slot is past `stale_threshold_s`;
-//!     caller falls back to last-known + emits confidence=0.0 log.
-//!   - `Missing` — slot file doesn't exist (cold boot before sidecar runs).
-//!
-//! All variants are non-fatal — outer daemons NEVER crash on cache
-//! issues (per SPEC §3.0 graceful degradation discipline).
+//! sensor_cache_read — outer-daemon sensor cache reader.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -45,10 +10,8 @@ use crate::error::DaemonError;
 /// Outcome of a sensor cache read.
 #[derive(Debug, Clone)]
 pub enum SensorCacheRead {
-    /// Cache is fresh (`now - wall_ns < stale_threshold_s`). Payload is
-    /// msgpack-encoded raw bytes — caller decodes per its own schema
-    /// (e.g. [`OuterBodySources`] / [`OuterMindSources`] /
-    /// [`OuterSpiritSources`]).
+    /// Cache is fresh (`now - wall_ns < stale_threshold_s`). Payload is msgpack-encoded raw bytes — caller decodes
+    /// per its own schema (e.g. [`OuterBodySources`] / [`OuterMindSources`] / [`OuterSpiritSources`]).
     Fresh {
         /// msgpack-encoded source dict (length ≤ slot's max payload).
         payload: Vec<u8>,
@@ -57,8 +20,8 @@ pub enum SensorCacheRead {
         /// Cache's last-write wall clock (nanoseconds since UNIX epoch).
         wall_ns: u64,
     },
-    /// Cache is past the stale threshold (Python sidecar likely
-    /// crashed or is far behind). Daemon falls back to last-known.
+    /// Cache is past the stale threshold (Python sidecar likely crashed or is far behind). Daemon falls back to last-
+    /// known.
     Stale {
         /// Age of the cache when read, in seconds (greater than threshold).
         age_s: f64,
@@ -69,17 +32,7 @@ pub enum SensorCacheRead {
     Missing,
 }
 
-/// Read a variable-size msgpack-encoded sensor cache slot, applying the
-/// SPEC §18.1 staleness threshold.
-///
-/// `slot_path` — absolute path to the cache slot file.
-/// `stale_threshold_s` — daemon's `OUTER_CACHE_STALE_CADENCE_MULTIPLIER ×
-/// natural_cadence_s` (e.g. `30.0` for outer_body).
-///
-/// On any I/O error other than "file missing" returns
-/// [`DaemonError::ShmRead`] / [`DaemonError::ShmOpen`] — caller should
-/// treat as `Stale` for safety. Common case is a clean read returning
-/// either `Fresh` or `Stale`.
+/// Read a variable-size msgpack-encoded sensor cache slot, applying the staleness threshold.
 pub fn read_sensor_cache(
     slot_path: impl AsRef<Path>,
     stale_threshold_s: f64,
@@ -89,7 +42,7 @@ pub fn read_sensor_cache(
         return Ok(SensorCacheRead::Missing);
     }
     let slot = Slot::open(path).map_err(|source| DaemonError::ShmOpen { source })?;
-    // §7.0 v1.0.0: wall_ns lives in per-buffer metadata, not the fixed header.
+    // wall_ns lives in per-buffer metadata, not the fixed header.
     // read_with_meta returns (payload, wall_ns) atomically with the publish.
     let (payload, wall_ns) = slot
         .read_with_meta()
@@ -107,9 +60,8 @@ pub fn read_sensor_cache(
     }
 }
 
-/// Return the current wall clock as nanoseconds since UNIX epoch.
-/// Mirrors Python's `time.time_ns()` so wall_ns is comparable across
-/// the language boundary.
+/// Return the current wall clock as nanoseconds since UNIX epoch. Mirrors Python's `time.time_ns()` so wall_ns is
+/// comparable across the language boundary.
 pub fn current_wall_ns() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -117,9 +69,8 @@ pub fn current_wall_ns() -> u64 {
         .unwrap_or(0)
 }
 
-/// Compute age in seconds, returning 0.0 when `now < wall_ns` (clock
-/// skew across writer/reader processes — extremely rare on a single
-/// host, but be defensive).
+/// Compute age in seconds, returning 0.0 when `now < wall_ns` (clock skew across writer/reader processes —
+/// extremely rare on a single host, but be defensive).
 pub fn age_seconds(now_ns: u64, wall_ns: u64) -> f64 {
     if now_ns <= wall_ns {
         return 0.0;
@@ -131,10 +82,9 @@ pub fn age_seconds(now_ns: u64, wall_ns: u64) -> f64 {
 mod tests {
     use super::*;
 
-    /// Build a tmp slot file with the given payload.
-    /// Returns the slot's path (in a tempdir kept alive by the caller).
-    /// Uses `Slot::create(path, schema_version, max_payload_bytes)` per the
-    /// titan-state API; the actual write payload may be ≤ max_payload_bytes.
+    /// Build a tmp slot file with the given payload. Returns the slot's path (in a tempdir kept alive by the caller).
+    /// Uses `Slot::create(path, schema_version, max_payload_bytes)` per the titan-state API; the actual write payload
+    /// may be ≤ max_payload_bytes.
     fn make_slot_with(
         dir: &tempfile::TempDir,
         name: &str,
@@ -219,7 +169,6 @@ mod tests {
     #[test]
     fn current_wall_ns_is_positive_and_recent() {
         let ns = current_wall_ns();
-        // Lower bound: 2026-01-01 UTC = 1767225600 s × 1e9 ns
         let early_2026_ns: u64 = 1_767_225_600 * 1_000_000_000;
         assert!(ns > early_2026_ns, "wall_ns {} too early", ns);
     }

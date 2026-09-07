@@ -1,18 +1,4 @@
-"""Phase 5 — synthesis fork API handlers (P5.I).
-
-Covers `titan_hcl/api/synthesis_fork_handlers.py` against PLAN §P5.I:
-
-- snapshot path resolution honors TITAN_DATA_DIR
-- snapshot missing → {ok: true, forks: [], snapshot: "missing"}
-- snapshot present + fresh → {ok: true, snapshot: "ok", ...}
-- snapshot present but stale → snapshot: "stale", payload still returned
-- snapshot corrupt → snapshot: "corrupt", forks: []
-- status filter + since filter applied correctly
-- per-fork detail returns full row or exists:false
-- tombstones endpoint filters to status='abandoned'
-- summary endpoint returns the embedded summary dict
-- v6.py manifest exposes the routes
-"""
+"""synthesis fork API handlers."""
 from __future__ import annotations
 
 import json
@@ -275,7 +261,7 @@ def test_summary_returns_embedded_dict(fresh_data_dir):
 
 
 def test_v6_manifest_includes_fork_routes():
-    """The Phase 5 routes are in v6.py's _T tuple."""
+    """The routes are in v6.py's _T tuple."""
     from titan_hcl.api import v6
     paths = [row[0] for row in v6._T]
     assert "/v6/synthesis/forks" in paths

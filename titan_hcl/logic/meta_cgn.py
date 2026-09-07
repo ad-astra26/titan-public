@@ -1,15 +1,4 @@
-"""META-CGN — Meta-Reasoning as CGN Consumer (Layer β Atomic Grounding).
-
-Adds cognitive primitives (FORMULATE, RECALL, HYPOTHESIZE, DELEGATE, SYNTHESIZE,
-EVALUATE, BREAK, SPIRIT_SELF, INTROSPECT) as CGN concepts with grounded V(s).
-Registers as the 7th CGN consumer via the existing CGNConsumerClient pattern.
-
-Phase 1 scope (shadow mode): observe chain outcomes, accumulate primitive
-grounding, log what META-CGN would recommend — but do NOT influence template
-selection yet. Graduation to active influence gated on rFP §5.3 criteria.
-
-See: titan-docs/rFP_meta_cgn_v2.md
-"""
+"""META-CGN — Meta-Reasoning as CGN Consumer (Layer β Atomic Grounding)."""
 from __future__ import annotations
 
 import json
@@ -34,39 +23,21 @@ except Exception:  # pragma: no cover — fall back to analytical approximations
 
 logger = logging.getLogger("titan.meta_cgn")
 
-# ── P6: Bayesian Beta + composition tunables (rFP §P6 lock-in 2026-04-12) ──
-# Prior floor — never collapse below uniform prior
 BETA_PARAM_FLOOR = 1.0
 # n_eff cap for converted-bootstrap migration from v2 files
 MIGRATION_N_EFF_CAP = 200
 # Composition tunables — loaded from titan_params.toml [meta_cgn] if present
 COMPOSITION_DEFAULTS = {
     "kappa_explore": 0.15,     # F — anti-monoculture bonus weight
-    "kappa_ci": 0.5,           # D4 — UCB pessimism/optimism width
-    "n_anchor": 100,           # D4 — optimistic→pessimistic switchpoint (samples)
-    "decay_gamma": 0.98,       # D2 — decay multiplier applied per cadence
-    "decay_cadence_chains": 500,  # D2 — how often to decay
-    "decay_skip_n_min": 20,    # D2 — skip primitives below this n
+    "kappa_ci": 0.5,           # UCB pessimism/optimism width
+    "n_anchor": 100,           # optimistic→pessimistic switchpoint (samples)
+    "decay_gamma": 0.98,       # decay multiplier applied per cadence
+    "decay_cadence_chains": 500,  # how often to decay
+    "decay_skip_n_min": 20,    # skip primitives below this n
     "domain_obs_threshold": 10,  # I3 — domain needs ≥N obs before using
     "impasse_weight_mul": 2.0,   # impasse α-boost port — 2× observation weight
     "ci_quantile_lo": 0.05,
     "ci_quantile_hi": 0.95,
-    # B.1 (2026-04-21): per-update EMA decay of α,β — replaces batch decay
-    # path at steady state. At γ=1.0, mathematically identical to current
-    # (no decay per update). At γ<1.0, Beta posteriors forget old evidence
-    # at rate 1/(1-γ). Default=1.0 → SHIP NEUTRAL — no behavior change.
-    # Next session activates via parameter flip to e.g. 0.999 after A-phase
-    # observation data informs the tuning choice. See F rFP
-    # (rFP_meta_service_interface.md) + audit doc Section B for design
-    # rationale. The batch `_maybe_apply_decay` path stays alongside for
-    # now — will retire in a later commit once γ<1 is proven stable.
-    # B-phase Step 2 (2026-04-21 afternoon): 0.9999 → 0.999 per audit §B
-    # migration plan. Step 1 (γ=0.9999, ~10k-obs horizon) shipped earlier
-    # 2026-04-21 (commit 3427dfe); 30-min focused soak passed with 0
-    # failsafe trips, V stable, no crashes. Step 2 lowers horizon to
-    # ~1,000 observations — decay now visible within hours rather than
-    # days, which is the production target for actual learning effect.
-    # `_maybe_apply_decay` batch path remains gated off (still < 1.0).
     "ema_decay_gamma": 0.999,
 }
 
@@ -79,8 +50,8 @@ def _beta_mean(a: float, b: float) -> float:
 
 def _beta_ci_width(a: float, b: float,
                    q_lo: float = 0.05, q_hi: float = 0.95) -> tuple[float, float, float]:
-    """Return (lo, hi, width) for Beta(α,β). Uses scipy when available,
-    otherwise a normal approximation on the logit scale.
+    """Return (lo, hi, width) for Beta(α,β). Uses scipy when available, otherwise a normal approximation on the logit
+    scale.
     """
     a = max(BETA_PARAM_FLOOR, float(a))
     b = max(BETA_PARAM_FLOOR, float(b))
@@ -101,8 +72,8 @@ def _beta_ci_width(a: float, b: float,
 
 def _normal_approx_beta_ci(a: float, b: float,
                            q_lo: float, q_hi: float) -> tuple[float, float]:
-    """Normal approximation fallback — mean ± z·sd, clipped to [0,1].
-    z(0.05)=−1.645, z(0.95)=+1.645 (symmetric 90% interval).
+    """Normal approximation fallback — mean ± z·sd, clipped to [0,1]. z(0.05)=−1.645, z(0.95)=+1.645 (symmetric 90%
+    interval).
     """
     mean = a / max(1e-9, (a + b))
     var = (a * b) / (max(1e-9, (a + b) ** 2) * max(1e-9, (a + b + 1)))
@@ -114,29 +85,7 @@ def _normal_approx_beta_ci(a: float, b: float,
 
 
 def _posterior_confidence(a: float, b: float, ref_n: float = 500.0) -> float:
-    """Asymptotic confidence in [0,1) from (α−1)+(β−1) effective evidence count.
-
-    B.2 (2026-04-21): was a hard-capped `min(1.0, n_eff/ref_n)` which
-    saturated at 1.0 FOREVER once α+β > 500 — every primitive on every
-    Titan reported confidence=1.0 after early bootstrap. Impasse detector
-    reads this for conf_flatline, so metric was LYING about system health.
-
-    Replaced with `n_eff / (n_eff + ref_n)` — asymptotic, never pins:
-      n_eff=0       → 0.0    (prior, unchanged)
-      n_eff=100     → 0.167
-      n_eff=500     → 0.500  (old transition point, reasonable midpoint)
-      n_eff=2000    → 0.800
-      n_eff=190000  → 0.997  (T1 RECALL scale — DIFFERENTIATED from smaller
-                              primitives instead of all pinned at 1.0)
-
-    Pairs with B.1 EMA-decay: once γ<1 activates and α+β actually shrinks,
-    confidence will respond instead of staying pinned. Without B.2, B.1's
-    benefit is invisible downstream.
-
-    Related test updates (B.2): tests asserting `confidence > 0.3` at
-    α+β≈200 (old hard-cap → 0.4; new asymptotic → 0.286) increase
-    iterations to ≥350 so both functions give > 0.3.
-    """
+    """Asymptotic confidence in [0,1) from (α−1)+(β−1) effective evidence count."""
     n_eff = max(0.0, (a - BETA_PARAM_FLOOR) + (b - BETA_PARAM_FLOOR))
     ref = max(1.0, ref_n)
     return float(n_eff / (n_eff + ref))
@@ -160,7 +109,7 @@ def _gini(values: list) -> float:
 
 # ── P8: SOAR-via-CGN full protocol tunables ──────────────────────────
 
-# D8.3 B-hybrid: source affinity table — impasse signal → per-consumer affinity
+# 3 B-hybrid: source affinity table — impasse signal → per-consumer affinity
 # Values in [0, 1]. Hand-crafted priors; Maker-tunable without retraining.
 SOURCE_AFFINITY: dict[str, dict[str, float]] = {
     "v_flatline": {
@@ -181,15 +130,16 @@ SOURCE_AFFINITY: dict[str, dict[str, float]] = {
     },
 }
 
-# D8.2 aggregation window: finalize pending requests after this many seconds
+# 2 aggregation window: finalize pending requests after this many seconds
 P8_RESPONSE_WINDOW_SECONDS = 2.0
 
-# I-P8.1 dedup: each impasse cycle emits ONE knowledge request
+# I- dedup: each impasse cycle emits ONE knowledge request
 
 
 def _extract_keywords(text: str) -> set:
-    """Cheap keyword extraction for B-hybrid relevance — lowercase tokens
-    with length ≥ 3, stripped of common stopwords. Used for keyword overlap."""
+    """Cheap keyword extraction for B-hybrid relevance — lowercase tokens with length ≥ 3, stripped of common
+    stopwords. Used for keyword overlap.
+    """
     if not text:
         return set()
     stop = {"the", "and", "for", "with", "that", "this", "from", "into",
@@ -207,34 +157,8 @@ def _extract_keywords(text: str) -> set:
 
 # ── P10: Cross-consumer signal flow (Layer 1) ─────────────────────────
 
-# ──────────────────────────────────────────────────────────────────
-# EdgeDetector — helper for event-shaped signal emission (rFP v3 § 7)
-# ──────────────────────────────────────────────────────────────────
-# PERSISTENCE_BY_DESIGN: EdgeDetector._crossed / _above / _below are
-# edge-detection state that resets on boot by design (a fresh detector
-# gives a clean edge-catch on the first signal crossing rather than
-# replaying stale transition state).
 class EdgeDetector:
-    """Turns continuous value streams into discrete events.
-
-    Built 2026-04-14 post-incident. Enforces the architectural invariant:
-    signals emit ONLY on threshold crossings or first-time observations,
-    never per-call. Prevents the 2026-04-14 Phase 2 mistake (emit-every-
-    time producers flooded the bus 13x).
-
-    Two modes:
-      - observe(key, value, threshold): returns True on first time value
-        crosses threshold for that key. Subsequent values stay within or
-        above threshold → False. Value drops below then re-crosses →
-        True again (per-crossing, not per-key).
-      - observe_first_time(key): returns True the first time a key is
-        seen, False thereafter. For unique-event detection (e.g. first
-        crystallization of a unique wisdom signature).
-      - observe_new_max(key, value): returns True if value > previous
-        max for this key. For 'new personal best' events.
-
-    State is per-instance; create one EdgeDetector per producer context.
-    """
+    """Turns continuous value streams into discrete events."""
 
     def __init__(self) -> None:
         # threshold crossing state: key → {'above': bool}
@@ -245,8 +169,7 @@ class EdgeDetector:
         self._max: dict[str, float] = {}
 
     def observe(self, key: str, value: float, threshold: float) -> bool:
-        """Fire True on first crossing above threshold per key.
-        Falls below → next crossing fires again."""
+        """Fire True on first crossing above threshold per key. Falls below → next crossing fires again."""
         above = value >= threshold
         was_above = self._crossed.get(key, False)
         self._crossed[key] = above
@@ -278,13 +201,6 @@ class EdgeDetector:
             self._seen.discard(key)
             self._max.pop(key, None)
 
-    # ── Persistence (2026-04-15) ─────────────────────────────────
-    # EdgeDetectors need to survive worker restarts to preserve their
-    # "once per lifetime" / "once per threshold crossing" semantics.
-    # Without this, every spirit restart resets _crossed/_seen/_max
-    # and producers re-emit past events on next observation (bug:
-    # T1 sphere_clock emitted 26 times across 4 spirit restarts
-    # when the rFP-specified max is 16 per Titan lifetime).
     def to_dict(self) -> dict:
         """Serialize state to dict for JSON persistence."""
         return {
@@ -294,9 +210,8 @@ class EdgeDetector:
         }
 
     def load_dict(self, d: dict) -> None:
-        """Restore state from a to_dict()-produced dict. Merges into
-        existing state (additive) rather than replacing, so a fresh
-        detector primed from disk keeps any already-observed keys.
+        """Restore state from a to_dict()-produced dict. Merges into existing state (additive) rather than replacing, so
+        a fresh detector primed from disk keeps any already-observed keys.
         """
         if not isinstance(d, dict):
             return
@@ -317,125 +232,35 @@ class EdgeDetector:
                     continue
 
 
-# D10.1: SIGNAL_TO_PRIMITIVE — hand-crafted Maker-tunable table.
-# Each cross-consumer event emits a META_CGN_SIGNAL with an event_type. The
-# table maps (consumer, event_type) → {primitive: quality_nudge}.
-# quality_nudge is in [0, 1] and applied as a pseudo-observation via Beta.
-# quality > 0.5 increases V; quality < 0.5 decreases. Magnitude is modest
-# (weight P10_SIGNAL_WEIGHT) so signals bias grounding without dominating
-# real chain evidence.
 SIGNAL_TO_PRIMITIVE: dict[tuple, dict[str, float]] = {
-    # Producer #8 (rFP § 12 row 8 wire 2026-04-15): per-word vocab grounding.
-    # MONOCULTURE-AWARE DEVIATION from rFP spec (was FORMULATE 0.55, SYNTHESIZE
-    # 0.65, HYPOTHESIZE 0.55, RECALL 0.60). T1+T3 at 77% FORMULATE monoculture;
-    # T2 at 77% RECALL monoculture. Applied same rebalance philosophy as P7:
-    # FORMULATE 0.20 and RECALL 0.30 BIAS AWAY from dominant primitives on
-    # each Titan; SYNTHESIZE/HYPOTHESIZE bumped to reinforce underserved
-    # integrative/exploratory primitives. "Word grounded → use it via
-    # SYNTHESIZE/HYPOTHESIZE rather than re-formulating or re-recalling."
     ("language", "concept_grounded"):   {"FORMULATE": 0.20, "SYNTHESIZE": 0.70,
                                          "HYPOTHESIZE": 0.65, "RECALL": 0.30},
-    # Producer #7 (rFP § 12 row 7 + 2026-04-15 empirical deviation).
-    # WEIGHTS DEVIATE FROM rFP SPEC (was FORMULATE 0.50, SYNTHESIZE 0.60,
-    # HYPOTHESIZE 0.60). Live primitive distribution at time of ship:
-    # T1=77% FORMULATE monoculture, T3=77% FORMULATE monoculture, T2=77%
-    # RECALL monoculture. Adding further FORMULATE reinforcement would
-    # amplify existing pathology. Instead: FORMULATE=0.20 BIASES AWAY
-    # (quality < 0.5 reduces V); SYNTHESIZE bumped 0.60→0.70 to reinforce
-    # the underserved integrative primitive (2-4% current). Net aggregate
-    # FORMULATE across language producers stays ≤ 2.10 rFP budget.
-    # Semantic reading: "vocab expanded → next chain, use the new word via
-    # SYNTHESIZE/HYPOTHESIZE rather than formulating yet another one."
     ("language", "vocab_expanded"):     {"FORMULATE": 0.20, "SYNTHESIZE": 0.70,
                                          "HYPOTHESIZE": 0.60},
-    # Producer #10 (rFP § 12 row 10 wire 2026-04-15): knowledge concept grounding.
-    # MONOCULTURE-AWARE DEVIATION from rFP spec (was HYPOTHESIZE 0.70, DELEGATE 0.65,
-    # RECALL 0.60). T2 at 77% RECALL monoculture; RECALL 0.60 reinforcement would
-    # amplify pathology. Revised: RECALL 0.30 biases AWAY from T2 dominant; other
-    # weights preserved. HYPOTHESIZE 0.70 and DELEGATE 0.65 are healing-aligned
-    # (both primitives underserved across 3 Titans).
     ("knowledge", "concept_grounded"):  {"HYPOTHESIZE": 0.70, "DELEGATE": 0.65,
                                          "RECALL": 0.30},
     ("knowledge", "impasse_resolved"):  {"BREAK": 0.75, "HYPOTHESIZE": 0.7},
-    # Producer #12 (rFP § 12 row 12 wire 2026-04-15): high-quality persona session.
-    # MONOCULTURE-AWARE DEVIATION from rFP spec (was SPIRIT_SELF 0.70, INTROSPECT 0.65,
-    # FORMULATE 0.55, SYNTHESIZE 0.55). T1/T3 at 77% FORMULATE monoculture;
-    # FORMULATE 0.55 reinforcement amplifies pathology. Revised: FORMULATE 0.20
-    # biases AWAY, SYNTHESIZE bumped to 0.65. SPIRIT_SELF + INTROSPECT unchanged
-    # (both healing-aligned and underserved at 2-4%).
     ("social",    "session_high_qual"): {"SPIRIT_SELF": 0.70, "INTROSPECT": 0.65,
                                          "FORMULATE": 0.20, "SYNTHESIZE": 0.65},
-    # Producer #11 (rFP § 12 row 11 wire 2026-04-15): low-quality persona session.
-    # rFP spec preserved: EVALUATE 0.45 (mild anti) + BREAK 0.55 (healing).
-    # BREAK is anti-monoculture primitive; EVALUATE < 0.5 gently discourages
-    # re-evaluation of bad sessions.
     ("social",    "session_low_qual"):  {"EVALUATE": 0.45, "BREAK": 0.55},
-    # Phase H (RFP_cgn_enhancements §H / Inner Teacher Protocol, 2026-05-31):
-    # events-teacher grounded a RECURRING social concept into CGN (via the
-    # `social` consumer) with a felt signature + co-occurring-concept
-    # associations. "A social concept grounded → next chain, INTEGRATE it
-    # (SYNTHESIZE 0.70) / reason about its relations (HYPOTHESIZE 0.60) /
-    # feel into its social nature (SPIRIT_SELF 0.55), rather than re-formulating
-    # (FORMULATE 0.20 biases AWAY from the T1/T3 FORMULATE monoculture)."
-    # Monoculture-aware, mirroring the language/knowledge concept_grounded rows.
     ("social",    "concept_grounded"):  {"FORMULATE": 0.20, "SYNTHESIZE": 0.70,
                                          "HYPOTHESIZE": 0.60, "SPIRIT_SELF": 0.55},
     ("coding",    "problem_solved"):    {"SYNTHESIZE": 0.7, "EVALUATE": 0.7},
     ("coding",    "test_failed"):       {"EVALUATE": 0.4, "BREAK": 0.55},
     ("self_model", "reflection_depth"): {"INTROSPECT": 0.75, "SPIRIT_SELF": 0.65},
     ("self_model", "coherence_gain"):   {"SPIRIT_SELF": 0.7, "EVALUATE": 0.6},
-    # Producer #15 (rFP § 12 row 15 wire 2026-04-15): EUREKA-adjacent signal from
-    # meta_wisdom worker. INTROSPECT 0.55 added per rFP spec (was missing in
-    # earlier Phase 2 mapping — picked up now that producer is being wired).
     ("meta_wisdom", "crystallized"):    {"SYNTHESIZE": 0.75, "HYPOTHESIZE": 0.65,
                                          "INTROSPECT": 0.55},
-    # Producer #16 (2026-04-20, rFP_soar_repeat_impasse_metacgn Phase 2):
-    # primitive_repeat_impasse emitted when detect_chain_impasse returns
-    # repeat_stuck. OBSERVABILITY-ONLY in Phase 2 — maps FORMULATE→0.5
-    # (exactly-neutral Beta update: a+=w*0.5, b+=w*0.5 keeps posterior mean
-    # unchanged, only tightens confidence marginally). Target is FORMULATE
-    # because it has the largest n_samples (~278k) so the neutral nudge
-    # has negligible V impact. Empty mapping {} was attempted first but
-    # consumer's `if not mapping` check at handle_cross_consumer_signal
-    # treats it as unknown orphan and rejects. Phase 3 (next session) will
-    # replace this with {<repeated_primitive>: quality_nudge < 0.5} that
-    # reads the payload's repeated_primitive for targeted V down-weight.
-    # Rationale: collecting data now lets COMPLETE-9b analyzer show
-    # repeat-signal↔chain-outcome correlation before we design V(s) drift.
     ("meta", "primitive_repeat_impasse"): {"FORMULATE": 0.5},
-    # v3 additions (2026-04-14, rFP_meta_cgn_v3) — paired with producers
-    # in Phase D rollout. Mappings determined per principle 3
-    # (causation / diversification / monoculture-breaking).
-    # Each producer activates when a SIGNAL_TO_PRIMITIVE entry is added.
     ("sphere_clock", "balance_held"):   {"SPIRIT_SELF": 0.70, "EVALUATE": 0.60,
                                          "INTROSPECT": 0.55},
-    # Producer #2 (rFP § 12 row 2) — MSL ConceptGrounder per-concept first
-    # grounding crossing (conf ≥ 0.5). Edge-detected (max 5 emissions per
-    # Titan lifetime under normal flow: YOU/YES/NO/WE/THEY).
     ("msl", "concept_grounded"):        {"FORMULATE": 0.70, "INTROSPECT": 0.65,
                                          "SYNTHESIZE": 0.60},
-    # Producer #3 (rFP § 12 row 3) — Dream cycle completion. Naturally throttled
-    # by END_DREAMING cadence (~3×/day per Titan). Intensity scales with harvest
-    # count. Anchors SPIRIT_SELF + integrative primitives (dream = consolidation).
     ("dreaming", "insight_distilled"):  {"SPIRIT_SELF": 0.75, "RECALL": 0.70,
                                          "SYNTHESIZE": 0.70, "INTROSPECT": 0.65},
-    # Producer #4 (rFP § 12 row 4) — Meta-reasoning EUREKA insight (DA burst +
-    # wisdom crystallization on high-conf primitive). Naturally rate-limited by
-    # _eureka_cooldown_steps in meta_reasoning. Queue-pattern emission: logic
-    # module is bus-ignorant, spirit_worker drains after each meta tick.
-    # Intensity = novelty (first-time pattern recognition signal).
     ("meta_reasoning", "eureka"):       {"HYPOTHESIZE": 0.80, "SYNTHESIZE": 0.75,
                                          "BREAK": 0.70, "INTROSPECT": 0.65},
 
-    # rFP β Phase 3 — NS outer-program → META-CGN coupling (5 outer/personality
-    # programs become META-CGN producers via their existing Phase 2c discrete
-    # event hooks in spirit_worker). Bridges NS interoceptive layer to META-CGN
-    # cognitive layer — the architectural goal of § 4g.
-    #
-    # All entries are MONOCULTURE-AWARE per same discipline as Phase D producers:
-    # FORMULATE 0.20 + RECALL 0.30 BIAS AWAY from T1/T3 FORMULATE / T2 RECALL
-    # monoculture; underserved primitives (SYNTHESIZE, HYPOTHESIZE, DELEGATE,
-    # INTROSPECT, BREAK, SPIRIT_SELF) get the reinforcement.
     ("inspiration", "fired"):           {"HYPOTHESIZE": 0.70, "SYNTHESIZE": 0.65,
                                          "BREAK": 0.60},
     ("creativity",  "fired"):           {"SYNTHESIZE": 0.70, "FORMULATE": 0.20,
@@ -448,34 +273,16 @@ SIGNAL_TO_PRIMITIVE: dict[tuple, dict[str, float]] = {
                                          "EVALUATE": 0.55},
 }
 
-# D10.2: pseudo-observation weight (small vs real chain evidence weight=1.0)
+# 2: pseudo-observation weight (small vs real chain evidence weight=1.0)
 P10_SIGNAL_WEIGHT = 0.1
 
-# D10.3: signal-specific decay — faster than grounding decay (γ=0.9 vs 0.98)
+# 3: signal-specific decay — faster than grounding decay (γ=0.9 vs 0.98)
 P10_SIGNAL_DECAY_GAMMA = 0.9
 P10_SIGNAL_DECAY_CADENCE = 500      # chains between decay ticks on signal slice
 
 # Narrative bridge intensity threshold — documented only in v1 (hook stub)
 P10_NARRATIVE_TRIGGER_INTENSITY = 0.8
 
-# ─────────────────────────────────────────────────────────────────
-# META-CGN drift mechanism (§2.6 of rFP_cgn_consolidated; 2026-04-21)
-# ─────────────────────────────────────────────────────────────────
-#
-# `SIGNAL_TO_PRIMITIVE` holds HAND-CRAFTED quality_nudge values. They
-# encode the rFP authors' best-guess "when (consumer, event) fires, which
-# primitive should get nudged and how much." But actual chain outcomes
-# reveal which tuples predict success vs. which are noise. The
-# `scripts/analyze_haov_correlations.py` analyzer (COMPLETE-9b, commit
-# `625cd04`) identifies tuples where observed correlation diverges from
-# the hand-crafted nudge AND sample count is ≥100.
-#
-# `apply_drift_hints()` below accepts analyzer output and applies bounded
-# adjustments to `_drift_overrides`. The overrides are consulted BEFORE
-# the static `SIGNAL_TO_PRIMITIVE` during signal handling — so the
-# lifetime behavior drifts toward empirically-observed value over weeks
-# of accumulated samples, without hand-tuning. Magnitude capped at
-# `DRIFT_MAX_PER_APPLY` (0.05) per call to prevent oscillation.
 DRIFT_MAX_PER_APPLY = 0.05      # per-call magnitude cap
 DRIFT_MIN_SAMPLES = 100          # ignore hints below this N (matches analyzer)
 DRIFT_BOUND_MIN = 0.05            # absolute floor for any quality_nudge (never go full zero)
@@ -485,11 +292,7 @@ DRIFT_BOUND_MAX = 0.95            # absolute ceiling (never go full one)
 def _rank_hybrid(response: dict, impasse_signal: str,
                  impasse_diagnostic: str,
                  impasse_domain: str = "general") -> float:
-    """D8.3 B-hybrid relevance × confidence ranking.
-
-    relevance = 0.5 · source_affinity + 0.3 · keyword_overlap + 0.2 · domain_match
-    rank_score = relevance · confidence
-    """
+    """3 B-hybrid relevance × confidence ranking."""
     source = str(response.get("source", ""))
     confidence = float(response.get("confidence", 0.0))
     summary = str(response.get("summary", ""))
@@ -521,7 +324,7 @@ PRIMITIVES = [
 PRIMITIVE_INDEX = {p: i for i, p in enumerate(PRIMITIVES)}
 NUM_PRIMITIVES = len(PRIMITIVES)
 
-# CGN consumer config — matches rFP_meta_cgn_v2.md §3.0 and §16 Phase 1
+# CGN consumer config — matches
 CONSUMER_NAME = "meta"
 FEATURE_DIMS = 30
 ACTION_DIMS = NUM_PRIMITIVES  # 9 — one per primitive
@@ -529,18 +332,7 @@ ACTION_DIMS = NUM_PRIMITIVES  # 9 — one per primitive
 
 @dataclass
 class PrimitiveConcept:
-    """Grounded value state for a single cognitive primitive (rFP §4.1).
-
-    P6 (2026-04-12): `alpha`/`beta` are the Bayesian Beta posterior parameters —
-    authoritative source of V, CI, and confidence. Legacy `V`/`confidence`/
-    `n_samples`/`variance` fields are kept as derived views (recomputed from
-    α,β on every update) so existing readers (API, dashboard, tests) keep
-    working without churn.
-
-    `by_domain` (I3): per-domain Beta posteriors — dict[domain] = [alpha,beta,n].
-    Populated lazily as domain observations arrive; used in composition when
-    n_domain ≥ domain_obs_threshold, else composition falls back to pooled.
-    """
+    """Grounded value state for a single cognitive primitive."""
     primitive_id: str
     # P6 core: Beta posterior — uniform prior at Beta(1, 1)
     alpha: float = 1.0
@@ -553,7 +345,7 @@ class PrimitiveConcept:
     last_updated_ts: float = 0.0
     last_updated_chain: int = 0
     cross_consumer_signals: dict = field(default_factory=dict)
-    # Phase 2: HAOV confirmed rules affecting this primitive
+    # HAOV confirmed rules affecting this primitive
     haov_rules: list = field(default_factory=list)  # list of confirmed hypothesis_ids
     # P6 I3: per-domain Beta posterior — {domain: [alpha, beta, n]}
     by_domain: dict = field(default_factory=dict)
@@ -572,12 +364,7 @@ class PrimitiveConcept:
 
 @dataclass
 class HypothesisTest:
-    """A single HAOV hypothesis about primitive dynamics (rFP §4.2).
-
-    Evidence accumulates in `observations` (rolling window). When enough data
-    exists, the registered test function runs and updates status. Confirmed
-    rules are applied as confidence multipliers when composition runs.
-    """
+    """A single HAOV hypothesis about primitive dynamics."""
     hypothesis_id: str
     description: str
     # Test function key — dispatches to _run_test_<key> at test time.
@@ -596,15 +383,9 @@ class HypothesisTest:
     notes: str = ""
 
 
-# ── Seed hypotheses (5 per Maker approval 2026-04-12) ─────────────────
 
 def _build_seed_hypotheses() -> dict[str, HypothesisTest]:
-    """Return the 5 initial HAOV hypotheses seeded at consumer init.
-
-    H1, H4, H5 are monoculture/impasse-related and testable with modest
-    samples (30-50). H2, H3 require ≥100 samples per stratum — gated by
-    min_samples so they don't fire prematurely.
-    """
+    """Return the 5 initial HAOV hypotheses seeded at consumer init."""
     return {
         "H1_monoculture": HypothesisTest(
             hypothesis_id="H1_monoculture",
@@ -659,28 +440,8 @@ def _build_seed_hypotheses() -> dict[str, HypothesisTest]:
     }
 
 
-# PERSISTENCE_BY_DESIGN: MetaCGNConsumer rollback-window state
-# (_failure_window, _consecutive_failures, _failure_signatures_in_window,
-# _titan_id) is circuit-breaker-adjacent — reset-on-boot is correct so a
-# restart gives a fresh rollback-detection window rather than replaying
-# stale failure counts. Primitive V values persist via primitive_grounding.json.
 class MetaCGNConsumer:
-    """META-CGN consumer client — registers primitives as CGN concepts.
-
-    Lifecycle:
-      1. __init__ — load primitive_grounding.json, create CGNConsumerClient,
-         send CGN_REGISTER once.
-      2. encode_state(primitive_id, ctx) — build 30D state vector.
-      3. send_transition(...) — per chain conclude, emit CGN_TRANSITION for
-         each participating primitive.
-      4. update_primitive_V(...) — local EMA update (source of truth for
-         primitive grounding; /dev/shm V(s) is the CGN-worker-trained version
-         used for composition).
-      5. compose_template_score(...) — shadow-mode info signal in Phase 1.
-
-    Failsafe: all public methods are exception-safe. If anything breaks,
-    meta-reasoning continues via chain_iql alone (rFP §11).
-    """
+    """META-CGN consumer client — registers primitives as CGN concepts."""
 
     def __init__(self, send_queue=None, titan_id: str = "T1",
                  save_dir: str = "data/meta_cgn",
@@ -693,7 +454,7 @@ class MetaCGNConsumer:
         self._save_dir = save_dir
         self._module_name = module_name
         self._shm_path = shm_path
-        # Microkernel v2 §A.2 part 2 (S4): config passed through to
+        # Microkernel v2 part 2 (S4): config passed through to
         # CGNConsumerClient → ShmWeightReader for dual-mode resolution.
         self._cgn_config = cgn_config
 
@@ -701,9 +462,6 @@ class MetaCGNConsumer:
         self._grounding_path = os.path.join(save_dir, "primitive_grounding.json")
         self._shadow_log_path = os.path.join(save_dir, "shadow_mode_log.jsonl")
         self._haov_path = os.path.join(save_dir, "haov_hypotheses.json")
-        # COMPLETE-9 (2026-04-19): HAOV signal→chain correlation telemetry.
-        # Pure observability — no learning yet. Feeds META-CGN-V2-HAOV-REFINE
-        # design in next session with real data instead of guessed magic numbers.
         self._haov_log_path = os.path.join(save_dir, "haov_signal_outcomes.jsonl")
         self._haov_log_lines = 0
         self._haov_log_max_lines = 50000
@@ -716,7 +474,7 @@ class MetaCGNConsumer:
         self._primitives: dict[str, PrimitiveConcept] = {
             p: PrimitiveConcept(primitive_id=p) for p in PRIMITIVES
         }
-        # Phase 2 — HAOV hypothesis tracking (initialized BEFORE _load_state
+        # HAOV hypothesis tracking (initialized BEFORE _load_state
         # so HAOV reload can restore hypothesis status fields).
         self._hypotheses: dict[str, HypothesisTest] = _build_seed_hypotheses()
         self._test_cadence = 50
@@ -731,12 +489,6 @@ class MetaCGNConsumer:
         self._pre_graduation_baseline: dict = {}  # for rollback detector
         self._chains_since_graduation = 0
         self._rolled_back_count = 0
-        # Per-chain raw terminal_reward tracking (scale-invariant rollback).
-        # Stores FLOATS, not booleans. Baseline captures mean+std of pre-grad
-        # distribution; rollback compares post-grad mean against baseline_mean
-        # - k·σ. This lets reward scale evolve (EMOT-CGN, sequence_quality
-        # reweights, compound-reward changes) without stale threshold
-        # miscalibration — see Option B refactor 2026-04-19.
         self._post_grad_rewards: deque = deque(maxlen=50)
         self._pre_grad_rewards: deque = deque(maxlen=100)
 
@@ -794,12 +546,6 @@ class MetaCGNConsumer:
         self._chains_since_decay = 0
         self._beta_dispersion_ema = 0.0
         self._beta_dispersion_alpha = 0.01  # EMA weight → ~100-chain window
-        # 2026-04-19 rFP_chain_iql_v2 FIX-5: E3 thresholds are now config-driven
-        # to break the β-dispersion deadlock. Default lowered 0.05 → 0.015
-        # (observed dispersion 0.019-0.029 across all 3 Titans). Cap stays
-        # at 0.05 — minimum authority META-CGN retains when gate fires.
-        # Inline config read — MetaCGNConsumer does not receive a config dict
-        # in ctor, so we lookup via the project-wide params loader.
         try:
             from titan_hcl.params import get_params as _get_params
             _mc_cfg = _get_params("meta_cgn") or {}
@@ -809,20 +555,10 @@ class MetaCGNConsumer:
             _mc_cfg.get("e3_dispersion_threshold", 0.015))
         self._e3_dispersion_cap = float(
             _mc_cfg.get("e3_dispersion_cap", 0.05))
-        # K1 (2026-05-20): per-observation Beta forgetting horizon. Config-driven
-        # so the V-saturation lever (γ 0.999→0.99, horizon ~1000→~100) is tunable
-        # without code edits. γ=1.0 → no decay (pre-B.1 behavior); γ<1.0 → forget
-        # old evidence at rate 1/(1-γ) so V can differentiate. See
-        # ARCHITECTURE_cgn_family §15.7 + PLAN_cgn_k1_gamma_canary_and_dna_regression.md.
-        # Precedence: explicit ctor arg (tests / callers) > [meta_cgn] config
-        # > COMPOSITION_DEFAULTS code default.
         self._ema_decay_gamma = float(
             ema_decay_gamma if ema_decay_gamma is not None
             else _mc_cfg.get("ema_decay_gamma",
                              COMPOSITION_DEFAULTS.get("ema_decay_gamma", 0.999)))
-        # Scale-invariant rollback (Option B, 2026-04-19) — threshold is
-        # baseline_mean − k·σ with a std floor to avoid pathologically tight
-        # triggers when pre-grad rewards are tightly clustered.
         self._rollback_sigma_k = float(
             _mc_cfg.get("rollback_reward_sigma_k", 2.0))
         self._rollback_min_std_floor = float(
@@ -843,11 +579,6 @@ class MetaCGNConsumer:
         # picked up by observe_chain_evidence for H6 observations
         self._pending_disagreement_by_chain: dict = {}
         self._disagreement_cache_max = 50
-        # ── P8: SOAR-via-CGN full protocol ──
-        # Pending knowledge requests (multi-consumer aggregation window)
-        # {request_id: {"start_ts", "impasse_signal", "impasse_diagnostic",
-        #               "domain", "responses": [response_dict, ...],
-        #               "finalized": bool}}
         self._pending_knowledge_requests: dict = {}
         self._current_impasse_req_signature: Optional[str] = None
         self._knowledge_requests_emitted = 0
@@ -855,19 +586,14 @@ class MetaCGNConsumer:
         self._knowledge_responses_received = 0
         self._knowledge_requests_finalized = 0
         self._knowledge_requests_empty = 0   # window closed with 0 responses
-        # A3 (2026-04-21) observability: distinguish "no response arrived at
-        # spirit_worker" from "arrived but aggregator mismatch" from "fell
-        # through to legacy path." Without these counters, seen-at-handler
-        # ≠ received-by-aggregator gap is invisible.
         self._kr_resp_seen_by_handler = 0        # incr in spirit_worker top of handler
         self._kr_aggregator_miss_no_rid = 0      # response arrived, no request_id
         self._kr_aggregator_miss_rid_unknown = 0  # rid present but not in pending
         self._kr_aggregator_miss_finalized = 0   # rid matched but window already closed
         self._kr_legacy_path_taken = 0           # spirit_worker legacy inject path ran
-        # D8.5 source credit tracking
+        # 5 source credit tracking
         self._knowledge_provided_by_source: dict = {}  # consumer → count
         self._knowledge_helpful_by_source: dict = {}    # consumer → count (injected)
-        # D8.4 responder tallies
         self._knowledge_responses_sent = 0
         # ── P10: Cross-consumer signal flow Layer 1 ──
         self._signals_received = 0
@@ -893,8 +619,9 @@ class MetaCGNConsumer:
     # ── Initialization ──────────────────────────────────────────────
 
     def _init_cgn_client(self) -> None:
-        """Lazy-create the CGNConsumerClient. Failsafe — if CGN infra is down,
-        consumer still accumulates local grounding (just no /dev/shm reads)."""
+        """Lazy-create the CGNConsumerClient. Failsafe — if CGN infra is down, consumer still accumulates local grounding
+        (just no /dev/shm reads).
+        """
         try:
             from titan_hcl.logic.cgn_consumer_client import CGNConsumerClient
             self._cgn_client = CGNConsumerClient(
@@ -947,20 +674,7 @@ class MetaCGNConsumer:
     # ── State encoding ─────────────────────────────────────────────
 
     def encode_state(self, primitive_id: str, ctx: dict) -> np.ndarray:
-        """Build the 30D state vector for a given primitive + context.
-
-        Schema (per rFP §3 and Phase 0 design):
-          [0:9]   primitive one-hot
-          [9:13]  chain position (4)
-          [13:17] reward trend (4)
-          [17:22] neuromod + chi (5)
-          [22:24] meta-state signals (2)
-          [24:27] cross-consumer recency (3)
-          [27:30] spirit context (3)
-
-        All fields bounded [-1, 1] or [0, 1]. Missing ctx keys fall back to
-        safe defaults (typically 0.5 or 0). Failsafe — returns zeros on error.
-        """
+        """Build the 30D state vector for a given primitive + context."""
         try:
             vec = np.zeros(FEATURE_DIMS, dtype=np.float32)
             idx = PRIMITIVE_INDEX.get(primitive_id, -1)
@@ -1011,17 +725,7 @@ class MetaCGNConsumer:
     def update_primitive_V(self, primitive_id: str, quality: float,
                            chain_id: int = 0, weight: float = 1.0,
                            domain: Optional[str] = None) -> None:
-        """P6: Bayesian Beta(α,β) posterior update of primitive grounding.
-
-        Conjugate update: α += w·quality; β += w·(1-quality). Quality is
-        treated as continuous evidence (not hard pass/fail). Confidence grows
-        via saturating n_eff/500 as before. V is now posterior mean α/(α+β).
-
-        `domain` (I3): when provided, also updates per-domain Beta posterior.
-        `weight`: P5 impasse-boost multiplier (2× during impasse recovery).
-
-        Failsafe — exceptions don't propagate; logged to failure watchdog.
-        """
+        """P6: Bayesian Beta(α,β) posterior update of primitive grounding."""
         # P5: disabled-state short circuit
         if self._status in ("disabled_failsafe",
                             "disabled_boot_selftest_failed"):
@@ -1038,13 +742,6 @@ class MetaCGNConsumer:
             # P7: telemetry — any weight>1 is an accelerated update (EUREKA/impasse)
             if w > 1.0 + 1e-6:
                 self._eureka_accelerated_updates += 1
-            # B.1 (2026-04-21) Beta posterior update with per-update EMA decay.
-            # At γ=1.0 (default, SHIPPED NEUTRAL), excess * 1.0 = excess →
-            # formula reduces to: α_new = FLOOR + (α_old - FLOOR) + w·quality
-            # = α_old + w·quality → mathematically identical to pre-B.1 code.
-            # At γ<1.0, Beta posteriors forget old evidence at rate 1/(1-γ)
-            # while still incorporating new observations via w*quality.
-            # See audit doc Section B for derivation + migration plan.
             ema_gamma = self._ema_decay_gamma
             excess_a = max(0.0, p.alpha - BETA_PARAM_FLOOR) * ema_gamma
             excess_b = max(0.0, p.beta - BETA_PARAM_FLOOR) * ema_gamma
@@ -1073,16 +770,6 @@ class MetaCGNConsumer:
             p.last_updated_ts = time.time()
             p.last_updated_chain = chain_id
             self._total_updates_applied += 1
-            # RFP_meta-reasoning_CGN_FIX.md §6 — cross-primitive V spread feeds
-            # β-dispersion EMA. Breaks the shadow_mode deadlock: rerank-based
-            # dispersion at line 2514-2519 only fires from chain_iql integration
-            # with ≥2 candidates AND ramps composed_V via w_grounded which is
-            # 0 in shadow_mode → composed_V dispersion = 0 → EMA stuck at 0 →
-            # E3 threshold (0.015) never crossed → status stays shadow_mode.
-            # Cross-primitive V spread (max-min across the 9 primitives) is
-            # non-zero even in shadow_mode (T1 live 2026-05-16: 0.036).
-            # Sourcing dispersion from primitive-V spread breaks the loop
-            # without touching graduation gates or rerank logic.
             try:
                 _v_vals = [
                     float(getattr(_pp, "V", 0.5))
@@ -1101,31 +788,14 @@ class MetaCGNConsumer:
                            primitive_id, e)
             self._record_failure("encoding_error", e, chain_id)
 
-    # ── P6 D2: chain-count decay ─────────────────────────────────────
+    # ── P6: chain-count decay ─────────────────────────────────────
 
     def _maybe_apply_decay(self) -> None:
-        """P6 D2: every `decay_cadence_chains` chains, multiply α,β by γ.
-        Floors at BETA_PARAM_FLOOR. Skips primitives with n < decay_skip_n_min.
-
-        Decay re-opens confidence (n_eff shrinks), keeps V unchanged, and lets
-        stale grounding fade. Called from record_chain_outcome.
-
-        B-phase gate (2026-04-21): when per-update EMA decay is active
-        (`ema_decay_gamma < 1.0`), this batch decay becomes a no-op to
-        prevent compound decay. At γ=1.0 (no EMA) batch decay continues
-        as the sole forgetting mechanism. At γ<1.0 EMA handles forgetting
-        per-update and batch is redundant. Per 2026-04-21 audit §B: "Delete
-        `_maybe_apply_decay` batch path — redundant with per-observation
-        decay." We GATE rather than delete so a later γ rollback to 1.0
-        would re-enable batch decay without a code change, and the
-        cadence counter resets cleanly on gate flip.
+        """P6: every `decay_cadence_chains` chains, multiply α,β by γ. Floors at BETA_PARAM_FLOOR. Skips primitives with
+        n < decay_skip_n_min.
         """
         ema_gamma = self._ema_decay_gamma
         if ema_gamma < 1.0:
-            # Per-update EMA handles forgetting — batch would compound.
-            # Zero the chains-since-decay counter so the batch doesn't fire
-            # a huge-delta sweep if γ is ever flipped back to 1.0 after
-            # accumulating 500+ chains under EMA.
             self._chains_since_decay = 0
             return
         cadence = int(COMPOSITION_DEFAULTS["decay_cadence_chains"])
@@ -1161,28 +831,10 @@ class MetaCGNConsumer:
         except Exception as e:
             logger.warning("[MetaCGN] decay failed: %s", e)
 
-    # ── Phase 2: HAOV hypothesis tracking ──────────────────────────
+    # ──: HAOV hypothesis tracking ──────────────────────────
 
     def observe_chain_evidence(self, chain_info: dict) -> None:
-        """Ingest per-chain evidence for all active hypotheses.
-
-        chain_info schema (emitted by MetaReasoningEngine._conclude_chain):
-          {
-            "primitives": [primitive_id, ...],       # in-chain order
-            "quality": float,                        # normalized terminal_reward
-            "domain": str,                           # chain domain
-            "monoculture_share": float,              # [0, 1]
-            "is_in_soar_impasse": bool,
-            "dominant_primitive": str,               # currently-dominant primitive
-            "pop_avg_V": float,                      # population V snapshot
-            "per_primitive_V": dict,                 # V before this update
-            "chain_id": int,
-            "ts": float,
-          }
-
-        Observation fan-out per hypothesis — kept simple: each hypothesis
-        appends a relevant projection to its observations deque.
-        """
+        """Ingest per-chain evidence for all active hypotheses."""
         if self._status in ("disabled_failsafe",
                             "disabled_boot_selftest_failed"):
             return
@@ -1337,12 +989,7 @@ class MetaCGNConsumer:
     # ── Individual hypothesis tests ────────────────────────────────
 
     def _test_h1_monoculture(self, h: HypothesisTest) -> tuple[float, bool]:
-        """H1: Most-selected primitive has V below population average.
-
-        Computes mean (dominant_V - pop_avg_V) across observations. Confirms
-        if dominant_V is meaningfully lower than pop_avg (evidence of
-        over-selection despite inferior value).
-        """
+        """H1: Most-selected primitive has V below population average."""
         diffs = [float(o["dominant_V"]) - float(o["pop_avg_V"])
                  for o in h.observations
                  if "dominant_V" in o and "pop_avg_V" in o]
@@ -1354,11 +1001,7 @@ class MetaCGNConsumer:
         return abs(mean_diff), confirmed
 
     def _test_h2_domain_affinity(self, h: HypothesisTest) -> tuple[float, bool]:
-        """H2: Primitive V varies by domain (some pair shows |ΔV| ≥ threshold).
-
-        Group observations by (primitive, domain), require ≥20 samples per cell.
-        Find the largest |V_D - V_D'| for any primitive with ≥2 domains.
-        """
+        """H2: Primitive V varies by domain (some pair shows |ΔV| ≥ threshold)."""
         by_prim_domain: dict[tuple, list] = {}
         for obs in h.observations:
             key = (obs.get("primitive", ""), obs.get("domain", ""))
@@ -1441,13 +1084,7 @@ class MetaCGNConsumer:
 
     def _test_h6_advisor_disagreement(self, h: HypothesisTest
                                       ) -> tuple[float, bool]:
-        """P7 H6: high α-β disagreement correlates with low terminal reward.
-
-        Split observations into high-disagreement (>= 0.3) and low-disagreement
-        (< 0.15) groups. Effect = mean_quality(low_disagree) − mean_quality(
-        high_disagree). If positive and above threshold, high-disagreement
-        chains under-perform → one of the advisors is systematically wrong.
-        """
+        """P7 H6: high α-β disagreement correlates with low terminal reward."""
         highs, lows = [], []
         for obs in h.observations:
             d = float(obs.get("disagreement", 0.0))
@@ -1477,15 +1114,8 @@ class MetaCGNConsumer:
                 "effect_size": round(h.effect_size, 4),
                 "confidence_multiplier": round(h.confidence_multiplier, 3),
             }
-        # SPEC §23.9 / rFP_phase_c_130d_rust_l1_port §4.3.2 — `verified_rules`
-        # is the count of confirmed hypotheses, consumed by outer_spirit
-        # CHIT[5] situation_recognition + CHIT[13] causal_attribution
-        # + ANANDA[5] information_accuracy + ANANDA[9] discovery_value.
-        # Exposed at producer so both Phase A+B Python L2 and Phase C Rust L1
-        # read the same SPEC-named key (previously both defaulted to 0
-        # because the producer published only `by_status` nested dict).
         verified_rules = by_status.get("confirmed", 0)
-        # `verified_rules_high_conf` per SPEC §23.9 ANANDA[5]: count of
+        # `verified_rules_high_conf` per ANANDA[5]: count
         # confirmed hypotheses with confidence_multiplier ≥ 1.2 (strong
         # effect, not just marginal confirmation).
         verified_high_conf = sum(
@@ -1503,12 +1133,7 @@ class MetaCGNConsumer:
     def send_transition(self, primitive_id: str, state_vec: np.ndarray,
                         reward: float, chain_id: int = 0,
                         metadata: Optional[dict] = None) -> None:
-        """Emit CGN_TRANSITION to the CGN Worker for this primitive.
-
-        Transition is buffered and trained during dream consolidation. Local
-        V(s) updates happen via update_primitive_V — this feeds the standalone
-        CGN worker's SharedValueNet + ConsumerActionNet training pipeline.
-        """
+        """Emit CGN_TRANSITION to the CGN Worker for this primitive."""
         if self._send_queue is None:
             return
         if self._status in ("disabled_failsafe",
@@ -1517,7 +1142,7 @@ class MetaCGNConsumer:
         try:
             action_idx = PRIMITIVE_INDEX.get(primitive_id, 0)
             payload = {
-                "type": "experience",  # (b) complete transition → record_experience → observe_for (DEFERRED G1)
+                "type": "experience",  # (b) complete transition → record_experience → observe_for (DEFERRED)
                 "consumer": CONSUMER_NAME,
                 "concept_id": primitive_id,  # meta grounds its primitive usage (stable concept_id for match + journey)
                 "state": state_vec.tolist() if isinstance(state_vec, np.ndarray)
@@ -1542,28 +1167,14 @@ class MetaCGNConsumer:
                            primitive_id, e)
             self._record_failure("transition_error", e, chain_id)
 
-    # ── Shadow-mode composition (rFP §3.2, §5.3) ───────────────────
+    # ── Shadow-mode composition ───────────────────
 
     def compose_template_score(self, template_id: str, state_ctx: dict,
                                chain_iql_score: float = 0.0,
                                chain_iql_confidence: float = 0.0,
                                template_primitives: Optional[list] = None,
                                ) -> dict:
-        """P6: composed V with Beta CI + anti-monoculture + per-domain signal.
-
-        Score contributions per primitive in template:
-          • V_effective = per-domain posterior mean when n_domain ≥ threshold,
-                         else pooled posterior mean (I3 fallback)
-          • UCB shift = ±κ_CI · CI_width
-              - n < N_ANCHOR → optimistic (+κ·(CI_hi − V_eff))
-              - n ≥ N_ANCHOR → pessimistic (−κ·(V_eff − CI_lo))
-          • Anti-monoculture bonus = κ_explore · (n_mean − n_prim) / n_mean
-              - under-sampled primitives get +bonus
-              - over-sampled primitives get −bonus (breaks FORMULATE lock-in)
-
-        Aggregation: confidence-weighted arithmetic mean with HAOV
-        multiplier. Returns rich dict with breakdown for telemetry.
-        """
+        """P6: composed V with Beta CI + anti-monoculture + per-domain signal."""
         try:
             self._total_compositions += 1
             cfg = COMPOSITION_DEFAULTS
@@ -1603,7 +1214,7 @@ class MetaCGNConsumer:
                         self._domain_fallbacks += 1
                     V_eff = _beta_mean(a_dom, b_dom)
                     lo, hi, ci_width = _beta_ci_width(a_dom, b_dom, q_lo, q_hi)
-                    # D4: UCB-style shift — optimistic when low-n, pessimistic when high-n
+                    # UCB-style shift — optimistic when low-n, pessimistic when high-n
                     if n_dom < n_anchor:
                         ucb_shift = kappa_ci * (hi - V_eff)
                     else:
@@ -1646,21 +1257,12 @@ class MetaCGNConsumer:
                 composed_V = 0.5
                 V_confidence = 0.0
 
-            # Adaptive λ (rFP §3.3) — trust layer with higher confidence
+            # Adaptive λ — trust layer with higher confidence
             Q_conf = float(chain_iql_confidence)
             if Q_conf + V_confidence > 1e-6:
                 lam = Q_conf / (Q_conf + V_confidence + 1e-6)
             else:
                 lam = 0.5
-            # λ emerges from the confidence ratio above — no hard override.
-            # 2026-05-20 (K1 + composition-weight): removed the prior
-            # `if V_confidence<0.2 and Q_conf>0.5: lam=max(lam,0.7)` forced
-            # floor. It was redundant (the ratio Q_conf/(Q_conf+V_conf) already
-            # yields ~0.71 in that regime) and its only lasting effect was to
-            # PIN λ high — keeping META-CGN's (correct, anti-FORMULATE) vote
-            # clamped to ≤0.3 even as V_confidence grew. Letting λ float lets
-            # β's influence rise organically as K1 (γ=0.99) un-saturates V and
-            # V_confidence climbs. [0.1, 0.9] retained as pure safety bounds.
             lam = max(0.1, min(0.9, lam))
 
             blended = lam * float(chain_iql_score) + (1 - lam) * composed_V
@@ -1679,7 +1281,6 @@ class MetaCGNConsumer:
                 "per_primitive": per_prim_breakdown,
             }
 
-            # Log disagreements above threshold (rFP §13 advisor conflict)
             if disagreement > 0.3 and V_confidence > 0.3:
                 self._total_disagreements += 1
                 self._log_disagreement(template_id, state_ctx, result,
@@ -1693,14 +1294,7 @@ class MetaCGNConsumer:
 
     def _log_disagreement(self, template_id: str, state_ctx: dict,
                           result: dict, primitives: list) -> None:
-        """Append advisor-disagreement record to shadow_mode_log.jsonl.
-
-        P7: also emit META_CGN_ADVISOR_CONFLICT bus event, throttled to one
-        fire per (template, domain) signature per 100 chains. Rationale: when
-        disagreement rate rises to target 15-25%, unthrottled bus emission
-        would spam; throttle keeps the bus signal sparse while JSONL keeps
-        full history for Maker review.
-        """
+        """Append advisor-disagreement record to shadow_mode_log.jsonl."""
         domain = str(state_ctx.get("domain", "")) if state_ctx else ""
         try:
             record = {
@@ -1760,8 +1354,7 @@ class MetaCGNConsumer:
     # ── Persistence ─────────────────────────────────────────────────
 
     def save_state(self) -> None:
-        """Persist primitive_grounding.json + haov_hypotheses.json.
-        Called periodically + on shutdown."""
+        """Persist primitive_grounding.json + haov_hypotheses.json. Called periodically + on shutdown."""
         try:
             # Ensure derived fields reflect current α,β before serializing
             for c in self._primitives.values():
@@ -1774,9 +1367,6 @@ class MetaCGNConsumer:
                     p: asdict(c) for p, c in self._primitives.items()
                 },
                 "stats": self.get_stats_compact(),
-                # Drift mechanism §2.6 (2026-04-21) — analyzer-driven overrides
-                # to SIGNAL_TO_PRIMITIVE quality_nudges. JSON-friendly string
-                # keys (tuple → "consumer|event"); restored on _load_state.
                 "drift_overrides": {
                     f"{c}|{e}": dict(v)
                     for (c, e), v in (
@@ -1819,7 +1409,6 @@ class MetaCGNConsumer:
                     self._graduation_blockers_unchanged_chains,
                 "last_graduation_blockers_hash":
                     self._last_graduation_blockers_hash,
-                # 2026-04-17 persistence gap fix
                 "evidence_since_last_test": self._evidence_since_last_test,
                 "chains_since_decay": self._chains_since_decay,
             }
@@ -1835,9 +1424,8 @@ class MetaCGNConsumer:
             self._record_failure("persistence_error", e)
 
     def _load_state(self) -> None:
-        """Load primitive_grounding.json + haov_hypotheses.json if present.
-        Safe on first boot. v1/v2 files auto-migrate to v3 Beta schema via
-        converted bootstrap (α = V·n_eff + 1, β = (1-V)·n_eff + 1, n_eff ≤ 200).
+        """Load primitive_grounding.json + haov_hypotheses.json if present. Safe on first boot. v1/v2 files auto-migrate
+        to v3 Beta schema via converted bootstrap (α = V·n_eff + 1, β = (1-V)·n_eff + 1, n_eff ≤ 200).
         """
         try:
             if not os.path.exists(self._grounding_path):
@@ -1881,9 +1469,6 @@ class MetaCGNConsumer:
             else:
                 logger.info("[MetaCGN] Loaded %d primitives from %s (v%d)",
                             len(loaded), self._grounding_path, schema_version)
-            # Drift overrides restore (§2.6, 2026-04-21). String keys split
-            # back to tuples; defensive against old files without the field
-            # (returns {}).
             _saved_overrides = data.get("drift_overrides", {}) or {}
             if isinstance(_saved_overrides, dict):
                 restored = {}
@@ -1946,7 +1531,6 @@ class MetaCGNConsumer:
                         "graduation_blockers_unchanged_chains", 0))
                 self._last_graduation_blockers_hash = haov_data.get(
                     "last_graduation_blockers_hash", "")
-                # 2026-04-17 persistence gap fix
                 if "evidence_since_last_test" in haov_data:
                     self._evidence_since_last_test = int(
                         haov_data["evidence_since_last_test"])
@@ -1964,21 +1548,7 @@ class MetaCGNConsumer:
     # ── P4+P5: Graduation, rollback, failsafe, impasse ─────────────
 
     def _run_boot_selftest(self) -> bool:
-        """P5 I-8: Verify core methods work before allowing activation.
-
-        Returns True if self-test passes, False otherwise. On failure,
-        sets _status = 'disabled_boot_selftest_failed'.
-
-        State-safe: snapshots/restores primitives + hypothesis observations
-        so selftest doesn't pollute counters.
-
-        Self-healing behavior (2026-04-22): retry on boot when status loaded
-        from disk is `disabled_boot_selftest_failed` — this lets a code fix
-        clear a stale stuck state without manual file edits. If the retry
-        passes, status flips back to `shadow_mode` and the consumer registers.
-        `disabled_failsafe` (recent failsafe trip) remains authoritative —
-        don't retry that one, let the cooldown machinery handle it.
-        """
+        """P5 I-8: Verify core methods work before allowing activation."""
         if self._status == "disabled_failsafe":
             return False
         retrying_after_stale_disable = (
@@ -1993,12 +1563,6 @@ class MetaCGNConsumer:
         pre_recall = (_r.V, _r.n_samples, _r.variance, _r.confidence,
                       _r.alpha, _r.beta,
                       {k: list(v) for k, v in _r.by_domain.items()})
-        # 2026-04-14 fix: snapshot full deque contents (not just lengths).
-        # Previous version compared len() pre/post, which is broken when
-        # the deque is at maxlen=500 (append evicts oldest, len unchanged →
-        # assertion always fails after persisted state restore). Snapshotting
-        # full contents also fixes the cleanup loop so test observations
-        # don't permanently pollute hypothesis deques.
         pre_obs_snapshot = {h_id: list(h.observations)
                             for h_id, h in self._hypotheses.items()}
         pre_updates = self._total_updates_applied
@@ -2006,16 +1570,6 @@ class MetaCGNConsumer:
             # 1. Encoding works
             vec = self.encode_state("FORMULATE", {"chain_len": 1})
             assert vec.shape == (FEATURE_DIMS,), "encode_state shape wrong"
-            # 2. Grounding update works (uses RECALL to not touch FORMULATE).
-            # 2026-04-22 fix: checking α/β directly instead of derived n_samples.
-            # When ema_decay_gamma<1.0 (shipped 2026-04-21, commit 64a92be),
-            # n_samples = int((α+β-2·FLOOR)) can DECREASE on update for large
-            # posteriors — the decay term (1-γ)·n dominates the +1 evidence for
-            # n > 1/(1-γ). The original `n_samples == pre+1` assertion became
-            # mathematically impossible and persistently failed boot, leaving
-            # all 3 Titans in disabled_boot_selftest_failed for 8 days. Verify
-            # α AND β moved instead — a strictly weaker but correct check that
-            # update_primitive_V ran to completion.
             _alpha_pre, _beta_pre = _r.alpha, _r.beta
             self.update_primitive_V("RECALL", 0.5, chain_id=-1)
             assert self._primitives["RECALL"].alpha != _alpha_pre, \
@@ -2076,8 +1630,9 @@ class MetaCGNConsumer:
 
     def _record_failure(self, kind: str, exception: Exception,
                         chain_id: int = 0) -> None:
-        """Record a failure event. May trip the failsafe (I-5 severity-weighted
-        + I-6 signature dedup). Safe to call from any exception handler."""
+        """Record a failure event. May trip the failsafe (I-5 severity-weighted + I-6 signature dedup). Safe to call from
+        any exception handler.
+        """
         try:
             self._total_failures += 1
             self._last_failure_ts = time.time()
@@ -2259,9 +1814,9 @@ class MetaCGNConsumer:
     # ── P4: Graduation state machine ───────────────────────────────
 
     def evaluate_graduation(self) -> None:
-        """Check readiness + advance graduation progress each chain conclude.
-        Called from the per-chain observe path. Non-destructive if already
-        disabled_failsafe or rolled_back."""
+        """Check readiness + advance graduation progress each chain conclude. Called from the per-chain observe path.
+        Non-destructive if already disabled_failsafe or rolled_back.
+        """
         if self._status in ("disabled_failsafe",
                             "disabled_boot_selftest_failed"):
             self._maybe_recover_from_failsafe()
@@ -2331,7 +1886,7 @@ class MetaCGNConsumer:
         self._status = "active"
         self._chains_since_graduation = 0
         self._post_grad_rewards.clear()
-        # P4 D6: chain_archive record + TimeChain commit
+        # P4: chain_archive record + TimeChain commit
         # INTENTIONAL_BROADCAST: observability-only active-state telemetry.
         if self._send_queue is not None:
             try:
@@ -2372,12 +1927,7 @@ class MetaCGNConsumer:
         self._save_watchdog_state()
 
     def _compute_recent_reward_stats(self) -> tuple[float, float, int]:
-        """Rolling (mean, std, n) of recent raw terminal_reward floats.
-
-        Uses _pre_grad_rewards if populated; otherwise falls back to primitive
-        V average (single value → std=0, n=1). This is the pre-graduation
-        baseline snapshot feeding the scale-invariant rollback detector.
-        """
+        """Rolling (mean, std, n) of recent raw terminal_reward floats."""
         if self._pre_grad_rewards:
             vals = list(self._pre_grad_rewards)
             n = len(vals)
@@ -2396,11 +1946,8 @@ class MetaCGNConsumer:
         return 0.0, 0.0, 0
 
     def _check_rollback_conditions(self) -> None:
-        """P4 D3: auto-rollback if active mode is hurting. Scale-invariant:
-        rollback when post-grad mean drops below baseline_mean − k·σ.
-
-        Variance-spike condition (per-primitive) unchanged — that signal is
-        scale-invariant already.
+        """P4: auto-rollback if active mode is hurting. Scale-invariant: rollback when post-grad mean drops below
+        baseline_mean − k·σ.
         """
         if self._chains_since_graduation < 50:
             return  # Give ramp time to settle
@@ -2535,13 +2082,9 @@ class MetaCGNConsumer:
 
     def rerank_templates(self, candidates: list,
                          state_ctx: dict) -> tuple:
-        """P4 D2: top-K reranking entrypoint for meta_reasoning.
-        candidates: list of (template_string, chain_iql_Q_value).
+        """P4: top-K reranking entrypoint for meta_reasoning. candidates: list of (template_string, chain_iql_Q_value).
         Returns: (best_template, blended_score, composition_info).
-
-        In shadow_mode/graduating: logs disagreements but preserves top-1.
-        In active: reranks by blended score (chain_iql Q + β composed V).
-        In disabled_failsafe: returns top-1 unchanged (short-circuit)."""
+        """
         if self._status in ("disabled_failsafe",
                             "disabled_boot_selftest_failed") or not candidates:
             if candidates:
@@ -2646,21 +2189,13 @@ class MetaCGNConsumer:
     # ── P4 Chain-outcome tracker (feeds rollback detector) ─────────
 
     def record_chain_outcome(self, terminal_reward: float) -> None:
-        """Feed post-graduation rollback detector. Called per chain conclude.
-
-        Takes raw terminal_reward (float in [0, 1] typically) and stores it
-        in the appropriate deque. Rollback detector compares post-grad reward
-        distribution against pre-grad baseline (mean ± k·σ) — scale-invariant.
-
-        P6: also tick decay cadence counter (applies γ every N chains).
-        P7: also tick monotonic chain_counter for conflict throttle cooldown.
-        """
+        """Feed post-graduation rollback detector. Called per chain conclude."""
         r = float(terminal_reward)
         if self._status == "active":
             self._post_grad_rewards.append(r)
         else:
             self._pre_grad_rewards.append(r)
-        # P6 D2: tick decay cadence
+        # P6: tick decay cadence
         self._chains_since_decay = getattr(self, "_chains_since_decay", 0) + 1
         self._maybe_apply_decay()
         # P7: monotonic chain counter — used by conflict throttle cooldown check
@@ -2732,12 +2267,7 @@ class MetaCGNConsumer:
             return None
 
     def _enter_impasse(self, signal: str, diagnostic: str) -> str:
-        """P8: Emit META_CGN_IMPASSE + multi-consumer CGN_KNOWLEDGE_REQ.
-
-        Dedup (I-P8.1): one knowledge request per (signal, diagnostic_hash)
-        per impasse cycle. Second entry with same signature emits META_CGN_IMPASSE
-        but skips the knowledge request.
-        """
+        """P8: Emit META_CGN_IMPASSE + multi-consumer CGN_KNOWLEDGE_REQ."""
         self._impasse_state = signal
         self._impasse_detected_ts = time.time()
         self._impasse_total_fires += 1
@@ -2777,7 +2307,7 @@ class MetaCGNConsumer:
                     logger.info("[MetaCGN] Dedup: skipping CGN_KNOWLEDGE_REQ "
                                 "for same impasse signature %s", dedup_key)
                 else:
-                    # Multi-consumer broadcast (D8.1) with request_id (I-P8.2)
+                    # Multi-consumer broadcast (.1) with request_id (I)
                     import uuid
                     request_id = uuid.uuid4().hex[:16]
                     current_domain = self._last_impasse_domain if \
@@ -2794,7 +2324,7 @@ class MetaCGNConsumer:
                     self._send_queue.put({
                         "type": bus.CGN_KNOWLEDGE_REQ,
                         "src": self._module_name,
-                        "dst": "all",       # D8.1 broadcast
+                        "dst": "all",
                         "ts": time.time(),
                         "payload": {
                             "request_id": request_id,
@@ -2815,11 +2345,7 @@ class MetaCGNConsumer:
     # ── P8: SOAR-via-CGN handlers ──────────────────────────────────────
 
     def handle_knowledge_response(self, response_payload: dict) -> Optional[dict]:
-        """P8: Accumulate a CGN_KNOWLEDGE_RESP keyed by request_id.
-
-        If this response closes the window (or aggregation condition met),
-        returns the ranked winner for injection. Else returns None.
-        """
+        """P8: Accumulate a CGN_KNOWLEDGE_RESP keyed by request_id."""
         try:
             rid = str(response_payload.get("request_id", ""))
             # A3 observability — distinguish the miss modes.
@@ -2833,7 +2359,7 @@ class MetaCGNConsumer:
             if req.get("finalized"):
                 self._kr_aggregator_miss_finalized += 1
                 return None
-            # Track source credit (D8.5)
+            # Track source credit (.5)
             src = str(response_payload.get("source", "unknown"))
             self._knowledge_provided_by_source[src] = \
                 self._knowledge_provided_by_source.get(src, 0) + 1
@@ -2849,9 +2375,8 @@ class MetaCGNConsumer:
             return None
 
     def finalize_expired_requests(self) -> list:
-        """P8: Called per chain (via record_chain_outcome). Closes any window
-        older than P8_RESPONSE_WINDOW_SECONDS. Returns list of winners for
-        injection by caller (meta_reasoning engine).
+        """P8: Called per chain (via record_chain_outcome). Closes any window older than P8_RESPONSE_WINDOW_SECONDS.
+        Returns list of winners for injection by caller (meta_reasoning engine).
         """
         now = time.time()
         winners = []
@@ -2878,7 +2403,6 @@ class MetaCGNConsumer:
             # Garbage collect empty
             self._pending_knowledge_requests.pop(request_id, None)
             return None
-        # D8.3 B-hybrid ranking
         signal = req.get("impasse_signal", "")
         diag = req.get("impasse_diagnostic", "")
         domain = req.get("domain", "general")
@@ -2897,7 +2421,7 @@ class MetaCGNConsumer:
         return best
 
     def mark_helpful(self, source: str) -> None:
-        """D8.5: called when a knowledge response was successfully injected."""
+        """5: called when a knowledge response was successfully injected."""
         self._knowledge_helpful_by_source[source] = \
             self._knowledge_helpful_by_source.get(source, 0) + 1
 
@@ -2908,18 +2432,7 @@ class MetaCGNConsumer:
                                  high_disagreement_this_chain: bool = False,
                                  kappa_ci_reward: float = 0.3
                                  ) -> tuple:
-        """P9: compute r_grounded for reward blending.
-
-        Returns (r_grounded, per_primitive_debug).
-
-        E1 (pessimistic CI):  r_grounded = V_eff − κ·avg(CI_width)
-        E2 (H6 down-weight):  if H6 confirmed AND this chain had high α-β
-                              disagreement, divide by H6 confidence_multiplier
-                              (which is > 1 when H6 confirmed)
-
-        Falsafe: if consumer disabled or primitives empty → return (0.5, [])
-        to stay neutral in the blend.
-        """
+        """P9: compute r_grounded for reward blending."""
         if self._status in ("disabled_failsafe",
                             "disabled_boot_selftest_failed") or not primitives:
             return 0.5, []
@@ -2975,22 +2488,8 @@ class MetaCGNConsumer:
 
     def compute_blend_weights(self, current_domain: str = "general"
                               ) -> tuple:
-        """P9 D2 + E3 + E4: stage-driven (w_legacy, w_compound, w_grounded).
-
-        Base weights from graduation state (matches rFP §7):
-          shadow_mode     →  (0.5,  0.5,  0.0)   # Bootstrap
-          graduating      →  (0.4,  0.4,  0.2)   # Calibration (ramp)
-          active          →  (0.2,  0.3,  0.5)   # Mature
-          rolled_back     →  shadow_mode weights (safe fallback)
-          disabled_*      →  (0.5,  0.5,  0.0)   # D4 auto-zero
-
-        E3: β-dispersion EMA secondary gate — if β is still silent (EMA<0.05),
-            cap w_grounded at 0.05 regardless of stage.
-        E4: per-domain bonus — if current_domain has well-grounded primitives
-            (≥ 2 primitives with n_domain ≥ threshold), w_grounded × 1.15.
-        Re-normalizes to sum=1 at the end.
-        """
-        # D4 safety: disabled states force w_grounded = 0
+        """P9 + E3 + E4: stage-driven (w_legacy, w_compound, w_grounded)."""
+        # safety: disabled states force w_grounded = 0
         if self._status.startswith("disabled_"):
             return 0.5, 0.5, 0.0
         stage = self._status
@@ -3006,16 +2505,6 @@ class MetaCGNConsumer:
             w_leg, w_comp, w_grd = 0.2, 0.3, 0.5
         else:
             w_leg, w_comp, w_grd = 0.5, 0.5, 0.0
-        # E3: β-dispersion secondary gate
-        # 2026-04-19 rFP_chain_iql_v2 FIX-5: the hardcoded 0.05 threshold was
-        # causing a chicken-and-egg lock. β-dispersion on T1/T2/T3 measured
-        # 0.019-0.029 — all below 0.05, triggering the cap. But dispersion
-        # stays low *because* w_grounded is capped (META-CGN can't move V
-        # values without authority). Lowering threshold to 0.015 breaks the
-        # deadlock: w_grounded gets real authority → β updates drive V
-        # differentiation → dispersion climbs organically → gate opens fully.
-        # Thresholds are now toml-driven (E3 in rFP §7 stays intact; just
-        # calibrated to observed reality rather than a first-draft guess).
         disp_threshold = float(self._e3_dispersion_threshold)
         disp_cap = float(self._e3_dispersion_cap)
         if w_grd > disp_cap and self._beta_dispersion_ema < disp_threshold:
@@ -3042,13 +2531,8 @@ class MetaCGNConsumer:
     # ── P11: Kin Protocol — cross-Titan grounding transfer ───────────
 
     def export_kin_snapshot(self) -> dict:
-        """P11: return signable snapshot of grounding + HAOV state for
-        Kin Protocol consumption by peer Titans. Includes schema_version so
-        future kin protocol upgrades remain backward-compatible.
-
-        Excludes Titan-private state: pending knowledge requests, watchdog
-        window, signal tallies, conflict logs — all are per-Titan and not
-        meaningful as priors.
+        """P11: return signable snapshot of grounding + HAOV state for Kin Protocol consumption by peer Titans. Includes
+        schema_version so future kin protocol upgrades remain backward-compatible.
         """
         try:
             primitives_out = {}
@@ -3090,20 +2574,7 @@ class MetaCGNConsumer:
 
     def import_kin_snapshot(self, snapshot: dict,
                             confidence_scale: float = 0.5) -> dict:
-        """P11: import a peer Titan's kin snapshot as PRIORS (not overrides).
-
-        Strategy (rFP §10):
-        - For each primitive, scale the peer's (α,β) by `confidence_scale`
-          (default 0.5 — priors are half-strength vs native evidence)
-        - Merge by **weighted sum** into local posterior: a_local += scale·a_peer,
-          b_local += scale·b_peer. Preserves monotonic growth.
-        - Per-domain entries merged the same way.
-        - Skip confirmed HAOV hypotheses — they're chain-specific evidence,
-          not transferable priors.
-        - Schema version check: refuse v != 1.
-
-        Returns summary dict for logging/audit.
-        """
+        """P11: import a peer Titan's kin snapshot as PRIORS (not overrides)."""
         if self._status.startswith("disabled_"):
             return {"imported": False, "reason": "meta_cgn_disabled"}
         try:
@@ -3160,16 +2631,11 @@ class MetaCGNConsumer:
 
     # ── P10: Cross-consumer signal flow handler ───────────────────────
 
-    # ── COMPLETE-9 HAOV signal↔chain correlation telemetry ─────────
-    # Pure observability layer. Logs (ts, signal-event) and (ts, chain-outcome)
-    # entries to a unified JSONL. Next-session META-CGN-V2-HAOV-REFINEMENT
-    # joins them by time window to discover which (consumer, event_type,
-    # primitive) tuples actually correlate with chain success, then drifts
-    # quality_nudge values from hand-crafted toward learned.
 
     def _log_haov_entry(self, entry: dict) -> None:
-        """Append one HAOV telemetry entry (signal or chain) to the jsonl
-        log. Line-cap rotation keeps disk bounded. Silent on failure."""
+        """Append one HAOV telemetry entry (signal or chain) to the jsonl log. Line-cap rotation keeps disk bounded.
+        Silent on failure.
+        """
         try:
             if self._haov_log_lines >= self._haov_log_max_lines:
                 # Rotate — current becomes .archive, overwriting any prior
@@ -3191,20 +2657,7 @@ class MetaCGNConsumer:
                        domain: Optional[str] = None,
                        trigger_reason: Optional[str] = None,
                        grounding_concept: Optional[str] = None) -> None:
-        """Log chain-conclusion entry for HAOV correlation analysis.
-
-        Called from meta_reasoning chain-conclude path alongside
-        record_chain_outcome. Signal entries written from
-        handle_cross_consumer_signal. Join by time window (e.g. signals
-        within 60s before chain start) reveals which subsystem signals
-        actually predict outcome quality.
-
-        RFP_cgn_loop_closure §7.A — ``trigger_reason`` + ``grounding_concept``
-        are logged so gates G5 (share of chains with
-        trigger_reason=concept_grounding) and G11 (chains carrying a
-        grounding_concept) are checkable from the jsonl; they were absent
-        before, leaving §4.3/§4.7 unverifiable.
-        """
+        """Log chain-conclusion entry for HAOV correlation analysis."""
         self._log_haov_entry({
             "kind": "chain",
             "chain_id": int(chain_id) if chain_id is not None else -1,
@@ -3222,19 +2675,7 @@ class MetaCGNConsumer:
                                       domain: Optional[str] = None,
                                       narrative_context: Optional[dict] = None
                                       ) -> bool:
-        """P10 Layer 1: apply a cross-consumer signal as a pseudo-observation.
-
-        Incoming `META_CGN_SIGNAL {consumer, event_type, intensity, domain,
-        narrative_context}` → look up affected primitives in SIGNAL_TO_PRIMITIVE,
-        apply a tiny Beta update with weight = P10_SIGNAL_WEIGHT · intensity.
-
-        Returns True if applied, False if signal unknown (no mapping).
-
-        Layer 2 (narrative bridge) HOOK: if intensity ≥ threshold AND
-        narrative_context present, future code will trigger DuckDB recall +
-        reflection chain + writeback. v1 logs a counter; actual bridge is a
-        separate rFP (narrative meta-reasoning).
-        """
+        """P10 Layer 1: apply a cross-consumer signal as a pseudo-observation."""
         if self._status in ("disabled_failsafe",
                             "disabled_boot_selftest_failed"):
             return False
@@ -3257,10 +2698,6 @@ class MetaCGNConsumer:
                 mapping = _static
             if not mapping:
                 self._signals_rejected_unknown += 1
-                # Surface the orphan via BusHealthMonitor — logs WARN on
-                # first occurrence per tuple, then silent. Prevents the
-                # 2026-04-14 failure mode where 5 Phase 2 producers emitted
-                # signals the consumer silently discarded for hours.
                 try:
                     from ..core.bus_health import get_global_monitor
                     _m = get_global_monitor()
@@ -3270,29 +2707,11 @@ class MetaCGNConsumer:
                     swallow_warn('[logic.meta_cgn] MetaCGNConsumer.handle_cross_consumer_signal: from ..core.bus_health import get_global_monitor', _swallow_exc,
                                  key='logic.meta_cgn.MetaCGNConsumer.handle_cross_consumer_signal.line3181', throttle=100)
                 return False
-            # ── SOAR Phase 3 (2026-04-21): primitive_repeat_impasse uses
-            #    dynamic mapping driven by payload's repeated_primitive ──
-            #
-            # Phase 2 shipped static mapping {"FORMULATE": 0.5} as observability-
-            # only neutral nudge. Phase 3 promotes to LEARNING: when a
-            # repeat_impasse signal arrives with `repeated_primitive` in
-            # narrative_context, nudge THAT specific primitive with quality
-            # < 0.5 so META-CGN's β posterior learns "repetition of this
-            # primitive is lower-value than expected." The magnitude is
-            # capped (P10_SIGNAL_WEIGHT × intensity × 1 signal) so one event
-            # can't swing V; learning is gradual over accumulated samples.
-            # Static mapping preserved as fallback when payload is absent
-            # (never-seen old producer) — backwards-compatible.
             if (consumer == "meta" and
                     event_type == "primitive_repeat_impasse" and
                     isinstance(narrative_context, dict)):
                 _rp = narrative_context.get("repeated_primitive")
                 if isinstance(_rp, str) and _rp in self._primitives:
-                    # Dynamic mapping: nudge the actual repeated primitive
-                    # with quality 0.35 (below 0.5 neutral, above 0 worst —
-                    # "repetition is lower-value than expected, but not
-                    # catastrophically so"). Magnitude-capped via
-                    # P10_SIGNAL_WEIGHT × intensity in the loop below.
                     mapping = {_rp: 0.35}
             # Apply pseudo-observations
             intensity = max(0.0, min(1.0, float(intensity)))
@@ -3322,10 +2741,9 @@ class MetaCGNConsumer:
             if (intensity >= P10_NARRATIVE_TRIGGER_INTENSITY
                     and narrative_context):
                 self._narrative_hooks_deferred += 1
-                # Placeholder — future standalone rFP wires DuckDB recall here
-                logger.debug("[MetaCGN] Narrative hook deferred: consumer=%s "
-                             "event=%s intensity=%.2f (will be handled by "
-                             "narrative meta-reasoning rFP)",
+                # Placeholder — future standalone wires DuckDB recall here
+                logger.debug("[MetaCGN] Narrative hook deferred: consumer=%s event=%s intensity=%.2f (will be handled by narrative "
+                             "meta-reasoning plan)",
                              consumer, event_type, intensity)
             return True
         except Exception as e:
@@ -3334,30 +2752,7 @@ class MetaCGNConsumer:
             return False
 
     def apply_drift_hints(self, hints: list) -> dict:
-        """Apply analyzer-derived drift hints to SIGNAL_TO_PRIMITIVE overrides.
-
-        §2.6 of `rFP_cgn_consolidated.md`. Called by
-        `scripts/analyze_haov_correlations.py --apply` or equivalent.
-
-        Args:
-            hints: list of dicts from analyzer, each with keys:
-                - consumer   (str)   — signal source, e.g. "meta_reasoning"
-                - event      (str)   — event_type, e.g. "eureka"
-                - prim       (str)   — primitive name, e.g. "SYNTHESIZE"
-                - N          (int)   — sample count
-                - dir        (str)   — "increase" or "decrease"
-                - hint       (float) — raw magnitude (capped per call)
-
-        Returns:
-            {"applied": int, "skipped_low_n": int, "skipped_unknown": int,
-             "skipped_capped": int, "overrides": {(c,e): {p: v}}}
-
-        Magnitude cap: per-call adjustment capped at DRIFT_MAX_PER_APPLY.
-        Bounds: every override clamped to [DRIFT_BOUND_MIN, DRIFT_BOUND_MAX].
-        Samples below DRIFT_MIN_SAMPLES are silently skipped (noise).
-
-        Persisted via save_all / _load_state so drift survives restart.
-        """
+        """Apply analyzer-derived drift hints to SIGNAL_TO_PRIMITIVE overrides."""
         applied = 0
         skipped_low_n = 0
         skipped_unknown = 0
@@ -3448,8 +2843,9 @@ class MetaCGNConsumer:
                            w_leg: float, w_comp: float, w_grd: float,
                            r_leg: float, r_comp: float, r_grd: float,
                            terminal: float) -> None:
-        """E5: audit trail for reward blending — lets us chart stage
-        transitions + see when w_grounded actually drives reward."""
+        """E5: audit trail for reward blending — lets us chart stage transitions + see when w_grounded actually drives
+        reward.
+        """
         try:
             path = os.path.join(self._save_dir, "blend_weights_history.jsonl")
             # Rotate if >500KB (~5000 entries)
@@ -3478,12 +2874,7 @@ class MetaCGNConsumer:
                          key='logic.meta_cgn.MetaCGNConsumer.log_blend_weights.line3387', throttle=100)
 
     def handle_knowledge_request(self, request_payload: dict) -> Optional[dict]:
-        """D8.4: META-CGN as responder. Called when another consumer emits
-        CGN_KNOWLEDGE_REQ with dst="all" or dst="meta".
-
-        Responds with primitive grounding summary — top-3 primitives by V_eff
-        in the requested domain (falls back to pooled V).
-        """
+        """4: META-CGN as responder. Called when another consumer emits CGN_KNOWLEDGE_REQ with dst="all" or dst="meta"."""
         try:
             rid = str(request_payload.get("request_id", ""))
             requestor = str(request_payload.get("requestor", ""))
@@ -3546,7 +2937,7 @@ class MetaCGNConsumer:
             logger.info("[MetaCGN] Impasse α-boost window expired — "
                         "returning to healthy")
             self._impasse_state = "healthy"
-            # P8 I-P8.1: clear dedup signature so next impasse cycle can emit
+            # P8 I-: clear dedup signature so next impasse cycle can emit
             self._current_impasse_req_signature = None
             # Restore original HAOV min_samples
             for h in self._hypotheses.values():
@@ -3598,19 +2989,7 @@ class MetaCGNConsumer:
             return []
 
     def handle_teacher_grounding(self, payload: dict) -> None:
-        """Meta-Teacher β-posterior nudge (rFP_titan_meta_reasoning_teacher §5.2).
-
-        Teacher labels primitive usage quality per chain; this applies a
-        Beta(α,β) update with grounding_weight smaller than regular chain
-        evidence so teacher never dominates real outcomes.
-
-        payload: {chain_id, primitive_id, label_quality, ctx_fingerprint,
-                  grounding_weight}
-
-        Mirrors update_primitive_V (w·q / w·(1-q) with same EMA-decay
-        handling), but does NOT update per-domain slices or SharedValueNet
-        — teacher grounding is purely a global α,β nudge.
-        """
+        """Meta-Teacher β-posterior nudge."""
         if self._status in ("disabled_failsafe",
                             "disabled_boot_selftest_failed"):
             return
@@ -3674,7 +3053,7 @@ class MetaCGNConsumer:
             for p_id in self._primitives
         }
         usage_gini = round(_gini(n_share_vals), 4)
-        # Phase 2 graduation tightening: require per-primitive minimum sample
+        # graduation tightening: require per-primitive minimum sample
         # count + confirmed hypotheses, not just aggregate update count.
         primitives_well_sampled = sum(
             1 for p in self._primitives.values() if p.n_samples >= 50)
@@ -3713,7 +3092,7 @@ class MetaCGNConsumer:
             "ready_to_graduate": (
                 primitives_well_sampled >= 5 and
                 self._total_updates_applied >= 2000 and
-                confirmed_hypotheses >= 2 and  # was 3; 2 confirmed (domain_affinity + impasse) is sufficient evidence (2026-04-17)
+                confirmed_hypotheses >= 2 and
                 self._status == "shadow_mode"
             ),
             # ── P6: β-influence + usage + domain telemetry ──
@@ -3726,16 +3105,11 @@ class MetaCGNConsumer:
             "domain_fallbacks": self._domain_fallbacks,
             # ── P7: EUREKA accelerator + advisor-conflict telemetry ──
             "eureka_accelerated_updates": self._eureka_accelerated_updates,
-            # SPEC §23.8 / rFP_phase_c_130d_rust_l1_port §3.1 — per-hour
-            # rate consumed by outer_mind thinking[14] exploration_drive.
             "eureka_accelerated_per_hour": round(
                 self._eureka_accelerated_updates
                 / max(1.0, (time.time() - self._start_ts) / 3600.0),
                 4,
             ),
-            # SPEC §23.8 D-SPEC-87 (2026-05-18 Phase 3.F wave 3a) — 24h
-            # smoothing variant consumed by outer_mind willing[14]
-            # exploration_drive (denom 5 → 120 in Rust outer-mind-rs).
             "eureka_accelerated_per_day": round(
                 self._eureka_accelerated_updates
                 / max(1.0, (time.time() - self._start_ts) / 86400.0),
@@ -3760,12 +3134,6 @@ class MetaCGNConsumer:
             "knowledge_requests_empty": self._knowledge_requests_empty,
             "knowledge_responses_received": self._knowledge_responses_received,
             "knowledge_responses_sent": self._knowledge_responses_sent,
-            # A3 observability (2026-04-21): knowledge request/response chain
-            # diagnostic — if resp_seen_by_handler > responses_received, the
-            # aggregator is missing matches (probably rid mismatch or already-
-            # finalized). If resp_seen_by_handler == 0 but requests_emitted > 0,
-            # the break is UPSTREAM (knowledge_worker not emitting, or bus
-            # routing dropping CGN_KNOWLEDGE_RESP before it reaches spirit).
             "kr_resp_seen_by_handler": self._kr_resp_seen_by_handler,
             "kr_aggregator_miss_no_rid": self._kr_aggregator_miss_no_rid,
             "kr_aggregator_miss_rid_unknown": self._kr_aggregator_miss_rid_unknown,
@@ -3776,20 +3144,12 @@ class MetaCGNConsumer:
                 self._knowledge_provided_by_source),
             "knowledge_helpful_by_source": dict(
                 self._knowledge_helpful_by_source),
-            # SPEC §23.8 / rFP_phase_c_130d_rust_l1_port §3.1 — aggregated
-            # ratio consumed by outer_mind thinking[0] research_effectiveness
-            # + thinking[1] knowledge_retrieval and outer_spirit CHIT[0,6] +
-            # ANANDA[5,9]. Sum of helpful counts across sources / total
-            # responses received.
             "knowledge_helpful_ratio": round(
                 min(1.0, max(0.0,
                     sum(self._knowledge_helpful_by_source.values())
                     / max(1, self._knowledge_responses_received))),
                 4,
             ),
-            # §2.6 drift mechanism (2026-04-21) — analyzer-driven overrides
-            # to SIGNAL_TO_PRIMITIVE. Surfaced in full META-CGN telemetry
-            # so observatory + /v4/meta-cgn pick it up automatically.
             "drift": self.get_drift_stats(),
         }
 

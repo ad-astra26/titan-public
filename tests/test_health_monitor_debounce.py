@@ -1,22 +1,4 @@
-"""Falsifier: one slow probe must NOT be reported as "T1 is DOWN".
-
-Observed on T1, 2026-08-21 — two alert pairs inside ~1 hour:
-
-    07:04  🔴 T1 is DOWN  (service active but /health not responding)
-    07:05  ✅ T1 recovered
-    08:16  🔴 T1 is DOWN
-    08:17  ✅ T1 recovered
-
-Titan had in fact been up CONTINUOUSLY for 4.5 days across both — the service
-never restarted — and `/health` measures 7ms mean / 14ms max against a 3.0s
-probe timeout (~200x headroom). The probe is a SINGLE request, and the alert
-fired on any state change, so one slow sample produced a false outage.
-
-It also cannot be attributed: the probe runs in the separate `titan_console`
-process, so a stall on the MONITOR's side is indistinguishable from a stall on
-Titan's. Confirming across consecutive polls is what makes this a liveness
-check instead of a latency sample.
-"""
+""""""
 import pytest
 
 from titan_console import alerts as A
@@ -50,7 +32,7 @@ def test_default_requires_multiple_failures():
 
 
 def test_one_slow_probe_does_not_alert(mon, monkeypatch):
-    """THE FALSIFIER — this is the exact 2026-08-21 false alarm."""
+    """"""
     _probe(monkeypatch, True)
     mon.check_once()                      # establish UP
     _probe(monkeypatch, False)

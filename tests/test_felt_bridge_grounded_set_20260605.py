@@ -1,18 +1,4 @@
-"""RFP_inner_outer_felt_teaching_bridge §7.2 — Phase 2: event-sourced CGN grounded-set.
-
-Covers `titan_hcl/synthesis/felt_bridge.py` grounded-set:
-  • record_grounded → is_object_grounded (the event→set path)
-  • shared key-space normalization on both write + query
-  • durability: a fresh FeltBridge boot-seeds the in-memory mirror from the table
-  • idempotency (ON CONFLICT DO NOTHING)
-  • G18: is_object_grounded reads the in-memory mirror ONLY — no DB/RPC at query time
-  • soft-fail + empty-label guards
-
-This is the seam that replaces cgn_bridge.ensure_grounded for the Object-level
-grounding query. The producer (Phase 3) consumes is_object_grounded; the live event
-source is cgn_worker's CGN_CONCEPT_GROUNDED (offline we drive record_grounded directly,
-per the §7.2 data-flow).
-"""
+"""event-sourced CGN grounded-set."""
 from __future__ import annotations
 
 import duckdb
@@ -85,7 +71,7 @@ def test_durability_boot_seed():
     assert fb2.is_object_grounded("glacier") is False
 
 
-# ── G18: reads are in-memory only (no DB/RPC at query time) ───────────────
+# ──: reads are in-memory only (no DB/RPC at query time) ───────────────
 def test_g18_query_does_not_touch_writer():
     class _ReadFailWriter(_DirectWriter):
         def __init__(self):
@@ -101,7 +87,7 @@ def test_g18_query_does_not_touch_writer():
     fb = FeltBridge(duckdb.connect(":memory:"), w)
     assert fb.ensure_schema() is True
     fb.record_grounded("microbe")
-    w.fail = True  # any submit_sync from here on is a G18 violation
+    w.fail = True  # any submit_sync from here on is a violation
     assert fb.is_object_grounded("microbe") is True   # served from in-memory mirror
     assert fb.is_object_grounded("ghost") is False
 

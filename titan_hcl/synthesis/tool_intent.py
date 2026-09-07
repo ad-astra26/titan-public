@@ -1,22 +1,4 @@
-"""titan_hcl.synthesis.tool_intent — deterministic tool/oracle intent detector.
-
-Phase 6 follow-up (2026-06-01, Maker-greenlit): the agno chat path's heavy
-narration framing ("the Trinity decides, the LLM narrates", agno_hooks.py)
-steers the LLM into *role-playing* tool execution instead of emitting real
-`tool_calls` — so `coding_sandbox` was effectively never invoked in production
-and oracle coverage sat at 0. The fix moves tool invocation into the
-deterministic control plane (the hooks ARE the Trinity): detect tool-required
-intent here, then the PreHook force-executes (code present in the prompt) and
-the OVG PostHook backstops (code present in the response, else re-prompt).
-
-This module is pure + cheap (regex only) so it can run on EVERY chat turn in
-the PreHook without measurable cost. The expensive part — actually running the
-sandbox — only fires when intent is detected AND runnable code is extractable.
-
-No NL→code synthesis: we only ever execute code that literally appears in the
-prompt or the LLM's response. That keeps the verdict honest (the truth oracle
-runs the user's / model's own code) and the module small + auditable.
-"""
+"""titan_hcl.synthesis.tool_intent — deterministic tool/oracle intent detector."""
 from __future__ import annotations
 
 import re
@@ -37,16 +19,6 @@ _INTENT_PATTERNS: tuple[re.Pattern, ...] = tuple(
         r"\bfactorial of\b",
         r"\bfibonacci\s*\(",
         r"\bsum of\b",
-        # ── Natural-language + symbolic arithmetic (§24.12 Track 1 bootstrap).
-        # COLD-START crutch only: number-adjacent operators + math-function words
-        # so common compute phrasings ("17 times 23", "2^10", "144 divided by 12")
-        # route to the deterministic oracle instead of an LLM guess. The LONG-TERM,
-        # self-emergent path is the learned composite-prior (oracle-verified
-        # `compute→tool` macros matched by embedding similarity, §24.12 Track 2) —
-        # this regex is the bootstrap for when that library is still cold/sparse.
-        # Patterns are number-adjacent or specific math words to keep the
-        # false-positive rate low (a false flag costs only a no-op: intent without
-        # extractable code → no exec → normal fallback, per the module note above).
         r"\b\d+\s*(?:\*|×|\^|\*\*)\s*\d+",          # 17*23, 17×23, 2^10, 2**10
         r"\b\d+\s+(?:times|multiplied by|divided by|plus|minus|mod(?:ulo)?)\s+\d+",
         r"\bto the power of\b",
@@ -84,15 +56,7 @@ _SAFE_BUILTIN_CALLS = frozenset({
 
 @dataclass(frozen=True)
 class ToolIntent:
-    """Result of intent detection for one chat turn.
-
-    requires_tool — a deterministic compute/verify intent was detected.
-    tool_id       — the tool that should service it (coding_sandbox for now).
-    reason        — the matched signal (for telemetry / logs).
-    code          — runnable Python extracted from the source text, or "" when
-                    nothing executable was found (caller falls back to re-prompt
-                    or to extracting from the LLM response).
-    """
+    """Result of intent detection for one chat turn."""
     requires_tool: bool = False
     tool_id: str = ""
     reason: str = ""
@@ -113,17 +77,7 @@ def _signal(text: str) -> str:
 
 
 def extract_executable(text: str) -> str:
-    """Extract runnable Python from free text (prompt OR LLM response).
-
-    Strategy (most-reliable first):
-      1. Fenced ```python``` block — used verbatim (largest one wins).
-      2. Inline-backtick code snippet(s) containing a def/return/expr, plus a
-         `print(<call>)` for the most relevant function call mentioned so the
-         sandbox emits a stdout to verify against.
-      3. A bare call to a known safe builtin (e.g. `sum(...)`) → printed.
-
-    Returns "" when nothing safely executable is found. Never raises.
-    """
+    """Extract runnable Python from free text (prompt OR LLM response)."""
     if not text:
         return ""
     try:
@@ -151,11 +105,6 @@ def extract_executable(text: str) -> str:
                 code = f"{code}\nprint({call})"
             return code
 
-        # 3) Bare safe-builtin call with (possibly nested) balanced parens,
-        #    e.g. "sum([i**2 for i in range(10)])". If the text also asserts a
-        #    value ("equals 285"), bake an assert so the verdict is HONEST
-        #    (true only if the claim actually holds) rather than just
-        #    "ran without error".
         expr = _outermost_safe_call(text)
         if expr:
             equals = _EQUALS_RE.search(text)
@@ -185,9 +134,10 @@ def _scan_balanced(text: str, open_idx: int) -> int:
 
 
 def _outermost_safe_call(text: str) -> str:
-    """Find the outermost balanced `builtin(...)` call expression in `text`.
-    Skips calls nested inside an already-captured span so `sum([... range(10)])`
-    returns the whole `sum(...)`, not the inner `range(10)`. Returns "" if none."""
+    """Find the outermost balanced `builtin(...)` call expression in `text`. Skips calls nested inside an already-
+    captured span so `sum([... range(10)])` returns the whole `sum(...)`, not the inner `range(10)`. Returns "" if
+    none.
+    """
     captured_end = -1
     for m in _CALL_START_RE.finditer(text):
         if m.start() < captured_end:
@@ -212,14 +162,9 @@ def _defined_names(code: str) -> set[str]:
 
 
 def _relevant_call(text: str, defined: set[str]) -> str:
-    """Find the most relevant function-call expression in `text` that targets a
-    locally-defined function. Prefers a call with literal args (e.g. add(7, 3))
-    over the function's own `def` signature (e.g. add(a, b)). Returns "" if none.
-
-    The `def name(params)` signature also matches the call regex, so we skip any
-    match immediately preceded by `def ` and prefer args containing a literal
-    (digit / quote / bracket) — that distinguishes an invocation from a
-    definition or a same-name recursive call on symbolic params.
+    """Find the most relevant function-call expression in `text` that targets a locally-defined function. Prefers a
+    call with literal args (e.g. add(7, 3)) over the function's own `def` signature (e.g. add(a, b)). Returns ""
+    if none.
     """
     literal = re.compile(r"[\d'\"\[]")
     fallback = ""
@@ -238,16 +183,7 @@ def _relevant_call(text: str, defined: set[str]) -> str:
 
 
 def detect_tool_intent(prompt: str, response: str = "") -> ToolIntent:
-    """Detect whether this turn requires a deterministic tool/oracle call.
-
-    `prompt` is the user message (used in the PreHook, before the LLM runs).
-    `response` is the LLM output (used in the PostHook backstop, when set) —
-    the model often writes the code it *claims* to have run, which we can then
-    execute for real.
-
-    Code extraction prefers the response (it usually carries the concrete code
-    block) and falls back to the prompt.
-    """
+    """Detect whether this turn requires a deterministic tool/oracle call."""
     text = prompt or ""
     sig = _signal(text)
     if not sig and response:
@@ -274,9 +210,9 @@ _CLAIM_RE = re.compile(
 
 
 def _claims_execution(response: str) -> str:
-    """Detect a response that *claims* a sandbox run (hallucinated execution).
-    Returns the matched phrase or ''. Used by the PostHook backstop to catch
-    fake-execution narration even when the prompt signal was weak."""
+    """Detect a response that *claims* a sandbox run (hallucinated execution). Returns the matched phrase or ''. Used
+    by the PostHook backstop to catch fake-execution narration even when the prompt signal was weak.
+    """
     m = _CLAIM_RE.search(response or "")
     return m.group(0) if m else ""
 

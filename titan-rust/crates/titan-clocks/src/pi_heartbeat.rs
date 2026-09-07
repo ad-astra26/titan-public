@@ -1,15 +1,4 @@
 //! pi_heartbeat — ~3 Hz consciousness pulse + `KERNEL_EPOCH_TICK` publisher.
-//!
-//! Per SPEC §10.H + §7.1 + §8.1:
-//! - Tick cadence: `KERNEL_PI_HEARTBEAT_INTERVAL_S = 0.333…` (≈3 Hz)
-//! - Slot `pi_heartbeat.bin` = 24B header + 12B payload (`f32 phase | u64 pulse_count`)
-//! - Slot `epoch_counter.bin` = 24B header + 8B payload (`u64 epoch_id LE`)
-//! - Bus message: `KERNEL_EPOCH_TICK` (P0, never drop) per §8.1
-//!   payload: `{epoch_id: u64, ts: f64, dt_s: f64}`
-//!
-//! Publishing `KERNEL_EPOCH_TICK` is delegated to an injected
-//! [`EpochTickPublisher`] trait — keeps the loop testable without a real
-//! broker (the kernel binary in C2-6 wires it to titan-bus).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -37,13 +26,9 @@ pub struct PiTickEvent {
 }
 
 /// Trait abstracting how `KERNEL_EPOCH_TICK` is published.
-///
-/// In tests we use a mock that records events. The kernel binary (C2-6)
-/// implements this against `titan-bus::BusBroker`.
 pub trait EpochTickPublisher: Send + Sync {
-    /// Publish one tick event. Returning an error logs a warning but does
-    /// NOT halt the heartbeat loop (heartbeat is best-effort under bus
-    /// pressure; subscribers can resync from `epoch_counter.bin`).
+    /// Publish one tick event. Returning an error logs a warning but does NOT halt the heartbeat loop (heartbeat is
+    /// best-effort under bus pressure; subscribers can resync from `epoch_counter.bin`).
     fn publish(&self, event: &PiTickEvent) -> Result<(), String>;
 }
 
@@ -56,10 +41,6 @@ impl EpochTickPublisher for NoopPublisher {
 }
 
 /// Stateful π-heartbeat. Each `tick()` increments pulse_count + epoch_id.
-///
-/// Phase advances by `KERNEL_PI_HEARTBEAT_INTERVAL_S` per tick (mod 1.0)
-/// — this is a non-meaningful local phase variable kept for §7.1
-/// compatibility; consciousness-level meaning is in epoch_id.
 pub struct PiHeartbeat {
     pulse_count: u64,
     epoch_id: u64,
@@ -157,12 +138,6 @@ impl Default for PiHeartbeat {
 }
 
 /// Run the π-heartbeat loop until shutdown.
-///
-/// Per tick:
-/// 1. Advance internal state
-/// 2. Write `pi_heartbeat.bin` (SeqLock)
-/// 3. Write `epoch_counter.bin` (SeqLock)
-/// 4. Publish `KERNEL_EPOCH_TICK` via `publisher`
 pub async fn run_pi_heartbeat_loop(
     pi_slot: Arc<AsyncMutex<Slot>>,
     epoch_slot: Arc<AsyncMutex<Slot>>,
@@ -283,7 +258,7 @@ mod tests {
 
     #[test]
     fn encode_pi_payload_layout_matches_spec_7_1() {
-        // SPEC §7.1: f32 phase + u64 pulse_count = 12 bytes
+        // f32 phase + u64 pulse_count = 12 bytes
         let mut hb = PiHeartbeat::new();
         hb.tick();
         let payload = hb.encode_pi_payload();
@@ -294,7 +269,6 @@ mod tests {
 
     #[test]
     fn encode_epoch_payload_layout_matches_spec_7_1() {
-        // SPEC §7.1: u64 LE = 8 bytes
         let mut hb = PiHeartbeat::new();
         hb.tick();
         let payload = hb.encode_epoch_payload();

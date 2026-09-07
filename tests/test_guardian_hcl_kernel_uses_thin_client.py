@@ -1,9 +1,5 @@
-"""
-test_guardian_hcl_kernel_uses_thin_client — verify TitanKernel constructs
-GuardianHCLClient (NOT the in-process Guardian) under Phase 6.
-
-Phase 6 / SPEC §11.B.4 / D-SPEC-135 / v1.62.0. Closes the PURE CUTOVER
-invariant: NO in-process Guardian construction left behind in the kernel.
+"""test_guardian_hcl_kernel_uses_thin_client — verify TitanKernel constructs GuardianHCLClient (NOT the in-
+process Guardian).
 """
 import inspect
 
@@ -12,10 +8,9 @@ from titan_hcl.guardian_hcl_client import GuardianHCLClient
 
 
 def test_kernel_imports_guardianhclclient_not_guardian():
-    """The kernel module must import GuardianHCLClient (the Phase 6 thin
-    client) and NOT the legacy in-process Guardian class. Source-level
-    inspection — covers the import statement before any TitanKernel
-    instance is created."""
+    """The kernel module must import GuardianHCLClient (the thin client) and NOT the legacy in-process Guardian
+    class. Source-level inspection — covers the import statement before any TitanKernel instance is created.
+    """
     src = inspect.getsource(kernel_mod)
     assert "from titan_hcl.guardian_hcl_client import GuardianHCLClient" in src, (
         "Phase 6 PURE CUTOVER: kernel.py must import GuardianHCLClient, not "
@@ -26,8 +21,7 @@ def test_kernel_imports_guardianhclclient_not_guardian():
 
 
 def test_kernel_does_not_construct_guardian_in_init():
-    """Source-level check that __init__ assigns GuardianHCLClient(self.bus)
-    to self.guardian, never Guardian(...)"""
+    """Source-level check that __init__ assigns GuardianHCLClient(self.bus) to self.guardian, never Guardian(...)"""
     src = inspect.getsource(kernel_mod)
     assert "GuardianHCLClient(self.bus)" in src, (
         "Phase 6: self.guardian must be a GuardianHCLClient instance")
@@ -43,9 +37,9 @@ def test_kernel_does_not_construct_guardian_in_init():
 
 
 def test_kernel_guardian_loop_carved_to_state_publish_loop():
-    """Phase 6 renamed _guardian_loop → _l0_state_publish_loop (drops
-    Guardian.monitor_tick + drain_send_queues + guardian_state.bin publish;
-    keeps soul_state.bin + network_state.bin publish)."""
+    """renamed _guardian_loop → _l0_state_publish_loop (drops Guardian.monitor_tick + drain_send_queues +
+    guardian_state.bin publish; keeps soul_state.bin + network_state.bin publish).
+    """
     src = inspect.getsource(kernel_mod)
     assert "async def _l0_state_publish_loop" in src, (
         "Phase 6 renamed the loop to _l0_state_publish_loop")
@@ -55,8 +49,9 @@ def test_kernel_guardian_loop_carved_to_state_publish_loop():
 
 def test_guardian_hcl_client_provides_full_legacy_surface():
     """Plugin callsites use self.guardian.{start,stop,is_running,_modules,
-    get_status,reload_module,restart_module,stop_all,start_all,enable,
-    drain_send_queues,monitor_tick}. All must exist on the client."""
+    get_status,reload_module,restart_module,stop_all,start_all,enable, drain_send_queues,monitor_tick}. All must
+    exist on the client.
+    """
     required = {
         "start", "stop", "is_running", "_modules", "get_status",
         "reload_module", "restart_module", "stop_all", "start_all",

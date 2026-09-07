@@ -1,36 +1,4 @@
-"""SPEC §24.6 — Skip-if-unchanged content_hash cache.
-
-Per-file SHA256 cache at `data/backup_content_hashes.json`. Computed before
-tarball build. If hash unchanged since last upload of this file, manifest
-event lists it under `skipped_files` with a pointer to the previous tx_id /
-event_id that still contains it.
-
-Restore walks back to the most recent event that physically uploaded the
-file — never silently drops a file from coverage (per SPEC §24.6 + rFP §1.9
-locked-in principle).
-
-Cache schema:
-    {
-      "titan_id": "T1",
-      "schema_version": 1,
-      "files": {
-        "data/inner_memory.db": {
-          "sha256": "<hex>",
-          "last_upload_event_id": "<uuid4>",
-          "last_upload_tx_id": "<arweave_tx | local_event_id>",
-          "last_upload_ts": <float>,
-          "size_bytes": <int>
-        },
-        ...
-      }
-    }
-
-Cheap pre-check: on-disk file mtime > cache.last_upload_ts → SHA256 recompute.
-Otherwise: trust cache. Mtime is a heuristic; if mtime hasn't changed but
-content somehow did (clock skew / out-of-band rewrite), the SHA256 mismatch
-that would surface at restore time triggers BACKUP_MERKLE_MISMATCH — never
-a silent miss.
-"""
+"""Skip-if-unchanged content_hash cache."""
 
 from __future__ import annotations
 
@@ -56,9 +24,8 @@ def _sha256_file(path: str) -> str:
 
 
 def _atomic_write_json(path: str, data: dict) -> None:
-    """Atomic write per SPEC §11.H.2 — single-file, no .bak rotation
-    (this cache is rebuildable from current files + manifest; not load-
-    bearing for crash recovery). Tmp + rename only.
+    """Atomic write per — single-file, no.bak rotation (this cache is rebuildable from current files + manifest; not
+    load- bearing for crash recovery). Tmp + rename only.
     """
     parent = os.path.dirname(path) or "."
     os.makedirs(parent, exist_ok=True)
@@ -121,39 +88,18 @@ class ContentHashCache:
     # ── core ops ─────────────────────────────────────────────────────────
 
     def compute_current_hash(self, file_path: str) -> Optional[str]:
-        """Compute SHA256 of `file_path` (or None if file missing).
-
-        Public method — does NOT touch cache. Used both by skip-check and
-        by post-upload record. Returns hex string."""
+        """Compute SHA256 of `file_path` (or None if file missing)."""
         try:
             return _sha256_file(file_path)
         except (OSError, FileNotFoundError):
             return None
 
     def get_cached_entry(self, file_path: str) -> Optional[dict]:
-        """Return the cache entry for `file_path` (or None if absent).
-
-        Entry shape: {sha256, last_upload_event_id, last_upload_tx_id,
-                      last_upload_ts, size_bytes}.
-        """
+        """Return the cache entry for `file_path` (or None if absent)."""
         return self._data["files"].get(file_path)
 
     def is_unchanged_since_last_upload(self, file_path: str) -> tuple[bool, Optional[str]]:
-        """Cheap mtime pre-check → SHA256 confirm. Returns (unchanged, current_sha256).
-
-        Cheap-path: file mtime ≤ cached.last_upload_ts → True without
-        recomputing SHA256 (filesystem hasn't touched the file since last
-        upload). Recompute on miss to detect out-of-band rewrites that
-        preserved mtime (rare).
-
-        Returns:
-            (True, None)            — unchanged, used the cheap mtime path
-                                       (caller can trust cached.sha256)
-            (True, "<hex>")          — unchanged, verified via SHA256 recompute
-            (False, "<hex>")         — CHANGED, caller must ship; pass this
-                                       hash to record_upload after success
-            (False, None)            — file missing on disk
-        """
+        """Cheap mtime pre-check → SHA256 confirm. Returns (unchanged, current_sha256)."""
         if not os.path.exists(file_path):
             return (False, None)
 
@@ -181,17 +127,8 @@ class ContentHashCache:
     def record_upload(self, file_path: str, sha256: str, event_id: str,
                       tx_id: Optional[str], size_bytes: Optional[int] = None,
                       now: Optional[float] = None) -> None:
-        """Record a successful upload — call AFTER the upload + manifest
-        event lands so we don't poison the cache on transient failures.
-
-        Args:
-            file_path: in-scope archive path (key in cache.files dict)
-            sha256: content hash (must match what was uploaded)
-            event_id: manifest event_id this upload was anchored in
-            tx_id: Arweave tx_id (or local event_id for local plane) —
-                   pointer that restore uses to find this file's content
-            size_bytes: optional file size at upload time (diagnostic)
-            now: optional ts override (for tests)
+        """Record a successful upload — call AFTER the upload + manifest event lands so we don't poison the cache on
+        transient failures.
         """
         if size_bytes is None:
             try:
@@ -207,15 +144,8 @@ class ContentHashCache:
         }
 
     def make_skipped_file_pointer(self, file_path: str) -> Optional[dict]:
-        """Build the manifest event's `skipped_files[]` entry for an
-        unchanged file. Returns None if no cached entry exists (file has
-        never been uploaded — must ship).
-
-        Pointer shape per SPEC §24.3:
-            {"path": <archive_path>,
-             "prev_tx_id": <last_upload_tx_id>,
-             "prev_event_id": <last_upload_event_id>}
-        Restore walks back to that event to retrieve the file content.
+        """Build the manifest event's `skipped_files[]` entry for an unchanged file. Returns None if no cached entry
+        exists (file has never been uploaded — must ship).
         """
         cached = self.get_cached_entry(file_path)
         if cached is None:

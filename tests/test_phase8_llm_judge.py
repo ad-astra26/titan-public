@@ -1,16 +1,4 @@
-"""Phase 8 — LLMJudge unit tests (D-SPEC-PHASE8 / INV-Syn-21).
-
-Covers:
-- score_tx parses {verdict, rationale, confidence}
-- score_tx returns None on malformed / unknown verdict
-- score_tx returns None on provider exception / timeout
-- version_tag stable across calls; changes with model_id
-- score_window filters to scored_by IS NULL
-- score_window respects per_pass_cap (most-recent first)
-- score_window anchors batch + scored_by patch via writer
-- score_window empty window — batch still anchored (auditable "no work" record)
-- Merkle root deterministic
-"""
+"""LLMJudge unit tests (D--PHASE8)."""
 from __future__ import annotations
 
 import time
@@ -200,7 +188,6 @@ def test_score_window_most_recent_first():
         per_pass_cap=2,
     )
     judge.score_window(since_ts=0.0)
-    # write_llm_judge_batch entries should be the most-recent 2: t4, t3
     call_args = writer.write_llm_judge_batch.call_args
     entries = call_args.kwargs["entries"]
     scored_hashes = {e["parent_tool_call_tx"] for e in entries}

@@ -1,17 +1,4 @@
-"""Phase 1 tests for rFP_haov_efficacy_closure — F4 verify rewire + F2.
-
-Covers:
-  - cgn.verify_impasse_resolution() — generic in-process impasse verifier
-    (confirms when the impasse clears, falsifies while it persists).
-  - cgn.detect_impasse(form_hypothesis=False) — side-effect-free check (must not
-    spawn new hypotheses while verifying an existing one).
-  - cgn_worker._local_haov_verify() — impasse hypotheses verify locally (no bus),
-    moving the tracker's confirmed/falsified stats; consumers with a live
-    specialist verifier still route via the bus.
-  - cgn_worker._HAOV_DEST_MAP — no dead "spirit"/"dreaming" routes remain.
-
-Run: python -m pytest tests/test_haov_efficacy.py -v -p no:anchorpy --tb=short
-"""
+"""tests for — F4 verify rewire + F2."""
 import numpy as np
 import pytest
 
@@ -112,8 +99,9 @@ def test_local_verify_confirms_when_resolved(tmp_path):
 
 
 def test_local_verify_routes_specialist_consumers_via_bus(tmp_path):
-    """language has a live specialist verifier → concept-grounding hypotheses
-    must NOT be verified locally (caller routes via bus → returns False)."""
+    """language has a live specialist verifier → concept-grounding hypotheses must NOT be verified locally (caller
+    routes via bus → returns False).
+    """
     from titan_hcl.modules.cgn_worker import _local_haov_verify
     cgn = _mk_cgn(tmp_path)
     cgn.register_consumer(CGNConsumerConfig(name="language"))
@@ -127,7 +115,7 @@ def test_local_verify_routes_specialist_consumers_via_bus(tmp_path):
     assert _local_haov_verify(cgn, tracker, "language") is False
 
 
-# ── Phase 2 / F1 / C1 — verified rules flow into get_cross_insights ─────────
+# ── / F1 / C1 — verified rules flow into get_cross_insights ─────────
 
 def test_c1_verified_rules_appear_in_cross_insights(tmp_path):
     cgn = _mk_cgn(tmp_path)

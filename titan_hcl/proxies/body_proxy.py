@@ -1,9 +1,4 @@
-"""
-Body Module Proxy — SHM-direct bridge to the supervised Body process.
-
-Phase C Session 4 (rFP §4.C.3): both methods read SHM directly per
-Preamble G18 (state transport is SHM, never bus). Zero sync bus.request.
-"""
+"""Body Module Proxy — SHM-direct bridge to the supervised Body process."""
 from __future__ import annotations
 
 import logging
@@ -41,9 +36,7 @@ class BodyProxy:
         self._fallback_counts: dict[str, int] = {}
 
         logger.info(
-            "[BodyProxy] initialized SHM-direct readers — titan_id=%s "
-            "shm_root=%s (inner_body_5d.bin + body_state.bin per "
-            "Preamble G18)", self._titan_id, self._shm_root)
+            "[BodyProxy] initialized SHM-direct readers — titan_id=%s shm_root=%s (inner_body_5d.bin)", self._titan_id, self._shm_root)
 
     def _track_fallback(self, slot_name: str, reason: str) -> None:
         prev = self._fallback_counts.get(slot_name, 0)
@@ -92,13 +85,7 @@ class BodyProxy:
         return [0.5] * 5
 
     def get_body_details(self) -> dict:
-        """Get detailed sensor readings via SHM (body_state.bin).
-
-        Returns the same shape as the legacy bus.request("get_details")
-        path: {tensor, details, history_size, severity_multipliers,
-        focus_nudges, ...} plus extended outer_context fields populated
-        by BodyStatePublisher.
-        """
+        """Get detailed sensor readings via SHM (body_state.bin)."""
         decoded = self._read_body_state()
         if decoded is None:
             return {}

@@ -1,18 +1,4 @@
-"""Phase 6 — `x_research` ToolPlug (§P6.I).
-
-Wraps the existing `SocialXGateway` (sole sanctioned X path per
-`feedback_social_x_gateway_post_is_sole_sanctioned_x_path`) as a
-`ToolPlug`. Doubles as `TruthOraclePlug` via the P6.E `x_oracle`
-wrapper (same gateway instance, two surfaces).
-
-Capabilities: ``["post", "fetch_thread", "fetch_topic", "fetch_account"]``.
-
-Per arch §11.3 + INV-12: this is the engine's only sanctioned write
-path to X. Pre-P6 the gateway existed but was invoked from multiple
-producers; P6 routes all those invocations through this ToolPlug so
-every X action becomes a procedural-fork TX (auditable) per INV-12
-"every tool call anchored + skill-compilable".
-"""
+"""`x_research` ToolPlug."""
 from __future__ import annotations
 
 import logging
@@ -47,11 +33,11 @@ class XResearchTool(ToolPlugBase):
         self._gateway = gateway
         self._api_key = api_key
         # Share the same gateway with the oracle wrapper so one process,
-        # two surfaces (arch §11.3).
+        # two surfaces (arch).
         self._oracle = x_oracle or XOracle(gateway, api_key=api_key)
 
     def oracle(self) -> Optional[TruthOraclePlug]:
-        """Doubling-as-oracle surface (arch §11.1 / §11.3)."""
+        """Doubling-as-oracle surface (arch)."""
         return self._oracle
 
     def _execute(self, call: ToolCall) -> dict:
@@ -87,11 +73,7 @@ class XResearchTool(ToolPlugBase):
     # ── capability handlers ────────────────────────────────────────────
 
     def _do_post(self, call: ToolCall) -> dict:
-        """Delegate to SocialXGateway's sanctioned post path.
-
-        SocialXGateway is the only allowed X writer per memory rule;
-        the gateway returns a dict with status + tweet_id on success.
-        """
+        """Delegate to SocialXGateway's sanctioned post path."""
         text = str(call.args.get("text", "")).strip()
         if not text:
             return {"success": False, "result_summary": "missing 'text' arg for post"}

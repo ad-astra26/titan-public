@@ -1,22 +1,4 @@
-"""
-social_perception_state_publisher — Phase C Session 3 §4.B.4.
-
-Publishes social_perception_state.bin from spirit_worker context.
-Source: ``inner_state.observables`` or ``spirit_proxy._bus.request("get_social_perception_stats")``-style
-data which lives inside spirit_loop's state_refs at runtime. Per
-SPEC §23.13 producer 22, this is the per-titan social perception layer
-sourced from inner_state observables (sentiment_ema, interaction_rate,
-social_activity).
-
-Owner per G21: spirit_worker (only). Replaces the
-``spirit_proxy._bus.request(action="get_social_perception_stats")`` call
-chain in `_gather_outer_sources` (plugin.py:3323) which is currently
-sync-RPC and contributes to the broker pressure on T3.
-
-Schema:
-  { sentiment_ema, interaction_rate, social_activity,
-    last_interaction_ts, ts }
-"""
+""""""
 from __future__ import annotations
 
 from typing import Any
@@ -33,27 +15,7 @@ class SocialPerceptionStatePublisher(BaseStatePublisher):
     slot_spec = SOCIAL_PERCEPTION_STATE_SPEC
 
     def _compute_payload(self, state_refs: dict[str, Any]) -> dict[str, Any]:
-        """Compute social-perception fields from real felt_experiences data.
-
-        Wave 4a Cat A fix (D-SPEC-89, 2026-05-18): the original `inner_state.
-        observables` path was a dead end — InnerState's `observables` dict
-        carries ObservableEngine output (coherence/magnitude/velocity/direction
-        /polarity per body part) NOT sentiment fields. The sentiment field
-        path was never wired → sentiment_ema=0 fleet-wide despite 100+ persona
-        social sessions per Titan.
-
-        Real source: `events_teacher.db.felt_experiences` table written by
-        social_worker on each FELT_EXPERIENCE_CAPTURED event. Columns:
-        sentiment, arousal, relevance, created_at, contagion_type.
-
-        Compute:
-        - sentiment_ema   = avg(sentiment) of felt_experiences in last 24h
-        - interaction_rate = count of felt_experiences in last 24h / 24
-        - social_activity = clamp(count_24h / 50, 1.0)
-        - last_interaction_ts = max(created_at)
-
-        Falls back to neutral defaults on DB-missing / no-rows.
-        """
+        """Compute social-perception fields from real felt_experiences data."""
         import os
         import sqlite3
         import time
@@ -71,10 +33,6 @@ class SocialPerceptionStatePublisher(BaseStatePublisher):
                 now = time.time()
                 con = sqlite3.connect(db_path, timeout=2.0)
                 try:
-                    # Cascade through windows — use the freshest window that
-                    # has data. Active Titans hit 24h; quiet ones use 7d/all.
-                    # Rate calculations scale by the window denominator so
-                    # comparable across windows.
                     for window_s, scale_h in (
                         (86400, 24.0),       # 24h
                         (3 * 86400, 72.0),   # 72h

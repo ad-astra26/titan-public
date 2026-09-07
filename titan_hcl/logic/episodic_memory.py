@@ -1,15 +1,4 @@
-"""
-titan_hcl/logic/episodic_memory.py — Autobiographical Episodic Memory.
-
-Stores significant life events with full felt-context:
-"What happened to me, when, and how it felt."
-
-Unlike semantic memory (Cognee: what I know) or dream memory (e_mem:
-what I distilled), episodic memory is autobiographical — the story
-of Titan's life told through his most significant moments.
-
-Significance-gated: only records events above threshold.
-"""
+"""titan_hcl/logic/episodic_memory.py — Autobiographical Episodic Memory."""
 import json
 import logging
 import math
@@ -26,7 +15,7 @@ SIGNIFICANCE_THRESHOLD = 0.3
 # Event types (documentation; `event_type` is free-form — the per-event EMA key).
 EVENT_TYPES = (
     "word_learned",      # Learned a new word
-    "conversation",      # Had a conversation (§7.2 — turn-judge reward, person-linked)
+    "conversation",      # Had a conversation (turn-judge reward, person-linked)
     "hormonal_spike",    # Extreme hormonal event
     "great_pulse",       # GREAT PULSE integration
     "dreaming_start",    # Entered dreaming
@@ -36,30 +25,16 @@ EVENT_TYPES = (
     "first_time",        # Any first-time event
     "pi_cluster",        # π-cluster detected
     "bookmark",          # Dream bookmarked
-    "kin_exchange",      # Kin encounter (Phase 1)
-    # §7.2 Phase 2 — synthesis-resident affective-signal episodes (felt_impact set):
+    "kin_exchange",
+    # synthesis-resident affective-signal episodes (felt_impact set)
     "skill_score", "sol_receipt", "maker_bond", "x_engagement", "chain_reuse",
-    "experience_feel",   # §7.2 — reasoning-COMMIT felt outcome (native, surprise-only)
+    "experience_feel",   # reasoning-COMMIT felt outcome (native, surprise-only)
 )
 
 
 def compute_significance(event_type: str, metric: float, state_path: str,
                          cfg=None) -> Optional[float]:
-    """Emergent episodic significance = the affective-loop SURPRISE of `metric`
-    folded into a per-event EMA baseline (RFP_phase_c_actr_memory_rehoming §4.1).
-
-    Reuses `affective_nudge.compute_event_nudge` (the affective loop's event-signal
-    scorer) against a cognitive_worker-OWNED `state_path` (single-writer; NOT the
-    synthesis-pinned affective_nudge_state.json) and returns only the `surprise`
-    scalar — NO net, NO valence (an episode is significant whether the surprise is
-    pleasant or not; `intrinsic_positive=True` just keeps the scorer from dropping
-    below-baseline events). The baseline is keyed by `event_type`, so great_pulse /
-    dreaming_start / dreaming_end / kin_exchange each habituate independently.
-
-    Returns None on the honest "nothing earned" cases (zero metric, first-ever
-    observation / still warming up, or surprise→0 on-baseline) → the caller does NOT
-    record. Surprise is unbounded above; `record_episode`'s SIGNIFICANCE_THRESHOLD
-    then gates which surprises are large enough to remember. Never raises."""
+    """Emergent episodic significance = the affective-loop SURPRISE of `metric` folded into a per-event EMA baseline."""
     try:
         from titan_hcl.logic.affective_nudge import (
             compute_event_nudge, AffectiveConfig)
@@ -85,14 +60,7 @@ def _cosine_sim(a: list, b: list) -> float:
 
 
 class EpisodicMemory:
-    """Autobiographical memory — Titan's life story.
-
-    Records significant events with:
-    - What happened (event_type + description)
-    - How it felt (130D felt_state + hormonal snapshot)
-    - When (epoch_id)
-    - How important (significance score)
-    """
+    """Autobiographical memory — Titan's life story."""
 
     def __init__(self, db_path: str):
         self._db_path = db_path
@@ -119,13 +87,6 @@ class EpisodicMemory:
                 created_at REAL NOT NULL
             )
         """)
-        # RFP_phase_c_actr_memory_rehoming §7.2 (Phase 2) — additive, backward-
-        # compatible columns. `felt_impact` = the affective net's learned magnitude
-        # (how much the event moved Titan; NULL for surprise-only events that have
-        # no net, e.g. the cognitive_worker-native triggers). `person_id` = the
-        # recognized interlocutor (links a `conversation` episode to the
-        # PresenceCapture identity). Existing rows survive (ADD COLUMN IF NOT EXISTS
-        # leaves them NULL). SQLite ignores a duplicate add via the IF NOT EXISTS.
         for _col, _decl in (("felt_impact", "REAL"), ("person_id", "TEXT")):
             try:
                 self._conn.execute(
@@ -157,14 +118,7 @@ class EpisodicMemory:
         felt_impact: Optional[float] = None,
         person_id: str = "",
     ) -> Optional[int]:
-        """Record a significant life event.
-
-        `felt_impact` (§7.2) = the affective net's learned magnitude (None for
-        surprise-only events with no net). `person_id` = the recognized interlocutor
-        (links a `conversation` episode to the PresenceCapture identity; "" if N/A).
-
-        Returns row ID if recorded, None if below significance threshold.
-        """
+        """Record a significant life event."""
         if significance < SIGNIFICANCE_THRESHOLD:
             return None
 

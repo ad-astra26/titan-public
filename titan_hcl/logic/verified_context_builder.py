@@ -1,15 +1,4 @@
-"""
-Verified Context Builder — Multi-store retrieval with TimeChain verification stamps.
-
-Parses user queries for entities, temporal references, and activity types, then
-pulls relevant records from across Titan's 14-layer memory landscape. Each result
-is stamped with its TimeChain chain status (CHAINED/PARTIAL/WIRED/NOT_COVERED).
-
-This replaces the narrow memory.query() in the pre-hook with a comprehensive,
-topic-aware retrieval system that gives the LLM truthful, verified context.
-
-Performance budget: ~10-20ms total (negligible vs 2-30s LLM call).
-"""
+"""Verified Context Builder — Multi-store retrieval with TimeChain verification stamps."""
 
 import logging
 import re
@@ -272,12 +261,11 @@ class QueryParser:
 # ═════════════════════════════════════════════════════════════════════
 
 class _PooledConn:
-    """Thin proxy over a pooled sqlite3 connection. Forwards every attribute to
-    the real connection EXCEPT close(), which is a no-op so the per-query
-    `finally: conn.close()` in the store handlers does NOT tear down a pooled,
-    reused connection. The real connection is closed only on pool teardown.
-    sqlite3.Connection is a C type with no instance __dict__, so a proxy is the
-    only way to neutralise close() without editing every handler (P4)."""
+    """Thin proxy over a pooled sqlite3 connection. Forwards every attribute to the real connection EXCEPT close(),
+    which is a no-op so the per-query `finally: conn.close()` in the store handlers does NOT tear down a pooled,
+    reused connection. The real connection is closed only on pool teardown. sqlite3.Connection is a C type with no
+    instance __dict__, so a proxy is the only way to neutralise close() without editing every handler (P4).
+    """
 
     __slots__ = ("_real",)
 
@@ -291,16 +279,6 @@ class _PooledConn:
         return None
 
 
-# P4 (RFP_synthesis_decision_authority) — per-session TTL cache for the
-# SESSION-STABLE stores only (identity + profile). These return the same rows
-# turn-after-turn within a session, yet were re-queried every turn:
-#   • self_insights — Titan's current self-model; query-INDEPENDENT
-#     (`ORDER BY timestamp DESC LIMIT` — no entity/keyword filter) → identity.
-#   • social_graph  — a person's `user_profiles` row; stable within a session,
-#     keyed by the person entity the query targets → profile.
-# Prompt-DEPENDENT stores (vocabulary/episodic/chain_archive/…) are deliberately
-# EXCLUDED — they must re-query per turn — so the cache can never serve stale
-# prompt-specific recall. A short TTL bounds staleness for the two it does hold.
 _SESSION_STABLE_STORES = frozenset({"self_insights", "social_graph"})
 _SESSION_CACHE_TTL_S = 120.0
 _SESSION_CACHE_MAX = 128
@@ -311,25 +289,15 @@ class StoreRouter:
 
     def __init__(self, data_dir: str = "./data"):
         self._data_dir = Path(data_dir)
-        # P4 (RFP_synthesis_decision_authority): pooled, thread-local sqlite
-        # connections. VCB.build fans its ~14 store queries across a PERSISTENT
-        # thread pool (see VerifiedContextBuilder._query_pool), so caching one
-        # connection per (thread, db) reuses them across turns — ~0 reconnects/
-        # turn — while each connection stays owned by a single thread (no
-        # cross-thread sqlite use, so the per-build parallelism is preserved).
         self._tls = threading.local()
-        # P4 per-session TTL cache (session-stable stores only — see above).
-        # Process-global + TTL-bounded: shared across sessions safely because
-        # the key carries every prompt input the store reads (so two sessions
-        # only share an entry when the query is genuinely identical).
         self._session_cache: dict = {}
         self._session_cache_lock = threading.Lock()
 
     def _session_cache_key(self, store_key: str, parsed: ParsedQuery,
                            limit: int):
-        """Cache key reflecting exactly what each session-stable store reads.
-        self_insights is query-independent (key = store+limit); social_graph
-        is keyed by the person entities it looks up."""
+        """Cache key reflecting exactly what each session-stable store reads. self_insights is query-independent (key =
+        store+limit); social_graph is keyed by the person entities it looks up.
+        """
         if store_key == "self_insights":
             return (store_key, limit)
         persons = tuple(sorted(
@@ -784,28 +752,12 @@ class VerifiedContextBuilder:
         self._query_pool = ThreadPoolExecutor(
             max_workers=8, thread_name_prefix="vcb-query")
         self._verifier = memory_verifier  # MemoryVerifier instance (optional)
-        # Synthesis Engine Phase 1 (D-SPEC-123 / SPEC v1.56.0 §25 / 2026-05-23):
-        # optional MEMORY_RETRIEVAL_USED emit per returned record. Item-id
-        # namespace = "vcb:<db_ref>" so VCB-sourced items are distinguishable
-        # from the f"mem:<memory_nodes.id>" namespace _cognee_search uses.
-        # Use-gated reinforcement per INV-Syn-5; the soft "passed to LLM
-        # context" gate (Phase 1) — strict "LLM cited" gate is Phase 9.
         self._bus_emit = bus_emit
 
     def build(self, query: str, user_id: str = "",
               max_tokens: int = 2000,
               max_records: int = 30) -> VerifiedContext:
-        """Build verified context from a user query.
-
-        Args:
-            query: The user's message text.
-            user_id: Authenticated user ID (for user-specific queries).
-            max_tokens: Token budget for the assembled context.
-            max_records: Maximum records to return.
-
-        Returns:
-            VerifiedContext with records, formatted text, and timing.
-        """
+        """Build verified context from a user query."""
         t0 = time.time()
 
         # Step 1: Parse query
@@ -829,20 +781,9 @@ class VerifiedContextBuilder:
             if "social_graph" not in stores_to_query:
                 stores_to_query.append("social_graph")
 
-        # Step 3: Query each store IN PARALLEL.
-        # 2026-05-12: prior implementation iterated stores serially (one
-        # sqlite3.connect per store, each ~1-2s under T3 Phase C WAL
-        # contention — total ~8s for 4 stores). Stores are independent so
-        # we fan out across a small thread pool. Each store's sync sqlite3
-        # query runs in its own thread; we collect results in the original
-        # store_key order so downstream ranking sees deterministic input.
         all_records: list[VerifiedRecord] = []
         per_store_limit = max(3, max_records // max(len(stores_to_query), 1))
 
-        # P4: submit to the PERSISTENT pool (self._query_pool) so the router's
-        # thread-local connections survive across turns (~0 reconnects/turn).
-        # Same parallelism — each store query runs on its own pool thread; we
-        # collect in store_key order for deterministic downstream ranking.
         _pool = self._query_pool
         _futures = {
             store_key: _pool.submit(
@@ -894,13 +835,6 @@ class VerifiedContextBuilder:
         all_records.sort(key=lambda r: (r.confidence, r.timestamp), reverse=True)
         records = all_records[:max_records]
 
-        # Synthesis Engine Phase 1 → Phase 9 strict gate (INV-Syn-23): emit
-        # MEMORY_RETRIEVAL_USED per returned record with used_by_llm=False — the
-        # record was SURFACED into context, not yet cited. The post-LLM
-        # CitedUseDetector (agno) is the sole emitter of used_by_llm=True;
-        # synthesis_worker reinforces (record_access) only on True. Item-id
-        # namespace `vcb:<db_ref>` keeps VCB items distinguishable from
-        # `mem:<id>` (memory_nodes from _cognee_search). Fire-and-forget.
         if self._bus_emit is not None and records:
             now = time.time()
             for rec in records:

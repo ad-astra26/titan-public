@@ -1,16 +1,4 @@
-"""
-titan_hcl/logic/language_pipeline.py — Pure Language Logic Functions.
-
-Extracted from spirit_worker.py inline code. These functions have ZERO
-dependencies on bus, queues, or process infrastructure. They operate on
-data passed in and return results — no side effects beyond DB writes.
-
-Used by:
-  - spirit_worker.py (Phase 0 — calls these instead of inline code)
-  - language_worker.py (Phase 1+ — owns these directly)
-
-EXTRACTION SOURCE LINES refer to spirit_worker.py as of commit 22d57d0.
-"""
+"""titan_hcl/logic/language_pipeline.py — Pure Language Logic Functions."""
 import json
 import logging
 import math
@@ -50,10 +38,7 @@ KNOWN_PRONOUNS = {
 
 
 def classify_word_type(word: str) -> str:
-    """Classify a word into its type using known-word sets + suffix heuristics.
-
-    Source: spirit_worker.py lines 6258-6279.
-    """
+    """Classify a word into its type using known-word sets + suffix heuristics."""
     w_lower = word.lower().strip()
     if w_lower in KNOWN_ADJECTIVES:
         return "adjective"
@@ -80,11 +65,7 @@ def load_vocabulary(
     top_k: int = 100,
     explore_k: int = 28,
 ) -> list[dict]:
-    """Load vocabulary from DB: top_k by confidence + explore_k random exploration words.
-
-    Returns:
-        List of {word, word_type, confidence, felt_tensor, cross_modal_conf} dicts.
-    """
+    """Load vocabulary from DB: top_k by confidence + explore_k random exploration words."""
     vocab = []
     try:
         conn = sqlite3.connect(db_path, timeout=5.0)
@@ -142,12 +123,7 @@ def apply_da_exploration(
     da_level: float,
     da_setpoint: float,
 ) -> None:
-    """Set min_confidence_override on WordSelector based on DA level.
-
-    Source: spirit_worker.py lines 4090-4103.
-
-    When DA > setpoint, lower min_confidence to let exploration words in.
-    """
+    """Set min_confidence_override on WordSelector based on DA level."""
     if da_level > da_setpoint and da_setpoint > 0:
         explore_ratio = min(1.0, (da_level - da_setpoint) / da_setpoint)
         selector.min_confidence_override = 0.1 * (1.0 - explore_ratio * 0.9)
@@ -162,16 +138,9 @@ def _reorder_vocab_by_perturbations(
     vocabulary: list,
     word_perturbations: dict,
 ) -> list:
-    """Reorder vocabulary so words with non-zero perturbation weights come
-    first (descending by abs weight); unperturbed words follow in original
-    order. Preserves the full vocabulary — biases selection priority without
+    """Reorder vocabulary so words with non-zero perturbation weights come first (descending by abs weight);
+    unperturbed words follow in original order. Preserves the full vocabulary — biases selection priority without
     excluding any candidates.
-
-    Vocabulary entries can be plain strings OR tuples/dicts with a 'word' field
-    (the legacy load_vocabulary format). We probe both shapes defensively.
-
-    Per rFP §2.A.7 + D3 closure: composition_engine.selector picks earlier
-    candidates with higher probability, so reordering = selection bias.
     """
     if not isinstance(vocabulary, list) or not vocabulary:
         return vocabulary
@@ -221,28 +190,11 @@ def compose_sentence(
     max_level: int = 8,
     word_perturbations: dict | None = None,
 ) -> dict:
-    """Compose a sentence from felt-state with DA-gated exploration + grammar.
-
-    Source: spirit_worker.py lines 4090-4122.
-
-    Track 2 D3 (v1.2.1): `word_perturbations` (dict[str, float]) — when
-    provided by language_worker via WORD_PERTURBATION_HINT correlation
-    (per SPEC §8.5 D-SPEC-38), the vocabulary is reordered so high-
-    perturbation words appear first. This biases the composition engine's
-    selector toward outer_interface_worker's narrator-recommended words
-    WITHOUT excluding the full vocabulary (out-of-cache words still
-    selectable, just lower priority). Closes deferral D3 from the
-    Phase A+B audit — the actual SPEAK quality improvement is now
-    applied, not just logged.
-
-    Returns:
-        Composition result dict {sentence, level, confidence, words_used, template, ...}
-        or empty dict on failure.
-    """
+    """Compose a sentence from felt-state with DA-gated exploration + grammar."""
     # DA-gated exploration
     apply_da_exploration(composition_engine.selector, da_level, da_setpoint)
 
-    # Track 2 D3 — vocabulary reorder by word_perturbations bias.
+    # vocabulary reorder by word_perturbations bias.
     if isinstance(word_perturbations, dict) and word_perturbations:
         vocabulary = _reorder_vocab_by_perturbations(vocabulary, word_perturbations)
 
@@ -271,22 +223,6 @@ def compose_sentence(
 
 # ── Self-Hearing Perturbation ────────────────────────────────────────
 
-# ── Word normalisation at ingestion (2026-08-29) ────────────────────
-# 🚨 23 of 640 live vocabulary entries were malformed, and not randomly: they are the exact residue
-# of unfiltered model output — `let’s` (produced 1,898 times), `maybe…`, `let’s**`, `<think>`,
-# `bright.er`, `adversary_adversary_social_contagion`.
-#
-# The guard this replaces was a character set handed to `str.strip()`, and it failed twice over:
-#   1. `strip()` only removes LEADING/TRAILING characters, so the apostrophe in `let’s` and the dot
-#      in `bright.er` were unreachable no matter what the set contained;
-#   2. the set omits `…`, `*`, `<`, `>`, `_` — precisely what a modern model emits.
-# Both failures are silent: the token is stored, counted, ranked by confidence, and eventually handed
-# to the teacher to drill. The being learns its own corruption.
-#
-# The close inverts the guard. A blocklist of characters can only ever catch YESTERDAY's punctuation
-# — the next model's formatting is by definition not on it. A word IS letters, with internal
-# apostrophes and hyphens allowed; everything else is normalised into that form or rejected. Unknown
-# future artefacts fail by construction rather than by being remembered.
 
 #: Typographic characters that map onto real ASCII word characters. Repair, not rejection: `let’s`
 #: is a REAL word carrying 1,898 productions, and dropping it would split one word's learning
@@ -297,11 +233,6 @@ _PUNCT_FOLD = {
     "\u2013": "-", "\u2014": "-", "\u2015": "-",     # dashes
 }
 
-#: 🚨 Characters that mean "this token is not natural language AT ALL". Their presence REJECTS the
-#: token; they are never stripped. The distinction is load-bearing: stripping `<` and `>` from
-#: `<think>` yields `think`, a perfectly ordinary English word — so a lenient repair would launder an
-#: LLM control token into the lexicon looking entirely legitimate. That is worse than storing
-#: `<think>` verbatim, because the corruption becomes invisible.
 _REJECT_CHARS = frozenset("<>{}|\\/_`~^$%&@#+=\u27e6\u27e7")
 
 #: Stripped from the EDGES after folding — ordinary sentence punctuation and markdown emphasis,
@@ -310,18 +241,7 @@ _EDGE_JUNK = ".,!?\"'()[]:;*\u2026\u201c\u201d"
 
 
 def normalize_word(raw: str) -> str | None:
-    """Fold a raw token into a canonical vocabulary key, or reject it.
-
-    Returns the lowercase canonical form, or `None` if the token is not a word.
-
-    The acceptance test is a WHITELIST — letters, with internal `'` or `-` — so a shape nobody has
-    seen yet is rejected without anyone having to add it to a list. That is the property
-    the old strip()-based guard never had, and the reason `<think>` and `⟦tool_call⟧`-style tokens could
-    walk into the lexicon.
-
-    Idempotent by construction: normalising an already-normal word returns it unchanged, so a word
-    cannot acquire two keys depending on how many times it passed through.
-    """
+    """Fold a raw token into a canonical vocabulary key, or reject it."""
     if not raw:
         return None
     word = str(raw).strip()
@@ -346,15 +266,7 @@ def compute_perturbation_deltas(
     narrator,
     sentence: str,
 ) -> list[dict]:
-    """Compute bone-conduction perturbation deltas for each word in sentence.
-
-    Source: spirit_worker.py lines 4272-4298.
-
-    Does NOT apply them — caller applies to body_state/mind_state.
-
-    Returns:
-        List of {word, inner_body: [5D], inner_mind: [15D]} dicts.
-    """
+    """Compute bone-conduction perturbation deltas for each word in sentence."""
     deltas = []
     if not sentence or not narrator:
         return deltas
@@ -384,19 +296,7 @@ def apply_perturbation_deltas(
     mind_values: list,
     strength: float = 0.5,
 ) -> int:
-    """Apply pre-computed perturbation deltas to body/mind state.
-
-    Source: spirit_worker.py lines 4284-4296.
-
-    Args:
-        deltas: From compute_perturbation_deltas()
-        body_values: body_state["values"] (5D) — modified in place
-        mind_values: mind_state["values_15d"] (15D) — modified in place
-        strength: Perturbation strength (0.5 = bone conduction, 0.4 = teacher)
-
-    Returns:
-        Number of words that had perturbations applied.
-    """
+    """Apply pre-computed perturbation deltas to body/mind state."""
     reinforced = 0
     for delta in deltas:
         ib = delta.get("inner_body", [])
@@ -427,25 +327,7 @@ def update_vocabulary_after_speak(
     msl_attention: dict | None = None,
     msl_concept_confidences: dict | None = None,
 ) -> tuple[int, list[str]]:
-    """Update vocabulary for words Titan just spoke (advance to producible).
-
-    Source: spirit_worker.py lines 4305-4347.
-
-    When a word's `learning_phase` transitions from non-producible to
-    'producible' for the first time, capture the felt-state at that moment
-    via `grounded_at` + `grounded_felt_summary` (rFP_x_voice_enrichment §4.5,
-    Phase 1 GROUNDED_TODAY Pool A source).
-
-    L6 housekeeping (2026-05-26): when ``msl_attention`` and/or
-    ``msl_concept_confidences`` are supplied, brand-new words (the
-    INSERT branch below) get their ``felt_tensor`` column seeded from
-    current MSL state via ``vocabulary_grounding.seed_new_word_felt_tensor``
-    instead of left NULL. Existing words are not touched (the UPDATE
-    branch is reinforcement-only).
-
-    Returns:
-        (words_updated, list_of_words_reinforced)
-    """
+    """Update vocabulary for words Titan just spoke (advance to producible)."""
     updated = 0
     words_reinforced = []
 
@@ -505,18 +387,6 @@ def update_vocabulary_after_speak(
                 # this is the first time crossing into 'producible'.
                 first_producible = (row[2] != "producible")
                 from titan_hcl.persistence import get_client
-                # Backfill-forward (rFP §4.5: "existing rows degrade
-                # gracefully until backfilled forward"). Cover BOTH the
-                # first-transition case AND retroactive backfill of words
-                # that were already 'producible' before Phase 1 deploy and
-                # have grounded_at=0. COALESCE/NULLIF guards keep an
-                # already-set grounded_at intact (felt-state at the FIRST
-                # capture wins, not re-overwritten on every speak).
-                # last_encountered marks the SPEAK event itself (every
-                # touch advances watermark — Bug A closure 2026-05-13:
-                # was missing here while update_word_learning at
-                # inner_memory.py:577 sets it correctly, but SPEAK is
-                # by far the most-frequent vocabulary touch path).
                 now_ts = time.time()
                 if grounded_summary:
                     get_client(caller_name="language_pipeline").write(
@@ -590,12 +460,7 @@ def update_vocabulary_after_speak(
 # ── Vocabulary DB Operations (extracted from CGN for consumer client migration) ──
 
 def load_concept_from_db(db_path: str, word: str):
-    """Load a word from vocabulary DB as a dict compatible with CGNConsumerClient.ground().
-
-    Returns dict with ConceptFeatures-compatible fields, or None.
-    Extracted from ConceptGroundingNetwork.load_concept() for use without
-    a local CGN instance.
-    """
+    """Load a word from vocabulary DB as a dict compatible with CGNConsumerClient.ground()."""
     import numpy as np
 
     try:
@@ -664,16 +529,7 @@ def load_concept_from_db(db_path: str, word: str):
 
 def apply_grounding_action_to_db(db_path: str, word: str, action,
                                   state_132d=None) -> bool:
-    """Apply a grounding action to a word in the vocabulary DB.
-
-    Args:
-        db_path: path to inner_memory.db
-        word: vocabulary word
-        action: GroundingAction or LocalGroundingResult (same field names)
-        state_132d: optional 132D state vector for tensor plasticity blending
-
-    Extracted from ConceptGroundingNetwork.apply_grounding_action().
-    """
+    """Apply a grounding action to a word in the vocabulary DB."""
     try:
         conn = sqlite3.connect(db_path, timeout=5.0)
         conn.execute("PRAGMA journal_mode=WAL")
@@ -724,8 +580,6 @@ def apply_grounding_action_to_db(db_path: str, word: str, action,
 
         conn.close()
         from titan_hcl.persistence import get_client
-        # apply_grounding_action is also a vocabulary touch — advance
-        # last_encountered (Bug A closure 2026-05-13).
         get_client(caller_name="language_pipeline").write(
             "UPDATE vocabulary SET confidence=?, felt_tensor=?, "
             "cross_modal_conf=?, last_encountered=? WHERE word=?",
@@ -745,13 +599,7 @@ def update_language_stats(
     db_path: str = "./data/inner_memory.db",
     cached_vocab: list | None = None,
 ) -> dict:
-    """Query DB for language proficiency statistics.
-
-    Source: spirit_worker.py lines 3165-3194.
-
-    Returns:
-        Dict with vocab_total, vocab_producible, avg_confidence, etc.
-    """
+    """Query DB for language proficiency statistics."""
     now = time.time()
     stats = {
         "vocab_total": 0,
@@ -785,7 +633,7 @@ def update_language_stats(
         ).fetchall()
 
         # Teacher sessions in last hour (per_hour) + last day (per_day —
-        # SPEC §23.8 D-SPEC-87 Phase 3.F 24h smoothing for outer_mind
+        # 24h smoothing for outer_mind
         # willing[14] exploration_drive).
         sessions = 0
         sessions_day = 0
@@ -851,12 +699,7 @@ def should_bootstrap(
     threshold: int = 50,
     cooldown_s: float = 60,
 ) -> bool:
-    """Determine if bootstrap (first_words) teaching should trigger.
-
-    Source: spirit_worker.py lines 3201-3213.
-
-    Returns True when vocabulary is small and SPEAK keeps failing.
-    """
+    """Determine if bootstrap (first_words) teaching should trigger."""
     now = time.time()
 
     # Not enough time since last bootstrap
@@ -885,20 +728,6 @@ def should_bootstrap(
 
 # ── Teacher Request Building ─────────────────────────────────────────
 
-# ── Teaching liveness (2026-08-29) ──────────────────────────────────
-# 🚨 These four helpers exist because the teacher went SILENT FOR 54 HOURS on T1 and nothing
-# noticed. The trigger, the time fallback, the bootstrap and the silence ALARM were four separate
-# expressions that all happened to be gated on `teacher_queue` being non-empty, so a single empty
-# list closed every exit at once — including the alarm, whose own message is "Investigate why
-# trigger conditions never met" and which could not fire in the state where they are never met.
-#
-# The close is deliberately a guaranteed-progress INVARIANT rather than a fifth gate: a fifth gate
-# can close too. Past `starvation_ceiling` the teacher teaches unconditionally, and the alarm is
-# decoupled from the queue entirely so it reports on TIME ALONE.
-#
-# They live here, next to `should_bootstrap`, and NOT inline in the worker, because the whole defect
-# was four inline copies of one decision drifting into agreeing by accident. One decision, one home,
-# testable without a running bus.
 
 # ASCII apostrophe and hyphen only. The typographic apostrophe U+2019 is deliberately NOT allowed:
 # `don't` is a word, `let’sing` is unnormalised model output, and the curly quote is the tell that
@@ -907,19 +736,7 @@ _TEACHABLE_RE = re.compile(r"^[A-Za-z]+(?:['-][A-Za-z]+)*$")
 
 
 def is_teachable_word(word: str) -> bool:
-    """Is this a word we should drill, or vocabulary corruption?
-
-    The live T1 vocabulary's LOWEST-confidence rows — exactly the ones the refill reaches first —
-    were `feeldeas`, `let'sing`, `feel...`, `feelt`. Teaching those trains the being on its own
-    corruption.
-
-    ⚠️ **Scope, stated because it is easy to over-trust:** this is a CHARACTER check. It rejects
-    ellipses, typographic quotes, digits, whitespace and empties. It CANNOT reject `feeldeas` or
-    `feelt` — those are character-legal and only a lexicon could catch them. They come from a broken
-    word-CREATION path, which is a separate defect with its own fix. A filter quietly widened into
-    guessing at semantics would start eating real words, and starving the teacher through a new door
-    while looking like hygiene is worse than not filtering at all.
-    """
+    """Is this a word we should drill, or vocabulary corruption?"""
     if not word or not word.strip():
         return False
     return bool(_TEACHABLE_RE.match(word.strip()))
@@ -934,23 +751,7 @@ def should_teach(
     fallback_timeout: float,
     starvation_ceiling: float,
 ) -> tuple[bool, str]:
-    """Decide whether to fire a teaching session, and say WHY (the reason goes in the log).
-
-    Three ways to teach, in ascending order of desperation:
-
-    1. **compositions** — the healthy path: enough new compositions have accumulated.
-    2. **fallback** — the deadline: nothing has been taught in `fallback_timeout`. Note this is
-       evaluated on TIME, independently of the queue. The old code wrote
-       `teacher_queue and (comp >= interval or since >= fallback)`, and Python short-circuits, so an
-       empty queue meant the deadline was never even read. Measured consequence: 195,060 s of
-       silence against an 1,800 s guarantee.
-    3. **starvation** — the invariant: past `starvation_ceiling` we teach no matter what. An empty
-       queue is a reason to go FIND something to teach, never a reason to stop teaching.
-
-    `pending` still blocks all three, and that guard is load-bearing: it means a request is already
-    in flight, and firing again stacks duplicate LLM calls. The same worker's WORD_ASSOCIATION loop
-    issued 9,042 requests in six hours once its cadence guard failed — an ungated loop compounds fast.
-    """
+    """Decide whether to fire a teaching session, and say WHY (the reason goes in the log)."""
     if pending:
         return False, "pending"
     if time_since_last_teach >= starvation_ceiling:
@@ -967,17 +768,7 @@ def should_alert_teacher_silence(
     threshold: float,
     already_alerted: bool,
 ) -> bool:
-    """Should we raise the TEACHER SILENCE alarm?
-
-    🚨 **On TIME ALONE.** The previous version was `teacher_queue and since >= threshold`, which
-    shares the disqualifying condition of the trigger it watches — so it was structurally incapable
-    of firing in the one state it exists to report. Silence became indistinguishable from health,
-    which is the whole reason 54 hours passed without anyone knowing.
-
-    `already_alerted` is edge-triggering, not a second gate: an alarm that repeats every second is
-    an alarm that gets muted, and a muted alarm is worse than none because it still looks like
-    protection.
-    """
+    """Should we raise the TEACHER SILENCE alarm?"""
     return (not already_alerted) and time_since_last_teach >= threshold
 
 
@@ -987,17 +778,7 @@ def select_words_to_teach(
     starving: bool,
     limit: int = 3,
 ) -> list:
-    """Pick words to queue, filtering corruption — and never returning empty while starving.
-
-    `recently_consolidated` stops the teacher re-drilling one word forever (the failure mode
-    WORD_ASSOCIATION demonstrated 9,042 times on a single pair). But it has no expiry despite its
-    name, and the candidate ordering (`ORDER BY confidence ASC`) is STABLE, so the words that most
-    need teaching are the first ones added and then excluded permanently: 0 refill events in 48 h
-    against 194 eligible words.
-
-    So the exclusion is advisory, not absolute. While starving it is ignored outright — better to
-    re-teach a word than to teach nothing, and "nothing" is the state that actually occurred.
-    """
+    """Pick words to queue, filtering corruption — and never returning empty while starving."""
     picked = []
     for c in candidates:
         word = c.get("word") if isinstance(c, dict) else None
@@ -1020,14 +801,7 @@ def build_teacher_request(
     recent_questions: list | None = None,
     patterns_to_avoid: list | None = None,
 ) -> dict | None:
-    """Build a teacher request payload (mode selection + prompt).
-
-    Source: spirit_worker.py lines 3248-3305.
-
-    Returns:
-        Dict with {prompt, system, mode, max_tokens, original, sentences, neuromod_gate}
-        or None if teacher shouldn't fire.
-    """
+    """Build a teacher request payload (mode selection + prompt)."""
     if not teacher_queue:
         return None
 
@@ -1076,10 +850,7 @@ def persist_composition(
     epoch_id: int,
     state_resonance: float = 0.0,
 ) -> bool:
-    """Save composition to composition_history table.
-
-    Source: spirit_worker.py lines 4142-4169.
-    """
+    """Save composition to composition_history table."""
     try:
         from titan_hcl.persistence import get_client
         res = get_client(caller_name="language_pipeline").write(
@@ -1112,10 +883,7 @@ def persist_teacher_session(
     neuromod_gate: str = "",
     epoch_id: int = 0,
 ) -> bool:
-    """Save teacher session record to teacher_sessions table.
-
-    Source: spirit_worker.py lines 6368-6410.
-    """
+    """Save teacher session record to teacher_sessions table."""
     try:
         # Ensure table exists (DDL via direct, one-time)
         conn = sqlite3.connect(db_path, timeout=5.0)

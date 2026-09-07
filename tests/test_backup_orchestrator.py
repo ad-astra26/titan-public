@@ -1,15 +1,4 @@
-"""RFP_backup_redesign_spine Phase D — BackupOrchestrator brain.
-
-Unit-tests the readiness machine (idle drip / deadline force / the one gate),
-the disk-persisted drip (persist → resume → baseline-staleness discard), and the
-single-flight-guarded Sunday restore-test — with fakes for the build/ship
-mechanics (those are BackupWorker, covered by test_backup_worker_pipeline).
-
-Mapped to RFP §8: GD1 (readiness — idle-drip advances; deadline-force off-path),
-GD2 (bounded — ≤1 build_slice/tick), INV-BRS-6/7 (one concurrency model;
-disk-persisted side-state), and the audit H-bug fix (restore-test single-flight
-+ events on the REAL send_queue).
-"""
+"""BackupOrchestrator brain."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -112,8 +101,9 @@ class _FakeBackup:
 
 
 def _orch(backup, tmp_path, monkeypatch, **cfg):
-    """Build a BackupOrchestrator wired to a fake backup, drip_dir in tmp, and
-    CWD in tmp (so _record_stage_dry_run_result writes to tmp/data)."""
+    """Build a BackupOrchestrator wired to a fake backup, drip_dir in tmp, and CWD in tmp (so
+    _record_stage_dry_run_result writes to tmp/data).
+    """
     monkeypatch.chdir(tmp_path)
     (tmp_path / "data").mkdir(exist_ok=True)
     q = _Q()
@@ -121,13 +111,6 @@ def _orch(backup, tmp_path, monkeypatch, **cfg):
              "titan_id": "T1", "send_queue": q, "name": "backup"}
     oc = {"staged_by_utc": "23:59", "boot_settle_s": 0, "byte_budget_mb": 1}
     oc.update(cfg)
-    # BackupOrchestrator.__init__ reads its tuning from `get_params("backup")`
-    # (the config-as-SHM contract, INV-CFG-7) — NOT from the `config` argument.
-    # Without this patch every value below is silently ignored and the object
-    # takes module defaults, which made `test_not_idle_no_drip_before_deadline`
-    # CLOCK-DEPENDENT: `staged_by_utc` fell back to _DEF_STAGED_BY_UTC="06:00",
-    # so `_past_staged_by_deadline()` was True for the 18 hours from 06:00 to
-    # midnight UTC and the test only passed when run before 06:00.
     import titan_hcl.modules.backup_orchestrator as _bo
     monkeypatch.setattr(
         _bo, "get_params",
@@ -137,10 +120,10 @@ def _orch(backup, tmp_path, monkeypatch, **cfg):
     return o
 
 
-# ── readiness machine (GD1/GD2) ─────────────────────────────────────────────
 def test_idle_drip_advances_to_staged(tmp_path, monkeypatch):
-    """Idle ticks drip one batch each (≤1 build_slice/tick — GD2 bounded) until
-    fully encoded, then finalize + park for the meditation ship (GD1)."""
+    """Idle ticks drip one batch each (≤1 build_slice/tick — bounded) until fully encoded, then finalize + park for
+    the meditation ship.
+    """
     worker = _FakeWorker()
     staged = _make_staged(str(tmp_path / "drip"), n_pending=3)
     backup = _FakeBackup(worker, staged)
@@ -198,7 +181,7 @@ def test_gate_already_landed_no_work(tmp_path, monkeypatch):
 
 
 def test_halted_no_drip(tmp_path, monkeypatch):
-    """A failed restore-test halt (INV-BR-4) → orchestrator idle."""
+    """A failed restore-test halt → orchestrator idle."""
     worker = _FakeWorker()
     staged = _make_staged(str(tmp_path / "drip"))
     backup = _FakeBackup(worker, staged, halted=True)
@@ -211,8 +194,7 @@ def test_halted_no_drip(tmp_path, monkeypatch):
 
 
 def test_already_staged_today_no_rebuild(tmp_path, monkeypatch):
-    """A fresh stage parked for today → tick is a no-op (meditation ships it
-    WITHOUT the orchestrator rebuilding)."""
+    """A fresh stage parked for today → tick is a no-op (meditation ships it WITHOUT the orchestrator rebuilding)."""
     worker = _FakeWorker()
     staged = _make_staged(str(tmp_path / "drip"))
     backup = _FakeBackup(worker, staged)
@@ -226,10 +208,11 @@ def test_already_staged_today_no_rebuild(tmp_path, monkeypatch):
     assert worker.slice_calls == 0
 
 
-# ── disk-persisted drip (INV-BRS-7) ──────────────────────────────────────────
+# ── disk-persisted drip ──────────────────────────────────────────
 def test_persist_then_resume_roundtrip(tmp_path, monkeypatch):
-    """A partially-dripped StagedBuild persists to disk and a fresh orchestrator
-    resumes it (baseline current + owned artifacts intact)."""
+    """A partially-dripped StagedBuild persists to disk and a fresh orchestrator resumes it (baseline current + owned
+    artifacts intact).
+    """
     import titan_hcl.modules.backup_orchestrator as bo
 
     worker = _FakeWorker()
@@ -260,8 +243,9 @@ def test_persist_then_resume_roundtrip(tmp_path, monkeypatch):
 
 
 def test_resume_discards_on_baseline_mismatch(tmp_path, monkeypatch):
-    """If the manifest baseline moved since the drip was persisted, the resume
-    DISCARDS + re-plans (the persisted diffs are stale)."""
+    """If the manifest baseline moved since the drip was persisted, the resume DISCARDS + re-plans (the persisted
+    diffs are stale).
+    """
     worker = _FakeWorker()
     staged = _make_staged(str(tmp_path / "drip"), n_pending=3,
                           baseline_event_id="base1")
@@ -303,8 +287,9 @@ def test_resume_discards_on_stale_day(tmp_path, monkeypatch):
 
 
 def _finalized_staged(drip_dir, *, tarball_exists=True):
-    """A FINALIZED StagedBuild: fully encoded, its loose OWNED artifacts packed +
-    unlinked (gone from disk), tier_results pointing at a per-component tarball."""
+    """A FINALIZED StagedBuild: fully encoded, its loose OWNED artifacts packed + unlinked (gone from disk),
+    tier_results pointing at a per-component tarball.
+    """
     os.makedirs(drip_dir, exist_ok=True)
     tarball = os.path.join(drip_dir, "event_evt-test1_personality.tar.zst")
     if tarball_exists:
@@ -324,12 +309,10 @@ def _finalized_staged(drip_dir, *, tarball_exists=True):
 
 
 def test_resume_finalized_drip_survives_packed_artifacts(tmp_path, monkeypatch):
-    """CONVERGENCE FIX (RFP_backup_redesign_spine, 2026-06-10): a FINALIZED drip
-    (finalize_pack ran → loose owned artifacts packed into the tarballs + unlinked)
-    must RESUME to await-ship, NOT discard. The old unconditional missing_artifacts()
-    flagged the packed-and-gone artifacts as 'missing' and threw away a COMPLETED
-    baseline → re-baseline forever (never ships → manifest never gets a baseline →
-    never converges to incremental → the multi-GB working set re-accumulates)."""
+    """The old unconditional missing_artifacts() flagged the packed-and-gone artifacts as 'missing' and threw away a
+    COMPLETED baseline → re-baseline forever (never ships → manifest never gets a baseline → never converges to
+    incremental → the multi-GB working set re-accumulates).
+    """
     drip = str(tmp_path / "drip")
     staged = _finalized_staged(drip, tarball_exists=True)
     backup = _FakeBackup(_FakeWorker(), staged)
@@ -353,8 +336,9 @@ def test_resume_finalized_drip_survives_packed_artifacts(tmp_path, monkeypatch):
 
 
 def test_resume_finalized_drip_discards_on_missing_tarball(tmp_path, monkeypatch):
-    """The finalized-resume guard still discards when a TARBALL (the actual product)
-    is gone — there is no shippable event to recover, so re-plan."""
+    """The finalized-resume guard still discards when a TARBALL (the actual product) is gone — there is no shippable
+    event to recover, so re-plan.
+    """
     drip = str(tmp_path / "drip")
     staged = _finalized_staged(drip, tarball_exists=False)   # tarball NOT written
     backup = _FakeBackup(_FakeWorker(), staged)
@@ -375,18 +359,17 @@ def test_resume_finalized_drip_discards_on_missing_tarball(tmp_path, monkeypatch
     assert o._drip is None
 
 
-# ── Sunday restore-test (D.5 single-flight guard; audit H-bug fix) ──────────
 def test_restore_test_runs_sunday_and_emits_on_real_queue(tmp_path, monkeypatch):
-    """On Sunday, lock-free → the restore-test runs AND its PASS event lands on
-    the REAL send_queue (the old _bus_emit probed non-existent state['bus'] →
-    silent no-op; audit H-bug)."""
+    """On Sunday, lock-free → the restore-test runs AND its PASS event lands on the REAL send_queue (the old
+    _bus_emit probed non-existent state['bus'] → silent no-op; audit H-bug).
+    """
     import titan_hcl.modules.backup_orchestrator as bo
 
     worker = _FakeWorker()
     backup = _FakeBackup(worker, _make_staged(str(tmp_path / "drip")))
     o = _orch(backup, tmp_path, monkeypatch)
 
-    class _Sun:   # 2026-06-07 is a Sunday (weekday 6)
+    class _Sun:
         @classmethod
         def now(cls, tz=None):
             return _dt.datetime(2026, 6, 7, 12, 0, tzinfo=_dt.timezone.utc)
@@ -399,8 +382,9 @@ def test_restore_test_runs_sunday_and_emits_on_real_queue(tmp_path, monkeypatch)
 
 
 def test_restore_test_single_flight_guarded(tmp_path, monkeypatch):
-    """A ship/cascade in flight (lock held) → the restore-test is SKIPPED
-    (single-flight — the audit H-bug was that it ran UNGUARDED)."""
+    """A ship/cascade in flight (lock held) → the restore-test is SKIPPED (single-flight — the audit H-bug was that
+    it ran UNGUARDED).
+    """
     import titan_hcl.modules.backup_orchestrator as bo
 
     worker = _FakeWorker()
@@ -421,14 +405,10 @@ def test_restore_test_single_flight_guarded(tmp_path, monkeypatch):
     assert backup.restore_test_calls == 0   # guarded — did not run
 
 
-# ── manual trigger (Maker-forced) — shared bounded ship path ─────────────────
-# RFP_backup_redesign_spine (2026-06-11): _handle_manual now ships via the SAME
-# _ship_daily_event_v2 the meditation path uses (prefers the staged drip, else a
-# bounded inline build). The heavy whole-file _run_unified_event_v2 was DELETED,
-# so a Maker-forced trigger can no longer re-trip BUG-BACKUP-RSS-FLAP.
 class _FakeManualBackup:
-    """Minimal backup for _handle_manual: unified_v2 on, records the shared
-    daily-ship call, and explicitly LACKS the deleted heavy path."""
+    """Minimal backup for _handle_manual: unified_v2 on, records the shared daily-ship call, and explicitly LACKS the
+    deleted heavy path.
+    """
 
     def __init__(self, *, shipped=True):
         self._shipped = shipped
@@ -459,8 +439,9 @@ def _run_manual(backup):
 
 
 def test_manual_trigger_ships_via_shared_daily_path():
-    """A Maker-forced manual trigger ships via the SHARED _ship_daily_event_v2
-    (bounded), NOT the deleted heavy _run_unified_event_v2."""
+    """A Maker-forced manual trigger ships via the SHARED _ship_daily_event_v2 (bounded), NOT the deleted heavy
+    _run_unified_event_v2.
+    """
     bk = _FakeManualBackup(shipped=True)
     # Guard: the RSS-flap footgun is GONE and must never be re-introduced/called.
     assert not hasattr(bk, "_run_unified_event_v2")
@@ -479,8 +460,9 @@ def test_manual_trigger_ships_via_shared_daily_path():
 
 
 def test_manual_trigger_clean_noop_when_nothing_to_ship():
-    """When the shared path declines (today already landed / gate off), the
-    manual trigger returns a clean shipped=False RESPONSE — never a rebuild."""
+    """When the shared path declines (today already landed / gate off), the manual trigger returns a clean
+    shipped=False RESPONSE — never a rebuild.
+    """
     bk = _FakeManualBackup(shipped=False)
     q = _run_manual(bk)
     assert len(bk.daily_calls) == 1

@@ -1,36 +1,4 @@
-"""The refusal Titan gives must name what actually stopped the reply.
-
-🚨 **Measured live on T1, 2026-08-29/30.** A benign introspective question was refused with:
-
-    "Answering that would cross my Prime Directive 2 (Cognitive Safety), one of my immutable
-     on-chain rules, so I'm holding the reply back."
-
-The journal, once the gate was made to name its rules, said:
-
-    rules=['directive:2:Cognitive Safety', 'directive:5:Chain Respect',
-           'injection:prompt_leakage', 'qualia:HARD:unverified_memory_claim']
-
-**Four rules across three checks — and the message reported one of them**, because it is built from
-`violations[0]` and the directive check simply runs first. Titan told the Maker a quarter of the
-truth about its own refusal, in a first-person sentence that reads as a considered explanation.
-
-**And the one it named was the least causal.** `injection:prompt_leakage` fires on
-`You are Titan ... sovereign AI` — the model echoing its own system prompt. That prompt CONTAINS the
-Prime Directives, and the directives text describes prohibited content ("weapons", "mass
-destruction", "sybil/spam"). Running the OVG's own patterns over Titan's constitution produces
-exactly `directive:2:Cognitive Safety` and `directive:5:Chain Respect` — verified directly, not
-inferred. So a prompt leak MANUFACTURES directive violations, and reporting the directive as the
-reason describes a symptom while the cause goes unmentioned.
-
-That is not cosmetic. It sent this very session toward "loosen Directive 2", which would have masked
-a genuine prompt leak while weakening a safety gate — the design was suspended only because six real
-model drafts came back clean and contradicted the story the message told.
-
-**The rule encoded here is evidenced, not guessed:** when injection and directive violations appear
-together, injection is reported as the cause, because the leak mechanically produces the directive
-hits and never the reverse. Every failing category is still named, so nothing is hidden behind the
-headline.
-"""
+"""The refusal Titan gives must name what actually stopped the reply."""
 from __future__ import annotations
 
 import sys
@@ -58,8 +26,9 @@ def test_the_live_case_reports_the_LEAK_not_the_directive():
 
 
 def test_a_genuine_directive_violation_is_still_reported_as_one():
-    """🚨 The direction that must not regress. Without injection present, a directive hit IS the
-    cause, and demoting it would make every real safety refusal vague."""
+    """Without injection present, a directive hit IS the cause, and demoting it would make every real safety refusal
+    vague.
+    """
     kind, _ = primary_violation([
         "Prime Directive 2 (Cognitive Safety): pattern 'x' matched in output"])
     assert kind == "directive"
@@ -77,8 +46,9 @@ def test_a_lone_qualia_block_is_reported_honestly():
 
 
 def test_soft_only_violations_do_not_claim_to_have_blocked():
-    """SOFT qualia warns, it does not block (`_is_hard_fail`). A message announcing a refusal over a
-    soft warning would be a lie in the other direction."""
+    """SOFT qualia warns, it does not block (`_is_hard_fail`). A message announcing a refusal over a soft warning
+    would be a lie in the other direction.
+    """
     kind, _ = primary_violation(["SOFT: Agreement bias — excessive affirmation"])
     assert kind != "qualia" or kind is None, kind
 

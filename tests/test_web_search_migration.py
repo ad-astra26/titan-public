@@ -1,12 +1,4 @@
-"""Unit tests for KP-3.5: raw_results dispatch + WebSearchHelper migration.
-
-Covers:
-  * fetch_searxng_raw success + error paths
-  * dispatch(raw_results=True) routes SearXNG chain entries through
-    fetch_searxng_raw instead of sage delegation
-  * WebSearchHelper.execute() returns the legacy shape, driven by the
-    dispatcher underneath
-"""
+"""Unit tests for KP-3.5: raw_results dispatch + WebSearchHelper migration."""
 
 import os
 import tempfile

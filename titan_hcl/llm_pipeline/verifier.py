@@ -1,29 +1,4 @@
-"""
-titan_hcl.llm_pipeline.verifier — OutputVerifierFacade.
-
-Wraps `OutputVerifierProxy.verify_safety + sign_and_commit +
-build_timechain_payload + bus.publish(TIMECHAIN_COMMIT)` into a single
-facade call. Single implementation of the post-LLM verification block
-currently duplicated 4× today:
-  - agno_hooks.py:1588-1632 (PostHook in chat agent path)
-  - core/plugin.py:2795-2850 (deprecated inline chat handler)
-  - chat_pipeline.py (run_chat inline)
-  - social_x_gateway.py:2935 + 3222 (X post verification)
-
-After D-SPEC-72 + D-SPEC-74, ALL output-emitting code paths go through
-verify_post() — no more drift between callsites, identical semantics for
-guard_message appending + TimeChain commit + sovereignty score updates.
-
-D-SPEC-74 (SPEC v1.18.0):
-  - `verify_post` (sync) — back-compat for sync callsites (studio,
-    social_x_gateway). Uses combined OVG.verify_and_sign path; signing
-    blocks the caller.
-  - `verify_post_async` (NEW, recommended) — splits safety verification
-    (blocks until clear) from signing (spawned as asyncio.Task; result
-    attached to VerifiedResult.signature when caller awaits .sign_task).
-    Used by agno_hooks PostHook (rFP Chunk C) and async callers that
-    want concurrent-sign latency win.
-"""
+"""titan_hcl.llm_pipeline.verifier — OutputVerifierFacade."""
 from __future__ import annotations
 
 import asyncio
@@ -36,27 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 class VerifiedResult:
-    """Result of verify_post() — caller uses this to assemble final response.
-
-    Attributes:
-        text:             Final output text. May be the original `text` with
-                          guard_message appended (verified path), or the
-                          guard_message ALONE (blocked path).
-        passed:           True iff OVG returned passed=True (verified).
-        blocked:          True iff OVG returned passed=False (blocked).
-        soft_alert:       Non-empty string if a soft alert fired (verified
-                          but with warning) — informational only.
-        violation_type:   On blocked path, OVG's violation_type ("directive",
-                          "injection", "consistency", "identity", "qualia").
-        violations:       List of human-readable violation descriptions.
-        signature:        Ed25519 signature (hex) for verified outputs.
-        merkle_root:      TimeChain Merkle root for verified outputs.
-        block_height:     TimeChain block height the commit references.
-        ovg_data:         Wire-shaped OVG dict for ChatResponse.ovg field.
-        timechain_committed: True iff TIMECHAIN_COMMIT was published.
-        raw_result:       The underlying OVGResult instance (for advanced
-                          callers needing original fields).
-    """
+    """Result of verify_post() — caller uses this to assemble final response."""
 
     __slots__ = (
         "text", "passed", "blocked", "soft_alert", "violation_type",
@@ -94,10 +49,6 @@ class VerifiedResult:
         self.ovg_data = ovg_data or {}
         self.timechain_committed = timechain_committed
         self.raw_result = raw_result
-        # D-SPEC-74: when verify_post_async is called with concurrent_sign=True
-        # and safety PASSED, this points to the in-flight sign_and_commit task.
-        # Caller (agno_worker, SSE writer) awaits it to attach the signature
-        # to the final ovg_headers frame. None on blocked / sync paths.
         self.sign_task = sign_task
 
     @classmethod
@@ -107,10 +58,7 @@ class VerifiedResult:
 
 
 def _build_ovg_data(ovg_result: Any) -> dict[str, Any]:
-    """Construct the ChatResponse.ovg dict from an OVGResult.
-
-    Mirror of the inline block at chat.py:386-404. Stable across callsites.
-    """
+    """Construct the ChatResponse.ovg dict from an OVGResult."""
     return {
         "verified": bool(getattr(ovg_result, "passed", False)),
         "guard_alert": getattr(ovg_result, "guard_alert", None),
@@ -134,21 +82,10 @@ def verify_post(
     publish_timechain: bool = True,
     append_guard_on_pass: bool = True,
     src_for_timechain: str = "ovg",
-    # Phase 2 closure (2026-05-25) — arch §7 chat-TX shape. None / "" /
-    # "anonymous" passes through unchanged (build_timechain_payload
-    # short-circuits the user_id hash → no `user:` tag added). Existing
-    # non-chat callers (social_x_gateway, studio_worker, etc.) pass
-    # nothing and get pre-Phase-2-closure behavior byte-identical.
     user_id: str = "",
     chat_id: str = "",
     turn_index: int = 0,
     topic_tags: Optional[list] = None,
-    # Phase 3 (D-SPEC-127) — arch §7 normative content carry. Like the
-    # P2 closure kwargs, defaults are byte-identical to pre-P3 behavior:
-    # empty tool_calls/neuromods + empty embedding_hash + importance 0.5
-    # (cold-start) produce a TX content shape that's a strict superset of
-    # the P2 shape (new keys are zero-valued; consumers ignore unknown
-    # keys cleanly). Non-chat callers still get safe defaults.
     tool_calls: Optional[list] = None,
     neuromods: Optional[dict] = None,
     embedding_hash: str = "",
@@ -158,52 +95,7 @@ def verify_post(
     # 0.0 (non-chat callers + honest "no substrate" reading).
     sovereignty: float = 0.0,
 ) -> VerifiedResult:
-    """Verify, sign, and TimeChain-commit an LLM response.
-
-    Args:
-        text:                  Raw LLM output to verify.
-        channel:               "chat" / "x_post" / "x_reply" / "agent" / "telegram"
-                               — passed through to OVG for channel-specific gates.
-        prompt:                The originating prompt (for OVG's
-                               injection-detection cross-check).
-        injected_context:      Any extra context provided to the LLM
-                               (e.g. agent.additional_context — for OVG's
-                               consistency check).
-        chain_state:           Pre-gathered chain_state dict. If None, the
-                               facade will call state_gather.gather_chain_state
-                               with coordinator_snapshot.
-        coordinator_snapshot:  In-parent contexts pass plugin's cached
-                               coordinator dict here. Worker contexts
-                               supply chain_state directly.
-        output_verifier:       OutputVerifier or OutputVerifierProxy instance.
-                               Required — pass plugin._output_verifier or
-                               worker-side OutputVerifierProxy. None →
-                               returns VerifiedResult.unverified(text).
-        bus:                   Bus client for TIMECHAIN_COMMIT publish.
-                               None → skip publish (timechain_committed=False).
-        publish_timechain:     False → build payload but skip publish (test
-                               OR X-post path which is publish-gate-only).
-        append_guard_on_pass:  True (default — chat behavior) appends OVG
-                               `guard_message` footer to verified text +
-                               soft-alert text. False (X-post / external
-                               post path) returns raw text unchanged on
-                               pass — appending "[VERIFIED]" to a tweet
-                               body would be poor UX. Blocked path ALWAYS
-                               replaces with guard_message regardless of
-                               this flag (sovereignty enforcement is
-                               non-negotiable per OVG contract).
-        src_for_timechain:     Source name on the TIMECHAIN_COMMIT message.
-                               Default "ovg" matches existing chat.py emit.
-
-    Returns:
-        VerifiedResult. `text` is the final assembled string callers should
-        return to the user. Behavior matrix:
-          - blocked      → replaced with guard_message (always)
-          - soft alert + append_guard_on_pass=True  → text + "\\n\\n" + guard_message
-          - soft alert + append_guard_on_pass=False → raw text
-          - clean      + append_guard_on_pass=True  → text + "\\n\\n" + guard_message
-          - clean      + append_guard_on_pass=False → raw text unchanged
-    """
+    """Verify, sign, and TimeChain-commit an LLM response."""
     if not text:
         return VerifiedResult.unverified("")
 
@@ -322,7 +214,7 @@ def verify_post(
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# D-SPEC-74 (SPEC v1.18.0) — async verify_post with safety/sign split
+# async verify_post with safety/sign split
 # ═══════════════════════════════════════════════════════════════════════
 
 async def verify_post_async(
@@ -339,14 +231,11 @@ async def verify_post_async(
     append_guard_on_pass: bool = True,
     src_for_timechain: str = "ovg",
     concurrent_sign: bool = True,
-    # Phase 2 closure (2026-05-25) — arch §7 chat-TX shape. See verify_post
-    # docstring for semantics; passes through verbatim to
-    # build_timechain_payload via _sign_and_attach / _assemble_signed_result.
     user_id: str = "",
     chat_id: str = "",
     turn_index: int = 0,
     topic_tags: Optional[list] = None,
-    # Phase 3 (D-SPEC-127) — arch §7 normative content carry. See
+    # arch normative content carry.
     # verify_post() docstring; sync + async paths share the kwarg shape.
     tool_calls: Optional[list] = None,
     neuromods: Optional[dict] = None,
@@ -356,29 +245,7 @@ async def verify_post_async(
     # verify_post() docstring). Threaded verbatim to build_timechain_payload.
     sovereignty: float = 0.0,
 ) -> VerifiedResult:
-    """Async verify_post with split safety / signing.
-
-    D-SPEC-74 rationale:
-      - Safety verification BLOCKS — truth-gate must clear before any byte
-        leaves the producer (Maker 2026-05-17). If failed, the response
-        is replaced with the guard_message and the function returns.
-      - Signing is OPTIONALLY spawned as asyncio.create_task() when
-        concurrent_sign=True. The VerifiedResult has `sign_task` attribute
-        pointing to the in-flight task. Caller (agno_worker / chat SSE
-        writer) can:
-          * await result.sign_task before publishing the final SSE frame
-            with ovg_headers — the recommended flow for buffered chat
-          * NOT await it, letting the task finish in background — flush
-            CHAT_STREAM_CHUNK with empty ovg_headers, attach headers on a
-            follow-up final-frame when task resolves (rFP Chunk C SSE)
-
-    Returns:
-        VerifiedResult with `sign_task` set when concurrent_sign=True and
-        safety PASSED. When concurrent_sign=False (legacy semantics),
-        signing runs in-line and the result reflects the final signed state.
-
-    For sync callsites (social_x_gateway, studio_worker) use `verify_post()`.
-    """
+    """Async verify_post with split safety / signing."""
     if not text:
         return VerifiedResult.unverified("")
 
@@ -395,7 +262,7 @@ async def verify_post_async(
         override=chain_state,
     )
 
-    # 2. Phase 1: verify_safety (blocking)
+    # 2.: verify_safety (blocking)
     has_async_safety = hasattr(output_verifier, "verify_safety_async")
     try:
         if has_async_safety:
@@ -458,7 +325,7 @@ async def verify_post_async(
             raw_result=safety,
         )
 
-    # 4. Phase 2: sign_and_commit — concurrent OR inline
+    # 4.: sign_and_commit — concurrent OR inline
     has_async_sign = hasattr(output_verifier, "sign_and_commit_async")
 
     async def _sign_coroutine():
@@ -563,15 +430,12 @@ async def _sign_and_attach(sign_coro, *, output_verifier, safety_result,
                            user_id: str = "", chat_id: str = "",
                            turn_index: int = 0,
                            topic_tags: Optional[list] = None,
-                           # Phase 3 (D-SPEC-127) §7 content carry — see
-                           # verify_post() docstring.
                            tool_calls: Optional[list] = None,
                            neuromods: Optional[dict] = None,
                            embedding_hash: str = "",
                            importance: float = 0.5,
                            sovereignty: float = 0.0):
-    """Run the sign coroutine and publish TimeChain commit. Returns the
-    SignedResult (or None on failure)."""
+    """Run the sign coroutine and publish TimeChain commit. Returns the SignedResult (or None on failure)."""
     signed = await sign_coro
     if signed is None or not getattr(signed, "signed", False):
         return signed
@@ -624,8 +488,6 @@ def _assemble_signed_result(final_text: str, safety, signed,
                             user_id: str = "", chat_id: str = "",
                             turn_index: int = 0,
                             topic_tags: Optional[list] = None,
-                            # Phase 3 (D-SPEC-127) §7 content carry — see
-                            # verify_post() docstring.
                             tool_calls: Optional[list] = None,
                             neuromods: Optional[dict] = None,
                             embedding_hash: str = "",

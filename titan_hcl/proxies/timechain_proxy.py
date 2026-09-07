@@ -1,18 +1,4 @@
-"""
-TimeChain Proxy — bus bridge to TimeChain v2 Consumer API.
-
-Phase C Session 4 (rFP §4.C.16): the 4 query methods (recall/check/
-compare/aggregate) are PARAMETERIZED SQL QUERIES — true work-RPC, not
-state lookup. Migrated from sync bus.request to async bus.request_async
-per Preamble G19 (≤5s timeout). Allowlist entry in
-phase_c_rpc_exemptions.yaml.
-
-The diagnostic refresh_stats() reads timechain_state.bin (Session 3 SHM
-slot owned by timechain_worker) — pure state lookup, SHM-direct.
-
-Used by: pre-prompt enrichment, API endpoints, any module needing
-to QUERY cognitive memory without direct TimeChain access.
-"""
+"""TimeChain Proxy — bus bridge to TimeChain v2 Consumer API."""
 import logging
 from pathlib import Path
 from typing import Optional
@@ -31,20 +17,13 @@ logger = logging.getLogger(__name__)
 
 
 class TimechainProxy:
-    """
-    Consumer API proxy for TimeChain v2.
-
-    Query methods are async work-RPC (parameterized SQL — runs in
-    worker). State lookup (refresh_stats) is SHM-direct.
-    """
+    """Consumer API proxy for TimeChain v2."""
 
     def __init__(self, bus: DivineBus, guardian=None):
         self._bus = bus
         self._guardian = guardian
         self._reply_queue = bus.subscribe("timechain_proxy", reply_only=True)
 
-        # Phase C Session 4 (rFP §4.C.16) — SHM-direct reader for
-        # timechain_state.bin (Session 3 publisher).
         self._titan_id = resolve_titan_id()
         self._shm_root: Path = ensure_shm_root(self._titan_id)
         self._r_timechain_state = StateRegistryReader(
@@ -145,15 +124,14 @@ class TimechainProxy:
             return float(reply.get("payload", {}).get("result", 0.0))
         return 0.0
 
-    # ── State lookup (SHM-direct, Preamble G18) ─────────────────────
+    # ── State lookup (SHM-direct, Preamble) ─────────────────────
 
     def get_stats(self) -> dict:
         """Return cached timechain stats. For force-fresh, use refresh_stats()."""
         return dict(self._stats_cache)
 
     def refresh_stats(self) -> dict:
-        """Force-fetch via SHM read of timechain_state.bin (Session 3
-        publisher). Preamble G18 — state transport is SHM, never bus."""
+        """Preamble — state transport is SHM, never bus."""
         try:
             raw = self._r_timechain_state.read_variable()
         except Exception as e:

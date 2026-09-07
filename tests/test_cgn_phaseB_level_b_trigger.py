@@ -1,12 +1,4 @@
-"""Phase B B-3 — Level-B abstraction trigger (RFP_cgn_enhancements §9.2).
-
-CGN_CONCEPT_GROUNDED events accumulate in the meta engine; when ≥ threshold
-multi-consumer concepts have matured AND a neuromod gate opens (CURIOSITY or
-REFLECTION high), synthesize_level_b() builds a cross-consumer composition into
-the store ABOVE CGN (not a CGN row).
-
-Run: python -m pytest tests/test_cgn_phaseB_level_b_trigger.py -v -p no:anchorpy
-"""
+"""B-3 — Level-B abstraction trigger."""
 import warnings
 warnings.filterwarnings("ignore")
 

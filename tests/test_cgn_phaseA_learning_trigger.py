@@ -1,15 +1,4 @@
-"""Phase A (RFP_cgn_enhancements §9.1) — learning-event chain trigger.
-
-Verifies the vertical slice end-to-end at the unit level:
-  1. send_meta_request carries a grounding_payload in the bus message.
-  2. MetaService.handle_request routes a grounding request to _grounding_sink
-     (not the one-shot resolver) and acks the consumer.
-  3. MetaReasoningEngine.enqueue_grounding appends to _pending_groundings.
-  4. _start_chain seeds state.grounding_concept + entity_refs["current_topic"]
-     + entry_primitive from _active_grounding (the §5.3 FORMULATE-collapse fix).
-
-Run: python -m pytest tests/test_cgn_phaseA_learning_trigger.py -v -p no:anchorpy
-"""
+"""learning-event chain trigger."""
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -113,9 +102,8 @@ def test_enqueue_grounding_and_path0_seed():
     assert eng.state.grounding_concept == "warmth"
     assert eng.state.grounding_consumer == "language"
     assert eng.state.entry_primitive == "SYNTHESIZE"
-    # The concept seeds entity_refs so existing primitives walk it (§5.3 fix).
     assert eng.state.entity_refs.get("current_topic") == "warmth"
-    # RFP_cgn_loop_closure §7.A (ARC-4) — request_id + question_type seeded so
+    # (ARC-4) — request_id + question_type seeded so
     # _conclude_chain can emit a META_REASON_OUTCOME (handle_outcome requires
     # the request_id). The half that fed the emergent reward.
     assert eng.state.grounding_request_id == "req-42"
@@ -135,11 +123,12 @@ def test_start_chain_without_grounding_is_unchanged():
     assert "current_topic" not in eng.state.entity_refs
 
 
-# ── RFP_cgn_loop_closure §7.A (ARC-4) — outcome emit + multi-step credit ──
+# ── (ARC-4) — outcome emit + multi-step credit ──
 
 def test_send_meta_outcome_carries_primitive_sequence():
-    """The emit helper threads the full chain (primitive_sequence) into the
-    META_REASON_OUTCOME payload so the accumulator can do multi-step credit."""
+    """The emit helper threads the full chain (primitive_sequence) into the META_REASON_OUTCOME payload so the
+    accumulator can do multi-step credit.
+    """
     from titan_hcl.logic.meta_service_client import send_meta_outcome
     q = _FakeQueue()
     send_meta_outcome(
@@ -161,9 +150,9 @@ def test_send_meta_outcome_carries_primitive_sequence():
 
 
 def test_handle_outcome_feeds_accumulator_multistep():
-    """End-to-end: MetaService.handle_outcome with a primitive_sequence routes
-    through the internal outcome_sink → DynamicRewardAccumulator, crediting
-    EVERY (consumer, primitive) tuple (the ARC-4 loop finally feeds α)."""
+    """End-to-end: MetaService.handle_outcome with a primitive_sequence routes through the internal outcome_sink →
+    DynamicRewardAccumulator, crediting EVERY (consumer, primitive) tuple (the ARC-4 loop finally feeds α).
+    """
     from titan_hcl.logic.meta_service import MetaService
     svc = MetaService()
     try:
@@ -199,4 +188,4 @@ if __name__ == "__main__":
     test_start_chain_without_grounding_is_unchanged()
     test_send_meta_outcome_carries_primitive_sequence()
     test_handle_outcome_feeds_accumulator_multistep()
-    print("OK — all Phase A unit checks passed")
+    print("OK — all unit checks passed")

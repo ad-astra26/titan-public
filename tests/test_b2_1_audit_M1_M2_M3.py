@@ -1,20 +1,4 @@
-"""Phase B.2.1 audit fixes M1 + M2 + M3 (2026-04-27 PM).
-
-After the comprehensive audit identified the workers-killed-during-hibernate
-bug as the last load-bearing failure, these three changes resolve it:
-
-M1: orchestrator's _phase_hibernate splits ack collection by start_method —
-    HIBERNATE_ACK from fork-mode workers, BUS_HANDOFF_ACK from spawn-mode
-    workers. straggler_kill ONLY fork-mode missing.
-
-M2: b2_1_adoption_timeout_s default 15s → 30s.
-
-M3: supervision daemon uses min(interval, 1.0) tick during _swap_pending
-    so adoption latency is bounded by ~1s instead of ~5s.
-
-Plus: BUS_HANDOFF_ACK dst changed from "kernel" to "shadow_swap" so the
-orchestrator's inbox subscription collects it.
-"""
+""""""
 from __future__ import annotations
 
 import inspect
@@ -38,13 +22,7 @@ from titan_hcl.core.worker_swap_handler import (
 
 
 def test_bus_worker_adopt_request_dst_is_guardian():
-    """request_adoption publishes BUS_WORKER_ADOPT_REQUEST with dst='guardian'.
-
-    M1.5 fix (2026-04-27 PM): Guardian subscribes to bus as 'guardian'
-    (guardian.py:156). Previously dst='kernel' had no in-process subscriber
-    so adoption requests were silently dropped — workers reconnected to
-    shadow's broker but Guardian never registered them as adopted=True.
-    """
+    """request_adoption publishes BUS_WORKER_ADOPT_REQUEST with dst='guardian'."""
     from titan_hcl.core.worker_swap_handler import request_adoption
     state = SwapHandlerState(
         name="body",
@@ -61,17 +39,9 @@ def test_bus_worker_adopt_request_dst_is_guardian():
                  if c.args and c.args[0].get("type") == "BUS_WORKER_ADOPT_REQUEST"]
     assert len(published) == 1
     req = published[0]
-    # D-SPEC-151 (v1.85.0) split the overloaded "guardian" name BY OWNER:
-    #   liveness (HEARTBEAT/READY/CRASHED/PEER_DIED) -> guardian_hcl
-    #   ALL spawn-side execution (start/stop/restart/reload/ADOPT + admin QUERY)
-    #       -> titan_hcl via dst="guardian_hcl_lifecycle"
-    # This assertion encoded the PRE-split world, so it failed against code that
-    # implements the ratified contract. SPEC is truth and code implements it — the
-    # test follows both, it does not outrank them. (The consumer is the lifecycle
-    # subscriber, which handles RELOAD/ADOPT/QUERY.)
     assert req["dst"] == "guardian_hcl_lifecycle", (
-        f"BUS_WORKER_ADOPT_REQUEST dst must be 'guardian_hcl_lifecycle' per D-SPEC-151 "
-        f"(spawn-side execution is owned by titan_hcl, not guardian_hcl); got {req['dst']!r}"
+        f"BUS_WORKER_ADOPT_REQUEST dst must be 'guardian_hcl_lifecycle' per (spawn-side execution is owned by "
+        f"titan_hcl, not guardian_hcl); got {req['dst']!r}"
     )
     assert req["src"] == "body"
     assert req["payload"]["name"] == "body"
@@ -79,12 +49,7 @@ def test_bus_worker_adopt_request_dst_is_guardian():
 
 
 def test_bus_handoff_ack_dst_is_shadow_swap():
-    """on_bus_handoff publishes BUS_HANDOFF_ACK with dst='shadow_swap'.
-
-    Before M1: dst='kernel' (silently dropped — no in-process subscriber).
-    After M1: dst='shadow_swap' (matches orchestrator's inbox subscription
-    so _drain_messages can collect it alongside HIBERNATE_ACK).
-    """
+    """on_bus_handoff publishes BUS_HANDOFF_ACK with dst='shadow_swap'."""
     state = SwapHandlerState(
         name="body",
         start_method="spawn",
@@ -120,8 +85,9 @@ def test_bus_handoff_ack_dst_is_shadow_swap():
 
 
 def test_phase_hibernate_drains_both_ack_types():
-    """_phase_hibernate must call _drain_messages with BOTH HIBERNATE_ACK
-    and BUS_HANDOFF_ACK in the message-type set."""
+    """_phase_hibernate must call _drain_messages with BOTH HIBERNATE_ACK and BUS_HANDOFF_ACK in the message-type
+    set.
+    """
     import titan_hcl.core.shadow_orchestrator as so_mod
     src = inspect.getsource(so_mod._phase_hibernate)
     # Look for the _drain_messages call
@@ -134,8 +100,9 @@ def test_phase_hibernate_drains_both_ack_types():
 
 
 def test_phase_hibernate_classifies_missing_per_start_method():
-    """_phase_hibernate must compute spawn_missing + fork_missing separately
-    based on each worker's ModuleSpec.start_method."""
+    """_phase_hibernate must compute spawn_missing + fork_missing separately based on each worker's
+    ModuleSpec.start_method.
+    """
     import titan_hcl.core.shadow_orchestrator as so_mod
     src = inspect.getsource(so_mod._phase_hibernate)
     assert "spawn_expected" in src and "fork_expected" in src, (
@@ -147,9 +114,9 @@ def test_phase_hibernate_classifies_missing_per_start_method():
 
 
 def test_phase_hibernate_only_kills_fork_mode_stragglers():
-    """fast_kill must be called ONLY for fork-mode missing workers.
-    Spawn-mode workers in B.2.1 swap_pending are alive and awaiting
-    adoption — killing them defeats the whole graduation design."""
+    """fast_kill must be called ONLY for fork-mode missing workers. Spawn-mode workers in swap_pending are alive and
+    awaiting adoption — killing them defeats the whole graduation design.
+    """
     import titan_hcl.core.shadow_orchestrator as so_mod
     src = inspect.getsource(so_mod._phase_hibernate)
     fast_kill_idx = src.find("fast_kill(")
@@ -163,8 +130,9 @@ def test_phase_hibernate_only_kills_fork_mode_stragglers():
 
 
 def test_phase_hibernate_emits_split_ack_event():
-    """The hibernate_acks_collected event should include hibernate_acked
-    and handoff_acked fields for audit traceability."""
+    """The hibernate_acks_collected event should include hibernate_acked and handoff_acked fields for audit
+    traceability.
+    """
     import titan_hcl.core.shadow_orchestrator as so_mod
     src = inspect.getsource(so_mod._phase_hibernate)
     event_idx = src.find('result.event(\n        "hibernate_acks_collected"')
@@ -195,9 +163,9 @@ def test_orchestrate_swap_adoption_timeout_default_is_30s():
 
 
 def test_supervision_daemon_uses_min_interval_in_swap_pending():
-    """When _swap_pending=True, supervision daemon ticks at min(interval, 1.0)s
-    not the lazy steady-state interval. With production interval=5.0s, fast
-    interval becomes 1.0s. With test interval=0.02s, fast stays 0.02s."""
+    """When _swap_pending=True, supervision daemon ticks at min(interval, 1.0)s not the lazy steady-state interval.
+    With production interval=5.0s, fast interval becomes 1.0s. With test interval=0.02s, fast stays 0.02s.
+    """
     state = SwapHandlerState(
         name="w_test",
         start_method="spawn",
@@ -229,8 +197,9 @@ def test_supervision_daemon_uses_min_interval_in_swap_pending():
 
 
 def test_supervision_daemon_M3_fast_interval_is_min():
-    """AST guard: M3 implementation must use min(interval, 1.0) — not a
-    hardcoded 1.0 — so test fixtures with smaller intervals still work."""
+    """AST guard: M3 implementation must use min(interval, 1.0) — not a hardcoded 1.0 — so test fixtures with smaller
+    intervals still work.
+    """
     import inspect
     src = inspect.getsource(worker_swap_handler.start_supervision_thread)
     assert "min(interval, 1.0)" in src or "min(1.0, interval)" in src, (
@@ -240,8 +209,7 @@ def test_supervision_daemon_M3_fast_interval_is_min():
 
 
 def test_supervision_daemon_falls_back_to_lazy_when_not_swap_pending():
-    """When _swap_pending=False, the daemon should NOT use the fast tick —
-    steady-state observers can stay at 5s."""
+    """When _swap_pending=False, the daemon should NOT use the fast tick — steady-state observers can stay at 5s."""
     import inspect
     src = inspect.getsource(worker_swap_handler.start_supervision_thread)
     # The _effective_interval branch should gate on state._swap_pending

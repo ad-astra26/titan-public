@@ -1,20 +1,4 @@
 //! fastbus_consumer — Substrate-side fastbus consumer task.
-//!
-//! Per SPEC §9.A trinity-rs row "Fast bus: produces Schumann epoch events
-//! to kernel; consumes circadian + π events from kernel" + PLAN §9 + chunk
-//! C3-6.
-//!
-//! C-S3 chunk C3-6 ships:
-//!   - `attach_fastbus()` — substrate boot step S6 per PLAN §7.1; opens
-//!     `/dev/shm/titan_<id>/fastbus.bin` (kernel pre-creates the file in
-//!     C-S2 step B3 + initialized the ring header in C3-6 step B7.5)
-//!   - `spawn_fastbus_consumer_loop()` — consumes incoming kernel events
-//!     (Circadian, PiHeartbeat) + logs them. C-S5/C-S6 daemons will use the
-//!     same Ring instance to *also* publish SchumannEpoch events back to
-//!     kernel via `Producer::publish`.
-//!
-//! In C-S3 the consumer just confirms reception via tracing logs. C-S4+
-//! adds Schumann phase modulation logic that uses these events.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,22 +11,20 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-/// Substrate-side polling cadence — how often the consumer task wakes to
-/// drain the ring. Matches the spirit Schumann tick (≈ 14.2 ms / 70.47 Hz)
-/// so we don't lag the producer's max emission rate (kernel publishes at
+/// Substrate-side polling cadence — how often the consumer task wakes to drain the ring. Matches the spirit
+/// Schumann tick (≈ 14.2 ms / 70.47 Hz) so we don't lag the producer's max emission rate (kernel publishes at
 /// most once per 333 ms = π-heartbeat).
 const CONSUMER_POLL_INTERVAL_MS: u64 = 14;
 
 /// Errors during substrate fastbus consumer setup.
 #[derive(Debug, Error)]
 pub enum FastbusConsumerError {
-    /// Could not attach to fastbus.bin (file missing, size mismatch,
-    /// magic invalid, etc. — see [`FastbusError`]).
+    /// Could not attach to fastbus.bin (file missing, size mismatch, magic invalid, etc. — see [`FastbusError`]).
     #[error("fastbus attach failed: {0}")]
     Attach(#[from] FastbusError),
 }
 
-/// Counters surfaced for telemetry (Phase D /v4/admin/substrate-state).
+/// Counters surfaced for telemetry (v4/admin/substrate-state).
 #[derive(Debug, Default)]
 pub struct ConsumerStats {
     /// Total `Circadian` events received from kernel.
@@ -81,10 +63,6 @@ pub struct ConsumerStatsSnapshot {
 }
 
 /// Spawn the substrate-side fastbus consumer task.
-///
-/// Owns the [`Ring`] for the lifetime of the task. Polls the consumer side
-/// at `CONSUMER_POLL_INTERVAL_MS` and decodes any pending messages, updating
-/// stats counters + logging events at trace level. Stops on `shutdown`.
 pub fn spawn_substrate_fastbus_consumer(
     fastbus_path: PathBuf,
     shutdown: Arc<Notify>,
@@ -144,9 +122,8 @@ pub fn spawn_substrate_fastbus_consumer(
     Ok(handle)
 }
 
-/// Per-message dispatch — called from the consumer loop. C-S3 just bumps
-/// counters + logs at trace level. C-S4+ may upgrade to wake a Schumann
-/// phase-modulator or an L2 listener.
+/// Per-message dispatch — called from the consumer loop. just bumps counters + logs at trace level. may upgrade
+/// to wake a Schumann phase-modulator or an L2 listener.
 fn handle_message(msg: &Message, stats: &ConsumerStats) {
     match msg.msg_type {
         MsgType::Circadian => {
@@ -180,14 +157,8 @@ fn handle_message(msg: &Message, stats: &ConsumerStats) {
     }
 }
 
-/// Substrate-side helper: publish a SchumannEpoch event back to kernel.
-/// Used by C-S5+ inner-spirit-rs daemon when it crosses a body-cycle boundary
-/// (every 9 spirit ticks per Preamble G13 ratio).
-///
-/// Per SPEC §9.A trinity-rs "produces Schumann epoch events to kernel".
-/// In C-S3 the substrate's main.rs doesn't yet drive this — daemons will
-/// invoke it in C-S5. The function is here in C3-6 so the wiring contract
-/// is testable.
+/// Substrate-side helper: publish a SchumannEpoch event back to kernel. Used by + inner-spirit-rs daemon when it
+/// crosses a body-cycle boundary (every 9 spirit ticks per Preamble ratio).
 pub fn build_schumann_epoch_message(epoch: u64) -> Message {
     let pid = std::process::id() as u64;
     let ts_ns = std::time::SystemTime::now()

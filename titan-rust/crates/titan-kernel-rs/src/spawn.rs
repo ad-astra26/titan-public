@@ -1,15 +1,4 @@
-//! spawn — Spawn `titan-trinity-rs` + `python -u scripts/guardian_hcl.py`
-//! per SPEC §10.A B8 + §11.B.4 INV-PROC-3. Sets all canonical env vars
-//! per §3 D18 + §5.
-//!
-//! C-S2 shipped the spawn pathway against `titan-trinity-rs-placeholder`;
-//! C-S3 chunk C3-3 renamed the placeholder to `titan-trinity-rs` and filled in
-//! the real substrate body. Phase 6 (D-SPEC-135 / v1.62.0) renamed the
-//! Python child entry from `scripts/titan_hcl.py --server` to
-//! `scripts/guardian_hcl.py` — kernel-rs now spawns the L1 supervisor
-//! (guardian_hcl) which in turn supervises L2 (titan_hcl) + L3
-//! (titan_hcl_api) via the module catalog (INV-PROC-3). The field
-//! [`SpawnConfig::spawn_guardian_hcl`] gates this child.
+//! spawn — Spawn `titan-trinity-rs` + `python -u scripts/guardian_hcl.py` per B8 +. Sets all canonical env vars
 
 use std::collections::HashMap;
 use std::os::fd::RawFd;
@@ -20,11 +9,9 @@ use parking_lot::Mutex;
 use tokio::process::{Child, Command};
 use tracing::{info, warn};
 
-/// SPEC §11.B.5 — fixed descriptor on which the kernel's pre-bound api
-/// listening socket is handed to the `titan_hcl_api` child (systemd
-/// `SD_LISTEN_FDS_START` convention: 0/1/2 are stdio, 3 is the first
-/// inherited socket). `api_subprocess.py` reads `TITAN_API_LISTEN_FD` and
-/// wraps this fd for uvicorn.
+/// fixed descriptor on which the kernel's pre-bound api listening socket is handed to the `titan_hcl_api` child
+/// (systemd `SD_LISTEN_FDS_START` convention: 0/1/2 are stdio, 3 is the first inherited socket).
+/// `api_subprocess.py` reads `TITAN_API_LISTEN_FD` and wraps this fd for uvicorn.
 const API_CHILD_LISTEN_FD: RawFd = 3;
 
 /// Errors during child spawn.
@@ -43,7 +30,7 @@ pub enum SpawnError {
 /// Spawn-time configuration.
 #[derive(Debug, Clone)]
 pub struct SpawnConfig {
-    /// Titan ID (T1/T2/T3).
+    /// Internal.
     pub titan_id: String,
     /// Boot generation (monotonic counter passed to children).
     pub boot_generation: u64,
@@ -59,46 +46,34 @@ pub struct SpawnConfig {
     pub authkey_hex: String,
     /// Log level passed to children via env.
     pub log_level: String,
-    /// Path to `titan-trinity-rs` binary (renamed from
-    /// `titan-trinity-rs-placeholder` in C-S3 chunk C3-3).
+    /// Path to `titan-trinity-rs` binary (renamed from `titan-trinity-rs-placeholder` in chunk C3-3).
     pub substrate_binary: PathBuf,
     /// Path to Python executable (for `python -u scripts/guardian_hcl.py`).
     pub python_executable: Option<PathBuf>,
     /// CWD for Python child (where `scripts/guardian_hcl.py` lives).
     pub python_cwd: Option<PathBuf>,
-    /// `false` = skip spawning the L1 supervisor (used by tests).
-    /// Phase 6 / D-SPEC-135: gates `scripts/guardian_hcl.py` (was
+    /// `false` = skip spawning the L1 supervisor (used by tests). gates `scripts/guardian_hcl.py` (was
     /// `spawn_python_main` gating `scripts/titan_hcl.py --server`).
     pub spawn_guardian_hcl: bool,
-    /// Phase 11 §11.I.1 / D-SPEC-141 — `true` = kernel-rs spawns
-    /// `scripts/titan_hcl.py` as the L2 orchestrator process peer to
-    /// guardian_hcl (instead of guardian_hcl Popen-spawning it as a
-    /// child). Per Maker 2026-05-27 "we are migrating fully to titanhcl
-    /// as orchestrator and guardian hcl as supervisor and kernell
-    /// spawning titanhcl, guardianhcl and api".
+    /// `true` = kernel-rs spawns `scripts/titan_hcl.py` as the L2 orchestrator process peer to guardian_hcl (instead
+    /// of guardian_hcl Popen-spawning it as a child).
     pub spawn_titan_hcl: bool,
-    /// Phase 11 §11.I.1 — `true` = kernel-rs spawns
-    /// `scripts/titan_hcl_api.py` as the L3 api peer (instead of
-    /// guardian.start_all spawning it as a Guardian-supervised module).
+    /// `true` = kernel-rs spawns `scripts/titan_hcl_api.py` as the L3 api peer (instead of guardian.start_all
+    /// spawning it as a Guardian-supervised module).
     pub spawn_titan_hcl_api: bool,
-    /// SPEC §11.B.5 — raw fd of the kernel-owned api listening socket
-    /// (socket activation). When `Some`, every api child inherits this fd
-    /// (dup'd onto [`API_CHILD_LISTEN_FD`] in its pre-exec hook) and serves
-    /// uvicorn on it instead of binding its own — so OLD + NEW share ONE
-    /// accept queue during a zero-downtime reload (the queue is never
-    /// destroyed mid-flight ⇒ zero dropped connections). `None` = standalone
-    /// boot (tests / api-run-alone): the child self-binds. The kernel holds
-    /// the socket for its whole lifetime, so this fd stays valid across api
-    /// crash-respawns too (no rebind, no TIME_WAIT gap).
+    /// raw fd of the kernel-owned api listening socket (socket activation). When `Some`, every api child inherits
+    /// this fd (dup'd onto [`API_CHILD_LISTEN_FD`] in its pre-exec hook) and serves uvicorn on it instead of binding
+    /// its own — so OLD + NEW share ONE accept queue during a zero-downtime reload (the queue is never destroyed mid-
+    /// flight ⇒ zero dropped connections). `None` = standalone boot (tests / api-run-alone): the child self-binds.
+    /// The kernel holds the socket for its whole lifetime, so this fd stays valid across api crash-respawns too (no
+    /// rebind, no TIME_WAIT gap).
     pub api_listen_fd: Option<RawFd>,
 }
 
 impl SpawnConfig {
-    /// Compute the canonical env var set per SPEC §5 + §3 D18 (sets BOTH
-    /// new + legacy names during Phase C transition).
+    /// Compute the canonical env var set per + (sets BOTH new + legacy names during transition).
     pub fn build_child_env(&self, daemon_name: &str) -> HashMap<String, String> {
         let mut env = HashMap::new();
-        // Canonical names per SPEC §5
         env.insert("TITAN_KERNEL_TITAN_ID".into(), self.titan_id.clone());
         env.insert(
             "TITAN_KERNEL_BOOT_GENERATION".into(),
@@ -128,8 +103,8 @@ impl SpawnConfig {
             std::process::id().to_string(),
         );
 
-        // Legacy aliases per SPEC §3 D18 (kernel sets BOTH; consumers can
-        // read either; old names removed in C-S8)
+        // Legacy aliases per (kernel sets BOTH; consumers can
+        // read either; old names removed)
         env.insert("TITAN_BUS_TITAN_ID".into(), self.titan_id.clone());
         env.insert("TITAN_ID".into(), self.titan_id.clone());
         env.insert(
@@ -141,13 +116,8 @@ impl SpawnConfig {
             self.data_dir.to_string_lossy().into_owned(),
         );
 
-        // glibc arena cap per CLAUDE.md / 2026-04-27 fix
         env.insert("MALLOC_ARENA_MAX".into(), "2".into());
 
-        // Phase C C-S7 (2026-05-05) — forward TITAN_DAEMON_BINARY_DIR if
-        // systemd unit set it (Environment=TITAN_DAEMON_BINARY_DIR=...).
-        // Substrate forwards this onward to unified-spirit-rs which reads
-        // it via clap env attribute. Removes /usr/local/bin symlink dep.
         if let Ok(daemon_bin_dir) = std::env::var("TITAN_DAEMON_BINARY_DIR") {
             env.insert("TITAN_DAEMON_BINARY_DIR".into(), daemon_bin_dir);
         }
@@ -158,18 +128,14 @@ impl SpawnConfig {
 
 /// Tracks the spawned children so shutdown can SIGTERM them.
 pub struct SpawnedChildren {
-    /// Substrate (placeholder in C-S2; real titan-trinity-rs in C-S3).
+    /// Substrate (placeholder; real titan-trinity-rs).
     pub substrate: Mutex<Option<Child>>,
-    /// Python L1 supervisor `guardian_hcl` (optional; when
-    /// `spawn_guardian_hcl=true`). Phase 6 / D-SPEC-135 / v1.62.0 — was
-    /// `python_main` gating `titan_hcl.py --server`. Field name retained
-    /// for binary-on-disk handle compatibility.
+    /// Python L1 supervisor `guardian_hcl` (optional; when `spawn_guardian_hcl=true`). was `python_main` gating
+    /// `titan_hcl.py --server`. Field name retained for binary-on-disk handle compatibility.
     pub python_main: Mutex<Option<Child>>,
-    /// Phase 11 §11.I.1 — Python L2 orchestrator `titan_hcl` (peer to
-    /// guardian_hcl, not its child).
+    /// Python L2 orchestrator `titan_hcl` (peer to guardian_hcl, not its child).
     pub titan_hcl: Mutex<Option<Child>>,
-    /// Phase 11 §11.I.1 — Python L3 `titan_hcl_api` (peer to titan_hcl
-    /// + guardian_hcl, not a Guardian-supervised module).
+    /// Python L3 `titan_hcl_api` (peer to titan_hcl + guardian_hcl, not a Guardian-supervised module).
     pub titan_hcl_api: Mutex<Option<Child>>,
 }
 
@@ -220,7 +186,7 @@ impl Default for SpawnedChildren {
     }
 }
 
-/// Spawn the substrate placeholder per SPEC §10.A B8.
+/// Spawn the substrate placeholder per B8.
 pub fn spawn_substrate(config: &SpawnConfig) -> Result<Child, SpawnError> {
     let env = config.build_child_env("trinity-substrate");
     let mut cmd = Command::new(&config.substrate_binary);
@@ -229,7 +195,7 @@ pub fn spawn_substrate(config: &SpawnConfig) -> Result<Child, SpawnError> {
     info!(
         binary = ?config.substrate_binary,
         titan_id = %config.titan_id,
-        "kernel: spawning substrate placeholder per SPEC §10.A B8"
+        "kernel: spawning substrate placeholder"
     );
 
     cmd.spawn().map_err(|source| SpawnError::SpawnFailed {
@@ -238,15 +204,7 @@ pub fn spawn_substrate(config: &SpawnConfig) -> Result<Child, SpawnError> {
     })
 }
 
-/// Spawn `python -u scripts/guardian_hcl.py` per SPEC §11.B.4 INV-PROC-3
-/// (Phase 6 / D-SPEC-135 / v1.62.0). Returns `Ok(None)` if
-/// `spawn_guardian_hcl=false` (tests).
-///
-/// Pre-Phase-6 kernel-rs spawned `titan_hcl.py --server` directly. Phase 6
-/// inserts `guardian_hcl` as the L1 supervisor between kernel-rs (L0) and
-/// titan_hcl (L2). guardian_hcl in turn spawns titan_hcl and titan_hcl_api
-/// as Guardian-supervised module children — see
-/// `titan_hcl/module_catalog.py:build_catalog`.
+/// Spawn `python -u scripts/guardian_hcl.py`. Returns `Ok(None)` if `spawn_guardian_hcl=false` (tests).
 pub fn spawn_guardian_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnError> {
     if !config.spawn_guardian_hcl {
         return Ok(None);
@@ -267,13 +225,6 @@ pub fn spawn_guardian_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnEr
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let mut env = config.build_child_env("guardian_hcl");
-    // Phase C C-S7 (2026-05-05): forward a small set of parent env vars
-    // Python needs to function. PATH for subprocess() finding bash/cargo/etc;
-    // HOME for ~/.config/* lookups (Solana CLI fallback paths, ~/.cache for
-    // pip / Hugging Face / etc); USER for any module that introspects it.
-    // We don't forward EVERYTHING (env_clear remains semantically intact;
-    // the kernel deliberately scopes child env per SPEC §3 D18) — just the
-    // minimum that Python needs to behave like a normal process.
     for key in ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ"] {
         if let Ok(v) = std::env::var(key) {
             env.entry(key.into()).or_insert(v);
@@ -281,13 +232,6 @@ pub fn spawn_guardian_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnEr
     }
 
     let mut cmd = Command::new(python);
-    // Phase 6 (D-SPEC-135 / v1.62.0): kernel-rs spawns the L1 supervisor
-    // (`scripts/guardian_hcl.py`) per SPEC §11.B.4 INV-PROC-3. guardian_hcl
-    // boots BEFORE titan_hcl and titan_hcl_api and spawns both as
-    // Guardian-supervised module children. No `--server` flag —
-    // guardian_hcl is non-interactive by default. `-u` = unbuffered
-    // stdout/stderr so journald + tee'd log files receive lines as they're
-    // written. Path-based invocation avoids PYTHONPATH coordination.
     cmd.arg("-u")
         .arg("scripts/guardian_hcl.py")
         .current_dir(&cwd)
@@ -299,7 +243,7 @@ pub fn spawn_guardian_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnEr
         python = ?python,
         cwd = ?cwd,
         titan_id = %config.titan_id,
-        "kernel: spawning python -u scripts/guardian_hcl.py per Phase 6 §11.B.4 INV-PROC-3 (D-SPEC-135 / v1.62.0)"
+        "kernel: spawning python -u scripts/guardian_hcl.py"
     );
 
     let child = cmd.spawn().map_err(|source| {
@@ -312,10 +256,7 @@ pub fn spawn_guardian_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnEr
     Ok(Some(child))
 }
 
-/// Spawn `python -u scripts/titan_hcl.py` per Phase 11 §11.I.1 / D-SPEC-141.
-/// Per Maker 2026-05-27 — titan_hcl runs the orchestrator (start_all, module
-/// spawn, probe dispatch, hot-reload, dep activation) as a kernel-rs peer
-/// child to guardian_hcl. Returns Ok(None) if spawn_titan_hcl=false (tests).
+/// Spawn `python -u scripts/titan_hcl.py` per /. Returns Ok(None) if spawn_titan_hcl=false (tests).
 pub fn spawn_titan_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnError> {
     if !config.spawn_titan_hcl {
         return Ok(None);
@@ -336,7 +277,7 @@ pub fn spawn_titan_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnError
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let mut env = config.build_child_env("titan_hcl");
-    // G21 single-writer: only titan_hcl publishes titan_hcl_state.bin.
+    // single-writer: only titan_hcl publishes titan_hcl_state.bin.
     env.insert("TITAN_HCL_STATE_WRITER_CANONICAL".into(), "1".into());
     for key in ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ"] {
         if let Ok(v) = std::env::var(key) {
@@ -356,7 +297,7 @@ pub fn spawn_titan_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnError
         python = ?python,
         cwd = ?cwd,
         titan_id = %config.titan_id,
-        "kernel: spawning python -u scripts/titan_hcl.py per Phase 11 §11.I.1 (D-SPEC-141)"
+        "kernel: spawning python -u scripts/titan_hcl.py"
     );
 
     let child = cmd.spawn().map_err(|source| {
@@ -369,41 +310,20 @@ pub fn spawn_titan_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnError
     Ok(Some(child))
 }
 
-/// Spawn `python -u scripts/titan_hcl_api.py` per Phase 11 §11.I.1.
-/// Per Maker 2026-05-27 — the api runs as a kernel-rs peer to titan_hcl
-/// + guardian_hcl, not as a Guardian-supervised module. Returns Ok(None)
-/// if spawn_titan_hcl_api=false (tests).
-///
-/// Used for the INITIAL boot + crash-respawn. Every api process serves on the
-/// kernel-owned listen socket (SPEC §11.B.5 socket activation — inherited fd on
-/// `TITAN_API_LISTEN_FD`, so a NEW reload child shares the SAME accept queue
-/// for a zero-downtime swap), but is NOT flagged as a reload child.
+/// Spawn `python -u scripts/titan_hcl_api.py` Returns Ok(None) if spawn_titan_hcl_api=false (tests).
 pub fn spawn_titan_hcl_api(config: &SpawnConfig) -> Result<Option<Child>, SpawnError> {
     spawn_titan_hcl_api_inner(config, false)
 }
 
-/// SPEC §11.B.5 — spawn the NEW api process for a kernel-driven zero-downtime
-/// reload swap. Identical to [`spawn_titan_hcl_api`] but additionally flags the
-/// child as a reload child (`TITAN_API_RELOAD_CHILD=1`) so `api_main.py` writes
-/// its readiness to the dedicated `module_api_reload_state.bin` slot (the
-/// kernel health-gates on it, pid-specific) and self-promotes to the canonical
-/// slot only after OLD exits — keeping every state slot single-writer.
+/// spawn the NEW api process for a kernel-driven zero-downtime reload swap. Identical to [`spawn_titan_hcl_api`]
+/// but additionally flags the child as a reload child (`TITAN_API_RELOAD_CHILD=1`) so `api_main.py` writes its
+/// readiness to the dedicated `module_api_reload_state.bin` slot (the kernel health-gates on it, pid-specific)
+/// and self-promotes to the canonical slot only after OLD exits — keeping every state slot single-writer.
 pub fn spawn_titan_hcl_api_reload_child(config: &SpawnConfig) -> Result<Option<Child>, SpawnError> {
     spawn_titan_hcl_api_inner(config, true)
 }
 
-/// Build the full child env for a `titan_hcl_api` spawn. Pure (no spawn) so
-/// the env contract is unit-testable.
-///
-/// SPEC §11.B.5 env contract:
-/// - `TITAN_API_LISTEN_FD` (= [`API_CHILD_LISTEN_FD`]) is set whenever the
-///   kernel owns a listening socket (`config.api_listen_fd.is_some()`) — the
-///   child serves uvicorn on the inherited fd (socket activation) instead of
-///   binding. There is NO `TITAN_API_REUSEPORT` (the SO_REUSEPORT co-bind
-///   approach is retired — it cannot drain OLD's accept queue without RSTs).
-/// - `TITAN_API_RELOAD_CHILD=1` ONLY on the NEW process of a reload swap, so
-///   `api_main.py` writes the dedicated readiness slot + self-promotes after
-///   OLD exits, and `api_subprocess.py` defers its accept loop until warm.
+/// Build the full child env for a `titan_hcl_api` spawn. Pure (no spawn) so the env contract is unit-testable.
 fn build_api_child_env(config: &SpawnConfig, reload_child: bool) -> HashMap<String, String> {
     let mut env = config.build_child_env("titan_hcl_api");
     for key in ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ"] {
@@ -455,12 +375,6 @@ fn spawn_titan_hcl_api_inner(
         .envs(env)
         .kill_on_drop(false);
 
-    // SPEC §11.B.5 — socket activation: hand the kernel's pre-bound listening
-    // socket to the child on a fixed descriptor. The dup2 runs post-fork /
-    // pre-exec; dup2 clears CLOEXEC on the TARGET fd so it survives the exec,
-    // while the kernel's own fd keeps its default CLOEXEC — so the socket does
-    // NOT leak into guardian_hcl / titan_hcl (they never run this hook). Only
-    // the api child inherits it. The closure is async-signal-safe (dup2 only).
     if let Some(listen_fd) = config.api_listen_fd {
         unsafe {
             cmd.pre_exec(move || {
@@ -476,7 +390,7 @@ fn spawn_titan_hcl_api_inner(
         python = ?python,
         cwd = ?cwd,
         titan_id = %config.titan_id,
-        "kernel: spawning python -u scripts/titan_hcl_api.py per Phase 11 §11.I.1 (D-SPEC-141)"
+        "kernel: spawning python -u scripts/titan_hcl_api.py"
     );
 
     let child = cmd.spawn().map_err(|source| {
@@ -539,7 +453,7 @@ mod tests {
 
     #[test]
     fn api_child_env_socket_activation_contract() {
-        // SPEC §11.B.5 — when the kernel owns the listening socket, the child
+        // when the kernel owns the listening socket, the child
         // gets TITAN_API_LISTEN_FD (= fd 3) and NEVER the retired
         // TITAN_API_REUSEPORT. Reload child also gets TITAN_API_RELOAD_CHILD.
         let mut cfg = test_config();

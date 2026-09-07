@@ -1,13 +1,4 @@
-//! supervision_log — Rotating JSONL writer for `data/supervision.jsonl` per
-//! SPEC §11.G.4. Supervision events flow:
-//!
-//! `supervisor` → `JsonlSupervisionPublisher::publish()` →
-//!   - JSONL append to `data/supervision.jsonl` (rotating)
-//!   - in-process broker fanout via `BusBroker::publish_local`
-//!
-//! Per SPEC §11.G.4: rotating 100 MB max, keep 10 archives
-//! (`SUPERVISION_LOG_MAX_BYTES` × `SUPERVISION_LOG_ARCHIVE_COUNT`). Path
-//! comes from `SUPERVISION_LOG_PATH = "data/supervision.jsonl"`.
+//! supervision_log — Rotating JSONL writer for `data/supervision.jsonl` Supervision events flow:
 
 use std::fs;
 use std::io::Write;
@@ -34,7 +25,7 @@ pub enum SupervisionLogError {
     },
 }
 
-/// Wire-format of one JSONL line (mirrors SPEC §11.G.4 example).
+/// Wire-format of one JSONL line (mirrors example).
 #[derive(Debug, Serialize)]
 struct LogLine<'a> {
     ts: String,
@@ -87,8 +78,7 @@ impl SupervisionLogWriter {
         })
     }
 
-    /// Append one event as a JSONL line. Rotates if appending would exceed
-    /// `SUPERVISION_LOG_MAX_BYTES`.
+    /// Append one event as a JSONL line. Rotates if appending would exceed `SUPERVISION_LOG_MAX_BYTES`.
     pub fn append(&mut self, event: &SupervisionEvent) -> Result<(), SupervisionLogError> {
         let line = LogLine {
             ts: chrono_iso8601_now(),
@@ -119,8 +109,7 @@ impl SupervisionLogWriter {
         Ok(())
     }
 
-    /// Rotate `.jsonl.<N>` chain: `.10 → DELETE`, `.9 → .10`, ..., `.1 → .2`,
-    /// current `.jsonl → .1`, open fresh.
+    /// Rotate `.jsonl.<N>` chain: `.10 → DELETE`, `.9 → .10`, ..., `.1 → .2`, current `.jsonl → .1`, open fresh.
     fn rotate(&mut self) -> Result<(), SupervisionLogError> {
         // Close current file
         self.file = None;
@@ -210,12 +199,8 @@ fn unix_to_iso8601_utc(unix_secs: u64, nanos: u32) -> String {
     )
 }
 
-/// `SupervisionPublisher` impl that:
-///   - appends to `data/supervision.jsonl` (rotating)
-///   - publishes the event to the in-process broker
-///
-/// Errors writing the JSONL log are logged via `tracing` but do NOT fail
-/// the publish — the bus message still goes out so live observers see it.
+/// `SupervisionPublisher` impl that: - appends to `data/supervision.jsonl` (rotating) - publishes the event to
+/// the in-process broker
 pub struct JsonlSupervisionPublisher {
     writer: Mutex<SupervisionLogWriter>,
     broker: Option<Arc<BusBroker>>,
@@ -223,8 +208,7 @@ pub struct JsonlSupervisionPublisher {
 }
 
 impl JsonlSupervisionPublisher {
-    /// New publisher writing to the given path + (optionally) bridging to
-    /// a broker for live fanout.
+    /// New publisher writing to the given path + (optionally) bridging to a broker for live fanout.
     pub fn new(
         log_path: impl Into<PathBuf>,
         boot_generation: u64,

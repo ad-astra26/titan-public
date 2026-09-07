@@ -1,14 +1,4 @@
-"""
-Spatial Mini-Reasoner — fast reflexive analysis of body/spatial topology.
-
-Primitives:
-  COMPARE_SPATIAL: Compare inner vs outer body regions → similarity, divergence
-  DETECT_PATTERN:  Track rolling topology changes → pattern direction
-  TRACK_MOVEMENT:  Monitor body coherence velocity → movement speed/direction
-
-Runs at Body rate (7.83 Hz computation gate). Feeds structured spatial
-conclusions to main reasoning via MiniReasonerRegistry.query("spatial").
-"""
+"""Spatial Mini-Reasoner — fast reflexive analysis of body/spatial topology."""
 import logging
 import numpy as np
 

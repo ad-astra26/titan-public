@@ -1,11 +1,5 @@
-"""
-Offline tests for the ZK-Vault Light-Protocol compressed-account client +
-the backup-event audit emit (End-state 1, PLAN_zk_vault_proof_completion).
-
-Verifies the exact light-sdk 0.23 v1 remaining-accounts ordering, the
-output-only no-proof framing, the instruction layout, the snapshot decoder,
-and the in-process emit/verify/observable plumbing — all without touching the
-chain. Run in its own pytest process (project convention).
+"""Offline tests for the ZK-Vault Light-Protocol compressed-account client + the backup-event audit emit (End-
+state 1).
 """
 import asyncio
 import json
@@ -20,15 +14,6 @@ from titan_hcl.utils import solana_client as sc
 pytestmark = pytest.mark.skipif(not sc.is_available(), reason="solders not installed")
 
 PROGRAM_ID = "52an8WjtfxpkCqZZ1AYFkaDTGb4RyNFFD9VQRVdxcpJw"
-# 🚨 A SYNTHETIC 32-byte base58 pubkey, and it must stay synthetic HERE specifically.
-# These tests PARSE the value (`Pubkey.from_string` / PDA derivation), and `tests/` is published:
-# the public sanitiser rewrites our real Deployer key to `YOUR_DEPLOYER_PUBKEY`, which is 20 chars
-# and not valid base58, so the published copy raises `ValueError: Invalid Base58 string`.
-# `[V]` 2026-08-26: 18 tests across four files were FAILING in the public repo for exactly this.
-# Maker's steer was right that the key itself is public and harmless — it is left in place in the
-# files that never parse it (test_backup_crypto, test_backup_restore_encryption,
-# test_genesis_ceremony). It cannot stay in these, because here the value has to survive as a
-# well-formed key. Decoded from b"TitanTestFixtureNotARealWallet!!" so it is reproducible.
 AUTH = "6gWWehFWBH4RGpEV9XZqwdCo18XEMAFFKhkNCkjRLbdz"  # any valid pubkey
 
 

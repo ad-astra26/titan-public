@@ -1,43 +1,4 @@
-"""Phase 4 — Kuzu Engram-spine schema bootstrap (+ Phase-B Concept→Engram migration).
-
-Per `ARCHITECTURE_synthesis_engine.md` §6.1/§6.2 + `PLAN_synthesis_engine_Phase4.md`
-§P4.A + `RFP_synthesis_engram_grounding.md` §7.B (the spine node "concept" was
-renamed → **Engram**; +4 decomposed grounding axes + advisory domain_hint).
-
-Creates the synthesis-engine multi-modal spine tables on the project's
-single canonical Kuzu graph (the same graph that hosts Person/Topic/Trinity
-entities — INV-13 outer-memory substrate). Tables are additive + idempotent:
-
-NODE TABLES
-- Engram(concept_id, version)     — versioned multi-modal spine root (§10; renamed
-                                    from Concept, +axis_used/verified/felt/fluent
-                                    DOUBLE + domain_hint STRING — RFP §7.B)
-- Production                       — procedural skill node (populated Phase 8)
-- ActionChain                      — recurrent tool-call shape (populated Phase 8)
-- HypothesisFork                   — probationary fork index (populated Phase 5)
-
-REL TABLES
-- COMPOSED_FROM (Engram → Engram)  — decompile / traverse down (§10)
-- COMPOSED_INTO (Engram → Engram)  — recompile / traverse up (§10)
-- USES_SKILL (Engram → Production)
-- COMPILED_FROM (Production → ActionChain)  — does NOT reference the spine node
-- EXPLORES (HypothesisFork → Engram) — repair-fork root anchor (§9.3)
-
-Bootstrap is a one-shot called from `TitanKnowledgeGraph._init_schema()` after
-the trinity schema; `migrate_concept_to_engram` runs immediately BEFORE it (same
-hook) so an existing `Concept`-schema graph is copy-migrated to `Engram` before
-the bootstrap presence-checks. Empty Production/ActionChain/HypothesisFork tables
-ship in P4 so consumers can issue Cypher without a schema-missing branch.
-
-Invariants:
-- Engram has composite PRIMARY KEY(concept_id, version) — two rows with the
-  same concept_id but different versions coexist (§10 versioning; INV-3).
-- All I/O via the single canonical Kuzu interface (`direct_memory.py` —
-  arch §6.1 footnote).
-- INV-Syn-3 (extended via P4.K proposed INV-Syn-7): synthesis_worker is sole
-  writer of these tables; cross-process readers go through BridgeRecall (G18
-  watermark-gated).
-"""
+"""Kuzu Engram-spine schema bootstrap (Phase-B Concept→Engram migration)."""
 from __future__ import annotations
 
 import logging
@@ -52,26 +13,11 @@ logger = logging.getLogger(__name__)
 
 _NODE_TABLES: tuple[tuple[str, str], ...] = (
     (
-        # Kuzu 0.11 does NOT support composite PRIMARY KEY in CREATE NODE
-        # TABLE; we synthesize a single-column PK `pk = f"{concept_id}:v{version}"`
-        # so the (concept_id, version) tuple stays canonical at the API
-        # surface while honoring Kuzu's single-PK constraint. `concept_id`
-        # + `version` stay as regular indexed properties for filter queries.
         "Engram",
         "pk STRING, concept_id STRING, version INT64, name STRING, "
         "memory_type STRING, groundedness DOUBLE, anchor_tx STRING, "
         "created_at DOUBLE, "
-        # §7.D-knowledge DK.3 (M0) — the EMERGENT-epoch creation stamp
-        # (consciousness_age.bin::age_epochs at create) so the wiki-lint TTL can
-        # compute age-in-epochs (age = now_epochs − created_epoch). Wall-clock
-        # `created_at` stays for human timestamps; epochs drive the volatile TTL.
-        # Legacy rows (NULL/0) grandfather as evergreen (never TTL'd).
         "created_epoch DOUBLE, "
-        # Phase B (RFP_synthesis_engram_grounding §7.B) — decomposed grounding
-        # axes (BRAIN §3.4-native: used→B_i, verified→c, felt, fluent→time_cost)
-        # + advisory domain_hint. Born here for fresh installs; existing Titans
-        # populated by migrate_concept_to_engram. Unpopulated (0.0/NULL) until
-        # Phase C/D/F. `groundedness` stays as the derived recall-ranking scalar.
         "axis_used DOUBLE, axis_verified DOUBLE, axis_felt DOUBLE, "
         "axis_fluent DOUBLE, domain_hint STRING, "
         "PRIMARY KEY(pk)",
@@ -92,80 +38,31 @@ _NODE_TABLES: tuple[tuple[str, str], ...] = (
         "PRIMARY KEY(fork_id)",
     ),
     (
-        # Self — the self-knowledge HUB (RFP_titan_authored_soul_diary §7.P3a,
-        # INV-SD-16). A singleton per Titan (one Kuzu graph = one Titan) that
-        # LINKS all Titan-about-himself data so "what have I learned / what can
-        # I do?" resolves in one hop (SELF_HAS_ENGRAM + SELF_HAS_SKILL). The
-        # outward-expression rels (SELF_HAS_EXPRESSION) + the Persona node
-        # (SELF_HAS_PERSONA) are a DEFERRED later step (see the RFP §7.P3 +
-        # frontmatter scope_decisions — persona mechanic undesigned).
         "Self",
         "id STRING, created_at DOUBLE, PRIMARY KEY(id)",
     ),
     (
-        # Learning — the OUTER self-learning hub (RFP_synthesis_self_learning_
-        # meta_reasoning v1.1 / INV-OML-11). A singleton per Titan-graph under
-        # Self (SELF_HAS_LEARNING), grouping every graphed Reasoning record so
-        # "what have I reasoned / learned to do?" resolves SELF→LEARNING→REASONING.
         "Learning",
         "id STRING, created_at DOUBLE, PRIMARY KEY(id)",
     ),
     (
-        # Reasoning — one graphed reasoning episode (INV-OML-11). kind="tool_use"
-        # = a per-use leaf record (decision+tool-call+result+score); kind=
-        # "macro_strategy" = a distilled, verified macro REASONING_COMPOSED_FROM
-        # its leaves (BRAIN §3 Idea-precursor). The rich scalars (features json,
-        # reward, {B_i,c,time_cost,use_count}) live in the DuckDB reasoning_records
-        # table keyed by reasoning_id; Kuzu holds graph identity + filter props +
-        # the FAISS signature lives in reasoning_vectors.faiss. anchor_tx = the
-        # procedural-fork TX pointer (verified macros only — INV-OML-6).
         "Reasoning",
         "reasoning_id STRING, kind STRING, goal_class STRING, action STRING, "
         "oracle_id STRING, verdict STRING, anchor_tx STRING, created_at DOUBLE, "
-        # §7.D (D.3 / FC-8 §6.2.8) — the BRAIN Idea-unification property. A
-        # Reasoning composite is procedural knowledge (declarative ← Engram). Set
-        # 'procedural' on a macro_strategy; '' on tool_use/turn episodes. Advisory
-        # synthesis hint mirroring the Engram.memory_type column; lets BRAIN ingest
-        # Reasoning composites + Engrams under one Idea primitive.
         "idea_type STRING, "
-        # §7.D-knowledge DK.5 finisher (M6) — the matured research source on a
-        # crystallized `research::{gc}` macro ("research via <source>"), so the
-        # procedural Idea is deref-able to HOW it was found. '' on non-research
-        # reasoning (the recipe table stays the per-source reinforcement substrate).
         "source STRING, "
         "PRIMARY KEY(reasoning_id)",
     ),
     (
-        # MakerAssessment — §7.B (B.3). The Maker↔Titan bond: a Maker rating of a
-        # non-verifiable turn, graphed under Self (SELF_HAS_MAKER_ASSESSMENT) so
-        # Titan can later discern Maker feedback from anyone else (ordinary-user
-        # feedback is reward-only — NOT graphed). Scalars live alongside in the
-        # DuckDB maker_assessments table keyed by reasoning_id.
         "MakerAssessment",
         "reasoning_id STRING, score DOUBLE, scale STRING, reward DOUBLE, "
         "turn_summary STRING, created_at DOUBLE, PRIMARY KEY(reasoning_id)",
     ),
     (
-        # Maker — the singleton model-of-the-owner hub (RFP_missions_and_the_maker
-        # _model §7.1). One per Titan-graph (like Self), linked Self-[SELF_HAS_MAKER]
-        # ->Maker. Titan's PERSISTENT model of his Maker — what he has learned about
-        # the human he is bonded to. Sovereign knowledge (INV-MIS-SOVEREIGN-KNOWLEDGE:
-        # no Maker-side inspect/override surface, ever). Minimal like Self; the facts
-        # hang off as MakerFact nodes (MAKER_HAS_FACT) so the model grows emergently.
         "Maker",
         "id STRING, created_at DOUBLE, PRIMARY KEY(id)",
     ),
     (
-        # MakerFact — one provenance-tagged assertion about the Maker (§7.1). The
-        # graph holds identity + filter props; the rich scalars live alongside in the
-        # DuckDB maker_facts table keyed by fact_id (the Engram/Reasoning split).
-        # provenance ∈ {maker-told, observed, inferred, researched} + confidence (never
-        # 1.0 even maker-told — INV-MIS-EPISTEMIC-HONESTY). significance (1..100) +
-        # research_urgency (none/low/high/stale) are SET on create here, MAINTAINED by
-        # the Phase-1b synthesis routine (decay/bump/flag). version/superseded carry the
-        # dynamic-placement history (a contradicting later statement supersedes). Forward-
-        # compatible with a BRAIN Engram particle about the Maker (confidence↔axis_verified,
-        # significance↔salience axis, research_urgency↔frontier marker).
         "MakerFact",
         "fact_id STRING, category STRING, value STRING, provenance STRING, "
         "confidence DOUBLE, significance DOUBLE, research_urgency STRING, "
@@ -178,8 +75,6 @@ _NODE_TABLES: tuple[tuple[str, str], ...] = (
 SELF_NODE_ID = "self"
 # Canonical id for the per-graph Learning singleton (one per Titan, under Self).
 LEARNING_NODE_ID = "learning"
-# Canonical id for the per-graph Maker singleton (one per Titan, under Self —
-# RFP_missions_and_the_maker_model §7.1).
 MAKER_NODE_ID = "maker"
 
 
@@ -192,21 +87,21 @@ _REL_TABLES: tuple[tuple[str, str, str], ...] = (
     ("USES_SKILL", "Engram", "Production"),
     ("COMPILED_FROM", "Production", "ActionChain"),  # does NOT touch the spine node
     ("EXPLORES", "HypothesisFork", "Engram"),
-    # SELF hub edges (§7.P3a, INV-SD-16): his self-knowledge in one hop.
+    # SELF hub edges: his self-knowledge in one hop.
     ("SELF_HAS_ENGRAM", "Self", "Engram"),        # diary entries + self-about engrams
     ("SELF_HAS_SKILL", "Self", "Production"),     # what he can do (forward-compat)
-    # Outer self-learning subtree (RFP_synthesis_self_learning_meta_reasoning
-    # v1.1 / INV-OML-11): SELF → LEARNING → REASONING (+ macro ← leaves).
+    # Outer self-learning subtree (
+    # v1.1): SELF → LEARNING → REASONING (macro ← leaves).
     ("SELF_HAS_LEARNING", "Self", "Learning"),
     ("LEARNING_HAS_REASONING", "Learning", "Reasoning"),
     ("REASONING_COMPOSED_FROM", "Reasoning", "Reasoning"),  # macro ← its leaf records
-    # §7.B (B.3) — the Maker↔Titan bond: Maker ratings graphed under Self.
+    # the Maker↔Titan bond: Maker ratings graphed under Self.
     ("SELF_HAS_MAKER_ASSESSMENT", "Self", "MakerAssessment"),
-    # RFP_missions_and_the_maker_model §7.1 — the model-of-the-Maker subtree:
-    # SELF → MAKER → MAKER_FACT (+ emergent fact↔fact links, populated Phase 1b).
+    # the model-of-the-Maker subtree
+    # SELF → MAKER → MAKER_FACT (emergent fact↔fact links, populated).
     ("SELF_HAS_MAKER", "Self", "Maker"),
     ("MAKER_HAS_FACT", "Maker", "MakerFact"),
-    ("MAKER_FACT_RELATES", "MakerFact", "MakerFact"),  # emergent association (Phase 1b)
+    ("MAKER_FACT_RELATES", "MakerFact", "MakerFact"),
 )
 
 # The 4 rel tables that reference the spine node (Concept→Engram migration must
@@ -241,9 +136,9 @@ def _table_exists(conn, table_name: str) -> bool:
 
 
 def _column_exists(conn, table_name: str, column: str) -> bool:
-    """Return True if `column` is present on an existing Kuzu node table.
-    Uses CALL TABLE_INFO; the column name is the second field per row (shape
-    varies by version → also scans the first)."""
+    """Return True if `column` is present on an existing Kuzu node table. Uses CALL TABLE_INFO; the column name is
+    the second field per row (shape varies by version → also scans the first).
+    """
     try:
         qr = conn.execute(f"CALL TABLE_INFO('{table_name}') RETURN *")
         while qr.has_next():
@@ -260,30 +155,17 @@ def _column_exists(conn, table_name: str, column: str) -> bool:
     return False
 
 
-# Additive node-column migrations (table, column, kuzu_type) applied to an
-# EXISTING table whose CREATE already ran in a prior version — bootstrap_spine
-# only CREATEs missing tables, so a new column on a shipped table (e.g. the
-# §7.D D.3 Reasoning.idea_type) needs an ALTER. Each is idempotent (probe
-# first) + best-effort. APPEND-ONLY (never drop/rename here).
 _NODE_COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
-    ("Reasoning", "idea_type", "STRING"),       # §7.D D.3 / FC-8
-    ("Engram", "created_epoch", "DOUBLE"),      # §7.D-knowledge DK.3 / M0
-    ("Reasoning", "source", "STRING"),          # §7.D-knowledge DK.5 / M6
+    ("Reasoning", "idea_type", "STRING"),
+    ("Engram", "created_epoch", "DOUBLE"),
+    ("Reasoning", "source", "STRING"),
 )
 
 
 # ── Bootstrap entry-point ───────────────────────────────────────────
 
 def bootstrap_spine_schema(graph: Any) -> dict:
-    """Create the 5 node tables + 7 rel tables on the given Kuzu graph.
-
-    `graph` is a TitanKnowledgeGraph (or anything exposing `_conn` that runs
-    Cypher). Idempotent: re-running is a no-op (each CREATE is wrapped in a
-    try-except + a CALL SHOW_TABLES presence probe first).
-
-    Returns a summary dict for logging / test assertions:
-      {"created_nodes": [...], "created_rels": [...], "errors": [...]}
-    """
+    """Create the 5 node tables + 7 rel tables on the given Kuzu graph."""
     out: dict = {"created_nodes": [], "created_rels": [], "errors": []}
     conn = getattr(graph, "_conn", None)
     if conn is None:
@@ -312,7 +194,7 @@ def bootstrap_spine_schema(graph: Any) -> dict:
             )
             out["errors"].append(f"node:{table_name}:{e}")
 
-    # Additive column migrations on already-existing node tables (§7.D D.3:
+    # Additive column migrations on already-existing node tables (
     # Reasoning.idea_type). Fresh graphs got the column from the CREATE above
     # (probe short-circuits); deployed graphs get an ALTER TABLE ... ADD.
     for table_name, column, col_type in _NODE_COLUMN_MIGRATIONS:
@@ -355,7 +237,7 @@ def bootstrap_spine_schema(graph: Any) -> dict:
     return out
 
 
-# ── Phase B — Concept → Engram copy-migration (RFP §7.B) ────────────
+# ── — Concept → Engram copy-migration ────────────
 
 def _count_nodes(conn, table: str) -> int:
     try:
@@ -368,10 +250,10 @@ def _count_nodes(conn, table: str) -> int:
 
 
 def _snapshot_kuzu_dir(db_path: Optional[str]) -> Optional[str]:
-    """One-time pre-migration insurance copy of the Kuzu store (memory-
-    preservation — a destructive DROP follows). Best-effort: a failed snapshot
-    logs + returns None but does NOT abort (the copy-then-verify-before-drop
-    ordering is the primary node-data safety)."""
+    """One-time pre-migration insurance copy of the Kuzu store (memory- preservation — a destructive DROP follows).
+    Best-effort: a failed snapshot logs + returns None but does NOT abort (the copy-then-verify-before-drop
+    ordering is the primary node-data safety).
+    """
     import shutil
     try:
         if not db_path or not os.path.exists(db_path):
@@ -407,15 +289,9 @@ _SPINE_EDGE_REINSERT: dict = {
 
 
 def migrate_concept_to_engram(graph: Any) -> dict:
-    """Copy-migrate a legacy `Concept` spine to `Engram` (RFP §7.B). Kuzu 0.11
-    cannot rename a node table, so we copy rows + edges, then drop the old
-    tables. Idempotent + guarded; **data-safe by ordering** — `Engram` is fully
-    populated + count-verified BEFORE anything is dropped.
-
-    Runs in `TitanKnowledgeGraph._init_schema()` immediately before
-    `bootstrap_spine_schema`, single-threaded at graph-open (INV-Syn-7/28 — no
-    writer thread is live yet). Both kuzu files run it: `synthesis_spine.kuzu`
-    (real rows) + `knowledge_graph.kuzu` (empty Concept → trivial 0-row).
+    """Copy-migrate a legacy `Concept` spine to `Engram`. Kuzu 0.11 cannot rename a node table, so we copy rows +
+    edges, then drop the old tables. Idempotent + guarded; **data-safe by ordering** — `Engram` is fully populated
+    + count-verified BEFORE anything is dropped.
     """
     out: dict = {"migrated": False, "reason": None, "nodes": 0, "edges": 0,
                  "snapshot": None}
@@ -495,7 +371,7 @@ def migrate_concept_to_engram(graph: Any) -> dict:
             out["reason"] = f"copy_failed:{e}"
             return out
 
-    # 5. VERIFY node count (G2) BEFORE any destructive drop.
+    # 5. VERIFY node count BEFORE any destructive drop.
     migrated = _count_nodes(conn, "Engram")
     if migrated != len(rows):
         logger.error("[engram_migration] count mismatch Engram=%d != Concept=%d "

@@ -1,32 +1,4 @@
-"""
-titan_hcl/logic/meta_outer_context.py — Bridge Titan's inner and outer cognitive memory.
-
-Meta-reasoning chains need to reason about specific people, events, and topics
-Titan has encountered in the world — not just abstract inner state. This module
-is the bridge.
-
-Components:
-  - OuterContextReader        — unified async fan-out across 7 stores
-  - _LRUTTLCache              — lookup cache (size-bounded, TTL-expiring)
-  - PeerCGNReader             — lock-free tail of peer consumers' saved β/α
-  - SocialGraphReader         — SQLite WAL read of data/social_graph.db
-  - FeltExperiencesReader     — SQLite WAL read of data/events_teacher.db
-  - InnerMemoryReader         — SQLite read of data/inner_memory.db (already wired)
-  - TitanSelfProbe            — in-process snapshot of current state
-  - KnowledgeReader           — DivineBus RPC client for knowledge_worker (Kuzu owner)
-  - XSearchReader             — SocialXGateway.search wrapper (rate-limited + circuit-broken)
-  - EventsPollReader          — DivineBus RPC client for events_teacher manual window
-
-Activation: flag file at /dev/shm/meta_outer_enabled.flag — runtime-controllable
-via /v4/meta-outer/enable and /v4/meta-outer/disable. is_active() call is cached
-for 1s to avoid repeated stat() syscalls.
-
-All reads are timeout-bounded (default 200ms composed, 50ms per-read). Reader
-owns a dedicated ThreadPoolExecutor(max_workers=4) — isolated from the shared
-FastAPI/uvicorn pool to prevent cross-contamination under load.
-
-See rFP_titan_meta_outer_layer.md for full architecture and bridge semantics.
-"""
+"""titan_hcl/logic/meta_outer_context.py — Bridge Titan's inner and outer cognitive memory."""
 from __future__ import annotations
 
 import json
@@ -52,11 +24,7 @@ _FLAG_TTL_S = 1.0
 
 
 def is_active() -> bool:
-    """Cheap is-active check. Reads flag file via os.path.exists; cached 1s.
-
-    Flag file is touched by POST /v4/meta-outer/enable, removed by /disable.
-    Allows runtime activation/deactivation without restart.
-    """
+    """Cheap is-active check. Reads flag file via os.path.exists; cached 1s."""
     now = time.time()
     if now - _FLAG_CACHE["ts"] < _FLAG_TTL_S:
         return bool(_FLAG_CACHE["value"])
@@ -67,11 +35,7 @@ def is_active() -> bool:
 
 
 def set_active(value: bool) -> bool:
-    """Touch or remove the flag file. Returns new is_active state.
-
-    Called by dashboard endpoints. Safe to call concurrently — os.path and
-    os.remove are atomic enough for this purpose.
-    """
+    """Touch or remove the flag file. Returns new is_active state."""
     try:
         if value:
             with open(_FLAG_PATH, "w") as f:
@@ -88,8 +52,8 @@ def set_active(value: bool) -> bool:
 # ── Cache ────────────────────────────────────────────────────────────────
 
 class _LRUTTLCache:
-    """Bounded LRU with per-entry TTL. Thread-unsafe — caller holds the lock
-    (OuterContextReader uses a single-threaded access pattern per key).
+    """Bounded LRU with per-entry TTL. Thread-unsafe — caller holds the lock (OuterContextReader uses a single-
+    threaded access pattern per key).
     """
 
     def __init__(self, max_size: int = 500, ttl_s: float = 60.0):
@@ -149,17 +113,7 @@ _DEFAULT_PEER_CGN_PATHS = {
 
 
 class PeerCGNReader:
-    """Tails peer CGN consumers' on-disk snapshot files lock-free.
-
-    Each consumer already persists its β/α state as part of normal lifecycle
-    (meta_cgn → primitive_grounding.json, emot_cgn → emot_cgn_snapshot_v1.json,
-    others via CGNConsumerClient save_state). This reader opens each file
-    read-only, caches parsed state keyed by (consumer, mtime), and serves
-    lookups without bus roundtrips.
-
-    Consumers that don't currently write a snapshot return None gracefully —
-    logged once per consumer at DEBUG to avoid spam.
-    """
+    """Tails peer CGN consumers' on-disk snapshot files lock-free."""
 
     def __init__(self, paths: Optional[dict] = None):
         self._paths: dict[str, str] = dict(paths or _DEFAULT_PEER_CGN_PATHS)
@@ -193,11 +147,7 @@ class PeerCGNReader:
         return parsed
 
     def peer_cgn_beta(self, consumer: str, concept: str) -> Optional[float]:
-        """Return β-posterior for a concept/primitive in a peer consumer.
-
-        Schema-tolerant: meta_cgn uses _primitives dict keyed by primitive id,
-        emot_cgn uses regions, generic CGN consumers use concept_grounding map.
-        """
+        """Return β-posterior for a concept/primitive in a peer consumer."""
         state = self._load(consumer)
         if state is None:
             return None
@@ -283,12 +233,7 @@ def _coerce_float(v: Any) -> Optional[float]:
 # ── SocialGraphReader ────────────────────────────────────────────────────
 
 class SocialGraphReader:
-    """Read-only SQLite WAL reader of data/social_graph.db.
-
-    Composes person profile from 3 richest tables: titan_social_preferences
-    (affinity/relationship/tags), community_registry (bio/followers/last_tweet),
-    user_profiles (engagement/felt_tensor).
-    """
+    """Read-only SQLite WAL reader of data/social_graph.db."""
 
     def __init__(self, db_path: str = "data/social_graph.db"):
         self._db_path = db_path
@@ -306,11 +251,7 @@ class SocialGraphReader:
             return None
 
     def get_person_profile(self, person_id: str) -> Optional[dict]:
-        """Compose from 3 tables. person_id matches user_name (X handle) or user_id.
-
-        Normalizes '@handle' → 'handle' since DuckDB tables store handles
-        without the leading '@'. Original person_id is preserved in output.
-        """
+        """Compose from 3 tables. person_id matches user_name (X handle) or user_id."""
         conn = self._connect()
         if conn is None:
             return None
@@ -376,12 +317,7 @@ class SocialGraphReader:
 # ── FeltExperiencesReader ────────────────────────────────────────────────
 
 class FeltExperiencesReader:
-    """Read-only SQLite reader of data/events_teacher.db — felt_experiences table.
-
-    Each row carries sentiment/arousal/relevance/felt_summary/contagion_type —
-    the emotional-history substrate that would otherwise have to wait for
-    emot-body rFP.
-    """
+    """Read-only SQLite reader of data/events_teacher.db — felt_experiences table."""
 
     def __init__(self, db_path: str = "data/events_teacher.db"):
         self._db_path = db_path
@@ -460,12 +396,7 @@ class FeltExperiencesReader:
 # ── InnerMemoryReader ────────────────────────────────────────────────────
 
 class InnerMemoryReader:
-    """Read-only SQLite reader of data/inner_memory.db.
-
-    Inner memory is already wired to meta-reasoning via other paths; this
-    reader is used for the entity/topic-text-match query that's natural to
-    include in composed recall.
-    """
+    """Read-only SQLite reader of data/inner_memory.db."""
 
     def __init__(self, db_path: str = "data/inner_memory.db"):
         self._db_path = db_path
@@ -480,12 +411,7 @@ class InnerMemoryReader:
             return None
 
     def query_narrative_snippets(self, needle: str, limit: int = 10) -> list[dict]:
-        """Best-effort free-text match across inner narrative/chain archives.
-
-        inner_memory.db schema varies across sessions; this function tries a
-        narrow FTS-style query against the most common text column and returns
-        empty on schema mismatch (never raises).
-        """
+        """Best-effort free-text match across inner narrative/chain archives."""
         if not needle:
             return []
         conn = self._connect()
@@ -527,12 +453,7 @@ class InnerMemoryReader:
 # ── TitanSelfProbe ───────────────────────────────────────────────────────
 
 class TitanSelfProbe:
-    """In-process snapshot of current Titan state for inclusion in outer_context.
-
-    Accepts a callable (probe_fn) that returns the current {neuromods, Chi,
-    dominant_emotion, pi_phase, epoch} dict. spirit_worker provides this
-    callable at wiring time.
-    """
+    """In-process snapshot of current Titan state for inclusion in outer_context."""
 
     def __init__(self, probe_fn: Optional[Callable[[], dict]] = None):
         self._probe_fn = probe_fn
@@ -553,13 +474,7 @@ class TitanSelfProbe:
 # ── KnowledgeReader (bus-RPC to knowledge_worker) ────────────────────────
 
 class KnowledgeReader:
-    """Bus-RPC client for Kuzu-owned knowledge queries.
-
-    Kuzu 0.11.x is single-process (cannot be opened by both knowledge_worker
-    and spirit_worker). We route all Kuzu queries through knowledge_worker
-    via DivineBus — same architectural philosophy as IMW for SQLite, adapted
-    to Kuzu's concurrency model.
-    """
+    """Bus-RPC client for Kuzu-owned knowledge queries."""
 
     def __init__(self, bus: Any = None, timeout_s: float = 0.5):
         self._bus = bus
@@ -611,11 +526,7 @@ class KnowledgeReader:
 # ── XSearchReader (social_x_gateway wrapper) ─────────────────────────────
 
 class XSearchReader:
-    """Wraps social_x_gateway.search() for meta-reasoning.
-
-    Gateway handles rate limiting, circuit breaker, telemetry. We pass
-    consumer='meta_outer' so gateway can attribute calls.
-    """
+    """Wraps social_x_gateway.search() for meta-reasoning."""
 
     def __init__(self, gateway: Any = None):
         self._gateway = gateway
@@ -643,15 +554,6 @@ class XSearchReader:
             return []
 
 
-# ── EventsPollReader (SHM-direct read of events_teacher_state.bin) ───────
-#
-# Phase C state-read unification (rFP §3 Phase C, 2026-05-18). Migrated from
-# bus.request(EVENTS_WINDOW_POLL) — that message had no live handler and the
-# Phase A §4.B.7 `events_teacher_state.bin` slot is the canonical SHM payload
-# for current events-teacher window state (fingerprints_count, last_run_time,
-# window_count, perception_buffer_size, follower_rotation_idx, mode_stats,
-# felt_experiences, followers_tracked, windows_completed, ts). Per Preamble
-# G18 (state transport is SHM only), polling state must read from SHM not bus.
 
 class EventsPollReader:
     def __init__(self, bus: Any = None, timeout_s: float = 5.0):
@@ -712,21 +614,7 @@ class OuterContextConfig:
 
 
 class OuterContextReader:
-    """Unified async reader for Titan's outer cognitive memory.
-
-    Single entry point for meta-reasoning. compose_recall_query fans out to
-    5-7 sources in parallel, composes when all return or at budget deadline.
-
-    Usage:
-        reader = OuterContextReader(config, bus=divine_bus,
-                                     x_gateway=gateway,
-                                     probe_fn=spirit_state_probe)
-        if reader.is_active():
-            future = reader.compose_recall_query({"primary_person": pid,
-                                                   "current_topic": topic})
-            # ... a few primitives later:
-            outer_ctx = future.result(timeout=0.2)
-    """
+    """Unified async reader for Titan's outer cognitive memory."""
 
     def __init__(
         self,
@@ -766,14 +654,7 @@ class OuterContextReader:
     # ── Public: composed recalls ────────────────────────────────────
 
     def compose_recall_query(self, entity_refs: dict) -> Future:
-        """Fan out 5+ async queries; compose when all return or at budget.
-
-        entity_refs: {"primary_person": "@jkacrpto", "current_topic": "AI..."}
-        Returns a Future resolving to the composed dict (see rFP §5).
-
-        Caller should .result(timeout=budget_ms / 1000.0) and tolerate
-        partial results (sources_timed_out populated).
-        """
+        """Fan out 5+ async queries; compose when all return or at budget."""
         return self._pool.submit(self._compose_sync, entity_refs)
 
     def _compose_sync(self, entity_refs: dict) -> dict:

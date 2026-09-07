@@ -1,26 +1,4 @@
-"""titan_hcl/logic/dream_bridge.py — Bridge A: inner→outer dream-memory harvest.
-
-rFP §3G Phase 10G — RESTORED dropped orchestration loop. The harvest body was
-``spirit_loop._harvest_dream_memories``; its invoker (the spirit_worker
-END_DREAMING handler) was deleted in the D8-3 spirit→cognitive migration and
-never re-homed, so inner→outer dream-memory injection silently stopped (zero
-invoker; ``MEMORY_ADD`` had no emitter; the ``[DREAM_WISDOM]/[EUREKA]/…`` tags
-that ``agno_hooks`` recall-perturbation (Bridge B) consumes were never produced).
-Confirmed 100% dropped (audit_phase10_relocation_liveness_findings) → restored
-per ``feedback_never_delete_live_logic_fix_dont_delete`` and Maker greenlight
-(2026-05-28).
-
-This module owns ONLY the pure harvest (sqlite reads + dict assembly + dedup).
-The orchestration — firing on the dreaming→waking falling edge, emitting
-``MEMORY_ADD`` (felt-tagged for Bridge B), marking consolidated chains, and
-recording the msl dream-bridge metric — lives in ``cognitive_worker`` (which
-owns the DreamingEngine + chain_archive + meta_wisdom engines), per the Maker
-decision to home it there on dream-end.
-
-Pure-ish: sqlite reads of ``data/inner_memory.db`` (vocabulary +
-composition_history + meta_wisdom) + ``events_teacher.db``; no torch / no cgn
-package import. The felt snapshot is passed in pre-built by the orchestrator.
-"""
+"""titan_hcl/logic/dream_bridge.py — Bridge A: inner→outer dream-memory harvest."""
 from __future__ import annotations
 
 import os
@@ -34,24 +12,7 @@ def harvest_dream_memories(
     chain_archive, meta_wisdom, felt: dict,
     cgn_db_path: str, dream_cycle: int, max_total: int = 8,
 ) -> tuple:
-    """Harvest significant inner events for cognitive-graph injection.
-
-    Called on the dreaming→waking falling edge (END_DREAMING). Returns
-    ``(memories_list, chain_ids_to_mark)``. Each memory is a dict with:
-    text, source, weight, neuromod_context (felt), category.
-    Deduplicates against previous injections via dream_bridge_dedup.json.
-
-    ``felt`` is the pre-built felt-state snapshot (neuromod levels + emotion)
-    stored as ``neuromod_context`` so Bridge B recall perturbation can
-    re-experience the somatic state at injection time.
-
-    Sources (with caps):
-      1. Crystallized meta-wisdom (max 3, weight 3.0)
-      2. High-scoring reasoning chains (max 2, weight 3.0)
-      3. CGN grounding milestones (max 2, weight 2.5)
-      4. High-quality compositions (max 1, weight 2.0)
-      5. Recent significant social interactions (max 2, weight 2.0)
-    """
+    """Harvest significant inner events for cognitive-graph injection."""
     memories: list = []
     chain_ids_to_mark: list = []
     dedup = _load_bridge_dedup()

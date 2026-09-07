@@ -1,46 +1,4 @@
-"""
-TitanVM — Stack-based micro-instruction set for sovereign internal computation.
-
-A deterministic, inspectable computation substrate that operates directly on
-StateRegister data. Like the autonomic nervous system — no LLM needed, pure
-math on raw state values.
-
-Architecture:
-  - Stack machine (Forth/JVM-like), configurable stack depth
-  - ~25 opcodes: stack, math, compare, flow, state, bus, temporal (v2), smooth (v2), special
-  - Data source: StateRegister (read via LOAD), DivineBus (emit via EMIT)
-  - Execution boundary: only Spirit and Interface should run programs
-
-Programs are lists of (opcode, *args) tuples. Text parser deferred to R6.
-
-v2 (2026-04-21, rFP_titan_vm_v2 Phase 1):
-  - LOAD_EMA <path> <alpha> — push EMA of path value (per-program state)
-  - LOAD_DT  <path>         — push delta since last call at path (per-program state)
-  - SIGMOID  <k>            — pop x, push 1/(1+exp(-k·x)) — smooth squash
-  - SOFT_GT  <th> <k>       — pop x, push sigmoid(k·(x−th))  — smooth "greater than"
-  - SOFT_LT  <th> <k>       — pop x, push sigmoid(k·(th−x))  — smooth "less than"
-  - Per-program runtime state persisted at data/neural_nervous_system/titan_vm_runtime.json
-  - execute() accepts program_key for EMA/DT state attribution
-
-Usage:
-    from titan_hcl.logic.titan_vm import TitanVM, Op
-
-    vm = TitanVM(state_register=register)
-    program = [
-        (Op.LOAD, "body_tensor.0"),
-        (Op.PUSH, 0.5),
-        (Op.CMP_GT,),
-        (Op.BRANCH_IF, "healthy"),
-        (Op.PUSH, 0.0),
-        (Op.JMP, "done"),
-        ("healthy",),
-        (Op.PUSH, 0.1),
-        ("done",),
-        (Op.SCORE,),
-        (Op.HALT,),
-    ]
-    result = vm.execute(program, program_key="REFLEX")
-"""
+"""TitanVM — Stack-based micro-instruction set for sovereign internal computation."""
 import json
 import logging
 import math
@@ -118,18 +76,7 @@ class VMResult:
 
 
 class VMRuntimeState:
-    """Per-program, per-path runtime state for LOAD_EMA + LOAD_DT opcodes.
-
-    Structure:
-      ema_state[program_key][path] = last_ema_value
-      prev_values[program_key][path] = last_observed_value
-
-    Persistence: atomic tmp+rename to titan_vm_runtime.json. Tolerant loader
-    (corrupt file → WARNING + fresh defaults, no crash). Schema v1.
-
-    EMA recurrence: new_ema = (1 - alpha) · old_ema + alpha · current. First
-    call at a (program, path) bootstraps to the current value (no prior state).
-    """
+    """Per-program, per-path runtime state for LOAD_EMA + LOAD_DT opcodes."""
 
     SCHEMA_VERSION = 1
 
@@ -227,24 +174,13 @@ class VMRuntimeState:
 
 
 class TitanVM:
-    """
-    Stack-based virtual machine for sovereign internal computation.
-
-    Operates on StateRegister data, produces reward scores and bus emissions.
-    Deterministic, inspectable, fast.
-    """
+    """Stack-based virtual machine for sovereign internal computation."""
 
     def __init__(self, state_register=None, bus=None, config: dict | None = None,
                  runtime_state: Optional[VMRuntimeState] = None,
                  runtime_data_dir: str = "data/neural_nervous_system"):
         self._state_register = state_register
         self._bus = bus
-        # [titan_vm] toml plumbing — 2026-04-16. Previously the section was
-        # defined in titan_params.toml but every call site constructed
-        # TitanVM() with no config, so max_stack_depth/max_instructions were
-        # forever pinned to the module-level MAX_STACK_DEPTH/MAX_INSTRUCTIONS
-        # constants. Constants remain as defaults to preserve behavior when
-        # config is absent.
         cfg = config or {}
         self._max_stack_depth = int(cfg.get("max_stack_depth", MAX_STACK_DEPTH))
         self._max_instructions = int(cfg.get("max_instructions", MAX_INSTRUCTIONS))
@@ -265,21 +201,7 @@ class TitanVM:
 
     def execute(self, program: list, context: dict = None,
                 program_key: Optional[str] = None) -> VMResult:
-        """
-        Execute a TitanVM program.
-
-        Args:
-            program: List of instruction tuples. Each is (Op, *args) or
-                     (str,) for labels.
-            context: Optional dict of extra values accessible via LOAD context.<key>
-                     Also, values saved with STORE can be re-read with LOAD.
-            program_key: Program identifier (e.g. "REFLEX", "METABOLISM") for
-                         LOAD_EMA / LOAD_DT state attribution. Pass None for
-                         ad-hoc evaluation without temporal tracking.
-
-        Returns:
-            VMResult with score, emissions, registers, and execution stats.
-        """
+        """Execute a TitanVM program."""
         start = time.monotonic()
         result = VMResult()
         stack: list[float] = []
@@ -556,17 +478,7 @@ class TitanVM:
         return self._min_reward_threshold
 
     def _load_value(self, path: str, context: dict) -> float:
-        """
-        Resolve a dotted path to a float value.
-
-        Paths:
-          - "body_tensor.0" → state_register.body_tensor[0]
-          - "mind_tensor.2" → state_register.mind_tensor[2]
-          - "consciousness.drift" → state_register.consciousness["drift"]
-          - "focus_body.1" → state_register.focus_body[1]
-          - "metabolic.sol_balance" → state_register.metabolic["sol_balance"]
-          - "context.intensity" → context["intensity"]
-        """
+        """Resolve a dotted path to a float value."""
         parts = path.split(".")
         if not parts:
             return 0.0

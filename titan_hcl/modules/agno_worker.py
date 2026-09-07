@@ -1,45 +1,4 @@
-"""
-agno_worker — Python L2 module hosting the Agno Agent + chat pipeline.
-
-Phase C v1.17.0 (D-SPEC-72) per `rFP_agno_worker_and_llm_libraries_extraction.md`.
-
-What this worker owns:
-  1. Agno Agent instance (constructed via `modules.agno_agent_factory.create_agent`)
-  2. WorkerPlugin shim (`modules.agno_worker_plugin.WorkerPlugin`) — exposes
-     the same plugin.X surface that hooks/tools/guardrails expect, backed by
-     bus-callable proxies + worker-local state caches
-  3. PreHook + PostHook (`titan_hcl/modules/agno_hooks.py`, 1907 LOC)
-  4. Tools + GuardianGuardrail (`modules/agno_tools.py` + `modules/agno_guardrails.py`)
-  5. Inference provider (via `titan_hcl.inference.get_provider(...)`)
-  6. AsyncSqliteDb session store → data/agno_sessions.db (G21 single-writer)
-  7. agno_state.bin SHM slot writer (G21 single-writer)
-
-Bus subscriptions (REQUIRED):
-  • CHAT_REQUEST            — api_worker → agno_worker (D-SPEC-72 dst flip)
-  • CHAT_STREAM_REQUEST     — api_worker → agno_worker SSE path (NEW)
-  • KERNEL_EPOCH_TICK       — 1.0 Hz dual-trigger SHM republish cadence
-  • MODULE_SHUTDOWN         — graceful drain
-  • SAVE_NOW                — forces agno_state.bin (SHM stats) republish. NOTE:
-    session history is durable per-write via AsyncSqliteDb (no separate DB
-    checkpoint needed/done — the prior "+ session DB checkpoint" claim was
-    incorrect, AUDIT §C / rFP §P2). The only non-durable state is in-memory
-    observability stats (session_cache/hits/misses/total_chats_24h), which are
-    SHM-published, not persisted — acceptable loss on respawn.
-
-Bus publications (non-blocking per §8.0.ter D-SPEC-48):
-  • AGNO_WORKER_READY       — once on boot (NEW)
-  • CHAT_RESPONSE           — per chat (correlation_id matches REQUEST.rid)
-  • CHAT_STREAM_CHUNK       — per token chunk during SSE streaming (NEW)
-  • MODULE_HEARTBEAT        — every 30s
-  • (MODULE_READY retired — Phase 11 §11.I.2 SHM slot state=booted is the contract)
-
-See:
-  - SPEC v1.17.0 §9.B `agno_worker` block (Chunk D drafts)
-  - SPEC v1.17.0 §7.1 `agno_state.bin` SHM slot
-  - SPEC v1.17.0 §8.7 bus events (5 affected — 3 new + 2 dst flips)
-  - SPEC v1.17.0 §21 D-SPEC-72
-  - PLAN_microkernel_phase_c_agno_worker_and_llm_libraries_extraction.md
-"""
+"""agno_worker — Python L2 module hosting the Agno Agent + chat pipeline."""
 from __future__ import annotations
 
 import asyncio
@@ -79,25 +38,14 @@ logger = logging.getLogger(__name__)
 
 HEARTBEAT_INTERVAL_S = 30.0
 SHM_REPUBLISH_INTERVAL_S = 1.0  # dual-trigger: on tick + on completion
-# RFP §7.B0 (B0-dispatch) — recv thread waits this long for a dream-inbox
+# (B0-dispatch) — recv thread waits this long for a dream-inbox
 # replay scheduled on the chat loop before logging + continuing (the replay
 # keeps running in the background; the bound just keeps the recv loop alive).
 DREAM_REPLAY_TIMEOUT_S = 120.0
 
 
 class _ChatLoopDispatcher:
-    """RFP §7.B0 (B0-dispatch) — owns the agno chat asyncio loop.
-
-    Pre-B0 the recv loop ran each chat with `loop.run_until_complete(...)`
-    (serial → `in_flight` stuck at 1 → the Phase B router could not
-    load-balance). This dispatcher runs the loop FOREVER in a daemon thread and
-    `schedule()`s chat coroutines onto it via `run_coroutine_threadsafe`
-    (non-blocking), so multiple `arun()`s overlap. Every scheduled Future is
-    held until done; its done-callback drops it and LOGS any exception
-    (INV-CC-ERRORS-SURFACE — a silently-dying chat task is the exact failure
-    `directive_error_visibility` forbids). Extracted to module level so the
-    dispatch mechanics are unit-testable (tests/test_b0_concurrent_dispatch.py).
-    """
+    """(B0-dispatch) — owns the agno chat asyncio loop."""
 
     def __init__(self, loop, *, log: Optional[logging.Logger] = None):
         self._loop = loop
@@ -110,8 +58,9 @@ class _ChatLoopDispatcher:
         self._thread.start()
 
     def schedule(self, coro):
-        """Schedule `coro` on the loop (non-blocking). Returns the
-        concurrent.futures.Future, tracked for exception surfacing."""
+        """Schedule `coro` on the loop (non-blocking). Returns the concurrent.futures.Future, tracked for exception
+        surfacing.
+        """
         fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
         self._futures.add(fut)
         fut.add_done_callback(self._on_done)
@@ -144,14 +93,6 @@ class _ChatLoopDispatcher:
             pass
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel
-# consumed by `titan_hcl.probes.agno.agno_worker_probe`. Set False at module
-# import time; flipped True after BOTH Agent construction AND eager OVG
-# warmup complete. Mirrored to the per-process SHM slot
-# (`module_agno_worker_state.bin`) via ModuleStateWriter so titan_hcl's
-# 1Hz SHM poll + the orchestrator's MODULE_PROBE_REQUEST dispatcher see
-# real liveness rather than the boot-time "subscribed-but-not-warm" lie
-# that broke /chat on the T3 cascade 2026-05-27.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -160,36 +101,12 @@ _AGENT_READY: bool = False
 _OVG_READY: bool = False
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
-# ── ζ.5 per-tier model routing (D-SPEC-79, 2026-05-18) ─────────────
-# Agno's agent.arun() does NOT accept a per-call `model=` override — the
-# model identity is read from `agent.model.id` at the moment the upstream
-# OpenAILike client issues `client.chat.completions.create(model=self.id, …)`.
-# To route per-tier we mutate `agent.model.id` immediately before arun()
-# and restore it after. The lock serialises concurrent chats so a fast-
-# tier request can't override a heavy-tier request mid-flight.
-#
-# Single Titan / single user serial chats are the common case; the lock
-# is held only across the wrap+arun region (the heavy LLM call itself
-# is inside) — effectively the same as serialising the worker's chat
-# pipeline, which is already de-facto serial today.
 _chat_route_lock = asyncio.Lock()
 
 
 @asynccontextmanager
 async def _route_model_for_tier(agent, worker_plugin, prompt_text: str):
-    """Per-tier model swap context manager.
-
-    Classifies `prompt_text` via the worker plugin's ChatTierClassifier
-    (lazy-init on first use), resolves the tier's abstract `model_class`
-    ("fast"/"light"/"heavy") to a concrete provider model ID via
-    `provider.resolve_model_class()`, swaps `agent.model.id` for the
-    duration of the `async with` block, and restores on exit.
-
-    No-ops cleanly when the classifier/provider isn't available
-    (test paths, fallback modes) — yields without mutating anything.
-
-    Logs the routing decision so cascade probes can confirm wiring.
-    """
+    """Per-tier model swap context manager."""
     classifier = getattr(worker_plugin, "_tier_classifier_cache", None)
     if classifier is None:
         try:
@@ -216,7 +133,7 @@ async def _route_model_for_tier(agent, worker_plugin, prompt_text: str):
 
     model_class = result.tier.model_class
     target_id = provider.resolve_model_class(model_class)
-    # Phase B (§7.B) — let the bandit router override the model for the chat heavy
+    # let the bandit router override the model for the chat heavy
     # class (passthrough unless enabled). Soft — falls back to the plain resolution.
     try:
         _ar = _get_adaptive_router()
@@ -232,7 +149,7 @@ async def _route_model_for_tier(agent, worker_plugin, prompt_text: str):
                 pass
     except Exception:
         pass
-    # B.2 — record the concrete served model (request-scoped) for turn-judge quality
+    # record the concrete served model (request-scoped) for turn-judge quality
     # attribution in the PostHook. Soft — never affects the swap below.
     try:
         worker_plugin._current_served_model = target_id
@@ -247,10 +164,6 @@ async def _route_model_for_tier(agent, worker_plugin, prompt_text: str):
         and target_max_tokens != original_max_tokens
     )
     needs_model_swap = target_id != original_id
-    # ζ.7 — inject the tier's reply-length GUIDANCE into the agent instructions so
-    # the model plans a complete reply within budget (finishes its thought) rather
-    # than being hard-cut at max_tokens. Only when instructions is a plain list (the
-    # factory shape); restored in finally. max_tokens remains the safety ceiling.
     target_guidance = result.tier.reply_guidance
     original_instructions = getattr(agent, "instructions", None)
     needs_guidance = bool(target_guidance) and isinstance(original_instructions, list)
@@ -296,11 +209,6 @@ async def _route_model_for_tier(agent, worker_plugin, prompt_text: str):
                 pass
 
 
-# ── Concurrent multi-user chat (RFP_concurrent_multiuser_chat) ─────────────
-# Default ON: each chat mints its OWN agent over the shared chat context with
-# the tier baked in (no shared-agent mutation → no _chat_route_lock → concurrent
-# chats overlap). flag-OFF = the legacy shared-agent + _route_model_for_tier
-# lock path above (INV-CC-7 / kill-switch).
 def _concurrent_chat_enabled(worker_plugin) -> bool:
     """`[chat] concurrent_chat_enabled` — default True (Maker flag rule)."""
     try:
@@ -311,11 +219,7 @@ def _concurrent_chat_enabled(worker_plugin) -> bool:
 
 
 def _get_tier_classifier(worker_plugin):
-    """Cached ChatTierClassifier (lazy-init), or None if unavailable.
-
-    Shares `worker_plugin._tier_classifier_cache` with the legacy
-    `_route_model_for_tier` so both paths classify identically.
-    """
+    """Cached ChatTierClassifier (lazy-init), or None if unavailable."""
     classifier = getattr(worker_plugin, "_tier_classifier_cache", None)
     if classifier is None:
         try:
@@ -330,11 +234,7 @@ def _get_tier_classifier(worker_plugin):
 
 
 def _classify_message_tier(worker_plugin, message_text):
-    """Classify `message_text` → TierConfig (or None if unavailable).
-
-    The concurrent path bakes this tier into a per-call agent instead of
-    mutating a shared one — same classification the legacy router does inline.
-    """
+    """Classify `message_text` → TierConfig (or None if unavailable)."""
     if getattr(worker_plugin, "_inference_provider", None) is None:
         return None
     classifier = _get_tier_classifier(worker_plugin)
@@ -342,16 +242,6 @@ def _classify_message_tier(worker_plugin, message_text):
         return None
     try:
         tier = classifier.classify(message_text).tier
-        # ── Pitch route — generous reply budget (Maker 2026-06-25) ──
-        # The text classifier lands introspective VC-pitch questions ("are you
-        # conscious?", "what makes you different?") in the `casual` tier
-        # (max_tokens=500 ≈ 375 words), so a thorough answer gets HARD-CUT
-        # mid-sentence. The pitch demo must let the Titan finish its thought.
-        # When the turn arrived on the pitch channel (set in _handle_chat_request
-        # before this runs), raise the ceiling + reshape guidance to "complete
-        # but concise". We keep the classified model_class + features (latency
-        # unchanged — only the reply budget grows). channel is request-scoped
-        # (RFP §7.B0), so concurrent web turns are unaffected.
         if tier is not None and getattr(
                 worker_plugin, "_current_channel", "") == "pitch":
             import dataclasses as _dc
@@ -369,7 +259,7 @@ def _classify_message_tier(worker_plugin, message_text):
         return None
 
 
-# ── Load-adaptive inference routing (RFP_load_adaptive_inference_routing Phase B) ──
+# ── Load-adaptive inference routing ──
 # Process-global contextual-bandit router. PASSTHROUGH-by-default (router_enabled=false)
 # → changes NOTHING until enabled. Config-hot-reloadable (re-read live). All soft.
 _AGNO_IN_FLIGHT = {"n": 0}   # mirror of stats_ref["in_flight"] for the router context
@@ -395,8 +285,9 @@ def _get_adaptive_router():
 
 
 def _adaptive_model_override(worker_plugin, tier):
-    """The router's chosen model id for this chat turn, or None (→ factory resolves
-    normally via resolve_model_class). Soft — never breaks the chat build."""
+    """The router's chosen model id for this chat turn, or None (→ factory resolves normally via
+    resolve_model_class). Soft — never breaks the chat build.
+    """
     if tier is None:
         return None
     try:
@@ -406,17 +297,10 @@ def _adaptive_model_override(worker_plugin, tier):
             return None
         heaviness = _compute_session_heaviness(
             worker_plugin, getattr(tier, "model_class", ""))
-        # max_tokens is the tier's OUTPUT budget. The router needs it: a reasoning model spends
-        # that budget on reasoning and returns empty content — measured 2/2 empty at the greeting
-        # tier's max_tokens=100, which is what produced blank replies the OVG then blocked.
         chosen = router.choose(provider, getattr(tier, "model_class", None),
                                in_flight=int(_AGNO_IN_FLIGHT["n"]), is_chat=True,
                                heaviness=heaviness,
                                max_tokens=getattr(tier, "max_tokens", None))
-        # B.2 + §7.C — record the concrete served model + the turn's heaviness
-        # (request-scoped) so the PostHook's TURN_REASONING_RECORD carries the model
-        # (quality attribution) and the completion-feedback reuses the SAME heaviness
-        # (same bucket as the decision). Soft.
         try:
             worker_plugin._current_served_model = chosen
             worker_plugin._current_turn_heaviness = heaviness
@@ -429,10 +313,10 @@ def _adaptive_model_override(worker_plugin, tier):
 
 
 def _router_feedback(model_id, latency_s, in_flight, heaviness=0.0):
-    """Fold an observed completion (model + latency) into the router's learning. Soft.
-    `heaviness` must be the value STASHED at this turn's routing decision (§7.C) — the
-    session tracker has since counted this turn, so recomputing here would drift the
-    bucket off the decision's bucket."""
+    """Fold an observed completion (model + latency) into the router's learning. Soft. `heaviness` must be the value
+    STASHED at this turn's routing decision — the session tracker has since counted this turn, so recomputing here
+    would drift the bucket off the decision's bucket.
+    """
     if not model_id:
         return
     try:
@@ -446,10 +330,10 @@ def _router_feedback(model_id, latency_s, in_flight, heaviness=0.0):
 
 
 def _compute_session_heaviness(worker_plugin, goal_signal=""):
-    """Session heaviness ∈ [0,1] for the current turn's routing decision (§7.C). Reads
-    the in-memory tracker by the request-scoped session id — NEVER queries
-    agno_sessions.db (§Ad-4 / G18 / off the chat hot path). Soft → 0.0 (light) on any
-    error, so heaviness never breaks routing."""
+    """Session heaviness ∈ [0,1] for the current turn's routing decision. Reads the in-memory tracker by the request-
+    scoped session id — NEVER queries agno_sessions.db (off the chat hot path). Soft → 0.0 (light) on any error,
+    so heaviness never breaks routing.
+    """
     try:
         from titan_hcl.inference import session_heaviness as _sh
         sid = str(getattr(worker_plugin, "_current_session_id", "") or "")
@@ -465,45 +349,24 @@ def _compute_session_heaviness(worker_plugin, goal_signal=""):
         return 0.0
 
 
-# Per-Titan pitch-route model spread (Maker 2026-06-25). Each Titan answers the
-# pitch Compare-mode fan-out on its OWN model → the three simultaneous requests
-# land on three separate Ollama Cloud pools (no contention) and show three
-# distinct perspectives. All verified servable + fast (gemma4:31b 0.7s,
-# ministral-3:8b 1.1s, gemma3:4b 1.1s). Keyed on the box's titan_id (the pitch  # retired-ok: a latency measurement from when those models existed
-# Compare UI is inherently the three named Titans); a per-box [inference]
-# pitch_model config value overrides; an unknown titan_id → gemma4:31b.
 _PITCH_MODEL_BY_TITAN = {
-    # Mix tuned to LIVE pitch latency (Maker 2026-06-26). In the REAL pitch (800
-    # tokens + full persona) gemma4:31b WARM is the fastest at ~5s — the small
-    # models that looked fast on a raw short prompt are actually slower in
-    # context (deepseek-v4-flash ~15s, gpt-oss:20b 33-44s). But running ALL three
-    # on gemma4:31b reintroduces the 3-concurrent-pool contention we fought
-    # earlier this session. So keep TWO on gemma4:31b + ONE on a separate pool:
     "T1": "gemma4:31b",        # flagship — ~5s warm, top quality
     "T2": "deepseek-v4-flash", # separate pool → avoids 3x concurrent gemma; ~15s
                                #   (acceptable) + a genuinely distinct perspective
     "T3": "gemma4:31b",        # flagship — ~5s warm (was gpt-oss:20b = 33-44s, dropped)
 }
-# Rejected after the 2026-06-25 quality pass: ministral-3:8b (slow+verbose),
-# gemma3:4b (low quality — tripped the OVG injection guard), gemma3:27b (20s),  # retired-ok: rejection note — the WHY is worth keeping
-# glm-5 (empty), gemini-3-flash-preview (weak/short raw — revisit in-context).
-# NEVER use the heavy reasoning models here (mistral-large-3:675b
-# / qwen3.5:397b) — they are 90s+ and unusable for a live demo.
 
 
 def _pitch_model_for_titan(worker_plugin):
-    """Concrete Ollama Cloud model for THIS Titan's pitch turns, or None to fall
-    back to normal resolution. Config override: [inference] pitch_model."""
+    """Concrete Ollama Cloud model for THIS Titan's pitch turns, or None to fall back to normal resolution. Config
+    override: [inference] pitch_model.
+    """
     try:
         _cfgm = (get_params("inference") or {}).get("pitch_model")
         if isinstance(_cfgm, str) and _cfgm.strip():
             return _cfgm.strip()
     except Exception:
         pass
-    # Use the CANONICAL resolver (reads data/titan_identity.json per box) — NOT
-    # worker_plugin._titan_id, which falls back to "T1" when TITAN_ID env is unset
-    # (it is unset on all three boxes), which would silently give every box the
-    # T1 model and break the per-Titan spread.
     try:
         from titan_hcl.core.state_registry import resolve_titan_id
         tid = resolve_titan_id()
@@ -513,24 +376,15 @@ def _pitch_model_for_titan(worker_plugin):
 
 
 def _make_chat_agent(worker_plugin, message_text, shared_agent):
-    """Mint a fresh per-call agent for this chat (INV-CC-2: own instance per
-    concurrent call). Falls back to `shared_agent` if the chat context or
-    per-call build is unavailable (keeps chat working in degraded/test paths).
+    """Mint a fresh per-call agent for this chat (own instance per concurrent call). Falls back to `shared_agent` if
+    the chat context or per-call build is unavailable (keeps chat working in degraded/test paths).
     """
     try:
         from titan_hcl.modules.agno_agent_factory import make_agent
         tier = _classify_message_tier(worker_plugin, message_text)
-        # Phase B — let the bandit router pick the model for the chat heavy class
+        # let the bandit router pick the model for the chat heavy class
         # (passthrough/None unless enabled). make_agent uses the override or resolves.
         override = _adaptive_model_override(worker_plugin, tier)
-        # ── Pitch route — per-Titan model spread (Maker 2026-06-25) ──
-        # The pitch UI's Compare mode fans out to T1+T2+T3 at once; if all three
-        # hit the same gemma4:31b cloud pool they queue + the turn waits for the
-        # slowest. Give each Titan its OWN model so the three requests land on
-        # three separate pools (no contention) AND the side-by-side compare shows
-        # three genuinely distinct perspectives. Fixed per Titan (bypasses the
-        # bandit router) — T1 keeps flagship gemma4:31b quality; T2/T3 use faster
-        # models. channel is request-scoped (§7.B0) so web chat is unaffected.
         _is_pitch = getattr(worker_plugin, "_current_channel", "") == "pitch"
         if _is_pitch:
             _pm = _pitch_model_for_titan(worker_plugin)
@@ -555,8 +409,8 @@ def _make_chat_agent(worker_plugin, message_text, shared_agent):
         return shared_agent
 
 
-# D-SPEC-76 (SPEC v1.18.0) — default session LRU capacity. Canonical value
-# lives in `_phase_c_constants` (mirrored from SPEC constants TOML).
+# default session LRU capacity. Canonical value
+# lives in `_phase_c_constants` (mirrored from constants TOML).
 from titan_hcl._phase_c_constants import (
     AGNO_SESSION_CACHE_DEFAULT_CAPACITY as DEFAULT_AGNO_SESSION_CACHE_CAPACITY,
 )
@@ -566,17 +420,7 @@ from titan_hcl.params import get_params
 
 
 def _ground_for_goal_hook(plugin: Any, text: str) -> list[str]:
-    """Lightweight CGN lexicon-cache word-grounding for INV-Syn-17.
-
-    Reads `plugin.cgn_lexicon` if present (a dict[str, str] mapping
-    lowercase tokens to concept_ids; populated by an out-of-band loader
-    that reads `data/cgn_lexicon_snapshot.json` — Phase 7+ optional).
-    No cross-process call; if the cache is missing or any token isn't
-    in it, the corresponding concept_id is simply omitted from the
-    return list. Returns [] on any error.
-
-    Output capped at 20 to keep the goal-buffer payload small.
-    """
+    """Lightweight CGN lexicon-cache word-grounding for."""
     try:
         if not text:
             return []
@@ -599,13 +443,9 @@ def _ground_for_goal_hook(plugin: Any, text: str) -> list[str]:
 
 
 def _load_cgn_lexicon(plugin: Any) -> int:
-    """P8.Y fold-in: load `data/cgn_lexicon_snapshot.json` into
-    `plugin.cgn_lexicon` so `_ground_for_goal_hook` returns real
-    concept_ids instead of `[]`.
-
-    Soft-fail: missing snapshot → leaves plugin.cgn_lexicon empty
-    (current production behavior, no regression). Called at boot
-    + on CGN_LEXICON_UPDATED bus event."""
+    """fold-in: load `data/cgn_lexicon_snapshot.json` into `plugin.cgn_lexicon` so `_ground_for_goal_hook` returns
+    real concept_ids instead.
+    """
     try:
         from titan_hcl.cgn.lexicon_exporter import load_lexicon_snapshot
         lex = load_lexicon_snapshot()
@@ -620,7 +460,7 @@ def _load_cgn_lexicon(plugin: Any) -> int:
 
 def _send(send_queue, msg_type: str, src: str, dst: str,
           payload: dict, rid: Optional[str] = None) -> None:
-    """Non-blocking publish helper (§8.0.ter D-SPEC-48 publish-non-blocking)."""
+    """Non-blocking publish helper ( publish-non-blocking)."""
     try:
         send_queue.put_nowait(make_msg(msg_type, src, dst, payload, rid=rid))
     except Exception as e:
@@ -634,15 +474,7 @@ def _heartbeat_loop(send_queue, name: str,
                     stop_event: threading.Event,
                     stats_ref: dict,
                     state_writer: Optional[Any] = None) -> None:
-    """Daemon thread — MODULE_HEARTBEAT every 30s with chat-volume stats.
-
-    Phase 11 §11.I.5 (Chunk 11N): also publishes ModuleStateWriter.heartbeat()
-    on the SHM slot when `state_writer` is provided so guardian_hcl's
-    SHM-staleness detector + observatory `/v6/readiness` see fresh data
-    on the same cadence as the legacy bus path. SHM writes are best-effort —
-    failures degrade gracefully (legacy bus heartbeat still load-bears
-    Guardian's existing staleness check).
-    """
+    """Daemon thread — MODULE_HEARTBEAT every 30s with chat-volume stats."""
     while not stop_event.is_set():
         _send(send_queue, MODULE_HEARTBEAT, name, "guardian", {
             "alive": True,
@@ -654,10 +486,6 @@ def _heartbeat_loop(send_queue, name: str,
         })
         if state_writer is not None and shm_heartbeat_allowed(_AGENT_READY and _OVG_READY, _BOOT_DEADLINE):
             try:
-                # heartbeat() republishes with state="running" — only
-                # valid once both sentinels are True. During the boot
-                # window the slot retains state="starting" or "booted"
-                # (set explicitly via write_state at the relevant points).
                 state_writer.heartbeat()
             except Exception:  # noqa: BLE001 — never crash the heartbeat
                 pass
@@ -665,13 +493,7 @@ def _heartbeat_loop(send_queue, name: str,
 
 
 class AgnoStatePublisher:
-    """G21 single-writer for `agno_state.bin` SHM slot.
-
-    Mirrors the StudioStatePublisher pattern (D-SPEC-57). Variable-size
-    msgpack payload; triple-buffered SeqLock write via StateRegistryWriter.
-    Stub for Chunk C1 — populated state values are real (session_count etc.)
-    but provider_stats is empty until Chunk C2 wires the Agno Agent.
-    """
+    """single-writer for `agno_state.bin` SHM slot."""
 
     def __init__(self, name: str = "agno_worker"):
         from pathlib import Path
@@ -701,7 +523,7 @@ class AgnoStatePublisher:
             "total_chats_24h": int(stats.get("total_chats_24h", 0)),
             "provider_stats": dict(stats.get("provider_stats", {})),
             "dream_inbox_size": int(stats.get("dream_inbox_size", 0)),
-            # D-SPEC-76 (SPEC v1.18.0) — session pre-warm LRU observability.
+            # session pre-warm LRU observability.
             # Hit ratio = hits / (hits + misses). Observatory + health monitor
             # surface this via /v4/agno-state.
             "session_cache_size": int(stats.get("session_cache_size", 0)),
@@ -721,23 +543,7 @@ class AgnoStatePublisher:
 
 async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                                name: str, stats_ref: dict) -> None:
-    """Dispatch a CHAT_REQUEST through the Agno Agent.
-
-    Updates worker_plugin's per-request state caches (user_id, session) before
-    calling agent.arun() so pre/post hooks see the right context, then
-    assembles CHAT_RESPONSE from the returned RunOutput + worker_plugin's
-    post-hook cached state.
-
-    Dream-state gate (D-SPEC-56): SHM-direct read of dream_state.bin via
-    DreamStateReader. If Titan is dreaming, emit DREAM_INBOX_ENQUEUE for
-    dream_state_worker to buffer the message + (maker only) emit
-    DREAM_WAKE_REQUEST, then reply with a dream-mode CHAT_RESPONSE.
-    """
-    # RFP §7.B0 (B0-state) — install THIS chat task's own per-turn state bag
-    # BEFORE any plugin per-turn field is written, so concurrent chats
-    # (B0-dispatch) never cross-contaminate user_id / reasoning_id / presence /
-    # maker-fact records. No-op-safe: under the legacy serial dispatch each task
-    # ran to completion before the next, so this changes nothing there.
+    """Dispatch a CHAT_REQUEST through the Agno Agent."""
     from titan_hcl.modules.agno_worker_plugin import enter_request_scope
     enter_request_scope()
 
@@ -752,14 +558,8 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
     is_maker = bool(payload.get("is_maker", False))
 
     stats_ref["in_flight"] = stats_ref.get("in_flight", 0) + 1
-    _AGNO_IN_FLIGHT["n"] = stats_ref["in_flight"]   # mirror for the §7.B router context
+    _AGNO_IN_FLIGHT["n"] = stats_ref["in_flight"]   # mirror for the router context
 
-    # D-SPEC-76 (SPEC v1.18.0) — session pre-warm LRU.
-    # Track (user_id, session_id) recency to surface hit/miss observability
-    # for Observatory + health monitor. Actual session DB caching is handled
-    # by Agno's AsyncSqliteDb internally; this layer is for visibility +
-    # eviction bookkeeping when the cap is reached. Capacity is configurable
-    # via [agno_worker].session_cache_capacity (default 32).
     _session_cache = stats_ref.setdefault("_session_cache", _OrderedDict())
     _cache_cap = stats_ref.get("_session_cache_capacity",
                                DEFAULT_AGNO_SESSION_CACHE_CAPACITY)
@@ -778,10 +578,6 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
     response_text = ""
     error_str: Optional[str] = None
     try:
-        # ── Dream-state gate (D-SPEC-56) ──────────────────────────────
-        # Replaces the parent-side gate that lived in chat_pipeline.run_chat
-        # (deleted in Chunk H per Q5 LOCKED). agno_worker is the canonical
-        # owner per SPEC §9.B agno_worker block "Shm reads: dream_state.bin".
         try:
             _dream_reader = getattr(worker_plugin, '_dream_reader', None)
             if _dream_reader is None:
@@ -860,26 +656,15 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
         # api/chat.py assignments at L155-160 in the parent path)
         worker_plugin._current_user_id = user_id
         worker_plugin._pre_chat_user_id = user_id
-        # Phase 7 (D-SPEC-PHASE7): expose session_id so agno_tools'
+        # (D--PHASE7): expose session_id so agno_tools'
         # _resolve_chat_id can construct f"{user_id}:{session_id}" for the
         # BufferCache call. Mirrors _current_user_id pattern above.
         worker_plugin._current_session_id = session_id
-        # RFP_verifiable_autobiographical_presence_memory §7.A — expose the turn's
+        # expose the turn's
         # channel so the PostHook can label the PERSON_TURN_PRESENCE atom
         # (web/app/tcc). Mirrors the _current_user_id stash above.
         worker_plugin._current_channel = channel
-        # RFP_missions §7.1 — the turn's verified-Maker flag, computed at the api
-        # edge (presence-based is_maker, chat.py) and plumbed in the inbound
-        # payload. The PostHook's TURN_REASONING_RECORD gate for the Maker-fact
-        # extractor reads THIS — never `plugin.maker_engine`, which is permanently
-        # None in the agno process (no MakerEngine is instantiated here), so the
-        # old `_me_tr.is_maker(...)` path made is_maker always False → the gate
-        # never opened (BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD, 2026-06-22).
         worker_plugin._current_is_maker = is_maker
-        # §7.F (F.2) — hashed identity helping-signals for cross-handle merge
-        # (internal-only, NEVER rendered). did_hash from the already-plumbed Privy
-        # DID (claims_sub); ip_hash hashed at the api edge (raw IP never plumbed).
-        # Same per-Titan salt (api.internal_key) in both processes → consistent.
         try:
             from titan_hcl.params import get_params as _gp
             from titan_hcl.utils.identity_hash import (
@@ -892,11 +677,6 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
             worker_plugin._current_did_hash = ""
         worker_plugin._current_ip_hash = payload.get("ip_hash", "") or ""
 
-        # ── Pre-LLM goal hook (Phase 7 / INV-Syn-17) ────────────────────
-        # Write {text, concept_ids, ts} into the `goal` buffer and the
-        # latest user message into the `perception` buffer BEFORE
-        # agent.arun. Non-blocking + soft-fail per INV-Syn-17: any
-        # exception logs at DEBUG and chat continues normally.
         try:
             _bc = getattr(worker_plugin, "synthesis_buffer_cache", None)
             if _bc is not None and message_text:
@@ -909,7 +689,7 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                     content=message_text[:8192],
                     concept_ids=_concept_ids,
                 )
-                # Perception buffer = latest raw user input (arch §14).
+                # Perception buffer = latest raw user input (arch).
                 _bc.set(
                     _chat_id, "perception",
                     content=message_text[:8192],
@@ -921,20 +701,8 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                 "chat path normally): %s", _hook_err,
             )
 
-        # ── Run Agno agent ──
-        # Concurrent multi-user chat (RFP_concurrent_multiuser_chat): flag-ON
-        # (default) mints a per-call agent over the shared chat context with the
-        # tier baked in (model.id/max_tokens/guidance) and arun()s it with NO
-        # lock, so concurrent chats overlap. flag-OFF = legacy shared agent +
-        # _route_model_for_tier lock (which classifies + swaps model.id and
-        # serialises concurrent chats so they don't trample each other).
-        _rt0 = time.time()        # §7.B — time the completion for the router's reward
+        _rt0 = time.time()        # time the completion for the router's reward
         _route_model = None
-        # RFP §7.B0 (B0-dispatch) — backpressure. Under concurrent dispatch a
-        # burst could otherwise spawn an unbounded number of simultaneous LLM
-        # calls; the semaphore (set at boot, max_concurrent_chats) caps the
-        # in-flight `arun`s. None when _handle_chat_request is driven outside
-        # agno_worker_main (direct unit calls) → degrades to no cap.
         _sem = getattr(worker_plugin, "_chat_semaphore", None)
         if isinstance(_sem, asyncio.Semaphore):
             await _sem.acquire()
@@ -959,7 +727,7 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
         finally:
             if isinstance(_sem, asyncio.Semaphore):
                 _sem.release()
-        # §7.B — fold this turn's (model, latency) into the bandit (soft, no-op unless
+        # fold this turn's (model, latency) into the bandit (soft, no-op unless
         # router_enabled). in_flight read live (this turn is still counted).
         _router_feedback(_route_model, time.time() - _rt0,
                          stats_ref.get("in_flight", 0),
@@ -971,12 +739,6 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
             response_text = run_output
         else:
             response_text = str(run_output)
-        # Concurrent multi-user chat: run_agent (per-call Agent) + run_output
-        # (RunResponse holding the enriched-prompt messages) are DEAD after the
-        # content is extracted — release them now so under N concurrent chats
-        # they don't linger through the ~200 lines of post-processing below
-        # (shrinks the simultaneous-in-flight peak). Chat continues on
-        # response_text. (No-op on the legacy branch where run_agent is unset.)
         run_agent = run_output = None
 
     except Exception as e:
@@ -985,14 +747,8 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
 
     finally:
         stats_ref["in_flight"] = max(0, stats_ref.get("in_flight", 0) - 1)
-        _AGNO_IN_FLIGHT["n"] = stats_ref["in_flight"]   # mirror for the §7.B router
+        _AGNO_IN_FLIGHT["n"] = stats_ref["in_flight"]   # mirror for the router
 
-    # ── Phase 9 strict cited gate (INV-Syn-23) ──
-    # Post-LLM, decide which surfaced retrieval items the response actually
-    # cited (heuristic, no extra LLM call). Emit MEMORY_RETRIEVAL_USED per
-    # surfaced item — used_by_llm=True for cited (→ synthesis_worker
-    # record_access reinforcement), False for surfaced-not-cited (telemetry).
-    # Non-blocking soft-fail per INV-Syn-17: chat NEVER fails on a gate error.
     try:
         _reg = getattr(worker_plugin, "_last_surfaced_items", None)
         _chat_id = f"{user_id}:{session_id}"
@@ -1015,11 +771,6 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                 )
                 for s in _surfaced if s.get("item_id")
             ]
-            # G9: prefer the cited set already computed ONCE at the OVG
-            # boundary (agno PostHook, `_last_cited_use`) — avoids a SECOND
-            # detect() on the chat hot path. Fall back to computing here when
-            # the stash is absent (non-PostHook paths / nothing surfaced there)
-            # so behaviour is never worse than pre-G9.
             _cu_stash = getattr(worker_plugin, "_last_cited_use", None)
             _cu_hit = (_cu_stash.pop(_chat_id, None)
                        if isinstance(_cu_stash, dict) else None)
@@ -1035,11 +786,6 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                 _s_reply = None
                 _e_reply = None
                 _v_reply = None
-            # P3 (RFP_synthesis_decision_authority) — the per-reply sovereignty
-            # score S = 0.7E+0.3V + its E/V components. Prefer the values computed
-            # once at the OVG boundary (stash); fall back to computing them here
-            # so the meter always gets a full mark. Cheap/deterministic; never
-            # blocks the path. (E/V feed the chronicle re-source 3-axis.)
             if not isinstance(_s_reply, (int, float)):
                 try:
                     from titan_hcl.synthesis.sovereignty_score import (
@@ -1062,11 +808,6 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                     "ts": _now,
                     "used_by_llm": _it.item_id in _cited,
                 })
-            # Operator-closure C1 (SPEC §25.9) — ONE per-TURN knowledge-moment
-            # signal: this turn needed knowledge (≥1 item surfaced) and was
-            # `satisfied` iff the response cited ≥1 of them. synthesis_worker's
-            # SovereigntyRatioMeter records the per-turn denominator from this,
-            # replacing the per-ITEM MEMORY_RETRIEVAL_USED inflation.
             _send(send_queue, KNOWLEDGE_MOMENT, name, "all", {
                 "needed": bool(_items),
                 "satisfied": bool(_cited),
@@ -1074,15 +815,7 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                 "e_reply": _e_reply,
                 "v_reply": _v_reply,
                 "ts": _now,
-                # RFP_worker_telemetry §7.C/C1 — carry THIS turn's trigger_id (minted
-                # in agno's pre-hook on the shared plugin) onto the direct
-                # agno→synthesis edge so `analyze --trace <id>` joins the turn's
-                # agno ops to the synthesis op this event causes.
                 "trigger_id": getattr(worker_plugin, "_telemetry_trigger_id", None),
-                # §7.E.0 — per-Engram citation attribution: the surfaced + cited
-                # tx_hash sets (item_id = tx_hash, the tx-spine recall key) so
-                # synthesis_worker can resolve each → its Engram(s) and record
-                # recall-citation OFF the chat hot path. INV-Syn-17 soft.
                 "surfaced_tx": [_it.item_id for _it in _items],
                 "cited_tx": [_it.item_id for _it in _items
                              if _it.item_id in _cited],
@@ -1091,10 +824,6 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
         logger.debug(
             "[AgnoWorker] cited-use gate error (chat unaffected): %s", _cu_err)
 
-    # ── Operator-closure telemetry (2026-06-01) — emit the recall sample the
-    # pre-hook stashed, so synthesis_worker's §18 chi/retrieval metrics reflect
-    # the recall that actually ran HERE (its own evaluator/ring are idle).
-    # Fire-and-forget P3, metrics-only (INV-Syn-25). Pop so it never re-emits.
     try:
         _rs = getattr(worker_plugin, "_last_retrieval_sample", None)
         worker_plugin._last_retrieval_sample = None
@@ -1104,11 +833,6 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
     except Exception as _rs_err:
         logger.debug("[AgnoWorker] retrieval-sample emit failed: %s", _rs_err)
 
-    # ── Assemble CHAT_RESPONSE payload ──
-    # D-SPEC-74 (SPEC v1.18.0): _last_ovg_result is now a VerifiedResult
-    # which exposes `ovg_data` dict directly (per llm_pipeline.verifier).
-    # Fall back to OVGResult-shaped attribute access for back-compat
-    # with paths that still emit the legacy result type.
     ovg_result = getattr(worker_plugin, "_last_ovg_result", None)
     ovg_data = None
     if ovg_result is not None:
@@ -1125,16 +849,8 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                 "signature": getattr(ovg_result, "signature", None),
             }
 
-    # Tool-backstop activity (2026-06-01) — when a deterministic tool ran this
-    # turn (PreHook force or OVG PostHook salvage), surface it so the frontend /
-    # comma channel can show "Titan verified this via its sandbox" and explain
-    # the extra latency. None on ordinary turns. Pop so it never leaks forward.
     tool_activity = getattr(worker_plugin, "_last_tool_activity", None)
     worker_plugin._last_tool_activity = None
-    # §7.B (B.4) — the reasoning_id of a NON-verifiable turn (direct/research/IDK;
-    # None otherwise). The client returns it to POST /v6/synthesis/turn_feedback so
-    # a user/Maker rating attaches to THIS turn's stashed decision. Pop so it never
-    # leaks forward to the next turn.
     reasoning_id = getattr(worker_plugin, "_last_reasoning_id", None)
     worker_plugin._last_reasoning_id = None
 
@@ -1162,26 +878,13 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
 async def _handle_dream_inbox_replay(msg: dict, agent, worker_plugin,
                                      send_queue, name: str,
                                      stats_ref: dict) -> None:
-    """Re-process chat messages buffered while the Titan was dreaming.
-
-    dream_state_worker drains its inbox on dream_end and broadcasts
-    DREAM_INBOX_REPLAY (dst="all"). agno_worker — the chat-action owner —
-    consumes it here (moved from the retired parent _v4_event_bridge_loop per
-    RFP_phase_c_titan_hcl_cleanup Phase A): each buffered message is dispatched
-    through the normal chat path so the Titan "answers" the missed message into
-    its memory + persona log. No live HTTP client awaits the reply (rid=None →
-    the CHAT_RESPONSE is dropped at the broker), preserving the original intent.
-    """
+    """Re-process chat messages buffered while the Titan was dreaming."""
     payload = msg.get("payload", {}) or {}
     replay_msgs = payload.get("messages", []) or []
     if not replay_msgs:
         return
     processed = 0
     for rmsg in replay_msgs:
-        # RFP §7.B0 (B0-state) — fresh per-turn bag for EACH replayed message so
-        # a multi-message replay does not leak one buffered user's state into
-        # the next (these run sequentially in this one task, but per-message
-        # isolation keeps the per-turn fields clean turn-to-turn).
         from titan_hcl.modules.agno_worker_plugin import enter_request_scope
         enter_request_scope()
         if not isinstance(rmsg, dict):
@@ -1221,39 +924,8 @@ async def _handle_dream_inbox_replay(msg: dict, agent, worker_plugin,
 async def _handle_chat_stream_request(msg: dict, agent, worker_plugin,
                                       send_queue, name: str,
                                       stats_ref: dict) -> None:
-    """Stream a chat as CHAT_STREAM_CHUNK events AFTER safety verification.
-
-    Phase 2 Chunk δ (D-SPEC-78, 2026-05-18) — POST-SAFETY-PASS streaming.
-    Per Maker correction 2026-05-17, the OVG truth-gate is non-negotiable:
-    no bytes leave agno_worker until `verify_safety()` returns
-    passed=True. Pre-this-change the stream path used `agent.arun(stream=True)`
-    which streamed LLM tokens BEFORE OVG ran (PostHook only fires AFTER
-    the stream completes) — a truth-gate violation that's been latent
-    since D-SPEC-72.
-
-    New flow:
-      1. `agent.arun()` to full response (no stream=True; PostHook fires
-         normally including OVG verify_safety + concurrent signing).
-      2. Once PostHook returns (response = post-OVG verified text, with
-         optional guard_message footer), split into ~200-char logical
-         segments at sentence boundaries.
-      3. Emit each segment as CHAT_STREAM_CHUNK with `done=False`.
-      4. Final chunk has `done=True` + `ovg_headers` populated from
-         worker_plugin._last_ovg_result (the VerifiedResult VerifiedResult
-         already carries .ovg_data with signature/block_height when the
-         concurrent sign task has resolved by emit-time).
-
-    Concurrent signing latency win:
-      sign_and_commit runs as asyncio.Task spawned inside PostHook.
-      Drain-the-stream takes ~50-200ms (network-bound). On a healthy
-      host the sign task usually completes BEFORE we emit the final
-      chunk; if not, ovg_headers may be empty (signing still committing
-      to TimeChain in background; user already has the verified content).
-
-    Future (deferred): incremental sentence-boundary verify_safety would
-    let us stream during LLM generation. Real R&D — not this chunk.
-    """
-    # RFP §7.B0 (B0-state) — this chat task's own per-turn state bag (see
+    """Stream a chat as CHAT_STREAM_CHUNK events AFTER safety verification."""
+    # (B0-state) — this chat task's own per-turn state bag (
     # _handle_chat_request for the rationale). The stream path also writes the
     # per-turn `_stream_progress_ctx`, which is request-scoped too.
     from titan_hcl.modules.agno_worker_plugin import enter_request_scope
@@ -1268,28 +940,17 @@ async def _handle_chat_stream_request(msg: dict, agent, worker_plugin,
     message_text = payload.get("message", "")
 
     stats_ref["in_flight"] = stats_ref.get("in_flight", 0) + 1
-    _AGNO_IN_FLIGHT["n"] = stats_ref["in_flight"]   # mirror for the §7.B router context
+    _AGNO_IN_FLIGHT["n"] = stats_ref["in_flight"]   # mirror for the router context
     try:
         worker_plugin._current_user_id = user_id
         worker_plugin._pre_chat_user_id = user_id
 
-        # ── §7.B (B.4) — live progress: stash the emit-context so OUR PreHook (which
-        # runs live inside arun) can stream the decided phase, and emit "thinking"
-        # now. Safe metadata only (not OVG-gated); the verified content still flows
-        # post-OVG below (D-SPEC-78 truth-gate untouched).
         from titan_hcl.modules.agno_hooks import _emit_stream_progress
         worker_plugin._stream_progress_ctx = {
             "send_queue": send_queue, "src": src, "rid": rid,
             "name": name, "request_id": request_id}
         _emit_stream_progress(worker_plugin, "thinking")
 
-        # ── 1. Run agent to completion (Pre+LLM+Post-with-OVG) ──
-        # Concurrent multi-user chat (RFP_concurrent_multiuser_chat): flag-ON
-        # (default) = per-call agent over the shared context, NO lock; flag-OFF
-        # = legacy shared agent + _route_model_for_tier lock (ζ.5, D-SPEC-79).
-        # RFP §7.B0 (B0-dispatch) — share the chat backpressure semaphore with
-        # _handle_chat_request so streamed + non-streamed chats are capped
-        # together (one max_concurrent_chats budget over ALL in-flight arun's).
         _sem = getattr(worker_plugin, "_chat_semaphore", None)
         if isinstance(_sem, asyncio.Semaphore):
             await _sem.acquire()
@@ -1322,10 +983,6 @@ async def _handle_chat_stream_request(msg: dict, agent, worker_plugin,
         # processing below (see _handle_chat_request for rationale).
         run_agent = run_output = None
 
-        # ── 2. Pull OVG verdict from PostHook side-channel ──
-        # agno_hooks PostHook writes worker_plugin._last_ovg_result =
-        # VerifiedResult after verify_post_async. Its `.ovg_data` carries
-        # signature/block_height once the concurrent sign task resolves.
         ovg_result = getattr(worker_plugin, "_last_ovg_result", None)
         ovg_data = None
         if ovg_result is not None:
@@ -1333,7 +990,7 @@ async def _handle_chat_stream_request(msg: dict, agent, worker_plugin,
             if isinstance(_od, dict) and _od:
                 ovg_data = _od
 
-        # ── §7.B (B.4) — the turn is verified; Titan is now writing the reply. ──
+        # ── — the turn is verified; Titan is now writing the reply. ──
         _emit_stream_progress(worker_plugin, "writing-reply")
 
         # ── 3. Segment the verified response for progressive UX ──
@@ -1348,13 +1005,6 @@ async def _handle_chat_stream_request(msg: dict, agent, worker_plugin,
                 "ts": time.time(),
             }, rid=rid)
 
-        # ── §7.B (B.4) — the reasoning_id + execution mode of a NON-verifiable
-        # turn (direct/research/IDK; reasoning_id None otherwise). The stream
-        # done-frame carries them so the SSE relay can forward them as the
-        # closing `event: meta` → the client attaches the rating footer to THIS
-        # turn (POST /v6/synthesis/turn_feedback by reasoning_id) and picks the
-        # per-lane scale from `mode`. Mirrors the non-stream CHAT_RESPONSE path.
-        # Pop reasoning_id so it never leaks forward to the next turn.
         reasoning_id = getattr(worker_plugin, "_last_reasoning_id", None)
         worker_plugin._last_reasoning_id = None
         exec_mode = getattr(worker_plugin, "_last_execution_mode", "") or ""
@@ -1383,18 +1033,12 @@ async def _handle_chat_stream_request(msg: dict, agent, worker_plugin,
         }, rid=rid)
     finally:
         stats_ref["in_flight"] = max(0, stats_ref.get("in_flight", 0) - 1)
-        _AGNO_IN_FLIGHT["n"] = stats_ref["in_flight"]   # mirror for the §7.B router
-        worker_plugin._stream_progress_ctx = None  # §7.B (B.4) — never leak forward
+        _AGNO_IN_FLIGHT["n"] = stats_ref["in_flight"]   # mirror for the router
+        worker_plugin._stream_progress_ctx = None  # never leak forward
 
 
 def _segment_for_stream(text: str, target_len: int = 200) -> list[str]:
-    """Split verified response into ~target_len-char chunks at sentence
-    or whitespace boundaries.
-
-    Used by _handle_chat_stream_request to chunk the FULL-AND-VERIFIED
-    response for SSE delivery. Boundaries chosen so the user sees
-    coherent phrases appearing rather than mid-word splits.
-    """
+    """Split verified response into ~target_len-char chunks at sentence or whitespace boundaries."""
     if not text:
         return [""]
     if len(text) <= target_len:
@@ -1423,41 +1067,12 @@ def _segment_for_stream(text: str, target_len: int = 200) -> list[str]:
 
 
 def _build_local_tool_plugs(send_queue) -> dict:
-    """Build the chat-time ToolPlug registry IN the agno process (Phase 6
-    amendment, arch §11.3 / SPEC §25.5 — see HANDOFF + SPEC changelog).
-
-    ToolPlugs are instantiated in the process that INVOKES them: chat-time
-    tools live in agno_worker; dream/autonomous tools in synthesis_worker.
-    There is still ONE implementation per tool (INV-12) — it is merely
-    constructed where it executes. The canonical write path (INV-4) holds
-    because the plug anchors its procedural TX via OuterMemoryWriter →
-    TIMECHAIN_COMMIT regardless of host process.
-
-    Rationale for local (not bus-routed to synthesis_worker):
-      • cross-process — a worker cannot populate another process's plugin
-        attr, so the P6.I "synthesis_worker wires this at boot" framing
-        could not work for the agno-hosted chat tools;
-      • G19 — the coding sandbox runs up to 30s (its own AST-gated, 256MB
-        subprocess); a ≤5s work-RPC to synthesis_worker would blow the cap,
-        so execution stays local;
-      • §3J — the sandbox is a transient subprocess (verified torch-free at
-        import + construct), so it does NOT regress agno's lean RSS.
-
-    Scope: coding_sandbox only. `research` routes through `knowledge` when
-    present but falls back to the legacy sage path, and `events_teacher` /
-    `knowledge` require an injected bus-RPC invoke_fn to be functional
-    (a separate gap; not wired here) — only coding_sandbox is self-contained
-    and hard-fails when its plug is absent.
-    """
+    """Build the chat-time ToolPlug registry IN the agno process ( amendment, arch / — see HANDOFF + changelog)."""
     from titan_hcl.synthesis.outer_memory_writer import OuterMemoryWriter
     from titan_hcl.synthesis.tools.coding_sandbox_tool import CodingSandboxTool
 
     omw = OuterMemoryWriter(send_queue, "agno_worker")
 
-    # Operator-closure C2 (W7): the chat-time sandbox is its own truth oracle but
-    # the OracleRouter lives in synthesis_worker. Ship the sandbox's pre-computed
-    # verdict over the bus so it joins the dream-boundary OracleVerdictBatch flush
-    # (→ §A.6 coverage). Fire-and-forget; never re-executes the sandbox.
     def _companion_verdict_sink(*, parent_tool_call_tx, oracle_id, verdict,
                                 evidence_ref="", latency_ms=0,
                                 parent_goal="", tool_id="",
@@ -1470,27 +1085,27 @@ def _build_local_tool_plugs(send_queue) -> dict:
                 "oracle_id": oracle_id, "verdict": verdict,
                 "evidence_ref": evidence_ref, "latency_ms": latency_ms,
                 # EEL B1 — goal+tool so synthesis can form the (outcome,
-                # task-shape) skill-score event (INV-Syn-29).
+                # task-shape) skill-score event.
                 "parent_goal": parent_goal, "tool_id": tool_id,
             }
-            # §9.3 — the delegated-skill id (if this tool call executed a matched
+            # the delegated-skill id (if this tool call executed a matched
             # skill) so synthesis fires SkillFailureTracker.record_outcome →
             # repair-fork-on-failure → bump_version. Only present on delegated runs.
             if parent_skill_id:
                 _payload["parent_skill_id"] = str(parent_skill_id)
             # v1.1 — the OuterMetaPolicy decision (only set on the policy-driven
             # ToolBackstop path) → synthesis's verdict-time C1 capture writes the
-            # Reasoning record + trains the policy (INV-OML-11/12).
+            # Reasoning record + trains the policy (12).
             if decision_features is not None and decision_action is not None:
                 _payload["features"] = list(decision_features)
                 _payload["action"] = int(decision_action)
-            # §7.E (E1.1) — carry the executable recipe to the C1 capture so the
+            # (E1.1) — carry the executable recipe to the C1 capture so the
             # leaf Reasoning(tool_use) record (and the distilled composite) can be
-            # symbolically replayed by E.1 on the hot path.
+            # symbolically replayed by on the hot path.
             if recipe_json:
                 _payload["recipe_json"] = str(recipe_json)
             if result_summary:
-                _payload["result_summary"] = str(result_summary)  # §7.E E.2 literal answer
+                _payload["result_summary"] = str(result_summary)
             send_queue.put_nowait({
                 "type": bus.TOOL_CALL_VERDICT_RECORD,
                 "src": "agno_worker", "dst": "synthesis", "ts": time.time(),
@@ -1504,16 +1119,7 @@ def _build_local_tool_plugs(send_queue) -> dict:
 
 
 def _init_worker_plugin_and_agent(bus_client, config: dict[str, Any], send_queue):
-    """Construct WorkerPlugin + Agno Agent for this worker subprocess.
-
-    Returns (worker_plugin, agent) tuple. Agent.arun() is the entry point
-    for CHAT_REQUEST dispatch.
-
-    Construction order matters: hooks/tools/guardrails close over plugin
-    references at create_agent time, so worker_plugin MUST be fully
-    initialised before create_agent runs — including synthesis_tool_plugs,
-    which agno_tools.create_tools reads off the plugin (Phase 6 amendment).
-    """
+    """Construct WorkerPlugin + Agno Agent for this worker subprocess."""
     from titan_hcl.modules.agno_agent_factory import (
         build_shared_chat_context, make_agent,
     )
@@ -1523,8 +1129,7 @@ def _init_worker_plugin_and_agent(bus_client, config: dict[str, Any], send_queue
     try:
         worker_plugin.synthesis_tool_plugs = _build_local_tool_plugs(send_queue)
         logger.info(
-            "[AgnoWorker] chat-time ToolPlugs wired locally: %s (Phase 6 "
-            "amendment — INV-4/INV-12 preserved via OuterMemoryWriter)",
+            "[AgnoWorker] chat-time ToolPlugs wired locally: %s (Phase 6 amendment)",
             sorted(worker_plugin.synthesis_tool_plugs.keys()),
         )
     except Exception as _tp_err:  # noqa: BLE001
@@ -1533,10 +1138,6 @@ def _init_worker_plugin_and_agent(bus_client, config: dict[str, Any], send_queue
             "will report 'not wired': %s", _tp_err, exc_info=True,
         )
         worker_plugin.synthesis_tool_plugs = {}
-    # Concurrent multi-user chat (RFP_concurrent_multiuser_chat): build the
-    # heavy shared chat context ONCE (one session db + one hook/tool set), stash
-    # it for the per-call chat path, and derive the shared legacy agent from the
-    # SAME context (used by the flag-off path, dream replay + agent_ready).
     chat_ctx = build_shared_chat_context(
         worker_plugin, agent_config=config.get("agent"))
     worker_plugin._chat_ctx = chat_ctx
@@ -1545,23 +1146,7 @@ def _init_worker_plugin_and_agent(bus_client, config: dict[str, Any], send_queue
 
 
 def _install_phase9_baseline_hook() -> None:
-    """Install file-flag → JSON-dump daemon thread for Phase 9 Chunk 9A.
-
-    Pure instrumentation. Starts tracemalloc(1 frame) so per-allocation
-    overhead stays minimal (<1% RSS / <2% CPU). A daemon thread polls for
-    /tmp/agno_baseline_request_<pid> every 0.5s; when the flag file
-    appears, captures a snapshot, writes
-    /tmp/agno_baseline_<pid>_<unix_ts_ms>.json, deletes the flag.
-
-    Rationale for thread over SIGUSR1: when the main thread is blocked in
-    a C extension (LLM client socket read, bus publish), Python defers
-    SIGUSR1 delivery indefinitely — confirmed live on T3 2026-05-27 where
-    dumps arrived 3+ minutes after the signal. The daemon thread runs
-    free of main-thread state and responds within 0.5s even if main is
-    fully hung. Never raises into the worker: any error logs to /tmp.
-    Idempotent: tracemalloc.start is a no-op if already tracing;
-    duplicate thread launch is guarded by module-global flag.
-    """
+    """Install file-flag → JSON-dump daemon thread for"""
     import json
     import os
     import sys
@@ -1648,26 +1233,22 @@ def _install_phase9_baseline_hook() -> None:
 
 def _keepalive_gap(in_flight: int, recent_peak: float, warm_cap: int,
                    scale: bool) -> int:
-    """Pure helper (§7.A) — how many gemma warm-pings to fire this tick. We keep
-    ~`recent_peak` units warm total; live chats already warm `in_flight`, so we only
-    fill the GAP. `scale=False` → keep just 1 unit warm. Capped at `warm_cap`."""
+    """Pure helper — how many gemma warm-pings to fire this tick. We keep ~`recent_peak` units warm total; live chats
+    already warm `in_flight`, so we only fill the GAP. `scale=False` → keep just 1 unit warm. Capped at
+    `warm_cap`.
+    """
     target_warm = (max(1, min(int(round(recent_peak)), warm_cap)) if scale else 1)
     return max(0, target_warm - max(0, int(in_flight)))
 
 
 def _keepalive_loop(worker_plugin, stats_ref: dict,
                     stop_event: threading.Event, ka_cfg: dict) -> None:
-    """Phase A — RFP_load_adaptive_inference_routing §7.A. Keeps the chat model
-    (`gemma4:31b`) WARM on Ollama Cloud while the Titan is chat-active, so a
-    concurrency burst never pays the ~60s cold-start tax (Ad-A verified: 180s idle →
-    105s/2-timeout burst vs keepalive → 21s/0-fail). Concurrency-scaled: warms ~the
-    recent-peak `in_flight` units (1 ping ≈ 1 warm unit). Off the chat hot path, soft
-    (a ping failure is logged + ignored), activity-gated (no warming an idle Titan →
-    no wasted cloud tokens). Runs its OWN asyncio loop — `provider.chat` is async.
-
-    CONFIG-HOT-RELOADABLE: re-reads `[inference.autoscale]` EACH tick, so every tunable
-    (interval / idle / scale / cap, even toggling `keepalive_enabled` off) takes effect
-    via a config hot-reload — NEVER a restart (feedback_dont_reflexively_restart…)."""
+    """Keeps the chat model (`gemma4:31b`) WARM on Ollama Cloud while the Titan is chat-active, so a concurrency
+    burst never pays the ~60s cold-start tax (Ad-A verified: 180s idle → 105s/2-timeout burst vs keepalive →
+    21s/0-fail). Concurrency-scaled: warms ~the recent-peak `in_flight` units (1 ping ≈ 1 warm unit). Off the chat
+    hot path, soft (a ping failure is logged + ignored), activity-gated (no warming an idle Titan → no wasted
+    cloud tokens). Runs its OWN asyncio loop — `provider.chat` is async.
+    """
     import asyncio
     from titan_hcl.params import get_params as _gp
     _msgs = [{"role": "user", "content": "ping"}]
@@ -1677,7 +1258,7 @@ def _keepalive_loop(worker_plugin, stats_ref: dict,
             _t = time.time()
             try:
                 await provider.chat(_msgs, model=model, max_tokens=8, timeout=30.0)
-                # R2.3 (§R2) — feed the ping latency into the router's WARMTH signal
+                # R2.3 — feed the ping latency into the router's WARMTH signal
                 # (separate from chat-latency ema) so the revert-when-warm gate stays
                 # live while offloaded. Soft — a monitor hiccup never affects warming.
                 if router is not None:
@@ -1698,7 +1279,7 @@ def _keepalive_loop(worker_plugin, stats_ref: dict,
     try:
         while not stop_event.is_set():
             try:
-                # §7.B — periodically persist the bandit router's learned policy
+                # periodically persist the bandit router's learned policy
                 # (save/resume). Soft + cheap; ~every 10 ticks (= ~4 min at 25s).
                 _ticks += 1
                 if _ticks % 10 == 0:
@@ -1725,24 +1306,11 @@ def _keepalive_loop(worker_plugin, stats_ref: dict,
                 in_flight = int(stats_ref.get("in_flight", 0) or 0)
                 # decaying recent-peak of in_flight (warm for the NEXT burst, not just now)
                 recent_peak = max(float(in_flight), recent_peak * 0.7)
-                # ALWAYS-WARM (Maker 2026-06-24): the pitch / chat is viewed
-                # sporadically after long idle gaps; the idle gate let gemma go
-                # cold between visits → the next viewer ate the 15-28s cold spike.
-                # Keep gemma continuously warm so a sporadic viewer always lands on
-                # a ~3-8s WARM gemma at full quality. Costs a trickle of idle tokens
-                # (1 ping/interval) — worth it for the flagship investor demo. Flag
-                # ON by default (kill-switch only); idle_after still applies when off.
                 always_warm = bool(ka.get("keepalive_always_warm", True))
                 active = always_warm or (
                     time.time()
                     - float(stats_ref.get("last_chat_ts", 0) or 0)) < idle_after
                 gap = _keepalive_gap(in_flight, recent_peak, warm_cap, scale)
-                # Warm gemma4:31b (the /chat model) AND this box's per-Titan PITCH
-                # model (Maker 2026-06-25). Before this, only gemma4:31b was kept
-                # warm, so the Compare-mode pitch models (deepseek-v4-flash on T2 /
-                # gpt-oss:20b on T3) hit a COLD cloud pool on every visit → slow.
-                # Warm both so all Compare cards are ready. T1's pitch model IS
-                # gemma4:31b → the set dedups to one ping.
                 _warm_models = {model}
                 try:
                     _pmw = _pitch_model_for_titan(worker_plugin)
@@ -1756,12 +1324,6 @@ def _keepalive_loop(worker_plugin, stats_ref: dict,
                     _ka_router = _get_adaptive_router()
                 except Exception:
                     _ka_router = None
-                # R2.1 (§R2) — keep the OFFLOAD LADDER arms minimally warm too, not
-                # just gemma4 + the pitch model. Before this, an offload to a
-                # lighter ladder arm hit a COLD cloud pool → the fallback paid a
-                # cold-start that defeated the offload. Warm 1 unit of each ladder arm
-                # (config keepalive_ladder, default ON) so a mid-burst offload lands
-                # on a warm fallback. Cheap (1 ping/arm/interval), gated + soft.
                 _ladder_arms = set()
                 if bool(ka.get("keepalive_ladder", True)) and _ka_router is not None:
                     try:
@@ -1795,20 +1357,8 @@ def _keepalive_loop(worker_plugin, stats_ref: dict,
 @with_error_envelope(module_name="agno_worker", subsystem="entry", severity=_phase11_sev.FATAL)
 def agno_worker_main(recv_queue, send_queue, name: str,
                      config: dict[str, Any]) -> None:
-    """Entry function for the agno_worker L2 process.
-
-    Boots WorkerPlugin + Agno Agent, then dispatches CHAT_REQUEST /
-    CHAT_STREAM_REQUEST through `await agent.arun(...)`. Hooks read/write
-    worker-local state caches on WorkerPlugin between pre and post phases.
-
-    Args:
-        recv_queue: receives bus messages (bus → worker).
-        send_queue: sends bus messages (worker → bus).
-        name:       module name ('agno_worker').
-        config:     dict — typically merged [agent] + [inference] config
-                    from config.toml.
-    """
-    # Phase 11 §11.I.5 (Chunk 11N) — module-level readiness flags reset on
+    """Entry function for the agno_worker L2 process."""
+    # module-level readiness flags reset on
     # every entry (fork-mode re-entries inherit parent's True; spawn-mode
     # re-spawns get fresh False; explicit reset covers both).
     global _AGENT_READY, _OVG_READY, _BOOT_DEADLINE
@@ -1819,11 +1369,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
     logger.info("[AgnoWorker] Boot")
     boot_start = time.time()
 
-    # RFP_worker_telemetry §7.C/C3+C4 — record this boot FIRST (before the
-    # flusher's first 30s memory-sample → prev-run uptime + downtime come from
-    # the PRIOR run) + register a size provider for the agno leak-watch (the
-    # bounded recent-turns store is the natural growth companion to RssAnon's
-    # +253MB/load observation). Best-effort; a fault never breaks the boot.
     try:
         from titan_hcl.logic.worker_telemetry import get_telemetry as _get_tel
         _agno_boot_tel = _get_tel("agno")
@@ -1844,18 +1389,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
     except Exception:  # noqa: BLE001
         pass
 
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21 per worker) ──
-    # Constructed BEFORE the slow Agent + OVG init so:
-    #   1. The slot publishes state="starting" immediately — titan_hcl's
-    #      1Hz SHM poll sees the worker is alive while it warms.
-    #   2. `state_writer.heartbeat()` keeps the slot's `last_heartbeat`
-    #      fresh during the ~30s Agent build + ~30s OVG warmup so
-    #      guardian_hcl's staleness detector doesn't kill the worker
-    #      mid-boot (the SPEC-correct fix for the heartbeat-timeout-on-
-    #      slow-boot live regression observed T3 cascade 2026-05-27).
-    # The `_phase11_state` ref is also stashed below on the heartbeat thread
-    # so the periodic loop can publish heartbeats to BOTH the bus (legacy)
-    # and the SHM slot (Phase 11 §11.I.5 contract).
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -1873,51 +1406,16 @@ def agno_worker_main(recv_queue, send_queue, name: str,
             "[AgnoWorker] Phase 11 ModuleStateWriter init failed "
             "(continuing on legacy MODULE_READY path): %s", _sw_err)
 
-    # ── Phase 9 Chunk 9A instrumentation — pure baseline capture ──
-    # Pre-Phase-9 RSS root-cause baseline per RFP §3F + per-discipline
-    # `feedback_eager_init_needs_rss_root_cause_first`. tracemalloc starts
-    # FIRST so it observes every subsequent allocation in worker boot. The
-    # SIGUSR1 handler is triggered by `scripts/agno_baseline.py` at the 5
-    # RFP-defined checkpoints {boot_complete, chat_1_in, chat_1_out,
-    # chat_5_out, chat_10_out} and writes a JSON snapshot to /tmp. Zero
-    # behavior change to chat handling. To be removed when Phase 9 closes
-    # (gated by RFP §3F.5 LOCK; see §3F.2 chunk 9A).
     _install_phase9_baseline_hook()
-    # NOTE: a periodic malloc_trim(0) daemon was tried here (2026-06-23) to lower
-    # the RSS high-water, but malloc_trim(0) froze agno on the memory-tight devnet
-    # box long enough to lapse the guardian heartbeat → shm_pid_dead restart loop
-    # (every ~30s, the trim interval). REVERTED — too risky for the marginal gain
-    # (RSS was bounded + the throttle is by-design back-pressure, not a kill). The
-    # early-release of run_agent/run_output (below) is the kept footprint win.
 
     # ── asyncio loop owned by this worker (Agno is async-first) ──
     import asyncio
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
-    # ── Worker bus client (kernel-owned send/recv queue wrapper) ──
-    # The hooks need a bus reference that supports .publish / .subscribe /
-    # .request_async. We construct a lightweight WorkerBusClient over
-    # send_queue + recv_queue. For C2 with stub-mode acceptance, hooks
-    # tolerate worker_plugin.bus being None; production wiring of the
-    # full bus client into worker subprocesses is a Chunk-K hardening pass.
     bus_client = _build_worker_bus_client(send_queue, recv_queue, name)
 
-    # ── Phase 11 §11.I.5 — start heartbeat EARLY (before Agent build) ──
-    # The legacy heartbeat thread used to start AFTER Agent + OVG warmup
-    # completed (~60-90s in). Under Guardian's 60s `heartbeat_timeout`
-    # default that meant agno was killed on EVERY cold boot before its
-    # first heartbeat fired — the heartbeat-timeout restart loop observed
-    # T3 cascade 2026-05-27. Starting the heartbeat HERE (before the slow
-    # init) is the SPEC-correct fix: liveness is asserted during boot,
-    # state transitions to "running" only after probe passes per §11.I.2.
-    # The local `stats` dict is constructed below; we forward-declare it
-    # so the heartbeat closure can reference it.
 
-    # ── Stats reference shared with heartbeat thread ──
-    # D-SPEC-76 (SPEC v1.18.0) — `_session_cache_capacity` is read by
-    # _handle_chat_request for LRU eviction; configurable via
-    # [agno_worker].session_cache_capacity in config.toml.
     _agno_cfg = (config or {}).get("agno_worker", {}) or {}
     stats: dict[str, Any] = {
         "session_count": 0,
@@ -1934,13 +1432,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
         "session_misses": 0,
     }
 
-    # ── Phase 11 §11.I.5 — heartbeat thread BEFORE the slow init ──
-    # See block at line ~949 for rationale. The thread sends MODULE_HEARTBEAT
-    # on the bus (legacy Guardian path) AND publishes _state_writer.heartbeat()
-    # on the SHM slot (Phase 11 contract). Until _AGENT_READY + _OVG_READY
-    # are True, the SHM-heartbeat is suppressed inside _heartbeat_loop so
-    # the slot stays in `starting` / `booted` rather than prematurely
-    # asserting `running`.
     hb_stop = threading.Event()
     hb_thread = threading.Thread(
         target=_heartbeat_loop,
@@ -1949,8 +1440,7 @@ def agno_worker_main(recv_queue, send_queue, name: str,
     )
     hb_thread.start()
     logger.info(
-        "[AgnoWorker] Heartbeat thread started EARLY (Phase 11 §11.I.5 — "
-        "bus + SHM cadence covers slow Agent+OVG boot window)"
+        "[AgnoWorker] Heartbeat thread started EARLY (bus + SHM cadence covers slow Agent+OVG boot window)"
     )
 
     # ── WorkerPlugin + Agent construction ──
@@ -1967,11 +1457,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
             "return error responses: %s", e,
         )
 
-    # ── Phase A — keepalive warmth (RFP_load_adaptive_inference_routing §7.A) ──
-    # Start the gemma-warmth daemon once the provider exists (lazily re-read each
-    # tick, so boot-order is irrelevant). Flag-gated (keepalive_enabled), soft, and
-    # off the chat hot path. ON for the fleet (all-flags-default-on); a single-user
-    # install can disable it. The thread no-ops while the Titan is chat-idle.
     ka_stop = threading.Event()
     try:
         _ka_cfg = (get_params("inference").get("autoscale", {}) or {})
@@ -1985,32 +1470,17 @@ def agno_worker_main(recv_queue, send_queue, name: str,
         )
         ka_thread.start()
         logger.info(
-            "[AgnoWorker] keepalive daemon started (§7.A — gemma warmth, "
-            "interval=%ss idle_after=%ss scale=%s)",
+            "[AgnoWorker] keepalive daemon started (gemma warmth, interval=%ss idle_after=%ss scale=%s)",
             _ka_cfg.get("keepalive_interval_s", 25.0),
             _ka_cfg.get("keepalive_idle_after_s", 120.0),
             _ka_cfg.get("keepalive_scale_with_load", True))
 
-    # ── D-SPEC-138 (v1.63.1, 2026-05-26) — Eager OVG warmup ──
-    # OutputVerifier construction (Solana keypair load + TimeChain.open) is
-    # ~30s cold-start on T1 (50 MB mainnet chain). Pre-D-SPEC-138 the OVG
-    # was lazy-instantiated via `worker_plugin._output_verifier` property on
-    # the FIRST chat's PostHook before_ovg → after_ovg stage. That moved
-    # the cold-start latency into the request critical path, blowing past
-    # the 90s AgnoBridge CHAT_REQUEST timeout for the very first chat on
-    # a freshly-spawned worker. With Guardian RSS-limit restarts hitting
-    # agno_worker frequently (separate root-cause investigation), every
-    # subsequent chat hit the same cold start → permanent T1 timeout
-    # cascade. Eager-init at boot moves the latency where it belongs (out
-    # of the request path) and matches the same anti-pattern-correction
-    # discipline as D-SPEC-134 (`lazy init in critical path = anti-pattern`).
     if worker_plugin is not None:
         try:
             ovg_start = time.time()
             _ = worker_plugin._output_verifier  # triggers lazy init now, at boot
             logger.info(
-                "[AgnoWorker] OVG warmed in %.0fms (eager init at boot — "
-                "D-SPEC-138; closes first-chat cold-start cascade)",
+                "[AgnoWorker] OVG warmed in %.0fms (eager init at boot; closes first-chat cold-start cascade)",
                 (time.time() - ovg_start) * 1000,
             )
             _OVG_READY = True
@@ -2026,71 +1496,38 @@ def agno_worker_main(recv_queue, send_queue, name: str,
             # _OVG_READY stays False — probe will fail-fast rather than
             # claim a half-ready worker can serve.
 
-    # ── Phase 13 §3J.1/§3J.2 — eager-warm the text embedder (llama.cpp) ──
-    # Same anti-pattern correction as the OVG warm above (D-SPEC-138): the
-    # reasoning-tier gatekeeper `state_tensor` embed (PreHook) calls
-    # `worker_plugin.recorder.action_embedder.encode(...)` → get_text_embedder().
-    # Warming it here keeps the embedder cold load (~3.5s settled, far worse
-    # under boot contention) OFF the first reasoning chat's critical path, and
-    # the fail-loud self_test ensures the zero-vector regression (§3J.1) can
-    # never return silently. The runtime is now `llama-cpp-python` (2026-06-01
-    # §3J.1 migration, via utils.text_embedder.get_text_embedder → LlamaCppEncoder):
-    # same bge-small-en-v1.5 model + identical vectors, flat ~197 MB, torch-free.
-    # (Was fastembed/ONNX, replaced because onnxruntime's CPU arena never returns
-    # memory to the OS — the rss_3522mb leak. This comment was stale until
-    # 2026-06-16.)
     try:
         from titan_hcl.utils.text_embedder import self_test as _emb_self_test
         _emb_t0 = time.time()
         if _emb_self_test():
             logger.info(
-                "[AgnoWorker] text embedder warmed in %.0fms (llama.cpp eager "
-                "init at boot — Phase 13 §3J.1)", (time.time() - _emb_t0) * 1000)
+                "[AgnoWorker] text embedder warmed in %.0fms (llama.cpp eager init at boot)", (time.time() - _emb_t0) * 1000)
         else:
             logger.error(
-                "[AgnoWorker] text embedder SELF-TEST FAILED at boot — "
-                "embeddings degraded; CHECK llama-cpp-python install (§3J.1)")
+                "[AgnoWorker] text embedder SELF-TEST FAILED at boot — embeddings degraded; CHECK llama-cpp-python install")
     except Exception as _emb_err:  # noqa: BLE001
         logger.warning(
             "[AgnoWorker] embedder eager-warm failed (lazy retry on first "
             "chat — first reasoning-chat latency will spike): %s", _emb_err)
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ──────────
-    # Phase 13 §3J.3 (torch-ectomy) — boot-time guard: agno must carry NO torch
-    # (the gatekeeper encode moved host-side to the recorder). If torch is
-    # resident, a transitive import leaked it back in → log LOUD so we catch the
-    # regression (visibility, not a hard boot-fail — a dep could pull it).
     import sys as _sys
     if "torch" in _sys.modules:
         logger.error(
-            "[AgnoWorker] §3J REGRESSION — torch is resident in agno (RSS bloat "
-            "+ 1GB-restart risk). The gatekeeper encode should run host-side; "
-            "investigate the transitive import.")
+            "[AgnoWorker] REGRESSION — torch is resident in agno (RSS bloat + 1GB-restart risk). The gatekeeper encode "
+            "should run host-side; investigate the transitive import.")
     else:
-        logger.info("[AgnoWorker] §3J torch-ectomy OK — torch not resident")
+        logger.info("[AgnoWorker] torch-ectomy OK — torch not resident")
 
-    # Both Agent + OVG eager warmup have completed (or soft-failed with
-    # graceful degradation). Worker now signals "in-process scaffolding
-    # done; ready to be probed". titan_hcl's 1Hz SHM poll detects this
-    # transition + dispatches MODULE_PROBE_REQUEST. The handler below in
-    # the recv loop runs the probe and transitions slot → "running".
     if _state_writer is not None and _AGENT_READY:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[AgnoWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[AgnoWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[AgnoWorker] Phase 11 write_state(booted) failed "
                 "(continuing on legacy MODULE_READY path): %s", _swb_err)
 
-    # ── Phase 7 §P7.C/E — BufferCache wiring (D-SPEC-PHASE7) ─────────────
-    # Per-chat in-mem cache + write-through bus emit. Sole DuckDB writer of
-    # actr_buffers remains synthesis_worker (INV-Syn-16); this cache is a
-    # caller-side optimization. Soft-fail mirrors the OVG warmup pattern:
-    # if construction fails, the agno tools + pre-LLM goal hook degrade
-    # to no-op and chat keeps working (INV-Syn-17).
     if worker_plugin is not None:
         try:
             from titan_hcl.synthesis.buffer_cache import (
@@ -2111,8 +1548,7 @@ def agno_worker_main(recv_queue, send_queue, name: str,
             )
 
             def _emit_buffer_command(payload: dict) -> None:
-                """Publish SYNTHESIS_BUFFER_COMMAND on the kernel bus
-                (dst='synthesis'). Soft-fail handled inside BufferCache."""
+                """Publish SYNTHESIS_BUFFER_COMMAND on the kernel bus (dst='synthesis'). Soft-fail handled inside BufferCache."""
                 _send(
                     send_queue, SYNTHESIS_BUFFER_COMMAND, name,
                     "synthesis", payload,
@@ -2136,11 +1572,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
                 _bc_err,
             )
 
-    # ── Phase 8.Y fold-in: CGN lexicon loader ───────────────────────
-    # Reads data/cgn_lexicon_snapshot.json into plugin.cgn_lexicon so
-    # `_ground_for_goal_hook` returns real concept_ids instead of `[]`.
-    # Soft-fail: missing snapshot = lexicon stays empty (no regression
-    # vs pre-P8.Y).
     try:
         _lex_size = _load_cgn_lexicon(worker_plugin)
         if _lex_size > 0:
@@ -2160,14 +1591,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
             _lex_err,
         )
 
-    # ── Phase 8.F — delegate_live cascade flag (D-SPEC-PHASE8) ──────
-    # The `match_procedural_skill` agno tool only invokes a compiled skill
-    # when delegate_live is True. Config default = false (safety); per-Titan
-    # override via ~/.titan/microkernel_<id>.toml [synthesis.skill]
-    # delegate_live = true (T3 canary). Wire config → plugin attr so the
-    # tool's `getattr(plugin, "synthesis_delegate_live", ...)` resolves the
-    # operator's intent (NOT the getattr default). Dry-run (false) means
-    # the tool returns "no match" even when a skill matches.
     try:
         _skill_cfg = get_params("synthesis").get("skill", {}) or {}
         worker_plugin.synthesis_delegate_live = bool(
@@ -2186,16 +1609,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
             _dl_err,
         )
 
-    # ── Synthesis EngineRecall — the CANONICAL thought-recall road (Phase E) ──
-    # Build a cross-process read-only EngineRecall over the tx_hash-native
-    # FaissReader (Phase A) + a lazy embedder so the chat path's SEARCH composite
-    # retrieval fires. Phase E (0.24.1 / RFP §7.E): PROMOTED from flag-gated
-    # augment to canonical — wired unconditionally; the PreHook runs it whenever
-    # engine_recall is not None (soft-fail / block simply absent on a box without
-    # the spine infra). P4 (RFP_synthesis_decision_authority): VCB and
-    # memory.query BOTH enrich (disjoint by DB per §5.1); the context_assembler
-    # dedups (recall-wins) + renders the one grounded block. (No
-    # `synthesis_recall_augment` flag — de-flagged.)
     worker_plugin.engine_recall = None
     worker_plugin.synthesis_tx_deref = None
     try:
@@ -2220,18 +1633,7 @@ def agno_worker_main(recv_queue, send_queue, name: str,
         from titan_hcl.synthesis.tx_index_builder import TxContentDeref
 
         _faiss_reader = FaissReader(data_dir=_data_dir_ag)
-        # RFP §7.P4 — a snapshot-backed Kuzu reader so the CHAT path runs concept-
-        # AND self-granularity recall (the live Kuzu spine can't be opened here —
-        # single-writer lock; this reads the atomic spine_snapshot.json, G18-pure).
-        # Without it kuzu_reader=None, so BOTH concept + self recall silently fell
-        # back in chat. Self-recall = the "chat resolves from the SELF node" goal.
         _snapshot_spine_reader = SnapshotSpineReader(_data_dir_ag)
-        # Break F (RFP_synthesis_reuse_and_routing_revival) — the agno-side
-        # procedural reader. WITHOUT it engine_recall(granularity="procedural")
-        # returned None unconditionally (procedural=none in the boot log) → the
-        # match_procedural_skill tool always answered "no match" AND the OML
-        # skill_utility/skill_matched features never lit → skill_delegate=0
-        # fleet-wide. Snapshot+faiss-backed, canonical scoring (G18-pure, no lock).
         _snapshot_procedural_reader = SnapshotProceduralReader(
             _data_dir_ag, _agno_embedder)
         worker_plugin.engine_recall = build_recall_reader(
@@ -2246,25 +1648,13 @@ def agno_worker_main(recv_queue, send_queue, name: str,
         if not hasattr(worker_plugin, "_last_surfaced_items"):
             worker_plugin._last_surfaced_items = {}
         logger.info(
-            "[AgnoWorker] EngineRecall wired (canonical thought-recall, Phase E; "
-            "concept+self granularity via snapshot kuzu_reader) — engine=%s",
+            "[AgnoWorker] EngineRecall wired — engine=%s",
             "ready" if worker_plugin.engine_recall is not None else "none")
     except Exception as _er_err:
         logger.warning(
-            "[AgnoWorker] Phase B EngineRecall wiring failed: %s — chat stays "
-            "on legacy memory_context only", _er_err)
+            "[AgnoWorker] EngineRecall wiring failed: %s — chat stays on legacy memory_context only", _er_err)
         worker_plugin.engine_recall = None
 
-    # ── VerifiedContextBuilder — the chat path's rich inner-titan-state recall ──
-    # (RFP_synthesis_decision_authority P4) The PreHook's VCB enrichment block
-    # (multi-store: vocabulary/knowledge_concepts/chain_archive/meta_wisdom/…) was
-    # carried over from the pre-agno chat path but its builder was NEVER wired onto
-    # the agno plugin — so chat silently fell back to memory.query and the
-    # sovereignty V-term (inner-state share, source=="vcb") was structurally pinned
-    # at 0. Wire it here so VCB runs in chat as the RFP intends, activating V.
-    # data_dir matches engine_recall; bus_emit left None (the strict Phase-9
-    # cited-use gate — not VCB's soft Phase-1 emit — drives reinforcement now).
-    # Soft-fail: on error chat falls back to memory.query exactly as before.
     try:
         from titan_hcl.logic.verified_context_builder import VerifiedContextBuilder
         _vcb_data_dir = os.environ.get("TITAN_DATA_DIR", "data")
@@ -2279,11 +1669,10 @@ def agno_worker_main(recv_queue, send_queue, name: str,
             "[AgnoWorker] VCB wiring failed: %s — chat stays on memory.query "
             "fallback (V-term inactive)", _vcb_err)
 
-    # ── SHM publisher (G21 single-writer for agno_state.bin) ──
     try:
         publisher = AgnoStatePublisher(name=name)
         publisher.publish(stats)
-        # Phase 11 §11.I.2 — MODULE_READY deleted per locked D2
+        # MODULE_READY deleted
         # (SHM slot state=booted is the contract now)
     except Exception as e:
         publisher = None
@@ -2291,7 +1680,7 @@ def agno_worker_main(recv_queue, send_queue, name: str,
             "[AgnoWorker] SHM publisher init failed (continuing anyway): %s", e
         )
 
-    # ── B.1 Phase B.1 §6 readiness/hibernate reporter ──
+    # ── readiness/hibernate reporter ──
     from titan_hcl.core.readiness_reporter import trivial_reporter
 
     def _b1_save_state():
@@ -2301,7 +1690,7 @@ def agno_worker_main(recv_queue, send_queue, name: str,
         save_state_cb=_b1_save_state,
     )
 
-    # ── (heartbeat thread was started EARLIER above per Phase 11 §11.I.5) ──
+    # ── (heartbeat thread was started EARLIER above) ──
 
     # ── AGNO_WORKER_READY broadcast (boot signal for guardian + observers) ──
     _send(send_queue, AGNO_WORKER_READY, name, "all", {
@@ -2316,16 +1705,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
         (time.time() - boot_start) * 1000,
     )
 
-    # ── Warm-infra (G20 / RFP_synthesis_decision_authority P4) ──
-    # Front-load the cold-start cost of the chat hot path so the FIRST real
-    # turn doesn't pay the ~712 ms cold first-query (embedder model load +
-    # tx-hash-spine FAISS mmap + VCB sqlite conn-pool open). Runs in a DAEMON
-    # thread kicked off AFTER the AGNO_WORKER_READY broadcast above, so it never
-    # delays readiness / the boot-grace window, and it adds NO steady-state RSS
-    # — it only loads, at boot, exactly what the first chat would load lazily.
-    # A modest startup delay lets the co-boot burst pass first (this is a
-    # daemon side-thread, never the worker/heartbeat thread). Single pass,
-    # fully guarded: a warm-up failure must never affect the worker.
     def _warm_infra():
         try:
             time.sleep(3.0)   # let the co-boot CPU/IO burst subside (daemon thread)
@@ -2353,7 +1732,7 @@ def agno_worker_main(recv_queue, send_queue, name: str,
                 _warmed.append("vcb_conn_pool")
         except Exception as _we:
             logger.debug("[AgnoWorker] warm vcb: %s", _we)
-        logger.info("[AgnoWorker] warm-infra (G20) done in %.0fms: %s",
+        logger.info("[AgnoWorker] warm-infra done in %.0fms: %s",
                     (time.time() - _t0) * 1000.0, ",".join(_warmed) or "none")
 
     try:
@@ -2363,21 +1742,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
     except Exception as _wte:
         logger.debug("[AgnoWorker] warm-infra thread spawn failed: %s", _wte)
 
-    # ── RFP §7.B0 (B0-dispatch) — run the asyncio loop in a daemon thread ──
-    # Pre-B0 the recv loop dispatched each chat with `loop.run_until_complete(
-    # _handle_chat_request(...))` — serial: chat A's `arun()` finished before B
-    # was dequeued, so `in_flight` never exceeded 1 and the Phase B router could
-    # not load-balance. Now the loop runs forever in its own thread and the recv
-    # loop SCHEDULES chats onto it via `run_coroutine_threadsafe` (non-blocking)
-    # → multiple `arun()`s overlap. B0-state (the ContextVar request scope, see
-    # agno_worker_plugin) keeps each overlapping chat's per-turn state isolated.
-    #
-    # Backpressure: `_chat_semaphore` (max_concurrent_chats) is acquired around
-    # the `arun` inside `_handle_chat_request` so a burst can never spawn an
-    # unbounded number of concurrent LLM calls. Task hygiene: every scheduled
-    # Future is held in `_chat_futures` with a done-callback that drops it +
-    # logs any exception (INV-CC-ERRORS-SURFACE — a chat task dying silently is
-    # the exact failure directive_error_visibility forbids).
     _agno_cfg2 = (config or {}).get("agno_worker", {}) or {}
     _max_concurrent_chats = int(_agno_cfg2.get("max_concurrent_chats", 16))
     if worker_plugin is not None:
@@ -2389,18 +1753,11 @@ def agno_worker_main(recv_queue, send_queue, name: str,
         "(max_concurrent_chats=%d)", _max_concurrent_chats)
 
     def _schedule_on_loop(coro):
-        """Schedule a coroutine on the chat loop (non-blocking). Returns the
-        concurrent.futures.Future, tracked for exception surfacing."""
+        """Schedule a coroutine on the chat loop (non-blocking). Returns the concurrent.futures.Future, tracked for
+        exception surfacing.
+        """
         return _dispatcher.schedule(coro)
 
-    # ── Main dispatch loop ──
-    # D-SPEC-128 (BUG-AGNO-SILENT-HANG fix): read from the bus client's
-    # `consumer_queue`, NOT the raw `recv_queue`. The bus_client's
-    # dispatcher thread owns raw recv_queue exclusively; any other
-    # consumer of raw recv_queue would race with it and steal messages.
-    # The dispatcher routes rid-bearing replies to request_async waiters
-    # via Futures; everything else lands in consumer_queue for this
-    # loop.
     consumer_queue = bus_client.consumer_queue
     last_shm_publish = 0.0
     try:
@@ -2419,14 +1776,14 @@ def agno_worker_main(recv_queue, send_queue, name: str,
 
             msg_type = msg.get("type", "")
 
-            # ── Phase B.1 §6 shadow-swap dispatch ──
+            # ── shadow-swap dispatch ──
             if b1_reporter.handles(msg_type):
                 b1_reporter.handle(msg)
                 if b1_reporter.should_exit():
                     break
                 continue
 
-            # ── Phase B.2.1 supervision-transfer dispatch ──
+            # ── supervision-transfer dispatch ──
             from titan_hcl.core import worker_swap_handler as _swap
             if _swap.maybe_dispatch_swap_msg(msg):
                 continue
@@ -2436,7 +1793,7 @@ def agno_worker_main(recv_queue, send_queue, name: str,
                 logger.info("[AgnoWorker] Shutdown requested")
                 break
 
-            # P8.Y fold-in: cgn_worker emits this on every grounding mutation
+            # fold-in: cgn_worker emits this on every grounding mutation
             # + 5-min snapshot cadence. Refresh the in-process lexicon so
             # `_ground_for_goal_hook` always returns the freshest concept_ids.
             if msg_type == CGN_LEXICON_UPDATED:
@@ -2453,10 +1810,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
                     )
                 continue
 
-            # B.2 (RFP_load_adaptive_inference_routing §7.B.2) — the synthesis
-            # turn-judge attributes a quality reward to the model the router served;
-            # fold it into the router's per-model quality EMA. Off the chat hot path,
-            # soft — a bad payload never disrupts chat serving.
             if msg_type == MODEL_QUALITY_FEEDBACK:
                 try:
                     _payload = msg.get("payload") or {}
@@ -2473,10 +1826,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
                 continue
 
             if msg_type == SAVE_NOW:
-                # Republish SHM stats. Session history is already durable
-                # per-write via AsyncSqliteDb, so there is no DB checkpoint to
-                # force here (AUDIT §C / rFP §P2 — contract corrected). Only the
-                # in-memory observability stats are ephemeral (acceptable loss).
                 if publisher:
                     publisher.publish(stats)
                     last_shm_publish = time.time()
@@ -2488,15 +1837,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
                     last_shm_publish = time.time()
                 continue
 
-            # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────
-            # titan_hcl dispatches this after detecting our SHM slot
-            # transitioned to "booted". `handle_module_probe_request`:
-            #   1. Writes state="probing" to our SHM slot
-            #   2. Invokes agno_worker_probe(bus_client) which inspects
-            #      _AGENT_READY + _OVG_READY module-level sentinels
-            #   3. Writes state="running" + last_probe_result on pass,
-            #      OR state="unhealthy" + last_error envelope on fail
-            #   4. Publishes MODULE_PROBE_RESPONSE(probe_id, result) back
             from titan_hcl.bus import MODULE_PROBE_REQUEST
             if msg_type == MODULE_PROBE_REQUEST and _state_writer is not None:
                 try:
@@ -2538,11 +1878,6 @@ def agno_worker_main(recv_queue, send_queue, name: str,
                               "ts": time.time(),
                           }, rid=msg.get("rid"))
                 else:
-                    # B0-dispatch: schedule (non-blocking) so the recv loop keeps
-                    # dequeuing → concurrent chats overlap. in_flight is bumped
-                    # inside the coroutine (loop thread); publishing stats here
-                    # reflects it within one scheduling cycle (eventually
-                    # consistent, single-writer = SHM-safe).
                     _schedule_on_loop(
                         _handle_chat_request(
                             msg, agent, worker_plugin, send_queue, name, stats,
@@ -2576,14 +1911,9 @@ def agno_worker_main(recv_queue, send_queue, name: str,
                     last_shm_publish = time.time()
                 continue
 
-            # ── Dream-inbox replay (RFP Phase A — moved from parent bridge) ──
+            # ── Dream-inbox replay (moved from parent bridge) ──
             if msg_type == DREAM_INBOX_REPLAY:
                 if agent is not None and worker_plugin is not None:
-                    # B0-dispatch: the loop now runs forever in its own thread,
-                    # so the recv thread can no longer `run_until_complete` on
-                    # it. This is a maintenance op the recv thread genuinely
-                    # WAITS for (INV-CC-ORDERING — replay is not interleaved with
-                    # live chats); schedule + block on the result with a bound.
                     try:
                         _schedule_on_loop(
                             _handle_dream_inbox_replay(
@@ -2612,17 +1942,13 @@ def agno_worker_main(recv_queue, send_queue, name: str,
     finally:
         logger.info("[AgnoWorker] Exiting")
         hb_stop.set()
-        # D-SPEC-128: stop the bus dispatcher cleanly. Daemon thread so
+        # stop the bus dispatcher cleanly. Daemon thread so
         # the process will exit either way, but explicit stop avoids
         # spurious "raw_recv.get raised" warnings during teardown.
         try:
             bus_client.stop()
         except Exception:
             pass
-        # B0-dispatch: the loop runs forever in the dispatcher's daemon thread;
-        # stop it on its own thread before closing (a running loop cannot be
-        # closed). Daemon thread → the process exits regardless, but a clean
-        # stop avoids "Event loop is closed" noise from in-flight callbacks.
         try:
             _dispatcher.stop(timeout=5.0)
         except Exception:
@@ -2634,73 +1960,7 @@ def agno_worker_main(recv_queue, send_queue, name: str,
 
 
 def _build_worker_bus_client(send_queue, recv_queue, worker_name: str):
-    """Build the worker's in-process bus client.
-
-    **Architecture (BUG-AGNO-SILENT-HANG proper fix — D-SPEC-128, 2026-05-25):**
-
-    The kernel delivers ALL messages destined for this worker (chat
-    requests, lifecycle events, broadcasts, work-RPC replies) into a
-    single `recv_queue`. Multiple consumers want to read from it:
-
-      - The **worker's main loop** wants CHAT_REQUEST, CHAT_STREAM_REQUEST,
-        MODULE_SHUTDOWN, KERNEL_EPOCH_TICK, broadcasts.
-      - Each in-flight `request_async()` wants ITS specific
-        `QUERY_RESPONSE` (matched by `rid`).
-
-    Pre-fix (D-SPEC-74 era), all consumers raced on `recv_queue.get()`:
-    main loop in its own thread, `request_async` via executor poll. Any
-    message popped by the wrong consumer was dropped — silently stealing
-    CHAT_REQUESTs during OVG verify_safety_async calls → fleet-wide
-    silent agno_worker degradation. See `tests/
-    test_agno_worker_request_async_redelivery.py` for the
-    reproduction.
-
-    **This implementation (the spec-correct fix):** a single
-    **dispatcher thread** owns the raw `recv_queue` exclusively. It
-    reads serially and routes each message:
-
-      1. If the message carries an `rid` AND a `request_async()` waiter
-         is registered for that rid → resolve the waiter's
-         `asyncio.Future` directly (via `loop.call_soon_threadsafe` so
-         the resolve runs on the caller's loop).
-      2. Otherwise → push the message onto a per-worker
-         `consumer_queue` that the main loop reads.
-
-    Consequences:
-
-      - **No race possible.** Dispatcher is the SOLE reader of
-        `recv_queue`. Main loop reads only from `consumer_queue`;
-        request_async awaits a future. No two consumers ever pop the
-        same queue.
-      - **No message loss.** Every message lands in exactly one
-        destination: either a registered waiter, or the consumer queue.
-      - **No CPU burn.** Future-based wait (no polling); dispatcher
-        sleeps in a single blocking `recv_queue.get()` between messages.
-      - **Back-compat for proxies.** `subscribe()` returns
-        `consumer_queue` so any external code that polls it still gets
-        non-request_async messages. `request_async`'s `reply_queue`
-        parameter is now ignored (kept in signature for back-compat
-        with proxies that pass it positionally).
-      - **Single fix covers all 6 affected proxies** (output_verifier,
-        life_force, assessment, metabolism, rl, media) — they all
-        funnel through `_WorkerBusClient.request_async`.
-
-    Main loop wiring requirement: callers of `_build_worker_bus_client`
-    MUST read messages from `client.consumer_queue` instead of the
-    `recv_queue` they originally passed in. The dispatcher OWNS the raw
-    recv_queue; reading from it directly would race with the
-    dispatcher's `.get()` call (mp.Queue handles concurrent gets safely
-    but each message goes to ONE consumer — so messages would be lost
-    to whichever consumer got there first). See `agno_worker_main` for
-    the canonical usage.
-
-    Refs:
-      - BUG-AGNO-SILENT-HANG (2026-05-25)
-      - D-SPEC-128 (this commit)
-      - directive_error_visibility.md (silent-worker anti-pattern this closes)
-      - feedback_no_quick_patches_only_spec_correct_solutions.md (why this
-        replaces the prior minimal re-queue fix)
-    """
+    """Build the worker's in-process bus client."""
     import asyncio as _aio
     import threading as _threading
     import queue as _queue
@@ -2735,10 +1995,6 @@ def _build_worker_bus_client(send_queue, recv_queue, worker_name: str):
             """Read raw_recv serially; route by rid → future OR consumer."""
             while not self._stop.is_set():
                 try:
-                    # 0.2s poll — keeps dispatcher responsive to stop_event
-                    # without busy-spinning. mp.Queue.get with timeout
-                    # raises Empty (queue module's Empty); both queue and
-                    # mp.Queue use the same exception class.
                     msg = self._raw_recv.get(timeout=0.2)
                 except _queue.Empty:
                     continue
@@ -2798,9 +2054,9 @@ def _build_worker_bus_client(send_queue, recv_queue, worker_name: str):
                             msg.get("type"), rid, exc2)
 
         def stop(self) -> None:
-            """Signal the dispatcher to exit. Safe to call from main loop
-            during shutdown. Does NOT join — daemon thread exits with
-            process; join would deadlock if main loop holds locks."""
+            """Signal the dispatcher to exit. Safe to call from main loop during shutdown. Does NOT join — daemon thread
+            exits with process; join would deadlock if main loop holds locks.
+            """
             self._stop.set()
 
         # ── Public API ────────────────────────────────────────────────
@@ -2815,39 +2071,13 @@ def _build_worker_bus_client(send_queue, recv_queue, worker_name: str):
                 )
 
         def subscribe(self, name: str, reply_only: bool = False):
-            """Return the consumer_queue.
-
-            Per the dispatcher architecture, ALL non-rid-routed messages
-            arrive in consumer_queue regardless of `name`. The `name`
-            param is preserved in the signature for back-compat with
-            proxy code that calls `bus.subscribe("foo_proxy",
-            reply_only=True)`; since `request_async` now uses futures
-            (not the returned queue), callers using subscribe() purely
-            to pass to request_async get a working — if unused — queue
-            reference.
-            """
+            """Return the consumer_queue."""
             return self.consumer_queue
 
         async def request_async(self, src, dst, payload, timeout,
                                 reply_queue=None,
                                 msg_type=None) -> Optional[dict]:
-            """Async work-RPC. Publishes QUERY/msg_type, awaits the
-            matching RESPONSE via the dispatcher's rid-routing.
-
-            D-SPEC-74 / D-SPEC-128: `src` is overridden with the
-            worker's registered name so kernel-side reply routing
-            delivers the response back to THIS worker's raw_recv
-            (the dispatcher then routes by rid to this caller's future).
-
-            `reply_queue` is IGNORED (back-compat parameter). The
-            dispatcher owns the raw queue; routing is via the
-            per-rid Future registry. See class docstring.
-
-            Returns the matching reply message, or None on:
-              - publish failure (kernel send_queue full)
-              - timeout (no matching reply within `timeout` seconds)
-              - future cancellation (caller aborted)
-            """
+            """Async work-RPC. Publishes QUERY/msg_type, awaits the matching RESPONSE via the dispatcher's rid-routing."""
             request_id = f"{self._name}_{int(time.time() * 1e6)}"
             type_to_send = msg_type or bus.QUERY
 
@@ -2880,11 +2110,6 @@ def _build_worker_bus_client(send_queue, recv_queue, worker_name: str):
                 except _aio.CancelledError:
                     raise
             finally:
-                # Always clean up the registration — on timeout/cancel
-                # the dispatcher would otherwise hold a stale entry and
-                # silently drop a late-arriving reply on consumer_queue
-                # (correct — late replies are uninteresting; explicit
-                # cleanup just frees the dict slot).
                 with self._rid_lock:
                     self._rid_waiters.pop(request_id, None)
 
@@ -2892,9 +2117,9 @@ def _build_worker_bus_client(send_queue, recv_queue, worker_name: str):
 
 
 def _safe_set_future_result(fut, value) -> None:
-    """Helper for `loop.call_soon_threadsafe` — guard the actual
-    `set_result` call so a cancelled/done future doesn't raise inside
-    the asyncio loop machinery."""
+    """Helper for `loop.call_soon_threadsafe` — guard the actual `set_result` call so a cancelled/done future doesn't
+    raise inside the asyncio loop machinery.
+    """
     try:
         if not fut.done():
             fut.set_result(value)

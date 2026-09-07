@@ -1,11 +1,4 @@
-"""BackupWorker — RFP_backup_redesign_spine Phase B (§7.B, gate GB1).
-
-Proves build→ship→anchor→manifest is ONE gate-free path through the carved
-worker (plan_build → build_slice [resumable] → finalize_pack → ship_event), on
-the Phase-A snapshot + a streamed ChainProvider, with the on-chain finalize
-reused verbatim from ship_staged_event. B-2: Mode-A uploads stream straight from
-disk (no f.read whole-tarball RAM load).
-"""
+"""BackupWorker — (gate GB1)."""
 import asyncio
 import os
 import sqlite3
@@ -18,8 +11,9 @@ from titan_hcl.logic.backup_worker_pipeline import BackupWorker
 
 
 class StubChainProvider:
-    """Records whether put() received a PATH (Mode-A streamed) or BYTES (an
-    f.read whole-tarball load) — the B-2 proof."""
+    """Records whether put() received a PATH (Mode-A streamed) or BYTES (an f.read whole-tarball load) — the B-2
+    proof.
+    """
     def __init__(self):
         self.put_calls: list[tuple[str, object]] = []
 
@@ -107,8 +101,9 @@ def test_backup_worker_one_gate_free_path(tmp_path):
 
 
 def test_build_slice_is_resumable_drip(tmp_path):
-    """A tiny byte_budget forces multiple drip slices — proving build_slice is
-    resumable (the primitive Phase-D's Orchestrator drives across idle ticks)."""
+    """A tiny byte_budget forces multiple drip slices — proving build_slice is resumable (the primitive Phase-D's
+    Orchestrator drives across idle ticks).
+    """
     src = tmp_path / "src"
     src.mkdir()
     specs = []

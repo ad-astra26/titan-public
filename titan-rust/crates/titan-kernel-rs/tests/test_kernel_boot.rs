@@ -1,17 +1,4 @@
 //! End-to-end kernel-rs boot test — real subprocess + real artifacts.
-//!
-//! Per PLAN_microkernel_phase_c_s2_kernel.md §13.1 chunk C2-8 +
-//! SPEC §10.A boot sequence. Spawns the actual `titan-kernel-rs` binary
-//! built by Cargo (`CARGO_BIN_EXE_titan-kernel-rs`), points it at a temp
-//! data dir with a fresh identity, waits for `BOOT_COMPLETE`, asserts the
-//! observable artifacts (16 shm slots, bus socket, L0 snapshot,
-//! supervision.jsonl, substrate placeholder live), then SIGTERMs and
-//! verifies clean exit (143).
-//!
-//! Substrate binary lookup: same dir as kernel binary (sibling
-//! `titan-trinity-rs` — renamed in C-S3 chunk C3-3 from
-//! `titan-trinity-rs-placeholder`). If missing the test invokes
-//! `cargo build -p titan-trinity-rs` once to ensure presence.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -167,7 +154,7 @@ fn kernel_boots_end_to_end_and_shuts_down_clean() {
         artifact_deadline,
         "shm slot files",
     );
-    // D04: trinity_state.bin → self_162d.bin symlink
+    // trinity_state.bin → self_162d.bin symlink
     let symlink_path = shm_dir.join("trinity_state.bin");
     assert!(symlink_path.exists(), "D04 symlink missing");
     let target = fs::read_link(&symlink_path).expect("read_link D04");
@@ -177,13 +164,6 @@ fn kernel_boots_end_to_end_and_shuts_down_clean() {
         "D04 must point to self_162d.bin"
     );
 
-    // Subset of kernel-owned shm slots verified at boot. Full canonical
-    // names per titan-state/src/spec.rs SLOT_SPECS table; full set is
-    // verified in titan-state unit tests.
-    // Per titan-state/src/spec.rs, kernel creates 16 slots (the cgn_live_weights
-    // slot is created by titan-cgn but invoked from kernel boot). Module-owned
-    // slots (neuromod_state, titanvm_registers, sensor_cache_*) are NOT
-    // created by kernel.
     let expected_kernel_slots = [
         "self_162d.bin",
         "inner_body_5d.bin",
@@ -212,16 +192,11 @@ fn kernel_boots_end_to_end_and_shuts_down_clean() {
         Instant::now() + Duration::from_secs(3),
         "l0_snapshot.bin",
     );
-    // supervision.jsonl is intentionally not asserted here: per
-    // titan-core::supervisor::event, the file is only written when
-    // SUPERVISION events fire (CHILD_DOWN, RESTARTED, ESCALATION, ...).
-    // A clean boot with a happy substrate produces zero events and the
-    // file is never created, by design (SPEC §11.E).
 
-    // Bus socket: verify mode is 0600 (srw-------) per SPEC §16
+    // Bus socket: verify mode is 0600 (srw)
     let bus_meta = fs::metadata(&bus_socket).unwrap();
     let mode = bus_meta.permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600, "bus socket mode should be 0o600 per SPEC");
+    assert_eq!(mode, 0o600, "bus socket mode should be 0o600");
 
     // Shutdown via SIGTERM
     let pid = nix::unistd::Pid::from_raw(child.id() as i32);

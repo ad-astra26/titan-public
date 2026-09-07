@@ -1,25 +1,4 @@
-"""Phase B.2.1 chunk C2 — worker entry_fn dispatch wiring tests.
-
-Two layers of verification:
-
-  1. **Behavioral** — `maybe_dispatch_swap_msg` correctly routes the three
-     B.2.1 supervision-transfer message types to the right handler against
-     the active SwapHandlerState, and returns False (no-op) for unrelated
-     messages or when no state is registered.
-
-  2. **AST drift guard** — every `*_worker_main` entry_fn in
-     titan_hcl/modules/ contains a call to
-     `worker_swap_handler.maybe_dispatch_swap_msg(...)` inside its body.
-     Catches future regressions where someone forgets to wire B.2.1 into
-     a new worker.
-
-Wiring contract (per worker, after recv_queue.get → msg, after _b1_reporter
-dispatch, before worker-specific elif chain):
-
-    from titan_hcl.core import worker_swap_handler as _swap
-    if _swap.maybe_dispatch_swap_msg(msg):
-        continue
-"""
+"""chunk C2 — worker entry_fn dispatch wiring tests."""
 from __future__ import annotations
 
 import ast
@@ -135,13 +114,7 @@ EXPECTED_WORKERS = {
 
 
 def _entry_fn_calls_swap_dispatch(tree: ast.AST, fn_name: str) -> bool:
-    """Walk ast.FunctionDef body looking for a Call to maybe_dispatch_swap_msg.
-
-    Matches any of:
-      worker_swap_handler.maybe_dispatch_swap_msg(...)
-      _swap.maybe_dispatch_swap_msg(...)
-      maybe_dispatch_swap_msg(...)         (direct import alias)
-    """
+    """Walk ast.FunctionDef body looking for a Call to maybe_dispatch_swap_msg."""
     for node in ast.walk(tree):
         if not (isinstance(node, ast.FunctionDef) and node.name == fn_name):
             continue
@@ -158,12 +131,7 @@ def _entry_fn_calls_swap_dispatch(tree: ast.AST, fn_name: str) -> bool:
 
 @pytest.mark.parametrize("worker_file", sorted(EXPECTED_WORKERS))
 def test_every_worker_has_b2_1_dispatch(worker_file: str):
-    """Each *_worker_main MUST call maybe_dispatch_swap_msg in its body.
-
-    Uniform dispatch is the contract that B.2.1 supervision-transfer rests on:
-    if a worker doesn't dispatch BUS_HANDOFF / BUS_WORKER_ADOPT_ACK /
-    BUS_HANDOFF_CANCELED through the swap handler, it can't outlive a swap.
-    """
+    """Each *_worker_main MUST call maybe_dispatch_swap_msg in its body."""
     path = WORKERS_DIR / worker_file
     assert path.exists(), f"Expected worker file missing: {worker_file}"
     tree = ast.parse(path.read_text())
@@ -176,11 +144,7 @@ def test_every_worker_has_b2_1_dispatch(worker_file: str):
 
 
 def test_worker_inventory_has_no_stragglers():
-    """Sanity check: no *_worker.py files exist that aren't in EXPECTED_WORKERS.
-
-    Catches the case where a NEW worker module is added to the modules
-    directory but the test inventory + the wiring is forgotten.
-    """
+    """Sanity check: no *_worker.py files exist that aren't in EXPECTED_WORKERS."""
     found = {p.name for p in WORKERS_DIR.glob("*_worker.py")}
     extra = found - EXPECTED_WORKERS
     missing = EXPECTED_WORKERS - found

@@ -1,7 +1,5 @@
-"""
-Outbound PII Sanitizer for Titan.
-Strips personally identifiable information from text before sending to external LLM APIs.
-Pure regex — no ML, no new dependencies.
+"""Outbound PII Sanitizer for Titan. Strips personally identifiable information from text before sending to
+external LLM APIs. Pure regex — no ML, no new dependencies.
 """
 import re
 import logging
@@ -37,16 +35,7 @@ _PATTERNS = {
 
 
 def sanitize_outbound(text: str, active_patterns: list = None) -> tuple[str, int]:
-    """
-    Strip PII from text before sending to external APIs.
-
-    Args:
-        text: The text to sanitize.
-        active_patterns: List of pattern names to apply. None = all patterns.
-
-    Returns:
-        Tuple of (sanitized_text, redaction_count).
-    """
+    """Strip PII from text before sending to external APIs."""
     if not text:
         return text, 0
 
@@ -76,15 +65,6 @@ def sanitize_outbound(text: str, active_patterns: list = None) -> tuple[str, int
     return text, redaction_count
 
 
-# ── Public-surface sanitizer (RFP_titan_authored_soul_diary §7.P6 / INV-SD-3) ──
-# A FAIL-CLOSED denylist for any PUBLIC soul-diary surface (X post, NFT excerpts,
-# archive page): no raw path / IP / hostname / key / PID / topology may leave the
-# private record. It reuses the PII patterns above + the Solana-pubkey allowlist
-# (public chain identity is KEPT), and adds the infra/topology classes that reach
-# an entry through the §P5 self-inspection summary (journal error lines and
-# `file.py:NN` code refs — the realistic leak vector). The verification hash is
-# taken over the *private* entry; this only shapes what is shown publicly. The
-# private chronicle / ledger / self-memory are NEVER altered.
 _PUBLIC_PATTERNS = {
     # absolute filesystem paths under known roots (+ optional :line). Anchored to
     # real roots so ordinary prose ("and/or", "duck/faiss") is not eaten and the
@@ -102,7 +82,6 @@ _PUBLIC_PATTERNS = {
         "[PATH_REDACTED]"),
     # bare python code refs — infra_inspect.py:16, soul.py
     "code_ref": (re.compile(r'\b[\w\-]+\.py(?::\d+)?\b'), "[CODE_REDACTED]"),
-    # systemd unit names — titan-T1.service
     "service_unit": (re.compile(r'\btitan-[\w\-]+\.service\b', re.IGNORECASE),
                      "[SERVICE_REDACTED]"),
     # the VPS username (host identity)
@@ -129,13 +108,7 @@ _PUBLIC_PII_ORDER = ("email", "phone", "ssn", "credit_card", "ip_address")
 
 
 def sanitize_for_public(text: str) -> tuple[str, int]:
-    """Fail-closed sanitize ``text`` for a PUBLIC soul-diary surface (INV-SD-3).
-
-    Default-denies paths / IPs / hostnames / keys / PIDs / topology while
-    preserving reflective prose; public Solana pubkeys (chain identity) are kept
-    via the base58 allowlist. Returns ``(sanitized, redaction_count)`` — a
-    nonzero count on any public payload is the G9 tripwire.
-    """
+    """Fail-closed sanitize text for a PUBLIC soul-diary surface."""
     if not text:
         return text, 0
 

@@ -1,21 +1,4 @@
-"""EngineRecall — Phase 2 (PLAN_synthesis_engine_Phase2.md §2D) end-to-end tests.
-
-Drives the contract-driven recall pipeline through the real
-RuleEvaluator + Phase 2 SC ops + actr_episodic_recall_helper JSON +
-composite_score, with mocked embedder + faiss_reader + index.db.
-
-Validates:
-  - Happy path: text → embed → contract eval → rank → top-K dicts.
-  - Fallback paths: no embedder, no contract, all-empty sources,
-    chi-budget exhausted, contract-eval error.
-  - Composite weights from the contract override defaults.
-  - Candidate merge: dedup by tx_hash across $base/$semantic/$threaded.
-  - Cold-start activation handling.
-  - k_override caps the contract's `limit`.
-  - Hot-reload via mtime cache invalidation.
-
-PLAN_synthesis_engine_Phase2.md §2D acceptance gate.
-"""
+"""EngineRecall — end-to-end tests."""
 from __future__ import annotations
 
 import json
@@ -85,8 +68,7 @@ def _build_engine(
     activation_map=None, embedder_vec=None,
     contracts_dir=None,
 ) -> tuple[EngineRecall, sqlite3.Connection]:
-    """Build an EngineRecall wired with stubs. Returns (engine, conn) so
-    tests can close the conn in tearDown."""
+    """Build an EngineRecall wired with stubs. Returns (engine, conn) so tests can close the conn in tearDown."""
     conn = _make_conv_index_db(db_rows if db_rows is not None else [])
     evaluator = RuleEvaluator(
         faiss_reader=_StubFaiss(faiss_results or []),
@@ -211,9 +193,8 @@ class TestRecallHappyPath(unittest.TestCase):
             conn.close()
 
     def test_dedup_across_sources(self) -> None:
-        """When the same tx_hash appears in BOTH $base (FORK_READ) and
-        $semantic (FAISS), the merged candidate list dedups to one entry —
-        the first-seen wins (iteration order of candidates_from).
+        """When the same tx_hash appears in BOTH $base (FORK_READ) and $semantic (FAISS), the merged candidate list
+        dedups to one entry — the first-seen wins (iteration order of candidates_from).
         """
         # block_hash for byte 1 = bytes([1]) * 32 → hex "01" * 32 = 64 chars.
         shared_hex = (bytes([1]) * 32).hex()
@@ -244,8 +225,7 @@ class TestRecallHappyPath(unittest.TestCase):
 class TestWeightsAndActivation(unittest.TestCase):
 
     def test_activation_lookup_consulted(self) -> None:
-        """Recall results include base_level + norm_base_level from
-        activation_lookup."""
+        """Recall results include base_level + norm_base_level from activation_lookup."""
         faiss_results = [
             {"tx_hash": "a", "score": 0.9, "fork": "conversation"},
             {"tx_hash": "b", "score": 0.5, "fork": "conversation"},
@@ -270,8 +250,7 @@ class TestWeightsAndActivation(unittest.TestCase):
             conn.close()
 
     def test_cold_start_handled(self) -> None:
-        """Items absent from activation_lookup get cold-start default and
-        still appear in results (not dropped)."""
+        """Items absent from activation_lookup get cold-start default and still appear in results (not dropped)."""
         faiss_results = [
             {"tx_hash": "cold", "score": 0.8, "fork": "conversation"},
         ]
@@ -437,9 +416,9 @@ class TestStats(unittest.TestCase):
 
 
 class TestEmbedOnce(unittest.TestCase):
-    """P4 embed-once (RFP_synthesis_decision_authority): a caller-supplied
-    ``query_vec`` (the shared get_text_embedder() vector threaded from the agno
-    PreHook) is reused verbatim — the injected embedder is NOT invoked (G9)."""
+    """P4 embed-once: a caller-supplied query_vec (the shared get_text_embedder() vector threaded from the agno
+    PreHook) is reused verbatim — the injected embedder is NOT invoked.
+    """
 
     def test_query_vec_works_without_an_embedder(self) -> None:
         # No embedder at all, but the shared vector is supplied → recall still

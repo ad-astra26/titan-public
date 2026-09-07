@@ -1,27 +1,4 @@
-"""Phase 6 — integration tests + hard INV enforcement (§P6.L).
-
-End-to-end tracing of the Phase 6 stack:
-
-1. Claim → OracleRouter → TruthOraclePlug.verify() → OracleVerdict TX
-   anchored via OuterMemoryWriter on the correct fork (INV-Syn-12 hard).
-2. Companion tool-call path: tool invocation → procedural TX → companion
-   claim → router buffers → flush emits OracleVerdictBatch with Merkle
-   root over leaves (INV-Syn-12 + INV-Syn-15 retrospective scoring).
-3. Metabolic gate denial → anchored unknown verdict (INV-Syn-13 hard).
-4. ProofStrategyRegistry → ZK fires only on privacy whitelist UNION
-   per-fork flag (INV-Syn-14 hard end-to-end).
-5. OracleSnapshotExporter end-to-end: build_payload reflects spend +
-   coverage + ring buffers + router state.
-6. CoverageAnalyzer joins tool_call TXs + OracleVerdictBatch entries —
-   the §A.6 read-time scoring path proven end-to-end.
-
-These are integration tests (no Titan process required); they wire
-real OracleRouter + spend store + OuterMemoryWriter together with
-fake plugs / fake chain readers so the protocol contracts hold.
-
-Hard INV enforcement: the parametrized tests over all 12 INV-Syn-12
-claim domains + the INV-Syn-14 union truth table form the SPEC-gate.
-"""
+"""integration tests + hard INV enforcement."""
 from __future__ import annotations
 
 import hashlib
@@ -86,7 +63,7 @@ def conn(tmp_path):
 
 @pytest.fixture
 def stack(writer, conn):
-    """Full Phase 6 stack: gate + spend store + router + snapshot exporter."""
+    """Full stack: gate + spend store + router + snapshot exporter."""
     gate_config = OracleGateConfig(
         balance_sol_baseline=1.0,
         admit_threshold=0.15,
@@ -153,7 +130,7 @@ def test_e2e_standalone_claim_anchors_verdict_on_correct_fork(stack):
 
     # Plug was invoked
     assert len(plug.calls) == 1
-    # Verdict anchored on procedural fork per INV-Syn-12
+    # Verdict anchored on procedural fork
     assert result.fork == "procedural"
     assert result.anchor_tx is not None
 
@@ -168,8 +145,7 @@ def test_e2e_standalone_claim_anchors_verdict_on_correct_fork(stack):
 
 @pytest.mark.parametrize("domain,expected_fork", list(CLAIM_DOMAIN_TO_FORK.items()))
 def test_e2e_inv_syn_12_routes_all_12_domains_correctly(stack, domain, expected_fork):
-    """HARD parametrized INV-Syn-12 enforcement at the integration layer —
-    every claim domain routes to the SPEC-locked fork."""
+    """HARD parametrized enforcement at the integration layer — every claim domain routes to the -locked fork."""
     plug = AlwaysTruePlug("test", "free", frozenset({domain}))
     stack["router"].register(plug)
 
@@ -183,9 +159,9 @@ def test_e2e_inv_syn_12_routes_all_12_domains_correctly(stack, domain, expected_
 
 
 def test_e2e_companion_tool_call_path_buffers_then_flushes_merkle_batch(stack):
-    """The full INV-Syn-12 tool-call-companion micro-event tier:
-    tool invocation → procedural TX → companion verdict → buffered →
-    flush emits OracleVerdictBatch with reproducible Merkle root."""
+    """The full tool-call-companion micro-event tier: tool invocation → procedural TX → companion verdict → buffered
+    → flush emits OracleVerdictBatch with reproducible Merkle root.
+    """
     sandbox_tool = CodingSandboxTool(
         writer=stack["writer"], router=stack["router"],
     )
@@ -221,13 +197,14 @@ def test_e2e_companion_tool_call_path_buffers_then_flushes_merkle_batch(stack):
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# (3) Metabolic gate hard path — INV-Syn-13
+# (3) Metabolic gate hard path
 # ─────────────────────────────────────────────────────────────────────────
 
 
 def test_e2e_inv_syn_13_low_balance_denies_metered_oracle(stack):
-    """End-to-end: low balance → admit_score below threshold → gate denies
-    → unknown verdict still anchored (auditable rejection)."""
+    """End-to-end: low balance → admit_score below threshold → gate denies → unknown verdict still anchored
+    (auditable rejection).
+    """
     plug = AlwaysTruePlug(
         "helius_rpc", "metered", frozenset({"solana_tx_confirmed"}),
     )
@@ -272,13 +249,12 @@ def test_e2e_inv_syn_13_daily_budget_exhausted_denies(stack):
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# (4) INV-Syn-14 hard end-to-end — proof strategy selection union
+# (4) hard end-to-end — proof strategy selection union
 # ─────────────────────────────────────────────────────────────────────────
 
 
 def test_e2e_inv_syn_14_default_path_is_merkle_with_round_trip_verify():
-    """Default (no privacy domain, no per-fork flag) → Merkle commit +
-    verify round-trip succeeds."""
+    """Default (no privacy domain, no per-fork flag) → Merkle commit + verify round-trip succeeds."""
     reg = ProofStrategyRegistry(
         merkle=MerkleProofStrategy(),
         zk=ZKProofStrategy(),
@@ -312,13 +288,12 @@ def test_e2e_inv_syn_14_privacy_domain_routes_to_zk():
     proof = reg.commit(b"sensitive", claim_domain="private_user_data")
     assert proof.strategy == "zk"
     assert proof.payload_ref == "tx_zk"
-    # ZK pays through INV-Syn-13 — actual cost reported
+    # ZK pays through — actual cost reported
     assert proof.cost == pytest.approx(5e-6)
 
 
 def test_e2e_inv_syn_14_per_fork_zk_flag_routes_to_zk():
-    """HypothesisFork.proof_strategy='zk' → ZK fires even without privacy
-    domain match."""
+    """HypothesisFork.proof_strategy='zk' → ZK fires even without privacy domain match."""
     reg = ProofStrategyRegistry(
         merkle=MerkleProofStrategy(),
         zk=ZKProofStrategy(commit_fn=lambda d: (b"\x01" * 32, "tx", 0.0)),
@@ -395,11 +370,9 @@ def test_e2e_snapshot_exporter_reflects_full_stack_state(stack, tmp_path):
 
 
 def test_e2e_a6_coverage_via_retrospective_batch_join(stack):
-    """The full scoring loop:
-    1. Tool call writes a procedural TX with scored_by=None.
-    2. Companion verdict buffered.
-    3. Batch flushed → OracleVerdictBatch carries parent_tool_call_tx.
-    4. CoverageAnalyzer joins → tool_call counted as scored_by_oracle.
+    """The full scoring loop: 1. Tool call writes a procedural TX with scored_by=None. 2. Companion verdict buffered.
+    3. Batch flushed → OracleVerdictBatch carries parent_tool_call_tx. 4. CoverageAnalyzer joins → tool_call
+    counted as scored_by_oracle.
     """
     sandbox_tool = CodingSandboxTool(
         writer=stack["writer"], router=stack["router"],
@@ -434,22 +407,10 @@ def test_e2e_a6_coverage_via_retrospective_batch_join(stack):
         batch_reader=lambda s, l: [batch_content],
     )
     report = coverage.analyze()
-    # Note: the batch_content's entries each carry parent_tool_call_tx; the
-    # tool-call's tx_hash is what we use as the reference. Test the join.
-    # We need to ensure the parent_tool_call_tx written into the batch
-    # matches the canonical hash — this is the inner router-side
-    # behavior we're validating.
-    # Even if the captured tool_call_tx_hash differs from what the router
-    # used (router uses its OWN write_tool_call return), the batch entries
-    # carry the router-side hash. Use the entries list:
     parent_hashes = [
         e["parent_tool_call_tx"]
         for e in batch_content["entries"]
     ]
-    # If the only batch entry's parent matches our coverage reader's
-    # tool_call_tx_hash, scored_by_oracle == 1. Otherwise the parent we
-    # captured is different — re-key the test on the router's recorded
-    # hash to get the join right.
     fixed_reader_tool_calls = [
         {"tx_hash": parent_hashes[0], "scored_by": None, "ts": time.time()}
     ]
@@ -469,8 +430,7 @@ def test_e2e_a6_coverage_via_retrospective_batch_join(stack):
 
 
 def test_e2e_cgn_meaning_oracle_returns_real_strand_when_reader_supplies():
-    """meaning_of(concept) reads the four spine strands; ground() degrades
-    cleanly when CGN is not wired."""
+    """meaning_of(concept) reads the four spine strands; ground() degrades cleanly when CGN is not wired."""
 
     def reader(cid, v):
         return {

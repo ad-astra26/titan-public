@@ -1,17 +1,4 @@
-"""`_emit_nonverifiable_decision` must never fail silently — its silence WAS the bug.
-
-`BUG-MAKER-FACT-EXTRACTOR-GATE-DEAD-20260620` went unexplained for two months, and the ledger
-names why: the function's exception handler was made loud, but two `return None` paths logged
-**nothing at all**. So *"no `B.1 … FAILED` was logged"* was read as evidence the path was healthy,
-when a silent return is equally consistent with it being dead. **The absence of a log was mistaken
-for the absence of a failure.**
-
-The two paths are not equivalent and must not be treated the same way:
-  · verifiable lane — EXPECTED, fires on a large share of turns. Warning here would become
-    noise, get muted, and take the line below down with it. Stays quiet.
-  · `plugin.bus is None` — a DEFECT that silently kills the whole Maker-fact chain. Must be
-    loud, and exactly once: the condition is constructional, not per-turn.
-"""
+"""`_emit_nonverifiable_decision` must never fail silently — its silence WAS the bug."""
 import logging
 
 import pytest

@@ -1,10 +1,4 @@
-"""Tests for Layer 2 — Shadow DB integrity gate (_check_shadow_db_integrity).
-
-2026-04-27 PM (T2-shadow-swap-fix session): the shadow health gate now
-runs PRAGMA quick_check on every SQLite in shadow's data dir before nginx
-swap. This codifies the protection so a malformed shadow DB can never
-again be committed to production (closes 2026-04-26 timechain incident).
-"""
+"""Tests for Layer 2 — Shadow DB integrity gate (_check_shadow_db_integrity)."""
 from __future__ import annotations
 
 import os
@@ -20,8 +14,7 @@ from titan_hcl.core import shadow_orchestrator as so
 
 
 def _make_db(path: Path, healthy: bool = True) -> None:
-    """Create a tiny SQLite at `path`. If healthy=False, write garbage to
-    corrupt the page header."""
+    """Create a tiny SQLite at `path`. If healthy=False, write garbage to corrupt the page header."""
     path.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(str(path))
     c.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)")
@@ -51,11 +44,6 @@ class TestShadowDBIntegrityGate(unittest.TestCase):
         sdd.shadow_data_dir_for_port = lambda port, root=".": (
             self.root / f"data_shadow_{port}"
         )
-        # Also shim project_root in the orchestrator path resolution.
-        # _check_shadow_db_integrity computes project_root from
-        # __file__.parents[2]. We can't change that, but we CAN make
-        # shadow_data_dir_for_port ignore root and return our path —
-        # which is what the shim above does.
 
     def tearDown(self):
         from titan_hcl.core import shadow_data_dir as sdd
@@ -109,8 +97,7 @@ class TestShadowDBIntegrityGate(unittest.TestCase):
         self.assertEqual(result["failed"][0]["name"], "consciousness.db")
 
     def test_timechain_index_subdir_checked(self):
-        """The deep timechain/index.db is checked (it's the one that
-        actually corrupted on 2026-04-26)."""
+        """"""
         self.shadow_dir.mkdir()
         _make_db(self.shadow_dir / "inner_memory.db", healthy=True)
         _make_db(self.shadow_dir / "timechain" / "index.db", healthy=False)

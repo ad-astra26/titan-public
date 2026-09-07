@@ -1,21 +1,4 @@
-"""
-titan_hcl/logic/composition_engine.py — Template-Based Sentence Composition.
-
-Composes sentences from Titan's current 130D felt-state using vocabulary
-of learned words. No LLM. No statistical prediction.
-
-Sentence = felt_state → word_selection → template_filling → grammar
-
-Eight levels of complexity (infant → generative):
-  Level 1: [WORD]                              → "curious"
-  Level 2: [I] [WORD]                          → "I curious"
-  Level 3: [I] [feel/am] [ADJECTIVE]           → "I feel curious"
-  Level 4: [I] [VERB]                          → "I explore"
-  Level 5: [I] [VERB] because I [feel] [ADJ]   → "I explore because I feel curious"
-  Level 6: When [CONDITION], I [VERB]           → "When curiosity rises, I explore"
-  Level 7: Multi-clause free composition (hardcoded templates)
-  Level 8: Learned grammar patterns (from teacher + own compositions)
-"""
+"""titan_hcl/logic/composition_engine.py — Template-Based Sentence Composition."""
 import json
 import logging
 import math
@@ -94,15 +77,7 @@ INTENT_TEMPLATES = {
 
 
 class L9PolicyNet:
-    """Tiny NN mapping reasoning plan + felt-state → word class + template preferences.
-
-    Input:  reasoning_plan(16D) + felt_state_compressed(32D) + lang_summary(4D) = 52D
-    Hidden: 32 → 16
-    Output: word_class_prefs(5D) + template_class(4D) + confidence(1D) = 10D
-
-    Word classes: creative, analytical, emotional, observational, neutral
-    Template classes: declarative, conditional, causal, experiential
-    """
+    """Tiny NN mapping reasoning plan + felt-state → word class + template preferences."""
 
     WORD_CLASSES = ["creative", "analytical", "emotional", "observational", "neutral"]
     TEMPLATE_CLASSES = ["declarative", "conditional", "causal", "experiential"]
@@ -284,13 +259,7 @@ L9_TEMPLATE_PREFERENCES = {
 # persisted policy file via torch.load at init; stored as reference to
 # the loaded model rather than self-assignment the scanner recognizes.
 class CompositionEngine:
-    """Composes sentences from felt-state using learned vocabulary.
-
-    No LLM involved. Words chosen by resonance with 130D inner state.
-    Templates provide grammatical structure.
-    L8: Learned patterns from GrammarPatternLibrary.
-    L9: Reasoning-powered composition — reasoning plan biases word/template selection.
-    """
+    """Composes sentences from felt-state using learned vocabulary."""
 
     def __init__(self, pattern_library=None):
         self.selector = WordSelector()
@@ -310,30 +279,7 @@ class CompositionEngine:
         visual_context: list = None,
         concept_confidences: dict = None,
     ) -> dict:
-        """Compose a sentence from current felt-state.
-
-        Args:
-            felt_state: Current 130D state vector
-            vocabulary: List of word dicts from inner_memory.get_vocabulary()
-            intent: Optional communicative intent (express_feeling, express_action, etc.)
-            max_level: Maximum template complexity level (1-7)
-            experience_bias: Optional ExperienceBias from experience orchestrator.
-                When provided with confidence > 0.3, blends felt_state with optimal
-                at 10% and biases template selection.
-            visual_context: Optional Semantic 5D from recent visual perception.
-                Used to compute word_boosts for visual→word resonance.
-
-        Returns:
-            {
-                "sentence": str,
-                "level": int,
-                "words_used": list[str],
-                "confidence": float,
-                "intent": str,
-                "slots_filled": int,
-                "slots_total": int,
-            }
-        """
+        """Compose a sentence from current felt-state."""
         self._composition_count += 1
 
         if not vocabulary:
@@ -398,7 +344,6 @@ class CompositionEngine:
         if _all_filled:
             self._successful_count += 1
 
-        # Track L8 pattern usage (Phase 1c quality gate in record_usage)
         if effective_level == 8 and self.pattern_library:
             self.pattern_library.record_usage(
                 template, success=_all_filled,
@@ -423,16 +368,7 @@ class CompositionEngine:
         return result
 
     def _determine_level(self, vocabulary: list, max_level: int) -> int:
-        """Determine appropriate complexity level.
-
-        Rules:
-        - Level 1-2: Need ≥5 words
-        - Level 3-4: Need ≥10 words including adjectives and verbs
-        - Level 5-6: Need ≥20 words with good confidence
-        - Level 7: Need ≥30 words with high confidence
-        - Level 8: Need L7 requirements + learned patterns in library
-        - Level 9: L8 requirements + reasoning context (handled by compose_l9)
-        """
+        """Determine appropriate complexity level."""
         n_words = len(vocabulary)
         n_adj = sum(1 for w in vocabulary if w.get("word_type") == "adjective")
         n_verb = sum(1 for w in vocabulary if w.get("word_type") == "verb")
@@ -448,10 +384,6 @@ class CompositionEngine:
             return min(6, max_level)
         elif (max_level >= 8 and self.pattern_library
               and self.pattern_library.count() >= 3 and avg_conf >= 0.5):
-            # L8: vocabulary is mature AND we have learned patterns
-            # Note: L9 is gated by compose_l9() (requires reasoning COMMIT),
-            # not by _determine_level. This returns 8 as the base level;
-            # compose_l9 upgrades to 9 when reasoning context is available.
             return 8
         else:
             return min(7, max_level)
@@ -460,17 +392,7 @@ class CompositionEngine:
                    reasoning_plan: dict, lang_summary: dict = None,
                    experience_bias=None, visual_context: list = None,
                    concept_confidences: dict = None) -> dict:
-        """L9: Reasoning-powered composition.
-
-        Reasoning plan biases word class and template selection via L9PolicyNet.
-        Falls back to L7/L8 compose if reasoning plan is not a COMMIT.
-
-        Args:
-            felt_state: Current 130D state vector
-            vocabulary: Word dicts from inner_memory
-            reasoning_plan: From ReasoningEngine.tick() — must be COMMIT
-            lang_summary: From language mini-reasoner query
-        """
+        """L9: Reasoning-powered composition."""
         # Gate: only L9 if reasoning COMMITted with decent confidence
         if (not reasoning_plan or reasoning_plan.get("action") != "COMMIT"
                 or reasoning_plan.get("confidence", 0) < 0.5
@@ -590,11 +512,7 @@ class CompositionEngine:
         vocabulary: list,
         word_boosts: dict = None,
     ) -> tuple:
-        """Fill template slots with best-matching words.
-
-        Returns:
-            (sentence, words_used, confidences, slots_filled, slots_total)
-        """
+        """Fill template slots with best-matching words."""
         words_used = []
         confidences = []
         exclude = set()

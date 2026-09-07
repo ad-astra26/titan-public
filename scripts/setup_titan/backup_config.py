@@ -1,23 +1,4 @@
-"""Phase — mainnet backup posture: encryption + config-in-backup (W1.5 / §24.4.B).
-
-A mainnet Titan backs up to the sovereign Arweave chain automatically. Two posture
-choices the operator must make consciously at install time:
-
-1. **Encryption** (`[backup].encryption_enabled`) — STRONGLY recommended. On → every
-   tarball (incl. config.toml when included) ships to Arweave as ciphertext (Mode B),
-   recoverable only via the soul keypair (2-of-3 Shamir). Off (Mode A) → the DATA is
-   plaintext on permanent, public Arweave.
-
-2. **config-in-backup** (`[backup].backup_config_toml`, SPEC §24.4.B / D-SPEC-147) —
-   include `titan_hcl/config.toml` in the sovereign backup so a resurrection restores a
-   FULLY-configured Titan that boots ready (no re-prompt). config.toml carries the
-   operator's credentials, so this is opt-in + warned: enabling it WITHOUT encryption
-   publishes those credentials in the clear. Declining means the operator keeps their
-   own copy of config.toml and supplies it (alongside Shard-1) at resurrection.
-
-Sovereign Arweave backup + resurrection are MAINNET-only (locked decisions #15/#16),
-so devnet/local installs skip this phase.
-"""
+"""Phase — mainnet backup posture: encryption + config-in-backup."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -63,7 +44,7 @@ def run_backup_config_phase(install_root: Path, mode: Mode, *,
         f"encryption_enabled = {str(encrypt).lower()}",
         None if encrypt else "Plaintext Arweave — only safe if your data carries no secrets."))
 
-    # 2. config-in-backup (§24.4.B) — opt-in + warned.
+    # 2. config-in-backup — opt-in + warned.
     cprint("\n  config.toml holds ALL your settings — and your credentials. Including it "
            "in the backup lets a resurrection restore a ready-to-run Titan, but it then "
            "lives on Arweave.", role="text_strong")

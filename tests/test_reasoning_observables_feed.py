@@ -1,34 +1,11 @@
-"""
-tests/test_reasoning_observables_feed.py
-
-Regression test for BUG-REASONING-TIER1-OBSERVABLES-STARVED (2026-06-11).
-
-The Phase C NNS-loop migration read the reasoning observation's tier1
-observables via ``coordinator.observable_engine.get_observables()``, but:
-
-  * the InnerTrinityCoordinator stores the engine as ``.observables``
-    (NOT ``.observable_engine`` — inner_coordinator.py:60), and
-  * ObservableEngine exposes no ``get_observables``/``snapshot`` method.
-
-So the ``observables`` dict passed to ObservationSpace.update was ALWAYS ``{}``
-→ tier1 (observation[:30]) was all-zeros every tick → the COMPARE primitive
-(inner trinity observation[:15] vs outer trinity observation[15:30]) was never
-``significant`` → the +0.1 confidence boost never fired → ReasoningEngine never
-crossed the 0.6 commit threshold (commit_rate=0 fleet-wide, 231k conclusions /
-0 commits, verified live T1 2026-06-11).
-
-The fix (cognitive_worker.py NNS loop) reads the live observables the
-coordinator already maintains on ``coordinator.inner.observables``. These tests
-lock the data chain (observables → tier1 → COMPARE.significant) and the exact
-attribute topology the bug got wrong.
-"""
+"""tests/test_reasoning_observables_feed.py"""
 import numpy as np
 
 
 def _realistic_observables() -> dict:
-    """Compute real 30D observables from divergent inner/outer trinity tensors
-    via the real ObservableEngine — the same shape coordinator.tick() produces
-    and stores on inner.observables."""
+    """Compute real 30D observables from divergent inner/outer trinity tensors via the real ObservableEngine — the
+    same shape coordinator.tick() produces and stores on inner.observables.
+    """
     from titan_hcl.logic.observables import ObservableEngine
     eng = ObservableEngine()
     rng = np.random.RandomState(7)
@@ -59,8 +36,9 @@ class TestObservablesFeedTier1:
             "tier1 must be populated when observables are supplied"
 
     def test_empty_observables_zero_tier1_is_the_bug_signature(self):
-        """observables={} (what the buggy _nn_obs produced) → tier1 all-zeros.
-        This is the exact starvation signature the fix removes upstream."""
+        """observables={} (what the buggy _nn_obs produced) → tier1 all-zeros. This is the exact starvation signature the
+        fix removes upstream.
+        """
         from titan_hcl.logic.observation_space import ObservationSpace
         space = ObservationSpace()
         space.update(observables={})
@@ -69,8 +47,9 @@ class TestObservablesFeedTier1:
 
 
 class TestCompareFiresOnRealObservables:
-    """COMPARE is the only primitive that emits the +0.1 strong confidence
-    signal from the observation alone, and it reads ONLY tier1."""
+    """COMPARE is the only primitive that emits the +0.1 strong confidence signal from the observation alone, and it
+    reads ONLY tier1.
+    """
 
     def test_compare_significant_with_real_observables(self):
         from titan_hcl.logic.observation_space import ObservationSpace
@@ -78,7 +57,6 @@ class TestCompareFiresOnRealObservables:
         space = ObservationSpace()
         space.update(observables=_realistic_observables())
         enriched = space.build_input("enriched")
-        # ACh ~ live T1; threshold = 0.3 + (1-ACh)*0.4
         res = R._primitive_compare(enriched, [], {"ACh": 0.54})
         assert res["significant"] is True, \
             "COMPARE must be able to fire when tier1 carries divergent " \
@@ -107,8 +85,9 @@ class TestFixSourceAttributeTopology:
         assert st.observables == obs  # exactly what the fix reads
 
     def test_coordinator_has_inner_observables_not_observable_engine(self):
-        """The bug read coordinator.observable_engine (never existed); the fix
-        reads coordinator.inner.observables (the live dict)."""
+        """The bug read coordinator.observable_engine (never existed); the fix reads coordinator.inner.observables (the
+        live dict).
+        """
         from titan_hcl.logic.inner_state import InnerState
         from titan_hcl.logic.spirit_state import SpiritState
         from titan_hcl.logic.observables import ObservableEngine

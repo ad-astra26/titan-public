@@ -1,15 +1,4 @@
-"""
-core/social_graph.py
-Per-user profile tracking, social relationship discovery, and interaction scoring.
-
-Phase 13: Sage Socialite — Cross-session user recognition, like/dislike scoring,
-donation detection, "I:" inspiration transactions, sovereign social decisions.
-
-Architecture:
-  - UserProfile: Lightweight metadata (SQLite-backed, always in memory)
-  - Per-user Cognee datasets: Heavy semantic memories (sharded, lazy-loaded)
-  - Social edges: Relationship strength between users discovered from interactions
-"""
+"""core/social_graph.py Per-user profile tracking, social relationship discovery, and interaction scoring."""
 import asyncio
 import json
 import logging
@@ -81,44 +70,24 @@ class UserProfile:
         }
 
 
-# Kin-protocol registry (sync_community / get_community / set_titan_preference /
-# get_titan_favorites / get_accounts_to_check / mark_checked / update_last_tweet)
-# — these in-process methods remain the legitimate API for SocialGraph writes/reads
-# (used at present by events_teacher._ensure_community_synced direct INSERTs, which
-# match the same shape — see BUG-SOCIAL-GRAPH-WIRING closure 2026-05-23 / D-SPEC-120).
-# The cross-process proxy/worker_handler surface for these was RETIRED same date
-# (zero external callers fleet-wide); re-add a deliberate pair if a future cross-
-# process caller needs them. Core user-profile methods (`get_or_create_user` etc.)
-# remain heavily used (by persona_social_v2, agno_hooks).
 class SocialGraph:
-    """
-    Manages user profiles, social relationships, and interaction quality scoring.
-    Backed by SQLite for persistence, with in-memory cache for active users.
+    """Manages user profiles, social relationships, and interaction quality scoring. Backed by SQLite for
+    persistence, with in-memory cache for active users.
     """
 
     def __init__(self, db_path: str = "./data/social_graph.db", writer_client=None):
         self._db_path = db_path
         self._cache: Dict[str, UserProfile] = {}
         self._edges: Dict[str, float] = {}  # "userA::userB" → strength
-        # rFP_social_graph_async_safety §5.1: per-instance writer lock.
+        # per-instance writer lock.
         # Lazy so instances built before an event loop exists (subprocess boots) still work.
         self._write_lock: Optional[asyncio.Lock] = None
         self._init_db()
-        # rFP_universal_sqlite_writer 2026-04-27 — auto-construct writer
-        # client from [persistence_social_graph] when enabled. Writer-client
-        # routing helper available via _route_write(); per-call-site
-        # adoption is incremental followup work (per-site refactor scope
-        # docs in titan-docs/rFP_universal_sqlite_writer.md §expansion).
-        # Today the daemon runs but receives no traffic until call sites
-        # opt in — zero-regression infrastructure shipping.
         self._writer = writer_client
         if self._writer is None:
             try:
                 import os as _os
                 from titan_hcl.persistence.config import IMWConfig
-                # rFP_imw_writerclient_singleton (2026-05-07 PM): see
-                # events_teacher.py:109 — same migration to per-caller
-                # singleton via `get_client()`.
                 from titan_hcl.persistence.writer_client import (
                     get_client,
                 )
@@ -149,14 +118,7 @@ class SocialGraph:
                 self._writer = None
 
     def _route_write(self, sql: str, params, *, table: str) -> None:
-        """Route a write through the social_graph_writer daemon if available.
-
-        Per-site adoption: each existing `with sqlite3.connect(self._db_path,
-        timeout=10) as conn: conn.execute(<sql>, ...); conn.commit()` block
-        becomes `self._route_write(<sql>, ..., table="<name>")`. Migration
-        is incremental — call sites that haven't opted in still work
-        unchanged via direct sqlite3 (this method is fallback-safe).
-        """
+        """Route a write through the social_graph_writer daemon if available."""
         if self._writer is not None:
             self._writer.write(sql, params, table=table)
             return
@@ -279,10 +241,6 @@ class SocialGraph:
                     last_tweet_id TEXT DEFAULT ''
                 )
             """)
-            # Forward migration (2026-05-30): add last_tweet_id to existing
-            # community_registry tables so reflections can quote-tweet the
-            # source post (was text-only). ADD COLUMN is non-blocking; an
-            # OperationalError means the column already exists — safe to skip.
             try:
                 conn.execute(
                     "ALTER TABLE community_registry "
@@ -352,9 +310,8 @@ class SocialGraph:
         )
 
     def record_interaction(self, user_id: str, quality: float = 0.5):
-        """
-        Record an interaction with a user. Quality: 0.0 (bad) to 1.0 (excellent).
-        Updates interaction count, like/dislike scores, and engagement level.
+        """Record an interaction with a user. Quality: 0.0 (bad) to 1.0 (excellent). Updates interaction count,
+        like/dislike scores, and engagement level.
         """
         profile = self.get_or_create_user(user_id)
         profile.interaction_count += 1
@@ -382,17 +339,10 @@ class SocialGraph:
     # Social Edges (Relationship Discovery)
     # -------------------------------------------------------------------------
     def record_edge(self, user_a: str, user_b: str):
-        """
-        Record or strengthen a social edge between two users.
-        Called when userB replies to userA on a Titan thread.
-        """
+        """Record or strengthen a social edge between two users. Called when userB replies to userA on a Titan thread."""
         edge_key = f"{min(user_a, user_b)}::{max(user_a, user_b)}"
         now = time.time()
 
-        # Read-then-conditional-write split: SELECT stays direct (multi-reader-
-        # safe in WAL mode), the UPDATE/INSERT routes through _route_write so
-        # the writer daemon serializes cross-process writes (closes the same
-        # contention class as observatory.db).
         with sqlite3.connect(self._db_path, timeout=10) as conn:
             existing = conn.execute(
                 "SELECT strength, interaction_count FROM social_edges WHERE edge_key = ?",
@@ -442,9 +392,8 @@ class SocialGraph:
     def record_donation(
         self, tx_signature: str, sender_address: str, amount_sol: float, memo: str = ""
     ) -> Optional[UserProfile]:
-        """
-        Record a SOL donation. Matches sender to known user profile by sol_address.
-        Returns the matched UserProfile or None if unknown sender.
+        """Record a SOL donation. Matches sender to known user profile by sol_address. Returns the matched UserProfile or
+        None if unknown sender.
         """
         now = time.time()
         matched_user = self.find_user_by_sol_address(sender_address)
@@ -477,10 +426,7 @@ class SocialGraph:
         return matched_user
 
     def get_donation_mood_boost(self, amount_sol: float) -> tuple[float, float]:
-        """
-        Calculate mood boost and memory weight multiplier for a donation.
-        Returns (mood_delta, memory_weight).
-        """
+        """Calculate mood boost and memory weight multiplier for a donation. Returns (mood_delta, memory_weight)."""
         for threshold, mood_delta, weight in DONATION_TIERS:
             if amount_sol >= threshold:
                 return mood_delta, weight
@@ -603,12 +549,7 @@ class SocialGraph:
         )
 
     def ledger_has_tweet(self, tweet_id: str, action: str = None) -> bool:
-        """Check if we've already engaged with this tweet.
-
-        Args:
-            action: If specified, only check for this action type ('reply'/'like').
-                    If None, checks for any action.
-        """
+        """Check if we've already engaged with this tweet."""
         with sqlite3.connect(self._db_path, timeout=10) as conn:
             if action:
                 row = conn.execute(
@@ -672,9 +613,8 @@ class SocialGraph:
             return cursor.rowcount
 
     def should_engage(self, user_id: str) -> str:
-        """
-        Sovereign social decision: determine engagement level for a user.
-        Returns: 'warm', 'neutral', 'minimal', 'ignore'
+        """Sovereign social decision: determine engagement level for a user. Returns: 'warm', 'neutral', 'minimal',
+        'ignore'
         """
         profile = self.get_or_create_user(user_id)
 
@@ -692,12 +632,7 @@ class SocialGraph:
     # ─────────────────────────────────────────────────────────────────────
 
     def sync_community(self, users: list[dict], relationship: str = "follower"):
-        """Sync followers or following list into community registry.
-
-        Args:
-            users: list of dicts with userName, id, description, followersCount
-            relationship: 'follower' or 'following'
-        """
+        """Sync followers or following list into community registry."""
         is_follower = 1 if relationship == "follower" else 0
         is_following = 1 if relationship == "following" else 0
         now = time.time()
@@ -751,11 +686,7 @@ class SocialGraph:
     def set_titan_preference(self, titan_id: str, user_name: str,
                              affinity_delta: float = 0.1,
                              tags: str = "", discovered_via: str = ""):
-        """Update a Titan's affinity for a community member.
-
-        Affinity grows with genuine interaction quality. Each Titan builds
-        its own social preferences independently.
-        """
+        """Update a Titan's affinity for a community member."""
         now = time.time()
         # Split read-then-conditional-write: SELECT direct, write routes through daemon.
         with sqlite3.connect(self._db_path, timeout=10) as conn:
@@ -801,11 +732,7 @@ class SocialGraph:
             return [dict(r) for r in rows]
 
     def get_accounts_to_check(self, titan_id: str, limit: int = 3) -> list[dict]:
-        """Get accounts for a Titan to check this cycle.
-
-        Prioritizes: high affinity first, then unchecked, then stale.
-        Avoids accounts checked in last 2 hours.
-        """
+        """Get accounts for a Titan to check this cycle."""
         cutoff = time.time() - 7200  # 2h minimum between checks
         with sqlite3.connect(self._db_path, timeout=10) as conn:
             conn.row_factory = sqlite3.Row
@@ -847,12 +774,7 @@ class SocialGraph:
 
     def update_last_tweet(self, user_name: str, tweet_text: str,
                           tweet_id: str = ""):
-        """Cache a user's latest tweet (text + id) in the community registry.
-
-        tweet_id (2026-05-30) lets reflection archetypes quote-tweet the source
-        post so the author is properly notified + the engagement threads under
-        their tweet. Empty tweet_id leaves the prior value untouched (so a
-        text-only refresh path doesn't wipe a known id)."""
+        """Cache a user's latest tweet (text + id) in the community registry."""
         if tweet_id:
             self._route_write(
                 "UPDATE community_registry SET last_tweet_text=?, "
@@ -868,14 +790,6 @@ class SocialGraph:
                 table="community_registry",
             )
 
-    # -------------------------------------------------------------------------
-    # Async companions (rFP_social_graph_async_safety Option A+)
-    # -------------------------------------------------------------------------
-    # Writers acquire self._write_lock before dispatching to_thread to serialize
-    # concurrent mutators on the event-loop side (matches accidental serialization
-    # pre-migration). Readers skip the lock — WAL allows concurrent readers.
-    # The lock is per-instance; cross-process writers (spirit_worker vs titan_hcl)
-    # are still serialized by SQLite's WAL + busy_timeout (R6 unchanged).
 
     async def get_or_create_user_async(
         self, user_id: str, platform: str = "unknown", display_name: str = ""

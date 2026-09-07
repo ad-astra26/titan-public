@@ -1,7 +1,4 @@
-"""Tests for Phase B (rFP §3.4.1) §B5 query LRU+TTL cache.
-
-QueryCache class behavior + integration through _handle_query.
-"""
+"""Tests for query LRU+TTL cache."""
 from __future__ import annotations
 
 import time
@@ -124,8 +121,9 @@ class TestQueryCache:
 
 
 def test_handle_query_uses_cache_on_repeat_call():
-    """Second identical query for same (text, top_k) returns cached result
-    without invoking memory.query a second time."""
+    """Second identical query for same (text, top_k) returns cached result without invoking memory.query a second
+    time.
+    """
     from queue import Queue
     from titan_hcl.modules._memory_dispatch import (
         InFlightRegistry, WorkerContext,

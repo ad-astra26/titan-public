@@ -1,35 +1,4 @@
-"""
-Metabolism Proxy — bridge to the supervised metabolism_worker subprocess.
-
-Phase C v1.7.2 (D-SPEC-51) per rFP_titan_hcl_l2_separation_strategy §4.J.
-Replaces the in-process `MetabolismController` reference at plugin.py:1612
-(`self._proxies["metabolism"] = metabolism`).
-
-Classification per SPEC Preamble G18-G22 + Maker-locked 2026-05-14
-design calls:
-
-  • get_metabolic_tier / get_gates_enforced /         → SHM read of
-    gates_enforced (property) / get_tier_info /          metabolism_state.bin
-    get_last_gate_decision_reason / get_balance_pct     (G18 sub-ms — hot path
-    / can_use_feature (LOCAL via TIER_FEATURES)         for Soul NFT mint
-                                                        gate + dashboard
-                                                        /status + kernel
-                                                        metabolism.* proxy)
-
-  • All other surface (evaluate_gate, can_afford,     → bus.request_async
-    get_current_state, get_metabolic_health,            work-RPC ≤5s per
-    get_learning_velocity, get_directive_alignment,     G19 strict (Maker-
-    get_social_density, get_service_gate,               locked 2026-05-14).
-    get_gate_decision_summary, get_emergency_duration,  Allow-listed under
-    get_gate_ring, get_tier_history)                    `metabolism_proxy:`
-                                                        in `phase_c_rpc_exemptions.yaml`.
-
-Soul migration (G16/G18 path per SPEC §9.B v1.7.2 + Maker-locked
-"Replace with SHM read from soul"): a standalone `MetabolismShmReader`
-class exposes the sub-ms hot-path reads without requiring a bus client
-or a guardian reference. Soul instantiates one of these directly so its
-`allow_mint` NFT-gate stays in-kernel without any cross-process roundtrip.
-"""
+"""Metabolism Proxy — bridge to the supervised metabolism_worker subprocess."""
 from __future__ import annotations
 
 import asyncio
@@ -61,18 +30,7 @@ _COLD_DEFAULT_TIER = "HEALTHY"
 
 
 class MetabolismShmReader:
-    """Sub-ms SHM-direct reader for the hot-path metabolism state fields.
-
-    Used by kernel-level Soul (replaces the legacy
-    `self.soul.set_metabolism(metabolism)` reverse-injection at
-    plugin.py:1670 per Maker-locked 2026-05-14 "Replace with SHM read
-    from soul"). Also embedded in MetabolismProxy for consistency.
-
-    No bus dependency — only a per-Titan SHM root path is needed.
-
-    Cold-boot tolerant: returns sensible defaults if the slot hasn't
-    been written yet (worker not yet up, or first run after restart).
-    """
+    """Sub-ms SHM-direct reader for the hot-path metabolism state fields."""
 
     def __init__(self, titan_id: Optional[str] = None,
                  shm_root: Optional[Path] = None):
@@ -148,19 +106,7 @@ class MetabolismShmReader:
         return float(decoded.get("balance_pct", 1.0) or 1.0)
 
     def can_use_feature(self, feature: str) -> bool:
-        """Local feature gate based on TIER_FEATURES lookup table.
-
-        Single source of truth for the lookup table is
-        `titan_hcl.core.metabolism.TIER_FEATURES`; this method reads
-        the current tier from SHM and dispatches against the same dict
-        used by the controller. Soul's `allow_mint` uses this for sub-ms
-        in-kernel gate decisions without bus roundtrip per Maker-locked
-        2026-05-14 "Replace with SHM read from soul".
-
-        For the authoritative ring-buffer-tracked decision (with bus
-        broadcast for audit), call `MetabolismProxy.evaluate_gate`
-        instead — that goes via work-RPC per G19.
-        """
+        """Local feature gate based on TIER_FEATURES lookup table."""
         try:
             from titan_hcl.core.metabolism import TIER_FEATURES
         except Exception:
@@ -169,39 +115,9 @@ class MetabolismShmReader:
         tier_features = TIER_FEATURES.get(tier, {})
         return bool(tier_features.get(feature, False))
 
-    # ── Duck-typed MetabolismController fallback (subprocess contexts) ─
-    #
-    # MemoInscribeHelper today calls:
-    #   - sync: `metabolism.evaluate_gate(feature, caller)` → (bool, rate)
-    #   - async: `metabolism.can_afford(cost)`              → bool
-    #
-    # Pre-extraction these went to MetabolismController directly. In
-    # titan_HCL post-extraction they route through MetabolismProxy
-    # (work-RPC, authoritative). In agency_worker subprocess they have
-    # no bus client to host the proxy — so we expose duck-typed methods
-    # on the reader that compute the same decision locally from SHM
-    # tier + TIER_FEATURES + tier-derived rate.
-    #
-    # The decision is LOCAL (no ring-buffer write, no bus broadcast).
-    # This matches the pre-extraction agency_worker behavior where
-    # MemoInscribeHelper(metabolism=None) bypassed the gate entirely —
-    # we're now AT LEAST applying the SHM tier check, which is a
-    # functional improvement, not a regression.
 
     def evaluate_gate(self, feature: str, caller: str = "") -> tuple[bool, float]:
-        """Local (SHM-cached) gate decision — duck-typed for MemoInscribe.
-
-        Returns a (should_proceed, rate_multiplier) tuple matching the
-        controller's surface contract. Per the controller semantics
-        (titan_hcl/core/metabolism.py:283-292):
-          - gates_enforced=False (observation): always (True, 1.0).
-          - gates_enforced=True: (can_use_feature(feature), tier rate_factor).
-
-        Reads tier from SHM + TIER_FEATURES + METABOLIC_TIERS locally —
-        sub-ms, no bus. Authoritative gate decisions (with ring buffer
-        write) go via MetabolismProxy.evaluate_gate which work-RPCs to
-        the worker.
-        """
+        """Local (SHM-cached) gate decision — duck-typed for MemoInscribe."""
         try:
             from titan_hcl.core.metabolism import METABOLIC_TIERS, TIER_FEATURES
         except Exception:
@@ -214,21 +130,7 @@ class MetabolismShmReader:
         return allowed, rate
 
     async def can_afford(self, cost: float) -> bool:
-        """Local (SHM-cached) affordability check — duck-typed for MemoInscribe.
-
-        Approximates the controller's `can_afford` (which reads live SOL
-        balance via network) by checking the tier-derived state:
-
-          - HEALTHY / THRIVING / CONSERVING → True (above starvation floor)
-          - SURVIVAL / EMERGENCY / HIBERNATION → False (governance reserve
-            guard — write actions refuse)
-
-        This is a STRICTER check than the controller's exact
-        (balance ≥ governance_reserve + cost) — at SURVIVAL+ tiers the
-        balance is by definition near or below the governance reserve
-        floor, so refusing all writes there is the correct posture.
-        Async signature matches the controller for await-compatibility.
-        """
+        """Local (SHM-cached) affordability check — duck-typed for MemoInscribe."""
         try:
             from titan_hcl.core.metabolism import METABOLIC_TIERS
         except Exception:
@@ -244,22 +146,7 @@ class MetabolismShmReader:
 
 
 class MetabolismProxy:
-    """Drop-in proxy for the metabolism_worker subprocess.
-
-    Replaces the in-process `MetabolismController` reference per rFP §4.J
-    + D-SPEC-51. Exposes the full MetabolismController public API:
-
-      - Hot reads (SHM, sub-ms): get_metabolic_tier, get_gates_enforced,
-        gates_enforced property, get_tier_info,
-        get_last_gate_decision_reason, can_use_feature (local lookup).
-      - Authoritative gate decision (work-RPC ≤5s): evaluate_gate
-        (sync + async). Ring buffer + bus event written by worker.
-      - All other state queries (work-RPC ≤5s): get_current_state,
-        can_afford, get_metabolic_health, get_learning_velocity,
-        get_directive_alignment, get_social_density, get_service_gate,
-        get_gate_decision_summary, get_emergency_duration.
-      - Diagnostic reads (work-RPC ≤5s): get_gate_ring, get_tier_history.
-    """
+    """Drop-in proxy for the metabolism_worker subprocess."""
 
     def __init__(self, bus: DivineBus, guardian: Guardian):
         self._bus = bus
@@ -273,9 +160,8 @@ class MetabolismProxy:
         self._reader = MetabolismShmReader()
 
         logger.info(
-            "[MetabolismProxy] initialized — SHM-direct reads for tier + "
-            "gates + tier_info; bus work-RPC for evaluate_gate + async "
-            "state (rFP §4.J + D-SPEC-51)")
+            "[MetabolismProxy] initialized — SHM-direct reads for tier + gates + tier_info; bus work-RPC for evaluate_gate "
+            "+ async state")
 
     # ── Lifecycle ────────────────────────────────────────────────────
 
@@ -310,7 +196,6 @@ class MetabolismProxy:
         """Local feature lookup via SHM tier; no bus roundtrip."""
         return self._reader.can_use_feature(feature)
 
-    # ── Work-RPC primitives (G19 ≤5s) ────────────────────────────────
 
     async def _work_rpc_async(self, action: str, extra: dict | None = None,
                               timeout: float = 5.0) -> dict:
@@ -332,9 +217,9 @@ class MetabolismProxy:
 
     def _work_rpc_sync(self, action: str, extra: dict | None = None,
                        timeout: float = 5.0) -> dict:
-        """Sync wrapper. Mirrors SocialGraphProxy._work_rpc_sync pattern:
-        in-loop callers fall back to legacy sync bus.request with bounded
-        timeout (allow-listed in phase_c_rpc_exemptions.yaml)."""
+        """Sync wrapper. Mirrors SocialGraphProxy._work_rpc_sync pattern: in-loop callers fall back to legacy sync
+        bus.request with bounded timeout (allow-listed in phase_c_rpc_exemptions.yaml).
+        """
         self._ensure_started()
         try:
             asyncio.get_running_loop()
@@ -361,13 +246,12 @@ class MetabolismProxy:
         )
         return reply.get("payload", {}) if reply else {}
 
-    # ── Gate decision (authoritative; work-RPC per G19-strict) ──────
+    # ── Gate decision (authoritative; work-RPC per -strict) ──────
 
     def evaluate_gate(self, feature: str, caller: str = "") -> tuple[bool, float]:
-        """Authoritative gate decision. Ring buffer + bus event side-
-        effects executed inside worker. Sync sibling for legacy callers
-        like Soul.allow_mint (replaced by SHM read; this remains as
-        belt-and-braces) + memo_inscribe.send_memo.
+        """Authoritative gate decision. Ring buffer + bus event side- effects executed inside worker. Sync sibling for
+        legacy callers like Soul.allow_mint (replaced by SHM read; this remains as belt-and-braces) +
+        memo_inscribe.send_memo.
         """
         result = self._work_rpc_sync("evaluate_gate", {
             "feature": feature, "caller": caller,

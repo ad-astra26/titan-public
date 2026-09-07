@@ -1,25 +1,4 @@
-"""W1.5 — `setup_titan restore`: the user-facing resurrection wrapper.
-
-Resurrection is for **mainnet-born Titans only**. A mainnet genesis BURNS the
-plaintext keypair after splitting it 2-of-3 (Maker shard offline + local shard
-+ on-chain shard); the only way back from a dead box is to reconstruct it from
-≥2 shards. Local/devnet Titans keep a plaintext `data/titan_identity_keypair.json`
-— there is nothing to resurrect (just re-run `install`).
-
-This wrapper:
-  1. States the mainnet-only contract up front.
-  2. Collects the Maker's Shard-1 with NO capture (getpass — never echoed,
-     never logged, never written to any file setup_titan controls), mirroring
-     the genesis Shard-1 ceremony's sovereignty discipline.
-  3. Delegates to the modernized `scripts/resurrection.py` phases (identity →
-     Arweave restore → first breath).
-
-The heavy lifting (SSS reconstruction, on-chain v=3 chain walk, Merkle verify,
-in-place restore, bootable-identity materialization) lives in resurrection.py —
-this wrapper is the guided front door + the no-capture shard prompt. By default
-it drives the SOVEREIGN v=3 chain (no manifest, no off-site files); --manifest
-selects the legacy fallback only.
-"""
+"""`setup_titan restore`: the user-facing resurrection wrapper."""
 from __future__ import annotations
 
 import getpass
@@ -93,11 +72,6 @@ def run_restore(
             cprint("Resurrection cancelled — no address entered.", role="warning")
             return 130
 
-    # ── Mainnet RPC for chain walk + identity (GenesisNFT) discovery. NOT a secret.
-    # A DAS-capable endpoint (Helius/Triton) is recommended — the default
-    # mainnet-beta RPC lacks the DAS API the wallet uses to discover the Genesis
-    # NFT, and serves the chain walk too, so one endpoint drives BOTH. Enter =
-    # engine default (config RPC; Shard-3 still recovers via its on-chain tx). ──
     if not rpc_url and not shard1_file:
         cprint("Enter a mainnet RPC URL for chain + identity discovery — a "
                "DAS-capable provider (Helius/Triton) is recommended so GenesisNFT "

@@ -1,20 +1,4 @@
-"""
-Tests for Phase B.2.1 Guardian.adopt_worker + cleanup distinction.
-
-Covers:
-- adopt_worker(name, real_pid, spec) registers without spawning
-- Adopted ModuleInfo: state=RUNNING, adopted=True, no .process, fresh clocks
-- Cleanup of adopted worker uses os.kill SIGTERM, then SIGKILL fallback
-- Adopting unknown name returns False
-- Adopting non-existent PID returns False
-- adopt_worker rejects already-running fresh module (no double-claim)
-- BUS_WORKER_ADOPT_REQUEST dispatch sends BUS_WORKER_ADOPT_ACK with status
-- get_status exposes adopted + start_method + adopt_ts fields
-
-Adopted-worker cleanup path uses os.kill (worker process is externally
-spawned; we don't own multiprocessing.Process). Pre-B.2.1 path uses
-process.kill() and pgid-based killpg.
-"""
+"""Tests for Guardian.adopt_worker + cleanup distinction."""
 from __future__ import annotations
 
 import os
@@ -54,11 +38,7 @@ def _make_guardian():
 
 
 def _spawn_sleeper() -> subprocess.Popen:
-    """Spawn a real subprocess that sleeps; returns Popen handle.
-
-    Used to test adoption against a live external PID. The sleeper prints
-    its PID then sleeps 60s — easily killed by SIGTERM/SIGKILL in tests.
-    """
+    """Spawn a real subprocess that sleeps; returns Popen handle."""
     return subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"],
         stdout=subprocess.DEVNULL,
@@ -319,7 +299,7 @@ def test_adopt_request_dispatch_malformed_payload_ignored():
     assert len(acks) == 0
 
 
-# ── get_status exposes B.2.1 fields ─────────────────────────────────────
+# ── get_status exposes fields ─────────────────────────────────────
 
 
 def test_get_status_exposes_adopted_and_start_method():

@@ -1,21 +1,4 @@
-"""Phase 4 — concept-version TX shape tests (P4.D).
-
-Covers `titan_hcl/synthesis/outer_memory_writer.py::write_concept_version`
-against PLAN §P4.D + arch §10.
-
-- TX content shape exactly matches the §P4.D spec.
-- Tags list: ["concept_version", "concept:<id>", "v:<n>", memory_type].
-- Fork routing by memory_type.
-- v=1 → parent_version_tx must be None; v>1 → must be set.
-- Invalid memory_type rejected.
-- Returned anchor_tx is a deterministic content-hash (same content →
-  same hash; mutated content → different hash).
-- composed_from cap respected (large list trimmed on TX, full list still
-  passed by caller).
-- EngramStore + real OuterMemoryWriter integration (INV-14 parity:
-  EngramStore's FakeWriter-shape vs real writer produce a TX of the
-  expected shape — proves the §P4.B mock contract matches reality).
-"""
+"""concept-version TX shape tests."""
 from __future__ import annotations
 
 import queue
@@ -73,7 +56,7 @@ def test_v1_tx_shape_matches_p4d_spec(writer):
     assert p["thought_type"] == "concept_version"
     # Fork routing: procedural memory_type → procedural fork.
     assert p["fork"] == "procedural"
-    # Tags list matches §P4.D order/contents.
+    # Tags list matches order/contents.
     assert p["tags"] == [
         "concept_version", "concept:metaplex_nft_minting", "v:1", "procedural",
     ]
@@ -138,7 +121,7 @@ def test_invalid_memory_type_raises(writer):
 
 
 def test_v1_with_parent_raises(writer):
-    """INV-3 inverse: v=1 cannot have a parent."""
+    """inverse: v=1 cannot have a parent."""
     w, _ = writer
     with pytest.raises(ValueError):
         w.write_concept_version(
@@ -173,9 +156,9 @@ def test_zero_version_raises(writer):
 
 
 def test_anchor_hash_is_deterministic_for_same_content():
-    """Same canonical content → same hash. This is the content-addressing
-    property that lets the spine row write synchronously without waiting
-    for chain commit (arch §16.2)."""
+    """Same canonical content → same hash. This is the content-addressing property that lets the spine row write
+    synchronously without waiting for chain commit (arch).
+    """
     content = {
         "concept_id": "x", "version": 1, "name": "X",
         "memory_type": "declarative", "parent_version_tx": None,
@@ -214,9 +197,9 @@ def test_anchor_hash_differs_for_different_content():
 
 
 def test_composed_from_cap_respected_on_tx(writer):
-    """Excess composed_from parents trimmed at TX-write boundary so block
-    sizes stay bounded under tiered anchoring (§16.1). Kuzu spine still
-    carries the full neighborhood — chain payload is the lean projection."""
+    """Excess composed_from parents trimmed at TX-write boundary so block sizes stay bounded under tiered anchoring.
+    Kuzu spine still carries the full neighborhood — chain payload is the lean projection.
+    """
     w, q = writer
     big_list = [(f"base_{i}", 1) for i in range(_COMPOSED_FROM_CAP_ON_TX + 20)]
     w.write_concept_version(
@@ -241,9 +224,9 @@ def test_composed_from_cap_respected_on_tx(writer):
 
 
 def test_engram_store_with_real_writer_end_to_end():
-    """INV-14 parity: EngramStore + real OuterMemoryWriter produces the
-    expected TX on the queue + the expected Kuzu row. Proves the P4.B
-    FakeWriter mock contract matches the real writer."""
+    """parity: EngramStore + real OuterMemoryWriter produces the expected TX on the queue + the expected Kuzu row.
+    Proves the FakeWriter mock contract matches the real writer.
+    """
     import os
     import tempfile
     from titan_hcl.core.direct_memory import TitanKnowledgeGraph

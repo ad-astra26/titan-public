@@ -1,32 +1,5 @@
-//! metadata_publisher — Phase B SHM publication of ResonanceDetector +
-//! UnifiedSpirit + FilterDownV5Engine metadata.
-//!
-//! Per `rFP_phase_c_state_read_unification_l0_l1_canonical §B` + D-SPEC-72.
-//! Closes the G15 single-source-of-truth gap where Python `SpiritStatePublisher`
-//! wrapped these engines' `get_stats()` into Python-side SHM slots while the
-//! canonical computation lives in Rust. After Phase B:
-//!
-//!   resonance_metadata.bin      ← Rust ResonanceDetector::get_stats()
-//!   unified_spirit_metadata.bin ← Rust UnifiedSpirit::get_stats()
-//!   filter_down_state.bin       ← Rust FilterDownV5Engine::get_stats()
-//!
-//! G21 single-writer: this module is the sole writer of all three slots.
-//! G18 SHM-canonical: state lives in SHM, never on the bus.
-//!
-//! Cadence: piggybacks on the existing `spawn_publisher_task` body cycle
-//! (`BODY_CYCLE_INTERVAL_MS = 1150ms`). Each tick:
-//!   1. Acquire mutex on each engine
-//!   2. Call `get_stats()`
-//!   3. Serialize to msgpack via rmp-serde
-//!   4. Write to SHM via Slot::write
-//!
-//! Errors are logged at WARN + counted; never panic.
+//! metadata_publisher — SHM publication of ResonanceDetector + UnifiedSpirit + FilterDownV5Engine metadata.
 
-// Field-level docs are redundant with the docstring above + Python parity
-// reference. Allow missing_docs on the schema fields per
-// `feedback_phase_c_break_monolith_ethos.md` (ship the carve, don't fight
-// linting on data-transfer types whose semantics are documented at the
-// struct level).
 #![allow(missing_docs)]
 
 use std::path::Path;
@@ -44,9 +17,8 @@ use crate::unified_spirit::{GreatEpoch, UnifiedSpirit};
 
 // ── Payload schemas (msgpack-serializable, match Python get_stats() shapes) ──
 
-/// Per-pair stats as emitted in `resonance_metadata.bin → pairs[<name>]`.
-/// Matches Python `ResonancePair.get_stats()` schema 1:1 so consumers see
-/// zero behavior change post-ownership-flip.
+/// Per-pair stats as emitted in `resonance_metadata.bin → pairs[<name>]`. Matches Python
+/// `ResonancePair.get_stats()` schema 1:1 so consumers see zero behavior change post-ownership-flip.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResonancePairStats {
     pub name: String,
@@ -94,11 +66,7 @@ pub struct UnifiedSpiritConfigSummary {
     pub min_alignment_threshold: f64,
 }
 
-/// Full `unified_spirit_metadata.bin` payload. `latest_epoch` is the full
-/// `GreatEpoch` struct serialized to all 10 fields — matches Python
-/// `GreatEpoch.to_dict()` 1:1 per `feedback_implement_rfp_fully_no_simplifications_no_deferrals.md`
-/// (epoch_id, timestamp, spirit_tensor, magnitude, velocity, enrichment_sent,
-/// resonance_snapshot, anchor_hash, cumulative_quality, micro_tick_count).
+/// Full `unified_spirit_metadata.bin` payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnifiedSpiritMetadata {
     pub epoch_count: usize,
@@ -142,8 +110,7 @@ pub struct MultipliersBands {
     pub outer_spirit_content: Vec<f64>,
 }
 
-/// Full `filter_down_state.bin` payload — mirrors Python
-/// `FilterDownV5Engine.get_stats()`.
+/// Full `filter_down_state.bin` payload — mirrors Python `FilterDownV5Engine.get_stats()`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FilterDownStateMetadata {
     pub version: String,
@@ -186,8 +153,8 @@ pub enum MetadataPublishError {
 }
 
 impl MetadataPublisher {
-    /// Open the 3 slot files for writing. Kernel must have pre-created them
-    /// per SPEC §10.A B3 (`SlotCreator::Kernel` in `titan-state::spec`).
+    /// Open the 3 slot files for writing. Kernel must have pre-created them per B3 (`SlotCreator::Kernel` in `titan-
+    /// state::spec`).
     pub fn open_all(shm_dir: &Path) -> Result<Self, MetadataPublishError> {
         let open = |name: &'static str| -> Result<Slot, MetadataPublishError> {
             Slot::open(shm_dir.join(name))
@@ -201,13 +168,13 @@ impl MetadataPublisher {
         };
         info!(
             event = "METADATA_PUBLISHER_OPEN",
-            "3 Phase B SHM slots opened for writing (resonance_metadata + unified_spirit_metadata + filter_down_state)"
+            "3 SHM slots opened for writing (resonance_metadata + unified_spirit_metadata + filter_down_state)"
         );
         Ok(me)
     }
 
-    /// Encode + write one publish cycle. Per-slot failures are logged but
-    /// never propagated up — the caller's tick continues.
+    /// Encode + write one publish cycle. Per-slot failures are logged but never propagated up — the caller's tick
+    /// continues.
     pub fn publish(
         &mut self,
         detector: &Arc<Mutex<ResonanceDetector>>,

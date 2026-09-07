@@ -1,22 +1,4 @@
-"""
-titan_hcl.inference.ollama_cloud — Ollama Cloud provider.
-
-Async client for Ollama Cloud API (OpenAI-compatible). Used by
-llm_worker (canonical inference RPC service) + agno_worker (when
-configured as the chat provider).
-
-Consolidates the previous `titan_hcl/utils/ollama_cloud.py` into
-the new provider abstraction. Adds:
-  - OpenAI-style chat() (messages list) — was missing in the previous
-    OllamaCloudClient class; llm_worker:130 was calling .chat() against
-    a class that only had .complete(), so the action="chat" QUERY path
-    was dead. Standardising on OpenAI messages-list shape fixes that.
-  - stream_chat() — server-sent events streaming for SSE relay.
-  - get_agno_model() — returns an `OpenAILike` instance for Agno Agent.
-  - get_stats() — surfaces request counts + token usage + backoff state.
-
-Smart task→model routing (TASK_MODEL_MAP) is preserved verbatim.
-"""
+"""titan_hcl.inference.ollama_cloud — Ollama Cloud provider."""
 from __future__ import annotations
 
 import asyncio
@@ -38,22 +20,10 @@ from titan_hcl.params import get_params
 
 logger = logging.getLogger(__name__)
 
-# ── Smart Model Routing — task complexity → model tier ──
-# Model names read from config.toml [inference] section:
-#   ollama_cloud_light_model  — fast tasks (scoring, haiku, teacher)
-#   ollama_cloud_heavy_model  — complex tasks (research, code gen)
-# Fallback defaults if config not available at import time.
 
 _LIGHT_MODEL = "gemma4:31b"
 _MEDIUM_MODEL = "ministral-3:8b"
 _HEAVY_MODEL = "gemma4:31b"  # live heavy tier (config-overridable via ollama_cloud_heavy_model)
-# Dedicated language-teacher model (2026-05-30). qwen3-next:80b was tried but the
-# 80B is too slow on Ollama Cloud — chat() times out at >30s / returns 0 chars,
-# breaking the teacher. gemma4:31b is fast + reliable, and PATH 3 (giving the model
-# a specific new word to use, language_teacher._pick_new_word_to_teach) removes the
-# need for a stronger instruction-follower — the model only has to use the given
-# word in a sentence. Config-overridable via [inference] ollama_cloud_teacher_model;
-# gpt-oss:20b is a faster strong-instruction alternative if richer teaching is wanted.
 _TEACHER_MODEL = "gemma4:31b"
 
 try:
@@ -87,15 +57,7 @@ _DEFAULT_MODEL = _LIGHT_MODEL
 
 
 def _as_candidates(listed, legacy) -> list[str]:
-    """Ordered candidates for one tier: the explicit list, else the legacy single key.
-
-    Kept permissive on shape because operators edit this file by hand — a bare string is treated
-    as a one-element list rather than iterated character by character.
-    The legacy single key is appended LAST as a configured safety net, so an operator who has not
-    migrated to `*_models` keeps working. That is deliberate and is NOT the silent-substitution the
-    resolver bans: it is a value someone put in config, tried in a documented order, and it still
-    has to resolve against the live list like any other candidate.
-    """
+    """Ordered candidates for one tier: the explicit list, else the legacy single key."""
     if isinstance(listed, str):
         listed = [listed]
     out = [str(x).strip() for x in (listed or []) if str(x).strip()]
@@ -105,25 +67,12 @@ def _as_candidates(listed, legacy) -> list[str]:
 
 
 def get_model_for_task(task_name: str) -> str:
-    """Return the appropriate model for a given task name.
-
-    Public — used by callers across the codebase (language_teacher,
-    studio Tier-1 haiku, meditation scoring, etc.) to pick the right
-    model tier without hardcoding model strings.
-    """
+    """Return the appropriate model for a given task name."""
     return TASK_MODEL_MAP.get(task_name, _DEFAULT_MODEL)
 
 
 class OllamaCloudProvider(InferenceProvider):
-    """Ollama Cloud inference provider — OpenAI-compatible chat/completions API.
-
-    Tracks per-model request counts + token usage for observability.
-    Implements exponential backoff (2→4→8→16→30s max, reset on success)
-    to absorb transient failures without amplifying load on the upstream.
-
-    Construction is cheap: no network calls in __init__, so workers can
-    boot eagerly. Connection only opens at first chat()/stream_chat() call.
-    """
+    """Ollama Cloud inference provider — OpenAI-compatible chat/completions API."""
 
     # Exponential backoff: 2→4→8→16→30s max, reset on success
     _BACKOFF_BASE = 2.0
@@ -131,14 +80,7 @@ class OllamaCloudProvider(InferenceProvider):
     _BACKOFF_MAX_FAILURES = 8  # cap at 8 consecutive failures
 
     def __init__(self, cfg: dict[str, Any]):
-        """Build provider from [inference] config section.
-
-        Args:
-            cfg: dict — typically the merged inference+agent config block.
-                Required: ollama_cloud_api_key OR api_key.
-                Optional: ollama_cloud_base_url (default 'https://ollama.com/v1'),
-                         ollama_cloud_chat_model (default 'gemma4:31b').
-        """
+        """Build provider from [inference] config section."""
         self._api_key = cfg.get("ollama_cloud_api_key", cfg.get("api_key", ""))
         base_url = cfg.get(
             "ollama_cloud_base_url", "https://ollama.com/v1"
@@ -152,24 +94,11 @@ class OllamaCloudProvider(InferenceProvider):
         self._chat_model = cfg.get(
             "ollama_cloud_chat_model", _HEAVY_MODEL
         )
-        # Phase 2 Chunk ζ.0 (D-SPEC-79, 2026-05-18) — provider-agnostic model
-        # class registry. [chat.tiers] specifies abstract roles ("fast" / "light"
-        # / "heavy"); this map resolves them to provider-concrete model IDs.
         self._model_class_map = {
             "fast":  cfg.get("ollama_cloud_fast_model",  _LIGHT_MODEL),
             "light": cfg.get("ollama_cloud_light_model", _LIGHT_MODEL),
             "heavy": cfg.get("ollama_cloud_heavy_model", _HEAVY_MODEL),
         }
-        # ── Live model resolution (2026-08-25) ──────────────────────────────
-        # A PINNED tag rots. `ollama_cloud_fast_model` sat at "gemma3:4b" after the  # retired-ok: the incident record
-        # provider retired it, so every fast-tier call returned HTTP 410 Gone and
-        # nothing said so — the client retried a corpse with backoff while
-        # resolve_model_class() silently fell back to self.id.
-        #
-        # Each tier may now name an ORDERED CANDIDATE LIST (`*_models`), falling
-        # back to the single legacy `*_model` key. Resolution is: per-tier list
-        # first, then per-family (a bare family resolves only if it matches exactly
-        # ONE live id) — and if nothing resolves, it RAISES. See model_resolver.py.
         self._model_class_candidates = {
             tier: _as_candidates(
                 cfg.get(f"ollama_cloud_{tier}_models"),
@@ -184,41 +113,18 @@ class OllamaCloudProvider(InferenceProvider):
         # Backoff state
         self._consecutive_failures = 0
         self._backoff_until = 0.0
-        # Phase 2 Chunk ε (D-SPEC-78, 2026-05-18) — shared httpx.AsyncClient
-        # for connection-pool reuse. Default httpx.AsyncClient() creates a
-        # fresh TCP+TLS handshake per call (~200-500ms tax). With a shared
-        # client, the keepalive connection is reused — first call pays the
-        # handshake, subsequent calls reuse the connection.
-        #
-        # Lazy-init on first call so non-async-loop contexts (test imports
-        # without `asyncio.run`) don't trip up. Owned per provider instance.
-        # Closed when the provider is garbage-collected (httpx handles its
-        # own cleanup).
         self._shared_client: Optional["httpx.AsyncClient"] = None
-        # The shared AsyncClient binds to the event loop that creates it. Track
-        # that loop so sync-worker bridges (asyncio.run per call, which closes
-        # the loop each time) get a fresh client instead of one bound to a dead
-        # loop. See chat() for the rebuild logic. (2026-06-02)
         self._shared_client_loop: Optional[Any] = None
-        # R2.5 (§R2 2026-07-08) — admission-control semaphore: bounds concurrent
-        # in-flight provider POSTs so a burst does not overrun ollama-cloud into
-        # the 2→30s backoff-retry storm (the real p95=90s driver). Excess requests
-        # QUEUE client-side (fair asyncio FIFO) — same model, same output, paced.
-        # Loop-bound like the shared client (rebuilt on loop change); size is
-        # config-hot-reloadable via [inference.autoscale] provider_max_concurrent.
         self._admit_sem: Optional["asyncio.Semaphore"] = None
         self._admit_sem_loop: Optional[Any] = None
         self._admit_sem_limit: int = 0
 
     def _get_admit_sem(self, loop: Any) -> "asyncio.Semaphore":
-        """R2.5 — the admission semaphore for the current loop. Rebuilt on loop
-        change or when the configured limit changes (config hot-reload)."""
+        """R2.5 — the admission semaphore for the current loop. Rebuilt on loop change or when the configured limit
+        changes (config hot-reload).
+        """
         try:
             from titan_hcl.params import get_params
-            # Default 8 = gemma4:31b's live-probed concurrency sweet-spot (ollama
-            # sweep 2026-07-09: gemma4 p95 3.4s @ N=8, then the tail explodes at
-            # N=16 → 36s; the lighter offload-ladder arms scale past 16).
-            # Config-overridable per box; re-probe as ollama raises capacity.
             limit = int((get_params("inference").get("autoscale", {}) or {}).get(
                 "provider_max_concurrent", 8) or 8)
         except Exception:
@@ -235,11 +141,7 @@ class OllamaCloudProvider(InferenceProvider):
 
     # ── live model catalogue ────────────────────────────────────────────────
     def _fetch_live_models(self) -> list[str]:
-        """GET {base_url}/models — the provider's own list of what exists TODAY.
-
-        Deliberately synchronous and short-timeout: it runs once per cache lifetime, off the hot
-        path, and a resolver that awaited would force every caller to be async.
-        """
+        """GET {base_url}/models — the provider's own list of what exists TODAY."""
         r = httpx.get(
             f"{self._base_url}/models",
             headers={"Authorization": f"Bearer {self._api_key}"},
@@ -249,13 +151,7 @@ class OllamaCloudProvider(InferenceProvider):
         return [m["id"] for m in (r.json().get("data") or []) if m.get("id")]
 
     def resolve_model_class(self, model_class: str) -> str:
-        """Tier → a model the provider ACTUALLY offers today.
-
-        🚨 Overrides the base implementation deliberately. The base does
-        `_model_class_map.get(model_class, self.id)` — a SILENT fallback, which is how a retired
-        tag survived unnoticed. Here an unresolvable tier RAISES `ModelUnavailable`, naming the
-        tier, what was tried, and what is live.
-        """
+        """Tier → a model the provider ACTUALLY offers today."""
         cands = getattr(self, "_model_class_candidates", {}).get(model_class)
         if not cands:
             # Unknown class: keep the base behaviour rather than inventing one.
@@ -335,26 +231,7 @@ class OllamaCloudProvider(InferenceProvider):
             "max_tokens": max_tokens,
         }
 
-        # Phase 2 Chunk ε (D-SPEC-78, 2026-05-18) — per-stage latency
-        # instrumentation. Production observation: Maker measured bare
-        # Ollama Cloud at 1-2s, but the wrapped path consumed 15-18s.
-        # Need to find which stage adds the wrap overhead. Stages:
-        #   t_pool_acquire  — httpx.AsyncClient ctor (new TLS connection!)
-        #   t_network       — POST request + response
-        #   t_parse         — JSON decode + content extraction
-        #   t_post          — usage tracking + success record
         _t0 = time.perf_counter()
-        # Ensure shared client (lazy-init on first call from an async loop).
-        # LOOP-AWARE: an httpx.AsyncClient binds to the event loop that creates
-        # it. Sync-worker bridges (synthesis_worker's ConsolidationPass /
-        # ProceduralMiner) call provider.complete() via asyncio.run(), which
-        # opens a FRESH loop per call and CLOSES it on return — orphaning a
-        # shared client bound to the now-dead loop ("Event loop is closed" on
-        # every call after the first). Detect a loop change and rebuild the
-        # client on the current loop. The API's persistent loop (agno/chat)
-        # keeps full pooling; cross-loop callers get a correct fresh client.
-        # 2026-06-02 — root cause of ProceduralMiner 7/7 abstraction failures:
-        # consolidation's asyncio.run closed the loop before the miner's calls.
         try:
             _cur_loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -386,18 +263,9 @@ class OllamaCloudProvider(InferenceProvider):
                     "falling back to per-call client", _shared_err)
                 self._shared_client = None
                 self._shared_client_loop = None
-        # R2.5 — admission control: cap concurrent in-flight provider POSTs; excess
-        # requests queue here (fair FIFO) instead of overrunning ollama-cloud. Held
-        # across the POST+parse only; released in `finally` (all paths). Backoff
-        # early-return above never reaches here, so a paced request never holds a slot
-        # while merely waiting out a backoff window.
         _sem = self._get_admit_sem(_cur_loop)
         await _sem.acquire()
         try:
-            # Phase 2 Chunk ε — reuse the shared client (set up once at
-            # provider construct time). New AsyncClient per call costs
-            # ~200-500ms in TLS handshake + connection setup; for a hot
-            # caller like agno_worker every chat pays that tax.
             client = self._shared_client
             if client is None:
                 # Fallback to per-call client (cold path / shared not init)
@@ -545,10 +413,10 @@ class OllamaCloudProvider(InferenceProvider):
         max_tokens: int = 500,
         timeout: float = 60.0,
     ) -> str:
-        """Single-turn completion — signature absorbs legacy OllamaCloudClient
-        positional API (model 2nd / system 3rd) so 20+ migrated callsites work
-        without keyword-only friction. D-SPEC-72: utils/ollama_cloud.py was
-        deleted, NOT shimmed — this method IS the canonical path."""
+        """Single-turn completion — signature absorbs legacy OllamaCloudClient positional API (model 2nd / system 3rd) so
+        20+ migrated callsites work without keyword-only friction. utils/ollama_cloud.py was deleted, NOT shimmed —
+        this method IS the canonical path.
+        """
         # Use the canonical model default (light tier — gemma4:31b legacy)
         # NOT the heavy chat model. Preserves scoring + haiku + teacher
         # latency profiles.
@@ -568,11 +436,7 @@ class OllamaCloudProvider(InferenceProvider):
         model: Optional[str] = None,
         timeout: float = 30.0,
     ) -> float:
-        """Ask the LLM to rate something 0.0-1.0. Returns 0.5 fallback on failure.
-
-        Preserves the legacy `OllamaCloudClient.score()` surface — still used
-        by language_teacher meditation scoring + policy checks.
-        """
+        """Ask the LLM to rate something 0.0-1.0. Returns 0.5 fallback on failure."""
         response = await self.complete(
             prompt=prompt,
             system=(
@@ -595,14 +459,7 @@ class OllamaCloudProvider(InferenceProvider):
     # ── Agno integration ──
 
     def get_agno_model(self) -> Any:
-        """Return an Agno OpenAILike instance for the chat model.
-
-        Used by agno_worker._init_agent. The Agno Agent uses this object
-        directly for its inference — NOT this provider's chat() method —
-        because Agno owns the streaming + tool-calling + multi-turn
-        history orchestration. Future: collapse this dual path by having
-        Agno call the provider via a custom client adapter.
-        """
+        """Return an Agno OpenAILike instance for the chat model."""
         from agno.models.openai.like import OpenAILike
         return OpenAILike(
             id=self._chat_model,

@@ -1,41 +1,4 @@
-"""SPEC §24.8 + rFP §3.1 — Full crash-recovery restore protocol for the
-Arweave-plane backup chain.
-
-Walks the UnifiedManifest (Phase 2) → fetches per-event Arweave tarballs
-(Phase 3 encoders + Phase 6 tarball schema) → verifies Merkle at every
-level against the on-chain ZK Vault commits (Phase 5) → applies baseline
-to a target directory → replays incrementals via diff_encoders.apply_diff
-→ verifies post-restore file hashes against the manifest.
-
-Scope: this module is the pure-logic restore engine. Step 1-4 of §3.1
-(Shamir keypair recovery + fresh VPS bootstrap + GenesisNFT lookup + birth
-identity fetch) are pre-Titan operator concerns and live outside this
-module. Step 5-10 (chain walk + verify + apply) are this module's
-responsibility. Step 11 (boot integrity check) is SPEC §11.H.5 (already
-shipped). Step 12 (RESURRECTION_COMPLETE memo) is `emit_resurrection_memo`
-below — the operator calls it once boot completes cleanly.
-
-Design properties:
-  - Halt-on-mismatch at every Merkle level. Never silently skip a bad
-    tarball — a single corrupted event aborts the whole restore and
-    surfaces a `BACKUP_MERKLE_MISMATCH` halt reason for the caller to
-    emit on the bus + alert Maker.
-  - Manifest is caller-supplied (not auto-discovered from Solana). rFP
-    §3.1 step 6 implies the manifest_tx_id rides on the latest ZK memo,
-    but the Phase 5 v=2 memo format (`v=2;event_id;root;prev`) doesn't
-    carry it. Manifest discovery is a separate concern (SPEC §24.13
-    follow-up; documented in §13 close-out). Caller provides the
-    UnifiedManifest however appropriate (Maker-supplied off-VPS copy,
-    local-disk recovery, Arweave-tag lookup).
-  - Streaming-friendly: each event's tarballs are unpacked + applied +
-    closed before moving to the next event. Memory footprint stays
-    bounded even on 30-deep chains.
-  - Restore reads from Arweave (read-only). Writes only to `target_dir`
-    (a scratch directory). The live `data/` directory is never touched
-    by this module; the operator atomically swaps target_dir → data/
-    once restore reports success (or invokes
-    `arch_map backup verify --restore-sim` to validate without swap).
-"""
+"""Full crash-recovery restore protocol for the Arweave-plane backup chain."""
 
 from __future__ import annotations
 
@@ -79,10 +42,10 @@ HALT_POST_RESTORE_HASH_MISMATCH = "post_restore_hash_mismatch"
 
 @dataclass
 class RestoreResult:
-    """Outcome of a full restore walk. `status` is "success" when every
-    event applied cleanly and all post-restore file hashes matched the
-    manifest's expected values. Any failure halts the walk and sets
-    `halt_reason` to one of the HALT_* constants."""
+    """Outcome of a full restore walk. `status` is "success" when every event applied cleanly and all post-restore
+    file hashes matched the manifest's expected values. Any failure halts the walk and sets `halt_reason` to one
+    of the HALT_* constants.
+    """
     status: str  # "success" | "halted"
     target_event_id: Optional[str] = None
     applied_events: list[str] = field(default_factory=list)
@@ -102,15 +65,7 @@ def select_restore_chain(
     manifest: UnifiedManifest,
     target_event_id: Optional[str] = None,
 ) -> list[dict]:
-    """Return the chronological list of events to apply: [baseline, inc1, ...].
-
-    If target_event_id is None → walks back from the latest event.
-    Otherwise → walks back from the named event.
-
-    Raises ValueError on broken chain (prev_event_id points to a missing
-    event) — that is a load-bearing manifest corruption that must surface
-    to the supervisor, not be silently truncated.
-    """
+    """Return the chronological list of events to apply: [baseline, inc1, ...]."""
     if not manifest.events:
         raise ValueError(HALT_MANIFEST_EMPTY)
 
@@ -151,17 +106,13 @@ def select_restore_chain(
 # ── tarball fetch + verify ───────────────────────────────────────────────
 
 
-# Caller-supplied async fetcher signature. Concretely, ArweaveStore exposes
-# `download_file(tx_id) -> bytes` in production; tests inject a dict-backed
-# stub. Kept abstract so the restore engine has no hard Arweave-client
-# dependency.
 ArweaveFetcher = Callable[[str], "Awaitable[bytes]"]
 
 
 def _sha256_file(path: str, chunk_size: int = 1 << 20) -> str:
-    """Streamed sha256 of a file — constant memory regardless of size (used to
-    verify a stream-fetched tarball against its manifest merkle_root without
-    materializing the multi-hundred-MB tarball in RAM)."""
+    """Streamed sha256 of a file — constant memory regardless of size (used to verify a stream-fetched tarball
+    against its manifest merkle_root without materializing the multi-hundred-MB tarball in RAM).
+    """
     import hashlib
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -174,13 +125,7 @@ async def fetch_event_components(
     arweave_fetch: ArweaveFetcher,
     event: dict,
 ) -> dict[str, bytes]:
-    """Fetch the per-component tarballs for one event from Arweave.
-
-    Returns {"personality": bytes, "timechain": bytes, "soul": bytes}.
-    Soul is omitted when event.soul is None (non-weekly events).
-
-    Raises RuntimeError on any fetch failure — caller halts restore.
-    """
+    """Fetch the per-component tarballs for one event from Arweave."""
     result: dict[str, bytes] = {}
     for component in ("personality", "timechain", "soul"):
         sub = event.get(component)
@@ -209,11 +154,7 @@ async def fetch_event_components(
 
 def verify_component_merkle(event: dict, component: str,
                             tarball_bytes: bytes) -> None:
-    """Verify sha256(tarball_bytes) == event[component].merkle_root.
-
-    Raises ValueError on mismatch — caller halts restore + emits
-    BACKUP_TARBALL_HASH_MISMATCH.
-    """
+    """Verify sha256(tarball_bytes) == event[component].merkle_root."""
     import hashlib
     sub = event.get(component)
     if sub is None:
@@ -233,12 +174,9 @@ def verify_component_merkle(event: dict, component: str,
 
 
 def verify_event_merkle(event: dict, components: dict[str, bytes]) -> str:
-    """Recompose event_merkle_root from per-component tarball hashes (Phase 5
-    convention) and verify it matches what the manifest event would commit
-    to on-chain. Returns the recomposed event_merkle_root hex (for caller
-    to cross-check against the parsed ZK memo's `root` fragment).
-
-    Raises ValueError on missing components or hash mismatch.
+    """Recompose event_merkle_root from per-component tarball hashes ( convention) and verify it matches what the
+    manifest event would commit to on-chain. Returns the recomposed event_merkle_root hex (for caller to cross-
+    check against the parsed ZK memo's `root` fragment).
     """
     import hashlib
 
@@ -264,7 +202,6 @@ def verify_event_merkle(event: dict, components: dict[str, bytes]) -> str:
     )
 
 
-# ── ZK Vault chain verification (Phase 5 memo round-trip) ────────────────
 
 
 # Caller-supplied async memo fetcher: given a Solana tx_id, return the v=2
@@ -279,16 +216,9 @@ async def verify_event_zk_commit(
     memo_fetch: MemoFetcher,
     prev_event_merkle_root_for_check: Optional[str],
 ) -> None:
-    """Fetch the v=2 memo for event.zk_commit_tx and verify:
-      - memo parses cleanly
-      - memo.event_id matches event.event_id
-      - memo.root matches recomposed_event_merkle_root[:32]
-      - memo.prev matches prev_event_merkle_root_for_check[:16] (or 'genesis')
-
-    Raises ValueError on any mismatch — caller halts restore + emits
-    BACKUP_MERKLE_MISMATCH.
-    Raises RuntimeError on RPC failure — caller halts + emits
-    BACKUP_ZK_DISCONNECT.
+    """Fetch the v=2 memo for event.zk_commit_tx and verify: - memo parses cleanly - memo.event_id matches
+    event.event_id - memo.root matches recomposed_event_merkle_root[:32] - memo.prev matches
+    prev_event_merkle_root_for_check[:16] (or 'genesis')
     """
     sig = event.get("zk_commit_tx")
     if not sig:
@@ -301,11 +231,6 @@ async def verify_event_zk_commit(
         raise RuntimeError(
             f"{HALT_ZK_DISCONNECT}: failed to fetch ZK memo for sig={sig!r}: {e}"
         ) from e
-    # v=3 (5J) — the event's zk_commit_tx is the head (PT) memo; its `mrkl=`
-    # carries the event_merkle_root (same role as v=2 `root=`). Chain linkage
-    # (`prev=`) is a Solana signature verified by the on-chain getSignatures
-    # walk (sovereign restore, 5J-3), not by merkle recompute — so here we
-    # verify content integrity only (event_id + event_merkle_root).
     parsed_v3 = parse_v3_memo(memo_text)
     if parsed_v3 is not None:
         if parsed_v3["event_id"] != event.get("event_id"):
@@ -363,48 +288,11 @@ def apply_event_components(
     verify_patch_hash: bool = True,
     best_effort: bool = False,
 ) -> dict:
-    """Unpack each component tarball and apply per-file diffs into target_dir.
-
-    Args:
-        components: {"personality": bytes, "timechain": bytes, "soul": bytes}.
-        target_dir: scratch dir to reconstruct into.
-        arc_to_target: callable (component, arc_name) → absolute path inside
-            target_dir. Caller-supplied so the on-host PERSONALITY_PATHS
-            mapping isn't hard-coded into the restore engine (which would
-            couple it to backup.py and break cross-environment use).
-        arweave_fetch_skipped_sync: optional sync fetcher for "skipped_files"
-            pointer chain (Phase 7). For Phase 6 full restore we don't need
-            it because the baseline always contains the full file; skipped
-            files in incrementals just mean "unchanged since last event",
-            so we leave the target_dir state untouched for that arc_name.
-        verify_patch_hash: when False, a per-file patch_bytes_sha256 mismatch is
-            logged (advisory) instead of raising — safe ONLY for a caller that
-            has already authenticated each tarball against its on-chain arc
-            (the sovereign restore, INV-MBR-4/12). Default True (strict).
-        best_effort: when True, a per-file APPLY failure (e.g. an xdelta3 patch
-            whose baseline_merkle_root doesn't match the on-disk source — a
-            genuinely unreplayable diff, as in a chain whose baseline diverged
-            from what the producer diffed against) is LOGGED + SKIPPED (the file
-            keeps its last-good / baseline bytes) instead of halting the whole
-            restore. The skipped arc_names are returned in result["skipped"].
-            This recovers the MAXIMUM restorable state from a partially-broken
-            chain — a degraded but real sovereign recovery. Default False (strict).
-
-    Returns dict with {restored_files: int, errors: list[str], warnings:
-    list[str], skipped: list[str]}.
-
-    Raises ValueError on apply failure UNLESS best_effort (then skips the file).
-    """
+    """Unpack each component tarball and apply per-file diffs into target_dir."""
     result = {"restored_files": 0, "errors": [], "warnings": [], "skipped": [],
               "applied": []}
 
     for component, tarball_source in components.items():
-        # tarball_source is a FILESYSTEM PATH (str) or raw compressed bytes.
-        # restore_full passes a PATH → unpack_event_tarball decompresses to a
-        # temp FILE on disk (random-access, low RSS) instead of a RAM BytesIO
-        # (which would materialize a multi-GB member uncompressed) — the
-        # 2026-06-09 fix keeping a baseline reconstruction within the live
-        # worker's memory budget. Bytes still work (other in-memory callers).
         with unpack_event_tarball(tarball_source) as unpacked:
             for file_meta in unpacked.files:
                 arc_name = file_meta["arc_name"]
@@ -412,36 +300,19 @@ def apply_event_components(
                 target_path = arc_to_target(component, arc_name)
 
                 if diff_mode == "skipped":
-                    # Phase 4 skip-if-unchanged pointer. Leave target_dir
+                    # skip-if-unchanged pointer. Leave target_dir
                     # state unchanged — the prior event in the chain
                     # already wrote the current bytes for this arc_name.
                     continue
 
-                # Scratch-then-atomic-rename: tail + xdelta3 encoders open the
-                # output "wb" (truncate); if baseline_path == target_path (the
-                # common chain-replay case) the encoder would truncate the file
-                # it reads from. Scratch keeps the source intact until apply OK.
                 scratch_path = target_path + ".restoring"
 
                 try:
                     if diff_mode == "full":
-                        # FULL-ship member IS the raw file content (a baseline
-                        # DB/FAISS, up to multi-GB). Stream member→scratch in
-                        # chunks (peak = chunk_size, NOT the file size) so the
-                        # chained flip-bridge reconstruction stays within the
-                        # live worker's RSS budget — 2026-06-09 fix. The prior
-                        # path went diff_dict_for → get_patch_bytes f.read(),
-                        # loading the whole 2.2 GB consciousness.db into RAM →
-                        # the 2.8 GB guardian RSS-kill loop. No diff_dict, no
-                        # in-RAM patch_bytes; sha256 verified on the fly.
                         unpacked.stream_member_to(
                             arc_name, scratch_path,
                             verify_hash=verify_patch_hash)
                     else:
-                        # tail / incremental — the patch is SMALL; load it and
-                        # apply against the prior event's bytes (target_path).
-                        # xdelta3/tail apply_diff streams source→output (file
-                        # I/O), so even a multi-GB baseline source is memory-safe.
                         diff_dict = unpacked.diff_dict_for(
                             arc_name, verify_hash=verify_patch_hash)
                         baseline_path = (
@@ -479,7 +350,6 @@ def apply_event_components(
     return result
 
 
-# ── orchestrator (§3.1 step 5-10) ────────────────────────────────────────
 
 
 async def restore_full(
@@ -495,35 +365,7 @@ async def restore_full(
     progress_callback: Optional[Callable[[dict], None]] = None,
     arweave_fetch_to_file: Optional[Callable[[str, str], "Awaitable[bool]"]] = None,
 ) -> RestoreResult:
-    """rFP §3.1 — full crash-recovery restore protocol (steps 5-10).
-
-    Walks the manifest from target_event_id (or latest) back to baseline,
-    fetches each event's tarballs from Arweave, verifies each tarball's
-    sha256 against the manifest, recomposes the event_merkle_root and
-    verifies it matches the on-chain ZK memo's root fragment, then
-    applies baseline + replays incrementals into target_dir.
-
-    Args:
-        manifest: caller-loaded UnifiedManifest. See module docstring on
-            manifest discovery.
-        target_dir: scratch dir for reconstruction (created if absent).
-        arweave_fetch: async callable tx_id -> bytes. Production injects
-            `ArweaveStore.download_file`; tests inject a dict-backed stub.
-        memo_fetch: async callable solana_sig -> memo_text. Set to a
-            stub returning "" + pass verify_zk_chain=False to skip ZK
-            verification (used by Phase 7 single-file restore where the
-            ZK chain has already been verified at full-restore time).
-        arc_to_target: callable (component, arc_name) -> absolute path
-            inside target_dir. See apply_event_components.
-        target_event_id: optionally restore to a specific past event
-            (used by §3.4 on-demand historical fetch). Default: latest.
-        verify_zk_chain: whether to round-trip-verify each event's ZK
-            memo (Maker decision Q2 — full restore-test does full verify).
-        progress_callback: optional dict-emitting callback for the bus
-            (Phase 9 weekly restore-test wires this to BACKUP_RESTORE_PROGRESS).
-
-    Returns: RestoreResult.
-    """
+    """full crash-recovery restore protocol (steps 5-10)."""
     started = time.time()
     out = RestoreResult(status="halted")
     os.makedirs(target_dir, exist_ok=True)
@@ -561,16 +403,6 @@ async def restore_full(
                 "total": len(chain),
             })
 
-        # Steps 7-9 — MEMORY-BOUNDED reconstruction (2026-06-09 RSS-blowup fix).
-        # The old path fetched ALL of an event's component tarballs into one dict
-        # at once, and the decrypting fetch made 2-3 copies of each — for the
-        # large components (DuckDB/FAISS baseline + the ~600MB salvage events)
-        # that peaked RSS at ~2.8GB inside the RSS-capped live BackupWorker → the
-        # guardian kill-loop that disabled chained reconstruction. We now stage
-        # each component to a temp file ONE AT A TIME (peak RSS ≈ a single
-        # component, not the whole event × copies), then apply from the staged
-        # files. verify-before-apply is preserved: per-component sha256 on the
-        # way in, event-Merkle + ZK on the manifest roots before any apply.
         staging_dir = target_dir.rstrip(os.sep) + ".restore_staging"
         os.makedirs(staging_dir, exist_ok=True)
         staged: list[tuple[str, str]] = []  # (component, temp_path)
@@ -590,14 +422,6 @@ async def restore_full(
                     return out
                 tmp = os.path.join(staging_dir, f"{event_id}.{component}.tar")
                 if arweave_fetch_to_file is not None:
-                    # STREAMING path (the live reconstruction) — fetch the
-                    # tarball straight to disk in fixed chunks, constant memory
-                    # regardless of tarball size. The prior in-RAM `arweave_fetch`
-                    # held the whole 595MB compressed salvage tarball → ~960MB
-                    # peak, over backup's 500MB rss_limit. Streaming → <100MB.
-                    # The callable yields a PLAINTEXT tarball at `tmp` (Mode-B
-                    # decryption, if any, handled inside it), so the staged file's
-                    # streamed sha256 must equal the component merkle_root.
                     try:
                         ok = await arweave_fetch_to_file(tx_id, tmp)
                     except Exception as e:
@@ -666,10 +490,6 @@ async def restore_full(
                 staged.append((component, tmp))
                 del data  # free before fetching the next component (the bound)
 
-            # Step 8.b — recompose event_merkle_root. verify_event_merkle reads
-            # event[*].merkle_root (the manifest roots, already byte-verified
-            # above), NOT the tarball bytes — so an empty dict is correct here
-            # (each root is present, else verify_component_merkle had raised).
             try:
                 recomposed_root = verify_event_merkle(event, {})
             except ValueError as e:
@@ -708,11 +528,6 @@ async def restore_full(
                     out.duration_s = time.time() - started
                     return out
 
-            # Step 9 — apply each staged component ONE AT A TIME, passing the
-            # staged tarball PATH (not its bytes): unpack_event_tarball then
-            # decompresses to a temp FILE on disk and stream_member_to streams
-            # each member member→disk, so peak RSS stays at ~a chunk regardless
-            # of member size (a 2.2 GB baseline DB never materializes in RAM).
             for component, tmp in staged:
                 try:
                     apply_result = apply_event_components(
@@ -767,16 +582,12 @@ async def restore_full(
     return out
 
 
-# ── §3.2 + §3.4 — Single-file restore (Tier-3 fallback + on-demand fetch) ─
+# ── + — Single-file restore (Tier-3 fallback + on-demand fetch) ─
 
 
 @dataclass
 class SingleFileRestoreResult:
-    """Outcome of a single-file restore — used by §3.2 boot integrity Tier-3
-    fallback and §3.4 on-demand historical fetch.
-
-    Distinct from the full RestoreResult so callers can wire SPEC §11.H.4
-    Tier-3 cleanly (one-file recovery doesn't need full chain stats)."""
+    """Outcome of a single-file restore — used by boot integrity Tier-3 fallback and on-demand historical fetch."""
     status: str  # "success" | "halted"
     component: str
     arc_name: str
@@ -793,29 +604,14 @@ class SingleFileRestoreResult:
 
 def _file_diff_mode_in_event(event: dict, component: str,
                              arc_name: str) -> Optional[str]:
-    """Look up the manifest event's recorded diff_mode for a single file.
-
-    The unified manifest event's per-component subdict carries either a
-    summary diff_mode (legacy single-mode tarball) or — when packed by
-    backup_event_tarball — the per-file shape is inside the tarball's
-    __event_metadata.json. For pre-fetch chain pruning we can ONLY rely on
-    the manifest-level metadata for now (without round-tripping each
-    tarball just to check whether a file is skipped). The fast path is:
-
-      - event[component] is None        → file definitely not in this event
-      - event[component]["skipped_files"] contains arc_name → skipped
-      - otherwise → assume physically present (caller will discover
-        skipped state when unpacking)
-
-    Returns "skipped" / "present" / None (component missing entirely).
-    """
+    """Look up the manifest event's recorded diff_mode for a single file."""
     sub = event.get(component)
     if sub is None:
         return None
     skipped = sub.get("skipped_files") or []
     if isinstance(skipped, list) and arc_name in skipped:
         return "skipped"
-    # SPEC §24.3 also allows skipped_files to be a dict (per-file pointer)
+    # also allows skipped_files to be a dict (per-file pointer)
     if isinstance(skipped, dict) and arc_name in skipped:
         return "skipped"
     return "present"
@@ -827,24 +623,8 @@ def select_single_file_chain(
     arc_name: str,
     target_event_id: Optional[str] = None,
 ) -> list[dict]:
-    """Walk the manifest to build the minimal chain needed to reconstruct
-    one file at target_event_id (default: latest event).
-
-    Returns chronological [baseline, inc1, inc2, …, target] where:
-      - baseline is the most recent baseline reachable from target_event_id
-      - incrementals between baseline and target are included regardless
-        of whether they have this file or marked it skipped — applying
-        them is a no-op for skipped files but we keep them in the chain
-        so the tarball metadata can confirm the file's intermediate
-        state matches expectations
-
-    Raises ValueError on broken chain / empty manifest.
-
-    Note: this returns the FULL chain in the file's path, not just events
-    where the file changed. The applier handles skipped entries as no-ops
-    against the prior reconstructed bytes — keeps the algorithm aligned
-    with the full-restore logic and lets the Phase 7 caller share the
-    same Merkle verification path.
+    """Walk the manifest to build the minimal chain needed to reconstruct one file at target_event_id (default:
+    latest event).
     """
     return select_restore_chain(manifest, target_event_id=target_event_id)
 
@@ -861,25 +641,7 @@ async def restore_single_file(
     verify_zk_chain: bool = False,
     expected_post_merkle_root: Optional[str] = None,
 ) -> SingleFileRestoreResult:
-    """rFP §3.2 / §3.4 — reconstruct a single file's contents at output_path.
-
-    Walks the manifest chain to target_event_id (or latest), fetches the
-    minimum set of component tarballs needed, applies the file's
-    baseline → incremental → … sequence, verifies the final sha256
-    against expected_post_merkle_root (if provided, e.g. for boot-integrity
-    Tier-3 fallback when SPEC §11.H.5 already knows what hash it wants).
-
-    `verify_zk_chain` defaults to False here because:
-      - §3.2 Tier-3 fallback runs during boot — Solana RPC may not be
-        available yet; the local manifest + Arweave tarball Merkle is
-        sufficient (Maker can run `arch_map backup verify --restore-sim`
-        to verify the ZK chain end-to-end as a separate operation).
-      - §3.4 on-demand historical fetch is operator-driven and typically
-        already has confidence in the chain.
-
-    Caller can opt back into ZK verification (full belt-and-suspenders)
-    by passing memo_fetch + verify_zk_chain=True.
-    """
+    """reconstruct a single file's contents at output_path."""
     started = time.time()
     out = SingleFileRestoreResult(
         status="halted", component=component, arc_name=arc_name,
@@ -913,12 +675,6 @@ async def restore_single_file(
             out.duration_s = time.time() - started
             return out
     if os.path.exists(output_path):
-        # We will atomically replace at the end, but apply_diff opens the
-        # output in "wb" mode internally — to avoid disturbing the live
-        # file at output_path (e.g. when this is the boot-fallback path
-        # for a partially-corrupted file), we apply into scratch_path
-        # which becomes the chain's working location until the final
-        # rename.
         pass
 
     prev_event_merkle_root: Optional[str] = None
@@ -964,15 +720,6 @@ async def restore_single_file(
             out.duration_s = time.time() - started
             return out
 
-        # Optional ZK Vault round-trip (recomposes event_merkle_root from
-        # ALL components — for single-file restore this means fetching the
-        # other components too if we want the recomposition to match. To
-        # keep §3.2 fallback fast we recompose using the manifest's recorded
-        # per-component merkle_roots — which is what verify_event_merkle
-        # does when components dict is missing keys. The Tier-3 boot
-        # fallback consciously trades the cross-component network fetch
-        # for boot speed; full ZK verification is the operator's job via
-        # restore-sim).
         if verify_zk_chain and memo_fetch is not None:
             try:
                 recomposed = verify_event_merkle(event, {component: tarball_bytes})
@@ -1059,10 +806,6 @@ async def restore_single_file(
             return out
         out.applied_events.append(event_id)
 
-    # The file must have been physically produced by at least one event;
-    # if scratch_path doesn't exist, the file was "always skipped" — that
-    # is itself a chain-integrity failure (a file should have a physical
-    # presence somewhere in its chain).
     if not os.path.exists(scratch_path):
         out.halt_reason = HALT_APPLY_FAILED
         out.errors.append(
@@ -1117,14 +860,7 @@ async def fetch_file_at_event(
     target_event_id: str,
     arweave_fetch: ArweaveFetcher,
 ) -> bytes:
-    """rFP §3.4 — on-demand big-DB historical fetch.
-
-    Reconstruct one file's contents at a specific past event_id and return
-    the raw bytes. Used for "what was inner_memory.db like 14 days ago?"
-    inspection queries without restoring the whole VPS state.
-
-    Raises ValueError on any restore failure — caller catches + handles.
-    """
+    """on-demand big-DB historical fetch."""
     import tempfile
     with tempfile.NamedTemporaryFile(
         delete=False, prefix=f"titan_fetch_{arc_name.replace('/', '_')}_",
@@ -1154,7 +890,7 @@ async def fetch_file_at_event(
                 pass
 
 
-# ── §3.1 step 12 — RESURRECTION_COMPLETE Solana memo ────────────────────
+# ── step 12 — RESURRECTION_COMPLETE Solana memo ────────────────────
 
 
 async def emit_resurrection_memo(
@@ -1162,15 +898,7 @@ async def emit_resurrection_memo(
     from_event_id: str,
     ts: Optional[float] = None,
 ) -> Optional[str]:
-    """rFP §3.1 step 12 — inscribe permanent on-chain proof of continuity.
-
-    Memo format (deliberately distinct from the v=2 backup memo so chain
-    walkers can tell them apart):
-      `RESURRECTION;from_event={event_id};ts={unix_ts}`
-
-    Returns tx_id on success, None on failure. Failure is non-fatal —
-    Titan is alive either way; the memo is documentary, not load-bearing.
-    """
+    """step 12 — inscribe permanent on-chain proof of continuity."""
     if not network or not hasattr(network, "send_sovereign_transaction"):
         return None
     try:
@@ -1186,8 +914,7 @@ async def emit_resurrection_memo(
         sig = await network.send_sovereign_transaction([ix], priority="LOW")
         if sig:
             logger.info(
-                "[Restore] §3.1 step 12: RESURRECTION memo on-chain "
-                "tx=%s from_event=%s", sig[:20] if len(sig) > 20 else sig,
+                "[Restore] step 12: RESURRECTION memo on-chain tx=%s from_event=%s", sig[:20] if len(sig) > 20 else sig,
                 from_event_id[:8])
         return sig
     except Exception as e:
@@ -1199,24 +926,8 @@ async def emit_resurrection_memo(
 
 
 def build_arc_to_target(install_root: str) -> Callable[[str, str], str]:
-    """Build the production `arc_to_target` that restores reconstructed files
-    back to their real on-disk locations under `install_root`.
-
-    The restore engine (restore_full / apply_event_components) deliberately
-    keeps `arc_to_target` caller-supplied so it never hard-depends on
-    backup.py (see module docstring). This is the *caller-side* builder for
-    a real resurrection — it inverts RebirthBackup's `(src_path, arc_name)`
-    tuples per component, mirroring `RebirthBackup._archive_name_to_path`
-    (exact arc → src_path; directory arc → src_path + suffix), and resolves
-    every result against `install_root`.
-
-    Component → path-tuple source matches backup.py's unified_v2 tier build
-    (`_run_unified_backup_v2`): personality→PERSONALITY_PATHS,
-    timechain→TIMECHAIN_PATHS, soul→WEEKLY_EXTRA_PATHS.
-
-    Raises ValueError for an unknown component or an arc_name that matches no
-    tuple in that component's map — a halt-worthy manifest/backup mismatch
-    the caller must surface, never silently drop.
+    """Build the production `arc_to_target` that restores reconstructed files back to their real on-disk locations
+    under `install_root`.
     """
     from titan_hcl.logic.backup import RebirthBackup
 
@@ -1260,19 +971,7 @@ def atomic_swap_target_into_data(
     data_dir: str = "data",
     keep_old_as: str = "data.pre_restore",
 ) -> dict:
-    """rFP §3.1 step 11 prep — atomically swap restored target_dir into the
-    live `data/` location.
-
-    Steps:
-      1. Rename `data` → `data.pre_restore` (preserves prior state)
-      2. Rename `target_dir` → `data`
-      3. fsync parent dir for durability
-
-    If step 2 fails, attempts to restore step 1 (rename pre_restore back).
-
-    Returns {"swapped": bool, "preserved_at": str or None,
-             "errors": list[str]}.
-    """
+    """step 11 prep — atomically swap restored target_dir into the live `data/` location."""
     out = {"swapped": False, "preserved_at": None, "errors": []}
     parent = os.path.dirname(os.path.abspath(data_dir)) or "."
     preserved = os.path.join(parent, keep_old_as)

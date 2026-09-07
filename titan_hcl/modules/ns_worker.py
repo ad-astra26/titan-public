@@ -1,95 +1,4 @@
-"""
-NS Worker — L2 Subprocess (C-S5 §10 D22 + SPEC §7.1).
-
-Owns the 11 NeuralReflexNet program references + the titanvm_registers.bin
-shm slot.
-
-Sibling module of:
-  - hormonal_worker.py (hormonal_state.bin — 11 hormones × 4 fields)
-  - neuromod_worker.py (neuromod_state.bin — 6 neuromods × float32)
-
-# Slot
-
-`titanvm_registers.bin` — 24 (universal SeqLock header) + 176 (11 × 4
-× float32 LE) = 200 bytes total. Same byte count as hormonal_state.bin
-(SPEC v0.1.4 sibling-symmetric layout).
-
-Per-program fields (axis 1 of the (11, 4) shape):
-  [0] urgency       — most recent output urgency from this program
-                       (tracked by the worker, NOT a NeuralReflexNet attr)
-  [1] fire_count    — cumulative fire count (NeuralReflexNet.fire_count)
-  [2] total_updates — cumulative training steps (NeuralReflexNet.total_updates)
-  [3] last_loss     — most recent training loss (NeuralReflexNet.last_loss)
-
-Program canonical order matches NS_PROGRAMS in
-`titan_hcl/logic/emot_bundle_protocol.py:164-168`:
-  inner: REFLEX, FOCUS, INTUITION, IMPULSE, METABOLISM
-  outer: CREATIVITY, CURIOSITY, EMPATHY, REFLECTION, INSPIRATION, VIGILANCE
-
-# Bus protocol
-
-  CONSUMES:
-    - KERNEL_EPOCH_TICK / EPOCH_TICK — drives slot write cadence (per epoch)
-    - ACTION_RESULT — IMPULSE outcome recording (per rFP_phase_c_impulse_engine_d8_3_migration §2.E)
-    - MODULE_SHUTDOWN — clean exit; triggers ImpulseEngine + IntuitionEngine state persist
-    - SWAP_HANDOFF / ADOPTION_REQUEST — B.2.1 supervision-transfer
-  EMITS:
-    - MODULE_READY — once on boot
-    - MODULE_HEARTBEAT — periodic
-    - NS_READY — once on boot (peers know NS slot is live)
-    - IMPULSE — autonomous-action signal (per rFP §2.C, every spirit-clock tick on Trinity deficit)
-    - HORMONE_STIMULUS — cross-worker hormone accumulation bridge (per rFP §2.D, → hormonal_worker)
-
-# NS program ownership (per SPEC §7.1 line 702 + master plan §10 D15/D22/§10.5)
-
-Under flag-on (microkernel.shm_ns_enabled = true), this worker is the
-authoritative writer of titanvm_registers.bin AND the authoritative
-owner of the IMPULSE + INTUITION NS programs (lifted from spirit_worker
-per rFP_phase_c_impulse_engine_d8_3_migration §2.A, 2026-05-12).
-
-Pipeline (IMPULSE NS program):
-  1. Read inner_body_5d.bin / inner_mind_15d.bin / inner_spirit_45d.bin
-     via StateRegistryReader (per G18-G22, SHM not bus.request).
-  2. ImpulseEngine.observe(body, mind, spirit_tensor, intuition_suggestion)
-     → fire IMPULSE on Trinity deficit exceeding adaptive threshold.
-  3. Publish bus.IMPULSE (consumed by parent's _agency_loop → _handle_impulse
-     → bus.request_async("handle_intent", agency_worker) — unchanged).
-  4. On Trinity max_deficit > 0.1: publish bus.HORMONE_STIMULUS to
-     hormonal_worker (replaces in-process neural_nervous_system._hormonal
-     accumulate call from spirit_worker:2692-2703 — HormonalSystem lives
-     in hormonal_worker per SPEC §7.1 line 703 + master plan D15).
-  5. Subscribe bus.ACTION_RESULT (from agency_worker after handle_intent):
-       - impulse_engine.record_outcome(impulse_id, trinity_before, trinity_after)
-         (adaptive threshold EMA — in-process)
-       - programs["IMPULSE"].record_outcome(reward=delta, program="IMPULSE")
-         (discrete reward to IMPULSE NeuralReflexNet — in-process)
-
-Pipeline (INTUITION NS program — co-migrated as IMPULSE dependency):
-  ImpulseEngine.observe() reads intuition._last_suggestion in-process.
-  IntuitionEngine.suggest(body, mind, spirit) runs on ns_worker's tick
-  (no filter_down dependency — current spirit_worker passes filter_down
-  but IntuitionEngine.suggest's main body does not use it; verified
-  2026-05-12). On ACTION_RESULT: intuition.record_outcome + per master
-  plan D15 bridge to INTUITION NeuralReflexNet via in-process
-  programs["INTUITION"].record_outcome.
-
-# Flag-gated startup
-
-When microkernel.shm_ns_enabled = false (legacy), this worker is NOT
-autostarted; spirit_worker NS logic remains authoritative on that Titan.
-Default in plugin.py:1053 is True (autostart). T1+T2 remain on Phase
-A+B legacy under flag-off until cascade per rFP §2.H + §3.G.5-G.6.
-
-# Flag-gated startup
-
-When `microkernel.shm_ns_enabled = false` (default), this worker is NOT
-autostarted by Guardian — existing spirit_worker NS logic remains
-authoritative. When the flag flips, slot writes here become canonical.
-
-See: titan-docs/PLAN_microkernel_phase_c_s5_inner_trinity.md §0.5 +
-     titan-docs/PLAN_microkernel_phase_c_l0_l1_rust.md §10.5 chunk C5-5 +
-     titan-docs/specs/SPEC_titan_architecture.md §7.1 row 578.
-"""
+"""NS Worker — L2 Subprocess."""
 from __future__ import annotations
 
 import json
@@ -110,10 +19,6 @@ from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger("ns")
 
-# Canonical NS program roster — must match emot_bundle_protocol.py:164-168.
-# Frozen here for slot-layout determinism; any addition requires a SPEC
-# PATCH bump (NS_PROGRAM_COUNT change → TITANVM_REGISTERS_SCHEMA_VERSION
-# bump per SPEC §3.1 D05).
 NS_PROGRAM_NAMES: tuple[str, ...] = tuple(NS_PROGRAMS)
 
 NS_PROGRAM_COUNT = 11
@@ -126,16 +31,6 @@ FIELD_FIRE_COUNT = 1
 FIELD_TOTAL_UPDATES = 2
 FIELD_LAST_LOSS = 3
 
-# Peak-hold decay for `last_urgencies` (rFP_dead_dim_wiring_fix §2.C +
-# SPEC §7.1 + D-SPEC-68 v1.13.0). NS programs publish per-tick urgencies
-# that snap to 0 immediately post-fire (legacy NervousSystem.evaluate
-# returns only `urgency > 0` entries); downstream consumers
-# (titanvm_registers SHM + emot_cgn substrate cache) need non-zero
-# variance to register a live signal. Peak-hold formula applied on each
-# `ns_program_urgencies_input.bin` SHM read: new = max(current, prev × decay).
-# With decay=0.9 at ~1Hz consciousness-epoch cadence, a transient peak of
-# 0.7 decays to ~0.07 after ~22 ticks (~22s) — enough memory to register
-# variance, short enough to track real urgency shifts.
 URGENCY_PEAK_HOLD_DECAY = 0.9
 
 # Cadence + lifecycle constants.
@@ -143,12 +38,9 @@ HEARTBEAT_INTERVAL_S = 30.0
 SLOT_WRITE_MIN_INTERVAL_S = 1.0
 POLL_INTERVAL_S = 0.2
 
-# Spirit-clock cadence preserved verbatim from spirit_worker (60s default).
-# Per rFP_phase_c_impulse_engine_d8_3_migration §3.B.3 — the cadence at which
-# ImpulseEngine.observe() ticks. Internal _last_impulse_ts gate enforces.
 IMPULSE_TICK_INTERVAL_S = 60.0
 
-# impulse_engine_state.bin publish cadence — SPEC §7.1 row 711 specifies 1 Hz.
+# impulse_engine_state.bin publish cadence — row 711 specifies 1 Hz.
 IMPULSE_STATE_PUBLISH_INTERVAL_S = 1.0
 
 # IMPULSE deficit threshold for HORMONE_STIMULUS bridge — verbatim from
@@ -165,7 +57,7 @@ NS_REWARD_THRESHOLD = 0.05
 # Persistence cadence — save state every N ticks (in addition to MODULE_SHUTDOWN).
 STATE_PERSIST_EVERY_N_TICKS = 100
 
-# Module name (matches SPEC §9.B titan_HCL row line 982 + SPEC §7.1).
+# Module name (matches titan_HCL row line 982).
 MODULE_NAME = "ns_module"
 
 
@@ -173,21 +65,8 @@ def encode_ns_state(
     programs: Optional[dict],
     urgencies: Optional[dict] = None,
 ) -> np.ndarray:
-    """Encode NS program state to a (11, 4) float32 numpy array suitable
-    for direct write to `titanvm_registers.bin` via StateRegistryWriter.
-
-    Args:
-        programs: dict[str, NeuralReflexNet] — typically
-            `NeuralNervousSystem.programs`. None or empty → all-zero output.
-        urgencies: dict[str, float] — most-recent urgency per program,
-            tracked separately by the worker (NeuralReflexNet does not
-            store urgency as an attribute). None → urgency column all 0.0.
-
-    Row order = NS_PROGRAM_NAMES canonical (= NS_PROGRAMS).
-    Field order per row: [urgency, fire_count, total_updates, last_loss].
-    Counts (fire_count, total_updates) are float32-cast from int (precision
-    loss above 2^24 ≈ 16.7M is acceptable; titanvm_registers is read-mostly
-    observability state, not counter authority).
+    """Encode NS program state to a (11, 4) float32 numpy array suitable for direct write to `titanvm_registers.bin`
+    via StateRegistryWriter.
     """
     arr = np.zeros((NS_PROGRAM_COUNT, NS_FIELD_COUNT), dtype=np.float32)
     if not programs:
@@ -205,9 +84,7 @@ def encode_ns_state(
 
 
 def decode_ns_state(arr: np.ndarray) -> dict[str, dict[str, float]]:
-    """Reverse of `encode_ns_state` — returns
-    `{program_name: {urgency, fire_count, total_updates, last_loss}}`.
-    """
+    """Reverse of `encode_ns_state` — returns `{program_name: {urgency, fire_count, total_updates, last_loss}}`."""
     if arr.shape != (NS_PROGRAM_COUNT, NS_FIELD_COUNT):
         raise ValueError(
             f"titanvm_registers shape mismatch: expected "
@@ -225,12 +102,7 @@ def decode_ns_state(arr: np.ndarray) -> dict[str, dict[str, float]]:
 
 
 def _build_neural_nervous_system(full_config: dict):
-    """Construct a NeuralNervousSystem.
-
-    Uses default config from titan_params.toml's [neural_nervous_system]
-    section (same as spirit_worker's existing NN init). Each L2 worker
-    that owns NS state instantiates its own copy — no shared singleton.
-    """
+    """Construct a NeuralNervousSystem."""
     from titan_hcl.logic.neural_nervous_system import NeuralNervousSystem
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -257,14 +129,7 @@ def _maybe_get_writer(spec, titan_id: str):
 
 
 def _maybe_get_titanvm_spec():
-    """Build the RegistrySpec for titanvm_registers.bin.
-
-    The shape (11, 4) is NOT yet declared in state_registry.py module-level
-    (only neuromod_state, inner_spirit_45d, etc. live there today). We
-    construct it inline using the auto-generated TITANVM_REGISTERS_SCHEMA_VERSION
-    constant. Future cleanup: promote to module-level RegistrySpec parallel
-    to NEUROMOD_STATE / HORMONAL_STATE.
-    """
+    """Build the RegistrySpec for titanvm_registers.bin."""
     from titan_hcl.core.state_registry import RegistrySpec
     from titan_hcl._phase_c_constants import TITANVM_REGISTERS_SCHEMA_VERSION
     return RegistrySpec(
@@ -276,16 +141,10 @@ def _maybe_get_titanvm_spec():
     )
 
 
-# ── IMPULSE + INTUITION NS program engines (rFP §3.B.1-B.4) ──────────
+# ── IMPULSE + INTUITION NS program engines ──────────
 
 def _init_impulse_engine(config: dict):
-    """Initialize Step 7.1 Impulse Engine.
-
-    Lifted verbatim from spirit_worker.py:1078 + spirit_worker.py:_init_impulse_engine
-    (see legacy site for cfg dispatch semantics). [impulse] config section
-    is plumbed through ImpulseEngine.__init__ which falls back to historical
-    hardcoded defaults on missing keys.
-    """
+    """Initialize Step 7.1 Impulse Engine."""
     try:
         from titan_hcl.logic.impulse_engine import ImpulseEngine
         return ImpulseEngine(config=config)
@@ -295,13 +154,7 @@ def _init_impulse_engine(config: dict):
 
 
 def _init_intuition_engine(config: Optional[dict]):
-    """Initialize INTUITION engine.
-
-    Lifted verbatim from spirit_worker.py:12442 — same fallback semantics.
-    Co-migrated alongside ImpulseEngine per rFP §2.I (mandatory dependency
-    closure: ImpulseEngine.observe() reads intuition._last_suggestion
-    in-process).
-    """
+    """Initialize INTUITION engine."""
     try:
         from titan_hcl.logic.intuition import IntuitionEngine
         return IntuitionEngine(config=config)
@@ -311,11 +164,7 @@ def _init_intuition_engine(config: Optional[dict]):
 
 
 def _build_shm_reader_bank(titan_id: str):
-    """Construct ShmReaderBank for Inner Trinity + hormonal SHM reads.
-
-    Per G18-G22 — SHM only, no bus.request for state lookup. The bank
-    handles SeqLock validation + age-tagging internally.
-    """
+    """Construct ShmReaderBank for Inner Trinity + hormonal SHM reads."""
     try:
         from titan_hcl.api.shm_reader_bank import ShmReaderBank
         return ShmReaderBank(titan_id=titan_id)
@@ -327,16 +176,7 @@ def _build_shm_reader_bank(titan_id: str):
 
 
 def _build_impulse_state_writer(titan_id: str):
-    """Construct StateRegistryWriter for impulse_engine_state.bin.
-
-    Uses the canonical IMPULSE_ENGINE_STATE_SPEC from spirit_state_specs
-    (variable_size=True per SPEC §7.1 — msgpack payload requires
-    write_variable() so reader decodes exactly len(encoded) bytes; padding
-    after encoded bytes breaks msgpack decode with "extra data" error).
-
-    G21 single-writer: spirit_state_publisher's writer is gated off under
-    shm_ns_enabled=true; ns_worker is the sole writer here.
-    """
+    """Construct StateRegistryWriter for impulse_engine_state.bin."""
     try:
         from titan_hcl.logic.spirit_state_specs import (
             IMPULSE_ENGINE_STATE_SPEC,
@@ -359,21 +199,7 @@ def _publish_impulse_engine_state(
     impulse_engine,
     shm_bank,
 ) -> None:
-    """Write impulse_engine_state.bin payload.
-
-    Schema (preserves spirit_state_publisher._publish_impulse_engine_state
-    contract verbatim — consumers unchanged):
-      {
-        "engine": ImpulseEngine.get_stats() output,
-        "hormones": {name: {level, fire_threshold, refractory_until_ts,
-                            peak_level, last_fire_ts}, ...},
-        "ts": float,
-      }
-
-    Under flag-on ns_worker reads `hormonal_state.bin` via ShmReaderBank for
-    the per-hormone section (HormonalSystem lives in hormonal_worker per
-    SPEC §7.1 line 703; G18 SHM-only state transport).
-    """
+    """Write impulse_engine_state.bin payload."""
     if writer is None or impulse_engine is None:
         return
     try:
@@ -404,10 +230,6 @@ def _publish_impulse_engine_state(
                         "refractory_until_ts": float(
                             fields.get("refractory", 0.0)),
                         "peak_level": float(fields.get("peak_level", 0.0)),
-                        # last_fire_ts is not surfaced by hormonal_state.bin
-                        # (per SPEC §7.1 line 703: 4 fields = level / threshold
-                        # / refractory / peak_level). Default 0.0; consumers
-                        # tolerate per legacy publisher.
                         "last_fire_ts": 0.0,
                     }
         except Exception as e:
@@ -427,17 +249,12 @@ def _publish_impulse_engine_state(
                 "[NSWorker] impulse_engine_state payload %d > cap %d — skipping",
                 len(encoded), max_bytes)
             return
-        # variable_size=True slot: write_variable(bytes) — payload size
-        # lands in per-buffer metadata so readers decode exactly len(encoded)
-        # bytes (no zero-padding suffix; otherwise msgpack chokes on
-        # "extra data" — verified live on T3 2026-05-12).
         writer.write_variable(encoded)
     except Exception as e:
         swallow_warn('[NSWorker] impulse_engine_state write failed', e,
                      key="modules.ns_worker.impulse_engine_state_write_failed", throttle=100)
 
 
-# ── State persistence (rFP §2.G + B.10-B.11) ─────────────────────────
 
 def _ns_state_path(full_config: dict) -> str:
     """Resolve `data/ns_worker_state.json` per data_dir config."""
@@ -449,7 +266,7 @@ def _ns_state_path(full_config: dict) -> str:
 
 
 def _load_ns_state(path: str, impulse_engine, intuition_engine) -> None:
-    """Restore adaptive state from JSON on boot. G16 critical-data."""
+    """Restore adaptive state from JSON on boot. critical-data."""
     if not os.path.exists(path):
         return
     try:
@@ -490,7 +307,7 @@ def _load_ns_state(path: str, impulse_engine, intuition_engine) -> None:
 
 
 def _save_ns_state(path: str, impulse_engine, intuition_engine) -> None:
-    """Snapshot adaptive state to JSON. G16 critical-data."""
+    """Snapshot adaptive state to JSON. critical-data."""
     state: dict[str, Any] = {"ts": time.time()}
     if impulse_engine is not None:
         try:
@@ -512,7 +329,7 @@ def _save_ns_state(path: str, impulse_engine, intuition_engine) -> None:
             pass
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        # Atomic write — temp + rename per G16 critical-data discipline.
+        # Atomic write — temp + rename per critical-data discipline.
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
@@ -521,7 +338,7 @@ def _save_ns_state(path: str, impulse_engine, intuition_engine) -> None:
         logger.warning("[NSWorker] state save failed (%s): %s", path, e)
 
 
-# ── IMPULSE tick pipeline (rFP §3.B.3 + B.6) ─────────────────────────
+# ── IMPULSE tick pipeline ─────────────────────────
 
 def _run_impulse_tick(
     send_queue,
@@ -530,20 +347,11 @@ def _run_impulse_tick(
     intuition_engine,
     shm_bank,
 ) -> None:
-    """Run one IMPULSE NS program tick.
-
-    Lifted from spirit_loop._run_impulse + spirit_worker.py:2685-2703,
-    rewired for cross-worker architecture per rFP §2.B + §2.D.
-
-    Reads (body, mind, spirit_tensor) from SHM (G18). Calls
-    ImpulseEngine.observe(). On positive return → publish bus.IMPULSE.
-    On Trinity deficit > HORMONE_STIMULUS_DEFICIT_THRESHOLD → publish
-    bus.HORMONE_STIMULUS to hormonal_worker.
-    """
+    """Run one IMPULSE NS program tick."""
     if not impulse_engine or shm_bank is None:
         return
 
-    # G18: SHM reads for Inner Trinity tensors.
+    # SHM reads for Inner Trinity tensors.
     body_snap = None
     mind_snap = None
     spirit_snap = None
@@ -575,9 +383,6 @@ def _run_impulse_tick(
     intuition_suggestion = None
     if intuition_engine is not None:
         try:
-            # IntuitionEngine.suggest accepts filter_down=None per its
-            # signature (intuition.py:71); main body does not use it
-            # (verified 2026-05-12 — see rFP §1.G).
             intuition_engine.suggest(
                 body_values, mind_values, spirit_tensor, filter_down=None)
             intuition_suggestion = getattr(
@@ -634,14 +439,7 @@ def _handle_action_result(
     intuition_engine,
     nervous_system,
 ) -> None:
-    """Consume bus.ACTION_RESULT for IMPULSE outcome learning.
-
-    Lifted from spirit_worker.py:8402-8430 (verbatim semantics).
-    Adaptive threshold EMA + IMPULSE NeuralReflexNet discrete reward.
-
-    nervous_system.programs contains NeuralReflexNets including IMPULSE +
-    INTUITION (NeuralReflexNets live in ns_worker per master plan §10 D15).
-    """
+    """Consume bus.ACTION_RESULT for IMPULSE outcome learning."""
     if not impulse_engine:
         return
     try:
@@ -655,7 +453,7 @@ def _handle_action_result(
             impulse_id, trinity_before, trinity_after)
 
         # Discrete reward to IMPULSE NeuralReflexNet (in-process —
-        # NeuralReflexNets live in ns_worker per master plan §10 D15).
+        # NeuralReflexNets live in ns_worker per master plan).
         if nervous_system is not None:
             try:
                 delta = (
@@ -681,10 +479,6 @@ def _handle_action_result(
         logger.warning("[NSWorker] ACTION_RESULT handling failed: %s", e)
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel.
-# Flipped True after NeuralNervousSystem + (optional) IMPULSE pipeline init
-# complete. Gates SHM-slot heartbeat so titan_hcl's 1Hz poll sees real
-# liveness rather than the boot-time "subscribed-but-not-warm" lie.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -701,16 +495,8 @@ def ns_worker_main(
     name: str,
     config: dict,
 ) -> None:
-    """Main loop for the NS worker subprocess.
-
-    Args:
-        recv_queue: bus → worker
-        send_queue: worker → bus
-        name: Guardian module name (must equal MODULE_NAME = "ns_module")
-        config: full config dict — used for titan_id, neural_nervous_system
-            config, and the microkernel.shm_ns_enabled flag.
-    """
-    # Phase 11 §11.I.5 (Chunk 11N) — readiness flag reset per entry.
+    """Main loop for the NS worker subprocess."""
+    # readiness flag reset per entry.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -720,11 +506,6 @@ def ns_worker_main(
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21 per worker) ──
-    # Constructed BEFORE slow NeuralNervousSystem init so the slot publishes
-    # state="starting" immediately. In-loop heartbeat (below) calls
-    # _state_writer.heartbeat() each cycle so guardian_hcl's staleness
-    # detector doesn't kill mid-boot.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -743,8 +524,6 @@ def ns_worker_main(
             "(continuing on legacy path): %s", _sw_err)
 
     full_config = config or {}
-    # rFP_trinity_130d_phase2_5_closure §4 (2026-05-08): use canonical
-    # resolve_titan_id() — see hormonal_worker.py for full rationale.
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = (
         (get_params("info_banner") or {}).get("titan_id")
@@ -766,9 +545,9 @@ def ns_worker_main(
         spec = _maybe_get_titanvm_spec()
         writer = _maybe_get_writer(spec, titan_id)
 
-    # IMPULSE + INTUITION NS programs (rFP_phase_c_impulse_engine_d8_3_migration §3.B).
+    # IMPULSE + INTUITION NS programs.
     # Both engines instantiated under flag-on; spirit_worker's legacy paths
-    # gated off in parallel per §3.C.
+    # gated off in parallel
     impulse_engine = None
     intuition_engine = None
     shm_bank = None
@@ -779,7 +558,7 @@ def ns_worker_main(
         intuition_engine = _init_intuition_engine(full_config)
         shm_bank = _build_shm_reader_bank(titan_id)
         impulse_state_writer = _build_impulse_state_writer(titan_id)
-        # G16 critical-data: restore adaptive state on boot.
+        # critical-data: restore adaptive state on boot.
         _load_ns_state(ns_state_path, impulse_engine, intuition_engine)
         logger.info(
             "[NSWorker] IMPULSE pipeline armed — engine=%s intuition=%s "
@@ -789,30 +568,15 @@ def ns_worker_main(
             "yes" if shm_bank else "no",
             "yes" if impulse_state_writer else "no")
 
-    # Most-recent urgency tracked separately — NeuralReflexNet does not
-    # store urgency as an attribute. Source-of-truth (rFP_dead_dim_wiring_fix
-    # §2.C, SPEC §7.1 + D-SPEC-68 v1.13.0): cognitive_worker writes
-    # `ns_program_urgencies_input.bin` SHM slot per consciousness epoch
-    # from `coordinator._last_nervous_signals`. We poll the slot in the
-    # slot-write block below and apply peak-hold-decay to preserve
-    # transient post-fire urgency peaks across the ~10-tick fire→reset
-    # cycle (so the downstream SHM titanvm_registers urgency column +
-    # emot_cgn ns_urgencies bundle have nonzero variance for the
-    # dead-dim detector).
     last_urgencies: dict[str, float] = {n: 0.0 for n in NS_PROGRAM_NAMES}
 
     boot_ts = time.time()
-    # Phase 11 §11.I.2 — slot transition: starting → booted (D-SPEC-141 / v1.65.0).
-    # MODULE_READY bus emit DELETED per locked D2 (no shim, no dual-publish).
-    # SHM slot is the contract; titan_hcl's 1Hz poll detects "booted" and
-    # dispatches MODULE_PROBE_REQUEST → handler below transitions slot to "running".
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[NSWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[NSWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[NSWorker] Phase 11 write_state(booted) failed: %s", _swb_err)
@@ -840,7 +604,7 @@ def ns_worker_main(
     slot_write_count = 0
     impulse_tick_count = 0
     impulse_publish_count = 0
-    urg_input_read_err_count = 0  # rFP_dead_dim_wiring_fix §2.C — first-fail + every-100th log
+    urg_input_read_err_count = 0  # first-fail + every-100th log
 
     while True:
         now = time.time()
@@ -854,15 +618,14 @@ def ns_worker_main(
                 send_queue, name, impulse_engine, intuition_engine, shm_bank)
             last_impulse_tick_ts = now
             impulse_tick_count += 1
-            # Periodic persistence after every N ticks (G16 critical-data).
             if (impulse_tick_count - last_state_persist_tick
                     >= STATE_PERSIST_EVERY_N_TICKS):
                 _save_ns_state(ns_state_path, impulse_engine, intuition_engine)
                 last_state_persist_tick = impulse_tick_count
 
-        # impulse_engine_state.bin publish — 1 Hz per SPEC §7.1 line 711.
-        # G21 single-writer: spirit_worker's _publish_impulse_engine_state
-        # gated off under flag-on (§3.C.8).
+        # impulse_engine_state.bin publish — 1 Hz per line 711.
+        # single-writer: spirit_worker's _publish_impulse_engine_state
+        # gated off under flag-on.
         if (flag_on and impulse_state_writer is not None
                 and impulse_engine is not None
                 and (now - last_impulse_state_publish_ts)
@@ -892,7 +655,7 @@ def ns_worker_main(
                 })
             except Exception:
                 pass
-            # Phase 11 §11.I.5 — SHM-slot heartbeat sidecar.
+            # SHM-slot heartbeat sidecar.
             if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
                 try:
                     _state_writer.heartbeat()
@@ -909,7 +672,7 @@ def ns_worker_main(
 
         msg_type = msg.get("type")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
+        # ── — MODULE_PROBE_REQUEST handler ─────────────
         if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -937,13 +700,6 @@ def ns_worker_main(
 
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[NSWorker] Shutdown received — persisting state + exit")
-            # G16 critical-data — final state snapshot on clean shutdown.
-            # AUDIT §C fix (rFP §P2): was gated on `impulse_engine is not None`
-            # while intuition state is LOADED unconditionally on boot (line 773).
-            # If ImpulseEngine init fails (None) but IntuitionEngine succeeds,
-            # intuition._trust/_suggestion_count loaded-but-never-saved → lost on
-            # respawn. _save_ns_state already serializes each engine independently
-            # (lines 493/502), so fire the flush if EITHER engine is present.
             if flag_on and (impulse_engine is not None
                             or intuition_engine is not None):
                 _save_ns_state(
@@ -954,16 +710,6 @@ def ns_worker_main(
             or msg_type == getattr(bus, "EPOCH_TICK", "EPOCH_TICK")
         if is_epoch_tick:
             epoch_count += 1
-            # Bug C consumer (rFP_dead_dim_wiring_fix §2.C, SPEC §7.1 +
-            # D-SPEC-68 v1.13.0): read canonical NS-program urgencies
-            # from `ns_program_urgencies_input.bin` SHM slot (written by
-            # cognitive_worker from `coordinator._last_nervous_signals`)
-            # and update last_urgencies with peak-hold-decay. Closes the
-            # load-bearing cross-process wire-up gap from the ns_worker
-            # L2 carve-out — without this, last_urgencies stayed at
-            # zeros → SHM titanvm_registers urgency column + downstream
-            # NS_URGENCIES_UPDATE → emot_cgn `ns_urgencies` substrate
-            # cache all read dead values fleet-wide.
             if shm_bank is not None:
                 try:
                     _urg_snap = shm_bank.read_ns_program_urgencies_input()
@@ -1003,12 +749,6 @@ def ns_worker_main(
                     logger.warning(
                         "[NSWorker] slot write failed (epoch=%d): %s",
                         epoch_count, e)
-                # RFP_meta-reasoning_CGN_FIX.md §8 — direct producer
-                # emit for emot_cgn substrate cache (closes DEAD-DIM
-                # `ns_urgencies`). Coalesced to the same 1Hz slot-write
-                # cadence above; the dict carries per-program urgency
-                # values, emot_cgn normalizes ordering to
-                # emot_bundle_protocol.NS_PROGRAMS.
                 try:
                     send_queue.put_nowait({
                         "type": bus.NS_URGENCIES_UPDATE,
@@ -1025,7 +765,7 @@ def ns_worker_main(
                         _emit_err)
             continue
 
-        # ACTION_RESULT — IMPULSE outcome learning (rFP §2.E).
+        # ACTION_RESULT — IMPULSE outcome learning.
         # Adaptive threshold EMA + IMPULSE NeuralReflexNet discrete reward.
         if flag_on and msg_type == bus.ACTION_RESULT:
             _handle_action_result(

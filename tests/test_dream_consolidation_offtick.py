@@ -1,17 +1,4 @@
-"""
-tests/test_dream_consolidation_offtick.py — D-SPEC-105 / v1.43.0.
-
-Off-tick dream-consolidation suite restoration on the live Phase C dream path
-(rFP_dream_consolidation_suite_offtick_restoration). Covers:
-
-  - BEGIN_DREAMING spawns a daemon thread that runs _on_dream_begin off-tick.
-  - Single-flight guard: a second spawn while one is alive is skipped.
-  - END_DREAMING runs _on_dream_end off-tick, after the begin-thread finishes.
-  - tick() no longer calls _run_dream_distillation inline (no double-distill —
-    distillation lives inside _on_dream_begin which runs in the thread).
-  - join_consolidation blocks until the in-flight thread finishes (shutdown).
-  - NS waking _train_all is gated off while is_dreaming (thread-safety §8).
-"""
+"""tests/test_dream_consolidation_offtick.py — /."""
 import tempfile
 import threading
 import time
@@ -126,11 +113,11 @@ class TestOffTickConsolidationThread:
         coord.join_consolidation(timeout=0.1)
 
     def test_on_dream_begin_runs_mini_reasoner_when_wired(self):
-        """_on_dream_begin must invoke _mini_registry.consolidate_all when the
-        registry is wired onto the coordinator. Regression guard: the registry
-        was created in cognitive_worker but never assigned to the coordinator,
-        so the `if hasattr(self,'_mini_registry')` guard was always False and
-        the mini-reasoner dream consolidation silently no-op'd (D-SPEC-105)."""
+        """_on_dream_begin must invoke _mini_registry.consolidate_all when the registry is wired onto the coordinator.
+        Regression guard: the registry was created in cognitive_worker but never assigned to the coordinator, so the
+        `if hasattr(self,'_mini_registry')` guard was always False and the mini-reasoner dream consolidation silently
+        no-op'd.
+        """
         coord, _ = _make_coordinator()
         calls = {"consolidate": 0, "save": 0}
 
@@ -151,8 +138,9 @@ class TestOffTickConsolidationThread:
 
 
 class TestTickDreamTransitionWiring:
-    """tick() spawns the off-tick suite on BEGIN_DREAMING and does NOT run the
-    distillation inline anymore (no double-distill)."""
+    """tick() spawns the off-tick suite on BEGIN_DREAMING and does NOT run the distillation inline anymore (no
+    double-distill).
+    """
 
     def _tensors(self):
         return {
@@ -210,8 +198,9 @@ class TestTickDreamTransitionWiring:
 
 
 class TestNSWakingTrainGate:
-    """NS online _train_all is suspended while is_dreaming so the off-tick
-    consolidation suite has exclusive access to the program nets (§8)."""
+    """NS online _train_all is suspended while is_dreaming so the off-tick consolidation suite has exclusive access
+    to the program nets.
+    """
 
     def _make_ns(self, tmpdir):
         from titan_hcl.logic.neural_nervous_system import NeuralNervousSystem

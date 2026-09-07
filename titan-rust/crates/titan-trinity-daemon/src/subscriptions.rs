@@ -1,28 +1,4 @@
 //! subscriptions — Daemon-side bus subscription helpers.
-//!
-//! Wraps `titan_bus::BusClient` (imported from C-S4 — see `[C5-bridge]`
-//! commit) with conveniences for the 6 trinity daemons (C-S5 inner +
-//! C-S6 outer):
-//!
-//! - `connect_daemon` — single call that resolves env vars, connects to
-//!   the main bus socket, performs HMAC handshake, and subscribes to a
-//!   topic list.
-//! - `decode_filter_down_payload` — typed decoder for
-//!   UNIFIED_SPIRIT_FILTER_DOWN (per SPEC §8.6) that returns the inner
-//!   slice (5 + 15 + 40 = 60 multipliers) for inner daemons.
-//! - `decode_local_filter_down_payload` — typed decoder for
-//!   INNER_SPIRIT_FILTER_DOWN (Phase C addition per SPEC §8.6).
-//!
-//! # SPEC discipline
-//!
-//! Daemon subscription lists are SPEC §9.A REQUIRED contracts:
-//!   inner-body / inner-mind / outer-body / outer-mind:
-//!     KERNEL_SHUTDOWN_ANNOUNCE, UNIFIED_SPIRIT_FILTER_DOWN,
-//!     {INNER,OUTER}_SPIRIT_FILTER_DOWN (per side),
-//!     TRINITY_SUBSTRATE_TOPOLOGY_UPDATED.
-//!   inner-spirit / outer-spirit (no topology — no ground_up):
-//!     KERNEL_SHUTDOWN_ANNOUNCE, UNIFIED_SPIRIT_FILTER_DOWN.
-//! Drift = `arch_map phase-c verify` failure.
 
 use std::path::Path;
 
@@ -30,98 +6,86 @@ use titan_bus::BusClient;
 
 use crate::error::DaemonError;
 
-/// SPEC §9.A REQUIRED bus subscriptions for `titan-inner-body-rs`.
+/// REQUIRED bus subscriptions for `titan-inner-body-rs`.
 pub const INNER_BODY_TOPICS: &[&str] = &[
     "KERNEL_SHUTDOWN_ANNOUNCE",
     "UNIFIED_SPIRIT_FILTER_DOWN",
     "INNER_SPIRIT_FILTER_DOWN",
     "TRINITY_SUBSTRATE_TOPOLOGY_UPDATED",
-    // Phase 0 / 0E (D-SPEC-97 refinement): ground_up nudge is RECOMPUTED
+    // 0E ( refinement): ground_up nudge is RECOMPUTED
     // once per kernel epoch (held + applied per Schumann tick), NOT per tick.
     "KERNEL_EPOCH_TICK",
-    // P0.6-C / D-SPEC-132: spirit publishes one-shot CORRECTIVE_NUDGE
+    // C / spirit publishes one-shot CORRECTIVE_NUDGE
     // targeting this daemon when the polarity-homeostat fires; sovereign-half
     // + part filtering happens at payload-decode time.
     "CORRECTIVE_NUDGE",
 ];
 
-/// SPEC §9.A REQUIRED bus subscriptions for `titan-inner-mind-rs`.
+/// REQUIRED bus subscriptions for `titan-inner-mind-rs`.
 pub const INNER_MIND_TOPICS: &[&str] = &[
     "KERNEL_SHUTDOWN_ANNOUNCE",
     "UNIFIED_SPIRIT_FILTER_DOWN",
     "INNER_SPIRIT_FILTER_DOWN",
     "TRINITY_SUBSTRATE_TOPOLOGY_UPDATED",
-    // Phase 0 / 0E: ground_up nudge recomputed per kernel epoch.
+    // 0E: ground_up nudge recomputed per kernel epoch.
     "KERNEL_EPOCH_TICK",
-    // P0.6-C / D-SPEC-132 — see body topics above.
+    // C / — see body topics above.
     "CORRECTIVE_NUDGE",
 ];
 
-/// SPEC §9.A REQUIRED bus subscriptions for `titan-inner-spirit-rs`.
-/// Inner-spirit does NOT subscribe to topology (it's the Observer of
-/// inner_body / inner_mind sibling slots; no ground_up applied to spirit).
+/// REQUIRED bus subscriptions for `titan-inner-spirit-rs`. Inner-spirit does NOT subscribe to topology (it's the
+/// Observer of inner_body / inner_mind sibling slots; no ground_up applied to spirit).
 pub const INNER_SPIRIT_TOPICS: &[&str] = &[
     "KERNEL_SHUTDOWN_ANNOUNCE",
     "UNIFIED_SPIRIT_FILTER_DOWN",
-    // Phase 0 / D-SPEC-97: small filter_down fires once per kernel epoch
+    // small filter_down fires once per kernel epoch
     // (Rust-native), NOT per Schumann tick.
     "KERNEL_EPOCH_TICK",
-    // P0.5 / D-SPEC-131 §G5.1 UP-leg gift: inner_body + inner_mind publish
-    // a meaning-mapped journey digest on each balanced PulseEvent (sub-1%
-    // of Schumann ticks). Inner-spirit applies it via the per-dim Q/L/D
-    // mask in titan-trinity-daemon::up_leg_masks. Outer gifts filtered by
-    // payload `side` at decode time (sovereign-half lock per PLAN §6.5.1).
     "BODY_BALANCE_GIFT",
     "MIND_BALANCE_GIFT",
-    // P0.6-C / D-SPEC-132: inner_body / inner_mind publish
-    // EXTREME_IMBALANCE_DETECTED on PolarityHomeostat fire. Inner-spirit
-    // computes nudge amplitude + publishes CORRECTIVE_NUDGE targeting the
-    // originating part.
     "EXTREME_IMBALANCE_DETECTED",
 ];
 
-/// SPEC §9.A REQUIRED bus subscriptions for `titan-outer-body-rs`.
-/// Provided here for C-S6 reuse (the inner trinity daemons consume the
-/// inner trio above).
+/// REQUIRED bus subscriptions for `titan-outer-body-rs`. Provided here for reuse (the inner trinity daemons
+/// consume the inner trio above).
 pub const OUTER_BODY_TOPICS: &[&str] = &[
     "KERNEL_SHUTDOWN_ANNOUNCE",
     "UNIFIED_SPIRIT_FILTER_DOWN",
     "OUTER_SPIRIT_FILTER_DOWN",
     "TRINITY_SUBSTRATE_TOPOLOGY_UPDATED",
-    // Phase 0 / 0E: ground_up nudge recomputed per kernel epoch.
+    // 0E: ground_up nudge recomputed per kernel epoch.
     "KERNEL_EPOCH_TICK",
-    // P0.6-C / D-SPEC-132 — see INNER_BODY_TOPICS.
+    // C / — see INNER_BODY_TOPICS.
     "CORRECTIVE_NUDGE",
 ];
 
-/// SPEC §9.A REQUIRED bus subscriptions for `titan-outer-mind-rs`.
+/// REQUIRED bus subscriptions for `titan-outer-mind-rs`.
 pub const OUTER_MIND_TOPICS: &[&str] = &[
     "KERNEL_SHUTDOWN_ANNOUNCE",
     "UNIFIED_SPIRIT_FILTER_DOWN",
     "OUTER_SPIRIT_FILTER_DOWN",
     "TRINITY_SUBSTRATE_TOPOLOGY_UPDATED",
-    // Phase 0 / 0E: ground_up nudge recomputed per kernel epoch.
+    // 0E: ground_up nudge recomputed per kernel epoch.
     "KERNEL_EPOCH_TICK",
-    // P0.6-C / D-SPEC-132 — see INNER_BODY_TOPICS.
+    // C / — see INNER_BODY_TOPICS.
     "CORRECTIVE_NUDGE",
 ];
 
-/// SPEC §9.A REQUIRED bus subscriptions for `titan-outer-spirit-rs`.
+/// REQUIRED bus subscriptions for `titan-outer-spirit-rs`.
 pub const OUTER_SPIRIT_TOPICS: &[&str] = &[
     "KERNEL_SHUTDOWN_ANNOUNCE",
     "UNIFIED_SPIRIT_FILTER_DOWN",
-    // Phase 0 / D-SPEC-97: small filter_down fires once per kernel epoch
+    // small filter_down fires once per kernel epoch
     // (Rust-native), NOT per Schumann tick.
     "KERNEL_EPOCH_TICK",
-    // P0.5 / D-SPEC-131 §G5.1 UP-leg gift — outer mirror (see inner above).
+    // UP-leg gift — outer mirror (see inner above).
     "BODY_BALANCE_GIFT",
     "MIND_BALANCE_GIFT",
-    // P0.6-C / D-SPEC-132 — see INNER_SPIRIT_TOPICS.
+    // C / — see INNER_SPIRIT_TOPICS.
     "EXTREME_IMBALANCE_DETECTED",
 ];
 
-/// Connect a daemon to the main bus + subscribe to its REQUIRED topics
-/// in one call.
+/// Connect a daemon to the main bus + subscribe to its REQUIRED topics in one call.
 pub async fn connect_daemon(
     socket_path: &Path,
     authkey: &[u8],
@@ -138,17 +102,15 @@ pub async fn connect_daemon(
     Ok(client)
 }
 
-/// UNIFIED_SPIRIT_FILTER_DOWN payload per SPEC §8.6 (inner slice only —
-/// outer fields are decoded but discarded since inner daemons never use
-/// them).
+/// UNIFIED_SPIRIT_FILTER_DOWN payload per (inner slice only — outer fields are decoded but discarded since inner
+/// daemons never use them).
 #[derive(Debug, Clone)]
 pub struct InnerFilterDownPayload {
     /// 5 multipliers for inner_body (positional).
     pub inner_body: [f32; 5],
     /// 15 multipliers for inner_mind (positional).
     pub inner_mind: [f32; 15],
-    /// 40 multipliers for inner_spirit_content (G8 observer dims [0:5]
-    /// already masked at publish side).
+    /// 40 multipliers for inner_spirit_content ( observer dims [0:5] already masked at publish side).
     pub inner_spirit_content: [f32; 40],
     /// Epoch counter from the publisher (passes through for trace).
     pub epoch_id: i64,
@@ -156,19 +118,8 @@ pub struct InnerFilterDownPayload {
     pub ts: f64,
 }
 
-/// Decode an UNIFIED_SPIRIT_FILTER_DOWN structured payload to typed inner
-/// multipliers. Outer fields + event_id are ignored at the inner daemon
-/// boundary.
-///
-/// Per SPEC §8.2 line 789 + §8.10 line 900, the envelope `payload` field is a
-/// structured Value (Map per SPEC §8.6 schema) — NOT an opaque Binary blob.
-/// Callers use `titan_bus::client::extract_payload` to obtain the Value from
-/// the envelope, then pass it here. Closure of the pre-2026-05-13 parity gap:
-/// `rFP_worker_broadcast_topics_completion §4.C-ter` (2026-05-13).
-///
-/// Returns Err on schema drift (missing keys, wrong array lengths,
-/// non-numeric multipliers). The inner daemon falls back to neutral
-/// multipliers (all 1.0) on Err per defensive design.
+/// Decode an UNIFIED_SPIRIT_FILTER_DOWN structured payload to typed inner multipliers. Outer fields + event_id
+/// are ignored at the inner daemon boundary.
 pub fn decode_filter_down_payload(
     payload: &rmpv::Value,
 ) -> Result<InnerFilterDownPayload, DaemonError> {
@@ -232,9 +183,8 @@ pub fn decode_filter_down_payload(
     })
 }
 
-/// INNER_SPIRIT_FILTER_DOWN payload per SPEC §8.6 (Phase C addition).
-/// Same shape as the inner slice of UNIFIED_SPIRIT_FILTER_DOWN, minus
-/// epoch_id (LOCAL filter has no epoch counter).
+/// INNER_SPIRIT_FILTER_DOWN payload per ( addition). Same shape as the inner slice of UNIFIED_SPIRIT_FILTER_DOWN,
+/// minus epoch_id (LOCAL filter has no epoch counter).
 #[derive(Debug, Clone)]
 pub struct LocalFilterDownPayload {
     /// 5 multipliers for inner_body / outer_body.
@@ -247,12 +197,8 @@ pub struct LocalFilterDownPayload {
     pub ts: f64,
 }
 
-/// Decode an INNER_SPIRIT_FILTER_DOWN (or OUTER_SPIRIT_FILTER_DOWN) payload.
-/// Used by inner-body + inner-mind daemons (and outer counterparts in C-S6).
-///
-/// Per SPEC §8.2 line 789 + §8.10 line 900: structured `rmpv::Value` payload
-/// (Map per SPEC §8.6 schema). Closure of the pre-2026-05-13 parity gap:
-/// `rFP_worker_broadcast_topics_completion §4.C-ter`.
+/// Decode an INNER_SPIRIT_FILTER_DOWN (or OUTER_SPIRIT_FILTER_DOWN) payload. Used by inner-body + inner-mind
+/// daemons (and outer counterparts).
 pub fn decode_local_filter_down_payload(
     payload: &rmpv::Value,
 ) -> Result<LocalFilterDownPayload, DaemonError> {
@@ -330,21 +276,8 @@ fn decode_float_array_into<const N: usize>(
     Ok(())
 }
 
-/// Build a UNIFIED_SPIRIT_FILTER_DOWN payload as `rmpv::Value::Map` for use
-/// in tests + the e2e harness's stub publisher. Matches Python
-/// `filter_down.py` publish shape per SPEC §8.6 + §8.10 byte-identical
-/// guarantee.
-///
-/// Refactoring this signature would break the SPEC §8.6 wire-shape
-/// contract that the test harness relies on. The 8 args mirror the
-/// 6 tensor channels (inner+outer × body/mind/spirit) plus epoch_id +
-/// ts metadata — they are NOT incidental complexity.
-///
-/// Pre-2026-05-13 this returned `Vec<u8>` (msgpack-encoded). Closure of
-/// `rFP_worker_broadcast_topics_completion §4.C-ter`: now returns the
-/// structured `Value::Map` so callers can pass it directly to
-/// `BusClient::publish` or `encode_simple` per SPEC §8.2 line 789 +
-/// §8.10 line 900.
+/// Build a UNIFIED_SPIRIT_FILTER_DOWN payload as `rmpv::Value::Map` for use in tests + the e2e harness's stub
+/// publisher. Matches Python `filter_down.py` publish shape per + byte-identical guarantee.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_filter_down_payload(
     inner_body: &[f32; 5],
@@ -393,9 +326,6 @@ mod tests {
 
     #[test]
     fn topic_lists_match_spec_9a() {
-        // P0.5 D-SPEC-131 + P0.6-C D-SPEC-132 expanded subscriptions:
-        // body / mind = 6 (was 5 + CORRECTIVE_NUDGE);
-        // spirit = 6 (was 5 + EXTREME_IMBALANCE_DETECTED).
         assert_eq!(INNER_BODY_TOPICS.len(), 6);
         assert_eq!(INNER_MIND_TOPICS.len(), 6);
         assert_eq!(INNER_SPIRIT_TOPICS.len(), 6);
@@ -406,8 +336,8 @@ mod tests {
 
     #[test]
     fn inner_spirit_does_not_subscribe_to_topology() {
-        // G8 / Observer Principle: inner-spirit reads sibling slots
-        // directly, not topology. SPEC §9.A explicitly omits
+        // Observer Principle: inner-spirit reads sibling slots
+        // directly, not topology. explicitly omits
         // TRINITY_SUBSTRATE_TOPOLOGY_UPDATED from inner-spirit's REQUIRED.
         assert!(!INNER_SPIRIT_TOPICS.contains(&"TRINITY_SUBSTRATE_TOPOLOGY_UPDATED"));
         assert!(!INNER_SPIRIT_TOPICS.contains(&"INNER_SPIRIT_FILTER_DOWN"));
@@ -415,7 +345,7 @@ mod tests {
 
     #[test]
     fn spirit_daemons_subscribe_to_balance_gifts() {
-        // P0.5 / D-SPEC-131: spirit daemons receive both body + mind gifts
+        // spirit daemons receive both body + mind gifts
         // (sovereign-half filtered by payload `side` at decode time).
         assert!(INNER_SPIRIT_TOPICS.contains(&"BODY_BALANCE_GIFT"));
         assert!(INNER_SPIRIT_TOPICS.contains(&"MIND_BALANCE_GIFT"));

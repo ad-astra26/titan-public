@@ -1,10 +1,4 @@
-"""Tests for rFP_bus_payload_contracts.md (2026-05-01).
-
-Three layers:
-  - Schema validation per memory event (cache_schemas.py)
-  - Registry consistency + lookup (bus_contracts.py)
-  - SEND-time enforcement in _packb_safe (bus_socket.py)
-"""
+""""""
 from __future__ import annotations
 
 import time
@@ -213,11 +207,6 @@ class TestPackbSafeContractEnforcement:
         assert unpacked["payload"]["last_id"] == "abc-123-def"
 
 
-# NOTE: TestBusSubscriberSchemaEnforcement was RETIRED in Phase D D-SPEC-80
-# along with the BusSubscriber + CachedState classes. The kernel snapshot
-# pipeline that populated the cache no longer exists; every state-read path
-# is SHM-direct per Preamble G18. Contract-validation surface coverage is
-# preserved by the producer-side `_packb_safe` tests above.
 
 
 # ── End-to-end pack-then-unpack roundtrip ──────────────────────────────
@@ -239,7 +228,7 @@ class TestRoundTrip:
             },
         }
         packed = _packb_safe(msg)
-        # Default broker unpack uses strict_map_key=True per Phase B.2 spec
+        # Default broker unpack uses strict_map_key=True per spec
         unpacked = msgpack.unpackb(packed, strict_map_key=True, raw=False)
         assert unpacked["type"] == "MEMORY_TOP_UPDATED"
         assert unpacked["payload"]["count"] == 200

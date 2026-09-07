@@ -1,57 +1,4 @@
-"""Topic-tag extractor — arch §7 / §13.2 topic-driven sidechain feed.
-
-Phase 3 (rFP §18 Phase 3 — episode model, D-SPEC-127).
-
-**Placement rationale (arch §1.4 + §7 + INV-Syn-2 + G19):** topic_tags
-must arrive ON the conversation-fork TX at write time so the existing
-auto-sidechain mechanic (`timechain.py:1119`, tag-count ≥3 in 24h fires
-a `topic:<TAG>` sidechain) takes effect. The synthesis_worker cannot
-be queried inline by agno (G19 forbids sync bus.request) — so this
-extractor runs **in the agno_worker process**, called from
-`llm_pipeline.verify_post_async` between safety-pass and sign.
-
-**Algorithm:** deterministic case-folded substring match against the
-existing `inner_memory.db.knowledge_concepts.topic` column (151+ rows
-of Titan's earned-knowledge topic strings). No LLM call; no
-external dependency; sub-millisecond hot path.
-
-**Why this is spec-correct:**
-  - §3.2 CGN is the meaning oracle; `knowledge_concepts` is CGN's
-    surface (it is populated by knowledge_worker via
-    `knowledge_gate.best_confidence_topic` matching against CGN
-    grounding requests).
-  - §7 spec is silent on extractor implementation; using the
-    already-grounded topic list keeps the "earned, verifiable"
-    discipline (we only tag with topics Titan has actually encountered
-    via knowledge_worker, not LLM-imagined ones).
-  - §13.2 standing contracts will materialize per-topic bundles
-    (P3.E `actr_topic_conversation_bundle`) — populating them with
-    the same topic universe as `knowledge_concepts` makes recall +
-    storage symmetric.
-
-**Cache:** `_topic_cache` is reloaded every `_RELOAD_TTL_S` seconds
-(default 300s = 5min). Knowledge_concepts grows slowly via
-knowledge_worker (event-driven, NOT per chat turn) so 5min freshness
-is more than adequate. First call after process start blocks ~10ms
-on the SQLite scan; thereafter sub-millisecond.
-
-**Filters:**
-  - `MIN_TOPIC_CHARS` (4) — skip "and", "the", "you" — too noisy.
-    Trims the knowledge_concepts row count for matching but does
-    NOT delete data (filter happens at match time, not load time).
-  - `MAX_TAGS_PER_TURN` (10) — cap the per-TX tag list (avoids
-    runaway tag bloat on long turns about many concepts).
-  - Sort by topic length DESCENDING then alphabetical — more
-    specific phrases ("metaplex nft minting") get a tag slot before
-    sub-phrases ("nft") when capping.
-
-**Surfaced concerns (revisit after live soak):**
-  - Substring match has false-positive risk: "are" matches "areas",
-    "stark" matches "starkly". For v1 we accept this — the standing
-    bundle is forgiving (msgpack ring-buffer eviction caps churn).
-    Phase 4 (Kuzu Concept spine) gives us a proper word-grounded
-    extractor via CGN's tokenizer.
-"""
+"""Topic-tag extractor — arch / topic-driven sidechain feed."""
 from __future__ import annotations
 
 import logging
@@ -64,14 +11,10 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 
-# Minimum chars to qualify as a "real" topic — filters out stop-words
-# that match too liberally via substring (the/and/you/...). Knowledge
-# topics that fall below this are kept in the DB (preserved data!) but
-# excluded from chat-TX tag extraction.
 MIN_TOPIC_CHARS = 4
 
 # Hard cap on tags per TX — keeps the tag list lean even if the user
-# turn mentions many known topics. arch §7 tag list is unbounded in
+# turn mentions many known topics. arch tag list is unbounded
 # the spec, but standing-bundle key churn benefits from a cap.
 MAX_TAGS_PER_TURN = 10
 
@@ -91,10 +34,7 @@ _db_path: str = _DEFAULT_DB_PATH
 
 
 def set_db_path(path: str) -> None:
-    """Override the knowledge_concepts DB path (test injection).
-
-    Forces a cache reload on next call. Safe to invoke multiple times.
-    """
+    """Override the knowledge_concepts DB path (test injection)."""
     global _db_path, _cache_loaded_at
     with _cache_lock:
         _db_path = path
@@ -156,25 +96,7 @@ def extract_topic_tags(
     *,
     extra: Optional[list[str]] = None,
 ) -> list[str]:
-    """Extract `topic:<topic>` tags for arch §7 chat-TX tag list.
-
-    Args:
-        user_prompt:    Originating user message (full text).
-        agent_response: Final agent reply text (post-OVG-pass).
-        extra:          Optional caller-supplied raw topic tags (already
-                        prefixed with `topic:` if intended as topic
-                        tags, or as free-form). Merged + deduped with
-                        the extracted list. Used by tests + future
-                        callers that have richer extraction context.
-
-    Returns:
-        List of `topic:<topic>` strings, capped at MAX_TAGS_PER_TURN,
-        deterministic order (length desc, alpha asc within length).
-        Empty list when no topics match — caller passes through to
-        verify_post_async which omits tags cleanly.
-
-    NEVER raises — DB unavailability + bad inputs all return [].
-    """
+    """Extract `topic:<topic>` tags for arch chat-TX tag list."""
     haystack_parts: list[str] = []
     if user_prompt:
         haystack_parts.append(str(user_prompt))
@@ -209,11 +131,7 @@ def extract_topic_tags(
 
 
 def _normalize_extra(extra: list[str]) -> list[str]:
-    """Coerce caller-supplied extras into the canonical `topic:<X>` shape.
-
-    Strings already starting with `topic:` pass through. Others get
-    auto-prefixed. Empty/None entries dropped. Used by tests.
-    """
+    """Coerce caller-supplied extras into the canonical `topic:<X>` shape."""
     out: list[str] = []
     for e in extra:
         if not e:

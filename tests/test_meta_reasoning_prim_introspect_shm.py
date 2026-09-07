@@ -1,25 +1,4 @@
-"""
-Tests for meta_reasoning._prim_introspect SHM-cache + fire-and-forget
-publish migration — Chunks C+D of
-rFP_meta_reasoning_self_reasoning_resolver_migration.
-
-SPEC §9.B + D-SPEC-70 v1.15.0. Closes F-8 fleet-wide.
-
-Coverage:
-  - Cold-start path (SHM empty) → synthetic placeholder + META_INTROSPECT_REQUEST
-    publish
-  - Cache-hit path → returns SHM result + populates META-CGN Producer #13/#14
-  - Producer dedup (cached_epoch must advance before re-enqueue)
-  - maker_alignment branch unchanged (still in-process via TitanMaker)
-  - send_queue.put_nowait failure tolerated (no crash; bounded log)
-  - Dead setter `set_self_reasoning` retired (grep verifies)
-  - `self._self_reasoning` attribute retired (constructor no longer sets it)
-  - chi_coh extracted from SHM cache for Producer #14
-
-Reference:
-  - titan_hcl/logic/meta_reasoning.py _prim_introspect
-  - titan_hcl/logic/meta_reasoning.py MetaReasoningEngine.__init__
-"""
+"""Tests for meta_reasoning._prim_introspect SHM-cache + fire-and-forget publish migration — Chunks C+D."""
 from __future__ import annotations
 
 import time
@@ -58,8 +37,7 @@ def test_set_self_reasoning_symbol_retired():
     """`set_self_reasoning` method must not exist on MetaReasoning post-fix."""
     eng = MetaReasoningEngine(config={"enabled": True})
     assert not hasattr(eng, "set_self_reasoning"), (
-        "set_self_reasoning() was retired in D-SPEC-70 v1.15.0 — "
-        "remove the method definition"
+        "set_self_reasoning() was retired in — remove the method definition"
     )
 
 
@@ -67,10 +45,9 @@ def test_self_reasoning_attribute_retired():
     """`_self_reasoning` instance attribute must not be set in __init__."""
     eng = MetaReasoningEngine(config={"enabled": True})
     # The old setter assigned self._self_reasoning = engine. Constructor
-    # initialized it to None. Both retired in D-SPEC-70.
+    # initialized it to None. Both retired.
     assert not hasattr(eng, "_self_reasoning"), (
-        "_self_reasoning attribute was retired in D-SPEC-70 v1.15.0 — "
-        "constructor no longer sets it (use SHM-bridge pattern)"
+        "_self_reasoning attribute was retired in — constructor no longer sets it (use SHM-bridge pattern)"
     )
 
 
@@ -168,8 +145,7 @@ def test_cache_hit_populates_producer_13(meta_engine):
 
 
 def test_cache_hit_populates_producer_14_only_on_coherence_check(meta_engine):
-    """Producer #14 coherence_gain fires only when effective_sub_mode is
-    'coherence_check'."""
+    """Producer #14 coherence_gain fires only when effective_sub_mode is 'coherence_check'."""
     cached = {
         "confidence": 0.7,
         "effective_sub_mode": "coherence_check",
@@ -199,8 +175,9 @@ def test_cache_hit_producer_14_skipped_when_not_coherence_check(meta_engine):
 
 
 def test_dedup_skips_same_epoch(meta_engine):
-    """Re-reading the same SHM payload (same epoch) does NOT re-enqueue
-    Producer #13/#14 events — drainage avoids duplicate META-CGN emissions."""
+    """Re-reading the same SHM payload (same epoch) does NOT re-enqueue Producer #13/#14 events — drainage avoids
+    duplicate META-CGN emissions.
+    """
     cached = {
         "confidence": 0.5,
         "effective_sub_mode": "coherence_check",
@@ -219,8 +196,7 @@ def test_dedup_skips_same_epoch(meta_engine):
 
 
 def test_dedup_enqueues_on_epoch_advance(meta_engine):
-    """When SR worker writes a NEW insight (epoch advances), Producer
-    queues get fresh entries."""
+    """When SR worker writes a NEW insight (epoch advances), Producer queues get fresh entries."""
     cached_a = {
         "confidence": 0.5,
         "effective_sub_mode": "state_audit",
@@ -243,8 +219,9 @@ def test_dedup_enqueues_on_epoch_advance(meta_engine):
 
 
 def test_maker_alignment_branch_unchanged(meta_engine):
-    """maker_alignment sub-mode still runs in-process via TitanMaker —
-    does NOT consult SHM cache or publish META_INTROSPECT_REQUEST."""
+    """maker_alignment sub-mode still runs in-process via TitanMaker — does NOT consult SHM cache or publish
+    META_INTROSPECT_REQUEST.
+    """
     # TitanMaker not available in test → returns fallback dict
     result = meta_engine._prim_introspect("maker_alignment", _sv(), _nm())
     assert result["sub_mode"] == "maker_alignment"
@@ -258,8 +235,7 @@ def test_maker_alignment_branch_unchanged(meta_engine):
 
 
 def test_publish_failure_does_not_crash(meta_engine):
-    """send_queue.put_nowait raising must not propagate — bounded warning log,
-    cold-start placeholder returned."""
+    """send_queue.put_nowait raising must not propagate — bounded warning log, cold-start placeholder returned."""
     meta_engine._send_queue.put_nowait.side_effect = RuntimeError("queue full")
     meta_engine._inner_self_insight_reader.read_inner_self_insight.return_value = None
     # Should not raise
@@ -270,8 +246,9 @@ def test_publish_failure_does_not_crash(meta_engine):
 
 
 def test_no_send_queue_still_returns_placeholder():
-    """If MetaReasoning was constructed without send_queue, _prim_introspect
-    still returns a placeholder (no publish attempted)."""
+    """If MetaReasoning was constructed without send_queue, _prim_introspect still returns a placeholder (no publish
+    attempted).
+    """
     eng = MetaReasoningEngine(config={"enabled": True}, send_queue=None)
     eng._inner_self_insight_reader = MagicMock()
     eng._inner_self_insight_reader.read_inner_self_insight = MagicMock(
@@ -284,8 +261,9 @@ def test_no_send_queue_still_returns_placeholder():
 
 
 def test_meta_reasoning_source_has_no_set_self_reasoning():
-    """Source grep: zero `set_self_reasoning` / `_self_reasoning` references
-    in meta_reasoning.py (other than comments documenting the retirement)."""
+    """Source grep: zero `set_self_reasoning` / `_self_reasoning` references in meta_reasoning.py (other than
+    comments documenting the retirement).
+    """
     import pathlib
     src = pathlib.Path("titan_hcl/logic/meta_reasoning.py").read_text()
     # Find lines with the symbol — exclude comment lines (lines whose

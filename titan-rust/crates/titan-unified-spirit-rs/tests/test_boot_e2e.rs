@@ -1,21 +1,5 @@
-//! C4-6 e2e — Spawn the actual `titan-unified-spirit-rs` binary against
-//! a fake broker + pre-created shm slots, verify boot artifacts.
-//!
-//! Per master plan §10.4 chunk C4-6 + SPEC §10.A boot ordering. Validates
-//! that the integrated `Runtime::boot` sequence works end-to-end:
-//! 1. Binary connects to bus + completes HMAC handshake.
-//! 2. Subscribes to REQUIRED topics (BUS_SUBSCRIBE frame received).
-//! 3. Opens 9 kernel-pre-created shm slots successfully.
-//! 4. Boots without crashing within boot timeout.
-//! 5. Cleanly exits on SIGTERM (exit code 0 / signal-graceful).
-//! 6. Persists state files (resonance / spirit / engine) on shutdown
-//!    when state has changed.
-//!
-//! These tests do NOT spawn the kernel + substrate (covered by their
-//! respective C-S2 + C-S3 e2e tests). They exercise the unified-spirit
-//! binary in isolation against a kernel-equivalent environment we set
-//! up directly: shm slots created via `titan-state::Slot::create`, fake
-//! broker accepting the HMAC handshake, env vars set per SPEC §5.
+//! C4-6 e2e — Spawn the actual `titan-unified-spirit-rs` binary against a fake broker + pre-created shm slots,
+//! verify boot artifacts.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -31,9 +15,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_titan-unified-spirit-rs");
 
-/// Helper: create the 9 kernel-owned shm slot files in `dir` with proper
-/// SeqLock headers. Mirrors what `titan-kernel-rs` does at boot per SPEC
-/// §10.A B3 (16 shm slots — we create the 9 unified-spirit reads + writes).
+/// Helper: create the 9 kernel-owned shm slot files in `dir` with proper SeqLock headers. Mirrors what `titan-
+/// kernel-rs` does at boot per B3 (16 shm slots — we create the 9 unified-spirit reads + writes).
 fn create_kernel_shm_slots(dir: &Path) {
     use titan_state::Slot;
     Slot::create(dir.join("inner_body_5d.bin"), 1, 5 * 4).unwrap();
@@ -48,9 +31,8 @@ fn create_kernel_shm_slots(dir: &Path) {
     Slot::create(dir.join("self_162d.bin"), 1, 162 * 4).unwrap();
 }
 
-/// Fake broker: accepts ONE connection, completes HMAC handshake, reads
-/// frames + responds to BUS_PING. Returns the BUS_SUBSCRIBE frame seen
-/// (via tokio task channel).
+/// Fake broker: accepts ONE connection, completes HMAC handshake, reads frames + responds to BUS_PING. Returns
+/// the BUS_SUBSCRIBE frame seen (via tokio task channel).
 async fn fake_broker(
     socket_path: PathBuf,
     authkey: Vec<u8>,
@@ -110,8 +92,7 @@ async fn fake_broker(
     })
 }
 
-/// Helper: spawn the unified-spirit-rs binary with all required env vars
-/// pointing at our test fixtures.
+/// Helper: spawn the unified-spirit-rs binary with all required env vars pointing at our test fixtures.
 fn spawn_unified_spirit(
     bus_socket: &Path,
     shm_dir: &Path,
@@ -295,7 +276,7 @@ async fn version_flag_prints_cargo_version() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn binary_is_executable_per_spec_15() {
-    // C4-6 e2e test 5: binary exists with executable bit set per SPEC §13
+    // C4-6 e2e test 5: binary exists with executable bit set
     let metadata = std::fs::metadata(BINARY).expect("binary exists");
     let mode = metadata.permissions().mode();
     assert_ne!(mode & 0o111, 0, "binary should have executable bit set");
@@ -303,12 +284,6 @@ async fn binary_is_executable_per_spec_15() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn boot_persists_state_files_after_clean_shutdown() {
-    // C4-6 e2e test 6: graceful SIGTERM → state files persisted to data_dir
-    // (resonance_state.json may not exist if no GREAT PULSE happened, but
-    // unified_spirit_state.json should be touched if any advance fired).
-    // Realistically with no SPHERE_PULSE traffic in this test, no state
-    // changes happen — so we just verify the binary creates the data dir
-    // structure on boot + exits cleanly.
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("bus.sock");
     let shm_dir = dir.path().join("shm");

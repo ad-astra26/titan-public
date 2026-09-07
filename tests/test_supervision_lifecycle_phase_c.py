@@ -1,13 +1,4 @@
-"""RFP_supervision_lifecycle §7.C — non-blocking enable + fast auto-re-enable + eta.
-
-Proves a DISABLED module recovers WITHOUT a full restart:
-  1. enable() is NON-BLOCKING — it resets DISABLED+counters synchronously then
-     submits start() to the background executor and returns immediately, instead
-     of blocking up to SUPERVISION_DEPENDENCY_ACTIVATION_TIMEOUT_S on start()'s
-     dep-activation (the 60s enable-RPC-timeout that forced full restarts).
-  2. auto-re-enable cooldown is 180s (was 600).
-  3. get_status exposes reenable_eta_s so "re-enabling in Ns" is observable.
-"""
+"""non-blocking enable + fast auto-re-enable + eta."""
 from __future__ import annotations
 
 import threading
@@ -42,8 +33,9 @@ def _disabled_guardian(name: str = "m"):
 # ── 1. NON-BLOCKING enable ────────────────────────────────────────────────
 
 def test_enable_is_non_blocking():
-    """enable() must return immediately even when start() blocks (the dep-
-    activation wait that caused the 60s RPC timeout)."""
+    """enable() must return immediately even when start() blocks (the dep- activation wait that caused the 60s RPC
+    timeout).
+    """
     g, info = _disabled_guardian()
     started = threading.Event()
     release = threading.Event()

@@ -1,32 +1,4 @@
-"""titan_hcl/synthesis/outer_meta_reasoning.py — OML Phase C, piece 5.
-
-The OUTER **two-level reasoner's** top engine (RFP §7.C, both-engines reuse):
-``OuterMetaReasoningEngine`` runs the SAME 9-meta-primitive / 28-sub-mode flow
-(FORMULATE→RECALL→HYPOTHESIZE→DELEGATE→EVALUATE→BREAK→SYNTHESIZE→SPIRIT_SELF→
-INTROSPECT) as the inner ``MetaReasoningEngine`` — by **inheriting the shared
-``PrimitiveHandlersMixin``** (piece 4) — but with its OWN outer orchestration:
-
-  • **NO inner coupling** — no meta-CGN, no grounded-V Option-β, no teacher-bias,
-    no repeat/entry/diversity logit bias, no neuromod normalization, no
-    matrix-seed, no felt-cluster emit, no chain_iql template bias, no EUREKA.
-    ``_send_queue=None`` disables every inner-coupled bus emit in the handlers.
-  • **Selector = a FRESH ``MetaPolicy``** (9 meta-actions) **+ fresh
-    ``SubModePolicy`` per primitive** — the direct parallel to piece-3's fresh
-    ``ReasoningPolicyNet``. (The Phase-1 ``OuterMetaPolicy`` is NOT this — it is
-    the 5-action hot-path agno consumer of the composites this engine produces.)
-  • **DELEGATE → the piece-3 ``OuterReasoningEngine``, SYNCHRONOUSLY** — sets the
-    8-D strategy bias, drives ``run_chain()`` inline, resolves via the inherited
-    ``_check_delegate`` (vs the inner's async poll across epochs).
-  • **EVALUATE ← oracle** — an injected ``oracle_verify`` callable scores the
-    delegated result on the verifiable lane (the §1.3 ``40320 ✓``).
-  • **conclude → composite** — a winning chain produces the Reasoning-composite
-    payload (the bus emit + ``SynthesisWriter`` write is piece 6).
-
-It is a NEW, SEPARATE class/instance/state — it does NOT touch or run the live
-inner ``cognitive_worker`` engines. Zero edits to ``meta_reasoning.py``: it only
-INHERITS the mixin + IMPORTS the reusable building blocks. The inner reasoning
-loop (CGN / meta-CGN / felt) is therefore structurally untouched.
-"""
+"""titan_hcl/synthesis/outer_meta_reasoning.py — OML, piece 5."""
 import logging
 import os
 import time
@@ -83,10 +55,6 @@ class OuterMetaReasoningEngine(PrimitiveHandlersMixin):
         }
         self.buffer = MetaTransitionBuffer(max_size=int(cfg.get("buffer_size", 1000)))
 
-        # ── Instance attrs the inherited handlers + input builders read ────
-        # (inner-__init__ defaults — kept identical for faithful reuse). These
-        # are read via `self.` from the relocated mixin handlers / the meta
-        # input builders; NONE are inner-CGN coupled.
         self._delegate_bias_strength = float(cfg.get("delegate_bias_strength", 0.5))
         self._delegate_max_bias = float(cfg.get("delegate_max_bias", 3.0))
         self._delegate_max_wait_ticks = int(cfg.get("delegate_max_wait_ticks", 12))
@@ -134,8 +102,9 @@ class OuterMetaReasoningEngine(PrimitiveHandlersMixin):
         self._outer_reader = reader
 
     def set_oracle(self, oracle_verify) -> None:
-        """Wire the verifiable-lane oracle: ``oracle_verify(problem, delegate_results)
-        -> reward ∈ [-1, 1]``. May be None → EVALUATE/conclude skip oracle scoring."""
+        """Wire the verifiable-lane oracle: ``oracle_verify(problem, delegate_results) -> reward ∈ [-1, 1]``. May be None
+        → EVALUATE/conclude skip oracle scoring.
+        """
         self._oracle_verify = oracle_verify
 
     # ── Recall seam (outer copy — verbatim-equivalent to the inner methods;
@@ -342,8 +311,9 @@ class OuterMetaReasoningEngine(PrimitiveHandlersMixin):
 
     # ── Chain orchestration ─────────────────────────────────────────────────
     def _start_chain(self, reason: str, sv, problem: Optional[dict]) -> None:
-        """Minimal outer seed — sets current_topic + entry_primitive from the
-        drawn problem; NO felt-cluster emit / emot-shm / chain_iql (inner-only)."""
+        """Minimal outer seed — sets current_topic + entry_primitive from the drawn problem; NO felt-cluster emit / emot-
+        shm / chain_iql (inner-only).
+        """
         self.state = MetaChainState()
         self.state.is_active = True
         self.state.trigger_reason = reason
@@ -380,9 +350,9 @@ class OuterMetaReasoningEngine(PrimitiveHandlersMixin):
                   reasoning_engine=None, chain_archive=None, meta_wisdom=None,
                   exp_orchestrator=None, meta_autoencoder=None,
                   max_steps: Optional[int] = None) -> dict:
-        """Run one full outer meta-chain to conclusion. Returns the conclusion
-        dict (the composite payload). DELEGATE drives ``reasoning_engine``
-        (the piece-3 OuterReasoningEngine) synchronously."""
+        """Run one full outer meta-chain to conclusion. Returns the conclusion dict (the composite payload). DELEGATE
+        drives ``reasoning_engine`` (the piece-3 OuterReasoningEngine) synchronously.
+        """
         self._problem = dict(problem or {})
         if sv is None:
             sv = [0.5] * _NEUTRAL_SV_DIM
@@ -485,9 +455,9 @@ class OuterMetaReasoningEngine(PrimitiveHandlersMixin):
         return self._conclude_chain(sv)
 
     def _conclude_chain(self, sv) -> dict:
-        """Conclude → the Reasoning-composite payload (the bus emit +
-        SynthesisWriter write is piece 6). Computes the chain reward: the oracle
-        verdict if the verifiable lane ran, else a confidence-derived reward."""
+        """Conclude → the Reasoning-composite payload (the bus emit + SynthesisWriter write is piece 6). Computes the
+        chain reward: the oracle verdict if the verifiable lane ran, else a confidence-derived reward.
+        """
         oracle_verdict = self.state.outer_context.get("oracle_verdict")
         if oracle_verdict is None and self._oracle_verify is not None and self.state.delegate_results:
             try:
@@ -517,7 +487,7 @@ class OuterMetaReasoningEngine(PrimitiveHandlersMixin):
             "delegate_results": list(self.state.delegate_results),
             "duration_s": round(time.time() - self.state.start_time, 2),
             "chain_id": self.state.chain_id,
-            # idea_type=procedural (synthesis SPEC §6.2.8) — a Reasoning composite.
+            # idea_type=procedural (synthesis) — a Reasoning composite.
             "idea_type": "procedural",
         }
         logger.debug("[OuterMeta] conclude — chain=%d conf=%.3f reward=%.3f verified=%s",
@@ -525,9 +495,9 @@ class OuterMetaReasoningEngine(PrimitiveHandlersMixin):
         return composite
 
     def train_terminal(self, reward: float, baseline: float = 0.0) -> dict:
-        """Train the fresh MetaPolicy + the per-primitive SubModePolicies toward
-        the terminal reward, crediting every (primitive, sub-mode) taken in the
-        chain just concluded (REINFORCE w/ baseline). Updates the EMA baseline."""
+        """Train the fresh MetaPolicy + the per-primitive SubModePolicies toward the terminal reward, crediting every
+        (primitive, sub-mode) taken in the chain just concluded (REINFORCE w/ baseline). Updates the EMA baseline.
+        """
         transitions = self._chain_transitions
         if not transitions:
             return {"trained": 0, "reason": "no_transitions"}

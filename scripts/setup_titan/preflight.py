@@ -1,14 +1,4 @@
-"""Phase 1 — preflight: OS · Python · git · sudo · resources · idempotency.
-
-Returns a structured report (no prints in the check functions — caller renders
-through the TUI or the ANSI fallback in ui.py). Every check produces a Result
-with a clear severity + remediation hint.
-
-Locked minimums from RFP_Titan_setup_release.md (2026-05-22):
-    headless Telegram-only:  2 vCPU / 4 GB RAM   (min)
-    with Observatory:        4 vCPU / 8 GB RAM   (recommended)
-    disk:                    20 GB free          (binaries + venv + data + headroom)
-"""
+"""preflight: OS · Python · git · sudo · resources · idempotency."""
 from __future__ import annotations
 
 import os
@@ -175,21 +165,12 @@ def check_mode_toolchain(mode: Mode) -> list[Result]:
 # ── orchestration ───────────────────────────────────────────────────────────
 
 def run_preflight(install_root: Path, mode: Mode | None) -> list[Result]:
-    """Run every preflight check and return the flat list of Results.
-
-    `mode` may be None for the very first wizard screen (before the user picks
-    a mode); toolchain checks are skipped in that case.
-    """
+    """Run every preflight check and return the flat list of Results."""
     results: list[Result] = [
         check_os(),
         check_python(),
         check_cmd("git", "sudo apt install git"),
         check_cmd("rsync", "sudo apt install rsync"),
-        # xdelta3 powers incremental backup diffs AND sovereign restore: applying
-        # an incremental on resurrection HARD-FAILS without it ("xdelta3 binary
-        # unavailable" → restore halt). Not needed for first boot, so warn (the
-        # Titan runs; backups/restore need it) — surfaced now to avoid a silent
-        # halt weeks later. See diff_encoders/xdelta3.py + #35.
         check_cmd("xdelta3", "sudo apt install xdelta3", severity_if_missing="warn"),
         check_sudo(),
     ]

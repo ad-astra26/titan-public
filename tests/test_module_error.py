@@ -1,15 +1,4 @@
-"""Tests for Phase 11 Chunk 11B: ModuleError envelope + MODULE_ERROR bus topic.
-
-Per RFP_phase_c_enhancements.md §3H.2 chunk 11B verification:
-  - Envelope serializes/deserializes
-  - publish ≤10µs p99 (smoke-checked here; full perf in load suite)
-
-Per SPEC §11.I.4 (D-SPEC-141):
-  - Single structured-error path between workers/orchestrator/supervisor
-  - Severity enum drives guardian_hcl restart-strategy selector
-  - Length limits enforced (message ≤200, detail ≤1024, traceback ≤10 frames)
-  - Rate-gated to 100/s per (module_name, error_code); MODULE_ERROR_FLOOD on excess
-"""
+"""Tests for: ModuleError envelope + MODULE_ERROR bus topic."""
 from __future__ import annotations
 
 import time
@@ -34,11 +23,10 @@ from titan_hcl.errors import (
 )
 
 
-# ─── Phase 11 bus-constant presence ───────────────────────────────────────────
+# ─── bus-constant presence ───────────────────────────────────────────
 
 class TestPhase11BusConstants:
-    """Chunks 11B + 11D add three new bus topics. Verify the strings are
-    importable + match the SPEC §11.I wire contract."""
+    """Chunks 11B + 11D add three new bus topics. Verify the strings are importable + match the wire contract."""
 
     def test_module_error_topic_string(self):
         assert MODULE_ERROR == "MODULE_ERROR"
@@ -68,13 +56,13 @@ class TestSeverityEnum:
 
 class TestModuleErrorCodeRegistry:
     def test_canonical_codes_present(self):
-        # Spot-check the codes the SPEC §11.I.4 examples use.
+        # Spot-check the codes the examples use.
         assert ModuleErrorCode.UNCAUGHT_EXCEPTION.value == "UNCAUGHT_EXCEPTION"
         assert ModuleErrorCode.PROBE_TIMEOUT.value == "PROBE_TIMEOUT"
         assert ModuleErrorCode.OVG_TIMECHAIN_OPEN_FAILED.value == "OVG_TIMECHAIN_OPEN_FAILED"
 
     def test_codes_accept_raw_strings(self):
-        # Per SPEC: error_code field is `str`, callers may pass raw strings
+        # Per: error_code field is `str`, callers may pass raw strings
         # for codes not yet registered. The enum is a registry, not a constraint.
         err = ModuleError(
             module_name="custom_worker",
@@ -375,7 +363,7 @@ class TestPublishModuleErrorRateGate:
 
 
 class TestPublishLatency:
-    """Smoke check that publish itself is fast (target ≤10µs p99 per RFP §3H.2)."""
+    """Smoke check that publish itself is fast (target ≤10µs p99)."""
 
     def setup_method(self):
         _reset_rate_gate()

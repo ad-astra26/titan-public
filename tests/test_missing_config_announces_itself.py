@@ -1,17 +1,4 @@
-"""A worktree missing its gitignored runtime config must SAY SO, not fail as broken logic.
-
-`titan_hcl/config.toml` is gitignored (`.gitignore:145`), so it exists in the shared checkout and
-in **no session worktree**. The mandated workflow is one-worktree-per-session — so config-dependent
-tests fail in exactly the place all work happens, and pass only in the checkout the workflow
-forbids working in.
-
-Measured 2026-09-06 on `test_backup_phase1_paths_and_cas.py`: without the file, **4 failures
-reading `assert 0 == 1`** — a broken daily-gate, apparently. Copy the file in and the same file is
-`1 failed, 37 passed`, identical to the shared checkout. *The failures were never the damage; what
-they LOOKED like was.* A missing environment file presenting as a logic regression costs a session
-before anyone suspects the environment, and it leaves a standing red baseline that trains a reader
-to stop counting failures — which is how a real regression walks through unnoticed.
-"""
+"""A worktree missing its gitignored runtime config must SAY SO, not fail as broken logic."""
 import os
 
 from tests.conftest import _missing_config_banner

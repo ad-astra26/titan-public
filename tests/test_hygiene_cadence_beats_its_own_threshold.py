@@ -1,25 +1,4 @@
-"""The janitor's CADENCE must beat the tightest threshold the janitor itself declares.
-
-🚨 **The defect this closes, and it is a policy split across two homes.** `scripts/titan_hygiene.sh`
-sweeps `titan_backup_stage_*` with `-mmin +120`, commenting that a backup is consumed within minutes
-so *"anything older than 2h is orphaned"*. That rule is correct and it is in git, where anyone can
-review it. The **timer that decides how often the rule is applied was not in git at all** — it lived
-only in `/etc/systemd/system/` on the box — and it read `OnCalendar=*-*-* 04:35:00`.
-
-So a 2-hour rule was applied **once every 24 hours**: a **12x** mismatch, with up to twelve backup
-cycles (~1 GB of staging each) accumulating between sweeps.
-
-`[V]` measured live 2026-08-26 before the fix: two `titan_backup_stage_T1_*` directories **195 and
-438 minutes old**, 1.8 GB together, both matching the sweep rule by name, both still present — while
-the janitor's own log said it had run successfully that morning and reclaimed nothing.
-
-⚠️ **The janitor was never broken, and "too slow" was the wrong description.** It did exactly what it
-was told, in under a second, every time it was asked. It was simply not ASKED often enough. A
-threshold and a cadence are two halves of ONE policy; nothing tied them together, and one half was
-invisible to anyone reading the other.
-
-This test ties them together. It fails closed: a form it cannot parse is RED, never skipped.
-"""
+"""The janitor's CADENCE must beat the tightest threshold the janitor itself declares."""
 from __future__ import annotations
 
 import re
@@ -88,16 +67,18 @@ def test_the_sweep_runs_at_least_as_often_as_it_declares_things_stale():
 
 
 def test_the_timer_is_versioned_next_to_the_script_it_schedules():
-    """Half of this defect was that the cadence lived only on the box. A reviewer reading the sweep
-    rule in git had no way to see how often it ran."""
+    """Half of this defect was that the cadence lived only on the box. A reviewer reading the sweep rule in git had
+    no way to see how often it ran.
+    """
     assert TIMER.exists() and (TIMER.parent / "titan-hygiene.service").exists(), (
         "the hygiene units must be versioned in scripts/systemd/ — an unversioned schedule is a "
         "policy nobody can review")
 
 
 def test_the_cadence_leaves_real_headroom_not_just_a_tie():
-    """A cadence exactly equal to the threshold sweeps an item on average half a period late, and
-    any jitter (`RandomizedDelaySec`) pushes it later still. Require 2x."""
+    """A cadence exactly equal to the threshold sweeps an item on average half a period late, and any jitter
+    (`RandomizedDelaySec`) pushes it later still. Require 2x.
+    """
     threshold, _ = _tightest_threshold_minutes()
     cadence, cad_txt = _cadence_minutes()
     assert cadence * 2 <= threshold, (

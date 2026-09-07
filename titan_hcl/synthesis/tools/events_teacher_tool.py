@@ -1,21 +1,4 @@
-"""Phase 6 — `events_teacher` ToolPlug (§P6.I).
-
-Wraps the existing events_teacher X-event distillation surface as a
-`ToolPlug`. Per arch §11.3 + SPEC §25.3 day-one set, events_teacher
-is a pure tool (does NOT double as an oracle — x_oracle / P6.E covers
-the X social-truth verification surface).
-
-Capabilities: ``["distill_event", "fetch_recent_events"]``.
-
-The events_teacher itself runs in its own worker; this ToolPlug is the
-synthesis-engine-facing surface that routes invocations through
-``OuterMemoryWriter.write_tool_call`` (procedural fork TX) per INV-12.
-
-The events_teacher invocation is async + bus-mediated in production —
-the ToolPlug takes a synchronous ``invoke_fn`` callable injected at
-construction. Synthesis_worker boot wires this to a thin bus-RPC
-client; unit tests inject a callable returning the canned distillation.
-"""
+"""`events_teacher` ToolPlug."""
 from __future__ import annotations
 
 import logging
@@ -33,8 +16,7 @@ EventsTeacherInvokeFn = Callable[[str, dict], dict]
 
 
 def _default_invoke_fn(action: str, payload: dict) -> dict:
-    """Default no-op invoker — surfaces clearly when synthesis_worker
-    forgot to inject the real bus-RPC client."""
+    """Default no-op invoker — surfaces clearly when synthesis_worker forgot to inject the real bus-RPC client."""
     return {
         "success": False,
         "result_summary": (

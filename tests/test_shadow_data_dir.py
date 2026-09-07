@@ -1,12 +1,4 @@
-"""Tests for shadow_data_dir + lock_polling modules (BUG-B1-SHARED-LOCKS fix).
-
-Per-shadow data directory isolation + strict lock-release polling. Verifies:
-- resolve_data_path honors TITAN_DATA_DIR env var
-- copy_data_dir produces a working copy via reflink/hardlink/copy fallback chain
-- swap_data_dirs rotates atomically with rollback on failure
-- cleanup helpers are idempotent
-- lock_polling correctly identifies file holders + times out cleanly
-"""
+"""Tests for shadow_data_dir + lock_polling modules ( fix)."""
 from __future__ import annotations
 
 import os

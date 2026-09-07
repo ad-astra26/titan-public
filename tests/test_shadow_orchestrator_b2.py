@@ -1,20 +1,4 @@
-"""
-Tests for Phase B.2 shadow_orchestrator integration (C8).
-
-Covers:
-- HealthCriteria has the 2 new B.2 fields with safe defaults (gate disabled)
-- _check_bus_broker_criteria returns None when both gates disabled
-- _check_bus_broker_criteria reports broker stats absence as a failure
-- _check_bus_broker_criteria passes when subscriber count + drop rate within bounds
-- _check_bus_broker_criteria fails when subscriber count below threshold
-- _check_bus_broker_criteria fails when worst drop rate exceeds threshold
-- BUS_HANDOFF emitted in Phase 2 (between SYSTEM_UPGRADE_STARTING and HIBERNATE)
-
-These are unit-level: we don't spin up a real shadow swap (that's deploy-time
-integration). The goal here is to lock the contract — criteria fields exist,
-check stages produce correct verdicts, BUS_HANDOFF is in the orchestrator's
-publish stream.
-"""
+"""Tests for shadow_orchestrator integration (C8)."""
 from __future__ import annotations
 
 import dataclasses
@@ -37,7 +21,7 @@ def test_health_criteria_has_b2_fields():
 
 
 def test_health_criteria_b2_defaults_disable_gate():
-    """Defaults must keep the gate disabled so Phase B.1-only kernels still pass."""
+    """Defaults must keep the gate disabled so kernels still pass."""
     c = HealthCriteria()
     assert c.min_connected_bus_workers == 0
     assert c.max_bus_drop_rate_60s_pct == 100.0
@@ -142,12 +126,8 @@ def test_bus_check_handles_zero_recv_safely():
 
 
 def test_bus_handoff_emitted_in_phase_hibernate():
-    """The orchestrator's _phase_hibernate publishes BUS_HANDOFF between
-    SYSTEM_UPGRADE_STARTING and HIBERNATE. We capture publish() calls
-    and assert ordering.
-
-    This is a self-contained verification: we don't run a full swap,
-    just exercise _phase_hibernate with mock bus + kernel.
+    """The orchestrator's _phase_hibernate publishes BUS_HANDOFF between SYSTEM_UPGRADE_STARTING and HIBERNATE. We
+    capture publish() calls and assert ordering.
     """
     from titan_hcl import bus as bus_module
     from titan_hcl.core import shadow_orchestrator as so
@@ -182,10 +162,6 @@ def test_bus_handoff_emitted_in_phase_hibernate():
     original_drain = so._drain_messages
     so._drain_messages = lambda *a, **kw: []
     try:
-        # _phase_hibernate signature: (bus_obj, inbox, result, *, expected_workers, kernel)
-        # Pass at least one worker so the per-worker HIBERNATE loop fires
-        # (Fix A 2026-04-27: replaced single dst="all" broadcast with a
-        # per-worker dst loop so reply_only modules like IMW receive it).
         ok = so._phase_hibernate(
             MockBus(), inbox, result,
             expected_workers=["spirit"],

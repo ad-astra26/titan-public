@@ -1,18 +1,4 @@
-"""Per-caller crash-safe journal for the IMW client.
-
-Design (see titan-docs/PLAN_inner_memory_writer_service.md §7):
-- File: data/run/imw_<pid>.jrn
-- Header (first HEADER_SIZE bytes, fixed): msgpack + zero-pad
-    {magic, pid, last_acked_offset, created_at}
-- Records (appended after header): length-prefixed msgpack
-    {req_id, sql, params, journaled_at}
-- Append-only; fsync after every append + after header rewrite
-- On clean shutdown: flush ACKs → rewrite header → truncate to last_acked_offset
-- On crash: file persists; next boot replays records after header.last_acked_offset
-- On rotate (size > max_mb): rename to .jrn.old, new journal starts with
-  header.last_acked_offset=HEADER_SIZE. Old is deleted only after service
-  confirms replay drained.
-"""
+"""Per-caller crash-safe journal for the IMW client."""
 from __future__ import annotations
 
 import logging
@@ -37,18 +23,8 @@ class JournalError(RuntimeError):
     """Raised on journal integrity / serialization failures."""
 
 
-# PERSISTENCE_BY_DESIGN: CallerJournal._fd / _file are kernel-level file
-# resources (file descriptor + file object). They MUST be recreated by
-# _open_or_create() on every fresh CallerJournal() instantiation — kernel
-# fds are process-local and not portable across restarts. The on-disk
-# journal FILE itself is what persists; the python-side handles are
-# transient by definition. Suppresses dead-wiring "written N×, never
-# persisted" finding for these fields.
 class CallerJournal:
-    """Append-only, fsync-safe per-caller journal file.
-
-    Thread-safe via RLock. File handles stay open for the life of the journal.
-    """
+    """Append-only, fsync-safe per-caller journal file."""
 
     def __init__(self, path: str, pid: Optional[int] = None, max_mb: int = 100) -> None:
         self._path = Path(path)
@@ -246,20 +222,7 @@ def scan_orphan_journals(
     instance_prefix: str = "imw",
     exclude_pid: Optional[int] = None,
 ) -> list:
-    """Return a list of (path, pid) for journal files whose owner is dead/absent.
-
-    The IMW service daemon calls this on startup to find orphan journals
-    to replay.
-
-    `instance_prefix` MUST match the prefix the writer client used when
-    creating the journal file (derived from `Path(cfg.socket_path).stem`).
-    Pre-fix bug: this function globbed `imw_*.jrn` regardless of which
-    daemon called it, so the inner_memory daemon would pick up the
-    observatory_writer client's journal (which also used the literal
-    `imw_<pid>.jrn` naming) and try to replay observatory-table writes
-    against `inner_memory.db` → "no such table" errors. Each daemon now
-    only sees journals belonging to its own writer instance.
-    """
+    """Return a list of (path, pid) for journal files whose owner is dead/absent."""
     out = []
     exclude_pid = exclude_pid if exclude_pid is not None else os.getpid()
     p = Path(journal_dir)

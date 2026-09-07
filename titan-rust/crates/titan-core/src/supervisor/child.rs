@@ -1,14 +1,4 @@
 //! child — `ChildSpec` (declarative) + `ChildState` (runtime) + `ChildLifecycle`.
-//!
-//! Per SPEC §11.B + §11.G: every supervised child has:
-//! - A `ChildSpec` declared at compile/boot time (name, dependencies,
-//!   restart policy, RSS limit).
-//! - A `ChildState` tracked at runtime (lifecycle, restart count, reason
-//!   buffer, current PID).
-//!
-//! For Phase C C-S5 we ship the data structures + state-transition logic
-//! WITHOUT actually spawning OS processes — that integration ships in C2-6
-//! (kernel binary). This keeps C2-5 unit-testable.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime};
@@ -16,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::supervisor::dependency::Dependency;
 use crate::supervisor::types::{ReasonRecord, SupervisionReason};
 
-/// Maximum entries in a per-child rolling reason buffer per SPEC §11.B step 3.
+/// Maximum entries in a per-child rolling reason buffer per step 3.
 pub const REASON_BUFFER_SIZE: usize = 16;
 
 /// Lifecycle state of a supervised child.
@@ -27,8 +17,7 @@ pub enum ChildLifecycle {
         /// Process ID.
         pid: u32,
     },
-    /// Child crashed; supervisor refused to respawn because a critical
-    /// dependency is down (SPEC §11.G.2 step 4).
+    /// Child crashed; supervisor refused to respawn because a critical dependency is down ( step 4).
     RespawnBlocked {
         /// When the block began.
         since: Instant,
@@ -37,8 +26,8 @@ pub enum ChildLifecycle {
         /// When escalation will fire if dep stays blocked.
         escalation_at: Instant,
     },
-    /// Child crashed; supervisor exhausted intensity-window restart budget
-    /// and emitted `SUPERVISION_ESCALATION`. Awaiting kernel decision.
+    /// Child crashed; supervisor exhausted intensity-window restart budget and emitted `SUPERVISION_ESCALATION`.
+    /// Awaiting kernel decision.
     EscalationPending {
         /// Correlation ID for the escalation request.
         escalation_id: uuid::Uuid,
@@ -54,8 +43,8 @@ pub enum ChildLifecycle {
 }
 
 impl ChildLifecycle {
-    /// Returns `true` if the child is in a terminal state (no more
-    /// auto-restart attempts will happen without external intervention).
+    /// Returns `true` if the child is in a terminal state (no more auto-restart attempts will happen without external
+    /// intervention).
     pub fn is_terminal(&self) -> bool {
         matches!(self, ChildLifecycle::Halted | ChildLifecycle::Dead)
     }
@@ -69,21 +58,19 @@ impl ChildLifecycle {
 /// Declarative child specification — built at boot or from `ModuleSpec`.
 #[derive(Debug, Clone)]
 pub struct ChildSpec {
-    /// Canonical child name (matches SPEC §1 glossary if applicable).
+    /// Canonical child name (matches glossary if applicable).
     pub name: String,
-    /// Dependencies (per SPEC §11.G).
+    /// Dependencies.
     pub dependencies: Vec<Dependency>,
-    /// `false` = supervisor logs death + emits `CHILD_DOWN` but does NOT
-    /// auto-restart (per SPEC §11.E "Restart-disabled modules").
+    /// `false` = supervisor logs death + emits `CHILD_DOWN` but does NOT auto-restart (per "Restart-disabled
+    /// modules").
     pub restart_on_crash: bool,
-    /// Per-module RSS limit override; `None` = use
-    /// `MODULE_DEFAULT_RSS_LIMIT_MB`.
+    /// Per-module RSS limit override; `None` = use `MODULE_DEFAULT_RSS_LIMIT_MB`.
     pub rss_limit_mb: Option<u32>,
-    /// Per-module heartbeat timeout override; `None` = default
-    /// `MODULE_HEARTBEAT_TIMEOUT_S`.
+    /// Per-module heartbeat timeout override; `None` = default `MODULE_HEARTBEAT_TIMEOUT_S`.
     pub heartbeat_timeout_s: Option<f32>,
-    /// `true` → must go through SPEC §11.H.3 DB checkpoint sequence on
-    /// shutdown; supervisor never SIGKILLs without forced-kill log entry.
+    /// `true` → must go through DB checkpoint sequence on shutdown; supervisor never SIGKILLs without forced-kill log
+    /// entry.
     pub critical_data_writer: bool,
 }
 
@@ -106,7 +93,7 @@ impl ChildSpec {
         self
     }
 
-    /// Mark as a critical-data writer (SPEC §11.H.3 shutdown discipline).
+    /// Mark as a critical-data writer ( shutdown discipline).
     pub fn critical_data_writer(mut self) -> Self {
         self.critical_data_writer = true;
         self
@@ -126,8 +113,8 @@ pub struct ChildState {
     pub window_start: Instant,
     /// Per-child rolling reason buffer (last 16 records).
     pub reason_buffer: VecDeque<ReasonRecord>,
-    /// When the current "stable uptime" timer started (resets restart
-    /// counter after `SUPERVISION_SUSTAINED_UPTIME_RESET_S`).
+    /// When the current "stable uptime" timer started (resets restart counter after
+    /// `SUPERVISION_SUSTAINED_UPTIME_RESET_S`).
     pub last_uptime_start: Instant,
     /// When the child was first started (for total uptime tracking).
     pub first_started_at: Option<SystemTime>,
@@ -156,8 +143,7 @@ impl ChildState {
         self.reason_buffer.push_back(reason);
     }
 
-    /// Most-common reason in the buffer (mode). Used by escalation per
-    /// SPEC §11.B.1 step 1.
+    /// Most-common reason in the buffer (mode). Used by escalation per step 1.
     pub fn most_common_reason(&self) -> SupervisionReason {
         if self.reason_buffer.is_empty() {
             return SupervisionReason::Other;
@@ -174,8 +160,8 @@ impl ChildState {
             .unwrap_or(SupervisionReason::Other)
     }
 
-    /// Reset the restart counter if sustained uptime exceeded
-    /// `SUPERVISION_SUSTAINED_UPTIME_RESET_S` (per SPEC §11.B "Reset rule").
+    /// Reset the restart counter if sustained uptime exceeded `SUPERVISION_SUSTAINED_UPTIME_RESET_S` (per "Reset
+    /// rule").
     pub fn maybe_reset_counter(&mut self, now: Instant, sustained_uptime: Duration) {
         if !self.lifecycle.is_running() {
             return;
@@ -189,8 +175,7 @@ impl ChildState {
         }
     }
 
-    /// Advance the intensity window: if `now - window_start > window_s`,
-    /// reset counter to 0 + window_start to now.
+    /// Advance the intensity window: if `now - window_start > window_s`, reset counter to 0 + window_start to now.
     pub fn maybe_advance_window(&mut self, now: Instant, window: Duration) {
         let elapsed = now.saturating_duration_since(self.window_start);
         if elapsed >= window {

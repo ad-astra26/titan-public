@@ -1,14 +1,4 @@
-"""
-titan_hcl/logic/timechain_integrity.py — Self-Healing TimeChain.
-
-Three-tier corruption recovery, modelled on blockchain reorg protocols:
-
-  Tier 1 — SURGICAL REPAIR: Corrupted block found in Arweave backup → splice
-  Tier 2 — REORG: No backup, but db_ref data survives in memory DBs → re-commit
-  Tier 3 — ORPHAN RECONCILIATION: Block unrecoverable → find orphaned memories
-
-All repairs are logged as META blocks with full audit trail.
-"""
+"""titan_hcl/logic/timechain_integrity.py — Self-Healing TimeChain."""
 
 import hashlib
 import json
@@ -59,18 +49,10 @@ class ChainIntegrity:
                  titan_id: str = "T1"):
         self._data_dir = Path(data_dir)
         self._titan_id = titan_id
-        # Phase 14 / INV-Syn-26 — chain-local id→name label cache. Fork ids are
-        # chain-local, so a label must come from THIS chain's fork_registry, not
-        # the static FORK_NAMES map (which would mislabel a relocated primary
-        # like `conversation` on T2/T3).
         self._fork_label_cache: dict[int, str] = {}
 
     def _resolve_fork_name(self, fork_id: int) -> str:
-        """Chain-local id→name via this chain's fork_registry (INV-Syn-26).
-
-        Falls back to the `sc_<id>` synthetic label when the id is absent from
-        the registry (a bare sidechain file with no row).
-        """
+        """Chain-local id→name via this chain's fork_registry."""
         if fork_id in self._fork_label_cache:
             return self._fork_label_cache[fork_id]
         label = f"sc_{fork_id}"
@@ -98,12 +80,7 @@ class ChainIntegrity:
     # ══════════════════════════════════════════════════════════════════
 
     def scan_fork(self, fork_id: int) -> CorruptionReport:
-        """Deep scan a fork file to find the exact corruption point.
-
-        Unlike verify_fork() which stops at the first error,
-        this continues scanning to determine how many blocks after
-        the corruption are still readable (for salvage).
-        """
+        """Deep scan a fork file to find the exact corruption point."""
         from titan_hcl.logic.timechain import (
             HEADER_SIZE, CROSS_REF_SIZE, GENESIS_PREV_HASH,
             FORK_MAIN, BlockHeader, sha256,
@@ -259,16 +236,7 @@ class ChainIntegrity:
 
     def surgical_repair(self, fork_id: int, corruption: CorruptionReport,
                          backup_data_dir: str) -> RepairResult:
-        """Tier 1: Splice good block from backup into corrupted chain.
-
-        Strategy:
-        1. Read backup fork file up to and including the corrupted block
-        2. Read local fork file for blocks AFTER the corruption
-        3. Verify the splice point: backup block N's hash must match
-           local block N+1's prev_hash
-        4. Write spliced chain file
-        5. Rebuild index for affected blocks
-        """
+        """Tier 1: Splice good block from backup into corrupted chain."""
         from titan_hcl.logic.timechain import (
             HEADER_SIZE, CROSS_REF_SIZE, BlockHeader,
             BlockPayload, Block, sha256,
@@ -375,16 +343,7 @@ class ChainIntegrity:
 
     def reorg_fork(self, fork_id: int,
                     corruption: CorruptionReport) -> RepairResult:
-        """Tier 2: No backup available. Truncate + re-harvest + re-commit.
-
-        Strategy:
-        1. Read all blocks, separating valid (before corruption) from damaged
-        2. For the corrupted block: try to recover payload from db_ref
-        3. For blocks after corruption: try to read their payloads
-        4. Truncate chain file to last valid block
-        5. Re-commit recovered blocks with new headers
-        6. META block documenting the reorg
-        """
+        """Tier 2: No backup available. Truncate + re-harvest + re-commit."""
         from titan_hcl.logic.timechain import (
             TimeChain, BlockPayload, sha256,
         )
@@ -498,11 +457,7 @@ class ChainIntegrity:
     # ══════════════════════════════════════════════════════════════════
 
     def reconcile_orphans(self, fork_id: int) -> RepairResult:
-        """Tier 3: Find memories in DBs that have no corresponding block.
-
-        Scans source databases (vocabulary, experience, etc.) for records
-        that should have blocks but don't. Re-commits them as new blocks.
-        """
+        """Tier 3: Find memories in DBs that have no corresponding block."""
         from titan_hcl.logic.timechain import (
             TimeChain, FORK_DECLARATIVE, FORK_PROCEDURAL, FORK_EPISODIC,
             BlockPayload,
@@ -586,10 +541,7 @@ class ChainIntegrity:
     # ══════════════════════════════════════════════════════════════════
 
     def heal(self, backup_data_dir: str = None) -> list[RepairResult]:
-        """Run full self-healing: scan → choose tier → repair.
-
-        Called on startup and periodically by timechain_worker.
-        """
+        """Run full self-healing: scan → choose tier → repair."""
         results = []
         reports = self.scan_all()
 
@@ -652,10 +604,7 @@ class ChainIntegrity:
     def _read_blocks_from_file(self, path: Path,
                                 start_height: int,
                                 end_height: int) -> list:
-        """Read blocks from a chain file between start_height and end_height.
-
-        Returns list of Block objects. May contain None for unreadable blocks.
-        """
+        """Read blocks from a chain file between start_height and end_height."""
         from titan_hcl.logic.timechain import (
             HEADER_SIZE, CROSS_REF_SIZE, BlockHeader, BlockPayload,
             Block, CrossRef,
@@ -909,7 +858,7 @@ class ChainIntegrity:
                      "5HT": 0.5, "GABA": 0.2, "endorphin": 0.3}
 
         block = tc.commit_block(
-            fork_id=tc.resolve_fork_id("meta"),  # Phase 14 / INV-Syn-26 chain-local
+            fork_id=tc.resolve_fork_id("meta"),
             epoch_id=0,
             payload=payload,
             pot_nonce=0,
@@ -926,25 +875,7 @@ class ChainIntegrity:
 
     def verify_memory_integrity(self, fork_id: int = None,
                                  limit: int = 500) -> dict:
-        """Verify that memories in source databases match their block payloads.
-
-        Each block contains a COPY of the memory data at commit time
-        (payload.content) plus a db_ref pointer to the source DB. This method
-        reads both and compares — detecting DB tampering after block commit.
-
-        Args:
-            fork_id: Specific fork to check, or None for all declarative+episodic
-            limit: Max blocks to verify (most recent first)
-
-        Returns:
-            {
-                "total_checked": int,
-                "matches": int,
-                "mismatches": [{block_hash, fork, height, db_ref, detail}],
-                "missing_in_db": int,  # block exists but DB record deleted
-                "db_only": int,        # not checked here (see orphan reconciliation)
-            }
-        """
+        """Verify that memories in source databases match their block payloads."""
         from titan_hcl.logic.timechain import (
             TimeChain, FORK_DECLARATIVE, FORK_EPISODIC, FORK_PROCEDURAL,
         )
@@ -1058,12 +989,7 @@ class ChainIntegrity:
 
     def _content_matches(self, block_content: dict, db_content: dict,
                           db_ref: str) -> bool:
-        """Compare block payload content with current DB content.
-
-        Uses semantic comparison — some fields change over time
-        (e.g., vocabulary confidence increases with use), so we compare
-        only the IMMUTABLE fields that should never change.
-        """
+        """Compare block payload content with current DB content."""
         parts = db_ref.split(":", 1)
         table = parts[0] if parts else ""
 
@@ -1089,29 +1015,7 @@ class ChainIntegrity:
 # ══════════════════════════════════════════════════════════════════════
 
 class MemoryVerifier:
-    """Fast verification index above the TimeChain.
-
-    Sits between memory retrieval and the chain. On startup, builds an
-    in-memory dict mapping db_ref → (payload_hash, block_height, fork_id,
-    timestamp). On retrieval, caller passes the db_ref → verifier returns
-    the block's payload_hash for comparison. No chain file I/O needed.
-
-    Performance:
-      - Build index: O(N) one-time scan of block_index SQLite (~10ms for 10K blocks)
-      - Verify one record: O(1) dict lookup + SHA-256 hash = ~0.01ms
-      - Refresh: incremental (only new blocks since last refresh)
-
-    Usage:
-        verifier = MemoryVerifier("data/timechain")
-        # On retrieval:
-        result = verifier.verify("vocabulary:think", {"word":"think","type":"verb"})
-        if result.authentic:
-            # Safe to use this memory
-        elif result.untracked:
-            # Memory exists but has no block yet (pre-TimeChain data)
-        else:
-            # ALERT: memory may be tampered
-    """
+    """Fast verification index above the TimeChain."""
 
     def __init__(self, data_dir: str = "data/timechain", auto_build: bool = True):
         self._data_dir = Path(data_dir)
@@ -1133,11 +1037,7 @@ class MemoryVerifier:
             self.build_index()
 
     def build_index(self):
-        """Build the in-memory verification index from block_index SQLite.
-
-        Scans all blocks with db_refs and caches their payload hashes.
-        Called once at startup; use refresh() for incremental updates.
-        """
+        """Build the in-memory verification index from block_index SQLite."""
         if not self._idx_path.exists():
             return
 
@@ -1241,11 +1141,7 @@ class MemoryVerifier:
         return h.digest()
 
     def _check_cache_integrity(self):
-        """Verify the in-memory cache hasn't been tampered with.
-
-        If checksum mismatches, force a complete rebuild from the
-        source-of-truth (block_index SQLite, which is backed by chain files).
-        """
+        """Verify the in-memory cache hasn't been tampered with."""
         now = time.time()
         if (now - self._last_check) < self._check_interval:
             return  # Not due yet
@@ -1258,15 +1154,7 @@ class MemoryVerifier:
             self.build_index()
 
     def verify(self, db_ref: str, content: dict = None) -> "VerificationResult":
-        """Verify a single memory record against the chain.
-
-        Args:
-            db_ref: The database reference (e.g., "vocabulary:think")
-            content: Optional current content to hash-compare against block
-
-        Returns:
-            VerificationResult with .authentic, .untracked, .tampered flags
-        """
+        """Verify a single memory record against the chain."""
         # Periodic cache integrity check (detects in-memory tampering)
         self._check_cache_integrity()
 
@@ -1284,10 +1172,6 @@ class MemoryVerifier:
             # Deep verify: hash the current content and compare
             import msgpack
             try:
-                # Re-create what the payload would look like
-                # We can't fully reconstruct the exact msgpack bytes without
-                # all original fields, but we can verify the block exists
-                # and was committed at the recorded time
                 pass
             except Exception:
                 pass

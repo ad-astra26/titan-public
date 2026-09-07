@@ -1,16 +1,4 @@
-"""
-titan_hcl/logic/meditation_memo.py — Meditation Memo Formatting + Local Storage.
-
-Formats human-readable AND Titan-parseable state summaries for on-chain inscription.
-Stores full meditation state locally for history queries.
-
-Memo format (~200 bytes):
-  MED#4527|e=15435|age=892|chi=0.61|em=wonder
-  DA=0.54 5HT=0.80 NE=0.79 ACh=0.74 End=0.91 GABA=0.09
-  cog:+12,3promo|NS:6420t|pi:27c|dr:2
-  top:"learned bright from maker"
-  h=a3f8b2c1...
-"""
+"""titan_hcl/logic/meditation_memo.py — Meditation Memo Formatting + Local Storage."""
 import hashlib
 import json
 import logging
@@ -39,10 +27,7 @@ def format_meditation_memo(
     top_memory: str = "",
     full_state: dict = None,
 ) -> str:
-    """Format a meditation memo for on-chain inscription (~200 bytes).
-
-    Human-readable AND Titan-parseable. Each field has a known prefix.
-    """
+    """Format a meditation memo for on-chain inscription (~200 bytes)."""
     nm = neuromods or {}
     lines = [
         f"MED#{meditation_count}|e={epoch_id}|age={dev_age}|chi={chi_total:.2f}|em={emotion}",
@@ -68,10 +53,7 @@ def store_meditation_locally(
     full_state: dict = None,
     tx_signature: str = None,
 ) -> str:
-    """Store full meditation record locally as JSON.
-
-    Returns the filepath of the stored record.
-    """
+    """Store full meditation record locally as JSON."""
     os.makedirs(MEMO_DIR, exist_ok=True)
 
     record = {
@@ -96,10 +78,7 @@ def store_meditation_locally(
 
 
 def get_meditation_history(limit: int = 10) -> list[dict]:
-    """Get recent meditation records from local storage.
-
-    Returns list of meditation records, newest first.
-    """
+    """Get recent meditation records from local storage."""
     if not os.path.exists(MEMO_DIR):
         return []
 
@@ -120,10 +99,7 @@ def get_meditation_history(limit: int = 10) -> list[dict]:
 
 
 def parse_meditation_memo(memo_text: str) -> dict:
-    """Parse a meditation memo back into structured data.
-
-    This is how Titan reads his own memos from the chain.
-    """
+    """Parse a meditation memo back into structured data."""
     result = {}
     lines = memo_text.strip().split("\n")
 

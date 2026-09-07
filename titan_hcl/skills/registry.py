@@ -1,9 +1,4 @@
-"""
-skills/registry.py — Skill registry with hot-reload support.
-
-Manages installed skills: load, unload, list, hot-reload.
-Skills are stored as .md files in ~/.titan/skills/ with parsed metadata cached in-memory.
-"""
+"""skills/registry.py — Skill registry with hot-reload support."""
 import hashlib
 import logging
 import os
@@ -37,13 +32,7 @@ class Skill:
 
 
 class SkillRegistry:
-    """
-    In-memory registry of installed skills with hot-reload support.
-
-    Skills are .md files with YAML frontmatter in ~/.titan/skills/.
-    The registry parses and caches them, providing context injection
-    and MCP spawn information to the agent.
-    """
+    """In-memory registry of installed skills with hot-reload support."""
 
     def __init__(self, skills_dir: str = DEFAULT_SKILLS_DIR):
         self._skills_dir = Path(skills_dir)
@@ -61,10 +50,7 @@ class SkillRegistry:
     # ── Load / Unload ──
 
     def load_all(self) -> int:
-        """
-        Load all .md files from the skills directory.
-        Returns the number of skills loaded.
-        """
+        """Load all .md files from the skills directory. Returns the number of skills loaded."""
         count = 0
         for md_file in sorted(self._skills_dir.glob("*.md")):
             try:
@@ -78,13 +64,7 @@ class SkillRegistry:
         return count
 
     def load_skill(self, file_path: str) -> Optional[Skill]:
-        """
-        Load a single skill from a file path.
-        If a skill with the same name exists, it is replaced (hot-reload).
-
-        Returns:
-            The loaded Skill, or None if parsing failed.
-        """
+        """Load a single skill from a file path. If a skill with the same name exists, it is replaced (hot-reload)."""
         path = Path(file_path)
         if not path.exists():
             logger.warning("[SkillRegistry] File not found: %s", file_path)
@@ -100,12 +80,7 @@ class SkillRegistry:
         return None
 
     def unload_skill(self, name: str) -> bool:
-        """
-        Unload a skill by name. Does NOT delete the file.
-
-        Returns:
-            True if the skill was found and unloaded.
-        """
+        """Unload a skill by name. Does NOT delete the file."""
         if name in self._skills:
             self._skills[name].active = False
             del self._skills[name]
@@ -115,12 +90,7 @@ class SkillRegistry:
         return False
 
     def remove_skill(self, name: str) -> bool:
-        """
-        Unload and delete the skill file.
-
-        Returns:
-            True if the skill was found, unloaded, and file deleted.
-        """
+        """Unload and delete the skill file."""
         skill = self._skills.get(name)
         if not skill:
             logger.warning("[SkillRegistry] Skill not found: %s", name)
@@ -150,10 +120,7 @@ class SkillRegistry:
         return [s for s in self._skills.values() if s.active]
 
     def get_combined_context(self) -> str:
-        """
-        Build combined context string from all active skills.
-        This is injected into agent.additional_context.
-        """
+        """Build combined context string from all active skills. This is injected into agent.additional_context."""
         active = self.get_active_skills()
         if not active:
             return ""
@@ -173,12 +140,7 @@ class SkillRegistry:
     # ── Hot Reload ──
 
     def reload_all(self) -> dict:
-        """
-        Reload all skills from disk. Detects added, removed, and changed files.
-
-        Returns:
-            Dict with counts: {"added": n, "removed": n, "updated": n, "unchanged": n}
-        """
+        """Reload all skills from disk. Detects added, removed, and changed files."""
         result = {"added": 0, "removed": 0, "updated": 0, "unchanged": 0}
 
         # Scan disk
@@ -220,21 +182,7 @@ class SkillRegistry:
 
     @staticmethod
     def _parse_skill_file(path: Path) -> Optional[Skill]:
-        """
-        Parse a skill .md file with YAML frontmatter.
-
-        Expected format:
-            ---
-            name: skill-name
-            description: "What it does"
-            mcp:                    # Optional
-              name: "server-name"
-              command: "python"
-              args: ["path/to/server.py"]
-            ---
-            # Markdown body (instructions for the LLM)
-            ...
-        """
+        """Parse a skill .md file with YAML frontmatter."""
         content = path.read_text(encoding="utf-8")
         content_hash = hashlib.sha256(content.encode()).hexdigest()[:16]
 
@@ -277,12 +225,7 @@ class SkillRegistry:
 
 
 def _split_frontmatter(content: str) -> tuple:
-    """
-    Split YAML frontmatter from Markdown body.
-
-    Returns:
-        (frontmatter_str, body_str) or (None, None) if no frontmatter.
-    """
+    """Split YAML frontmatter from Markdown body."""
     content = content.strip()
     if not content.startswith("---"):
         return None, None

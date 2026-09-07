@@ -1,28 +1,4 @@
-"""titan_hcl/core/disk_health_state.py — the disk-health SHM state slot.
-
-🚨 **Why this exists.** `DiskHealthMonitor` knew the disk's state and could tell nobody.
-`snapshot()` documented itself as *"for /health endpoint consumers"* and had **no consumer in
-any language** — `/health` carries no `disk` block at all. Separately, four bus events
-(`DISK_WARNING`/`CRITICAL`/`EMERGENCY`/`RECOVERED`) were published and **subscribed by nothing**
-(verified 2026-09-06 across `titan_hcl/`, `titan-rust/`, `titan-observatory/`, `scripts/`). So a
-Titan could sit in CRITICAL and no operator surface could say so — which is exactly how
-2026-09-05 became an outage nobody saw coming.
-
-**The transport was wrong, not missing.** G18 is explicit: *state readout is SHM, not bus
-events*, and G19 forbids the api reaching kernel state by sync RPC. Disk health IS state. So it
-belongs in a slot, and this module is that slot — deliberately mirroring `titan_hcl_state.py`,
-whose locked D1 settled the identical question: *"NO bus broadcast accompanies the write. The
-transition IS the SHM write itself."*
-
-**Why a dedicated slot rather than fields on `titan_hcl_state.bin`.** That slot is read by
-kernel-rs to gate boot. Republishing a boot-gating entry every 60 s to carry unrelated telemetry
-is coupling that looks free and is not — and G21 is one slot per writer per concern.
-`reload_status.py` is the standing precedent that a new concern gets a new slot.
-
-**Writer = the titan_hcl process** (G21). `DiskHealthMonitor` runs on a background thread inside
-it, so it is already the legal writer — no RPC, no broker, no G19 problem. The lock below exists
-for the same reason `TitanHclStateWriter`'s does: one writer PROCESS, several threads.
-"""
+"""titan_hcl/core/disk_health_state.py — the disk-health SHM state slot."""
 from __future__ import annotations
 
 import threading
@@ -54,14 +30,7 @@ _DISK_HEALTH_STATE_SLOT_NAME = "disk_health_state"
 
 @dataclass(frozen=True)
 class DiskHealthStateEntry:
-    """The disk's published state. `state` mirrors `DiskState`:
-    ``healthy | warning | critical | emergency``.
-
-    `reserve_*` describes the preallocated capacity released on EMERGENCY
-    (D-SPEC-174 / INV-DISK-1..3). `reserve_armed` is measured in real BLOCKS by
-    `DiskReserve.is_armed()`, never in apparent size — a sparse file reserves nothing
-    (INV-DISK-2), so publishing `st_size` here would export a comfortable lie.
-    """
+    """The disk's published state. `state` mirrors `DiskState`: ``healthy | warning | critical | emergency``."""
     state: str = "healthy"
     free_bytes: int = 0
     total_bytes: int = 0
@@ -121,14 +90,14 @@ def make_disk_health_state_registry_spec() -> RegistrySpec:
 
 
 class DiskHealthStateWriter:
-    """Single-writer (G21) for `disk_health_state.bin`, owned by the titan_hcl process."""
+    """Single-writer for `disk_health_state.bin`, owned by the titan_hcl process."""
 
     def __init__(self, *, titan_id: Optional[str] = None) -> None:
         shm_root: Path = ensure_shm_root(titan_id)
         self._spec = make_disk_health_state_registry_spec()
         self._writer = StateRegistryWriter(self._spec, shm_root)
         self._entry = DiskHealthStateEntry()
-        # One writer PROCESS (G21); this serialises its threads — the monitor's poll
+        # One writer PROCESS; this serialises its threads — the monitor's poll
         # thread and any reserve arm/release on another. Mirrors TitanHclStateWriter.
         self._lock = threading.Lock()
         self._publish()
@@ -144,11 +113,7 @@ class DiskHealthStateWriter:
                reserve_armed: Optional[bool] = None,
                reserve_bytes: Optional[int] = None,
                reserve_path: Optional[str] = None) -> DiskHealthStateEntry:
-        """Mutate the in-memory entry then publish. Only supplied fields change.
-
-        `last_transition_at` latches ONLY on an actual state change, so it answers
-        "how long has it been like this" rather than "when did we last look".
-        """
+        """Mutate the in-memory entry then publish. Only supplied fields change."""
         with self._lock:
             now = time.time()
             prev = self._entry

@@ -1,34 +1,4 @@
-"""
-titan_hcl/logic/neuromod_reward_observer.py
-NeuromodRewardObserver — rFP β Stage 2 Phase 2b.
-
-Bridges Titan's biological-analog neuromodulator dynamics to NS program
-training. The 6 neuromods (DA, 5-HT, NE, ACh, Endorphin, GABA) are
-already Titan's natural reward currency — this observer reads them
-every N ticks and emits per-program reward signals via
-NeuralNervousSystem.record_outcome(reward, program=, source=).
-
-The PRIMARY reward pathway for outer/personality programs (and
-VIGILANCE), as designed in rFP β § 4a Option 4 + § 4h. Discrete event
-hooks (Phase 2c) provide SECONDARY high-magnitude calibration signals.
-
-Design intent (from rFP β session 2026-04-16 Q3):
-"NE = vigilance neuromod in biology. Neuromods already ARE Titan's
-biological reward currency — we just weren't listening to them for NS
-training. Use neuromod dynamics as the PRIMARY reward signal for Layer 2
-(outer/personality) programs, keep discrete event hooks as SECONDARY."
-
-This observer does NOT directly modify the neural networks — it only
-emits rewards via record_outcome. All training mechanics (z-normalize,
-eligibility traces, soft-fire, stratified sampling) live in NeuralNervousSystem.
-
-Key characteristics:
-- Stateful: tracks per-neuromod EMAs to detect spikes/rises
-- Stateless w.r.t. NS: never touches NN weights directly
-- Rate-limited: emits at most once per program per tick_interval (default 10)
-- Bounded magnitudes: rewards in [-1.0, +1.0], z-normalized downstream
-- Symmetry-respecting: positive AND negative pathways for every program
-"""
+"""titan_hcl/logic/neuromod_reward_observer.py NeuromodRewardObserver — β Stage 2."""
 import logging
 import math
 import time
@@ -37,10 +7,6 @@ from collections import deque
 logger = logging.getLogger(__name__)
 
 
-# Per-program neuromod mapping (rFP β § 4a Option 4 + Q3 design)
-# Each entry: (positive_signal, negative_signal) — functions of the
-# current neuromod state. Functions take a NeuromodState and return
-# raw reward in [-1, +1] before downstream z-normalization.
 
 class NeuromodState:
     """Snapshot of all 6 neuromod levels + their recent EMA stats."""
@@ -69,8 +35,9 @@ class NeuromodState:
 
 
 def _focus_reward(s: NeuromodState) -> float:
-    """FOCUS: high sustained ACh = good attention maintenance.
-    Positive when ACh rising; negative when ACh dropping during arousal."""
+    """FOCUS: high sustained ACh = good attention maintenance. Positive when ACh rising; negative when ACh dropping
+    during arousal.
+    """
     ach_z = s.z("ACh")
     if ach_z > 0.5:
         return min(1.0, 0.4 + 0.3 * ach_z)
@@ -80,9 +47,9 @@ def _focus_reward(s: NeuromodState) -> float:
 
 
 def _impulse_reward(s: NeuromodState) -> float:
-    """IMPULSE: DA-ACh co-activation = ready-to-act state.
-    Positive when both DA and ACh elevated; negative if action without
-    follow-through (DA spike but ACh not engaged → low downstream effect)."""
+    """IMPULSE: DA-ACh co-activation = ready-to-act state. Positive when both DA and ACh elevated; negative if action
+    without follow-through (DA spike but ACh not engaged → low downstream effect).
+    """
     da_lvl = s.get("DA")
     ach_lvl = s.get("ACh")
     if da_lvl > 0.5 and ach_lvl > 0.5:
@@ -93,8 +60,9 @@ def _impulse_reward(s: NeuromodState) -> float:
 
 
 def _intuition_reward(s: NeuromodState) -> float:
-    """INTUITION: low GABA + moderate DA = following hunches.
-    Positive when GABA disinhibits AND DA suggests reward signal present."""
+    """INTUITION: low GABA + moderate DA = following hunches. Positive when GABA disinhibits AND DA suggests reward
+    signal present.
+    """
     gaba = s.get("GABA")
     da = s.get("DA")
     if gaba < 0.3 and da > 0.4:
@@ -105,9 +73,9 @@ def _intuition_reward(s: NeuromodState) -> float:
 
 
 def _metabolism_reward(s: NeuromodState) -> float:
-    """METABOLISM: high GABA + low arousal = energy-conservation state.
-    Distinct from spirit_worker's drain_delta hook (Phase 2c) which is
-    additive — both pathways feed METABOLISM training."""
+    """METABOLISM: high GABA + low arousal = energy-conservation state. Distinct from spirit_worker's drain_delta
+    hook which is additive — both pathways feed METABOLISM training.
+    """
     gaba = s.get("GABA")
     ne = s.get("NE")
     if gaba > 0.5 and ne < 0.4:
@@ -118,11 +86,8 @@ def _metabolism_reward(s: NeuromodState) -> float:
 
 
 def _vigilance_reward_factory():
-    """VIGILANCE: NE spike correlation. Returns a stateful reward fn that
-    tracks recent VIGILANCE fires (provided by observer caller).
-
-    rFP β § 4h: this is the canonical NE-tracker pathway. NO new anomaly
-    detector needed — biology already solved this with NE itself.
+    """VIGILANCE: NE spike correlation. Returns a stateful reward fn that tracks recent VIGILANCE fires (provided by
+    observer caller).
     """
     state = {"recent_fires": deque(maxlen=20),  # (ts, fired) entries
              "last_ne_spike_ts": 0.0,
@@ -154,10 +119,10 @@ def _vigilance_reward_factory():
 
 
 def _inspiration_reward(s: NeuromodState) -> float:
-    """INSPIRATION: DA spike = reward signal (eureka biological correlate).
-    Empirical Stage 0.5 finding: terminal eureka threshold is unreachable
-    (rFP α scope), so we use neuromod DA spike as the PRIMARY signal.
-    Phase 2c will add discrete eureka/significant event hook as secondary."""
+    """INSPIRATION: DA spike = reward signal (eureka biological correlate). Empirical Stage 0.5 finding: terminal
+    eureka threshold is unreachable ( α scope), so we use neuromod DA spike as the PRIMARY signal. will add
+    discrete eureka/significant event hook as secondary.
+    """
     da_z = s.z("DA")
     if da_z > 1.5:
         return min(1.0, 0.6 + 0.2 * da_z)
@@ -167,8 +132,9 @@ def _inspiration_reward(s: NeuromodState) -> float:
 
 
 def _creativity_reward(s: NeuromodState) -> float:
-    """CREATIVITY: Endorphin + ACh = accomplishment + novelty attention.
-    Positive when both elevated (creating-and-attending state)."""
+    """CREATIVITY: Endorphin + ACh = accomplishment + novelty attention. Positive when both elevated (creating-and-
+    attending state).
+    """
     end = s.get("Endorphin")
     ach = s.get("ACh")
     if end > 0.5 and ach > 0.5:
@@ -177,9 +143,9 @@ def _creativity_reward(s: NeuromodState) -> float:
 
 
 def _curiosity_reward(s: NeuromodState) -> float:
-    """CURIOSITY: DA rise + low GABA = seeking state.
-    Stage 0.5 confirmed META-CGN concept_grounded events too sparse for
-    primary signal — neuromod pathway carries the bulk."""
+    """CURIOSITY: DA rise + low GABA = seeking state. Stage 0.5 confirmed META-CGN concept_grounded events too sparse
+    for primary signal — neuromod pathway carries the bulk.
+    """
     da_z = s.z("DA")
     gaba = s.get("GABA")
     if da_z > 0.5 and gaba < 0.4:
@@ -190,9 +156,9 @@ def _curiosity_reward(s: NeuromodState) -> float:
 
 
 def _empathy_reward(s: NeuromodState) -> float:
-    """EMPATHY: 5-HT + Endorphin = post-social satisfaction.
-    Positive when both elevated; negative on 5-HT depletion (social
-    withdrawal signature)."""
+    """EMPATHY: 5-HT + Endorphin = post-social satisfaction. Positive when both elevated; negative on 5-HT depletion
+    (social withdrawal signature).
+    """
     ht = s.get("5-HT")
     end = s.get("Endorphin")
     if ht > 0.5 and end > 0.4:
@@ -203,10 +169,9 @@ def _empathy_reward(s: NeuromodState) -> float:
 
 
 def _reflection_reward(s: NeuromodState) -> float:
-    """REFLECTION: low NE + high ACh = rest-with-attention (meditation).
-    Stage 0.5 empirical: REFLECTION K=5, decay=0.725, window 2014s
-    (matches dream-cycle scale). Combine with self_insights event hook
-    in Phase 2c."""
+    """REFLECTION: low NE + high ACh = rest-with-attention (meditation). Stage 0.5 empirical: REFLECTION K=5,
+    decay=0.725, window 2014s (matches dream-cycle scale). Combine with self_insights event hook.
+    """
     ne = s.get("NE")
     ach = s.get("ACh")
     if ne < 0.4 and ach > 0.5:
@@ -215,9 +180,9 @@ def _reflection_reward(s: NeuromodState) -> float:
 
 
 def _reflex_reward(s: NeuromodState) -> float:
-    """REFLEX: NE spike for fast response. Mostly handled via REFLEX_REWARD
-    firehose at agno_hooks (existing Phase 2a path); neuromod adds
-    secondary signal during pure-tonic states."""
+    """REFLEX: NE spike for fast response. Mostly handled via REFLEX_REWARD firehose at agno_hooks (existing path);
+    neuromod adds secondary signal during pure-tonic states.
+    """
     ne_z = s.z("NE")
     if ne_z > 1.0:
         return min(1.0, 0.3 + 0.2 * ne_z)
@@ -241,30 +206,7 @@ PROGRAM_REWARD_FUNCS = {
 
 
 class NeuromodRewardObserver:
-    """rFP β Stage 2 Phase 2b — emits per-program reward from neuromod state.
-
-    Lifecycle:
-      __init__(neural_nervous_system, levels_provider=None,
-               neuromodulator_system=None, tick_interval=10)
-      tick() — call once per worker tick; observer decides whether to
-               emit (every N ticks, or on neuromod state change)
-
-    The observer maintains rolling EMAs of each neuromod level and
-    converts level dynamics into per-program reward signals via
-    PROGRAM_REWARD_FUNCS. Every tick_interval ticks, it emits to
-    record_outcome(reward, program=, source="neuromod.X") for each
-    program with a non-zero reward.
-
-    Cross-process levels source (2026-05-10): under l0_rust_enabled=true
-    the NeuromodulatorSystem instance lives in neuromod_worker (separate
-    process) while NS lives in cognitive_worker. To avoid cross-process
-    Python attr access, prefer the `levels_provider` callable (typically
-    cognitive_worker's `neuromod_reader` which reads NEUROMOD_STATE shm).
-    `neuromodulator_system` argument retained for the legacy
-    l0_rust=false path (T1/T2 spirit_worker_main) — pass the in-process
-    instance and the wrapper extracts modulators[name].level on each
-    tick. When both are passed, `levels_provider` wins.
-    """
+    """β Stage 2 — emits per-program reward from neuromod state."""
 
     NEUROMOD_NAMES = ("DA", "5-HT", "NE", "ACh", "Endorphin", "GABA")
 
@@ -290,16 +232,7 @@ class NeuromodRewardObserver:
         self._vigilance_recent_fires = deque(maxlen=20)
 
     def _read_neuromod_levels(self) -> dict:
-        """Extract current neuromod levels.
-
-        Source priority:
-          1. ``self.levels_provider()`` — preferred (SHM-backed callable
-             under l0_rust_enabled=true; in-process under l0_rust=false
-             when caller wraps neuromodulator_system).
-          2. ``self.neuromods.modulators[name].level`` — legacy in-process
-             access for backward compatibility.
-
-        Returns dict {name: level}. Resilient to missing attributes."""
+        """Extract current neuromod levels."""
         # Preferred: callable provider (SHM-backed under l0_rust=true).
         if self.levels_provider is not None:
             try:
@@ -350,13 +283,13 @@ class NeuromodRewardObserver:
         return NeuromodState(levels, self._ema_means, ema_stds)
 
     def record_vigilance_fire(self, fired: bool) -> None:
-        """Called from spirit_worker after VIGILANCE program evaluation.
-        Used by the NE-tracker to correlate fires with NE spikes."""
+        """Called from spirit_worker after VIGILANCE program evaluation. Used by the NE-tracker to correlate fires with
+        NE spikes.
+        """
         self._vigilance_recent_fires.append((time.time(), fired))
 
     def tick(self) -> int:
-        """Called every spirit_worker tick. Returns number of emissions
-        this tick (0 if outside interval or disabled)."""
+        """Called every spirit_worker tick. Returns number of emissions this tick (0 if outside interval or disabled)."""
         if not self.enabled:
             return 0
         self._tick_count += 1

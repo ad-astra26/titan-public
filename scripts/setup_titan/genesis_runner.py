@@ -1,15 +1,4 @@
-"""Phase 6 — invoke scripts/genesis_ceremony.py with the mode-appropriate flags.
-
-Per locked decision #2 (RFP 2026-05-22):
-- mainnet / devnet: full ceremony (`--generate`), real on-chain anchor.
-- local:            `--generate --skip-onchain` (real keypair + SSS, no chain).
-
-The ceremony is INTERACTIVE — Shard 1 (the Maker's shard) is displayed exactly
-once for the Maker to record by hand. We pipe stdin/stdout through (no capture)
-so the shard reaches the user's terminal, not our logs. Capturing the output
-would violate the sovereignty axiom — the shard must not appear in any file
-setup_titan controls.
-"""
+"""invoke scripts/genesis_ceremony.py with the mode-appropriate flags."""
 from __future__ import annotations
 
 import json
@@ -21,8 +10,7 @@ from .modes import Mode
 from .preflight import Result
 from .ui import cprint
 
-DEFAULT_TITAN_ID = "titan"   # fresh-install default (fleet T1/T2/T3 set TITAN_ID
-                             # explicitly via systemd, so this only names a NEW user's Titan)
+DEFAULT_TITAN_ID = "titan"
 
 
 def genesis_record_path(install_root: Path) -> Path:
@@ -30,7 +18,7 @@ def genesis_record_path(install_root: Path) -> Path:
 
 
 def keypair_path(install_root: Path) -> Path:
-    """The PLAINTEXT keypair the kernel loads at boot (SPEC G16(8) B1)."""
+    """The PLAINTEXT keypair the kernel loads at boot ( (8) B1)."""
     return install_root / "data" / "titan_identity_keypair.json"
 
 
@@ -57,20 +45,7 @@ def write_bootable_identity(
     titan_id: str | None = None,
     titan_pubkey: str = "",
 ) -> Path:
-    """Write the kernel-boot identity artifacts from a raw 64-byte keypair.
-
-    The single primitive shared by genesis (Phase 6 materialization, below)
-    and resurrection (`scripts/resurrection.py` Phase 4 first-breath). Both
-    paths must produce the SAME two files the kernel loads at boot (SPEC
-    G16(8) B1), so the format lives in exactly one place:
-
-      - ``data/titan_identity_keypair.json`` — 0600, a JSON array of 64 ints
-        (the ``solders.Keypair.from_bytes`` byte form the kernel reads).
-      - ``data/titan_identity.json`` — ``{titan_id, titan_pubkey}``.
-
-    Always (over)writes both from ``key_bytes``; idempotency / existence
-    guards are the caller's concern. Returns the keypair Path.
-    """
+    """Write the kernel-boot identity artifacts from a raw 64-byte keypair."""
     if len(key_bytes) != 64:
         raise ValueError(
             f"bootable keypair must be 64 bytes, got {len(key_bytes)}"
@@ -87,13 +62,7 @@ def write_bootable_identity(
 
 
 def _materialize_bootable_identity(install_root: Path) -> list[Result]:
-    """Turn the kept plaintext keypair into the files the kernel boots from.
-
-    A born sovereign Titan has its keypair written by the ceremony as
-    `authority.json` (repo root). T2/T3 prove the devnet/local boot model is a
-    plain `data/titan_identity_keypair.json` (0600) + `data/titan_identity.json`
-    — no burn, no Resurrection. This bridges the ceremony output to that model.
-    """
+    """Turn the kept plaintext keypair into the files the kernel boots from."""
     authority = install_root / "authority.json"
     kp = keypair_path(install_root)
     if kp.exists():
@@ -135,17 +104,7 @@ def _materialize_bootable_identity(install_root: Path) -> list[Result]:
 
 def run_genesis_phase(install_root: Path, mode: Mode, *, venv_python: Path,
                       simulate: bool = False) -> list[Result]:
-    """Phase 6 body — returns a Result list.
-
-    Idempotent on the BOOTABLE artifact (`data/titan_identity_keypair.json`),
-    not `genesis_record.json` (which the ceremony writes early, before the burn
-    — so a half-finished ceremony must NOT count as done).
-
-    ``simulate`` runs the ceremony's mainnet-readiness rehearsal (#34/G7): the
-    full on-chain ceremony is walked but every submit is stubbed (0 SOL, nothing
-    minted). It always re-runs (no bootable artifact is produced to short-circuit
-    on) and never materializes a boot identity.
-    """
+    """body — returns a Result list."""
     kp = keypair_path(install_root)
     if kp.exists() and not simulate:
         cprint(f"  Bootable identity already present at {kp} — skipping ceremony.",
@@ -164,7 +123,7 @@ def run_genesis_phase(install_root: Path, mode: Mode, *, venv_python: Path,
 
     cmd = [str(venv_python), str(script), "--generate"]
     if simulate:
-        # Mainnet-readiness rehearsal (#34/G7): walk the FULL on-chain ceremony,
+        # Mainnet-readiness rehearsal (#34): walk the FULL on-chain ceremony
         # stubbing every submit — 0 SOL, nothing minted. readiness targets mainnet.
         cmd.extend(["--network", "mainnet" if mode == Mode.LOCAL else mode.value, "--simulate"])
     elif mode == Mode.LOCAL:
@@ -173,11 +132,6 @@ def run_genesis_phase(install_root: Path, mode: Mode, *, venv_python: Path,
         # devnet / mainnet — the ceremony's only behavioral switch (Arweave +
         # the Burn are mainnet-only). mode.value == "devnet" | "mainnet".
         cmd.extend(["--network", mode.value])
-    # Local + devnet keep the plaintext keypair (the T2/T3 boot model): the
-    # kernel needs it at data/titan_identity_keypair.json. --keep-plaintext also
-    # skips the interactive 'SOVEREIGN' burn prompt → the ceremony runs cleanly
-    # non-interactively. Only mainnet performs the Burn (→ Resurrection to boot).
-    # A --simulate rehearsal mints/burns nothing, so it keeps no plaintext.
     keep_plaintext = (not simulate) and mode in (Mode.LOCAL, Mode.DEVNET)
     if keep_plaintext:
         cmd.append("--keep-plaintext")

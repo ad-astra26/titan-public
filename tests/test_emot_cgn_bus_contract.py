@@ -1,11 +1,4 @@
-"""Contract tests for EMOT-CGN bus messages (Phase 1.6d, rFP §10 ADR).
-
-Per `memory/feedback_architectural_decisions_no_drift.md` Rule 3:
-"Bus contract FIRST, implementation SECOND." These tests pin the shape +
-routing + structural invariants of the 3 EMOT-CGN bus message types
-BEFORE any producer/consumer code uses them. Protects against future
-silent refactors + sets the contract for Phase 1.6e worker subscribers.
-"""
+"""Contract tests for EMOT-CGN bus messages (ADR)."""
 import pytest
 from titan_hcl.bus import (
     EMOT_CHAIN_EVIDENCE,
@@ -141,12 +134,12 @@ def test_emit_felt_cluster_update_invalid_sender_returns_false():
     assert ok is False
 
 
-# ── Destination routing (critical for Phase 1.6e worker subscription) ──
+# ── Destination routing (critical for worker subscription) ──
 
 def test_all_emot_worker_inputs_route_to_emot_cgn():
-    """Phase 1.6d ADR: producer→worker events MUST route dst='emot_cgn'
-    so the new standalone worker can subscribe. This test is a load-bearing
-    contract for Phase 1.6e subscriber wiring."""
+    """ADR: producer→worker events MUST route dst='emot_cgn' so the new standalone worker can subscribe. This test is
+    a load-bearing contract for subscriber wiring.
+    """
     q = _Q()
     emit_emot_chain_evidence(
         q, src="spirit", chain_id=1,
@@ -157,10 +150,10 @@ def test_all_emot_worker_inputs_route_to_emot_cgn():
 
 
 def test_emot_cgn_signal_still_routes_to_spirit_pre_migration():
-    """During Phase 1.6a-d transition, EMOT_CGN_SIGNAL continues to route
-    dst='spirit' (consumed by meta_reasoning._emot_cgn). Phase 1.6e will
-    flip the routing to dst='emot_cgn' alongside the consumer migration.
-    This test PINS the pre-migration behavior to catch premature flips."""
+    """During transition, EMOT_CGN_SIGNAL continues to route dst='spirit' (consumed by meta_reasoning._emot_cgn).
+    will flip the routing to dst='emot_cgn' alongside the consumer migration. This test PINS the pre-migration
+    behavior to catch premature flips.
+    """
     q = _Q()
     ok = emit_emot_cgn_signal(
         q, src="spirit", consumer="emot_cgn",

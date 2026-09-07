@@ -1,21 +1,4 @@
-"""
-titan_hcl/logic/meditation_watchdog.py — Self-healing meditation cadence watchdog.
-
-Per rFP_self_healing_meditation_cadence.md Phase 1 (MVP scope).
-
-Detects failure modes F1-F8 using only state Titan already exposes:
-  F1+F2: meditation overdue (emergent trigger never fires / timer dies)
-  F3+F6: stuck in_meditation (crashed mid-flight or no COMPLETE)
-  F4:    backup count lag (spirit tracker ahead of backup state)
-  F7:    consecutive promoted=0 (dreams not distilling — e.g. T2 I-016)
-
-Design principles:
-- Watchdog is a pure class — no spirit_worker internals coupling
-- check() accepts tracker dict + now (testable without wall-clock mocking)
-- I1 self-test on boot: synthetic F3 injection
-- I3 safety floor: never alert before min_alert_hours regardless of avg gap
-- Diagnose-first classification for overdue (§5.2: don't force-trigger when Titan is legitimately calm)
-"""
+"""titan_hcl/logic/meditation_watchdog.py — Self-healing meditation cadence watchdog."""
 from __future__ import annotations
 
 import json
@@ -48,25 +31,14 @@ class WatchdogAlert:
 
 
 class MeditationWatchdog:
-    """Observes _meditation_tracker state. Returns alerts without side effects.
-
-    The owning spirit_worker is responsible for:
-      - calling check() at 60s cadence (or multiple of)
-      - emitting MEDITATION_HEALTH_ALERT bus events for returned alerts
-      - calling record_meditation() on MEDITATION_COMPLETE to update gap history
-      (F1/F2 cadence force-trigger retired per D-SPEC-107 — cadence owned by the
-       meditation onset-v2 hard floor; this watchdog is detection + F3/F6 stuck
-       recovery + F5 backup-trigger checks.)
-
-    This class has no knowledge of bus or send_msg — keeps it unit-testable.
-    """
+    """Observes _meditation_tracker state. Returns alerts without side effects."""
 
     def __init__(
         self,
         titan_id: str,
         bootstrap_hours: float = 12.0,
         min_alert_hours: float = 3.0,          # I3 safety floor
-        gap_window: int = 50,                  # per rFP §5.3 (wide window for stability)
+        gap_window: int = 50,                  # per (wide window for stability)
         stuck_threshold_seconds: float = 600.0,  # F3/F6: 10 min in_meditation = stuck
         backup_lag_threshold: int = 2,         # F4: spirit - backup >= this = alert
         zero_promoted_streak_threshold: int = 3,  # F7
@@ -91,9 +63,8 @@ class MeditationWatchdog:
     # ── Public: gap history ──────────────────────────────────────────
 
     def record_meditation(self, last_ts: float, promoted: int = 0) -> None:
-        """Called externally on MEDITATION_COMPLETE. Updates gap history and
-        distillation streak. Keeps watchdog's internal history in sync with
-        tracker state without requiring it to observe every tracker mutation.
+        """Called externally on MEDITATION_COMPLETE. Updates gap history and distillation streak. Keeps watchdog's
+        internal history in sync with tracker state without requiring it to observe every tracker mutation.
         """
         if self._prev_last_ts > 0 and last_ts > self._prev_last_ts:
             gap = last_ts - self._prev_last_ts
@@ -109,9 +80,8 @@ class MeditationWatchdog:
     # ── Public: emergent interval computation ────────────────────────
 
     def expected_interval(self) -> float:
-        """Return expected interval in seconds.
-        - <5 samples: bootstrap (12h default — transitional, sunsets per rFP §5.3)
-        - >=5 samples: 2 × simple mean of last `gap_window` gaps (stability over responsiveness)
+        """Return expected interval in seconds. - <5 samples: bootstrap (12h default — transitional, sunsets) - >=5
+        samples: 2 × simple mean of last `gap_window` gaps (stability over responsiveness)
         """
         gaps = list(self._gaps)[-self.gap_window:]
         if len(gaps) >= 5:
@@ -126,16 +96,7 @@ class MeditationWatchdog:
         now: float,
         backup_state_count: Optional[int] = None,
     ) -> list[WatchdogAlert]:
-        """Run watchdog checks against tracker state.
-
-        Args:
-          tracker: the module-level _meditation_tracker dict from spirit_worker
-          now: current wall-clock (injected for testability)
-          backup_state_count: optional, read from data/backup_state.json by caller
-
-        Returns:
-          list of WatchdogAlert (possibly empty)
-        """
+        """Run watchdog checks against tracker state."""
         self._last_check_ts = now
         alerts: list[WatchdogAlert] = []
 
@@ -195,13 +156,6 @@ class MeditationWatchdog:
                     ts=now,
                 ))
 
-        # ── F4: backup count lag ──
-        # 2026-07-24 (PLAN_meditation_supervision_selfheal, D2 fix 1) — compare
-        # LIKE-FOR-LIKE. `count` counts EVERY completed cycle incl. success=False;
-        # backup.meditation_count counts only SUCCESSFUL ones, so `count` vs backup
-        # is apples-to-oranges (the frozen 5411-lag false noise). Use the tracker's
-        # successful_count, falling back to `count` for pre-fix states/tests that
-        # never wrote the field (backward-compatible — old behaviour preserved).
         if backup_state_count is not None:
             successful_count = int(tracker.get("successful_count", count) or count)
             lag = successful_count - int(backup_state_count)
@@ -240,23 +194,13 @@ class MeditationWatchdog:
 
         return alerts
 
-    # ── Diagnose-first classification (rFP §5.2) ─────────────────────
+    # ── Diagnose-first classification ─────────────────────
 
-    # classify_overdue() REMOVED (rFP_meditation_emergent_onset_redesign /
-    # D-SPEC-107): the drain_flat∧gaba_flat heuristic gated the F1/F2
-    # force-trigger and never fired for the live drain/GABA regime
-    # (drain≈0.98 not flat). Cadence is now owned by the onset-v2 hard floor
-    # (`max_interval_seconds`), so the watchdog F1/F2 path is detection-only and
-    # this classifier is no longer needed. F3/F6 stuck-detection is unaffected.
 
     # ── I1: self-test on boot ────────────────────────────────────────
 
     def self_test(self, current_now: Optional[float] = None) -> bool:
-        """Fire synthetic F3 (stuck in_meditation) + verify detection.
-
-        Abort boot if this fails — never deploy a safety system we've never seen trigger.
-        Writes result to data/meditation_watchdog_selftest.log for audit.
-        """
+        """Fire synthetic F3 (stuck in_meditation) + verify detection."""
         try:
             now = current_now if current_now is not None else time.time()
             # Preserve real state

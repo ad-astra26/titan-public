@@ -1,24 +1,4 @@
-"""OuterMemoryWriter — the single semantic write path into outer memory.
-
-Synthesis Engine Phase 0 / 0C (arch §16.3, INV-4). Producers stop hand-assembling
-the "(pick classification) + (build payload) + (emit TIMECHAIN_COMMIT)" triple and
-instead describe *what* they wrote as a typed `OuterMemoryEvent` and call the writer.
-
-Scope (Phase 0): the **anchor** path — build + emit the canonical `TIMECHAIN_COMMIT`
-payload (the chain write is already funnelled through `timechain_worker`; the 0A tier
-classifier + 0B CAS slimming apply downstream at seal). The **substrate** write
-(`TitanMemory.add_to_mempool` for chat-like events) folds in with the chat-producer
-migration — deliberately omitted here so this is not a placeholder.
-
-Ownership: a thin library in Phase 0 (the producers import + call it, D-P0-4); the
-dedicated `synthesis_worker` adopts it in Phase 1 (INV-11). It does NOT create CGN
-groundings — `knowledge_concepts`/CGN stays CGN's (INV-1).
-
-Phase 4 extension (§P4.D): `write_concept_version()` emits the canonical concept-
-version TX per arch §10 (versioned concepts as their own canonical Timechain TXs).
-Returns a deterministic content-hash usable as the spine's anchor reference — see
-the method docstring for the content-hash vs chain-block-hash distinction.
-"""
+"""OuterMemoryWriter — the single semantic write path into outer memory."""
 from __future__ import annotations
 
 import hashlib
@@ -30,7 +10,7 @@ from typing import Optional
 from titan_hcl import bus
 
 
-# Fork routing for concept-version TX, per §10 + memory-type semantics.
+# Fork routing for concept-version TX, per + memory-type semantics.
 # meta-class concepts (consolidations, syntheses) ride the meta fork.
 _CONCEPT_VERSION_FORK_BY_MEMORY_TYPE = {
     "declarative": "declarative",
@@ -40,20 +20,15 @@ _CONCEPT_VERSION_FORK_BY_MEMORY_TYPE = {
 }
 
 
-# §P4.D bound: cap composed_from list size on the TX to keep block sizes
-# bounded under tiered anchoring (§16.1). Excess parents are dropped from
-# the on-chain TX but persist in the Kuzu spine (the chain is canonical for
-# the named parents; the spine carries the complete neighborhood).
 _COMPOSED_FROM_CAP_ON_TX = 50
 
 
 def _canonical_concept_content_hash(content: dict) -> str:
-    """Deterministic SHA-256 over the canonical JSON of the concept-version
-    content. Matches `Transaction.compute_hash`'s canonicalization style
-    (sort_keys, separators) so the hash is stable across producers /
-    languages. Returns hex (matches the existing chain `tx_hash` field
-    format consumers expect — see `output_verifier.build_timechain_payload`
-    `output_hash`)."""
+    """Deterministic SHA-256 over the canonical JSON of the concept-version content. Matches
+    `Transaction.compute_hash`'s canonicalization style (sort_keys, separators) so the hash is stable across
+    producers / languages. Returns hex (matches the existing chain `tx_hash` field format consumers expect — see
+    `output_verifier.build_timechain_payload` `output_hash`).
+    """
     canonical = json.dumps(
         content, sort_keys=True, separators=(",", ":"),
     ).encode()
@@ -62,8 +37,9 @@ def _canonical_concept_content_hash(content: dict) -> str:
 
 @dataclass
 class OuterMemoryEvent:
-    """A single thought written to outer memory. Producer-provided weighting — the
-    writer computes nothing (no new significance/novelty logic)."""
+    """A single thought written to outer memory. Producer-provided weighting — the writer computes nothing (no new
+    significance/novelty logic).
+    """
 
     fork: str                       # conversation|episodic|procedural|declarative|meta
     thought_type: str
@@ -74,7 +50,7 @@ class OuterMemoryEvent:
     novelty: float = 0.1
     coherence: float = 0.5
     # Optional anchor fields — emitted only when provided, so the payload matches a
-    # producer's existing shape exactly (parity for INV-14 migration).
+    # producer's existing shape exactly (parity for migration).
     db_ref: Optional[str] = None
     neuromods: Optional[dict] = None
     chi_available: Optional[float] = None
@@ -91,8 +67,9 @@ class OuterMemoryWriter:
         self._src = src
 
     def build_payload(self, e: OuterMemoryEvent) -> dict:
-        """The TIMECHAIN_COMMIT inner payload. Optional fields included only when set,
-        so a migrated producer's payload is structurally identical to its old inline one."""
+        """The TIMECHAIN_COMMIT inner payload. Optional fields included only when set, so a migrated producer's payload
+        is structurally identical to its old inline one.
+        """
         payload: dict = {
             "fork": e.fork,
             "thought_type": e.thought_type,
@@ -127,7 +104,7 @@ class OuterMemoryWriter:
             "payload": self.build_payload(e),
         })
 
-    # ── Phase 4 — concept-version write path (§10 / §P4.D) ──────────────
+    # ── — concept-version write path ──────────────
 
     def write_concept_version(
         self,
@@ -145,32 +122,8 @@ class OuterMemoryWriter:
         novelty: float = 0.5,
         coherence: float = 0.8,
     ) -> str:
-        """Anchor a canonical concept-version TX per arch §10. Each v(n) bump
-        is its own canonical Timechain TX referencing the parent version's
-        anchor and the base-concept hashes it was built from.
-
-        **Returns:** a deterministic SHA-256 content-hash (hex) of the
-        concept-version payload. This is what the spine's `anchor_tx`
-        column stores. It is **content-addressed** (arch §16.2) — the hash
-        is stable regardless of which chain block ultimately includes the
-        TX, so synthesis_worker can write the Kuzu row immediately without
-        waiting for the chain commit round-trip. The chain block hash
-        (assigned by timechain_worker on seal) carries its own identity;
-        the link between the two is the `concept:<id>:v<n>` tag (queryable
-        via FORK_READ).
-
-        **TX shape (per PLAN §P4.D):**
-
-        Tags: ["concept_version", "concept:<id>", "v:<n>", <memory_type>]
-        Content:
-          {concept_id, version, name, memory_type, parent_version_tx,
-           composed_from: [{concept_id, version}, ...],
-           derivation_evidence: [tx_hash, ...],
-           groundedness, derivation_merkle_root, created_at}
-
-        Fork routing: memory_type → declarative|procedural|episodic|meta.
-        Unknown memory_type defaults to meta (preserves §17.3 "no back-door
-        writer" — every write lands somewhere canonical).
+        """Anchor a canonical concept-version TX per arch Each v(n) bump is its own canonical Timechain TX referencing
+        the parent version's anchor and the base-concept hashes it was built from.
         """
         if memory_type not in _CONCEPT_VERSION_FORK_BY_MEMORY_TYPE:
             raise ValueError(
@@ -183,8 +136,7 @@ class OuterMemoryWriter:
             )
         if version == 1 and parent_version_tx is not None:
             raise ValueError(
-                "write_concept_version: v=1 must have parent_version_tx=None "
-                "(genesis of a concept; INV-3)"
+                "write_concept_version: v=1 must have parent_version_tx=None (genesis of a concept)"
             )
         if version > 1 and parent_version_tx is None:
             raise ValueError(
@@ -196,7 +148,7 @@ class OuterMemoryWriter:
         created_at = time.time()
 
         # Cap composed_from on the TX (Kuzu spine carries full neighborhood;
-        # chain payload stays bounded — tiered anchoring §16.1).
+        # chain payload stays bounded — tiered anchoring).
         composed_from_tx = [
             {"concept_id": p[0], "version": int(p[1])}
             for p in composed_from[:_COMPOSED_FROM_CAP_ON_TX]
@@ -236,7 +188,7 @@ class OuterMemoryWriter:
         self.emit(event)
         return anchor_tx
 
-    # ── Phase 5 — hypothesis-fork graduation + tombstone (§P5.E / §P5.G) ─
+    # ── — hypothesis-fork graduation + tombstone ─
 
     def write_concept_version_with_proof(
         self,
@@ -255,24 +207,10 @@ class OuterMemoryWriter:
         novelty: float = 0.7,
         coherence: float = 0.9,
     ) -> tuple[str, str]:
-        """Phase 5 graduation-path write — extends `write_concept_version` with
-        a mandatory `derivation_merkle_root` (the Merkle root of the
-        graduating hypothesis fork's exploration TXs, §P5.E) AND emits a
-        companion `oracle_verdict` TX so the verification itself is anchored
-        (arch §11.1: "the verdict itself is anchored on the Timechain —
-        verification is provenanced, not just the attempt").
-
-        Returns `(concept_anchor_tx, oracle_verdict_tx)`.
-
-        Both TXs ride the same fork as the concept-version (declarative /
-        procedural / episodic / meta) so retrieval that walks the concept
-        spine surfaces the proof + verdict alongside the concept itself —
-        the audit trail is co-located with the claim.
-
-        Significance / novelty / coherence default *higher* than the
-        Phase-4 `write_concept_version` because a graduated concept-version
-        is *earned* (oracle-verified or used-counted ≥3) — semantically
-        more valuable than a consolidation-pass-proposed bump.
+        """graduation-path write — extends `write_concept_version` with a mandatory `derivation_merkle_root` (the Merkle
+        root of the graduating hypothesis fork's exploration TXs) AND emits a companion `oracle_verdict` TX so the
+        verification itself is anchored (arch: "the verdict itself is anchored on the Timechain — verification is
+        provenanced, not just the attempt").
         """
         # Step 1: anchor the concept-version TX with the Merkle root.
         anchor_tx = self.write_concept_version(
@@ -285,7 +223,7 @@ class OuterMemoryWriter:
             significance=significance, novelty=novelty, coherence=coherence,
         )
 
-        # Step 2: anchor the OracleVerdict TX. Per arch §11.1 every verdict
+        # Step 2: anchor the OracleVerdict TX. Per arch every verdict
         # is on-chain so a future Titan can audit "WHY did v(n+1) graduate?".
         fork = _CONCEPT_VERSION_FORK_BY_MEMORY_TYPE[memory_type]
         verdict_content = {
@@ -335,25 +273,8 @@ class OuterMemoryWriter:
         novelty: float = 0.25,
         coherence: float = 0.7,
     ) -> str:
-        """Phase 5 abandonment — emits a permanent canonical TX on the
-        `meta` fork carrying the scar of an abandoned hypothesis exploration.
-
-        Arch §9.3 + INV-Syn-9 (proposed): the tombstone is **canonical** even
-        though the fork's exploration TXs are not. It is the verifiable scar
-        — a future Titan can ask "what did I once explore here?" and get a
-        Merkle proof of the (now-deleted) TX list via `exploration_root`.
-
-        Routed to the `meta` fork because tombstones are meta-cognitive
-        events (records *about* Titan's exploration history), not domain
-        knowledge in declarative/procedural/episodic. Same metabolic budget
-        rule as other meta TXs (chain payload < 1 KB per arch §16.1).
-
-        Returns the canonical content-hash of the tombstone TX (deterministic
-        SHA-256 of the canonical JSON of the content payload, same shape as
-        write_concept_version's return).
-
-        `intent` is truncated to 256 chars on-chain to keep payload bounded;
-        the full text is preserved in the DuckDB hypothesis_forks row pre-GC.
+        """abandonment — emits a permanent canonical TX on the `meta` fork carrying the scar of an abandoned hypothesis
+        exploration.
         """
         truncated_intent = intent[:256]
         content = {
@@ -388,7 +309,7 @@ class OuterMemoryWriter:
         self.emit(event)
         return tombstone_tx
 
-    # ── Phase 6 — standalone OracleVerdict + companion batch (§P6.F / INV-Syn-12) ──
+    # ── — standalone OracleVerdict + companion batch ──
 
     def write_oracle_verdict_standalone(
         self,
@@ -400,20 +321,9 @@ class OuterMemoryWriter:
         novelty: float = 0.3,
         coherence: float = 0.7,
     ) -> str:
-        """Anchor a single standalone OracleVerdict on the canonical fork
-        determined by INV-Syn-12 (claim domain → fork; computed by the
-        ``OracleRouter`` caller). Returns a deterministic SHA-256
-        content-hash of the verdict payload (same shape as the other
-        write_* methods).
-
-        Distinct from `write_concept_version_with_proof`'s companion
-        oracle_verdict TX (which is fork-graduation-tied per Phase 5).
-        Standalone verdicts come from Phase 6's OracleRouter when no
-        ``parent_tool_call_tx`` is supplied.
-
-        Tags: ["oracle_verdict_standalone", "oracle:<id>",
-               "domain:<claim_domain>", "verdict:<true|false|unknown>"]
-        Content: full verdict payload + claim_domain + ts.
+        """Anchor a single standalone OracleVerdict on the canonical fork determined by (claim domain → fork; computed by
+        the OracleRouter caller). Returns a deterministic SHA-256 content-hash of the verdict payload (same shape as
+        the other write_* methods).
         """
         content = {
             "oracle_id": str(getattr(verdict, "oracle_id", "")),
@@ -453,7 +363,7 @@ class OuterMemoryWriter:
         result_summary: str,
         result_full_hash: Optional[str] = None,
         latency_ms: int = 0,
-        scored_by: Optional[str] = None,         # INV-Syn-15: "oracle"|"llm"|None
+        scored_by: Optional[str] = None,         # "oracle"|"llm"|None
         parent_chat_tx: Optional[str] = None,    # links to the chat turn that triggered the tool call
         parent_goal: Optional[str] = None,
         parent_skill_id: Optional[str] = None,
@@ -461,29 +371,7 @@ class OuterMemoryWriter:
         novelty: float = 0.25,
         coherence: float = 0.7,
     ) -> str:
-        """Phase 6 / §P6.I — anchor a tool invocation as a procedural-fork TX.
-
-        Every tool call routed through a `ToolPlug` lands here. The
-        ``scored_by`` field is the §A.6 coverage instrumentation
-        (INV-Syn-15):
-
-          * ``"oracle"`` — a TruthOraclePlug.verify() returned a
-            non-`unknown` verdict for this call's outcome (oracle-scored).
-          * ``"llm"`` — Phase-8 dream-time skill miner's LLM-judge
-            fallback supplied the success signal.
-          * ``None`` — neither (unscored at write time; Phase 8 miner may
-            score later via a follow-up TX).
-
-        Phase 6 ships scored_by=None at call time + a companion oracle
-        verdict path (P6.F OracleRouter) updates it via the companion
-        verdict batch. Phase 8 wires the LLM-judge fallback.
-
-        Returns the SHA-256 content-hash of the tool-call payload.
-
-        Tags: ["tool_call", "tool:<tool_id>", "scored_by:<v>" (if set),
-               "scored_by:none" (if unset)]
-        Content: full invocation record + scored_by field.
-        """
+        """anchor a tool invocation as a procedural-fork TX."""
         content = {
             "tool_id": tool_id,
             "args": args,
@@ -536,20 +424,10 @@ class OuterMemoryWriter:
         novelty: float = 0.2,
         coherence: float = 0.8,
     ) -> str:
-        """RFP_verifiable_autobiographical_presence_memory §7.A (CAPTURE) — anchor
-        ONE verified/asserted person-presence interaction as an EPISODIC-fork TX:
-        the autobiographical atom. **Content-addressed** (like write_concept_version):
-        returns the deterministic SHA-256 hex content-hash (the `tx_hash`)
-        immediately, so synthesis writes the `person_interactions` row without
+        """(CAPTURE) — anchor ONE verified/asserted person-presence interaction as an EPISODIC-fork TX: the
+        autobiographical atom. **Content-addressed** (like write_concept_version): returns the deterministic SHA-256
+        hex content-hash (the `tx_hash`) immediately, so synthesis writes the `person_interactions` row without
         waiting for the chain seal — the same hash the timechain TX will carry.
-
-        Titan-time: `age_epochs` is the time KEY; `ts` is human-display metadata
-        only (INV-PAM-TITAN-TIME). `evidence_strength` ∈ {crypto_verified_maker,
-        crypto_verified_device, asserted_identity} (INV-PAM-HONEST-GRADIENT) — carried
-        end-to-end so recall never overstates certainty.
-
-        Tags: ["presence_interaction", "person:<id>", "evidence:<strength>",
-               "channel:<channel>"]
         """
         content = {
             "person_id": person_id,
@@ -592,24 +470,12 @@ class OuterMemoryWriter:
         novelty: float = 0.5,
         coherence: float = 0.8,
     ) -> str:
-        """RFP_verifiable_autobiographical_presence_memory §7.C (SEAL) — anchor ONE
-        circadian-cycle presence seal as a FORK_MAIN (autobiographical spine) TX: the
-        Merkle root over the closed cycle's interaction tx_hashes + the per-person
-        rollups, keyed by Titan-time (``cycle_id`` + ``age_epoch_range``). A LOCAL
-        immutable timechain block (Option A — no per-cycle Solana memo). An empty
-        cycle still seals (``merkle_root`` = SHA-256(b"") via merkle_root_hex([]),
-        ``person_rollups``=[]) — INV-PAM-NO-GAPS. ``significance`` 0.85 clears the
-        main-fork PoT (0.20); it stays BELOW the 0.9 immediate-seal threshold so the
-        seal rides the normal seal cadence (it does not coordinate block timing).
-
-        Returns the deterministic SHA-256 content-hash (the seal's content-addressed
-        reference; NOT the chain block_hash — Phase D anchors CHAINED on the
-        TIMECHAIN_SEALED block, see autobiography_seal.py).
-
-        Titan-time: ``age_epoch_range`` is the KEY; ``ts_utc_range`` is human-display
-        metadata only (INV-PAM-TITAN-TIME).
-
-        Tags: ["presence_seal", "cycle:<id>", "autobiography"]
+        """(SEAL) — anchor ONE circadian-cycle presence seal as a FORK_MAIN (autobiographical spine) TX: the Merkle root
+        over the closed cycle's interaction tx_hashes + the per-person rollups, keyed by Titan-time (cycle_id +
+        age_epoch_range). A LOCAL immutable timechain block (Option A — no per-cycle Solana memo). An empty cycle
+        still seals (merkle_root = SHA-256(b"") via merkle_root_hex(), person_rollups=) —. ``significance`` 0.85
+        clears the main-fork PoT (0.20); it stays BELOW the 0.9 immediate-seal threshold so the seal rides the normal
+        seal cadence (it does not coordinate block timing).
         """
         content = {
             "cycle_id": int(cycle_id),
@@ -647,17 +513,17 @@ class OuterMemoryWriter:
         novelty: float = 0.4,
         coherence: float = 0.85,
     ) -> str:
-        """§7.D D.2 (FC-3 / INV-OML-6) — anchor a VERIFIED Reasoning composite
-        (`Reasoning(kind='macro_strategy')`) as a procedural-fork TX at the Idea
-        tier. Only verified macro-strategies are individually anchored; per-use
-        `tool_use` leaves stay Merkle-snapshot-covered. Returns the SHA-256
-        content-hash (= the `anchor_tx` pointer stored on the Reasoning record)."""
+        """(FC-3) — anchor a VERIFIED Reasoning composite (`Reasoning(kind='macro_strategy')`) as a procedural-fork TX at
+        the Idea tier. Only verified macro-strategies are individually anchored; per-use `tool_use` leaves stay
+        Merkle-snapshot-covered. Returns the SHA-256 content-hash (= the `anchor_tx` pointer stored on the Reasoning
+        record).
+        """
         content = {
             "reasoning_id": reasoning_id,
             "goal_class": goal_class,
             "action": action,
             "use_count": int(use_count),
-            "idea_type": "procedural",         # FC-8 §6.2.8 — composite IS procedural Idea
+            "idea_type": "procedural",         # FC-8 — composite IS procedural Idea
             "composed_from": list(composed_from or []),
             "ts": time.time(),
         }
@@ -682,7 +548,6 @@ class OuterMemoryWriter:
         self.emit(event)
         return anchor_tx
 
-    # ── Phase 8 writers (D-SPEC-PHASE8) ─────────────────────────────
 
     def write_llm_judge_batch(
         self,
@@ -693,10 +558,10 @@ class OuterMemoryWriter:
         novelty: float = 0.2,
         coherence: float = 0.75,
     ) -> str:
-        """Anchor ONE LLMJudgeBatch TX on the meta fork per INV-Syn-21
-        (one batch per dream pass; Merkle-batched per INV-Syn-12 micro-event
-        tier). Each entry: `{parent_tool_call_tx, verdict, rationale, version_tag}`.
-        Returns the SHA-256 content-hash of the batch payload."""
+        """Anchor ONE LLMJudgeBatch TX on the meta fork per (one batch per dream pass; Merkle-batched per micro-event
+        tier). Each entry: `{parent_tool_call_tx, verdict, rationale, version_tag}`. Returns the SHA-256 content-hash
+        of the batch payload.
+        """
         content = {
             "merkle_root": merkle_root,
             "n_entries": int(len(entries)),
@@ -726,10 +591,10 @@ class OuterMemoryWriter:
         novelty: float = 0.1,
         coherence: float = 0.7,
     ) -> str:
-        """Anchor ONE ScoredByPatch TX on the meta fork — INV-Syn-21
-        scored_by lifecycle TX. Each entry: `{parent_tool_call_tx, scored_by}`.
-        OracleCoverage reads the meta fork for these patches to update the
-        A.6 numerator on the next instrumentation tick."""
+        """Anchor ONE ScoredByPatch TX on the meta fork — scored_by lifecycle TX. Each entry: `{parent_tool_call_tx,
+        scored_by}`. OracleCoverage reads the meta fork for these patches to update the numerator on the next
+        instrumentation tick.
+        """
         content = {
             "n_entries": int(len(entries)),
             "entries": list(entries),
@@ -759,18 +624,7 @@ class OuterMemoryWriter:
         novelty: float = 0.05,
         coherence: float = 0.7,
     ) -> str:
-        """Anchor ONE tool_call_score TX on the PROCEDURAL fork (G1, AUDIT §5.3).
-
-        The LLM judge's scored_by also lands in a meta-fork scored_by_patch TX
-        (kept as audit), but that TX's per-entry `content` does NOT survive v2
-        batch-sealing (the slim tx_summaries drop content), so the procedural
-        tool_call_reader cannot overlay it. This per-call score TX rides the
-        SAME procedural fork the reader already walks and carries the verdict in
-        its TAGS — which DO survive v2 sealing: `scored_by:<v>` + the FULL
-        64-hex `parent:<parent_tool_call_tx>` (NOT a truncated prefix — exact
-        join key, no collisions). The reader collects these and overlays
-        scored_by onto the matching tool_call record so the miner + coverage
-        see llm-scored calls (INV-Syn-15 / INV-Syn-21)."""
+        """Anchor ONE tool_call_score TX on the PROCEDURAL fork (AUDIT)."""
         content = {
             "parent_tool_call_tx": parent_tool_call_tx,
             "scored_by": scored_by,
@@ -796,10 +650,10 @@ class OuterMemoryWriter:
         return anchor_tx
 
     def write_skill_mining_pass(self, summary: dict) -> str:
-        """Anchor ONE skill_mining_pass TX on the meta fork per dream window.
-        `summary` carries the ProceduralMiner pass output (txs_scanned,
-        clusters_recurrent, positive_skills_compiled, negative_skills_compiled,
-        llm_calls, llm_failures, compiled_ids)."""
+        """Anchor ONE skill_mining_pass TX on the meta fork per dream window. `summary` carries the ProceduralMiner pass
+        output (txs_scanned, clusters_recurrent, positive_skills_compiled, negative_skills_compiled, llm_calls,
+        llm_failures, compiled_ids).
+        """
         content = dict(summary or {})
         content["ts"] = float(summary.get("ts") or time.time())
         anchor_tx = _canonical_concept_content_hash(content)
@@ -825,9 +679,9 @@ class OuterMemoryWriter:
         reason: str = "",
         compiled_from: Optional[list] = None,
     ) -> str:
-        """Anchor ONE META_SKILL_VERIFIED / REJECTED / SOFT_RETIRED TX on the
-        meta fork per INV-Syn-20 / Q4. Lightweight by design — the canonical
-        skill row + utility_score lives in `procedural_skills`."""
+        """Anchor ONE META_SKILL_VERIFIED / REJECTED / SOFT_RETIRED TX on the meta fork per / Q4. Lightweight by design —
+        the canonical skill row + utility_score lives in `procedural_skills`.
+        """
         content = {
             "skill_id": skill_id,
             "event_kind": event_kind,
@@ -860,18 +714,9 @@ class OuterMemoryWriter:
         novelty: float = 0.2,
         coherence: float = 0.8,
     ) -> str:
-        """Anchor an ``OracleVerdictBatch`` TX rolling up tool-call
-        companion verdicts on the parent tool-call's fork (per
-        INV-Syn-12 micro-event tier). One batch TX per fork per dream
-        window, called from ``OracleRouter.flush_companion_batches()``.
-
-        Returns the SHA-256 content-hash of the batch payload.
-
-        Tags: ["oracle_verdict_batch", "merkle:<root[:16]>"]
-        Content: ``{merkle_root, n_entries, entries, ts}`` — full
-        per-entry list inlined (entries are small; ~100B each) so a
-        future Titan can FORK_READ the batch and walk its leaves
-        without separate CAS dereferencing.
+        """Anchor an OracleVerdictBatch TX rolling up tool-call companion verdicts on the parent tool-call's fork (per
+        micro-event tier). One batch TX per fork per dream window, called from
+        ``OracleRouter.flush_companion_batches()``.
         """
         content = {
             "merkle_root": merkle_root,

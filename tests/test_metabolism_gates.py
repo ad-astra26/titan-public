@@ -1,14 +1,4 @@
-"""tests/test_metabolism_gates.py — Mainnet Lifecycle Wiring rFP (2026-04-20)
-
-Unit tests for MetabolismController.evaluate_gate + ring buffer + tier-
-parametrized gate decisions. Covers the 5 active tiers. HIBERNATION has
-identical gate behavior to SURVIVAL/EMERGENCY (all features disabled,
-rate_factor=0.0) so one representative tier is sufficient.
-
-Run:
-    source test_env/bin/activate
-    python -m pytest tests/test_metabolism_gates.py -v -p no:anchorpy --tb=short
-"""
+""""""
 import pytest
 
 from titan_hcl.core.metabolism import MetabolismController
@@ -34,12 +24,6 @@ def _make_controller(balance: float, gates_enforced: bool = False) -> Metabolism
 
 
 @pytest.mark.parametrize("balance,expected_tier,expected_features_enabled", [
-    # Thresholds aligned with relaxed mainnet T1 reality per commit
-    # 803bf25f (2026-05-13): THRIVING≥0.15, HEALTHY≥0.05, CONSERVING≥0.02,
-    # SURVIVAL≥0.01, HIBERNATION≥0.001. EMERGENCY shares min_sol=0.01 with
-    # SURVIVAL so the top-down walk in _update_tier always picks SURVIVAL
-    # first — EMERGENCY is currently unreachable via balance alone (pre-
-    # existing config artifact, separate scope).
     (2.0, "THRIVING", True),
     (0.10, "HEALTHY", True),
     (0.03, "CONSERVING", True),   # features ENABLED but rate_factor=0.5

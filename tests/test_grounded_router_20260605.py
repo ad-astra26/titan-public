@@ -1,10 +1,4 @@
-"""EEL Pillar 0 — Phase 0a: grounded execution-mode router decision table.
-
-Offline unit tests for titan_hcl/logic/sage/grounded_router.py (pure logic,
-no agno/torch/plugin). Verifies the locked §7.0 lane→strength cascade, the
-metabolic gate, graceful skill-lane degradation (empty until B1), IQL passive
-pass-through, the config load, and the dispatch-string contract.
-"""
+"""EEL Pillar 0 —: grounded execution-mode router decision table."""
 
 import pytest
 
@@ -63,7 +57,7 @@ def test_skill_above_floor_routes_to_skill_delegate():
 
 
 def test_skill_wins_over_memory_lane():
-    # §1 ambiguous-case resolution: procedural task with BOTH strong recall and
+    # ambiguous-case resolution: procedural task with BOTH strong recall
     # a verified skill → skill-lane wins (checked before the memory lane).
     d = grounded_route(
         GroundedReadout(skill_utility=0.90, recall_score=0.99, is_informational=True),
@@ -84,7 +78,7 @@ def test_skill_below_floor_falls_through():
 
 def test_skill_empty_degrades_gracefully():
     # Until B1 populates skills, skill_utility is None → the skill lane is inert
-    # and routing still works (locked sequencing: Phase 0 ships skill-readout empty).
+    # and routing still works (locked sequencing: ships skill-readout empty).
     d = grounded_route(
         GroundedReadout(skill_utility=None, is_informational=True, recall_score=0.0),
         T,
@@ -146,7 +140,7 @@ def test_boundary_recall_present_floor_inclusive():
 
 def test_conversational_defaults_to_sovereign():
     # No tool / skill / informational signal → answer directly (no oracle → never
-    # skill-scored, §1.0 oracle roster).
+    # skill-scored, oracle roster).
     d = grounded_route(GroundedReadout(), T)
     assert d.mode == MODE_SOVEREIGN
     assert d.lane == LANE_CONVERSATIONAL
@@ -210,12 +204,12 @@ def test_mode_strings_match_existing_dispatch():
     assert MODE_SHADOW == "Shadow"
 
 
-# ── §7.0b.2: broadened tier scope (router fires on casual/personal, not greeting) ─
+# ──: broadened tier scope (router fires on casual/personal, not greeting) ─
 
 def _broadened_classifier():
-    """A ChatTierClassifier mirroring the broadened [[chat.tiers]] config:
-    grounded_router on reasoning/casual/personal; topic_memory on casual/personal;
-    greeting carries neither."""
+    """A ChatTierClassifier mirroring the broadened [[chat.tiers]] config: grounded_router on
+    reasoning/casual/personal; topic_memory on casual/personal; greeting carries neither.
+    """
     from titan_hcl.modules.chat_tier_config import ChatTierClassifier
     cfg = {"chat": {"default_tier": "casual", "tiers": [
         {"name": "greeting", "detect": {"max_chars": 50, "regex_any": [r"\b(hi|hello|hey)\b"]},
@@ -242,7 +236,7 @@ def test_casual_informational_now_carries_grounded_router():
 
 def test_personal_carries_grounded_router():
     c = _broadened_classifier()
-    r = c.classify("my name is Jirka")
+    r = c.classify("my name is Alex")
     assert r.tier.name == "personal"
     assert "grounded_router" in r.active_features
 
@@ -308,7 +302,7 @@ def test_recall_score_from_object_attr():
 
 
 def test_recall_extraction_feeds_router_to_research_when_empty():
-    # End-to-end: empty recall + informational → research (the EEL-G0 core).
+    # End-to-end: empty recall + informational → research (the EEL- core).
     ro = GroundedReadout(
         recall_score=recall_score_from_memories([]),
         is_informational=is_informational_query("what's the latest SOL price?"),

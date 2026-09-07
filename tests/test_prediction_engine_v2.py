@@ -1,13 +1,4 @@
-"""Tests for Prediction Engine v2 — persistence, adaptive threshold, z-score calibration.
-
-Covers rFP_prediction_engine_v2 §3 (test plan):
-  - test_persistence_roundtrip
-  - test_persistence_corruption_guard
-  - test_no_blackout_after_reload
-  - test_adaptive_threshold_tracks_distribution
-  - test_zscore_stable_range
-  - test_diagnostic_endpoint_returns_live_data
-"""
+"""Tests for Prediction Engine v2 — persistence, adaptive threshold, z-score calibration."""
 import json
 import math
 import os
@@ -75,10 +66,7 @@ class TestPredictionEngineV2:
         assert any("Load failed" in r.message for r in caplog.records)
 
     def test_no_blackout_after_reload(self, tmp_path):
-        """After reload with 20 errors, get_novelty_signal() > 0 immediately.
-
-        (v1 returned 0.0 until 20 new predictions accumulated post-restart.)
-        """
+        """After reload with 20 errors, get_novelty_signal() > 0 immediately."""
         data_dir = str(tmp_path / "prediction")
         pe1 = PredictionEngine(data_dir=data_dir, load_state=False)
         # Seed 20 errors in a range that produces non-degenerate z-score

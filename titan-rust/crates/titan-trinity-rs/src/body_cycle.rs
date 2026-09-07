@@ -1,48 +1,4 @@
 //! body_cycle — Substrate per-body-cycle runtime orchestration.
-//!
-//! Per SPEC §10.G step 5 + §10.E telemetry write-then-publish ordering +
-//! §10.H consolidated cadence (substrate at body publish rate ~1.15s) +
-//! §11.B defensive error handling. Closes rFP_phase_c_close_all_runtime_gaps
-//! chunks 9A + 9B (Gap A substrate body cycle + Gap B chi compute).
-//!
-//! # Why this module exists
-//!
-//! `tick_loop::SubstrateState::body_tick` is pure compute — it returns the
-//! bytes to write but performs no I/O. Pre-9A no production caller invoked
-//! it; the only call sites lived under `#[cfg(test)]`. The runtime gate
-//! `arch_map phase-c daemon-tick-rate` surfaced this on 2026-05-05 as 3
-//! STUCK slots: `topology_30d.bin`, `sphere_clocks.bin`, `chi_state.bin`
-//! (all owned by titan-trinity-rs per SPEC §7.1 / §9.A; all version=1
-//! forever because nothing wrote them).
-//!
-//! This module spawns a tokio task at boot (between MODULE_READY and
-//! SIGTERM-wait in `main.rs`) that:
-//!
-//!   1. Opens 6 read-handles (inner+outer × body/mind/spirit) + 3 write-
-//!      handles (topology_30d, sphere_clocks, chi_state) + 1 neuromod
-//!      read-handle.
-//!   2. Connects to the main bus broker (substrate's bus client per
-//!      `main_bus_publisher::connect_main_bus`).
-//!   3. Loops on `tokio::time::interval(BODY_CYCLE_INTERVAL_MS=1150)`.
-//!   4. Per tick:
-//!      a. Read 6 input slots → BodyTickInputs.
-//!      b. Call `SubstrateState::body_tick(&inputs)` → BodyTickOutputs.
-//!      c. Compute `ChiState::compute(&chi_inputs)`.
-//!      d. Write topology_30d.bin (writes BEFORE publishes per §10.E).
-//!      e. Write sphere_clocks.bin.
-//!      f. Write chi_state.bin.
-//!      g. Publish per-pulse SPHERE_PULSE events (P0).
-//!      h. Publish TRINITY_SUBSTRATE_TOPOLOGY_UPDATED (P1).
-//!   5. Defensive: every step is wrapped in match/if-let-Err. Errors
-//!      log + skip remaining steps + wait next interval. Per SPEC §11.B
-//!      a single bad tick must not propagate to kill the body cycle task.
-//!
-//! # Lifecycle
-//!
-//! Spawned via `tokio::spawn` from `main.rs`. Holds an `Arc<Notify>`
-//! shutdown signal — `tokio::select!` between interval ticks and
-//! `shutdown.notified()`. On SIGTERM the kernel notifies, the loop exits
-//! cleanly, and the task handle joins within the SPEC §17 grace window.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -65,13 +21,12 @@ use crate::main_bus_publisher::{publish_sphere_pulse, publish_topology_updated, 
 use crate::tick_loop::{BodyTickInputs, SubstrateState};
 use crate::topology::{BODY_5D, MIND_15D, SPIRIT_45D};
 
-/// Errors during body-cycle setup. Tick errors are logged + swallowed
-/// per SPEC §11.B — they never bubble out of `run_substrate_body_cycle`.
+/// Errors during body-cycle setup. Tick errors are logged + swallowed per — they never bubble out of
+/// `run_substrate_body_cycle`.
 #[derive(Debug, Error)]
 pub enum BodyCycleError {
-    /// Failed to open a slot at boot. Includes the slot file name for
-    /// observability — `arch_map phase-c daemon-tick-rate` will report
-    /// the matching slot as STUCK / ERROR.
+    /// Failed to open a slot at boot. Includes the slot file name for observability — `arch_map phase-c daemon-tick-
+    /// rate` will report the matching slot as STUCK / ERROR.
     #[error("open slot {slot}: {source}")]
     SlotOpen {
         /// Slot file name (e.g. `inner_body_5d.bin`).
@@ -82,8 +37,7 @@ pub enum BodyCycleError {
     },
 }
 
-/// Slot handles owned by the body cycle task. 6 read-only + 3 read-write +
-/// 1 neuromod read.
+/// Slot handles owned by the body cycle task. 6 read-only + 3 read-write + 1 neuromod read.
 pub struct BodyCycleSlots {
     /// Inner-body daemon tensor slot.
     pub inner_body: Slot,
@@ -97,23 +51,21 @@ pub struct BodyCycleSlots {
     pub outer_mind: Slot,
     /// Outer-spirit daemon tensor slot.
     pub outer_spirit: Slot,
-    /// `topology_30d.bin` — substrate writes per body cycle (SPEC §7.1).
+    /// `topology_30d.bin` — substrate writes per body cycle.
     pub topology_30d: Slot,
     /// `sphere_clocks.bin` — substrate writes per body cycle.
     pub sphere_clocks: Slot,
-    /// `chi_state.bin` — substrate writes per body cycle (SPEC §7.1 row 13).
+    /// `chi_state.bin` — substrate writes per body cycle ( row 13).
     pub chi_state: Slot,
-    /// `neuromod_state.bin` — Python L2 writes; substrate reads for chi
-    /// urgency. Optional: if Python L2 hasn't created/populated it yet,
-    /// `Slot::open` fails and we proceed with a zero neuromod vector.
+    /// `neuromod_state.bin` — Python L2 writes; substrate reads for chi urgency. Optional: if Python L2 hasn't
+    /// created/populated it yet, `Slot::open` fails and we proceed with a zero neuromod vector.
     pub neuromod_state: Option<Slot>,
 }
 
 impl BodyCycleSlots {
-    /// Open all 9 required slots + try-open neuromod_state. Required slot
-    /// failures bubble up as `BodyCycleError::SlotOpen` — the kernel
-    /// pre-creates them at C-S2 boot, so absence here means the substrate
-    /// is misconfigured (different shm_dir, etc) which is a hard error.
+    /// Open all 9 required slots + try-open neuromod_state. Required slot failures bubble up as
+    /// `BodyCycleError::SlotOpen` — the kernel pre-creates them at boot, so absence here means the substrate is
+    /// misconfigured (different shm_dir, etc) which is a hard error.
     pub fn open(shm_dir: &Path) -> Result<Self, BodyCycleError> {
         let open = |name: &str| -> Result<Slot, BodyCycleError> {
             let path = shm_dir.join(name);
@@ -133,7 +85,7 @@ impl BodyCycleSlots {
         let sphere_clocks = open("sphere_clocks.bin")?;
         let chi_state = open("chi_state.bin")?;
 
-        // neuromod_state.bin is Python-L2-managed (per SPEC §7.1 SlotCreator
+        // neuromod_state.bin is Python-L2-managed (per SlotCreator
         // = PythonModule); kernel does NOT pre-create it, so opening can
         // race the Python module's first write. Best-effort.
         let neuromod_state = match Slot::open(shm_dir.join("neuromod_state.bin")) {
@@ -162,12 +114,8 @@ impl BodyCycleSlots {
     }
 }
 
-/// Run the substrate body cycle loop. Per §10.G step 5 + §11.B defensive
-/// error handling. Returns when `shutdown.notified()` fires.
-///
-/// Spawned via `tokio::spawn(run_substrate_body_cycle(...))` from `main.rs`
-/// AFTER the substrate has connected to the main bus + before the SIGTERM
-/// wait.
+/// Run the substrate body cycle loop. Per step 5 + defensive error handling. Returns when `shutdown.notified()`
+/// fires.
 pub async fn run_substrate_body_cycle(
     mut slots: BodyCycleSlots,
     bus_client: Arc<BusClient>,
@@ -206,8 +154,7 @@ pub async fn run_substrate_body_cycle(
     }
 }
 
-/// One body-cycle tick. Each step is wrapped to log + skip on error per
-/// SPEC §11.B. Errors do NOT propagate.
+/// One body-cycle tick. Each step is wrapped to log + skip on error Errors do NOT propagate.
 async fn run_one_tick(
     state: &mut SubstrateState,
     slots: &mut BodyCycleSlots,
@@ -246,7 +193,7 @@ async fn run_one_tick(
     let chi = ChiState::compute(&chi_inputs);
     let chi_payload = chi.serialize();
 
-    // Step 4: writes BEFORE publishes per SPEC §10.E (reverse = race).
+    // Step 4: writes BEFORE publishes per (reverse = race).
     // topology_30d → sphere_clocks → chi_state. Each write defended.
     let topology_bytes = bytes_of_topology_30d(&outputs.topology_30d);
     if let Err(e) = slots.topology_30d.write(&topology_bytes) {
@@ -311,8 +258,8 @@ async fn run_one_tick(
     }
 }
 
-/// Read the 6 daemon tensor slots into a `BodyTickInputs`. On any read
-/// error returns the propagated error so the caller can log + skip the tick.
+/// Read the 6 daemon tensor slots into a `BodyTickInputs`. On any read error returns the propagated error so the
+/// caller can log + skip the tick.
 fn read_body_tick_inputs(slots: &BodyCycleSlots) -> Result<BodyTickInputs, BodyCycleSlotReadError> {
     let inner_body = read_f32_array::<BODY_5D>(&slots.inner_body, "inner_body_5d.bin")?;
     let inner_mind = read_f32_array::<MIND_15D>(&slots.inner_mind, "inner_mind_15d.bin")?;
@@ -334,9 +281,8 @@ fn read_body_tick_inputs(slots: &BodyCycleSlots) -> Result<BodyTickInputs, BodyC
     })
 }
 
-/// Read neuromod_state.bin as 6-float array. Returns all-zeros if the
-/// optional slot is absent or read fails — substrate must continue per
-/// §11.B; chi.urgency just won't reflect neuromod pressure that tick.
+/// Read neuromod_state.bin as 6-float array. Returns all-zeros if the optional slot is absent or read fails —
+/// substrate must continue; chi.urgency just won't reflect neuromod pressure that tick.
 fn read_neuromod_6(slots: &BodyCycleSlots) -> [f32; NEUROMOD_FIELD_COUNT as usize] {
     let Some(slot) = slots.neuromod_state.as_ref() else {
         return [0.0; NEUROMOD_FIELD_COUNT as usize];
@@ -379,8 +325,8 @@ enum BodyCycleSlotReadCause {
     },
 }
 
-/// Read a slot as `[f32; N]`. Slots may have larger payloads than N×4
-/// (e.g. inner_mind_15d is 60 bytes); we read exactly the first N×4.
+/// Read a slot as `[f32; N]`. Slots may have larger payloads than N×4 (e.g. inner_mind_15d is 60 bytes); we read
+/// exactly the first N×4.
 fn read_f32_array<const N: usize>(
     slot: &Slot,
     slot_name: &str,
@@ -421,8 +367,8 @@ fn bytes_of_topology_30d(t: &[f32; 30]) -> [u8; TOPOLOGY_30D_PAYLOAD_BYTES as us
     out
 }
 
-/// Wall-clock seconds since UNIX epoch as `f64`. Used for bus event
-/// payloads — matches the Python convention used by L2 consumers.
+/// Wall-clock seconds since UNIX epoch as `f64`. Used for bus event payloads — matches the Python convention used
+/// by L2 consumers.
 fn systime_to_unix_secs() -> f64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -441,8 +387,8 @@ fn log_publish_error(event_type: &'static str, tick: u64, err: &MainBusError) {
     );
 }
 
-/// Suppress unused-import warning in builds where SPHERE_CLOCKS_PAYLOAD_BYTES
-/// isn't referenced (defensive — present in case SPEC layout changes).
+/// Suppress unused-import warning in builds where SPHERE_CLOCKS_PAYLOAD_BYTES isn't referenced (defensive —
+/// present in case layout changes).
 #[allow(dead_code)]
 const _SPHERE_CLOCKS_PAYLOAD_BYTES_USED: u64 = SPHERE_CLOCKS_PAYLOAD_BYTES;
 
@@ -620,12 +566,9 @@ mod tests {
         }
     }
 
-    /// Drives the full per-tick path without bus client (None publish path
-    /// is not exercised here — bus integration is covered separately in
-    /// main_bus_publisher tests). Verifies that one tick:
-    ///   - Reads the input slots
-    ///   - Computes body_tick + chi
-    ///   - Writes topology_30d / sphere_clocks / chi_state with version increment
+    /// Drives the full per-tick path without bus client (None publish path is not exercised here — bus integration is
+    /// covered separately in main_bus_publisher tests). Verifies that one tick: - Reads the input slots - Computes
+    /// body_tick + chi - Writes topology_30d / sphere_clocks / chi_state with version increment
     #[tokio::test]
     async fn one_tick_writes_three_output_slots_with_version_increment() {
         let dir = tempdir().unwrap();
@@ -685,11 +628,9 @@ mod tests {
         );
     }
 
-    /// Counter-driven test: spawn `run_substrate_body_cycle`, let it run a
-    /// few ticks, then trigger shutdown and confirm cleanup. Uses a fake
-    /// bus client by NOT connecting one — substrate proceeds with publish
-    /// failures logged + swallowed (per SPEC §11.B). This exercises the
-    /// full task lifecycle.
+    /// Counter-driven test: spawn `run_substrate_body_cycle`, let it run a few ticks, then trigger shutdown and
+    /// confirm cleanup. Uses a fake bus client by NOT connecting one — substrate proceeds with publish failures
+    /// logged + swallowed. This exercises the full task lifecycle.
     #[tokio::test]
     async fn run_substrate_body_cycle_advances_versions_and_shuts_down_clean() {
         let dir = tempdir().unwrap();
@@ -727,7 +668,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(3_700)).await;
 
         shutdown.notify_waiters();
-        // Task should exit within 1s (well below SPEC §17 grace).
+        // Task should exit within 1s (well below grace).
         let result = tokio::time::timeout(Duration::from_secs(2), task).await;
         assert!(
             result.is_ok(),
@@ -745,9 +686,8 @@ mod tests {
         assert_eq!(chi.read().unwrap().len(), 24);
     }
 
-    /// Helper: spin up an in-process broker + connect a BusClient. Used
-    /// by integration tests that need a real bus client without relying
-    /// on environmental sockets.
+    /// Helper: spin up an in-process broker + connect a BusClient. Used by integration tests that need a real bus
+    /// client without relying on environmental sockets.
     async fn build_test_bus_client() -> Arc<BusClient> {
         use titan_bus::BusBroker;
         const AUTHKEY: &[u8] = b"test-substrate-authkey-32-bytes!";

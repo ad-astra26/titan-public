@@ -1,17 +1,4 @@
-"""Live memory + CPU profiler for Titan.
-
-Two-tier design:
-  Tier 1 (zero overhead): /proc filesystem parsing for RSS, VmPeak, CPU time,
-    I/O bytes, threads — parent + all Guardian module PIDs.
-  Tier 2 (on-demand, ~5-10%): tracemalloc snapshots showing per-file Python
-    allocations, with diff mode to show GROWTH since boot.
-
-No external dependencies — stdlib tracemalloc + /proc only.
-
-Usage:
-  API:  GET /v4/admin/memory-profile
-  CLI:  python scripts/arch_map.py profile [--all] [--diff] [--cpu]
-"""
+"""Live memory + CPU profiler for Titan."""
 from __future__ import annotations
 
 import logging
@@ -32,11 +19,7 @@ except (AttributeError, ValueError):
 # ── Tier 1: /proc Filesystem Reader ──────────────────────────────────
 
 class ProcStatReader:
-    """Parse /proc/{pid}/* for memory, CPU, I/O, and thread info.
-
-    Linux-only.  All reads are non-blocking (<1ms each — kernel memcpy).
-    Returns empty dicts on error (process gone, permission denied).
-    """
+    """Parse /proc/{pid}/* for memory, CPU, I/O, and thread info."""
 
     @staticmethod
     def read_memory(pid: int) -> dict:
@@ -118,10 +101,7 @@ class ProcStatReader:
 
     @staticmethod
     def sample_cpu_percent(pids: dict[str, int], duration_s: float = 1.0) -> dict[str, float]:
-        """Sample CPU% for multiple PIDs over a time window.
-
-        Returns {name: cpu_percent} where 100% = one full core.
-        """
+        """Sample CPU% for multiple PIDs over a time window."""
         # Snapshot t0
         t0_data: dict[str, tuple[float, float]] = {}
         for name, pid in pids.items():
@@ -131,7 +111,6 @@ class ProcStatReader:
 
         time.sleep(duration_s)
 
-        # Snapshot t1 + compute delta
         result: dict[str, float] = {}
         for name, pid in pids.items():
             if name not in t0_data:
@@ -148,12 +127,7 @@ class ProcStatReader:
 # ── Tier 2: tracemalloc Snapshot Collector ────────────────────────────
 
 class TraceMallocCollector:
-    """Wraps tracemalloc snapshot operations with caching and diff support.
-
-    Snapshots are expensive (~50-200ms).  Cache the last one for
-    `cache_ttl` seconds to prevent concurrent API requests from
-    hammering the tracer.
-    """
+    """Wraps tracemalloc snapshot operations with caching and diff support."""
 
     def __init__(self, cache_ttl: float = 30.0):
         self._baseline: Optional[tracemalloc.Snapshot] = None
@@ -192,7 +166,7 @@ class TraceMallocCollector:
         ]
 
     def get_diff_stats(self, n: int = 25, key_type: str = "filename") -> list[dict]:
-        """Compare current snapshot vs baseline.  Returns GROWTH since boot."""
+        """Compare current snapshot vs baseline. Returns GROWTH since boot."""
         if self._baseline is None:
             return self.get_top_stats(n, key_type)
         snap = self.take_snapshot()
@@ -211,7 +185,7 @@ class TraceMallocCollector:
         ]
 
     def get_summary(self) -> dict:
-        """Return traced memory current/peak."""
+        """"""
         if not tracemalloc.is_tracing():
             return {"active": False}
         current, peak = tracemalloc.get_traced_memory()
@@ -258,10 +232,6 @@ class ProfileReport:
             for name, info in status.items():
                 pid = info.get("pid")
                 if not pid:
-                    # No live pid (e.g. imw-class socket writers that don't emit
-                    # a standard MODULE_HEARTBEAT). Still surface the self-
-                    # reported rss_mb + cpu_delta_s carried in guardian_state.bin
-                    # (§1339) so the module isn't shown as a contentless stub.
                     slot_rss = float(info.get("rss_mb", 0.0) or 0.0)
                     report["modules"][name] = {
                         "state": info.get("state", "unknown"),
@@ -352,15 +322,7 @@ class ProfileReport:
 # ── Child Process Profiling Utility ───────────────────────────────────
 
 def handle_memory_profile_query(msg: dict, send_queue, name: str) -> bool:
-    """Handle a 'get_memory_profile' QUERY in a worker process.
-
-    Call this from any worker's QUERY handler.  Returns True if handled,
-    False if the message is not a profiling request (caller should continue
-    processing).
-
-    Collects in-process tracemalloc snapshot + /proc/self stats and sends
-    the response back via send_queue.
-    """
+    """Handle a 'get_memory_profile' QUERY in a worker process."""
     payload = msg.get("payload", {})
     if payload.get("action") != "get_memory_profile":
         return False
@@ -419,24 +381,7 @@ def handle_memory_profile_query(msg: dict, send_queue, name: str) -> bool:
 def take_heap_snapshot(top_types: int = 30,
                         top_containers: int = 20,
                         container_min_len: int = 10) -> dict:
-    """Aggregate-only snapshot of the calling process's Python heap.
-
-    Walks `gc.get_objects()` and groups by type. Returns top types by
-    total byte size and the largest containers (list/dict/set/tuple)
-    by `len()` — the latter surfaces unbounded-accumulator patterns.
-
-    Returns ONLY counts and sizes. Never object content. Safe to expose
-    via diagnostic endpoint.
-
-    Args:
-      top_types:        max types to include in by-size ranking
-      top_containers:   max containers to include in by-len ranking
-      container_min_len: ignore containers below this length (filters noise)
-
-    Cost: O(n) where n = number of tracked Python objects (~0.5-2M typical).
-    Wall-clock: ~1-5 s on a 2 GB heap. Run in `asyncio.to_thread` from
-    coroutines.
-    """
+    """Aggregate-only snapshot of the calling process's Python heap."""
     import gc as _gc
     import sys as _sys
     from collections import defaultdict as _defaultdict

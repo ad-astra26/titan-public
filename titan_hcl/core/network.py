@@ -1,7 +1,5 @@
-"""
-core/network.py
-Solana RPC client with fallback, priority fees, Jito bundles, and DI listener.
-V2.0: Real Solana RPC via solana-py/solders. No more hardcoded balances.
+"""core/network.py Solana RPC client with fallback, priority fees, Jito bundles, and DI listener. V2.0: Real
+Solana RPC via solana-py/solders. No more hardcoded balances.
 """
 import asyncio
 import json
@@ -12,23 +10,13 @@ from typing import List, Optional
 logger = logging.getLogger(__name__)
 
 
-# PERSISTENCE_BY_DESIGN: HybridNetworkClient._keypair + _pubkey are loaded
-# from the Solana wallet file (JSON keypair), NOT from HybridNetworkClient's
-# own state file — so they're "loaded but never saved" by design. Wallet
-# management lives in the Solana CLI / SovereignSoul, not in this client.
 class HybridNetworkClient:
-    """
-    Client for Solana blockchain communications: balance queries, transaction
-    sending with priority fees, Jito bundle atomicity, and Divine Inspiration
-    WebSocket listener.
+    """Client for Solana blockchain communications: balance queries, transaction sending with priority fees, Jito
+    bundle atomicity, and Divine Inspiration WebSocket listener.
     """
 
     def __init__(self, mood_engine=None, config: dict = None):
-        """
-        Args:
-            mood_engine: Optional MoodEngine reference for DI overrides.
-            config: [network] section from config.toml.
-        """
+        """Args: mood_engine: Optional MoodEngine reference for DI overrides. config: [network] section from config.toml."""
         config = config or {}
         self.rpc_urls = config.get(
             "public_rpc_urls",
@@ -63,13 +51,6 @@ class HybridNetworkClient:
         self._budget_date = ""
         self._budget_config = {}  # Loaded on first use from parent config
 
-        # Last-known balance + reachability — updated by the kernel
-        # balance-publisher loop (_publish_balance_once) on every successful
-        # fetch. Exposed via the `balance` + `is_available` properties below
-        # so the network_state_publisher (which reads getattr(network,
-        # "balance"/"is_available")) writes the real values into
-        # network_state.bin. Without these, the slot always reported
-        # balance_sol=0 + network_available=False regardless of live RPC.
         self._balance_cache = None  # float SOL, or None until first fetch
         self._balance_cache_ts = 0.0
         self._network_available = False
@@ -103,18 +84,18 @@ class HybridNetworkClient:
 
     @property
     def balance(self) -> float:
-        """Last-known SOL balance (lamports/1e9). Populated by the kernel
-        balance-publisher loop on each successful fetch. 0.0 until first
-        successful fetch. Consumed by network_state_publisher → network_state.bin
-        → /status.sol_balance + Observatory."""
+        """Last-known SOL balance (lamports/1e9). Populated by the kernel balance-publisher loop on each successful
+        fetch. 0.0 until first successful fetch. Consumed by network_state_publisher → network_state.bin →
+        /status.sol_balance + Observatory.
+        """
         return float(self._balance_cache) if self._balance_cache is not None else 0.0
 
     @property
     def is_available(self) -> bool:
-        """True when a keypair is loaded AND the last balance fetch succeeded.
-        Drives network_state.bin.network_available → /health RPC_CONNECTIVITY.
-        Decoupled from wallet-loaded (pubkey) so a transient RPC failure
-        reports RPC degraded without falsely marking the wallet unloaded."""
+        """True when a keypair is loaded AND the last balance fetch succeeded. Drives network_state.bin.network_available
+        → /health RPC_CONNECTIVITY. Decoupled from wallet-loaded (pubkey) so a transient RPC failure reports RPC
+        degraded without falsely marking the wallet unloaded.
+        """
         return bool(self._pubkey is not None and self._network_available)
 
     # -------------------------------------------------------------------------
@@ -180,10 +161,7 @@ class HybridNetworkClient:
     # Balance
     # -------------------------------------------------------------------------
     async def get_balance(self) -> float:
-        """Fetch the current SOL balance of the agent's wallet from Solana RPC.
-
-        Cached for 60s to avoid RPC rate limiting on devnet.
-        """
+        """Fetch the current SOL balance of the agent's wallet from Solana RPC."""
         import time as _time
         _now = _time.time()
         _cached = getattr(self, '_balance_cache', None)
@@ -215,9 +193,8 @@ class HybridNetworkClient:
     # Priority Fees
     # -------------------------------------------------------------------------
     async def get_priority_fee_estimate(self, accounts: list) -> float:
-        """
-        Get priority fee estimate. Uses getRecentPrioritizationFees RPC
-        when available, otherwise returns conservative defaults.
+        """Get priority fee estimate. Uses getRecentPrioritizationFees RPC when available, otherwise returns conservative
+        defaults.
         """
         if self.economy_mode:
             return 0.000001  # 1 microlamport — economy mode
@@ -260,17 +237,7 @@ class HybridNetworkClient:
         self, instructions: list, priority: str = "MEDIUM",
         extra_signers: list = None,
     ) -> Optional[str]:
-        """
-        Build, sign, and send a Solana transaction with priority fee and retry logic.
-
-        Args:
-            instructions: List of solders Instruction objects.
-            priority: "HIGH", "MEDIUM", or "LOW" fee multiplier.
-            extra_signers: Additional Keypair objects that must sign (e.g. NFT asset keypair).
-
-        Returns:
-            Transaction signature string, or None on failure.
-        """
+        """Build, sign, and send a Solana transaction with priority fee and retry logic."""
         self._load_keypair()
         if self._keypair is None:
             logger.error("[Network] Cannot send tx — no wallet loaded.")
@@ -400,9 +367,8 @@ class HybridNetworkClient:
         return self._get_budget_config().get("max_daily_transactions", 40)
 
     async def send_jito_bundle(self, transactions: list) -> bool:
-        """
-        Jito Bundle atomicity: submit multiple transactions as an atomic bundle.
-        Requires a Jito-compatible RPC endpoint (e.g., block engine).
+        """Jito Bundle atomicity: submit multiple transactions as an atomic bundle. Requires a Jito-compatible RPC
+        endpoint (e.g., block engine).
         """
         # Jito bundle endpoint (mainnet only)
         jito_url = "https://mainnet.block-engine.jito.wtf/api/v1/bundles"
@@ -445,15 +411,8 @@ class HybridNetworkClient:
     # Account Info & Memo TX Retrieval (Resurrection SDK)
     # -------------------------------------------------------------------------
     async def get_account_info(self, pubkey_str: str) -> dict | None:
-        """
-        Fetch account info for a given public key via getAccountInfo RPC.
-        Used by the Resurrection Protocol to query ZK-compressed state.
-
-        Args:
-            pubkey_str: Base58-encoded Solana public key.
-
-        Returns:
-            Decoded account data dict, or None on failure.
+        """Fetch account info for a given public key via getAccountInfo RPC. Used by the Resurrection Protocol to query
+        ZK-compressed state.
         """
         try:
             from titan_hcl.utils.solana_client import parse_pubkey, decode_zk_account_data
@@ -483,16 +442,8 @@ class HybridNetworkClient:
             return None
 
     async def get_raw_account_data(self, pubkey_str: str) -> bytes | None:
-        """
-        Fetch raw account bytes for a given public key via getAccountInfo RPC.
-        Returns the raw binary data without any schema decoding — suitable for
-        regular Anchor accounts (e.g. VaultState) that use binary struct layout.
-
-        Args:
-            pubkey_str: Base58-encoded Solana public key.
-
-        Returns:
-            Raw account bytes, or None if not found / on failure.
+        """Fetch raw account bytes for a given public key via getAccountInfo RPC. Returns the raw binary data without any
+        schema decoding — suitable for regular Anchor accounts (e.g. VaultState) that use binary struct layout.
         """
         try:
             from titan_hcl.utils.solana_client import parse_pubkey
@@ -520,15 +471,8 @@ class HybridNetworkClient:
             return None
 
     async def fetch_memo_transaction(self, tx_signature: str) -> str | None:
-        """
-        Fetch a confirmed transaction and extract memo data from it.
-        Used to retrieve the Genesis Memo containing encrypted Shard 3.
-
-        Args:
-            tx_signature: Base58-encoded transaction signature.
-
-        Returns:
-            Memo text string, or None if not found.
+        """Fetch a confirmed transaction and extract memo data from it. Used to retrieve the Genesis Memo containing
+        encrypted Shard 3.
         """
         try:
             from solders.signature import Signature
@@ -584,9 +528,8 @@ class HybridNetworkClient:
     # Divine Inspiration Background Listener
     # -------------------------------------------------------------------------
     async def start_divine_listener(self):
-        """
-        Spawn background listener for Divine Inspiration (Maker memo transactions).
-        Uses Helius webhook if premium RPC is Helius, otherwise WSS fallback.
+        """Spawn background listener for Divine Inspiration (Maker memo transactions). Uses Helius webhook if premium RPC
+        is Helius, otherwise WSS fallback.
         """
         if self.premium_rpc and "helius" in self.premium_rpc.lower():
             logger.info("[Network] DI Listener: Helius Webhook strategy enabled.")

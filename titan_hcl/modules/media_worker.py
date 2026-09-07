@@ -1,26 +1,4 @@
-"""
-Media Module Worker — pure math perception engine for images and audio.
-
-Picks up queued media files from data/media_queue/, extracts mathematical
-features (no neural networks), and publishes SENSE_VISUAL / SENSE_AUDIO
-to the bus for Mind worker consumption.
-
-Image features (5-dim):
-  [0] Color entropy — RGB distribution information density
-  [1] Edge density — Sobel gradient magnitude (structure vs flat)
-  [2] Symmetry score — left/right pixel correlation
-  [3] Spatial frequency — FFT high-freq energy ratio
-  [4] Harmony — combined balance metric (entropy * symmetry * freq_balance)
-
-Audio features (5-dim):
-  [0] Spectral centroid — frequency center of mass (brightness)
-  [1] Harmonic ratio — consonance measure from autocorrelation peaks
-  [2] Rhythmic entropy — onset interval regularity
-  [3] Spectral symmetry — balance across frequency bands
-  [4] Harmony — combined tonal beauty metric
-
-Entry point: media_worker_main(recv_queue, send_queue, name, config)
-"""
+"""Media Module Worker — pure math perception engine for images and audio."""
 import logging
 import math
 import os
@@ -35,7 +13,7 @@ from titan_hcl.errors import Severity as _phase11_sev
 logger = logging.getLogger(__name__)
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel
+# module-level readiness sentinel
 # mirrored to per-process SHM slot via ModuleStateWriter. Set False at
 # import; flipped True after the queue_dir bootstrap completes.
 from titan_hcl.modules._heartbeat_grace import (
@@ -84,12 +62,12 @@ def media_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
-    # Phase 11 §11.I.5 (Chunk 11N) — reset module-level readiness sentinel.
+    # reset module-level readiness sentinel.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
 
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21) ──
+    # ── / — SHM state-slot writer ──
     # Built BEFORE the queue_dir bootstrap so titan_hcl's 1Hz SHM poll
     # sees the worker is alive while it warms.
     _state_writer = None
@@ -114,16 +92,12 @@ def media_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
     logger.info("[MediaWorker] Pure math perception engine online, queue: %s", queue_dir)
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ─────────
-    # Legacy MODULE_READY bus emit retired per locked D2 — the SHM slot
-    # state=booted is the contract.
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[MediaWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[MediaWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[MediaWorker] Phase 11 write_state(booted) failed: %s",
@@ -132,7 +106,7 @@ def media_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     last_scan = 0.0
     scan_interval = 10.0  # Check queue every 10s
 
-    # ── Microkernel v2 Phase B.1 §6 — readiness/hibernate reporter ──
+    # ── Microkernel — readiness/hibernate reporter ──
     from titan_hcl.core.readiness_reporter import trivial_reporter
     def _b1_save_state():
         return []
@@ -142,12 +116,6 @@ def media_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     )
 
     while True:
-        # Heartbeat fires every iteration (throttled to 3s min inside the helper).
-        # MUST be at top of loop — NOT only in the `except Empty` branch — because
-        # broadcast messages (e.g. TITAN_SELF_STATE with dst="all") arriving inside
-        # the 3s get() window would starve the Empty path and prevent heartbeats
-        # from ever reaching Guardian, causing the 180s heartbeat-timeout restart
-        # loop observed after rFP #2 landed. 2026-04-15 diagnosis.
         _send_heartbeat(send_queue, name, state_writer=_state_writer)
 
         try:
@@ -163,7 +131,7 @@ def media_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
         msg_type = msg.get("type", "")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ────────
+        # ── — MODULE_PROBE_REQUEST handler ────────
         if msg_type == bus.MODULE_PROBE_REQUEST:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -182,14 +150,14 @@ def media_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                     "failed: %s", _probe_err)
             continue
 
-        # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────
+        # ── Microkernel — shadow swap dispatch ────
         if _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
             if _b1_reporter.should_exit():
                 break
             continue
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
+        # ── Microkernel — supervision-transfer dispatch ──
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
@@ -242,10 +210,6 @@ def _scan_and_digest(queue_dir: str, send_queue, name: str) -> int:
 
     digested = 0
     for fpath in files[:5]:  # Max 5 per scan to avoid blocking
-        # Heartbeat between files — prevents Guardian 180s timeout on T3 where
-        # 30D spatial perception + audio FFT on 5 dense files can exceed the
-        # window. Before fix, only one HB was sent pre-scan; a 5-file batch at
-        # ~35s/file = 175s + 3s recv timeout + jitter = 180.7s, just over limit.
         _send_heartbeat(send_queue, name)
         try:
             ext = fpath.suffix.lower()
@@ -264,7 +228,7 @@ def _scan_and_digest(queue_dir: str, send_queue, name: str) -> int:
                         "digest_ts": time.time(),
                     }
                     _send_msg(send_queue, bus.SENSE_VISUAL, name, "mind", _payload)
-                    # G1: Also send to spirit for creative perception loop
+                    # Also send to spirit for creative perception loop
                     _send_msg(send_queue, bus.SENSE_VISUAL, name, "spirit", _payload)
                     logger.info("[MediaWorker] Digested image: %s → %s (src=%s, harmony=%.3f)",
                                fpath.name, "30D" if features_30d else "5D",
@@ -283,7 +247,7 @@ def _scan_and_digest(queue_dir: str, send_queue, name: str) -> int:
                         "digest_ts": time.time(),
                     }
                     _send_msg(send_queue, bus.SENSE_AUDIO, name, "mind", _a_payload)
-                    # G1: Also send to spirit for creative perception loop
+                    # Also send to spirit for creative perception loop
                     _send_msg(send_queue, bus.SENSE_AUDIO, name, "spirit", _a_payload)
                     logger.info("[MediaWorker] Digested audio: %s → %s (src=%s, harmony=%.3f)",
                                fpath.name, "15D" if features_15d else "5D",
@@ -307,12 +271,7 @@ def _scan_and_digest(queue_dir: str, send_queue, name: str) -> int:
 # ── Image Perception (Pure Math) ───────────────────────────────────
 
 def _digest_image(fpath: Path) -> list[float] | None:
-    """
-    Extract 5 pure math features from an image.
-
-    Returns [color_entropy, edge_density, symmetry, spatial_freq, harmony]
-    All normalized to 0.0-1.0.
-    """
+    """Extract 5 pure math features from an image."""
     try:
         import numpy as np
         from PIL import Image
@@ -354,10 +313,6 @@ def _perceive_image_30d(fpath: Path) -> dict | None:
         arr = np.array(img, dtype=np.float64)
         features = _get_spatial_perception().perceive(arr)
 
-        # Generalized pattern detection: downscale to 16x16 grayscale grid
-        # and run the 7 pattern primitives (symmetry, translation, alignment,
-        # containment, adjacency, repetition, shape). Originally ARC-only,
-        # now applied to ALL visual perception for MSL readiness.
         try:
             from titan_hcl.logic.pattern_primitives import PatternPrimitives
             gray = Image.open(fpath).convert("L").resize((16, 16), Image.LANCZOS)
@@ -481,12 +436,7 @@ def _image_spatial_frequency(pixels: "np.ndarray") -> float:
 # ── Audio Perception (Pure Math) ───────────────────────────────────
 
 def _digest_audio(fpath: Path) -> list[float] | None:
-    """
-    Extract 5 pure math features from audio.
-
-    Returns [spectral_centroid, harmonic_ratio, rhythmic_entropy, spectral_symmetry, harmony]
-    All normalized to 0.0-1.0.
-    """
+    """Extract 5 pure math features from audio."""
     try:
         import numpy as np
 
@@ -654,19 +604,12 @@ def _send_response(send_queue, src: str, dst: str, payload: dict, rid: str) -> N
     _send_msg(send_queue, bus.RESPONSE, src, dst, payload, rid)
 
 
-# Heartbeat throttle (Phase E Fix 2): 3s min interval per process.
 _last_hb_ts: float = 0.0
 
 
 def _send_heartbeat(send_queue, name: str,
                     state_writer: Optional[Any] = None) -> None:
-    """Throttled (3s min) heartbeat.
-
-    Phase 11 §11.I.5 (Chunk 11N): also publishes ModuleStateWriter.heartbeat()
-    on the SHM slot when `state_writer` is provided AND `_WORKER_READY` is
-    True so guardian_HCL's SHM-staleness detector + observatory /v6/readiness
-    see fresh data on the same cadence as the legacy bus path.
-    """
+    """Throttled (3s min) heartbeat."""
     global _last_hb_ts
     now = time.time()
     if now - _last_hb_ts < 3.0:

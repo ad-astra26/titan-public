@@ -1,17 +1,4 @@
-"""
-KP-7 alert cascade tests — budget + circuit-open alerts out of HealthTracker.
-
-Covers the callback path added in KP-7:
-  * budget_warning fires once when daily consumption crosses 80%
-  * budget_exceeded fires once when consumption crosses 100%
-  * circuit_open fires once when the breaker transitions CLOSED → OPEN
-  * alerted_today set dedups same-kind alerts within a UTC day
-  * day rollover resets the dedup set so alerts fire fresh the next day
-  * alerts fire OUTSIDE the tracker lock so callbacks may take their own locks
-  * a raising callback does NOT break record_attempt
-  * budget_daily_bytes == 0 means unlimited → no alerts fire
-  * on_alert is None → code path is a no-op (no crash)
-"""
+"""KP-7 alert cascade tests — budget + circuit-open alerts out of HealthTracker."""
 
 from __future__ import annotations
 
@@ -170,8 +157,9 @@ def test_alerted_today_resets_on_day_rollover(tmp_paths):
 # ── Callback safety ───────────────────────────────────────────────────
 
 def test_callback_fires_outside_lock(tmp_paths):
-    """Callback must run after the tracker lock is released so it can
-    safely call back into the tracker without deadlocking."""
+    """Callback must run after the tracker lock is released so it can safely call back into the tracker without
+    deadlocking.
+    """
     observed_lock = []
 
     def cb(_kind, _backend, _ctx):
@@ -223,8 +211,9 @@ def test_no_callback_wired_is_safe(tmp_paths):
 
 
 def test_alerted_today_persists_through_save_load(tmp_paths):
-    """alerted_today must survive health.json round-trip so a worker restart
-    within the same UTC day doesn't re-fire alerts already sent."""
+    """alerted_today must survive health.json round-trip so a worker restart within the same UTC day doesn't re-fire
+    alerts already sent.
+    """
     events = []
     tracker = _make_tracker(tmp_paths, budgets={"wiktionary": 1000},
                              on_alert=lambda k, b, c: events.append((k, b, c)))

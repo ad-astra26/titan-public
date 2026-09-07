@@ -1,26 +1,4 @@
-"""
-life_force_inputs_publisher — owns life_force_inputs.bin SHM writer.
-
-Phase C v1.8.3 (D-SPEC-57) per rFP_titan_hcl_l2_separation_strategy §4.G.
-
-Invoked from cognitive_worker at every KERNEL_EPOCH_TICK (the same trigger
-that previously called `life_force_engine.evaluate(...)` directly at
-`cognitive_worker.py:2474` pre-Track-1-drift-retirement). Single-threaded
-(G21 single-writer-per-slot, owned by cognitive_worker process).
-
-The publisher takes a fully-built inputs dict from
-`compute_life_force_inputs(state_refs)` (extracted into
-`titan_hcl.logic.life_force_inputs_builder.py`), msgpack-encodes it,
-and writes to `life_force_inputs.bin`. life_force_worker reads in its
-KERNEL_EPOCH_TICK handler.
-
-This mirrors the §4.Q `neuromod_inputs.bin` pattern but with a dedicated
-Publisher class (matches §4.J `MetabolismStatePublisher` ergonomics).
-
-Failure modes:
-  - encode/oversize/write fails handled per-slot; first WARN with exc_info,
-    subsequent throttled to every 60 ticks.
-"""
+"""life_force_inputs_publisher — owns life_force_inputs.bin SHM writer."""
 from __future__ import annotations
 
 import logging
@@ -46,7 +24,7 @@ _HEARTBEAT_TICKS = (1, 10, 60, 600, 3600)
 
 
 class LifeForceInputsPublisher:
-    """Owns life_force_inputs.bin SHM writer (G21 single-writer = cognitive_worker)."""
+    """Owns life_force_inputs.bin SHM writer ( single-writer = cognitive_worker)."""
 
     def __init__(self, titan_id: str):
         self._titan_id = titan_id
@@ -58,9 +36,7 @@ class LifeForceInputsPublisher:
         self._oversize_fails = 0
         self._write_fails = 0
         logger.info(
-            "[LifeForceInputsPublisher] initialized — titan_id=%s shm_root=%s "
-            "(slot=%s — SPEC §7.1 v1.8.3 / Preamble G21; mirrors §4.Q "
-            "neuromod_inputs.bin pattern)",
+            "[LifeForceInputsPublisher] initialized — titan_id=%s shm_root=%s (slot=%s)",
             titan_id, self._shm_root, LIFE_FORCE_INPUTS_SLOT)
 
     def _writer_attach(self) -> StateRegistryWriter:
@@ -76,17 +52,7 @@ class LifeForceInputsPublisher:
         return self._writer
 
     def publish(self, inputs: dict[str, Any]) -> None:
-        """Encode + write the 16-input bridge payload.
-
-        `inputs` must come from `compute_life_force_inputs(state_refs)` with
-        the schema-v1 keys (pi_heartbeat_ratio, developmental_age,
-        sovereignty_index, spirit_coherence, vocabulary_size,
-        learning_rate_gain, emotional_coherence, neuromodulator_homeostasis,
-        mind_coherence, expression_fire_rate, sol_balance, anchor_freshness,
-        hormonal_vitality, body_coherence, topology_grounding,
-        infrastructure_health). The publisher attaches schema_version + ts
-        and writes.
-        """
+        """Encode + write the 16-input bridge payload."""
         self._publish_count += 1
         payload = dict(inputs)
         payload["schema_version"] = LIFE_FORCE_INPUTS_SPEC.schema_version
@@ -129,10 +95,8 @@ class LifeForceInputsPublisher:
             self._publish_success += 1
             if self._publish_success == 1:
                 logger.info(
-                    "[LifeForceInputsPublisher] FIRST PUBLISH SUCCESS — "
-                    "slot=%s payload_bytes=%d (life_force_worker can now "
-                    "read inputs and run evaluate; closes the cross-process "
-                    "16-input bridge per rFP §4.G + D-SPEC-57 Maker Q3 lock)",
+                    "[LifeForceInputsPublisher] FIRST PUBLISH SUCCESS — slot=%s payload_bytes=%d (life_force_worker can now read "
+                    "inputs and run evaluate)",
                     LIFE_FORCE_INPUTS_SLOT, len(encoded))
         except Exception as e:
             self._write_fails += 1

@@ -1,10 +1,4 @@
-"""Tests for the advanced layered ops console — RFP_titan_mobile_app §7.2b.
-
-Covers the kernel-admin proxy ops (L2 module reload/restart/enable, L3 reload-api),
-the host VPS reboot (primary-device + typed-phrase gate, decision-a), the zombie/stale
-reap (allowlist + fail-closed, dry-run scan vs confirmed kill, decision-b), the
-arweave_devnet prune (keep-newest-N), console self-status, and the dispatch auth gates.
-"""
+"""Tests for the advanced layered ops console"""
 import base64
 import json
 import os

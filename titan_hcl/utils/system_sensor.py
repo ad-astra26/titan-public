@@ -1,18 +1,4 @@
-"""
-titan_hcl/utils/system_sensor.py — CPU + thermal + circadian rich signals.
-
-Produces three independent rich sources for outer_body V6 5DT composites:
-- CPU load (normalized per-core, 1.0 = saturated)
-- CPU thermal (best-effort via /sys/class/thermal; CPU load-average proxy when unavailable)
-- Circadian phase (time-of-day, 0.2 night → 0.9 peak)
-- CPU spike rate (rolling window of load surges)
-
-Used by outer_trinity._collect_outer_body for dims [2] somatosensation
-(via spike rate) and [4] thermal (via CPU thermal + circadian).
-
-All getters are sample-on-demand with a 30s-TTL cache; no background
-thread. Thread-safe for concurrent readers.
-"""
+"""titan_hcl/utils/system_sensor.py — CPU + thermal + circadian rich signals."""
 import logging
 import math
 import os
@@ -74,11 +60,7 @@ def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
 
 
 def get_cpu_load() -> float:
-    """1-minute load average normalized by CPU count.
-
-    Returns [0, 1] where 1.0 = all cores fully loaded.
-    Cached for 30s.
-    """
+    """1-minute load average normalized by CPU count."""
     cached = _cpu_load_cache.get()
     if cached is not None:
         return cached
@@ -99,13 +81,7 @@ def get_cpu_load() -> float:
 
 
 def get_cpu_thermal() -> float:
-    """CPU thermal reading normalized to [0, 1].
-
-    Reads /sys/class/thermal/thermal_zone*/temp (millicelsius on Linux).
-    Takes the max across zones to capture the hottest core/package.
-    Returns 0.5 if /sys/class/thermal is unavailable (e.g. container without
-    thermal passthrough — common on low-tier VPS).
-    """
+    """CPU thermal reading normalized to [0, 1]."""
     global _thermal_unavailable_logged
 
     cached = _cpu_thermal_cache.get()
@@ -148,15 +124,6 @@ def get_cpu_thermal() -> float:
                 "(heat ∝ work). Expected on VPS without thermal passthrough."
             )
             _thermal_unavailable_logged = True
-        # Heat is proportional to work: with no hardware sensor, the 1-min
-        # load-average (normalized per core) is a faithful, varying
-        # thermal-load proxy — and naturally smoothed, mirroring thermal
-        # mass (temperature lags instantaneous utilization). Replaces the
-        # flat 0.5 non-signal that left cpu_thermal-gated dims structurally
-        # frozen on sensorless VPS: outer_spirit SAT[11] environmental_adaptation
-        # (gate cpu_thermal>0.6 never fired) and inner_mind[9] inner_smell
-        # (ambient stddev of cpu_thermal+circadian collapsed to ~0). The
-        # >0.6 gate + §23.9 formulas are unchanged — they now see a live signal.
         normalized = get_cpu_load()
 
     _cpu_thermal_cache.set(normalized)
@@ -164,13 +131,7 @@ def get_cpu_thermal() -> float:
 
 
 def get_circadian_phase(now: Optional[datetime] = None) -> float:
-    """Time-of-day circadian phase.
-
-    Returns [0, 1] where 1.0 = peak alertness, 0.2 = night trough.
-    Peak 8am-6pm, trough 2am-5am, transition evening/early-morning.
-
-    Accepts `now` for deterministic testing.
-    """
+    """Time-of-day circadian phase."""
     if now is None:
         now = datetime.now()
 
@@ -194,14 +155,7 @@ def get_circadian_phase(now: Optional[datetime] = None) -> float:
 
 
 def get_cpu_spike_rate() -> float:
-    """Rate of recent CPU spikes within the rolling sample window.
-
-    Returns fraction of buffered samples whose normalized load exceeded
-    _SPIKE_THRESHOLD_NORMALIZED (0.75 = 75% per-core saturation).
-
-    Requires get_cpu_load() to have been called recently (each call
-    appends a sample). Returns 0.0 on empty buffer.
-    """
+    """Rate of recent CPU spikes within the rolling sample window."""
     with _spike_lock:
         samples = list(_spike_buffer)
 
@@ -219,10 +173,7 @@ def get_cpu_spike_rate() -> float:
 
 
 def get_all_stats() -> dict:
-    """Single-call snapshot of all system sensor signals.
-
-    Convenient for outer_trinity.py's _gather_outer_trinity_sources.
-    """
+    """Single-call snapshot of all system sensor signals."""
     load = get_cpu_load()
     thermal = get_cpu_thermal()
     circadian = get_circadian_phase()

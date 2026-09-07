@@ -1,24 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.2 — StateRegistry (persistent mmap + SeqLock).
-
-Covers:
-  - Writer roundtrip (write, read matches)
-  - Writer seq increments
-  - CRC detection (corrupt header → reader returns None)
-  - Schema-version mismatch
-  - Payload-size mismatch
-  - Concurrent writer+reader SeqLock correctness (no torn reads observed)
-  - Multiple concurrent readers under heavy writer load
-  - Fallback logged exactly once per reader
-  - TITAN_SHM_ROOT env override
-  - Spec metadata (payload_bytes, total_bytes)
-  - Feature-flag resolution in RegistryBank
-
-Uses pytest tmp_path fixture + monkeypatch env. No /dev/shm pollution
-in tests.
-
-Reference: titan-docs/PLAN_microkernel_phase_a.md §5.5.1
-"""
+"""Tests for Microkernel — StateRegistry (persistent mmap + SeqLock)."""
 from __future__ import annotations
 
 import os
@@ -90,12 +70,9 @@ def test_resolve_shm_root_per_titan(monkeypatch):
 
 
 def test_resolve_shm_root_falls_through_to_canonical_resolver(monkeypatch):
-    """When titan_id=None, resolve_titan_id() runs. With no identity.json
-    and no TITAN_ID env, it returns "T1" as hardcoded fallback."""
+    """When titan_id=None, resolve_titan_id() runs."""
     monkeypatch.delenv("TITAN_SHM_ROOT", raising=False)
     monkeypatch.delenv("TITAN_ID", raising=False)
-    # Assumes no data/titan_identity.json in test env (true in CI; local
-    # dev has one with titan_id="T1" so this still passes).
     result = resolve_shm_root(None)
     # Must be /dev/shm/titan_<something> — not the pre-fix /dev/shm/titan
     assert str(result).startswith("/dev/shm/titan_"), (
@@ -107,13 +84,6 @@ def test_resolve_shm_root_falls_through_to_canonical_resolver(monkeypatch):
 def test_resolve_titan_id_env_override(monkeypatch):
     from titan_hcl.core import state_registry
     monkeypatch.setenv("TITAN_ID", "T_CUSTOM")
-    # The canonical precedence chain checks data/titan_identity.json BEFORE
-    # the env var, so we must monkeypatch the file-existence check to a
-    # guaranteed-missing path — otherwise a developer's local
-    # data/titan_identity.json wins and the env override is shadowed.
-    # Pre-fix this test passed in worktree (no identity.json) + failed in
-    # main repo (has one). The os.path.exists patch makes the test
-    # deterministic regardless of the runner's filesystem state.
     monkeypatch.setattr(
         state_registry.os.path, "exists",
         lambda p: False if p.endswith("titan_identity.json") else os.path.exists(p),
@@ -125,17 +95,10 @@ def test_resolve_titan_id_env_override(monkeypatch):
 
 
 def test_resolve_titan_id_hardcoded_fallback(monkeypatch, tmp_path):
-    """No explicit, no identity.json, no env → returns 'T1'."""
+    """"""
     from titan_hcl.core.state_registry import resolve_titan_id
     monkeypatch.delenv("TITAN_ID", raising=False)
-    # Override the project-root path resolution by temporarily masking
-    # the expected identity.json (can't easily do without monkeypatching
-    # the module itself; instead just rely on env-clean condition).
-    # In CI / clean test env there is no titan_identity.json.
     result = resolve_titan_id(None)
-    # Accept either "T1" (clean env) OR the real Titan ID from local
-    # dev box (which has identity.json). Either is valid depending on
-    # where tests run.
     assert result in ("T1", "T2", "T3") or isinstance(result, str)
 
 
@@ -155,7 +118,7 @@ def test_spec_payload_bytes(trinity_spec):
 
 
 def test_spec_total_bytes(trinity_spec):
-    # SPEC §7.0 v1.0.0 (D-SPEC-35): 16 fixed header + 3 × (16 buffer meta + 648 payload) = 2008
+    # 16 fixed header + 3 × (16 buffer meta + 648 payload) = 2008
     assert trinity_spec.total_bytes == 16 + 3 * (16 + 648)
     assert trinity_spec.total_bytes == 2008
 
@@ -168,8 +131,8 @@ def test_canonical_trinity_spec_162d():
 
 
 def test_canonical_neuromod_spec_6d():
-    # neuromod_state bumped v1 (6,)/24B → v2 (6,4)/96B at v1.8.0 D-SPEC-54
-    # (per-modulator level/gain/phasic/tonic) — SPEC §7.1 + NEUROMOD_SCHEMA_VERSION=2.
+    # neuromod_state bumped v1 (6)/24B → v2 (6,4)/96B at
+    # (per-modulator level/gain/phasic/tonic) — + NEUROMOD_SCHEMA_VERSION=2.
     assert NEUROMOD_STATE.shape == (6, 4)
     assert NEUROMOD_STATE.dtype == np.dtype("<f4")
     assert NEUROMOD_STATE.payload_bytes == 96
@@ -205,10 +168,10 @@ def test_writer_roundtrip(shm_root, trinity_spec):
 
 
 def test_writer_version_increments(shm_root, trinity_spec):
-    """SPEC v1.0.0 (D-SPEC-35): version increments by 1 per publish.
-    StateRegistryWriter.__init__ does an initial zero-fill publish so the
-    slot is readable at declared byte size — that counts as version 1.
-    Subsequent user writes bump to version 2, 3, 4, ..."""
+    """version increments by 1 per publish. StateRegistryWriter.__init__ does an initial zero-fill publish so the
+    slot is readable at declared byte size — that counts as version 1. Subsequent user writes bump to version 2,
+    3, 4, ...
+    """
     w = StateRegistryWriter(trinity_spec, shm_root)
     # After __init__, version=1 (initial zero publish).
     assert w.seq == 1
@@ -323,9 +286,9 @@ def test_reader_detects_schema_mismatch(shm_root, trinity_spec):
 
 
 def test_reader_detects_crc_corruption(shm_root, trinity_spec):
-    """SPEC v1.0.0 (D-SPEC-35): CRC32 lives in per-buffer metadata at
-    offset (16 + ready_idx*(16+N) + 12). Corrupting that field makes
-    read() return None."""
+    """CRC32 lives in per-buffer metadata at offset (16 + ready_idx*(16+N) + 12). Corrupting that field makes read()
+    return None.
+    """
     from titan_hcl.core.state_registry import (
         _buffer_offset, _unpack_header_seq, HEADER_SIZE,
     )
@@ -357,21 +320,10 @@ def test_reader_detects_missing_file_after_attach(shm_root, trinity_spec):
 
 
 def test_concurrent_writer_reader_no_torn_data(shm_root):
-    """
-    Stress test: 1 writer thread, 4 reader threads. Each writer value
-    is a vector filled with a monotonic integer. SeqLock correctness
-    invariant: every non-None reader result MUST be:
-      (a) internally consistent (all elements equal — no torn DATA)
-      (b) a value the writer actually wrote (no phantom values)
-      (c) monotonically non-decreasing per-reader (no time travel)
-
-    We DELIBERATELY pace the writer to ~1ms between writes (≈1000 writes/s).
-    Production cadence is much slower (1.15s = Schumann/9), so this is
-    still ~1000× more contention than prod. A pure-tight-loop writer
-    would correctly cause readers to retry every single attempt (that's
-    what SeqLock does under extreme contention — returns None, no data
-    corruption); we're verifying the interesting case of "writer active
-    but reader can still make progress sometimes".
+    """Stress test: 1 writer thread, 4 reader threads. Each writer value is a vector filled with a monotonic integer.
+    SeqLock correctness invariant: every non-None reader result MUST be: (a) internally consistent (all elements
+    equal — no torn DATA) (b) a value the writer actually wrote (no phantom values) (c) monotonically non-
+    decreasing per-reader (no time travel)
     """
     spec = RegistrySpec(
         name="stress_seq",
@@ -448,14 +400,10 @@ def test_concurrent_writer_reader_no_torn_data(shm_root):
 
 
 def test_writer_version_monotonic(shm_root):
-    """
-    SPEC v1.0.0 (D-SPEC-35): the legacy SeqLock odd/even invariant is
-    GONE. The writer holds a monotonic version counter (starts at 0)
-    and increments by exactly 1 per publish. The atomic publish word
-    is a single 8-byte store at offset 0 — readers never observe a
-    "writing in progress" state because there's no mid-write window
-    they can read in (the inactive buffer is being filled, but readers
-    only ever access the published `ready_idx` buffer).
+    """the legacy SeqLock odd/even invariant is GONE. The writer holds a monotonic version counter (starts at 0) and
+    increments by exactly 1 per publish. The atomic publish word is a single 8-byte store at offset 0 — readers
+    never observe a "writing in progress" state because there's no mid-write window they can read in (the inactive
+    buffer is being filled, but readers only ever access the published `ready_idx` buffer).
     """
     spec = RegistrySpec(
         name="test_version_monotonic",
@@ -538,10 +486,6 @@ def test_writer_preserves_existing_correct_size_file(shm_root, trinity_spec):
     w1.close()
     # Second writer on same file should attach, not re-create
     w2 = StateRegistryWriter(trinity_spec, shm_root)
-    # First write after re-attach starts at seq=2 (2×1 = 2) since
-    # writer doesn't know previous seq value — it resets to 0 then
-    # bumps to 2. This is acceptable for Phase A (single-writer design;
-    # reattach only happens at process restart).
     r = StateRegistryReader(trinity_spec, shm_root)
     arr = np.full(162, 7.7, dtype=np.float32)
     w2.write(arr)

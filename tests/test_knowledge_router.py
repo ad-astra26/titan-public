@@ -1,11 +1,4 @@
-"""Unit tests for titan_hcl.logic.knowledge_router (KP-0).
-
-Covers: normalize_query, query_hash, classify_query across all 7 types,
-and route() backend-chain resolution. Pure-function tests — no network,
-no DB, no mocks.
-
-See: titan-docs/rFP_knowledge_pipeline_v2.md §3.1.
-"""
+"""Unit tests for titan_hcl.logic.knowledge_router (KP-0)."""
 
 import pytest
 
@@ -107,10 +100,6 @@ class TestInternalRejected:
         "dna",     # 3-char lowercase alpha — real word
     ])
     def test_3char_lowercase_alpha_is_dictionary_not_rejected(self, topic):
-        # Bugfix regression: "< 4 chars" was over-rejecting valid short
-        # dictionary queries like "own" (rFP §3.1 table example). Router
-        # now only rejects 3-char tokens that are all-upper / mixed-case /
-        # contain digits.
         assert classify_query(topic) == QueryType.DICTIONARY
 
     def test_empty(self):
@@ -268,12 +257,12 @@ class TestQueryTypeEnum:
         assert QueryType.INTERNAL_REJECTED.value == "internal_rejected"
 
 
-# ── Phase C (RFP §7.C): question-form strip ──────────────────────────────────
+# ──: question-form strip ──────────────────────────────────
 
 class TestPhaseCQuestionForm:
-    """The leading-interrogative strip promotes `what is X` / `define X` /
-    `tell me about X Y` gaps to direct (dictionary/wikipedia) routes, WITHOUT
-    regressing terse classification or query_hash (INV-RR-5)."""
+    """The leading-interrogative strip promotes `what is X` / `define X` / `tell me about X Y` gaps to direct
+    (dictionary/wikipedia) routes, WITHOUT regressing terse classification or query_hash.
+    """
 
     # (a) positive forms → DICTIONARY / WIKIPEDIA_LIKE
     @pytest.mark.parametrize("topic,expected", [
@@ -289,7 +278,7 @@ class TestPhaseCQuestionForm:
     def test_positive_forms_route_direct(self, topic, expected):
         assert classify_query(topic) == expected
 
-    # (b) the §7.C.2 counter-example stays CONCEPTUAL (stopword in core)
+    # (b) the counter-example stays CONCEPTUAL (stopword in core)
     @pytest.mark.parametrize("topic", [
         "what is the capital of France",     # core "capital of france" — "of"
         "explain the theory of relativity",  # core "theory of relativity"
@@ -326,7 +315,7 @@ class TestPhaseCQuestionForm:
         assert _strip_question_form("explain") == "explain"
 
     # (d) hash-stability — query_hash is over the FULL normalized string, never
-    # the stripped core, so cache keys are unaffected by Phase C.
+    # the stripped core, so cache keys are unaffected.
     def test_query_hash_uses_full_normalized_not_core(self):
         t = "what is photosynthesis"
         full = query_hash(normalize_query(t), QueryType.DICTIONARY, "wiktionary")

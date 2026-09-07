@@ -1,16 +1,4 @@
-"""
-Unit tests for `titan_hcl.modules._memory_dispatch` — Phase A of
-`PLAN_phase_c_memory_worker_concurrent_dispatch.md`.
-
-Covers:
-  * InFlightRegistry register/resolve/cancel/concurrent
-  * ActionRouter classification
-  * Concurrent reads don't serialize behind writes
-  * Writer pool serializes writes
-  * Meditation thread lazy-spawn + handler invocation
-  * Clean shutdown
-  * Unknown action returns error response without hanging caller
-"""
+"""Unit tests for `titan_hcl.modules._memory_dispatch` —."""
 
 from __future__ import annotations
 
@@ -196,8 +184,9 @@ class TestActionRouterClassify:
 
 
 def _make_ctx(send_queue=None):
-    """Build a WorkerContext with a real Queue (subprocess.Queue-compatible
-    enough for tests since we only call put_nowait / get)."""
+    """Build a WorkerContext with a real Queue (subprocess.Queue-compatible enough for tests since we only call
+    put_nowait / get).
+    """
     if send_queue is None:
         send_queue = queue.Queue()
     return WorkerContext(
@@ -240,9 +229,9 @@ class TestActionRouterDispatch:
             router.shutdown(timeout=2.0)
 
     def test_ingest_request_routes_to_writer_pool(self):
-        """Phase B (D-SPEC-44): the bus.QUERY action='add' work-RPC was
-        retired; writes now flow through bus.MEMORY_INGEST_REQUEST routed
-        to the writer pool via msg_type dispatch."""
+        """the bus.QUERY action='add' work-RPC was retired; writes now flow through bus.MEMORY_INGEST_REQUEST routed to
+        the writer pool via msg_type dispatch.
+        """
         ctx = _make_ctx()
         called_on = {}
         done = threading.Event()
@@ -368,8 +357,9 @@ class TestActionRouterDispatch:
 
 class TestConcurrentDispatch:
     def test_4_concurrent_reads_dont_serialize(self):
-        """4 reads with 0.5s simulated FAISS latency should complete in <1.5s
-        (not 4×0.5=2s). The read pool has 8 workers; 4 fit easily."""
+        """4 reads with 0.5s simulated FAISS latency should complete in <1.5s (not 4×0.5=2s). The read pool has 8
+        workers; 4 fit easily.
+        """
         ctx = _make_ctx()
         latch = threading.Event()
         started = threading.Barrier(5)  # 4 readers + main
@@ -407,10 +397,7 @@ class TestConcurrentDispatch:
             router.shutdown(timeout=2.0)
 
     def test_write_does_not_block_reads(self):
-        """A 1s simulated write must not block concurrent quick reads.
-
-        Phase B (D-SPEC-44): writes go through MEMORY_INGEST_REQUEST → writer
-        pool; reads stay on the read pool via bus.QUERY action='query'."""
+        """A 1s simulated write must not block concurrent quick reads."""
         ctx = _make_ctx()
         read_done = threading.Event()
         write_started = threading.Event()
@@ -450,10 +437,7 @@ class TestConcurrentDispatch:
             router.shutdown(timeout=3.0)
 
     def test_writer_pool_serializes_writes(self):
-        """3 writes back-to-back must execute in order (not concurrently).
-
-        Phase B (D-SPEC-44): exercises MEMORY_INGEST_REQUEST → writer pool;
-        max_workers=1 guarantees in-order execution."""
+        """3 writes back-to-back must execute in order (not concurrently)."""
         ctx = _make_ctx()
         order: list[int] = []
         lock = threading.Lock()
@@ -488,13 +472,7 @@ class TestConcurrentDispatch:
 
 
 class TestMeditationAnchorRoundTrip:
-    """Simulates the meditation → ANCHOR_REQUEST → main-loop → resolve flow.
-
-    The meditation handler runs on `mem-meditation`, registers a rid in the
-    InFlightRegistry, "sends" an ANCHOR_REQUEST, and waits on the Future.
-    A mock "main loop" thread receives the ANCHOR_REQUEST off send_queue,
-    flips it to a RESPONSE, and calls `registry.resolve(...)` on it.
-    """
+    """Simulates the meditation → ANCHOR_REQUEST → main-loop → resolve flow."""
 
     def test_round_trip_resolves_via_registry(self):
         send_q: queue.Queue = queue.Queue()
@@ -558,8 +536,9 @@ class TestMeditationAnchorRoundTrip:
             router.shutdown(timeout=3.0)
 
     def test_round_trip_timeout_cancels_cleanly(self):
-        """If the main loop never sends the RESPONSE, the meditation thread's
-        Future times out and the registry purges the rid via cancel."""
+        """If the main loop never sends the RESPONSE, the meditation thread's Future times out and the registry purges
+        the rid via cancel.
+        """
         send_q: queue.Queue = queue.Queue()
         registry = InFlightRegistry()
         ctx = WorkerContext(

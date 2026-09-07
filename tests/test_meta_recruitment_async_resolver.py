@@ -1,9 +1,5 @@
-"""Step 1 (RFP_meta-reasoning_CGN_FIX.md Chunk A) — verify MetaRecruitment.
-register_resolver accepts both sync and async callables.
-
-Async is preferred per SPEC Preamble G19+G22 + §8.0.ter D-SPEC-48 and per
-RFP_meta-reasoning_CGN_FIX.md §4.1. Sync remains allowed for the existing 10
-Session 2 shell resolvers and any explicitly documented exception.
+"""Step 1 (reasoning_CGN_FIX.md) — verify MetaRecruitment. register_resolver accepts both sync and async
+callables.
 """
 from __future__ import annotations
 
@@ -23,7 +19,7 @@ from titan_hcl.logic.meta_recruitment import (
 
 
 def test_register_resolver_accepts_sync_callable():
-    """Existing Session 2 sync-resolver registration still works."""
+    """"""
     mr = MetaRecruitment()
 
     def sync_resolver(name: str, ctx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -34,7 +30,7 @@ def test_register_resolver_accepts_sync_callable():
 
 
 def test_register_resolver_accepts_async_callable():
-    """Session 3 (PART A) async-resolver registration works."""
+    """"""
     mr = MetaRecruitment()
 
     async def async_resolver(name: str, ctx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -74,12 +70,7 @@ def test_register_resolver_rejects_non_callable():
 
 
 def test_async_resolver_round_trip_via_asyncio_run():
-    """Async resolver can be awaited and returns the expected dict.
-
-    Verifies the Chunk B dispatcher pattern: store the async callable,
-    later invoke it via `asyncio.run(resolver(name, ctx))`. The MetaService
-    dispatcher will use the same pattern with an inspect.iscoroutine check.
-    """
+    """Async resolver can be awaited and returns the expected dict."""
     mr = MetaRecruitment()
 
     async def async_resolver(name: str, ctx: Dict[str, Any]) -> Dict[str, Any]:
@@ -93,8 +84,8 @@ def test_async_resolver_round_trip_via_asyncio_run():
 
 
 def test_resolver_callable_type_alias_exists():
-    """`ResolverCallable` type alias is exported for downstream consumers
-    (e.g., meta_resolvers.py factories will type-annotate against it).
+    """`ResolverCallable` type alias is exported for downstream consumers (e.g., meta_resolvers.py factories will
+    type-annotate against it).
     """
     # Both sync and async signatures should be assignable to ResolverCallable
     sync_fn: ResolverCallable = lambda name, ctx: {"success": True, "output": {}}

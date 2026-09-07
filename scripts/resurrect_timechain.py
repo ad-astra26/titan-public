@@ -1,24 +1,5 @@
 #!/usr/bin/env python3
-"""
-scripts/resurrect_timechain.py — TimeChain Resurrection Protocol
-
-Rebuilds a Titan's TimeChain from Arweave permanent storage after
-infrastructure failure (VPS crash, disk corruption, migration).
-
-7-Step verification:
-  1. Identity verification (Solana keypair → Genesis NFT creator)
-  2. Discover latest state (ZK Vault, Solana memos, Arweave manifest)
-  3. Download from Arweave (fetch snapshot by TX ID)
-  4. Rebuild local chain (extract + verify hash chain integrity)
-  5. Cross-verify against Solana history (memo tc_merkle anchors)
-  6. Verify prime directives intact (genesis block soul hash)
-  7. Resume operation (commit RESURRECTION meta block)
-
-Usage:
-  python scripts/resurrect_timechain.py [--tx-id TX_ID] [--titan-id T1]
-  python scripts/resurrect_timechain.py --verify-only
-  python scripts/resurrect_timechain.py --status
-"""
+"""scripts/resurrect_timechain.py — TimeChain Resurrection Protocol"""
 
 import argparse
 import asyncio
@@ -199,9 +180,9 @@ def step2_discover_state(titan_id: str) -> dict:
 # ── Step 3: Download from Arweave ────────────────────────────────────
 
 async def step3_download(tx_id: str, provider) -> dict:
-    """Download TimeChain snapshot from Arweave via the ChainProvider (the one
-    sanctioned chain-read path — RFP_chain_provider). Returns raw bytes; step4
-    handles tarball-vs-JSON shape."""
+    """Download TimeChain snapshot from Arweave via the ChainProvider (the one sanctioned chain-read path). Returns
+    raw bytes; step4 handles tarball-vs-JSON shape.
+    """
     print("\n═══ STEP 3: DOWNLOAD FROM ARWEAVE ═══")
 
     if not tx_id:
@@ -514,10 +495,6 @@ def repair_mode(titan_id: str):
                     print(f"\n  Found Arweave backup: {latest['tx_id'][:30]}...")
                     print(f"  Extracting to {backup_dir}...")
 
-                    # Restore READ routes through the ChainProvider (the one
-                    # sanctioned chain-read path). TimeChainBackup's WRITE path
-                    # (upload cascade) is untouched here — it's not exercised by a
-                    # restore and migrates with that path's own redesign.
                     from titan_hcl.logic.timechain_backup import TimeChainBackup
                     from titan_hcl.chain import ArweaveChainProvider
                     provider = ArweaveChainProvider(keypair_path="", network="devnet")
@@ -586,7 +563,7 @@ async def run_resurrection(args):
     if not confirm(f"Restore from TX {tx_id[:30]}...?"):
         return
 
-    # Step 3 — restore reads via the ONE provider (RFP_chain_provider)
+    # Step 3 — restore reads via the ONE provider
     from titan_hcl.chain import ArweaveChainProvider
     provider = ArweaveChainProvider(keypair_path=KEYPAIR_PATH, network="devnet")
     download = await step3_download(tx_id, provider)
@@ -620,7 +597,7 @@ async def run_resurrection(args):
 def main():
     parser = argparse.ArgumentParser(description="TimeChain Resurrection Protocol")
     parser.add_argument("--tx-id", help="Arweave TX ID to restore from")
-    parser.add_argument("--titan-id", default="T1", help="Titan ID (T1/T2/T3)")
+    parser.add_argument("--titan-id", default="T1", help="Titan ID")
     parser.add_argument("--verify-only", action="store_true",
                         help="Verify existing chain without restoration")
     parser.add_argument("--repair", action="store_true",

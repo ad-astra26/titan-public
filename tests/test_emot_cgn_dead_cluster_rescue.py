@@ -1,14 +1,4 @@
-"""EMOT-CGN dead-cluster rescue + soft-responsibility recenter (2026-05-31, Maker).
-
-Fixes the k-means dead-cluster trap behind the LOVE-never-fires + WONDER/IMPASSE
-monoculture: the old recenter only updated clusters that hard-won ≥5 obs, so a
-slot that never wins (LOVE on T1) was never moved → frozen at its RNG-seed →
-never wins. The fix: soft-responsibility recenter (every centroid drifts) + rescue
-of still-starved EMERGENT slots to the worst-served observation (anchors keep
-their semantic seed).
-
-Run: python -m pytest tests/test_emot_cgn_dead_cluster_rescue.py -v -p no:anchorpy
-"""
+""""""
 import os
 import tempfile
 import warnings
@@ -61,8 +51,9 @@ def test_starved_emergent_slot_is_rescued():
 
 
 def test_rescued_slot_can_then_win():
-    """After rescue toward an under-served region, observations in that region
-    should start assigning to a (previously dead) emergent slot."""
+    """After rescue toward an under-served region, observations in that region should start assigning to a
+    (previously dead) emergent slot.
+    """
     clst = _clusterer()
     region_a = np.full(FEATURE_DIM, 0.5, dtype=np.float32); region_a[5:20] += 0.30
     region_b = np.full(FEATURE_DIM, 0.5, dtype=np.float32); region_b[60:80] += 0.40
@@ -83,10 +74,10 @@ def test_rescued_slot_can_then_win():
 
 
 def test_starved_anchor_keeps_seed_not_rescued():
-    """A STARVED anchor (wins nothing) keeps its semantic seed — it is never
-    reseeded to a worst-served outlier (only emergent slots are rescued).
-    Anchors that DO win obs may hard-drift toward them (that's k-means) — this
-    test isolates the starved case by feeding obs at an emergent slot's centroid."""
+    """A STARVED anchor (wins nothing) keeps its semantic seed — it is never reseeded to a worst-served outlier (only
+    emergent slots are rescued). Anchors that DO win obs may hard-drift toward them (that's k-means) — this test
+    isolates the starved case by feeding obs at an emergent slot's centroid.
+    """
     clst = _clusterer()
     flow_seed = clst._clusters["FLOW"].centroid.copy()
     impasse_seed = clst._clusters["IMPASSE_TENSION"].centroid.copy()
@@ -117,8 +108,9 @@ def test_emergent_soft_update_moves_winner():
 
 
 def test_buffer_persists_across_restart():
-    """The observation buffer survives a 'restart' (new clusterer, same save_dir)
-    so the recenter can actually reach its obs threshold — the reachability fix."""
+    """The observation buffer survives a 'restart' (new clusterer, same save_dir) so the recenter can actually reach
+    its obs threshold — the reachability fix.
+    """
     tmp = tempfile.mkdtemp()
     c1 = EmotionClusterer(save_dir=tmp, recenter_interval_s=0.0)
     region = np.full(FEATURE_DIM, 0.5, dtype=np.float32); region[5:20] += 0.2
@@ -134,8 +126,9 @@ def test_buffer_persists_across_restart():
 
 
 def test_adaptive_heal_cadence_while_dead():
-    """While an emergent slot is dead (LOVE n=0), the effective recenter interval
-    is the daily heal interval, not the weekly one — so the heal fires in days."""
+    """While an emergent slot is dead (LOVE n=0), the effective recenter interval is the daily heal interval, not the
+    weekly one — so the heal fires in days.
+    """
     tmp = tempfile.mkdtemp()
     clst = EmotionClusterer(save_dir=tmp, recenter_interval_s=7 * 86400)
     # Fresh init: LOVE n_obs=0, not emerged → has_dead True → daily cadence.

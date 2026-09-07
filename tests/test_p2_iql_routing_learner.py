@@ -1,16 +1,4 @@
-"""P2 (RFP_emergent_mastery_curriculum) — full-IQL routing learner.
-
-Mirrors the CGN-IQL algorithm (logic/cgn.py:_iql_update_consumer) by hand in
-numpy on OuterMetaPolicy (INV-MC-6 — no torch import). These tests pin:
-  - train_iql reduces V/Q losses on a learnable synthetic dataset;
-  - AWR shifts the π net toward the high-advantage action;
-  - the Polyak target tracks Q (moves toward it, slowly);
-  - iql_to_flat/iql_from_flat round-trip;
-  - FULL-IQL (not bandit): V(s') participates — a non-terminal transition with a
-    high-value successor lifts its Q-backup above a terminal one;
-  - flag-off parity: init_iql / train_iql never touch to_flat / from_flat / the
-    REINFORCE learn() path (byte-identical legacy persistence).
-"""
+"""P2 — full-IQL routing learner."""
 
 import numpy as np
 import pytest
@@ -29,9 +17,9 @@ def _rng():
 
 
 def _synthetic_transitions(n=200, high_action=2):
-    """A learnable bandit-ish set with trajectory links: a fixed feature pattern
-    routed to `high_action` earns reward 1.0; others earn 0.0. next_state links
-    consecutive samples (one global trajectory), tail terminal."""
+    """A learnable bandit-ish set with trajectory links: a fixed feature pattern routed to `high_action` earns reward
+    1.0; others earn 0.0. next_state links consecutive samples (one global trajectory), tail terminal.
+    """
     d = OUTER_POLICY_INPUT_DIM
     states = (np.random.rand(n, d).astype(np.float32))
     states[:, 0] = 1.0  # bias feature
@@ -94,9 +82,9 @@ def test_polyak_target_tracks_q():
 
 
 def test_full_iql_uses_next_state_value():
-    """FULL IQL (not bandit): a non-terminal transition's Q-backup includes
-    γ·V(s'). With a deliberately high-value successor, the backup exceeds the
-    pure-reward (terminal) backup — proving V(s') participates."""
+    """FULL IQL (not bandit): a non-terminal transition's Q-backup includes γ·V(s'). With a deliberately high-value
+    successor, the backup exceeds the pure-reward (terminal) backup — proving V(s') participates.
+    """
     _rng()
     p = OuterMetaPolicy()
     p.init_iql()
@@ -144,9 +132,9 @@ def test_iql_flat_roundtrip():
 
 
 def test_flag_off_parity_pi_persistence_untouched():
-    """init_iql + train_iql must NOT change the π flat layout / SHM persistence
-    (agno reads only π). A policy that trained IQL still round-trips its π via
-    to_flat/from_flat at the legacy fixed dim."""
+    """init_iql + train_iql must NOT change the π flat layout / SHM persistence (agno reads only π). A policy that
+    trained IQL still round-trips its π via to_flat/from_flat at the legacy fixed dim.
+    """
     _rng()
     p = OuterMetaPolicy()
     flat_dim_before = p.to_flat().shape[0]

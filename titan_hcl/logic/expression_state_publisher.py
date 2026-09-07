@@ -1,45 +1,4 @@
-"""
-expression_state_publisher — Sprint 7 §4.6 closure of
-rFP_phase_c_130d_rust_l1_port.
-
-Publishes expression_state.bin once per second (G18 SHM state transport)
-so the spirit_worker subprocess can read sovereignty + expression
-intensity + posture-authenticity stats without sync bus.request.
-
-Closes the inner_spirit SAT[2]/CHIT[28]/ANANDA[8] + outer_spirit
-SAT[1]/ANANDA[11] feed: the SHM slot now carries the exact dict shape
-that `_expression_intensity()` (logic/spirit_tensor.py) expects, plus
-ExpressionTranslator.get_stats() output, plus the new
-posture_authenticity_ratio_30 tracker.
-
-Payload schema (msgpack):
-  {
-    # ExpressionTranslator.get_stats() output
-    "sovereignty_ratio":              float,    # learned/(learned+llm)
-    "learned_actions":                int,
-    "llm_actions":                    int,
-    "total_actions":                  int,
-    "top_mappings":                   list[dict],
-    "total_learned_pairs":            int,
-    "posture_authenticity_ratio_30":  float,    # SAT[1] outer_spirit
-
-    # ExpressionManager.get_stats() output (when manager attached)
-    "intensity":                      float,    # mean composite urge/threshold
-    "composites": {                              # CHIT[13] inner via _expression_intensity
-      "<name>": {"urge": float, "threshold": float, "fire_count": int, ...},
-    },
-
-    "ts":                             float,    # publish wall_ns at write
-  }
-
-Owner (G21 single-writer): main plugin only. Consumers attach
-`StateRegistryReader` against the shared EXPRESSION_STATE_SPEC from
-`expression_state_specs`.
-
-Cadence (G20 hot-path safety): 1 Hz. Compute is bounded (single
-ExpressionTranslator.get_stats() call + optional ExpressionManager
-get_stats() composites copy).
-"""
+"""expression_state_publisher — Sprint 7 closure."""
 from __future__ import annotations
 
 import logging
@@ -65,10 +24,7 @@ _HEARTBEAT_TICKS = (1, 10, 60, 600, 3600)
 
 
 class ExpressionStatePublisher:
-    """
-    Owns expression_state.bin SHM writer; called from main plugin's
-    periodic loop @ 1 Hz. Single-threaded (G21).
-    """
+    """Owns expression_state.bin SHM writer; called from main plugin's periodic loop @ 1 Hz. Single-threaded."""
 
     def __init__(self, titan_id: Optional[str] = None) -> None:
         self._titan_id = titan_id
@@ -80,8 +36,7 @@ class ExpressionStatePublisher:
         self._oversize_fails = 0
         self._write_fails = 0
         logger.info(
-            "[ExpressionStatePublisher] initialized — titan_id=%s "
-            "shm_root=%s (slot=%s — SPEC §7.1 / Preamble G18)",
+            "[ExpressionStatePublisher] initialized — titan_id=%s shm_root=%s (slot=%s)",
             titan_id, self._shm_root, EXPRESSION_STATE_SLOT)
 
     def _writer_attach(self) -> StateRegistryWriter:
@@ -104,21 +59,8 @@ class ExpressionStatePublisher:
         manager: Optional[Any] = None,
         translator_stats: Optional[dict] = None,
     ) -> None:
-        """
-        Compute payload from translator + (optional) manager and write
-        to expression_state.bin. Cold-boot safe — if translator is None
-        or missing expected methods, publish stub payload.
-
-        L3 housekeeping closure 2026-05-26: ``translator_stats`` is the
-        cross-process alternative for callers that don't hold the live
-        translator object (i.e. expression_worker under
-        ``l0_rust_enabled=true``). When supplied, it overrides the
-        translator-call path — the publisher uses the snapshot directly
-        instead of invoking translator.get_stats(). Expected shape:
-        ``{"sovereignty_ratio", "learned_actions", "llm_actions",
-        "total_actions", "top_mappings", "total_learned_pairs",
-        "posture_authenticity_ratio_30"}``. Missing keys default to
-        their stub values — partial snapshots are safe.
+        """Compute payload from translator + (optional) manager and write to expression_state.bin. Cold-boot safe — if
+        translator is None or missing expected methods, publish stub payload.
         """
         self._publish_count += 1
         payload = self._compute_payload(translator, manager, translator_stats)
@@ -137,11 +79,6 @@ class ExpressionStatePublisher:
         manager: Optional[Any],
         translator_stats: Optional[dict] = None,
     ) -> dict:
-        # L3 housekeeping (2026-05-26): cross-process snapshot path —
-        # expression_worker under l0_rust_enabled=true receives stats
-        # via EXPRESSION_TRANSLATOR_STATS_UPDATED bus event (emitted
-        # by main plugin's translator owner) and passes them here
-        # instead of holding the translator object directly.
         if translator_stats is not None:
             tstats = dict(translator_stats)
             par30 = float(tstats.pop(

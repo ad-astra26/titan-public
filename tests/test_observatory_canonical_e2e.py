@@ -1,15 +1,4 @@
-"""rFP_universal_sqlite_writer Phase 3 — end-to-end canonical mode test.
-
-Verifies the close of BUG-TRINITY-SNAPSHOT-DB-LOCKED:
-  - ObservatoryDB constructed with canonical-mode config + the writer client
-  - real IMWDaemon running against a temp DB on a temp socket
-  - 100 record_trinity_snapshot() calls all land via writer (no direct writes)
-  - rowcount in the primary DB matches what was written
-  - no SQLite "database is locked" errors during the run
-
-If this test passes, the canonical-mode routing matches what we ship to
-production for the bug fix.
-"""
+"""end-to-end canonical mode test."""
 
 from __future__ import annotations
 
@@ -67,10 +56,7 @@ def _spawn_daemon(cfg: IMWConfig):
 
 @pytest.fixture
 def canonical_cfg(tmp_path):
-    """Observatory IMWConfig in canonical mode with all 14 hot tables listed.
-
-    Mirrors production config.toml [persistence_observatory] post-2026-04-27.
-    """
+    """Observatory IMWConfig in canonical mode with all 14 hot tables listed."""
     db = tmp_path / "observatory.db"
     shadow = tmp_path / "observatory_shadow.db"
     cfg = IMWConfig.from_dict({
@@ -167,11 +153,7 @@ def test_canonical_mode_routes_trinity_snapshots_through_daemon(canonical_cfg):
 
 
 def test_canonical_mode_concurrent_writers_no_lock_errors(canonical_cfg):
-    """The bug's actual scenario: N concurrent writers feeding the daemon.
-
-    With canonical-mode + single-writer daemon, 4 threads × 50 writes each
-    must all succeed with no lock errors and final rowcount = 200.
-    """
+    """The bug's actual scenario: N concurrent writers feeding the daemon."""
     daemon, stop = _spawn_daemon(canonical_cfg)
     try:
         client = InnerMemoryWriterClient(canonical_cfg, caller_name="test_obs_concurrent")

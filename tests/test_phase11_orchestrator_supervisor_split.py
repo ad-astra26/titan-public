@@ -1,19 +1,4 @@
-"""
-Phase 11 §11.I.1 / D-SPEC-141 — orchestrator/supervisor role split (11E.b.1).
-
-Covers:
-  1. Canonical imports — `Orchestrator` from `titan_hcl.orchestrator`,
-     `Supervisor` from `titan_hcl.supervisor`.
-  2. Back-compat — `Guardian` re-export from `titan_hcl.guardian_hcl` is
-     the SAME class as `Orchestrator` (alias, not subclass) so all 30+
-     existing callsites + tests keep working unchanged.
-  3. Locked D5 routing — `Supervisor.publish_module_restart_request(name,
-     reason)` emits a bus event of type `MODULE_RESTART_REQUEST` with the
-     correct payload + destination, rather than calling
-     `Orchestrator.restart_async` directly.
-  4. Forward methods (is_running / is_started / get_status / get_layer /
-     layer_stats / monitor_tick) delegate to the wrapped Orchestrator.
-"""
+"""orchestrator/supervisor role split (11E.b.1)."""
 from __future__ import annotations
 
 import logging
@@ -60,15 +45,14 @@ def test_supervisor_importable_from_canonical_path():
 
 
 def test_guardian_is_orchestrator_alias_in_orchestrator_pkg():
-    """Phase 11 §11.I.1 — `Guardian` is the literal class object as
-    `Orchestrator`, not a subclass — keeps `isinstance(x, Guardian)` /
-    `Guardian.method` parity for the 30+ legacy callsites."""
+    """`Guardian` is the literal class object as `Orchestrator`, not a subclass — keeps `isinstance(x, Guardian)` /
+    `Guardian.method` parity for the 30+ legacy callsites.
+    """
     assert GuardianFromOrchestrator is Orchestrator
 
 
 def test_guardian_alias_holds_in_guardian_hcl_pkg():
-    """`from titan_hcl.guardian_hcl import Guardian` returns the same
-    class object as `Orchestrator`."""
+    """`from titan_hcl.guardian_hcl import Guardian` returns the same class object as `Orchestrator`."""
     from titan_hcl.guardian_hcl import Guardian as GuardianFromGuardianHcl
     assert GuardianFromGuardianHcl is Orchestrator
 
@@ -80,8 +64,7 @@ def test_guardian_alias_holds_via_guardian_hcl_core_path():
 
 
 def test_dep_activation_mixin_back_compat_alias():
-    """`GuardianDepActivationMixin` is preserved as an alias for the
-    renamed `OrchestratorDepActivationMixin`."""
+    """`GuardianDepActivationMixin` is preserved as an alias for the renamed `OrchestratorDepActivationMixin`."""
     from titan_hcl.guardian_hcl import (
         GuardianDepActivationMixin,
         OrchestratorDepActivationMixin,
@@ -90,9 +73,10 @@ def test_dep_activation_mixin_back_compat_alias():
 
 
 def test_module_registry_dataclasses_re_exported():
-    """ModuleSpec / ModuleState / ModuleInfo / ReloadState resolve under
-    both the canonical (`titan_hcl.orchestrator.module_registry`) and
-    the back-compat (`titan_hcl.guardian_hcl.module_registry`) paths."""
+    """ModuleSpec / ModuleState / ModuleInfo / ReloadState resolve under both the canonical
+    (`titan_hcl.orchestrator.module_registry`) and the back-compat (`titan_hcl.guardian_hcl.module_registry`)
+    paths.
+    """
     from titan_hcl.orchestrator.module_registry import (
         ModuleSpec as ModuleSpecCanonical,
         ModuleState as ModuleStateCanonical,
@@ -105,13 +89,13 @@ def test_module_registry_dataclasses_re_exported():
     assert ModuleStateCanonical is ModuleStateLegacy
 
 
-# ── 3. Locked D5 routing — Supervisor publishes MODULE_RESTART_REQUEST ─
+# ── 3. Locked routing — Supervisor publishes MODULE_RESTART_REQUEST ─
 
 
 def test_supervisor_publish_module_restart_request_emits_bus_event():
-    """Locked D5: instead of calling orchestrator.restart_async directly,
-    the Supervisor publishes MODULE_RESTART_REQUEST(name, reason) so the
-    orchestrator's lifecycle-request subscriber re-enters via the bus."""
+    """Locked: instead of calling orchestrator.restart_async directly, the Supervisor publishes
+    MODULE_RESTART_REQUEST(name, reason) so the orchestrator's lifecycle-request subscriber re-enters via the bus.
+    """
     bus = DivineBus()
     orchestrator = Orchestrator(bus)
     orchestrator.register(_spec("agno_worker"))
@@ -140,8 +124,7 @@ def test_supervisor_publish_module_restart_request_emits_bus_event():
 
 
 def test_supervisor_publish_module_restart_request_passes_extra_kwargs():
-    """`extra` kwargs propagate into the payload (e.g. save_first=False
-    for fast-restart paths)."""
+    """`extra` kwargs propagate into the payload (e.g. save_first=False for fast-restart paths)."""
     bus = DivineBus()
     orchestrator = Orchestrator(bus)
     orchestrator.register(_spec("cgn"))
@@ -169,8 +152,9 @@ def test_supervisor_publish_module_restart_request_passes_extra_kwargs():
 
 
 def test_supervisor_publish_routing_does_not_short_circuit_orchestrator():
-    """The Supervisor's publish path does NOT touch orchestrator state
-    directly — the orchestrator's lifecycle thread is the sole executor."""
+    """The Supervisor's publish path does NOT touch orchestrator state directly — the orchestrator's lifecycle thread
+    is the sole executor.
+    """
     bus = DivineBus()
     orchestrator = Orchestrator(bus)
     orchestrator.register(_spec("memory"))
@@ -238,11 +222,8 @@ def test_supervisor_forwards_layer_stats():
 
 
 def test_supervisor_monitor_tick_owns_supervisory_loop():
-    """Phase 11 §11.I.1 / D-SPEC-141 — supervisor.monitor_tick OWNS the
-    supervisory loop (heartbeat-staleness, RSS budget, restart trigger
-    via MODULE_RESTART_REQUEST per locked D5). Per Maker 2026-05-27 "no
-    backward compatibility": Orchestrator.monitor_tick was DELETED;
-    callers MUST construct a Supervisor.
+    """supervisor.monitor_tick OWNS the supervisory loop (heartbeat-staleness, RSS budget, restart trigger via
+    MODULE_RESTART_REQUEST).
     """
     bus = DivineBus()
     orchestrator = Orchestrator(bus)

@@ -1,13 +1,4 @@
-"""RFP_supervision_lifecycle §7.B/§7.D — mem/CPU-aware boot-wave pacing.
-
-A calm box boots EXACTLY as fast as today (base cap + stagger, untouched — so dev
-boots never drag); a contended box (low MemAvailable / high load — the other Titan
-running on a shared box) shrinks in-flight + stretches the stagger so the ~40-
-module wave can't over-subscribe → no shm_pid_dead death-storm (T3 2026-06-16,
-32× churn). HARD-BOUNDED: cap ≥ floor, stagger ≤ ceiling — never a runaway boot.
-
-Run isolated: python -m pytest tests/test_adaptive_boot_pacing.py -v -p no:anchorpy
-"""
+"""mem/CPU-aware boot-wave pacing."""
 from unittest.mock import patch
 
 from titan_hcl.orchestrator.core import (
@@ -58,7 +49,6 @@ def test_severe_both_drops_to_floor():
     assert stagger == min(1.5 * 2.5, BOOT_PACING_STAGGER_MAX_S)
 
 
-# ── 2b. SWAP-THRASH signal (2026-07-01 needrestart boot-storm post-mortem) ──────
 
 def test_swap_thrash_throttles_even_with_mem_above_floor():
     # The exact storm shape: MemAvailable 1409MB (ABOVE the raised 1536? no —

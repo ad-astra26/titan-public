@@ -1,11 +1,4 @@
-"""Unit tests for chain_iql v2 (rFP_chain_iql_v2, 2026-04-19).
-
-Verifies:
-- LRU eviction: novel templates get real slots, never aliased to 0
-- UCB1 exploration: low-visit templates get bonus over high-visit with same Q
-- Template cap 500 honored from DNA
-- Persistence: LRU/UCB state survives save→load
-"""
+""""""
 
 import math
 import os

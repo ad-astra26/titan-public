@@ -1,19 +1,11 @@
-"""
-tests/test_t8_integration.py — T8: End-to-end integration tests.
-
-Tests the complete Trinity Symmetry pipeline:
-  T1 observables → T2 state registries → T3 coordinator →
-  T4 nervous system → T5 topology → T6 dreaming → T7 GREAT PULSE
-
-10 tests covering full lifecycle verification.
-"""
+"""tests/test_t8_integration.py — T8: End-to-end integration tests."""
 import math
 import time
 import pytest
 
 
 def _build_full_stack():
-    """Build the complete T1-T7 stack."""
+    """"""
     from titan_hcl.logic.observables import ObservableEngine
     from titan_hcl.logic.inner_state import InnerState
     from titan_hcl.logic.spirit_state import SpiritState
@@ -64,7 +56,7 @@ class TestFullCycleIntegration:
         assert snap["assembly_count"] == 10
 
     def test_observables_flow_through_full_stack(self):
-        """Observables computed in T1 arrive in InnerState, SpiritState, and Topology."""
+        """"""
         coord, inner, spirit, _, _ = _build_full_stack()
 
         coord.tick({
@@ -73,11 +65,9 @@ class TestFullCycleIntegration:
             "inner_spirit": [0.5, 0.5, 0.5, 0.5, 0.5],
         })
 
-        # T1 → T2: InnerState has observables
         assert "inner_body" in inner.observables
         assert inner.observables["inner_body"]["coherence"] == pytest.approx(1.0, abs=1e-4)
 
-        # T2 → T3 → SpiritState assembled
         assert spirit.snapshot()["assembly_count"] == 1
 
         # T5: Topology computed
@@ -186,7 +176,7 @@ class TestFullCycleIntegration:
         assert spirit.enrichment_quality > initial_quality
 
     def test_coordinator_stats_complete(self):
-        """get_stats() returns all T1-T7 data."""
+        """"""
         coord, _, _, _, _ = _build_full_stack()
         coord.tick({
             "inner_body": [0.5] * 5, "inner_mind": [0.5] * 5,

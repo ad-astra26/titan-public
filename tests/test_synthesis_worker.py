@@ -1,10 +1,4 @@
-"""Phase 1 synthesis_worker tests — D-SPEC-123 (SPEC v1.56.0 §25 / §9.B).
-
-Validates: PlugRegistry contract, ActivationStore persistence + recompute,
-SynthStatusWriter SHM payload round-trip + struct layout. The worker entry
-function `synthesis_worker_main` is integration-tested via a short-lived
-recv/send queue smoke test.
-"""
+"""synthesis_worker tests —."""
 from __future__ import annotations
 
 import os
@@ -213,12 +207,8 @@ def test_synth_status_writer_publish_increments_recompute_count(isolated_shm):
 # ─────────────────────────────────────────────────────────────────────────
 
 def test_synthesis_worker_main_boots_and_shuts_down(fresh_db_path, isolated_shm):
-    """Full worker lifecycle in-process: boot → record_access → recompute
-    → shutdown. Asserts MODULE_READY emission + MEMORY_RETRIEVAL_USED
-    handling + clean shutdown via MODULE_SHUTDOWN.
-
-    Uses an absurdly short recompute_interval_s (0.5s) so the recompute
-    loop fires at least once before shutdown.
+    """Full worker lifecycle in-process: boot → record_access → recompute → shutdown. Asserts MODULE_READY emission +
+    MEMORY_RETRIEVAL_USED handling + clean shutdown via MODULE_SHUTDOWN.
     """
     recv_q: queue.Queue = queue.Queue()
     send_q: queue.Queue = queue.Queue()
@@ -235,11 +225,6 @@ def test_synthesis_worker_main_boots_and_shuts_down(fresh_db_path, isolated_shm)
         daemon=True, name="synthesis_test_main")
     t.start()
 
-    # Deterministic timing (NOT fixed sleeps — boot in a degraded test env can
-    # take several seconds, and the recompute persist is submitted to the
-    # SynthesisWriter thread asynchronously). We poll the SYNTHESIS_RECOMPUTE_
-    # DONE payloads off send_q. MODULE_READY was RETIRED in Phase 11 §11.I.2
-    # (D2 — no dual-publish; the SHM slot state is the readiness contract now).
     seen: list[dict] = []
 
     def _drain() -> None:
@@ -265,17 +250,8 @@ def test_synthesis_worker_main_boots_and_shuts_down(fresh_db_path, isolated_shm)
     assert _wait(lambda: bus.SYNTHESIS_RECOMPUTE_DONE in _types()), (
         f"worker never emitted a recompute pass (boot failed?): {_types()}")
 
-    # Send the cited access event, then wait for a recompute pass that ACTUALLY
-    # persisted a row (items_recomputed>=1) — that proves the recv loop recorded
-    # the item AND a recompute materialized+submitted the persist to the writer.
-    # Counting passes alone is racy: passes that fire before the recv loop
-    # records the event report items_recomputed=0.
     recv_q.put({
         "type": bus.MEMORY_RETRIEVAL_USED,
-        # used_by_llm=True is REQUIRED by the Phase 9 INV-Syn-23 cited gate
-        # (synthesis_worker.py:2096): only LLM-CITED items are reinforced via
-        # record_access; surfaced-not-cited is telemetry-only. Pre-Phase-9 the
-        # field didn't exist, so this test (written then) omitted it.
         "payload": {
             "item_id": "kuzu:NODE_42", "ts": time.time(), "used_by_llm": True,
         },
@@ -313,8 +289,7 @@ def test_synthesis_worker_main_boots_and_shuts_down(fresh_db_path, isolated_shm)
 
 
 def test_synthesis_worker_ignores_malformed_retrieval_events(fresh_db_path, isolated_shm):
-    """Defensive: missing/wrong-typed item_id or ts must be silently
-    ignored, not crash the recv loop."""
+    """Defensive: missing/wrong-typed item_id or ts must be silently ignored, not crash the recv loop."""
     recv_q: queue.Queue = queue.Queue()
     send_q: queue.Queue = queue.Queue()
     config = {

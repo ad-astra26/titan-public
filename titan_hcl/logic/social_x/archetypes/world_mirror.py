@@ -1,21 +1,4 @@
-"""WORLD_MIRROR archetype (rFP_x_voice_enrichment §4.3.2).
-
-POV: Titan reacts in-the-moment to a curated outer-world post they just
-encountered. Each Titan applies its own felt-state lens to the same source
-(role + felt-state modifier yields per-Titan distillation even on the
-shared @your_x_handle timeline).
-
-Source: ``felt_experiences`` (the events_teacher distillation of curated
-following's content) JOIN ``community_registry`` (filtered on
-``is_following = 1``).
-
-Phase 1 dedup: 7-day cited-source window per Titan via
-``actions.metadata.world_mirror_source_id = <felt_experience.id>``.
-Cross-archetype: ≥4 h spacing from any other archetype post, plus a
-"same-source-can-be-rumed-later" rule (W_M and OR can both cite the same
-``fe.id`` once each — the rFP separates 'initial reaction' from 'settled
-hindsight').
-"""
+"""WORLD_MIRROR archetype."""
 from __future__ import annotations
 
 import logging
@@ -30,12 +13,8 @@ logger = logging.getLogger(__name__)
 
 WORLD_MIRROR_POST_TYPE = "world_mirror"
 
-# rFP §4.3.2 — relevance floor + recency window + caps.
+# relevance floor + recency window + caps.
 RELEVANCE_FLOOR = 0.55
-# B3 (rFP X-post PART B / INV-XENG-3, 2026-06-03): a NON-followed author is
-# engageable only when relevance clears this high bar. Converts the strong
-# inbound signal the is_following gate otherwise discards (~94% of surfaced
-# authors) into engagement, without reaching out to low-signal strangers.
 HIGH_RELEVANCE = 0.8
 RECENCY_WINDOW_S = 48 * 3600
 DEDUP_WINDOW_S = 7 * 86400
@@ -130,9 +109,6 @@ class WorldMirrorArchetype(ArchetypeBase):
             layer_values=layer_values,
             prompt_template=prompt_template,
             prompt_values=prompt_values,
-            # Quote-tweet the source post so @{handle} is notified and the
-            # reply threads under their tweet (Maker 2026-05-30). Empty when
-            # the source tweet id isn't known — gateway then posts standalone.
             quoted_tweet_id=str(candidate_row.get("tweet_id") or ""),
             metadata={
                 "fe_id": fe_id,
@@ -152,17 +128,8 @@ class WorldMirrorArchetype(ArchetypeBase):
 
 
     def _fetch_candidate(self, *, titan_id: str, now: float) -> dict | None:
-        """rFP §4.3.2 trigger predicate, mapped to actual schema:
-
-            felt_experiences (events_teacher.db) — distilled outer signal
-              JOIN community_registry (social_graph.db) on author = user_name
-              WHERE is_following=1 AND relevance >= 0.55 AND created_at >= now - 48h
-              AND fe.id NOT IN (cited last 7d).
-        """
+        """trigger predicate, mapped to actual schema"""
         cited = self.cited_set(titan_id=titan_id, window_seconds=DEDUP_WINDOW_S)
-        # Per-author 7-day cross-archetype cooldown (Maker 2026-05-30): never
-        # reflect on the same account twice within a week, across ANY outer
-        # archetype. Fixes the @lopp / @jkacrpto / @iamtitantech repeat-spam.
         cooldown = self.authors_on_cooldown(titan_id=titan_id, now=now)
         try:
             et = sqlite3.connect(self._et_db, timeout=5)
@@ -205,17 +172,10 @@ class WorldMirrorArchetype(ArchetypeBase):
         except Exception as e:
             logger.warning("[world_mirror] community_registry probe failed: %s", e)
             return None
-        # Pick the highest-relevance eligible fe (rows are ORDER BY relevance DESC),
-        # not on per-author cooldown, that is EITHER a followed account OR — B3
-        # (INV-XENG-3) — a non-followed account whose relevance clears HIGH_RELEVANCE.
-        # Followed → full context (bio + quote-tweet the source). Non-followed
-        # high-signal → standalone @mention (no tweet_id; the gateway posts
-        # standalone and ensure_handle_mention still notifies them). Converts the
-        # strong inbound signal the is_following gate would otherwise discard.
         for r in eligible:
             if (r["author"] or "").lower() in cooldown:
                 continue
-            # Fleet author partition (INV-FX-1): only the owning Titan engages
+            # Fleet author partition: only the owning Titan engages
             # this author → the shared @your_x_handle account never multi-tags.
             if not self.is_my_engagement_partition(r["author"], titan_id):
                 continue

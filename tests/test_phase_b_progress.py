@@ -1,6 +1,6 @@
-"""Phase B (§7.B B.4) — live progress: OUR-logic phase emission (safe metadata,
-NOT OVG/PreHook-gated) streamed over the chat-stream channel. Source = our decision
-logic; agno is the transport."""
+"""live progress: OUR-logic phase emission (safe metadata, NOT OVG/PreHook-gated) streamed over the chat-stream
+channel. Source = our decision logic; agno is the transport.
+"""
 from titan_hcl.modules.agno_hooks import _emit_stream_progress, _phase_for_mode
 
 
@@ -47,12 +47,6 @@ def test_emit_progress_noop_without_ctx():
     assert q.items == []   # nothing published, no crash
 
 
-# ── §7.B (B.4) — the SSE wire contract the 3 clients render against ──────────
-# The relay maps agno_worker's CHAT_STREAM_CHUNK payloads → SSE frames:
-#   progress phase  → `event: progress` {phase, detail}
-#   content chunk   → `data: {chunk}`
-#   ovg provenance  → `event: ovg-headers`
-#   done-frame      → `event: meta` {reasoning_id, mode}  (this RFP)  + `[DONE]`
 import asyncio
 
 from titan_hcl.api.chat import ChatRequest, chat_stream
@@ -60,10 +54,6 @@ from titan_hcl.api.chat import ChatRequest, chat_stream
 
 class _FakeProxy:
     """Stand-in AgnoProxy yielding a realistic non-verifiable-turn stream."""
-    # Mirrors AgnoProxy.chat_stream — `ip_hash` was added to the real signature
-    # and this fake was not updated, so the relay raised TypeError and the SSE
-    # stream emitted `event: error` instead of the B4 contract. Defaulted, so a
-    # future kwarg addition fails loudly here rather than as a relay error.
     async def chat_stream(self, message, user_id, session_id, channel,
                           is_maker, claims_sub, ip_hash=""):
         yield {"request_id": "x", "phase": "reasoning",
@@ -116,7 +106,7 @@ def test_relay_emits_full_b4_contract():
     assert '"chunk": "self-authorship."' in sse
     # ovg provenance
     assert "event: ovg-headers" in sse
-    # the closing meta frame this RFP adds — reasoning_id (rating footer) + mode
+    # the closing meta frame this adds — reasoning_id (rating footer) + mode
     assert "event: meta" in sse
     assert '"reasoning_id": "rid-123"' in sse
     assert '"mode": "MODE_RESEARCH"' in sse
@@ -125,8 +115,9 @@ def test_relay_emits_full_b4_contract():
 
 
 def test_relay_meta_frame_absent_when_no_reasoning_id():
-    """A verifiable (tool) turn has reasoning_id None → no rating footer →
-    the relay must NOT emit a meta frame (no empty teaching prompt)."""
+    """A verifiable (tool) turn has reasoning_id None → no rating footer → the relay must NOT emit a meta frame (no
+    empty teaching prompt).
+    """
     class _ToolProxy:
         async def chat_stream(self, **kw):
             yield {"request_id": "x", "chunk": "done via sandbox.", "done": False}

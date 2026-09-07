@@ -1,18 +1,4 @@
-"""Regression: memory recall work-RPC payloads stay bounded + lean (§3.1).
-
-2026-05-31 incident: TieredMemoryGraph._local_keyword_search was UNBOUNDED —
-it appended EVERY persistent/mempool node sharing >=1 meaningful word with the
-prompt. For a common greeting this matched ~7,125 of ~7,734 nodes, and the
-`query` work-RPC then shipped all of them (full text) as the reply → a
-19,720,170-byte bus frame that exceeded MAX_FRAME_SIZE (16 MB, core/_frame.py)
-→ frame dropped in _flush_outbound_buffer → agno MemoryProxy.query timed out
-(5s G19 cap) → recall silently returned NOTHING on the chat hot path.
-
-rFP_bus_payload_contracts §3.1: work-RPC replies stay lean + bounded. FAISS
-(layer 1) and mempool semantic (layer 2) already cap to top_k; the keyword
-fallback (layer 3) must too — scored by overlap so the strongest matches
-survive the cap.
-"""
+"""Regression: memory recall work-RPC payloads stay bounded + lean."""
 from __future__ import annotations
 
 from titan_hcl.core.memory import TieredMemoryGraph
@@ -67,8 +53,9 @@ def test_local_keyword_search_stopword_only_prompt_returns_empty():
 
 
 def test_lean_memory_item_strips_internal_fields():
-    """The wire shape carries only consumer-read fields — no embeddings,
-    neuromod_context, embedding_id, or other internal bloat."""
+    """The wire shape carries only consumer-read fields — no embeddings, neuromod_context, embedding_id, or other
+    internal bloat.
+    """
     raw = {
         "id": 42, "user_prompt": "hi", "agent_response": "yo",
         "effective_weight": 2.5, "emotional_intensity": 3,

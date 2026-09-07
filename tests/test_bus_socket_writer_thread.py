@@ -1,20 +1,4 @@
-"""
-SPEC §8.0.ter writer-thread contract tests (rFP_bus_socket_outbound_writer_thread.md).
-
-These tests pin the behavioral guarantees of the BusSocketClient writer thread:
-
-  1. publish() never blocks the caller's thread, even when the broker stalls.
-  2. The writer thread preserves FIFO order across many publishes.
-  3. flush() correctly waits for the buffer to drain.
-
-The deadlock-impossible regression test is in
-`test_bus_socket_deadlock_impossible.py`.
-
-These tests use unit-level fakes (patched send_frame) rather than a real
-BusSocketServer because the contract under test is about the CLIENT-side
-publish path, independent of broker implementation. End-to-end coverage
-already exists in `test_bus_socket_e2e_inproc.py`.
-"""
+"""writer-thread contract tests."""
 from __future__ import annotations
 
 import threading
@@ -27,9 +11,9 @@ from titan_hcl.core.bus_socket import BusSocketClient
 
 
 def _make_client(name: str = "test_writer") -> BusSocketClient:
-    """Build a client without starting any threads — we'll inject a fake
-    socket and drive the writer thread manually in some tests, or call
-    start() to exercise the real path."""
+    """Build a client without starting any threads — we'll inject a fake socket and drive the writer thread manually
+    in some tests, or call start() to exercise the real path.
+    """
     return BusSocketClient(
         titan_id="T1",
         authkey=b"\x00" * 32,
@@ -47,20 +31,7 @@ def _unpack(frame: bytes) -> dict:
 
 
 def test_publish_never_blocks_under_backpressure():
-    """SPEC §8.0.ter performance budget: publish() returns in ≤10 µs p99
-    warm cache regardless of broker drain speed.
-
-    This test simulates a deliberately slow broker (50 ms per `send_frame`)
-    and times 1000 publishes. Pre-§8.0.ter wall-time would be ~50 s
-    (50 ms × 1000 serial sends). Post-§8.0.ter the publisher returns
-    after enqueue; only the writer thread sees the 50 ms latency.
-
-    Asserts: 1000 publishes complete in well under 1 s of publisher wall-time.
-
-    Cleanup: uses a release_event so the slow_send returns immediately
-    on test exit — prevents the writer thread from orphaning into the
-    next test (1000 × 50ms = 50s drain otherwise).
-    """
+    """performance budget: publish() returns in ≤10 µs p99 warm cache regardless of broker drain speed."""
     client = _make_client()
     # Inject a fake live socket so writer thread sees sock as available.
     fake_sock = MagicMock()
@@ -101,9 +72,8 @@ def test_publish_never_blocks_under_backpressure():
     # Publisher wall-time is the contract under test. Generous 1.0 s cap:
     # if publish() blocks on send_frame, this would be ~50 s.
     assert elapsed < 1.0, (
-        f"SPEC §8.0.ter: 1000 publishes against 50ms-stall broker took "
-        f"{elapsed:.3f}s on publisher's thread — must be < 1s "
-        f"(publish() returns after enqueue, NOT after send_frame)."
+        f"1000 publishes against 50ms-stall broker took {elapsed:.3f}s on publisher's thread — must be < 1s (publish() returns "
+        f"after enqueue, NOT after send_frame)."
     )
 
 
@@ -111,9 +81,9 @@ def test_publish_never_blocks_under_backpressure():
 
 
 def test_writer_thread_preserves_fifo_order():
-    """Writer thread drains the outbound buffer in FIFO order. 10000
-    sequentially-numbered messages must arrive at send_frame in the same
-    order they were published."""
+    """Writer thread drains the outbound buffer in FIFO order. 10000 sequentially-numbered messages must arrive at
+    send_frame in the same order they were published.
+    """
     client = _make_client()
     fake_sock = MagicMock()
     client._sock = fake_sock
@@ -199,9 +169,9 @@ def test_flush_returns_true_when_buffer_drained():
 
 
 def test_flush_returns_false_on_timeout_when_writer_stalls():
-    """If the writer thread is stuck on a slow send_frame, flush() with
-    a small timeout returns False (caller learns the buffer didn't drain).
-    The buffer keeps draining in the background regardless."""
+    """If the writer thread is stuck on a slow send_frame, flush() with a small timeout returns False (caller learns
+    the buffer didn't drain). The buffer keeps draining in the background regardless.
+    """
     client = _make_client()
     fake_sock = MagicMock()
     client._sock = fake_sock
@@ -241,8 +211,7 @@ def test_flush_returns_false_on_timeout_when_writer_stalls():
 
 
 def test_flush_returns_true_immediately_when_buffer_empty():
-    """flush() with no queued frames returns True on the first iteration
-    — no spurious wait."""
+    """flush() with no queued frames returns True on the first iteration — no spurious wait."""
     client = _make_client()
     t0 = time.monotonic()
     ok = client.flush(timeout=5.0)

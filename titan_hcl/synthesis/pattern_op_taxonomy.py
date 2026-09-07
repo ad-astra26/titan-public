@@ -1,22 +1,4 @@
-"""pattern_op_taxonomy — the abstract-operation registry for `pattern_logic`.
-
-RFP_pattern_logic.md §6/Q1 (LOCKED 2026-06-24). A verified-transition records
-*"in CONTEXT, OPERATION led to OUTCOME (verified true/false)"*. The `operation`
-is the **procedural-action verb** that produced the outcome — the axis along which
-an inner CGN HAOV-action and an outer OracleVerdict-action are recognised as "the
-same kind of operation". This is DISTINCT from BRAIN's *relational* Link starter
-set (`ASSOCIATE/RELATE/OPPOSITE/EQUIV/COMPARE/COMPLEMENT`, which describe
-concept↔concept relations — only COMPARE overlaps). Per BRAIN-INV-10 the Link
-registry is extensible with *new bounded-op mini-programs*: these procedural verbs
-are registered as such, coexisting with the relational starter set — forward
-compatible, NOT force-mapped onto the relational names.
-
-Proto stance (RFP §3 DEFER): the op is a symbolic label now; it *graduates* to a
-TitanVM Link mini-program when BRAIN lands. No executor is built here.
-
-The seed is **not a fixed list** (INV: emergence over determinism) — `register_op`
-adds new verbs as new substrate sources come online (e.g. ARC in Phase 2).
-"""
+"""pattern_op_taxonomy — the abstract-operation registry for `pattern_logic`."""
 
 from __future__ import annotations
 
@@ -68,7 +50,7 @@ _SEED: List[OpSpec] = [
 
 SEED_OPS: Dict[str, OpSpec] = {o.name: o for o in _SEED}
 
-# Live registry — starts as the seed, grows via register_op (BRAIN-INV-10).
+# Live registry — starts as the seed, grows via register_op (BRAIN).
 _REGISTRY: Dict[str, OpSpec] = dict(SEED_OPS)
 
 # ── OML routing action → abstract op (the outer-substrate projection) ────────
@@ -84,11 +66,7 @@ _OUTER_ACTION_TO_OP: Dict[str, str] = {
 
 
 def op_for_outer_action(action: Optional[str]) -> Optional[str]:
-    """Map an OML routing action (outer_meta_policy.OUTER_ACTIONS) to an abstract op.
-
-    Returns None for abstentions ('IDK'), unknown actions, or None — the caller
-    skips those (they are not operations that produced a verifiable outcome).
-    """
+    """Map an OML routing action (outer_meta_policy.OUTER_ACTIONS) to an abstract op."""
     if not action:
         return None
     return _OUTER_ACTION_TO_OP.get(action)
@@ -109,17 +87,14 @@ _ORACLE_TO_OP: Dict[str, str] = {
 
 
 def op_for_oracle(oracle_id: Optional[str]) -> str:
-    """Map a verdict's oracle/helper id to an abstract op. Falls back to TOOL (a
-    verdict always reflects *some* tool/oracle operation having been run)."""
+    """Map a verdict's oracle/helper id to an abstract op. Falls back to TOOL (a verdict always reflects *some*
+    tool/oracle operation having been run).
+    """
     if not oracle_id:
         return "TOOL"
     return _ORACLE_TO_OP.get(oracle_id.strip(), "TOOL")
 
 
-# ── abstract op → OML routing action (the OFFER-outer projection) ────────────
-# A MODEL offered as a reasoning-composite carries an `action` so the OML
-# `composite_match_action_norm` φ(s) feature points at the right routing lane.
-# Ops with no direct OML lane fall back to 'tool' (the generic execute lane).
 _OP_TO_OUTER_ACTION: Dict[str, str] = {
     "RECALL": "direct",
     "RESEARCH": "research",
@@ -136,12 +111,7 @@ def oml_action_for_op(op: Optional[str]) -> str:
 
 
 def register_op(name: str, description: str, *, phase: int = 2) -> OpSpec:
-    """Register a new abstract op (BRAIN-INV-10 extensibility). Idempotent on name.
-
-    Used when a new substrate source introduces an operation not in the seed
-    (e.g. a future domain). Re-registering an existing name returns the existing
-    spec unchanged (mutate-not-update discipline: never silently overwrite).
-    """
+    """Register a new abstract op (BRAIN- extensibility). Idempotent on name."""
     name = name.strip().upper()
     if not name:
         raise ValueError("op name must be non-empty")

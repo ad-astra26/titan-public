@@ -1,21 +1,4 @@
-"""corrective_events_persistence_worker — L2 subscriber for §G6.6 corrective events.
-
-Per PLAN_trinity_homeostasis_p0 §6.6.6 + SPEC D-SPEC-132 (P0.6-C). Sole
-consumer of `EXTREME_IMBALANCE_DETECTED` + `CORRECTIVE_NUDGE` events on
-the persistence side — pairs them by (source_part, side, dominant_dim_idx)
-and writes one `trinity_corrective_events` row per fire-then-nudge cycle
-in `consciousness.db` so the per-Titan PolarityHomeostat trajectory
-survives a restart and inherits the §24 Arweave-backed sovereign-backup
-chain.
-
-Sister of `journey_persistence_worker` (P0.5). Same best-effort posture:
-SQL write failures → warn-and-continue; the Rust source-of-truth is the
-B/M daemon's PolarityHomeostat state, not this row.
-
-Bus subscriptions:
-  REQUIRED — EXTREME_IMBALANCE_DETECTED, CORRECTIVE_NUDGE,
-             MODULE_SHUTDOWN, SAVE_NOW.
-"""
+"""corrective_events_persistence_worker — L2 subscriber for corrective events."""
 from __future__ import annotations
 
 import logging
@@ -36,7 +19,7 @@ _HEARTBEAT_INTERVAL_S = 10.0
 _POLL_INTERVAL_S = 0.2
 
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel
+# module-level readiness sentinel
 # mirrored to per-process SHM slot via ModuleStateWriter.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
@@ -69,7 +52,7 @@ def _send_msg(send_queue, msg_type: str, src: str, dst: str,
 
 def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None,
                     state_writer: Optional[Any] = None) -> None:
-    """MODULE_HEARTBEAT + Phase 11 SHM state-slot heartbeat."""
+    """MODULE_HEARTBEAT + SHM state-slot heartbeat."""
     try:
         import resource
         rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
@@ -139,12 +122,7 @@ def _decode_corrective(msg: dict) -> Optional[Dict[str, Any]]:
 @with_error_envelope(module_name="corrective_events_persistence", subsystem="entry", severity=_phase11_sev.FATAL)
 def corrective_events_persistence_worker_main(recv_queue, send_queue, name: str,
                                               config: dict) -> None:
-    """Main loop for the corrective_events_persistence_worker subprocess.
-
-    Pairs EXTREME_IMBALANCE_DETECTED + CORRECTIVE_NUDGE events into one
-    row of `trinity_corrective_events`. Best-effort delivery — orphan
-    fires (no matching nudge within 5s) are persisted with nudge_* NULL.
-    """
+    """Main loop for the corrective_events_persistence_worker subprocess."""
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
@@ -168,7 +146,7 @@ def corrective_events_persistence_worker_main(recv_queue, send_queue, name: str,
         swallow_warn('[CorrectiveEventsPersistence] pdeathsig skipped', _err,
                      key="modules.corrective_events_persistence_worker.pdeathsig_skipped", throttle=100)
 
-    # Phase 11 §11.I.5 (Chunk 11N) — reset module-level readiness sentinel.
+    # reset module-level readiness sentinel.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -179,7 +157,7 @@ def corrective_events_persistence_worker_main(recv_queue, send_queue, name: str,
         or resolve_titan_id()
     )
 
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21) ──
+    # ── / — SHM state-slot writer ──
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -208,8 +186,8 @@ def corrective_events_persistence_worker_main(recv_queue, send_queue, name: str,
                      "events dropped (warned). Fix + restart to resume.",
                      _err, exc_info=True)
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ─────────
-    # Legacy MODULE_READY bus emit retired per locked D2.
+    # ── — slot transition: starting → booted ─────────
+    # Legacy MODULE_READY bus emit retired.
     _WORKER_READY = True
     if _state_writer is not None:
         try:
@@ -258,7 +236,7 @@ def corrective_events_persistence_worker_main(recv_queue, send_queue, name: str,
 
         msg_type = msg.get("type") if isinstance(msg, dict) else None
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ────────
+        # ── — MODULE_PROBE_REQUEST handler ────────
         if msg_type == bus.MODULE_PROBE_REQUEST:
             try:
                 from titan_hcl.core.probe_dispatcher import (

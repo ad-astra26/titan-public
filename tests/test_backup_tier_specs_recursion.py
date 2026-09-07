@@ -1,11 +1,4 @@
-"""SPEC §24 Phase 5.5 — RebirthBackup._tier_specs_from_paths directory
-recursion tests.
-
-Ensures directory entries in PERSONALITY_PATHS / WEEKLY_EXTRA_PATHS
-(e.g. data/sage_memory/, data/mini_reasoning/) are recursed into
-per-file specs so the unified pipeline preserves the same backup
-coverage as the legacy full-tarball cascade + L5 local_diff.
-"""
+"""RebirthBackup._tier_specs_from_paths directory recursion tests."""
 
 from __future__ import annotations
 
@@ -17,10 +10,10 @@ from titan_hcl.logic.backup import RebirthBackup
 
 
 def _rb_for_paths(monkeypatch, paths):
-    """Construct a RebirthBackup test instance with a stubbed network so
-    the method-under-test (_tier_specs_from_paths) doesn't trigger any
-    init side effects. We patch the class attribute and call the method
-    directly on a bare instance."""
+    """Construct a RebirthBackup test instance with a stubbed network so the method-under-test
+    (_tier_specs_from_paths) doesn't trigger any init side effects. We patch the class attribute and call the
+    method directly on a bare instance.
+    """
     rb = RebirthBackup.__new__(RebirthBackup)
     rb._titan_id = "T1"
     rb._arweave_store = None
@@ -126,9 +119,9 @@ def test_tier_specs_empty_dir_yields_no_specs(tmp_path):
 
 
 def test_tier_specs_real_personality_paths_classmethod(tmp_path, monkeypatch):
-    """Sanity-check that the production PERSONALITY_PATHS class attribute
-    has at least some directory entries that need recursion (which is why
-    the recursion exists)."""
+    """Sanity-check that the production PERSONALITY_PATHS class attribute has at least some directory entries that
+    need recursion (which is why the recursion exists).
+    """
     has_dirs = any(
         isinstance(e, tuple) and len(e) >= 1 and
         (e[0].endswith("/") or
@@ -136,7 +129,7 @@ def test_tier_specs_real_personality_paths_classmethod(tmp_path, monkeypatch):
         for e in RebirthBackup.PERSONALITY_PATHS
     )
     # We're not asserting this holds for all environments — but the
-    # mini_reasoning + titan_vm_v2 entries are dirs by design (Phase 1)
+    # mini_reasoning + titan_vm_v2 entries are dirs by design
     dir_entries = [
         e for e in RebirthBackup.PERSONALITY_PATHS
         if isinstance(e, tuple) and len(e) >= 1 and e[0].endswith("/")

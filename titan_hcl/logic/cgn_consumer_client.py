@@ -1,28 +1,4 @@
-"""
-CGN Consumer Client — Lightweight LOCAL inference with shared weights.
-
-Each consumer process uses this client for fast ground() calls (0.5ms local
-forward pass via pure numpy) while sending transitions to the CGN Worker via bus.
-
-Weight synchronization via /dev/shm: checks 4-byte version counter before
-each inference. If weights updated, reloads (~0.1ms from RAM).
-
-TORCH-FREE (2026-04-11):
-    This client does NOT import torch. The SharedValueNet and ConsumerActionNet
-    are tiny networks (~2,800 and ~1,200 params). Forward passes are pure numpy
-    (matmul + ReLU + LayerNorm + softmax). This saves ~204MB per consumer
-    process — critical for T2/T3 where language_worker and knowledge_worker
-    were each loading torch unnecessarily.
-
-    Weight deserialization uses _bytes_to_numpy_dict() from cgn_shm_protocol.py
-    which also avoids torch. The SHM binary format is shared with the CGN Worker
-    (which still uses torch for training — that's expected and correct).
-
-Usage:
-    client = CGNConsumerClient("language", send_queue, "language")
-    action, transition = client.ground(concept, sensory_ctx)
-    client.send_transition(transition)  # non-blocking bus send
-"""
+"""CGN Consumer Client — Lightweight LOCAL inference with shared weights."""
 from __future__ import annotations
 
 import logging
@@ -38,11 +14,6 @@ from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
-# INV-LOOP-7 (RFP_cgn_loop_closure §7.D): the verified-causal prior. A confirmed
-# HAOV action-rule nudges the learned policy's action choice by at most
-# _HAOV_PRIOR_CAP·confidence (never an override — the policy always dominates),
-# and an applied nudge emits CGN_HAOV_RULE_APPLIED → used_for_action. The emit is
-# throttled per consumer to bound bus + cgn-side SHM-write load.
 _HAOV_PRIOR_CAP = 0.2
 _HAOV_EMIT_MIN_INTERVAL_S = 1.0
 
@@ -60,11 +31,6 @@ class LocalGroundingResult:
     transition: dict = field(default_factory=dict)
 
 
-# ── Numpy-only inference nets (torch-free) ───────────────────────────────
-# SHM_SOURCED: NumpyValueNet + NumpyActionNet weights are loaded from
-# /dev/shm/cgn_live_weights.bin (written by the CGN worker process).
-# The client is a pure reader — it never persists weights to on-disk state,
-# so dead-wiring's persistence-asymmetry check is suppressed for these classes.
 
 class NumpyValueNet:
     """Pure numpy V(s) — mirrors SharedValueNet (30→48→LN→24→1)."""
@@ -149,20 +115,8 @@ def _np_multinomial(probs: np.ndarray) -> int:
 
 # ── Main client ──────────────────────────────────────────────────────────
 
-# SHM_SOURCED: all weights + config loaded from /dev/shm via ShmWeightReader.
-# Upgrade III peer publishing — module-level rate state (audit 2026-04-23 Q2).
-# Workers that emit CGN_CROSS_INSIGHT without a CGNConsumerClient instance
-# (language_worker, knowledge_worker emit via raw _send_msg) share this
-# per-consumer rate gate. Keyed by consumer_name so each peer has its own
-# 5s rate window.
 _PEER_CROSS_INSIGHT_RATE_STATE: Dict[str, float] = {}
 
-# Per-consumer running reward window for the emergent surprise gate (see
-# emit_chain_outcome_insight). Replaces the old fixed |reward-0.5|>0.3 gate,
-# which was mismatched to Titan's reward regime (rewards cluster well inside
-# [0.2, 0.8]) and muted the peer cross-insight channel fleet-wide. The bar is
-# RELATIVE to each consumer's own experience (k running std-devs) — no fixed
-# reward constant (RFP emergence-over-determinism rule).
 _PEER_REWARD_HIST: Dict[str, "deque"] = {}
 _PEER_REWARD_WINDOW = 64      # rolling outcomes per consumer
 _PEER_REWARD_MIN_N = 8        # warm-up: build a baseline before gating
@@ -174,29 +128,10 @@ def emit_chain_outcome_insight(send_queue, src_module: str,
                                 consumer_name: str,
                                 terminal_reward: float,
                                 ctx: Optional[dict] = None) -> bool:
-    """Module-level CGN_CROSS_INSIGHT emitter for Upgrade III peer
-    publishing (rFP §17 + audit 2026-04-23 Q2).
-
-    Use from worker code that emits CGN_TRANSITION via raw _send_msg and
-    doesn't have a CGNConsumerClient instance at the emit site. Keeps the
-    same filter semantics as emot_cgn's own publisher and as the
-    CGNConsumerClient.emit_cross_insight method.
-
-      - 5-second rate gate per `consumer_name`
-      - Informative-only: reward surprises THIS consumer's own running baseline
-        (|reward - running_mean| >= k·running_std) — emergent/relative, no fixed
-        reward constant (replaces the old |reward-0.5|>0.3, which the agent's
-        reward regime rarely crossed → channel muted fleet-wide).
-
-    Returns True if emitted.
-    """
+    """"""
     if send_queue is None:
         return False
     now = time.time()
-    # Emergent reward-surprise gate. Accumulate EVERY outcome (independent of the
-    # rate gate, so the baseline reflects true experience), then emit only when
-    # this outcome deviates from the consumer's running mean by >= k running σ.
-    # Warm-up (< _PEER_REWARD_MIN_N) builds the baseline without emitting.
     _r = float(terminal_reward)
     _hist = _PEER_REWARD_HIST.setdefault(
         consumer_name, deque(maxlen=_PEER_REWARD_WINDOW))
@@ -238,14 +173,7 @@ def emit_chain_outcome_insight(send_queue, src_module: str,
 
 
 class CGNConsumerClient:
-    """Local inference client for a single CGN consumer.
-
-    Loads weights from /dev/shm (numpy arrays via ShmWeightReader.read_numpy).
-    Does ground() locally — no bus round-trip needed.
-    Sends transitions to CGN Worker via bus (non-blocking).
-
-    TORCH-FREE: all inference is pure numpy. See module docstring.
-    """
+    """Local inference client for a single CGN consumer."""
 
     # Action-specific parameter ranges (must match cgn.py)
     CONF_DELTA_RANGE = (-0.05, 0.10)
@@ -274,48 +202,26 @@ class CGNConsumerClient:
         self._action_names: List[str] = []
         self._config_loaded = False
 
-        # INV-LOOP-7 — this consumer's own verified action-rules, delivered in
+        # this consumer's own verified action-rules, delivered
         # the SHM weights `extra` blob by cgn_worker and refreshed on reload.
         # Each entry: (action_idx, confidence, predicted_magnitude, rule_name).
         self._verified_action_rules: List[tuple] = []
         self._last_haov_emit_ts: float = 0.0
 
-        # SHM reader — torch-free (just mmap'd bytes + numpy).
-        # Microkernel v2 §A.2 part 2 (S4): pass titan_id + config so the
-        # dual-mode resolver picks per-titan + 24B header when flag on.
-        # Explicit non-default shm_path (test override) still honored.
         from titan_hcl.logic.cgn_shm_protocol import ShmWeightReader
         _shm_arg = shm_path if shm_path != "/dev/shm/cgn_live_weights.bin" else None
         self._shm_reader = ShmWeightReader(
             shm_path=_shm_arg, titan_id=titan_id, config=config)
 
-        # Plug B (rFP §20): EMA of recent emotional cross-insight rewards.
-        # Each incoming CGN_CROSS_INSIGHT with origin="emotional" updates
-        # this; consumer ground() exposes it via state_vec slot 18 so the
-        # V(s) learning can associate "what I was doing when emotion
-        # flagged a reward-deviation event." Neutral baseline = 0.5.
         self._emot_insight_reward_ema: float = 0.5
         self._emot_insight_count: int = 0
         self._emot_insight_last_ts: float = 0.0
 
-        # Upgrade III peer publishing (audit 2026-04-23 Q2) — rate gate +
-        # counter for outgoing CGN_CROSS_INSIGHT. Mirrors emot_cgn's
-        # existing publisher state (emot_cgn.py:331-333).
         self._last_cross_insight_ts: float = 0.0
         self._cross_insights_sent: int = 0
 
     def note_incoming_cross_insight(self, payload: dict) -> None:
-        """Process a CGN_CROSS_INSIGHT from another consumer.
-
-        v1: only emotional insights are used (rFP §20 Plug B). The
-        `terminal_reward` becomes an EMA that downstream ground() calls
-        can expose via state_vec slot 18 — giving the consumer's V(s)
-        learning a signal of "what I was doing when emotion marked
-        reward deviation." Neutral baseline 0.5 means no recent event.
-
-        Own-name emissions and unknown origins are silently skipped.
-        Never raises.
-        """
+        """Process a CGN_CROSS_INSIGHT from another consumer."""
         try:
             origin = str(payload.get("origin_consumer", ""))
             if origin == self._name or origin != "emotional":
@@ -334,13 +240,7 @@ class CGNConsumerClient:
                          key="logic.cgn_consumer_client.note_incoming_cross_insight_error", throttle=100)
 
     def _ensure_initialized(self) -> None:
-        """Lazy initialization — loads numpy weights on first use.
-
-        No torch import. Creates NumpyValueNet/NumpyActionNet and loads
-        weights from /dev/shm (numpy arrays). If SHM not available,
-        starts without weights (returns safe defaults until CGN Worker
-        writes the first SHM snapshot).
-        """
+        """Lazy initialization — loads numpy weights on first use."""
         if self._initialized:
             return
         self._load_initial()
@@ -374,7 +274,7 @@ class CGNConsumerClient:
                         n = self._action_net.action_dims
                         self._action_names = [f"action_{i}" for i in range(n)]
                     self._config_loaded = True
-                # INV-LOOP-7 — refresh this consumer's verified action-rules
+                # refresh this consumer's verified action-rules
                 # from the same SHM read (the `extra` blob).
                 self._parse_verified_action_rules(result.get("extra"))
                 return True
@@ -384,10 +284,10 @@ class CGNConsumerClient:
         return False
 
     def _parse_verified_action_rules(self, extra: Optional[bytes]) -> None:
-        """INV-LOOP-7 — decode this consumer's verified action-rules from the
-        SHM `extra` blob (msgpack {consumer: [[action_idx, conf, mag, rule]]}).
-        cgn_worker only includes action-bearing rules with confidence > 0.5;
-        we keep our own slice. Failures degrade to no prior (never raises)."""
+        """decode this consumer's verified action-rules from the SHM `extra` blob (msgpack {consumer: [[action_idx, conf,
+        mag, rule]]}). cgn_worker only includes action-bearing rules with confidence > 0.5; we keep our own slice.
+        Failures degrade to no prior (never raises).
+        """
         if not extra:
             self._verified_action_rules = []
             return
@@ -406,14 +306,7 @@ class CGNConsumerClient:
                          throttle=100)
 
     def _apply_verified_prior(self, probs: "np.ndarray") -> tuple:
-        """INV-LOOP-7 — bounded verified-causal prior on the learned policy.
-
-        Adds at most _HAOV_PRIOR_CAP·confidence to each rule-endorsed action's
-        softmax probability, then re-argmaxes. The boost is bounded so the
-        learned policy always dominates (anti-collapse). Returns
-        (chosen_index, endorsing_rule_or_None) where the rule is
-        (rule_name, confidence) iff the FINAL chosen action is rule-endorsed.
-        """
+        """bounded verified-causal prior on the learned policy."""
         if not self._verified_action_rules:
             return int(np.argmax(probs)), None
         boosted = probs.astype(np.float64, copy=True)
@@ -430,8 +323,7 @@ class CGNConsumerClient:
         return chosen, best_for_action.get(chosen)
 
     def _emit_haov_applied(self, rule_name: str) -> None:
-        """INV-LOOP-7 — credit the verified rule's source consumer (self) so
-        cgn_worker bumps used_for_action. Throttled per consumer."""
+        """credit the verified rule's source consumer (self) so cgn_worker bumps used_for_action. Throttled per consumer."""
         if self._send_queue is None:
             return
         now = time.time()
@@ -464,17 +356,7 @@ class CGNConsumerClient:
 
     def ground(self, concept_features: dict,
                sensory_ctx: dict) -> LocalGroundingResult:
-        """Local forward pass — fast (0.5ms), no bus. Pure numpy.
-
-        Args:
-            concept_features: dict with keys matching ConceptFeatures fields
-                (concept_id, embedding, confidence, encounter_count, etc.)
-            sensory_ctx: dict with keys matching SensoryContext fields
-                (epoch, neuromods, concept_confidences, encounter_type, etc.)
-
-        Returns:
-            LocalGroundingResult with grounding action + transition data
-        """
+        """Local forward pass — fast (0.5ms), no bus. Pure numpy."""
         self._ensure_initialized()
         if not self._config_loaded or not self._action_net._loaded:
             return LocalGroundingResult()
@@ -541,11 +423,7 @@ class CGNConsumerClient:
 
     def infer_action(self, sensory_ctx: dict,
                      features: dict = None) -> dict:
-        """Policy inference — returns action name + confidence + q_values.
-
-        Same as CGN.infer_social_action() but works for any consumer.
-        Pure numpy — no torch.
-        """
+        """Policy inference — returns action name + confidence + q_values."""
         fallback = {
             "action_name": self._action_names[0] if self._action_names
                            else "unknown",
@@ -562,7 +440,7 @@ class CGNConsumerClient:
 
         try:
             # Build concept features from user-provided features (shared with
-            # record_experience so inference state == training state, §7.D-A2)
+            # record_experience so inference state == training state)
             concept_f = self._concept_features_from(features)
 
             state_vec = self._build_state_vector(concept_f, sensory_ctx)
@@ -572,7 +450,7 @@ class CGNConsumerClient:
 
             temperature = 0.5
             probs = _np_softmax(action_logits, temperature).squeeze(0)
-            # INV-LOOP-7 — apply the bounded verified-causal prior; the learned
+            # apply the bounded verified-causal prior; the learned
             # policy (probs) stays the q_values/confidence source of truth, the
             # prior only (bounded) nudges which action is chosen.
             best_idx, endorsing = self._apply_verified_prior(probs)
@@ -620,12 +498,7 @@ class CGNConsumerClient:
 
     def emit_cross_insight(self, terminal_reward: float,
                            ctx: Optional[dict] = None) -> bool:
-        """Emit CGN_CROSS_INSIGHT for this consumer's chain outcome.
-
-        Thin wrapper over module-level `emit_chain_outcome_insight` for
-        consumers that have a CGNConsumerClient instance. Returns True
-        if emitted. Audit 2026-04-23 Q2 (Upgrade III peer publishing).
-        """
+        """Emit CGN_CROSS_INSIGHT for this consumer's chain outcome."""
         emitted = emit_chain_outcome_insight(
             self._send_queue, self._module_name, self._name,
             terminal_reward, ctx)
@@ -659,10 +532,10 @@ class CGNConsumerClient:
                          key="logic.cgn_consumer_client.record_outcome_failed", throttle=100)
 
     def _concept_features_from(self, features: dict) -> dict:
-        """Single source of truth for the concept-feature dict that feeds
-        _build_state_vector — shared by infer_action (inference) and
-        record_experience (training) so the IQL state is IDENTICAL on both
-        sides (§7.D-A2; divergence would mistrain the learner)."""
+        """Single source of truth for the concept-feature dict that feeds _build_state_vector — shared by infer_action
+        (inference) and record_experience (training) so the IQL state is IDENTICAL on both sides (divergence would
+        mistrain the learner).
+        """
         cf = features or {}
         return {
             "concept_id": cf.get("user_id", "inference"),
@@ -680,13 +553,12 @@ class CGNConsumerClient:
     def record_experience(self, sensory_ctx: dict, features: dict,
                           action: int, reward: float,
                           concept_id: str = None) -> None:
-        """§7.D-A2: record a COMPLETE (state, action, reward) IQL transition,
-        with the state built from the SAME (sensory_ctx, features) that
-        infer_action used — so the learner's training state matches the
-        inference state exactly. Emits type="experience" → cgn_worker
-        record_experience self-matches single-shot (no two-phase never-match).
-        For consumers that infer_action a decision then learn its outcome
-        (e.g. social: perception → engage action → post-success reward)."""
+        """record a COMPLETE (state, action, reward) IQL transition, with the state built from the SAME (sensory_ctx,
+        features) that infer_action used — so the learner's training state matches the inference state exactly. Emits
+        type="experience" → cgn_worker record_experience self-matches single-shot (no two-phase never-match). For
+        consumers that infer_action a decision then learn its outcome (e.g. social: perception → engage action → post-
+        success reward).
+        """
         if self._send_queue is None:
             return
         try:
@@ -712,21 +584,11 @@ class CGNConsumerClient:
                                encounter_type: str = "teaching",
                                outcome_context: dict = None,
                                metadata: dict = None) -> None:
-        """Propose-only value-net contribution from a felt/affective consumer
-        (INV-Syn-ENG-4). For consumers whose signal IS the felt state (e.g.
-        felt_teaching): builds the 30D state from `neuromods` (the [0:5] slots) +
-        `reward` as concept confidence ([20]) + `encounter_type` ([29]), then
-        sends ONE complete "experience" transition that CARRIES `outcome_context`.
-
-        Unlike record_experience (which builds the state from social/relationship
-        `features`), the felt signal itself is the state — and crucially the
-        transition carries outcome_context, so cgn.record_experience →
-        record_outcome runs the FULL path AND the central per-concept felt-centroid
-        materialization (cgn.py reads outcome_context["felt_state"]); a bare
-        record_outcome is a no-op for a consumer that never ground()s.
-
-        Still propose-only: it never writes a grounding / emits CGN_CONCEPT_GROUNDED
-        — CGN's value_net + cross-consumer maturity own the grounding decision."""
+        """Propose-only value-net contribution from a felt/affective consumer. For consumers whose signal IS the felt
+        state (e.g. felt_teaching): builds the 30D state from `neuromods` (the [0:5] slots) + `reward` as concept
+        confidence ([20]) + `encounter_type` ([29]), then sends ONE complete "experience" transition that CARRIES
+        `outcome_context`.
+        """
         if self._send_queue is None:
             return
         try:
@@ -755,18 +617,7 @@ class CGNConsumerClient:
 
     def _build_state_vector(self, concept: dict,
                             ctx: dict) -> np.ndarray:
-        """Build 30D state vector for V(s) and Q(s,a) input.
-
-        Layout matches cgn.py exactly:
-          [0:5]   neuromods: DA, 5HT, NE, GABA, ACh
-          [5:11]  MSL summary: top-3 attention + entropy + I_conf + convergence
-          [11:20] state summary: body_avg, mind_feel, mind_think, spirit_avg,
-                                 outer_avg, drift, trajectory, chi, pi_norm
-          [20:29] concept summary: confidence, enc_norm, prod_norm, age_norm,
-                                   xm_conf, assoc_density, ctx_diversity,
-                                   tensor_mag, embedding_stability
-          [29]    encounter_type encoding
-        """
+        """Build 30D state vector for V(s) and Q(s,a) input."""
         vec = np.zeros(30, dtype=np.float32)
 
         # Neuromods [0:5]
@@ -815,7 +666,7 @@ class CGNConsumerClient:
             if len(s) > 65:
                 vec[15] = float(np.mean(s[65:95]))
             vec[16] = float(np.std(s[:65]))
-        # Plug A (rFP §20): slot 17 = emotion valence [0,1] from bundle.
+        # Plug A: slot 17 = emotion valence [0,1] from bundle.
         # 0.5 = neutral / bundle unavailable (matches old placeholder).
         try:
             from titan_hcl.logic.emot_bundle_protocol import (
@@ -823,12 +674,6 @@ class CGNConsumerClient:
             vec[17] = read_emotion_valence_normalized(default=0.5)
         except Exception:
             vec[17] = 0.5
-        # Plug B (rFP §20): slot 18 = EMA of recent emotional cross-insight
-        # rewards. 0.5 = neutral / no recent emotion events. Tracks
-        # reactive "what I was doing when EMOT-CGN flagged reward
-        # deviation" — lets V(s) learn to associate current concept
-        # with emotional-anomaly moments. Reverts to 0.5 as events age
-        # out via EMA decay.
         vec[18] = float(self._emot_insight_reward_ema)
         vec[19] = min(1.0, ctx.get("epoch", 0) / 500000.0)
 

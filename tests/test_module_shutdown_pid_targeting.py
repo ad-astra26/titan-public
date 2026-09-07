@@ -1,18 +1,4 @@
-"""SPEC §8.1 + §11.B.3.1 (D-SPEC-93, v1.32.0) — MODULE_SHUTDOWN pid-targeting.
-
-The bus broker routes by `dst=module_name`. During reload's dual-pid
-name-aliased subscription window (NEW + OLD pids both subscribed under
-the same name between Step 3 spawn-NEW and Step 7 atomic-swap), a
-MODULE_SHUTDOWN frame published to `dst=module_name` would fan-out to
-BOTH pids absent pid-targeting. The worker-side bus recv path
-(`BusSocketClient._handle_inbound`) drops MODULE_SHUTDOWN frames whose
-`payload.target_pid` is set and does not match `os.getpid()`.
-
-These tests exercise the filter at the delivery boundary in isolation
-— no real socket, no broker, no Guardian. Just instantiate BusSocketClient
-(without `.start()` so no connection), call `_handle_inbound(msg)` with
-crafted frames, observe `_inbound` deque state.
-"""
+"""MODULE_SHUTDOWN pid-targeting."""
 from __future__ import annotations
 
 import os
@@ -25,8 +11,7 @@ from titan_hcl.core.bus_socket import BusSocketClient
 
 @pytest.fixture
 def client() -> BusSocketClient:
-    """Minimal client — no socket, no thread. We only need the inbound
-    deque + _handle_inbound method."""
+    """Minimal client — no socket, no thread. We only need the inbound deque + _handle_inbound method."""
     return BusSocketClient(
         titan_id="testT",
         authkey=b"k" * 32,
@@ -97,9 +82,9 @@ def test_module_shutdown_target_pid_mismatch_dropped(client):
 
 
 def test_filter_only_applies_to_module_shutdown(client):
-    """Other message types with payload.target_pid are NOT filtered —
-    the contract is specifically for MODULE_SHUTDOWN per SPEC §11.B.3.1.
-    Future expansion to other types would require an explicit SPEC update."""
+    """Other message types with payload.target_pid are NOT filtered — the contract is specifically for
+    MODULE_SHUTDOWN Future expansion to other types would require an explicit update.
+    """
     msg = {
         "type": "SAVE_NOW",
         "src": "guardian",
@@ -113,8 +98,9 @@ def test_filter_only_applies_to_module_shutdown(client):
 
 
 def test_module_shutdown_in_batch_filtered(client):
-    """BUS_BATCH unwraps and recurses through _handle_inbound — pid filter
-    applies to MODULE_SHUTDOWN frames inside a batch envelope."""
+    """BUS_BATCH unwraps and recurses through _handle_inbound — pid filter applies to MODULE_SHUTDOWN frames inside a
+    batch envelope.
+    """
     msg = {
         "type": "BUS_BATCH",
         "msgs": [
@@ -149,25 +135,14 @@ def test_module_shutdown_in_batch_filtered(client):
 
 
 def test_dual_pid_name_aliased_subscription_only_target_receives():
-    """The reload step-6 scenario: two BusSocketClients share the bus
-    name 'knowledge' (NEW + OLD pids during reload). Guardian publishes
-    MODULE_SHUTDOWN(target_pid=A); only client-A's inbound receives.
-
-    Two clients instantiated in the same Python process share os.getpid()
-    so we simulate the pid-aliasing by treating one client's _handle_inbound
-    as the "old pid" path: set target_pid=os.getpid() for it (matches);
-    and the other's target_pid as something the filter rejects. In
-    production these are two different OS pids — the contract is the
-    same: per-client filter."""
+    """The reload step-6 scenario: two BusSocketClients share the bus name 'knowledge' (NEW + OLD pids during
+    reload). Guardian publishes MODULE_SHUTDOWN(target_pid=A); only client-A's inbound receives.
+    """
     new_client = BusSocketClient(
         titan_id="testT", authkey=b"k" * 32, name="knowledge")
     old_client = BusSocketClient(
         titan_id="testT", authkey=b"k" * 32, name="knowledge")
 
-    # Frame intended for OLD pid only — under production this would be
-    # `target_pid=old_pid`; under this in-proc test we use os.getpid()
-    # for the client that should accept and (os.getpid()+1) for the one
-    # that should drop.
     fake_old_pid = os.getpid()
     fake_new_pid = os.getpid() + 1
 

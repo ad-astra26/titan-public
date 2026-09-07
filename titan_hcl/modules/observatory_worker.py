@@ -1,64 +1,5 @@
-"""
-observatory_worker — Python L3 module owning Observatory output *production*
-that has no domain owner: the V4 real-time event bridge + the periodic
-ObservatoryDB history snapshots.
-
-Phase C `RFP_phase_c_titan_hcl_cleanup.md` Phase A+B (Track 2). Carved out of
-two residual in-process loops in `core/plugin.py` (`_v4_event_bridge_loop`
-+ `_trinity_snapshot_loop`) so titan_HCL is a lean L2+L3 orchestrator and
-each carve earns its own §9.B block (`feedback_phase_c_break_monolith_ethos`).
-
-Producer, NOT writer-owner: ObservatoryDB write *serialization* is owned by
-the `observatory_writer` L3 daemon (IMW pattern — `rFP_observatory_writer_service`,
-[persistence_observatory] in config.toml). This worker's `record_*` calls
-route through that daemon like every other writer's. It owns only the
-ownerless production loops.
-
-What this worker owns:
-  1. V4 event bridge — subscribes the real-time broadcast event set
-     (SPHERE_PULSE, BIG_PULSE, GREAT_PULSE, DREAM_STATE_CHANGED,
-     DREAM_INBOX_REPLAY, NEUROMOD_UPDATE, HORMONE_FIRED, EXPRESSION_FIRED),
-     translates each to the frontend event shape, and publishes
-     OBSERVATORY_EVENT (dst="api"). The api_subprocess re-emits to its
-     subprocess-local EventBus for WebSocket fan-out (SPEC §A.4 / D-SPEC-82:
-     the api subprocess is broadcast-free, so this translation must run
-     OUTSIDE it — a worker, not the api process).
-  2. Periodic ObservatoryDB history snapshots — trinity + growth + v4 +
-     vital, on the [frontend] trinity_snapshot_interval cadence (default 60s).
-     ALL reads SHM-direct via ShmReaderBank (G18 / INV-4); no proxy-RPC.
-
-Explicitly NOT owned:
-  • DREAM_INBOX_REPLAY → CHAT_REQUEST orchestration — moved to agno_worker
-    (the chat-action owner); this worker only mirrors the replay to a WS event.
-  • ObservatoryDB write serialization — observatory_writer (exists).
-  • Domain record_* writes (meditation/agno) — stay with their owners.
-
-Bus subscriptions (broadcast_topics on ModuleSpec):
-  • SPHERE_PULSE, BIG_PULSE, GREAT_PULSE — resonance pulse events
-  • DREAM_STATE_CHANGED                  — dream phase transition
-  • DREAM_INBOX_REPLAY                    — dream-end inbox replay (WS mirror only)
-  • NEUROMOD_UPDATE, HORMONE_FIRED, EXPRESSION_FIRED — neuromod/hormone/expression
-  • MODULE_SHUTDOWN                       — clean shutdown
-
-Bus publications (non-blocking per §8.0.ter D-SPEC-48):
-  • OBSERVATORY_EVENT (dst="api") — per translated event
-  • MODULE_HEARTBEAT (every 30s)
-  • (MODULE_READY retired Phase 11 §11.I.2 — SHM slot state=booted is the contract)
-
-Persisted state: none in SHM (writes go to ObservatoryDB via observatory_writer).
-
-External I/O: bus client + ObservatoryDB writes (routed via observatory_writer
-daemon socket / WAL). No Solana RPC, no HTTP.
-
-Dependencies (boot order via guardian_HCL — see SPEC §10.A):
-  • SOFT: api_subprocess (OBSERVATORY_EVENT consumer — boots independently)
-  • SOFT: observatory_writer (write target — obs_db falls back to direct WAL)
-  • SOFT: producers of bridged events (cognitive/ns/expression/hormonal workers)
-
-See:
-  - RFP_phase_c_titan_hcl_cleanup.md Phase A + Phase B
-  - ARCHITECTURE_api_family.md §6 (producer side) + §4 (api_subprocess)
-  - SPEC §9.B observatory_worker block
+"""observatory_worker — Python L3 module owning Observatory output *production* that has no domain owner: the V4
+real-time event bridge + the periodic ObservatoryDB history snapshots.
 """
 from __future__ import annotations
 
@@ -92,7 +33,7 @@ logger = logging.getLogger(__name__)
 HEARTBEAT_INTERVAL_S = 30.0
 DEFAULT_SNAPSHOT_INTERVAL_S = 60
 
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel; SHM heartbeat
+# module-level readiness sentinel; SHM heartbeat
 # is suppressed until the worker has finished in-process scaffolding.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
@@ -102,11 +43,6 @@ from titan_hcl.params import get_params
 _WORKER_READY: bool = False
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
-# The broadcast event types this worker bridges to OBSERVATORY_EVENT. Kept as
-# a module constant so the ModuleSpec.broadcast_topics + the CI parity test
-# reference one source (mirrors the V4_EVENT_TYPES set the parent v4_bridge
-# used pre-extraction, minus DREAM_INBOX_REPLAY's orchestration which is now
-# agno_worker's; the replay is still bridged here for the WS mirror event).
 V4_EVENT_TYPES = (
     SPHERE_PULSE,
     BIG_PULSE,
@@ -121,7 +57,7 @@ V4_EVENT_TYPES = (
 
 def _send(send_queue, msg_type: str, src: str, dst: str,
           payload: dict, rid: Optional[str] = None) -> None:
-    """Non-blocking publish helper (§8.0.ter D-SPEC-48 compliance)."""
+    """Non-blocking publish helper ( compliance)."""
     try:
         send_queue.put_nowait(make_msg(msg_type, src, dst, payload, rid=rid))
     except Exception as e:
@@ -131,11 +67,7 @@ def _send(send_queue, msg_type: str, src: str, dst: str,
 
 def _heartbeat_loop(send_queue, name: str, stop_event: threading.Event,
                     state_writer: Optional[Any] = None) -> None:
-    """Phase 11 §11.I.5 — bus MODULE_HEARTBEAT + SHM state-slot heartbeat.
-
-    Bus heartbeat fires always. SHM heartbeat is suppressed until
-    _WORKER_READY is True so the slot stays at state="starting"/"booted"
-    until the worker is actually serving."""
+    """bus MODULE_HEARTBEAT + SHM state-slot heartbeat."""
     while not stop_event.is_set():
         _send(send_queue, MODULE_HEARTBEAT, name, "guardian", {})
         if state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
@@ -148,25 +80,14 @@ def _heartbeat_loop(send_queue, name: str, stop_event: threading.Event,
 
 def _emit_observatory_event(send_queue, name: str, event_type: str,
                             data: dict) -> None:
-    """Publish a translated frontend event as OBSERVATORY_EVENT (dst="api").
-
-    The api_subprocess bus listener translates this to its local
-    event_bus.emit(event_type, data) for WebSocket subscribers (api_subprocess.py
-    _bus_listener_loop). Under Phase C the api process is always separate
-    (D-SPEC-82), so this is the sole path — no in-process event_bus fallback.
-    """
+    """Publish a translated frontend event as OBSERVATORY_EVENT (dst="api")."""
     _send(send_queue, OBSERVATORY_EVENT, name, "api",
           {"event_type": event_type, "data": data})
 
 
 def _translate_and_emit(send_queue, name: str, msg_type: str,
                         payload: dict) -> bool:
-    """Translate one V4 broadcast event to its frontend shape + emit.
-
-    Returns True if the type was a recognized V4 event (handled), else False.
-    Payload shapes lifted verbatim from the parent _v4_event_bridge_loop so
-    the WebSocket contract is byte-identical pre/post extraction.
-    """
+    """Translate one V4 broadcast event to its frontend shape + emit."""
     if msg_type == SPHERE_PULSE:
         _emit_observatory_event(send_queue, name, "sphere_pulse", {
             "clock": payload.get("clock", ""),
@@ -213,12 +134,8 @@ def _translate_and_emit(send_queue, name: str, msg_type: str,
 
 
 def _build_and_record_snapshot(shm_bank, obs_db) -> None:
-    """Build the trinity/growth/v4/vital snapshot from SHM-direct reads and
-    record it to ObservatoryDB. Lifted from the parent _trinity_snapshot_loop,
-    with every proxy-RPC read converted to SHM-direct (G18 / INV-4).
-
-    Raises nothing fatal — best-effort; the caller logs + continues so a
-    transient SHM/DB hiccup never kills the snapshot cadence.
+    """Build the trinity/growth/v4/vital snapshot from SHM-direct reads and record it to ObservatoryDB. Lifted from
+    the parent _trinity_snapshot_loop, with every proxy-RPC read converted to SHM-direct.
     """
     trinity = shm_bank.compose_trinity()
 
@@ -299,14 +216,6 @@ def _build_and_record_snapshot(shm_bank, obs_db) -> None:
     life_pl = shm_bank.read_life_force_state() or {}
     energy_state = life_pl.get("state", "HIGH") or "HIGH"
 
-    # Sovereignty — the ONE canonical S = 0.7·E + 0.3·V, read (never recomputed)
-    # from the synthesis metrics snapshot via the single sovereignty_readout
-    # module (INV-SDA-3; G18 file read, no RPC). Replaces the prior
-    # `chi_total * 100`, which surfaced χ-coherence under the sovereignty label
-    # — a second, competing definition the home "Sovereignty Horizon" then
-    # plotted. χ remains surfaced on its own axis (/synthesis χ-budget); the
-    # vital time-series now carries the real S so the home hero + horizon read
-    # the canonical metric. Zeroed dict (no replies yet) → 0.0, the honest read.
     from titan_hcl.synthesis.sovereignty_readout import read_rolling_sovereignty
     sovereignty_s = float(read_rolling_sovereignty().get("s", 0.0) or 0.0)
 
@@ -325,9 +234,9 @@ def _build_and_record_snapshot(shm_bank, obs_db) -> None:
 
 def _snapshot_loop(shm_bank, obs_db, interval_s: int,
                    stop_event: threading.Event) -> None:
-    """Daemon thread — record an ObservatoryDB history snapshot every
-    interval_s seconds. Separate from the event-bridge recv loop so a
-    blocking DB write never delays real-time WebSocket event translation."""
+    """Daemon thread — record an ObservatoryDB history snapshot every interval_s seconds. Separate from the event-
+    bridge recv loop so a blocking DB write never delays real-time WebSocket event translation.
+    """
     # Initial settle so SHM slots have a chance to be written by producers.
     stop_event.wait(min(interval_s, 30))
     snapshot_count = 0
@@ -351,17 +260,7 @@ def _snapshot_loop(shm_bank, obs_db, interval_s: int,
 @with_error_envelope(module_name="observatory", subsystem="entry", severity=_phase11_sev.FATAL)
 def observatory_worker_main(recv_queue, send_queue, name: str,
                             config: dict) -> None:
-    """L3 module entry — Guardian supervised.
-
-    Boot sequence:
-      1. Resolve titan_id; construct ShmReaderBank (process-agnostic SHM
-         reader) + ObservatoryDB (per-process singleton, auto-wires the
-         observatory_writer client per [persistence_observatory]).
-      2. Start heartbeat thread (30s) + snapshot thread (interval cadence).
-      3. Write SHM slot state=booted (Phase 11 §11.I.2 — MODULE_READY retired).
-      4. Main loop: drain recv_queue, translate V4 events → OBSERVATORY_EVENT,
-         handle MODULE_SHUTDOWN.
-    """
+    """L3 module entry — Guardian supervised."""
     from titan_hcl.core.state_registry import resolve_titan_id
     titan_id = resolve_titan_id(config.get("titan_id") if config else None)
 
@@ -373,15 +272,13 @@ def observatory_worker_main(recv_queue, send_queue, name: str,
         interval_s = DEFAULT_SNAPSHOT_INTERVAL_S
 
     logger.info(
-        "[ObservatoryWorker] booting — titan_id=%s name=%s snapshot_interval=%ds "
-        "(RFP_phase_c_titan_hcl_cleanup Phase A+B / §9.B)",
+        "[ObservatoryWorker] booting — titan_id=%s name=%s snapshot_interval=%ds",
         titan_id, name, interval_s)
 
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
 
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 per worker) ──
     _state_writer = None
     try:
         from titan_hcl.core.module_state import BootPriority, ModuleStateWriter
@@ -415,14 +312,13 @@ def observatory_worker_main(recv_queue, send_queue, name: str,
         daemon=True, name=f"observatory-snap-{name}")
     snap_thread.start()
 
-    # Phase 11 §11.I.2 — slot transition: starting → booted.
+    # slot transition: starting → booted.
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[ObservatoryWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(event bridge + snapshot loop interval=%ds active)", interval_s)
+                "[ObservatoryWorker] SHM slot state=booted (event bridge + snapshot loop interval=%ds active)", interval_s)
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[ObservatoryWorker] Phase 11 write_state(booted) failed: %s",
@@ -446,7 +342,7 @@ def observatory_worker_main(recv_queue, send_queue, name: str,
             if not isinstance(payload, dict):
                 payload = {}
 
-            # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────
+            # ── — MODULE_PROBE_REQUEST handler ─────────
             if msg_type == MODULE_PROBE_REQUEST and _state_writer is not None:
                 try:
                     from titan_hcl.core.probe_dispatcher import (
@@ -454,7 +350,7 @@ def observatory_worker_main(recv_queue, send_queue, name: str,
                     )
                     handle_module_probe_request(
                         msg,
-                        probe_fn=None,  # trivial pass-through per §11.I.2
+                        probe_fn=None,  # trivial pass-through
                         send_queue=send_queue,
                         module_name=name,
                         state_writer=_state_writer,
@@ -489,7 +385,7 @@ def observatory_worker_main(recv_queue, send_queue, name: str,
         raise
     finally:
         stop_event.set()
-        # AUDIT §C fix (rFP §P2): flush buffered async snapshot writes so the
+        # AUDIT fix: flush buffered async snapshot writes so the
         # final second(s) before reload/respawn aren't lost (writer ACKs async).
         try:
             obs_db.flush(timeout=30.0)

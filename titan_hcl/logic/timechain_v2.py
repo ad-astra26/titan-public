@@ -1,23 +1,4 @@
-"""
-TimeChain v2 — Cognitive Memory Engine
-
-Phase 1: Mempool + Genesis Chain + Block Builder (LIVE)
-Phase 2: Consumer API — recall/check/compare/aggregate (LIVE)
-Phase 3a: Smart Contract Engine — Ed25519 signing + meta fork storage
-
-LAYERING (read first): this is the ORCHESTRATION / COGNITIVE ENGINE that WRAPS
-`timechain.py` (the STORAGE SUBSTRATE). The "v2" suffix names a LAYER, NOT a
-successor — timechain.py is NOT legacy; it is the live low layer this engine
-delegates to (`TimeChainOrchestrator(timechain=TimeChain(...))`). Retire neither.
-
-The existing commit_block() (in timechain.py) remains the sole write path to chain
-files. The orchestrator batches, filters, and aggregates before calling it.
-See: memory/reference_timechain_v1_v2_layering.md
-
-Feature-flagged: [timechain.v2] enabled = true in titan_params.toml
-
-See: titan-docs/rFP_timechain_v2_cognitive_engine.md
-"""
+"""TimeChain v2 — Cognitive Memory Engine"""
 
 import hashlib
 import json
@@ -40,11 +21,6 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-# Canonical-id SEED DEFAULTS for primary forks (Phase 14 / INV-Syn-26).
-# Fork ids are CHAIN-LOCAL — this map is NOT a resolution authority; it only
-# records the canonical id offered to a freshly-born chain. All name→id
-# resolution goes through the chain's fork_registry via
-# `RuleEvaluator._resolve_fork_id` / `TimeChain.resolve_fork_id`.
 FORK_IDS = {
     "main": 0, "declarative": 1, "procedural": 2,
     "episodic": 3, "meta": 4, "conversation": 5,
@@ -134,7 +110,7 @@ class Transaction:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Consumer API — Query Dataclasses (Phase 2)
+# Consumer API — Query Dataclasses
 # ═══════════════════════════════════════════════════════════════════════
 
 @dataclass
@@ -186,21 +162,7 @@ class AggregateQuery:
 
 @dataclass
 class SimilarQuery:
-    """F-phase (rFP §9.2): semantic embedding similarity over TimeChain blocks.
-
-    Returns ranked list of {block_hash, similarity, payload_summary,
-    fork, thought_type, epoch} for blocks whose stored context_embedding
-    exceeds `threshold` cosine similarity to `query_vector`.
-
-    Session 1 ships numpy cosine search over blocks whose `payload.context_embedding`
-    field is set. Session 2 will add a FAISS index built during dream-
-    consolidation cadence for constant-time kNN.
-
-    Payload convention: writers (meta-reasoning in Session 2) include
-    `context_embedding: list[float]` in the block payload at seal time.
-    Blocks without this field are skipped (SIMILAR returns empty when no
-    blocks have embeddings yet — honest "no data" signal).
-    """
+    """F-phase: semantic embedding similarity over TimeChain blocks."""
     query_vector: list = field(default_factory=list)  # float[N] — typ. 132D
     threshold: float = 0.75
     limit: int = 10
@@ -209,12 +171,10 @@ class SimilarQuery:
     since_hours: float = 72           # Recency filter (default 3 days)
     since_epoch: int = 0
     embedding_version: int = 0        # If > 0, only return matching version
-                                       # (guards against autoencoder drift
-                                       # across retrains — rFP §14.9)
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Smart Contract — Signed cognitive filter/trigger definitions (Phase 3a)
+# Smart Contract — Signed cognitive filter/trigger definitions
 # ═══════════════════════════════════════════════════════════════════════
 
 # Valid contract types
@@ -225,12 +185,7 @@ CONTRACT_STATUSES = ("draft", "pending_approval", "active", "rejected", "disable
 
 @dataclass
 class Contract:
-    """A signed cognitive contract stored on the meta fork.
-
-    Contracts define filter rules, post-seal triggers, or genesis-scoped
-    reasoning logic. All contracts must be Ed25519-signed by Titan or Maker.
-    Titan-authored contracts require Maker co-signature to activate.
-    """
+    """A signed cognitive contract stored on the meta fork."""
     contract_id: str              # Unique ID (e.g., "episodic_significance_gate")
     version: int = 1              # Incremented on update
     contract_type: str = "filter" # "filter", "trigger", "genesis", "executor"
@@ -323,15 +278,7 @@ class Contract:
 
 
 def sign_contract(contract: Contract, keypair) -> Contract:
-    """Sign a contract with an Ed25519 keypair (Titan or Maker).
-
-    Args:
-        contract: Contract to sign.
-        keypair: solders.keypair.Keypair instance.
-
-    Returns:
-        Contract with signature and signer_pubkey populated.
-    """
+    """Sign a contract with an Ed25519 keypair (Titan or Maker)."""
     content_hash = contract.content_hash()
     sig = keypair.sign_message(content_hash)
     contract.signature = str(sig)
@@ -341,15 +288,7 @@ def sign_contract(contract: Contract, keypair) -> Contract:
 
 
 def approve_contract(contract: Contract, maker_keypair) -> Contract:
-    """Maker co-signs a Titan-authored contract to activate it.
-
-    Args:
-        contract: Contract with status="pending_approval".
-        maker_keypair: Maker's solders.keypair.Keypair.
-
-    Returns:
-        Contract with approver_signature, status="active".
-    """
+    """Maker co-signs a Titan-authored contract to activate it."""
     content_hash = contract.content_hash()
     sig = maker_keypair.sign_message(content_hash)
     contract.approver_signature = str(sig)
@@ -362,11 +301,7 @@ def approve_contract(contract: Contract, maker_keypair) -> Contract:
 def verify_contract_signature(contract: Contract,
                               titan_pubkey: str,
                               maker_pubkey: str) -> tuple[bool, str]:
-    """Verify a contract's Ed25519 signature(s).
-
-    Returns:
-        (valid, reason) — True if all required signatures check out.
-    """
+    """Verify a contract's Ed25519 signature(s)."""
     try:
         from solders.signature import Signature
         from solders.pubkey import Pubkey
@@ -409,16 +344,8 @@ def verify_contract_signature(contract: Contract,
     return True, "valid"
 
 
-# PERSISTENCE_BY_DESIGN: ContractStore._bundle_verified + _last_reload are
-# in-memory throttle/verification state recomputed on each contract bundle
-# load. Contract data persists via the chain itself, not via ContractStore
-# state files.
 class ContractStore:
-    """Manages contract lifecycle: deploy, load, hot-reload from meta fork.
-
-    Contracts are stored as blocks on the meta fork (hash-chained, auditable).
-    Active contracts are cached in-memory for fast evaluation in P3b.
-    """
+    """Manages contract lifecycle: deploy, load, hot-reload from meta fork."""
 
     def __init__(self, timechain, titan_pubkey: str, maker_pubkey: str):
         self._tc = timechain
@@ -466,11 +393,7 @@ class ContractStore:
 
     def deploy(self, contract: Contract, send_queue=None,
                worker_name: str = "timechain") -> tuple[bool, str]:
-        """Deploy a signed contract to the meta fork.
-
-        Returns:
-            (success, reason)
-        """
+        """Deploy a signed contract to the meta fork."""
         # Validate contract type
         if contract.contract_type not in CONTRACT_TYPES:
             return False, f"invalid_type:{contract.contract_type}"
@@ -595,11 +518,7 @@ class ContractStore:
                 description: str, titan_keypair,
                 triggers: list = None, fork_scope: str = "",
                 send_queue=None, worker_name: str = "timechain") -> tuple[bool, str]:
-        """Titan proposes a new contract (P3d). Signed by Titan, pending Maker approval.
-
-        Args:
-            titan_keypair: solders.keypair.Keypair instance or bytes (will be converted).
-        """
+        """Titan proposes a new contract (P3d). Signed by Titan, pending Maker approval."""
         if contract_type not in CONTRACT_TYPES:
             return False, f"invalid_type:{contract_type}"
         if name in self._contracts:
@@ -647,11 +566,7 @@ class ContractStore:
         }
 
     def bootstrap_builtin_contracts(self, keypair_bytes: bytes = None):
-        """Deploy built-in filter/trigger/genesis contracts on first boot.
-
-        These replace hardcoded mempool logic with signed, auditable contracts.
-        Only deploys if the contract doesn't already exist.
-        """
+        """Deploy built-in filter/trigger/genesis contracts on first boot."""
         BUILTIN = [
             # P3b: Filter contracts (replace hardcoded mempool rules)
             Contract(
@@ -811,13 +726,7 @@ class ContractStore:
     def compute_bundle_hash_and_names(
         self, contracts_dir: str = None
     ) -> tuple[str, list[str]]:
-        """Compute the deterministic bundle hash + contract names list.
-
-        Mirrors the bundle hashing inside load_meta_cognitive_contracts but
-        factored out so TitanMaker (R8 autoseed) can compute the hash without
-        re-loading the contracts. Used at boot to determine if a Maker
-        signature is needed and to seed a TitanMaker proposal if so.
-        """
+        """Compute the deterministic bundle hash + contract names list."""
         import os
         if contracts_dir is None:
             here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -850,8 +759,7 @@ class ContractStore:
 
     @property
     def bundle_verified(self) -> bool:
-        """Whether the loaded Phase C cognitive contract bundle has Maker
-        signature verification (R8 ceremony complete). Set by
+        """Whether the loaded cognitive contract bundle has Maker signature verification (R8 ceremony complete). Set by
         load_meta_cognitive_contracts when .bundle_signature.json matches.
         """
         return getattr(self, "_bundle_verified", False)
@@ -862,30 +770,7 @@ class ContractStore:
         keypair_bytes: bytes = None,
         bundle_signature_path: str = None,
     ) -> int:
-        """TUNING-012 v2 Sub-phase C: load Phase C cognitive contracts from JSON.
-
-        Reads contract JSONs from titan_hcl/contracts/meta_cognitive/ and
-        registers them via the same path as built-in contracts. The contracts
-        live INSIDE the Python package (not data/) because data/ is per-Titan
-        runtime state and must not sync between Titans via git pull. Cognitive
-        contracts are SOURCE artifacts that ship with the codebase.
-
-        Implements R8 — bundled Maker ceremony — by verifying a single SHA-256
-        hash over all JSON contents matches the embedded approver signature,
-        instead of requiring per-contract signatures.
-
-        Args:
-            contracts_dir: Override the default titan_hcl/contracts/meta_cognitive path.
-            keypair_bytes: Optional Titan signing keypair (auto-signs at boot).
-            bundle_signature_path: Path to bundle signature file. When present,
-                verifies the bundle hash + Maker signature before activating
-                contracts. Defaults to <contracts_dir>/.bundle_signature.json
-                (per-Titan, NOT shipped via git — each Titan can hold its own
-                Maker-signed bundle independently).
-
-        Returns:
-            Number of contracts loaded into the store.
-        """
+        """load cognitive contracts from JSON."""
         import os
         if contracts_dir is None:
             here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -952,8 +837,8 @@ class ContractStore:
                     "[ContractStore] Bundle signature read failed: %s", bs_err)
         else:
             logger.info(
-                "[ContractStore] No bundle signature yet (hash=%s...) — "
-                "Phase C contracts loading as system-signed (Maker ceremony pending)",
+                "[ContractStore] No bundle signature yet (hash=%s...) — contracts loading as system-signed (Maker ceremony "
+                "pending)",
                 bundle_hash[:16],
             )
 
@@ -1047,10 +932,6 @@ class ContractStore:
 # RuleEvaluator — Non-Turing-complete contract rule interpreter
 # ═══════════════════════════════════════════════════════════════════════
 
-# Phase 2 (D-P2-6) default chi cost table — matches titan_params.toml
-# [synthesis.chi] and arch §22 proposed Chi cost row. Values here are
-# fallbacks for callers that construct RuleEvaluator without injecting
-# costs (tests + embedded use); production wires the params loader.
 DEFAULT_CHI_COSTS: dict[str, float] = {
     "search":    0.002,
     "fork_read": 0.001,
@@ -1063,31 +944,7 @@ DEFAULT_CHI_CAP: float = 0.01
 
 
 class RuleEvaluator:
-    """Evaluates contract rules against a context dict.
-
-    Non-Turing-complete: no loops, no recursion, max 50 rules, max 5 queries.
-    Rules evaluated top-to-bottom. First action-producing rule wins.
-
-    Rule format: {"op": "IF", "field": "significance", "cmp": "LT", "value": 0.05,
-                  "then": {"action": "drop"}}
-    Compound: {"op": "AND", "clauses": [...], "then": {"action": "aggregate"}}
-
-    Phase 2 (D-P2-1..8, PLAN_synthesis_engine_Phase2.md) adds five SC ops:
-      SEARCH      — FAISS knn (via injected `faiss_reader`)
-      FORK_READ   — read-only SQL on `data/timechain/index.db`
-      DIFF        — boolean clause comparing two fields by delta
-      CROSS_REF   — references to a TX across forks (block_index.cross_refs)
-      GROUP_BY    — post-pass grouping over a $var list or fork-spec source
-    Each op pays chi from a per-evaluate() budget (cap default 0.01); on
-    overflow, remaining rules short-circuit and the evaluator returns the
-    `chi_budget_exhausted` action (B.5 acceptance gate).
-
-    The substrate handles (faiss_reader, index_db) are *injected* — the
-    evaluator stays substrate-handle-agnostic and works with any duck-typed
-    adapter (production: synthesis_worker wires concrete handles; tests
-    pass mocks). Cf. arch §3.5 "RuleEvaluator stays the in-process
-    executor; the engine never issues sync RPC" (G19).
-    """
+    """Evaluates contract rules against a context dict."""
 
     MAX_RULES = 50
     MAX_QUERIES = 5   # bumped from 3 in P2 (RECALL/SEARCH/FORK_READ/CROSS_REF/GROUP_BY family)
@@ -1105,19 +962,12 @@ class RuleEvaluator:
         chi_costs: Optional[dict[str, float]] = None,
         chi_cap: float = DEFAULT_CHI_CAP,
     ):
-        """
-        Args:
-            orchestrator: Consumer-API holder for RECALL queries (existing).
-            faiss_reader: Duck-typed adapter with
-                `.knn(fork, vec, k, min_similarity) -> list[dict]` —
-                used by SEARCH (D-P2-3). Concrete impl wired in 2D.
-            index_db: A read-only sqlite3.Connection on
-                `data/timechain/index.db` (or `:memory:` for tests).
-                Used by FORK_READ + CROSS_REF.
-            chi_costs: Per-op chi cost dict (lowercase op names ->
-                float). Defaults to DEFAULT_CHI_COSTS.
-            chi_cap: Hard cap on aggregate chi any single evaluate()
-                call may spend. Defaults to DEFAULT_CHI_CAP (0.01).
+        """Args: orchestrator: Consumer-API holder for RECALL queries (existing). faiss_reader: Duck-typed adapter with
+        `.knn(fork, vec, k, min_similarity) -> list[dict]` — used by SEARCH (D-P2-3). Concrete impl wired in 2D.
+        index_db: A read-only sqlite3.Connection on `data/timechain/index.db` (or `:memory:` for tests). Used by
+        FORK_READ + CROSS_REF. chi_costs: Per-op chi cost dict (lowercase op names -> float). Defaults to
+        DEFAULT_CHI_COSTS. chi_cap: Hard cap on aggregate chi any single evaluate() call may spend. Defaults to
+        DEFAULT_CHI_CAP (0.01).
         """
         self._orchestrator = orchestrator
         self._faiss_reader = faiss_reader
@@ -1132,28 +982,15 @@ class RuleEvaluator:
         # Per-instance aggregated stats (for ContractStore.get_stats()).
         self._total_chi_spent: float = 0.0
         self._total_evaluations: int = 0
-        # Phase 14 / INV-Syn-26 — chain-local fork NAME→id resolution cache.
-        # The injected index_db IS this chain's fork_registry authority, so we
-        # resolve fork names against it directly instead of the static FORK_IDS
-        # map (which assumes globally-fixed ids — false; ids are chain-local).
         self._fork_id_cache: dict[str, Optional[int]] = {}
         self._fork_name_cache: dict[int, Optional[str]] = {}
         self._total_chi_exhausted: int = 0
-        # Snapshot of the final `variables` dict from the most recent
-        # evaluate() call (Phase 2 D-P2-1 — EngineRecall consumes this to
-        # read candidate $vars from the matched rank_composite action).
-        # Empty when no evaluation has run yet.
         self._last_variables: dict = {}
 
     # ── Chi accounting ────────────────────────────────────────────────
 
     def _spend_chi(self, op_name: str) -> bool:
-        """Charge the cost of `op_name` to the current evaluate() budget.
-
-        Returns True if there is budget left after the spend, False if the
-        cap is exceeded (caller should short-circuit + emit
-        chi_budget_exhausted).
-        """
+        """Charge the cost of `op_name` to the current evaluate() budget."""
         cost = self._chi_costs.get(op_name.lower(), 0.0)
         self._chi_spent += cost
         if self._chi_spent > self._chi_cap:
@@ -1162,8 +999,7 @@ class RuleEvaluator:
         return True
 
     def get_stats(self) -> dict:
-        """Aggregate chi accounting stats — surfaced by ContractStore for
-        the B.5 acceptance gate."""
+        """Aggregate chi accounting stats — surfaced by ContractStore for the acceptance gate."""
         return {
             "total_chi_spent": self._total_chi_spent,
             "total_evaluations": self._total_evaluations,
@@ -1177,21 +1013,7 @@ class RuleEvaluator:
     def evaluate(self, rules: list[dict], context: dict,
                  genesis_states: list[dict] = None,
                  initial_variables: Optional[dict] = None) -> Optional[dict]:
-        """Evaluate rules against context. Returns action dict or None.
-
-        Phase 2: per-call chi accounting + variable-binding SC ops
-        (SEARCH/FORK_READ/CROSS_REF/GROUP_BY join RECALL). On chi-budget
-        overflow, returns `{"action": "chi_budget_exhausted", ...}` and
-        stops processing remaining rules.
-
-        `initial_variables` (Phase 2 D-P2-3) pre-seeds the $-keyed
-        variables dict so callers can plumb pre-computed values into a
-        contract — most importantly `$query_embedding` (caller pre-embeds
-        per arch §3.5 / §12.1 SEARCH schema) and `$current_chat_tx` (the
-        recall caller's pivot TX hash). Keys MUST start with `$`. None
-        keeps the existing fresh-dict behavior for back-compat with all
-        pre-2C callers.
-        """
+        """Evaluate rules against context. Returns action dict or None."""
         if len(rules) > self.MAX_RULES:
             logger.warning("[RuleEval] Contract exceeds %d rule limit", self.MAX_RULES)
             return None
@@ -1262,9 +1084,9 @@ class RuleEvaluator:
 
     def _exec_binding_op(self, op: str, rule: dict, ctx: dict,
                           variables: dict) -> Any:
-        """Dispatch to the binding op handler (RECALL/SEARCH/FORK_READ/
-        CROSS_REF/GROUP_BY). Returns the result list/value to be stored
-        in `$var` per the rule's `store` field."""
+        """Dispatch to the binding op handler (RECALL/SEARCH/FORK_READ/ CROSS_REF/GROUP_BY). Returns the result
+        list/value to be stored in `$var` per the rule's `store` field.
+        """
         if op == "RECALL":
             return self._exec_recall(rule, ctx)
         if op == "SEARCH":
@@ -1337,10 +1159,6 @@ class RuleEvaluator:
             elif cmp_op == "STARTSWITH":
                 return str(actual).startswith(str(target))
             elif cmp_op == "STARTSWITH_ANY":
-                # `actual` may be a list (e.g., tags); match if ANY element
-                # startswith `target` (or any element of target if target is
-                # a list). Phase 2 D-P2-7 — used by `actr_user_conversation_bundle`
-                # to match TX tags carrying `user:<hash>`.
                 if isinstance(actual, (list, tuple, set)):
                     items = [str(x) for x in actual]
                 else:
@@ -1353,13 +1171,7 @@ class RuleEvaluator:
         return False
 
     def _resolve_field(self, field: str, ctx: dict, variables: dict):
-        """Resolve a dotted field path or variable from context.
-
-        Phase 2: supports `$var.subkey` (dotted suffix on a variable) and
-        list pseudo-attrs (`.length`/`.count`/`.first`/`.last`) — enables
-        rules like `{op:IF, field:"$traces.length", cmp:GTE, value:10}`
-        (the proposer contract pattern).
-        """
+        """Resolve a dotted field path or variable from context."""
         if not isinstance(field, str):
             return None
         if field.startswith("$"):
@@ -1436,17 +1248,10 @@ class RuleEvaluator:
             logger.error("[RuleEval] RECALL query failed: %s", e, exc_info=True)
             return None
 
-    # ── Phase 2 SC op handlers (D-P2-1..8) ────────────────────────────
+    # ── SC op handlers (D-P2-1..8) ────────────────────────────
 
     def _exec_search(self, rule: dict, ctx: dict, variables: dict) -> list[dict]:
-        """SEARCH — semantic similarity over a fork via FAISS (arch §12.1).
-
-        Schema: {op:"SEARCH", fork, query_embedding:"$var"|[...], limit,
-                 min_similarity, store:"$var"}
-        Returns list of {"tx_hash":..., "score":..., "fork":...} dicts.
-        Soft-fails to [] on missing reader / invalid embedding / handler error
-        (the contract author is responsible for testing emptiness via $var.length).
-        """
+        """SEARCH — semantic similarity over a fork via FAISS (arch)."""
         if not self._faiss_reader:
             logger.debug("[RuleEval/SEARCH] no faiss_reader injected — returning []")
             return []
@@ -1472,12 +1277,7 @@ class RuleEvaluator:
     )
 
     def _resolve_fork_id(self, name: str) -> Optional[int]:
-        """Chain-local fork NAME→id via this chain's fork_registry (INV-Syn-26).
-
-        Fork ids are chain-local; resolve against the injected index_db's
-        fork_registry, NEVER the static FORK_IDS map. Cached per instance.
-        Returns None for an unknown name (caller returns []).
-        """
+        """Chain-local fork NAME→id via this chain's fork_registry."""
         if name in self._fork_id_cache:
             return self._fork_id_cache[name]
         fid: Optional[int] = None
@@ -1513,13 +1313,7 @@ class RuleEvaluator:
         return name
 
     def _exec_fork_read(self, rule: dict, ctx: dict, variables: dict) -> list[dict]:
-        """FORK_READ — cross-fork query on `data/timechain/index.db` (arch §12.1).
-
-        Schema: {op:"FORK_READ", fork, filter:{tags_include?, source?,
-                 thought_type?, significance_min?}, since_epoch?,
-                 since_hours?, limit, store:"$var"}
-        Returns list of block_index row dicts.
-        """
+        """FORK_READ — cross-fork query on `data/timechain/index.db` (arch)."""
         if not self._index_db:
             logger.debug("[RuleEval/FORK_READ] no index_db injected — returning []")
             return []
@@ -1547,7 +1341,6 @@ class RuleEvaluator:
         # Recency: since_epoch wins, else since_hours converted.
         since_epoch = rule.get("since_epoch")
         if since_epoch is None and rule.get("since_hours"):
-            # Approximate epochs/hour — same as Orchestrator.recall (~1600/h on T1).
             since_epoch = self._estimate_since_epoch(rule.get("since_hours", 0))
         if since_epoch:
             conds.append("epoch_id >= ?")
@@ -1599,16 +1392,7 @@ class RuleEvaluator:
             return []
 
     def _exec_cross_ref(self, rule: dict, ctx: dict, variables: dict) -> list[dict]:
-        """CROSS_REF — references to a TX across forks (arch §12.1).
-
-        Schema: {op:"CROSS_REF", tx_hash:"$var"|<hex>, in_forks?:[...],
-                 via_field:parent_chat_tx|compiled_from|composed_from|
-                          linked_hashes,
-                 limit, store:"$var"}
-        Returns list of block_index rows that reference the given tx_hash
-        (substring match on `cross_refs` text column or `db_ref` field;
-        Phase 4 enriches with payload-edge lookup).
-        """
+        """CROSS_REF — references to a TX across forks (arch)."""
         if not self._index_db:
             logger.debug("[RuleEval/CROSS_REF] no index_db injected — returning []")
             return []
@@ -1659,24 +1443,13 @@ class RuleEvaluator:
             return []
 
     def _exec_group_by(self, rule: dict, ctx: dict, variables: dict) -> list[dict]:
-        """GROUP_BY — post-pass grouping over a $var list or fork-spec source
-        (arch §12.1, D-P2-2).
-
-        Schema: {op:"GROUP_BY", source:"$var"|{fork,filter,...}, group_by:<field>,
-                 agg:count|sum|avg|max|min, agg_field?, having?:{cmp,value},
-                 limit, store:"$var"}
-        Returns list of {"group_key":..., "count":..., "agg":..., "members":[...]}.
-        """
+        """GROUP_BY — post-pass grouping over a $var list or fork-spec source (arch, D-P2-2)."""
         # Resolve source: either a $var (already a list) or a nested fork-spec
         # which we read via _exec_fork_read.
         source = rule.get("source")
         if isinstance(source, str) and source.startswith("$"):
             records = self._resolve_field(source, ctx, variables)
         elif isinstance(source, dict):
-            # Inline FORK_READ; do NOT recurse into chi (the GROUP_BY cost
-            # already accounts for the loaded-set pass; if the source
-            # references the index_db, the caller should issue a separate
-            # FORK_READ rule and pass the $var instead).
             sub_rule = dict(source)
             sub_rule["op"] = "FORK_READ"
             records = self._exec_fork_read(sub_rule, ctx, variables)
@@ -1749,12 +1522,7 @@ class RuleEvaluator:
         return results[:limit]
 
     def _eval_diff_clause(self, rule: dict, ctx: dict, variables: dict) -> bool:
-        """DIFF — boolean clause comparing two fields by delta (arch §12.1).
-
-        Schema: {op:"DIFF", field_a, field_b, cmp:GT|LT|GTE|LTE|EQ|NEQ, value}
-            → boolean: _simple_compare(float(field_a) - float(field_b), cmp, value)
-        If `value` omitted, treat as `cmp != EQ vs 0` (i.e. "did anything change").
-        """
+        """DIFF — boolean clause comparing two fields by delta (arch)."""
         a = self._resolve_field(rule.get("field_a", ""), ctx, variables)
         b = self._resolve_field(rule.get("field_b", ""), ctx, variables)
         if a is None or b is None:
@@ -1770,7 +1538,7 @@ class RuleEvaluator:
     # ── Helpers ───────────────────────────────────────────────────────
 
     def _estimate_since_epoch(self, since_hours: float) -> int:
-        """Approximate epoch-clock back-walk. Uses ~1600 epochs/hour (T1)."""
+        """Approximate epoch-clock back-walk."""
         if not self._orchestrator:
             return 0
         try:
@@ -1873,11 +1641,7 @@ class RuleEvaluator:
 # ═══════════════════════════════════════════════════════════════════════
 
 class BloomFilter:
-    """Pure Python bloom filter for mempool TX dedup.
-
-    Default: 100K capacity, 0.1% false positive rate → ~175 KB memory.
-    Rotated daily to prevent saturation.
-    """
+    """Pure Python bloom filter for mempool TX dedup."""
 
     def __init__(self, capacity: int = 100_000, fp_rate: float = 0.001):
         self._capacity = capacity
@@ -1930,11 +1694,7 @@ class BloomFilter:
 # ═══════════════════════════════════════════════════════════════════════
 
 class MempoolWAL:
-    """SQLite WAL-mode database for mempool crash recovery.
-
-    Stores pending TXs and aggregate counters. On crash restart,
-    pending TXs are recovered and re-submitted to the mempool.
-    """
+    """SQLite WAL-mode database for mempool crash recovery."""
 
     def __init__(self, db_path: str):
         self._db_path = db_path
@@ -2083,11 +1843,7 @@ class MempoolWAL:
 # ═══════════════════════════════════════════════════════════════════════
 
 class Mempool:
-    """Transaction pool with bloom filter dedup and expression aggregation.
-
-    Low-significance expression fires are aggregated in-memory (100:1).
-    All other TXs are WAL-persisted for crash recovery.
-    """
+    """Transaction pool with bloom filter dedup and expression aggregation."""
 
     def __init__(self, data_dir: str, config: dict):
         self._config = config
@@ -2355,17 +2111,7 @@ class Mempool:
 # ═══════════════════════════════════════════════════════════════════════
 
 def resolve_batch_summaries(content: dict, content_store=None) -> list:
-    """Return a batch block's tx_summaries, handling both content shapes.
-
-    Phase 0 / 0B (D-SPEC-102): old batch blocks inline `tx_summaries`; new ones
-    (CAS slimming enabled) carry `content_summaries_hash` and store the summaries
-    in the content-addressed store. Audit / replay tooling calls this to get the
-    summaries regardless of which shape a block uses. Not a shim — old blocks are
-    immutable history, so both shapes coexist permanently.
-
-    Raises BlobNotFound / CorruptBlob (from the CAS) if a referenced blob is
-    missing or fails its integrity check.
-    """
+    """Return a batch block's tx_summaries, handling both content shapes."""
     if "tx_summaries" in content:
         return content["tx_summaries"]
     h = content.get("content_summaries_hash")
@@ -2384,15 +2130,9 @@ class BlockBuilder:
         self._tc = timechain
         self._config = config
         self._total_sealed = 0
-        # Synthesis Engine Phase 0 / 0B (D-SPEC-102): when CAS payload-slimming is
-        # enabled, the per-block tx_summaries list is offloaded to the content-
-        # addressed store and the block carries a `content_summaries_hash` ref
-        # instead. Default OFF — staged rollout (T3 first) per the soak plan.
-        # The store is resolved lazily so the (heavy) data-dir resolution / dir
-        # creation only happens on the first slimmed seal.
         self._content_store = content_store
         self._cas_slimming = bool(config.get("cas_payload_slimming_enabled", False))
-        # Phase 2 D-P2-4 post-seal contract hook attachments. None until
+        # D-P2-4 post-seal contract hook attachments. None until
         # Orchestrator wires set_post_seal_hook() — keeps the BlockBuilder
         # constructor backward-compatible with existing tests.
         self._contract_store: Optional["ContractStore"] = None
@@ -2403,12 +2143,11 @@ class BlockBuilder:
 
     def set_post_seal_hook(self, contract_store: "ContractStore",
                             rule_evaluator: RuleEvaluator) -> None:
-        """Attach the post-seal contract hook (Phase 2 D-P2-4). Called by
-        Orchestrator after both ContractStore and RuleEvaluator are
-        constructed. Once attached, every successfully-committed block
-        triggers per-TX evaluation of active `trigger`-type contracts
-        whose `triggers` include `tx_sealed` and whose then.action is
-        `maintain_bundle`; matches emit MAINTAIN_BUNDLE on the bus."""
+        """Attach the post-seal contract hook ( D-P2-4). Called by Orchestrator after both ContractStore and
+        RuleEvaluator are constructed. Once attached, every successfully-committed block triggers per-TX evaluation of
+        active `trigger`-type contracts whose `triggers` include `tx_sealed` and whose then.action is
+        `maintain_bundle`; matches emit MAINTAIN_BUNDLE on the bus.
+        """
         self._contract_store = contract_store
         self._rule_evaluator = rule_evaluator
 
@@ -2416,18 +2155,7 @@ class BlockBuilder:
         self, all_txs: list[Transaction], fork_name: str,
         block, send_queue, worker_name: str,
     ) -> None:
-        """Per-TX evaluation of active maintain_bundle contracts (D-P2-4).
-
-        For every TX in the sealed block, build a per-TX context dict and
-        evaluate every active `trigger` contract whose triggers include
-        "tx_sealed". When a contract returns an action with
-        `action="maintain_bundle"`, extract the entity_id per the action's
-        `entity_id_from` micro-DSL and publish MAINTAIN_BUNDLE for the
-        synthesis_worker consumer.
-
-        Soft-fail policy: any exception during evaluation logs + is swallowed
-        — sealing must not fail because a standing contract is broken.
-        """
+        """Per-TX evaluation of active maintain_bundle contracts (D-P2-4)."""
         if not (self._contract_store and self._rule_evaluator and send_queue):
             return
         try:
@@ -2447,7 +2175,7 @@ class BlockBuilder:
         block_hash_hex = block.block_hash.hex() if block else ""
         block_height = block.header.block_height if block else 0
 
-        # Phase 14 / INV-Syn-26 — chain-local id (covers primary + sidechain
+        # chain-local id (covers primary + sidechain
         # names); -1 sentinel only when truly unknown.
         _fid = self._tc.resolve_fork_id(fork_name)
         _fid = _fid if _fid is not None else -1
@@ -2508,17 +2236,7 @@ class BlockBuilder:
     def _build_maintain_bundle_payload(
         action: dict, ctx: dict, contract: "Contract",
     ) -> Optional[dict]:
-        """Build the MAINTAIN_BUNDLE payload from a matched contract action.
-
-        Action shape (per PLAN_synthesis_engine_Phase2.md §2C
-        actr_user_conversation_bundle):
-            {"action": "maintain_bundle",
-             "entity_class": "user" | "topic" | "skill",
-             "entity_id_from": "tag_prefix:user:"|"field:source"|"literal:X",
-             "fork": "conversation" | <override of ctx fork>,
-             "ring_size": <int, advisory — store enforces its own cap>}
-        Returns None if entity_id cannot be resolved (logged at debug).
-        """
+        """Build the MAINTAIN_BUNDLE payload from a matched contract action."""
         entity_class = action.get("entity_class")
         if not isinstance(entity_class, str) or not entity_class:
             return None
@@ -2547,11 +2265,9 @@ class BlockBuilder:
 
     @staticmethod
     def _resolve_entity_id(spec: str, ctx: dict) -> str:
-        """Extract entity_id per a tiny micro-DSL (PLAN §2C):
-          - "tag_prefix:<prefix>"  → first tag starting with <prefix>, suffix.
-          - "field:<name>"          → ctx[name] as str.
-          - "literal:<value>"       → <value> literal.
-          - ""                      → empty (caller drops).
+        """Extract entity_id per a tiny micro-DSL (PLAN): - "tag_prefix:<prefix>" → first tag starting with <prefix>,
+        suffix. - "field:<name>" → ctx[name] as str. - "literal:<value>" → <value> literal. - "" → empty (caller
+        drops).
         """
         if not spec or not isinstance(spec, str):
             return ""
@@ -2580,10 +2296,7 @@ class BlockBuilder:
     def seal_fork(self, mempool: Mempool, fork_name: str,
                   trigger: str, current_epoch: int,
                   send_queue, worker_name: str) -> Optional:
-        """Seal all pending TXs for a fork into one batched block.
-
-        Returns the sealed Block or None if nothing to seal.
-        """
+        """Seal all pending TXs for a fork into one batched block."""
         # Collect sealable TXs
         txs = mempool.get_sealable(fork_name)
         # Flush any mature aggregates for this fork
@@ -2593,7 +2306,7 @@ class BlockBuilder:
         if not all_txs:
             return None
 
-        # Phase 14 / INV-Syn-26 — resolve the primary by NAME chain-locally;
+        # resolve the primary by NAME chain-locally
         # fall back to topic-sidechain lookup for bare topic names.
         fork_id = self._tc.resolve_fork_id(fork_name)
         if fork_id is None:
@@ -2640,12 +2353,6 @@ class BlockBuilder:
             "sig_max": round(sig_max, 4),
             "epoch_range": epoch_range,
         }
-        # Phase 0 / 0B (D-SPEC-102): the tx_summaries list is the per-block byte
-        # hotspot (~21 KB on episodic batch blocks). When CAS slimming is enabled,
-        # offload it to the content-addressed store and keep only a hash ref — the
-        # chain stays canonical (it pins the hash), bytes resolve on demand via
-        # resolve_batch_summaries(). NEW blocks only; existing blocks keep inline
-        # tx_summaries (dual-shape read). Falls back to inline if msgpack absent.
         if self._cas_slimming and msgpack is not None:
             summaries_bytes = msgpack.packb(tx_summaries, use_bin_type=True)
             content["content_summaries_hash"] = self._get_content_store().put(summaries_bytes)
@@ -2724,12 +2431,6 @@ class BlockBuilder:
                 except Exception:
                     pass
 
-            # Phase 2 D-P2-4 post-seal contract hook — emit
-            # MAINTAIN_BUNDLE for every TX matching an active
-            # tx_sealed-triggered maintain_bundle contract. No-op when
-            # the hook is unattached (back-compat with existing tests +
-            # boot order: ContractStore wires after BlockBuilder is
-            # constructed).
             self._emit_maintain_bundle_events(
                 all_txs, fork_name, block, send_queue, worker_name)
 
@@ -2777,12 +2478,7 @@ class BlockBuilder:
 # ═══════════════════════════════════════════════════════════════════════
 
 class GenesisChain:
-    """Developmental state snapshots + fork heartbeats on FORK_MAIN.
-
-    Genesis blocks capture WHO Titan is at a point in time:
-    neuromods, vocabulary, I-confidence, reasoning, pi-rate, etc.
-    Fork heartbeats prove each fork's integrity from genesis alone.
-    """
+    """Developmental state snapshots + fork heartbeats on FORK_MAIN."""
 
     FORK_MAIN = 0
 
@@ -2795,11 +2491,7 @@ class GenesisChain:
         self._fallback_hours = config.get("genesis_seal_fallback_hours", 6)
 
     def should_seal(self, trigger: str) -> bool:
-        """Check if a genesis block should be sealed.
-
-        Genesis seals ONLY on meditation (~4-5x/day) + timer fallback.
-        Dream/emotion events trigger fork batch sealing, not genesis.
-        """
+        """Check if a genesis block should be sealed."""
         if trigger == "meditation":
             return self._config.get("genesis_seal_on_meditation", True)
         if trigger == "timer":
@@ -2833,11 +2525,7 @@ class GenesisChain:
              send_queue, worker_name: str,
              cognitive_work: dict = None,
              pot_validator=None) -> Optional:
-        """Seal a genesis block on FORK_MAIN with developmental state.
-
-        Extended PoT: genesis blocks carry proof of cognitive work done
-        since the last genesis seal, validated through the PoT system.
-        """
+        """Seal a genesis block on FORK_MAIN with developmental state."""
 
         fork_heartbeats = self.collect_fork_heartbeats()
         cw = cognitive_work or {}
@@ -2911,7 +2599,7 @@ class GenesisChain:
         )
 
         block = self._tc.commit_block(
-            fork_id=self._tc.resolve_fork_id("main"),  # Phase 14 / INV-Syn-26 chain-local
+            fork_id=self._tc.resolve_fork_id("main"),
             epoch_id=current_epoch,
             payload=payload,
             pot_nonce=pot_nonce,
@@ -2959,19 +2647,8 @@ class GenesisChain:
 # TimeChainOrchestrator — Top-level coordinator
 # ═══════════════════════════════════════════════════════════════════════
 
-# PERSISTENCE_BY_DESIGN: TimeChainOrchestrator._mempool and _contract_store
-# are object references to sub-components (Mempool, ContractStore) that are
-# instantiated fresh in __init__ and own their own persistence. The
-# references themselves are not state to persist.
 class TimeChainOrchestrator:
-    """TimeChain v2 orchestrator — mempool + batched sealing + genesis chain.
-
-    Wraps the existing TimeChain instance. All TIMECHAIN_COMMIT messages
-    route through submit() → mempool → seal → commit_block().
-
-    Phase 2: Consumer API — recall(), check(), compare(), aggregate()
-    allow modules to QUERY memories, not just write them.
-    """
+    """TimeChain v2 orchestrator — mempool + batched sealing + genesis chain."""
 
     def __init__(self, timechain, data_dir: str, config: dict,
                  send_queue=None, worker_name: str = "timechain",
@@ -2992,7 +2669,7 @@ class TimeChainOrchestrator:
         self._builder = BlockBuilder(timechain, config)
         self._genesis = GenesisChain(timechain, config)
 
-        # Contract store (Phase 3a) — Ed25519-signed contracts on meta fork
+        # Contract store — Ed25519-signed contracts on meta fork
         self._contract_store: Optional[ContractStore] = None
         self._rule_evaluator = RuleEvaluator(orchestrator=self)
         if titan_pubkey or maker_pubkey:
@@ -3001,7 +2678,7 @@ class TimeChainOrchestrator:
                     timechain, titan_pubkey, maker_pubkey)
                 # Bootstrap built-in contracts on first boot
                 self._contract_store.bootstrap_builtin_contracts()
-                # TUNING-012 v2 Sub-phase C: load Phase C cognitive contracts
+                # load cognitive contracts
                 # from titan_hcl/contracts/meta_cognitive/. Verifies the bundled
                 # Maker signature (R8) if .bundle_signature.json is present.
                 try:
@@ -3018,18 +2695,8 @@ class TimeChainOrchestrator:
                 # Pass contract store + evaluator to mempool for filter contracts
                 self._mempool.set_contract_filter(
                     self._contract_store, self._rule_evaluator)
-                # Phase 2 D-P2-4: post-seal contract hook on BlockBuilder.
-                # Active `trigger`-type contracts with triggers including
-                # "tx_sealed" + action=maintain_bundle emit MAINTAIN_BUNDLE
-                # events to synthesis_worker after each sealed TX.
                 self._builder.set_post_seal_hook(
                     self._contract_store, self._rule_evaluator)
-                # NOTE: TitanMaker substrate (R8 autoseed) is initialized in
-                # create_app() in the MAIN process, not here. The orchestrator
-                # runs in the timechain_worker subprocess and a Python singleton
-                # cannot span processes. ContractStore + TitanMaker compute the
-                # bundle hash from the same on-disk JSON files via the shared
-                # helper at titan_hcl.maker.contract_bundle.
             except Exception as e:
                 logger.warning("[Orchestrator] ContractStore init failed: %s", e)
 
@@ -3062,18 +2729,12 @@ class TimeChainOrchestrator:
             self._genesis._fallback_hours, self._api_port,
             len(self._contract_store.get_all()) if self._contract_store else 0)
 
-        # Phase 4: Birth block (one-time, after all other init)
+        # Birth block (one-time, after all other init)
         self._ensure_birth_block()
 
-    # ── Phase 4: Birth Block ─────────────────────────────────────────
 
     def _ensure_birth_block(self):
-        """Create genesis birth identity block if missing (one-time).
-
-        Records Titan's birth DNA, constitution, on-chain addresses,
-        and prime directives as the foundational block on FORK_MAIN.
-        This block is the anchor for restoration and sovereignty proof.
-        """
+        """Create genesis birth identity block if missing (one-time)."""
         from titan_hcl.logic.timechain import BlockPayload
 
         # Check flag file first (fastest, survives index rebuilds)
@@ -3170,7 +2831,7 @@ class TimeChainOrchestrator:
                 tags=["birth", "identity", "sovereign"],
             )
             block = self._tc.commit_block(
-                fork_id=self._tc.resolve_fork_id("main"),  # Phase 14 / INV-Syn-26 chain-local
+                fork_id=self._tc.resolve_fork_id("main"),
                 epoch_id=0,
                 payload=payload,
                 pot_nonce=0,
@@ -3326,25 +2987,9 @@ class TimeChainOrchestrator:
 
         logger.info("[Orchestrator] Meditation seal: %d fork blocks + genesis", sealed)
 
-        # NOTE: Arweave backup is handled by RebirthBackup (in TitanCore._backup_loop),
-        # which processes MEDITATION_COMPLETE trigger files. TimeChain chain files are
-        # included in the weekly soul package — no separate upload needed here.
-        # The orchestrator's role is sealing + genesis, not backup.
 
-    # UNUSED_PUBLIC_API: reserved for TIMECHAIN-ANCHOR-WIRING — shipped
-    # half-built in commit a45f18d (2026-04-11 Phase 4 Step 3) but never
-    # activated: zero callers + zero handlers. Current on-chain write path
-    # is the agency-initiated MemoInscribeHelper (autonomous memo decisions).
-    # Full activation awaits rFP_physical_time_anchoring.md ratification
-    # (currently DRAFT) — write side AND read side (block-ts → oBody
-    # physical-time ingestion) need matched design before wiring. See
-    # DEFERRED: TIMECHAIN-ANCHOR-WIRING for the full deferral record.
     def _anchor_to_solana(self, epoch_id: int):
-        """Emit TIMECHAIN_ANCHOR event for spirit_loop to inscribe on-chain.
-
-        Reuses the existing Solana memo infrastructure — spirit_loop picks up
-        the anchor data and includes it in the next epoch memo inscription.
-        """
+        """Emit TIMECHAIN_ANCHOR event for spirit_loop to inscribe on-chain."""
         try:
             merkle = self._tc.compute_merkle_root()
             if not merkle:
@@ -3392,7 +3037,6 @@ class TimeChainOrchestrator:
         self._seal_genesis(self._current_epoch, self._last_neuromods, "shutdown")
         self._mempool.close()
 
-    # ── Consumer API (Phase 2) ──
 
     def recall(self, query: "RecallQuery") -> list[dict]:
         """Query blocks from TimeChain index. Returns list of block metadata."""
@@ -3401,7 +3045,6 @@ class TimeChainOrchestrator:
         if query.since_epoch:
             epoch_range = (query.since_epoch, 999_999_999)
         elif query.since_hours and query.since_hours > 0:
-            # ~1600 epochs/hour is approximate T1 rate
             since_epoch = max(0, self._current_epoch - int(query.since_hours * 1600))
             epoch_range = (since_epoch, 999_999_999)
 
@@ -3515,18 +3158,7 @@ class TimeChainOrchestrator:
                 "a_value": a_val, "b_value": b_val}
 
     def similar(self, query: "SimilarQuery") -> list[dict]:
-        """F-phase (rFP §9.2): semantic embedding similarity over blocks.
-
-        Session 1: linear-scan + numpy cosine over blocks within the recency
-        window, skipping any without `payload.context_embedding`. Returns
-        empty list when no blocks have embeddings yet.
-
-        Session 2 will accelerate via FAISS index (config path
-        faiss_index_path; rebuilt during dream-consolidation per rFP §9.3).
-
-        Latency guarantee: ≤50ms for ~10k recent blocks (rFP §9.5). The
-        recency filter (default 72h) keeps the scanned set bounded.
-        """
+        """F-phase: semantic embedding similarity over blocks."""
         try:
             import numpy as _np
         except ImportError:
@@ -3640,7 +3272,6 @@ class TimeChainOrchestrator:
             logger.warning("[Orchestrator] aggregate() failed: %s", e)
             return 0.0
 
-    # ── Contract API (Phase 3a) ──
 
     def deploy_contract(self, contract_dict: dict,
                         keypair=None) -> tuple[bool, str]:
@@ -3776,10 +3407,7 @@ class TimeChainOrchestrator:
         self._evaluate_trigger_contracts("genesis", state)
 
     def _evaluate_trigger_contracts(self, contract_type: str, state: dict):
-        """Evaluate trigger/genesis contracts after seal events (P3c).
-
-        Fires bus events when contract conditions match developmental state.
-        """
+        """Evaluate trigger/genesis contracts after seal events (P3c)."""
         if not self._contract_store or not self._rule_evaluator:
             return
         try:
@@ -3848,11 +3476,6 @@ class TimeChainOrchestrator:
             "chi_total": 0.0, "metabolic_tier": "", "sol_balance": 0.0,
         }
 
-        # Enrich from localhost API (same process, fast).
-        # CRITICAL: each call is in its own try/except so a slow /health
-        # (mainnet Solana RPC) does NOT prevent inner-trinity enrichment.
-        # Without this split, contract evaluators see all-zero context
-        # whenever /health times out → contracts never fire on mainnet.
         import httpx
         base = f"http://127.0.0.1:{self._api_port}"
 
@@ -3901,24 +3524,6 @@ class TimeChainOrchestrator:
         return snapshot
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# Rich-signal stats — Phase 1 sensory wiring rFP (2026-04-23)
-# ═══════════════════════════════════════════════════════════════════════
-#
-# Exposes blockchain-derived signals for outer_body V6 5DT composites:
-#
-#   get_tx_latency_stats()    — rolling median + p95 of on-chain TX wall
-#                               latency (e.g. sol_client.send_transaction).
-#                               Feeds outer_body[2] somatosensation (pressure
-#                               of reaching out to chain).
-#   get_block_delta_stats()   — rate of local TimeChain block accumulation
-#                               (blocks/min, normalized). Feeds outer_body[0]
-#                               interoception (energetic chain pulse).
-#
-# Module-level state, thread-safe. No background thread — sample-on-demand
-# with rolling buffers populated by explicit record_*() calls (TX latency)
-# or DB sampling (block height).
-# ═══════════════════════════════════════════════════════════════════════
 
 # TX latency ring buffer — last 20 wall-clock durations (seconds) for
 # recorded on-chain submissions. Populated by record_tx_latency() from
@@ -3950,11 +3555,8 @@ _DEFAULT_INDEX_DB = "data/timechain/index.db"
 
 
 def record_tx_latency(duration_s: float) -> None:
-    """Called after an on-chain submission. Appends wall-clock latency (s)
-    to the rolling buffer for `get_tx_latency_stats()` consumption.
-
-    Intended call site: spirit_loop.py around each `sol_client.send_transaction`.
-    Robust to NaN/negative inputs — silently discards invalid values.
+    """Called after an on-chain submission. Appends wall-clock latency (s) to the rolling buffer for
+    `get_tx_latency_stats()` consumption.
     """
     try:
         d = float(duration_s)
@@ -3967,23 +3569,7 @@ def record_tx_latency(duration_s: float) -> None:
 
 
 def get_tx_latency_stats() -> dict:
-    """Rolling stats over recent on-chain TX latencies.
-
-    Returns:
-        {
-            "samples":        int — how many latency samples in buffer
-            "median_s":       float — p50 (seconds), NaN-safe
-            "p95_s":          float — p95 (seconds)
-            "normalized":     float in [0,1] where
-                              0 = healthy/fast (<= 2s)
-                              1 = congested (>= 15s)
-                              0.5 = mid-pressure (~8s)
-                              0.5 = neutral when buffer empty
-        }
-
-    Used by outer_trinity._collect_outer_body dim [2] somatosensation
-    as one of three weighted inputs (weight 0.4).
-    """
+    """Rolling stats over recent on-chain TX latencies."""
     with _tx_latency_lock:
         samples = list(_tx_latency_buffer)
 
@@ -4020,7 +3606,7 @@ def _sample_block_height(index_db_path: str) -> Optional[int]:
     try:
         conn = sqlite3.connect(index_db_path, timeout=1.0)  # noqa: async-block — TTL-gated block-height sampler (rare); short sqlite read
         try:
-            # Phase 14 / INV-Syn-26 — resolve 'main' chain-locally via this
+            # resolve 'main' chain-locally via this
             # chain's fork_registry rather than the static FORK_IDS map.
             row = conn.execute(
                 "SELECT COUNT(*) FROM block_index WHERE fork_id = "
@@ -4034,27 +3620,7 @@ def _sample_block_height(index_db_path: str) -> Optional[int]:
 
 
 def get_block_delta_stats(index_db_path: Optional[str] = None) -> dict:
-    """Rate of local TimeChain main-fork block accumulation.
-
-    Samples the index.db lazily (once per ~55s TTL). Computes rate from
-    oldest vs newest buffered sample.
-
-    Args:
-        index_db_path: path to TimeChain main-fork index DB. Defaults to
-                       `data/timechain/index.db` relative to CWD.
-
-    Returns:
-        {
-            "samples":         int — how many height samples in buffer
-            "latest_height":   int — current block count
-            "blocks_per_min":  float — recent rate (from oldest → newest)
-            "normalized":      float in [0,1] where
-                               0 = stalled
-                               0.5 = half expected rate
-                               1.0 = peak expected rate
-                               0.5 neutral when insufficient samples
-        }
-    """
+    """Rate of local TimeChain main-fork block accumulation."""
     global _last_block_sample_ts
 
     path = index_db_path or _DEFAULT_INDEX_DB

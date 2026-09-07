@@ -1,20 +1,4 @@
-"""titan_hcl/core/self_inspect.py — scaffolding self-inspection (RFP §7.P5 / INV-SD-9).
-
-Read-only, bounded to Titan's OWN tree. Produces self-observations from his real
-substrate so the daily soul-diary is grounded in it and so the observations are
-promoted as `domain="self"` self-Engrams he can recall (seeding BRAIN_DOMAIN_SELF;
-this module does NOT build the BRAIN consumer).
-
-Two BROAD sources (drafting §6.1):
-  (a) journal errors  — recent ERROR/WARN/Traceback from his kernel journal
-                        (`journalctl -u titan-<id>.service`);
-  (b) error→code      — for an error pointing at `file.py:NN`, the code around it,
-                        read read-only + traversal-guarded to the repo root;
-  + a bounded structural glance at his own source tree.
-
-Everything soft-fails to empty — self-inspection never blocks the diary cascade
-(INV-SD-13). Nothing here writes; all reads are bounded to `repo_root`.
-"""
+"""titan_hcl/core/self_inspect.py — scaffolding self-inspection."""
 from __future__ import annotations
 
 import logging
@@ -51,10 +35,10 @@ def _within_repo(path: str, repo_root: str) -> bool:
 
 def read_journal_lines(titan_id: str, *, n: int = _DEFAULT_JOURNAL_LINES,
                        runner=None) -> list[str]:
-    """Return the last `n` lines of Titan's kernel journal
-    (`journalctl -u titan-<titan_id>.service`). `runner` is an injectable
-    `(argv) -> str` (default: subprocess) so tests need no real journal. Soft-fails
-    to [] (no journalctl / not a systemd box / timeout / nonzero)."""
+    """Return the last `n` lines of Titan's kernel journal (`journalctl -u titan-<titan_id>.service`). `runner` is an
+    injectable `(argv) -> str` (default: subprocess) so tests need no real journal. Soft-fails to [] (no
+    journalctl / not a systemd box / timeout / nonzero).
+    """
     service = f"titan-{titan_id}.service"
     argv = ["journalctl", "-u", service, "-n", str(int(n)), "--no-pager",
             "--output", "cat"]
@@ -80,8 +64,9 @@ def read_journal_lines(titan_id: str, *, n: int = _DEFAULT_JOURNAL_LINES,
 
 
 def extract_error_observations(journal_lines: list[str]) -> list[str]:
-    """The recent error/warning lines worth reflecting on (newest-last preserved,
-    deduped, bounded). Lower-cased marker match; original line text kept."""
+    """The recent error/warning lines worth reflecting on (newest-last preserved, deduped, bounded). Lower-cased
+    marker match; original line text kept.
+    """
     out: list[str] = []
     seen: set[str] = set()
     for ln in journal_lines:
@@ -98,9 +83,9 @@ def extract_error_observations(journal_lines: list[str]) -> list[str]:
 def correlate_to_code(error_lines: list[str], *, repo_root: str,
                       max_correlations: int = _MAX_CORRELATIONS,
                       context_lines: int = _CODE_CONTEXT_LINES) -> list[dict]:
-    """For errors that name `file.py:NN`, read the code window around line NN —
-    read-only + bounded to `repo_root` (path-traversal guarded). Returns
-    `[{file, line, snippet}]`. Per-ref soft-fail; dedups by (file, line)."""
+    """For errors that name `file.py:NN`, read the code window around line NN — read-only + bounded to `repo_root`
+    (path-traversal guarded). Returns `[{file, line, snippet}]`. Per-ref soft-fail; dedups by (file, line).
+    """
     correlations: list[dict] = []
     seen: set[tuple[str, int]] = set()
     for ln in error_lines:
@@ -146,8 +131,9 @@ def _read_code_window(path: str, line_no: int, context: int) -> str:
 
 def read_self_source(rel_path: str, *, repo_root: str,
                      max_bytes: int = _MAX_SOURCE_BYTES) -> str:
-    """Read one of his own source files (read-only, bounded to `repo_root`,
-    traversal-guarded, byte-capped). Soft-fail → ""."""
+    """Read one of his own source files (read-only, bounded to `repo_root`, traversal-guarded, byte-capped). Soft-
+    fail → "".
+    """
     cand = os.path.join(repo_root, rel_path)
     if not _within_repo(cand, repo_root) or not os.path.isfile(cand):
         return ""
@@ -160,9 +146,9 @@ def read_self_source(rel_path: str, *, repo_root: str,
 
 
 def glance_self_structure(repo_root: str, *, pkg: str = "titan_hcl") -> dict:
-    """A bounded, read-only structural glance at his own codebase — top-level
-    package dirs + a .py file count. Cheap; gives the diary a sense of his own
-    shape without reading content. Soft-fail → {}."""
+    """A bounded, read-only structural glance at his own codebase — top-level package dirs + a .py file count. Cheap;
+    gives the diary a sense of his own shape without reading content. Soft-fail → {}.
+    """
     base = os.path.join(repo_root, pkg)
     if not _within_repo(base, repo_root) or not os.path.isdir(base):
         return {}
@@ -181,9 +167,9 @@ def glance_self_structure(repo_root: str, *, pkg: str = "titan_hcl") -> dict:
 
 def gather_self_observations(titan_id: str, *, repo_root: str,
                              runner=None) -> dict:
-    """Run the BROAD self-inspection (drafting §6.1): journal errors +
-    error→code correlation + a structural glance. Read-only, bounded, soft-fail.
-    Returns {"journal_errors": [...], "correlations": [...], "structure": {...}}."""
+    """Run the BROAD self-inspection (drafting): journal errors + error→code correlation + a structural glance. Read-
+    only, bounded, soft-fail. Returns {"journal_errors": [...], "correlations": [...], "structure": {...}}.
+    """
     journal = read_journal_lines(titan_id, runner=runner)
     errors = extract_error_observations(journal)
     correlations = correlate_to_code(errors, repo_root=repo_root)
@@ -196,9 +182,9 @@ def gather_self_observations(titan_id: str, *, repo_root: str,
 
 
 def summarize_observations(obs: dict, *, max_chars: int = 600) -> str:
-    """A compact first-person-ready summary of the self-inspection — fed into the
-    diary GATHER bundle (grounding) AND promoted as the `domain="self"`
-    self-inspect thought. Empty string when nothing was observed."""
+    """A compact first-person-ready summary of the self-inspection — fed into the diary GATHER bundle (grounding) AND
+    promoted as the `domain="self"` self-inspect thought. Empty string when nothing was observed.
+    """
     errors = obs.get("journal_errors") or []
     corr = obs.get("correlations") or []
     if not errors and not corr:

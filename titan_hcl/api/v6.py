@@ -1,30 +1,4 @@
-"""
-api/v6 — the Observatory's single readout roof (Phase E).
-
-RFP_phase_c_titan_hcl_cleanup §2 Phase E. ONE documented namespace the Observatory
-consumes; `/v3` + `/v4` are hard-deprecated (301/410, see v6_deprecation.py). Every
-route's data lineage is declared in this module's ROUTE_TABLE → `v6_manifest` and
-exposed at `GET /v6/manifest`.
-
-**Consolidation model (reconciles "semantic consolidation" with "renders identically
-pre/post"):** each semantic group (taxonomy §1 of DESIGN_phase_e_api_v6.md) is a
-namespace under `/v6/<group>`. Within a group, **shape-preserving leaves**
-(`/v6/<group>/<leaf>`) keep the exact response shape the Observatory already renders
-(the frontend maps each old `/v4/<x>` slug 1:1 to its v6 leaf → byte-identical render),
-and a **composite group root** (`GET /v6/<group>`) is the "fatter" consolidated view
-for new wiring + the manifest roof.
-
-**Faithfulness + no double-maintenance:** each v6 route is the SAME handler function
-already implemented in `dashboard.py`, re-mounted under its v6 path via
-`add_api_route` (FastAPI parses the function's real signature, so path/query params
-are preserved exactly). There is exactly ONE implementation per readout; the legacy
-`/v3`,`/v4` decorators become 301 redirects to the v6 path (E.4), so the dashboard
-function is reached only via v6 — no shim, no fork.
-
-**Sourcing (Preamble G18):** readout leaves read SHM-direct via `TitanStateAccessor`
-(`request.app.state.titan_state`); a few plugin/kernel-only diagnostics also use the
-kernel-RPC proxy (`request.app.state.titan_hcl`) — the manifest marks those `rpc=True`.
-"""
+"""api/v6 — the Observatory's single readout roof."""
 from __future__ import annotations
 
 import logging
@@ -41,12 +15,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["v6"])
 
 
-# ── ROUTE_TABLE — the single declarative source for the v6 surface ───────────
-# Each tuple:
-#   (v6_path, method, dashboard_func_name, group, kind, accessor, command,
-#    shm_slots, producers, rpc, replaces)
-# The legacy /v3,/v4 path each row subsumes is `replaces` (drives the 301 map).
-# kind: readout | mutation | admin.
 _T = (
     # ── trinity ──────────────────────────────────────────────────────────
     ("/v6/trinity", "GET", "get_v3_trinity", "trinity", "readout",
@@ -81,7 +49,7 @@ _T = (
      None, None, (), (), False, "/v4/sensors"),
     ("/v6/trinity/agency", "GET", "get_v3_agency", "trinity", "readout",
      "agency.get_stats", None, ("agency_state.bin",), ("agency_worker",), False, "/v3/agency"),
-    # P0.6-C / D-SPEC-132 §6.6.6 PolarityHomeostat telemetry — reads recent
+    # C / PolarityHomeostat telemetry — reads recent
     # trinity_corrective_events rows from consciousness.db + computes per
     # (source_part, side) summary stats (count, rate, sigma_avg, etc.).
     ("/v6/trinity/polarity-homeostat", "GET", "get_v6_polarity_homeostat", "trinity", "readout",
@@ -278,8 +246,6 @@ _T = (
      None, "commands.compose_reply", (), ("social_worker",), False, "/v4/compose-reply"),
     ("/v6/social/community-engagement-stats", "GET", "get_v4_community_engagement_stats", "social", "readout",
      None, None, (), ("social_worker",), True, "/v4/community-engagement-stats"),
-    # ── events-teacher (social-perception readouts; rFP Observatory §5.2) ──
-    # T1-canonical events_teacher.db; rpc=True because T2/T3 proxy to T1.
     ("/v6/events-teacher/feed", "GET", "get_v6_events_teacher_feed", "events-teacher", "readout",
      None, None, (), ("language_worker",), True, None),
     ("/v6/events-teacher/followers", "GET", "get_v6_events_teacher_followers", "events-teacher", "readout",
@@ -398,8 +364,6 @@ _T = (
      None, "commands.reload", (), ("kernel",), False, "/v4/reload"),
     ("/v6/admin/reload-api", "POST", "post_v4_reload_api", "admin", "admin",
      None, "commands.reload_api", (), ("kernel",), False, "/v4/reload-api"),
-    # /v6/admin/reload-config RETIRED — RFP_config_as_shm_state §7.C/C.1 (2026-06-18):
-    # config is SHM-state, the kernel daemon hot-reseeds slots on a config edit (no endpoint).
     ("/v6/admin/restart-module/{name}", "POST", "post_v4_restart_module", "admin", "admin",
      None, "commands.restart_module", (), ("guardian",), False, "/v4/admin/restart-module/{name}"),
     ("/v6/admin/reload-module/{name}", "POST", "post_v4_reload_module", "admin", "admin",
@@ -425,10 +389,6 @@ _T = (
     ("/v6/maker/dialogue-history", "GET", "get_maker_dialogue_history", "maker", "readout",
      None, None, (), ("maker_worker",), True, "/v4/maker/dialogue-history"),
 
-    # ── synthesis — Phase 4 §P4.I (D-SPEC-128 forthcoming) ───────────────
-    # Engram-spine readouts (§7.G: concepts→engrams, no-shim). Source =
-    # data/spine_snapshot.json (synthesis_worker exports each 60s tick).
-    # Producer = synthesis_worker. No legacy /v4 path replaced (new in P4).
     ("/v6/synthesis/engrams", "GET", "get_v6_synthesis_engrams", "synthesis", "readout",
      None, None, (), ("synthesis_worker",), False, None),
     ("/v6/synthesis/engrams/heatmap", "GET", "get_v6_synthesis_engrams_heatmap",
@@ -436,12 +396,6 @@ _T = (
     ("/v6/synthesis/engrams/{engram_id}", "GET", "get_v6_synthesis_engram",
      "synthesis", "readout", None, None, (), ("synthesis_worker",), False, None),
 
-    # ── synthesis — Phase 5 §P5.I (D-SPEC-PHASE5 forthcoming) ────────────
-    # Hypothesis-fork lifecycle readouts. Source = data/forks_snapshot.json
-    # (synthesis_worker sole writer per INV-Syn-8). No legacy /v4 path.
-    # /v6/synthesis/forks/tombstones MUST be declared BEFORE the {fork_id}
-    # route so FastAPI's path matcher catches "tombstones" before the
-    # generic parameter route.
     ("/v6/synthesis/forks", "GET", "get_v6_synthesis_forks", "synthesis",
      "readout", None, None, (), ("synthesis_worker",), False, None),
     ("/v6/synthesis/forks/summary", "GET", "get_v6_synthesis_fork_summary",
@@ -452,11 +406,6 @@ _T = (
     ("/v6/synthesis/forks/{fork_id}", "GET", "get_v6_synthesis_fork",
      "synthesis", "readout", None, None, (), ("synthesis_worker",), False, None),
 
-    # ── synthesis — Phase 5 §P5.A-G fork-lifecycle write surface ─────────
-    # Fire-and-forget POST → SYNTHESIS_FORK_COMMAND bus event → synthesis_worker
-    # handles + eager-exports forks_snapshot.json. Order: sweep + each {fork_id}
-    # sub-route declared BEFORE the bare {fork_id} POST so static prefixes win
-    # FastAPI's path matching.
     ("/v6/synthesis/forks", "POST", "post_v6_synthesis_forks", "synthesis",
      "write", None, None, (), ("synthesis_worker",), False, None),
     ("/v6/synthesis/forks/sweep", "POST", "post_v6_synthesis_fork_sweep",
@@ -471,10 +420,6 @@ _T = (
      "post_v6_synthesis_fork_abandon", "synthesis", "write",
      None, None, (), ("synthesis_worker",), False, None),
 
-    # ── synthesis — Phase 6 §P6.K oracle + proof readout ─────────────────
-    # All 5 routes read data/oracles_snapshot.json (exported every 60s by
-    # synthesis_worker via OracleSnapshotExporter); soft-fail to empty
-    # payload + snapshot status when the file is missing/stale/corrupt.
     ("/v6/synthesis/oracles/router", "GET",
      "get_v6_synthesis_oracles_router", "synthesis", "readout",
      None, None, (), ("synthesis_worker",), False, None),
@@ -490,10 +435,6 @@ _T = (
     ("/v6/synthesis/proofs/recent", "GET",
      "get_v6_synthesis_proofs_recent", "synthesis", "readout",
      None, None, (), ("synthesis_worker",), False, None),
-    # Phase 7 (D-SPEC-PHASE7, 2026-05-27): ACT-R working-memory buffer
-    # surface. Reads buffers_snapshot.json (written atomically by
-    # synthesis_worker via ActrBufferStore — sole writer per INV-Syn-16).
-    # Soft-fail to empty payload + snapshot status on missing/stale/corrupt.
     ("/v6/synthesis/buffers/list_chats", "GET",
      "get_v6_synthesis_buffers_list_chats", "synthesis", "readout",
      None, None, (), ("synthesis_worker",), False, None),
@@ -506,10 +447,6 @@ _T = (
     ("/v6/synthesis/buffers/snapshot", "GET",
      "get_v6_synthesis_buffers_snapshot", "synthesis", "readout",
      None, None, (), ("synthesis_worker",), False, None),
-    # Phase 8 (D-SPEC-PHASE8, 2026-05-27): procedural skill miner readout.
-    # Reads skills_snapshot.json (written atomically by synthesis_worker
-    # via ProceduralSkillStore — sole writer per INV-Syn-19). Coverage
-    # route derives §A.6 readout from the chain index (read-only sqlite).
     ("/v6/synthesis/skills", "GET",
      "get_v6_synthesis_skills_list", "synthesis", "readout",
      None, None, (), ("synthesis_worker",), False, None),
@@ -522,13 +459,13 @@ _T = (
     ("/v6/synthesis/skills/coverage", "GET",
      "get_v6_synthesis_skills_coverage", "synthesis", "readout",
      None, None, (), ("synthesis_worker",), False, None),
-    # RFP_synthesis_self_learning_meta_reasoning v1.1 — the graphed outer
+    # v1.1 — the graphed outer
     # chain-of-thought (SELF → LEARNING → REASONING). Reads reasoning_snapshot.json.
     ("/v6/synthesis/reasoning", "GET",
      "get_v6_synthesis_reasoning", "synthesis", "readout",
      None, None, (), ("synthesis_worker",), False, None),
-    # Phase 10 (D-SPEC-PHASE10) — observatory + metrics. Read-only over
-    # data/synthesis_metrics_snapshot.json (INV-Syn-25, observation-only).
+    # (D--PHASE10) — observatory + metrics. Read-only over
+    # data/synthesis_metrics_snapshot.json (observation-only).
     ("/v6/synthesis/metrics", "GET",
      "get_v6_synthesis_metrics", "synthesis", "readout",
      None, None, (), ("synthesis_worker",), False, None),
@@ -544,12 +481,12 @@ _T = (
     ("/v6/synthesis/metrics/chain-growth", "GET",
      "get_v6_synthesis_metrics_chain_growth", "synthesis", "readout",
      None, None, (), ("synthesis_worker",), False, None),
-    # Phase 9 INV-Syn-24 — explicit Tier-2 user-feedback producer. POST →
+    # explicit Tier-2 user-feedback producer. POST →
     # publishes USER_FEEDBACK_SIGNAL; synthesis_worker applies the override.
     ("/v6/synthesis/feedback", "POST",
      "post_v6_synthesis_feedback", "synthesis", "write",
      None, None, (), ("synthesis_worker",), False, None),
-    # §7.B (B.3) — per-turn user/Maker rating (non-verifiable lane). Publishes
+    # per-turn user/Maker rating (non-verifiable lane). Publishes
     # SELF_LEARN_REWARD (source: maker|user) + a MakerAssessment bond for the Maker.
     ("/v6/synthesis/turn_feedback", "POST",
      "post_v6_synthesis_turn_feedback", "synthesis", "write",
@@ -558,10 +495,10 @@ _T = (
 
 
 def _wire() -> None:
-    """Mount every ROUTE_TABLE row on the v6 router (re-using the dashboard
-    handler function so signatures/params are preserved) + register its
-    manifest row. Idempotent-safe under api hot-reload (REGISTRY is cleared
-    when v6_manifest reloads first)."""
+    """Mount every ROUTE_TABLE row on the v6 router (re-using the dashboard handler function so signatures/params are
+    preserved) + register its manifest row. Idempotent-safe under api hot-reload (REGISTRY is cleared when
+    v6_manifest reloads first).
+    """
     for (path, method, func_name, group, kind, accessor, command,
          slots, producers, rpc, replaces) in _T:
         fn = getattr(_dash, func_name)
@@ -578,15 +515,6 @@ def _wire() -> None:
 _wire()
 
 
-# Phase 11 §11.I.5 / D-SPEC-141 (Chunk 11J) — register the two new
-# readouts in the manifest so /v6/manifest's drift check stays clean.
-# The shm_slots/producers columns make the lineage explicit:
-#   /v6/readiness reads titan_hcl_state.bin (orchestrator/titan_hcl) +
-#     module_<name>_state.bin × N (each worker is the G21 writer of its
-#     own slot per §11.I.5).
-#   /v6/errors reads module_<name>_state.bin × N (same writers) — and
-#     forward-compats `errors_state.bin` (observatory_worker) once that
-#     writer ships.
 _m.register(RouteSpec(
     path="/v6/readiness", method="GET", group="phase11", kind="readout",
     summary="Phase 11 fleet readiness snapshot — titan_hcl_state.bin + every "
@@ -609,13 +537,7 @@ _m.register(RouteSpec(
 # ── /v6/manifest — the route→accessor→slot→producer source-of-truth ──────────
 @router.get("/v6/manifest")
 async def get_v6_manifest(request: Request) -> JSONResponse:
-    """Runtime introspection of the v6 manifest + live SHM-slot freshness.
-
-    The debugging superpower: "data X not loading" → find X's route row → read
-    `freshness_s` of its `shm_slots` → check the `producers` worker. One lookup.
-    Cross-checks that every registered FastAPI v6 route has a manifest row (and
-    vice-versa) so the doc can never silently drift from the live router.
-    """
+    """Runtime introspection of the v6 manifest + live SHM-slot freshness."""
     titan_state = getattr(request.app.state, "titan_state", None)
     shm = getattr(titan_state, "shm", None)
     rows = _m.as_rows()
@@ -669,24 +591,11 @@ def _slot_age_seconds(shm, slot: str) -> float | None:
     return None
 
 
-# ── /v6/readiness — Phase 11 §11.I.5 / D-SPEC-141 (Chunk 11J) ────────────────
 
 
 @router.get("/v6/readiness")
 async def get_v6_readiness(request: Request) -> JSONResponse:
-    """Phase 11 §11.I.5 — fleet readiness snapshot.
-
-    Reads:
-      * `titan_hcl_state.bin` (orchestrator-owned, G21 single-writer)
-        for fleet_ready / fleet_optional_ready / boot_phase / counts /
-        timestamps.
-      * Every per-module `module_<name>_state.bin` slot via
-        `ModuleStateReaderBank` — returns state, last_heartbeat,
-        last_probe_result, last_error per module.
-
-    No bus call, no orchestrator round-trip: all SHM reads, sub-ms
-    latency, safe to poll at 1Hz from the Observatory.
-    """
+    """fleet readiness snapshot."""
     from titan_hcl.core.module_state import ModuleStateReaderBank
     from titan_hcl.core.state_registry import resolve_shm_root, resolve_titan_id
     from titan_hcl.core.titan_hcl_state import TitanHclStateReader
@@ -707,21 +616,6 @@ async def get_v6_readiness(request: Request) -> JSONResponse:
     else:
         body["fleet"] = None
 
-    # 2. Per-module SHM slots — G18-aligned discovery: SHM is the source of
-    #    truth (per locked D1 Phase 11 §11.I.5). We discover the module set
-    #    by scanning `/dev/shm/titan_<id>/module_<name>_state.bin` — every
-    #    worker that has booted (state≥"starting") will have its slot
-    #    present. This avoids two failure modes that the prior code hit live:
-    #      (a) `_modules.keys()` via the api-side kernel-RPC proxy raises
-    #          `MethodNotExposed` under Phase 6 D-SPEC-135 process split.
-    #      (b) the manifest-producer fallback included literal placeholder
-    #          strings like `"<each_worker>"` because the manifest registers
-    #          per-route producer columns containing template tokens, not
-    #          a canonical module roster.
-    #
-    #    Workers that haven't booted yet contribute no slot — they're listed
-    #    as `state="not_booted"` via the manifest's discovered producer set,
-    #    minus any placeholder tokens (filtered: angle-bracket names).
     try:
         shm_root = resolve_shm_root(titan_id)
         slot_names: list[str] = []
@@ -738,19 +632,6 @@ async def get_v6_readiness(request: Request) -> JSONResponse:
         slot_names = []
         slot_names_set = set()
 
-    # Authoritative "expected" roster — the orchestrator publishes the canonical
-    # module set (name → boot_priority) into titan_hcl_state.bin (§11.I.5, schema
-    # v2). A roster module with no live slot is genuinely not_booted. This
-    # REPLACES the prior API-route-manifest producer union, which polluted
-    # not_booted with phantom names (rust substrate procs, kernel peers, and
-    # `_worker`-suffixed aliases of modules already running under their short
-    # name). Graceful fallback: if the roster is absent (writer not yet up, or a
-    # pre-v2 slot still in SHM mid-rollout), report only live slots — never
-    # resurrect the phantom-prone manifest union.
-    # Roster entries are (name, boot_priority, pid) triples (schema v3 /
-    # D-SPEC-143); tolerate legacy 2-tuples (pid absent → 0) for forward/back
-    # compat during rollout. roster_pid gives the single-read name→pid map
-    # (INV-PROC-7 part b).
     roster_map: dict[str, str] = {}
     roster_pid: dict[str, int] = {}
     if fleet_entry is not None:
@@ -799,17 +680,13 @@ async def get_v6_readiness(request: Request) -> JSONResponse:
                     unhealthy_count += 1
     finally:
         bank.close()
-    # Per-module hot-op capability (RFP_titan_mobile_app §7.2b): tell the app the ONE correct
+    # Per-module hot-op capability: tell the app the ONE correct
     # L2 action per worker — reload (in-place, light) vs restart (kill-respawn) — so it never
     # offers both. Sourced from the canonical kernel allowlists (single source of truth).
     for _m in modules_payload:
         _n = str(_m.get("name"))
         _m["can_reload"] = _n in _dash._RELOAD_MODULE_ALLOWLIST
         _m["can_restart"] = _n in _dash._RESTART_MODULE_ALLOWLIST
-    # Single-read authoritative name→pid map (INV-PROC-7 part b / §11.I.5). Live
-    # slot pid wins over the roster pid (slot is worker-written, freshest);
-    # roster pid covers modules whose live slot wasn't read this pass. Only
-    # non-zero pids are surfaced.
     module_pids: dict[str, int] = {}
     for _m in modules_payload:
         _pid = int(_m.get("pid") or 0)
@@ -830,31 +707,17 @@ async def get_v6_readiness(request: Request) -> JSONResponse:
     return JSONResponse(body)
 
 
-# ── /v6/errors — Phase 11 §11.I.5 / D-SPEC-141 (Chunk 11J) ──────────────────
 
 
 @router.get("/v6/errors")
 async def get_v6_errors(request: Request) -> JSONResponse:
-    """Phase 11 §11.I.5 — queryable ModuleError envelope history.
-
-    Each per-module SHM slot carries its `last_error` ModuleError
-    envelope (when present). This route surfaces the snapshot of every
-    module that currently reports a non-null `last_error`, sorted by
-    error timestamp (descending — newest first).
-
-    The fleet-wide error timeline (history beyond `last_error`) lands
-    once `observatory_worker` ships its `errors_state.bin` writer per
-    §11.I.5 — that source then folds into this same route under a
-    `history: [...]` key. For now the surface is per-module
-    most-recent-error: a useful operator readout that maps 1:1 to the
-    SHM-direct contract Phase 11 standardizes.
-    """
+    """queryable ModuleError envelope history."""
     from titan_hcl.core.module_state import ModuleStateReaderBank
     from titan_hcl.core.state_registry import resolve_shm_root, resolve_titan_id
 
     titan_id = resolve_titan_id()
 
-    # G18-aligned: discover modules via SHM slot scan (same as /v6/readiness
+    # aligned: discover modules via SHM slot scan (same as /v6/readiness
     # above — single source of truth). Filter manifest-derived candidates
     # to exclude placeholder template tokens like `<each_worker>`.
     try:
@@ -897,7 +760,7 @@ async def get_v6_errors(request: Request) -> JSONResponse:
         "error_count": len(errors),
         "errors": errors,
         # Forward-compat placeholder: when observatory_worker lands its
-        # errors_state.bin writer per §11.I.5, this key carries the
+        # errors_state.bin writer, this key carries the
         # rolling history beyond per-module last_error.
         "history": [],
     })

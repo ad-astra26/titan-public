@@ -1,4 +1,4 @@
-"""Phase 9 — UserFeedbackOverride (Tier-2 override, INV-Syn-24)."""
+"""UserFeedbackOverride (Tier-2 override)."""
 
 from titan_hcl.synthesis.user_feedback import UserFeedbackOverride
 

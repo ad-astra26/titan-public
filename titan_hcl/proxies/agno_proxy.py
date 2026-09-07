@@ -1,39 +1,4 @@
-"""
-agno_proxy — Public surface for /chat + /v4/pitch-chat → agno_worker.
-
-D-SPEC-72 (initial carve, SPEC v1.17.0) + D-SPEC-73 (api_subprocess
-backend, SPEC v1.18.0).
-
-Two backends behind one public surface:
-
-  Context              Backend                     Why
-  ───────────────────  ──────────────────────────  ─────────────────────
-  parent process       DivineBus.request_async     real DivineBus exists;
-                       (in-process bus.subscribe   subscribe is local; rid
-                       to set up reply queue)      routed via the queue
-  api_subprocess       AgnoBridgeClient            kernel_rpc-proxied bus
-                       (send_queue + rid Future)   has NO subscribe; the
-                                                   subprocess uses its own
-                                                   send_queue/recv_queue
-                                                   already wired to broker
-
-The backend is selected at construction time. No runtime branching in the
-hot path.
-
-D-SPEC-73 RETIREMENT (no shim, per feedback_no_shim_old_path_must_be_deleted):
-  - Removed `_ensure_reply_queue()` and `_reply_queue` field — the broken
-    `bus.subscribe` call that caused fleet-wide /chat 500 errors when
-    invoked in the api_subprocess context (kernel_rpc-proxied bus). The
-    parent-context backend now uses bus.request_async directly (it owns
-    its own reply queue internally on the in-process DivineBus path).
-  - Removed legacy `__init__(bus_client=...)` signature alias — callers
-    must pass either `bus_client=` (parent) or `bridge=` (subprocess)
-    explicitly. Construction error if both / neither.
-
-Timeout: 90s ceiling matches the existing `_AGENT_ARUN_TIMEOUT_S` Layer-1
-closure of BUG-CHAT-AGENT-ARUN-HANG-T3-PHASE-C. Allowlisted in
-`phase_c_rpc_exemptions.yaml` as `agno_proxy → agno_worker` work-RPC.
-"""
+"""agno_proxy — Public surface for /chat + /v4/pitch-chat → agno_worker."""
 from __future__ import annotations
 
 import asyncio
@@ -57,19 +22,7 @@ STREAM_TICK_S = 0.05
 
 
 class AgnoProxy:
-    """Public surface wrapping the agno_worker chat contract.
-
-    Backend dispatch is selected at construction:
-
-        # Parent process: real DivineBus available
-        proxy = AgnoProxy(bus_client=plugin.bus)
-
-        # api_subprocess: use the bridge that owns the send_queue rid routing
-        proxy = AgnoProxy(bridge=app.state.agno_bridge)
-
-    Public methods unchanged from D-SPEC-72: `chat()`, `chat_stream()`,
-    `get_stats()`. Backends are private implementation detail.
-    """
+    """Public surface wrapping the agno_worker chat contract."""
 
     def __init__(
         self,
@@ -103,11 +56,7 @@ class AgnoProxy:
         claims_sub: str = "",
         ip_hash: str = "",
     ) -> dict[str, Any]:
-        """Synchronous chat — round-trips CHAT_REQUEST/CHAT_RESPONSE.
-
-        Returns:
-            {status_code: int, body: dict, extra_headers: dict | None}
-        """
+        """Synchronous chat — round-trips CHAT_REQUEST/CHAT_RESPONSE."""
         self._request_count += 1
         if self._bridge is not None:
             try:
@@ -141,15 +90,7 @@ class AgnoProxy:
         claims_sub: str = "",
         ip_hash: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
-        """SSE relay — yields chunk dicts until agno_worker emits done=true.
-
-        Each yielded dict matches the CHAT_STREAM_CHUNK payload shape:
-            {chunk: str, done: bool, ovg_headers: dict?, error: str?}
-
-        Caller (chat.py SSE writer) is responsible for SSE-encoding and
-        emitting an `event: ovg-headers` SSE event when the final frame
-        carries verified provenance.
-        """
+        """SSE relay — yields chunk dicts until agno_worker emits done=true."""
         self._request_count += 1
         if self._bridge is not None:
             try:
@@ -193,26 +134,14 @@ class AgnoProxy:
             "timeout_s": self._timeout,
         }
 
-    # ── Parent-process backend (DivineBus) ────────────────────────────
-    #
-    # In the parent process the in-process DivineBus supports subscribe;
-    # request_async sets up its own reply queue internally (DivineBus
-    # primitive — does NOT cross kernel_rpc, so the api_subprocess
-    # MethodNotExposed issue does not apply here).
 
     async def _chat_via_bus(
         self, message: str, *,
         user_id: str, session_id: str, channel: str,
         is_maker: bool, claims_sub: str, ip_hash: str = "",
     ) -> dict[str, Any]:
-        """Publish CHAT_REQUEST + await CHAT_RESPONSE by rid on a reply
-        queue. Uses in-process DivineBus subscribe (works in parent;
-        the kernel_rpc-blocked code path was deleted per D-SPEC-73).
-
-        Note: `bus.request_async` is the QUERY/RESPONSE work-RPC primitive
-        and routes msg.type=QUERY internally — it does NOT accept a custom
-        msg_type. For CHAT_REQUEST we use publish + manual rid + dedicated
-        reply queue, equivalent to request_async but with explicit type.
+        """Publish CHAT_REQUEST + await CHAT_RESPONSE by rid on a reply queue. Uses in-process DivineBus subscribe (works
+        in parent; the kernel_rpc-blocked code path was deleted).
         """
         request_id = uuid.uuid4().hex
         reply_queue = self._bus.subscribe("agno_proxy", reply_only=True)
@@ -274,8 +203,8 @@ class AgnoProxy:
         user_id: str, session_id: str, channel: str,
         is_maker: bool, claims_sub: str, ip_hash: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
-        """Parent-process streaming — uses DivineBus subscribe (works in
-        the parent because subscribe is in-process, NOT kernel_rpc).
+        """Parent-process streaming — uses DivineBus subscribe (works in the parent because subscribe is in-process, NOT
+        kernel_rpc).
         """
         request_id = uuid.uuid4().hex
         reply_queue = self._bus.subscribe("agno_proxy", reply_only=True)
@@ -368,14 +297,7 @@ def _translate_reply(reply: Optional[dict],
         "state_narration": body.get("state_narration"),
         "state_snapshot": body.get("state_snapshot"),
         "ovg": body.get("ovg_data"),
-        # Tool-backstop activity (2026-06-01) — non-null when a deterministic
-        # tool ran this turn; lets the frontend/comma show "verified via sandbox".
         "tool_activity": body.get("tool_activity"),
-        # §7.B (B.4) — reasoning_id of a NON-verifiable turn (direct/research/IDK;
-        # None otherwise). The SSE path surfaces this for the wallet-gated /chat
-        # rating footer; carry it on the non-streaming envelope too so the
-        # wallet-less pitch route (/v6/pitch/chat → /v6/pitch/rate) can attach a
-        # visitor's "teach him" rating against the same turn.
         "reasoning_id": body.get("reasoning_id"),
     }
     extra_headers = _build_ovg_headers(body.get("ovg_data") or {})

@@ -1,18 +1,4 @@
-"""
-titan_hcl/logic/inner_memory.py — Dual-Layer Inner Memory System.
-
-Records Titan's INTERNAL experiences for self-learning:
-- Inner Layer: hormone snapshots, program fires, cross-talk cascades, topology
-- Outer Layer: action chains, creative works, expression quality
-
-Provides temporal queries critical for hormonal pressure system:
-- time_since_last("explore") → feeds CURIOSITY boredom buildup
-- get_action_patterns() → learn which actions produce best outcomes
-- get_recent_fires() → understand program firing patterns
-
-This is the foundation for genuine self-learning: Titan can observe
-patterns in his own development and use them to refine behavior.
-"""
+"""titan_hcl/logic/inner_memory.py — Dual-Layer Inner Memory System."""
 import json
 import logging
 import sqlite3
@@ -37,14 +23,6 @@ class InnerMemoryStore:
     def __init__(self, db_path: str = "./data/inner_memory.db"):
         self._db_path = db_path
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        # REENTRANT by requirement, not by taste (BUG-INNER-MEMORY-GET-STATS-
-        # SELF-DEADLOCK-20260816). 14 public methods guard this one sqlite
-        # connection with this one lock, and they legitimately compose —
-        # `get_stats()` calls the public `get_vocab_stats()`. With a plain
-        # threading.Lock that composition blocked the calling thread forever on
-        # a lock it already held (6 of 13 tests in test_inner_memory.py hung
-        # indefinitely). A non-reentrant lock makes every future public→public
-        # call a silent landmine; RLock removes the defect class outright.
         self._lock = threading.RLock()
         # Persistent connection — used for READS only (WAL allows concurrent readers).
         # Writes route through the IMW client (get_client().write(...)) so that
@@ -55,13 +33,6 @@ class InnerMemoryStore:
         self._conn.execute("PRAGMA busy_timeout=5000")  # wait 5s on lock instead of failing
         self._conn.execute("PRAGMA cache_size = -16000")   # 16MB cap (was unbounded on 362MB DB)
         self._conn.execute("PRAGMA synchronous = NORMAL")
-        # Resolve writer client. If our db_path differs from the IMW global
-        # default (any test using tmp_path / any future per-Titan-isolated
-        # store), use a per-instance writer-config pinned to OUR db_path —
-        # otherwise writes silently land in the wrong file (production-mode
-        # only "works" because every live caller uses the default path).
-        # Closes the 13 test_language_learning.py false-negatives that
-        # surfaced 2026-05-13 (BUG-INNER-MEM-STORE-DB-PATH-DRIFT).
         default_client = get_client(caller_name="inner_memory_store")
         try:
             default_db = str(Path(default_client._cfg.db_path).resolve())
@@ -71,10 +42,6 @@ class InnerMemoryStore:
         if our_db == default_db:
             self._client = default_client
         else:
-            # Non-default path → use a per-path singleton with cfg pinned
-            # to OUR db_path. Stays direct-mode if global is disabled
-            # (tests via conftest); otherwise still routes via IMW with
-            # the correct target DB.
             from titan_hcl.persistence.config import IMWConfig
             cfg = IMWConfig.from_titan_config()
             cfg = replace(cfg, db_path=our_db)
@@ -329,18 +296,9 @@ class InnerMemoryStore:
         )
 
     def prune_program_fires(self, keep_rows: int = 50_000) -> None:
-        """Retention: bound the high-frequency `program_fires` telemetry log. Every
-        inner-program fire (VIGILANCE/REFLEX/FOCUS/… ~several per second) writes a
-        durable row; nothing reads more than a recent window (`get_recent_fires`
-        LIMIT ≤50; the dashboard narrated-feed LIMIT 15), so the older rows are dead
-        weight that bloated `inner_memory.db` to 1.1GB on T1 (2026-06-18). Keep the
-        most recent `keep_rows` (by autoincrement id) and DELETE the rest.
-
-        Routes the DELETE through the IMW writer (serialized with the live writes —
-        it only touches OLD ids, never the high-id rows being appended). NO VACUUM:
-        a large VACUUM under load degraded T3 (2026-04-21); on-disk shrink stays a
-        separate maintenance-window op. When the table is already ≤ keep_rows the
-        cutoff is negative → deletes nothing (safe)."""
+        """Retention: bound the high-frequency `program_fires` telemetry log. Keep the most recent `keep_rows` (by
+        autoincrement id) and DELETE the rest.
+        """
         self._client.write(
             "DELETE FROM program_fires "
             "WHERE id <= (SELECT MAX(id) FROM program_fires) - ?",
@@ -454,10 +412,8 @@ class InnerMemoryStore:
     # ── Temporal Query API (Critical for Hormones) ───────────────────
 
     def time_since_last(self, event_type: str) -> float:
-        """
-        Seconds since last event of this type.
-        Returns DEFAULT_TIME_SINCE (3600) if no event found.
-        Critical for hormone boredom/hunger stimulus calculation.
+        """Seconds since last event of this type. Returns DEFAULT_TIME_SINCE (3600) if no event found. Critical for
+        hormone boredom/hunger stimulus calculation.
         """
         with self._lock:
             c = self._conn.execute(
@@ -762,10 +718,6 @@ class InnerMemoryStore:
     def close(self):
         """Checkpoint WAL and close the database connection."""
         with self._lock:
-            # BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816: was a bare
-            # `except Exception: pass` (directive_error_visibility violation)
-            # around a pragma that reports failure by RETURN VALUE, so it was
-            # doubly blind. One sanctioned path, always reported.
             checkpoint_wal(self._conn, "TRUNCATE",
                            label="[InnerMemory] close",
                            key="logic.inner_memory.close")

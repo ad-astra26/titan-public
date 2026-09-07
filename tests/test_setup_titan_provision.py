@@ -1,9 +1,4 @@
-"""Phase B / Phase D-offline tests — scripts/setup_titan/provision.py.
-
-Gate G1: provision logic correct — mode-gating, idempotency skip, block-on-
-failure, post-install verification, PATH/profile wiring. Every real installer is
-mocked (no toolchain is touched). Live install (G3) is Phase E on the T4 box.
-"""
+"""tests — scripts/setup_titan/provision.py."""
 from __future__ import annotations
 
 import os
@@ -15,7 +10,7 @@ from scripts.setup_titan import toolchain as tc
 from scripts.setup_titan.modes import Mode
 
 
-# ── mode / action gating (INV-PROV-2) ────────────────────────────────────────
+# ── mode / action gating ────────────────────────────────────────
 
 def test_required_tools_local_is_empty():
     assert provision.required_tools(Mode.LOCAL) == []
@@ -41,8 +36,9 @@ def test_required_tools_accepts_str_mode():
 # ── fake host: tool_present_at + installers the test controls ────────────────
 
 class FakeHost:
-    """Simulates a box: `present` = tools currently compatible; running an
-    installer marks its tool present (unless overridden)."""
+    """Simulates a box: `present` = tools currently compatible; running an installer marks its tool present (unless
+    overridden).
+    """
 
     def __init__(self, present=()):
         self.present = set(present)
@@ -91,7 +87,7 @@ def test_idempotent_skip_when_all_present(monkeypatch, quiet_phase, tmp_path):
     host = FakeHost(present={"rust", "solana", "anchor", "node"})
     _wire(monkeypatch, host)
     results = provision.run_provision_phase(tmp_path, Mode.MAINNET, tc.PINS)
-    assert host.installed == []                              # INV-PROV-1: nothing reinstalled
+    assert host.installed == []
     assert all(r.severity == "ok" for r in results)
     assert any("already present" in r.detail for r in results)
 
@@ -116,7 +112,7 @@ def test_block_on_installer_failure_halts(monkeypatch, quiet_phase, tmp_path):
     results = provision.run_provision_phase(tmp_path, Mode.MAINNET, tc.PINS)
     installed = [t for t, _ in host.installed]
     assert "rust" in installed                              # ran before the failure
-    assert "anchor" not in installed and "node" not in installed   # halted (INV-PROV-5)
+    assert "anchor" not in installed and "node" not in installed
     fail = [r for r in results if r.severity == "fail"]
     assert len(fail) == 1 and fail[0].name == "solana"
     assert "solana exploded" in fail[0].detail
@@ -148,7 +144,7 @@ def test_resurrect_provisions_rust_solana_node_not_anchor(monkeypatch, quiet_pha
     assert [t for t, _ in host.installed] == ["rust", "solana", "node"]
 
 
-# ── PATH wiring (export for the run + persist for next login, §5) ────────────
+# ── PATH wiring (export for the run + persist for next login) ────────────
 
 def test_ensure_path_for_run_prepends_and_is_idempotent(monkeypatch):
     fake_dirs = [provision.Path("/opt/a/bin"), provision.Path("/opt/b/bin")]

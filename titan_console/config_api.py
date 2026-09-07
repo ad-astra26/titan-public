@@ -1,10 +1,4 @@
-"""Settings R/W for the TC² Settings tab.
-
-Reuses setup_titan.config_model (pure stdlib — no Titan runtime deps) so the
-SPA gets, per key: current value, the inline-comment help (the "info panel"),
-and whether it's safely editable. Edits go through set_by_dotted (comment- and
-formatting-preserving).
-"""
+"""Settings R/W for the TC² Settings tab."""
 from __future__ import annotations
 
 import sys

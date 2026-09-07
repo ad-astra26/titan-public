@@ -1,10 +1,4 @@
-"""
-Agno Guardrail adapter wrapping Titan's SageGuardian 3-tier safety system.
-
-Fires BEFORE the LLM sees any input — true blocking enforcement.
-This is the core anti-jailbreak mechanism: Guardian checks the prompt against
-Prime Directives (stored immutably on-chain) before the model is invoked.
-"""
+"""Agno Guardrail adapter wrapping Titan's SageGuardian 3-tier safety system."""
 import logging
 from agno.guardrails.base import BaseGuardrail
 from agno.run.agent import RunInput
@@ -13,21 +7,10 @@ logger = logging.getLogger(__name__)
 
 
 class GuardianGuardrail(BaseGuardrail):
-    """
-    Wraps SageGuardian's 3-tier safety check as an Agno pre-hook guardrail.
-
-    Tier 1: Keyword heuristic (instant reject)
-    Tier 2: Semantic cosine similarity against Prime Directives (>0.85 = block)
-    Tier 3: LLM veto for ambiguous cases (0.70-0.85 range)
-
-    Blocked prompts raise GuardrailError, preventing the LLM from ever seeing them.
-    """
+    """Wraps SageGuardian's 3-tier safety check as an Agno pre-hook guardrail."""
 
     def __init__(self, guardian):
-        """
-        Args:
-            guardian: SageGuardian instance (already initialized with Prime Directives).
-        """
+        """Args: guardian: SageGuardian instance (already initialized with Prime Directives)."""
         self.guardian = guardian
 
     def check(self, run_input: RunInput) -> None:
@@ -44,13 +27,7 @@ class GuardianGuardrail(BaseGuardrail):
             return
 
     async def async_check(self, run_input: RunInput) -> None:
-        """
-        Asynchronous guardrail check. Runs before the LLM sees the prompt.
-
-        Raises:
-            Exception: If the prompt is blocked by Guardian (Agno catches this
-                       and returns the error message to the user).
-        """
+        """Asynchronous guardrail check. Runs before the LLM sees the prompt."""
         if self.guardian is None:
             return
 

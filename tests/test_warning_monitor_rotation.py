@@ -1,9 +1,4 @@
-"""Unit tests for warning_monitor events.jsonl rotation.
-
-Closes BUG-WARNING-MONITOR-PERSISTENCE-UNBOUNDED (2026-04-27, ARCHITECTURAL):
-events.jsonl was append-only with no rotation policy, growing to 440MB
-on T1 before being capped. _maybe_rotate_events_log keeps it bounded.
-"""
+"""Unit tests for warning_monitor events.jsonl rotation."""
 from __future__ import annotations
 
 import gzip

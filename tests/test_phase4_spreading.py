@@ -1,25 +1,4 @@
-"""Phase 4 — spreading-activation `w_s` enablement tests (§P4.F).
-
-After Phase 7 (D-SPEC-PHASE7) the buffer-entity source is the real
-`ActrBufferStore.buffer_entities(chat_id)` per INV-Syn-18 — BufferStub
-was deleted per `feedback_no_shim_old_path_must_be_deleted.md`. The
-spreading + composite_score machinery itself is unchanged from P4 so
-this file retains its `make_kuzu_spreading_lookup` coverage; the
-BufferStub-specific tests are replaced with equivalent
-ActrBufferStore.buffer_entities tests below.
-
-Covers:
-- ActrBufferStore.buffer_entities precedence + dedup + cap (P7 successor
-  to BufferStub.current_entities)
-- _candidate_id_to_concept_id parses concept-keyed item_ids correctly
-- make_kuzu_spreading_lookup pre-computes the reachable map
-- spreading contribution formula `S - ln(fan_j)` matches arch §5.3
-- candidates that aren't concept-keyed get spreading 0 in P4
-- dense buffer nodes (ln(fan_j) >= S) contribute 0 (saturation)
-- composite_score with the real kuzu spreading_lookup outranks the same
-  candidates with spreading_lookup=None (regression vs P1)
-- Kuzu reader exceptions don't break the lookup (soft-fail per INV-Syn-4)
-"""
+"""spreading-activation `w_s` enablement tests."""
 from __future__ import annotations
 
 import math
@@ -55,10 +34,7 @@ def actr_store(tmp_path):
 
 
 def test_buffer_entities_goal_takes_precedence(actr_store):
-    """INV-Syn-18: goal → perception → retrieval → imaginal precedence.
-
-    The ordering matches ACT-R's intuition: explicit goal beats incidental
-    observation; retrieved memories beat freeform scratchpad."""
+    """goal → perception → retrieval → imaginal precedence."""
     chat_id = "alice:s1"
     actr_store.persist(
         chat_id=chat_id, buffer_name="imaginal",
@@ -114,8 +90,9 @@ def test_buffer_entities_empty_chat_returns_empty(actr_store):
 
 
 def test_buffer_entities_skips_malformed_concept_ids(actr_store):
-    """If concept_ids in storage are corrupted to non-strings, skip them
-    instead of crashing the spreading-activation lookup."""
+    """If concept_ids in storage are corrupted to non-strings, skip them instead of crashing the spreading-activation
+    lookup.
+    """
     chat_id = "alice:s4"
     actr_store.persist(
         chat_id=chat_id, buffer_name="goal",
@@ -151,10 +128,10 @@ def test_candidate_id_parsing():
 
 @pytest.fixture()
 def graph_with_spine():
-    """A TitanKnowledgeGraph with a small spine: ssh + linux_terminal both
-    COMPOSED_FROM 'unix_shell'; cosmetic_business_website COMPOSED_FROM
-    'linux_terminal' only. So 'linux_terminal' has fan_j = 2 (ssh sibling
-    via unix_shell? no — we test more concretely below)."""
+    """A TitanKnowledgeGraph with a small spine: ssh + linux_terminal both COMPOSED_FROM 'unix_shell';
+    cosmetic_business_website COMPOSED_FROM 'linux_terminal' only. So 'linux_terminal' has fan_j = 2 (ssh sibling
+    via unix_shell? no — we test more concretely below).
+    """
     with tempfile.TemporaryDirectory() as tmp:
         g = TitanKnowledgeGraph(os.path.join(tmp, "test_spread.kuzu"))
         import queue
@@ -182,15 +159,7 @@ def graph_with_spine():
 
 
 def test_spreading_formula_matches_arch_5_3(graph_with_spine):
-    """`spreading(i, buf) = Σ (S - ln(fan_j)) · 1[edge(j,i)]`. Verify the
-    exact value for a known graph state."""
-    # buffer_entities = ["unix_shell"]. fan_j for unix_shell:
-    # COMPOSED_FROM neighbors: 0 (nothing references unix_shell as a base)
-    # COMPOSED_INTO neighbors: 2 (linux_terminal v1 + ssh v1 both compose INTO from it)
-    # → fan_j = 2.
-    #
-    # Spreading contribution for any candidate that's a neighbor of unix_shell:
-    # S - ln(2) = 2.0 - 0.693... = 1.306...
+    """`spreading(i, buf) = Σ (S - ln(fan_j)) · 1[edge(j,i)]`. Verify the exact value for a known graph state."""
     lookup = make_kuzu_spreading_lookup(
         graph_with_spine, buffer_entities=["unix_shell"], S=2.0,
     )
@@ -211,8 +180,9 @@ def test_non_concept_candidates_get_zero_spreading(graph_with_spine):
 
 
 def test_unreachable_candidate_concept_gets_no_entry(graph_with_spine):
-    """A concept_id with no spine edge from any buffer_entity is absent
-    from the returned dict (composite_score defaults to 0 for absent)."""
+    """A concept_id with no spine edge from any buffer_entity is absent from the returned dict (composite_score
+    defaults to 0 for absent).
+    """
     lookup = make_kuzu_spreading_lookup(
         graph_with_spine, buffer_entities=["unix_shell"],
     )
@@ -231,9 +201,9 @@ def test_empty_buffer_entities_returns_zero_for_all(graph_with_spine):
 
 
 def test_dense_buffer_node_saturates(graph_with_spine):
-    """When ln(fan_j) >= S, the contribution is 0 (saturation). With S=0.5
-    and fan_j=2 (unix_shell has 2 neighbors), contribution = 0.5 - ln(2)
-    ≈ -0.19 → clamped to 0. Verifies the saturation guard."""
+    """When ln(fan_j) >= S, the contribution is 0 (saturation). With S=0.5 and fan_j=2 (unix_shell has 2 neighbors),
+    contribution = 0.5 - ln(2) ≈ -0.19 → clamped to 0. Verifies the saturation guard.
+    """
     lookup = make_kuzu_spreading_lookup(
         graph_with_spine, buffer_entities=["unix_shell"], S=0.5,
     )
@@ -258,9 +228,9 @@ def test_kuzu_reader_exception_soft_fails():
 
 
 def test_composite_score_with_kuzu_spreading_outranks_p1_baseline(graph_with_spine):
-    """End-to-end: same candidate set, w_s>0 with kuzu spreading promotes
-    concept-keyed candidates that share neighbors with buffer entities.
-    This is the B.1 acceptance gate becoming measurable."""
+    """End-to-end: same candidate set, w_s>0 with kuzu spreading promotes concept-keyed candidates that share
+    neighbors with buffer entities. This is the acceptance gate becoming measurable.
+    """
     cands = [
         Candidate(item_id="concept:linux_terminal", cosine=0.5, importance=0.5),
         Candidate(item_id="concept:ssh",            cosine=0.5, importance=0.5),
@@ -297,8 +267,9 @@ def test_composite_score_with_kuzu_spreading_outranks_p1_baseline(graph_with_spi
 
 
 def test_actr_buffer_store_to_spreading_lookup_pipeline(graph_with_spine, tmp_path):
-    """P7 glue test: ActrBufferStore.buffer_entities → make_kuzu_spreading_lookup
-    → composite_score. Replaces the pre-P7 BufferStub pipeline test."""
+    """P7 glue test: ActrBufferStore.buffer_entities → make_kuzu_spreading_lookup → composite_score. Replaces the
+    pre-P7 BufferStub pipeline test.
+    """
     conn = duckdb.connect(":memory:")
     store = ActrBufferStore(
         duckdb_conn=conn,

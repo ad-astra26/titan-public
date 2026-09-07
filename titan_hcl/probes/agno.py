@@ -1,19 +1,4 @@
-"""titan_hcl.probes.agno — agno_worker probe (Chunk 11H + 11N body).
-
-Phase 11 §11.I.3 contract: returns `ProbeResult.ok_()` IFF agno_worker's
-in-process readiness sentinels (`_AGENT_READY` + `_OVG_READY`) are both
-True. Either False ⇒ failing probe with a typed `ModuleError` envelope
-so titan_hcl + observatory `/v6/errors` surface the cause.
-
-The sentinels live on the worker process's module-level state
-(`titan_hcl.modules.agno_worker._AGENT_READY` / `_OVG_READY`); the
-probe runs INSIDE the worker process (called by
-`titan_hcl.core.probe_dispatcher.handle_module_probe_request` after a
-`MODULE_PROBE_REQUEST` arrives in the worker's recv loop). Lazy import
-keeps this module orchestrator-side-safe — importing
-`titan_hcl.probes.agno` from titan_hcl never pulls in the Agno
-framework / OutputVerifier / OVG dependency stack.
-"""
+"""titan_hcl.probes.agno — agno_worker probe (11N body)."""
 from __future__ import annotations
 
 import time
@@ -24,15 +9,7 @@ from ..errors import ModuleError, ModuleErrorCode, Severity
 
 
 def agno_worker_probe(bus_client: Optional[Any] = None) -> ProbeResult:
-    """Probe agno_worker — Agent + OVG must both be initialized.
-
-    Returns `ProbeResult.ok_()` only if both module-level sentinels
-    have been flipped True by the agno_worker entry function (which
-    happens AFTER `_init_worker_plugin_and_agent` returns successfully
-    AND after the eager OVG warmup completes). Any other state ⇒ probe
-    fails with a `ModuleError` envelope explaining which sentinel is
-    not yet True.
-    """
+    """Probe agno_worker — Agent + OVG must both be initialized."""
     t0 = time.perf_counter()
     try:
         from titan_hcl.modules import agno_worker as _agno_mod

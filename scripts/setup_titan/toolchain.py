@@ -1,25 +1,4 @@
-"""Phase A of the zero-to-sovereign auto-provisioner (rFP_setup_titan_auto_provisioner.md §7).
-
-The single source of truth for the toolchain the provisioner installs:
-  • PINS              — the T1-build-verified pinned versions (§6, INV-PROV-3)
-  • resolve_versions  — apply any --<tool>-version override → resolved pins
-  • tool_present_at   — "is this tool already on PATH at a compatible version?",
-                        the idempotency probe (INV-PROV-1)
-
-PURE / OFFLINE / NO INSTALLS. `provision.py` (Phase B) is the ACTOR that installs
-the toolchain; this module only declares WHAT is pinned and DETECTS whether the
-pin is already satisfied. (Scope fence §3: detect vs. act stay separate —
-preflight stays detect-only too; this is the canonical *version-aware* presence
-check the provisioner consults before installing anything.)
-
-Pins (§6 — verified 2026-06-03 against T1's live build env; the rust channel +
-targets + components mirror titan-rust/rust-toolchain.toml):
-    rust    "stable" channel + musl target x86_64-unknown-linux-musl + rustfmt/clippy
-            (rustc 1.95.0 today; the repo's rust-toolchain.toml governs per-build)
-    solana  Agave 3.1.10   (release.anza.xyz/v3.1.10/install)
-    anchor  0.32.1         (avm install 0.32.1)
-    node    22             (NodeSource setup_22.x; T1 runs 22.22.2)
-"""
+"""of the zero-to-sovereign auto-provisioner."""
 from __future__ import annotations
 
 import re
@@ -30,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 # Canonical musl cross-target. binaries.MUSL_TARGET holds the same string for the
-# build path; Phase B may collapse the two once provision.py owns the rust install.
+# build path; may collapse the two once provision.py owns the rust install.
 MUSL_TARGET = "x86_64-unknown-linux-musl"
 RUST_COMPONENTS = ("rustfmt", "clippy")
 _RUST_CHANNELS = ("stable", "beta", "nightly")
@@ -53,7 +32,7 @@ EXECUTABLE: dict[str, str] = {
     "node":   "node",
 }
 
-# argparse dest (Phase B's --<tool>-version flags) → logical tool. Read
+# argparse dest ('s --<tool>-version flags) → logical tool. Read
 # defensively in resolve_versions so this works before the flags are wired.
 _FLAG_TO_TOOL: dict[str, str] = {
     "rust_version":   "rust",
@@ -80,14 +59,11 @@ class ToolStatus:
         return not self.compatible
 
 
-# ── version resolution (INV-PROV-3: pinned by default, override by flag) ──────
+# ── version resolution (pinned by default, override by flag) ──────
 
 def resolve_versions(args=None) -> dict[str, str]:
-    """Return the resolved {tool: version} pins, applying any --<tool>-version
-    override carried on `args` (an argparse.Namespace, a mapping, or None).
-
-    Read defensively so this works BEFORE Phase B wires the flags into argparse:
-    a missing / empty / None attribute leaves the default pin untouched.
+    """Return the resolved {tool: version} pins, applying any --<tool>-version override carried on `args` (an
+    argparse.Namespace, a mapping, or None).
     """
     resolved = dict(PINS)
     if args is None:
@@ -113,11 +89,7 @@ _VERSION_RE = re.compile(r"(\d+(?:\.\d+){1,2})")
 
 
 def _extract_version(text: str) -> Optional[str]:
-    """Pull the first dotted version token out of a `--version` line.
-
-    Handles 'solana-cli 3.1.10 (src:…)', 'anchor-cli 0.32.1', 'v22.22.2',
-    'rustc 1.95.0 (…)'. Returns None when no version-looking token is present.
-    """
+    """Pull the first dotted version token out of a `--version` line."""
     if not text:
         return None
     m = _VERSION_RE.search(text)
@@ -125,18 +97,7 @@ def _extract_version(text: str) -> Optional[str]:
 
 
 def _satisfies(pinned: str, found: Optional[str]) -> bool:
-    """Does the detected `found` version satisfy the `pinned` token?
-
-    Comparison is by the *pinned token shape* (chosen per-tool in RFP §6):
-      • a bare major ("22")       → major must match            (node)
-      • a major.minor ("3.1")     → major + minor must match
-      • a full semver ("3.1.10")  → exact match                 (solana, anchor)
-
-    A prefix-equality of the dotted components realizes all three: the pin lists
-    exactly the components that must match; the found version may carry more
-    (e.g. node "22" is satisfied by "22.22.2"). Rust's channel pin is handled in
-    tool_present_at (channel + musl target), not here.
-    """
+    """Does the detected `found` version satisfy the `pinned` token?"""
     if not found:
         return False
     want = pinned.split(".")
@@ -149,8 +110,9 @@ def _satisfies(pinned: str, found: Optional[str]) -> bool:
 # ── presence probes (best-effort, non-raising) ───────────────────────────────
 
 def _probe_version(executable: str, version_arg: str = "--version") -> Optional[str]:
-    """Run `<executable> --version` → its raw output, or None if the binary is
-    absent / errors / times out. Detection never raises (best-effort)."""
+    """Run `<executable> --version` → its raw output, or None if the binary is absent / errors / times out. Detection
+    never raises (best-effort).
+    """
     if shutil.which(executable) is None:
         return None
     try:
@@ -162,8 +124,9 @@ def _probe_version(executable: str, version_arg: str = "--version") -> Optional[
 
 
 def _musl_target_installed() -> Optional[bool]:
-    """True / False whether the musl cross-target is installed via rustup; None
-    if rustup is absent (cannot tell → caller treats as not-satisfied)."""
+    """True / False whether the musl cross-target is installed via rustup; None if rustup is absent (cannot tell →
+    caller treats as not-satisfied).
+    """
     if shutil.which("rustup") is None:
         return None
     try:
@@ -177,12 +140,7 @@ def _musl_target_installed() -> Optional[bool]:
 
 
 def tool_present_at(tool: str, version: str) -> ToolStatus:
-    """Is `tool` already on PATH at a version compatible with `version`?
-
-    The provisioner's idempotency gate (INV-PROV-1): `compatible=True` means
-    "already satisfied — install nothing." Best-effort + non-raising on probe
-    failures (an unparseable/absent tool simply reports not-compatible).
-    """
+    """Is `tool` already on PATH at a version compatible with `version`?"""
     if tool not in EXECUTABLE:
         raise KeyError(f"unknown toolchain component {tool!r} "
                        f"(known: {sorted(EXECUTABLE)})")
@@ -207,11 +165,6 @@ def tool_present_at(tool: str, version: str) -> ToolStatus:
                           compatible=False,
                           detail=f"rustc {rustc_ver or '?'} present but {why}")
 
-    # anchor is avm-managed: the `anchor` shim (~/.cargo/bin/anchor → avm) does a
-    # one-time latest-version check on its FIRST post-install invocation, so it
-    # briefly misreports (e.g. "2.3.0" / unparseable) right after `avm use`. Verify
-    # against the DETERMINISTIC avm-installed binary ~/.avm/bin/anchor-<version>
-    # instead; fall through to the PATH shim only when avm isn't managing it.
     if tool == "anchor":
         avm_bin = Path.home() / ".avm" / "bin" / f"anchor-{version}"
         if avm_bin.exists():

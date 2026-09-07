@@ -1,13 +1,4 @@
 //! circadian — 1 Hz tick clock with 24h full-cycle period.
-//!
-//! Per SPEC §10.H + §7.1:
-//! - Tick cadence: `KERNEL_CIRCADIAN_TICK_INTERVAL_S = 1.0` (1 Hz)
-//! - Full cycle: `KERNEL_CIRCADIAN_PERIOD_S = 86400.0` (24h)
-//! - Slot: `circadian.bin` = `24-byte SeqLock header + 12-byte payload`
-//! - Payload layout (12 bytes LE):
-//!   - `[0:4]   f32 phase`        (0.0..1.0 cyclic)
-//!   - `[4:8]   f32 day_progress` (0.0..1.0 — same as phase for 24h period)
-//!   - `[8:12]  f32 reserved`     (zero)
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,7 +17,7 @@ pub struct CircadianState {
     pub phase: f32,
     /// Day progress (0.0..1.0). Wraps at 1.0 → 0.0.
     pub day_progress: f32,
-    /// Reserved field (zero at v0.1.2).
+    /// Reserved field (zero at).
     pub reserved: f32,
 }
 
@@ -53,8 +44,8 @@ impl CircadianState {
     }
 }
 
-/// Stateful circadian clock. Advances `day_progress` by
-/// `KERNEL_CIRCADIAN_TICK_INTERVAL_S / KERNEL_CIRCADIAN_PERIOD_S` per tick.
+/// Stateful circadian clock. Advances `day_progress` by `KERNEL_CIRCADIAN_TICK_INTERVAL_S /
+/// KERNEL_CIRCADIAN_PERIOD_S` per tick.
 pub struct CircadianClock {
     state: CircadianState,
     /// Phase advance per single tick (precomputed).
@@ -75,9 +66,8 @@ impl CircadianClock {
         }
     }
 
-    /// Construct with a starting phase (used for boot-time L0 snapshot
-    /// restoration — kernel reads last-known phase from L0 snapshot and
-    /// resumes from there).
+    /// Construct with a starting phase (used for boot-time L0 snapshot restoration — kernel reads last-known phase
+    /// from L0 snapshot and resumes from there).
     pub fn with_phase(initial_phase: f32) -> Self {
         let mut clock = Self::new();
         let p = initial_phase.rem_euclid(1.0);
@@ -109,9 +99,6 @@ impl Default for CircadianClock {
 }
 
 /// Run the circadian clock loop until shutdown is signaled.
-///
-/// Per SPEC §10.H: 1 Hz tick cadence. Each tick advances the clock + writes
-/// the encoded payload to the `circadian.bin` slot via SeqLock.
 pub async fn run_circadian_loop(slot: Arc<AsyncMutex<Slot>>, shutdown: Arc<tokio::sync::Notify>) {
     let mut clock = CircadianClock::new();
     let interval_dur = Duration::from_secs_f64(KERNEL_CIRCADIAN_TICK_INTERVAL_S);
@@ -210,7 +197,7 @@ mod tests {
 
     #[test]
     fn payload_byte_layout_matches_spec_7_1() {
-        // SPEC §7.1: f32 phase + f32 day_progress + f32 reserved = 12 bytes
+        // f32 phase + f32 day_progress + f32 reserved = 12 bytes
         let s = CircadianState {
             phase: 1.0,
             day_progress: 1.0,

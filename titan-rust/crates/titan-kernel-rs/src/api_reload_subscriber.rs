@@ -1,19 +1,4 @@
 //! api_reload_subscriber — the kernel's FIRST inbound bus subscriber.
-//!
-//! SPEC §11.B.5 / D-SPEC-149 — gives the kernel a deliberate, zero-downtime
-//! L3 api code-reload path. This task subscribes the `KERNEL_API_RELOAD_REQUEST`
-//! bus command (§8.1) over a `BusClient` connected to the kernel's OWN broker
-//! socket, and forwards each command onto the api `watch_loop`'s reload channel
-//! (`KernelChildSupervisor::api_reload_sender`).
-//!
-//! Per Preamble §G18 the trigger is a *command* → correctly travels the bus
-//! (the health-gate, by contrast, is *state* → read from SHM in P3). This is
-//! the kernel's first inbound bus subscriber — every other kernel bus touch is
-//! outbound (`broker_publisher` / `fastbus_publisher`). It is the seed of the
-//! broader D9.2 Rust-Guardian control plane.
-//!
-//! Resilience: connect + subscribe with retry; on disconnect, reconnect. The
-//! task only exits on kernel shutdown (`shutdown.notified()`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,31 +14,26 @@ use titan_bus::{BusClient, InboundEvent};
 
 use crate::kernel_supervisor::ApiReloadCommand;
 
-/// The bus topic the kernel subscribes (SPEC §8.1, D-SPEC-149).
+/// The bus topic the kernel subscribes.
 const TOPIC: &str = "KERNEL_API_RELOAD_REQUEST";
 
-/// Our subscriber identity on the bus. Distinct from the kernel-internal
-/// publisher labels (`kernel:clocks`, `kernel:supervisor`) so the broker's
-/// echo-skip + audit logs disambiguate the inbound control channel.
+/// Our subscriber identity on the bus. Distinct from the kernel-internal publisher labels (`kernel:clocks`,
+/// `kernel:supervisor`) so the broker's echo-skip + audit logs disambiguate the inbound control channel.
 const SUBSCRIBER_NAME: &str = "kernel";
 
-/// Reconnect / retry backoff (the kernel's own broker is local + always up in
-/// steady state, so a short fixed delay is ample — this only paces a boot-order
-/// race or a transient socket churn).
+/// Reconnect / retry backoff (the kernel's own broker is local + always up in steady state, so a short fixed
+/// delay is ample — this only paces a boot-order race or a transient socket churn).
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
-/// Coalescing window for duplicate reload triggers. A single `reload-api`
-/// publish can reach this subscriber more than once (a publish-path fan-out
-/// artifact), and a fat-fingered operator double-fire is never a distinct
-/// operation — a swap takes seconds. We forward at most ONE reload command per
-/// window; later duplicates are dropped here so they never produce a redundant
-/// swap attempt + a spurious `SUPERVISION_API_RELOAD_REJECTED` (the
-/// concurrency guard in `run_api_swap` remains the deeper backstop for
-/// genuinely-distinct requests that arrive after a swap is already in flight).
+/// Coalescing window for duplicate reload triggers. A single `reload-api` publish can reach this subscriber more
+/// than once (a publish-path fan-out artifact), and a fat-fingered operator double-fire is never a distinct
+/// operation — a swap takes seconds. We forward at most ONE reload command per window; later duplicates are
+/// dropped here so they never produce a redundant swap attempt + a spurious `SUPERVISION_API_RELOAD_REJECTED`
+/// (the concurrency guard in `run_api_swap` remains the deeper backstop for genuinely-distinct requests that
+/// arrive after a swap is already in flight).
 const RELOAD_DEDUP_WINDOW: Duration = Duration::from_secs(3);
 
-/// Spawn the kernel's inbound api-reload bus subscriber. Returns the task
-/// handle (awaited / aborted at shutdown).
+/// Spawn the kernel's inbound api-reload bus subscriber. Returns the task handle (awaited / aborted at shutdown).
 pub fn spawn_api_reload_subscriber(
     bus_socket: PathBuf,
     authkey: Vec<u8>,
@@ -102,7 +82,7 @@ async fn run(
         info!(
             event = "KERNEL_API_RELOAD_SUBSCRIBER_READY",
             topic = TOPIC,
-            "kernel inbound bus subscriber attached (first inbound subscriber — §11.B.5)"
+            "kernel inbound bus subscriber attached (first inbound subscriber)"
         );
 
         // ── Receive loop ──────────────────────────────────────────────────
@@ -187,9 +167,9 @@ async fn sleep_or_shutdown(shutdown: &Arc<Notify>) -> bool {
     }
 }
 
-/// Extract `{reason, requested_by}` from a `KERNEL_API_RELOAD_REQUEST` envelope
-/// (SPEC §8.1 payload `{ts, reason, requested_by}`). Missing fields fall back to
-/// sane defaults so a malformed command still produces an auditable reload.
+/// Extract `{reason, requested_by}` from a `KERNEL_API_RELOAD_REQUEST` envelope ( payload `{ts, reason,
+/// requested_by}`). Missing fields fall back to sane defaults so a malformed command still produces an auditable
+/// reload.
 fn decode_reload_payload(envelope_bytes: &[u8]) -> (String, String) {
     let mut reason = String::from("unspecified");
     let mut requested_by = String::from("unknown");
@@ -263,10 +243,9 @@ mod tests {
         assert_eq!(requested_by, "unknown");
     }
 
-    /// Full P2 path: a `KERNEL_API_RELOAD_REQUEST` published to a real broker
-    /// is received by the kernel subscriber and forwarded as an
-    /// `ApiReloadCommand` onto the api watch_loop's reload channel. This proves
-    /// "the command reaches the loop" (rFP §6 P2 acceptance).
+    /// Full P2 path: a `KERNEL_API_RELOAD_REQUEST` published to a real broker is received by the kernel subscriber
+    /// and forwarded as an `ApiReloadCommand` onto the api watch_loop's reload channel. This proves "the command
+    /// reaches the loop" ( P2 acceptance).
     #[tokio::test]
     async fn reload_request_published_reaches_reload_channel() {
         use std::time::Duration;

@@ -1,21 +1,4 @@
-"""Phase 5 — ForkGC sweep tests (P5.H).
-
-Covers `titan_hcl/synthesis/fork_gc.py` against PLAN §P5.H + INV-Syn-10
-(conjunction predicate; in-doubt-keep; nightly sweep semantics).
-
-- sweep visits all pending_gc_targets (graduated + abandoned forks)
-- dry-run mode: no writes; SweepReport.plans + total_nodes_dropped populated
-- live mode: Kuzu HypothesisFork node deleted + durable log purged
-- per-sweep cap: forks past the cap are skipped, retried next sweep
-- INV-Syn-10 conjunction: each of (a)/(b)/(c) tested in isolation
-  - (a) cross-fork reference keeps the node alive
-  - (b) canonical anchor keeps the node alive
-  - (c) activation above floor keeps the node alive
-- repair-fork: parent concept never pruned (its anchor is canonical)
-- idempotency: re-sweep after purge → no-op for that fork
-- transactional safety: DuckDB rollback on memory_nodes failure leaves
-  the fork still pending
-"""
+"""ForkGC sweep tests."""
 from __future__ import annotations
 
 import os
@@ -118,8 +101,9 @@ def store(duck, graph, engram_store, writer, activation):
 
 @pytest.fixture()
 def gc(store, duck, graph, activation):
-    """ForkGC under test — no memory_db (cross-process scope skipped for
-    base tests; predicate-scope tests inject a synthetic memory_db)."""
+    """ForkGC under test — no memory_db (cross-process scope skipped for base tests; predicate-scope tests inject a
+    synthetic memory_db).
+    """
     return ForkGC(
         fork_store=store,
         synthesis_duckdb_conn=duck,
@@ -226,7 +210,7 @@ def test_sweep_idempotent_on_already_pruned_fork(store, duck, graph, gc):
     assert report2.forks_visited == 0
 
 
-# ── INV-Syn-10 predicate — clauses tested in isolation ─────────
+# ── predicate — clauses tested in isolation ─────────
 
 
 def _setup_memory_db_with_node(memory_db, node_id: int, source_id: str):
@@ -243,8 +227,7 @@ def _setup_memory_db_with_node(memory_db, node_id: int, source_id: str):
 def test_predicate_a_keeps_node_referenced_by_other_open_fork(
     store, duck, graph, activation,
 ):
-    """Predicate (a): if ANOTHER open fork also references the same node,
-    keep it — sole-inbound predicate fails."""
+    """Predicate (a): if ANOTHER open fork also references the same node, keep it — sole-inbound predicate fails."""
     mem_db = duckdb.connect(":memory:")
     try:
         _setup_memory_db_with_node(mem_db, 42, "tx_aaaa_referenced_here")

@@ -1,9 +1,4 @@
-"""
-api/maker.py
-Authenticated Maker Console — secured by Ed25519 signature verification.
-
-Only the holder of the Maker keypair can access these endpoints.
-"""
+"""api/maker.py Authenticated Maker Console — secured by Ed25519 signature verification."""
 import logging
 
 from fastapi import APIRouter, Request, Depends
@@ -30,12 +25,7 @@ def _ok(data: dict):
 # ---------------------------------------------------------------------------
 @router.post("/directive")
 async def submit_directive(request: Request):
-    """
-    Submit a new Prime Directive update.
-    Requires Ed25519 signature. Calls soul.evolve_soul() with the payload.
-
-    Body JSON: {"memo_data": "New directive text", "memo_signature": "base58_sig"}
-    """
+    """Submit a new Prime Directive update. Requires Ed25519 signature. Calls soul.evolve_soul() with the payload."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     body = await request.json()
@@ -70,9 +60,8 @@ async def submit_directive(request: Request):
 # ---------------------------------------------------------------------------
 @router.post("/divine-inspiration")
 async def trigger_divine_inspiration(request: Request):
-    """
-    Manually trigger Divine Inspiration via API (bypasses on-chain memo).
-    Forces the MoodEngine into ZEN state (1.0).
+    """Manually trigger Divine Inspiration via API (bypasses on-chain memo). Forces the MoodEngine into ZEN state
+    (1.0).
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -97,16 +86,8 @@ async def trigger_divine_inspiration(request: Request):
 # ---------------------------------------------------------------------------
 @router.post("/inject-memory")
 async def inject_memory(request: Request):
-    """
-    Direct Memory Injection — bypass the research/mempool pipeline and place
-    a high-weight memory directly into the Titan's persistent Cognee graph.
-
-    Use this when the Maker needs the Titan to know something immediately
-    (e.g., deadline changes, critical context, identity corrections).
-
-    Body JSON: {"text": "The project deadline moved to March 15th.", "weight": 5.0}
-    - text (required): The memory content to inject.
-    - weight (optional, default 5.0): Base weight (organic memories start at 1.0).
+    """Direct Memory Injection — bypass the research/mempool pipeline and place a high-weight memory directly into
+    the Titan's persistent Cognee graph.
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -146,20 +127,7 @@ async def inject_memory(request: Request):
 # ---------------------------------------------------------------------------
 @router.post("/x-force-post")
 async def x_force_post(request: Request):
-    """Maker override for the grounded-only X gate
-    (rFP_phase5_narrator_evolution §9.3 + §9.5 Q4).
-
-    Queues a high-significance catalyst into spirit_worker's X-post flow
-    with the `force_ungrounded` flag set — bypasses the grounding gate so
-    Maker can deliberately seed exploration of new topics Titan hasn't
-    learned yet. The normal rate-limit + quality-gate checks still apply.
-
-    Body JSON:
-      - topic (required): subject of the post, e.g. "aurora borealis"
-      - text_hint (optional): seed content. If empty, Titan composes freely.
-      - catalyst_type (optional, default "maker_force"): catalyst label for
-        telemetry / post_type selection.
-    """
+    """Maker override for the grounded-only X gate (Q4)."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     body = await request.json()
@@ -177,16 +145,7 @@ async def x_force_post(request: Request):
         return {"status": "error", "detail": "plugin bus unavailable"}
 
     try:
-        # Import constant from module directly — plugin.bus is an
-        # _RPCRemoteRef in the api subprocess, so attr access on it
-        # returns more remote refs that msgpack can't serialize. The
-        # constant is a plain string and lives in titan_hcl.bus.
         from titan_hcl.bus import make_msg, X_FORCE_POST
-        # D-SPEC-66 v1.11.0 PLAN §1.5 — dst flipped "spirit" → "social"
-        # to route to the Phase C live X_FORCE_POST subscriber in
-        # social_worker. Was previously landing at dead handler in
-        # spirit_worker.py:7995 (heartbeat-stub since fleet-wide
-        # Phase C 2026-05-14 → Maker force-post was off-air).
         bus.publish(make_msg(
             X_FORCE_POST, "maker_api", "social", {
                 "topic": topic,
@@ -207,26 +166,12 @@ async def x_force_post(request: Request):
 # ---------------------------------------------------------------------------
 @router.post("/resurrect")
 async def trigger_resurrection(request: Request):
-    """
-    Accepts a Maker Shard 1 envelope and triggers the full Resurrection Protocol.
-    Only functional when the Titan is in Limbo State (no keypair available).
-
-    Body JSON: {
-        "shard1_envelope": "hex-encoded Maker envelope",
-        "skip_onchain": false  (optional — skip on-chain Shard 3 fetch)
-    }
+    """Accepts a Maker Shard 1 envelope and triggers the full Resurrection Protocol. Only functional when the Titan
+    is in Limbo State (no keypair available).
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
 
-    # Limbo guard. NOTE (v1.47.0 / D-SPEC-109): the legacy
-    # `from titan_hcl import TitanHCL; TitanHCL._limbo_mode` read was
-    # retired with the V2 in-process parent. The live limbo signal
-    # (`kernel.limbo_mode`) is NOT yet surfaced to the api subprocess — it is
-    # hardcoded False here (state_mapping.py / dashboard.py), so this read
-    # preserves the prior always-"not in limbo" behavior without the dead
-    # class dependency. Surfacing live kernel limbo to the api is a separate
-    # follow-up; `scripts/resurrection.py` remains the on-disk limbo authority.
     if not bool(getattr(plugin, "_limbo_mode", False)):
         return {"status": "error", "detail": "Titan is not in Limbo State. Resurrection not needed."}
     body = await request.json()
@@ -255,10 +200,6 @@ async def trigger_resurrection(request: Request):
 
         logger.info("[Maker] Launching Resurrection Protocol...")
 
-        # Run resurrection as subprocess (it handles its own file I/O).
-        # Phase E.2.2 fix: 120s timeout would freeze the event loop for
-        # entire duration. Wrap in to_thread so /v4/* + /health stay
-        # responsive while resurrection runs.
         import asyncio
         result = await asyncio.to_thread(
             subprocess.run,
@@ -271,18 +212,6 @@ async def trigger_resurrection(request: Request):
         if result.returncode == 0:
             logger.info("[Maker] Resurrection Protocol completed successfully.")
 
-            # Mainnet Lifecycle Wiring rFP (2026-04-20): successful
-            # resurrection = GREAT CYCLE boundary. Tracker is persisted to
-            # disk by sovereignty_worker; next boot carries the incremented
-            # great_cycle count.
-            #
-            # v1.8.3 §4.L (D-SPEC-57, 2026-05-15): switched from direct
-            # `getattr(plugin, "sovereignty").increment_great_cycle()` to
-            # fire-and-forget bus event. Pre-carve the direct call was
-            # silently no-opping under Phase C api_subprocess (kernel_rpc
-            # cannot serialize the GreatCycleTracker class instance across
-            # processes per api_subprocess.py:274-277 comment block). The bus
-            # path reaches the new sovereignty_worker subprocess directly.
             try:
                 import time as _time
                 bus_inst = getattr(plugin, "bus", None)
@@ -339,15 +268,8 @@ async def trigger_resurrection(request: Request):
 # ---------------------------------------------------------------------------
 @router.post("/verify-cluster")
 async def verify_cluster(request: Request):
-    """
-    The Maker "gardens" the Titan's mind by verifying a knowledge cluster.
-    Sends a priority boost signal to the gatekeeper — memories in the verified
-    cluster get a weight boost during the next meditation epoch.
-
-    Body JSON: {
-        "cluster_name": "Solana Architecture",
-        "priority_boost": 1.5
-    }
+    """The Maker "gardens" the Titan's mind by verifying a knowledge cluster. Sends a priority boost signal to the
+    gatekeeper — memories in the verified cluster get a weight boost during the next meditation epoch.
     """
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
@@ -419,10 +341,7 @@ async def verify_cluster(request: Request):
 # ---------------------------------------------------------------------------
 @router.get("/audit")
 async def get_audit(request: Request):
-    """
-    Full sovereignty audit: gatekeeper stats, research usage,
-    guardian blocks, RL buffer size, memory health.
-    """
+    """Full sovereignty audit: gatekeeper stats, research usage, guardian blocks, RL buffer size, memory health."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
     try:
@@ -477,48 +396,20 @@ async def get_audit(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# POST /maker/shadow-swap — B.1 Shadow Core Swap (state-preserving restart)
+# POST /maker/shadow-swap — Shadow Core Swap (state-preserving restart)
 # ---------------------------------------------------------------------------
 @router.post("/shadow-swap")
 async def trigger_shadow_swap(request: Request):
-    """
-    Microkernel v2 Phase B.1 — trigger a state-preserving atomic kernel
-    restart via the shadow-swap orchestrator.
-
-    Body JSON: {"reason": "WHY", "grace": 120.0}
-
-    NO --force / no-skip-readiness option (per Maker design call —
-    forcing defeats the cognitive-respect purpose). Cognitive activities
-    (reasoning chains, dreaming, /chat, X posts, backup writes) are
-    waited on for up to `grace` seconds; if exceeded, swap is DEFERRED.
-
-    Returns the orchestrator result dict (event_id, outcome, phase,
-    elapsed_seconds, gap_seconds, blockers_waited_on, hibernate_acks).
-
-    Response status: 200 in all non-error orchestration outcomes
-    (including `deferred` and `rollback`); CLI maps outcome → exit code.
-    Server returns 5xx only for orchestrator-internal exceptions.
-    """
+    """Microkernel — trigger a state-preserving atomic kernel restart via the shadow-swap orchestrator."""
     titan_state = _get_plugin(request)
     body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
     reason = body.get("reason", "manual")
     grace = float(body.get("grace", 120.0))
-    # Microkernel v2 Phase B.2.1 — optional --force-b2-1 from CLI; forces
-    # the orchestrator's adoption-wait phase even when bus_ipc_socket_enabled
-    # is false. Used for isolation testing (no production effect today since
-    # adoption-wait no-ops with no spawn-mode workers wired).
     b2_1_forced = bool(body.get("b2_1_forced", False))
 
-    # 🛑 MAKER FULL-STOP (2026-04-28 PM late, post BUG-T1-INNER-MEMORY-CORRUPTION).
-    # Maker's directive: "I have given full stop on any shadow swapping because
-    # it does not work." Until the WAL/SHM defense-in-depth fix is verified
-    # end-to-end + recovery confirms data integrity is preserved across a real
-    # swap, this endpoint hard-blocks. Override is in titan_params.toml:
-    #     [microkernel.shadow_swap]
-    #     maker_full_stop = true   # default — set false to re-enable
     full_stop = True
     try:
-        # Config-as-SHM-state (C.5): whole config via params.load_titan_params
+        # Config-as-SHM-state: whole config via params.load_titan_params
         # (the retired config_loader.load_titan_config is gone).
         from titan_hcl.params import load_titan_params
         cfg = load_titan_params() or {}
@@ -530,10 +421,8 @@ async def trigger_shadow_swap(request: Request):
                        "— defaulting full_stop=True (safe).", cfg_err)
     if full_stop:
         logger.warning(
-            "[Maker] shadow-swap REFUSED — maker_full_stop=true "
-            "(reason=%r). Set [microkernel.shadow_swap].maker_full_stop=false "
-            "in titan_params.toml to re-enable. See BUG-T1-INNER-MEMORY-"
-            "CORRUPTION (2026-04-28 PM).", reason)
+            "[Maker] shadow-swap REFUSED — maker_full_stop=true (reason=%r). Set "
+            "[microkernel.shadow_swap].maker_full_stop=false in titan_params.toml to re-enable..", reason)
         return {
             "status": "error",
             "outcome": "refused",
@@ -551,11 +440,6 @@ async def trigger_shadow_swap(request: Request):
         }
 
     try:
-        # In api_subprocess, titan_state is a StateAccessor proxy that
-        # exposes kernel methods through known sub-attributes (kernel,
-        # soul, bus, guardian). Call via titan_state.kernel.shadow_swap_orchestrate
-        # — the kernel_rpc path becomes "kernel.shadow_swap_orchestrate"
-        # (added to KERNEL_RPC_EXPOSED_METHODS).
         kernel_ref = getattr(titan_state, "kernel", None)
         if kernel_ref is None:
             # Legacy mode (TitanCore) — call directly on titan_state
@@ -581,17 +465,7 @@ async def trigger_shadow_swap(request: Request):
 # ---------------------------------------------------------------------------
 @router.get("/upgrade-status", dependencies=[])
 async def upgrade_status(request: Request, event_id: str = ""):
-    """B.1 §7 — live + historical shadow swap state for the polling CLI.
-
-    No auth required (read-only observability). Two data sources:
-      1. kernel.shadow_swap_status(event_id) — live in-progress + recent
-         in-memory history (kernel's _shadow_swap_progress / _history)
-      2. data/shadow_swap_history.jsonl — full audit log on disk
-
-    With ?event_id=X — returns that specific swap's state (live OR history).
-    Without — returns the most recent active or completed swap + recent
-    history list from the jsonl audit log.
-    """
+    """live + historical shadow swap state for the polling CLI."""
     titan_state = _get_plugin(request)
 
     # 1. Live + in-memory state via kernel

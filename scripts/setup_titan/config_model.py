@@ -1,17 +1,4 @@
-"""Comment-aware TOML model for `setup_titan config` (W1.f).
-
-The whole point of W1.f (RFP): the config explorer is generated from each key's
-OWN inline comments — there is no parallel doc to drift. So this module reads a
-TOML file as lines, pairing every `key = value` with the contiguous comment
-block immediately above it (plus any trailing inline comment) as that key's
-help, and edits values IN PLACE on a single line so all comments + formatting
-survive.
-
-Stdlib-only (no tomlkit / tomllib needed): reads are line-based so comments are
-preserved; edits replace only the value span of one line. Multi-line arrays are
-surfaced read-only (edit-in-file) — scalars + single-line values are editable,
-which covers the knobs a tester actually turns.
-"""
+"""Comment-aware TOML model for `setup_titan config`."""
 from __future__ import annotations
 
 import re
@@ -117,12 +104,7 @@ def parse_toml_with_comments(path: Path) -> list[Entry]:
 
 
 def coerce_like(old_raw: str, user_input: str) -> str:
-    """Render `user_input` in the same TOML shape as `old_raw`.
-
-    - old was a quoted string  → quote the input (stripping any quotes the user added)
-    - old was a bool           → require true/false
-    - otherwise (number/bare)  → pass through verbatim
-    """
+    """Render `user_input` in the same TOML shape as `old_raw`."""
     user_input = user_input.strip()
     old = old_raw.strip()
     if old[:1] in ('"', "'"):
@@ -159,13 +141,7 @@ def find_entry(entries: list[Entry], dotted: str) -> list[Entry]:
 
 
 def set_by_dotted(path: Path, dotted: str, value: str) -> bool:
-    """Set an editable key identified by its dotted path (`section.key`).
-
-    Coerces `value` into the existing key's TOML shape (quoted string, bool,
-    number) so the file stays valid. Returns True if a unique editable entry
-    matched and was written, False otherwise (caller decides how to surface a
-    miss — e.g. the key may not exist in this config version).
-    """
+    """Set an editable key identified by its dotted path (`section.key`)."""
     matches = [e for e in find_entry(parse_toml_with_comments(path), dotted) if e.editable]
     if not matches:
         return False

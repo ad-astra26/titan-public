@@ -1,63 +1,31 @@
-//! journey — Per-cycle JourneyAccumulator + gift digest formulas for the
-//! §G5.1 UP-leg "balance gift" (P0.5 / PLAN §6.5).
-//!
-//! Each body or mind daemon maintains one [`JourneyAccumulator`] across the
-//! current cycle — defined as "ticks since the last `balanced` PulseEvent
-//! for this clock". On the next balanced pulse, the daemon calls
-//! [`JourneyAccumulator::finalize_body_gift`] (for body daemons) or
-//! [`JourneyAccumulator::finalize_mind_gift`] (for mind daemons), publishes
-//! the digest as `BODY_BALANCE_GIFT` / `MIND_BALANCE_GIFT`, then [`reset`]s.
-//!
-//! The trajectory tracked is the SAME tick stream feeding §G5.2's
-//! [`crate::homeostasis::stateful_update`] — same `x[t]` per tick, same
-//! `obs(prev, prev2)` 5-observable signature. The accumulator is a thin
-//! O(1)-per-tick aggregator on top.
-//!
-//! # Sovereign half
-//!
-//! PLAN §6.5.1: inner gifts only enrich inner_spirit; outer gifts only
-//! enrich outer_spirit. The accumulator is side-agnostic (it never names
-//! `Inner` / `Outer`); the daemon that owns the accumulator names its
-//! side in the [`TrinitySide`] field of the emitted gift digest.
-//!
-//! # First-cycle suppression
-//!
-//! Per PLAN §6.5.2: the very first balanced pulse after daemon boot only
-//! RESETS the accumulator — no gift emitted. This avoids gifting a
-//! cold-start partial cycle whose excursion_integral / path_length etc.
-//! are unrepresentative.
+//! journey — Per-cycle JourneyAccumulator + gift digest formulas for the UP-leg "balance gift" (PLAN).
 
 use std::convert::TryInto;
 
 use crate::homeostasis::LayerObs;
 
-/// Schumann sample stride — accumulator captures one snapshot every N ticks
-/// into [`JourneyAccumulator::snapshot_ring`] (PLAN §6.5.2 Maker call
-/// 2026-05-24 "sample every 3rd tick"). Body 7.83 Hz → 1 snapshot / ~0.38 s;
-/// Mind 23.49 Hz → 1 snapshot / ~0.13 s.
+/// Body 7.83 Hz → 1 snapshot / ~0.38 s; Mind 23.49 Hz → 1 snapshot / ~0.13 s.
 pub const JOURNEY_SAMPLE_STRIDE_TICKS: u8 = 3;
 
-/// Snapshot ring depth — 32 slots × N floats per slot (PLAN §6.5.2 storage
-/// budget body ~640 B / mind ~1.92 KB). When the ring fills, oldest slot is
-/// overwritten (newest 32 snapshots retained — sufficient to reconstruct the
-/// shape of a typical cycle since most balanced cycles end well before the
-/// 96-tick window).
+/// Snapshot ring depth — 32 slots × N floats per slot (PLAN storage budget body ~640 B / mind ~1.92 KB). When the
+/// ring fills, oldest slot is overwritten (newest 32 snapshots retained — sufficient to reconstruct the shape of
+/// a typical cycle since most balanced cycles end well before the 96-tick window).
 pub const JOURNEY_SNAPSHOT_RING_LEN: usize = 32;
 
-/// PLAN §6.5.3 BODY gift weights (quantitative essence of journey).
+/// PLAN BODY gift weights (quantitative essence of journey).
 #[derive(Debug, Clone, Copy)]
 pub struct BodyGiftWeights {
-    /// Total path-length weight (Σ_i path_length[i]).
+    /// Internal.
     pub w_m: f32,
-    /// Peak excursion weight (max_i peak_excursion[i]).
+    /// Internal.
     pub w_v: f32,
-    /// Excursion integral weight (Σ_i excursion_integral[i]).
+    /// Internal.
     pub w_e: f32,
     /// Duration-normalised weight (hard journey vs easy).
     pub w_t: f32,
 }
 
-/// PLAN §6.5.3 BODY default weights (start equal-ish, tune in §G5.2 verify gate).
+/// PLAN BODY default weights (start equal-ish, tune in verify gate).
 pub const BODY_GIFT_WEIGHTS: BodyGiftWeights = BodyGiftWeights {
     w_m: 0.30,
     w_v: 0.25,
@@ -65,20 +33,20 @@ pub const BODY_GIFT_WEIGHTS: BodyGiftWeights = BodyGiftWeights {
     w_t: 0.20,
 };
 
-/// PLAN §6.5.3 MIND gift weights (qualitative essence of journey).
+/// PLAN MIND gift weights (qualitative essence of journey).
 #[derive(Debug, Clone, Copy)]
 pub struct MindGiftWeights {
     /// Coherence-climb weight.
     pub w_c: f32,
     /// Polarity-resolution weight (polarity_max − |polarity_at_balance|).
     pub w_p: f32,
-    /// Direction-stability weight (1 − Σ_i direction_flips[i] / max_flips).
+    /// Internal.
     pub w_d: f32,
     /// Duration-normalised weight.
     pub w_t: f32,
 }
 
-/// PLAN §6.5.3 MIND default weights.
+/// PLAN MIND default weights.
 pub const MIND_GIFT_WEIGHTS: MindGiftWeights = MindGiftWeights {
     w_c: 0.40,
     w_p: 0.30,
@@ -86,9 +54,8 @@ pub const MIND_GIFT_WEIGHTS: MindGiftWeights = MindGiftWeights {
     w_t: 0.10,
 };
 
-/// Which half of the trinity a journey/gift belongs to. Sovereign-half is
-/// preserved by routing: an [`TrinitySide::Inner`] gift only enriches
-/// `inner_spirit_45d`; an [`TrinitySide::Outer`] gift only enriches
+/// Which half of the trinity a journey/gift belongs to. Sovereign-half is preserved by routing: an
+/// [`TrinitySide::Inner`] gift only enriches `inner_spirit_45d`; an [`TrinitySide::Outer`] gift only enriches
 /// `outer_spirit_45d`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrinitySide {
@@ -108,26 +75,21 @@ impl TrinitySide {
     }
 }
 
-/// Per-tick inputs to [`JourneyAccumulator::tick`]. Body daemons supply N=5,
-/// mind daemons supply N=15. `obs` is the same 5-observable signature
-/// [`crate::homeostasis::observe`] already computes for the §G5.2 spring.
+/// Per-tick inputs to [`JourneyAccumulator::tick`]. Body daemons supply N=5, mind daemons supply N=15. `obs` is
+/// the same 5-observable signature [`crate::homeostasis::observe`] already computes for the spring.
 #[derive(Debug, Clone, Copy)]
 pub struct JourneyTickInputs<'a, const N: usize> {
-    /// The traveling tensor at this Schumann tick (post-§G5.2 integrator).
+    /// The traveling tensor at this Schumann tick (post- integrator).
     pub x: &'a [f32; N],
-    /// The 5-observable signature of (prev, prev2) — passed in so the
-    /// daemon's existing per-tick `observe()` call is reused (no double-compute).
+    /// The 5-observable signature of (prev, prev2) — passed in so the daemon's existing per-tick `observe()` call is
+    /// reused (no double-compute).
     pub obs: LayerObs,
-    /// Monotonic seconds since UNIX epoch at tick time. Source: daemon's
-    /// existing `now_secs()` helper (matches BODY_STATE / MIND_STATE `ts`).
+    /// Monotonic seconds since UNIX epoch at tick time. Source: daemon's existing `now_secs()` helper (matches
+    /// BODY_STATE / MIND_STATE `ts`).
     pub now_secs: f32,
 }
 
 /// Per-dim + summary aggregates accumulated across one body/mind cycle.
-///
-/// All updates are O(N) per tick (a handful of scalar additions/comparisons
-/// per dim plus one snapshot copy every [`JOURNEY_SAMPLE_STRIDE_TICKS`]
-/// ticks) — well within the µs-scale per-tick budget [PLAN §6.5.2].
 #[derive(Debug, Clone)]
 pub struct JourneyAccumulator<const N: usize> {
     // Per-dim quantitative aggregates.
@@ -158,17 +120,17 @@ pub struct JourneyAccumulator<const N: usize> {
     snapshot_head: u8,
     tick_since_last_sample: u8,
 
-    // Cycle-duration normalisation (median EMA per PLAN §6.5.3).
+    // Cycle-duration normalisation (median EMA per PLAN).
     median_cycle_ema: f32,
     has_completed_cycle: bool,
 
-    // First-cycle suppression (PLAN §6.5.2).
+    // First-cycle suppression (PLAN).
     first_balanced_pulse_seen: bool,
 }
 
 impl<const N: usize> JourneyAccumulator<N> {
-    /// Fresh accumulator at daemon boot — first balanced pulse will be
-    /// consumed without emitting (PLAN §6.5.2 "first cycle suppressed").
+    /// Fresh accumulator at daemon boot — first balanced pulse will be consumed without emitting (PLAN "first cycle
+    /// suppressed").
     pub fn new() -> Self {
         Self {
             peak_excursion: [0.0; N],
@@ -195,9 +157,8 @@ impl<const N: usize> JourneyAccumulator<N> {
         }
     }
 
-    /// Per-Schumann-tick update — O(N). Daemons call this every tick AFTER
-    /// the §G5.2 integrator settles the new x[t] (PLAN §6.5.2 "running per-dim
-    /// statistics over the cycle").
+    /// Per-Schumann-tick update — O(N). Daemons call this every tick AFTER the integrator settles the new x[t] (PLAN
+    /// "running per-dim statistics over the cycle").
     pub fn tick(&mut self, inputs: JourneyTickInputs<'_, N>) {
         if self.cycle_tick_count == 0 && !self.has_prior_tick {
             self.cycle_start_ts = inputs.now_secs;
@@ -270,18 +231,15 @@ impl<const N: usize> JourneyAccumulator<N> {
         self.has_prior_tick = true;
     }
 
-    /// Mark current tick's `polarity_at_balance` — daemons call this once
-    /// at the same moment the balanced pulse rising-edge is detected
-    /// (before `finalize_*` + `reset_for_next_cycle`), so the digest
-    /// captures the polarity AT the moment of balance (not the cycle-peak).
+    /// Mark current tick's `polarity_at_balance` — daemons call this once at the same moment the balanced pulse
+    /// rising-edge is detected (before `finalize_*` + `reset_for_next_cycle`), so the digest captures the polarity AT
+    /// the moment of balance (not the cycle-peak).
     pub fn mark_balanced(&mut self, obs: LayerObs) {
         self.polarity_at_balance = obs.polarity.abs();
     }
 
-    /// Finalize the BODY gift digest at the current balanced moment.
-    /// Returns `None` for the very first balanced pulse after boot
-    /// (PLAN §6.5.2 first-cycle suppression); caller still calls
-    /// [`reset_for_next_cycle`] in both branches.
+    /// Finalize the BODY gift digest at the current balanced moment. Returns `None` for the very first balanced pulse
+    /// after boot (PLAN first-cycle suppression); caller still calls [`reset_for_next_cycle`] in both branches.
     pub fn finalize_body_gift(&self, weights: &BodyGiftWeights) -> Option<BodyJourneyDigest<N>> {
         if !self.first_balanced_pulse_seen {
             return None;
@@ -325,8 +283,8 @@ impl<const N: usize> JourneyAccumulator<N> {
         })
     }
 
-    /// Finalize the MIND gift digest at the current balanced moment.
-    /// Returns `None` on first cycle / empty cycle (see body variant).
+    /// Finalize the MIND gift digest at the current balanced moment. Returns `None` on first cycle / empty cycle (see
+    /// body variant).
     pub fn finalize_mind_gift(&self, weights: &MindGiftWeights) -> Option<MindJourneyDigest<N>> {
         if !self.first_balanced_pulse_seen {
             return None;
@@ -375,10 +333,9 @@ impl<const N: usize> JourneyAccumulator<N> {
         })
     }
 
-    /// Reset state for the next cycle. The median-cycle EMA absorbs the
-    /// just-finalised cycle's seconds (only after first complete cycle).
-    /// Always mark `first_balanced_pulse_seen = true` after first reset
-    /// (so the very first call returns None gifts but subsequent ones emit).
+    /// Reset state for the next cycle. The median-cycle EMA absorbs the just-finalised cycle's seconds (only after
+    /// first complete cycle). Always mark `first_balanced_pulse_seen = true` after first reset (so the very first
+    /// call returns None gifts but subsequent ones emit).
     pub fn reset_for_next_cycle(&mut self) {
         if self.first_balanced_pulse_seen && self.cycle_tick_count > 0 {
             let cycle_seconds = (self.last_tick_ts - self.cycle_start_ts).max(0.0);
@@ -416,9 +373,8 @@ impl<const N: usize> JourneyAccumulator<N> {
         self.median_cycle_ema
     }
 
-    /// True iff this accumulator has already received one balanced pulse and
-    /// is now tracking its second-or-later cycle (i.e. the next finalize_*
-    /// call will return Some(_), not None).
+    /// True iff this accumulator has already received one balanced pulse and is now tracking its second-or-later
+    /// cycle (i.e. the next finalize_* call will return Some(_), not None).
     pub fn is_armed(&self) -> bool {
         self.first_balanced_pulse_seen
     }
@@ -428,10 +384,8 @@ impl<const N: usize> JourneyAccumulator<N> {
         self.cycle_tick_count
     }
 
-    /// Return the live snapshot ring in oldest-first order, padded with
-    /// the LAST snapshot (or `[0.0; N]` if ring empty) so the returned
-    /// `Vec` is always [`JOURNEY_SNAPSHOT_RING_LEN`] long for stable
-    /// downstream consumers.
+    /// Return the live snapshot ring in oldest-first order, padded with the LAST snapshot (or `[0.0; N]` if ring
+    /// empty) so the returned `Vec` is always [`JOURNEY_SNAPSHOT_RING_LEN`] long for stable downstream consumers.
     fn snapshots_oldest_first(&self) -> [[f32; N]; JOURNEY_SNAPSHOT_RING_LEN] {
         let mut out = [[0.0_f32; N]; JOURNEY_SNAPSHOT_RING_LEN];
         let count = self.snapshot_count as usize;
@@ -467,11 +421,11 @@ impl<const N: usize> Default for JourneyAccumulator<N> {
     }
 }
 
-/// PLAN §6.5.1 body-balance gift payload. Body daemons publish this on the
-/// `BODY_BALANCE_GIFT` bus event when their sphere clock pulses balanced.
+/// PLAN body-balance gift payload. Body daemons publish this on the `BODY_BALANCE_GIFT` bus event when their
+/// sphere clock pulses balanced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BodyJourneyDigest<const N: usize> {
-    /// Aggregate amplitude per the §6.5.3 body formula; non-negative.
+    /// Aggregate amplitude per the body formula; non-negative.
     pub gift_amplitude: f32,
     /// Wall-clock seconds the cycle spanned.
     pub cycle_duration_s: f32,
@@ -489,19 +443,17 @@ pub struct BodyJourneyDigest<const N: usize> {
     pub polarity_max: f32,
     /// Layer |polarity| at the balanced pulse moment.
     pub polarity_at_balance: f32,
-    /// Per-dim contribution to body amplitude, normalised Σ = 1.0
-    /// (path_length share).
+    /// Per-dim contribution to body amplitude, normalised Σ = 1.0 (path_length share).
     pub per_dim_contribution: [f32; N],
-    /// Stride-sampled tensor snapshots (oldest-first; padded with last
-    /// real snapshot when ring not yet full).
+    /// Stride-sampled tensor snapshots (oldest-first; padded with last real snapshot when ring not yet full).
     pub snapshots: [[f32; N]; JOURNEY_SNAPSHOT_RING_LEN],
 }
 
-/// PLAN §6.5.1 mind-balance gift payload. Mind daemons publish this on the
-/// `MIND_BALANCE_GIFT` bus event when their sphere clock pulses balanced.
+/// PLAN mind-balance gift payload. Mind daemons publish this on the `MIND_BALANCE_GIFT` bus event when their
+/// sphere clock pulses balanced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MindJourneyDigest<const N: usize> {
-    /// Aggregate amplitude per the §6.5.3 mind formula; non-negative.
+    /// Aggregate amplitude per the mind formula; non-negative.
     pub gift_amplitude: f32,
     /// Wall-clock seconds the cycle spanned.
     pub cycle_duration_s: f32,
@@ -527,8 +479,8 @@ pub struct MindJourneyDigest<const N: usize> {
     pub snapshots: [[f32; N]; JOURNEY_SNAPSHOT_RING_LEN],
 }
 
-/// Normalise an array to sum=1.0. If the sum is ≤ 0 (zero/empty cycle), all
-/// outputs default to `1/N` (uniform — implicit "no dim was the protagonist").
+/// Normalise an array to sum=1.0. If the sum is ≤ 0 (zero/empty cycle), all outputs default to `1/N` (uniform —
+/// implicit "no dim was the protagonist").
 fn normalise_to_unit_sum<const N: usize>(v: &[f32; N]) -> [f32; N] {
     let s: f32 = v.iter().sum();
     let mut out = [0.0_f32; N];
@@ -543,9 +495,8 @@ fn normalise_to_unit_sum<const N: usize>(v: &[f32; N]) -> [f32; N] {
     out
 }
 
-/// Pack a `[f32; N]` with values in [0,1] into a `[u8; N]` for SQL storage
-/// (PLAN §6.5.6 u8-quantisation; 1/256 ≈ 0.004 precision, well below dim
-/// noise floor). Values outside [0,1] are saturated.
+/// Pack a `[f32; N]` with values in [0,1] into a `[u8; N]` for SQL storage (PLAN u8-quantisation; 1/256 ≈ 0.004
+/// precision, well below dim noise floor). Values outside [0,1] are saturated.
 pub fn u8_quantise<const N: usize>(v: &[f32; N]) -> [u8; N] {
     let mut out = [0_u8; N];
     for i in 0..N {
@@ -666,11 +617,6 @@ mod tests {
                 now_secs: i as f32 * 0.1,
             });
         }
-        // Deltas tick-to-tick: |0.6-0.5|+|0.4-0.6|+|0.5-0.4| = 0.1+0.2+0.1 = 0.4 per dim 0.
-        // dim 0: 0.1 + 0.2 + 0.1 = 0.4
-        // dim 1: 0.1 + 0.2 + 0.1 = 0.4
-        // dim 2: 0
-        // Internally first tick has no prior, so 3 deltas added.
         assert!((acc.path_length[0] - 0.4).abs() < 1e-5);
         assert!((acc.path_length[1] - 0.4).abs() < 1e-5);
         assert!((acc.path_length[2] - 0.0).abs() < 1e-5);

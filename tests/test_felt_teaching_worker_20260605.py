@@ -1,19 +1,4 @@
-"""RFP_inner_outer_felt_teaching_bridge §7.4 — Phase 4: the felt_teaching consumer.
-
-Covers `titan_hcl/modules/felt_teaching_worker.py`:
-  • felt_evidence_strength (Q3 reward) — mean lived-neuromod magnitude × recurrence,
-    bounded [0,1]
-  • _FeltTeachingStore — the worker's OWN store (status lifecycle, dedup, recurrence,
-    mark_matured); separate from synthesis.duckdb (G21)
-  • LanguageTeacher.build_felt_perturbation — prompt-build only
-  • _process_candidate — drives CGN via record_felt_experience (PROPOSE-ONLY, a complete
-    value-net "experience" transition; INV-Syn-ENG-4); status lifecycle; frame_dependent
-    when the Object is already in the grounded-view (F⊗C, never overwrite); dedup against
-    the own store; reward bounded
-
-The worker drives CGN through CGNConsumerClient.record_felt_experience / emit_cross_insight
-ONLY (the fakes expose exactly those) — proving propose-only by construction.
-"""
+"""the felt_teaching consumer."""
 from __future__ import annotations
 
 import json
@@ -30,10 +15,10 @@ from titan_hcl.logic.language_teacher import LanguageTeacher
 
 
 class _FakeClient:
-    """CGN consumer surface the worker is allowed to use — record_felt_experience
-    (complete value-net "experience" transition; INV-Syn-ENG-4) + emit_cross_insight
-    (peer learning). NO grounding-write method exists, so any non-propose-only attempt
-    would AttributeError (propose-only by construction)."""
+    """CGN consumer surface the worker is allowed to use — record_felt_experience (complete value-net "experience"
+    transition) + emit_cross_insight (peer learning). NO grounding-write method exists, so any non-propose-only
+    attempt would AttributeError (propose-only by construction).
+    """
 
     def __init__(self):
         self.experiences = []

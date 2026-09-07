@@ -1,23 +1,4 @@
-"""titan_hcl/logic/spirit_helpers.py — pure spirit-loop helper functions.
-
-rFP §3G Phase 10C — extracted from ``titan_hcl/modules/spirit_loop.py`` (the
-orphan helper module left behind by the deleted ``spirit_worker`` after the
-D8-3 spirit→cognitive migration). Per the function-ownership audit §1.2
-(``AUDIT_spirit_loop_function_ownership.md``) these are PURE helpers — keyword
-matching + scalar arithmetic, numpy-free slope math, deterministic file I/O,
-and small bus-publish wrappers. None of them carry heavy ML / CGN
-dependencies, so importing this module must NOT pull ``torch`` or any ``cgn``
-package (enforced by ``tests/test_logic_spirit_helpers_no_heavy_imports.py``).
-
-Canonical import surface for the relocated helpers. Consumers:
-  - ``logic/reflex_intuition.py``      → ``_compute_spirit_reflex_intuition``
-  - ``logic/inner_spirit_sidecar.py``  → ``_load_birth_state``
-  - ``modules/spirit_loop.py``         → trajectory / bus / felt / dedup helpers
-    (consumed by the consciousness functions still resident there pending the
-    Phase 10D cognitive_worker absorption + Rust-SHM consumer-fix)
-  - ``modules/observatory_worker.py``  → ``_send_msg`` (10E snapshot builders)
-  - ``modules/meditation_worker.py``   → felt + bridge-dedup helpers (10G)
-"""
+"""titan_hcl/logic/spirit_helpers.py — pure spirit-loop helper functions."""
 from __future__ import annotations
 
 import json
@@ -30,41 +11,16 @@ from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
-# rFP_trinity_130d_awakening §12 / SPEC §23.6 SAT[0,5] — birth_state
-# always-on cache. Loaded once on first call from data/birth_dna_snapshot.json
-# (or birth_state.json if present). Required for inner_spirit
-# self_recognition + origin_connection dims.
 _BIRTH_STATE_CACHE: list | None = None
 _BIRTH_STATE_LOADED: bool = False
 
 
 def _load_birth_state() -> list | None:
-    """Load Titan's birth-DNA vector. Cached after first call.
-
-    Returns None only on first-load failure; once loaded, the cached value
-    is reused for the lifetime of the process.
-
-    rFP_trinity_130d_phase2_5_closure §4 (2026-05-08): updated to handle
-    the rich birth_dna_snapshot.json schema where the top-level ``dna``
-    key is a dict (neuromodulator_dna / expression_composites /
-    sphere_clock / consciousness / neural_nervous_system / _meta) rather
-    than a flat list. We now derive a stable 45-element birth vector
-    deterministically from the file's ``hash`` field — same hash → same
-    birth vector across restarts. Accepts the legacy flat-list schemas
-    too (birth_state.json, ``birth_state``/``vector``/``state``/``dna`` as list).
-    """
+    """Load Titan's birth-DNA vector. Cached after first call."""
     global _BIRTH_STATE_CACHE, _BIRTH_STATE_LOADED
     if _BIRTH_STATE_LOADED:
         return _BIRTH_STATE_CACHE
     _BIRTH_STATE_LOADED = True  # set even on failure to avoid re-trying
-    # rFP_trinity_130d_phase2_5_closure §4 (2026-05-08, T2 deploy fix):
-    # T2/T3 deployments may not have birth_dna_snapshot.json at all
-    # (the file is T1-canonical from initial setup, not git-synced per
-    # directive_t2_deployment_safety.md). When no file exists, derive
-    # a deterministic birth vector from the Titan's ID — so each Titan
-    # has a STABLE-PER-TITAN birth identity, and SPEC §23.6 SAT[0]
-    # self_recognition (cosine_sim(spirit[:3], birth[:3])) computes
-    # against a constant reference vector unique to that Titan.
     _titan_id_for_seed = "T1"
     try:
         from titan_hcl.core.state_registry import resolve_titan_id
@@ -94,12 +50,6 @@ def _load_birth_state() -> list | None:
                         if isinstance(v, list):
                             _BIRTH_STATE_CACHE = v
                             break
-                    # Schema C — current birth_dna_snapshot.json: ``dna``
-                    # is a nested dict. Derive a deterministic 45-element
-                    # vector from the file's ``hash`` field. The hash is
-                    # stable across the Titan's lifetime so birth[:3]
-                    # used by SPEC §23.6 SAT[0] self_recognition stays
-                    # constant. Distribution is uniform [0, 1].
                     if not _BIRTH_STATE_CACHE:
                         h = data.get("hash") or ""
                         if isinstance(h, str) and len(h) >= 64:
@@ -126,9 +76,6 @@ def _load_birth_state() -> list | None:
     except Exception as _e:
         swallow_warn('[SpiritLoop] birth_state load', _e,
                      key="modules.spirit_loop.birth_state_load", throttle=1)
-    # No file — derive deterministic 45D vector from titan_id (T2/T3
-    # deploys without birth_dna_snapshot.json land here). Stable across
-    # restarts; unique per Titan.
     if not _BIRTH_STATE_CACHE:
         try:
             import hashlib as _hl
@@ -158,17 +105,7 @@ def _load_birth_state() -> list | None:
 def _compute_spirit_reflex_intuition(stimulus: dict, spirit_tensor: list,
                                       consciousness, unified_spirit,
                                       sphere_clock, body_state, mind_state) -> list:
-    """
-    Spirit's Intuition about which reflexes should fire.
-
-    Spirit senses consciousness-level patterns:
-    - self_reflection: Spirit detects identity questions, existential topics
-    - time_awareness: Spirit senses temporal context, rhythm references
-    - guardian_shield: Spirit detects sovereignty threats (highest priority)
-
-    Spirit also contributes cross-domain signals: memory_recall (deep context),
-    identity_check (consciousness coherence), knowledge_search (growth impulse).
-    """
+    """Spirit's Intuition about which reflexes should fire."""
     signals = []
     message = stimulus.get("message", "")
     msg_lower = message.lower()
@@ -359,11 +296,7 @@ def _compute_spirit_reflex_intuition(stimulus: dict, spirit_tensor: list,
 
 
 def _compute_trajectory(recent_epochs: list, num_dims: int = None) -> "StateVector":
-    """Compute trajectory (linear slopes) over the rolling window.
-
-    Handles mixed-dimension epochs gracefully — if previous epochs had 9D
-    and current has 67D, missing dimensions slope from zero.
-    """
+    """Compute trajectory (linear slopes) over the rolling window."""
     from titan_hcl.logic.consciousness import StateVector, NUM_DIMS, EXTENDED_NUM_DIMS
 
     n = len(recent_epochs)
@@ -412,10 +345,6 @@ def _send_response(send_queue, src: str, dst: str, payload: dict, rid: str) -> N
     _send_msg(send_queue, bus.RESPONSE, src, dst, payload, rid)
 
 
-# Heartbeat throttle (Phase E Fix 2): 3s minimum interval per process.
-# spirit_worker has 6 _send_heartbeat call sites in its main loop; without
-# throttle, observed emission was 5.76 msg/s (17× expected), saturating
-# Guardian's queue. 3s leaves headroom under tightest 60s Guardian timeout.
 _last_hb_ts: float = 0.0
 
 
@@ -434,11 +363,7 @@ def _send_heartbeat(send_queue, name: str) -> None:
 
 
 def _build_felt_snapshot(neuromod_system, dream_cycle: int = 0) -> dict:
-    """Build a compact felt-state snapshot for memory injection.
-
-    Stored in DuckDB neuromod_context column. Used by Bridge B
-    for recall perturbation (somatic re-experiencing).
-    """
+    """Build a compact felt-state snapshot for memory injection."""
     if not neuromod_system:
         return {}
     import time as _t

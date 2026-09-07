@@ -1,20 +1,4 @@
-"""
-Visual modality declaration for SensoryHub.
-
-30D features from SpatialPerception → Trinity targets:
-  Physical (5D)  → outer_body (interoception, proprioception, entropy, thermal)
-  Pattern (5D)   → outer_mind Feeling[5:10] (social_temp, community_res, etc.)
-  Semantic (5D)  → outer_mind Thinking[0:5] (complexity, beauty, warmth → cognitive)
-  Spatial features modulate outer_body.
-  Journey (5D) + Resonance (5D) available for post-processing (neuromod nudge, memory).
-
-Index remaps preserve the original wiring from the G1+GP handler:
-  physical[4] (harmony)     → outer_body[0] (interoception)
-  physical[1] (edge_density) → outer_body[1] (proprioception)
-  physical[3] (spatial_freq) → outer_body[3] (entropy)
-  physical[0] (color_entropy)→ outer_body[4] (thermal)
-  outer_body[2] (somatosensation) gets flat nudge only (creation felt)
-"""
+"""Visual modality declaration for SensoryHub."""
 from . import SensoryModality, TargetSpec, ModulationSpec
 
 MODALITY = SensoryModality(

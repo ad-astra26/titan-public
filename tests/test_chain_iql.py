@@ -1,12 +1,4 @@
-"""
-Tests for TUNING-012 v2 Sub-phase B — Chain-Level IQL Hierarchy.
-
-Verifies:
-  - task_embedding helpers (encode_task, extract_chain_template)
-  - ChainTemplateQNet forward/backward
-  - ChainIQL buffer + template registry + training + best-template lookup
-  - JSON persistence round-trip
-"""
+"""Tests for — Chain-Level IQL Hierarchy."""
 
 import json
 import os
@@ -243,11 +235,11 @@ class TestChainIQL:
         assert id_b == 1
 
     def test_stratified_sampling_reports_groups(self, tmp_path):
-        """Phase D pre-flight #4b: stratified sampling reports group count and
-        ensures rare templates aren't drowned out by a dominant template."""
+        """pre-flight #4b: stratified sampling reports group count and ensures rare templates aren't drowned out by a
+        dominant template.
+        """
         iql = ChainIQL(dna=_dna(), save_dir=str(tmp_path))
         task_emb = encode_task("meta", "trig", [0.5] * 132)
-        # Skewed buffer: 90 of template A, 10 of template B (matches T1 collapse)
         for _ in range(90):
             iql.record_chain_outcome(
                 task_emb, ["FORMULATE.define"],
@@ -266,8 +258,9 @@ class TestChainIQL:
         assert result["samples"] == 20
 
     def test_stratified_with_single_template_unchanged(self, tmp_path):
-        """Backwards compatibility: when there's only 1 template, behavior is
-        equivalent to uniform random — full batch from the single group."""
+        """Backwards compatibility: when there's only 1 template, behavior is equivalent to uniform random — full batch
+        from the single group.
+        """
         iql = ChainIQL(dna=_dna(), save_dir=str(tmp_path))
         task_emb = encode_task("meta", "trig", [0.5] * 132)
         for _ in range(50):
@@ -281,8 +274,8 @@ class TestChainIQL:
         assert result["samples"] == 32
 
     def test_stratified_rare_template_gets_signal(self, tmp_path):
-        """The whole point of #4b: a rare-but-strong template should be
-        learnable even when the buffer is dominated by a frequent-mediocre one.
+        """The whole point of #4b: a rare-but-strong template should be learnable even when the buffer is dominated by a
+        frequent-mediocre one.
         """
         iql = ChainIQL(dna=_dna(), save_dir=str(tmp_path))
         task_emb = encode_task("meta", "trig", [0.5] * 132)
@@ -312,15 +305,16 @@ class TestChainIQL:
         )
 
 
-# ── Phase D.1 — External Reward Injection (META_LANGUAGE loop) ───────
+# ── — External Reward Injection (META_LANGUAGE loop) ───────
 
 
 class TestExternalRewardInjection:
-    """Phase D.1: chain_iql.apply_external_reward blends external rewards
-    from the META_LANGUAGE closed loop into buffer entries (Option B)."""
+    """chain_iql.apply_external_reward blends external rewards from the META_LANGUAGE closed loop into buffer entries
+    (Option B).
+    """
 
     def test_record_chain_outcome_persists_chain_id(self, tmp_path):
-        """D.1: chain_id is carried into the buffer entry."""
+        """chain_id is carried into the buffer entry."""
         iql = ChainIQL(dna=_dna(), save_dir=str(tmp_path))
         task_emb = encode_task("meta", "trig", [0.5] * 132)
         iql.record_chain_outcome(

@@ -1,9 +1,4 @@
-"""P2 self-calibrating recall floors — gibberish baseline (RFP_synthesis_decision_authority).
-
-Pins the noise-floor calibration: a gibberish probe's top cosine sets the floors
-so real recall (above the noise floor) → Sovereign and at-noise → Collaborative,
-adapting to the embedder's compressed-high band (D5) instead of a fixed floor.
-"""
+"""P2 self-calibrating recall floors — gibberish baseline."""
 from titan_hcl.synthesis.recall_calibration import (
     GIBBERISH_PROMPTS,
     GibberishBaseline,
@@ -35,8 +30,9 @@ def test_ema_smooths_subsequent_samples():
 
 
 def test_floors_track_a_high_noise_floor():
-    """If the embedder's gibberish floor is high (0.76), the known floor rises
-    with it — the D5 'compressed band' case the fixed 0.65 floor mishandled."""
+    """If the embedder's gibberish floor is high (0.76), the known floor rises with it — the 'compressed band' case
+    the fixed 0.65 floor mishandled.
+    """
     b = GibberishBaseline(margin=0.04)
     b.update(0.76)
     known, present = b.floors()
@@ -79,7 +75,7 @@ def test_gibberish_prompts_are_nonempty_strings():
 
 
 # ── P2 decision table — calibrated floors route on cosine RELEVANCE ───────────
-# (RFP §7.P2.3: the decision is now keyed on the EngineRecall cosine; the
+# (the decision is now keyed on the EngineRecall cosine; the
 # relevance-blind regression — gibberish → Sovereign — is killed.)
 
 def _thresholds_from(baseline):
@@ -102,7 +98,7 @@ def _route(cosine, thr, *, informational=True):
 
 
 def test_known_cosine_routes_sovereign():
-    # Embedder gibberish floor ~0.74 (the compressed-high D5 band).
+    # Embedder gibberish floor ~0.74 (the compressed-high band).
     b = GibberishBaseline(margin=0.04)
     b.update(0.74)                       # ceiling 0.74 → floors 0.78 / 0.74
     thr = _thresholds_from(b)
@@ -118,8 +114,9 @@ def test_partial_cosine_routes_collaborative():
 
 
 def test_gibberish_cosine_routes_research_not_sovereign():
-    """THE relevance-blind regression: a noise-floor cosine (0.70 < present 0.74)
-    must route to Research, NOT Sovereign. The fixed 0.65 floor mis-routed it."""
+    """THE relevance-blind regression: a noise-floor cosine (0.70 < present 0.74) must route to Research, NOT
+    Sovereign. The fixed 0.65 floor mis-routed it.
+    """
     b = GibberishBaseline(margin=0.04)
     b.update(0.74)                       # floors 0.78 / 0.74
     thr = _thresholds_from(b)

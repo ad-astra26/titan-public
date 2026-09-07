@@ -1,20 +1,4 @@
-"""
-titan_hcl/logic/arc/session.py — ARC-AGI-3 Session Manager.
-
-Manages the full ARC-AGI-3 interaction loop via the official SDK:
-  1. Reset game → receive initial frame
-  2. GridPerception encodes frame → Trinity tensor update
-  3. NS personality programs provide strategic signals (read-only)
-  4. ActionMapper selects action from signals + learned scorer
-  5. SDK step → receive next frame
-  6. Derive reward from level completion
-  7. Train action-scorer NN from rewards
-  8. Repeat until WIN, GAME_OVER, or max steps
-  9. HAOV loop: Hypothesize→Act→Observe→Verify (Phase A2)
-
-All operations are synchronous (SDK is blocking).
-NS programs are loaded READ-ONLY — never modified during ARC play.
-"""
+"""titan_hcl/logic/arc/session.py — ARC-AGI-3 Session Manager."""
 import logging
 import os
 import time
@@ -44,16 +28,7 @@ class Hypothesis:
 
 
 class HAOVTracker:
-    """Tracks hypotheses about puzzle rules across steps within an episode.
-
-    The HAOV loop maps to meta-reasoning primitives:
-      HYPOTHESIZE → generate rule from pattern observation
-      ACT → execute action to test hypothesis
-      OBSERVE → compare predicted vs actual grid outcome
-      VERIFY → update confidence: confirm or falsify
-
-    Verified hypotheses become high-confidence action selection signals.
-    """
+    """Tracks hypotheses about puzzle rules across steps within an episode."""
 
     def __init__(self, max_hypotheses: int = 20):
         self._hypotheses: list[Hypothesis] = []
@@ -74,20 +49,7 @@ class HAOVTracker:
 
     def hypothesize(self, action: int, pattern_info: dict,
                     features: dict) -> Optional[Hypothesis]:
-        """HYPOTHESIZE: form a rule hypothesis from observed patterns.
-
-        Called when PGL detects a significant pattern or the forward model
-        makes a confident prediction.
-
-        Args:
-            action: the action being hypothesized about
-            pattern_info: dict with keys like 'best_match', 'surprise',
-                          'pattern_deltas', 'salient_observation'
-            features: current grid features dict
-
-        Returns:
-            New hypothesis or None if nothing worth hypothesizing.
-        """
+        """HYPOTHESIZE: form a rule hypothesis from observed patterns."""
         best_match = pattern_info.get("best_match", "")
         surprise = pattern_info.get("surprise", 0.0)
         deltas = pattern_info.get("pattern_deltas", {})
@@ -145,14 +107,7 @@ class HAOVTracker:
 
     def select_test_action(self, available_actions: list[int],
                            features: dict) -> Optional[int]:
-        """ACT: select an action to test a hypothesis.
-
-        Picks the hypothesis with highest uncertainty (moderate confidence,
-        not yet well-tested) and returns its action for testing.
-
-        Returns:
-            Action to execute for testing, or None if no hypothesis to test.
-        """
+        """ACT: select an action to test a hypothesis."""
         if self._active_test:
             return None  # Already testing one
 
@@ -188,14 +143,7 @@ class HAOVTracker:
 
     def verify(self, action_taken: int, features_after: dict,
                reward: float, is_novel: bool) -> Optional[dict]:
-        """OBSERVE + VERIFY: compare prediction to reality.
-
-        Called after an action is executed. If the action matches the
-        active test, verify the hypothesis.
-
-        Returns:
-            Dict with verification result, or None if no active test.
-        """
+        """OBSERVE + VERIFY: compare prediction to reality."""
         if not self._active_test:
             return None
 
@@ -263,11 +211,7 @@ class HAOVTracker:
         }
 
     def suggest_action(self, available_actions: list[int]) -> Optional[int]:
-        """Use verified hypotheses to suggest an action.
-
-        Returns action from the highest-confidence verified hypothesis
-        that matches available actions, or None.
-        """
+        """Use verified hypotheses to suggest an action."""
         candidates = [h for h in self._verified_rules
                       if h.action in available_actions
                       and h.confidence > 0.5]
@@ -340,13 +284,8 @@ class SessionReport:
 
 
 class ArcSession:
-    """
-    Manages ARC-AGI-3 game sessions — the bridge between Titan's
-    nervous system and the interactive reasoning benchmark.
-
-    Core loop: perceive → think → act → learn → repeat.
-    NS programs provide personality signals (read-only copies).
-    Action-scorer NN learns ARC-specific quality from rewards.
+    """Manages ARC-AGI-3 game sessions — the bridge between Titan's nervous system and the interactive reasoning
+    benchmark.
     """
 
     def __init__(
@@ -357,13 +296,9 @@ class ArcSession:
         ns_programs: Optional[dict] = None,
         max_steps: int = 500,
     ):
-        """
-        Args:
-            sdk_bridge: ArcSDKBridge instance
-            grid_perception: GridPerception instance
-            action_mapper: ActionMapper instance
-            ns_programs: Dict of {name: NeuralReflexNet} read-only copies
-            max_steps: Safety limit per game (across all levels)
+        """Args: sdk_bridge: ArcSDKBridge instance grid_perception: GridPerception instance action_mapper: ActionMapper
+        instance ns_programs: Dict of {name: NeuralReflexNet} read-only copies max_steps: Safety limit per game
+        (across all levels)
         """
         self._sdk = sdk_bridge
         self._perception = grid_perception
@@ -386,20 +321,14 @@ class ArcSession:
         # Per-game epsilon with decay (Improvement #6)
         self.epsilon_start = 0.15           # starting exploration rate
         self.epsilon_decay = 0.99           # decay per episode
-        self.epsilon_min = 0.08             # floor: exploration never fully dies (2026-04-15 fix)
+        self.epsilon_min = 0.08
         self._current_epsilon = 0.15        # tracks decaying epsilon
         self._episode_count = 0
-        # Anti-collapse watchdog (2026-04-15): force exploration when action
-        # distribution collapses to one action. 50-step sliding window; if any
-        # single action >80% of window, force epsilon = 0.5 for next 30 steps.
         self.anti_collapse_enabled = True
         self.anti_collapse_window = 50
         self.anti_collapse_threshold = 0.80
         self.anti_collapse_force_steps = 30
         self.anti_collapse_force_epsilon = 0.5
-        # Novelty-reward cap (2026-04-15): previous novelty shaped-reward summed
-        # to ~0.41 per step, drowning G2 character-target reward (~0.015 per
-        # step). Cap keeps task signal visible to scorer.
         self.novelty_reward_cap_per_step = 0.15
         # NS accumulation model (Improvement #7)
         self.ns_accumulation_enabled = False
@@ -411,16 +340,12 @@ class ArcSession:
         self._reasoning_steps_threshold = 10  # Start reasoning after N stuck steps
         self._reasoning_action_bias: Optional[str] = None  # "explore" or "exploit"
 
-        # rFP_arc_training_fix (2026-04-13) — goal-signal reward shaping
-        # G1 empirical capture (all games) + G2 ls20 character-target heuristic
-        # Feature-flagged via goal_distance_reward_k coefficient (0 = disabled,
-        # falls back to existing shaped reward).
         self._goal_detector = None
-        self.goal_distance_reward_k = 0.0           # coefficient for G1 similarity reward
-        self.character_target_reward_k = 0.0        # coefficient for G2 ls20 manhattan reward
+        self.goal_distance_reward_k = 0.0           # coefficient for similarity reward
+        self.character_target_reward_k = 0.0        # coefficient for ls20 manhattan reward
         self.character_target_normalize_by_grid = True   # iter-2 default; set False for iter-3
         self.arc_iter_3_enabled = False             # feature flag — True activates iter-3 reward rebalance
-        self.episode_diagnostics_enabled = False    # T1 diagnostic JSONL dump
+        self.episode_diagnostics_enabled = False
         try:
             from titan_hcl.logic.arc.goal_detector import GoalDetector
             self._goal_detector = GoalDetector()
@@ -430,8 +355,8 @@ class ArcSession:
         # arc_play_module.py testsuite, tests) picks up the flags uniformly.
         # Callers may still override via direct attribute assignment.
         try:
-            # RFP_config_as_shm_state §7.C/C.3b: read [arc_agi_3.reward_shaping]
-            # from the SHM slot (config-as-state, INV-CFG-7).
+            # C.3b: read [arc_agi_3.reward_shaping]
+            # from the SHM slot (config-as-state).
             from titan_hcl.params import get_params
             _rs_cfg = get_params("arc_agi_3").get("reward_shaping", {})
             if _rs_cfg:
@@ -440,7 +365,6 @@ class ArcSession:
                 self.episode_diagnostics_enabled = bool(_rs_cfg.get("episode_diagnostics_enabled", False))
                 self.novelty_reward_cap_per_step = float(_rs_cfg.get(
                     "novelty_reward_cap_per_step", self.novelty_reward_cap_per_step))
-                # iter-3 (2026-04-20): master gate + per-cell-reward toggle
                 self.arc_iter_3_enabled = bool(_rs_cfg.get("arc_iter_3_enabled", False))
                 # Default True (iter-2 behavior); TOML override wins. If iter-3 is the gate,
                 # a False value flips the math to unnormalized per-cell progress reward.
@@ -468,17 +392,7 @@ class ArcSession:
         # Forward Model (Phase A1): predicts next features from current + action
         self._forward_model = None  # ForwardModel instance, set by caller
         self._lookahead_enabled = False  # Enable after sufficient training data
-        self._lookahead_min_buffer = 50  # Min transitions before enabling.
-                                         # 2026-04-08 (later) audit: lowered
-                                         # 100 → 50 because a 50-episode run
-                                         # produces ~200 transitions total but
-                                         # the forward model has to activate
-                                         # mid-run to be useful. With buffer=100,
-                                         # lookahead never activated until the
-                                         # end of session, defeating its purpose.
-        # Forward model usage telemetry — counts how often lookahead actually
-        # selected an action (vs scorer/exploration). Helps verify the forward
-        # model is actually contributing to decisions, not just sitting idle.
+        self._lookahead_min_buffer = 50
         self._fm_lookahead_used_count = 0
         self._fm_scorer_used_count = 0
         self._prev_features_flat = None  # For recording transitions
@@ -506,18 +420,7 @@ class ArcSession:
             logger.debug("[ArcSession] Perceptual Grounding not available: %s", _pgl_err)
 
     def _apply_neuromod_scaling(self) -> dict:
-        """Apply live neuromod state to strategy parameters (Phase A4).
-
-        Maps Titan's emotional/arousal state to puzzle-solving strategy:
-          NE (arousal)     → exploration rate (high NE = try new things)
-          DA (reward)      → exploitation bias (high DA = trust known patterns)
-          5-HT (patience)  → stuck threshold (high 5HT = persist longer)
-          ACh (attention)  → surprise sensitivity (high ACh = notice more)
-          GABA (inhibition)→ impulsivity gate (low GABA = act on impulse)
-          Endorphin        → episode persistence (high = keep going)
-
-        Returns dict of scaling factors applied (for logging).
-        """
+        """Apply live neuromod state to strategy parameters (Phase A4)."""
         if not self.real_neuromods:
             return {}
 
@@ -578,27 +481,13 @@ class ArcSession:
         return scales
 
     def play_game(self, game_id: str, training: bool = True) -> Optional[EpisodeResult]:
-        """
-        Play one complete game (all levels) of an ARC-AGI-3 environment.
-
-        Args:
-            game_id: Game identifier (e.g., "ls20")
-            training: Whether to train action-scorer from rewards
-
-        Returns:
-            EpisodeResult with full trajectory data.
-        """
+        """Play one complete game (all levels) of an ARC-AGI-3 environment."""
         t0 = time.time()
         self._perception.reset()
         self._episode_count += 1
-        # Decay epsilon per episode (Improvement #6), clamped to epsilon_min floor
-        # so exploration never dies (2026-04-15 fix for single-action collapse).
         _decayed_eps = self.epsilon_start * (self.epsilon_decay ** (self._episode_count - 1))
         self._current_epsilon = max(self.epsilon_min, _decayed_eps)
 
-        # Per-term reward accumulators + anti-collapse tracker (2026-04-15).
-        # Reward breakdown surfaces in the episode diagnostic JSONL so we can
-        # tell which term is actually driving learning.
         _reward_sums = {
             "sdk_extrinsic": 0.0,
             "curiosity_intrinsic": 0.0,
@@ -675,10 +564,6 @@ class ArcSession:
                 pass
 
         while step < self._max_steps and not frame.done:
-            # Anti-collapse watchdog (2026-04-15): if the last N actions are
-            # >80% concentrated on one action, force epsilon high for the next
-            # M steps to break the deterministic-scorer + decayed-epsilon lock
-            # that produced single-action episodes (e.g. all 500 ft09 steps = 6).
             _epsilon_override: Optional[float] = None
             if self.anti_collapse_enabled and training:
                 if _force_explore_remaining > 0:
@@ -707,11 +592,6 @@ class ArcSession:
                     _imp_type = _impasse.get("type", "?")
                     logger.info("[ArcSession] SOAR impasse: %s — HAOV will guide next action",
                                 _imp_type)
-                    # rFP Step D (2026-04-20): on CGN reasoning impasse, emit
-                    # CGN_KNOWLEDGE_REQ so knowledge_worker scrapes relevant
-                    # concepts. Best-effort; 3s timeout; cooldown 300s per session
-                    # so we don't hammer the endpoint every step during an
-                    # extended impasse.
                     _now_ts = time.time()
                     if (_now_ts - getattr(self, "_last_impasse_kreq_ts", 0)) > 300:
                         try:
@@ -1057,18 +937,10 @@ class ArcSession:
                         if _disp < 0.1:
                             _novelty_shaped += 0.06  # precise, focused change
 
-            # Cap the novelty portion so task-directed rewards (G1/G2) can dominate.
-            # Pre-2026-04-15, uncapped novelty summed to ~0.41/step and drowned G2
-            # (~0.015/step). Cap + rebalanced k lets scorer see the gradient.
             if self.novelty_reward_cap_per_step > 0:
                 _novelty_shaped = min(_novelty_shaped, self.novelty_reward_cap_per_step)
             reward_shaped += _novelty_shaped
 
-            # ── GOAL-SIGNAL REWARD (rFP_arc_training_fix 2026-04-13) ──
-            # G1 empirical capture: if we've seen a WIN for this game, reward
-            # is proportional to similarity improvement toward the goal grid.
-            # G2 ls20 heuristic: if no goal yet, use character-target manhattan.
-            # Feature-flagged via coefficients (0 = disabled).
             _g1_term = 0.0
             _g2_term = 0.0
             if self._goal_detector is not None and (
@@ -1076,7 +948,7 @@ class ArcSession:
             ):
                 _prev_grid_np = self._perception._prev_grid
                 if _prev_grid_np is not None:
-                    # G1: goal-distance delta (only if we have a captured goal)
+                    # goal-distance delta (only if we have a captured goal)
                     if self.goal_distance_reward_k > 0:
                         _goal = self._goal_detector.get_goal(game_id)
                         if _goal is not None:
@@ -1088,8 +960,8 @@ class ArcSession:
                             _g1_term = self.goal_distance_reward_k * _delta
                             reward_shaped += _g1_term
 
-                    # G2: ls20 character-target (only for ls20, only if no goal yet
-                    # — after first win, G1's similarity is a stronger signal)
+                    # ls20 character-target (only for ls20, only if no goal yet
+                    # after first win, 's similarity is a stronger signal)
                     if (self.character_target_reward_k > 0 and game_id == "ls20"
                             and not self._goal_detector.has_goal(game_id)):
                         _target = self._goal_detector.detect_target(
@@ -1225,14 +1097,8 @@ class ArcSession:
 
         self._episode_history.append(result)
 
-        # ── GOAL CAPTURE + T1 DIAGNOSTIC DUMP (rFP_arc_training_fix 2026-04-13) ──
-        # Capture final grid on WIN (G1 empirical); dump per-episode diagnostics
-        # so we can iterate on reward design from real data (I8 rotation: one file per day).
         if self._goal_detector is not None and frame is not None and frame.grid is not None:
             try:
-                # rFP Step C (2026-04-20): when ArcSession records a local WIN, pass
-                # our titan_id so GoalDetector broadcasts the fresh goal to kin.
-                # On non-WIN outcomes on_episode_end is a no-op anyway.
                 _kin_src = os.environ.get("TITAN_KIN_SOURCE") or None
                 self._goal_detector.on_episode_end(
                     game_id=game_id,
@@ -1384,8 +1250,6 @@ class ArcSession:
                                     _cgn_haov._verified_rules.append(h)
                                 break
 
-        # Forward model telemetry — added 2026-04-08 to verify lookahead is
-        # actually contributing to action selection (not just sitting idle).
         _fm_info = ""
         if self._forward_model:
             _fm_total = self._fm_lookahead_used_count + self._fm_scorer_used_count
@@ -1446,19 +1310,7 @@ class ArcSession:
         return self._build_report(game_id, episodes, time.time() - t0)
 
     def _get_ns_signals(self, grid_features: dict) -> list[dict]:
-        """
-        Get personality signals from read-only NS program copies.
-
-        Maps 15D ARC grid features into 55D NS observable format,
-        then forwards through each program. Programs that exceed
-        their fire threshold return as active signals.
-
-        This gives Titan's personality influence over ARC strategy:
-        - CURIOSITY: fires when grid has high entropy → explore
-        - INTUITION: fires when patterns detected → repeat known patterns
-        - CREATIVITY: fires when stuck → try novel actions
-        - FOCUS: fires when making progress → exploit current strategy
-        """
+        """Get personality signals from read-only NS program copies."""
         if not self._ns_programs:
             return []
 
@@ -1518,11 +1370,6 @@ class ArcSession:
         if not raw_urgencies:
             return []
 
-        # ── Improvement #7: NS Accumulation Model ──
-        # Instead of single-pass fire, accumulate urgency over steps like
-        # hormones build up over time. Programs fire when accumulated signal
-        # exceeds threshold, then reset (refractory). This lets ALL programs
-        # contribute over time, not just the top 2 per step.
         if self.ns_accumulation_enabled and self._ns_accumulators:
             signals = []
             for name, raw in raw_urgencies.items():
@@ -1543,10 +1390,6 @@ class ArcSession:
                     self._ns_accumulators[name] = 0.0
             return signals
 
-        # Fallback: relative ranking (original method)
-        # NS programs were trained on consciousness data, so ARC inputs produce
-        # low absolute values (0.001-0.01). Use RELATIVE ranking: normalize to
-        # [0,1] range and fire the top programs above median.
         min_u = min(raw_urgencies.values())
         max_u = max(raw_urgencies.values())
         spread = max_u - min_u
@@ -1573,16 +1416,7 @@ class ArcSession:
         self, features: dict, ns_signals: list, stuck_steps: int,
         available_actions: list[int],
     ) -> Optional[str]:
-        """Run reasoning chain on current grid state.
-
-        Uses the same 7 logic primitives as Titan's main reasoning engine,
-        but applied to ARC grid perception features.
-
-        Returns:
-            "explore" — reasoning concluded: try something different
-            "exploit" — reasoning concluded: repeat known strategy
-            None — reasoning was inconclusive or didn't fire
-        """
+        """Run reasoning chain on current grid state."""
         re = self.reasoning_engine
         if not re:
             return None

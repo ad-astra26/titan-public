@@ -1,8 +1,4 @@
-"""RFP_load_adaptive_inference_routing §R2 addendum — offload effectiveness +
-dispatch pacing. Unit gates for the 5 zero-quality-loss fixes.
-
-Run isolated: python -m pytest tests/test_router_r2_addendum.py -v -p no:anchorpy
-"""
+"""addendum — offload effectiveness + dispatch pacing. Unit gates for the 5 zero-quality-loss fixes."""
 import time
 import asyncio
 
@@ -23,9 +19,9 @@ def _router(**cfg):
 # ── R2.4 — reward responsiveness monotonic + never-saturating ──
 
 def test_r2d_reward_monotonic_past_2x_target():
-    """Gate R2-d: a faster model out-scores a slower one EVEN when both exceed
-    2×target (24s) — the old clamped curve scored both 0 (equal) and let quality
-    win (→ gemma under load)."""
+    """Gate R2-d: a faster model out-scores a slower one EVEN when both exceed 2×target (24s) — the old clamped curve
+    scored both 0 (equal) and let quality win (→ gemma under load).
+    """
     r = _router()
     # same model → identical quality/cost priors → isolates the latency term
     fast = r._reward("gemma4:31b", 30.0, True, 0.0)   # >24s

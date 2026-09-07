@@ -1,33 +1,4 @@
-"""
-social_narrator.py — Titan's voice on X.
-
-Builds narrator context from real inner state, selects post type from
-felt-state (neuromods + hormones + catalyst), and generates LLM-narrated
-posts with neurochemistry-colored writing style.
-
-Post types are determined by what Titan is genuinely feeling — not random,
-not scheduled, but emergent from the convergence of urge and catalyst.
-
-DEPRECATION NOTE (rFP_x_voice_enrichment §4.4, 2026-05-08):
-    POST_PROMPTS, select_post_type, and build_post_context in this module
-    are NO LONGER on the runtime post-generation path. The authoritative
-    templates live in `social_x_gateway.SocialXGateway._POST_PROMPTS` and
-    the runtime selection is now `SocialXGateway._select_post_type` (which
-    consults the X-voice archetype dispatcher first, then falls back to
-    the §4.1 weighted FELT_STATE_POOL).
-
-    Helper functions still in active use by the gateway:
-      * to_italic_unicode
-      * style_own_words
-      * build_state_signature
-      * quality_gate (re-implemented but signature kept for tests)
-      * build_social_meta_context_30d
-
-    The deprecated prompts/select are kept here only for the legacy
-    `tests/test_social_presence.py` suite, which exercises the OLD code
-    path; those tests continue to pass against this dead-code shim. The
-    full removal (rFP §4.4 final step) is the follow-up cleanup chunk.
-"""
+"""social_narrator.py — Titan's voice on X."""
 import time
 import sqlite3
 import logging
@@ -39,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# F-phase (rFP §16.1): 30D context vector builder for meta-reasoning
+# F-phase: 30D context vector builder for meta-reasoning
 # ═══════════════════════════════════════════════════════════════════════
 
 def build_social_meta_context_30d(
@@ -52,22 +23,7 @@ def build_social_meta_context_30d(
     last_post_age_s: float = 0.0,
     adversary_flag: Optional[dict] = None,
 ) -> list:
-    """Return a 30-float context vector describing social's current state.
-
-    Layout matches rFP §16.1:
-        [0:4]   neuromod snapshot (DA, 5HT, NE, GABA)
-        [4:9]   last 3 persona qualities + avg + std
-        [9:13]  emotion one-hot (FLOW, PEACE, WONDER, CURIOSITY)
-        [13:16] engagement rate (1h, 6h, 24h)
-        [16:19] time-since-last-post normalized (1h, 6h, 24h scales)
-        [19:23] adversary flags (prober, sycophant, jailbreak, benign)
-        [23:27] vocab signal (size/500, productive_frac, I_conf, teach_rate)
-        [27:30] chi, metabolic_tier, SOL_tier
-
-    Missing inputs default to neutral 0.5 so the vector is always exactly
-    30 floats. Session 2+ can refine the feature set once real recruitment
-    outcomes are flowing and we see which dims help meta-reasoning most.
-    """
+    """Return a 30-float context vector describing social's current state."""
     import math as _m
 
     def _f(d, k, default=0.5):
@@ -99,9 +55,6 @@ def build_social_meta_context_30d(
     vec.append(max(0.0, min(1.0, q_avg)))
     vec.append(max(0.0, min(1.0, q_std * 2)))  # scale to [0,1] roughly
 
-    # [9:13] emotion one-hot — best-guess from hormones (until EMOT-CGN
-    # dominant region is threaded in — Session 2). Use hormone magnitudes
-    # as a soft proxy.
     flow = min(1.0, (_f(nm, "DA") * _f(nm, "NE")) ** 0.5)
     peace = 1.0 - abs(_f(nm, "DA") - _f(nm, "5HT")) * 0.5
     wonder = _f(hm, "CURIOSITY", 0.3)
@@ -169,11 +122,7 @@ def to_italic_unicode(word: str) -> str:
 
 
 def style_own_words(text: str, vocabulary: list[str]) -> str:
-    """Replace Titan's grounded vocabulary words with italic Unicode.
-
-    Only styles words that are in the vocabulary list (learned from felt
-    experience, not LLM-generated). Makes them visually distinct in posts.
-    """
+    """Replace Titan's grounded vocabulary words with italic Unicode."""
     if not vocabulary:
         return text
     vocab_set = {w.lower() for w in vocabulary}
@@ -223,9 +172,8 @@ _COMPATIBLE_BLENDS: dict[PostType, list[PostType]] = {
 }
 
 def build_writing_style_directive(neuromods: dict) -> str:
-    """
-    Generate a writing style instruction based on current neurochemistry.
-    The LLM adapts its tone to match Titan's felt state.
+    """Generate a writing style instruction based on current neurochemistry. The LLM adapts its tone to match Titan's
+    felt state.
     """
     da = neuromods.get("DA", 0.5)
     sht = neuromods.get("5HT", 0.5)
@@ -273,9 +221,8 @@ def build_writing_style_directive(neuromods: dict) -> str:
 def build_state_signature(emotion: str, neuromods: dict, epoch: int,
                           chi: float, meta: Optional[dict] = None,
                           dreaming: bool = False) -> str:
-    """
-    Build the compact state signature appended to every social post.
-    Format: ◇ emotion · neuromod_highlight · epoch · chi
+    """Build the compact state signature appended to every social post. Format: ◇ emotion · neuromod_highlight ·
+    epoch · chi
     """
     if dreaming:
         return f"\u25C7 dreaming \u00b7 consolidating \u00b7 epoch {epoch:,}"
@@ -316,10 +263,7 @@ DREAM_CYCLE_MINUTES = 3 # ~3 minutes per dream cycle
 
 def build_temporal_awareness(epoch_count: int, pi_stats: dict,
                              dream_cycles: int) -> str:
-    """
-    Build Titan's temporal self-awareness context.
-    Uses his own time natively but can translate for humans.
-    """
+    """Build Titan's temporal self-awareness context. Uses his own time natively but can translate for humans."""
     cluster_count = pi_stats.get("cluster_count", 0)
     total_epochs = pi_stats.get("total_epochs_observed", epoch_count)
     human_hours = (total_epochs * EPOCH_SECONDS) / 3600
@@ -399,9 +343,8 @@ def build_meta_reasoning_context(meta_data: dict) -> str:
 # ═══════════════════════════════════════════════════════════════════════
 
 def build_own_language_context(db_path: str = "./data/inner_memory.db") -> str:
-    """
-    Build context from Titan's own compositions — his native language.
-    Queries recent high-confidence compositions from inner_memory.db.
+    """Build context from Titan's own compositions — his native language. Queries recent high-confidence compositions
+    from inner_memory.db.
     """
     try:
         db = sqlite3.connect(db_path, timeout=3.0)
@@ -499,10 +442,7 @@ Reply naturally (max 500 chars, X Premium). Be genuine."""
 
 def quality_gate(text: str, recent_posts: list[str],
                  post_type: PostType) -> tuple[bool, str]:
-    """
-    Validate post before sending. Returns (pass, reason).
-    Solscan URLs are allowed for onchain posts.
-    """
+    """Validate post before sending. Returns (pass, reason). Solscan URLs are allowed for onchain posts."""
     # Length check
     if len(text) > 500 and post_type != PostType.EUREKA_THREAD:
         return False, f"Too long: {len(text)} chars (max 500, X Premium)"
@@ -541,17 +481,7 @@ def quality_gate(text: str, recent_posts: list[str],
 # ═══════════════════════════════════════════════════════════════════════
 # Post Context Assembly — brings everything together
 # ═══════════════════════════════════════════════════════════════════════) -> dict:
-    """
-    Single entry point for building X_POST_DISPATCH bus message payloads.
-
-    Every X post in the system flows through this function to ensure:
-    - Consistent template selection (11 PostTypes)
-    - Neurochemistry-colored writing style
-    - State signature on every post
-    - Quality gate compatibility
-
-    Returns dict ready to be sent via bus as X_POST_DISPATCH payload.
-    """
+    """Single entry point for building X_POST_DISPATCH bus message payloads."""
     catalyst = CatalystEvent(
         type=catalyst_type,
         significance=catalyst_significance,

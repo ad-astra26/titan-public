@@ -1,18 +1,4 @@
-"""
-titan_hcl/logic/grammar_patterns.py — Learned Grammar Pattern Library (L8).
-
-Stores grammar patterns extracted from:
-  1. LLM teacher "modeling" responses (high quality, novel structures)
-  2. Titan's own successful compositions (self-reinforcement)
-
-Patterns are abstract sentence templates with typed slots ({ADJ}, {VERB}, {NOUN}).
-Unlike L1-L7 hardcoded templates, L8 patterns are LEARNED — they grow from exposure.
-
-Example:
-  Teacher says: "the warmth I feel makes me want to create"
-  Extract: "the {NOUN} I feel makes me want to {VERB}"
-  Titan can now fill this template with ANY noun+verb from vocabulary.
-"""
+"""titan_hcl/logic/grammar_patterns.py — Learned Grammar Pattern Library (L8)."""
 import json
 import logging
 import re
@@ -90,18 +76,7 @@ class GrammarPatternLibrary:
     def extract_template(
         self, sentence: str, vocabulary: list
     ) -> Optional[dict]:
-        """Extract a fillable template from a sentence.
-
-        Maps content words (adj/verb/noun) to typed slots,
-        preserves function words as literals.
-
-        Args:
-            sentence: Natural language sentence
-            vocabulary: Titan's vocabulary (list of word dicts)
-
-        Returns:
-            Dict with template, abstract, slots, word_count or None if invalid
-        """
+        """Extract a fillable template from a sentence."""
         vocab_map = {}
         for v in vocabulary:
             w = v.get("word", "").lower()
@@ -109,11 +84,6 @@ class GrammarPatternLibrary:
             if w and wt:
                 vocab_map[w] = wt
 
-        # Clean up teacher meta-talk: extract only first-person sentences
-        # Teacher often says "okay let's try this" or "that's good!" before
-        # the actual modeled sentence. Strip these preambles.
-        # Also reject second-person ("you feel", "you want") — teacher talking
-        # TO Titan, not modeling how Titan should speak.
         clean = sentence.strip()
 
         # Reject any sentence with teacher/second-person markers anywhere
@@ -137,7 +107,7 @@ class GrammarPatternLibrary:
                 return None
 
         # For non-teacher input: prefer first-person clauses but allow non-I
-        # patterns up to 40% of the library (Phase 2c: diversity)
+        # patterns up to 40% of the library (diversity)
         if not clean.lower().startswith("i "):
             _clauses = re.split(r'[.!?\n]+', clean)
             _first_person = [c.strip() for c in _clauses
@@ -204,16 +174,7 @@ class GrammarPatternLibrary:
         vocabulary: list,
         source: str = "teacher",
     ) -> Optional[str]:
-        """Extract and store a grammar pattern from a sentence.
-
-        Args:
-            sentence: Source sentence to extract pattern from
-            vocabulary: Titan's current vocabulary
-            source: "teacher" or "self"
-
-        Returns:
-            Template string if stored, None if invalid or duplicate
-        """
+        """Extract and store a grammar pattern from a sentence."""
         extracted = self.extract_template(sentence, vocabulary)
         if not extracted:
             return None
@@ -264,11 +225,7 @@ class GrammarPatternLibrary:
     def record_usage(self, template: str, success: bool = True,
                      sentence: str = "", slots_filled: int = 0,
                      slots_total: int = 0):
-        """Record that a pattern was used in composition.
-
-        Phase 1c quality gate: only count as success if the composition
-        is genuinely well-formed (correct slot types, no unfilled markers).
-        """
+        """Record that a pattern was used in composition."""
         # Quality gate: validate actual success
         if success and sentence:
             # Reject if unfilled slot markers leaked into output
@@ -301,11 +258,7 @@ class GrammarPatternLibrary:
             logger.debug("[GrammarPatterns] Usage update error: %s", e)
 
     def get_patterns(self, min_slots: int = 1, limit: int = 50) -> list[dict]:
-        """Get all stored patterns, sorted by success rate then recency.
-
-        Returns list of dicts with: template, source, usage_count,
-        success_count, success_rate, slot_count, word_count
-        """
+        """Get all stored patterns, sorted by success rate then recency."""
         # Use cache if fresh (< 60s)
         if self._cache and (time.time() - self._cache_ts) < 60:
             return [p for p in self._cache if p["slot_count"] >= min_slots]
@@ -349,23 +302,12 @@ class GrammarPatternLibrary:
         self._cache_ts = time.time()
         return patterns
 
-    # ── Session-level diversity tracking (Phase 2b) ──────────────────
+    # ── Session-level diversity tracking ──────────────────
     _session_usage: dict = {}  # template -> count this session
     _session_compositions: int = 0
 
     def select_template(self, vocabulary: list) -> Optional[str]:
-        """Select a pattern template for L8 composition.
-
-        Phase 2 evolved selection:
-        - Usage decay: heavily-used patterns lose weight over time
-        - Novelty bonus: unused patterns get 50% exploration boost
-        - Complexity bonus: more slot types = higher weight
-        - Session diversity: suppress patterns used 3+ times in 10 compositions
-        - Pattern retirement: 75+ uses → minimal weight (mastered)
-
-        Returns:
-            Template string or None if no patterns available
-        """
+        """Select a pattern template for L8 composition."""
         patterns = self.get_patterns(min_slots=1, limit=200)
         if not patterns:
             return None
@@ -388,7 +330,6 @@ class GrammarPatternLibrary:
 
         import random as _rng
 
-        # Phase 2 evolved weighting
         weights = []
         for p in fillable:
             usage = p["usage_count"]
@@ -414,7 +355,7 @@ class GrammarPatternLibrary:
             if usage >= 75:
                 decay = 0.05
 
-            # Session diversity (Phase 2b): suppress if used 3+ times recently
+            # Session diversity: suppress if used 3+ times recently
             session_count = self._session_usage.get(template, 0)
             if session_count >= 3 and self._session_compositions < 15:
                 decay *= 0.1  # Heavy suppression within session
@@ -470,14 +411,7 @@ class GrammarPatternLibrary:
             return 0.0
 
     def cleanup_patterns(self) -> dict:
-        """Phase 1d: One-time template sanitization.
-
-        - Delete patterns with unfilled slot markers in template string
-        - Delete patterns with markdown artifacts
-        - Reset success_rate for patterns with < 3 uses (fresh start)
-
-        Returns dict with counts of actions taken.
-        """
+        """One-time template sanitization."""
         stats = {"deleted_slots": 0, "deleted_markdown": 0, "reset_rates": 0}
         try:
             conn = self._connect()
@@ -490,10 +424,6 @@ class GrammarPatternLibrary:
                 "OR template LIKE '%{NOUN%' OR template LIKE '%{ADV%'"
             )
             for row_id, template in cur.fetchall():
-                # Check if these are ACTUAL slot markers (valid) vs corrupted
-                # Valid: {ADJ} {VERB2} — these are normal
-                # Corrupted: literal {ADJ4} that wasn't filled during composition
-                # We identify corrupted ones by checking if they have high slot indices
                 if re.search(r'\{(ADJ|VERB|NOUN|ADV)[4-9]\d*\}', template):
                     from titan_hcl.persistence import get_client
                     get_client(caller_name="grammar_patterns").write(

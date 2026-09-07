@@ -1,16 +1,4 @@
-"""
-known_user_resolver.py — Cross-database user identity resolution.
-
-Resolves users across:
-  1. social_graph.db — /chat interaction history, engagement levels, donations
-  2. events_teacher.db — X timeline interactions, valence, follower data
-  3. social_x.db — mention tracking, reply history
-
-Returns enriched KnownUser profile with emotional valence, interaction history,
-and social context for /chat prompt injection.
-
-Cached with 5-min TTL to avoid DB spam on repeated queries.
-"""
+"""known_user_resolver.py — Cross-database user identity resolution."""
 import json
 import logging
 import sqlite3
@@ -56,14 +44,7 @@ class KnownUser:
 
 
 class KnownUserResolver:
-    """Resolves user identity across social databases with caching.
-
-    Usage:
-        resolver = KnownUserResolver()
-        user = resolver.resolve("user_handle_or_id", titan_id="T1")
-        if user.is_known:
-            print(user.relationship_summary)
-    """
+    """Resolves user identity across social databases with caching."""
 
     def __init__(self,
                  social_graph_db: str = DEFAULT_SOCIAL_GRAPH_DB,
@@ -296,19 +277,7 @@ class KnownUserResolver:
     def update_social_felt_tensor(self, user_id: str,
                                    current_state_30d: list,
                                    alpha: float = 0.1) -> list:
-        """EMA-update user's social felt-tensor toward current state.
-
-        Called after each interaction. The tensor captures "what this person
-        feels like to interact with" — embodied memory of the relationship.
-
-        Args:
-            user_id: The user identifier
-            current_state_30d: Current neuromod + MSL state (30D)
-            alpha: EMA blending rate (0.1 = slow adaptation)
-
-        Returns:
-            Updated tensor (30D list)
-        """
+        """EMA-update user's social felt-tensor toward current state."""
         import json as _json
         dims = min(30, len(current_state_30d))
 

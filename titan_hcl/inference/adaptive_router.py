@@ -1,17 +1,4 @@
-"""titan_hcl/inference/adaptive_router.py — Load-adaptive inference routing (Phase B).
-
-RFP_load_adaptive_inference_routing §7.B. A contextual-bandit router that LEARNS to
-offload chat from a saturated `gemma4:31b` to fast separate-pool fallback models under
-load, and reverts to gemma as it cools — maximizing a config-weighted COMPOSITE reward
-(responsiveness + quality + cost). The threshold heuristic is only the cold-start prior
-until the bandit has data (the Affective-Loop pattern). Learned policy persists to
-`data/inference_router_state.json` (save/resume).
-
-SAFE-BY-DEFAULT: `choose()` is a pure passthrough to `provider.resolve_model_class`
-when the router is disabled, the call is non-chat, or the class doesn't resolve to the
-managed model — so wiring it in changes NOTHING until `router_enabled=true`. Every path
-soft-fails to the plain resolution. Off the chat hot path (O(1) dict pick + EMA).
-"""
+"""titan_hcl/inference/adaptive_router.py — Load-adaptive inference routing."""
 from __future__ import annotations
 
 import json
@@ -24,7 +11,7 @@ from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
-_STATE_SCHEMA = 2   # v2 (B.2) — adds learned per-model quality EMA to the state
+_STATE_SCHEMA = 2   # v2 — adds learned per-model quality EMA to the state
 
 
 def load_bucket(in_flight: int) -> str:
@@ -42,15 +29,6 @@ class InferenceLatencyMonitor:
     def __init__(self, alpha: float = 0.3) -> None:
         self._alpha = float(alpha)
         self._ema: dict[str, float] = {}
-        # R2.3 (§R2 2026-07-08) — WARMTH signal, fed by keepalive pings, kept
-        # SEPARATE from the chat-latency ema. A keepalive ping is tiny (8 tokens)
-        # so its latency reflects model WARMTH (loaded vs cold), NOT full-turn
-        # latency; mixing it into `_ema` would make gemma look fast + corrupt the
-        # offload-enter signal + the bandit-adjacent latency. Used ONLY by the
-        # revert-when-confirmed-warm gate (which asks "is gemma loaded?", not "how
-        # slow is a real turn?"). Updates every keepalive tick → unfreezes the
-        # revert decision while offloaded (the ema alone freezes with no real
-        # gemma turns to feed it → offload was one-way/sticky).
         self._warmth: dict[str, float] = {}
 
     def record(self, model: str, latency_s: float) -> None:
@@ -70,8 +48,9 @@ class InferenceLatencyMonitor:
                                else (1.0 - a) * prev + a * float(latency_s))
 
     def warmth(self, model: str, default: float = 999.0) -> float:
-        """R2.3 — ping-based warmth (seconds). Default HIGH = 'not confirmed warm'
-        (no ping seen yet → don't revert into a possibly-cold model)."""
+        """R2.3 — ping-based warmth (seconds). Default HIGH = 'not confirmed warm' (no ping seen yet → don't revert into
+        a possibly-cold model).
+        """
         return self._warmth.get(model, default)
 
 
@@ -79,23 +58,6 @@ class InferenceLatencyMonitor:
 #: `gpt-oss` returns a populated `reasoning_content` and, on a tight budget, an EMPTY `content`.
 _REASONING_MODEL_PREFIXES = ("gpt-oss",)
 
-#: Minimum `max_tokens` before a reasoning model may be chosen.
-#:
-#: 🚨 MEASURED, not chosen by taste. Against Titan's real ~1800-char system prompt (directives +
-#: inner state + presence + guidance), gpt-oss:20b returned:
-#:     max_tokens=100 -> content=0    reasoning=434    EMPTY
-#:     max_tokens=100 -> content=0    reasoning=461    EMPTY
-#:     max_tokens=300 -> content=0    reasoning=1147   EMPTY
-#:     max_tokens=300 -> content=124  reasoning=808    ok
-#:     max_tokens=600 -> content=12   reasoning=1831   ok
-#:     max_tokens=600 -> content=204  reasoning=457    ok
-#: 300 is a coin-flip, so the cut sits above it. This is what routed the `greeting` tier
-#: (max_tokens=100) into 100% empty replies, which the OVG then blocked.
-#:
-#: ⚠️ The same measurement with a TRIVIAL one-line prompt showed gpt-oss:20b answering fine at
-#: max_tokens=100 — the failure only appears at realistic prompt complexity, because a harder prompt
-#: drives longer reasoning. Measuring the easy case and generalising is precisely how this session's
-#: earlier wrong theories got started.
 REASONING_MODEL_MIN_TOKENS = 512
 
 
@@ -106,12 +68,7 @@ def is_reasoning_model(model: str) -> bool:
 
 
 def model_can_serve_budget(model: str, max_tokens) -> bool:
-    """May `model` be given a `max_tokens` budget of this size?
-
-    Only reasoning models are ever excluded, and only below a MEASURED floor. A caller that passes
-    no budget keeps today's behaviour — silently losing the offload path would trade one invisible
-    failure for another.
-    """
+    """May `model` be given a `max_tokens` budget of this size?"""
     try:
         mt = int(max_tokens or 0)
     except (TypeError, ValueError):
@@ -124,31 +81,19 @@ def model_can_serve_budget(model: str, max_tokens) -> bool:
 
 
 class AdaptiveRouter:
-    """Contextual-bandit model router (§7.B)."""
+    """Contextual-bandit model router."""
 
     def __init__(self, cfg: Optional[dict] = None,
                  managed_model: str = "gemma4:31b") -> None:
         self.cfg = cfg or {}
         self.managed = managed_model
-        # The offload ladder MUST be models the live provider serves AND whose
-        # quality holds under load. ⚠ PROVIDER MODELS ROT: Ollama Cloud silently
-        # retired BOTH prior offload arms on 2026-07-15 → every load-offload
-        # failed with "model was retired" until
-        # re-probed 2026-07-21. Re-probed live 2026-07-21 (warm latency + a
-        # quality read against the LIVE provider model list):
-        #   • gpt-oss:20b — 1.7s warm, fluent + coherent chat — the offload arm.
-        #     (nemotron-3-nano:30b was fast but telegraphic; deepseek-v4-flash
-        #     returned empty — both quality-disqualified as chat arms.)
-        # ALWAYS validate a new arm against the live provider list before adding.
-        # B.2 learns each arm's REAL in-situ quality from the turn-judge, so a poor
-        # arm self-corrects. Override per-install via [inference.autoscale] model_ladder.
         self.ladder = list(self.cfg.get(
             "model_ladder",
             [managed_model, "gpt-oss:20b"]))
         if self.managed not in self.ladder:
             self.ladder = [self.managed] + self.ladder
         self.monitor = InferenceLatencyMonitor()
-        # B.2 — LEARNED per-model quality, folded from the synthesis turn-judge reward
+        # LEARNED per-model quality, folded from the synthesis turn-judge reward
         # (MODEL_QUALITY_FEEDBACK). Replaces the static `_qprior` once a model has
         # `min_quality_samples` observations; prior is the fallback until then.
         self._quality_ema: dict[str, float] = {}
@@ -160,8 +105,8 @@ class AdaptiveRouter:
         # flap guardrail state
         self._current_arm = managed_model
         self._switched_at = 0.0
-        self._last_logged: Optional[str] = None   # §8 G3 — log only on route change
-        # quality / cost priors (B; B.2 will LEARN quality from the turn-judge).
+        self._last_logged: Optional[str] = None   # log only on route change
+        # quality / cost priors (B; will LEARN quality from the turn-judge).
         self._rebuild_priors()
         self._load()
 
@@ -173,32 +118,23 @@ class AdaptiveRouter:
             return d
 
     def _enabled(self) -> bool:
-        # Default ON (Maker 2026-06-24): the §7.B0 concurrency prereq has landed
-        # + is verified, so the load-balancing the router provides is meaningful.
-        # Per the all-flags-default-on rule, ship ON fleet-wide; router_enabled=
-        # false is a kill-switch only. choose() is still a no-op for a single
-        # warm request (gemma_ema < enter_latency, in_flight low) → it only
-        # offloads when gemma is actually slow/saturated, so full-quality gemma
-        # serves the common case and fast fallbacks absorb concurrent spikes.
         return bool(self.cfg.get("router_enabled", True))
 
     def _rebuild_priors(self) -> None:
-        """Quality/cost priors indexed by ladder position — the managed head is the
-        strongest + priciest; fallbacks descend. B.2 LEARNS the real quality from the
-        turn-judge and supersedes these once a model has min_quality_samples obs.
-        Single source of truth for the priors so __init__ and update_cfg agree."""
+        """Quality/cost priors indexed by ladder position — the managed head is the strongest + priciest; fallbacks
+        descend. LEARNS the real quality from the turn-judge and supersedes these once a model has min_quality_samples
+        obs. Single source of truth for the priors so __init__ and update_cfg agree.
+        """
         _q = [1.0, 0.72, 0.66, 0.6]
         _c = [0.3, 0.7, 0.82, 0.9]   # cheaper → higher cost-reward
         self._qprior = {m: _q[min(i, len(_q) - 1)] for i, m in enumerate(self.ladder)}
         self._cprior = {m: _c[min(i, len(_c) - 1)] for i, m in enumerate(self.ladder)}
 
     def update_cfg(self, cfg: dict) -> None:
-        """Live config hot-reload — adopt new knobs without a restart. Re-derives the
-        offload ladder + priors so a live [inference.autoscale] model_ladder change
-        actually takes effect (config_schema declares model_ladder reload='hot').
-        Before 2026-07-21 this only swapped self.cfg and left self.ladder cached from
-        __init__ — a FALSE hot-reload that stranded a retired-model ladder live until
-        the next agno restart (the 2026-07-15 offload-arm retirement)."""
+        """Live config hot-reload — adopt new knobs without a restart. Re-derives the offload ladder + priors so a live
+        [inference.autoscale] model_ladder change actually takes effect (config_schema declares model_ladder
+        reload='hot').
+        """
         if not cfg:
             return
         self.cfg = cfg
@@ -210,9 +146,9 @@ class AdaptiveRouter:
             self._rebuild_priors()
 
     def _heaviness_bucket(self, heaviness: float) -> str:
-        """Coarse session-depth dim (§7.C). 2-level keeps the contextual bandit's
-        bucket space small → fast convergence; the reward-modulation carries the
-        nuance (heavier ⇒ quality weighted up)."""
+        """Coarse session-depth dim. 2-level keeps the contextual bandit's bucket space small → fast convergence; the
+        reward-modulation carries the nuance (heavier ⇒ quality weighted up).
+        """
         return "heavy" if float(heaviness) >= self._f("heaviness_threshold", 0.5) else "light"
 
     def _bucket(self, in_flight: int, is_chat: bool, heaviness: float = 0.0) -> str:
@@ -223,18 +159,15 @@ class AdaptiveRouter:
     def choose(self, provider: Any, model_class: str,
                in_flight: int = 0, is_chat: bool = True,
                heaviness: float = 0.0, max_tokens=None) -> str:
-        """Concrete model id for `model_class`. PASSTHROUGH (zero change) unless the
-        router is enabled, the call is chat, AND the class resolves to the managed
-        model. `heaviness` ∈ [0,1] (§7.C) makes the bandit keep gemma for deep sessions
-        (context dim + reward-modulation). Soft-fails to the plain resolution."""
+        """Concrete model id for `model_class`. PASSTHROUGH (zero change) unless the router is enabled, the call is chat,
+        AND the class resolves to the managed model. `heaviness` ∈ [0,1] makes the bandit keep gemma for deep sessions
+        (context dim + reward-modulation). Soft-fails to the plain resolution.
+        """
         base = provider.resolve_model_class(model_class)
         if not self._enabled() or not is_chat or base != self.managed:
             return base
         try:
             chosen = self._bandit_choose(int(in_flight), bool(is_chat), float(heaviness))
-            # 🚨 A reasoning model on a small budget returns an EMPTY reply — measured 2/2 at the
-            # greeting tier's max_tokens=100. Keep the bandit's choice unless the budget cannot
-            # support it, then fall back to the managed model rather than shipping silence.
             if not model_can_serve_budget(chosen, max_tokens):
                 logger.info(
                     "[AdaptiveRouter] %s declined for max_tokens=%s (< %d) — a reasoning model "
@@ -242,7 +175,7 @@ class AdaptiveRouter:
                     chosen, max_tokens, REASONING_MODEL_MIN_TOKENS, base)
                 return base
             if chosen != self._last_logged:
-                # §8 G3 observability — log every change of routing decision (offload
+                # observability — log every change of routing decision (offload
                 # to a fallback, or revert to gemma). Low-frequency (only on change).
                 logger.info(
                     "[AdaptiveRouter] route → %s (was %s, in_flight=%d gemma_ema=%.1fs "
@@ -260,9 +193,6 @@ class AdaptiveRouter:
         bucket = self._bucket(in_flight, is_chat, heaviness)
         arms = self._table.get(bucket, {})
         n_total = sum(int(a.get("n", 0)) for a in arms.values())
-        # INV-AR-EXPLORE-BOUNDED (§7.C extension) — never offload a DEEP session to a
-        # fallback purely to explore when load is high; a wrong exploration there costs
-        # the most (a long, invested conversation gets a weaker model). Clamp ε to 0.
         heavy = self._heaviness_bucket(heaviness) == "heavy"
         high_load = in_flight > int(self._f("in_flight_ceiling", 8))
         eff_eps = 0.0 if (heavy and high_load) else self._f("explore_eps", 0.08)
@@ -277,12 +207,6 @@ class AdaptiveRouter:
 
     def _heuristic(self, in_flight: int) -> str:
         """Cold-start threshold prior: offload when gemma is saturated/cold."""
-        # enter_latency stays the conservative 12s (Maker 2026-06-25): the pitch
-        # route bypasses the router (fixed per-Titan models), so a lower threshold
-        # would help nothing there AND would make the official /chat route offload
-        # gemma4:31b→a smaller model more aggressively — an unwanted quality
-        # downgrade for /chat, which is one-user-at-a-time and stays on gemma4:31b
-        # (kept fast by the always-warm keepalive). 12s remains a rare safety valve.
         if (in_flight > int(self._f("in_flight_ceiling", 8))
                 or self.monitor.ema(self.managed) > self._f("enter_latency_s", 12.0)):
             for m in self.ladder:
@@ -291,14 +215,11 @@ class AdaptiveRouter:
         return self.managed
 
     def _apply_dwell(self, chosen: str) -> str:
-        """Flap guardrail (§Ad-5 + R2.2). Three cases for a switch off `_current_arm`:
-        (a) revert TO gemma — hold `min_dwell` AND revert only when gemma is
-            confirmed-warm (< `exit_latency`); reverting into a cold gemma re-triggers
-            the ~60s spike. (b) R2.2 (§R2 2026-07-08) fallback→DIFFERENT-fallback —
-            hold `min_dwell` too: the old code guarded ONLY revert-to-gemma, so
-            ministral↔gemma3 flapped every few seconds (observed) → repeated
-            cold-starts. (c) gemma→fallback ESCALATION stays IMMEDIATE (offload the
-            moment gemma is slow — responsiveness must not be dwell-blocked)."""
+        """Flap guardrail (R2.2). Three cases for a switch off `_current_arm`: (a) revert TO gemma — hold `min_dwell` AND
+        revert only when gemma is confirmed-warm (< `exit_latency`); reverting into a cold gemma re-triggers the ~60s
+        spike. (c) gemma→fallback ESCALATION stays IMMEDIATE (offload the moment gemma is slow — responsiveness must
+        not be dwell-blocked).
+        """
         now = time.time()
         if chosen == self._current_arm:
             return chosen
@@ -322,10 +243,10 @@ class AdaptiveRouter:
     def feedback(self, model_id: str, latency_s: float,
                  in_flight: int = 0, is_chat: bool = True,
                  heaviness: float = 0.0) -> None:
-        """Fold an observed completion into the monitor + the bandit reward table.
-        `heaviness` must be the SAME value used at the routing decision for this turn
-        (§7.C) so the reward lands in the right (load × heaviness) bucket and the
-        quality-weighted composite matches the decision context."""
+        """Fold an observed completion into the monitor + the bandit reward table. `heaviness` must be the SAME value
+        used at the routing decision for this turn so the reward lands in the right (load × heaviness) bucket and the
+        quality-weighted composite matches the decision context.
+        """
         if not self._enabled():
             return
         try:
@@ -340,12 +261,12 @@ class AdaptiveRouter:
         except Exception as e:  # noqa: BLE001
             logger.debug("[AdaptiveRouter] feedback soft-fail: %s", e)
 
-    # ── B.2 — learned quality (turn-judge) ──
+    # ── — learned quality (turn-judge) ──
     def feedback_quality(self, model_id: str, judge_reward: float) -> None:
-        """Fold a synthesis turn-judge reward for `model_id` into its quality EMA.
-        The judge reward is in [-1, +1] (good/ok/poor × confidence); normalize to the
-        [0,1] quality scale (good→1.0, ok→0.5, poor→0.0) so it is comparable to the
-        static `_qprior` band it displaces. Async, off the chat hot path, soft-fail."""
+        """Fold a synthesis turn-judge reward for `model_id` into its quality EMA. The judge reward is in [-1, +1]
+        (good/ok/poor × confidence); normalize to the [0,1] quality scale (good→1.0, ok→0.5, poor→0.0) so it is
+        comparable to the static `_qprior` band it displaces. Async, off the chat hot path, soft-fail.
+        """
         if not self._enabled() or not model_id:
             return
         try:
@@ -359,8 +280,9 @@ class AdaptiveRouter:
             logger.debug("[AdaptiveRouter] feedback_quality soft-fail: %s", e)
 
     def _q_for(self, model_id: str) -> float:
-        """The quality term for the composite reward: the LEARNED EMA once the model
-        has `min_quality_samples` judged turns, else the static prior (cold-start)."""
+        """The quality term for the composite reward: the LEARNED EMA once the model has `min_quality_samples` judged
+        turns, else the static prior (cold-start).
+        """
         if (self._quality_n.get(model_id, 0) >= int(self._f("min_quality_samples", 15))
                 and model_id in self._quality_ema):
             return self._quality_ema[model_id]
@@ -373,25 +295,11 @@ class AdaptiveRouter:
         wq = self._f(f"w_quality_{sfx}", 0.3 if is_chat else 0.55)
         wc = self._f(f"w_cost_{sfx}", 0.1 if is_chat else 0.2)
         target = self._f(f"target_latency_{sfx}_s", 12.0 if is_chat else 40.0)
-        # §7.C reward-modulation (fully-emergent, no deterministic pin): a heavier
-        # session weights QUALITY up and RELAXES the latency target, so — within the
-        # heavy bucket — the bandit LEARNS to keep gemma (its quality dominates the
-        # composite) while light sessions stay latency-tight and offload first. Both
-        # scales are 0 at heaviness=0 → identical to the pre-C reward.
         h = max(0.0, min(1.0, float(heaviness)))
         wq = wq * (1.0 + h * self._f("heaviness_quality_boost", 1.0))
         target = target * (1.0 + h * self._f("heaviness_latency_relax", 1.5))
-        # R2.4 (§R2, 2026-07-08) — responsiveness curve. The old form
-        #   max(0, 1 - latency/(2·target))  CLAMPED to 0 at ≥2×target, so under
-        # heavy load where every model exceeds 24s the latency signal FLATTENED
-        # (30s and 90s both scored 0) → the bandit tipped to quality (gemma4, the
-        # wrong pick under load). Replace with a monotonic, never-saturating curve:
-        #   target/(target+latency)  → 1.0 @0s, 0.5 @target, 0.33 @2×target, →0 as
-        # latency→∞ but ALWAYS strictly decreasing, so a faster model always
-        # out-scores a slower one even when both are slow. Pure latency-signal fix;
-        # quality/cost terms unchanged (INV-R2-NO-QUALITY).
         responsiveness = max(1e-6, target) / (max(1e-6, target) + max(0.0, latency_s))
-        q = self._q_for(model_id)          # B.2 — learned quality, prior as fallback
+        q = self._q_for(model_id)          # learned quality, prior as fallback
         c = self._cprior.get(model_id, 0.5)
         return wl * responsiveness + wq * q + wc * c
 
@@ -404,7 +312,7 @@ class AdaptiveRouter:
                 # its learned buckets are preserved, quality starts empty (re-learns).
                 if int(d.get("schema", 0)) in (1, _STATE_SCHEMA):
                     self._table = d.get("buckets", {}) or {}
-                    self._quality_ema = d.get("quality_ema", {}) or {}   # B.2 (absent in v1)
+                    self._quality_ema = d.get("quality_ema", {}) or {}
                     self._quality_n = d.get("quality_n", {}) or {}
         except Exception as e:  # noqa: BLE001
             logger.debug("[AdaptiveRouter] state load failed (fresh start): %s", e)

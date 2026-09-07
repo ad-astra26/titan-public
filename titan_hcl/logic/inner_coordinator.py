@@ -1,23 +1,4 @@
-"""
-titan_hcl/logic/inner_coordinator.py — Inner Trinity Coordinator (T3).
-
-The wise guardian — coordinates all Inner Trinity functions into a single
-coherent tick. Replaces ad-hoc logic scattered through spirit_worker with
-a clean orchestration layer.
-
-Responsibilities:
-  1. Compute observables for all 6 body parts (T1 ObservableEngine)
-  2. Update InnerState with observables (T2)
-  3. Assemble SpiritState from all sources (T2)
-  4. Extract coherences for sphere clock consumption
-  5. Run nervous system micro-programs (T4 hook — not yet active)
-  6. Check fatigue/readiness (T6 hook — not yet active)
-  7. Buffer outer snapshots for dreaming (T6 hook)
-
-The coordinator is the SINGLE POINT where inner processing is orchestrated.
-Spirit_worker calls coordinator.tick() and coordinator.on_outer_snapshot()
-instead of managing individual components directly.
-"""
+""""""
 import logging
 import threading
 import time
@@ -25,7 +6,7 @@ from typing import Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
-# Sentinel for set_dream_subsystems additive semantics (rFP_experience_
+# Sentinel for set_dream_subsystems additive semantics (
 # distillation_phase_c) — distinguishes "not passed" from an explicit None.
 _UNSET = object()
 
@@ -44,17 +25,7 @@ class InnerTrinityCoordinator:
         dreaming_engine=None,
         neural_nervous_system=None,
     ):
-        """
-        Args:
-            inner_state: InnerState instance (T2)
-            spirit_state: SpiritState instance (T2)
-            observable_engine: ObservableEngine instance (T1)
-            vm: TitanVM instance (T4 — optional)
-            nervous_system: NervousSystem instance (T4 — optional, VM fallback)
-            topology_engine: TopologyEngine instance (T5 — optional)
-            dreaming_engine: DreamingEngine instance (T6 — optional)
-            neural_nervous_system: V5 NeuralNervousSystem (T4 upgrade — optional)
-        """
+        """"""
         self.inner = inner_state
         self.spirit = spirit_state
         self.observables = observable_engine
@@ -69,50 +40,18 @@ class InnerTrinityCoordinator:
         self._last_dreaming_event: str | None = None
         self._last_epoch_id: int = 0
 
-        # Dream side-effect subsystems (set via set_dream_subsystems).
-        # NOTE: _life_force retired per rFP §4.G + D-SPEC-57 (v1.8.3 2026-05-15).
-        # LifeForceEngine now lives in life_force_worker subprocess; dreaming
-        # transitions are signaled via DREAM_STATE_CHANGED bus event (which
-        # life_force_worker subscribes to). set_dream_subsystems still accepts
-        # life_force= kwarg for back-compat but ignores it.
         self._exp_orchestrator = None
         self._e_mem = None
         self._neuromod_system = None
 
-        # rFP_dream_consolidation_suite_offtick_restoration (D-SPEC-105):
-        # the full dream-consolidation suite (_on_dream_begin) is 10–73 s
-        # host-variable — too slow to run inline on tick() without freezing
-        # the epoch loop / tripping the Guardian heartbeat. It runs in an
-        # off-tick daemon thread spawned on the BEGIN_DREAMING transition;
-        # _on_dream_end (light, wake-side) runs in its own off-tick thread on
-        # END_DREAMING. The single-flight lock + handle ensure at most one
-        # consolidation in flight (dreams are well-spaced; defensive).
         self._consolidation_lock = threading.Lock()
         self._consolidation_thread: Optional[threading.Thread] = None
 
-        # rFP_titan_vm_v2 Phase 2 §3.8: locally-cached CGN state snapshot.
-        # cgn_worker emits CGN_STATE_SNAPSHOT every 10 CGN_TRANSITIONS;
-        # spirit_worker's bus handler forwards payload here via
-        # update_cgn_snapshot(). On each tick() we thread the latest
-        # snapshot into NS.evaluate() so TitanVM's cgn.* observable
-        # namespace stays fresh. Empty dict = safe cold-start.
         self._cgn_snapshot: dict = {}
 
     def set_dream_subsystems(self, exp_orchestrator=_UNSET, life_force=None,
                              e_mem=_UNSET, neuromod_system=_UNSET):
-        """Wire subsystems needed for dream side-effects.
-
-        ADDITIVE (rFP_experience_distillation_phase_c, 2026-05-21): only sets the
-        subsystems explicitly passed — a kwarg left at its sentinel default leaves
-        the existing wiring untouched. Previously this clobbered ALL attrs to None,
-        so the cognitive_worker boot ordering (neuromod wired at coordinator-init
-        time, exp_orchestrator created later) left `_exp_orchestrator=None` →
-        `_on_dream_begin` skipped `distill_cycle` → the Distill stage never ran.
-
-        `life_force` kwarg accepted for back-compat but IGNORED per
-        rFP §4.G + D-SPEC-57: dreaming transitions now flow via
-        DREAM_STATE_CHANGED bus event (life_force_worker subscribes).
-        """
+        """Wire subsystems needed for dream side-effects."""
         if exp_orchestrator is not _UNSET:
             self._exp_orchestrator = exp_orchestrator
         if e_mem is not _UNSET:
@@ -122,12 +61,7 @@ class InnerTrinityCoordinator:
         # life_force intentionally not stored (extracted to L2 worker)
 
     def update_cgn_snapshot(self, snapshot: dict) -> None:
-        """Receive a CGN_STATE_SNAPSHOT payload from the bus handler.
-
-        The snapshot comes from cgn_worker (separate subprocess) via
-        DivineBus; spirit_worker's bus dispatcher calls this helper so
-        the next coordinator.tick() sees fresh cgn.* observables.
-        """
+        """Receive a CGN_STATE_SNAPSHOT payload from the bus handler."""
         if isinstance(snapshot, dict):
             self._cgn_snapshot = dict(snapshot)
 
@@ -137,18 +71,7 @@ class InnerTrinityCoordinator:
         outer_tensors: Optional[dict[str, Sequence[float]]] = None,
         outer_snapshot: Optional[dict] = None,
     ) -> dict[str, dict]:
-        """
-        Main coordination tick — runs every spirit publish cycle (60s).
-
-        Args:
-            inner_tensors: {"inner_body": [...], "inner_mind": [...], "inner_spirit": [...]}
-            outer_tensors: {"outer_body": [...], "outer_mind": [...], "outer_spirit": [...]}
-                           If None, uses last known outer observables.
-            outer_snapshot: Full outer state snapshot for SpiritState assembly.
-
-        Returns:
-            Dict of all observables {part_name: {5 observables}}.
-        """
+        """Main coordination tick — runs every spirit publish cycle (60s)."""
         self._tick_count += 1
 
         # 1. Compute observables for available tensors
@@ -173,12 +96,6 @@ class InnerTrinityCoordinator:
         # 4. Run nervous system micro-programs (T4)
         if self.nervous_system:
             try:
-                # rFP_titan_vm_v2 Phase 2: assemble neuromod + cgn context
-                # dicts for injection into TitanVM observable space.
-                # Neuromod comes from the local NeuromodulatorSystem (main
-                # process, zero-copy dict construction).
-                # CGN comes from state_register, populated by the
-                # CGN_STATE_SNAPSHOT bus subscriber in spirit_worker.
                 _nm_state: dict = {}
                 if self._neuromod_system is not None:
                     try:
@@ -192,12 +109,6 @@ class InnerTrinityCoordinator:
                     cgn_state=self._cgn_snapshot,
                 )
             except Exception as e:
-                # 2026-05-10 — promoted from logger.debug per
-                # directive_error_visibility.md. Was silent for the entire
-                # rFP_titan_vm_v2 Phase 2 lifetime (TypeError from the
-                # neuromod_state/cgn_state kwargs hitting an unextended
-                # signature) and kept inner_coordinator's NS branch dead.
-                # First fail + every 100th repeat (flood-safe; never silent).
                 _err_count_attr = "_ns_eval_err_count"
                 _count = getattr(self, _err_count_attr, 0) + 1
                 setattr(self, _err_count_attr, _count)
@@ -244,27 +155,12 @@ class InnerTrinityCoordinator:
                 if transition == "BEGIN_DREAMING":
                     self.dreaming.begin_dreaming(self.inner)
                     self._last_dreaming_event = "BEGIN_DREAMING"
-                    # FULL dream-consolidation suite (NS/reasoning/meta/
-                    # autoencoder/mini/neuromod + experience distillation) runs
-                    # OFF-TICK in a daemon thread spawned here, so neither the
-                    # inherent ~10–15 s nor host-contention spikes (measured
-                    # 58–73 s on T3) can freeze the epoch loop or trip the
-                    # Guardian heartbeat (rFP_dream_consolidation_suite_offtick_
-                    # restoration, D-SPEC-105). tick() returns immediately.
-                    # Distillation is part of _on_dream_begin — no longer run
-                    # inline here (one consolidation path, no double-distill).
                     self._spawn_dream_consolidation()
                 elif transition == "END_DREAMING":
                     summary = self.dreaming.end_dreaming(self.inner)
                     self._last_dreaming_event = "END_DREAMING"
                     if summary:
                         self._last_topology["dreaming_summary"] = summary
-                    # _on_dream_end (insight storage in e_mem + clustering
-                    # telemetry + neuromod restoration) was orphaned on this
-                    # live path along with _on_dream_begin. Restored off-tick:
-                    # it waits for any in-flight begin-consolidation to finish
-                    # (so insights/neuromod-reset land after the suite, never
-                    # concurrently) then runs the wake-side side-effects.
                     self._spawn_dream_end(summary)
             except Exception as e:
                 logger.debug("[Coordinator] Dreaming check error: %s", e)
@@ -278,23 +174,7 @@ class InnerTrinityCoordinator:
         experience: dict | None = None,
         pi_event: str | None = None,
     ) -> dict:
-        """
-        Run T5-T7 coordination logic using observables already in InnerState.
-
-        Call this after tick_inner_only() and/or tick_outer_only() have updated
-        the observables. Runs: topology, GREAT PULSE check, dreaming transitions.
-        NS evaluation handled by spirit_worker Tier 2 (has full observation data).
-
-        Args:
-            temporal: Optional dict with circadian features from π-heartbeat.
-            neurochemical: GABA level/setpoint, neuromod_deviation, chi_circulation,
-                          curvature_variance — for emergent fatigue computation.
-            experience: undistilled, total, repetitiveness — for experience pressure.
-            pi_event: "CLUSTER_END" | "CLUSTER_START" | None — π-accelerator.
-
-        Returns:
-            Dict with coordination results including any dreaming events.
-        """
+        """Run T5-T7 coordination logic using observables already in InnerState."""
         self._tick_count += 1
         self._last_dreaming_event = None
 
@@ -302,11 +182,6 @@ class InnerTrinityCoordinator:
         if not all_obs:
             return {"event": None}
 
-        # T4/V5: Neural NS evaluation handled by spirit_worker Tier 2 block.
-        # Maturity signals wired there (sphere clocks, resonance, consciousness).
-        # _last_nervous_signals updated by spirit_worker after evaluation.
-        # Removed 2026-03-24: double evaluation caused refractory trap blocking
-        # 8 of 10 hormonal programs. See CRITICAL_BUG_20260324 for full analysis.
 
         # T5: Compute space topology
         if self.topology:
@@ -336,10 +211,6 @@ class InnerTrinityCoordinator:
                         self.inner.cycle_count,
                         self._last_topology.get("volume", 0.0))
 
-        # T6: Check fatigue/readiness and dreaming transitions (EMERGENT)
-        #     SINGLE AUTHORITY: all dreaming decisions flow through here.
-        #     π-events passed as accelerator, not as direct trigger.
-        #     Only transition if no GREAT PULSE this tick (pulse takes priority)
         if self.dreaming and self.inner and self._last_dreaming_event != "GREAT_PULSE":
             try:
                 transition = self.dreaming.check_transition(
@@ -382,12 +253,7 @@ class InnerTrinityCoordinator:
         mind: Sequence[float],
         spirit: Sequence[float],
     ) -> tuple[dict[str, dict], dict[str, float]]:
-        """
-        Convenience: tick with just inner tensors.
-
-        Returns:
-            (inner_observables, inner_coherences) — coherences ready for sphere clocks.
-        """
+        """Convenience: tick with just inner tensors."""
         inner_tensors = {
             "inner_body": body,
             "inner_mind": mind,
@@ -411,12 +277,7 @@ class InnerTrinityCoordinator:
         mind: Sequence[float],
         spirit: Sequence[float],
     ) -> tuple[dict[str, dict], dict[str, float]]:
-        """
-        Convenience: tick with just outer tensors (from OUTER_TRINITY_STATE).
-
-        Returns:
-            (outer_observables, outer_coherences) — coherences ready for sphere clocks.
-        """
+        """Convenience: tick with just outer tensors (from OUTER_TRINITY_STATE)."""
         outer_obs = self.observables.observe_outer(body, mind, spirit)
 
         # Merge outer observables into InnerState
@@ -429,12 +290,7 @@ class InnerTrinityCoordinator:
         return outer_obs, coherences
 
     def on_outer_snapshot(self, snapshot: dict) -> None:
-        """
-        Called when outer state snapshot arrives (STATE_SNAPSHOT from bus).
-
-        Buffers the snapshot in InnerState for dreaming processing (T6).
-        Also updates SpiritState with latest outer view.
-        """
+        """Called when outer state snapshot arrives (STATE_SNAPSHOT from bus)."""
         if self.inner:
             self.inner.buffer_experience(snapshot)
 
@@ -452,12 +308,7 @@ class InnerTrinityCoordinator:
     # ── Dream side-effects (moved from spirit_worker π-handler) ─────
 
     def _consume_dream_gaba(self, amount: float, source: str) -> None:
-        """Consume GABA during dream consolidation — biological sleep pressure clearance.
-
-        Each consolidation event (NS training, meta-reasoning, distillation)
-        uses up a small amount of GABA. Dreams that do useful work end sooner.
-        This couples dream duration to actual consolidation utility.
-        """
+        """Consume GABA during dream consolidation — biological sleep pressure clearance."""
         if not self._neuromod_system:
             return
         _gaba = self._neuromod_system.modulators.get("GABA")
@@ -469,17 +320,7 @@ class InnerTrinityCoordinator:
                              amount, source, _before, _gaba.level)
 
     def _spawn_dream_consolidation(self) -> None:
-        """Spawn the off-tick dream-consolidation thread on BEGIN_DREAMING.
-
-        Runs the full `_on_dream_begin` suite (NS/reasoning/meta-wisdom/
-        autoencoder/meta-reasoning/mini/neuromod + experience distillation)
-        in a daemon thread so the consciousness epoch loop never blocks on
-        the 10–73 s (host-variable) consolidation. Single-flight: a new
-        BEGIN_DREAMING while a consolidation is still alive is skipped with a
-        WARN (dreams are well-spaced — defensive only).
-
-        rFP_dream_consolidation_suite_offtick_restoration §2.1 / D-SPEC-105.
-        """
+        """Spawn the off-tick dream-consolidation thread on BEGIN_DREAMING."""
         with self._consolidation_lock:
             if (self._consolidation_thread is not None
                     and self._consolidation_thread.is_alive()):
@@ -498,14 +339,7 @@ class InnerTrinityCoordinator:
                 "[Coordinator] Dream consolidation thread spawned (off-tick)")
 
     def _consolidation_run(self) -> None:
-        """Thread body — the full `_on_dream_begin` consolidation suite.
-
-        GIL note: the work is numpy (matmul/backprop) + file I/O, both of
-        which release the GIL, so this runs genuinely concurrently with
-        tick()'s Python work. Waking engine-training is gated off during the
-        dream (cognitive_worker gates on is_dreaming), so the suite has
-        de-facto exclusive access to the engines (Phase 0 §8).
-        """
+        """Thread body — the full `_on_dream_begin` consolidation suite."""
         try:
             self._on_dream_begin()
         except Exception as e:
@@ -514,14 +348,7 @@ class InnerTrinityCoordinator:
                 e, exc_info=True)
 
     def _spawn_dream_end(self, summary: Optional[dict]) -> None:
-        """Spawn the off-tick `_on_dream_end` thread on END_DREAMING.
-
-        Waits for any in-flight begin-consolidation to finish (so insight
-        storage + neuromod-boost reset happen *after* the suite, never
-        concurrently with it) then runs the wake-side side-effects. Kept
-        off-tick so a slow `_e_mem.store_insight` (FAISS add) cannot stall
-        the epoch loop. rFP §2.1 / D-SPEC-105.
-        """
+        """Spawn the off-tick `_on_dream_end` thread on END_DREAMING."""
         prev = self._consolidation_thread
 
         def _run() -> None:
@@ -547,12 +374,7 @@ class InnerTrinityCoordinator:
             t.start()
 
     def join_consolidation(self, timeout: float = 15.0) -> None:
-        """Block until any in-flight consolidation/dream-end thread finishes.
-
-        Called on MODULE_SHUTDOWN so an in-flight `save_all` can complete
-        (avoid a torn write) before the process exits. Daemon threads would
-        otherwise be killed mid-save. rFP §2.3.
-        """
+        """Block until any in-flight consolidation/dream-end thread finishes."""
         t = self._consolidation_thread
         if t is not None and t.is_alive():
             try:
@@ -562,19 +384,7 @@ class InnerTrinityCoordinator:
                     "[Coordinator] join_consolidation failed: %s", e)
 
     def _run_dream_distillation(self) -> None:
-        """Experience-orchestrator dream distillation — the Distill stage of the
-        Record→Distill→Bias loop (rFP_experience_distillation_phase_c).
-
-        Extracted so the Phase C **live** dream driver `tick()` invokes it on
-        BEGIN_DREAMING, not only the retired `_on_dream_begin` (which lives in the
-        dead `coordinate()` path — `coordinate()` is referenced only by the
-        heartbeat-stub `spirit_worker.py`). Without this, dreams ran via `tick()`
-        but never consolidated recorded experiences into wisdom.
-
-        PURE IN-PROCESS: `distill_cycle` clusters `pending_distillation=1` rows in
-        `experience_orchestrator.db` and writes wisdom — no bus traffic. Fires
-        once per dream onset (not per tick). No-op if the orchestrator isn't wired.
-        """
+        """Experience-orchestrator dream distillation — the Distill stage of the Record→Distill→Bias loop."""
         if not self._exp_orchestrator:
             return
         try:
@@ -591,22 +401,10 @@ class InnerTrinityCoordinator:
             logger.warning("[Coordinator] Dream distillation error: %s", e)
 
     def _on_dream_begin(self) -> None:
-        """Side-effects when dreaming begins. All 5 actions from π-CLUSTER_END.
-
-        Per-phase wall-clock durations are recorded and logged at the end as
-        one structured line. Added 2026-04-16 after investigation found
-        autoencoder phase could take 17 min on T2 due to un-batched SQLite
-        writes — we need ongoing visibility into which phase is slow.
-        """
+        """Side-effects when dreaming begins. All 5 actions from π-CLUSTER_END."""
         _phase_times: dict[str, float] = {}
         _t = time.perf_counter()
 
-        # 1. Life force dreaming state — RETIRED per rFP §4.G + D-SPEC-57.
-        # life_force_worker subscribes to DREAM_STATE_CHANGED (emitted by
-        # dream_state_worker on the dream_start edge per §4.I) and calls
-        # LifeForceEngine.set_dreaming(True) in its own process. No work
-        # needed here; phase_times entry preserved as 0.0 for telemetry
-        # symmetry until G14 cleanup removes it.
         _phase_times["life_force"] = 0.0
         _t = time.perf_counter()
 
@@ -699,9 +497,6 @@ class InnerTrinityCoordinator:
         _phase_times["mini_reasoner"] = time.perf_counter() - _t
         _t = time.perf_counter()
 
-        # 3. Experience Orchestrator dream distillation (shared helper —
-        # also invoked by the live tick() dream path per
-        # rFP_experience_distillation_phase_c).
         self._run_dream_distillation()
         _phase_times["experience"] = time.perf_counter() - _t
         _t = time.perf_counter()
@@ -736,10 +531,6 @@ class InnerTrinityCoordinator:
 
     def _on_dream_end(self, summary: dict | None) -> None:
         """Side-effects when dreaming ends. All actions from π-CLUSTER_START."""
-        # 5. Life force wake state — RETIRED per rFP §4.G + D-SPEC-57.
-        # life_force_worker subscribes to DREAM_STATE_CHANGED (dream_end
-        # edge) and calls LifeForceEngine.set_dreaming(False) in its own
-        # process. No work needed here.
 
         # 6. Store distilled insights in e_mem
         if summary and self._e_mem:
@@ -750,10 +541,6 @@ class InnerTrinityCoordinator:
                         insight, self.inner.cycle_count if self.inner else 0)
                 except Exception:
                     pass
-            # rFP #3 Phase 3: clustering telemetry (tune via TUNING_DATABASE
-            # ARCH-TUNE-005). Reading dims/cluster_sizes/peak_sig at a glance
-            # shows whether clustering is fragmented (all size 1), over-merged
-            # (one big cluster), or healthy.
             if _distilled:
                 _dims = [int(ins.get("dim", 0)) for ins in _distilled]
                 _sizes = [int(ins.get("num_samples", 1)) for ins in _distilled]

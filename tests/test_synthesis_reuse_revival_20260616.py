@@ -1,15 +1,4 @@
-"""RFP_synthesis_reuse_and_routing_revival — offline gates.
-
-Break F: SnapshotProceduralReader surfaces a delegate-gated skill cross-process
-         from skills_snapshot.json + skills_vectors.faiss (no DuckDB lock).
-Break D: the idle structural pass re-teaches feature-discrimination via balanced
-         synthetic lanes so a COLLAPSED restored policy recovers (does not stay
-         pinned to `direct`).
-Break A: OuterFeatures carries skill_matched → the structural ladder reaches
-         skill_delegate when a skill matches.
-
-Run isolated: pytest tests/test_synthesis_reuse_revival_20260616.py -p no:anchorpy
-"""
+"""offline gates."""
 from __future__ import annotations
 
 import json
@@ -118,8 +107,7 @@ def test_structural_target_reaches_skill_delegate_when_matched():
 # ── Break D — anti-collapse recovery via synthetic lanes ──────────────────────
 
 class _StubStore:
-    """Minimal store for _structural_explore: no recent contexts (the collapse
-    case), no-op persistence + logging."""
+    """Minimal store for _structural_explore: no recent contexts (the collapse case), no-op persistence + logging."""
     def distinct_recent_contexts(self, n):
         return []
     def save_policy_flat(self, *a, **k):
@@ -134,8 +122,7 @@ class _StubWriter:
 
 
 def _collapse_policy_to_direct(policy):
-    """Drive the policy to the live-collapse state: reward `direct` densely on
-    every shape, mirroring the quality-judge stream that pins T1 to direct."""
+    """"""
     from titan_hcl.synthesis.outer_meta_policy import (
         OuterFeatures, OUTER_ACTIONS)
     direct = OUTER_ACTIONS.index("direct")
@@ -185,9 +172,10 @@ def test_idle_synthetic_pass_recovers_collapsed_policy():
 # ── Break E — MSL buffer feed → tick → real distilled_context ─────────────────
 
 def test_msl_collect_snapshot_feeds_buffer_then_tick_produces_context():
-    """The fix restores the collect_snapshot() feed dropped in the D8-3 migration.
-    Without a feed the buffer never readies and tick() returns None (the live
-    bug). With it, the buffer fills and tick() yields a 20-D distilled_context."""
+    """The fix restores the collect_snapshot() feed dropped in the -3 migration. Without a feed the buffer never
+    readies and tick() returns None (the live bug). With it, the buffer fills and tick() yields a 20-D
+    distilled_context.
+    """
     from titan_hcl.logic.msl import MultisensorySynthesisLayer
     msl = MultisensorySynthesisLayer()
 

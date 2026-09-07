@@ -1,24 +1,4 @@
-"""RFP_supervision_lifecycle §7.B — predictive boot back-pressure (throttle, don't kill).
-
-A heavy module booting on a memory-pressured box spikes its RSS during the load
-phase (FAISS/Kuzu/DuckDB into heap). If that spike trips the guardian's per-module
-rss limit while the box is starved, the old behavior kill→respawned it → repeated
-flap → DISABLE → forced full restart (synthesis OOM incident 2026-06-15). A
-respawn costs the whole system far more than letting the module page to swap and
-finish booting.
-
-This module gives the guardian a SMART, PREDICTIVE decision: before/as a heavy
-module boots, read the WHOLE box state (MemAvailable / swap / load) against the
-module's rss_limit + current RSS, and predict whether it can boot without
-starving the box. If headroom is tight, THROTTLE it — set a per-module cgroup-v2
-`memory.high` so the kernel gracefully reclaims/pages that module's memory to swap
-instead of OOM-killing it ("swap-to-disk"). When cgroup delegation isn't available
-(`Delegate=yes` not set on the unit), fall back to predictive-DEFER: the guardian
-simply does not kill it during boot (Phase A boot-grace) and relies on OS swap.
-
-Everything here is FAIL-OPEN: a throttle/predict error never blocks or breaks a
-boot — worst case we behave exactly as Phase A (boot-grace, no throttle).
-"""
+"""predictive boot back-pressure (throttle, don't kill)."""
 from __future__ import annotations
 
 import dataclasses
@@ -43,7 +23,7 @@ CGROUP_ROOT = Path("/sys/fs/cgroup")
 
 @dataclasses.dataclass(frozen=True)
 class BoxPressure:
-    """A point-in-time read of box-wide memory/CPU pressure."""
+    """"""
     mem_available_mb: float
     swap_used_mb: float
     swap_total_mb: float
@@ -52,8 +32,9 @@ class BoxPressure:
 
 
 def read_box_pressure() -> BoxPressure:
-    """Read box pressure from /proc. Fail-open: missing fields → 0 (treated as
-    'no pressure' by the predictor, i.e. don't throttle on a bad read)."""
+    """Read box pressure from /proc. Fail-open: missing fields → 0 (treated as 'no pressure' by the predictor, i.e.
+    don't throttle on a bad read).
+    """
     mem_avail = 0.0
     swap_total = 0.0
     swap_free = 0.0
@@ -90,12 +71,7 @@ def predict_needs_throttle(
     *,
     mem_floor_mb: float = DEFAULT_MEM_FLOOR_MB,
 ) -> bool:
-    """Predict whether booting this module to its rss_limit would starve the box.
-
-    Projected free = MemAvailable − (remaining growth to rss_limit). Throttle if
-    that projection drops below the floor. A `mem_available_mb` of 0 (bad/zero
-    read) yields projected_free ≤ 0 < floor → would always throttle, so guard it:
-    a non-positive read is treated as 'unknown → don't throttle' (fail-open)."""
+    """Predict whether booting this module to its rss_limit would starve the box."""
     if box.mem_available_mb <= 0.0:
         return False  # bad read — don't throttle on no information
     remaining_growth = max(0.0, rss_limit_mb - max(0.0, current_rss_mb))
@@ -104,8 +80,9 @@ def predict_needs_throttle(
 
 
 def _own_cgroup_dir() -> Optional[Path]:
-    """Resolve THIS process's cgroup-v2 directory (the service cgroup the guardian
-    runs in). cgroup v2 line format: `0::/system.slice/titan-tN.service`."""
+    """Resolve THIS process's cgroup-v2 directory (the service cgroup the guardian runs in). cgroup v2 line format:
+    `0::/system.slice/titan-tN.service`.
+    """
     try:
         with open("/proc/self/cgroup", "r") as f:
             for line in f:
@@ -119,10 +96,10 @@ def _own_cgroup_dir() -> Optional[Path]:
 
 
 def cgroup_throttle_available() -> bool:
-    """True if the guardian can create a memory-controlled sub-cgroup — i.e.
-    cgroup v2 is mounted, the `memory` controller is delegated into our subtree
-    (`cgroup.subtree_control` lists `memory`), and our cgroup dir is writable
-    (`Delegate=yes` on the unit). Best-effort; any uncertainty → False (defer)."""
+    """True if the guardian can create a memory-controlled sub-cgroup — i.e. cgroup v2 is mounted, the `memory`
+    controller is delegated into our subtree (`cgroup.subtree_control` lists `memory`), and our cgroup dir is
+    writable (`Delegate=yes` on the unit). Best-effort; any uncertainty → False (defer).
+    """
     own = _own_cgroup_dir()
     if own is None or not own.is_dir():
         return False
@@ -136,11 +113,7 @@ def cgroup_throttle_available() -> bool:
 
 
 def apply_memory_high(pid: int, module_name: str, high_mb: float) -> bool:
-    """Place `pid` in a per-module sub-cgroup with `memory.high = high_mb`.
-
-    Returns True on success. FAIL-OPEN: any error → False (caller falls back to
-    defer). Idempotent: re-applying for a live sub-cgroup just rewrites
-    memory.high + re-adds the pid."""
+    """Place `pid` in a per-module sub-cgroup with `memory.high = high_mb`."""
     own = _own_cgroup_dir()
     if own is None:
         return False
@@ -176,11 +149,7 @@ def evaluate_and_throttle(
     mem_floor_mb: float = DEFAULT_MEM_FLOOR_MB,
     cgroup_enabled: bool = True,
 ) -> ThrottleDecision:
-    """The full §7.B decision for one (heavy) module at/after spawn.
-
-    Predict box headroom; if tight, throttle via cgroup memory.high (when
-    delegation is available) else mark for predictive-defer (Phase A boot-grace
-    keeps it alive). FAIL-OPEN throughout."""
+    """The full decision for one (heavy) module at/after spawn."""
     box = read_box_pressure()
     if not predict_needs_throttle(
             box, rss_limit_mb, current_rss_mb, mem_floor_mb=mem_floor_mb):
@@ -190,5 +159,5 @@ def evaluate_and_throttle(
     if cgroup_enabled and cgroup_throttle_available() and pid > 0:
         if apply_memory_high(pid, module_name, high_mb):
             return ThrottleDecision(True, "cgroup", box, high_mb)
-    # Fallback: predictive-defer (no kill; Phase A boot-grace + OS swap).
+    # Fallback: predictive-defer (no kill; boot-grace + OS swap).
     return ThrottleDecision(True, "defer", box, 0.0)

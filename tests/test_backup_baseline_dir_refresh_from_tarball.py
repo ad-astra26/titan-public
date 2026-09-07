@@ -1,12 +1,4 @@
-"""§24 #3 (2026-06-01): the baseline working dir is refreshed from the FULL-mode
-files INSIDE the just-shipped tarball — NOT a re-copy of live source.
-
-Why it matters: the staged path packs off-loop (possibly ~20 min before the
-ship), and live sqlite re-reads are torn. The baseline-dir bytes MUST equal the
-bytes uploaded to Arweave, else a future xdelta3 incremental reconstructs wrong
-at restore. Extracting the tarball's full-mode payloads guarantees the diff
-base == shipped bytes.
-"""
+""""""
 from __future__ import annotations
 
 import os
@@ -17,8 +9,7 @@ from titan_hcl.logic.backup_event_tarball import FileDiffSpec, pack_event_tarbal
 
 
 class _FakeBackup:
-    """Minimal carrier so we can exercise the unbound helper without a full
-    RebirthBackup init (no DB/Arweave)."""
+    """Minimal carrier so we can exercise the unbound helper without a full RebirthBackup init (no DB/Arweave)."""
     def __init__(self, base_dir):
         self._base = base_dir
 

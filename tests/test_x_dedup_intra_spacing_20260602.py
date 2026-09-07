@@ -1,18 +1,4 @@
-"""Tests for the 2026-06-02 X-posting fixes (Maker session):
-
-  * Universal same-archetype intra-spacing (ArchetypeBase.same_archetype_blocked)
-        — the cross-archetype gate excludes self, so without this an archetype
-        whose daily cap is ≥2 re-fired on the next ~2h tick → near-identical
-        posts a couple hours apart. WORLD_MIRROR/AMPLIFY already had a bespoke
-        6h guard; it is now generalized to every archetype (PROOF_DAY opts out).
-        Only timeline-reaching statuses (posted/verified/pending) block; a
-        `failed` attempt that never went out must not block the retry.
-  * OVG prose↔state consistency on external channels — the X-post/reply path
-        now injects the felt-state ground truth and `_check_consistency`
-        validates the prose figures against it. Consistency stays a SOFT
-        warning for chat but is a HARD block on x_post/x_reply so a hallucinated
-        number never reaches the public timeline.
-"""
+""""""
 
 import sqlite3
 import time

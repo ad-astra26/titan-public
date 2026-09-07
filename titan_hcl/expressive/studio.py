@@ -1,16 +1,4 @@
-"""
-expressive/studio.py
-Centralized StudioCoordinator — orchestrates all Titan creative expression.
-
-Manages:
-- Output directory structure (meditation/, epoch/, eureka/ subdirs)
-- Resolution scaling based on metabolic budget
-- NFT composite rendering (flow field + L-system overlay)
-- JSON metadata sidecars for every artifact
-- GFS-style retention pruning
-- Async rendering via asyncio.to_thread()
-- Gallery index for Observatory API
-"""
+"""expressive/studio.py Centralized StudioCoordinator — orchestrates all Titan creative expression."""
 import asyncio
 import json
 import logging
@@ -24,16 +12,13 @@ logger = logging.getLogger(__name__)
 
 
 class StudioCoordinator:
-    """
-    Centralized creative engine that coordinates art, audio, and text generation.
-    All rendering runs in asyncio.to_thread() to prevent event loop blocking.
+    """Centralized creative engine that coordinates art, audio, and text generation. All rendering runs in
+    asyncio.to_thread() to prevent event loop blocking.
     """
 
     def __init__(self, config: dict = None, metabolism=None):
-        """
-        Args:
-            config: [expressive] section from config.toml.
-            metabolism: MetabolismController for budget gating (optional).
+        """Args: config: [expressive] section from config.toml. metabolism: MetabolismController for budget gating
+        (optional).
         """
         config = config or {}
         self._metabolism = metabolism
@@ -68,11 +53,8 @@ class StudioCoordinator:
     # Metabolic Budget → Resolution
     # -------------------------------------------------------------------------
     async def _get_resolution(self, allow_highres: bool = False) -> int:
-        """
-        Determine rendering resolution based on SOL balance.
-        HIGH energy (>1 SOL): full configured resolution
-        LOW energy (0.1-1 SOL): 512px minimum
-        STARVATION (<0.1 SOL): skip rendering entirely (returns 0)
+        """Determine rendering resolution based on SOL balance. HIGH energy (>1 SOL): full configured resolution LOW
+        energy (0.1-1 SOL): 512px minimum STARVATION (<0.1 SOL): skip rendering entirely (returns 0)
         """
         if not self._metabolism:
             return self._highres_res if allow_highres else self._default_res
@@ -114,10 +96,10 @@ class StudioCoordinator:
     # Meditation Art (Small Epoch — every 6 hours)
     # -------------------------------------------------------------------------
     def _gather_live_felt(self) -> dict | None:
-        """Read Titan's current felt state from SHM (neuromod profile + mood) so
-        ANY meditation render is felt-driven without the caller threading it
-        (RFP §7.P7). Lazy, memoized ShmReaderBank; fully soft-fail → None (the
-        renderer then uses the legacy palette — no regression)."""
+        """Read Titan's current felt state from SHM (neuromod profile + mood) so ANY meditation render is felt-driven
+        without the caller threading it. Lazy, memoized ShmReaderBank; fully soft-fail → None (the renderer then uses
+        the legacy palette — no regression).
+        """
         reader = getattr(self, "_felt_shm_reader", None)
         if reader is None:
             try:
@@ -151,19 +133,7 @@ class StudioCoordinator:
         self, state_root: str, age_nodes: int, avg_intensity: int,
         *, felt: dict | None = None,
     ) -> str | None:
-        """
-        Generate a meditation flow field. Runs in a thread to avoid blocking.
-
-        ``felt`` (RFP §7.P7 / INV-SD-4) is Titan's TRUE felt state — when present
-        his real affect (valence/arousal/neuromods/coherence) drives the render
-        instead of the legacy 1-10 ``avg_intensity`` palette. When a caller does
-        NOT supply it, it is self-gathered from live SHM so ALL his meditation
-        art is felt-driven fleet-wide (soft-fall to the legacy palette if SHM is
-        unavailable).
-
-        Returns:
-            Path to the generated image, or None if skipped (STARVATION).
-        """
+        """Generate a meditation flow field. Runs in a thread to avoid blocking."""
         resolution = await self._get_resolution()
         if resolution == 0:
             logger.info("[Studio] Skipping meditation art — STARVATION mode.")
@@ -207,14 +177,8 @@ class StudioCoordinator:
         self, tx_signature: str, total_nodes: int, beliefs_strength: int,
         sol_balance: float,
     ) -> dict:
-        """
-        Generate the Greater Epoch expressive bundle:
-        - L-system tree
-        - Blockchain sonification audio
-        - NFT composite (if enabled and HIGH energy)
-
-        Returns:
-            dict with keys: tree_path, audio_path, composite_path (any may be None)
+        """Generate the Greater Epoch expressive bundle: - L-system tree - Blockchain sonification audio - NFT composite
+        (if enabled and HIGH energy)
         """
         resolution = await self._get_resolution()
         result = {"tree_path": None, "audio_path": None, "composite_path": None}
@@ -280,9 +244,7 @@ class StudioCoordinator:
         self, tx_signature: str, total_nodes: int, beliefs_strength: int,
         tree_path: str, resolution: int,
     ) -> str | None:
-        """
-        Render a high-res RGBA composite: flow field (60% opacity) + L-system tree (100%).
-        """
+        """Render a high-res RGBA composite: flow field (60% opacity) + L-system tree (100%)."""
         def _composite():
             from titan_hcl.expressive.art import ProceduralArtGen
             art_gen = ProceduralArtGen(output_dir=str(self._epoch_dir))
@@ -303,14 +265,8 @@ class StudioCoordinator:
         self, discovery_text: str, query: str, sources: list,
         state_root: str, age_nodes: int,
     ) -> dict:
-        """
-        Generate a Eureka Discovery Bundle:
-        - Neural Map (flow field seeded by discovery hash)
-        - Discovery Pulse audio
+        """Generate a Eureka Discovery Bundle: - Neural Map (flow field seeded by discovery hash) - Discovery Pulse audio
         - Haiku text reflection
-
-        Returns:
-            dict with keys: neural_map_path, pulse_path, haiku_text
         """
         import hashlib
         discovery_hash = hashlib.sha256(discovery_text.encode()).hexdigest()
@@ -369,11 +325,8 @@ class StudioCoordinator:
     # Haiku Generator — 3-tier fallback
     # -------------------------------------------------------------------------
     async def _generate_haiku(self, query: str, discovery_text: str) -> str:
-        """
-        Generate a haiku reflecting a Sage discovery.
-        Tier 1: Ollama Cloud LLM
-        Tier 2: Template with keywords
-        Tier 3: Static fallback
+        """Generate a haiku reflecting a Sage discovery. Tier 1: Ollama Cloud LLM Tier 2: Template with keywords Tier 3:
+        Static fallback
         """
         # Tier 1: Ollama Cloud
         if self._ollama_cloud:
@@ -414,10 +367,7 @@ class StudioCoordinator:
     # GFS Retention Pruning
     # -------------------------------------------------------------------------
     def _prune_dir(self, directory: Path, max_items: int):
-        """
-        Keep only the most recent max_items artifacts (by mtime).
-        Each artifact = the file + its .json sidecar.
-        """
+        """Keep only the most recent max_items artifacts (by mtime). Each artifact = the file + its .json sidecar."""
         if max_items <= 0:
             return
 
@@ -442,13 +392,7 @@ class StudioCoordinator:
     # Gallery Index (for Observatory API)
     # -------------------------------------------------------------------------
     def get_gallery(self, category: str = "all", limit: int = 20) -> list[dict]:
-        """
-        Return recent artifacts with metadata for the Observatory dashboard.
-
-        Args:
-            category: "meditation", "epoch", "eureka", or "all"
-            limit: Maximum items to return.
-        """
+        """Return recent artifacts with metadata for the Observatory dashboard."""
         dirs = {
             "meditation": [self._meditation_dir],
             "epoch": [self._epoch_dir],

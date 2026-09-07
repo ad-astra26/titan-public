@@ -1,31 +1,4 @@
-"""Phase 5 — HypothesisForkStore tests (P5.A-G).
-
-Covers `titan_hcl/synthesis/hypothesis_fork_store.py` against PLAN
-§P5.A-G + the INV-3 / INV-10 / INV-Syn-8 / INV-Syn-9 / INV-Syn-11 invariants:
-
-- create_fork: net-new (root_anchor=None), repair (root_anchor=<tx>),
-  argument-validation guards, parent-exists check, Kuzu writes
-- create_fork: net-new + repair both write Kuzu HypothesisFork node;
-  repair also writes EXPLORES edge to parent concept
-- record_exploration_tx: persisted to durable table, replayed on restart
-- on_fork_read: increments use_count, touches activation, auto-grad at 3
-- graduate_oracle: verdict='true' gate; verdict-not-true raises;
-  emits concept-version TX via writer; reuses EngramStore (INV-10/11);
-  status='graduated' + anchor_tx persisted
-- graduate_used: requires use_count>=3; auto-trigger on threshold crossing
-- abandon: writes tombstone TX with exploration_root Merkle (INV-Syn-9);
-  idempotent on re-call (no-op); status='abandoned' + tombstone_tx persisted
-- find_below_floor: respects locked-in defaults; only returns status='open'
-- update_activation: persists base_level to DuckDB + Kuzu
-- export_snapshot: atomic JSON, includes all rows + summary
-- purge_durable_state: drops Kuzu node + durable exploration log
-
-Real EngramStore + real Kuzu graph; FakeWriter for OuterMemoryWriter
-(spies on TX emissions); in-memory DuckDB for synthesis.duckdb-like store.
-
-Uses a fake ActivationStore (record_access spy) — the real one belongs to
-synthesis_worker process; tests don't need its full DuckDB persistence.
-"""
+"""HypothesisForkStore tests (G)."""
 from __future__ import annotations
 
 import os
@@ -78,8 +51,9 @@ class _TombstoneCall:
 
 
 class FakeOuterMemoryWriter:
-    """Spies on graduation + tombstone calls. Also fulfils the writer
-    protocol that EngramStore needs (write_concept_version returns a tx)."""
+    """Spies on graduation + tombstone calls. Also fulfils the writer protocol that EngramStore needs
+    (write_concept_version returns a tx).
+    """
 
     def __init__(self):
         self.grad_calls: list[_GradWriterCall] = []
@@ -138,8 +112,7 @@ def graph(tmp_kuzu):
 
 @pytest.fixture()
 def duck():
-    """Each test gets its own in-memory DuckDB connection (no cross-test
-    state leak; cheap to spin up)."""
+    """Each test gets its own in-memory DuckDB connection (no cross-test state leak; cheap to spin up)."""
     conn = duckdb.connect(":memory:")
     try:
         yield conn
@@ -159,18 +132,13 @@ def activation():
 
 @pytest.fixture()
 def engram_store(graph, writer):
-    """Real EngramStore — the graduation paths go through this for end-
-    to-end INV-10 reuse."""
+    """Real EngramStore — the graduation paths go through this for end- to-end reuse."""
     return EngramStore(graph, writer, clock=lambda: 1000.0)
 
 
 @pytest.fixture()
 def store(duck, graph, engram_store, writer, activation):
-    """Hypothesis-fork store under test.
-
-    Clock starts at 10_000_000.0 (~116 days post-epoch) so the default
-    TTL window (7 days) computes a non-degenerate `cutoff` value that
-    `last_touched` columns can be compared against in tests."""
+    """Hypothesis-fork store under test."""
     clock_calls = [10_000_000.0]
 
     def clock():
@@ -302,8 +270,9 @@ def test_on_fork_read_increments_use_count(store, duck):
 
 
 def test_on_fork_read_auto_graduates_at_threshold(store, duck, writer):
-    """USE_COUNT_GRADUATION_THRESHOLD=3 default. Third on_fork_read fires
-    graduate_used; fork ends up 'graduated' with a concept anchor_tx."""
+    """USE_COUNT_GRADUATION_THRESHOLD=3 default. Third on_fork_read fires graduate_used; fork ends up 'graduated'
+    with a concept anchor_tx.
+    """
     assert USE_COUNT_GRADUATION_THRESHOLD == 3
     fid = store.create_fork(intent="a known-good exploration")
     # Two reads — no auto-graduation yet.
@@ -393,8 +362,7 @@ def test_graduate_oracle_netnew_writes_concept_version_with_proof(
 def test_graduate_oracle_repair_reuses_bump_version(
     store, graph, engram_store, writer,
 ):
-    """INV-10 / INV-Syn-11: repair-fork graduation produces v(n+1)
-    insert-only, parent v(n) byte-identical."""
+    """repair-fork graduation produces v(n+1) insert-only, parent v(n) byte-identical."""
     parent = engram_store.create_concept(
         concept_id="metaplex", name="Metaplex", memory_type="procedural",
     )
@@ -479,9 +447,9 @@ def test_abandon_writes_tombstone_with_exploration_root(store, writer):
 def test_abandon_empty_fork_produces_deterministic_exploration_root(
     store, writer,
 ):
-    """A fork that recorded zero exploration TXs still gets a deterministic
-    exploration_root (SHA-256 of empty) — proves the SET was empty, never
-    silent gap (INV-Syn-9)."""
+    """A fork that recorded zero exploration TXs still gets a deterministic exploration_root (SHA-256 of empty) —
+    proves the SET was empty, never silent gap.
+    """
     import hashlib
     fid = store.create_fork(intent="never explored")
     store.abandon(fork_id=fid, reason="never_advanced")
@@ -530,7 +498,7 @@ def test_find_below_floor_only_returns_open_status(store, duck):
 
 
 def test_find_below_floor_respects_locked_in_defaults(store):
-    """Per Maker decision 2026-05-27 floor=-3.0, window=7d."""
+    """"""
     assert DEFAULT_ACTIVATION_FLOOR == -3.0
     assert DEFAULT_WINDOW_SEC == 7.0 * 86400.0
 
@@ -607,9 +575,9 @@ def test_purge_durable_state_drops_kuzu_and_log(store, graph, duck):
 def test_durable_log_rehydrates_on_store_recreation(
     duck, graph, engram_store, writer, activation,
 ):
-    """A worker restart re-instantiates HypothesisForkStore against the
-    same DuckDB connection; the durable exploration log must be visible
-    so a later abandonment can still compute the correct Merkle root."""
+    """A worker restart re-instantiates HypothesisForkStore against the same DuckDB connection; the durable
+    exploration log must be visible so a later abandonment can still compute the correct Merkle root.
+    """
     s1 = HypothesisForkStore(
         duckdb_conn=duck, kuzu_graph=graph, engram_store=engram_store,
         outer_memory_writer=writer, activation_store=activation,
@@ -635,11 +603,6 @@ def test_durable_log_rehydrates_on_store_recreation(
     assert writer.tombstones[-1].exploration_root == expected
 
 
-# ── pending_gc_targets: the N+1 that killed the nightly sweep ─────────
-# BUG-FORK-GC-NEVER-COMPLETES-20260822. The method used to issue one Kuzu
-# `fork_get_node` per ended fork, on the single writer thread, so the sweep
-# sat permanently over the 30s submit_sync timeout and had NEVER completed.
-# These tests pin the shape (a bounded query count), not the symptom.
 
 
 def _seed_ended_forks(store, graph, n, *, prefix="a", with_graph_node=True):
@@ -680,8 +643,9 @@ class _QueryCountingGraph:
 
 def test_pending_gc_targets_query_count_does_not_scale_with_fork_count(
         store, graph):
-    """The class-level guard: whatever the fix, the number of graph
-    round-trips must not grow with the number of ended forks."""
+    """The class-level guard: whatever the fix, the number of graph round-trips must not grow with the number of
+    ended forks.
+    """
     counter = _QueryCountingGraph(graph)
     store._graph = counter
 
@@ -715,8 +679,9 @@ def test_pending_gc_targets_returns_only_forks_present_in_the_graph(
 
 
 def test_pending_gc_targets_raises_when_the_graph_query_fails(store, graph):
-    """No false green: a FAILED graph query must not read as 'nothing to
-    prune'. That silence is exactly how a dead GC looks healthy."""
+    """No false green: a FAILED graph query must not read as 'nothing to prune'. That silence is exactly how a dead
+    GC looks healthy.
+    """
     _seed_ended_forks(store, graph, 3)
 
     class _BrokenGraph:
@@ -732,14 +697,7 @@ def test_pending_gc_targets_raises_when_the_graph_query_fails(store, graph):
 
 
 def test_fork_ids_all_does_not_swallow_a_failed_query(graph):
-    """Drives the REAL fork_ids_all, not a fake that raises by construction.
-
-    The first version of the test above used a stub graph, so re-adding the
-    `except: return set()` swallow to the real method left it green — a
-    falsifier that survives its own sabotage proves nothing. `fork_list_all`
-    swallows by design; this one must not, because an empty set here means
-    "prune nothing" and would silently disable GC.
-    """
+    """Drives the REAL fork_ids_all, not a fake that raises by construction."""
     def boom(*a, **kw):
         raise RuntimeError("kuzu unavailable")
 

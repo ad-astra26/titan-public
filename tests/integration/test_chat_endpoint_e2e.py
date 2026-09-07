@@ -1,32 +1,4 @@
-"""
-tests/integration/test_chat_endpoint_e2e.py — D-SPEC-73 test-gap remediation.
-
-Why this file exists: D-SPEC-72 shipped with 343/343 unit tests green but
-/chat returned 500 on every Titan because the AgnoProxy code path called
-`bus.subscribe` via kernel_rpc — which is NOT in EXPOSED_METHODS in the
-api_subprocess context. Unit tests mocked the bus; no test exercised the
-real wire path. This file fills that gap.
-
-Approach: spin up the FastAPI app via api/__init__.create_app() with:
-  - a real AgnoBridgeClient backed by a Queue (no kernel_rpc mock; no real
-    kernel subprocess; the bridge writes onto a Queue we drain)
-  - a stub agno_worker (Python thread) that:
-      • drains the Queue for CHAT_REQUEST messages
-      • emits CHAT_RESPONSE back into a recv-side queue + invokes
-        bridge.handle_response() (mimics _bus_listener_loop dispatch)
-  - a TestClient (httpx ASGITransport) hitting POST /chat
-
-What this catches:
-  - AgnoProxy XOR validation enforced when constructed by create_app
-  - send_queue → bridge dispatch path
-  - bridge → AgnoProxy → /chat JSONResponse end-to-end shape
-  - X-Titan-* headers from ovg_data plumbed through
-
-What this does NOT cover (deferred to live runtime tests):
-  - Real kernel_rpc Unix socket round-trip
-  - Real Rust bus broker routing
-  - Real agno_worker process spawn
-"""
+"""tests/integration/test_chat_endpoint_e2e.py — test-gap remediation."""
 from __future__ import annotations
 
 import threading
@@ -44,9 +16,8 @@ from titan_hcl import bus
 # ────────────────────────────────────────────────────────────────────────
 
 class _StubAgnoWorker:
-    """Thread that drains a send_queue + dispatches synthetic CHAT_RESPONSE
-    back through the bridge's handle_response. Default reply is a canned
-    OK; tests can override `next_reply()` for safety-violation / error
+    """Thread that drains a send_queue + dispatches synthetic CHAT_RESPONSE back through the bridge's
+    handle_response. Default reply is a canned OK; tests can override `next_reply()` for safety-violation / error
     paths.
     """
 
@@ -153,10 +124,6 @@ def chat_e2e_app():
     stub = _StubAgnoWorker(send_queue, bridge)
     stub.start()
 
-    # Minimal `plugin` stub — create_app only touches a few attrs in the
-    # paths we exercise; the chat path goes through bridge, not plugin.
-    # _full_config must include [api].internal_key so X-Titan-Internal-Key
-    # auth bypass works for the test client.
     _internal_key = _load_internal_key()
     if not _internal_key:
         pytest.skip("No [api].internal_key in titan_hcl/config.toml; "
@@ -197,10 +164,7 @@ def chat_e2e_app():
 # ────────────────────────────────────────────────────────────────────────
 
 def test_chat_endpoint_returns_200_via_bridge(chat_e2e_app):
-    """POST /chat → 200 with canned reply from stub worker.
-
-    This is THE test that should have caught CHAT-500 before deploy.
-    """
+    """POST /chat → 200 with canned reply from stub worker."""
     client, stub, _ = chat_e2e_app
     headers = _internal_key_headers()
     resp = client.post("/chat",
@@ -249,10 +213,10 @@ def test_chat_endpoint_returns_500_on_agno_worker_error(chat_e2e_app):
 
 
 def test_chat_endpoint_no_500_on_subscribe_path(chat_e2e_app):
-    """Regression guard for CHAT-500: bus.subscribe must NEVER be called by
-    the bridge backend. We verify by inspecting the AgnoProxy attached to
-    app.state — it must NOT have a `_reply_queue` attribute (deleted in
-    D-SPEC-73 per no-shim rule)."""
+    """Regression guard for CHAT-500: bus.subscribe must NEVER be called by the bridge backend. We verify by
+    inspecting the AgnoProxy attached to app.state — it must NOT have a `_reply_queue` attribute (deleted in per
+    no-shim rule).
+    """
     client, _, _ = chat_e2e_app
     # AgnoProxy was installed at create_app time with bridge backend.
     # The stripped _reply_queue / _ensure_reply_queue means there's no path
@@ -261,10 +225,10 @@ def test_chat_endpoint_no_500_on_subscribe_path(chat_e2e_app):
     proxy = getattr(app.state, "agno_proxy", None)
     assert proxy is not None, "AgnoProxy should be installed by create_app"
     assert not hasattr(proxy, "_reply_queue"), (
-        "_reply_queue must be deleted per D-SPEC-73 (no shim)"
+        "_reply_queue must be deleted per (no shim)"
     )
     assert not hasattr(proxy, "_ensure_reply_queue"), (
-        "_ensure_reply_queue method must be deleted per D-SPEC-73"
+        "_ensure_reply_queue method must be deleted"
     )
     # And bridge backend was selected:
     assert proxy._bridge is not None
@@ -291,12 +255,7 @@ def test_chat_endpoint_timeout_returns_504(chat_e2e_app):
 # ────────────────────────────────────────────────────────────────────────
 
 def _load_internal_key() -> str:
-    """Read [api].internal_key from titan_hcl/config.toml.
-
-    The /chat endpoint accepts X-Titan-Internal-Key as a Privy auth bypass
-    when the header value matches `plugin._full_config["api"]["internal_key"]`
-    (titan_hcl/api/auth.py:80). Returns "" if not configured (test skips).
-    """
+    """Read [api].internal_key from titan_hcl/config.toml."""
     try:
         import tomllib
         with open("titan_hcl/config.toml", "rb") as f:
@@ -308,8 +267,9 @@ def _load_internal_key() -> str:
 
 
 def _internal_key_headers() -> dict:
-    """Headers for /chat auth bypass via internal-key (matches the key
-    wired into the _PluginStub._full_config above)."""
+    """Headers for /chat auth bypass via internal-key (matches the key wired into the _PluginStub._full_config
+    above).
+    """
     key = _load_internal_key()
     if not key:
         pytest.skip("No internal-key configured; skipping integration test")

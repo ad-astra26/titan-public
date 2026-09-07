@@ -1,15 +1,3 @@
-# config_schema.toml — CANONICAL config/params schema (RFP_config_as_shm_state §7.0 / SPEC §14.A)
-# Generated Phase 0 (2026-06-17) by scripts/config_phase0_gen_schema.py from the
-# revised, disjoint titan_params.toml + config.toml. The integrity gate (Phase A
-# Rust daemon) validates the merged config against this template, fail-closed.
-#
-# Per-key stanza: type · constraint · reload(hot|restart_required) · owner(set of
-# real registered modules or "kernel") · sensitive. Quoted dotted keys are LITERAL
-# (dots are not path separators inside quotes). Array-of-table element keys use [].
-#
-# NEW KEY RULE: a new key MUST be added to its schema-defined home here AND to the
-# matching TOML (params=DNA, config=user-tunable; the two are disjoint key-spaces).
-# owner = best-effort reader set from the Phase-0 grep; Phase B finalizes exact readers.
 
 [config]
 "addons.active" = {type="list", constraint="", reload="hot", owner=["agency_worker"], sensitive=false}
@@ -88,7 +76,7 @@
 "chat.concurrent_chat_enabled" = {type="bool", constraint="", reload="restart_required", owner=["agno_worker"], sensitive=false}
 "chat.default_model_class" = {type="str", constraint="", reload="hot", owner=["agno_worker"], sensitive=false}
 "chat.default_tier" = {type="str", constraint="", reload="hot", owner=["agno_worker"], sensitive=false}
-# RFP_synthesis_agno_hot_path_optimization INV-OPT-4 — kill-switch for the P1 PreHook
+# kill-switch for the P1 PreHook
 # enrichment cache (enrich:* keys: own_language, experience_sources). Default ON.
 "chat.enrichment_cache_enabled" = {type="bool", constraint="", reload="hot", owner=["agno_worker"], sensitive=false}
 "chat.features.known" = {type="list", constraint="", reload="hot", owner=["agno_worker"], sensitive=false}
@@ -134,7 +122,6 @@
 "expressive.ollama_model" = {type="str", constraint="", reload="hot", owner=["expression_worker", "studio"], sensitive=false}
 "expressive.output_path" = {type="str", constraint="", reload="restart_required", owner=["expression_worker", "studio"], sensitive=false}
 "frontend.art_rolling_limit" = {type="int", constraint=">=0", reload="hot", owner=["observatory"], sensitive=false}
-# per-box key present on T2/T3 (config.toml.example [genesis] template section; T1 has none). Declared fleet-wide so the daemon validates clean on all boxes.
 "genesis.titan_name" = {type="str", constraint="", reload="restart_required", owner=["kernel"], sensitive=false}
 "frontend.privy_api_key" = {type="str", constraint="", reload="hot", owner=["observatory"], sensitive=true}
 "frontend.privy_app_id" = {type="str", constraint="", reload="hot", owner=["observatory"], sensitive=false}
@@ -161,7 +148,7 @@
 "inference.venice_heavy_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
 "inference.venice_light_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
 "inference.venice_session_token" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=true}
-# [inference.autoscale] — Load-adaptive inference routing (RFP_load_adaptive_inference_routing).
+# [inference.autoscale] — Load-adaptive inference routing.
 # All hot-reloadable (router/keepalive re-read live); owner agno_worker (router+keepalive live there).
 "inference.autoscale.router_enabled" = {type="bool", constraint="", reload="hot", owner=["agno_worker"], sensitive=false}
 "inference.autoscale.keepalive_enabled" = {type="bool", constraint="", reload="hot", owner=["agno_worker"], sensitive=false}
@@ -398,15 +385,6 @@
 "social_x.consumers.spirit_worker" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
 "social_x.enabled" = {type="bool", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
 "social_x.genesis_identity_url" = {type="str", constraint="", reload="restart_required", owner=["social_worker"], sensitive=false}
-"social_x.limits.T1.max_posts_per_hour" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"social_x.limits.T1.max_replies_per_hour" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"social_x.limits.T1.min_post_interval" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"social_x.limits.T2.max_posts_per_hour" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"social_x.limits.T2.max_replies_per_hour" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"social_x.limits.T2.min_post_interval" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"social_x.limits.T3.max_posts_per_hour" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"social_x.limits.T3.max_replies_per_hour" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"social_x.limits.T3.min_post_interval" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
 "social_x.max_likes_per_day" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
 "social_x.max_likes_per_hour" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
 "social_x.max_post_length" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
@@ -445,22 +423,12 @@
 "stealth_sage.twitterapi_search_depth" = {type="int", constraint=">=0", reload="hot", owner=["agency_worker", "social_worker"], sensitive=false}
 "stealth_sage.webshare_rotating_url" = {type="str", constraint="", reload="restart_required", owner=["agency_worker", "social_worker"], sensitive=false}
 "synthesis.decision_authority.enabled" = {type="bool", constraint="", reload="hot", owner=["synthesis"], sensitive=false}
-# Per-Titan synthesis canary flags — live in per-box config.toml (folded from the
-# retired microkernel_<id>.toml override, RFP §7-Phase-B(6)); NOT in titan_params.toml
-# (so no disjointness conflict). Present only on canary boxes (e.g. T3) → fleet_extra
-# in test_config_schema_phase0. (synthesis.skill.delegate_live stays in [params] — it
-# has a DNA default in titan_params.toml.)
 "synthesis.fork_gc_live" = {type="bool", constraint="", reload="hot", owner=["synthesis"], sensitive=false}
-# RFP_synthesis_agno_hot_path_optimization P2a/INV-OPT-4 — spine-export throttle
+# P2a/ — spine-export throttle
 # (the 9s GIL-held json.dump). throttle_enabled=false ⇒ export every pass (kill-switch);
 # min_interval_s is the cadence floor + the P2b GIL-coupling A/B lever. Default ON.
 "synthesis.spine_export.throttle_enabled" = {type="bool", constraint="", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.spine_export.min_interval_s" = {type="float", constraint=">=0", reload="hot", owner=["synthesis"], sensitive=false}
-# boot_wiring — self-healing deferred re-wire of sub-store wiring that timed out
-# under a contended boot (OracleSpendStore/fork-store/ActrBuffer DDL submit_sync).
-# deferred_rewire_enabled=false is the kill-switch (falls back to pre-fix: a boot
-# timeout disables the subsystem for the session). max_deferred_attempts bounds
-# the export-thread retry so a permanently-broken dep stops retrying.
 "synthesis.boot_wiring.deferred_rewire_enabled" = {type="bool", constraint="", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.boot_wiring.max_deferred_attempts" = {type="int", constraint=">=1", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.recall.augment_chat" = {type="bool", constraint="", reload="hot", owner=["synthesis"], sensitive=false}
@@ -474,7 +442,7 @@
 "synthesis.self_learning.explore_interval_s" = {type="float", constraint=">0", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.self_learning.macro_min_wins" = {type="int", constraint=">=0", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.self_learning.policy_lr" = {type="float", constraint="0..1", reload="hot", owner=["synthesis"], sensitive=false}
-# Emergent Mastery Curriculum tunables (ARCHITECTURE_mastery_leveling.md §5) —
+# Emergent Mastery Curriculum tunables
 # P5 co-adaptive teacher · P6 IDK-oracle · P8 engagement-independent experience.
 "synthesis.self_learning.teacher_coadaptive_enabled" = {type="bool", constraint="", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.self_learning.teacher_relself_gain" = {type="float", constraint=">=0", reload="hot", owner=["synthesis"], sensitive=false}
@@ -490,7 +458,7 @@
 "synthesis.self_learning.p8_max_attempts" = {type="int", constraint=">=1", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.self_learning.autonomous_oracle_reward_weight" = {type="float", constraint=">=0", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.self_learning.task_completion_reward_weight" = {type="float", constraint=">=0", reload="hot", owner=["synthesis"], sensitive=false}
-# RFP_titan_research_agent §1.4 / §7.P3 — verifiable autonomous curiosity (graph-gap research → skill).
+# verifiable autonomous curiosity (graph-gap research → skill).
 "synthesis.self_learning.research_curiosity_enabled" = {type="bool", constraint="", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.self_learning.curiosity_research_reward_weight" = {type="float", constraint=">=0", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.self_learning.curiosity_min_evidence_chars" = {type="int", constraint=">=0", reload="hot", owner=["synthesis"], sensitive=false}
@@ -501,7 +469,7 @@
 "synthesis.self_learning.failure_replay_max_revisits" = {type="int", constraint=">=1", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.self_learning.failure_replay_solved_reward" = {type="float", constraint=">=0", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.self_learning.failure_replay_chat_quiet_s" = {type="float", constraint=">=0", reload="hot", owner=["synthesis"], sensitive=false}
-# The Inner Turn (RFP_introspective_inner_turn) — great-pulse-triggered introspective mastery (SEPARATE inner domain, INV-IT-4)
+# The Inner Turn — great-pulse-triggered introspective mastery (SEPARATE inner domain)
 "synthesis.self_learning.inner_turn_enabled" = {type="bool", constraint="", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.self_learning.inner_metabolic_drain_floor" = {type="float", constraint="0..1", reload="hot", owner=["synthesis"], sensitive=false}
 "synthesis.self_learning.inner_policy_lr" = {type="float", constraint="0..1", reload="hot", owner=["synthesis"], sensitive=false}
@@ -639,18 +607,6 @@
 "cgn.haov.falsification_decay" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
 "cgn.haov.max_hypotheses" = {type="int", constraint=">=0", reload="hot", owner=["cgn"], sensitive=false}
 "cgn.haov.min_magnitude" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T1.confirmation_boost" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T1.falsification_decay" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T1.max_hypotheses" = {type="int", constraint=">=0", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T1.test_probability" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T2.confirmation_boost" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T2.falsification_decay" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T2.max_hypotheses" = {type="int", constraint=">=0", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T2.test_probability" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T3.confirmation_boost" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T3.falsification_decay" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T3.max_hypotheses" = {type="int", constraint=">=0", reload="hot", owner=["cgn"], sensitive=false}
-"cgn.haov.profiles.T3.test_probability" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
 "cgn.haov.test_probability" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
 "cgn.haov.verification_threshold" = {type="float", constraint="0..1", reload="hot", owner=["cgn"], sensitive=false}
 "cgn.max_buffer_size" = {type="int", constraint=">=0", reload="hot", owner=["cgn"], sensitive=false}
@@ -672,13 +628,6 @@
 "cgn_social_policy.policy_weight" = {type="float", constraint="0..1", reload="hot", owner=["cgn", "social_worker"], sensitive=false}
 "cgn_social_policy.protect" = {type="str", constraint="", reload="hot", owner=["cgn", "social_worker"], sensitive=false}
 "cgn_social_policy.respond_briefly" = {type="str", constraint="", reload="hot", owner=["cgn", "social_worker"], sensitive=false}
-"cognitive_contracts_dna.T1.monoculture_pressure_magnitude" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"cognitive_contracts_dna.T1.monoculture_share_threshold" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"cognitive_contracts_dna.T2.monoculture_decay_chains" = {type="int", constraint=">=0", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"cognitive_contracts_dna.T2.monoculture_pressure_magnitude" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"cognitive_contracts_dna.T2.monoculture_share_threshold" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"cognitive_contracts_dna.T3.eureka_threshold_introspect" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"cognitive_contracts_dna.T3.strategy_inverse_freq_weight" = {type="float", constraint=">0", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "cognitive_contracts_dna.abstract_pattern_enabled" = {type="bool", constraint="", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "cognitive_contracts_dna.eureka_detector_enabled" = {type="bool", constraint="", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "cognitive_contracts_dna.eureka_threshold_break" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
@@ -840,12 +789,6 @@
 "kin.exchange_strength" = {type="float", constraint="0..1", reload="hot", owner=["agency_worker", "outer_interface_worker"], sensitive=false}
 "kin.great_kin_pulse_threshold" = {type="float", constraint="0..1", reload="hot", owner=["agency_worker", "outer_interface_worker"], sensitive=false}
 "kin.maturity_gate" = {type="int", constraint=">=0", reload="hot", owner=["agency_worker", "outer_interface_worker"], sensitive=false}
-"kin.peers.T1.base_url" = {type="str", constraint="", reload="restart_required", owner=["agency_worker", "outer_interface_worker"], sensitive=false}
-"kin.peers.T1.solana" = {type="str", constraint="", reload="hot", owner=["agency_worker", "outer_interface_worker"], sensitive=false}
-"kin.peers.T2.base_url" = {type="str", constraint="", reload="restart_required", owner=["agency_worker", "outer_interface_worker"], sensitive=false}
-"kin.peers.T2.solana" = {type="str", constraint="", reload="hot", owner=["agency_worker", "outer_interface_worker"], sensitive=false}
-"kin.peers.T3.base_url" = {type="str", constraint="", reload="restart_required", owner=["agency_worker", "outer_interface_worker"], sensitive=false}
-"kin.peers.T3.solana" = {type="str", constraint="", reload="hot", owner=["agency_worker", "outer_interface_worker"], sensitive=false}
 "kin.resonance_threshold" = {type="float", constraint="0..1", reload="hot", owner=["agency_worker", "outer_interface_worker"], sensitive=false}
 "knowledge_pipeline.budgets.free_dictionary" = {type="int", constraint=">=0", reload="hot", owner=["knowledge"], sensitive=false}
 "knowledge_pipeline.budgets.news_api" = {type="int", constraint=">=0", reload="hot", owner=["knowledge"], sensitive=false}
@@ -871,12 +814,6 @@
 "knowledge_pipeline.search_cache_path" = {type="str", constraint="", reload="restart_required", owner=["knowledge"], sensitive=false}
 "knowledge_pipeline.search_cache_size_cap" = {type="int", constraint=">=0", reload="hot", owner=["knowledge"], sensitive=false}
 "knowledge_pipeline.telegram_alerts_enabled" = {type="bool", constraint="", reload="hot", owner=["knowledge"], sensitive=false}
-"language.T1.max_acquisition_per_session" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
-"language.T1.teacher_interval_compositions" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
-"language.T2.teacher_interval_compositions" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
-"language.T3.bootstrap_vocab_threshold" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
-"language.T3.exploration_da_threshold" = {type="float", constraint="0..1", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
-"language.T3.teacher_interval_compositions" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
 "language.bootstrap_cooldown_s" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
 "language.bootstrap_retry_threshold" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
 "language.bootstrap_vocab_threshold" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
@@ -991,12 +928,6 @@
 "meta_reasoning.trigger_experience_pressure" = {type="int", constraint=">=0", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "meta_reasoning.trigger_periodic_interval" = {type="int", constraint=">=0", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "meta_reasoning.trigger_reflection_threshold" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"meta_reasoning_dna.T1.compound_legacy_blend_alpha" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"meta_reasoning_dna.T1.recall_base" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"meta_reasoning_dna.T2.compound_legacy_blend_alpha" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"meta_reasoning_dna.T2.formulate_anomaly_weight" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"meta_reasoning_dna.T3.compound_legacy_blend_alpha" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"meta_reasoning_dna.T3.introspect_deepening_weight" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "meta_reasoning_dna.break_base" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "meta_reasoning_dna.break_contract_trigger_weight" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "meta_reasoning_dna.break_cost_weight" = {type="float", constraint="", reload="hot", owner=["cognitive_worker"], sensitive=false}
@@ -1427,7 +1358,7 @@
 "outer_trinity.expected_interactions_per_day" = {type="int", constraint=">=0", reload="hot", owner=["outer_interface_worker"], sensitive=false}
 "outer_trinity.expected_research_per_day" = {type="int", constraint=">=0", reload="hot", owner=["outer_interface_worker"], sensitive=false}
 "outer_trinity.max_latency_seconds" = {type="float", constraint=">0", reload="hot", owner=["outer_interface_worker"], sensitive=false}
-# pattern_logic — cross-substrate pattern/model faculty (rFP_pattern_logic). cfg is
+# pattern_logic — cross-substrate pattern/model faculty. cfg is
 # captured once at worker boot (pattern_logic_worker.py:319, from the ModuleSpec arg,
 # not live get_params) → reload=restart_required is honest until it is SHM-migrated.
 "pattern_logic.c0" = {type="float", constraint=">0", reload="restart_required", owner=["pattern_logic"], sensitive=false}
@@ -1440,34 +1371,6 @@
 "pattern_logic.min_sources" = {type="int", constraint=">=1", reload="restart_required", owner=["pattern_logic"], sensitive=false}
 "pattern_logic.min_transitions" = {type="int", constraint=">=1", reload="restart_required", owner=["pattern_logic"], sensitive=false}
 "pattern_logic.promote_floor" = {type="float", constraint="0..1", reload="restart_required", owner=["pattern_logic"], sensitive=false}
-"persona_social.adversary_session_pct" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.companion_session_pct" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.enabled" = {type="bool", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.inter_turn_wait_max" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.inter_turn_wait_min" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.max_exchanges_adversary" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.max_exchanges_companion" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.max_exchanges_visitor" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.min_session_gap_minutes" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.skip_if_dreaming" = {type="bool", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.skip_if_social_pressure_below_pct" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.social_relief_factor" = {type="float", constraint=">0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T1.adversary_pct_override" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T1.companion_depth" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T1.personality" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T1.visitor_bias" = {type="list", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T1.vocab_focus" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T2.adversary_pct_override" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T2.companion_depth" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T2.personality" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T2.visitor_bias" = {type="list", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T2.vocab_focus" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T3.adversary_pct_override" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T3.companion_depth" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T3.personality" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T3.visitor_bias" = {type="list", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.titan_profiles.T3.vocab_focus" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
-"persona_social.visitor_session_pct" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
 "prediction_engine.ema_alpha" = {type="float", constraint="0..1", reload="hot", owner=["self_reflection_worker"], sensitive=false}
 "prediction_engine.error_window" = {type="int", constraint=">=0", reload="hot", owner=["self_reflection_worker"], sensitive=false}
 "prediction_engine.neutral_default" = {type="float", constraint="0..1", reload="hot", owner=["self_reflection_worker"], sensitive=false}

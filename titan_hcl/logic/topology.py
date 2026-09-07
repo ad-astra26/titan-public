@@ -1,18 +1,4 @@
-"""
-titan_hcl/logic/topology.py — Space Topology Engine (T5).
-
-Computes Titan's inner space topology from body part observables:
-  - Distance matrix: pairwise L2 between 6 observable vectors
-  - Volume: sum of all pairwise distances (how expanded inner space is)
-  - Curvature: rate of change of volume (contracting=positive, expanding=negative)
-  - Clusters: groups of body parts with similar observable signatures
-
-These metrics feed:
-  - InnerState.topology (T2)
-  - SpiritState.topology (T2)
-  - Dreaming cycle fatigue/readiness (T6)
-  - GREAT PULSE convergence detection (T7)
-"""
+"""titan_hcl/logic/topology.py — Space Topology Engine (T5)."""
 import logging
 import math
 from typing import Sequence
@@ -38,22 +24,7 @@ class TopologyEngine:
         self._cluster_threshold = cluster_threshold
 
     def compute(self, observables: dict[str, dict]) -> dict:
-        """
-        Compute full topology from current observables.
-
-        Args:
-            observables: {part_name: {coherence, magnitude, velocity, direction, polarity}}
-
-        Returns:
-            {
-                "distance_matrix": {(a, b): dist, ...},
-                "volume": float,
-                "curvature": float,
-                "clusters": [[part_names], ...],
-                "isolated": [part_names],
-                "mean_distance": float,
-            }
-        """
+        """Compute full topology from current observables."""
         if not observables or len(observables) < 2:
             return {"volume": 0.0, "curvature": 0.0, "clusters": [],
                     "isolated": [], "mean_distance": 0.0, "distance_matrix": {}}
@@ -96,13 +67,7 @@ class TopologyEngine:
         }
 
     def _compute_curvature(self) -> float:
-        """
-        Curvature = rate of change of volume.
-
-        Positive curvature = contracting (inner space getting smaller)
-        Negative curvature = expanding (inner space getting larger)
-        Zero = stable
-        """
+        """Curvature = rate of change of volume."""
         if len(self._volume_history) < 2:
             return 0.0
 
@@ -117,13 +82,7 @@ class TopologyEngine:
     def _find_clusters(
         self, names: list[str], distances: dict[tuple, float]
     ) -> tuple[list[list[str]], list[str]]:
-        """
-        Simple single-linkage clustering based on distance threshold.
-
-        Returns:
-            (clusters, isolated) — clusters are lists of 2+ names,
-            isolated are names not in any cluster.
-        """
+        """Simple single-linkage clustering based on distance threshold."""
         # Build adjacency
         adj: dict[str, set] = {n: set() for n in names}
         for (a, b), d in distances.items():
@@ -162,12 +121,7 @@ class TopologyEngine:
         return clusters, isolated
 
     def is_convergence_peak(self) -> bool:
-        """
-        T7: True when volume just reached a local minimum (maximum contraction).
-
-        A convergence peak means inner space contracted to its tightest point
-        and is now expanding — the natural moment for a GREAT PULSE.
-        """
+        """T7: True when volume just reached a local minimum (maximum contraction)."""
         if len(self._volume_history) < 3:
             return False
         # Volume[-2] is a local minimum: lower than both neighbors
@@ -175,11 +129,7 @@ class TopologyEngine:
                 self._volume_history[-2] <= self._volume_history[-1])
 
     def get_volume_trend(self, window: int = 5) -> float:
-        """
-        Average volume change over recent history.
-
-        Positive = contracting, negative = expanding.
-        """
+        """Average volume change over recent history."""
         if len(self._volume_history) < 2:
             return 0.0
         recent = self._volume_history[-window:]
@@ -189,13 +139,7 @@ class TopologyEngine:
         return sum(changes) / len(changes)
 
     def get_state(self) -> dict:
-        """Serialize mutable state for hot-reload.
-
-        Preserves volume history (needed for curvature computation),
-        sectional history, and previous 130D snapshot (needed for
-        dimensional flow). The topology itself recomputes each tick,
-        but these rolling windows must survive reload.
-        """
+        """Serialize mutable state for hot-reload."""
         state: dict = {
             "volume_history": list(self._volume_history),
             "cluster_threshold": self._cluster_threshold,
@@ -247,23 +191,7 @@ class TopologyEngine:
         outer_mind_willing: list = None,
         spirit_magnitudes: list = None,
     ) -> list:
-        """
-        Compute extended WHOLE space topology (10DT).
-
-        Combines existing 6 metrics with 4 new grounding-aware dimensions:
-          [0] volume, [1] curvature, [2] density, [3] mean_distance,
-          [4] cross_layer_mirror, [5] cluster_count,
-          [6] grounding_tension, [7] matter_spirit_ratio,
-          [8] willing_coherence, [9] field_polarity
-
-        Args:
-            basic_topology: result of self.compute() (existing 6 metrics)
-            inner_lower: inner LowerTopology observables dict
-            outer_lower: outer LowerTopology observables dict
-            inner_mind_willing: inner mind[10:15] (5D)
-            outer_mind_willing: outer mind[10:15] (5D)
-            spirit_magnitudes: [inner_spirit_mag, outer_spirit_mag]
-        """
+        """Compute extended WHOLE space topology (10DT)."""
         inner_obs = inner_lower.get("observables", {})
         outer_obs = outer_lower.get("observables", {})
 
@@ -340,17 +268,7 @@ class TopologyEngine:
     # ── 130D Extended Topology (DQ7) ────────────────────────────────
 
     def compute_extended(self, inner_65d: list, outer_65d: list) -> dict:
-        """
-        Compute extended topology for 130D space.
-
-        Adds measures that require full Inner+Outer dimensional awareness:
-        - Sectional curvature per dimension group (Body/Mind/Spirit)
-        - Cross-layer mirror (inner↔outer correlation)
-        - Dimensional flow (which dims change fastest)
-        - Density landscape (centroid + variance per group)
-
-        Returns extended topology dict (superset of basic compute()).
-        """
+        """Compute extended topology for 130D space."""
         result = {}
 
         # ── Sectional curvature: per dimension group ──

@@ -1,21 +1,4 @@
-"""titan_hcl/core/soul_diary_chain.py — the Soul-Diary hash-chain ledger.
-
-A durable, append-only, tamper-evident chain of daily diary entries
-(`RFP_titan_authored_soul_diary` §1.0 ⑤ / INV-SD-10/12). One row per UTC day:
-
-    entry_hash      = sha256(entry_text)
-    cumulative_hash = sha256(prev_cumulative ‖ entry_hash)   # chains across days
-
-The same ``{entry_hash, cumulative_hash}`` is later carried by the Solana
-DailyNFT (P8) and the main-chain ``dailyDiary`` tx (P2 ⑦) — three independent
-roots of trust over one diary (INV-SD-10). Altering any past entry breaks the
-chain from that day forward (``verify_chain``).
-
-The ledger lives at ``data/soul_diary_chain.json`` (shadow-aware via
-``resolve_data_path``) and is registered in §24.4.B ``PERSONALITY_PATHS`` (P8)
-so it rides the daily incremental + Arweave backup (INV-SD-12). The parent
-process never writes it; ``soul_diary_worker`` is the single-writer (INV-SD-6).
-"""
+"""titan_hcl/core/soul_diary_chain.py — the Soul-Diary hash-chain ledger."""
 from __future__ import annotations
 
 import hashlib
@@ -56,7 +39,7 @@ def load_chain(path: Optional[str] = None) -> list[dict]:
 
 
 def _atomic_write(rows: list[dict], path: str) -> None:
-    """tmp + fsync + os.replace — the §11.H.2 atomic-write pattern."""
+    """tmp + fsync + os.replace — the atomic-write pattern."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -77,16 +60,7 @@ def append_entry(date: str, entry_text: str, *, ts: Optional[float] = None,
                  distillation: Optional[str] = None,
                  public_entry: Optional[str] = None,
                  redactions: Optional[int] = None) -> dict:
-    """Append one chained row for ``date``'s ``entry_text``; return the row.
-
-    ``entry_text`` is the PRIVATE entry — ``entry_hash`` commits to it (INV-SD-3).
-    The optional P6 public projection (``distillation`` = the X-postable share
-    line, ``public_entry`` = the sanitized full entry the archive renders,
-    ``redactions`` = the G9 count) is sanitized by the caller and stored in the
-    same durable, backed-up row (it is NOT part of the hash). Idempotent on
-    ``date``: an existing row is returned unchanged (the daily latch prevents a
-    second call; the ledger is defensive).
-    """
+    """Append one chained row for ``date``'s ``entry_text``; return the row."""
     p = _ledger_path(path)
     rows = load_chain(p)
     for row in rows:
@@ -105,7 +79,7 @@ def append_entry(date: str, entry_text: str, *, ts: Optional[float] = None,
         "prev_cumulative": prev,
         "ts": ts,
         # P6 public projection (sanitized; the hashes above commit to the PRIVATE
-        # entry — these public fields are NOT hashed, INV-SD-3).
+        # entry — these public fields are NOT hashed).
         "distillation": distillation,
         "public_entry": public_entry,
         "redactions": redactions,
@@ -127,8 +101,7 @@ def update_refs(date: str, *, nft_addr: Optional[str] = None,
                 arweave_uri: Optional[str] = None,
                 art_path: Optional[str] = None,
                 path: Optional[str] = None) -> bool:
-    """Fill anchor/art refs on an existing row (P2 ⑦ / P7 art / P8 ⑩). Returns
-    True if updated."""
+    """Fill anchor/art refs on an existing row (P2 ⑦ / P7 art / P8 ⑩). Returns True if updated."""
     p = _ledger_path(path)
     rows = load_chain(p)
     for row in rows:
@@ -147,12 +120,7 @@ def update_refs(date: str, *, nft_addr: Optional[str] = None,
 
 
 def verify_chain(path: Optional[str] = None) -> bool:
-    """Recompute the cumulative chain from stored entry_hashes; True iff intact.
-
-    Verifies ``cumulative_hash[i] == sha256(cumulative_hash[i-1] ‖ entry_hash[i])``
-    for every row (the G7 tamper-evidence check). Needs only the ledger — the
-    per-row ``entry_hash`` is the commitment to each day's text.
-    """
+    """Recompute the cumulative chain from stored entry_hashes; True iff intact."""
     rows = load_chain(path)
     prev = ""
     for i, row in enumerate(rows):

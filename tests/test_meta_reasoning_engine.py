@@ -1,8 +1,5 @@
-"""
-Tests for Meta-Reasoning Engine (M4-M6):
-  - M4: 6 primitives with sub-modes
-  - M5: MetaPolicy + SubModePolicy selection
-  - M6: Meta-reward computation + transition buffer
+"""Tests for Meta-Reasoning Engine (M4-M6): - M4: 6 primitives with sub-modes - M5: MetaPolicy + SubModePolicy
+selection - M6: Meta-reward computation + transition buffer
 """
 
 import os
@@ -332,14 +329,11 @@ class TestStrategyBiasIntegration:
         assert 0 <= action2 < 8
 
 
-# ── Phase D.1 — External Reward Routing (META_LANGUAGE loop) ─────────
+# ── — External Reward Routing (META_LANGUAGE loop) ─────────
 
 
 class _FakeChainIQL:
-    """Minimal chain_iql stand-in for routing tests.
-
-    Records calls to apply_external_reward and returns configurable result.
-    """
+    """Minimal chain_iql stand-in for routing tests."""
 
     def __init__(self, return_value=True):
         self.enabled = True
@@ -356,7 +350,7 @@ class _FakeChainIQL:
 
 
 class TestExternalRewardRouting:
-    """Phase D.1: meta_engine.add_external_reward forwards to chain_iql."""
+    """meta_engine.add_external_reward forwards to chain_iql."""
 
     def test_chain_id_assigned_monotonically(self, engine, state_132d):
         """Two consecutive _start_chain calls → chain_id 1 then 2."""
@@ -422,10 +416,7 @@ class TestExternalRewardRouting:
 
 
 class TestMetaExposesReasoningCommitTelemetry:
-    """Regression (2026-06-11): MetaReasoningEngine.get_stats() must expose the
-    LOWER reasoning layer's real commit telemetry (cached each tick), not the
-    old always-0 getattr(self, '_total_commits') stub. self_reasoning Layer A
-    reads commit_rate for novelty-gap detection (rFP coding_explorer §4.1)."""
+    """"""
 
     def test_get_stats_reports_cached_reasoning_commit_rate(
             self, engine, state_132d, neuromods):

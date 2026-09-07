@@ -1,14 +1,4 @@
-"""rFP_observatory_writer_service Phase 1+2 integration tests.
-
-Phase 1 = shadow mode (writes to BOTH primary direct AND shadow via writer).
-Phase 2 = canary canonical (writes for selected tables go ONLY through writer).
-
-These tests cover the routing:
-  - direct path when no writer (default)
-  - writer-routed when client present
-  - per-table cutover via tables_canonical
-  - fall-back to direct on writer error (data loss prevention)
-"""
+"""2 integration tests."""
 
 from __future__ import annotations
 
@@ -53,13 +43,8 @@ def test_route_write_uses_writer_when_present():
 
 
 def test_writer_failure_propagates_phase_4_sunset():
-    """Phase 4 sunset (2026-04-21): writer is the SOLE write path when enabled.
-    Errors propagate to caller — no silent direct-path fallback. Loud failure
-    beats silent data divergence (which would create primary↔writer drift).
-
-    Replaces the previous fail-open test (which existed during shadow/canary
-    Phases 1-2 as a safety net). Sunset gated by 30-min canonical soak with
-    zero errors on 25,107 writes across all 3 Titans.
+    """Errors propagate to caller — no silent direct-path fallback. Loud failure beats silent data divergence (which
+    would create primary↔writer drift).
     """
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
         bad_writer = MagicMock()
@@ -76,8 +61,9 @@ def test_writer_failure_propagates_phase_4_sunset():
 
 
 def test_each_record_method_passes_correct_table_name():
-    """Each record_* method must call _route_write with the right `table` arg.
-    (Per-table canonical cutover relies on this for IMWConfig.is_table_canonical())."""
+    """Each record_* method must call _route_write with the right `table` arg. (Per-table canonical cutover relies on
+    this for IMWConfig.is_table_canonical()).
+    """
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
         mock_writer = MagicMock()
         db = ObservatoryDB(db_path=f.name, writer_client=mock_writer)
@@ -116,8 +102,9 @@ def test_each_record_method_passes_correct_table_name():
 
 
 def test_writes_with_writer_do_not_hold_observatory_lock():
-    """When the writer is in play we must NOT acquire ObservatoryDB._lock —
-    writer service serializes internally; double-locking adds contention."""
+    """When the writer is in play we must NOT acquire ObservatoryDB._lock — writer service serializes internally;
+    double-locking adds contention.
+    """
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
         mock_writer = MagicMock()
         db = ObservatoryDB(db_path=f.name, writer_client=mock_writer)
@@ -128,10 +115,7 @@ def test_writes_with_writer_do_not_hold_observatory_lock():
 
 
 def test_prune_routes_through_writer_when_enabled():
-    """rFP_observatory_writer_service post-deploy fix (2026-04-21):
-    prune_old_data() previously held a direct lock on observatory.db AND
-    ran VACUUM at the end. On the 1.88 GB observatory.db this blocked
-    the writer service for minutes. Fix: when writer is enabled, route
+    """On the 1.88 GB observatory.db this blocked the writer service for minutes. Fix: when writer is enabled, route
     DELETEs through it AND skip VACUUM (writer-side maintenance).
     """
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
@@ -152,8 +136,9 @@ def test_prune_routes_through_writer_when_enabled():
 
 
 def test_prune_direct_path_keeps_vacuum_for_no_writer_case():
-    """When writer is disabled (default), prune still runs VACUUM directly
-    — preserves the original behavior for non-writer deployments."""
+    """When writer is disabled (default), prune still runs VACUUM directly — preserves the original behavior for non-
+    writer deployments.
+    """
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
         db = ObservatoryDB(db_path=f.name)
         assert db._writer is None
@@ -163,8 +148,9 @@ def test_prune_direct_path_keeps_vacuum_for_no_writer_case():
 
 
 def test_init_auto_construct_writer_when_config_enabled(monkeypatch, tmp_path):
-    """When [persistence_observatory].enabled=true, ObservatoryDB.__init__
-    auto-constructs a writer client (without needing the caller to pass one)."""
+    """When [persistence_observatory].enabled=true, ObservatoryDB.__init__ auto-constructs a writer client (without
+    needing the caller to pass one).
+    """
     from titan_hcl.persistence import config as cfg_mod
 
     fake_cfg = cfg_mod.IMWConfig(

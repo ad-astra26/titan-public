@@ -1,116 +1,4 @@
-"""EMOT-CGN Latent Bundle — shm protocol for emergent emotion (rFP §19).
-
-The BUNDLE is the v3 substrate. Replaces the v2 "dominant_idx among 8
-primitives" pattern with Titan's whole hierarchical state.
-
-Philosophy
-----------
-Emotion is not a classification of a felt tensor into 8 labels. It is
-the qualitative-felt projection of Titan's whole consciousness at an
-instant — native Trinity dimensions carried losslessly. HDBSCAN over
-the bundle's rolling trajectory discovers dense regions; regions earn
-names (or NOISE) from density, not from hand-seeded primitives.
-
-Native-first dimensionality (rFP §19)
--------------------------------------
-Bundle primary representation = Titan's actual dims, no bottleneck:
-
-  130D  felt tensor          (Inner Trinity 5+15+45 + Outer Trinity 5+15+45)
-    2D  trajectory           (T3 + T4 learned-attention + meta-state)
-   30D  space topology       (L5 §8.2 cross-learner context)
-    6D  neuromod state       (DA, 5HT, NE, ACh, Endorphin, GABA)
-  ───   ─────────────────
-  168D  native consciousness (lossless — nothing thrown away)
-
-Plus side channels (hormones 11D, NS urgencies 11D, CGN β-states 8D,
-MSL activations 6D, π-phase 4D) and derived emergent-emotion fields
-(region_id, valence, arousal, novelty, residence, signature).
-
-L5 forward compatibility
-------------------------
-The bundle reserves 3×32D slots for L5's trained AIF trunk/inner/outer
-encoder (rFP_titan_unified_learning_v1.md §5.1). These are ZERO until
-L5 Phase 0 ships (~4-6 weeks); once L5 lands, it starts populating
-them in a single commit — no schema bump needed. Consumers that want
-the L5-compressed view read z_trunk/z_inner/z_outer; consumers that
-want Titan's full state read felt_tensor + trajectory + space_topology.
-
-The `encoder_id` field announces which populated (0 = thin assembly
-today, 1 = L5 Phase 0, 2 = L5 Phase 5, …).
-
-Backward compatibility (rFP §22)
----------------------------------
-Bundle always populates `legacy_idx` — nearest of the 8 original
-primitives (FLOW, IMPASSE_TENSION, RESOLUTION, PEACE, CURIOSITY,
-GRIEF, WONDER, LOVE) to the current state. Old `emot_state.bin`
-continues to be written alongside the bundle with
-`dominant_idx = legacy_idx`. Every current reader (narrator / social /
-dashboard / meta_reasoning) keeps working unchanged during v3
-transition. v3-aware readers use `region_id` directly.
-
-File: /dev/shm/titan_<ID>/emot_latent_bundle.bin (per-Titan path).
-
-Layout (2048 bytes total, fixed):
-  HEADER (32 B):
-    u32 version_head      — torn-read protection
-    u64 ts_ms             — write timestamp
-    u32 encoder_id        — 0=thin assembly, 1=l5_phase0, 2=l5_phase5
-    u32 schema_version    — bump only on breaking layout change
-    u32 titan_id_hash     — FNV-1a("T1"/"T2"/"T3") cross-Titan guard
-    u64 reserved_u64
-
-  NATIVE CONSCIOUSNESS (672 B):
-    f32[130] felt_tensor      — Inner Trinity 65D + Outer Trinity 65D
-    f32[2]   trajectory       — 2D journey
-    f32[30]  space_topology   — 30D space/chi context
-    f32[6]   neuromod_state   — DA, 5HT, NE, ACh, Endorphin, GABA
-
-  SIDE CHANNELS (168 B):
-    f32[11]  hormone_levels   — 11 NS programs' hormonal accumulators
-    f32[11]  ns_urgencies     — 11 NS programs' urgency (5 inner + 6 outer)
-    f32[8]   cgn_beta_states  — per-CGN-consumer dominant V
-    f32[6]   msl_activations  — I, YOU, ME, WE, YES, NO
-    f32[6]   pi_phase         — sphere-clock phases for all 6 clocks:
-                                inner_body, outer_body, inner_mind,
-                                outer_mind, inner_spirit, outer_spirit
-                                (Trinity × Inner/Outer; schema v2 preserves
-                                Trinity symmetry — v1 truncated to 4)
-
-  L5 RESERVED LATENTS (384 B):
-    f32[32]  z_trunk          — L5 shared trunk (0 until L5 Phase 0)
-    f32[32]  z_inner          — L5 autonomic (0 until L5 Phase 0)
-    f32[32]  z_outer          — L5 conscious (0 until L5 Phase 0)
-
-  DERIVED (36 B):
-    i32 region_id             — HDBSCAN label (>=0), -1=NOISE, -2=unclustered
-    u8  legacy_idx            — nearest of 8 legacy primitives (0..7)
-    u8  graduation_status     — 0=shadow, 1=observing, 2=graduated
-    u8  regions_emerged       — count of stable regions
-    u8  reserved_u8
-    f32 valence               — Russell affect circumplex [-1, +1]
-    f32 arousal               — Russell affect circumplex [-1, +1]
-    f32 novelty               — inverse-density at current state [0, 1]
-    f32 region_confidence     — HDBSCAN cluster probability [0, 1]
-    f32 region_residence_s    — seconds since entering current region
-    u64 region_signature      — stable region identity across re-cluster
-
-  TRAILER (8 B):
-    u32 version_trailer       — must match header version
-    u32 reserved_u32
-
-  RESERVED TAIL (756 B):
-    — future schema additions (new side channels, new derived fields,
-      secondary L5 variants) without breaking existing layout.
-
-Core: 32 + 672 + 168 + 384 + 36 + 8 = 1300 bytes (schema v2)
-Total: 2048 bytes (748 reserved tail).
-
-Schema history:
-  v1 (2026-04-21): initial shipping schema, pi_phase 4D (truncated).
-  v2 (2026-04-21): pi_phase expanded to 6D — all sphere-clock phases
-                   (Trinity × Inner/Outer). BundleReader returns None on
-                   v1 bundles; legacy emot_state.bin unchanged.
-"""
+"""EMOT-CGN Latent Bundle — shm protocol for emergent emotion."""
 from __future__ import annotations
 
 import logging
@@ -125,7 +13,7 @@ logger = logging.getLogger(__name__)
 # Encoder IDs (fixed constants — never renumber; add new IDs for new encoders).
 ENCODER_THIN_ASSEMBLY = 0  # ships today — pure assembly of native state, no projection
 ENCODER_L5_PHASE0 = 1      # L5 AIF NS-rewrite trunk/inner/outer (~4-6 weeks)
-ENCODER_L5_PHASE5 = 2      # L5 Phase 5 — META-CGN-as-AIF (future)
+ENCODER_L5_PHASE5 = 2      # L5 — META-CGN-as-AIF (future)
 # Back-compat alias (deprecated — kept briefly while call sites migrate).
 ENCODER_THIN_PCA = ENCODER_THIN_ASSEMBLY
 
@@ -144,11 +32,11 @@ BUNDLE_SCHEMA_VERSION = 2
 FELT_TENSOR_DIM = 130
 INNER_TRINITY_DIM = 65     # IB 5 + IM 15 + IS 45
 OUTER_TRINITY_DIM = 65     # OB 5 + OM 15 + OS 45
-TRAJECTORY_DIM = 2         # T3 + T4 learned-attention + meta-state
-SPACE_TOPOLOGY_DIM = 30    # L5 §8.2 cross-learner context
+TRAJECTORY_DIM = 2
+SPACE_TOPOLOGY_DIM = 30    # L5 cross-learner context
 NEUROMOD_DIM = 6           # DA, 5HT, NE, ACh, Endorphin, GABA
 
-# L5 reserved compressed latent dims (per rFP_titan_unified_learning_v1.md §5.1).
+# L5 reserved compressed latent dims.
 TRUNK_DIM = 32
 INNER_DIM = 32
 OUTER_DIM = 32
@@ -222,7 +110,7 @@ def _fnv1a_32(s: str) -> int:
 
 
 def _resolve_titan_id(explicit: Optional[str] = None) -> str:
-    """Resolve current Titan's ID (T1/T2/T3)."""
+    """"""
     if explicit:
         return str(explicit)
     try:
@@ -258,12 +146,7 @@ def _ensure_shm_dir(path: str) -> None:
 
 
 class BundleWriter:
-    """Writes emot_latent_bundle.bin. Single-writer (emot_cgn_worker).
-
-    Version-counter pattern (header + trailer) gives readers torn-read
-    protection without locking. All scalar inputs are clipped/coerced
-    defensively; writer never raises into the hot path.
-    """
+    """Writes emot_latent_bundle.bin. Single-writer (emot_cgn_worker)."""
 
     def __init__(self, path: str = DEFAULT_BUNDLE_PATH,
                  titan_id: Optional[str] = None):
@@ -304,12 +187,7 @@ class BundleWriter:
               region_confidence: float = 0.0,
               region_residence_s: float = 0.0,
               region_signature: int = 0) -> int:
-        """Write the full bundle. Returns new version number.
-
-        Inputs that are lists/arrays are truncated/padded to expected
-        dimension. Never raises into hot path — returns last-known-good
-        version on error.
-        """
+        """Write the full bundle. Returns new version number."""
         try:
             self._version += 1
             ts_ms = int(time.time() * 1000)
@@ -375,11 +253,7 @@ class BundleWriter:
 
 
 class BundleReader:
-    """Zero-copy mmap reader for the latent bundle. Multi-reader safe.
-
-    Returns None on any failure (file missing, torn read, Titan-ID
-    mismatch, schema mismatch) so callers fall back to legacy paths.
-    """
+    """Zero-copy mmap reader for the latent bundle. Multi-reader safe."""
 
     def __init__(self, path: str = DEFAULT_BUNDLE_PATH,
                  expected_titan_id: Optional[str] = None):
@@ -463,7 +337,7 @@ class BundleReader:
                 "cgn_beta_states": cgn_b,
                 "msl_activations": msl_act,
                 "pi_phase": pi_ph,
-                # L5 reserved (zero until Phase 0):
+                # L5 reserved (zero until)
                 "z_trunk": list(l5[:TRUNK_DIM]),
                 "z_inner": list(l5[TRUNK_DIM:TRUNK_DIM + INNER_DIM]),
                 "z_outer": list(l5[TRUNK_DIM + INNER_DIM:
@@ -500,15 +374,6 @@ class BundleReader:
             return False
 
 
-# ── Plug A helpers (β-context integration for 7 CGN consumers) ─────
-#
-# Per rFP §20 Plug A: each non-emotional CGN consumer reserves one
-# slot in its 30D state vector for an emotion signal from the bundle.
-# We remap valence ∈ [-1,+1] → [0,1] so the natural default of
-# "unavailable/neutral" is 0.5 — matching the old `vec[17] = 0.5`
-# placeholder, i.e. zero distributional shock to SharedValueNet when
-# the bundle isn't yet populated. Once bundle writes begin, valence
-# shifts the slot above/below 0.5 naturally.
 
 _plug_a_reader_cache: "Optional[BundleReader]" = None
 _plug_c_reader_cache: "Optional[BundleReader]" = None
@@ -518,18 +383,7 @@ def read_full_emotion_context(
     titan_id: Optional[str] = None,
     reader: "Optional[BundleReader]" = None,
 ) -> Optional[dict]:
-    """Plug C (rFP §20): rich emotion-context read for consumers that
-    want more than just the valence slot of Plug A.
-
-    Returns a trimmed dict with the fields most useful for behaviour
-    modulation (valence, arousal, novelty, region_id, legacy_label,
-    graduation_status, region_residence_s). Full bundle is available
-    via BundleReader().read() for power-use cases.
-
-    Returns None if bundle unavailable or Titan-ID mismatch. Callers
-    always gate on `None` → fall back to their legacy path. Cached
-    reader — no instantiation overhead per call.
-    """
+    """Plug C: rich emotion-context read for consumers that want more than just the valence slot of Plug A."""
     global _plug_c_reader_cache
     try:
         r = reader
@@ -568,16 +422,7 @@ def read_emotion_valence_normalized(
     reader: "Optional[BundleReader]" = None,
     default: float = 0.5,
 ) -> float:
-    """Return emotion valence remapped to [0, 1] for CGN β-context.
-
-    0.5  = neutral / bundle unavailable (default — matches pre-v3 placeholder)
-    < 0.5 = negative valence (grief-like, low-reward trajectory EMA)
-    > 0.5 = positive valence (flow-like, high-reward trajectory EMA)
-
-    Uses a module-level cached BundleReader unless the caller supplies
-    its own. Reader is cheap (mmap); no rate limit needed. Failures
-    silently return `default` — consumers never see exceptions.
-    """
+    """Return emotion valence remapped to [0, 1] for CGN β-context."""
     global _plug_a_reader_cache
     try:
         r = reader

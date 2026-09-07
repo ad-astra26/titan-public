@@ -1,11 +1,4 @@
-"""Anti-runaway regularization for OuterMetaPolicy (2026-06-11).
-
-The unregularized REINFORCE + off-policy `tool` attribution (every verified
-tool-use credits `tool`) drove the policy weights unbounded → scores ~1100 →
-argmax collapsed to always-`tool`, feature-independent (verified live T3).
-These tests pin the fix: weight_decay + per-matrix max-norm cap bound the
-runaway, is_pathological() detects a persisted collapse (worker self-heal),
-and feature-dependent routing is recoverable after a balanced regimen."""
+""""""
 import numpy as np
 
 from titan_hcl.synthesis.outer_meta_policy import (
@@ -25,8 +18,9 @@ def _ctx(requires_tool: float) -> np.ndarray:
 
 
 def _hammer_tool(policy, steps: int) -> None:
-    """Simulate the off-policy `tool` attribution: reinforce `tool` on every
-    step across varied contexts with a constant positive advantage."""
+    """Simulate the off-policy `tool` attribution: reinforce `tool` on every step across varied contexts with a
+    constant positive advantage.
+    """
     rng = np.random.default_rng(0)
     for _ in range(steps):
         x = _ctx(rng.integers(0, 2))
@@ -59,9 +53,6 @@ def test_max_weight_norm_caps_matrices():
 def test_is_pathological_detects_runaway_and_fresh_is_clean():
     fresh = OuterMetaPolicy()
     assert fresh.is_pathological() is False
-    # Reconstruct the live-T3 collapse directly (inflated weights → huge scores),
-    # since the softmax gradient vanishes at convergence and can't be trained
-    # into a runaway in a unit test. This is the state the worker self-heals.
     runaway = OuterMetaPolicy(weight_decay=0.0, max_weight_norm=0.0)
     runaway.w1 = runaway.w1 * 50.0
     runaway.w3 = runaway.w3 * 50.0
@@ -70,8 +61,9 @@ def test_is_pathological_detects_runaway_and_fresh_is_clean():
 
 
 def test_norm_cap_reins_in_an_inflated_policy():
-    """The hard cap actively reduces a runaway: one train_step on an inflated
-    policy rescales every weight matrix back under max_weight_norm."""
+    """The hard cap actively reduces a runaway: one train_step on an inflated policy rescales every weight matrix
+    back under max_weight_norm.
+    """
     p = OuterMetaPolicy(weight_decay=0.001, max_weight_norm=6.0)
     p.w1 = p.w1 * 50.0
     p.w3 = p.w3 * 50.0
@@ -81,9 +73,9 @@ def test_norm_cap_reins_in_an_inflated_policy():
 
 
 def test_feature_dependent_routing_recoverable():
-    """After a BALANCED regimen (tool when requires_tool=1, direct when 0), the
-    regularized policy routes feature-dependently — the property the runaway
-    destroyed (it routed everything to tool regardless of requires_tool)."""
+    """After a BALANCED regimen (tool when requires_tool=1, direct when 0), the regularized policy routes feature-
+    dependently — the property the runaway destroyed (it routed everything to tool regardless of requires_tool).
+    """
     p = OuterMetaPolicy(weight_decay=0.001, max_weight_norm=6.0)
     rng = np.random.default_rng(1)
     for _ in range(6000):

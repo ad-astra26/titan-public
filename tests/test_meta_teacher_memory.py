@@ -1,16 +1,4 @@
-"""Tests for titan_hcl.logic.meta_teacher_memory — Phase B of
-rFP_meta_teacher_v2_content_awareness_memory.md.
-
-Covers:
-  - canonical_topic_key — outer vs inner-only chain topic_keys
-  - TeacherMemory.load / add_critique / retrieve_similar
-  - importance_weight formula corners (recency, adoption, quality_delta, SNP)
-  - still_needs_push detection (count + quality_delta epsilon)
-  - record_adoption retroactive update
-  - Hot deque eviction respects memory_buffer_hot_size
-  - Cold-tier journal persistence + round-trip load
-  - archive_inactive moves 90d+ idle entries
-"""
+"""Tests for titan_hcl.logic.meta_teacher_memory —."""
 from __future__ import annotations
 
 import json

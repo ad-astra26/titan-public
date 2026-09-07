@@ -1,24 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.2 part 2 (S4) — CGN format alignment.
-
-Covers:
-  - _resolve_cgn_mode: legacy vs stateregistry decision logic.
-  - ShmWeightWriter dual-mode: legacy mode produces BYTE-IDENTICAL output
-    to pre-S4 reference (regression-safe), stateregistry mode delegates
-    correctly to StateRegistry framework.
-  - ShmWeightReader dual-mode: roundtrip in both modes; cross-mode
-    fallback (reading 16B file in sr mode → graceful None).
-  - Per-titan path isolation: T1 + T2 + T3 simultaneously active write
-    to 3 distinct files, no collisions.
-  - Domain serialization (V-net + consumer entries + extra) preserved
-    verbatim across both modes.
-
-Reference:
-  - titan-docs/PLAN_microkernel_phase_a_s4.md §2.5 + §3 D10 + §5.3
-  - titan_hcl/logic/cgn_shm_protocol.py dual-mode helpers
-  - memory/project_cgn_as_higher_state_registry.md (CGN-as-L2-StateRegistry
-    invariant — keystone preserved by this work)
-"""
+"""Tests for Microkernel part 2 (S4) — CGN format alignment."""
 from __future__ import annotations
 
 import os
@@ -99,9 +79,9 @@ def test_resolve_cgn_mode_explicit_literal_escape_hatch(tmp_path):
 
 
 def test_legacy_mode_byte_identical_to_pre_s4(tmp_path):
-    """Legacy mode (flag off) MUST produce byte-identical output to
-    pre-S4 ShmWeightWriter behavior. Any divergence breaks downstream
-    consumers reading the global file."""
+    """Legacy mode (flag off) MUST produce byte-identical output to pre-S4 ShmWeightWriter behavior. Any divergence
+    breaks downstream consumers reading the global file.
+    """
     legacy_path = str(tmp_path / "cgn_legacy.bin")
 
     # Reproduce pre-S4 format manually using same internal helpers
@@ -211,27 +191,13 @@ def test_stateregistry_version_increment(shm_root):
         assert out["version"] == v
 
 
-# ── Cross-titan isolation (the actual T2↔T3 race fix) ──────────────
 
 
 def test_per_titan_path_isolation(shm_root):
-    """T1 + T2 + T3 writers + readers all simultaneously active write to
-    3 distinct files. No collisions. This is the core fix for the
-    2026-04-24 T2↔T3 shared-VPS race confirmed live via SSH inspection."""
+    """No collisions."""
     cfg = {"microkernel": {"shm_cgn_format_alignment_enabled": True}}
 
-    # T2+T3 use the SAME shm_root (shared VPS) but different titan_ids.
-    # Per-titan paths must keep them isolated.
     monkeypatch_dir = shm_root  # already set via TITAN_SHM_ROOT env
-    # Override TITAN_SHM_ROOT to actually point at per-titan subdirs
-    # by faking resolve_shm_root via the env var: instead we pass
-    # explicit titan_ids and rely on resolve_shm_root's TITAN_SHM_ROOT
-    # behavior (which currently returns the same root regardless of id).
-    # For the isolation test, manually direct each titan to its own subdir
-    # via TITAN_SHM_ROOT — this matches the production T2/T3 reality
-    # where each titan process has its own TITAN_SHM_ROOT or relies on
-    # data/titan_identity.json for resolution.
-    # Test: simulate by writing one Titan at a time to different roots.
     for tid in ("T1", "T2", "T3"):
         sub = shm_root / f"titan_{tid}"
         sub.mkdir(parents=True, exist_ok=True)
@@ -257,9 +223,9 @@ def test_per_titan_path_isolation(shm_root):
 
 
 def test_stateregistry_reader_on_legacy_file_returns_none(tmp_path, shm_root):
-    """If a stateregistry-mode reader is pointed at a legacy 16B-header
-    file that doesn't exist at the per-titan path, read returns None
-    (graceful — caller retries on next iteration)."""
+    """If a stateregistry-mode reader is pointed at a legacy 16B-header file that doesn't exist at the per-titan
+    path, read returns None (graceful — caller retries on next iteration).
+    """
     cfg = {"microkernel": {"shm_cgn_format_alignment_enabled": True}}
     # Set TITAN_SHM_ROOT to an empty dir — no per-titan file exists
     sub = tmp_path / "empty_titan"

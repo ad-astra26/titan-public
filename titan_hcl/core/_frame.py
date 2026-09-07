@@ -1,29 +1,4 @@
-"""
-_frame — Shared length-prefixed framing + HMAC primitives for Microkernel v2 IPC.
-
-Used by:
-  - kernel_rpc.py (Phase A.5 S5) — request/response RPC, api↔kernel
-  - bus_socket.py (Phase B.2)    — pub/sub bus broker, kernel↔workers
-
-The wire format is intentionally lean and Phase-C-portable: every helper here
-maps directly to a Rust equivalent (RustCrypto `hmac` + `sha2` + `tokio` Unix
-sockets + `rmp-serde` for msgpack). The fixed-vector parity test in
-tests/test_frame_parity.py locks the protocol against silent drift between
-implementations.
-
-Frame format (every message, every direction):
-  [4 bytes: little-endian uint32 length]
-  [N bytes: msgpack-encoded payload]
-
-HMAC challenge-response handshake (used at connect time by both kernel_rpc
-and bus_socket):
-  1. Server sends 32-byte random challenge (secrets.token_bytes(CHALLENGE_SIZE))
-  2. Client sends HMAC-SHA256(authkey, challenge) (32 bytes)
-  3. Server compares with constant_time_eq; closes connection on mismatch
-
-Single-direction sendall(prefix + payload) → no torn-write window. recv_exact
-loops until n bytes are read OR peer closes (returns ConnectionError).
-"""
+"""_frame — Shared length-prefixed framing + HMAC primitives for Microkernel v2 IPC."""
 from __future__ import annotations
 
 import hashlib
@@ -42,11 +17,7 @@ MAX_FRAME_SIZE = 16 * 1024 * 1024  # 16 MB hard ceiling per frame
 
 
 def send_frame(sock: socket.socket, payload: bytes) -> None:
-    """Send a length-prefixed frame in a single sendall (no torn-write).
-
-    Raises ValueError if payload exceeds MAX_FRAME_SIZE.
-    Raises socket.error / BrokenPipeError on transport failure.
-    """
+    """Send a length-prefixed frame in a single sendall (no torn-write)."""
     if len(payload) > MAX_FRAME_SIZE:
         raise ValueError(
             f"Frame {len(payload)}B exceeds MAX_FRAME_SIZE {MAX_FRAME_SIZE}B"
@@ -55,11 +26,7 @@ def send_frame(sock: socket.socket, payload: bytes) -> None:
 
 
 def recv_exact(sock: socket.socket, n: int) -> bytes:
-    """Read exactly n bytes from sock; raises ConnectionError if peer closes early.
-
-    Loops over recv() until buffer is full. Bytes are returned as immutable bytes
-    (not bytearray) so callers can use them as dict keys or in HMAC compare.
-    """
+    """Read exactly n bytes from sock; raises ConnectionError if peer closes early."""
     if n == 0:
         return b""
     buf = bytearray()
@@ -74,12 +41,7 @@ def recv_exact(sock: socket.socket, n: int) -> bytes:
 
 
 def recv_frame(sock: socket.socket) -> bytes:
-    """Read a length-prefixed frame. Returns the payload (length prefix stripped).
-
-    Raises ValueError if the prefix announces a frame > MAX_FRAME_SIZE (defensive
-    against a malicious or buggy peer).
-    Raises ConnectionError if peer closes mid-frame.
-    """
+    """Read a length-prefixed frame. Returns the payload (length prefix stripped)."""
     prefix = recv_exact(sock, LENGTH_PREFIX_SIZE)
     n = struct.unpack("<I", prefix)[0]
     if n == 0:
@@ -100,11 +62,7 @@ def compute_hmac(authkey: bytes, challenge: bytes) -> bytes:
 
 
 def constant_time_eq(a: bytes, b: bytes) -> bool:
-    """Constant-time bytes equality — defensive against timing oracles in HMAC verify.
-
-    Wraps hmac.compare_digest so callers don't need to import hmac just for this.
-    Returns False (never raises) on length mismatch.
-    """
+    """Constant-time bytes equality — defensive against timing oracles in HMAC verify."""
     return hmac.compare_digest(a, b)
 
 

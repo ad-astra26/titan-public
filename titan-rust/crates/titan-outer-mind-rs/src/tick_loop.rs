@@ -1,14 +1,4 @@
 //! tick_loop — outer-mind Schumann-locked tick (23.49 Hz) + state machine.
-//!
-//! Per SPEC §9.A `titan-outer-mind-rs` row + §18.1 + master plan §10.6 C6-4.
-//! Logic flow per tick:
-//!
-//! 1. Read `sensor_cache_outer_mind.bin` → msgpack-decode → project to 15D.
-//! 2. Read `topology_30d.bin[0:10]` → outer_lower 10D (when topology fresh).
-//! 3. Apply UNIFIED + LOCAL filter_down to all 15D (G7 [0.3, 3.0] clamp).
-//! 4. Apply ground_up to **willing[10:15] ONLY** per SPEC G10
-//!    (`ground_up_skip_mind_thinking=0:5`, `ground_up_skip_mind_feeling=5:10`).
-//! 5. Content-hash gate; write outer_mind_15d.bin + publish MIND_STATE.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -37,7 +27,7 @@ use titan_trinity_daemon::{
     MIND_BALANCE_GIFT_TOPIC, MIND_GIFT_WEIGHTS, OUTER_MIND_TOPICS,
 };
 
-/// §G5.2 item 4 checkpoint cadence (outer-mind @ 23.49 Hz → ~10s).
+/// item 4 checkpoint cadence (outer-mind @ 23.49 Hz → ~10s).
 const CHECKPOINT_WRITE_EVERY_N_TICKS: u64 = 240;
 const CHECKPOINT_PART: &str = "outer_mind";
 
@@ -61,7 +51,7 @@ pub async fn run(bus_socket: &Path, authkey: &[u8], shm_dir: &Path, data_dir: &P
         outer_body_present = outer_body_slot.path().exists(),
     );
 
-    // Phase C 130D dim-live tracker bridge (rFP §4.7).
+    // 130D dim-live tracker bridge.
     let firing_writer = FiringSlotWriter::new(
         "outer_mind",
         shm_dir,
@@ -112,12 +102,12 @@ struct DaemonState {
     unified: Option<[f32; 15]>,
     local: Option<[f32; 15]>,
     topology_signaled: bool,
-    /// Set true on each KERNEL_EPOCH_TICK; consumed by the tick loop to
-    /// recompute the ground_up held nudge once per epoch (SPEC §G5.1 / 0E).
+    /// Set true on each KERNEL_EPOCH_TICK; consumed by the tick loop to recompute the ground_up held nudge once per
+    /// epoch (0E).
     epoch_pending: bool,
     shutdown_requested: bool,
     last_mind: [f32; 15],
-    /// P0.6-C / D-SPEC-132 one-shot CORRECTIVE_NUDGE from outer-spirit-rs.
+    /// C / one-shot CORRECTIVE_NUDGE from outer-spirit-rs.
     pending_nudge: Option<(usize, f32)>,
 }
 
@@ -207,7 +197,7 @@ fn handle_bus_message(msg_type: &str, raw_bytes: &[u8], state: &Arc<Mutex<Daemon
         }
         "KERNEL_EPOCH_TICK" => {
             // 0E: mark an epoch boundary — tick loop recomputes the held
-            // ground_up nudge once per epoch (SPEC §G5.1).
+            // ground_up nudge once per epoch.
             if let Ok(mut s) = state.lock() {
                 s.epoch_pending = true;
             }
@@ -238,10 +228,8 @@ fn handle_bus_message(msg_type: &str, raw_bytes: &[u8], state: &Arc<Mutex<Daemon
     }
 }
 
-/// Decode the `outer_mind` slice (length 15) from a structured
-/// UNIFIED_SPIRIT_FILTER_DOWN payload. SPEC §8.2 line 789 + §8.10 line 900:
-/// payload is `rmpv::Value::Map` per the §8.6 schema. Closure of
-/// `rFP_worker_broadcast_topics_completion §4.C-ter` (2026-05-13).
+/// Decode the `outer_mind` slice (length 15) from a structured UNIFIED_SPIRIT_FILTER_DOWN payload. line 789 +
+/// line 900: payload is `rmpv::Value::Map` per the schema.
 fn decode_unified_outer_mind(payload: &rmpv::Value) -> Result<[f32; 15]> {
     use rmpv::Value;
     let map = match payload {
@@ -312,7 +300,7 @@ async fn run_tick_loop(
     shm_dir: std::path::PathBuf,
     data_dir: std::path::PathBuf,
 ) -> Result<()> {
-    // Post-A.S8 D2 cadence migration (rFP §4.2): Schumann mind (23.49 Hz)
+    // Post-A.S8 cadence migration: Schumann mind (23.49 Hz)
     // tick + bus publish throttled to OUTER_MIND_BUS_PUBLISH_INTERVAL_S.
     let epoch_t0 = tokio::time::Instant::now();
     let generator = SchumannGenerator::new(SchumannRole::Mind, epoch_t0);
@@ -322,7 +310,7 @@ async fn run_tick_loop(
     let mut content_gate = ContentGate::new();
     let mut ground_up = GroundUpEnricher::new(Side::MindWilling);
     let mut publish_throttle = PublishThrottle::new(OUTER_MIND_BUS_PUBLISH_INTERVAL_S);
-    // §G5.2 item 4 — restore exact tensor + observable state from checkpoint
+    // item 4 — restore exact tensor + observable state from checkpoint
     // on boot; cold-start at 0.5 only when sidecar absent/invalid.
     let (mut prev, mut prev2, mut last_obs_restored) =
         match load_checkpoint_for_part::<15>(&data_dir, CHECKPOINT_PART) {
@@ -334,16 +322,15 @@ async fn run_tick_loop(
             }) => (prev, prev2, Some(last_obs)),
             None => ([0.5_f32; 15], [0.5_f32; 15], None),
         };
-    // §G5.2 item 5 + item 2.
     let mut cfg = load_restoring_cfg(&shm_dir, Layer::Mind);
     let mut neuromod_slot = open_neuromod_slot_if_present(&shm_dir);
     let neuromod_path = shm_dir.join("neuromod_state.bin");
     let mut focus_input_slot = open_focus_input_if_present(&shm_dir);
     let focus_input_path = shm_dir.join("focus_input.bin");
-    // P0.5 / D-SPEC-131 §G5.1 UP-leg gift state (outer mirror of inner-mind).
+    // UP-leg gift state (outer mirror of inner-mind).
     let mut pulse_watcher = PulseWatcher::open(&shm_dir);
     let mut journey_acc: JourneyAccumulator<15> = JourneyAccumulator::new();
-    // P0.6-C / D-SPEC-132 PolarityHomeostat for outer_mind.
+    // C / PolarityHomeostat for outer_mind.
     let mut polarity_homeostat: PolarityHomeostat<15> =
         PolarityHomeostat::new(PolarityHomeostatCfg::for_mind());
     let mut tick_count: u64 = 0;
@@ -412,17 +399,12 @@ async fn run_tick_loop(
                         &mut journey_acc, &balanced_pulse_edges,
                         &mut polarity_homeostat,
                     ).await {
-                        // BUG-KERNEL-STATE-PUBLISH-BROKEN-PIPE-HOTLOOP-20260816:
-                        // this was unthrottled. A dead bus peer made it fire
-                        // ~105x/second for two days — 4.3M identical lines that
-                        // filled /var/log on a disk at 98%. Loud once, then
-                        // every 1000th, always carrying the running total.
                         if let Some(total) = tick_fail_log.record() {
                             warn!(err = ?e, total_failures = total,
                                   "tick failed (continuing)");
                         }
                     }
-                    // §G5.2 item 4 — periodic checkpoint write.
+                    // item 4 — periodic checkpoint write.
                     if tick_count.is_multiple_of(CHECKPOINT_WRITE_EVERY_N_TICKS) {
                         if let Some(o) = last_obs_restored.as_ref() {
                             if let Err(e) = write_checkpoint_for_part::<15>(
@@ -493,7 +475,7 @@ async fn run_one_tick(
     // Read outer_body_5d.bin (cross-daemon dependency for feeling[2,3]).
     // On miss, default to neutral [0.5; 5] — daemon still produces sane mind.
     let outer_body_5d = read_dim_slice::<5>(outer_body_slot).unwrap_or([0.5_f32; 5]);
-    // raw[t] = un-enriched 15D producer output per §G5.2.
+    // raw[t] = un-enriched 15D producer output
     let raw = read_outer_mind_from_cache(sensor_cache_path, last_mind, outer_body_5d);
     let mut mind = raw;
 
@@ -501,7 +483,7 @@ async fn run_one_tick(
         let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
         let epoch_due = s.epoch_pending;
         s.epoch_pending = false;
-        // D-SPEC-121 (v1.54.0): one-shot consume-and-clear (see inner-body).
+        // one-shot consume-and-clear (see inner-body).
         (
             s.unified.take(),
             s.local.take(),
@@ -519,11 +501,6 @@ async fn run_one_tick(
 
     apply_multipliers(&mut mind, &composed);
 
-    // Per SPEC G10: ground_up applies to willing[10:15] ONLY.
-    // Thinking[0:5] + Feeling[5:10] are NEVER grounded.
-    // 0E held-nudge model (SPEC §G5.1): RECOMPUTE the damped nudge ONCE per
-    // kernel epoch, then APPLY the held nudge every tick (continuous,
-    // no compounding — mind is rebuilt from raw each tick).
     if topology_fresh {
         if epoch_due {
             if let Ok(topology_lower) = read_topology_outer_lower(topology_slot) {
@@ -537,21 +514,17 @@ async fn run_one_tick(
         s.last_mind = mind;
     }
 
-    // §G5.2 traveling-tensor update (Layer::Mind). `last_mind` keeps the
-    // producer/drive value for stale fallback; `x` (traveling state) is written.
-    // enrichment = (enriched − raw) — filter_down + (willing-only) ground_up
-    // delta, applied SEPARATE full-weight per §G5.2. Spring is neuromod-modulated.
     let mut enrichment = [0.0_f32; 15];
     for i in 0..15 {
         enrichment[i] = mind[i] - raw[i];
     }
-    // §G12 FOCUS cascade: amplified nudge composes into enrichment_force.
+    // FOCUS cascade: amplified nudge composes into enrichment_force.
     let focus = read_focus_nudge::<15>(focus_input_slot, FocusPart::OuterMind);
     compose_focus_into_enrichment(&mut enrichment, &focus);
     cfg.neuromod_gain = read_neuromod_gain(neuromod_slot);
     let obs = observe(&prev[..], &prev2[..]);
     *last_obs_restored = Some(obs);
-    // P0.6-C / D-SPEC-132: apply pending CORRECTIVE_NUDGE before stateful_update.
+    // C / apply pending CORRECTIVE_NUDGE before stateful_update.
     let pending_nudge = {
         let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
         s.pending_nudge.take()
@@ -570,7 +543,7 @@ async fn run_one_tick(
     *prev = mind_state;
     let mind = mind_state;
 
-    // P0.6-C / D-SPEC-132 PolarityHomeostat tick (outer mirror).
+    // C / PolarityHomeostat tick (outer mirror).
     let tick_ts_polarity = now_secs();
     if let Some(ev) = polarity_homeostat.tick(obs.polarity, &mind) {
         let payload = encode_extreme_imbalance("mind", TrinitySide::Outer, &ev, tick_ts_polarity);
@@ -592,7 +565,7 @@ async fn run_one_tick(
         }
     }
 
-    // P0.5 / D-SPEC-131 §G5.1 UP-leg balance gift — outer mirror of inner-mind.
+    // UP-leg balance gift — outer mirror of inner-mind.
     let tick_ts = now_secs();
     journey_acc.tick(JourneyTickInputs {
         x: &mind,
@@ -628,14 +601,10 @@ async fn run_one_tick(
             .map_err(|e| anyhow!("slot write: {e}"))?;
     }
 
-    // Phase C dim-live tracker bridge (rFP §4.7) — record per tick at
+    // dim-live tracker bridge — record per tick at
     // full Schumann mind cadence (independent of bus publish throttle).
     firing_writer.record_tick(&mind, &[], now_secs());
 
-    // Bus publish throttled per OUTER_MIND_BUS_PUBLISH_INTERVAL_S (post-A.S8
-    // D2 — rFP §4.2). Tick fires at Schumann mind (23.49 Hz) but
-    // MIND_STATE publishes only every ~15s. Slot writes (above) remain at
-    // full tick cadence under content-hash gating.
     if publish_throttle.should_publish() {
         let payload = encode_mind_state_payload(&mind);
         bus.publish("MIND_STATE", Some("all"), Some(payload))
@@ -678,36 +647,9 @@ fn read_outer_mind_from_cache(
     }
 }
 
-// ── V6 outer_mind_15d full port ────────────────────────────────────
-//
-// Byte-faithful port of `titan_hcl/logic/outer_mind_tensor.py::collect_outer_mind_15d`
-// (lines 35-173) wrapping `titan_hcl/logic/outer_trinity.py::_collect_extended`
-// preprocessing (lines 592-712 — the subset that feeds the 15D mind formula).
-//
-// Closes rFP_phase_c_close_all_runtime_gaps chunk 9I — supersedes the
-// stub-port that read only `soul_health` (dim[0]) and `uptime_seconds`
-// (dim[1]). Per Prime Directive #1 "if a function exists, it MUST do
-// the work its name claims".
-//
-// **Sidecar contract**: `outer_mind_sensor_refresh.py:SOURCE_KEYS` writes
-// the raw upstream source dict (16 keys including `agency_stats`,
-// `assessment_stats`, `memory_status`, `social_perception_stats`,
-// `twin_state`, `anchor_state`, `bus_stats`, ...). Per Q3 of the Day 1
-// session-handoff, `_collect_extended` preprocessing is inlined here
-// (vs extracted to a shared crate) — kept per-daemon until 9J reveals
-// what's actually shared.
-//
-// Parity bar: |Δ| < 1e-3 (matches 9G outer_body convention; Python's
-// `_clamp` does NOT round to 4 decimals, so `round4_f32` is NOT used
-// here — output is the natural f32 cast of the f64 formula).
 
-/// V6 15D outer-mind projection. Pure compute over the msgpack source
-/// dict from the Python sidecar plus the freshly-read `outer_body_5d`
-/// (consumed by feeling[2] / feeling[3] per `outer_mind_tensor.py:124,134,136`).
-///
-/// Returns `Err` only when the msgpack envelope is fundamentally malformed
-/// (not a map). Missing individual fields contribute their documented
-/// neutral defaults (0.5 / 0.0 per Python's `.get(key, default)` calls).
+/// V6 15D outer-mind projection. Pure compute over the msgpack source dict from the Python sidecar plus the
+/// freshly-read `outer_body_5d` (consumed by feeling[2] / feeling[3] per `outer_mind_tensor.py:124,134,136`).
 pub fn project_outer_mind_15d(payload: &[u8], outer_body: [f32; 5]) -> Result<[f32; 15]> {
     use rmpv::Value;
     let v: Value = rmpv::decode::read_value(&mut std::io::Cursor::new(payload))
@@ -725,7 +667,7 @@ pub fn project_outer_mind_15d(payload: &[u8], outer_body: [f32; 5]) -> Result<[f
     let twin_state = lookup_map(map, "twin_state");
     let anchor_state = lookup_map(map, "anchor_state");
     let bus_stats = lookup_map(map, "bus_stats");
-    // Step 5 §4.2 P2 additions for redesigned thinking + willing dims:
+    // Step 5 P2 additions for redesigned thinking + willing dims
     let meta_cgn = lookup_map(map, "meta_cgn_stats");
     let cgn = lookup_map(map, "cgn_stats");
     let memory_stats = lookup_map(map, "memory_stats");
@@ -742,15 +684,11 @@ pub fn project_outer_mind_15d(payload: &[u8], outer_body: [f32; 5]) -> Result<[f
     // Python: success_rate = (total - failed) / max(1, total)
     let action_success_rate: f64 = (total_actions - failed_actions) / total_actions.max(1.0);
     let action_per_window: f64 = field_or_default(agency.as_ref(), "actions_this_hour", 0.0);
-    // SPEC §23.8 D-SPEC-87 Phase 3.F wave 3a (2026-05-18) — 24h smoothing
-    // variant feeds willing[10] action_throughput with divisor /240 (was
-    // per_hour/10 → per_day/(10*24)). Eliminates bursty-window misses for
-    // active Titans whose actions cluster around quiet hours.
     let action_per_day: f64 = field_or_default(agency.as_ref(), "actions_this_day", 0.0);
 
     // creative_stats — derived (lines 624-653); only `per_window` consumed
     let creative_per_window: f64 = field_or_default(agency.as_ref(), "creative_this_hour", 0.0);
-    // D-SPEC-87 24h smoothing for willing[12] creative_output (divisor /120).
+    // 24h smoothing for willing[12] creative_output (divisor /120).
     let creative_per_day: f64 = field_or_default(agency.as_ref(), "creative_this_day", 0.0);
 
     // guardian_stats — derived (lines 656-661); only `rejections_per_window`
@@ -777,10 +715,9 @@ pub fn project_outer_mind_15d(payload: &[u8], outer_body: [f32; 5]) -> Result<[f
     // Python `_clamp` defaults NaN→0.5 then clamps to [0,1]. `safe_clamp`
     // here matches that.
 
-    // ── THINKING (5D) — SPEC §23.8 thinking[0,1,2] REDESIGNED 2026-05-07 ──
     let mut thinking = [0.5_f64; 5];
 
-    // [0] research_effectiveness — SPEC §23.8 REDESIGNED:
+    // [0] research_effectiveness — REDESIGNED
     // 0.4*meta_cgn.knowledge_helpful_ratio + 0.3*cgn.avg_reward_norm
     // + 0.3*memory.directive_alignment
     let mc_knowledge_helpful: f64 =
@@ -792,19 +729,8 @@ pub fn project_outer_mind_15d(payload: &[u8], outer_body: [f32; 5]) -> Result<[f
         0.4 * mc_knowledge_helpful + 0.3 * cgn_avg_reward_norm + 0.3 * memory_directive_alignment,
     );
 
-    // [1] knowledge_retrieval — SPEC §23.8 REDESIGNED:
-    // 0.35*memory.directive_alignment + 0.25*meta_cgn.knowledge_helpful_ratio
-    // + 0.20*vocab.avg_confidence + 0.20*(1 - meta_cgn.usage_gini)
-    // vocab_stats not yet in outer_mind SOURCE_KEYS → defaults 0.5.
     let mc_usage_gini: f64 = field_or_default(meta_cgn.as_ref(), "usage_gini", 0.5);
-    let vocab_avg_confidence: f64 = 0.5; // vocab_stats not yet plumbed
-                                         // P0.6-B re-grounding (D-SPEC-104 / Maker call 2026-05-26): thinking[1]
-                                         // (= outer_mind[71] in 132D state_vector) was the std=0.007 worst-flat
-                                         // dim fleet-wide per audit 2026-05-25 because its input is a slow-aggregate
-                                         // composite (memory.directive_alignment + meta_cgn.knowledge_helpful
-                                         // + vocab_conf + 1-gini). Re-ground via outer_mind_change.thinking_1_change
-                                         // (ChangeBreathTracker over the same composite level — L2-side).
-                                         // Graceful fallback to the legacy level when the change field is absent.
+    let vocab_avg_confidence: f64 = 0.5;
     let outer_mind_change = lookup_map(map, "outer_mind_change");
     let thinking_1_change_opt: Option<f64> = outer_mind_change.as_ref().and_then(|m| {
         for (k, v) in m.iter() {
@@ -827,7 +753,7 @@ pub fn project_outer_mind_15d(payload: &[u8], outer_body: [f32; 5]) -> Result<[f
         )
     };
 
-    // [2] situational_awareness — SPEC §23.8 REDESIGNED:
+    // [2] situational_awareness — REDESIGNED
     // 0.5*(1/(1+t_since_last_event/1800)) + 0.3*min(1, events_teacher.felt_experiences_24h/20)
     // + 0.2*memory.learning_velocity
     let t_since_last_event: f64 =
@@ -900,27 +826,13 @@ pub fn project_outer_mind_15d(payload: &[u8], outer_body: [f32; 5]) -> Result<[f
     let perturbation_richness = (bus_types / 8.0).min(1.0);
     feeling[4] = safe_clamp(0.4 * social_input + 0.3 * bus_diversity + 0.3 * perturbation_richness);
 
-    // ── WILLING (5D) — outer_mind_tensor.py:150-171 ──
-    // SPEC §23.8 willing[1,3,4] updated 2026-05-07 (Phase 1 redesign).
     let mut willing = [0.5_f64; 5];
-    // willing[10..14] RE-GROUNDED (D-SPEC-101 Phase-2, Maker 2026-05-21):
-    //   ~90s fast-EMA breath at the 23.49 Hz mind cadence, replacing the
-    //   D-SPEC-87 24h-rolling-count normalizations (action_per_day/240,
-    //   (posts+replies)_day/120, …) that barely moved. The plugin willing-
-    //   window tracker emits a dual-EMA breath over cumulative volitional
-    //   counters — action (total_actions) / social (SOCIAL composite fires) /
-    //   creative (ART+MUSIC fires) / protective (verifier rejections) /
-    //   exploration (vocab + grounded primitives). Old per-day path deleted
-    //   (no shim) per SPEC §23.8.
     let ww = lookup_map(map, "willing_window");
     willing[0] = safe_clamp(field_or_default(ww.as_ref(), "action_rate", 0.0)); // [10] action_throughput
     willing[1] = safe_clamp(field_or_default(ww.as_ref(), "social_rate", 0.0)); // [11] social_initiative
     willing[2] = safe_clamp(field_or_default(ww.as_ref(), "creative_rate", 0.0)); // [12] creative_output
     willing[3] = safe_clamp(field_or_default(ww.as_ref(), "protective_rate", 0.0)); // [13] protective_response
-    willing[4] = safe_clamp(field_or_default(ww.as_ref(), "exploration_rate", 0.0)); // [14] exploration_drive
-                                                                                     // Preprocessing vars superseded by the willing-window breath (kept as
-                                                                                     // upstream lookups for the thinking/feeling dims; the willing-only ones
-                                                                                     // are explicitly discarded here).
+    willing[4] = safe_clamp(field_or_default(ww.as_ref(), "exploration_rate", 0.0));
     let _ = (
         action_per_window,
         action_per_day,
@@ -944,10 +856,9 @@ pub fn project_outer_mind_15d(payload: &[u8], outer_body: [f32; 5]) -> Result<[f
 
 // ── V6 helpers (named to mirror Python semantics) ─────────────────
 
-/// `_clamp(v, lo=0.0, hi=1.0)` from `outer_mind_tensor.py:224-226`:
-/// `max(lo, min(hi, float(v) if v == v else 0.5))` — NaN → 0.5, then clamp.
-/// Inf is not explicitly handled in Python but `min/max` propagate it
-/// safely; we treat Inf as the clamp boundary (matches outer_body 9G).
+/// `_clamp(v, lo=0.0, hi=1.0)` from `outer_mind_tensor.py:224-226`: `max(lo, min(hi, float(v) if v == v else
+/// 0.5))` — NaN → 0.5, then clamp. Inf is not explicitly handled in Python but `min/max` propagate it safely; we
+/// treat Inf as the clamp boundary (matches outer_body 9G).
 fn safe_clamp(v: f64) -> f64 {
     if v.is_nan() {
         return 0.5;
@@ -991,8 +902,8 @@ fn field_or_default(map: Option<&Vec<(rmpv::Value, rmpv::Value)>>, key: &str, de
     default
 }
 
-/// Look up a boolean field within a sub-map; false if missing/non-bool.
-/// Used for `twin_state.reachable` per `outer_mind_tensor.py:112`.
+/// Look up a boolean field within a sub-map; false if missing/non-bool. Used for `twin_state.reachable` per
+/// `outer_mind_tensor.py:112`.
 fn lookup_bool(map: Option<&Vec<(rmpv::Value, rmpv::Value)>>, key: &str) -> bool {
     let map = match map {
         Some(m) => m,
@@ -1009,10 +920,9 @@ fn lookup_bool(map: Option<&Vec<(rmpv::Value, rmpv::Value)>>, key: &str) -> bool
     false
 }
 
-/// Look up an array-or-set length within a sub-map; 0 if missing/non-array.
-/// Mirrors Python `len(_bus.get("modules", set())) if isinstance(_bus.get("modules"),
-/// (set, list)) else 0` from `outer_mind_tensor.py:146`. msgpack-encoded
-/// Python sets serialize as arrays.
+/// Look up an array-or-set length within a sub-map; 0 if missing/non-array. Mirrors Python
+/// `len(_bus.get("modules", set())) if isinstance(_bus.get("modules"), (set, list)) else 0` from
+/// `outer_mind_tensor.py:146`. msgpack-encoded Python sets serialize as arrays.
 fn lookup_array_len(map: Option<&Vec<(rmpv::Value, rmpv::Value)>>, key: &str) -> usize {
     let map = match map {
         Some(m) => m,
@@ -1032,11 +942,9 @@ fn lookup_array_len(map: Option<&Vec<(rmpv::Value, rmpv::Value)>>, key: &str) ->
     0
 }
 
-/// Compute blockchain-active proxy per `outer_mind_tensor.py:128-133`:
-///   if anchor.success and anchor.last_anchor_time:
-///     since = time.time() - last_anchor_time
-///     return max(0.1, 1.0 / (1.0 + since / 300.0))
-///   else: return 0.5
+/// Compute blockchain-active proxy per `outer_mind_tensor.py:128-133`: if anchor.success and
+/// anchor.last_anchor_time: since = time.time() - last_anchor_time return max(0.1, 1.0 / (1.0 + since / 300.0))
+/// else: return 0.5
 fn compute_blockchain_active(anchor: Option<&Vec<(rmpv::Value, rmpv::Value)>>) -> f64 {
     let anchor = match anchor {
         Some(a) => a,
@@ -1079,8 +987,7 @@ fn open_slot(shm_dir: &Path, name: &str) -> Result<Slot> {
     Slot::open(&path).with_context(|| format!("open slot {}", path.display()))
 }
 
-/// Build a SPEC §8.5 outer `MIND_STATE` payload as `rmpv::Value::Map` per
-/// SPEC §8.10 line 900 byte-identical guarantee.
+/// Build a outer `MIND_STATE` payload as `rmpv::Value::Map` per line 900 byte-identical guarantee.
 fn encode_mind_state_payload(mind: &[f32; 15]) -> rmpv::Value {
     use rmpv::Value;
     let values = Value::Array(mind.iter().map(|f| Value::F64(*f as f64)).collect());
@@ -1144,13 +1051,13 @@ mod tests {
 
     #[test]
     fn ground_up_applies_to_willing_only_per_g10() {
-        // SPEC G10: ground_up_skip_mind_thinking=0:5 +
+        // ground_up_skip_mind_thinking=0:5
         //          ground_up_skip_mind_feeling=5:10 +
         //          ground_up_mind_range=10:15
         let mut g = GroundUpEnricher::new(Side::MindWilling);
         let raw = [0.5_f32; 15];
         // apply_to_mind reads topology[5:10] (the latter half of the 10D
-        // outer_lower slice) for the willing nudge — see C-S5
+        // outer_lower slice) for the willing nudge
         // titan-inner-mind-rs::ground_up_only_touches_willing_10_15.
         let topo: [f32; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.04, 0.04, 0.04, 0.04, 0.04];
         let out = pure_compute(raw, None, None, Some(topo), &mut g);
@@ -1158,7 +1065,7 @@ mod tests {
         for i in 0..5 {
             assert!(
                 (out[i] - 0.5).abs() < 1e-6,
-                "Thinking dim {} should be unchanged (G10 skip), got {}",
+                "Thinking dim {} should be unchanged, got {}",
                 i,
                 out[i],
             );
@@ -1167,7 +1074,7 @@ mod tests {
         for i in 5..10 {
             assert!(
                 (out[i] - 0.5).abs() < 1e-6,
-                "Feeling dim {} should be unchanged (G10 skip), got {}",
+                "Feeling dim {} should be unchanged, got {}",
                 i,
                 out[i],
             );
@@ -1208,7 +1115,7 @@ mod tests {
         let mind = [0.0_f32; 15];
         let bytes = encode_mind_state_payload(&mind);
         use rmpv::Value;
-        let v: Value = bytes; // §4.C-ter: encode_*_payload now returns Value directly
+        let v: Value = bytes; // encode_*_payload now returns Value directly
         if let Value::Map(items) = v {
             for (k, val) in items {
                 if let Value::String(s) = k {
@@ -1227,7 +1134,7 @@ mod tests {
         let mind = [0.0_f32; 15];
         let bytes = encode_mind_state_payload(&mind);
         use rmpv::Value;
-        let v: Value = bytes; // §4.C-ter: encode_*_payload now returns Value directly
+        let v: Value = bytes; // encode_*_payload now returns Value directly
         if let Value::Map(items) = v {
             for (k, val) in items {
                 if let Value::String(s) = k {
@@ -1255,26 +1162,6 @@ mod tests {
 
     #[test]
     fn project_outer_mind_empty_dict_matches_spec_defaults() {
-        // Empty msgpack map → all derived stats default. Hand-computed
-        // expected values per SPEC §23.8 (REDESIGNED 2026-05-07 thinking[0,1,2]
-        // + willing[1,3,4]) with neutral inputs (all source-dict fields None):
-        //
-        //   thinking[0] = 0.4*0.5 + 0.3*0.5 + 0.3*0.5 = 0.5
-        //                 (meta_cgn.knowledge_helpful + cgn.avg_reward_norm
-        //                  + memory.directive_alignment all default 0.5)
-        //   thinking[1] = 0.35*0.5 + 0.25*0.5 + 0.20*0.5 + 0.20*(1-0.5) = 0.5
-        //   thinking[2] = 0.5*(1/(1+1800/1800)) + 0.3*0 + 0.2*0.5 = 0.35
-        //                 (t_since_last_event default 1800; felt_experiences 0;
-        //                  memory.learning_velocity default 0.5)
-        //   thinking[3] = (0-0)/max(1,0) = 0 → action_success_rate
-        //   thinking[4] = 0.5 (assessment_mean default)
-        //   social_activity = clamp(0*0.5 + 0.5*0.5) = 0.25
-        //   feeling[0] = 0.5*0.5 + 0.3*0 + 0.2*0.25 = 0.30
-        //   feeling[1] = social_activity = 0.25 (no twin)
-        //   feeling[2] = 1.0 - 0.5 = 0.5 (outer_body[3] default 0.5)
-        //   feeling[3] = 0.35*0.5 + 0.35*0.5 + 0.30*0.5 = 0.5 (no anchor)
-        //   feeling[4] = 0.4*0 + 0.3*0.1 + 0.3*0 = 0.03
-        //   willing[*] = 0 (per-hour rates / counts all 0)
         use rmpv::Value;
         let mut payload = Vec::new();
         rmpv::encode::write_value(&mut payload, &Value::Map(vec![])).unwrap();
@@ -1302,10 +1189,6 @@ mod tests {
 
     #[test]
     fn project_outer_mind_willing_window_drives_willing_dims() {
-        // D-SPEC-101 Phase-2 (Maker 2026-05-21): willing[10-14] read the ~90s
-        // breath from the plugin willing-window tracker (action/social/creative/
-        // protective/exploration rates), replacing the D-SPEC-87 24h per-day
-        // normalizations.
         use rmpv::Value;
         let payload = Value::Map(vec![(
             Value::String("willing_window".into()),
@@ -1349,11 +1232,6 @@ mod tests {
 
     #[test]
     fn project_outer_mind_assessment_drives_thinking_4_only() {
-        // SPEC §23.8 REDESIGNED 2026-05-07: thinking[1] knowledge_retrieval
-        // no longer depends on assessment_mean (now memory.directive_alignment
-        // + meta_cgn.knowledge_helpful_ratio + vocab.avg_confidence + meta_cgn
-        // usage_gini). Only thinking[4] communication_clarity still maps to
-        // assessment_mean.
         use rmpv::Value;
         let payload = Value::Map(vec![(
             Value::String("assessment_stats".into()),
@@ -1431,12 +1309,6 @@ mod tests {
 
     #[test]
     fn project_outer_mind_willing_ignores_legacy_per_day_counts() {
-        // D-SPEC-101 Phase-2 (Maker 2026-05-21): willing[10-14] no longer read
-        // the D-SPEC-87 24h per-day counts (actions_this_day/240,
-        // creative_this_day/120, …) — they read the ~90s willing-window breath.
-        // Feeding agency per-day counts alone leaves willing at the absent-
-        // window default 0.0 (the breath comes from willing_window — see
-        // project_outer_mind_willing_window_drives_willing_dims).
         use rmpv::Value;
         let payload = Value::Map(vec![(
             Value::String("agency_stats".into()),
@@ -1554,14 +1426,14 @@ mod tests {
 
     #[test]
     fn stale_threshold_is_3x_cadence() {
-        // SPEC §18.1 + D-SPEC-100: outer_mind cadence 15s × 3 = 45s
+        // outer_mind cadence 15s × 3 = 45s
         assert_eq!(outer_mind_stale_threshold_s(), 45.0);
     }
 
     #[test]
     fn cadence_constants_match_spec() {
-        // Sensor sidecar source-refresh cadence (D-SPEC-100: stale threshold source).
-        // G13: 15s = strict 1:3:9 (spirit 5 / mind 15 / body 45).
+        // Sensor sidecar source-refresh cadence (stale threshold source).
+        // 15s = strict 1:3:9 (spirit 5 / mind 15 / body 45).
         assert_eq!(OUTER_MIND_TICK_BASE_S, 15.0);
         // Bus publish throttle (Schumann mind ≈ 15s) — now mirrors TICK_BASE.
         assert_eq!(OUTER_MIND_BUS_PUBLISH_INTERVAL_S, 15.0);
@@ -1570,7 +1442,7 @@ mod tests {
     #[test]
     fn schumann_mind_period_is_canonical() {
         // Daemon ticks at SCHUMANN_MIND_HZ (23.49 Hz, ~42.6ms) per
-        // post-A.S8 D2 cadence migration.
+        // post-A.S8 cadence migration.
         let g = SchumannGenerator::new(SchumannRole::Mind, tokio::time::Instant::now());
         let period_ns = g.period_ns();
         assert!(

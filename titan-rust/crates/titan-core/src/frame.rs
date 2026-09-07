@@ -1,37 +1,10 @@
 //! frame — Length-prefix + HMAC-SHA256 challenge-response framing.
-//!
-//! Byte-identical port of `titan_hcl/core/_frame.py` (B.2 protocol).
-//! SPEC §8.10 guarantees Rust output matches Python output bit-for-bit
-//! for every input, verified by parity vectors at `tests/parity/vectors.json`.
-//!
-//! # Wire format (every message, every direction)
-//!
-//! ```text
-//! [0:4]   uint32 LE   length (bytes of payload)
-//! [4:N]   bytes       msgpack-encoded payload
-//! ```
-//!
-//! No per-frame HMAC — the HMAC challenge-response is per-connection at
-//! handshake time only. See [`compute_hmac`] for the handshake primitive.
-//!
-//! # HMAC challenge-response handshake (per connection)
-//!
-//! 1. Server sends [`FRAME_CHALLENGE_BYTES`] random nonce
-//! 2. Client sends `HMAC-SHA256(authkey, challenge)` ([`FRAME_AUTH_TAG_BYTES`])
-//! 3. Server compares with [`constant_time_eq`]; closes connection on mismatch
-//!
-//! # Phase C portability
-//!
-//! All constants here come from [`crate::constants`] (auto-generated from
-//! `SPEC_titan_architecture_constants.toml` per SPEC §19.2). Python
-//! `_frame.py` constants alias to these names via SPEC §3.1 D07/D23 in
-//! `titan_hcl/_phase_c_drift_aliases.py` (C2-7).
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
 // Re-export constants from auto-generated module under their canonical names
-// (per SPEC §3.1 D07 + D23). Subtle: the constants file uses canonical names
+// Subtle: the constants file uses canonical names
 // (`FRAME_*`); this module just re-exports them with `pub use`.
 pub use crate::constants::{
     FRAME_AUTH_TAG_BYTES, FRAME_CHALLENGE_BYTES, FRAME_LENGTH_PREFIX_BYTES, FRAME_MAX_FRAME_BYTES,
@@ -66,14 +39,6 @@ pub enum FrameError {
 }
 
 /// Compute HMAC-SHA256 of `data` with `key`. Returns 32 bytes.
-///
-/// Used at connection-handshake time (server sends random `challenge`, client
-/// returns `compute_hmac(authkey, challenge)`).
-///
-/// # Byte-identical to Python `_frame.compute_hmac()`
-///
-/// Verified by parity vectors at `tests/parity/vectors.json::frame.rfc4231`
-/// + `frame.titan_canonical`.
 pub fn compute_hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(data);
@@ -83,12 +48,8 @@ pub fn compute_hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
     out
 }
 
-/// Constant-time equality check on two byte slices. Returns `false` on length
-/// mismatch (without reading further). Defends against timing-oracle attacks
-/// during HMAC verification.
-///
-/// Uses `subtle`-style impl via `hmac` crate's internal compare. Falls through
-/// to manual XOR-accumulator pattern if lengths match.
+/// Constant-time equality check on two byte slices. Returns `false` on length mismatch (without reading further).
+/// Defends against timing-oracle attacks during HMAC verification.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -101,11 +62,6 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Encode a payload into wire bytes: `[length: u32 LE][payload]`.
-///
-/// Byte-identical to Python `_frame.send_frame()` (which `sendall(prefix +
-/// payload)` in one syscall).
-///
-/// Returns `FrameError::TooLarge` if payload exceeds `FRAME_MAX_FRAME_BYTES`.
 pub fn encode_frame(payload: &[u8]) -> Result<Vec<u8>, FrameError> {
     if payload.len() as u64 > FRAME_MAX_FRAME_BYTES {
         return Err(FrameError::TooLarge {
@@ -121,10 +77,6 @@ pub fn encode_frame(payload: &[u8]) -> Result<Vec<u8>, FrameError> {
 }
 
 /// Decode the length prefix from the first `FRAME_LENGTH_PREFIX_BYTES` bytes.
-///
-/// Returns the announced payload length. Caller is responsible for reading
-/// exactly that many bytes next. Returns `FrameError::TooLarge` if announced
-/// length exceeds `FRAME_MAX_FRAME_BYTES` (defensive against malicious peer).
 pub fn decode_length_prefix(prefix_bytes: &[u8]) -> Result<u32, FrameError> {
     if prefix_bytes.len() < FRAME_LENGTH_PREFIX_BYTES as usize {
         return Err(FrameError::PeerClosed {
@@ -148,11 +100,11 @@ pub fn decode_length_prefix(prefix_bytes: &[u8]) -> Result<u32, FrameError> {
 mod tests {
     use super::*;
 
-    // ── Constants locked (must match SPEC + Python) ─────────────────────
+    // ── Constants locked (must match + Python) ─────────────────────
 
     #[test]
     fn locked_constants_v1() {
-        // SPEC §3.1 D07 + D23 + canonical TOML constants
+        // canonical TOML constants
         assert_eq!(FRAME_CHALLENGE_BYTES, 32);
         assert_eq!(FRAME_AUTH_TAG_BYTES, 32);
         assert_eq!(FRAME_LENGTH_PREFIX_BYTES, 4);
@@ -163,7 +115,7 @@ mod tests {
 
     #[test]
     fn rfc4231_test_case_1() {
-        // RFC 4231 § Test Case 1: HMAC-SHA256(0x0b * 20, "Hi There")
+        // RFC 4231 Case 1: HMAC-SHA256(0x0b * 20, "Hi There")
         let key = vec![0x0bu8; 20];
         let data = b"Hi There";
         let expected =
@@ -175,7 +127,7 @@ mod tests {
 
     #[test]
     fn rfc4231_test_case_2() {
-        // RFC 4231 § Test Case 2: HMAC-SHA256("Jefe", "what do ya want for nothing?")
+        // RFC 4231 Case 2: HMAC-SHA256("Jefe", "what do ya want for nothing?")
         let key = b"Jefe";
         let data = b"what do ya want for nothing?";
         let expected =

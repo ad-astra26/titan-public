@@ -1,16 +1,5 @@
-"""Self-contained Keccak-256 (the pre-NIST padding used by Ethereum / Light
-Protocol address derivation — NOT `hashlib.sha3_256`, which uses NIST 0x06
-padding and produces different digests).
-
-Pure-Python so it deploys fleet-wide via a plain `git pull` with NO new pip
-dependency (a missing dep on T2/T3 would silently break the ZK-Vault genesis
-create). Validated byte-exact against the light-sdk-types v1 `derive_address`
-test vectors (`tests/test_zk_vault_sovereign_state.py`).
-
-Used by `solana_client.derive_light_v1_address` to compute a Titan's canonical
-SovereignState compressed-account address client-side (needed to request the
-genesis non-inclusion proof from Photon). Light v1 `derive_address` uses Keccak
-(`light-sdk-types-0.23/src/address.rs:38-55`), not Poseidon.
+"""Self-contained Keccak-256 (the pre-NIST padding used by Ethereum / Light Protocol address derivation — NOT
+`hashlib.sha3_256`, which uses NIST 0x06 padding and produces different digests).
 """
 from __future__ import annotations
 

@@ -70,11 +70,6 @@ def create_tools(plugin):
     Returns:
         List of async callables suitable for Agno Agent(tools=[...]).
     """
-    # Pull the ToolPlug registry off the plugin if present. For agno-hosted
-    # chat tools this is wired locally at boot by agno_worker
-    # (_build_local_tool_plugs) — a worker cannot populate another process's
-    # plugin attr (Phase 6 amendment). Each plug is keyed by tool_id matching
-    # the agno tool name.
     tool_plugs = getattr(plugin, "synthesis_tool_plugs", {}) or {}
 
     def _invoke_tool_plug_sync(tool_id: str, args: dict, parent_chat_tx=None):
@@ -85,15 +80,6 @@ def create_tools(plugin):
         plug = tool_plugs.get(tool_id)
         if plug is None:
             return None
-        # EEL B1 (D-SPEC-153 / INV-Syn-29) — source THIS turn's GOAL so the
-        # oracle-verified tool-use forms an OUTCOME-keyed (oracle_id, goal_class)
-        # skill. The pre-LLM goal hook (INV-Syn-17) wrote the user message into the
-        # `goal` working-memory buffer BEFORE agent.arun; thread it as parent_goal.
-        # WITHOUT it the verdict carries parent_goal=None and the OracleRouter flush
-        # DROPS it (`if not e.parent_goal: continue`, oracle_router.py) → no positive
-        # skill ever forms (the 2026-06-09 soak found 0 promoted despite oracle
-        # coverage=1.0). Best-effort + soft: no goal buffer → parent_goal=None
-        # (unchanged behaviour, no regression).
         parent_goal = None
         try:
             if _buffer_cache is not None:
@@ -102,14 +88,6 @@ def create_tools(plugin):
                     parent_goal = (_goal_row.get("content") or "").strip() or None
         except Exception:
             parent_goal = None
-        # §9.3 / INV-Syn-20 — if the agent just delegated to a matched procedural
-        # skill (match_procedural_skill stashed its skill_id), attribute THIS tool
-        # call to it so ToolPlug.invoke fires the skill-outcome sink →
-        # SkillFailureTracker.record_outcome (repair-fork-on-failure). Consume-once:
-        # one delegation = one primary execution; clear after so later tool calls in
-        # the turn aren't mis-attributed. Without this, parent_skill_id was never set
-        # → record_outcome never fired → 0 repair forks fleet-wide
-        # (BUG-SKILLFAILURETRACKER-PARENT-SKILL-ID-UNSET, 2026-06-22).
         parent_skill_id = getattr(plugin, "_last_matched_skill_id", None) or None
         if parent_skill_id is not None:
             plugin._last_matched_skill_id = None
@@ -118,7 +96,7 @@ def create_tools(plugin):
         return plug.invoke(call)
 
     # ------------------------------------------------------------------
-    # Coding Sandbox Tool (P6.I — closes arch §11.3 gap)
+    # Coding Sandbox Tool (closes arch gap)
     # ------------------------------------------------------------------
     async def coding_sandbox(code: str, expected_stdout: str = "", assertion: str = "") -> str:
         """
@@ -160,7 +138,7 @@ def create_tools(plugin):
         return f"FAILED: {result.result_summary}"
 
     # ------------------------------------------------------------------
-    # Research Tool (P6.I — now routed through KnowledgeTool when wired)
+    # Research Tool (now routed through KnowledgeTool when wired)
     # ------------------------------------------------------------------
     async def research(query: str) -> str:
         """
@@ -176,19 +154,14 @@ def create_tools(plugin):
         Returns:
             Formatted research findings block, or empty string if nothing found.
         """
-        # Phase F (RFP §7.F): per-turn invocation cap. The LLM tool-loop can
-        # re-call this tool with reformulated queries within ONE turn → multiple
-        # full Sage runs (the real multi-round → 90s timeout). The counter is
-        # shared with the RESEARCH reflex and reset at PreHook entry. Steer the
-        # model to stop rather than silently failing.
         from titan_hcl.modules.agno_hooks import (
             _research_cap_allow, _dispatch_knowledge_research)
         if not _research_cap_allow(plugin):
             return ("Research limit reached for this turn — answer from the "
                     "findings already gathered; do not call research again now.")
 
-        # Phase 6: if KnowledgeTool is wired, route through it so the
-        # invocation lands a procedural-fork TX (INV-12); fall back to
+        # if KnowledgeTool is wired, route through it so the
+        # invocation lands a procedural-fork TX; fall back to
         # the legacy direct sage_researcher path when not yet wired.
         if "knowledge" in tool_plugs:
             result = await asyncio.to_thread(
@@ -206,25 +179,12 @@ def create_tools(plugin):
                 _set_eel_research_provenance(plugin, _p6_findings)
                 return result.result_summary or "No findings — knowledge tool returned empty."
 
-        # Legacy fallback (pre-P6 path) — Phase F: route through the unified
-        # knowledge_dispatcher (DIRECT REST routes first: wiktionary/free_dict/
-        # wikipedia_direct, proxy-free sub-second; ONE Sage run on miss) instead
-        # of the bare sage.research call. Same resilience + single-run guarantee
-        # as the PreHook (Phase B). _dispatch_knowledge_research never raises and
-        # handles sage_researcher==None internally (returns "").
         findings = await _dispatch_knowledge_research(plugin, query)
         if findings:
             _set_eel_research_provenance(plugin, findings)
             plugin.memory.add_research_topic(query[:200])
         return findings or "No findings — research pipeline returned empty."
 
-    # NOTE: recall_memory / check_metabolism / post_to_x tools were REMOVED
-    # in the Sovereign Reflex Arc migration (R4). The LLM now receives this
-    # information as [INNER STATE] via Trinity Intuition reflexes rather than
-    # calling tools. post_to_x was removed because all posting routes through
-    # SocialPressureMeter (social_narrator + quality gate + rate limits).
-    # Kept only action/creative tools below (generate_art, generate_audio,
-    # research).
 
     # ------------------------------------------------------------------
     # Art Generation Tool
@@ -245,8 +205,8 @@ def create_tools(plugin):
             import hashlib
             state_root = hashlib.sha256(seed_text.encode()).hexdigest()
 
-            # Use studio coordinator (now via StudioProxy + D-SPEC-46 event-driven
-            # render under v1.8.3 / D-SPEC-57). Same return-value contract:
+            # Use studio coordinator (now via StudioProxy + event-driven
+            # render). Same return-value contract
             # extract art_path from the completion envelope's "paths" dict.
             result = await plugin.studio.generate_meditation_art_with_completion(
                 state_root=state_root,
@@ -283,15 +243,9 @@ def create_tools(plugin):
                 import hashlib, time
                 tx_signature = hashlib.sha256(str(time.time()).encode()).hexdigest()
             if sol_balance <= 0:
-                # BUGFIX 2026-06-24: `plugin.metabolism._last_balance` was broken
-                # twice — `plugin.metabolism` was permanently None (see the
-                # property), AND `_last_balance` is a private attr of the
-                # in-process MetabolismController (core/metabolism.py), never
-                # exposed on the bus-RPC proxy. Use the worker-side balance cache
-                # the hooks already read (`_last_sol_balance`), falling back to 1.0.
                 sol_balance = getattr(plugin, "_last_sol_balance", None) or 1.0
 
-            # v1.8.3 / D-SPEC-57: StudioProxy._with_completion variant returns
+            # StudioProxy._with_completion variant returns
             # completion envelope; bundle paths live under envelope["paths"].
             envelope = await plugin.studio.generate_epoch_bundle_with_completion(
                 tx_signature=tx_signature,
@@ -311,10 +265,6 @@ def create_tools(plugin):
     # check_identity tool was also removed in the R4 migration — sovereign
     # identity is now surfaced via [INNER STATE] rather than a tool call.
 
-    # ------------------------------------------------------------------
-    # Events Teacher Tool (P6.I — distill/fetch X events through the
-    # events_teacher pipeline; pure tool, no oracle surface)
-    # ------------------------------------------------------------------
     async def events_teacher(action: str, **kwargs) -> str:
         """
         Invoke the events_teacher X-event distillation pipeline.
@@ -336,10 +286,6 @@ def create_tools(plugin):
             return "events_teacher tool not wired"
         return result.result_summary or ("ok" if result.success else "failed")
 
-    # ------------------------------------------------------------------
-    # X Research Tool (P6.I — fetch + post via SocialXGateway; doubles
-    # as oracle via x_oracle wrapper)
-    # ------------------------------------------------------------------
     async def x_research(capability: str, **kwargs) -> str:
         """
         Active X mining via SocialXGateway (the sole sanctioned X path).
@@ -368,14 +314,6 @@ def create_tools(plugin):
             return "x_research tool not wired"
         return result.result_summary or ("ok" if result.success else "failed")
 
-    # ------------------------------------------------------------------
-    # ACT-R Working-Memory Buffer Tools (P7.D — D-SPEC-PHASE7 / INV-Syn-16)
-    # ------------------------------------------------------------------
-    # The 4 agno tools that give the outer-self LLM a typed read/write
-    # surface over its working-memory buffers (goal / retrieval /
-    # imaginal / perception). Backed by BufferCache (agno-side in-mem
-    # cache with write-through SYNTHESIS_BUFFER_COMMAND bus emit).
-    # synthesis_worker is the sole DuckDB writer per INV-Syn-16.
 
     _buffer_cache = getattr(plugin, "synthesis_buffer_cache", None)
     _VALID_BUFFERS = ("goal", "retrieval", "imaginal", "perception")
@@ -552,10 +490,6 @@ def create_tools(plugin):
         except Exception as e:
             swallow_warn('query_retrieval buffer write failed', e,
                          key="modules.agno_tools.query_retrieval_buffer_write_failed", throttle=100)
-        # Phase 9 INV-Syn-23: record the surfaced item so the post-LLM
-        # CitedUseDetector (agno_worker._handle_chat_request) can decide whether
-        # the response actually cited it → emit MEMORY_RETRIEVAL_USED with the
-        # correct used_by_llm flag. Keyed by chat_id; the hook pops + clears.
         try:
             _item_id = getattr(top, "tx_hash", "") or ""
             if _item_id:
@@ -574,7 +508,7 @@ def create_tools(plugin):
         return summary
 
     # ------------------------------------------------------------------
-    # Phase 8 — match_procedural_skill (P8.F / INV-Syn-20)
+    # match_procedural_skill
     # ------------------------------------------------------------------
     async def match_procedural_skill(goal_text: str) -> str:
         """
@@ -616,10 +550,6 @@ def create_tools(plugin):
         if not results:
             return "no match"
         top = results[0]
-        # Synthesis reader already applied the delegate gate before returning;
-        # we just re-check the cascade-flag here (operator's per-Titan toggle).
-        # Default False = conservative dry-run when the attr is unset (agno
-        # boot wires it from config; an unwired plugin must NOT auto-delegate).
         delegate_live = bool(
             getattr(plugin, "synthesis_delegate_live", False)
         )
@@ -647,7 +577,7 @@ def create_tools(plugin):
             except Exception as e:
                 swallow_warn('match_procedural_skill store lookup failed', e,
                              key="modules.agno_tools.match_procedural_skill_store_lookup_fail", throttle=100)
-        # §9.3 / INV-Syn-20 — stash the delegated skill_id so the NEXT tool call
+        # stash the delegated skill_id so the NEXT tool call
         # this turn (the skill's execution) is attributed to it via parent_skill_id
         # → SkillFailureTracker.record_outcome. Reset per-turn in the agno PreHook.
         try:
@@ -660,15 +590,15 @@ def create_tools(plugin):
             return f"match: {skill_meta.get('skill_id')}"
 
     return [
-        coding_sandbox,    # P6.I — closes arch §11.3 gap (sandbox now invoked by outer self)
-        research,          # P6.I — routes through KnowledgeTool when wired
-        events_teacher,    # P6.I — distill/fetch X events
-        x_research,        # P6.I — post + fetch via SocialXGateway
+        coding_sandbox,    # closes arch gap (sandbox now invoked by outer self)
+        research,          # routes through KnowledgeTool when wired
+        events_teacher,    # distill/fetch X events
+        x_research,        # post + fetch via SocialXGateway
         generate_art,      # existing (out of P6 scope — studio tool)
         generate_audio,    # existing (out of P6 scope — studio tool)
-        read_buffer,       # P7.D — ACT-R buffer read (INV-Syn-16)
-        write_buffer,      # P7.D — ACT-R buffer write (INV-Syn-16/17)
-        clear_buffer,      # P7.D — ACT-R buffer clear (INV-Syn-16)
-        query_retrieval,   # P7.D — recall + retrieval buffer populate
-        match_procedural_skill,  # P8.F — INV-Syn-20 skill match (delegate-gated)
+        read_buffer,       # ACT-R buffer read
+        write_buffer,      # ACT-R buffer write (17)
+        clear_buffer,      # ACT-R buffer clear
+        query_retrieval,   # recall + retrieval buffer populate
+        match_procedural_skill,  # skill match (delegate-gated)
     ]

@@ -1,12 +1,4 @@
-"""P8 — Solana DailyNFT (gated) + triple-anchor parity
-(`RFP_titan_authored_soul_diary` §7.P8 / §6.7 / INV-SD-10/11/13).
-
-Hermetic — no real chain (FakeChainProvider + a monkeypatched mint). Proves:
-  · the metadata JSON carries BOTH verification hashes + the sanitized excerpt;
-  · the per-Titan mint gate (mainnet T1 OFF default; devnet T2/T3 on);
-  · gated-on: art + metadata upload to Arweave → real uri → mint → ledger refs;
-  · gated-off: zero chain I/O (no provider even constructed).
-"""
+"""P8 — Solana DailyNFT (gated) + triple-anchor parity (11/13)."""
 import asyncio
 import json
 from unittest.mock import MagicMock
@@ -18,7 +10,7 @@ from titan_hcl.logic import daily_nft
 from titan_hcl.modules import soul_diary_worker as sdw
 
 
-# ── metadata builder (pure, §6.7 / INV-SD-10) ───────────────────────────────
+# ── metadata builder (pure) ───────────────────────────────
 
 def test_metadata_carries_both_hashes_excerpt_and_art():
     eh, ch = "a91f" * 16, "7c20" * 16
@@ -42,15 +34,15 @@ def test_metadata_carries_both_hashes_excerpt_and_art():
         date="2026-06-09", entry_hash="x", cumulative_hash="y")
 
 
-# ── the per-Titan mint gate (INV-SD-11) ─────────────────────────────────────
+# ── the per-Titan mint gate ─────────────────────────────────────
 
 def test_mint_gate_default_off_and_per_titan_override():
     assert SoulDiaryOrchestrator.mint_enabled({}) is False                 # absent → OFF
     assert SoulDiaryOrchestrator.mint_enabled({"soul_diary": {}}) is False
     assert SoulDiaryOrchestrator.mint_enabled(
-        {"soul_diary": {"mint_enabled": False}}) is False                  # T1 mainnet
+        {"soul_diary": {"mint_enabled": False}}) is False
     assert SoulDiaryOrchestrator.mint_enabled(
-        {"soul_diary": {"mint_enabled": True}}) is True                    # T2/T3 devnet
+        {"soul_diary": {"mint_enabled": True}}) is True
 
 
 def _orch(tmp_path):
@@ -58,7 +50,6 @@ def _orch(tmp_path):
                                  ledger_path=str(tmp_path / "chain.json"))
 
 
-# ── gated OFF (mainnet T1) → no chain I/O at all (INV-SD-11) ────────────────
 
 def test_mint_gated_off_skips_all_chain_io(tmp_path, monkeypatch):
     orch = _orch(tmp_path)
@@ -73,7 +64,6 @@ def test_mint_gated_off_skips_all_chain_io(tmp_path, monkeypatch):
     assert built["provider"] is False          # provider never even constructed
 
 
-# ── gated ON (devnet T2/T3) → upload + mint + ledger refs ───────────────────
 
 def test_mint_gated_on_uploads_mints_and_records(tmp_path, monkeypatch):
     orch = _orch(tmp_path)
@@ -116,7 +106,7 @@ def test_mint_gated_on_uploads_mints_and_records(tmp_path, monkeypatch):
     assert call["total_nodes"] == 980
     assert call["permanent_url"] == updated["arweave_uri"]   # real uri, not a stub
 
-    # the uploaded metadata carries BOTH hashes → triple-anchor parity (INV-SD-10)
+    # the uploaded metadata carries BOTH hashes → triple-anchor parity
     meta_tx = updated["arweave_uri"].replace("ar://", "")
     meta = json.loads(asyncio.run(fake_provider.get_bytes(meta_tx)))
     assert meta["properties"]["entry_hash"] == row["entry_hash"]

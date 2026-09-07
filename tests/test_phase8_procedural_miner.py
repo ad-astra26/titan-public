@@ -1,19 +1,4 @@
-"""Phase 8 — ProceduralMiner unit tests (D-SPEC-PHASE8).
-
-Covers:
-- canonicalize_call: same tool_id + same arg-shape collapse; value-agnostic
-- compute_skill_id: deterministic + kind-discriminating
-- group_by_parent: parent_chat_tx preferred, parent_goal fallback, ts-ordered
-- cluster_sequences: sliding windows; len boundaries respected
-- filter_recurrent: keeps clusters ≥min_occurrences; sorted longest+highest first
-- split_success_failure: positive iff success AND scored_by ∈ {oracle, llm}
-                        AND no failure-tag/exception
-- abstract_cluster: returns None on missing nl_desc; collects unique compiled_from hashes
-- mine_pass: end-to-end with mocked tool_call_reader + llm_proposer
-- mine_pass respects max_skills_per_pass cap
-- mine_pass idempotency: same window re-mined → same skill_ids (no duplicates)
-- mine_pass emits META_SKILL_COMPILED per skill; anchors summary
-"""
+"""ProceduralMiner unit tests (D--PHASE8)."""
 from __future__ import annotations
 
 from typing import Any
@@ -256,7 +241,7 @@ def test_split_negative_when_terminal_failure(store):
 
 
 def test_split_drops_unscored_members(store):
-    """rFP §11.4 mines only Tier-1-verified TXs (scored_by ∈ {oracle, llm})."""
+    """mines only Tier-1-verified TXs (scored_by ∈ {oracle, llm})."""
     miner = ProceduralMiner(
         skill_store=store, tool_call_reader=lambda *_: [],
         llm_proposer=_identity_proposer, outer_memory_writer=MagicMock(),
@@ -319,8 +304,9 @@ def test_abstract_cluster_returns_none_on_bad_proposer():
 
 
 def test_mine_pass_compiles_recurrent_sequence(store, tmp_path):
-    """EEL B1: the miner is NEGATIVE-ONLY (positives now form per oracle-verified
-    use). 3 occurrences of a recurrent FAILURE sequence → 1 negative skill."""
+    """EEL B1: the miner is NEGATIVE-ONLY (positives now form per oracle-verified use). 3 occurrences of a recurrent
+    FAILURE sequence → 1 negative skill.
+    """
     txs = []
     for i, parent in enumerate(["C1", "C2", "C3"]):
         ts_base = float(i * 10)
@@ -345,9 +331,6 @@ def test_mine_pass_compiles_recurrent_sequence(store, tmp_path):
     summary = miner.mine_pass(dream_pass_id="dp_001")
     assert summary["txs_scanned"] == 6
     assert summary["clusters_recurrent"] >= 1
-    # Dream-hardening (2026-06-10): mine_pass now ENQUEUES (fast, no LLM); the
-    # off-hot-path abstraction daemon makes the LLM call + persists. Assert the
-    # enqueue, then SIMULATE the daemon (fetch → proposer → record).
     assert summary["clusters_enqueued"] >= 1
     pending = store.fetch_pending_abstractions(limit=100)
     assert len(pending) >= 1

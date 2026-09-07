@@ -1,14 +1,4 @@
-"""
-Tests for ``titan_hcl.logic.outer_spirit_sensor_refresh``.
-
-Structural twin to outer_body / outer_mind sidecar tests with
-outer_spirit-specific source-keys + 30s cadence.
-
-10 tests covering:
-  1-8. Round-trip / normalization / cadence / provider-raise / oversize
-       / graceful-stop / wall_ns / restart-on-crash
-  9-10. SPEC binding sanity (period + max_payload from generated TOML)
-"""
+"""Tests for ``titan_hcl.logic.outer_spirit_sensor_refresh``."""
 from __future__ import annotations
 
 import asyncio
@@ -45,11 +35,7 @@ def shm_root(tmp_path, monkeypatch):
 
 
 def _read_slot_payload(shm_path: Path) -> tuple[int, int, int, bytes]:
-    """Read header + payload from v1.0.0 triple-buffer slot.
-
-    Returns (version, schema, wall_ns, payload) — `version` is the
-    monotonically-incrementing publish counter extracted from header_seq.
-    """
+    """Read header + payload from triple-buffer slot."""
     raw = shm_path.read_bytes()
     header_seq, schema, payload_cap = struct.unpack(
         HEADER_STRUCT, raw[:HEADER_SIZE]
@@ -75,10 +61,6 @@ def _make_sources() -> dict:
                             "creative_rate_per_day": 5.2},
         "guardian_stats": {"threats_detected": 0, "interventions": 0,
                             "uptime_pct": 0.998},
-        # sovereignty_ratio moved INSIDE agency_stats post Step 3 SOURCE_KEYS
-        # extension (commit ea70d3d9). Both old + new locations kept so
-        # legacy assertions can still pass through normalize (raw key
-        # gets filtered out but agency_stats container carries forward).
         "sovereignty_ratio": 0.75,
         "agency_stats": {"sovereignty_ratio": 0.75},
         "uptime_ratio": 0.95,
@@ -184,7 +166,7 @@ def test_oversize_payload_skipped(shm_root):
     assert sidecar.oversize_failure_count == 1
     assert sidecar.last_payload_bytes == 0
 
-    # v1.0.0 triple-buffer init publishes a zero-payload snapshot at seq=1;
+    # triple-buffer init publishes a zero-payload snapshot at seq=1
     # oversize skip means no further publish — seq retained at 1.
     seq, _, _, _ = _read_slot_payload(shm_root / f"{SLOT_NAME}.bin")
     assert seq == 1
@@ -256,11 +238,9 @@ async def test_restart_on_inner_crash(shm_root, monkeypatch):
 
 def test_default_period_matches_spec_toml():
     assert REFRESH_PERIOD_S == OUTER_SPIRIT_TICK_BASE_S
-    assert REFRESH_PERIOD_S == 5.0  # SPEC §18.1 + D-SPEC-100 (G13 spirit-fastest)
+    assert REFRESH_PERIOD_S == 5.0
 
 
 def test_max_payload_matches_spec_toml():
     assert MAX_PAYLOAD_BYTES == OUTER_SENSOR_CACHE_SPIRIT_MAX_BYTES
-    # Bumped 8KB→64KB 2026-05-10 (commit dd7e1d91) after Step 3 §4.3 P3
-    # SOURCE_KEYS extension produced ~33KB payloads on T3.
     assert MAX_PAYLOAD_BYTES == 65536

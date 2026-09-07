@@ -1,9 +1,4 @@
-"""
-Tests for B.1 §10 — TimeChain system fork registration + dual-fork
-write semantics.
-
-PLAN: titan-docs/PLAN_microkernel_phase_b1_shadow_swap.md §10
-"""
+"""Tests for — TimeChain system fork registration + dual-fork write semantics."""
 from __future__ import annotations
 
 import sqlite3

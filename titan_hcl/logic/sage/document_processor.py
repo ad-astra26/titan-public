@@ -1,13 +1,4 @@
-"""
-logic/sage/document_processor.py
-
-The Document Intelligence Engine for Titan V2.0 Step 5 (The Stealth-Sage).
-
-Downloads documents (.pdf, .docx, .pptx, .xlsx) to a temporary "Safe-Room" directory,
-parses them using the Unstructured library, distills the content via a local Ollama
-Ollama Cloud model, and immediately deletes the temp file. Enforces sequential processing
-via asyncio.Queue to prevent CPU spike on the VPS (load average guard).
-"""
+"""logic/sage/document_processor.py"""
 
 import asyncio
 import json
@@ -43,17 +34,7 @@ _DOCUMENT_PROMPT_TEMPLATE = (
 
 
 class DocumentProcessor:
-    """
-    Sequential, VPS-safe document parsing engine.
-
-    Uses an asyncio.Queue to ensure only one document is processed at a time,
-    preventing CPU overload on constrained VPS hardware. Documents are downloaded
-    to a temporary directory and deleted immediately after content extraction.
-
-    Integrates:
-        - Unstructured (auto-detect PDF/DOCX/PPTX/XLSX)
-        - Ollama Cloud (LLM summarization; see _distill_with_ollama)
-    """
+    """Sequential, VPS-safe document parsing engine."""
 
     def __init__(
         self,
@@ -61,14 +42,7 @@ class DocumentProcessor:
         max_load_avg: float = 2.0,
         proxy_url: Optional[str] = None,
     ) -> None:
-        """
-        Initializes the DocumentProcessor.
-
-        Args:
-            safe_room (str): Directory path for temporary document downloads.
-            max_load_avg (float): Maximum 1-minute load average before skipping processing.
-            proxy_url (Optional[str]): Webshare rotating proxy URL for document downloads.
-        """
+        """Initializes the DocumentProcessor."""
         # Ollama Cloud client — wired by TitanHCL.__init__ if configured
         self._ollama_cloud = None
         self._safe_room = Path(safe_room)
@@ -98,24 +72,13 @@ class DocumentProcessor:
 
     @staticmethod
     def is_document_url(url: str) -> bool:
-        """
-        Returns True if the URL points to a supported document type.
-
-        Supported extensions: .pdf, .docx, .pptx, .xlsx
-
-        Args:
-            url (str): The URL to inspect.
-
-        Returns:
-            bool: True if the URL path ends with a supported document extension.
-        """
+        """Returns True if the URL points to a supported document type."""
         path = urlparse(url).path.lower()
         return any(path.endswith(ext) for ext in _DOC_EXTENSIONS)
 
     def _is_load_safe(self) -> bool:
-        """
-        Checks the VPS 1-minute load average against the configured threshold.
-        Returns False if the system is under high load (processing should be deferred).
+        """Checks the VPS 1-minute load average against the configured threshold. Returns False if the system is under
+        high load (processing should be deferred).
         """
         try:
             load1, _, _ = os.getloadavg()
@@ -131,18 +94,7 @@ class DocumentProcessor:
         return True
 
     async def _download_document(self, url: str) -> Optional[Path]:
-        """
-        Downloads a document from the given URL into the safe_room directory.
-
-        Handles both http(s):// URLs and local file:// paths.
-        Uses the configured Webshare proxy for remote downloads.
-
-        Args:
-            url (str): The URL or file:// path of the document to download.
-
-        Returns:
-            Optional[Path]: Path to the downloaded temp file, or None on failure.
-        """
+        """Downloads a document from the given URL into the safe_room directory."""
         parsed = urlparse(url)
 
         # Handle local file:// paths (e.g., for test cases)
@@ -175,15 +127,8 @@ class DocumentProcessor:
         return None
 
     async def _parse_with_unstructured(self, file_path: Path) -> str:
-        """
-        Parses a document file using Unstructured's auto-detection and returns
-        a concatenated string of element texts up to _MAX_CONTENT_CHARS.
-
-        Args:
-            file_path (Path): Path to the document file.
-
-        Returns:
-            str: Extracted text content from the document.
+        """Parses a document file using Unstructured's auto-detection and returns a concatenated string of element texts
+        up to _MAX_CONTENT_CHARS.
         """
         try:
             # Run blocking unstructured I/O in a thread pool to not block the event loop
@@ -202,15 +147,8 @@ class DocumentProcessor:
             return ""
 
     async def _distill_with_ollama(self, content: str) -> dict:
-        """
-        Sends the extracted document content to Ollama Cloud for structured
-        JSON extraction. Returns the parsed JSON dict, or {} on failure.
-
-        Args:
-            content (str): Raw document text to distill.
-
-        Returns:
-            dict: Parsed JSON with keys 'topic', 'key_points', 'source_type'.
+        """Sends the extracted document content to Ollama Cloud for structured JSON extraction. Returns the parsed JSON
+        dict, or {} on failure.
         """
         if not content.strip():
             return {}
@@ -252,20 +190,7 @@ class DocumentProcessor:
             return {}
 
     async def process(self, doc_url: str) -> dict:
-        """
-        Full document processing pipeline: download → parse → distill → clean up.
-
-        Enforces VPS load guard and sequential queue to prevent CPU spikes.
-        Guarantees temp file deletion even on failure (uses finally block).
-
-        Args:
-            doc_url (str): URL or file:// path of the document to process.
-
-        Returns:
-            dict: Result with keys 'topic' (str), 'key_points' (list), 'source_type' ("Document"),
-                  plus a 'summary' field with a formatted human-readable summary string.
-                  Returns {} if processing is skipped, unavailable, or fails.
-        """
+        """Full document processing pipeline: download → parse → distill → clean up."""
         if not self._unstructured_available:
             return {}
 

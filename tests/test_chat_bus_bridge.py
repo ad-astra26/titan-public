@@ -1,28 +1,4 @@
-"""
-2026-04-29 — Chat bus bridge regression tests.
-
-Architectural fix for BUG-CHAT-AGENT-NOT-INITIALIZED-API-SUBPROCESS:
-when api_process_separation_enabled=true, /chat forwards from the api
-subprocess to the parent's _chat_handler_loop via a rid-routed
-QUERY/RESPONSE protocol over the worker IPC pipe.
-
-Five layers locked:
-  1. ChatBridgeClient interface — exists, async, takes (src, dst,
-     payload, timeout)
-  2. Send path — request_async puts a QUERY on send_queue with the
-     correct wire shape (type=QUERY, rid set, payload preserved)
-  3. Receive path — handle_response dispatches RESPONSE by rid match;
-     ignores non-matching messages
-  4. End-to-end round-trip — request_async returns the reply when
-     handle_response is called with a matching RESPONSE
-  5. Timeout — request_async returns None when no matching RESPONSE
-     arrives within the timeout window
-
-Plus parent-side _chat_handler_loop hygiene tests:
-  - filters QUERY with payload action=="chat"
-  - dispatches each request to a separate task (concurrency, no head-of-line)
-  - publishes RESPONSE rid-routed back to the original src
-"""
+""""""
 from __future__ import annotations
 
 import asyncio
@@ -282,9 +258,9 @@ class TestChatBridgeTimeout(unittest.TestCase):
 
 
 class TestParentChatHandlerLoop(unittest.TestCase):
-    """Parent-side: _chat_handler_loop filters QUERY action=chat,
-    dispatches each request to a separate task. Tests via inspection +
-    a small smoke test of dispatch logic."""
+    """Parent-side: _chat_handler_loop filters QUERY action=chat, dispatches each request to a separate task. Tests
+    via inspection + a small smoke test of dispatch logic.
+    """
 
     def test_chat_handler_loop_method_exists(self):
         from titan_hcl.core.plugin import TitanHCL
@@ -297,9 +273,9 @@ class TestParentChatHandlerLoop(unittest.TestCase):
         self.assertTrue(asyncio.iscoroutinefunction(TitanHCL._handle_chat_request))
 
     def test_chat_handler_loop_filters_by_action(self):
-        """Source-inspection: the loop filters msg.type==QUERY AND
-        payload.action=="chat" — so non-chat traffic on this queue is
-        silently ignored."""
+        """Source-inspection: the loop filters msg.type==QUERY AND payload.action=="chat" — so non-chat traffic on this
+        queue is silently ignored.
+        """
         from titan_hcl.core.plugin import TitanHCL
         src = inspect.getsource(TitanHCL._chat_handler_loop)
         self.assertIn('bus.QUERY', src)
@@ -307,8 +283,7 @@ class TestParentChatHandlerLoop(unittest.TestCase):
         self.assertIn('"chat_handler"', src)
 
     def test_handle_chat_request_publishes_response_rid_routed(self):
-        """Source-inspection: _handle_chat_request publishes
-        type=bus.RESPONSE with src='chat_handler' and dst=msg.src."""
+        """Source-inspection: _handle_chat_request publishes type=bus.RESPONSE with src='chat_handler' and dst=msg.src."""
         from titan_hcl.core.plugin import TitanHCL
         src = inspect.getsource(TitanHCL._handle_chat_request)
         self.assertIn("bus.RESPONSE", src)
@@ -319,8 +294,9 @@ class TestParentChatHandlerLoop(unittest.TestCase):
 
 
 class TestRunChatInterface(unittest.TestCase):
-    """Layer: TitanHCL.run_chat exists, async, has the documented
-    contract (returns dict with status_code/body/extra_headers)."""
+    """Layer: TitanHCL.run_chat exists, async, has the documented contract (returns dict with
+    status_code/body/extra_headers).
+    """
 
     def test_run_chat_method_exists(self):
         from titan_hcl.core.plugin import TitanHCL
@@ -328,10 +304,10 @@ class TestRunChatInterface(unittest.TestCase):
         self.assertTrue(asyncio.iscoroutinefunction(TitanHCL.run_chat))
 
     def _build_plugin_stub(self, agent=None, limbo=False):
-        """Build a TitanHCL instance with no kernel boot — bypassing
-        __init__ avoids loading the entire microkernel for these guard-
-        rail tests. _limbo_mode is a @property reading kernel.limbo_mode,
-        so we attach a tiny mock kernel."""
+        """Build a TitanHCL instance with no kernel boot — bypassing __init__ avoids loading the entire microkernel for
+        these guard- rail tests. _limbo_mode is a @property reading kernel.limbo_mode, so we attach a tiny mock
+        kernel.
+        """
         from titan_hcl.core.plugin import TitanHCL
         plugin = TitanHCL.__new__(TitanHCL)
         plugin._agent = agent
@@ -343,10 +319,9 @@ class TestRunChatInterface(unittest.TestCase):
         return plugin
 
     def test_run_chat_returns_503_when_no_agent(self):
-        """When self._agent is None, run_chat returns 503 — preserves
-        the legacy quick-fix workaround behavior in the parent path
-        (subprocess path uses chat_bridge_bus + Mode 3 in chat.py for
-        the no-bridge-no-agent case)."""
+        """When self._agent is None, run_chat returns 503 — preserves the legacy quick-fix workaround behavior in the
+        parent path (subprocess path uses chat_bridge_bus + Mode 3 in chat.py for the no-bridge-no-agent case).
+        """
         plugin = self._build_plugin_stub(agent=None, limbo=False)
 
         async def runner():
@@ -381,8 +356,9 @@ class TestRunChatInterface(unittest.TestCase):
 
 
 class TestCreateAppExposesChatBridgeBus(unittest.TestCase):
-    """create_app accepts chat_bridge_bus parameter and exposes it on
-    app.state — the contract chat.py Mode 2 depends on."""
+    """create_app accepts chat_bridge_bus parameter and exposes it on app.state — the contract chat.py Mode 2 depends
+    on.
+    """
 
     def test_create_app_signature_includes_chat_bridge_bus(self):
         from titan_hcl.api import create_app
@@ -391,9 +367,9 @@ class TestCreateAppExposesChatBridgeBus(unittest.TestCase):
         self.assertIsNone(sig.parameters["chat_bridge_bus"].default)
 
     def test_create_app_stores_chat_bridge_bus_on_app_state(self):
-        """Source-inspection — runtime asserting requires booting the
-        plugin which is heavy. Source-inspection is consistent with
-        test_a8_thread_count.py pattern."""
+        """Source-inspection — runtime asserting requires booting the plugin which is heavy. Source-inspection is
+        consistent with test_a8_thread_count.py pattern.
+        """
         from titan_hcl.api import create_app as ca_mod
         src = inspect.getsource(ca_mod)
         self.assertIn("app.state.chat_bridge_bus = chat_bridge_bus", src)

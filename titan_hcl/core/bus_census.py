@@ -1,39 +1,5 @@
-"""
-Bus census — opt-in, low-overhead instrumentation for diagnosing the
-heartbeat-cascade root cause (Phase E.1 of bus + Guardian hardening).
-
-Purpose: measure WHO is producing what at what rate, who is dropping
-what, and how queue depth evolves over time. Without this measurement
-we can only *guess* at the cascade root cause; with it, we can identify
-the actual bottleneck (slow drain vs. burst producer vs. queue-too-small
-vs. heartbeat-priority-inversion).
-
-Disabled by default. Enable via env var: TITAN_BUS_CENSUS=1
-
-Design constraints:
-  - Zero overhead when disabled (single boolean check per hook)
-  - No new bus messages (writes only to a separate log file, never to bus)
-  - Lock-protected counters (worker processes increment in-process counts,
-    parent samples its own bus stats — fork-state aware)
-  - Periodic flush every CENSUS_FLUSH_S seconds via background thread
-  - Output is TSV at /tmp/titan_bus_census.log for easy awk/sort analysis
-
-Hook points in bus.py:
-  1. publish() entry  → record_emission(msg_type, dst)
-  2. _try_put() drop  → record_drop(subscriber, msg_type)
-  3. drain() return   → record_drain(subscriber, n)
-  4. background tick  → sample_queue_depths(subscribers_dict)
-
-Output schema (TSV):
-  ts<TAB>kind<TAB>key<TAB>value
-  where:
-    kind ∈ {EMIT, DROP, DRAIN, DEPTH, TICK}
-    key  = "msg_type|dst" or "subscriber|msg_type" or "subscriber"
-    value = count (EMIT/DROP/DRAIN), depth (DEPTH), tick_seq (TICK)
-
-Codified after 2026-04-14 incident (1,420 restarts across T1/T2/T3 in
-12 days, all linked to bus queue saturation that we could not pinpoint
-because we lacked rate/drain/depth measurement).
+"""Bus census — opt-in, low-overhead instrumentation for diagnosing the heartbeat-cascade root cause ( of bus +
+Guardian hardening).
 """
 from __future__ import annotations
 
@@ -46,10 +12,6 @@ from typing import Optional
 # ── Configuration ──────────────────────────────────────────────────────
 
 ENABLED = os.environ.get("TITAN_BUS_CENSUS", "0") == "1"
-# Phase C C-S2 (D11): per-Titan census log path. Default resolves the active
-# Titan ID from canonical TITAN_KERNEL_TITAN_ID env var (with legacy TITAN_ID
-# fallback) so T1/T2/T3 each get a distinct path. Per SPEC §3 D11 +
-# PLAN_microkernel_phase_c_s2_kernel.md §12.5.
 _TITAN_ID_FOR_CENSUS = (
     os.environ.get("TITAN_KERNEL_TITAN_ID") or os.environ.get("TITAN_ID", "T1")
 )
@@ -59,11 +21,7 @@ CENSUS_FLUSH_S = float(os.environ.get("TITAN_BUS_CENSUS_FLUSH_S", "10"))
 
 
 class _BusCensus:
-    """Per-process census aggregator. One instance per worker process.
-
-    Counters are reset every flush to make rate computation trivial
-    (count_in_window / window_seconds = msg/s).
-    """
+    """Per-process census aggregator. One instance per worker process."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -129,11 +87,7 @@ class _BusCensus:
             self._drain[subscriber] += n
 
     def sample_queue_depths(self, subscribers: dict) -> None:
-        """Caller passes the bus._subscribers dict; we sample qsize() of each.
-
-        Safe to call from the parent process that owns the queue endpoints.
-        Worker processes will only see their own per-worker queues.
-        """
+        """Caller passes the bus._subscribers dict; we sample qsize() of each."""
         if not ENABLED:
             return
         self._ensure_writer()

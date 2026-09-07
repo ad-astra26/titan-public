@@ -1,9 +1,4 @@
-"""Tests for the Soul-Diary hash-chain ledger (RFP §1.0 ⑤ / INV-SD-10).
-
-Verifies the tamper-evident chain: entry_hash = sha256(text),
-cumulative_hash = sha256(prev ‖ entry_hash); chaining across days; the G7
-verify check (intact + breaks-on-tamper); idempotency; ref updates.
-"""
+"""Tests for the Soul-Diary hash-chain ledger ( ⑤)."""
 import hashlib
 import json
 import os

@@ -1,35 +1,4 @@
-"""Worker bottleneck telemetry — persistent, low-overhead op/memory instrumentation.
-
-RFP_worker_telemetry_bottleneck_instrumentation §7.A (Phase A).
-
-WHY: synthesis + agno are the heavy workers; under sustained load their main
-loops stall long enough to age out the heartbeat → `shm_pid_dead` → the guardian
-DISABLES them (observed fleet-wide 2026-06-15/16 within ~1h of deploy). The boxes
-ran fine for weeks — the workers are under-optimized, not the VPS. We cannot fix
-what we cannot see. This lib lets a worker SELF-TIME its operations (tagged by
-`feature` + a per-chat-turn `trigger_id`) and sample RssAnon, persisting to a
-per-worker SQLite-WAL DB that SURVIVES the restart the stall causes — so the
-precise bottleneck becomes a fact, not a guess.
-
-DESIGN (the invariants this file realizes):
-  • INV-TEL-1 — the telemetry must not BECOME the load it measures. The hot path
-    (`timed`/`record_*`) only appends to a bounded in-memory ring (a `deque` whose
-    append is atomic in CPython — no lock, no disk). ALL SQLite writes happen ONLY
-    on the single low-priority flusher thread, batched.
-  • INV-TEL-2 — RssAnon (real, non-reclaimable) is the leak signal, NOT VmRSS
-    (which over-counts reclaimable mmap'd FAISS/Kuzu/DuckDB pages). We sample both
-    but alert on RssAnon.
-  • INV-TEL-3 — bounded + self-pruning: the ring is `maxlen` (drops oldest on
-    overflow, never blocks the worker); the DB prunes rows older than retention.
-  • INV-TEL-4 — per-worker isolation: each worker writes ONLY its own
-    `telemetry_<worker>.db` (single-writer; honors the storage-topology G21
-    discipline). Disposable diagnostic index → not backed up.
-  • INV-TEL-5 — never raises into the worker: every call is best-effort +
-    exc_info-logged; a telemetry fault degrades to no-data, never a worker crash.
-
-Default ON (Maker flag rule — features ship enabled; `[telemetry] enabled=false`
-is the kill-switch).
-"""
+"""Worker bottleneck telemetry — persistent, low-overhead op/memory instrumentation."""
 from __future__ import annotations
 
 import json
@@ -51,13 +20,7 @@ _DEFAULTS: Dict[str, Any] = {
     "flush_s": 5.0,             # flusher drain cadence
     "mem_sample_s": 30.0,       # RssAnon/VmRSS sample cadence
     "warn_ms": 5000.0,          # an op longer than this is flagged `stall=1`
-    "hb_gap_warn_ms": 50000.0,  # inter-heartbeat gap over this → HEARTBEAT_GAP row.
-                                # The heavy workers emit MODULE_HEARTBEAT every 30s
-                                # (synthesis/agno `_heartbeat_loop`), so a normal beat
-                                # is ~30s — the threshold must sit ABOVE it: >50s = a
-                                # whole beat was SKIPPED = the loop was genuinely
-                                # blocked (verified live on T1 2026-06-22: a 20s
-                                # threshold flagged every normal 30s beat as noise).
+    "hb_gap_warn_ms": 50000.0,
     "ring_cap": 10000,          # bounded in-mem ring (drops oldest on overflow)
     "retention_days": 7.0,      # prune op_events/memory_samples older than this
     "prune_every_flushes": 720, # ~1h at flush_s=5 — prune is not free, do it rarely
@@ -81,8 +44,7 @@ def _resolve_config(override: Optional[dict]) -> Dict[str, Any]:
 
 
 def _read_proc_status_kb(field: str) -> float:
-    """Return the kB value of a /proc/self/status field (e.g. 'RssAnon'), 0.0 on
-    any failure. Format: 'RssAnon:\\t    1492 kB'. Never raises."""
+    "Return the kB value of a /proc/self/status field (e.g. 'RssAnon'), 0.0 on any failure. Format: 'RssAnon:\\t    1492 kB'. Never raises."
     try:
         with open("/proc/self/status") as f:
             for line in f:
@@ -94,9 +56,9 @@ def _read_proc_status_kb(field: str) -> float:
 
 
 def _read_rss_anon_mb() -> float:
-    """RssAnon in MB — the leak signal (real anon memory, not reclaimable mmap).
-    NOTE: nothing else reads RssAnon today; the heartbeat (`bus_socket
-    ._enrich_heartbeat`) reads /proc/self/stat = VmRSS. This is the fresh read."""
+    """RssAnon in MB — the leak signal (real anon memory, not reclaimable mmap). NOTE: nothing else reads RssAnon
+    today; the heartbeat (`bus_socket ._enrich_heartbeat`) reads /proc/self/stat = VmRSS. This is the fresh read.
+    """
     return _read_proc_status_kb("RssAnon") / 1024.0
 
 
@@ -127,11 +89,7 @@ _SCHEMA = (
 
 
 class Telemetry:
-    """Per-worker telemetry recorder. ONE instance per worker process.
-
-    Hot path: `with tel.timed("op", feature="research"): …` → appends to the ring
-    (atomic, no disk). A daemon flusher thread persists to SQLite-WAL + samples
-    memory. Every public method is best-effort and NEVER raises (INV-TEL-5)."""
+    """Per-worker telemetry recorder. ONE instance per worker process."""
 
     def __init__(self, worker_name: str, config: Optional[dict] = None) -> None:
         self.worker = worker_name
@@ -185,12 +143,13 @@ class Telemetry:
         finally:
             conn.close()
 
-    # ── hot path (INV-TEL-1: ring-append only, never blocks) ────────────────
+    # ── hot path (ring-append only, never blocks) ────────────────
     @contextmanager
     def timed(self, op: str, feature: Optional[str] = None,
               trigger_id: Optional[str] = None, **ctx: Any):
-        """Time an operation: `with tel.timed("consolidation", feature="...",
-        clusters=N): …`. No-op (cheap yield) when disabled."""
+        """Time an operation: `with tel.timed("consolidation", feature="...", clusters=N): …`. No-op (cheap yield) when
+        disabled.
+        """
         if not self._enabled:
             yield
             return
@@ -209,8 +168,9 @@ class Telemetry:
                      rss_mb: Optional[float] = None,
                      feature: Optional[str] = None,
                      trigger_id: Optional[str] = None, **ctx: Any) -> None:
-        """Record an ALREADY-timed op (for callers that own their timer, e.g.
-        agno `_ph_stage` / synthesis `_timed`). rss_mb optional — read live if None."""
+        """Record an ALREADY-timed op (for callers that own their timer, e.g. agno `_ph_stage` / synthesis `_timed`).
+        rss_mb optional — read live if None.
+        """
         if not self._enabled:
             return
         try:
@@ -221,10 +181,10 @@ class Telemetry:
                            exc_info=True)
 
     def record_heartbeat_gap(self, gap_ms: float) -> None:
-        """C2 — record a HEARTBEAT_GAP op_event when the inter-heartbeat gap
-        exceeds `hb_gap_warn_ms` (a long gap = the worker loop was blocked → the
-        post-hoc stall signal the heartbeat itself can't emit during a freeze).
-        Normal ~10s beats are NOT recorded (only abnormal gaps). Best-effort."""
+        """C2 — record a HEARTBEAT_GAP op_event when the inter-heartbeat gap exceeds `hb_gap_warn_ms` (a long gap = the
+        worker loop was blocked → the post-hoc stall signal the heartbeat itself can't emit during a freeze). Normal
+        ~10s beats are NOT recorded (only abnormal gaps). Best-effort.
+        """
         if not self._enabled:
             return
         try:
@@ -236,12 +196,11 @@ class Telemetry:
                            self.worker, exc_info=True)
 
     def record_boot(self, reason: str = "boot") -> None:
-        """C3 — record THIS worker (re)boot → restart_events, deriving the prior
-        run's uptime + the downtime from the DB itself (the prior boot's
-        restart_events.ts and the last memory_samples.ts = last-alive). Combined
-        with the op_events stall rows + memory_samples RssAnon trend already in
-        the DB, this lets `analyze` correlate a stall→DISABLE→restart across the
-        very reboot the stall caused. Called ONCE at worker boot. Never raises."""
+        """C3 — record THIS worker (re)boot → restart_events, deriving the prior run's uptime + the downtime from the DB
+        itself (the prior boot's restart_events.ts and the last memory_samples.ts = last-alive). Combined with the
+        op_events stall rows + memory_samples RssAnon trend already in the DB, this lets `analyze` correlate a
+        stall→DISABLE→restart across the very reboot the stall caused. Called ONCE at worker boot. Never raises.
+        """
         if not self._enabled:
             return
         try:
@@ -261,8 +220,7 @@ class Telemetry:
                            exc_info=True)
 
     def _read_prev_run_marks(self) -> tuple:
-        """(prev_boot_ts, last_alive_ts) from the persisted DB — best-effort,
-        (0.0, 0.0) on any failure / empty DB."""
+        """(prev_boot_ts, last_alive_ts) from the persisted DB — best-effort, (0.0, 0.0) on any failure / empty DB."""
         prev_boot_ts = 0.0
         last_alive_ts = 0.0
         try:
@@ -288,19 +246,18 @@ class Telemetry:
 
     # ── C4: component-size sampling ─────────────────────────────────────────
     def set_size_provider(self, fn) -> None:
-        """Register a best-effort callable returning a dict of component sizes
-        (e.g. {"faiss_rows": N, "wiki_queue": M, "spine_nodes": K}). The flusher
-        calls it every mem_sample_s and stores the dict as memory_samples
-        .sizes_json. Called OFF the hot path; a faulty provider degrades to no
-        sizes, never a worker fault (INV-TEL-5)."""
+        """Register a best-effort callable returning a dict of component sizes (e.g. {"faiss_rows": N, "wiki_queue": M,
+        "spine_nodes": K}). The flusher calls it every mem_sample_s and stores the dict as memory_samples .sizes_json.
+        Called OFF the hot path; a faulty provider degrades to no sizes, never a worker fault.
+        """
         self._size_provider = fn
 
     # ── C5: freeze-dump capture ─────────────────────────────────────────────
     def freeze_dump_file(self):
-        """Open (once) `data/freeze_<worker>.txt` and return the file object the
-        worker passes to `faulthandler.dump_traceback_later(file=…)`. The flusher
-        ingests new dump text from it into `freeze_dumps`. Returns None on failure
-        (caller then keeps the default stderr dump). Best-effort, never raises."""
+        """Open (once) `data/freeze_<worker>.txt` and return the file object the worker passes to
+        `faulthandler.dump_traceback_later(file=…)`. The flusher ingests new dump text from it into `freeze_dumps`.
+        Returns None on failure (caller then keeps the default stderr dump). Best-effort, never raises.
+        """
         if not self._enabled:
             return None
         try:
@@ -330,11 +287,11 @@ class Telemetry:
         rss = float(rss_mb) if rss_mb is not None else _read_rss_anon_mb()
         stall = 1 if dur_ms > float(self._cfg["warn_ms"]) else 0
         ctx_json = json.dumps(ctx, default=str) if ctx else None
-        # deque.append is atomic in CPython → no lock on the hot path (INV-TEL-1).
+        # deque.append is atomic in CPython → no lock on the hot path.
         self._ring.append(("op", float(time.time()), op, feature, trigger_id,
                            dur_ms, rss, ctx_json, stall))
 
-    # ── flusher thread (the ONLY writer — INV-TEL-1/-4) ─────────────────────
+    # ── flusher thread (the ONLY writer — /-4) ─────────────────────
     def _drain_ring(self) -> list:
         out = []
         while True:
@@ -396,8 +353,9 @@ class Telemetry:
                                self.worker, exc_info=True)
 
     def _sample_sizes_json(self) -> Optional[str]:
-        """C4 — capture the registered component sizes as JSON (off the hot
-        path, in the flusher). None if no provider / empty / fault."""
+        """C4 — capture the registered component sizes as JSON (off the hot path, in the flusher). None if no provider /
+        empty / fault.
+        """
         fn = self._size_provider
         if fn is None:
             return None
@@ -411,8 +369,9 @@ class Telemetry:
         return None
 
     def _ingest_freeze_dumps(self, conn: sqlite3.Connection) -> None:
-        """C5 — read any new faulthandler dump text appended since the last
-        flush and persist it as a freeze_dumps row. Best-effort."""
+        """C5 — read any new faulthandler dump text appended since the last flush and persist it as a freeze_dumps row.
+        Best-effort.
+        """
         path = self._freeze_dump_path
         if not path:
             return
@@ -497,14 +456,7 @@ def get_telemetry(worker_name: str, config: Optional[dict] = None) -> Telemetry:
 
 
 def get_active_telemetry() -> Optional[Telemetry]:
-    """Return THIS process's single Telemetry instance, or None.
-
-    Shared infra (e.g. `bus_socket._enrich_heartbeat`, the ONE heartbeat
-    chokepoint in every process) uses this to attribute a heartbeat-gap to the
-    heavy worker WITHOUT creating a writer: a worker process (synthesis/agno)
-    has created exactly one instance; every other process has zero → None →
-    no-op. NEVER creates an instance (that would open a spurious 2nd writer and
-    break INV-TEL-4); only returns an already-created one."""
+    """Return THIS process's single Telemetry instance, or None."""
     with _INSTANCES_LOCK:
         if len(_INSTANCES) == 1:
             return next(iter(_INSTANCES.values()))

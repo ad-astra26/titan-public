@@ -1,19 +1,4 @@
-"""Phase 3A/3B tests for rFP_haov_efficacy_closure — restored dropped loops.
-
-Covers the self_reflection_worker drivers that commit 72f95a6b dropped:
-  - coding_explorer.explore() driver (3A): Layer-A gap-driven (introspect
-    coherence gaps) + Layer-B 6h time-fallback in the epoch tick.
-  - self_reasoning.check_predictions() driver + self_model CGN producer (3B):
-    the producer rFP §1.3 flagged as entirely MISSING.
-
-Asserts the faithful-restore contract (Maker 2026-05-30, option A):
-  • coding explore() is driven (feeds the `coding` HAOV consumer);
-  • self_model CGN_TRANSITION emitted with legacy reward (0.5 / -0.1);
-  • the dead SELF_PREDICTION_VERIFIED route is NOT recreated (F4 discipline);
-  • G18 SHM decoders (_read_neuromods / _read_epoch) parse the slot shapes.
-
-Run: python -m pytest tests/test_haov_phase3_drivers.py -v -p no:anchorpy --tb=short
-"""
+"""Phase 3A/3B tests for — restored dropped loops."""
 import numpy as np
 import pytest
 
@@ -103,7 +88,6 @@ class FakeSelfReasoning:
         return self._triggers
 
 
-# ── G18 SHM decoders ──────────────────────────────────────────────────────────
 
 def test_read_neuromods_decodes_6x4():
     arr = np.zeros((6, 4), dtype=np.float32)
@@ -218,8 +202,9 @@ def test_self_prediction_falsified_reward():
 
 
 def test_self_prediction_no_dead_route_emitted():
-    """The dead SELF_PREDICTION_VERIFIED constant must NOT be re-emitted
-    (would recreate the F4 dead-route anti-pattern)."""
+    """The dead SELF_PREDICTION_VERIFIED constant must NOT be re-emitted (would recreate the F4 dead-route anti-
+    pattern).
+    """
     sr = FakeSelfReasoning(verifications=[_verif("x", True)])
     q = FakeQueue()
     w._drive_self_prediction_check(

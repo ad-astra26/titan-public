@@ -1,16 +1,4 @@
-"""Phase 8 — /v6/synthesis/skills/* observatory routes (D-SPEC-PHASE8 §P8.H).
-
-Covers:
-- All 4 GET handlers return 200-OK shape on healthy snapshot
-- All 4 soft-fail on missing snapshot → snapshot="missing"
-- list returns capped skills + count
-- detail returns null when skill_id absent / not found
-- detail returns full row when found
-- recent reads chain index sqlite (no-index-db gracefully empty)
-- coverage derives §A.6 readout from block_index tags
-- Route table registered in v6.py
-- Dashboard re-exports all 4 handlers
-"""
+"""v6/synthesis/skills/* observatory routes (D--PHASE8)."""
 from __future__ import annotations
 
 import json

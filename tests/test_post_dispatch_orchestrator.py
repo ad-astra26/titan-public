@@ -1,20 +1,4 @@
-"""Tests for PostDispatchOrchestrator (Phase C-S9 chunk 9Q).
-
-Covers:
-  - _build_post_context populates fields from mocked SHM dicts
-  - _drain_meter_catalysts converts CatalystEvent → legacy dict shape
-  - _clear_meter_catalysts empties meter buffer
-  - _delegate_first_check returns True when last post titan_id=T1
-  - _process_delegate_queue pops on success, keeps on rate-limit
-  - _run_mention_cycle respects 30-min cooldown
-  - _emit_timechain_commit puts well-formed payload on send_queue
-  - _meta_pre_post / _meta_outcome track request_ids
-  - run_tick end-to-end: verified result → catalysts cleared +
-    TIMECHAIN_COMMIT emitted; failed result → catalysts retained
-
-Run: ``python -m pytest tests/test_post_dispatch_orchestrator.py
--v -p no:anchorpy``
-"""
+"""Tests for PostDispatchOrchestrator ( chunk 9Q)."""
 from __future__ import annotations
 
 import json
@@ -58,11 +42,12 @@ class _FakeGateway:
 
         return _Db(self._db_rows)
 
-    # Phase 3 Chunk ω-bis (D-SPEC-88) — two-call shape.
+    # Chunk ω-bis — two-call shape.
     def prepare_post(self, ctx, consumer="", emot_cgn=None, bus=None,
                      force_ungrounded=False):
-        """Always returns a ready-to-compose descriptor — tests never test
-        gate refusal at this layer (post_result_status drives final outcome)."""
+        """Always returns a ready-to-compose descriptor — tests never test gate refusal at this layer (post_result_status
+        drives final outcome).
+        """
         from titan_hcl.logic.social_x_gateway import PostDescriptor
         desc = PostDescriptor(
             post_type="bilingual",
@@ -111,8 +96,9 @@ class _FakeMeter:
 
 
 def _stub_bank() -> MagicMock:
-    """Return a MagicMock ShmReaderBank where every read_* returns None
-    by default. Tests configure specific methods as needed."""
+    """Return a MagicMock ShmReaderBank where every read_* returns None by default. Tests configure specific methods
+    as needed.
+    """
     bank = MagicMock()
     for name in (
         "read_chi", "read_neuromod", "read_epoch",
@@ -127,17 +113,7 @@ def _stub_bank() -> MagicMock:
 
 
 def _mk(meter=None, gateway=None, send_queue=None):
-    """Create orchestrator with a MagicMock ShmReaderBank + stubbed composer.
-
-    Phase B.5 migration (2026-05-18): PostDispatchOrchestrator no longer
-    holds per-spec StateRegistryReader instances; it owns a single
-    ShmReaderBank. Tests stub the bank so every read_* returns None
-    unless the test overrides specific methods.
-
-    Phase 3 Chunk ω-bis (D-SPEC-82, 2026-05-18): _compose_post_text is
-    monkey-patched to return a fixed string so unit tests don't hit
-    httpx /v4/llm-distill. Real LLM round-trip is covered by live cascade.
-    """
+    """Create orchestrator with a MagicMock ShmReaderBank + stubbed composer."""
     gw = gateway or _FakeGateway()
     m = meter or _FakeMeter()
     sq = send_queue or queue.Queue()
@@ -153,7 +129,7 @@ def _mk(meter=None, gateway=None, send_queue=None):
         orch = PostDispatchOrchestrator(
             gateway=gw, meter=m, titan_id="T_TEST",
             send_queue=sq, worker_name="social_worker_test")
-    # Phase 3 Chunk ω-bis (D-SPEC-88) — bypass the httpx /v4/llm-distill
+    # Chunk ω-bis — bypass the httpx /v4/llm-distill
     # round-trip in tests by stubbing _compose_post_text to a fixed string.
     # Real LLM round-trip is covered by the live cascade probe.
     orch._compose_post_text = lambda descriptor: "test composed post text"
@@ -164,21 +140,10 @@ def _mk(meter=None, gateway=None, send_queue=None):
 
 
 def test_build_post_context_populates_fields_from_shm():
-    """When canonical SHM reads return the expected dicts, PostContext
-    is fully populated with fields the gateway expects.
-
-    Phase B.5 migration 2026-05-18: reads now come from individual
-    ShmReaderBank methods (chi_state / neuromod_state /
-    unified_spirit_metadata / reasoning_state / meta_reasoning_state /
-    dream_state / expression_state / mind_state / language_state /
-    social_perception_state) — replaces the retired
-    spirit_supplemental_state.bin coordinator subdict aggregation.
+    """When canonical SHM reads return the expected dicts, PostContext is fully populated with fields the gateway
+    expects.
     """
     orch, _, _, _ = _mk()
-    # `_build_post_context` reads get_params(), not a passed dict (INV-CFG-7).
-    # Handing it a `full_config=` used to compile and configure NOTHING — this
-    # assertion then compared against whatever the BOX's real twitter_social
-    # section held, and printed a live auth token into the failure output.
     cfg = {
         "twitter_social": {
             "auth_session": "sess", "webshare_static_url": "px",
@@ -221,9 +186,6 @@ def test_build_post_context_populates_fields_from_shm():
     bank.read_expression_state.return_value = {
         "fire_counts": {"ART": 3, "MUSIC": 1},
     }
-    # attention_entropy lives in mind_state; i_confidence + concept_confidences
-    # are read from the canonical MSL self-model slot (2026-05-29 fix —
-    # mind_state never carried them). See social_worker_post_dispatch.py:249.
     bank.read_mind_state.return_value = {
         "attention_entropy": 0.4,
     }
@@ -246,7 +208,7 @@ def test_build_post_context_populates_fields_from_shm():
     assert ctx is not None
     assert ctx.titan_id == "T_TEST"
     assert ctx.session == "sess"
-    # Phase B.5: emotion default is "wonder" — string label not in
+    # emotion default is "wonder" — string label not
     # canonical neuromod_state slot (numeric-only). Override happens
     # post-migration when neuromod schema bumps to include emotion.
     assert ctx.emotion == "wonder"
@@ -278,8 +240,9 @@ def test_build_post_context_populates_fields_from_shm():
 
 
 def test_build_post_context_tolerates_empty_shm():
-    """Cold-boot all-None SHM reads must still produce a PostContext
-    with safe zero/empty defaults (gateway.post can still be called)."""
+    """Cold-boot all-None SHM reads must still produce a PostContext with safe zero/empty defaults (gateway.post can
+    still be called).
+    """
     orch, _, _, _ = _mk()
     # _stub_bank already configured every read_* to return None.
     with patch.object(orch, "_fetch_creative_works_samples",
@@ -345,8 +308,7 @@ def test_delegate_first_check_returns_false_when_last_post_not_t1():
 
 def test_process_delegate_queue_pops_on_verified(tmp_path,
                                                   monkeypatch):
-    """On verified/posted result, the head entry is popped from the
-    queue file."""
+    """On verified/posted result, the head entry is popped from the queue file."""
     monkeypatch.chdir(tmp_path)
     os.makedirs("data", exist_ok=True)
     queue_data = [{
@@ -393,19 +355,7 @@ def test_process_delegate_queue_empty_returns_none(tmp_path,
 
 
 def _params_for(cfg: dict):
-    """Serve `cfg` through the channel the product ACTUALLY reads.
-
-    `_run_mention_cycle` takes its config from `get_params()` (INV-CFG-7 —
-    config IS SHM state), not from any passed dict. These tests used to hand it
-    a `full_config=` argument the method ignored, so they configured nothing and
-    ran against whatever ambient config the box had.
-
-    `engagement_fleet` is pinned to this orchestrator's own titan_id on purpose:
-    the INV-XEFF single-owner gate returns 0 immediately unless THIS box owns the
-    shared @account poll, and with the default ["T1","T2","T3"] roster T_TEST
-    never does. That gate is what turned four of these tests red and left
-    `test_mention_cycle_respects_cooldown` GREEN over a path it never entered.
-    """
+    """Serve `cfg` through the channel the product ACTUALLY reads."""
     def _get(section: str):
         return cfg.get(section) or {}
     return _get
@@ -417,12 +367,7 @@ def _with_params(cfg: dict):
 
 
 def test_mention_cycle_respects_cooldown():
-    """Two calls within 30 minutes — only the first triggers
-    discover_mentions."""
-    # A DISCOVERED mention on the first poll keeps the empty-streak at 0, so the
-    # interval under test really is the base 1800 s. With an empty first poll the
-    # adaptive backoff (on by default) widens it to 3600 and the third call is
-    # gated — which is what the old `assert r3 >= 0` was quietly tolerating.
+    """Two calls within 30 minutes — only the first triggers discover_mentions."""
     _m = [{"tweet_id": "m0", "titan_id": "T1", "text": "hi",
            "author_handle": "a", "relevance_score": 0.5}]
     gw = _SeqMentionGateway([_m, [], []])   # counts ACTUAL polls
@@ -450,11 +395,12 @@ def test_mention_cycle_respects_cooldown():
     assert gw._i == 2, "past the cooldown the poll must run again"
 
 
-# ── C2 (INV-XEFF-4): adaptive mention-poll backoff ────────────────────
+# ── C2: adaptive mention-poll backoff ────────────────────
 
 class _SeqMentionGateway(_FakeGateway):
-    """discover_mentions returns a scripted sequence (one list per ACTUAL
-    poll — gated calls don't consume the sequence)."""
+    """discover_mentions returns a scripted sequence (one list per ACTUAL poll — gated calls don't consume the
+    sequence).
+    """
 
     def __init__(self, sequence: list[list]) -> None:
         super().__init__()
@@ -482,17 +428,7 @@ def _backoff_cfg(enabled: bool = True) -> dict:
 
 
 def test_non_owner_box_never_polls_the_shared_inbox():
-    """INV-XEFF single-owner gate — and the reason it needed its own test.
-
-    The 3 Titans share ONE @your_x_handle account, so 3 independent mention polls
-    buy 3× the paid reads of the SAME inbox. Exactly one box may poll.
-
-    This gate had NO test, and its silence is what made the four backoff tests
-    above misleading: with the default ["T1","T2","T3"] roster, T_TEST owns
-    nothing, so `_run_mention_cycle` returned 0 on line one and every assertion
-    downstream was measuring an untaken path. Disabling the gate in the product
-    broke nothing — which is the definition of an unguarded invariant.
-    """
+    """single-owner gate — and the reason it needed its own test."""
     gw = _SeqMentionGateway([[{"tweet_id": "m", "titan_id": "T1", "text": "hi",
                                "author_handle": "a", "relevance_score": 0.5}]])
     orch, _, _, _ = _mk(gateway=gw)
@@ -511,8 +447,9 @@ def test_non_owner_box_never_polls_the_shared_inbox():
 
 
 def test_mention_backoff_widens_on_empty_streak():
-    """Empty polls double the effective cooldown — a poll that would fire
-    under the base interval is gated once the streak grows."""
+    """Empty polls double the effective cooldown — a poll that would fire under the base interval is gated once the
+    streak grows.
+    """
     gw = _SeqMentionGateway([[], [], []])  # all empty
     orch, _, _, _ = _mk(gateway=gw)
     cfg = _backoff_cfg()
@@ -593,14 +530,13 @@ def test_mention_backoff_disabled_uses_base():
 
 
 def test_emit_timechain_commit_payload_shape():
-    """TIMECHAIN_COMMIT message has the legacy spirit_worker:8224-8240
-    payload shape."""
+    """TIMECHAIN_COMMIT message has the legacy spirit_worker:8224-8240 payload shape."""
     sq = queue.Queue()
     orch, _, _, _ = _mk(send_queue=sq)
     result = ActionResult(
         status="verified", tweet_id="9876", reason="",
         text="my new thought")
-    # Phase B.5: TIMECHAIN_COMMIT reads canonical neuromod_state +
+    # TIMECHAIN_COMMIT reads canonical neuromod_state
     # chi_state directly (no coordinator wrapper). Stub the bank's
     # canonical readers for this test.
     orch._shm_bank.read_neuromod.return_value = {
@@ -663,8 +599,7 @@ def test_meta_outcome_noop_on_empty_request_id():
 
 def test_run_tick_verified_clears_catalysts_and_emits_timechain(
         tmp_path, monkeypatch):
-    """End-to-end: when gateway.post returns verified, meter catalysts
-    are cleared AND TIMECHAIN_COMMIT is emitted."""
+    """End-to-end: when gateway.post returns verified, meter catalysts are cleared AND TIMECHAIN_COMMIT is emitted."""
     monkeypatch.chdir(tmp_path)
     meter = _FakeMeter()
     meter.catalyst_events.append(CatalystEvent(
@@ -672,7 +607,7 @@ def test_run_tick_verified_clears_catalysts_and_emits_timechain(
     sq = queue.Queue()
     gw = _FakeGateway(post_result_status="verified",
                        tweet_id="success123")
-    gw._db_rows = []  # no T1 last-post → no delegate-first
+    gw._db_rows = []
     orch, _, _, _ = _mk(gateway=gw, meter=meter, send_queue=sq)
     with \
         patch.object(orch, "_fetch_creative_works_samples",
@@ -702,8 +637,7 @@ def test_run_tick_verified_clears_catalysts_and_emits_timechain(
 
 
 def test_run_tick_too_soon_keeps_catalysts(monkeypatch, tmp_path):
-    """When gateway.post returns too_soon (rate-limited), catalysts
-    are NOT cleared (preserved for next attempt)."""
+    """When gateway.post returns too_soon (rate-limited), catalysts are NOT cleared (preserved for next attempt)."""
     monkeypatch.chdir(tmp_path)
     meter = _FakeMeter()
     meter.catalyst_events.append(CatalystEvent(
@@ -732,8 +666,7 @@ def test_run_tick_too_soon_keeps_catalysts(monkeypatch, tmp_path):
 
 
 def test_run_tick_handles_gateway_post_exception(monkeypatch, tmp_path):
-    """A gateway.post() raising must NOT propagate — orchestrator logs
-    and continues."""
+    """A gateway.post() raising must NOT propagate — orchestrator logs and continues."""
     monkeypatch.chdir(tmp_path)
     meter = _FakeMeter()
     gw = _FakeGateway()
@@ -759,8 +692,7 @@ def test_run_tick_handles_gateway_post_exception(monkeypatch, tmp_path):
 
 
 def test_run_tick_skips_when_config_load_fails(monkeypatch):
-    """Config load failure → tick aborts cleanly without calling
-    gateway.post."""
+    """Config load failure → tick aborts cleanly without calling gateway.post."""
     gw = _FakeGateway()
     orch, _, _, _ = _mk(gateway=gw)
     with patch(
@@ -796,8 +728,7 @@ def _orch_with_canonical(canonical: bool):
 
 
 def test_broadcast_new_mentions_noop_on_non_canonical():
-    """Non-canonical Titan must NOT emit MENTION_RECEIVED — it's the
-    consumer side."""
+    """Non-canonical Titan must NOT emit MENTION_RECEIVED — it's the consumer side."""
     orch, gw, sq = _orch_with_canonical(canonical=False)
     gw._db_rows = [{
         "tweet_id": "t1", "author": "a", "author_handle": "h",
@@ -812,8 +743,9 @@ def test_broadcast_new_mentions_noop_on_non_canonical():
 
 def test_broadcast_new_mentions_emits_canonical_only(tmp_path,
                                                        monkeypatch):
-    """Canonical poller emits MENTION_RECEIVED for new rows; watermark
-    advances; subsequent call with no new rows emits zero."""
+    """Canonical poller emits MENTION_RECEIVED for new rows; watermark advances; subsequent call with no new rows
+    emits zero.
+    """
     orch, gw, sq = _orch_with_canonical(canonical=True)
 
     # Fake _db() returns row-like objects responding to dict().
@@ -863,8 +795,7 @@ def test_broadcast_engagement_snapshots_noop_on_non_canonical():
 
 def test_broadcast_felt_experiences_emits_on_canonical(tmp_path,
                                                         monkeypatch):
-    """Canonical poller emits FELT_EXPERIENCE_CAPTURED for new rows
-    inserted into events_teacher.db."""
+    """Canonical poller emits FELT_EXPERIENCE_CAPTURED for new rows inserted into events_teacher.db."""
     monkeypatch.chdir(tmp_path)
     os.makedirs("data", exist_ok=True)
     import sqlite3 as _sql
@@ -916,12 +847,11 @@ def test_broadcast_engagement_snapshots_emits_on_canonical(tmp_path,
     assert msg["payload"]["tweet_id"] == "tw1"
 
 
-# ── Chunk 9P — ingest handlers (non-canonical consumer DB write) ────
+# ── — ingest handlers (non-canonical consumer DB write) ────
 
 
 def test_ingest_mention_received_writes_locally(tmp_path, monkeypatch):
-    """_ingest_mention_received: writes broadcast payload to local
-    mention_tracking via the gateway's _db handle."""
+    """_ingest_mention_received: writes broadcast payload to local mention_tracking via the gateway's _db handle."""
     from titan_hcl.modules.social_worker import (
         _ingest_mention_received,
     )
@@ -965,8 +895,9 @@ def test_ingest_mention_received_writes_locally(tmp_path, monkeypatch):
 
 
 def test_ingest_felt_experience_writes_locally(tmp_path, monkeypatch):
-    """_ingest_felt_experience: writes broadcast payload to local
-    events_teacher.db felt_experiences with idempotency on id."""
+    """_ingest_felt_experience: writes broadcast payload to local events_teacher.db felt_experiences with idempotency
+    on id.
+    """
     monkeypatch.chdir(tmp_path)
     os.makedirs("data", exist_ok=True)
     import sqlite3 as _sql
@@ -1005,8 +936,7 @@ def test_ingest_felt_experience_writes_locally(tmp_path, monkeypatch):
 
 def test_ingest_engagement_snapshot_writes_locally(tmp_path,
                                                     monkeypatch):
-    """_ingest_engagement_snapshot: writes to local events_teacher.db
-    engagement_snapshots with id PK idempotency."""
+    """_ingest_engagement_snapshot: writes to local events_teacher.db engagement_snapshots with id PK idempotency."""
     monkeypatch.chdir(tmp_path)
     os.makedirs("data", exist_ok=True)
     import sqlite3 as _sql

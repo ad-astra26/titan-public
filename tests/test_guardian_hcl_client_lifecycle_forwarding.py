@@ -1,10 +1,5 @@
-"""
-test_guardian_hcl_client_lifecycle_forwarding — verify GuardianHCLClient
-forwards start/stop/restart as bus publishes targeted at guardian_hcl.
-
-Phase 6 / SPEC §11.B.4 / D-SPEC-135 / v1.62.0. We don't boot guardian_hcl
-here — we subscribe to the lifecycle topics ourselves and confirm the
-client publishes the right messages with the right dst routing.
+"""test_guardian_hcl_client_lifecycle_forwarding — verify GuardianHCLClient forwards start/stop/restart as bus
+publishes targeted at guardian_hcl.
 """
 import time
 

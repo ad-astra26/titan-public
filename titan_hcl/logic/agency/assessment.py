@@ -1,20 +1,4 @@
-"""
-titan_hcl/logic/agency/assessment.py — IQL Self-Assessment (Step 7.6).
-
-After a helper executes, Titan evaluates its own action via LLM:
-  - Scores the action 0.0–1.0
-  - Routes enrichment to specific Inner Trinity dimensions
-  - Feeds score back to ImpulseEngine threshold + MoodEngine
-
-This closes the perception→action→assessment loop, giving Titan
-the ability to learn from its own autonomous decisions.
-
-Design:
-  - Lightweight LLM call (~100 token prompt)
-  - Falls back to heuristic scoring when LLM unavailable
-  - Enrichment routing maps posture → Trinity dimensions
-  - Score threshold: > 0.6 = success boost, < 0.4 = dip, else neutral
-"""
+"""titan_hcl/logic/agency/assessment.py — IQL Self-Assessment (Step 7.6)."""
 import json
 import logging
 import time
@@ -44,38 +28,11 @@ Respond with JSON only: {{"score": 0.0, "reflection": "..."}}"""
 
 
 class SelfAssessment:
-    """
-    Evaluates action outcomes and routes enrichment to the Inner Trinity.
-
-    Flow:
-      1. Receive ACTION_RESULT from AgencyModule
-      2. Score via LLM (or heuristic fallback)
-      3. Compute enrichment signals based on posture → dimension mapping
-      4. Return assessment with enrichment routing for Interface
-    """
+    """Evaluates action outcomes and routes enrichment to the Inner Trinity."""
 
     def __init__(self, llm_fn=None):
-        """
-        Args:
-            llm_fn: Async callable(prompt: str) -> str for LLM inference.
-                     If None, uses heuristic scoring.
-        """
+        """Args: llm_fn: Async callable(prompt: str) -> str for LLM inference. If None, uses heuristic scoring."""
         self._llm_fn = llm_fn
-        # rolling_state_persistence — assessments survive Titan restarts
-        # so trinity dim formulas reading `assessment.average_score /
-        # trend / variance` warm from real history at boot instead of
-        # cold-starting at 0. Closes the "T3 restart wipes 12 PARTIAL
-        # dims" class identified 2026-05-12. Per-titan file:
-        # `<titan_data_dir>/dim_history/assessment_history.json`.
-        #
-        # max_age_s=None on purpose (2026-05-19, trinity-130d session):
-        # SelfAssessment computes the running mean/trend over the most
-        # recent N assessments — entry COUNT is the rolling window, not
-        # wall-clock age. A 24h filter (prior behavior) silently wiped
-        # the deque whenever assess() didn't fire for a day → fleet-wide
-        # outer_spirit + outer_mind + inner_spirit dims fell back to
-        # SPEC_DEFAULT (16 PARTIAL dims on T1+T3 traced to this bug).
-        # The max_entries=100 cap still bounds disk + memory usage.
         try:
             from titan_hcl.core.rolling_state_persistence import (
                 RollingStateStore)
@@ -100,24 +57,7 @@ class SelfAssessment:
             self._assessments = []
 
     async def assess(self, action_result: dict) -> dict:
-        """
-        Assess an action outcome and compute enrichment routing.
-
-        Args:
-            action_result: ACTION_RESULT payload from AgencyModule
-
-        Returns:
-            {
-                "action_id": int,
-                "impulse_id": int,
-                "score": float,           # 0.0–1.0
-                "reflection": str,
-                "enrichment": dict,        # {layer: {dim: delta}}
-                "mood_delta": float,       # Direct mood influence
-                "threshold_direction": str, # "lower" | "raise" | "hold"
-                "ts": float,
-            }
-        """
+        """Assess an action outcome and compute enrichment routing."""
         posture = action_result.get("posture", "meditate")
         helper_name = action_result.get("helper")
         success = action_result.get("success", False)
@@ -266,16 +206,7 @@ class SelfAssessment:
 
     @staticmethod
     def _compute_enrichment(posture: str, score: float) -> dict:
-        """
-        Compute Trinity dimension enrichment based on posture and score.
-
-        Returns: {layer: {dim_index: delta_value}}
-
-        Deltas:
-          - score > 0.6: boost +0.03 to +0.08 (scaled by score)
-          - score < 0.4: dip -0.01 to -0.03 (scaled by inverse score)
-          - neutral: no change (empty dict)
-        """
+        """Compute Trinity dimension enrichment based on posture and score."""
         dim_map = ENRICHMENT_MAP.get(posture, {})
         if not dim_map:
             return {}
@@ -298,14 +229,7 @@ class SelfAssessment:
 
     @staticmethod
     def _compute_mood_delta(score: float) -> float:
-        """
-        Compute direct mood influence from action score.
-
-        Returns delta for MoodEngine valence:
-          - High score: positive boost (max +0.05)
-          - Low score: negative dip (max -0.03)
-          - Neutral: 0.0
-        """
+        """Compute direct mood influence from action score."""
         if score > 0.6:
             return round(0.05 * (score - 0.5) / 0.5, 4)  # 0.01 at 0.6, 0.05 at 1.0
         elif score < 0.4:
@@ -313,17 +237,12 @@ class SelfAssessment:
         return 0.0
 
     def get_stats(self) -> dict:
-        """Return assessment statistics.
-
-        Schema bridge for Trinity 130D consumers (rFP_trinity_130d_awakening §3.2):
-        outer_mind[1,4], outer_spirit SAT[6,8,9], CHIT[22,24], ANANDA[30,32,34,35,44]
-        read average_score / trend / score_variance / total_assessed from this dict.
-        """
+        """Return assessment statistics."""
         if not self._assessments:
             return {
                 # Original keys (preserved)
                 "total": 0, "avg_score": 0.0, "recent": [],
-                # Phase 1 schema bridge — empty-state mid-points
+                # schema bridge — empty-state mid-points
                 "average_score": 0.5,  # alias of avg_score, default 0.5 (mid-point)
                 "trend": 0.0,
                 "score_variance": 0.0,
@@ -333,7 +252,7 @@ class SelfAssessment:
         scores = [a["score"] for a in self._assessments]
         avg = sum(scores) / len(scores)
 
-        # Trend: linear-regression slope over the last 10 scores (per SPEC §23.9 SAT[6])
+        # Trend: linear-regression slope over the last 10 scores (per SAT[6])
         recent = scores[-10:] if len(scores) >= 10 else scores
         if len(recent) >= 2:
             n = len(recent)
@@ -354,7 +273,6 @@ class SelfAssessment:
             "total": len(self._assessments),
             "avg_score": round(avg, 3),
             "recent": self._assessments[-5:],
-            # Phase 1 schema bridge (rFP_trinity_130d_awakening §3.2)
             "average_score": round(avg, 3),  # alias of avg_score (different consumers use different names)
             "trend": round(trend, 4),
             "score_variance": round(variance, 4),

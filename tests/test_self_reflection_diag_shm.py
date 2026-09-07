@@ -1,15 +1,4 @@
-"""Self-reflection + coding-explorer diagnostics SHM slots (2026-06-22).
-
-Completes the Track-2 read-side migration: self_reflection_worker writes
-SelfReasoningEngine.get_stats() / CodingExplorer.get_stats() to dedicated
-variable-msgpack SHM slots, and the api ShmReaderBank surfaces them so
-/v6/cognition/{self-reflection,coding-explorer} return live engine data
-instead of a perma "not yet initialized" (the engines were always alive;
-only the read path was stubbed `live = None`).
-
-Run isolated:
-  python -m pytest tests/test_self_reflection_diag_shm.py -v -p no:anchorpy
-"""
+""""""
 import msgpack
 import pytest
 
@@ -70,16 +59,13 @@ def test_coding_explorer_slot_roundtrip(shm_root):
 
 
 def test_cold_read_returns_none(shm_root):
-    """No write yet → reader returns None (handler falls back to its
-    'not yet initialized' message; never raises)."""
+    """No write yet → reader returns None (handler falls back to its 'not yet initialized' message; never raises)."""
     assert _bank().read_self_reflection_state() is None
     assert _bank().read_coding_explorer_state() is None
 
 
 def test_counters_survive_restart(tmp_path):
-    """Cumulative counters must NOT reset to 0 on engine restart (2026-06-22):
-    total_introspections reloads from COUNT(self_insights); observed_chains /
-    observed_meta_chains reload from the self_reasoning_counters table."""
+    """"""
     import sqlite3
     from titan_hcl.logic.self_reasoning import SelfReasoningEngine
 

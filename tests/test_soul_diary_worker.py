@@ -1,10 +1,4 @@
-"""Tests for the soul_diary_worker pipeline logic (RFP §1.0 P1).
-
-Exercises the self-contained compose (own LLM + OVG), the gather, and the
-full _author_cycle_entry / _maybe_close_cycle_and_author flow (authored persist ·
-OVG soft-fail to minimal · circadian-cycle latch skip · CYCLE_CLOSED publish;
-RFP presence §7.C INV-SD-5 swap) with fakes — no bus, no real LLM/chronicle write.
-"""
+"""Tests for the soul_diary_worker pipeline logic ( P1)."""
 import asyncio
 from unittest.mock import MagicMock
 
@@ -18,8 +12,9 @@ from titan_hcl.modules import soul_diary_worker as sdw
 
 @pytest.fixture(autouse=True)
 def _no_art_render(monkeypatch):
-    """P7 art render is a separate pipeline step (tested in test_soul_diary_p7_art);
-    no-op it here so these P1/P2 pipeline tests don't write image files."""
+    """P7 art render is a separate pipeline step (tested in test_soul_diary_p7_art); no-op it here so these P1/P2
+    pipeline tests don't write image files.
+    """
     monkeypatch.setattr(sdw, "_render_art", lambda *a, **k: None)
 
 
@@ -51,8 +46,6 @@ _PROMPTS = {"system_prompt": "s", "user_prompt": "u"}
 
 
 def test_resolve_provider_name_reads_canonical_key():
-    # BUGFIX 2026-06-10: the canonical config key is `inference_provider`; reading
-    # `provider` (the old bug) always fell back to 402-dead venice → minimal entries.
     assert sdw._resolve_provider_name(
         {"inference_provider": "ollama_cloud"}) == "ollama_cloud"
     # inference_provider wins over a legacy `provider` alias.
@@ -88,9 +81,9 @@ def test_compose_no_provider():
 
 
 def _fake_shm():
-    """A MagicMock ShmReaderBank returning the REAL payload shapes the gather
-    helpers consume (so the test proves the real sources populate, not skeletons
-    with empty inputs — DONE-contract / INV-NO-STUBS)."""
+    """A MagicMock ShmReaderBank returning the REAL payload shapes the gather helpers consume (so the test proves the
+    real sources populate, not skeletons with empty inputs — DONE-contract).
+    """
     shm = MagicMock()
     # neuromod_state.bin real shape: {"modulators": {name: {"level": x}}, ...}
     shm.read_neuromod.return_value = {
@@ -117,9 +110,7 @@ def _fake_shm():
 
 
 def test_gather_felt_reads_nested_modulators_and_mind():
-    """BUGFIX 2026-06-10: felt reads read_neuromod()['modulators'][n]['level'] for
-    the dominant + read_mind_state() for valence/mood — the old code read the wrong
-    (flat) shape so felt NEVER surfaced live."""
+    """"""
     felt = sdw._gather_felt(_fake_shm())
     assert felt["dominant"] == "dopamine"          # highest modulator level
     assert felt["valence"] == 0.62                 # from mind_state, not neuromod
@@ -131,7 +122,7 @@ def test_gather_felt_reads_nested_modulators_and_mind():
 
 
 def test_gather_memory_social_onchain_real_fields():
-    """Each de-stubbed §1.1 source maps its REAL SHM field names (no empties)."""
+    """Each de-stubbed source maps its REAL SHM field names (no empties)."""
     shm = _fake_shm()
     mem = sdw._gather_memory(shm)
     assert mem["persistent"] == 412 and mem["high_quality"] == 51
@@ -148,10 +139,10 @@ def test_gather_memory_social_onchain_real_fields():
 
 
 def test_gather_onchain_prefers_authoritative_sol_and_guards_sentinel():
-    """SOL = the authoritative RPC balance (network_state.balance_sol), NOT the
-    body_state cache that reads 0.0 in the boot-grace window; and the out-of-range
-    balance_pct boot sentinel (-1.0) is dropped, never rendered as '-100% energy'.
-    (Both surfaced live on the 2026-06-09 verify entry, 2026-06-10.)"""
+    """SOL = the authoritative RPC balance (network_state.balance_sol), NOT the body_state cache that reads 0.0 in
+    the boot-grace window; and the out-of-range balance_pct boot sentinel (-1.0) is dropped, never rendered as
+    '-100% energy'.
+    """
     shm = MagicMock()
     shm.read_body_state.return_value = {"sol_balance": 0.0, "sol_norm": 0.0,
                                         "anchor_fresh": 0.0}            # lagging cache
@@ -171,10 +162,10 @@ def test_gather_onchain_prefers_authoritative_sol_and_guards_sentinel():
 
 
 def test_gather_engrams_window_filters_cycle_span(tmp_path, monkeypatch):
-    """engrams reads data/spine_snapshot.json and returns ONLY names whose latest
-    version's created_at lies in the wall-clock window [start_ts, end_ts) — the
-    closed circadian cycle's span (RFP §7.C; latest-version per concept_id,
-    newest-first)."""
+    """engrams reads data/spine_snapshot.json and returns ONLY names whose latest version's created_at lies in the
+    wall-clock window [start_ts, end_ts) — the closed circadian cycle's span (latest-version per concept_id,
+    newest-first).
+    """
     import json
     import time
     monkeypatch.setenv("TITAN_DATA_DIR", str(tmp_path))
@@ -200,8 +191,9 @@ def test_gather_engrams_window_filters_cycle_span(tmp_path, monkeypatch):
 
 
 def test_gather_bundle_wires_all_sources_no_stubs(tmp_path, monkeypatch):
-    """The whole gather: NO source is a hardcoded empty — every §1.1 element
-    populates from its real surface (the exact stub this session removed)."""
+    """The whole gather: NO source is a hardcoded empty — every element populates from its real surface (the exact
+    stub this session removed).
+    """
     import json
     import time
     monkeypatch.setenv("TITAN_DATA_DIR", str(tmp_path))
@@ -297,8 +289,9 @@ def test_author_noop_cycle_latches_without_entry(tmp_path, monkeypatch):
 
 
 class _FakeCounter:
-    """Stands in for CircadianCycleCounter — `latch_if_trough` returns the new
-    cycle_id (a latch fired) or None (no boundary)."""
+    """Stands in for CircadianCycleCounter — `latch_if_trough` returns the new cycle_id (a latch fired) or None (no
+    boundary).
+    """
 
     def __init__(self, fires_to=None, start_epoch=1000, start_ts=500.0):
         self._fires_to = fires_to
@@ -318,8 +311,9 @@ class _FakeAge:
 
 
 def test_latch_fires_publishes_cycle_closed_and_authors(tmp_path, monkeypatch):
-    """RFP §7.C — when the trough latch fires, the worker publishes CYCLE_CLOSED for
-    the just-closed cycle (→ synthesis presence seal) AND authors that cycle's diary."""
+    """when the trough latch fires, the worker publishes CYCLE_CLOSED for the just-closed cycle (→ synthesis presence
+    seal) AND authors that cycle's diary.
+    """
     orch = _orch(tmp_path)
     monkeypatch.setattr(orch, "persist", lambda text, **kw: None)
     monkeypatch.setattr(sdw, "_gather_bundle", lambda p, s, o, **kw: o.build_bundle(
@@ -364,9 +358,9 @@ def test_non_trough_meditation_noops(tmp_path, monkeypatch):
 
 
 def test_p2_enrich_and_anchor_emitted(tmp_path, monkeypatch):
-    """After persist+hash, the worker enriches synthesis (mempool add, self
-    domain) and anchors the cumulative hash on the main chain — both as bus
-    publishes whose shape matches the consuming workers (§1.0 ⑥⑦)."""
+    """After persist+hash, the worker enriches synthesis (mempool add, self domain) and anchors the cumulative hash
+    on the main chain — both as bus publishes whose shape matches the consuming workers ( ⑥⑦).
+    """
     orch = _orch(tmp_path)
     monkeypatch.setattr(orch, "persist", lambda text, **kw: None)
     monkeypatch.setattr(sdw, "_gather_bundle", lambda p, s, o, **kw: o.build_bundle(
@@ -395,16 +389,16 @@ def test_p2_enrich_and_anchor_emitted(tmp_path, monkeypatch):
     assert p["fork"] == "main"                    # FORK_MAIN — SELF journey, not ACT-R
     assert p["thought_type"] == "dailyDiary"
     assert p["source"] == "soul_diary"
-    # the anchored hashes match the ledger head (triple-anchor parity, INV-SD-10)
+    # the anchored hashes match the ledger head (triple-anchor parity)
     head = soul_diary_chain.load_chain(path=str(tmp_path / "chain.json"))[-1]
     assert p["content"]["cumulative_hash"] == head["cumulative_hash"]
     assert p["content"]["entry_hash"] == head["entry_hash"]
 
 
 def test_p2_anchor_clears_main_fork_pot():
-    """The anchor's significance/novelty/coherence + empty neuromods clear the
-    main-fork PoT threshold (default 0.20) — the dailyDiary block is ADMITTED,
-    not silently REJECTED. Guards the exact values _anchor_main_chain emits."""
+    """The anchor's significance/novelty/coherence + empty neuromods clear the main-fork PoT threshold (default 0.20)
+    — the dailyDiary block is ADMITTED, not silently REJECTED. Guards the exact values _anchor_main_chain emits.
+    """
     from titan_hcl.logic.proof_of_thought import PoTValidator
     pot = PoTValidator().create_pot(
         chi_available=0.5, metabolic_drain=0.0, attention=0.5, i_confidence=0.5,

@@ -1,48 +1,4 @@
-"""
-inner_mind_sensor_refresh — Phase C C-S5 Python sensor cache writer for inner mind.
-
-SPEC §G1 (Inner-Mind 15D) + §23.5 (formulas) + §9.A line 1034 (sensor cache).
-
-Writes 15 × float32 LE = 60 bytes raw inner mind tensor (Thinking[0:5]
-+ Feeling[5:10] + Willing[10:15]) to
-``/dev/shm/titan_<id>/sensor_cache_inner_mind.bin`` at Schumann mind
-rate (23.49 Hz = Schumann body × 3).
-
-The Rust daemon ``titan-inner-mind-rs`` reads this slot every Schumann
-mind tick, applies UNIFIED + LOCAL filter_down + GROUND_UP nudge to
-willing[10:15] only (per SPEC §G10), and writes ``inner_mind_15d.bin``.
-
-──────────────────────────────────────────────────────────────────────
-Why this module exists (C-S5 closure 2026-05-08)
-──────────────────────────────────────────────────────────────────────
-See ``inner_body_sensor_refresh.py`` docstring for the full C-S5 gap
-context. This is the mind sibling — same architectural role.
-
-──────────────────────────────────────────────────────────────────────
-Cadence + Slot byte layout
-──────────────────────────────────────────────────────────────────────
-- Period: 1 / SCHUMANN_MIND_HZ ≈ 42.6 ms (locked by SPEC §G13 biology)
-- Payload: 15 × float32 LE = 60 bytes
-  - [0:5]   Thinking — memory_depth, social_cognition, perceptual_thinking,
-            emotional_thinking, conceptual_thinking (per §23.5)
-  - [5:10]  Feeling — inner_hearing, inner_touch, inner_sight,
-            inner_taste, inner_smell
-  - [10:15] Willing — action_drive, social_will, creative_will,
-            protective_will, growth_will
-- Slot variable_size up to 4096B per Rust spec.rs:243
-
-──────────────────────────────────────────────────────────────────────
-Threading model
-──────────────────────────────────────────────────────────────────────
-Hosted INSIDE the mind_worker subprocess. Tensor compute is
-``mind_tensor.collect_mind_15d`` (logic/mind_tensor.py); inputs come
-from mind_worker's in-memory cache + plugin_cache (already populated
-by mind_worker's existing refresh threads). Wired under
-``microkernel.l0_rust_enabled=true`` ONLY.
-
-Failure semantics, drift recovery, throttled WARN logs — same pattern
-as ``inner_body_sensor_refresh``. See that module for prose.
-"""
+"""inner_mind_sensor_refresh — Python sensor cache writer for inner mind."""
 from __future__ import annotations
 
 import logging
@@ -64,7 +20,6 @@ from titan_hcl.core.state_registry import (
 logger = logging.getLogger(__name__)
 
 
-# ── Constants (SPEC-bound) ──────────────────────────────────────────
 
 SLOT_NAME: str = "sensor_cache_inner_mind"
 SCHEMA_VERSION: int = 1
@@ -85,10 +40,8 @@ TensorProvider = Callable[[], Optional[np.ndarray]]
 
 
 class InnerMindSensorRefresh:
-    """
-    SPEC §9.A inner-mind sensor cache writer. See module docstring +
-    ``InnerBodySensorRefresh`` for the architectural rationale and
-    failure semantics.
+    """inner-mind sensor cache writer. See module docstring + ``InnerBodySensorRefresh`` for the architectural
+    rationale and failure semantics.
     """
 
     def __init__(
@@ -223,8 +176,6 @@ class InnerMindSensorRefresh:
         )
 
     def _tick_once(self) -> None:
-        # Step 8 §4.5 schema migration v1→v2: provider may return msgpack
-        # bytes (Phase C source-dict pattern) OR np.ndarray (legacy float32 LE).
         try:
             tensor = self._tensor_provider()
         except Exception:

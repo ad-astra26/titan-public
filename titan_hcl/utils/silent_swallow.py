@@ -1,48 +1,4 @@
-"""
-titan_hcl/utils/silent_swallow.py — Pattern C helper for the
-"silent-swallow remediation" effort (initiated 2026-04-25 after
-BUG-T1-CONSCIOUSNESS-67D-STATE-VECTOR was discovered to have been
-silently active for 37 days).
-
-The pre-existing pattern across ~442 sites was:
-
-    try:
-        risky_thing()
-    except Exception as e:
-        logger.debug("...", e)
-
-This swallows exceptions at DEBUG level, which is below the threshold of
-all our scanners (arch_map errors, brain log triage, watchdog) — so a
-real failure can latently corrupt cognition for weeks before anyone
-notices. The originating bug (outer_trinity._collect_extended) silently
-collapsed Trinity 132D consciousness epochs to 67D on T1 for 5+ weeks.
-
-Pattern C — "WARN + counter + safe fallback":
-
-    from titan_hcl.utils.silent_swallow import swallow_warn
-
-    try:
-        risky_thing()
-    except Exception as e:
-        swallow_warn("[Module] context", e, key="module.context",
-                     throttle=100)
-        # ... existing safe fallback continues here ...
-
-What `swallow_warn` does:
-  1. Bumps the per-key failure counter in the global SILENT_SWALLOW_COUNTERS
-     registry (read by warning_monitor_worker + arch_map silent-swallows).
-  2. Logs at WARNING (not DEBUG) on the first occurrence, then every
-     `throttle`-th occurrence, with exc_info on the throttled emits to keep
-     stack traces available without flooding logs.
-  3. Records last_failure_ts + last_failure_msg for diagnostic surfacing.
-
-Per directive_error_visibility.md (codified 2026-04-25): NO silent
-exceptions in critical paths. Every WARNING+ event MUST be visible to
-the warning_monitor_worker.
-
-Per fundamental_symmetry_requirements.md: dim/symmetry-critical paths
-MUST emit WARNING on fallback so the symmetry collapse is detectable.
-"""
+""""""
 
 import logging
 import threading
@@ -71,31 +27,7 @@ def swallow_warn(prefix: str, exc: BaseException, *,
                  throttle: int = 100,
                  first_warn_exc_info: bool = True,
                  _logger: Optional[logging.Logger] = None) -> None:
-    """Record a swallowed exception per Pattern C.
-
-    Args:
-        prefix: Log prefix, e.g. "[OuterTrinity] _collect_extended failed".
-            Should be unique enough that the WARNING is identifiable.
-        exc: The caught exception.
-        key: Stable identifier for this call site (e.g. "outer_trinity.extended").
-            If None, uses prefix. The key is what warning_monitor groups by.
-        throttle: After the first WARNING, only emit every Nth occurrence
-            to avoid flood. Default 100. Counter still increments every call.
-        first_warn_exc_info: Include exc_info=True on first WARNING so the
-            stack trace is captured. Throttled re-warns include exc_info too.
-        _logger: Optional logger override (else use the caller's via stack
-            inspection — currently always falls back to module logger).
-
-    Returns:
-        None. Caller proceeds to its safe-fallback code path.
-
-    Pattern usage:
-        try:
-            risky_thing()
-        except Exception as e:
-            swallow_warn("[Module] op failed", e, key="module.op")
-            # Safe fallback continues...
-    """
+    """Record a swallowed exception per Pattern C."""
     k = key or prefix
     now = time.time()
     msg_str = f"{type(exc).__name__}: {exc}"
@@ -124,11 +56,7 @@ def swallow_warn(prefix: str, exc: BaseException, *,
 
 
 def get_swallow_state() -> dict:
-    """Snapshot of SILENT_SWALLOW_COUNTERS for warning_monitor + arch_map.
-
-    Returns a deep copy (defaultdict→dict, exc_types defaultdict→dict)
-    so caller can serialize to JSON without leaking defaultdict semantics.
-    """
+    """Snapshot of SILENT_SWALLOW_COUNTERS for warning_monitor + arch_map."""
     with _LOCK:
         return {
             k: {

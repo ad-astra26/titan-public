@@ -1,9 +1,4 @@
-"""
-Tests for TimeChain v2 — Cognitive Memory Engine (Phase 1 + Phase 2 + Phase 3a)
-
-Covers: Transaction, BloomFilter, MempoolWAL, Mempool, BlockBuilder,
-GenesisChain, TimeChainOrchestrator, Consumer API, Smart Contracts (P3a)
-"""
+"""Tests for TimeChain v2 — Cognitive Memory Engine"""
 import hashlib
 import json
 import os
@@ -362,7 +357,6 @@ class TestOrchestrator:
         assert stats["cognitive_work"]["txs_submitted"] == 0
 
 
-# ── Smart Contracts (Phase 3a) ────────────────────────────────────────
 
 class TestContract:
     def test_canonical_json_deterministic(self):

@@ -1,27 +1,4 @@
-"""CGN lexicon snapshot exporter (Phase 8.Y fold-in / D-SPEC-PHASE8).
-
-Closes the P7 follow-up gap: `agno_worker._ground_for_goal_hook` reads
-`plugin.cgn_lexicon` but no loader populates it → `concept_ids` stuck
-at `[]` in production. P8.Y:
-
-- CGN-side exporter writes `data/cgn_lexicon_snapshot.json` on a
-  5-min cadence + on every grounding-mutation bus event. Atomic
-  tmp+rename, like every other Phase 4-7 snapshot.
-- Emits `CGN_LEXICON_UPDATED` bus event with payload
-  `{ts, lexicon_size, snapshot_path}`.
-- Agno-side loader (in modules/agno_worker.py) reads at boot + on
-  the bus event into `plugin.cgn_lexicon`.
-
-Soft-fail throughout: if the source DB is missing or empty, the
-snapshot is still written (with an empty mapping). If `_ground_for_goal_hook`
-sees a missing/empty `plugin.cgn_lexicon`, it falls back to
-`concept_ids: []` (current production behavior, no regression).
-
-Source of truth: `data/inner_memory.db` table `knowledge_concepts`.
-Each `topic` column value becomes a concept_id; the lowercase form of
-the topic + its tokens become lexicon keys. Confidence is the tie-breaker
-when multiple topics share a token (highest confidence wins).
-"""
+"""CGN lexicon snapshot exporter ( fold-in / D--PHASE8)."""
 from __future__ import annotations
 
 import json
@@ -38,10 +15,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_INNER_MEMORY_DB = "data/inner_memory.db"
 DEFAULT_SNAPSHOT_NAME = "cgn_lexicon_snapshot.json"
 
-# Cap the lexicon to keep snapshot file size + agno-side dict footprint bounded.
-# Per arch §6 + INV-Syn-18: spreading-activation uses at most 20 entities
-# per chat. The lexicon needs enough coverage that common tokens hit, but
-# doesn't need every word in the corpus.
 DEFAULT_MAX_ENTRIES = 5000
 
 # Minimum word length to enter the lexicon. Mirrors agno_worker's
@@ -69,17 +42,7 @@ def build_lexicon_from_db(
     inner_memory_db: str = DEFAULT_INNER_MEMORY_DB,
     max_entries: int = DEFAULT_MAX_ENTRIES,
 ) -> dict[str, str]:
-    """Build {token: concept_id} mapping from knowledge_concepts.
-
-    Strategy:
-      1. SELECT topic, confidence FROM knowledge_concepts ORDER BY confidence DESC.
-      2. For each row: tokenize the topic + add (token → topic) entries.
-      3. Higher-confidence rows process first so they win the dict slot
-         when two topics share a token (dict overwrite semantics).
-      4. Cap at max_entries; subsequent rows beyond cap stop early.
-
-    Returns {} on any I/O / parse error (caller treats as 'no lexicon').
-    """
+    """Build {token: concept_id} mapping from knowledge_concepts."""
     if not os.path.exists(inner_memory_db):
         return {}
     try:
@@ -133,14 +96,7 @@ def write_snapshot(
     *,
     clock=time.time,
 ) -> tuple[bool, dict]:
-    """Atomic tmp+rename write of cgn_lexicon_snapshot.json.
-
-    Payload schema:
-        {version: 1, ts: <wall-clock>, lexicon_size: int, lexicon: dict}
-
-    Returns (success, payload). Caller treats success=False as "skip the
-    CGN_LEXICON_UPDATED emit"; the agno-side loader keeps the prior
-    lexicon (no regression)."""
+    """Atomic tmp+rename write of cgn_lexicon_snapshot.json."""
     payload = {
         "version": 1,
         "ts": float(clock()),
@@ -174,8 +130,9 @@ def export_lexicon(
     max_entries: int = DEFAULT_MAX_ENTRIES,
     clock=time.time,
 ) -> Optional[dict]:
-    """One-call export: build the lexicon + write the snapshot. Returns
-    the payload dict on success, None on write failure."""
+    """One-call export: build the lexicon + write the snapshot. Returns the payload dict on success, None on write
+    failure.
+    """
     if snapshot_path is None:
         data_dir = os.environ.get("TITAN_DATA_DIR", "data")
         snapshot_path = os.path.join(data_dir, DEFAULT_SNAPSHOT_NAME)
@@ -189,11 +146,7 @@ def export_lexicon(
 
 
 def load_lexicon_snapshot(snapshot_path: Optional[str] = None) -> dict[str, str]:
-    """Read the snapshot back into a {token: concept_id} dict.
-
-    Used by agno_worker's `_load_cgn_lexicon` at boot + on
-    CGN_LEXICON_UPDATED bus event. Returns {} on missing / corrupt
-    (P7 hook falls back to `concept_ids: []` — no regression)."""
+    """Read the snapshot back into a {token: concept_id} dict."""
     if snapshot_path is None:
         data_dir = os.environ.get("TITAN_DATA_DIR", "data")
         snapshot_path = os.path.join(data_dir, DEFAULT_SNAPSHOT_NAME)

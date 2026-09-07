@@ -1,4 +1,4 @@
-"""Tests for emot_cgn.EmotCGNConsumer (rFP_emot_cgn_v2)."""
+"""Tests for emot_cgn.EmotCGNConsumer."""
 from __future__ import annotations
 
 import json
@@ -46,11 +46,9 @@ def test_posterior_confidence_grows_with_samples():
     assert c2 > c1
 
 
-# ── Bus signal mapping (rFP improvement #6 — orphan guard) ────────
 
 def test_signal_mapping_uses_nonempty_values():
-    """rFP_emot_cgn_v2 §lesson from 2026-04-20 Producer #16 bug: empty {}
-    fails consumer truthiness check. All values must be non-empty."""
+    """All values must be non-empty."""
     for key, val in EMOT_SIGNAL_TO_PRIMITIVE.items():
         assert val  # truthy
         assert isinstance(val, dict)
@@ -58,8 +56,7 @@ def test_signal_mapping_uses_nonempty_values():
 
 
 def test_signal_mapping_neutral_weight():
-    """All signal mappings should use neutral 0.5 weight (pure
-    observability; no V bias pre-graduation)."""
+    """All signal mappings should use neutral 0.5 weight (pure observability; no V bias pre-graduation)."""
     for key, val in EMOT_SIGNAL_TO_PRIMITIVE.items():
         for prim, weight in val.items():
             assert weight == 0.5
@@ -69,7 +66,7 @@ def test_signal_mapping_covers_expected_events():
     expected_events = {"cluster_assignment", "chain_emotion_context",
                        "cluster_recenter", "cluster_emerged",
                        "graduation_transition", "rollback_fired",
-                       "maker_presence"}   # §7.D D.4 — Maker-presence evidence
+                       "maker_presence"}   # Maker-presence evidence
     actual_events = {event for (_, event) in EMOT_SIGNAL_TO_PRIMITIVE.keys()}
     assert expected_events == actual_events
 
@@ -90,12 +87,11 @@ def test_emot_primitive_recompute_derived():
     assert p.n_samples == 8  # α+β - 2·floor = 10 - 2 = 8
 
 
-# ── Hypotheses (rFP improvement #5 — 8 not 6) ──────────────────────
 
 def test_seed_hypotheses_count_is_9():
-    """§7.D D.4 added H9 (MAKER_PRESENCE→LOVE). Graduation bar is an ABSOLUTE
-    min_confirmed (default 4), not a fraction, so the extra hypothesis does not
-    raise the bar — it adds one more confirmable coupling."""
+    """added H9 (MAKER_PRESENCE→LOVE). Graduation bar is an ABSOLUTE min_confirmed (default 4), not a fraction, so
+    the extra hypothesis does not raise the bar — it adds one more confirmable coupling.
+    """
     h = _build_seed_hypotheses()
     assert len(h) == 9
     assert "H9_maker_presence_love" in h
@@ -130,7 +126,7 @@ def test_consumer_construction_shadow_mode_default():
 def test_consumer_construction_9_primitives():
     with tempfile.TemporaryDirectory() as tmp:
         ec = EmotCGNConsumer(save_dir=tmp)
-        assert len(ec._primitives) == 9   # §7.D D.4 — +MAKER_PRESENCE
+        assert len(ec._primitives) == 9
         for p in EMOT_PRIMITIVES:
             assert p in ec._primitives
         assert "MAKER_PRESENCE" in ec._primitives
@@ -139,7 +135,7 @@ def test_consumer_construction_9_primitives():
 def test_consumer_construction_9_hypotheses():
     with tempfile.TemporaryDirectory() as tmp:
         ec = EmotCGNConsumer(save_dir=tmp)
-        assert len(ec._hypotheses) == 9   # §7.D D.4 — +H9_maker_presence_love
+        assert len(ec._hypotheses) == 9   # H9_maker_presence_love
 
 
 def test_consumer_is_active_false_in_shadow():
@@ -173,7 +169,7 @@ def test_build_feature_vec_embeds_felt_tensor():
 
 
 def test_build_feature_vec_includes_kin_slot_default_zero():
-    """rFP improvement #3: kin resonance slot always present, 0.0 default."""
+    """improvement #3: kin resonance slot always present, 0.0 default."""
     with tempfile.TemporaryDirectory() as tmp:
         ec = EmotCGNConsumer(save_dir=tmp)
         fv = ec.build_feature_vec(felt_tensor_130d=[0.5] * 130)
@@ -196,7 +192,6 @@ def test_build_feature_vec_failsafe_on_none():
         assert fv.shape == (FEATURE_DIM,)
 
 
-# ── Neuromod EMA (rFP improvement #2) ─────────────────────────────
 
 def test_update_neuromod_ema_smooth_change():
     """Not instantaneous — EMA requires multiple samples before delta shows."""
@@ -336,7 +331,7 @@ def test_get_current_emotion_state_returns_10d_composite():
         ec = EmotCGNConsumer(save_dir=tmp)
         s = ec.get_current_emotion_state()
         assert "one_hot" in s
-        assert len(s["one_hot"]) == 9   # §7.D D.4 — +MAKER_PRESENCE
+        assert len(s["one_hot"]) == 9
         assert "intensity" in s
         assert "confidence" in s
         assert "dominant" in s
@@ -410,8 +405,9 @@ def test_save_load_preserves_status():
 
 
 def test_save_on_init_creates_all_files():
-    """Persistence audit: files must exist immediately after init so
-    /v4/emot-cgn is observable from boot, not only after N chains."""
+    """Persistence audit: files must exist immediately after init so /v4/emot-cgn is observable from boot, not only
+    after N chains.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         EmotCGNConsumer(save_dir=tmp)
         for fname in ("primitive_grounding.json", "haov_hypotheses.json",
@@ -421,8 +417,9 @@ def test_save_on_init_creates_all_files():
 
 
 def test_neuromod_ema_survives_restart():
-    """Persistence audit: neuromod EMA must persist across restarts
-    so feature vectors don't degrade for ~100 epochs post-restart."""
+    """Persistence audit: neuromod EMA must persist across restarts so feature vectors don't degrade for ~100 epochs
+    post-restart.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         ec1 = EmotCGNConsumer(save_dir=tmp)
         for _ in range(50):
@@ -437,8 +434,9 @@ def test_neuromod_ema_survives_restart():
 
 
 def test_recent_rewards_survives_restart():
-    """Persistence audit: recent_rewards deque feeds feature vector's
-    reward-recency slot — must persist across restarts."""
+    """Persistence audit: recent_rewards deque feeds feature vector's reward-recency slot — must persist across
+    restarts.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         ec1 = EmotCGNConsumer(save_dir=tmp)
         for r in [0.3, 0.5, 0.7, 0.4, 0.6]:
@@ -449,9 +447,9 @@ def test_recent_rewards_survives_restart():
 
 
 def test_dominant_emotion_survives_restart():
-    """Persistence audit: dominant_emotion must persist so consumers
-    querying /v4/emot-cgn get consistent answers across restarts
-    (not reset to FLOW default)."""
+    """Persistence audit: dominant_emotion must persist so consumers querying /v4/emot-cgn get consistent answers
+    across restarts (not reset to FLOW default).
+    """
     with tempfile.TemporaryDirectory() as tmp:
         ec1 = EmotCGNConsumer(save_dir=tmp)
         ec1._dominant_emotion = "GRIEF"
@@ -546,7 +544,7 @@ def test_get_stats_compact_has_status():
         assert s["status"] == "shadow_mode"
 
 
-# ─── CGN Integration tests (rFP_cgn_orchestrator_promotion §4 — 8th consumer) ──
+# ─── CGN Integration tests (8th consumer) ──
 # Verify EMOT-CGN properly integrates with cgn_worker as the 8th CGN consumer,
 # participates in shared V(s) learning, and handles cross-consumer insights.
 
@@ -566,8 +564,7 @@ class _MockSendQueue:
 
 
 def test_cgn_consumer_name_is_emotional():
-    """rFP §4.1: consumer name registers as 'emotional' (family convention)
-    not 'emot_cgn' (internal Python identifier)."""
+    """consumer name registers as 'emotional' (family convention) not 'emot_cgn' (internal Python identifier)."""
     assert CGN_CONSUMER_NAME == "emotional"
 
 
@@ -577,13 +574,12 @@ def test_cgn_feature_dims_is_30():
 
 
 def test_cgn_action_dims_is_9():
-    """9 emotion primitives = 9 actions (§7.D D.4 — +MAKER_PRESENCE)."""
+    """9 emotion primitives = 9 actions (MAKER_PRESENCE)."""
     assert ACTION_DIMS == 9
 
 
 def test_cgn_register_sent_on_init():
-    """CGN_REGISTER is sent to bus on EmotCGNConsumer init (idempotent with
-    cgn_worker's pre-registration)."""
+    """CGN_REGISTER is sent to bus on EmotCGNConsumer init (idempotent with cgn_worker's pre-registration)."""
     with tempfile.TemporaryDirectory() as tmp:
         q = _MockSendQueue()
         ec = EmotCGNConsumer(save_dir=tmp, send_queue=q)
@@ -638,9 +634,9 @@ def test_encode_state_30d_cluster_features_upgrade_ii():
 
 
 def test_encode_state_30d_primitive_index():
-    """[29] carries primitive index normalized (0-8 → 0-1) — §7.D D.4 made the
-    max index 8 (MAKER_PRESENCE), so LOVE (idx 7) is now 7/8 and the new
-    MAKER_PRESENCE is the 1.0 anchor."""
+    """[29] carries primitive index normalized (0-8 → 0-1) — made the max index 8 (MAKER_PRESENCE), so LOVE (idx 7)
+    is now 7/8 and the new MAKER_PRESENCE is the 1.0 anchor.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         ec = EmotCGNConsumer(save_dir=tmp)
         vec0 = ec.encode_state_30d("FLOW", {})
@@ -721,10 +717,7 @@ def test_get_blended_v_without_ctx_returns_beta():
 
 
 def test_cross_insight_emitted_on_emotion_transition():
-    """Upgrade III outgoing (emergent gate, 2026-06-10): CGN_CROSS_INSIGHT is
-    emitted on an emotion TRANSITION whose V-contrast exceeds the current V-spread
-    — replaces the old fixed |reward-0.5|>0.3 gate (which the agent's reward
-    regime rarely crossed → channel muted)."""
+    """"""
     with tempfile.TemporaryDirectory() as tmp:
         q = _MockSendQueue()
         ec = EmotCGNConsumer(save_dir=tmp, send_queue=q)
@@ -742,9 +735,7 @@ def test_cross_insight_emitted_on_emotion_transition():
 
 
 def test_cross_insight_not_emitted_without_transition():
-    """Emergent gate (2026-06-10): NO emission when the dominant emotion did not
-    transition — even at an extreme reward. Proves the gate moved OFF the old
-    fixed reward-deviation threshold onto emotion-transition + V-contrast."""
+    """Proves the gate moved OFF the old fixed reward-deviation threshold onto emotion-transition + V-contrast."""
     with tempfile.TemporaryDirectory() as tmp:
         q = _MockSendQueue()
         ec = EmotCGNConsumer(save_dir=tmp, send_queue=q)
@@ -778,8 +769,7 @@ def test_cross_insight_skipped_on_neutral_reward():
 
 
 def test_handle_incoming_cross_insight_nudges_dominant():
-    """Upgrade III incoming: META-CGN insight on high-reward chain nudges
-    dominant emotion's β-posterior upward."""
+    """Upgrade III incoming: META-CGN insight on high-reward chain nudges dominant emotion's β-posterior upward."""
     with tempfile.TemporaryDirectory() as tmp:
         ec = EmotCGNConsumer(save_dir=tmp)
         ec._dominant_emotion = "WONDER"
@@ -816,4 +806,4 @@ def test_stats_expose_cgn_integration_block():
         ci = s["cgn_integration"]
         assert ci["consumer_name"] == "emotional"
         assert ci["feature_dims"] == 30
-        assert ci["action_dims"] == 9   # §7.D D.4 — +MAKER_PRESENCE
+        assert ci["action_dims"] == 9

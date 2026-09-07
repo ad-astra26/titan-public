@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# setup_titan.sh — thin bootstrap for a sovereign Titan install (W1.h).
+# setup_titan.sh — thin bootstrap for a sovereign Titan install.
 #
 # Philosophy: THIN bootstrap, FAT audited wizard. The only thing a stranger
 # runs sight-unseen is this ~100-line script; it merely (1) checks the host can
@@ -93,7 +93,7 @@ fi
 # A truly fresh cloud image has neither git nor python3-venv nor a C toolchain,
 # so the bootstrap installs them — the wizard's deeper preflight then runs on a
 # box that can actually build the venv. (Surfaced by real-world testing on a
-# stock Ubuntu box, 2026-05-29.)
+# stock Ubuntu box)
 [[ "$(uname -s)" == "Linux" ]] || _die "Titan requires Linux (got $(uname -s))."
 IS_APT=""
 if [[ -r /etc/os-release ]]; then

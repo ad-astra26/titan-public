@@ -1,9 +1,7 @@
-"""§7.E (E.2) — the hot-path literal-serve glue: _e2_literal_lookup + the cached
-BackstopResult rendering. Proves a stored durable verified answer is recalled on the
-agno side (lock-free) and injected as a recall block (zero sandbox), and that volatile/
-miss fall through. The store→reader round-trip is covered in test_prompt_signature_cache.
-
-Run: python -m pytest tests/test_e2_literal_serve.py -v -p no:anchorpy
+"""the hot-path literal-serve glue: _e2_literal_lookup + the cached BackstopResult rendering. Proves a stored
+durable verified answer is recalled on the agno side (lock-free) and injected as a recall block (zero
+sandbox), and that volatile/ miss fall through. The store→reader round-trip is covered in
+test_prompt_signature_cache.
 """
 import hashlib
 

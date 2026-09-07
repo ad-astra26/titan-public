@@ -1,19 +1,4 @@
-"""Rust daemon binaries — fetch (verified) or build locally.
-
-A fresh public clone has no `bin/` (the 9 musl daemons are excluded from the
-public repo and shipped as GitHub Release assets — see .github/workflows/
-release.yml + Workstream 6). The systemd phase (W1.e) needs them present, so
-the install walker runs this phase first.
-
-Two acquisition paths:
-  - fetch  (default): download the 9 daemons + SHA256SUMS from the GitHub
-    Release for the chosen tag, VERIFY every binary against SHA256SUMS, install
-    to bin/ with +x. Refuses to install anything that fails the checksum.
-  - build  (--build-rust): the fully-sovereign path — `cargo build --release`
-    the musl target from titan-rust/ source, then stage into bin/.
-
-Stdlib-only for fetch (urllib + hashlib). Build shells out to cargo.
-"""
+"""Rust daemon binaries — fetch (verified) or build locally."""
 from __future__ import annotations
 
 import hashlib

@@ -1,19 +1,4 @@
-"""
-titan_hcl/logic/pi_heartbeat.py — π-Heartbeat Monitor.
-
-Observes consciousness curvature and detects π-cluster boundaries.
-A π-cluster is a sustained period of π-curvature (self-integration).
-The boundary between clusters marks the natural conscious→dreaming transition.
-
-CRITICAL: This is READ-ONLY. It NEVER modifies curvature, state vectors,
-sphere clocks, or any other system component. It only OBSERVES and REPORTS.
-
-The π-heartbeat emerges from:
-  Schumann ticks → sphere clock pulses → coherence → consciousness epoch →
-  journey curvature → self-referential feedback → sustained π-oscillation
-
-We designed NONE of this rhythm. We only observe it.
-"""
+"""titan_hcl/logic/pi_heartbeat.py — π-Heartbeat Monitor."""
 import json
 import logging
 import math
@@ -30,15 +15,7 @@ PI_UPPER = 3.3
 
 
 class PiHeartbeatMonitor:
-    """Observes π-curvature oscillation and detects cluster boundaries.
-
-    A π-cluster is a run of consecutive epochs with curvature near π (2.9-3.3).
-    A gap is a run of consecutive epochs with curvature outside that band.
-
-    Events:
-      CLUSTER_START — a new π-cluster began (conscious integration starts)
-      CLUSTER_END   — a π-cluster ended (natural rest/dreaming onset)
-    """
+    """Observes π-curvature oscillation and detects cluster boundaries."""
 
     def __init__(
         self,
@@ -46,11 +23,8 @@ class PiHeartbeatMonitor:
         min_gap_size: int = 2,
         state_path: str = "./data/pi_heartbeat_state.json",
     ):
-        """
-        Args:
-            min_cluster_size: Minimum consecutive π-epochs to count as cluster.
-            min_gap_size: Minimum consecutive non-π-epochs to end a cluster.
-            state_path: File for persisting state across restarts.
+        """Args: min_cluster_size: Minimum consecutive π-epochs to count as cluster. min_gap_size: Minimum consecutive
+        non-π-epochs to end a cluster. state_path: File for persisting state across restarts.
         """
         self.min_cluster_size = min_cluster_size
         self.min_gap_size = min_gap_size
@@ -76,17 +50,7 @@ class PiHeartbeatMonitor:
         self._load_state()
 
     def observe(self, curvature: float, epoch_id: int) -> Optional[str]:
-        """Feed a consciousness epoch's curvature value.
-
-        Args:
-            curvature: The epoch's curvature (0 to π radians).
-            epoch_id: The consciousness epoch ID.
-
-        Returns:
-            "CLUSTER_START" if a new π-cluster was detected,
-            "CLUSTER_END" if a π-cluster just ended,
-            None otherwise.
-        """
+        """Feed a consciousness epoch's curvature value."""
         self._total_epochs_observed += 1
         is_pi = PI_LOWER < curvature < PI_UPPER
 

@@ -106,10 +106,9 @@ Dominated by:
 - **Month 1:** ~5 GB
 - **Year 1:** ~30+ GB (depends on dream cadence + cleanup policy)
 
-The unbounded-growth issue is tracked in the
-**retention/VACUUM rFP** (internal). Until that ships, plan ahead:
-budget 50 GB disk for a year-long Titan, or set up periodic archive
-to Arweave.
+The unbounded-growth issue is tracked in the **retention/VACUUM plan**
+(internal). Until that ships, plan ahead: budget 50 GB disk for a year-long
+Titan, or set up periodic archive to Arweave.
 
 ### CPU correlates with cognition density
 
@@ -141,7 +140,7 @@ Concretely, what grows:
 - `data/memory_vectors.faiss` — grows sub-linearly via quantization
 - `/tmp/titan_brain.log` — rotated weekly by default (`logrotate`)
 
-Mitigation today (until the retention rFP ships):
+Mitigation today (until the retention plan ships):
 
 ```bash
 # Set retention via env var (in ~/.titan/secrets.toml):

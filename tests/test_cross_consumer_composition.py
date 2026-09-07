@@ -1,7 +1,4 @@
-"""Phase B B-2 — CrossConsumerCompositionStore (RFP_cgn_enhancements §9.2).
-
-Run: python -m pytest tests/test_cross_consumer_composition.py -v -p no:anchorpy
-"""
+"""B-2 — CrossConsumerCompositionStore."""
 import warnings
 warnings.filterwarnings("ignore")
 

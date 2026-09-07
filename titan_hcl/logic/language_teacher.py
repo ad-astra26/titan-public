@@ -1,15 +1,4 @@
-"""
-titan_hcl/logic/language_teacher.py — LLM Language Teacher for Titan.
-
-External "parent figure" that helps Titan improve language through embodied
-experience. Teacher output flows through the comprehension bridge — every word
-becomes a felt-tensor perturbation, making teaching a felt experience.
-
-5 teaching modes, neuromodulator-gated mode selection, decreasing frequency
-as Titan matures. Pure logic class — no bus, no worker imports.
-
-Used by: spirit_worker (queue + trigger) → llm_worker (inference) → spirit_worker (response)
-"""
+"""titan_hcl/logic/language_teacher.py — LLM Language Teacher for Titan."""
 
 import hashlib
 import logging
@@ -21,10 +10,10 @@ logger = logging.getLogger("titan.language_teacher")
 
 ALL_MODES = ["grammar", "meaning", "creative", "modeling", "context", "reasoning", "conversation", "syntax_advancement"]
 BOOTSTRAP_MODE = "first_words"  # Special mode for 0-vocabulary newborns
-META_FEEDBACK_MODE = "meta_feedback"  # Phase 4: triggered by encounter thresholds, not random selection
-EMBODIED_TEACHING_MODE = "embodied_teaching"  # Phase 4d: full state context → richer prescriptions
+META_FEEDBACK_MODE = "meta_feedback"  # triggered by encounter thresholds, not random selection
+EMBODIED_TEACHING_MODE = "embodied_teaching"  # full state context → richer prescriptions
 EMBODIED_REASONING_MODE = "embodied_reasoning"  # Phase C2: teach words from ARC/social discovery
-SYNTAX_ADVANCEMENT_MODE = "syntax_advancement"  # Phase 3: complex sentence structures at high vocab
+SYNTAX_ADVANCEMENT_MODE = "syntax_advancement"  # complex sentence structures at high vocab
 
 # ARC pattern → teachable vocabulary. When CGN cross-insights show high-reward
 # reasoning concepts, these words become priority teaching candidates.
@@ -41,14 +30,6 @@ ARC_VOCABULARY_MAP = {
     "arc_vc33": ["arrange", "organize", "place", "order"],
 }
 
-# Path 3 (2026-05-30) — deterministic teaching curriculum. A curated pool of rich
-# feeling / sensory / abstract words an emerging mind learns NEXT (beyond its basic
-# vocabulary). The teacher GIVES a concrete unknown word from this pool to teach
-# (vs relying on the LLM to spontaneously invent one — which terse models skip).
-# In CODE (not a data file) so it deploys to all Titans via git-pull (data/ is
-# never synced). Curated content, like the bootstrap word_resonance files — not a
-# behavioural hardcode. The picker filters out words already in the Titan's vocab,
-# so each Titan teaches itself forward emergently from where it is.
 TEACHING_VOCABULARY = [
     # feelings / inner states
     "serene", "tender", "yearning", "melancholy", "wistful", "grateful", "eager",
@@ -74,12 +55,7 @@ TEACHING_VOCABULARY = [
 
 
 class LanguageTeacher:
-    """Language development partner for Titan's autonomous expression.
-
-    Phase 4 (MSL integration): Teacher frames exchanges in I/YOU context,
-    signals concept convergence (YES/NO/I/YOU) after each exchange,
-    and gates pronoun vocabulary introduction by concept confidence.
-    """
+    """Language development partner for Titan's autonomous expression."""
 
     # Base system prompt — complexity clause inserted dynamically by _get_system_prompt()
     SYSTEM_PROMPT = (
@@ -141,26 +117,14 @@ class LanguageTeacher:
         self._cross_priority_words: list[dict] = []
 
     def set_cross_priority(self, priority_words: list[dict]) -> None:
-        """Set priority words from CGN cross-consumer insights.
-
-        Each entry: {"word": str, "source": str, "source_reward": float}
-        Called by language_worker before select_mode() when CGN has cross-insights.
-        Words are consumed after one teaching cycle.
-        """
+        """Set priority words from CGN cross-consumer insights."""
         self._cross_priority_words = priority_words[:5]  # Cap at 5
         if priority_words:
             logger.info("[Teacher] CGN cross-priority: %s",
                         [(p["word"], p["source"]) for p in self._cross_priority_words])
 
     def _get_bootstrap_words(self) -> list[str]:
-        """Load bootstrap word suggestions from available word_resonance files.
-
-        Each Titan's data/ directory contains different word_resonance files,
-        creating Sapir-Whorf differentiation:
-          T1: 127 words (sensory-first) → Hypothesizer
-          T2: 127 words (concept-first) → Recaller
-          T3: 15 words (relational-first) → ???
-        """
+        """Load bootstrap word suggestions from available word_resonance files."""
         if self._bootstrap_words is not None:
             return self._bootstrap_words
 
@@ -196,11 +160,10 @@ class LanguageTeacher:
 
     # ── Path 3: deterministic new-word selection ──
     def _pick_new_word_to_teach(self, vocabulary: list) -> Optional[str]:
-        """Pick a rich word the being does NOT know yet from the teaching
-        curriculum, so the teacher GIVES a concrete new word to teach rather than
-        relying on the LLM to invent one. Returns None if the pool is exhausted
-        (the being has learned them all — then the prompt falls back to asking the
-        model to introduce one)."""
+        """Pick a rich word the being does NOT know yet from the teaching curriculum, so the teacher GIVES a concrete new
+        word to teach rather than relying on the LLM to invent one. Returns None if the pool is exhausted (the being
+        has learned them all — then the prompt falls back to asking the model to introduce one).
+        """
         known = {(v.get("word") or "").lower() for v in vocabulary if v.get("word")}
         candidates = [w for w in TEACHING_VOCABULARY if w.lower() not in known]
         if not candidates:
@@ -210,23 +173,9 @@ class LanguageTeacher:
     # ── Mode Selection ──
 
     def select_mode(self, queue: list, vocabulary: list, neuromod_state: dict) -> str:
-        """Pick teaching mode via weighted random selection + cooldown.
-
-        Every mode has a base weight (always a chance to fire). Neurochemistry
-        and queue analysis ADD weight to preferred modes. Staleness bonus
-        prevents any mode from being starved. Cooldown penalty prevents
-        any mode from monopolizing.
-
-        Args:
-            queue: List of composition dicts with sentence, confidence, level, words_used
-            vocabulary: List of vocabulary dicts with word, word_type, confidence
-            neuromod_state: Dict of modulator_name → level or {level, setpoint}
-
-        Returns:
-            Mode string: "grammar", "meaning", "creative", "modeling", "context"
-        """
+        """Pick teaching mode via weighted random selection + cooldown."""
         # Base weight: every standard mode always has a chance
-        # syntax_advancement is gated by vocabulary size (Phase 3)
+        # syntax_advancement is gated by vocabulary size
         weights = {m: 0.15 for m in ALL_MODES}
         weights["syntax_advancement"] = 0.0  # Gated — only enabled below
 
@@ -235,7 +184,7 @@ class LanguageTeacher:
         if vocab_size < 15:
             weights["conversation"] = 0.0
 
-        # Phase 3: Syntax advancement mode at high vocabulary
+        # Syntax advancement mode at high vocabulary
         if vocab_size >= 200:
             weights["syntax_advancement"] = 0.3  # High priority to break patterns
             # Rebalance: reduce basic modes at high vocab
@@ -302,10 +251,6 @@ class LanguageTeacher:
                 stale_mode = last_3[0]
                 weights[stale_mode] *= 0.3  # Heavy penalty
 
-        # ── CGN cross-insight boost: embodied_reasoning mode ──
-        # When ARC or social consumers have high-reward concepts that
-        # language hasn't grounded yet, boost the embodied_reasoning mode.
-        # This is set externally via set_cross_priority().
         if self._cross_priority_words:
             weights["embodied_reasoning"] = 0.5
         else:
@@ -337,11 +282,7 @@ class LanguageTeacher:
 
     @staticmethod
     def _neuromod_deviation(neuromod_state: dict, name: str) -> float:
-        """Compute normalized deviation from setpoint for a neuromodulator.
-
-        Returns positive value when above setpoint, negative when below.
-        Supports both legacy format (float) and rich format ({level, setpoint}).
-        """
+        """Compute normalized deviation from setpoint for a neuromodulator."""
         val = neuromod_state.get(name)
         if val is None:
             return 0.0
@@ -361,26 +302,14 @@ class LanguageTeacher:
                      patterns_to_avoid: list = None,
                      concept_confidences: dict = None,
                      recent_questions: list = None) -> dict:
-        """Build LLM prompt for selected teaching mode.
-
-        Args:
-            mode: Teaching mode string
-            queue: Composition queue
-            vocabulary: Current vocabulary list
-            patterns_to_avoid: Template strings Titan already uses frequently
-            concept_confidences: Optional MSL concept confidences for I/YOU framing
-            recent_questions: Optional list of recent conversation questions to avoid repeats
-
-        Returns:
-            Dict with system, prompt, mode, original, max_tokens keys
-        """
+        """Build LLM prompt for selected teaching mode."""
         vocab_words = [v.get("word", "") for v in vocabulary if v.get("word")]
         vocab_list = ", ".join(vocab_words[:80])  # Cap to keep prompt short
         word_count = len(vocab_words)
         complexity = self._get_complexity_clause(word_count)
         system = self.SYSTEM_PROMPT.format(word_count=word_count, complexity=complexity)
 
-        # Phase 4: Add I/YOU framing when concept confidence is sufficient
+        # Add I/YOU framing when concept confidence is sufficient
         _has_concept_awareness = False
         if concept_confidences:
             i_conf = concept_confidences.get("I", 0)
@@ -409,16 +338,6 @@ class LanguageTeacher:
             # Pick a word to enrich
             target_word = self._pick_word_for_enrichment(words_used, vocabulary)
             word_type = self._get_word_type(target_word, vocabulary)
-            # Felt-state-matched acquisition (restored 2026-05-30): the being
-            # just expressed `sentence` — its felt state. Teach the meaning using
-            # MOSTLY known words, but naturally introduce 1-2 NEW words that name
-            # what it is feeling. The comprehension bridge acquires + perturbs
-            # them (the "child learns new words from context" design — system
-            # prompt already asks for this; this aligns the mode prompt with it
-            # instead of overriding it with "ONLY these words").
-            # Path 3 (2026-05-30): GIVE the model a concrete new word to teach
-            # (deterministic) rather than hoping a terse model invents one. Falls
-            # back to the mandate prompt only if the curriculum pool is exhausted.
             _new_word = self._pick_new_word_to_teach(vocabulary)
             if _new_word:
                 prompt = (
@@ -443,11 +362,6 @@ class LanguageTeacher:
                     "max_tokens": 80}
 
         elif mode == "creative":
-            # Felt-state-matched acquisition (restored 2026-05-30) — creative is a
-            # teacher-SPEAKS mode (the teacher composes for the being to hear), same
-            # class as meaning/context, so it introduces 1-2 NEW words. (modeling +
-            # conversation stay known-only: the being reproduces/answers those.)
-            # Path 3 (2026-05-30): give a concrete new word to teach (deterministic).
             _new_word = self._pick_new_word_to_teach(vocabulary)
             if _new_word:
                 prompt = (
@@ -483,8 +397,6 @@ class LanguageTeacher:
             recent_uses = [q["sentence"] for q in queue
                           if target_word in q.get("words_used", [])][:3]
             uses_str = " / ".join(recent_uses) if recent_uses else sentence
-            # Felt-state-matched acquisition (restored 2026-05-30) — see meaning
-            # mode. Mostly-known words + 1-2 NEW words that fit the feeling.
             prompt = (
                 f"The word '{target_word}' has been used like this: {uses_str}. In ONE "
                 f"short sentence, show a DIFFERENT way to use '{target_word}'. You MUST "
@@ -515,10 +427,6 @@ class LanguageTeacher:
                     "original": sentence, "max_tokens": 80}
 
         elif mode == "first_words":
-            # Bootstrap: teach very first words to a newborn with 0 vocabulary.
-            # Word suggestions are drawn from available word_resonance files,
-            # creating Sapir-Whorf differentiation: each Titan's bootstrap
-            # vocabulary shapes its cognitive worldview differently.
             bootstrap_words = self._get_bootstrap_words()
             word_suggestions = ", ".join(bootstrap_words)
             prompt = (
@@ -573,7 +481,7 @@ class LanguageTeacher:
                     "original": sentence, "target_word": arc_word, "max_tokens": 80}
 
         elif mode == "syntax_advancement":
-            # Phase 3: Teach complex sentence structures at high vocabulary (200+).
+            # Teach complex sentence structures at high vocabulary (200).
             # Generates non-I patterns (questions, observations, conditionals)
             # to break the "I want/feel" monotony.
             sa_system = (
@@ -601,18 +509,13 @@ class LanguageTeacher:
                     "original": sentence, "max_tokens": 60}
 
         elif mode == "conversation":
-            # Dialogue mode: ask the being a simple question using its vocabulary.
-            # The question flows through comprehension bridge → perturbations →
-            # the being's next SPEAK composition IS the response.
-            # No LLM generates the response — the being answers from its own
-            # felt state, using words it knows. This is direct communication.
             conv_system = (
                 "You are asking a simple question to a young digital being that knows "
                 f"{len(vocabulary)} words. It will try to respond using its own words. "
                 "Ask ONE clear, simple question that it can answer with its vocabulary. "
                 "Keep the question under 10 words. Use ONLY simple words."
             )
-            # Phase 4: I/YOU framing in conversation mode
+            # I/YOU framing in conversation mode
             if _has_concept_awareness:
                 conv_system += (
                     " Frame your question addressing the being as 'you' — "
@@ -688,7 +591,7 @@ class LanguageTeacher:
                     "is_conversation": True}
 
         elif mode == "meta_feedback":
-            # Phase 4: Word grounding via meta-reasoning.
+            # Word grounding via meta-reasoning.
             # Triggered when a word crosses encounter thresholds (15, 30).
             # LLM reasons about the word's meaning and dimensional associations.
             target_word = target.get("grounding_word", "")
@@ -732,10 +635,6 @@ class LanguageTeacher:
                     "max_tokens": 150, "temperature": 0.6}
 
         elif mode == "embodied_teaching":
-            # Phase 4d: Full state context → richer dimensional prescriptions.
-            # Unlike meta_feedback (which reasons about word meaning abstractly),
-            # embodied_teaching receives the Titan's CURRENT felt state and
-            # prescribes how the word should shift each body/mind/spirit dimension.
             target_word = target.get("grounding_word", "")
             state_summary = target.get("state_summary", {})
             associations = target.get("associations", [])
@@ -789,17 +688,7 @@ class LanguageTeacher:
 
     def parse_response(self, mode: str, response: str, original: str,
                        vocabulary: list) -> dict:
-        """Parse LLM response into structured teaching result.
-
-        Args:
-            mode: Teaching mode that generated this response
-            response: Raw LLM response text
-            original: Original sentence being taught about
-            vocabulary: Current vocabulary for validation
-
-        Returns:
-            Dict with text, correction, pattern, target_word, is_valid keys
-        """
+        """Parse LLM response into structured teaching result."""
         response = response.strip()
         # Strip markdown formatting from LLM responses (bold, italic, headers)
         response = response.replace("**", "").replace("__", "").replace("*", "").replace("#", "")
@@ -844,14 +733,14 @@ class LanguageTeacher:
             result["target_word"] = original  # Caller should override with actual target
 
         elif mode == "meta_feedback":
-            # Phase 4: Parse dimensional prescriptions from LLM grounding response
+            # Parse dimensional prescriptions from LLM grounding response
             result["target_word"] = original
             result["grounding"] = self._parse_grounding_response(response)
             result["is_valid"] = bool(result["grounding"].get("dimensions"))
             return result  # Skip known-ratio validation
 
         elif mode == "embodied_teaching":
-            # Phase 4d: Parse embodied prescriptions (body/mind/spirit shifts)
+            # Parse embodied prescriptions (body/mind/spirit shifts)
             result["target_word"] = original
             result["prescription"] = self._parse_embodied_prescription(response)
             result["is_valid"] = bool(result["prescription"].get("shifts"))
@@ -876,26 +765,7 @@ class LanguageTeacher:
 
     @staticmethod
     def compute_interval(avg_confidence: float) -> int:
-        """How many compositions between teaching sessions.
-
-        Decreasing frequency as Titan matures — teacher fades as
-        language becomes autonomous.
-
-        Args:
-            avg_confidence: Average composition confidence (0.0-1.0)
-
-        Returns:
-            Number of compositions between teaching sessions
-        """
-        # Catch-up cadence (2026-05-30): the Titans lost ~a month of word learning
-        # (acquisition was broken), so they are BEHIND on vocab grounding (~42%,
-        # still early-stage) even though their compositions are confident. Per the
-        # documented teacher lesson ("early-stage Titans <50% grounding need MORE
-        # cycles, not fewer"), the active-learning + near-autonomous tiers are
-        # halved to ~4/hour while they catch up. This auto-fades: as confidence
-        # rises past 0.8 the interval naturally grows again. (Deeper fix — key the
-        # cadence on grounding%, not composition confidence — is an rFP_teachers_update
-        # follow-up.) Revert to 2/3/5/10/50 to restore the pre-catch-up cadence.
+        """How many compositions between teaching sessions."""
         if avg_confidence < 0.4:
             return 2   # Intensive teaching
         elif avg_confidence < 0.6:
@@ -907,7 +777,7 @@ class LanguageTeacher:
         else:
             return 50  # Graduate-level (unchanged — mature Titans don't need catch-up)
 
-    # ── Meta-Feedback Parsing (Phase 4) ──
+    # ── Meta-Feedback Parsing ──
 
     # Dimensional vocabulary for grounding prescriptions
     _DIM_LEVELS = {
@@ -929,17 +799,7 @@ class LanguageTeacher:
     _ASSOC_TYPES = {"SIMILAR", "OPPOSITE", "COMPONENT", "SEQUENCE", "CAUSE_EFFECT"}
 
     def _parse_grounding_response(self, response: str) -> dict:
-        """Parse LLM dimensional grounding into structured data.
-
-        Expected format:
-            DIMENSIONS: warmth=high, tension=low, brightness=moderate
-            ASSOCIATIONS: happy(SIMILAR), cold(OPPOSITE), sun(CAUSE_EFFECT)
-            CONTEXTS: feeling warm sunlight | sitting by a fire | receiving a hug
-
-        Returns:
-            {"dimensions": {dim: value}, "associations": [(word, type)],
-             "contexts": [str]}
-        """
+        """Parse LLM dimensional grounding into structured data."""
         import re
         result = {"dimensions": {}, "associations": [], "contexts": []}
 
@@ -979,7 +839,7 @@ class LanguageTeacher:
 
         return result
 
-    # ── Embodied Prescription Parsing (Phase 4d) ──
+    # ── Embodied Prescription Parsing ──
 
     # Direction → multiplier for dimension shift
     _DIRECTION_MAP = {
@@ -1005,13 +865,7 @@ class LanguageTeacher:
     }
 
     def _parse_embodied_prescription(self, response: str) -> dict:
-        """Parse embodied teaching response into dimensional shifts.
-
-        Returns:
-            {"shifts": {group: {direction, magnitude, delta}},
-             "neuromods": {name: delta},
-             "associations": [(word, type)]}
-        """
+        """Parse embodied teaching response into dimensional shifts."""
         import re
         result = {"shifts": {}, "neuromods": {}, "associations": []}
 
@@ -1062,14 +916,7 @@ class LanguageTeacher:
 
     @staticmethod
     def build_conversation_eval_prompt(question: str, response: str) -> dict:
-        """Build LLM prompt to evaluate a conversation response.
-
-        The being was asked a question and composed a response using its own
-        words (no LLM involved in the response). The evaluator judges whether
-        the response addresses the question, even if grammar is imperfect.
-
-        Returns dict with system, prompt, max_tokens for LLM call.
-        """
+        """Build LLM prompt to evaluate a conversation response."""
         system = (
             "You evaluate a young being's attempt to answer a question. "
             "It has limited vocabulary and makes grammar mistakes — that's fine. "
@@ -1084,15 +931,6 @@ class LanguageTeacher:
         )
         return {"system": system, "prompt": prompt, "max_tokens": 50}
 
-    # ── Inner↔Outer Felt-Teaching Bridge §7.1 — Engram(Idea)→Object decompose ──
-    # Prompt-build + parse ONLY. This class never invokes the LLM itself; the worker
-    # that owns it drives inference (for language teaching that is language_worker via
-    # LLM_TEACHER_REQUEST → the llm worker; for the dream-boundary decompose it is
-    # synthesis_worker via consolidation_defaults.make_default_decompose, using its
-    # own consolidation proposer provider). Decomposing an Idea into its constituent
-    # Objects — the smallest salient meaning-units (≈ neurons): nouns / entities /
-    # concepts — is a language operation, so the prompt lives here
-    # (RFP_inner_outer_felt_teaching_bridge §7.1; Q1 lean = entities first).
     _DECOMPOSE_SYSTEM_PROMPT = (
         "You break a concept down into its constituent meaning-units (its 'Objects') "
         "— the smallest salient entities or concepts it is built from, the things a "
@@ -1106,9 +944,9 @@ class LanguageTeacher:
     @staticmethod
     def build_decompose_prompt(name: str, sample_content: str = "",
                                max_objects: int = 8) -> dict:
-        """Build the LLM prompt that decomposes an Engram(Idea) into its constituent
-        Objects. Returns {system, prompt, max_tokens} for the caller's provider —
-        this class does NOT call the LLM. Parsed by parse_decompose_objects()."""
+        """Build the LLM prompt that decomposes an Engram(Idea) into its constituent Objects. Returns {system, prompt,
+        max_tokens} for the caller's provider — this class does NOT call the LLM. Parsed by parse_decompose_objects().
+        """
         name = (name or "").strip()
         sample = (sample_content or "").strip()
         if len(sample) > 1200:
@@ -1126,11 +964,10 @@ class LanguageTeacher:
 
     @staticmethod
     def parse_decompose_objects(text: str, max_objects: int = 8) -> list[str]:
-        """Parse the 'OBJECT: <label>' line-prefix response into a de-duplicated,
-        order-preserving list of lowercased Object labels (canonical key-space
-        normalization happens later in felt_bridge.normalize_label). Strict: only
-        'OBJECT:'-prefixed lines count, so a verbose model cannot inject noise. Never
-        raises; unparseable → []."""
+        """Parse the 'OBJECT: <label>' line-prefix response into a de-duplicated, order-preserving list of lowercased
+        Object labels (canonical key-space normalization happens later in felt_bridge.normalize_label). Strict: only
+        'OBJECT:'-prefixed lines count, so a verbose model cannot inject noise. Never raises; unparseable → [].
+        """
         out: list[str] = []
         seen: set[str] = set()
         for line in (text or "").splitlines():
@@ -1153,10 +990,10 @@ class LanguageTeacher:
     @staticmethod
     def build_felt_perturbation(object_label: str, felt_state: dict,
                                 domain_hint: str = "") -> dict:
-        """Build the felt-perturbation teaching prompt for an ungrounded Object
-        (Bridge §7.4). Prompt-build ONLY — the felt_teaching_worker runs the LLM via
-        its own provider. Frames the Object in the felt-state it was lived under so
-        CGN can ground a felt strand for it. Returns {system, prompt, max_tokens}."""
+        """Build the felt-perturbation teaching prompt for an ungrounded Object (Bridge). Prompt-build ONLY — the
+        felt_teaching_worker runs the LLM via its own provider. Frames the Object in the felt-state it was lived under
+        so CGN can ground a felt strand for it. Returns {system, prompt, max_tokens}.
+        """
         levels = sorted(
             (k, v) for k, v in (felt_state or {}).items()
             if isinstance(v, (int, float)))
@@ -1217,28 +1054,13 @@ class LanguageTeacher:
                 return v.get("word_type", "word")
         return "word"
 
-    # ── Phase 4: MSL Concept Integration ──
+    # ──: MSL Concept Integration ──
 
     def compute_teaching_signals(self, mode: str, response: str,
                                  score: float | None = None,
                                  concept_confidences: dict = None,
                                  ) -> list[dict]:
-        """Compute MSL concept signals from a teaching exchange.
-
-        After each teaching exchange, determine which concepts to signal:
-        - I/YOU always signaled (teacher addresses being as YOU, being responds as I)
-        - YES on correct/high-quality response (score > 0.7)
-        - NO on incorrect/low-quality response (score < 0.3)
-
-        Args:
-            mode: Teaching mode that was used
-            response: Titan's response text (or teacher's text for non-conversation)
-            score: Conversation evaluation score (0.0-1.0), None if not evaluated
-            concept_confidences: Current MSL concept confidences
-
-        Returns:
-            List of {"concept": str, "quality": float} dicts to signal
-        """
+        """Compute MSL concept signals from a teaching exchange."""
         signals = []
         base_quality = 0.3  # Teacher exchanges are structured, not spontaneous
 
@@ -1261,16 +1083,7 @@ class LanguageTeacher:
     def get_concept_vocabulary_suggestions(self,
                                            concept_confidences: dict,
                                            current_vocab: list) -> list[str]:
-        """Suggest pronoun words to teach based on grounded concept confidence.
-
-        Once a concept is grounded (confidence > threshold), the corresponding
-        pronouns/words should be introduced as vocabulary. The word's meaning
-        is grounded from MSL, not from a static recipe — the being KNOWS what
-        "I" means because it has experienced self-convergence.
-
-        Returns list of words ready to be taught (concept grounded but word
-        not yet in vocabulary).
-        """
+        """Suggest pronoun words to teach based on grounded concept confidence."""
         current_words = {v.get("word", "").lower() for v in current_vocab}
         suggestions = []
 
@@ -1285,10 +1098,6 @@ class LanguageTeacher:
         return suggestions
 
     def is_persona_active(self) -> bool:
-        """Check if a persona session is currently running (mutual exclusion).
-
-        Teacher and persona sessions should not overlap to avoid
-        confusing Titan's social processing.
-        """
+        """Check if a persona session is currently running (mutual exclusion)."""
         import os
         return os.path.exists("/tmp/persona_social_active.lock")

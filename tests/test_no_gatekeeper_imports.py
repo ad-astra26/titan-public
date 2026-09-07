@@ -1,18 +1,10 @@
-"""Retirement guard — the gatekeeper + offline-RL/torch subsystem is GONE
-(RFP_synthesis_decision_authority P1, INV-SDA-6).
-
-Asserts (a) the 6 retired modules no longer import, and (b) no production code
-re-imports the retired classes/symbols — so the IQL/torch subsystem can't creep
-back. Execution-mode routing is the grounded router; sovereignty is the ONE
-S = 0.7·E + 0.3·V.
-"""
+"""Retirement guard — the gatekeeper + offline-RL/torch subsystem is GONE ( P1)."""
 import importlib
 import os
 import subprocess
 
 import pytest
 
-# The 6 deleted modules (§1.2 RETIRED block).
 RETIRED_MODULES = [
     "titan_hcl.logic.sage.gatekeeper",
     "titan_hcl.logic.sage.scholar",
@@ -34,9 +26,9 @@ def _repo_root():
 
 
 def test_no_production_import_of_retired_symbols():
-    """grep the production tree (titan_hcl/, excluding comments) for live imports
-    of the retired classes/entry-points. Comment mentions of the retirement are
-    fine; an actual `import` is not."""
+    """grep the production tree (titan_hcl/, excluding comments) for live imports of the retired classes/entry-
+    points. Comment mentions of the retirement are fine; an actual `import` is not.
+    """
     root = os.path.join(_repo_root(), "titan_hcl")
     # Patterns that would only appear in a real import/use, not a prose comment.
     patterns = [

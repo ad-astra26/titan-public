@@ -1,12 +1,4 @@
-"""Regression test for BUG-CGN-KNOWLEDGE-HAOV-NO-TOPIC-FIELD-20260517.
-
-The causal-pattern path in ConceptGroundingNetwork.record_outcome forms HAOV
-hypotheses for each consumer. For the `knowledge` consumer the resulting
-hypothesis MUST carry `action_context["topic"]` (= the CGN concept_id, which
-knowledge_worker records as topic[:50]) — otherwise knowledge_worker's
-CGN_HAOV_VERIFY_REQ handler has no topic to query `knowledge_concepts` and the
-verification silently returns confirmed=False forever (the dormant-signal bug).
-"""
+""""""
 import numpy as np
 import pytest
 
@@ -58,14 +50,13 @@ def test_knowledge_hypothesis_carries_topic(tmp_path):
         "after >= min_n matching transitions")
     assert any(
         h.action_context.get("topic") == topic for h in tracker._hypotheses), (
-        "knowledge HAOV hypothesis must carry action_context['topic'] = "
-        "concept_id (BUG-CGN-KNOWLEDGE-HAOV-NO-TOPIC-FIELD) — got: "
-        f"{[h.action_context for h in tracker._hypotheses]}")
+        f"knowledge HAOV hypothesis must carry action_context['topic'] = concept_id — got: {[h.action_context for h in tracker._hypotheses]}")
 
 
 def test_select_test_returns_topic_for_knowledge(tmp_path):
-    """The HAOV pump calls tracker.select_test() and expects test_ctx.topic;
-    confirm the round-trip surfaces topic for the knowledge consumer."""
+    """The HAOV pump calls tracker.select_test() and expects test_ctx.topic; confirm the round-trip surfaces topic
+    for the knowledge consumer.
+    """
     cgn = _mk_cgn(tmp_path)
     cgn.register_consumer(CGNConsumerConfig(name="knowledge"))
     topic = "general_relativity"
@@ -73,12 +64,6 @@ def test_select_test_returns_topic_for_knowledge(tmp_path):
     _drive_promotion(cgn, "knowledge", topic)
 
     tracker = cgn._haov_trackers["knowledge"]
-    # select_test has a probabilistic explore gate (test_probability=0.25) +
-    # returns None while a test is active — pin it deterministic so we exercise
-    # the round-trip the pump relies on (empty available_actions must NOT filter
-    # out the knowledge hypothesis, which carries an "action" key from the
-    # causal-pattern path; the action filter only applies when available_actions
-    # is non-empty).
     tracker._test_probability = 1.0
     test_ctx = tracker.select_test({"available_actions": []})
     assert isinstance(test_ctx, dict) and test_ctx.get("topic") == topic, (

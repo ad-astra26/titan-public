@@ -1,48 +1,4 @@
-"""
-api/agno_bridge_client.py — subprocess-side backend for AgnoProxy.
-
-D-SPEC-73 (SPEC v1.18.0). Closes BUG-CHAT-500-AGNO-PROXY-SUBSCRIBE-IN-
-API-SUBPROCESS surfaced on T3 by runtime test B1 (2026-05-17): AgnoProxy
-called `bus.subscribe` to set up its reply queue, which fails fleet-wide
-in the api_subprocess context because `bus.subscribe` is not in
-KERNEL_RPC_EXPOSED_METHODS (security: subscribe is a broad capability).
-
-Architecture: mirrors `ChatBridgeClient` (the chat_handler bridge that
-ran before D-SPEC-72 retired chat_handler), but routes the new
-agno-worker topics:
-
-      send side  (api_subprocess  → agno_worker)
-        CHAT_REQUEST          rid + payload
-        CHAT_STREAM_REQUEST   rid + payload
-
-      recv side  (agno_worker → api_subprocess)
-        CHAT_RESPONSE         rid-matched → asyncio.Future resolution
-        CHAT_STREAM_CHUNK     rid-matched → asyncio.Queue draining
-
-Why this is the right primitive in the api_subprocess context:
-- The api_subprocess already has `send_queue` (outbound, kernel-forwarded
-  → Rust broker) and `_bus_listener_loop` (inbound). These ARE the Phase C
-  contract for any worker-to-broker messaging from this process.
-- Direct `bus.subscribe` would require either (a) a separate
-  BusSocketClient connection from api_subprocess to the broker
-  (significant scope expansion, deferred per rFP §6) or (b) exposing
-  bus.subscribe in KERNEL_RPC_EXPOSED_METHODS (security hole).
-- `ChatBridgeClient` proved this exact pattern (rid + send_queue + Future
-  registry, dispatched via _bus_listener_loop) works at production scale
-  for /chat throughput. Reusing the shape is correctness-by-precedent.
-
-Concurrency: a single AgnoBridgeClient handles many concurrent /chat
-requests AND concurrent /chat-stream requests. Each gets its own rid;
-sync chat uses Future, streaming uses bounded Queue. No locking on the
-pending dicts because all mutations happen on either:
-  - the event loop thread (request_async creates entries; futures resolve
-    via call_soon_threadsafe), or
-  - the bus listener thread, which only POPS via call_soon_threadsafe.
-
-Forward-compat: if the api_subprocess ever migrates to a direct
-BusSocketClient (rFP §6 deferral), the AgnoProxy public surface is
-preserved — only the backend swaps. Same rid-matching contract.
-"""
+"""api/agno_bridge_client.py — subprocess-side backend for AgnoProxy."""
 from __future__ import annotations
 
 import asyncio
@@ -74,17 +30,7 @@ _STREAM_OVERFLOW = _StreamOverflow()
 
 
 class AgnoBridgeClient:
-    """Subprocess-side backend for `AgnoProxy` in api_subprocess context.
-
-    Public methods:
-      - chat(...) → dict — sync round-trip via CHAT_REQUEST/CHAT_RESPONSE
-      - chat_stream(...) → AsyncIterator[dict] — drain CHAT_STREAM_CHUNK
-      - handle_response(msg) → bool — called by _bus_listener_loop; returns
-        True if this client owns the message by rid match.
-      - pending_count() → int — diagnostics
-
-    Stats are exposed via get_stats() for Observatory + health monitor.
-    """
+    """Subprocess-side backend for `AgnoProxy` in api_subprocess context."""
 
     def __init__(
         self,
@@ -92,18 +38,12 @@ class AgnoBridgeClient:
         request_timeout_s: float = 90.0,
         name: str = "api",
     ) -> None:
-        """
-        Args:
-            send_queue: api_subprocess send_queue (mp.Queue → kernel-
-                forwarded → Rust broker). Required.
-            request_timeout_s: matches AgnoProxy DEFAULT_REQUEST_TIMEOUT_S
-                + the phase_c_rpc_exemptions.yaml allowlist for
-                agno_proxy → agno_worker (90s).
-            name: bus src name. MUST match the api_subprocess's registered
-                module name ("api" per core/plugin.py:1878) so agno_worker's
-                CHAT_RESPONSE reply (with dst=msg.src) is routed back here
-                via name-based dst routing (per plugin.py:1904-1906 — RESPONSE
-                messages bypass broadcast filter automatically).
+        """Args: send_queue: api_subprocess send_queue (mp.Queue → kernel- forwarded → Rust broker). Required.
+        request_timeout_s: matches AgnoProxy DEFAULT_REQUEST_TIMEOUT_S + the phase_c_rpc_exemptions.yaml allowlist for
+        agno_proxy → agno_worker (90s). name: bus src name. MUST match the api_subprocess's registered module name
+        ("api" per core/plugin.py:1878) so agno_worker's CHAT_RESPONSE reply (with dst=msg.src) is routed back here
+        via name-based dst routing (per plugin.py:1904-1906 — RESPONSE messages bypass broadcast filter
+        automatically).
         """
         self._send_queue = send_queue
         self._timeout = float(request_timeout_s)
@@ -129,17 +69,7 @@ class AgnoBridgeClient:
     # ── Receive side (called from bus listener thread) ────────────────
 
     def handle_response(self, msg: dict) -> bool:
-        """Dispatch CHAT_RESPONSE / CHAT_STREAM_CHUNK to pending registry.
-
-        Called from `_bus_listener_loop` on every recv_queue message.
-        Returns True if this client claimed the message; False otherwise
-        (so the loop falls through to other handlers).
-
-        Thread-safe: `call_soon_threadsafe` schedules the future-set /
-        queue-put on the owning asyncio event loop (the listener runs on
-        a separate thread; futures + queues must be mutated on their
-        owning loop).
-        """
+        """Dispatch CHAT_RESPONSE / CHAT_STREAM_CHUNK to pending registry."""
         if not isinstance(msg, dict):
             return False
         mt = msg.get("type")
@@ -218,14 +148,7 @@ class AgnoBridgeClient:
         claims_sub: str = "",
         ip_hash: str = "",
     ) -> dict[str, Any]:
-        """Sync round-trip: CHAT_REQUEST → CHAT_RESPONSE (rid-matched).
-
-        Returns AgnoProxy-shaped dict:
-            {status_code, body, extra_headers}
-
-        Timeout returns 504 envelope so the api caller can classify and
-        surface a clean message.
-        """
+        """Sync round-trip: CHAT_REQUEST → CHAT_RESPONSE (rid-matched)."""
         if self._send_queue is None:
             logger.warning("[AgnoBridge] no send_queue — bridge disabled")
             return _envelope_error(503, "agno_bridge_disabled",
@@ -285,18 +208,7 @@ class AgnoBridgeClient:
         claims_sub: str = "",
         ip_hash: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
-        """SSE relay: CHAT_STREAM_REQUEST → CHAT_STREAM_CHUNK frames.
-
-        Yields chunk dicts as they arrive (each contains keys like
-        `chunk: str`, `done: bool`, `ovg_headers: dict?`). Caller is
-        responsible for SSE-encoding and emitting `event: ovg-headers`
-        when the final frame carries verified provenance.
-
-        Stops on:
-          - chunk with done=True
-          - timeout (rFP §2.3 — 90s default)
-          - stream-overflow sentinel (bounded queue exceeded)
-        """
+        """SSE relay: CHAT_STREAM_REQUEST → CHAT_STREAM_CHUNK frames."""
         if self._send_queue is None:
             yield {"error": "agno_bridge_disabled", "done": True}
             return
@@ -362,10 +274,7 @@ class AgnoBridgeClient:
     # ── Internals ─────────────────────────────────────────────────────
 
     def _send_request(self, rid: str, msg_type: str, payload: dict) -> bool:
-        """Enqueue the bus message onto the api_subprocess send_queue.
-
-        Returns True on success, False if send_queue rejected (full / closed).
-        """
+        """Enqueue the bus message onto the api_subprocess send_queue."""
         try:
             self._send_queue.put_nowait({
                 "type": msg_type,
@@ -416,11 +325,7 @@ def _envelope_error(status: int, error: str, detail: str) -> dict[str, Any]:
 
 def _translate_agno_reply(reply: Optional[dict],
                           session_id: str) -> dict[str, Any]:
-    """Translate the agno_worker CHAT_RESPONSE envelope → AgnoProxy shape.
-
-    Matches AgnoProxy.chat() return shape exactly so chat.py + pitch_chat.py
-    don't change.
-    """
+    """Translate the agno_worker CHAT_RESPONSE envelope → AgnoProxy shape."""
     body = (reply or {}).get("payload") or {}
     error = body.get("error")
     if error:
@@ -438,10 +343,6 @@ def _translate_agno_reply(reply: Optional[dict],
         "state_narration": body.get("state_narration"),
         "state_snapshot": body.get("state_snapshot"),
         "ovg": body.get("ovg_data"),
-        # §7.B (B.4) — reasoning_id of a NON-verifiable turn (direct/research/IDK;
-        # None otherwise). The in-process bridge is the live chat path, so this is
-        # what /v6/pitch/chat reads to surface the id for the wallet-less rating
-        # footer (→ /v6/pitch/rate). Mirrors agno_proxy._translate_reply (bus path).
         "reasoning_id": body.get("reasoning_id"),
     }
     extra_headers = _build_ovg_headers(body.get("ovg_data") or {})

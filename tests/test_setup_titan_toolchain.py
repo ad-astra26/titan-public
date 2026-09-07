@@ -1,10 +1,4 @@
-"""Phase A unit tests — scripts/setup_titan/toolchain.py.
-
-Offline / $0 / no installs: exercises the PINS drift-guard, the flag-override
-resolver (INV-PROV-3), and the version-aware presence probe (INV-PROV-1) with
-the actual install commands mocked. Phase D's test_setup_titan_provision.py
-covers the provision loop that consumes these.
-"""
+"""unit tests — scripts/setup_titan/toolchain.py."""
 from __future__ import annotations
 
 from argparse import Namespace
@@ -14,7 +8,7 @@ import pytest
 from scripts.setup_titan import toolchain as tc
 
 
-# ── PINS drift-guard (these literals ARE gate G3) ────────────────────────────
+# ── PINS drift-guard (these literals ARE gate) ────────────────────────────
 
 def test_pins_are_the_t1_verified_set():
     assert tc.PINS == {
@@ -33,7 +27,6 @@ def test_executable_map_and_musl_constant():
     assert tc.RUST_COMPONENTS == ("rustfmt", "clippy")
 
 
-# ── resolve_versions (INV-PROV-3) ────────────────────────────────────────────
 
 def test_resolve_none_returns_default_copy():
     out = tc.resolve_versions(None)
@@ -42,7 +35,7 @@ def test_resolve_none_returns_default_copy():
 
 
 def test_resolve_namespace_without_flags_is_defensive():
-    # Before Phase B wires the flags, the Namespace has no *_version attrs.
+    # Before wires the flags, the Namespace has no *_version attrs.
     assert tc.resolve_versions(Namespace()) == tc.PINS
 
 
@@ -97,11 +90,12 @@ def test_satisfies(pinned, found, ok):
     assert tc._satisfies(pinned, found) is ok
 
 
-# ── tool_present_at (idempotency probe, INV-PROV-1) ──────────────────────────
+# ── tool_present_at (idempotency probe) ──────────────────────────
 
 def _patch_probe(monkeypatch, on_path: set[str], versions: dict[str, str]):
-    """Wire a fake host: `on_path` = executables that exist; `versions` maps an
-    executable name → its `--version` raw output."""
+    """Wire a fake host: `on_path` = executables that exist; `versions` maps an executable name → its `--version` raw
+    output.
+    """
     monkeypatch.setattr(tc.shutil, "which",
                         lambda name: f"/usr/bin/{name}" if name in on_path else None)
     monkeypatch.setattr(tc, "_probe_version",
@@ -139,9 +133,6 @@ def test_present_node_major_mismatch(monkeypatch):
 
 
 def test_present_anchor_via_avm_binary(monkeypatch, tmp_path):
-    # anchor is verified against the deterministic avm-installed binary
-    # (~/.avm/bin/anchor-<version>), NOT the racy shim that misreports right
-    # after `avm use` (the 2026-06-03 T4 false-negative).
     avm_bin = tmp_path / ".avm" / "bin" / "anchor-0.32.1"
     avm_bin.parent.mkdir(parents=True)
     avm_bin.write_text("#!/bin/sh\n")

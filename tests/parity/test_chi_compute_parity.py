@@ -1,28 +1,4 @@
-"""
-Cross-language parity test for substrate-scoped chi computation.
-
-Verifies that Rust `titan_trinity_rs::chi_state::ChiState::compute(...)` and
-the Python reference implementation in this file produce byte-identical
-24-byte payloads (per SPEC §7.1 chi_state.bin layout) for the same set of
-substrate-readable inputs.
-
-Closes rFP_phase_c_close_all_runtime_gaps §6.2 row 3.
-
-Why a fresh Python reference (not a port of LifeForceEngine):
-- LifeForceEngine reads Python L2 signals (vocabulary, sovereignty,
-  sol_balance, anchor_freshness, expression_rate, ...) — none of those
-  are available at the substrate.
-- The substrate's chi_state.bin (per SPEC §7.1 row 13, owner =
-  titan-trinity-rs) is the substrate-scoped subset using only:
-    * 6 daemon tensors (inner+outer × body/mind/spirit)
-    * sphere_clocks contraction velocity per layer
-    * neuromod_state.bin (6 floats)
-- Layer weights fixed at the LifeForceEngine "mature" terminus (0.40 /
-  0.35 / 0.25) because the substrate has no developmental-age clock.
-
-This file's `compute_substrate_chi` is the Python ground-truth-by-
-construction. Both sides match by spec; this test verifies they actually do.
-"""
+"""Cross-language parity test for substrate-scoped chi computation."""
 from __future__ import annotations
 
 import math
@@ -130,9 +106,7 @@ def compute_substrate_chi(
 
 
 def serialize_chi(chi: dict[str, float]) -> bytes:
-    """Pack chi dict into 24-byte float32 LE per SPEC §7.1 field order:
-    total, spirit, mind, body, coherence, urgency.
-    """
+    """Pack chi dict into 24-byte float32 LE per field order: total, spirit, mind, body, coherence, urgency."""
     import struct
 
     return struct.pack(
@@ -217,12 +191,8 @@ PARITY_BIN = (
 
 
 def _rust_compute(fixture: dict[str, Any]) -> dict[str, float] | None:
-    """Invoke the Rust parity helper if built; return its output dict or
-    None when the binary isn't available (skip rather than fail).
-
-    The helper is a tiny `examples/chi_parity_dump.rs` that reads a JSON
-    fixture from stdin + emits the 24 bytes as JSON-friendly per-field
-    floats. Build with `cargo build -p titan-trinity-rs --example chi_parity_dump`.
+    """Invoke the Rust parity helper if built; return its output dict or None when the binary isn't available (skip
+    rather than fail).
     """
     if not PARITY_BIN.exists():
         return None
@@ -262,7 +232,7 @@ def test_python_reference_clamps_to_unit_range(fixture: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("fixture", FIXTURES, ids=lambda f: f["name"])
 def test_serialize_layout_matches_spec(fixture: dict[str, Any]) -> None:
-    """24-byte payload, field order per SPEC §7.1: total/spirit/mind/body/coherence/urgency."""
+    """24-byte payload, field order per: total/spirit/mind/body/coherence/urgency."""
     chi = compute_substrate_chi(
         fixture["inner_body_5d"],
         fixture["inner_mind_15d"],
@@ -290,12 +260,7 @@ def test_serialize_layout_matches_spec(fixture: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("fixture", FIXTURES, ids=lambda f: f["name"])
 def test_rust_python_parity_within_float32_tolerance(fixture: dict[str, Any]) -> None:
-    """Rust ↔ Python: for each fixture, both implementations produce
-    chi within 1e-5 (float32 precision floor).
-
-    Skips when chi_parity_dump example binary not built; integration tests
-    on T3 cover the same code path through actual chi_state.bin reads.
-    """
+    """Rust ↔ Python: for each fixture, both implementations produce chi within 1e-5 (float32 precision floor)."""
     rust_chi = _rust_compute(fixture)
     if rust_chi is None:
         pytest.skip(

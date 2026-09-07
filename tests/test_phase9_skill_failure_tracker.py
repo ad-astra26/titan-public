@@ -1,4 +1,4 @@
-"""Phase 9 — SkillFailureTracker (repair-fork-on-failure, arch §9.3 / rFP §11.5)."""
+"""SkillFailureTracker (repair-fork-on-failure, arch)."""
 
 import pytest
 

@@ -1,16 +1,4 @@
-"""Unit tests for warning_monitor _tail_brain_log streaming + LRU eviction.
-
-Regression tests for Component B leak (2026-04-29):
-- Pre-fix: text.splitlines()[:max_lines] materialized ~10k transient
-  strings per 1MB chunk on T1's brain log (~107 B/line). Under
-  MALLOC_ARENA_MAX=2 this fragmented the worker heap, growing RSS from
-  ~50 MB cold to 1+ GB before Guardian killed at 300 MB limit. Crash
-  loop every 8-10 min on T1.
-- Post-fix: streaming line-iterator never materializes the full chunk;
-  bytes-per-iter capped at MAX_TAIL_BYTES (256 KB).
-- Plus: AGGREGATED_KEY_CAP + LRU eviction in _persist_state defends
-  against unbounded aggregated dict growth.
-"""
+"""Unit tests for warning_monitor _tail_brain_log streaming + LRU eviction."""
 from __future__ import annotations
 
 import json
@@ -92,9 +80,9 @@ def test_tail_parses_only_warning_plus(tmp_path):
 
 
 def test_tail_caps_at_max_lines_and_offset_advances_to_last_consumed(tmp_path):
-    """When there are far more lines than max_lines, only max_lines are
-    parsed AND offset advances ONLY past the consumed lines (not the
-    whole chunk). Next call resumes mid-file."""
+    """When there are far more lines than max_lines, only max_lines are parsed AND offset advances ONLY past the
+    consumed lines (not the whole chunk). Next call resumes mid-file.
+    """
     log = tmp_path / "log"
     _write_log_lines(log, 5000)  # ~165 KB at ~33 B/line, well under cap
     inode = os.stat(log).st_ino
@@ -114,14 +102,7 @@ def test_tail_caps_at_max_lines_and_offset_advances_to_last_consumed(tmp_path):
 
 
 def test_tail_byte_cap_prevents_huge_chunk_reads(tmp_path):
-    """Even if max_lines is enormous, we stop near MAX_TAIL_BYTES bytes.
-
-    This is the regression guard: pre-fix the chunk could be 1 MB;
-    post-fix MAX_TAIL_BYTES = 256 KB cap. The cap is enforced
-    pre-consume, so we may go up to one max-line-length past the cap
-    before stopping — that's acceptable. We allow +1 KB of slack in the
-    assertion to cover a reasonable single-line size.
-    """
+    """Even if max_lines is enormous, we stop near MAX_TAIL_BYTES bytes."""
     log = tmp_path / "log"
     # 30k lines @ ~38 B = ~1.14 MB total. With max_lines=999999 the byte cap
     # must kick in.
@@ -140,8 +121,7 @@ def test_tail_byte_cap_prevents_huge_chunk_reads(tmp_path):
 
 
 def test_tail_partial_trailing_line_not_consumed(tmp_path):
-    """A line missing the trailing \\n must be left for the next call,
-    so we don't corrupt offset accounting on torn writes."""
+    "A line missing the trailing \\n must be left for the next call, so we don't corrupt offset accounting on torn writes."
     log = tmp_path / "log"
     full = "00:00:00 [WARNING] [A] complete\n"
     partial = "00:00:00 [WARNING] [B] partial-no-newline"
@@ -166,10 +146,6 @@ def test_tail_handles_log_rotation(tmp_path):
         str(log), prior_inode=None, prior_offset=0, max_lines=100)
     # Offset is at EOF on first run; no lines parsed yet.
     assert parsed1 == []
-    # Simulate rotation: rename old file out of the way, create new file.
-    # `log.unlink(); _write(log)` may reuse the same inode on some
-    # filesystems (Linux ext4 frequently does), defeating the inode-change
-    # detection in the rotation path. Renaming forces a different inode.
     rotated = tmp_path / "log.rotated"
     log.rename(rotated)
     _write_log_lines(log, 3)
@@ -195,23 +171,13 @@ def test_tail_no_new_bytes_returns_empty(tmp_path):
 
 
 def test_tail_does_not_materialize_full_chunk_via_splitlines():
-    """Source-level regression guard: the streaming implementation must
-    not call `.splitlines()` on a chunk-sized buffer. CPython makes
-    `bytes` / `str` immutable so we can't monkeypatch their methods —
-    instead we read the function source and assert the offending
-    pattern is absent.
-
-    This is the *behavioral signature* of the bug we just fixed —
-    if a future refactor reintroduces `chunk.decode().splitlines()` we
-    catch it here even before observing RSS regressions in production.
+    """Source-level regression guard: the streaming implementation must not call `.splitlines()` on a chunk-sized
+    buffer. CPython makes `bytes` / `str` immutable so we can't monkeypatch their methods — instead we read the
+    function source and assert the offending pattern is absent.
     """
     import inspect
 
     src = inspect.getsource(_tail_brain_log)
-    # The pre-fix code used `text.splitlines()[:max_lines]` after a
-    # `chunk.decode()`. Either token alone is enough to flag the
-    # regression class — the byte-streaming variant uses `for raw in f`
-    # iteration and never needs splitlines/.decode() on a chunk.
     assert ".splitlines()" not in src, (
         "_tail_brain_log appears to call .splitlines() — Component B "
         "regression: this materializes a transient list of every line "
@@ -241,8 +207,9 @@ def test_evict_drops_oldest_by_last_seen_ts():
 
 
 def test_evict_handles_missing_last_seen_ts_field():
-    """Defensive: if an entry is missing last_seen_ts (e.g. stale state from
-    an older worker version), eviction treats it as oldest, not crashes."""
+    """Defensive: if an entry is missing last_seen_ts (e.g. stale state from an older worker version), eviction
+    treats it as oldest, not crashes.
+    """
     agg = {
         "fresh": _new_aggregated_entry(100.0),
         "stale": {"count": 5},  # missing last_seen_ts

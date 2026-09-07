@@ -1,11 +1,4 @@
-"""Consumer-wiring tests for Meta-Teacher feedback paths.
-
-Covers rFP §10 checklist:
-  - MetaCGNConsumer.handle_teacher_grounding applies Beta posterior nudge
-  - chain_iql.apply_external_reward receives teacher reward correctly
-  - Regression: enabled=false path produces zero META_TEACHER_* traffic
-    (covered in test_meta_teacher_worker.py::TestDisabledPath)
-"""
+"""Consumer-wiring tests for Meta-Teacher feedback paths."""
 import numpy as np
 import pytest
 
@@ -97,8 +90,7 @@ class TestHandleTeacherGrounding:
 
 
 class TestChainIQLTeacherReward:
-    """Verify the chain_iql.apply_external_reward integration used by
-    spirit_worker's META_TEACHER_FEEDBACK handler."""
+    """Verify the chain_iql.apply_external_reward integration used by spirit_worker's META_TEACHER_FEEDBACK handler."""
 
     def test_apply_external_reward_blends_task_success(self, tmp_path):
         iql = ChainIQL(dna={}, save_dir=str(tmp_path))

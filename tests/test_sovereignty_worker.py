@@ -1,27 +1,4 @@
-"""tests/test_sovereignty_worker.py — §4.L sovereignty_worker (D-SPEC-57, SPEC v1.8.3)
-
-Coverage (worker-specific integration; class-level coverage lives in
-tests/test_sovereignty_tracker.py):
-
-  • Bus event constants defined: SOVEREIGNTY_EPOCH, SOVEREIGNTY_CONFIRM_MAKER,
-    SOVEREIGNTY_INCREMENT_GREAT_CYCLE
-  • Worker module imports cleanly
-  • SOVEREIGNTY_EPOCH dispatch → tracker.record_epoch(...) called with
-    correct payload-to-arg mapping (epoch_id, neuromods→neuromod_levels,
-    dev_age→developmental_age, great_pulse_fired)
-  • SOVEREIGNTY_CONFIRM_MAKER dispatch → tracker._maker_confirmed=True +
-    JSON persisted
-  • SOVEREIGNTY_CONFIRM_MAKER idempotent — second emit no-ops
-  • SOVEREIGNTY_INCREMENT_GREAT_CYCLE dispatch → tracker._great_cycle += 1
-    + JSON persisted
-  • MODULE_READY emitted on boot with sovereignty_mode + great_cycle payload
-  • MODULE_SHUTDOWN dispatch → tracker._save_state() called + clean exit
-  • MODULE_HEARTBEAT thread runs (verifies daemon doesn't crash)
-  • JSON state load on boot (resumes from disk)
-  • 100-message criteria snapshot log (smoke test — log emission doesn't crash)
-
-Per CLAUDE.md: pytest -p no:anchorpy, separate process per file.
-"""
+"""tests/test_sovereignty_worker.py — sovereignty_worker"""
 from __future__ import annotations
 
 import json
@@ -53,7 +30,7 @@ from titan_hcl.modules.sovereignty_worker import (
 
 
 def test_bus_event_constants_defined():
-    """Bus constants for §4.L are defined as expected strings."""
+    """Bus constants for are defined as expected strings."""
     assert bus.SOVEREIGNTY_EPOCH == "SOVEREIGNTY_EPOCH"
     assert bus.SOVEREIGNTY_CONFIRM_MAKER == "SOVEREIGNTY_CONFIRM_MAKER"
     assert bus.SOVEREIGNTY_INCREMENT_GREAT_CYCLE == "SOVEREIGNTY_INCREMENT_GREAT_CYCLE"
@@ -113,8 +90,7 @@ class _WorkerHarness:
             raise self.exc
 
     def drain_send(self, max_wait: float = 2.0) -> list[dict]:
-        """Collect all messages emitted to send_queue up to MODULE_READY arrival
-        + a small drain window."""
+        """Collect all messages emitted to send_queue up to MODULE_READY arrival + a small drain window."""
         out: list[dict] = []
         deadline = time.time() + max_wait
         while time.time() < deadline:
@@ -126,8 +102,7 @@ class _WorkerHarness:
         return out
 
     def wait_for_ready(self, timeout: float = 5.0) -> dict:
-        """Block until MODULE_READY is observed in send_queue. Returns the
-        READY message."""
+        """Block until MODULE_READY is observed in send_queue. Returns the READY message."""
         deadline = time.time() + timeout
         captured: list[dict] = []
         while time.time() < deadline:
@@ -434,9 +409,9 @@ def test_mixed_dispatch_integration(tmp_state_file):
 
 
 def test_criteria_snapshot_logged_at_100_events(tmp_state_file, caplog):
-    """Worker logs criteria snapshot every 100 SOVEREIGNTY_EPOCH events
-    (smoke test — verifies the log path doesn't crash with realistic
-    payloads + large number of events)."""
+    """Worker logs criteria snapshot every 100 SOVEREIGNTY_EPOCH events (smoke test — verifies the log path doesn't
+    crash with realistic payloads + large number of events).
+    """
     import logging
     caplog.set_level(logging.INFO,
                      logger="titan_hcl.modules.sovereignty_worker")

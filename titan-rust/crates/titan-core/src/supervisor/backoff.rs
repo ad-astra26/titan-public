@@ -1,10 +1,4 @@
-//! backoff — Jittered exponential restart backoff per SPEC §11.B step 5.
-//!
-//! Sequence: `100 ms → 200 → 400 → 800 → 1600 → 2000` (capped) with ±25%
-//! jitter applied per attempt. Jitter prevents thundering-herd when many
-//! children crash simultaneously (e.g. shared dependency failure).
-//!
-//! Constants from `titan-core::constants` (auto-generated from SPEC TOML).
+//! backoff — Jittered exponential restart backoff per step 5.
 
 use std::time::Duration;
 
@@ -16,10 +10,6 @@ use crate::constants::{
 };
 
 /// Compute the un-jittered base backoff for a given restart count.
-///
-/// `100ms × 2^(restart_count - 1)`, capped at
-/// `SUPERVISION_RESTART_BACKOFF_MAX_S`. Used by tests + as the base for
-/// [`compute_backoff`].
 pub fn backoff_base_unjittered(restart_count: u32) -> Duration {
     let exp_ms = SUPERVISION_RESTART_BACKOFF_INITIAL_MS
         .saturating_mul(2u64.pow(restart_count.saturating_sub(1).min(31)));
@@ -28,12 +18,6 @@ pub fn backoff_base_unjittered(restart_count: u32) -> Duration {
 }
 
 /// Compute the next backoff with ±`SUPERVISION_RESTART_JITTER_PCT` jitter.
-///
-/// Returns a duration in the range
-/// `[base × (1 - jitter_pct/100), base × (1 + jitter_pct/100)]`.
-///
-/// Jitter is applied multiplicatively + symmetrically. RNG is `thread_rng()`
-/// — for deterministic tests, use [`compute_backoff_with_rng`].
 pub fn compute_backoff(restart_count: u32) -> Duration {
     let mut rng = rand::thread_rng();
     compute_backoff_with_rng(restart_count, &mut rng)

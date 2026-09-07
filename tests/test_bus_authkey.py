@@ -1,22 +1,4 @@
-"""
-Tests for titan_hcl/core/bus_authkey.py — HKDF-SHA256 bus authkey derivation.
-
-Covers:
-- Determinism (recoverability): same input → same output, every call
-- Identity-secret isolation: different identity_secret_bytes produce different keys
-  (the per-Titan isolation path — different per-Titan keypairs → different keys)
-- Salt rotation: bumping BUS_AUTHKEY_SALT produces different keys (rotation works)
-- Output length: always BUS_AUTHKEY_LEN (32 bytes)
-- Phase C parity: fixed vectors locked, byte-identical to Rust impl
-- Input validation: empty/wrong-type inputs raise cleanly
-- HKDF correctness: matches RFC 5869 reference vectors when used in canonical form
-
-Per `rFP_phase_c_bus_authkey_contract_fix.md` (2026-05-05): the HKDF info is the
-CONSTANT b"titan-bus" (= BUS_AUTHKEY_INFO), NOT titan_id. Per-Titan isolation
-comes from per-Titan identity secrets, NOT from info. The titan_id parameter
-was REMOVED from `derive_bus_authkey()` to make the runtime call-site drift
-class structurally impossible.
-"""
+"""Tests for titan_hcl/core/bus_authkey.py — HKDF-SHA256 bus authkey derivation."""
 from __future__ import annotations
 
 import pytest
@@ -35,11 +17,7 @@ from titan_hcl.core.bus_authkey import (
 
 
 def test_derivation_is_deterministic():
-    """Same identity_secret → same authkey. Every call. Forever.
-
-    This is the recoverability guarantee: Shamir-restore identity → re-derive
-    → workers reconnect with correct HMAC.
-    """
+    """Same identity_secret → same authkey. Every call. Forever."""
     secret = b"identity-secret-32-bytes-exactly"
     assert len(secret) == 32
     a = derive_bus_authkey(secret)
@@ -58,11 +36,7 @@ def test_output_length_always_32():
 
 
 def test_identity_secret_isolation():
-    """Different identity_secret bytes → different authkeys.
-
-    This is THE per-Titan isolation path: each Titan has a different
-    identity keypair → different secret bytes → different authkey.
-    """
+    """Different identity_secret bytes → different authkeys."""
     k_a = derive_bus_authkey(b"a" * 32)
     k_b = derive_bus_authkey(b"b" * 32)
     assert k_a != k_b
@@ -100,21 +74,10 @@ def test_bytearray_identity_secret_accepted():
     assert len(key) == 32
 
 
-# ── Phase C parity vectors (LOCKED — byte-identical to Rust) ───────────────
-# DO NOT CHANGE these expected values without simultaneously updating
-# tests/parity/vectors.json + Rust crate parity_vectors.rs. The protocol
-# is byte-locked between Rust + Python here.
 
 
 def test_parity_canonical_vector_matches_rust():
-    """Titan canonical vector — must match Rust derive_bus_authkey() exactly.
-
-    Vector: identity_secret_bytes_hex from tests/parity/vectors.json
-    Expected: 0397b547132a70d7f8440a2a13b40971dd7ddeaec827fd541a2730a50819b407
-
-    This vector is the canonical Rust↔Python parity check after the
-    rFP_phase_c_bus_authkey_contract_fix.md fix (2026-05-05).
-    """
+    """Titan canonical vector — must match Rust derive_bus_authkey() exactly."""
     secret = bytes.fromhex(
         "6964656e746974792d7365637265742d33322d62797465732d6578616374ffaa"
     )
@@ -143,11 +106,11 @@ def test_parity_canonical_64byte_secret():
 
 
 # ── HKDF-SHA256 RFC 5869 reference vectors (locked) ────────────────────────
-# RFC 5869 § A.1 (Test Case 1). Verifies our HKDF impl matches the spec.
+# RFC 5869 (Test Case 1). Verifies our HKDF impl matches the spec.
 
 
 def test_hkdf_rfc5869_test_case_1():
-    """RFC 5869 § A.1 — basic HKDF-SHA256 with explicit salt + info."""
+    """RFC 5869 — basic HKDF-SHA256 with explicit salt + info."""
     ikm = bytes.fromhex("0b" * 22)
     salt = bytes.fromhex("000102030405060708090a0b0c")
     info = bytes.fromhex("f0f1f2f3f4f5f6f7f8f9")
@@ -171,24 +134,21 @@ def test_hkdf_rfc5869_test_case_1():
 
 
 def test_salt_is_v1_in_this_release():
-    """Sanity: this release ships salt v1. When rotating, this assertion + the
-    parity vectors above must update simultaneously in Python AND Rust."""
+    """Sanity: this release ships salt v1. When rotating, this assertion + the parity vectors above must update
+    simultaneously in Python AND Rust.
+    """
     assert BUS_AUTHKEY_SALT == b"titan-bus-v1"
 
 
 def test_info_is_canonical_constant():
-    """Sanity: this release uses the PLAN-canonical info constant b"titan-bus".
-
-    MUST match Rust AUTHKEY_HKDF_INFO in titan-rust/crates/titan-core/src/constants.rs.
-    Per rFP_phase_c_bus_authkey_contract_fix.md — restoring the PLAN's design
-    after the call-site drift bug of 2026-05-05.
-    """
+    """Sanity: this release uses the PLAN-canonical info constant b"titan-bus"."""
     assert BUS_AUTHKEY_INFO == b"titan-bus"
 
 
 def test_salt_rotation_changes_output():
-    """If we rotated the salt to v2, the same identity would derive a different
-    key — confirms rotation is effective. We test by computing both manually."""
+    """If we rotated the salt to v2, the same identity would derive a different key — confirms rotation is effective.
+    We test by computing both manually.
+    """
     secret = b"x" * 32
     # v1 (current production salt)
     prk_v1 = _hkdf_sha256_extract(b"titan-bus-v1", secret)

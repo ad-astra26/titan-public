@@ -1,26 +1,9 @@
-"""
-Interface Output — Trinity state → LLM response coloring.
-
-Computes a short natural-language "coloring block" from the current
-Trinity tensor state and injects it into the agent's system prompt.
-This makes Titan's responses reflect his internal experience.
-
-The coloring is:
-  - Computed once per LLM call (~1-2ms, pure Python)
-  - ~50-80 tokens appended to system prompt
-  - Based on the PREVIOUS message's accumulated state (one-message delay)
-  - Naturally language — the LLM interprets soft behavioral hints well
-
-Entry point: OutputColoring.compute(body, mind, spirit, extras) -> str
-"""
+"""Interface Output — Trinity state → LLM response coloring."""
 import math
 
 
 class OutputColoring:
-    """
-    Translates Trinity tensor state into natural-language behavioral hints
-    for the LLM system prompt.
-    """
+    """Translates Trinity tensor state into natural-language behavioral hints for the LLM system prompt."""
 
     def compute(
         self,
@@ -32,21 +15,7 @@ class OutputColoring:
         conversation_topic: str = "",
         conversation_valence: float = 0.0,
     ) -> str:
-        """
-        Compute the coloring text block from current Trinity state.
-
-        Args:
-            body: 5-dim Body tensor [interoception, proprioception, somatosensation, entropy, thermal]
-            mind: 5-dim Mind tensor [vision, hearing, taste, smell, touch]
-            spirit: 5-dim Spirit tensor [WHO, WHY, WHAT, body_scalar, mind_scalar]
-            middle_path_loss: 0..1 combined equilibrium metric
-            intuition_suggestion: Current posture suggestion (rest/research/socialize/create/meditate)
-            conversation_topic: Dominant topic from InputExtractor
-            conversation_valence: Emotional valence of recent conversation
-
-        Returns:
-            Natural-language coloring block (3-7 lines) for system prompt injection.
-        """
+        """Compute the coloring text block from current Trinity state."""
         lines = ["### Internal State (how you're feeling right now)"]
 
         # ── Body coloring ──────────────────────────────────────────

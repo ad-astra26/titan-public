@@ -13,7 +13,7 @@ parking_lot.workspace = true
 memmap2.workspace = true
 zeroize.workspace = true
 
-# Crypto (RustCrypto pure-Rust per SPEC §6.3)
+# Crypto (RustCrypto pure-Rust)
 hmac.workspace = true
 sha2.workspace = true
 hkdf.workspace = true
@@ -42,10 +42,10 @@ once_cell.workspace = true
 hex.workspace = true
 uuid.workspace = true
 
-# Compile-time perfect hash for bus_specs (skeleton in C-S2; populated in C2-2)
+# Compile-time perfect hash for bus_specs (skeleton; populated in C2-2)
 phf.workspace = true
 
-# RNG for jittered restart backoff (per SPEC §11.B step 5 — ±25% jitter)
+# RNG for jittered restart backoff (per step 5 — ±25% jitter)
 rand.workspace = true
 # Normal distribution for TrinityValueNet He-init (shared filter_down value net)
 rand_distr = "0.4"

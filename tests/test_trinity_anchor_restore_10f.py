@@ -1,12 +1,4 @@
-"""Phase 10F (rFP §3G) — Trinity on-chain anchoring restoration.
-
-The anchoring loop was dropped at the D8-3 spirit_worker gutting. It is restored
-into timechain_worker, but its on-chain TX MUST stay gated by
-config["anchor_enabled"] (default False) so restoring the loop spends NO SOL
-unless explicitly enabled. These tests pin that safety gate + graceful no-ops.
-The full should_anchor→Solana-TX path is unchanged from the original (verbatim
-relocation) and requires a live wallet + RPC, so is not exercised here.
-"""
+"""Phase 10F — Trinity on-chain anchoring restoration."""
 import os
 
 from titan_hcl.logic.trinity_anchor import maybe_anchor_trinity
@@ -40,9 +32,9 @@ def test_empty_consciousness_is_noop(monkeypatch, tmp_path):
 
 
 def test_enabled_low_curvature_no_anchor_but_ema_persists(monkeypatch, tmp_path):
-    """Enabled + un-remarkable curvature + no block delta → no anchor TX, but
-    the curvature EMA is persisted on the % 100 epoch tick (cheap tracking write).
-    No Solana TX is attempted (no keypair present → would fail gracefully)."""
+    """Enabled + un-remarkable curvature + no block delta → no anchor TX, but the curvature EMA is persisted on the %
+    100 epoch tick (cheap tracking write). No Solana TX is attempted (no keypair present → would fail gracefully).
+    """
     monkeypatch.chdir(tmp_path)
     os.makedirs("data", exist_ok=True)
     # epoch_id=100 triggers EMA persistence; curvature≈EMA so not significant;

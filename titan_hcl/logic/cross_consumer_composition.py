@@ -1,14 +1,4 @@
-"""Cross-consumer composition layer (Phase B / RFP_cgn_enhancements §9.2).
-
-The output of a Level-B abstraction chain: a higher-order pattern synthesized
-ACROSS consumers (e.g. "boundary" abstracted from language:COLD + reasoning:edge
-+ social:distance). Per CGN invariants §11.3 + §12.2, cross-consumer compositions
-are built ABOVE CGN by meta-reasoning and are NOT grounded as CGN concept rows —
-so they live here, in a meta-reasoning-owned store, referenced by RECALL.wisdom
-but never written back into the CGN matrix.
-
-Pure-logic class (no bus, no worker imports) — JSON-persisted, bounded, testable.
-"""
+"""Cross-consumer composition layer."""
 from __future__ import annotations
 
 import json
@@ -39,8 +29,7 @@ class CrossConsumerComposition:
 
 
 def _binding_id(member_concepts: list) -> str:
-    """Deterministic id from the concept SET (re-abstracting the same set updates,
-    not duplicates)."""
+    """Deterministic id from the concept SET (re-abstracting the same set updates, not duplicates)."""
     key = "|".join(sorted(str(c).lower() for c in member_concepts if c))
     return "ccc_" + hashlib.sha1(key.encode()).hexdigest()[:16]
 
@@ -58,9 +47,9 @@ class CrossConsumerCompositionStore:
     def add(self, member_concepts: list, member_consumers: list,
             abstraction_label: str, confidence: float = 0.3,
             lineage: Optional[list] = None, now: Optional[float] = None) -> str:
-        """Add or reinforce a composition. Idempotent on the concept set:
-        re-adding the same set bumps confidence + n_reinforced rather than
-        duplicating. Returns the binding_id."""
+        """Add or reinforce a composition. Idempotent on the concept set: re-adding the same set bumps confidence +
+        n_reinforced rather than duplicating. Returns the binding_id.
+        """
         if not member_concepts:
             return ""
         _now = float(now) if now is not None else time.time()

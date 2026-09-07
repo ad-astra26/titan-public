@@ -1,4 +1,4 @@
-"""Tests for the Dual-Layer Inner Memory System (Phase M)."""
+"""Tests for the Dual-Layer Inner Memory System."""
 import time
 import pytest
 from titan_hcl.logic.inner_memory import InnerMemoryStore
@@ -17,12 +17,6 @@ class TestInnerMemorySchema:
         assert "action_chains" in stats
         assert "creative_works" in stats
         assert "event_markers" in stats
-        # A fresh store is empty. `get_stats()` returns per-table counts PLUS a
-        # nested "vocab" summary dict, so the old `all(v == 0 for v in
-        # stats.values())` compared a dict against 0 and could never pass — it
-        # was never observed because the self-deadlock in get_stats() hung this
-        # test before it reached the assert (BUG-INNER-MEMORY-GET-STATS-SELF-
-        # DEADLOCK-20260816). Assert the intent explicitly, on both shapes.
         counts = {k: v for k, v in stats.items() if isinstance(v, int)}
         assert counts, f"expected integer table counts in {stats!r}"
         assert all(v == 0 for v in counts.values()), f"fresh store not empty: {counts}"

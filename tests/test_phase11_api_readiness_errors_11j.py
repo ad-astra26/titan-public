@@ -1,15 +1,4 @@
-"""
-Phase 11 §11.I.5 / D-SPEC-141 — /v6/readiness + /v6/errors (Chunk 11J).
-
-Covers:
-  1. Both routes register on the v6 APIRouter.
-  2. /v6/readiness returns fleet_ready/fleet_optional_ready snapshot from
-     titan_hcl_state.bin plus per-module entries from module_<name>_state.bin.
-  3. /v6/errors surfaces every module whose SHM slot carries a non-null
-     last_error envelope, sorted newest first.
-  4. Both routes are registered in the v6_manifest so /v6/manifest's
-     drift check stays clean.
-"""
+"""v6/readiness + /v6/errors."""
 from __future__ import annotations
 
 import time
@@ -28,9 +17,9 @@ from titan_hcl.errors import ModuleError, Severity
 
 
 def _app_with_v6_router(modules: list[str]) -> FastAPI:
-    """Construct a minimal FastAPI app that mounts the v6 router with a
-    fake `app.state.titan_hcl.guardian._modules` mapping so the routes'
-    orchestrator-driven module-name discovery has something to consume."""
+    """Construct a minimal FastAPI app that mounts the v6 router with a fake `app.state.titan_hcl.guardian._modules`
+    mapping so the routes' orchestrator-driven module-name discovery has something to consume.
+    """
     # Force-reload v6 so the module-level _wire() picks up any test-time
     # router/manifest reset; FastAPI caches handler references via the
     # module's `router` object so a fresh import is needed per test app.
@@ -94,11 +83,6 @@ def test_v6_readiness_returns_fleet_and_modules(tmp_path, monkeypatch):
         assert body["ok"] is True
         assert body["fleet"]["fleet_ready"] is True
         assert body["fleet"]["boot_phase"] == "phase_a_done"
-        # Modules: per locked D1 / SPEC §11.I.5, /v6/readiness now discovers
-        # modules via SHM-slot scan + manifest filter (G18 source of truth) —
-        # NOT via the orchestrator-proxy's _modules dict (which was unreliable
-        # under D-SPEC-135 process split). alpha + beta have slots; gamma
-        # has NO slot AND is not in the v6 manifest, so it doesn't appear.
         names = {m["name"]: m for m in body["modules"]}
         assert "alpha" in names and names["alpha"]["state"] == "running"
         assert "beta" in names and names["beta"]["state"] == "starting"
@@ -114,8 +98,9 @@ def test_v6_readiness_returns_fleet_and_modules(tmp_path, monkeypatch):
 
 
 def test_v6_readiness_handles_missing_fleet_slot(tmp_path, monkeypatch):
-    """When titan_hcl_state.bin doesn't exist yet (boot ≤1Hz cold start),
-    /v6/readiness returns fleet=None without 5xx-ing."""
+    """When titan_hcl_state.bin doesn't exist yet (boot ≤1Hz cold start), /v6/readiness returns fleet=None without
+    5xx-ing.
+    """
     monkeypatch.setenv("TITAN_SHM_ROOT", str(tmp_path))
     monkeypatch.setenv("TITAN_ID", "test_jb")
 
@@ -127,12 +112,6 @@ def test_v6_readiness_handles_missing_fleet_slot(tmp_path, monkeypatch):
     assert body["ok"] is True
     # fleet is None — no titan_hcl_state.bin slot exists yet.
     assert body["fleet"] is None
-    # Per SPEC §11.I.5 (schema v2): the "expected" set is the orchestrator's
-    # roster, published INTO titan_hcl_state.bin. With no fleet slot there is no
-    # roster, so the route reports only modules that have a live SHM slot. No
-    # slot + no roster ⇒ empty module list. (This intentionally REPLACES the old
-    # API-route-manifest producer union, which manufactured phantom not_booted
-    # entries for rust procs, kernel peers, and `_worker` aliases.)
     assert isinstance(body["modules"], list)
     assert body["modules"] == []
     assert body["module_running_count"] == 0
@@ -141,9 +120,9 @@ def test_v6_readiness_handles_missing_fleet_slot(tmp_path, monkeypatch):
 
 
 def test_v6_readiness_not_booted_from_roster(tmp_path, monkeypatch):
-    """§11.I.5 schema v2 — a module in the orchestrator-published roster that
-    has no live SHM slot is reported `not_booted` with its boot_priority; a
-    name NOT in the roster (and with no slot) never appears (no phantoms)."""
+    """schema v2 — a module in the orchestrator-published roster that has no live SHM slot is reported `not_booted`
+    with its boot_priority; a name NOT in the roster (and with no slot) never appears (no phantoms).
+    """
     monkeypatch.setenv("TITAN_SHM_ROOT", str(tmp_path))
     monkeypatch.setenv("TITAN_ID", "test_jr")
 
@@ -281,9 +260,9 @@ def test_routes_registered_in_v6_manifest():
 
 
 def test_manifest_drift_check_passes_with_new_routes():
-    """/v6/manifest's `drift.in_sync` flag should still be True after
-    11J because the two new routes are registered in both the live
-    router AND the manifest."""
+    """/v6/manifest's `drift.in_sync` flag should still be True after 11J because the two new routes are registered
+    in both the live router AND the manifest.
+    """
     from titan_hcl.api import v6_manifest as _m
 
     live_paths = {"/v6/readiness", "/v6/errors"}

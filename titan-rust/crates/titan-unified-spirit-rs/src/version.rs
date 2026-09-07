@@ -1,18 +1,17 @@
-//! version — Build-time version metadata for `--version` output per SPEC §13.
+//! version — Build-time version metadata for `--version` output
 
 use titan_core::constants::{SPEC_SOURCE_SHA256, SPEC_VERSION};
 
 /// Cargo package version (from `[package] version`).
 pub const CARGO_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Git short SHA, populated by `build.rs`. Falls back to `"unknown"` for
-/// non-git builds.
+/// Git short SHA, populated by `build.rs`. Falls back to `"unknown"` for non-git builds.
 pub const GIT_SHA: &str = match option_env!("TITAN_GIT_SHA") {
     Some(s) => s,
     None => "unknown",
 };
 
-/// Multi-line `--version` output per SPEC §13.
+/// Multi-line `--version` output
 pub fn full_version() -> String {
     format!(
         "{cargo} ({sha})\nSPEC v{spec} (sha-256: {spec_sha})",

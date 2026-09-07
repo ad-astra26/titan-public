@@ -36,12 +36,10 @@ class TestExpressionComposite:
         assert result["should_fire"] is False
 
     def test_maturity_gate_blocks_then_unblocks(self):
-        """REGRESSION (2026-06-20): KIN_SENSE(gate=50) / LONGING(gate=80) never
-        fired because expression_worker fed developmental_age=0 forever (the
-        KERNEL_EPOCH_TICK payload never carried it). The gate logic itself is
-        correct — high urge fires ONLY once developmental_age >= the gate. The
-        worker fix feeds the real π-cluster count (12330 live) from the
-        dream_state SHM slot so a mature Titan can finally seek kin / feel longing."""
+        """The gate logic itself is correct — high urge fires ONLY once developmental_age >= the gate. The worker fix
+        feeds the real π-cluster count (12330 live) from the dream_state SHM slot so a mature Titan can finally seek
+        kin / feel longing.
+        """
         for create, gate in ((create_kin_sense, 50), (create_longing, 80)):
             comp = create()
             assert comp.maturity_gate == gate
@@ -54,14 +52,9 @@ class TestExpressionComposite:
             assert res["should_fire"] is True, f"{comp.name} should fire when mature"
 
     def test_hormonal_depletion_eventually_pauses(self):
-        """Per design (expression_composites.py:124-127): no fixed cooldown.
-        Timing is emergent from hormonal rebuild rate — repeated fires
-        deplete hormones until urge drops below threshold (natural pause).
-
-        2026-05-10: replaced obsolete `test_cooldown` (which assumed a
-        post-fire timer that no longer exists; failing on titan-v6 baseline
-        before this session's pre-D8 audit closure work). The new test
-        exercises the actual depletion-driven semantics."""
+        """Per design (expression_composites.py:124-127): no fixed cooldown. Timing is emergent from hormonal rebuild
+        rate — repeated fires deplete hormones until urge drops below threshold (natural pause).
+        """
         speak = create_speak()
         # Start near threshold so depletion measurably moves urge below it.
         hormones = {"CREATIVITY": 1.0, "REFLECTION": 1.0, "EMPATHY": 1.0}
@@ -135,10 +128,7 @@ class TestExpressionManager:
         assert len(fired) >= 1  # At least SPEAK should fire
 
     def test_evaluate_all_exposes_per_hormone_consumption(self):
-        """2026-06-01: fired dicts carry the per-hormone consumption so a
-        cross-process caller (expression_worker, hormonal_system=None) can
-        publish HORMONE_CONSUME and deplete the hormone owner's levels. This
-        is the data that restores the severed consumption→refractory loop."""
+        """This is the data that restores the severed consumption→refractory loop."""
         from titan_hcl.logic.expression_composites import create_social
         mgr = ExpressionManager()
         mgr.register(create_social())
@@ -152,10 +142,10 @@ class TestExpressionManager:
         assert all(v > 0 for v in consumption.values())
 
     def test_cross_process_consumption_pauses_social(self):
-        """End-to-end of the restored loop: applying each fire's consumption
-        dict to a separate hormone store (mimicking hormonal_worker.consume
-        over the bus) drives the SOCIAL urge below threshold — proving the
-        runaway stops once depletion is actually applied cross-process."""
+        """End-to-end of the restored loop: applying each fire's consumption dict to a separate hormone store (mimicking
+        hormonal_worker.consume over the bus) drives the SOCIAL urge below threshold — proving the runaway stops once
+        depletion is actually applied cross-process.
+        """
         from titan_hcl.logic.expression_composites import create_social
         from titan_hcl.logic.hormonal_pressure import HormonalPressure
         social = create_social()

@@ -1,11 +1,4 @@
-"""§7.D D.4c — composite refinement (mutate-not-update / INV-OML-5).
-
-A (goal_class, action) whose verified wins GROW past a threshold since its last
-macro emit yields a SUCCESSOR composite `::v{n+1}` that cites its predecessor as
-lineage — the prior macro record is never overwritten. Covers the store
-accounting (version/wins_at_emit, refinement_candidates) + the _emit_macro
-successor payload + the _outer_deliberate refinement branch.
-"""
+"""D.4c — composite refinement (mutate-not-update)."""
 from titan_hcl.modules.self_learning_worker import (
     _DEFAULTS,
     _SelfLearningStore,

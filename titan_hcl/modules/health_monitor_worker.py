@@ -1,33 +1,4 @@
-"""titan_hcl/modules/health_monitor_worker.py — pluggable L3 health-
-monitor framework.
-
-Per SPEC v1.12.0 §9.B `health_monitor_worker` block + D-SPEC-67 + rFP
-`titan-docs/rFP_health_monitor_worker.md` (Maker greenlit 2026-05-17).
-
-Architecture in one paragraph:
-  - Boot: discover every HealthCheckPlugin subclass under
-    `titan_hcl.health.*`, filter by `applies_on` against this Titan's
-    role, instantiate each surviving plugin with its config dict.
-  - Tick (1Hz internal sleep loop): for every plugin whose
-    `next_fire_time` has elapsed, submit `plugin.check()` to a bounded
-    ThreadPoolExecutor with `Future.result(timeout=HEALTH_CHECK_TIMEOUT_S)`
-    enforcement. Each returned HealthResult is emitted as
-    `HEALTH_CHECK_RESULT(dst="all")` and appended to the journal.
-  - Heal: if `plugin.heal(result)` returns a non-None action AND the
-    daily cap + cooldown gates pass, emit
-    `HEAL_REQUEST(dst=plugin.owning_worker)` with a fresh correlation_id.
-    Bus dispatcher correlates the matching HEAL_RESULT (60s timeout =
-    failure). After receipt, emit `HEALTH_HEAL_ATTEMPT(dst="all")`. On
-    daily-cap exhaustion OR `HEALTH_HEAL_CONSECUTIVE_FAILURE_THRESHOLD`
-    consecutive failures, emit `HEALTH_HEAL_FAILED(dst="all")` P1
-    (Maker Telegram alert via existing pattern).
-  - State: persist `data/health_monitor/state.json` atomic-write per
-    §11.H.2 every 60s + on shutdown. Append-only journal
-    `data/health_monitor/events.jsonl` (50MB rotation).
-
-SOLE-sanctioned heal path = bus → owning worker. health_monitor never
-instantiates a second SocialXGateway or any other owning-worker class.
-"""
+"""titan_hcl/modules/health_monitor_worker.py — pluggable L3 health- monitor framework."""
 from __future__ import annotations
 
 import importlib
@@ -87,16 +58,9 @@ _JOURNAL_ROTATED = "events.jsonl.1"
 
 
 def _discover_plugins(titan_id: str) -> list[HealthCheckPlugin]:
-    """Import every `titan_hcl.health.*` submodule, find every
-    concrete HealthCheckPlugin subclass, filter by applies_on, instantiate.
-
-    Skips:
-      - The package __init__ (the contract module).
-      - Modules that fail to import (logged WARN; one bad plugin must
-        not take out the worker).
-      - Subclasses where applies_on excludes this Titan.
-
-    Returns the live list of plugin instances ready to schedule."""
+    """Import every `titan_hcl.health.*` submodule, find every concrete HealthCheckPlugin subclass, filter by
+    applies_on, instantiate.
+    """
     import titan_hcl.health as health_pkg
 
     plugins: list[HealthCheckPlugin] = []
@@ -142,10 +106,6 @@ def _discover_plugins(titan_id: str) -> list[HealthCheckPlugin]:
                     "applies_on=mainnet_only, cluster=%s",
                     cls.name, mainnet_cluster)
                 continue
-            # Per-plugin config dict — config.toml [health_monitor.<name>]
-            # AND fall through to top-level [<owning_section>] for legacy
-            # keys (social_x reads from [social_x] for db/key resolution).
-            # C.6: each section read fresh from its SHM slot via get_params.
             plugin_cfg = ((get_params("health_monitor") or {})
                           .get(cls.name) or {})
             # Pull the plugin's own top-level [<cls.name>] section too —
@@ -179,12 +139,7 @@ def _discover_plugins(titan_id: str) -> list[HealthCheckPlugin]:
 
 
 class _PluginRuntime:
-    """Per-plugin runtime state — schedule + heal history + pending
-    correlation IDs.
-
-    NOT serialized verbatim; the persistor builds a lean dict from
-    this for state.json.
-    """
+    """Per-plugin runtime state — schedule + heal history + pending correlation IDs."""
 
     def __init__(self, plugin: HealthCheckPlugin,
                   now: float, *,
@@ -207,11 +162,6 @@ class _PluginRuntime:
         # alert so we don't spam HEALTH_HEAL_FAILED every tick.
         self.last_heal_failed_emit_ts: float | None = (
             last_heal_failed_emit_ts)
-        # AUDIT §C fix (rFP §P2): restore last_result on boot. It was written to
-        # state.json (to_state_dict) but never passed back into the constructor
-        # → permanently None until the next check completed, losing the persisted
-        # last-known health status across respawn. to_dict() keys match the
-        # HealthResult dataclass fields, so HealthResult(**saved) round-trips.
         self.last_result: HealthResult | None = None
         if isinstance(last_result, dict):
             try:
@@ -246,11 +196,7 @@ class _PluginRuntime:
             self.heal_history_24h.popleft()
 
     def cooldown_ok(self, now: float) -> bool:
-        """Has the per-plugin cooldown elapsed since the last heal?
-
-        Uses success-cooldown after the most recent success, failure-
-        cooldown after the most recent failure/timeout. If no history,
-        cooldown is satisfied."""
+        """Has the per-plugin cooldown elapsed since the last heal?"""
         if self.last_heal_at is None or not self.heal_history_24h:
             return True
         last = self.heal_history_24h[-1]
@@ -272,9 +218,9 @@ def _state_dir() -> Path:
 
 
 def _atomic_write_json(path: Path, payload: dict) -> None:
-    """§11.H.2-compliant atomic write: tempfile + os.replace."""
+    """atomic write: tempfile + os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    # tempfile + os.replace per §11.H.2
+    # tempfile + os.replace
     with tempfile.NamedTemporaryFile(
             "w", dir=str(path.parent), prefix=path.name + ".",
             suffix=".tmp", delete=False) as tf:
@@ -346,7 +292,7 @@ def _append_journal(journal_path: Path, event_kind: str,
 
 def _send(send_queue, msg_type: str, src: str, dst: str,
           payload: dict, rid: Optional[str] = None) -> None:
-    """Non-blocking publish per §8.0.ter D-SPEC-48."""
+    """Non-blocking publish."""
     try:
         send_queue.put_nowait(make_msg(msg_type, src, dst, payload,
                                         rid=rid))
@@ -356,12 +302,6 @@ def _send(send_queue, msg_type: str, src: str, dst: str,
             msg_type, dst, e)
 
 
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel mirrored to
-# the SHM slot (`module_health_monitor_state.bin`) via ModuleStateWriter so
-# titan_hcl's 1Hz SHM poll + the orchestrator's MODULE_PROBE_REQUEST
-# dispatcher see real liveness rather than a boot-time "subscribed-but-
-# not-warm" lie. Flipped True only after plugin discovery + state load
-# complete.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -374,15 +314,7 @@ _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 def _heartbeat_loop(send_queue, name: str,
                      stop_event: threading.Event,
                      state_writer: Optional[Any] = None) -> None:
-    """Daemon thread — MODULE_HEARTBEAT every 30s.
-
-    Phase 11 §11.I.5: also publishes ModuleStateWriter.heartbeat() on the
-    SHM slot when `state_writer` is provided AND `_WORKER_READY` is True,
-    so guardian_hcl's SHM-staleness detector + observatory /v6/readiness
-    see fresh data on the same cadence as the legacy bus path. During the
-    boot window the slot keeps state="starting"/"booted" instead of
-    prematurely asserting state="running".
-    """
+    """Daemon thread — MODULE_HEARTBEAT every 30s."""
     while not stop_event.is_set():
         _send(send_queue, MODULE_HEARTBEAT, name, "guardian",
               {"ts": time.time()})
@@ -399,13 +331,11 @@ def _heartbeat_loop(send_queue, name: str,
 
 def _maker_alert_heal_failed(rt: "_PluginRuntime", reason: str,
                              attempts_today: int) -> None:
-    """2026-07-24 (PLAN_meditation_supervision_selfheal, claim C1) — wire the
-    documented-but-MISSING P1 Maker path. HEALTH_HEAL_FAILED was broadcast on
-    the bus but NO subscriber turned it into a Maker alert, so a subsystem a
-    plugin cannot auto-heal (e.g. a dead/DISABLED worker) escalated into a VOID
-    — the same 'nobody was told' failure mode as the 73h meditation stall. Alert
-    the Maker directly from the emitter, deduped per titan+plugin+reason so a
-    wedged subsystem cannot spam. Must never raise into the worker loop."""
+    """HEALTH_HEAL_FAILED was broadcast on the bus but NO subscriber turned it into a Maker alert, so a subsystem a
+    plugin cannot auto-heal (e.g. a dead/DISABLED worker) escalated into a VOID — the same 'nobody was told'
+    failure mode as the 73h meditation stall. Alert the Maker directly from the emitter, deduped per
+    titan+plugin+reason so a wedged subsystem cannot spam. Must never raise into the worker loop.
+    """
     try:
         from titan_hcl.core.state_registry import resolve_titan_id
         from titan_hcl.utils.maker_alert import send_maker_alert
@@ -426,11 +356,7 @@ def _maker_alert_heal_failed(rt: "_PluginRuntime", reason: str,
 def _record_heal_outcome(rt: _PluginRuntime, *, action: str,
                           result: str, reason: str,
                           send_queue, name: str) -> None:
-    """Record one heal outcome into the rolling history + emit
-    HEALTH_HEAL_ATTEMPT + check escalation triggers.
-
-    `result` ∈ {"success", "failed", "timeout"}.
-    """
+    """Record one heal outcome into the rolling history + emit HEALTH_HEAL_ATTEMPT + check escalation triggers."""
     now = time.time()
     rt.heal_history_24h.append({
         "ts": now, "action": action,
@@ -487,9 +413,9 @@ def _maybe_emit_heal_request(rt: _PluginRuntime,
                               last_result: HealthResult,
                               send_queue, name: str,
                               journal_path: Path) -> bool:
-    """If plugin's heal() returns a non-None action AND cap+cooldown
-    gates pass, emit HEAL_REQUEST + track correlation_id. Returns True
-    on emit, False on skip."""
+    """If plugin's heal() returns a non-None action AND cap+cooldown gates pass, emit HEAL_REQUEST + track
+    correlation_id. Returns True on emit, False on skip.
+    """
     now = time.time()
     rt.prune_heal_history(now)
 
@@ -554,8 +480,7 @@ def _maybe_emit_heal_request(rt: _PluginRuntime,
 def _check_pending_heal_timeouts(
         runtimes: dict[str, _PluginRuntime],
         send_queue, name: str) -> None:
-    """Sweep in-flight heal correlations; on >timeout, record as
-    timeout outcome."""
+    """Sweep in-flight heal correlations; on >timeout, record as timeout outcome."""
     now = time.time()
     for rt in runtimes.values():
         if not rt.pending_heals:
@@ -579,20 +504,8 @@ def _check_pending_heal_timeouts(
 @with_error_envelope(module_name="health_monitor", subsystem="entry", severity=_phase11_sev.FATAL)
 def health_monitor_worker_main(recv_queue, send_queue, name: str,
                                 config: dict) -> None:
-    """L3 module entry — Guardian supervised.
-
-    Boot sequence:
-      1. sys.path bootstrap (spawn mode).
-      2. setup_worker_bus (subscribe HEAL_RESULT + MODULE_SHUTDOWN).
-      3. resolve titan_id.
-      4. discover plugins, filter by applies_on, instantiate.
-      5. load state.json (restores schedule + heal history).
-      6. start heartbeat thread (30s).
-      7. Phase 11 §11.I.2 — SHM slot state=booted (replaces legacy
-         MODULE_READY bus emit per D-SPEC-141 / v1.65.0 locked D2).
-      8. main tick loop: per-plugin scheduler + bus drain.
-    """
-    # Phase 11 §11.I.5 — reset module-level readiness sentinel for both
+    """L3 module entry — Guardian supervised."""
+    # reset module-level readiness sentinel for both
     # fork-mode (parent's True is inherited) and spawn-mode (fresh False).
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
@@ -630,12 +543,6 @@ def health_monitor_worker_main(recv_queue, send_queue, name: str,
     titan_id = resolve_titan_id()
     boot_ts = time.time()
 
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 single-writer) ──
-    # Constructed BEFORE plugin discovery + state load so the slot
-    # publishes state="starting" immediately. titan_hcl's 1Hz SHM poll
-    # sees the worker is alive while it warms. health_monitor is
-    # MANDATORY per §3H.10 — it MUST be alive before any worker errors
-    # emit so the L3 self-heal pipeline can react.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -651,8 +558,6 @@ def health_monitor_worker_main(recv_queue, send_queue, name: str,
             "[HealthMonitor] Phase 11 ModuleStateWriter init failed "
             "(continuing — SHM slot will be absent): %s", _sw_err)
 
-    # === Heartbeat thread (started EARLY per Phase 11 §11.I.5 — covers ==
-    # === the slow plugin-discovery boot window with both bus + SHM) ===
     stop_event = threading.Event()
     hb_thread = threading.Thread(
         target=_heartbeat_loop,
@@ -670,10 +575,6 @@ def health_monitor_worker_main(recv_queue, send_queue, name: str,
     now = time.time()
     runtimes: dict[str, _PluginRuntime] = {}
 
-    # RFP_supervision_lifecycle §7.D / Phase D.1 — bus-INDEPENDENT save of the
-    # health runtimes on any shutdown (SIGTERM/control-group/PDEATHSIG). runtimes
-    # is mutated IN PLACE (stable ref), so the closure reads current state at
-    # shutdown. _save_state is an atomic file write (idempotent).
     from titan_hcl.core.worker_shutdown import register_shutdown_save
     register_shutdown_save(name, lambda: _save_state(state_path, runtimes))
 
@@ -697,17 +598,16 @@ def health_monitor_worker_main(recv_queue, send_queue, name: str,
         titan_id, len(runtimes),
         sorted(runtimes.keys()))
 
-    # === Phase 11 §11.I.2 — SHM slot transition starting → booted ====
+    # === — SHM slot transition starting → booted ====
     # (heartbeat thread already started above before plugin discovery)
-    # MODULE_READY bus emit DELETED per D-SPEC-141 / v1.65.0 locked D2.
+    # MODULE_READY bus emit DELETED per /.
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[HealthMonitor] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl) "
-                "titan_id=%s plugin_count=%d",
+                "[HealthMonitor] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl) titan_id=%s "
+                "plugin_count=%d",
                 titan_id, len(runtimes))
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
@@ -791,12 +691,6 @@ def health_monitor_worker_main(recv_queue, send_queue, name: str,
                 fut = executor.submit(_run_check)
                 in_flight_checks[pname] = fut
                 rt.next_fire_time = now + rt.plugin.cadence_s
-                # Async timeout enforcement: spawn a watchdog that
-                # cancels the future if it runs over HEALTH_CHECK_TIMEOUT_S.
-                # (ThreadPoolExecutor can't actually kill the thread; we
-                # let it complete in the background but stop awaiting it
-                # by recording a timeout result and dropping the future
-                # from in_flight on the next sweep.)
                 def _watchdog(pname=pname, fut=fut) -> None:
                     try:
                         fut.result(timeout=HEALTH_CHECK_TIMEOUT_S)
@@ -812,10 +706,6 @@ def health_monitor_worker_main(recv_queue, send_queue, name: str,
                                     f"{HEALTH_CHECK_TIMEOUT_S:.0f}s"),
                             heal_recommended=False,
                         )
-                        # Emit timeout result; sweep will replace it with
-                        # the real result when the future eventually
-                        # completes (or be dropped on the next pass since
-                        # we removed it from in_flight here).
                         _send(send_queue, HEALTH_CHECK_RESULT, name,
                               "all", timeout_result.to_dict())
                         _append_journal(
@@ -846,7 +736,7 @@ def health_monitor_worker_main(recv_queue, send_queue, name: str,
                         "exiting cleanly.")
                     shutdown_requested = True
                     break
-                # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────
+                # ── — MODULE_PROBE_REQUEST handler ─────
                 if msg_type == "MODULE_PROBE_REQUEST":
                     try:
                         from titan_hcl.core.probe_dispatcher import (

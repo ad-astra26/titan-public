@@ -1,42 +1,7 @@
-//! drift_bridge — D13/D14/D15 dual-emit (canonical ↔ legacy names).
-//!
-//! Per SPEC §3.1 D13/D14/D15: during Phase C transition (until C-S8 cleanup),
-//! the broker accepts publications under EITHER canonical or legacy names
-//! and dual-emits to subscribers. Consumers can listen on whichever name
-//! they have today; broker bridges automatically.
-//!
-//! # The 5 bridged pairs
-//!
-//! | Legacy (today)              | Canonical (SPEC §8)        | SPEC ref |
-//! |-----------------------------|----------------------------|----------|
-//! | `BUS_HANDOFF`               | `SWAP_HANDOFF`              | D13       |
-//! | `BUS_HANDOFF_CANCELED`       | `SWAP_HANDOFF_CANCELED`      | D13       |
-//! | `BUS_WORKER_ADOPT_REQUEST`   | `ADOPTION_REQUEST`           | D14       |
-//! | `BUS_WORKER_ADOPT_ACK`       | `ADOPTION_ACK`               | D14       |
-//! | `EPOCH_TICK`                 | `KERNEL_EPOCH_TICK`          | D15       |
-//!
-//! # Algorithm
-//!
-//! When the broker publishes a message, it calls [`bridge_emit_names`] which
-//! returns the list of names to fanout under. For non-bridged messages the
-//! list is just `[original]`. For bridged ones, both canonical + legacy
-//! names appear in the list; the broker fanouts to subscribers under each
-//! name with identical payload.
-//!
-//! # C-S8 cleanup
-//!
-//! This entire module + the bridged entries in `titan-core::bus_specs::SPECS`
-//! are deleted in C-S8 once all consumers migrate to canonical names.
+//! drift_bridge — / dual-emit (canonical ↔ legacy names).
 
-/// Returns the list of message names to fanout under for a given message
-/// type. Includes the original name PLUS the bridge partner if applicable.
-///
-/// # Examples
-///
-/// - `bridge_emit_names("KERNEL_EPOCH_TICK")` → `["KERNEL_EPOCH_TICK", "EPOCH_TICK"]`
-/// - `bridge_emit_names("EPOCH_TICK")` → `["EPOCH_TICK", "KERNEL_EPOCH_TICK"]`
-/// - `bridge_emit_names("BODY_STATE")` → `["BODY_STATE"]` (not bridged)
-/// - `bridge_emit_names("UNKNOWN")` → `["UNKNOWN"]`
+/// Returns the list of message names to fanout under for a given message type. Includes the original name PLUS
+/// the bridge partner if applicable.
 pub fn bridge_emit_names(msg_type: &str) -> Vec<&'static str> {
     let canonical_partner: Option<&'static str> = match msg_type {
         "SWAP_HANDOFF" => Some("BUS_HANDOFF"),
@@ -78,8 +43,8 @@ pub fn bridge_emit_names(msg_type: &str) -> Vec<&'static str> {
     }
 }
 
-/// Returns `true` if the given message type is part of a Phase C drift
-/// bridge pair (D13/D14/D15). Used by broker stats / arch_map auditing.
+/// Returns `true` if the given message type is part of a drift bridge pair. Used by broker stats / arch_map
+/// auditing.
 pub fn is_bridged(msg_type: &str) -> bool {
     matches!(
         msg_type,

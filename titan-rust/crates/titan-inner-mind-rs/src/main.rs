@@ -1,12 +1,4 @@
 //! titan-inner-mind-rs — Inner-mind trinity daemon.
-//!
-//! Per SPEC §9.A `titan-inner-mind-rs` row + master plan §10.5 chunk C5-3:
-//! 23.49 Hz Schumann tick (G13 — body × 3), reads sensor_cache_inner_mind +
-//! inner_lower topology slice, applies UNIFIED + LOCAL filter_down to
-//! mind[0:15], applies ground_up to mind[10:15] WILLING ONLY (G10 —
-//! thinking[0:5] + feeling[5:10] are NOT grounded), writes
-//! inner_mind_15d.bin (84 bytes total) content-hash gated, publishes
-//! MIND_STATE (P1 coalesce-by-(src,type)) every tick.
 
 mod tick_loop;
 
@@ -29,9 +21,8 @@ struct Cli {
     authkey_hex: Option<String>,
     #[arg(long, env = "TITAN_KERNEL_SHM_DIR")]
     shm_dir: Option<PathBuf>,
-    /// Data directory for disk-persistent state (§G5.2 item 4 checkpoint
-    /// sidecars + §24 sovereign-backup chain). Defaults to "data" relative
-    /// to cwd. D-SPEC-126.
+    /// Data directory for disk-persistent state ( item 4 checkpoint sidecars + sovereign-backup chain). Defaults to
+    /// "data" relative to cwd.
     #[arg(long, env = "TITAN_KERNEL_DATA_DIR")]
     data_dir: Option<PathBuf>,
     #[arg(long, env = "TITAN_KERNEL_LOG_LEVEL", default_value = "info")]

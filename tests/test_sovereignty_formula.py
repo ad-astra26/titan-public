@@ -1,10 +1,4 @@
-"""P3 — the ONE sovereignty metric `S = 0.7·E + 0.3·V` (RFP_synthesis_decision_authority).
-
-Covers: E (substrate-cited token share), the refined V (verification share —
-timechain-anchored cited fraction, lifted to 1.0 by a passing tool/oracle
-verdict, zeroed by an OVG consistency failure), the 0.7/0.3 weights, the [0,1]
-clamp, and the degenerate cases (nothing cited / surfaced / empty → honest S=0).
-"""
+"""P3 — the ONE sovereignty metric `S = 0.7·E + 0.3·V`."""
 
 import math
 

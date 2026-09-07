@@ -1,65 +1,4 @@
-"""life_force_worker — Python L2 module hosting the LifeForceEngine instance.
-
-Per rFP_titan_hcl_l2_separation_strategy.md §4.G (LOCKED 2026-05-05;
-SHIPPED 2026-05-15) + SPEC v1.8.3 §9.B life_force_worker block +
-D-SPEC-57.
-
-ACTIVE: always-on autostart. No flag-gate (replaces cognitive_worker
-chunk 8M.6 Track 1 drift per §0 vision target).
-
-Owns:
-  - LifeForceEngine (titan_hcl/logic/life_force.py — 545 LOC, 13
-    methods: Chi (Λ) 3×3 Trinity vitality math, adaptive
-    developmental-age weights, bidirectional Mind-bridge flow,
-    circulation rate, behavioral-state classifier, contemplation /
-    GRAND-CYCLE conviction, metabolic-drain accumulator).
-  - In-memory chi_history ring (last 100 evaluate results — exposed
-    via /v4/chi chi_trend + LifeForceProxy.get_chi_history).
-  - data/life_force_state.json persistence (SAVE_NOW snapshot of
-    LifeForceEngine.get_state() — 13 fields per life_force.py:492-509).
-  - life_force_state.bin SHM slot (G21 single-writer; 1 Hz; payload
-    per SPEC §7.1 v1.8.3).
-  - LifeForceProxy dispatch handler (3 work-RPC actions per
-    phase_c_rpc_exemptions.yaml::work_rpc_sites — all ≤5s per G19).
-
-Bus subscriptions (SPEC §9.B life_force_worker block):
-  REQUIRED — bus.QUERY (dst=life_force) for LifeForceProxy dispatch
-             + KERNEL_EPOCH_TICK (drives evaluate)
-             + DREAM_STATE_CHANGED (set_dreaming + recovery)
-             + MEDITATION_COMPLETE (drain *= 0.85 per Maker Q4)
-             + EXPRESSION_FIRED (accumulate_metabolic_pressure)
-             + NEUROMOD_STATS_UPDATED (cached for next inputs read)
-             + MODULE_SHUTDOWN + SAVE_NOW
-  OPTIONAL — HORMONAL_STATE_UPDATED (cached; degraded path)
-
-Bus publications:
-  - LIFE_FORCE_UPDATED       (1Hz coalesced; bulk via SHM)
-  - CHI_UPDATED              (per evaluate; producer flipped from
-                              cognitive_worker per v1.8.3 §4.G —
-                              feeds chi.state cache key for /v4/chi)
-  - FATIGUE_LEVEL_CRITICAL   (single-shot on drain≥0.7 upward,
-                              edge-debounced reset ≤0.6)
-  - NEUROMOD_EXTERNAL_NUDGE  (per evaluate, source="life_force_chi_health" —
-                              closes §4.Q D-SPEC-54 orphan nudge)
-  - MODULE_HEARTBEAT / MODULE_SHUTDOWN (standard per §11; legacy MODULE_READY
-                              retired per Phase 11 §11.I.2 — SHM slot
-                              state=booted is the contract)
-
-SHM reads:
-  - life_force_inputs.bin (cognitive_worker is G21 writer; this worker
-    reads the 16-input bridge payload per KERNEL_EPOCH_TICK)
-
-SHM writes:
-  - life_force_state.bin (G21 single-writer = this worker)
-
-Migration map per SPEC §9.B v1.8.3:
-  cognitive_worker.py:1545-1592 chunk 8M.6 init    → REMOVED (this worker)
-  cognitive_worker.py:2364-2497 evaluate orchestration → REMOVED (this worker)
-  cognitive_worker.py 5 chi reader sites           → use LifeForceShmReader
-  spirit_worker.py 77 dead readers                 → DELETED (Phase A+B
-                                                     accepted DISABLED)
-  inner_coordinator.py self._life_force.set_dreaming → bus-event-only
-"""
+"""life_force_worker — Python L2 module hosting the LifeForceEngine instance."""
 from __future__ import annotations
 
 import json
@@ -88,10 +27,6 @@ logger = logging.getLogger(__name__)
 
 MODULE_NAME = "life_force"
 
-# Phase 11 §11.I.3 / §11.I.5 (Chunk 11N) — module-level readiness sentinel
-# mirrored to per-process SHM slot via ModuleStateWriter. Heartbeat
-# publishes to the SHM slot only once True so slot stays at
-# "starting"/"booted" during boot window.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -101,17 +36,17 @@ _WORKER_READY: bool = False
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 # Cadence + lifecycle constants.
-_HEARTBEAT_INTERVAL_S = 10.0            # SPEC §10.B MODULE_HEARTBEAT_INTERVAL_S
+_HEARTBEAT_INTERVAL_S = 10.0            # MODULE_HEARTBEAT_INTERVAL_S
 _POLL_INTERVAL_S = 0.2                  # recv loop poll cadence
 _STATE_CHECKPOINT_INTERVAL_S = 300.0   # periodic disk checkpoint — survives an
 #                                        ungraceful crash (loses <= 1 interval)
-_SHM_PUBLISH_INTERVAL_S = 1.0           # life_force_state.bin 1 Hz per SPEC §7.1
+_SHM_PUBLISH_INTERVAL_S = 1.0           # life_force_state.bin 1 Hz
 _STATS_NOTIFY_INTERVAL_S = 1.0          # LIFE_FORCE_UPDATED bus notification cadence
 
 # Persisted state file (SAVE_NOW snapshot).
 _PERSIST_PATH = Path("data/life_force_state.json")
 
-# Topics subscribed by life_force_worker (per SPEC §9.B v1.8.3).
+# Topics subscribed by life_force_worker.
 _LIFE_FORCE_WORKER_SUBSCRIBE_TOPICS: list[str] = [
     bus.QUERY,                       # LifeForceProxy dispatch (dst=life_force)
     bus.KERNEL_EPOCH_TICK,           # drives evaluate via inputs SHM read
@@ -125,7 +60,7 @@ _LIFE_FORCE_WORKER_SUBSCRIBE_TOPICS: list[str] = [
     bus.SAVE_NOW,
 ]
 # HORMONAL_STATE_UPDATED is added at runtime IF the constant exists in
-# bus.py (per SPEC §9.B OPTIONAL — informational only; the actual
+# bus.py (per OPTIONAL — informational only; the actual
 # hormonal_vitality input comes via life_force_inputs.bin bridge).
 _OPTIONAL_HORMONAL_TOPIC = "HORMONAL_STATE_UPDATED"
 
@@ -148,12 +83,7 @@ def _send_msg(send_queue, msg_type: str, src: str, dst: str, payload: dict,
 
 def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None,
                     state_writer: Optional[Any] = None) -> None:
-    """Emit MODULE_HEARTBEAT to guardian_HCL with current RSS.
-
-    Phase 11 §11.I.5 (Chunk 11N): also publishes ModuleStateWriter.heartbeat()
-    on the SHM slot when `state_writer` is provided AND `_WORKER_READY`
-    is True (the SHM slot stays at state="starting"/"booted" until then).
-    """
+    """Emit MODULE_HEARTBEAT to guardian_HCL with current RSS."""
     try:
         import resource
         rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
@@ -194,11 +124,7 @@ def _send_response(send_queue, src_name: str, dst: str, payload: dict,
 
 
 def _init_life_force_engine(config: dict) -> Any:
-    """Construct LifeForceEngine + load drain_passive_decay from config.
-
-    Mirrors the cognitive_worker chunk 8M.6 init at lines 1555-1590
-    pre-extraction. Cold-boot safe.
-    """
+    """Construct LifeForceEngine + load drain_passive_decay from config."""
     try:
         from titan_hcl.logic.life_force import LifeForceEngine
     except Exception as e:
@@ -229,11 +155,7 @@ def _init_life_force_engine(config: dict) -> Any:
 
 
 def _try_load_persisted(engine) -> None:
-    """Load data/life_force_state.json on boot (if present + decodable).
-
-    Restores 13 fields per LifeForceEngine.restore_state. Cold-boot OK
-    (no file = stays at __init__ defaults).
-    """
+    """Load data/life_force_state.json on boot (if present + decodable)."""
     if engine is None:
         return
     try:
@@ -257,11 +179,7 @@ def _try_load_persisted(engine) -> None:
 
 
 def _save_persisted(engine) -> None:
-    """Snapshot LifeForceEngine.get_state() to data/life_force_state.json.
-
-    Atomic write via .tmp + rename. Called from SAVE_NOW handler + clean
-    shutdown.
-    """
+    """Snapshot LifeForceEngine.get_state() to data/life_force_state.json."""
     if engine is None:
         return
     try:
@@ -288,19 +206,14 @@ def _save_persisted(engine) -> None:
 @with_error_envelope(module_name="life_force", subsystem="entry", severity=_phase11_sev.FATAL)
 def life_force_worker_main(recv_queue, send_queue, name: str,
                            config: dict) -> None:
-    """Main loop for the life_force_worker subprocess.
-
-    Hosts LifeForceEngine + serves bus.QUERY work-RPC dispatch +
-    drives evaluate per KERNEL_EPOCH_TICK + publishes
-    life_force_state.bin SHM slot at 1 Hz via dedicated thread.
-    """
+    """Main loop for the life_force_worker subprocess."""
     # === BOILERPLATE: spawn-mode sys.path bootstrap ===
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
-    # === BOILERPLATE: Phase B.2 §C7 socket-mode bus client setup ===
+    # === BOILERPLATE: socket-mode bus client setup ===
     # Build topics with optional HORMONAL_STATE_UPDATED (soft-dep).
     topics = list(_LIFE_FORCE_WORKER_SUBSCRIBE_TOPICS)
     if hasattr(bus, _OPTIONAL_HORMONAL_TOPIC):
@@ -325,7 +238,7 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
         logger.debug(
             "[LifeForceWorker] pdeathsig install skipped: %s", _err)
 
-    # Phase 11 §11.I.5 (Chunk 11N) — reset module-level readiness sentinel
+    # reset module-level readiness sentinel
     # on every entry.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
@@ -341,10 +254,10 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
     boot_ts = time.time()
 
     logger.info(
-        "[LifeForceWorker] Booting (titan_id=%s) — rFP §4.G + D-SPEC-57",
+        "[LifeForceWorker] Booting (titan_id=%s) — plan",
         titan_id)
 
-    # ── Phase 11 §11.I.5 / Chunk 11N — SHM state-slot writer (G21) ──
+    # ── / — SHM state-slot writer ──
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -362,7 +275,7 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
             "[LifeForceWorker] Phase 11 ModuleStateWriter init failed "
             "(continuing — SHM slot disabled): %s", _sw_err)
 
-    # === MODULE-SPECIFIC: LifeForceEngine init + persistence restore ===
+    # === MODULE-IFIC: LifeForceEngine init + persistence restore ===
     engine = _init_life_force_engine(config)
     if engine is None:
         logger.error(
@@ -371,13 +284,13 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
         sys.exit(1)
     _try_load_persisted(engine)
 
-    # RFP_supervision_lifecycle §7.D / Phase D.1 — bus-INDEPENDENT save of the
+    # bus-INDEPENDENT save of the
     # metabolic engine state on any shutdown (SIGTERM/control-group/PDEATHSIG),
-    # not only the bus SAVE_NOW path. _save_persisted is idempotent (G16).
+    # not only the bus SAVE_NOW path. _save_persisted is idempotent.
     from titan_hcl.core.worker_shutdown import register_shutdown_save
     register_shutdown_save(name, lambda: _save_persisted(engine))
 
-    # === MODULE-SPECIFIC: SHM publisher init ===
+    # === MODULE-IFIC: SHM publisher init ===
     state_publisher = None
     try:
         from titan_hcl.logic.life_force_state_publisher import (
@@ -390,7 +303,7 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
             "worker continues without SHM visibility: %s",
             _shm_err, exc_info=True)
 
-    # === MODULE-SPECIFIC: life_force_inputs.bin SHM reader ===
+    # === MODULE-IFIC: life_force_inputs.bin SHM reader ===
     inputs_reader = None
     try:
         from titan_hcl.logic.life_force_inputs_specs import (
@@ -399,8 +312,7 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
         inputs_reader = StateRegistryReader(
             LIFE_FORCE_INPUTS_SPEC, ensure_shm_root(titan_id))
         logger.info(
-            "[LifeForceWorker] life_force_inputs.bin reader attached "
-            "(G18 SHM read; producer = cognitive_worker)")
+            "[LifeForceWorker] life_force_inputs.bin reader attached (producer = cognitive_worker)")
     except Exception as _r_err:
         logger.error(
             "[LifeForceWorker] inputs reader init failed: %s — engine "
@@ -408,15 +320,14 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
             "publishes",
             _r_err, exc_info=True)
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ─────────
-    # Legacy MODULE_READY bus emit retired per locked D2.
+    # ── — slot transition: starting → booted ─────────
+    # Legacy MODULE_READY bus emit retired.
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[LifeForceWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[LifeForceWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[LifeForceWorker] Phase 11 write_state(booted) failed: %s",
@@ -428,7 +339,7 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
     fatigue_armed = {"value": True}        # edge-debounce arm for FATIGUE_LEVEL_CRITICAL
     fatigue_emit_count = {"value": 0}      # heartbeat metric
 
-    # === MODULE-SPECIFIC: 1 Hz SHM publisher thread ===
+    # === MODULE-IFIC: 1 Hz SHM publisher thread ===
     _periodic_stop = threading.Event()
 
     def _periodic_publish_loop():
@@ -492,15 +403,6 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
                             state_writer=_state_writer)
             last_heartbeat = now
 
-        # ── Periodic disk checkpoint (survives ANY crash) ──
-        # _save_persisted is otherwise only called on SAVE_NOW (graceful) /
-        # clean exit, so an ungraceful death (shm_pid_dead / SIGKILL / SIGSEGV)
-        # loses all chi-state since the last graceful save — life_force_state.json
-        # was observed frozen ~2 days fleet-wide. Time-gated so any crash loses
-        # at most one interval. Runs at the loop top (every iteration), so it
-        # fires regardless of inbound traffic (no except-Empty trap). NON-BLOCKING:
-        # offloaded to a single-slot daemon thread so the disk write never stalls
-        # the heartbeat under IO/swap pressure (would trip a false shm_pid_dead).
         if (now - last_state_checkpoint > _STATE_CHECKPOINT_INTERVAL_S
                 and (_ckpt_thread[0] is None or not _ckpt_thread[0].is_alive())):
             last_state_checkpoint = now
@@ -523,7 +425,7 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
         except (KeyboardInterrupt, SystemExit):
             break
 
-        # B.2.1 supervision-transfer dispatch
+        # supervision-transfer dispatch
         try:
             from titan_hcl.core import worker_swap_handler as _swap
             if _swap.maybe_dispatch_swap_msg(msg):
@@ -533,7 +435,7 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
 
         msg_type = msg.get("type", "")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ────────
+        # ── — MODULE_PROBE_REQUEST handler ────────
         if msg_type == bus.MODULE_PROBE_REQUEST:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -581,8 +483,6 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
             continue
 
         if msg_type == bus.MEDITATION_COMPLETE:
-            # Maker Q4 lock 2026-05-15 — proportional drain recovery
-            # (matches dreaming *= 0.93 precedent at life_force.py:303).
             try:
                 prev = float(getattr(engine, "_metabolic_drain", 0.0))
                 new = prev * LIFE_FORCE_MEDITATION_RECOVERY_FACTOR
@@ -601,10 +501,6 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
             # Accumulate metabolic_drain from expression activity.
             payload = msg.get("payload", {}) or {}
             try:
-                # Tier-2 fires carry composite + neuromod_cost + somatic_cost
-                # estimates. Fall back to small constant if absent (matches
-                # life_force.py:accumulate_metabolic_pressure docstring's
-                # 0-0.01 typical band).
                 neuromod_pressure = float(
                     payload.get("neuromod_cost", 0.002) or 0.002
                 )
@@ -619,12 +515,6 @@ def life_force_worker_main(recv_queue, send_queue, name: str,
                     e)
             continue
 
-        # NEUROMOD_STATS_UPDATED + optional HORMONAL_STATE_UPDATED are
-        # informational only — the actual neuromodulator_homeostasis +
-        # hormonal_vitality inputs come via life_force_inputs.bin bridge
-        # from cognitive_worker (cognitive_worker reads these bus events
-        # too and packs the derived values into the inputs payload).
-        # We accept them here for future use but do NOT recompute directly.
         if msg_type == bus.NEUROMOD_STATS_UPDATED:
             continue
         if hasattr(bus, _OPTIONAL_HORMONAL_TOPIC) and \
@@ -692,10 +582,6 @@ def _handle_epoch_tick(
 
     inputs = _read_inputs_from_shm(inputs_reader)
     if inputs is None:
-        # Cold boot — cognitive_worker hasn't published yet. Engine uses
-        # evaluate() defaults; consumers see BOOTSTRAP state via the SHM
-        # stub. Don't emit CHI_UPDATED until first real evaluate (consumers
-        # have no signal to attach to anyway).
         return
 
     # Filter out meta-fields (schema_version, ts) — pass only the 16
@@ -722,12 +608,9 @@ def _handle_epoch_tick(
     engine._latest_chi = chi
     latest_chi["result"] = chi
 
-    # CHI_UPDATED — feeds chi.state cache key (api_subprocess
-    # BusSubscriber maps payload → /v4/chi). Producer flipped from
-    # cognitive_worker per v1.8.3 §4.G D-SPEC-57.
     _send_msg(send_queue, bus.CHI_UPDATED, name, "all", chi)
 
-    # NEUROMOD_EXTERNAL_NUDGE — chi_health bridge (closes §4.Q D-SPEC-54
+    # NEUROMOD_EXTERNAL_NUDGE — chi_health bridge (closes
     # orphan from the now-deleted spirit_worker.py:3770 set_chi_health).
     try:
         drain = float(getattr(engine, "_metabolic_drain", 0.0) or 0.0)
@@ -744,8 +627,6 @@ def _handle_epoch_tick(
         logger.warning(
             "[LifeForceWorker] chi_health NUDGE emit failed: %s", e)
 
-    # FATIGUE_LEVEL_CRITICAL — single-shot on drain≥0.7 upward crossing,
-    # edge-debounced reset ≤0.6 per Maker Q6 + SPEC v1.8.3 §8.7.
     try:
         drain = float(getattr(engine, "_metabolic_drain", 0.0) or 0.0)
         if fatigue_armed["value"] and drain >= LIFE_FORCE_FATIGUE_THRESHOLD:
@@ -785,12 +666,7 @@ def _handle_query(
     send_queue,
     name: str,
 ) -> None:
-    """Dispatch QUERY action to LifeForceEngine.
-
-    Every action listed here corresponds to a row in
-    phase_c_rpc_exemptions.yaml::work_rpc_sites under life_force_proxy:.
-    Per G19: each call is bounded by caller timeout (≤5s on proxy side).
-    """
+    """Dispatch QUERY action to LifeForceEngine."""
     payload = msg.get("payload", {}) or {}
     action = payload.get("action", "")
     rid = msg.get("rid")

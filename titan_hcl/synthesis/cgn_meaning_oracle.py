@@ -1,35 +1,4 @@
-"""Phase 6 — `CGNMeaningOracle` (§P6.H — graduates the P4 stub).
-
-Concrete `MeaningOraclePlug` per SPEC §25.3 + §25.5 + INV-Syn-1 / INV-1:
-
-  > CGN remains the sole grounding authority; the synthesis engine
-  > REQUESTS groundings, never creates them.
-
-This module **does not** replace ``CGNRegistrationBridge`` (the P4
-spine-registry bridge); it sits alongside it as the
-``MeaningOraclePlug`` surface the OracleRouter + synthesis_worker
-consume. ``CGNRegistrationBridge.ensure_grounded()`` returns a stub
-``Grounding(grounded=False, note="phase4_stub")``; ``CGNMeaningOracle``
-graduates that to:
-
-- ``meaning_of(concept)`` — reads the four spine strands
-  (declarative / procedural / episodic / felt) from the Kuzu Concept
-  spine via an injected ``concept_reader`` callable. Returns a
-  ``MeaningStrand`` whose strand lists carry concept anchor TX hashes.
-- ``ground(concept, felt)`` — delegates to the live CGN process via an
-  injected ``cgn_grounder`` callable (the synthesis_worker wires this
-  to CGN's `ground_concept` bus surface). CGN authors the grounding;
-  this oracle never creates one.
-
-Both injections soft-fail to a stub when CGN is degraded — keeping
-INV-Syn-1 honored (we never invent a grounding) while preserving
-production stability (a CGN restart should NOT cascade-crash the
-synthesis_worker).
-
-The plug exposes ``oracle_id="cgn"`` for the Observatory router
-listing (P6.K). Free cost class — CGN's compute is amortized in the
-inner-trinity ticks; no per-call SOL cost.
-"""
+"""`CGNMeaningOracle` (graduates the P4 stub)."""
 from __future__ import annotations
 
 import logging
@@ -47,29 +16,14 @@ from titan_hcl.synthesis.plugs import (
 logger = logging.getLogger(__name__)
 
 
-# ``concept_reader(concept_id, version) -> dict | None`` —
-# Returns a dict carrying the spine concept's strand arrays:
-#   {
-#     "declarative_anchors": [tx_hash, ...],
-#     "procedural_anchors":  [tx_hash, ...],
-#     "episodic_anchors":    [tx_hash, ...],
-#     "felt_anchors":        [tx_hash, ...],
-#   }
-# Missing concept → None. Synthesis_worker wires this to
-# ``EngramStore.read_spine_strands(...)`` (or a Kuzu read wrapper).
 ConceptReader = Callable[[str, int], Optional[dict]]
 
-# ``cgn_grounder(concept_id, version, valence, arousal, neuromods) -> dict``
-# Returns:
-#   {"grounding_id": <str>, "strength": <float [0..1]>, "ts": <float>}
-# OR raises / returns None when CGN is degraded. Synthesis_worker wires
-# this to CGN's bus surface.
 CGNGrounder = Callable[[str, int, float, float, dict], Optional[dict]]
 
 
 def _default_concept_reader(concept_id: str, version: int) -> Optional[dict]:
-    """No-op reader — synthesis_worker MUST inject the real one at boot.
-    Surfaces clearly in tests + logs (returns None → empty strand).
+    """No-op reader — synthesis_worker MUST inject the real one at boot. Surfaces clearly in tests + logs (returns
+    None → empty strand).
     """
     logger.debug(
         "[cgn_meaning_oracle] default concept_reader called for %s:v%d — "
@@ -90,15 +44,7 @@ def _default_cgn_grounder(
 
 
 class CGNMeaningOracle:
-    """`MeaningOraclePlug` graduating `cgn_bridge.py`'s P4 stub.
-
-    INV-Syn-1 / INV-1: CGN is the sole grounding authority. This class
-    requests groundings; it never invents them. On CGN degraded the
-    grounder returns None and we surface a degraded Grounding
-    (``strength=0.0``, ``grounding_id=""``) — the consumer treats it
-    the same as the P4 stub for groundedness-formula purposes (felt
-    coverage = 0).
-    """
+    """`MeaningOraclePlug` graduating `cgn_bridge.py`'s P4 stub."""
 
     oracle_id: str = "cgn"
     cost_class: str = "free"
@@ -117,13 +63,7 @@ class CGNMeaningOracle:
     # ── meaning_of ──────────────────────────────────────────────────────
 
     def meaning_of(self, concept: ConceptRef) -> MeaningStrand:
-        """Read the four spine strands for a concept.
-
-        Missing concept or concept_reader degraded → returns a
-        MeaningStrand with all four strand lists empty (consumer
-        treats this as "no meaning yet" — same shape as a freshly
-        materialized concept).
-        """
+        """Read the four spine strands for a concept."""
         try:
             row = self._concept_reader(concept.concept_id, concept.version)
         except Exception:
@@ -147,13 +87,7 @@ class CGNMeaningOracle:
     # ── ground ──────────────────────────────────────────────────────────
 
     def ground(self, concept: ConceptRef, felt: FeltContext) -> Grounding:
-        """Request CGN to ground this concept in the felt context.
-
-        CGN authors the Grounding (INV-Syn-1). On CGN degraded / grounder
-        raises / grounder returns None, we return a degraded Grounding
-        with ``strength=0.0`` so the caller sees "no felt strand attached
-        yet" — never a fake grounding.
-        """
+        """Request CGN to ground this concept in the felt context."""
         valence = float(felt.valence)
         arousal = float(felt.arousal)
         neuromods = dict(felt.neuromods or {})
@@ -173,7 +107,7 @@ class CGNMeaningOracle:
         if not isinstance(result, dict):
             # CGN degraded — surface a degraded Grounding (strength=0)
             # so consumer knows the felt strand is unattached. NEVER
-            # invent a real grounding — INV-Syn-1 / INV-1.
+            # invent a real grounding — /.
             return Grounding(
                 concept=concept,
                 grounding_id="",

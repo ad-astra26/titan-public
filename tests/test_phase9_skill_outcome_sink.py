@@ -1,8 +1,4 @@
-"""Phase 9 P9.D — ToolPlugBase skill-outcome sink wiring.
-
-The invoke() wrapper feeds (skill_id, success) to the sink ONLY when the tool
-call was a delegated compiled skill (parent_skill_id set). Closes the P8
-increment_* gap + drives the SkillFailureTracker (repair-fork-on-failure)."""
+"""ToolPlugBase skill-outcome sink wiring."""
 
 from titan_hcl.synthesis.tools.base import ToolPlugBase
 from titan_hcl.synthesis.plugs import ToolCall

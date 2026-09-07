@@ -1,14 +1,4 @@
-"""BoundedRing unit tests — the per-subscriber ring buffer with P0 reserve.
-
-`BoundedRing` is live code: `BrokerSubscriber.ring` still uses it
-(`titan_hcl/core/bus_socket.py:428`). These tests were preserved when the
-surrounding `BusSocketServer`-dependent tests were retired (the Python broker
-was deleted in D8-1 / commit 69035803 — titan-kernel-rs owns the bus broker
-under fleet-wide Phase C per rFP §12.1; the live broker fanout/filter/skip
-behavior is tested in `titan-rust/crates/titan-bus/src/broker.rs`). Carried
-over verbatim from the retired `tests/test_bus_socket_server.py` BoundedRing
-block (Phase B.2 C4).
-"""
+"""BoundedRing unit tests — the per-subscriber ring buffer with P0 reserve."""
 
 from __future__ import annotations
 

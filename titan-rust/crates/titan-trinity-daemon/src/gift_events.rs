@@ -1,41 +1,5 @@
-//! gift_events — `BODY_BALANCE_GIFT` + `MIND_BALANCE_GIFT` wire encoders
-//! and decoders for the §G5.1 UP-leg balance-gift event family (P0.5 /
-//! PLAN §6.5 / D-SPEC-131).
-//!
-//! Wire shape per `feedback_bus_dst_must_have_subscriber` + SPEC §8.6
-//! convention: structured `rmpv::Value::Map` payload — NEVER an opaque
-//! binary blob — so consumers can introspect via `rmpv::decode` without
-//! a custom binary protocol. Encoders return `Value::Map` (delivered
-//! directly to `BusClient::publish` per SPEC §8.2 line 789 + §8.10 line 900,
-//! same pattern used by [`crate::subscriptions::encode_filter_down_payload`]).
-//!
-//! ## Payload schema
-//!
-//! ```text
-//! {
-//!   "src":                 "body" | "mind",
-//!   "side":                "inner" | "outer",
-//!   "gift_amplitude":      f64,
-//!   "cycle_duration_s":    f64,
-//!   "cycle_tick_count":    u64,
-//!   "per_dim_contribution": [f64; N],      // N=5 body, 15 mind
-//!   "peak_excursion":      [f64; N],
-//!   "path_length":         [f64; N],
-//!   "excursion_integral":  [f64; N],
-//!   "direction_flips":     [u64; N],
-//!   "polarity_max":        f64,
-//!   "polarity_at_balance": f64,
-//!   "coherence_climb_max": f64,            // present in mind gift only; absent / 0.0 in body
-//!   "snapshots":           binary u8-quantised ring (32·N bytes)
-//!                          [see `journey::u8_quantise_ring`]
-//!   "ts":                  f64
-//! }
-//! ```
-//!
-//! Sovereign-half preserved: a payload's `side` is set by the publishing
-//! daemon (`Inner` for `titan-{inner-body,inner-mind}-rs`; `Outer` for
-//! `titan-{outer-body,outer-mind}-rs`). The receiving spirit daemon
-//! (`inner-spirit` / `outer-spirit`) discards gifts of the opposite side.
+//! gift_events — `BODY_BALANCE_GIFT` + `MIND_BALANCE_GIFT` wire encoders and decoders for the UP-leg balance-gift
+//! event family (PLAN).
 
 use rmpv::Value;
 
@@ -45,10 +9,10 @@ use crate::journey::{
     JOURNEY_SNAPSHOT_RING_LEN,
 };
 
-/// Bus message type for the §G5.1 UP-leg body-balance gift.
+/// Bus message type for the UP-leg body-balance gift.
 pub const BODY_BALANCE_GIFT_TOPIC: &str = "BODY_BALANCE_GIFT";
 
-/// Bus message type for the §G5.1 UP-leg mind-balance gift.
+/// Bus message type for the UP-leg mind-balance gift.
 pub const MIND_BALANCE_GIFT_TOPIC: &str = "MIND_BALANCE_GIFT";
 
 fn arr_f32<const N: usize>(v: &[f32; N]) -> Value {
@@ -63,8 +27,8 @@ fn arr_u16<const N: usize>(v: &[u16; N]) -> Value {
     )
 }
 
-/// Encode a `BODY_BALANCE_GIFT` payload as a structured rmpv Value.
-/// `N` is the body tensor dim (5 for both inner_body + outer_body).
+/// Encode a `BODY_BALANCE_GIFT` payload as a structured rmpv Value. `N` is the body tensor dim (5 for both
+/// inner_body + outer_body).
 pub fn encode_body_balance_gift<const N: usize>(
     side: TrinitySide,
     digest: &BodyJourneyDigest<N>,
@@ -190,13 +154,11 @@ pub fn encode_mind_balance_gift<const N: usize>(
     ])
 }
 
-/// Subset of [`BodyJourneyDigest`] / [`MindJourneyDigest`] that the spirit
-/// daemon actually needs from a decoded payload — `gift_amplitude` and
-/// (optionally) `side` for sovereign-half routing. The full per-dim
-/// arrays are decoded to a Vec because the spirit daemon only multiplies
-/// the amplitude by the const Q/L/D mask; it doesn't need the original
-/// tensor digest. (The persistence worker on Python L2 reads the full
-/// payload and writes the SQL row independently — that's a separate path.)
+/// Subset of [`BodyJourneyDigest`] / [`MindJourneyDigest`] that the spirit daemon actually needs from a decoded
+/// payload — `gift_amplitude` and (optionally) `side` for sovereign-half routing. The full per-dim arrays are
+/// decoded to a Vec because the spirit daemon only multiplies the amplitude by the const Q/L/D mask; it doesn't
+/// need the original tensor digest. (The persistence worker on Python L2 reads the full payload and writes the
+/// SQL row independently — that's a separate path.)
 #[derive(Debug, Clone)]
 pub struct GiftAtSpiritIn {
     /// Sovereign half — Inner / Outer.
@@ -211,10 +173,9 @@ pub struct GiftAtSpiritIn {
     pub ts: f64,
 }
 
-/// Decode a `BODY_BALANCE_GIFT` or `MIND_BALANCE_GIFT` payload to the
-/// fields the spirit daemon needs. Returns `Err` on any schema drift —
-/// caller should `warn!` and skip the gift (defensive design; one bad
-/// gift never blocks the spirit tick).
+/// Decode a `BODY_BALANCE_GIFT` or `MIND_BALANCE_GIFT` payload to the fields the spirit daemon needs. Returns
+/// `Err` on any schema drift — caller should `warn!` and skip the gift (defensive design; one bad gift never
+/// blocks the spirit tick).
 pub fn decode_gift_at_spirit(payload: &Value) -> Result<GiftAtSpiritIn, DaemonError> {
     let map = match payload {
         Value::Map(items) => items,
@@ -264,11 +225,9 @@ pub fn decode_gift_at_spirit(payload: &Value) -> Result<GiftAtSpiritIn, DaemonEr
     })
 }
 
-/// Test-helper: decode the snapshots Binary back to a ring (returns `None`
-/// when payload has no snapshots field or bytes length mismatch). Not used
-/// by the spirit daemon (it ignores snapshots — that's the persistence
-/// worker's concern) but exposed for the journey_persistence_worker test
-/// harness on the Python L2 side.
+/// Test-helper: decode the snapshots Binary back to a ring (returns `None` when payload has no snapshots field or
+/// bytes length mismatch). Not used by the spirit daemon (it ignores snapshots — that's the persistence worker's
+/// concern) but exposed for the journey_persistence_worker test harness on the Python L2 side.
 pub fn decode_snapshots<const N: usize>(
     payload: &Value,
 ) -> Option<[[f32; N]; JOURNEY_SNAPSHOT_RING_LEN]> {

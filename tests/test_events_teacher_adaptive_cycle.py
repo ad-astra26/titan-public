@@ -1,19 +1,4 @@
-"""Tests for Events Teacher adaptive 3-source cycle.
-
-Original design (2026-04-30): 3 sources (follower/vocab/wide) tried in
-priority order = sum(scores over last N cycles); +1 if stored ≥ land_threshold
-else −1; ALL fetched every cycle (order only).
-
-C3 conversion-anchored rewrite (rFP_x_post_onchain_provenance_honesty Part C,
-Maker-ratified 2026-06-03): the score now changes fetch VOLUME, not just order.
-  - REWARD = post CONVERSION (joined fe_id → felt_experiences.source) over a
-    trailing window: +2 if converted ≥1, else −1.
-  - GATE: fetch a source only if score ≥ gate_threshold(0) OR exploration-due.
-  - SCALE: converter → full topic_search_count; explore-probe → scale_floor.
-  - Exploration floor: every source re-probed ≥1× per explore_cycles windows
-    (replaces the old unconditional 'wide always fetched' — echo-chamber
-    mitigation is now the floor, not a blanket fetch).
-"""
+"""Tests for Events Teacher adaptive 3-source cycle."""
 import json
 import sqlite3
 import tempfile
@@ -86,7 +71,7 @@ def test_score_window_caps_at_n(temp_db):
 
 
 def test_score_per_titan_isolated(temp_db):
-    """T1 scores don't leak into T2."""
+    """"""
     temp_db.record_source_outcome(
         titan_id="T1", source_type="vocab", score=+1,
         items_fetched=1, items_stored=1, api_calls_used=1)
@@ -194,8 +179,9 @@ def test_get_grounded_vocab_filters_short_words(teacher, monkeypatch):
 # ── B4 — author_id capture (felt_experiences) ─────────────────────────
 
 def test_store_felt_experience_persists_author_identity(temp_db):
-    """B4: store_felt_experience round-trips author_id + author_followers
-    (captured at search time → followable by the auto-follow policy)."""
+    """B4: store_felt_experience round-trips author_id + author_followers (captured at search time → followable by
+    the auto-follow policy).
+    """
     ev = DistilledEvent(
         source="topic_wide", author="newvoice", topic="ai",
         sentiment=0.2, arousal=0.1, relevance=0.9,

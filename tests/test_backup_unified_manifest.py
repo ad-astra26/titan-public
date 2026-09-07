@@ -1,12 +1,4 @@
-"""Tests for SPEC §24.3 unified backup manifest (Arweave plane).
-
-Per rFP_backup_diff_baseline_unified_v1 §5.2 test-coverage requirements:
-  - schema round-trip
-  - atomic-write per §11.H.2 (.bak + .bak.prev rotation)
-  - walk-backward semantics
-  - prev_event_id linkage / chain-break detection
-  - baseline-trigger first-wins (month_boundary OR depth_cap)
-"""
+"""Tests for unified backup manifest (Arweave plane)."""
 
 import json
 import os
@@ -103,23 +95,22 @@ def test_schema_version_present_on_save(tmp_path):
 
 
 def test_load_rejects_cross_titan_contamination(tmp_path):
-    """SPEC §24.3 — titan_id mismatch is a load-bearing safety check."""
+    """titan_id mismatch is a load-bearing safety check."""
     m1 = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
     m1.append_event(_baseline_event(trigger="first_event"))
     m1.save()
 
-    # Try loading the T1 file as T2 — must reject
     t2_path = os.path.join(str(tmp_path), "backup_unified_manifest_T2.json")
     os.replace(m1.path, t2_path)
     with pytest.raises(ValueError, match="titan_id mismatch"):
         UnifiedManifest.load(titan_id="T2", base_dir=str(tmp_path))
 
 
-# ── atomic-write per §11.H.2 ─────────────────────────────────────────────
+# ── atomic-write per ─────────────────────────────────────────────
 
 
 def test_atomic_write_creates_bak_on_second_save(tmp_path):
-    """SPEC §11.H.2 — 2-generation .bak retention."""
+    """2-generation.bak retention."""
     m = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
     m.append_event(_baseline_event(trigger="first_event"))
     m.save()
@@ -135,7 +126,7 @@ def test_atomic_write_creates_bak_on_second_save(tmp_path):
 
 
 def test_atomic_write_rotates_bak_to_bak_prev(tmp_path):
-    """SPEC §11.H.2 — 3rd write rotates .bak → .bak.prev."""
+    """3rd write rotates.bak →.bak.prev."""
     m = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
     m.append_event(_baseline_event(trigger="first_event"))
     m.save()
@@ -151,7 +142,7 @@ def test_atomic_write_rotates_bak_to_bak_prev(tmp_path):
 
 
 def test_load_falls_through_to_bak_on_primary_corruption(tmp_path):
-    """SPEC §11.H.4 — boot integrity check falls back to .bak."""
+    """boot integrity check falls back to.bak."""
     m = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
     m.append_event(_baseline_event(trigger="first_event"))
     m.save()
@@ -167,7 +158,7 @@ def test_load_falls_through_to_bak_on_primary_corruption(tmp_path):
 
 
 def test_load_raises_when_all_3_corrupt(tmp_path):
-    """SPEC §11.H.4 — both backups also corrupted → escalate, do not silent-reset."""
+    """both backups also corrupted → escalate, do not silent-reset."""
     m = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
     m.append_event(_baseline_event(trigger="first_event"))
     m.save()
@@ -275,7 +266,6 @@ def test_incrementals_since_baseline_chronological_order(tmp_path):
     assert [i["event_id"] for i in incs] == [i1["event_id"], i2["event_id"]]
 
 
-# ── should_rebase trigger (first-wins per Maker Q3) ─────────────────────
 
 
 def test_should_rebase_true_on_first_event(tmp_path):
@@ -292,7 +282,6 @@ def test_should_rebase_false_mid_month_under_depth_cap(tmp_path):
     m.append_event(b1)
     for _ in range(5):
         m.append_event(_incremental_event(prev_id=m.get_latest_event()["event_id"]))
-    # Now check on 2026-06-15 (mid-month, well under depth cap of 30)
     do, reason = m.should_rebase(now=datetime(2026, 6, 15, 12, tzinfo=timezone.utc))
     assert do is False
     assert reason is None
@@ -310,12 +299,8 @@ def test_should_rebase_true_on_month_boundary(tmp_path):
 
 
 def test_should_rebase_suppressed_when_baseline_too_fresh(tmp_path):
-    """§24.2 fresh-baseline guard (2026-06-01): a first_event baseline that
-    lands days before the 1st must NOT immediately re-baseline on the 1st —
-    that's a full re-ship of barely-changed tiers (the T1 05-29→06-01 case).
-    The next month boundary (baseline aged past the grace) still rebases."""
+    """The next month boundary (baseline aged past the grace) still rebases."""
     m = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
-    # baseline 2026-05-29 (3 days before the June boundary)
     b1 = _baseline_event(trigger="first_event",
                          ts=datetime(2026, 5, 29, 12, tzinfo=timezone.utc).timestamp())
     m.append_event(b1)
@@ -343,7 +328,7 @@ def test_should_rebase_false_on_same_day_as_baseline(tmp_path):
 
 
 def test_should_rebase_true_on_depth_cap_first_wins(tmp_path):
-    """Per SPEC §24.2 Maker Q3 — first-wins of (month) OR (30 incrementals)."""
+    """Per Maker Q3 — first-wins of (month) OR (30 incrementals)."""
     m = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
     b1 = _baseline_event(trigger="first_event",
                           ts=datetime(2026, 6, 5, 12, tzinfo=timezone.utc).timestamp())
@@ -370,13 +355,13 @@ def test_should_rebase_month_boundary_wins_over_depth(tmp_path):
     assert reason == "month_boundary"
 
 
-# ── Mode-aware cadence (RFP_backup_redesign_spine, 2026-06-11) ────────────
 
 
 def test_should_rebase_mainnet_none_no_calendar_baseline(tmp_path):
-    """mainnet (cadence='none'): NO calendar trigger — even an old baseline on the
-    1st of the month must NOT rebase. Incrementals run as long as possible; a full
-    Arweave baseline fires only on depth_cap/self_heal (don't waste SOL)."""
+    """mainnet (cadence='none'): NO calendar trigger — even an old baseline on the 1st of the month must NOT rebase.
+    Incrementals run as long as possible; a full Arweave baseline fires only on depth_cap/self_heal (don't waste
+    SOL).
+    """
     m = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
     b1 = _baseline_event(trigger="first_event",
                          ts=datetime(2026, 4, 1, 12, tzinfo=timezone.utc).timestamp())
@@ -392,8 +377,9 @@ def test_should_rebase_mainnet_none_no_calendar_baseline(tmp_path):
 
 
 def test_should_rebase_mainnet_depth_cap_90(tmp_path):
-    """mainnet depth_cap=90 — 89 incrementals stay incremental; the 90th rebases
-    (the restore-chain-length safety, not a calendar churn)."""
+    """mainnet depth_cap=90 — 89 incrementals stay incremental; the 90th rebases (the restore-chain-length safety,
+    not a calendar churn).
+    """
     m = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
     b1 = _baseline_event(trigger="first_event",
                          ts=datetime(2026, 6, 1, 12, tzinfo=timezone.utc).timestamp())
@@ -410,8 +396,9 @@ def test_should_rebase_mainnet_depth_cap_90(tmp_path):
 
 
 def test_should_rebase_weekly_cadence(tmp_path):
-    """devnet/local (cadence='weekly'): re-baseline once the baseline is ≥7d old;
-    a fresh (<7d) baseline stays incremental."""
+    """devnet/local (cadence='weekly'): re-baseline once the baseline is ≥7d old; a fresh (<7d) baseline stays
+    incremental.
+    """
     m = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
     b1 = _baseline_event(trigger="first_event",
                          ts=datetime(2026, 6, 1, 12, tzinfo=timezone.utc).timestamp())
@@ -426,12 +413,12 @@ def test_should_rebase_weekly_cadence(tmp_path):
     assert do is True and reason == "week_boundary"
 
 
-# ── devnet/local retention: prune_before_current_baseline (2026-06-11) ────
 
 
 def test_prune_before_current_baseline_keeps_baseline_and_after(tmp_path):
-    """Drops events PRECEDING the current baseline; keeps the baseline + its
-    incrementals + the latest. Returns the pruned events for tarball cleanup."""
+    """Drops events PRECEDING the current baseline; keeps the baseline + its incrementals + the latest. Returns the
+    pruned events for tarball cleanup.
+    """
     m = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
     b1 = _baseline_event(trigger="first_event")
     m.append_event(b1)
@@ -452,8 +439,9 @@ def test_prune_before_current_baseline_keeps_baseline_and_after(tmp_path):
 
 
 def test_prune_before_current_baseline_noop_when_baseline_is_oldest(tmp_path):
-    """No-op (returns []) when the current baseline is already the first event —
-    can never remove the baseline or leave zero backups."""
+    """No-op (returns []) when the current baseline is already the first event — can never remove the baseline or
+    leave zero backups.
+    """
     m = UnifiedManifest(titan_id="T1", base_dir=str(tmp_path))
     b1 = _baseline_event(trigger="first_event"); m.append_event(b1)
     m.append_event(_incremental_event(prev_id=b1["event_id"]))

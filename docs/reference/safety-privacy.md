@@ -79,9 +79,9 @@ load-bearing keys are:
 - File permission **`0o600`** (owner read/write only)
 - The wizard verifies this on every boot and refuses to run if
   permissions are wrong
-- Encrypted at rest in W1's wizard via a deterministic key derived
-  from your machine-id + Maker wallet (defense in depth — losing the
-  file alone isn't sufficient to compromise the keypair)
+- Encrypted at rest in the installer's wizard via a deterministic key derived
+  from your machine-id + Maker wallet (defense in depth — losing the file
+  alone isn't sufficient to compromise the keypair)
 
 ### Secrets file
 - Lives at `~/.titan/secrets.toml`

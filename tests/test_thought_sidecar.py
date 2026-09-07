@@ -1,6 +1,6 @@
-"""ThoughtSidecar (RFP_synthesis_spine_reads_real_data Phase B / B1) — lock-free
-tx_hash → promoted-thought content store. Writer (memory_worker) + R/O reader
-(recall deref consumers)."""
+"""ThoughtSidecar (B1) — lock-free tx_hash → promoted-thought content store. Writer (memory_worker) + R/O reader
+(recall deref consumers).
+"""
 from titan_hcl.synthesis.thought_sidecar import (
     ThoughtSidecar,
     ThoughtSidecarReader,
@@ -92,7 +92,7 @@ def test_iter_all_empty_when_no_file(tmp_path):
 
 
 def test_tx_content_deref_reads_sidecar(tmp_path):
-    # Phase C end-to-end: a promoted thought in the sidecar derefs to its REAL
+    # end-to-end: a promoted thought in the sidecar derefs to its REAL
     # content (not the chain envelope) via TxContentDeref.
     from titan_hcl.synthesis.tx_index_builder import TxContentDeref
     d = str(tmp_path)

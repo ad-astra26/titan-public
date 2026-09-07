@@ -1,11 +1,4 @@
-"""§7.G boot-migrate — legacy `synthesis_spine_concepts.json` → `synthesis_engrams.json`.
-
-The external rename (concepts→engrams) is no-shim, so the CGN registry file is
-renamed on first load (once) rather than read from the old path. Covers the
-rename, the new-already-exists no-op, and the no-legacy cold-start.
-
-Run: python -m pytest tests/test_engram_registry_migrate_20260605.py -v -p no:anchorpy
-"""
+"""boot-migrate — legacy `synthesis_spine_concepts.json` → `synthesis_engrams.json`."""
 import json
 
 from titan_hcl.synthesis.cgn_bridge import CGNRegistrationBridge
@@ -47,4 +40,4 @@ if __name__ == "__main__":
                test_cold_start_no_legacy_is_noop):
         with tempfile.TemporaryDirectory() as td:
             fn(pathlib.Path(td))
-    print("OK — §7.G registry migrate verified")
+    print("OK — registry migrate verified")

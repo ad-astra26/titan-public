@@ -1,34 +1,4 @@
-"""Falsifiers for two defects that let a 68-day backup outage stay invisible.
-
-CONTEXT (T1, discovered 2026-08-21). `data/backup_state.json` read:
-
-    halted                 = True
-    halt_reason            = 'apply_failed'
-    halt_failed_event_id   = '560d18cfb8634f5180cb12e635cdbe21'
-    last_restore_test_date = '2026-06-14'          <- 68 days earlier
-
-T1 had shipped no backup since mid-June. Two things in this file kept that
-undiagnosable:
-
-1. **A halt that did not name its cause.** `_recover_mirror_to_latest` logged
-   only `status=` and `halt=`, discarding `result.errors` — the field where
-   `backup_restore` records the component, arc_name, event id and the
-   underlying exception. Every log line said `apply_failed` and nothing else,
-   so the failure could not be attributed to a component without reading code.
-
-2. **A staging dir released by a `try` it was never inside.** In
-   `_ship_staged_event_v2`, `await worker.ship_event(...)` sat ABOVE the `try`
-   whose `finally` rmtree's `staged.scratch_dir`. Any exception from the ship
-   escaped before the `finally`, so the ~890 MB staged tarballs were never
-   released. While backups were halted this leaked ~890 MB every 4 h
-   (~5.3 GB/day) into /tmp — which is what surfaced as the recurring
-   "T1 disk >= 80%" Telegram alert. The disk warning was the visible tail of
-   the backup outage, not an independent problem.
-
-Both are asserted STRUCTURALLY (AST), not by string match: the point is where
-the call sits relative to the try, and a string test would pass on a file where
-someone had moved it back out but kept the comment.
-"""
+"""Falsifiers for two defects that let a 68-day backup outage stay invisible."""
 from __future__ import annotations
 
 import ast
@@ -125,26 +95,7 @@ def test_restore_result_actually_has_the_field_we_log():
 
 # ─────────────────────────────────────────────── the asymmetry that halted ──
 def test_restore_test_and_reconstruct_agree_on_patch_hash_verification():
-    """THE ROOT CAUSE, pinned so it cannot silently return.
-
-    `restore_full(..., verify_patch_hash=True)` is the DEFAULT. The mirror
-    reconstruct (`_recover_mirror_to_latest`) passes False deliberately, with a
-    comment explaining that T1's baseline `560d` (packed 2026-05-29) predates
-    the ed5f4d0c truncation-race fix, so its per-file `patch_bytes_sha256`
-    values are stale false-positives — the component tarball's sha256 is still
-    verified against the on-chain arc (INV-MBR-4), which authenticates every
-    member byte.
-
-    The §24.12 weekly restore-test (`_run_restore_test`) OMITTED the argument
-    and therefore verified exactly those known-stale hashes → `apply_failed` →
-    halt → nothing ships → the stale baseline can never be replaced. A fact
-    with two definitions, one of them updated.
-
-    This test does NOT demand that both be False — weakening the restore-test
-    to turn a red light green would be a false green. It demands that the
-    choice be EXPLICIT at both sites, so the next person has to make it
-    deliberately instead of inheriting a default.
-    """
+    """THE ROOT CAUSE, pinned so it cannot silently return."""
     for name in ("_recover_mirror_to_latest", "_run_weekly_restore_test"):
         try:
             fn = _find_func(name)
@@ -159,8 +110,6 @@ def test_restore_test_and_reconstruct_agree_on_patch_hash_verification():
         for c in calls:
             kw = {k.arg for k in c.keywords}
             assert "verify_patch_hash" in kw, (
-                f"{name} calls restore_full without an explicit "
-                "verify_patch_hash. It then inherits the default (True) — which "
-                "is exactly how the §24.12 restore-test came to verify the "
-                "known-stale per-file hashes of baseline 560d and halt T1's "
-                "backups for 68 days. Make the choice explicit.")
+                f"{name} calls restore_full without an explicit verify_patch_hash. It then inherits the default (True) — which is "
+                f"exactly how the restore-test came to verify the known-stale per-file hashes of baseline 560d and halt T1's "
+                f"backups for 68 days. Make the choice explicit.")

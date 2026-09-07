@@ -1,18 +1,5 @@
-"""
-tests/test_nft_identity.py
-Phase 10: NFT Identity — Metaplex Core instruction builders, soul minting, and on-chain verification.
-
-Tests:
-  - Borsh serialization helpers
-  - CreateV1 instruction building (with and without attributes)
-  - UpdateV1 instruction building
-  - Asset account decoding
-  - SovereignSoul NFT minting methods (mocked network)
-  - Genesis ceremony NFT integration
-  - Epoch NFT minting in backup.py
-  - extra_signers support in network client
-
-Run: python -m pytest tests/test_nft_identity.py -v -p no:anchorpy
+"""tests/test_nft_identity.py: NFT Identity — Metaplex Core instruction builders, soul minting, and on-chain
+verification.
 """
 import asyncio
 import json
@@ -478,7 +465,7 @@ class TestEvolveSoulWithNFT:
 class TestEpochNFTMinting:
     """Test epoch NFT minting in RebirthBackup."""
 
-    # RFP_backup_redesign_spine Phase E (INV-BRS-10): mint_epoch_nft evicted from
+    # mint_epoch_nft evicted
     # RebirthBackup → titan_hcl.logic.daily_nft.mint_epoch_nft(network, ...).
     def test_mint_epoch_nft(self):
         from titan_hcl.utils.solana_client import is_available

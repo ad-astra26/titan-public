@@ -1,17 +1,4 @@
-"""G9 (INV-Syn-25): SovereigntyRatioMeter durable reseed from
-``synthesis.duckdb::sovereignty_marks(ts, s)`` (RFP_synthesis_decision_authority P3).
-
-The meter's rolling-window marks are in-memory; a ``synthesis_worker`` respawn
-zeros them (crash-loop audit §5.3 "respawn zeros windows"). Every per-reply S
-mark is persisted to a durable ``sovereignty_marks(ts, s)`` table — via the
-injected ``on_record`` callback, serialized on the SynthesisWriter (INV-Syn-28)
-— and replayed in-window on boot via ``boot_seed_from_marks`` so the rolling
-mean survives restart (G4).
-
-These pin the mechanic against an in-memory marks store: the duckdb/writer
-plumbing is the worker's; here ``query_fn`` + ``on_record`` are plain callables,
-keeping the test pure.
-"""
+"""SovereigntyRatioMeter durable reseed from synthesis.duckdb::sovereignty_marks(ts, s) ( P3)."""
 from titan_hcl.synthesis.cited_use import (
     CitedUseDetector,
     SurfacedItem,
@@ -24,8 +11,9 @@ from titan_hcl.synthesis.sovereignty_meter import (
 
 
 def _query_fn(rows):
-    """rows: list of (ts, s). Returns a query_fn mirroring the worker's
-    `SELECT ts, s FROM sovereignty_marks WHERE ts > ? ORDER BY ts ASC LIMIT ?`."""
+    """rows: list of (ts, s). Returns a query_fn mirroring the worker's `SELECT ts, s FROM sovereignty_marks WHERE ts
+    > ? ORDER BY ts ASC LIMIT ?`.
+    """
     def q(since_ts, limit):
         sel = [r for r in rows if r[0] > since_ts]
         sel.sort(key=lambda r: r[0])
@@ -69,7 +57,7 @@ def test_boot_seed_replays_per_reply_s():
     assert summary["capped"] is False
 
     stats = meter.compute(1300.0)["all"]
-    assert stats["replies"] == 3                       # windows >0 after restart (G4)
+    assert stats["replies"] == 3                       # windows >0 after restart
     assert stats["sovereignty"] == round((0.2 + 0.4 + 0.9) / 3, 4)
 
 
@@ -112,7 +100,7 @@ def test_boot_seed_bad_row_skipped():
 
 def test_round_trip_persist_then_reseed_matches_live():
     # Full loop: live records → durable rows → fresh meter reseeds → identical
-    # windows (the restart invariant, G4). The (ts, s, e, v) mark round-trips
+    # windows (the restart invariant). The (ts, s, e, v) mark round-trips
     # intact — rolling E/V survive a respawn alongside S.
     rows = []
     live = SovereigntyRatioMeter(
@@ -140,7 +128,7 @@ def test_boot_seed_tolerates_legacy_two_col_rows():
     assert stats["e"] == 0.0 and stats["v"] == 0.0
 
 
-# ── knowledge_moment_signal (UNCHANGED — per-item INV-Syn-23 reinforcement +
+# ── knowledge_moment_signal (UNCHANGED — per-item reinforcement
 #     supplies the cited subset that feeds S) ─────────────────────────────────
 
 def test_knowledge_moment_signal_needed_and_satisfied():

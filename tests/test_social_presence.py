@@ -1,6 +1,4 @@
-"""
-Tests for Titan X Social Presence — SocialPressureMeter + SocialNarrator.
-"""
+"""Tests for Titan X Social Presence — SocialPressureMeter + SocialNarrator."""
 import time
 import pytest
 
@@ -21,11 +19,6 @@ class TestSocialPressureMeter:
         }
         config.update(overrides)
         meter = SocialPressureMeter(config)
-        # SocialPressureMeter._restore_state pulls counters from the live
-        # data/social_pressure_state.json — which the running Titan touches
-        # constantly. Reset test-scope state to defaults so live persistence
-        # doesn't bleed into test assertions. Same class of test-isolation
-        # fix as the prior `_boot_time = 0` fix in commit 3c583669.
         meter.urge_accumulator = 0.0
         meter.posts_this_hour = 0
         meter.posts_today = 0

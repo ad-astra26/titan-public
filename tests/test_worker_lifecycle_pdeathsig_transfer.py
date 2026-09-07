@@ -1,22 +1,4 @@
-"""
-Tests for Phase B.2.1 worker_lifecycle PDEATHSIG clear/reset + watcher pause/resume.
-
-Covers:
-- clear_parent_death_signal() returns True on Linux (smoke + libc-mock fallback)
-- After clear, watcher in relaxed-mode tolerates getppid()==1 unless bus dead
-- reset_parent_death_signal() re-arms (alias for install_parent_death_signal)
-- pause_parent_watcher / resume_parent_watcher state transitions
-- WatcherState bus tracking helpers
-- on_bus_handoff for spawn-mode strips PDEATHSIG + pauses watcher + acks
-- on_bus_handoff for fork-mode is a no-op (improved-B.1 path)
-- on_bus_adopt_ack flips state to relaxed mode
-- on_bus_adopt_ack with status="rejected" self-SIGTERMs (mocked)
-- on_bus_handoff_canceled re-arms PDEATHSIG + restores strict watcher
-- supervision_check self-SIGTERMs at 30s threshold while swap-pending+disconnected
-
-Tests use real prctl when available (Linux) and mock libc otherwise. The
-self-SIGTERM tests mock os.kill so the test runner doesn't get killed.
-"""
+"""Tests for worker_lifecycle PDEATHSIG clear/reset + watcher pause/resume."""
 from __future__ import annotations
 
 import os
@@ -124,7 +106,7 @@ def test_pause_resume_strict_then_relaxed():
 
 
 def test_install_full_protection_returns_watcher_state():
-    """install_full_protection includes watcher_state for B.2.1 callers."""
+    """install_full_protection includes watcher_state for callers."""
     out = install_full_protection(watcher_interval=10.0)
     assert "watcher_state" in out
     assert isinstance(out["watcher_state"], WatcherState)
@@ -168,7 +150,7 @@ def test_on_bus_handoff_spawn_mode_strips_and_acks():
 
 
 def test_on_bus_handoff_fork_mode_is_noop():
-    """fork-mode workers: ignore HANDOFF (improved-B.1 path)."""
+    """fork-mode workers: ignore HANDOFF (improved- path)."""
     state = _make_state("fork")
     msg = {"type": "BUS_HANDOFF", "payload": {"event_id": "evt-1"}}
 

@@ -1,17 +1,4 @@
-"""Console phase — install the TC² Console Agent + its prebuilt SPA (W8).
-
-Unlike the opt-in Observatory (heavy Next.js showcase), the Console Agent is
-the DEFAULT owner UI: stdlib-only Python, no node at RUNTIME, its own crash
-domain. It installs `titan-console.service` (NOT Guardian-supervised) and
-serves the prebuilt SPA bundle (committed at titan-console/dist) on :7799.
-
-The SPA bundle ships prebuilt in the repo, so the target box never needs node.
-If the bundle is somehow missing AND node is present, we build it on-box as a
-fallback; otherwise the agent still runs (it serves a minimal placeholder page
-and all the JSON/ops routes work).
-
-Stdlib-only (subprocess + urllib) — runs on the system interpreter.
-"""
+"""Console phase — install the TC² Console Agent + its prebuilt SPA."""
 from __future__ import annotations
 
 import os
@@ -56,9 +43,10 @@ def ensure_token() -> Result:
 
 
 def ensure_tls_cert() -> Result:
-    """Mint the self-signed TLS cert the agent serves + the app pins (AG-TLS/AD-9):
-    ~/.titan/console_tls_{cert,key}.pem via openssl, one-time, off the agent hot path.
-    Reuses titan_console.tls so the installer + agent never drift on the openssl call."""
+    """Mint the self-signed TLS cert the agent serves + the app pins (AD-9): ~/.titan/console_tls_{cert,key}.pem via
+    openssl, one-time, off the agent hot path. Reuses titan_console.tls so the installer + agent never drift on
+    the openssl call.
+    """
     import sys
     repo_root = str(Path(__file__).resolve().parents[2])
     if repo_root not in sys.path:
@@ -110,13 +98,13 @@ def render_unit(*, install_root: Path, user: str, venv_python: str,
 
 
 def _primary_ip() -> str:
-    """Best-effort primary outbound IPv4 (for the app-pairing hint). No traffic is
-    sent — connecting a UDP socket just selects the kernel's default route source
-    address. Returns "" if it can't be determined."""
+    """Best-effort primary outbound IPv4 (for the app-pairing hint). No traffic is sent — connecting a UDP socket
+    just selects the kernel's default route source address. Returns "" if it can't be determined.
+    """
     import socket
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s.connect(("203.0.113.10", 80))
+        s.connect(("8.8.8.8", 80))
         return s.getsockname()[0]
     except OSError:
         return ""
@@ -152,18 +140,7 @@ def _health_ok(port: int) -> bool:
 def run_console_phase(state: dict, install_root: Path, *, user: str,
                       port: int = DEFAULT_PORT, api_base: str = "http://127.0.0.1:7777",
                       bind_host: str = "0.0.0.0") -> list[Result]:
-    """Install + start the Console Agent. Default UI — always installed.
-
-    Decoupling: runs on the SYSTEM python (stdlib-only) so a broken Titan venv
-    can't take the console down with it.
-
-    Bind = 0.0.0.0 by default so a fresh VPS install is reachable out of the box:
-    the Maker can open TC² in a browser AND pair the mobile app, then reach the
-    running Titan through it. This is NOT a security downgrade — per SPEC AD-5 the
-    perimeter is the device key, not the bind: every non-local route requires a
-    verified device signature or operator token over pinned, fail-closed TLS
-    (AG-TLS). The network-layer firewall / cloud security-group still gates :{port}.
-    """
+    """Install + start the Console Agent. Default UI — always installed."""
     results: list[Result] = [ensure_token(), ensure_tls_cert(), ensure_bundle(install_root)]
 
     sys_python = shutil.which("python3") or "/usr/bin/python3"
@@ -228,7 +205,7 @@ def run_console_phase(state: dict, install_root: Path, *, user: str,
                role="text_strong")
         cprint(f"        (open :{port} in your firewall / cloud security-group; the channel is",
                role="text_muted")
-        cprint("         pinned TLS and every remote request needs your device key — SPEC AD-5.)",
+        cprint("         pinned TLS and every remote request needs your device key — AD-5.)",
                role="text_muted")
     return results
 

@@ -1,15 +1,4 @@
-//! Trinity SPEC-conformance suite (Layer 1 of the conformance gate).
-//!
-//! Each test is named `conformance_*` and enforces ONE binding clause of the
-//! Trinity SPEC (§G5.1 / §G5.2 / §G10 / §G11). The manifest
-//! `titan-docs/specs/TRINITY_CONFORMANCE.md` maps every clause → its test here;
-//! `scripts/trinity_conformance.py` runs these + checks coverage; the pre-commit
-//! hook blocks on any LOCKED-clause regression. A test fails iff its clause's
-//! term is absent or simplified — making "the trinity is 100% per spec" a
-//! machine-checked invariant.
-//!
-//! Per-observable tests construct `LayerObs` directly so each observable can be
-//! ISOLATED (perturb one field, assert the output reflects its specified role).
+//! Trinity -conformance suite (Layer 1 of the conformance gate).
 
 use titan_trinity_daemon::homeostasis::{
     gradient, observe, stateful_update, Layer, LayerObs, RestoringCfg, CENTRE,
@@ -32,13 +21,12 @@ fn obs_of(
     }
 }
 
-/// A "neutral" LayerObs that activates none of the observable-derived gains
-/// beyond their unit baseline — useful for isolating a single observable in a test.
+/// A "neutral" LayerObs that activates none of the observable-derived gains beyond their unit baseline — useful
+/// for isolating a single observable in a test.
 fn neutral_obs() -> LayerObs {
     obs_of(1.0, 0.5, 0.0, 0.0, 0.0) // coherence=1 → drift=0; mag=0.5 → mag_landing=1; dir=0
 }
 
-// ── G5.2-eq-structure ────────────────────────────────────────────────────────
 #[test]
 fn conformance_g5_2_update_equation_structure() {
     // A steady tensor at centre with neutral observables + zero drive/enrichment
@@ -56,7 +44,7 @@ fn conformance_g5_2_update_equation_structure() {
     }
 }
 
-// ── G5.2-obs-velocity → momentum carry (§9.0) ────────────────────────────────
+// ──.2-obs-velocity → momentum carry ────────────────────────────────
 #[test]
 fn conformance_g5_2_obs_velocity_influences_output() {
     // With a non-zero step (prev != prev2) the momentum + damping + continuity
@@ -85,7 +73,7 @@ fn conformance_g5_2_obs_velocity_influences_output() {
     );
 }
 
-// ── G5.2-obs-magnitude → drive-landing gain (§9.0) ───────────────────────────
+// ──.2-obs-magnitude → drive-landing gain ───────────────────────────
 #[test]
 fn conformance_g5_2_obs_magnitude_influences_output() {
     // Drive = k_drive · (1 + w_quant·a_mag·(2·mag − 1)) · (raw − prev).
@@ -114,7 +102,7 @@ fn conformance_g5_2_obs_magnitude_influences_output() {
     );
 }
 
-// ── G5.2-obs-coherence → spring strength modulation (§9.0 + §9.2) ────────────
+// ──.2-obs-coherence → spring strength modulation ────────────
 #[test]
 fn conformance_g5_2_obs_coherence_influences_output() {
     // Spring = -k_restore·g_neuro·(1 + w_qual·a_drift·((1−coh) + |pol|))·(prev−0.5).
@@ -143,7 +131,7 @@ fn conformance_g5_2_obs_coherence_influences_output() {
     );
 }
 
-// ── G5.2-obs-polarity → spring strength modulation (§9.0 + §9.2) ─────────────
+// ──.2-obs-polarity → spring strength modulation ─────────────
 #[test]
 fn conformance_g5_2_obs_polarity_influences_output() {
     // |polarity| also enters the drift signal → spring gain. Holding coherence
@@ -171,7 +159,7 @@ fn conformance_g5_2_obs_polarity_influences_output() {
     );
 }
 
-// ── G5.2-obs-direction → trajectory continuity (§9.0) ────────────────────────
+// ──.2-obs-direction → trajectory continuity ────────────────────────
 #[test]
 fn conformance_g5_2_obs_direction_influences_output() {
     // Continuity = w_qual · k_dir · direction · |prev − prev2|.
@@ -200,13 +188,9 @@ fn conformance_g5_2_obs_direction_influences_output() {
     );
 }
 
-// ── G5.2-enrichment-separate (full-weight additive) ──────────────────────────
+// ──.2-enrichment-separate (full-weight additive) ──────────────────────────
 #[test]
 fn conformance_g5_2_enrichment_is_separate_full_weight() {
-    // Enrichment_force enters as a SEPARATE additive term (full weight) per the
-    // §G5.2 equation literal. If it were folded into the drive (×k_drive≈0.3)
-    // its contribution would be ~0.03 for an enrichment of 0.1 — wrong by 3×.
-    // With everything else zeroed, an enrichment of 0.1 must move x by ~+0.1.
     let cfg = RestoringCfg {
         k_drive: 0.0,
         k_restore: 0.0,
@@ -230,7 +214,6 @@ fn conformance_g5_2_enrichment_is_separate_full_weight() {
     );
 }
 
-// ── G5.2-neuromod-gain → modulates k_restore (§G5.2 item 2) ──────────────────
 #[test]
 fn conformance_g5_2_neuromod_gain_modulates_restore() {
     // Two cfgs identical except neuromod_gain (1.0 vs 2.0). With prev off-centre
@@ -260,7 +243,7 @@ fn conformance_g5_2_neuromod_gain_modulates_restore() {
     );
 }
 
-// ── G5.2-spring covers spirit's 45D ──────────────────────────────────────────
+// ──.2-spring covers spirit's 45D ──────────────────────────────────────────
 #[test]
 fn conformance_g5_2_spring_pulls_to_centre_all_layers() {
     // Spirit's 45D MUST be covered by the restoring spring — GROUND_UP deliberately
@@ -293,7 +276,7 @@ fn conformance_g5_2_spring_pulls_to_centre_all_layers() {
     }
 }
 
-// ── G5.2-gradient: quant→qual weights (INV-9) ────────────────────────────────
+// ──.2-gradient: quant→qual weights ────────────────────────────────
 #[test]
 fn conformance_g5_2_gradient_per_layer() {
     assert_eq!(gradient(Layer::Body), (0.7, 0.3));
@@ -301,7 +284,7 @@ fn conformance_g5_2_gradient_per_layer() {
     assert_eq!(gradient(Layer::Spirit), (0.3, 0.7));
 }
 
-// ── G5.2-no-floor: quiet dim is NOT snapped to a neutral floor ───────────────
+// ──.2-no-floor: quiet dim is NOT snapped to a neutral floor ───────────────
 #[test]
 fn conformance_g5_2_no_hardcoded_floor() {
     let cfg = RestoringCfg::for_layer(Layer::Spirit);
@@ -319,7 +302,7 @@ fn conformance_g5_2_no_hardcoded_floor() {
     assert!(x[0] >= 0.0, "clamped to [0,1]");
 }
 
-// ── G5.2 observe(): the 5 observables are computed for the feedback term ─────
+// ──.2 observe(): the 5 observables are computed for the feedback term ─────
 #[test]
 fn conformance_g5_2_observe_produces_five_signals() {
     let cur = vec![0.2_f32, 0.8, 0.5, 0.6];
@@ -333,12 +316,12 @@ fn conformance_g5_2_observe_produces_five_signals() {
     assert_eq!(o.direction, 1.0); // moving upward
 }
 
-// ── G10-groundup-scope: body + mind-willing ONLY (no Side::Spirit variant) ───
+// ── -groundup-scope: body + mind-willing ONLY (no Side::Spirit variant) ───
 #[test]
 fn conformance_g10_groundup_scope_body_mind_only() {
     use titan_trinity_daemon::ground_up::{GroundUpEnricher, Side};
     // GROUND_UP is scoped to exactly two sides — Body + MindWilling. There is NO
-    // Side::Spirit variant: spirit is structurally excluded from GROUND_UP (§G10).
+    // Side::Spirit variant: spirit is structurally excluded from GROUND_UP.
     let mut eb = GroundUpEnricher::new(Side::Body);
     let _ = eb.compute_nudge(&[0.9_f32; 10]);
     let mut body = [0.5_f32; 5];
@@ -347,7 +330,7 @@ fn conformance_g10_groundup_scope_body_mind_only() {
     let _ = em.compute_nudge(&[0.9_f32; 10]);
     let mut mind = [0.5_f32; 15];
     em.apply_held_to_mind(&mut mind, 1.0).unwrap();
-    // Spirit centre-pull is the §G5.2 restoring force (separate clause), NOT GROUND_UP.
+    // Spirit centre-pull is the restoring force (separate clause), NOT GROUND_UP.
     assert_eq!(
         eb.prev_nudge().len(),
         5,
@@ -355,7 +338,7 @@ fn conformance_g10_groundup_scope_body_mind_only() {
     );
 }
 
-// ── G5.1-learned-formula: 65D learned-net, not a placeholder multiply ────────
+// ──.1-learned-formula: 65D learned-net, not a placeholder multiply ────────
 #[test]
 fn conformance_g5_1_learned_value_net_not_placeholder() {
     use titan_core::small_filter_down::HALF_DIM;
@@ -365,31 +348,21 @@ fn conformance_g5_1_learned_value_net_not_placeholder() {
     );
 }
 
-// ── G5.2-config: gain coefficients sourced from titan_params.toml sidecar ────
+// ──.2-config: gain coefficients sourced from titan_params.toml sidecar ────
 #[test]
 fn conformance_g5_2_gains_from_titan_params_toml() {
-    // The daemon-side path is `load_restoring_cfg(shm_dir, layer)` which reads
-    // `shm_dir/trinity_restoring.bin` (Python L2-published from
-    // `titan_params.toml [trinity_restoring.{body,mind,spirit}]` per D-SPEC-129
-    // per-layer schema, v1.59.2) and falls back to the kernel DEFAULT_* constants
-    // only when the sidecar is absent (cold boot).
     use std::fs;
     use tempfile::tempdir;
     use titan_trinity_daemon::{load_restoring_cfg, DEFAULT_K_DRIVE, TRINITY_RESTORING_SIDECAR};
     let dir = tempdir().unwrap();
 
-    // Absent → kernel default (substrate continues per §11.B).
+    // Absent → kernel default (substrate continues).
     let cfg_default = load_restoring_cfg(dir.path(), Layer::Body);
     assert!(
         (cfg_default.k_drive - DEFAULT_K_DRIVE).abs() < 1e-6,
         "fallback should match kernel default"
     );
 
-    // Present + valid (D-SPEC-129, 96-byte per-layer sidecar) → values come
-    // from the TOML-derived sidecar. body slice [0:32], mind [32:64], spirit
-    // [64:96]; each layer is 8 × f32 LE in the field order documented in
-    // restoring_cfg.rs. Distinct per-layer k_drive values (0.30 / 0.40 / 0.20)
-    // verify the per-layer offset table — not just position 0 for everyone.
     let path = dir.path().join(TRINITY_RESTORING_SIDECAR);
     let body = [0.30_f32, 0.05, 0.05, 0.10, 0.05, 0.50, 1.10, 0.50];
     let mind = [0.40_f32, 0.07, 0.06, 0.11, 0.04, 0.55, 1.10, 0.45];
@@ -416,7 +389,7 @@ fn conformance_g5_2_gains_from_titan_params_toml() {
     );
     assert!(
         (mind_cfg.k_drive - 0.40).abs() < 1e-6,
-        "mind k_drive — PLAN §6.6.2 bump (got {})",
+        "mind k_drive — PLAN bump (got {})",
         mind_cfg.k_drive
     );
     assert!(
@@ -431,16 +404,9 @@ fn conformance_g5_2_gains_from_titan_params_toml() {
     );
 }
 
-// ── G5.2-persistence: traveling tensor + observable EMAs survive restart ─────
+// ──.2-persistence: traveling tensor + observable EMAs survive restart ─────
 #[test]
 fn conformance_g5_2_state_checkpoint_roundtrip() {
-    // SPEC §G5.2 item 4 (Maker override 2026-05-23): the per-part tensor
-    // state (x[t-1], x[t-2]) + the latest 5D observable signature MUST be
-    // checkpointed + reloaded on boot — so a restart never erases the
-    // §G5.2 traveling tensor's journey. The checkpoint module exposes a
-    // single API (`write_for_part` + `load_for_part`) used by all 6 daemons;
-    // a roundtrip per layer (body / mind / spirit dim counts) verifies
-    // the contract end-to-end.
     use tempfile::tempdir;
     use titan_trinity_daemon::checkpoint::{load_for_part, write_for_part, CheckpointSnapshot};
 
@@ -485,10 +451,6 @@ fn conformance_g5_2_state_checkpoint_roundtrip() {
         assert_eq!(snap.prev2, prev2);
         assert!((snap.last_obs.coherence - obs.coherence).abs() < 1e-6);
     }
-    // Restart-simulation: after the kernel re-spawns the daemon, the next
-    // §G5.2 stateful_update fed (prev, prev2) restored from checkpoint must
-    // produce the SAME output a continuous run would have produced — i.e.
-    // a checkpoint is a true continuation, not a re-seed at 0.5.
     {
         let dir = tempdir().unwrap();
         let prev: [f32; 5] = [0.7, 0.7, 0.7, 0.7, 0.7];
@@ -512,14 +474,9 @@ fn conformance_g5_2_state_checkpoint_roundtrip() {
     }
 }
 
-// ── G5.1-down-leg-spirit-pulse: small filter_down trigger reads BALANCED spirit pulse ─
+// ──.1-down-leg-spirit-pulse: small filter_down trigger reads BALANCED spirit pulse ─
 #[test]
 fn conformance_g5_1_down_leg_on_spirit_pulse() {
-    // SPEC §G5.1 (D-SPEC-121 v1.54.0; narrows D-SPEC-112): the small filter_down
-    // DOWN-leg gates on the spirit sphere-clock's BALANCED PULSE rising-edge —
-    // `edges[Spirit] && cb[Spirit] >= 1` read SHM-direct from `sphere_clocks.bin`.
-    // An unbalanced spirit pulse does NOT fire the small filter_down. The
-    // PulseWatcher's `tick_with_balanced()` is the canonical SPEC accessor.
     use std::fs::File;
     use std::io::Write;
     use std::path::Path;
@@ -549,7 +506,7 @@ fn conformance_g5_1_down_leg_on_spirit_pulse() {
     );
     assert!(
         !balanced_edges[PulseClockRole::InnerSpirit.index()],
-        "D-SPEC-121: unbalanced spirit pulse must NOT fire the small filter_down"
+        "unbalanced spirit pulse must NOT fire the small filter_down"
     );
 
     // (2) Spirit clock pulses AND cb=5 (balanced) → BOTH edges fire — small filter_down gate met.
@@ -560,21 +517,14 @@ fn conformance_g5_1_down_leg_on_spirit_pulse() {
     let (_, balanced_edges2) = watcher.tick_with_balanced();
     assert!(
         balanced_edges2[PulseClockRole::InnerSpirit.index()],
-        "D-SPEC-121: balanced spirit pulse MUST fire the small filter_down — \
-         this is the spirit-reaches-the-Middle-Path gate"
+        "balanced spirit pulse MUST fire the small filter_down — this is the spirit-reaches-the-Middle-Path gate"
     );
 
-    // Structural assertions: the spirit daemons must NOT gate small filter_down
-    // on (a) `epoch_pending` (retired D-SPEC-96/97) NOR (b) raw `pulse_edges`
-    // unaware of balance (D-SPEC-121). Both spirit DOWN-legs MUST read
-    // `balanced_pulse_edges`. Block any regression that resurfaces the
-    // pre-D-SPEC-121 trigger.
     fn assert_no_epoch_arm(path: &Path) {
         let s = std::fs::read_to_string(path).expect("read daemon tick_loop.rs");
         assert!(
             !s.contains("if epoch_pending.swap(false, Ordering::Relaxed)"),
-            "{}: KERNEL_EPOCH_TICK arm pattern resurfaced — small filter_down \
-             must gate on the spirit sphere-clock BALANCED PULSE per D-SPEC-121 §G5.1",
+            "{}: KERNEL_EPOCH_TICK arm pattern resurfaced — small filter_down must gate on the spirit sphere-clock BALANCED PULSE",
             path.display(),
         );
     }
@@ -583,8 +533,7 @@ fn conformance_g5_1_down_leg_on_spirit_pulse() {
         assert!(
             s.contains("balanced_pulse_edges[PulseClockRole::InnerSpirit.index()]")
                 || s.contains("balanced_pulse_edges[PulseClockRole::OuterSpirit.index()]"),
-            "{}: small filter_down DOWN-leg must gate on `balanced_pulse_edges[*Spirit]` \
-             per D-SPEC-121 (not raw `pulse_edges` — that would fire on unbalanced pulses)",
+            "{}: small filter_down DOWN-leg must gate on `balanced_pulse_edges[*Spirit]` per (not raw `pulse_edges` — that would fire on unbalanced pulses)",
             path.display(),
         );
     }
@@ -601,30 +550,20 @@ fn conformance_g5_1_down_leg_on_spirit_pulse() {
     let _ = f.write_all(b"ok");
 }
 
-// ── G5.1 D-SPEC-121: one-shot filter_down application (consume-and-clear) ────
+// ──.1: one-shot filter_down application (consume-and-clear) ────
 #[test]
 fn conformance_g5_1_filter_down_application_is_one_shot() {
-    // SPEC §G5.1 D-SPEC-121 (v1.54.0): the filter_down multipliers received by
-    // body/mind daemons MUST be applied ONCE on the consuming Schumann tick and
-    // then cleared (held value returns to None). Static structural assertion:
-    // every receiving daemon's per-tick read of `s.unified` + `s.local` MUST
-    // use `.take()` (which sets the Option to None), NOT a plain field read
-    // (which would re-apply the same multiplier every subsequent tick — the
-    // pre-D-SPEC-121 v1.36.2 "held + applied per tick" behavior that
-    // saturated high-raw dims at 0 under §G5.2 statefulness).
     use std::path::Path;
     fn assert_consume_and_clear(path: &Path) {
         let s = std::fs::read_to_string(path).expect("read daemon tick_loop.rs");
         assert!(
             s.contains("s.unified.take()"),
-            "{}: D-SPEC-121 violation — `s.unified` must be `.take()`'d (consume-and-clear), \
-             not held; otherwise the §G5.2 integrator gets a continuous −0.5·raw pull \
-             every Schumann tick under any non-1.0 multiplier",
+            "{}: violation — `s.unified` must be `.take()`'d (consume-and-clear), not held; otherwise the integrator gets a continuous −0.5·raw pull every Schumann tick under any non-1.0 multiplier",
             path.display(),
         );
         assert!(
             s.contains("s.local.take()"),
-            "{}: D-SPEC-121 violation — `s.local` must be `.take()`'d (consume-and-clear)",
+            "{}: violation — `s.local` must be `.take()`'d (consume-and-clear)",
             path.display(),
         );
     }
@@ -640,18 +579,9 @@ fn conformance_g5_1_filter_down_application_is_one_shot() {
     }
 }
 
-// ── G5.1-up-leg-bonus: body/mind pulse → spirit content additive bonus ───────
+// ──.1-up-leg-bonus: body/mind pulse → spirit content additive bonus ───────
 #[test]
 fn conformance_g5_1_up_leg_bonus_on_body_mind_pulse() {
-    // SPEC §G5.1 P0-0a (D-SPEC-112 amendment): on a body/mind sphere-clock
-    // PULSE, an additive snapshot bonus lands on SPIRIT content dims [5:45]
-    // (observer [0:5] excluded per §G8). Replicate the spirit daemon's
-    // composition + kernel call: with a positive body+mind polarity, content
-    // dims must move strictly above the no-pulse baseline; observer dims
-    // must be unchanged.
-    // (Inner-spirit + outer-spirit daemons share the same logic — testing
-    // the shared semantics is sufficient. The amplitude constant
-    // UP_LEG_BONUS_AMPLITUDE = 0.02 is per-daemon-local; mirrored here.)
     const UP_LEG_AMP: f32 = 0.02;
     const SPIRIT_DIMS: usize = 45;
     let body: [f32; 5] = [0.9_f32; 5]; // body polarity = +0.4
@@ -688,7 +618,7 @@ fn conformance_g5_1_up_leg_bonus_on_body_mind_pulse() {
     for i in 0..5 {
         assert!(
             (x_pulsed[i] - x_no_pulse[i]).abs() < 1e-6,
-            "observer dim {i} must NOT receive UP-leg bonus (G8)",
+            "observer dim {i} must NOT receive UP-leg bonus",
         );
     }
     // Content dims [5..45] — strictly above baseline.
@@ -702,16 +632,9 @@ fn conformance_g5_1_up_leg_bonus_on_body_mind_pulse() {
     }
 }
 
-// ── G5.2-focus-input: FOCUS cascade nudge composes via focus_input.bin ───────
+// ──.2-focus-input: FOCUS cascade nudge composes via focus_input.bin ───────
 #[test]
 fn conformance_g5_2_focus_input_applied() {
-    // SPEC §G5.2 item 2 + §G12: FOCUS enters every part daemon via a read-only
-    // `focus_input.bin` SHM slot. The nudge is amplified by
-    // `stale_focus_multiplier` (the §G12 SPIRIT→Lower-Spirit→Mind→Body
-    // cascade) and composes into `enrichment_force` — a SEPARATE full-weight
-    // additive per §G5.2 (preserving G5.2-enrichment-separate semantics, NOT
-    // folded into drive). A non-zero focus nudge MUST move the §G5.2 kernel
-    // output away from the no-focus baseline; the amplifier scales the move.
     use tempfile::tempdir;
     use titan_state::Slot;
     use titan_trinity_daemon::{
@@ -734,7 +657,7 @@ fn conformance_g5_2_focus_input_applied() {
     assert_eq!(nudge.stale_focus_multiplier, 2.0);
     assert!((nudge.nudge[0] - 0.10).abs() < 1e-6);
 
-    // Compose into enrichment + run the §G5.2 kernel — output MUST move
+    // Compose into enrichment + run the kernel — output MUST move
     // upward vs the no-focus baseline.
     let mut enrichment = [0.0_f32; 5];
     compose_focus_into_enrichment(&mut enrichment, &nudge);
@@ -761,8 +684,7 @@ fn conformance_g5_2_focus_input_applied() {
     let x_focused = stateful_update(&prev, &prev2, &raw, &enrichment, &obs, &cfg);
     assert!(
         x_focused[0] > x_baseline[0] + 1e-4,
-        "FOCUS nudge must move the §G5.2 output upward vs no-focus baseline \
-         (focused={} baseline={})",
+        "FOCUS nudge must move the output upward vs no-focus baseline (focused={} baseline={})",
         x_focused[0],
         x_baseline[0],
     );
@@ -772,14 +694,11 @@ fn conformance_g5_2_focus_input_applied() {
     }
 }
 
-// ── P0.5 / D-SPEC-131 — UP-leg meaning-mapped gift (PLAN §6.5) ───────────────
+// ── / — UP-leg meaning-mapped gift (PLAN) ───────────────
 
-// G5.1-up-leg-q-l-d-mask: spirit dims classified Q / L / D per locked masks.
+// 1-up-leg-q-l-d-mask: spirit dims classified Q / L / D per locked masks.
 #[test]
 fn conformance_p0_5_up_leg_masks_q_l_d_locked() {
-    // PLAN §6.5.4 LOCKED 2026-05-24: inner = 15Q + 16L + 14D; outer = 10Q +
-    // 22L + 13D. D-dim combined fraction = 1.0 (body 0.25 + mind 0.75 per the
-    // power-of-three law). Q dims receive 1.0 body / 0.0 mind; L mirror.
     use titan_trinity_daemon::{
         BODY_FLAG_INNER, BODY_FLAG_OUTER, MIND_FLAG_INNER, MIND_FLAG_OUTER,
     };
@@ -821,10 +740,10 @@ fn conformance_p0_5_up_leg_masks_q_l_d_locked() {
     );
 }
 
-// G5.1-journey-first-cycle-suppressed: first balanced pulse after boot emits NO gift.
+// 1-journey-first-cycle-suppressed: first balanced pulse after boot emits NO gift.
 #[test]
 fn conformance_p0_5_journey_first_cycle_suppressed() {
-    // PLAN §6.5.2: the first balanced pulse after daemon boot only RESETS
+    // PLAN: the first balanced pulse after daemon boot only RESETS
     // the accumulator — no gift emitted. This prevents cold-start partial
     // cycles from gifting unrepresentative data.
     use titan_trinity_daemon::{
@@ -856,14 +775,9 @@ fn conformance_p0_5_journey_first_cycle_suppressed() {
     );
 }
 
-// G5.1-gift-event-roundtrip: encode → decode preserves side + amplitude.
+// 1-gift-event-roundtrip: encode → decode preserves side + amplitude.
 #[test]
 fn conformance_p0_5_gift_event_roundtrip() {
-    // P0.5 / D-SPEC-131: BODY_BALANCE_GIFT + MIND_BALANCE_GIFT payloads are
-    // structured rmpv::Value::Map per §8.6 convention (NOT opaque binary).
-    // decode_gift_at_spirit MUST recover side + gift_amplitude + duration +
-    // tick count + ts — the fields the spirit daemon uses for mask-weighted
-    // enrichment.
     use titan_trinity_daemon::{
         decode_gift_at_spirit, encode_body_balance_gift, encode_mind_balance_gift,
         BodyJourneyDigest, MindJourneyDigest, TrinitySide, JOURNEY_SNAPSHOT_RING_LEN,
@@ -907,13 +821,9 @@ fn conformance_p0_5_gift_event_roundtrip() {
     assert!((decoded_m.gift_amplitude - 0.22).abs() < 1e-5);
 }
 
-// G5.1-spirit-subscribes-to-gifts: both spirit daemons receive both gifts.
+// 1-spirit-subscribes-to-gifts: both spirit daemons receive both gifts.
 #[test]
 fn conformance_p0_5_spirit_subscribes_to_balance_gifts() {
-    // P0.5 / D-SPEC-131: inner-spirit-rs + outer-spirit-rs MUST list both
-    // BODY_BALANCE_GIFT and MIND_BALANCE_GIFT in their REQUIRED subscription
-    // topics. Sovereign-half filtering happens at payload-decode time (by
-    // `side` field) — the broker delivers both events to both daemons.
     use titan_trinity_daemon::{INNER_SPIRIT_TOPICS, OUTER_SPIRIT_TOPICS};
     assert!(INNER_SPIRIT_TOPICS.contains(&"BODY_BALANCE_GIFT"));
     assert!(INNER_SPIRIT_TOPICS.contains(&"MIND_BALANCE_GIFT"));
@@ -921,12 +831,12 @@ fn conformance_p0_5_spirit_subscribes_to_balance_gifts() {
     assert!(OUTER_SPIRIT_TOPICS.contains(&"MIND_BALANCE_GIFT"));
 }
 
-// ── P0.6-C / D-SPEC-132 — PolarityHomeostat + corrective events ──────────────
+// ── -C / — PolarityHomeostat + corrective events ──────────────
 
-// G6.6-cold-start-no-fire: warmup ticks at modest |polarity| must not fire.
+// 6-cold-start-no-fire: warmup ticks at modest |polarity| must not fire.
 #[test]
 fn conformance_p0_6_c_polarity_homeostat_warmup_no_fire() {
-    // PLAN §6.6.3 + Cold-start variance=0.0625 default: at sigma_init=2.5 the
+    // PLAN + Cold-start variance=0.0625 default: at sigma_init=2.5 the
     // initial threshold ≈ 0.625; any |polarity| < 0.6 with no streak should
     // NOT fire even before EMAs converge.
     use titan_trinity_daemon::{PolarityHomeostat, PolarityHomeostatCfg};
@@ -940,7 +850,7 @@ fn conformance_p0_6_c_polarity_homeostat_warmup_no_fire() {
     }
 }
 
-// G6.6-sustained-extreme-fires: streak ≥ duration_threshold → fire.
+// 6-sustained-extreme-fires: streak ≥ duration_threshold → fire.
 #[test]
 fn conformance_p0_6_c_sustained_extreme_fires_after_duration() {
     use titan_trinity_daemon::{PolarityHomeostat, PolarityHomeostatCfg};
@@ -971,7 +881,7 @@ fn conformance_p0_6_c_sustained_extreme_fires_after_duration() {
     assert!(ev.polarity_at_fire > 0.5);
 }
 
-// G6.6-sigma-bounded: σ stays in [σ_min, σ_max] under construction.
+// 6-sigma-bounded: σ stays in [σ_min, σ_max] under construction.
 #[test]
 fn conformance_p0_6_c_sigma_bounded_to_cfg() {
     use titan_trinity_daemon::{PolarityHomeostat, PolarityHomeostatCfg};
@@ -985,7 +895,7 @@ fn conformance_p0_6_c_sigma_bounded_to_cfg() {
     assert!(t.sigma_multiplier >= 1.5 - 1e-6);
 }
 
-// G6.6-extreme-event-roundtrip: encode/decode preserves all fields.
+// 6-extreme-event-roundtrip: encode/decode preserves all fields.
 #[test]
 fn conformance_p0_6_c_extreme_imbalance_roundtrip() {
     use titan_trinity_daemon::{
@@ -1010,7 +920,7 @@ fn conformance_p0_6_c_extreme_imbalance_roundtrip() {
     assert!((dec.ts - 1.5).abs() < 1e-3);
 }
 
-// G6.6-nudge-event-roundtrip: encode/decode preserves target + nudge.
+// 6-nudge-event-roundtrip: encode/decode preserves target + nudge.
 #[test]
 fn conformance_p0_6_c_corrective_nudge_roundtrip() {
     use titan_trinity_daemon::{decode_corrective_nudge, encode_corrective_nudge, TrinitySide};
@@ -1023,10 +933,10 @@ fn conformance_p0_6_c_corrective_nudge_roundtrip() {
     assert!((dec.intensity - 0.075).abs() < 1e-6);
 }
 
-// G6.6-nudge-amplitude-formula: compute_nudge_amplitude respects all 3 factors.
+// 6-nudge-amplitude-formula: compute_nudge_amplitude respects all 3 factors.
 #[test]
 fn conformance_p0_6_c_nudge_amplitude_formula() {
-    // PLAN §6.6.4: nudge_amp = base_gain × excess × (1/max(0.1, chi))
+    // PLAN: nudge_amp = base_gain × excess × (1/max(0.1, chi))
     //                         × (1 + atan(rate / rate_target_upper))
     use titan_trinity_daemon::compute_nudge_amplitude;
     let baseline = 0.1;
@@ -1048,7 +958,7 @@ fn conformance_p0_6_c_nudge_amplitude_formula() {
     assert!(chronic > fresh, "chronic offender → escalating amp");
 }
 
-// G6.6-subscriptions: spirit + body/mind topic lists carry the new events.
+// 6-subscriptions: spirit + body/mind topic lists carry the new events.
 #[test]
 fn conformance_p0_6_c_topic_subscriptions_for_corrective_events() {
     use titan_trinity_daemon::{
@@ -1065,19 +975,9 @@ fn conformance_p0_6_c_topic_subscriptions_for_corrective_events() {
     assert!(OUTER_MIND_TOPICS.contains(&"CORRECTIVE_NUDGE"));
 }
 
-// G5.1-gift-mask-applied-by-kernel: BODY_FLAG_INNER * amp lands on correct dims.
+// 1-gift-mask-applied-by-kernel: BODY_FLAG_INNER * amp lands on correct dims.
 #[test]
 fn conformance_p0_5_gift_mask_applied_to_enrichment() {
-    // P0.5 / D-SPEC-131: when a spirit daemon receives a BODY_BALANCE_GIFT
-    // with amplitude `a`, the resulting enrichment vector has `UP_LEG_BONUS *
-    // a * BODY_FLAG_*[i]` on each dim. The §G5.2 integrator then propagates
-    // that enrichment into x[t]. Asserts the kernel composition is the
-    // same regardless of HOW the enrichment was constructed (the kernel
-    // doesn't know about masks — it only knows about additive enrichment).
-    //
-    // The integration tests in journey + gift_events + up_leg_masks lib tests
-    // assert the per-component correctness; this conformance test verifies the
-    // composition lands as designed at the kernel boundary.
     use titan_trinity_daemon::{BODY_FLAG_INNER, MIND_FLAG_INNER};
     const UP_LEG_AMP: f32 = 0.02;
     const DIMS: usize = 45;
@@ -1115,7 +1015,7 @@ fn conformance_p0_5_gift_mask_applied_to_enrichment() {
         expected_d,
         enrichment[d_dim],
     );
-    // Drive the §G5.2 kernel with this composed enrichment — output should
+    // Drive the kernel with this composed enrichment — output should
     // move on classified dims (no flat zero for any classified position).
     let cfg = RestoringCfg {
         k_restore: 0.0,

@@ -1,10 +1,4 @@
-"""
-Tests for V4 Time Awareness — SphereClockEngine.
-
-Tests sphere contraction/expansion mechanics, pulse generation,
-balance-dependent velocity, IQL scoring hooks, persistence, and
-the 6-clock engine orchestration.
-"""
+"""Tests for V4 Time Awareness — SphereClockEngine."""
 import json
 import math
 import os

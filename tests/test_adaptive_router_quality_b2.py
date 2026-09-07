@@ -1,11 +1,4 @@
-"""B.2 — turn-judge-learned per-model quality for the adaptive router.
-
-RFP_load_adaptive_inference_routing §7.B.2. The router's static `_qprior` is
-displaced by a LEARNED per-model quality EMA folded from the synthesis turn-judge
-reward (delivered via MODEL_QUALITY_FEEDBACK). These tests assert the fold, the
-normalization ([-1,+1] judge → [0,1] quality), the cold-start handover at
-`min_quality_samples`, the composite-reward effect, and v1→v2 state migration.
-"""
+"""turn-judge-learned per-model quality for the adaptive router."""
 import json
 import os
 import tempfile
@@ -38,8 +31,9 @@ def test_quality_ema_folds_and_counts():
 
 
 def test_q_for_uses_prior_until_min_samples_then_learned():
-    """`_q_for` returns the static prior until the model has min_quality_samples
-    judged turns, then switches to the learned EMA."""
+    """`_q_for` returns the static prior until the model has min_quality_samples judged turns, then switches to the
+    learned EMA.
+    """
     r = _router(min_quality_samples=3, quality_alpha=1.0)
     managed = r.managed
     prior = r._qprior[managed]
@@ -54,8 +48,9 @@ def test_q_for_uses_prior_until_min_samples_then_learned():
 
 
 def test_learned_poor_quality_lowers_composite_reward():
-    """A model judged consistently poor earns a lower composite than the same
-    model at its prior — the quality term actually moves the reward."""
+    """A model judged consistently poor earns a lower composite than the same model at its prior — the quality term
+    actually moves the reward.
+    """
     r = _router(min_quality_samples=1, quality_alpha=1.0,
                 w_latency_chat=0.0, w_quality_chat=1.0, w_cost_chat=0.0)
     managed = r.managed
@@ -86,8 +81,9 @@ def test_state_roundtrips_quality():
 
 
 def test_v1_state_upgrades_without_wiping_bandit_table():
-    """A pre-B.2 (schema v1) state file — bandit table only, no quality keys — must
-    load its learned buckets intact (never wiped on upgrade); quality starts empty."""
+    """A pre- (schema v1) state file — bandit table only, no quality keys — must load its learned buckets intact
+    (never wiped on upgrade); quality starts empty.
+    """
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "state.json")
         with open(p, "w") as f:

@@ -1,10 +1,4 @@
-"""P9 — public Soul-Diary archive API
-(`RFP_titan_authored_soul_diary` §7.P9 / §6.8 / INV-SD-3).
-
-Proves the read-only public surface serves the sanitized projection (never the
-private entry), re-sanitizes at the edge (fail-closed backstop), exposes the
-anchor/explorer links, and that the isolated router mounts at /v6/soul_diary.
-"""
+"""P9 — public Soul-Diary archive API."""
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -37,7 +31,6 @@ def test_entry_serves_sanitized_public_projection(tmp_path, monkeypatch):
     res = sdr.get_soul_diary_entry("2026-06-09")
     assert res["ok"] is True
     e = res["entry"]
-    # the edge re-sanitize scrubbed the dirty stored public_entry (G9 backstop)
     assert "/home/youruser" not in e["entry"]
     assert "203.0.113.10" not in e["entry"]
     assert "secret.py:12" not in e["entry"]

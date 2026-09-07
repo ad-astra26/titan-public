@@ -1,16 +1,4 @@
-"""API handlers for `/v6/synthesis/oracles/*` + `/v6/synthesis/proofs/*` (P6.K).
-
-Reads ``data/oracles_snapshot.json`` written by synthesis_worker
-(``titan_hcl/synthesis/oracle_snapshot.py:OracleSnapshotExporter``).
-The api process NEVER reads ``data/synthesis.duckdb`` directly —
-INV-Syn-3 / G21 means synthesis_worker is the sole writer + DuckDB ≥1.5
-holds an exclusive lock against it. The JSON snapshot is the
-cross-process bridge.
-
-Soft-fail contract (matching P4/P5 patterns): missing / unparseable /
-stale snapshot → ``{"ok": true, "router": [], "snapshot":
-"missing|stale|corrupt"}``. Frontend renders an empty state; no 500.
-"""
+"""API handlers for `/v6/synthesis/oracles/*` + `/v6/synthesis/proofs/*`."""
 from __future__ import annotations
 
 import json
@@ -83,13 +71,13 @@ def _load_snapshot_with_status(
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Handlers — 5 GET routes per PLAN §P6.K
+# Handlers — 5 GET routes per PLAN
 # ─────────────────────────────────────────────────────────────────────────
 
 
 async def get_synthesis_oracles_router(request: Request) -> dict:
-    """List registered TruthOraclePlugs + cost class. Used by Maker
-    Panel to surface "which oracles is this Titan capable of?".
+    """List registered TruthOraclePlugs + cost class. Used by Maker Panel to surface "which oracles is this Titan
+    capable of?".
     """
     snap, status = _load_snapshot_with_status()
     if snap is None:
@@ -103,8 +91,9 @@ async def get_synthesis_oracles_router(request: Request) -> dict:
 
 
 async def get_synthesis_oracles_recent(request: Request) -> dict:
-    """Last N OracleVerdict TXs (oldest→newest within the ring). Used by
-    the Observatory to render a live verdict log."""
+    """Last N OracleVerdict TXs (oldest→newest within the ring). Used by the Observatory to render a live verdict
+    log.
+    """
     snap, status = _load_snapshot_with_status()
     if snap is None:
         return {"ok": True, "verdicts": [], "snapshot": status}
@@ -117,7 +106,7 @@ async def get_synthesis_oracles_recent(request: Request) -> dict:
 
 
 async def get_synthesis_oracles_coverage(request: Request) -> dict:
-    """§A.6 ≥95% coverage gate measurement (INV-Syn-15)."""
+    """≥95% coverage gate measurement."""
     snap, status = _load_snapshot_with_status()
     if snap is None:
         return {"ok": True, "coverage": {}, "snapshot": status}
@@ -130,7 +119,7 @@ async def get_synthesis_oracles_coverage(request: Request) -> dict:
 
 
 async def get_synthesis_oracles_budget(request: Request) -> dict:
-    """Per-oracle daily SOL spend + remaining budget (INV-Syn-13)."""
+    """Per-oracle daily SOL spend + remaining budget."""
     snap, status = _load_snapshot_with_status()
     if snap is None:
         return {"ok": True, "budget": {"per_oracle": []}, "snapshot": status}

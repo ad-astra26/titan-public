@@ -1,32 +1,4 @@
-"""
-TimeChain — Proof of Thought Tripartite Memory Architecture.
-
-Cryptographically provable temporal ordering for all of Titan's memory formation.
-Every thought entering long-term memory passes a Proof of Thought (PoT) validation
-gate, then is committed as an immutable block chained by SHA-256 hashes.
-
-Synthesis of: Satoshi's blockchain (2008) x ACT-R tripartite memory (Anderson, 1998)
-              x Titan's metabolic/neuromod architecture.
-
-Architecture:
-  - Fork 0: Main Chain (heartbeats, Merkle roots, lifecycle events)
-  - Fork 1: Declarative (facts, concepts, vocabulary, knowledge)
-  - Fork 2: Procedural (skills, strategies, HAOV rules, reasoning patterns)
-  - Fork 3: Episodic (experiences, conversations, dreams, expression)
-  - Fork 4: Meta (thoughts about thinking, "I AM" events, self-model updates)
-  - Fork 5+: Topic Sidechains (auto-created when tag count >= 3 on a primary fork)
-
-Storage: append-only binary files (one per fork) + SQLite index for queries.
-
-LAYERING (read first): this module is the STORAGE SUBSTRATE (low layer) and is
-NOT legacy. `timechain_v2.py` (TimeChainOrchestrator) is an ORCHESTRATION /
-COGNITIVE ENGINE layered ON TOP — it wraps an instance of this class
-(`TimeChainOrchestrator(timechain=TimeChain(...))`) and delegates every write to
-this module's `commit_block()`. The "v2" suffix names a LAYER, not a successor:
-both are live. This module is also used directly by meditation, timechain_integrity,
-timechain_backup, output_verifier, dashboard, spirit_loop. Retire neither.
-See: memory/reference_timechain_v1_v2_layering.md
-"""
+"""TimeChain — Proof of Thought Tripartite Memory Architecture."""
 
 import hashlib
 import logging
@@ -58,11 +30,6 @@ FORK_META = 4
 FORK_CONVERSATION = 5   # Verified external outputs (chat, X, Telegram, agent)
 FORK_SIDECHAIN_START = 6
 
-# Microkernel v2 Phase B.1 §10 — Substrate-event fork (Maker Option C).
-# Holds system events (upgrades, restarts, deploys, future NFT mints,
-# bus backend changes, ZK proof submissions, Manitou peer events).
-# Linked to episodic-fork self-thoughts via shared `event_id` field.
-# Reserved high (100) to leave room for sidechain growth (6+).
 FORK_SYSTEM = 100
 
 # Primary fork names
@@ -79,21 +46,6 @@ FORK_NAMES = {
 # Sidechain auto-fork threshold
 SIDECHAIN_TAG_THRESHOLD = 3
 
-# Header struct format (128 bytes total):
-# B   = version (1)
-# Q   = block_height (8)
-# d   = timestamp (8)
-# Q   = epoch_id (8)
-# 32s = prev_hash (32)
-# 32s = payload_hash (32)
-# H   = fork_id (2)
-# Q   = fork_parent (8)
-# I   = pot_nonce (4)
-# f   = chi_spent (4)
-# 16s = neuromod_hash (16)
-# B   = cross_refs count (1)
-# 4s  = reserved (4)
-# Total: 1+8+8+8+32+32+2+8+4+4+16+1+4 = 128
 HEADER_FORMAT = ">BQdQ32s32sHQIf16sB4s"
 assert struct.calcsize(HEADER_FORMAT) == HEADER_SIZE
 
@@ -288,12 +240,7 @@ class Block:
 # saved for fast queries but rebuilt from the authoritative chain files on
 # load (chain files themselves are the source of truth for fork tips).
 class TimeChain:
-    """Append-only hash-chained memory architecture with tripartite forks.
-
-    Each fork is stored as a separate binary file. An SQLite index provides
-    fast querying by tag, type, epoch, source, etc. The chain files are the
-    source of truth; the index is always rebuildable.
-    """
+    """Append-only hash-chained memory architecture with tripartite forks."""
 
     def __init__(self, data_dir: str, titan_id: str = "T1",
                  auto_sidechain: bool = True):
@@ -307,10 +254,6 @@ class TimeChain:
         # Fork tip cache: fork_id -> (height, hash)
         self._fork_tips: dict[int, tuple[int, bytes]] = {}
 
-        # Phase 14 / INV-Syn-26 — chain-local fork NAME → id index. Fork ids are
-        # local to this chain's fork_registry; this is the sole sanctioned
-        # name→id authority (see resolve_fork_id). Built in _load_fork_state,
-        # kept in lock-step on every primary (re)seed + sidechain create.
         self._fork_name_to_id: dict[str, int] = {}
 
         # Tag frequency tracking for auto-sidechain
@@ -326,12 +269,6 @@ class TimeChain:
         # Load fork registry and tip state from index
         self._load_fork_state()
 
-        # Phase 14 / INV-Syn-26 — idempotent, additive (re)seed of every primary
-        # fork on EVERY boot. Materializes any primary missing from this chain's
-        # fork_registry (e.g. the `conversation` fork on chains born before
-        # FORK_CONVERSATION=5 existed, where a genesis-era sidechain grabbed slot
-        # 5) at the next free id, NEVER clobbering an occupant. Generalizes the
-        # former B.1 system-fork-only migration (FORK_SYSTEM is in FORK_NAMES).
         self._register_primary_forks(time.time())
 
     # ── Database Init ──────────────────────────────────────────────────
@@ -398,7 +335,7 @@ class TimeChain:
                     fork_tips      TEXT NOT NULL
                 );
             """)
-            # Phase 9 Chunk 9K — fork-state cache columns (idempotent migration
+            # fork-state cache columns (idempotent migration
             # for pre-9K databases where CREATE TABLE IF NOT EXISTS above only
             # creates the table on fresh installs).
             for col_decl in (
@@ -417,14 +354,8 @@ class TimeChain:
 
     def _refresh_fork_cache(self, conn: sqlite3.Connection, fork_id: int,
                             path: Path) -> None:
-        """Phase 9 Chunk 9K — stamp the file's current mtime+size into
-        fork_registry so the next `_load_fork_state` can skip the linear scan.
-
-        Called from every tip-update path (add_block, reconcile, _update_fork_tip)
-        right after the chain-file append commits, so the cache stays in lock
-        step with the file. Best-effort — failure logs at debug and falls
-        through to the next-boot scan path (no correctness risk; just per-boot
-        perf regression).
+        """stamp the file's current mtime+size into fork_registry so the next `_load_fork_state` can skip the linear
+        scan.
         """
         try:
             st = path.stat()
@@ -442,7 +373,7 @@ class TimeChain:
         """Load fork tips and tag counts from index DB, reconcile with chain files."""
         conn = sqlite3.connect(str(self._index_db_path))
         try:
-            # Phase 9 Chunk 9K — read cache columns alongside tip metadata.
+            # read cache columns alongside tip metadata.
             rows = conn.execute(
                 "SELECT fork_id, tip_height, tip_hash, "
                 "cached_file_mtime, cached_file_size FROM fork_registry"
@@ -467,12 +398,6 @@ class TimeChain:
                 path = self._get_chain_file_path(fork_id)
                 if not path.exists():
                     continue
-                # Phase 9 Chunk 9K — cache hit check. If the file's current
-                # mtime+size match the cached values, the sqlite tip is
-                # authoritative and we skip the O(file bytes) linear scan that
-                # was the per-boot bottleneck (140s observed on T1's 197 MB
-                # chain_episodic.bin). Fall through to the scan only on stale
-                # mtime or cold-recovery (cached_mtime==0).
                 cached_mtime, cached_size = cache_meta.get(fork_id, (0.0, 0))
                 if cached_mtime > 0:
                     try:
@@ -510,10 +435,6 @@ class TimeChain:
                         # can short-circuit.
                         self._refresh_fork_cache(conn, fork_id, path)
                         conn.commit()
-                # 9K — on cache HIT (no scan needed) the existing cache row is
-                # still valid; no refresh needed. On cache MISS without a tip
-                # mismatch, we DID scan via _get_file_tip_height above — stamp
-                # the cache so next boot skips the scan.
                 if cache_meta.get(fork_id, (0.0, 0))[0] == 0 or (
                     cached_mtime > 0 and
                     (file_tip is None or file_tip == idx_height)
@@ -532,17 +453,6 @@ class TimeChain:
             row = conn.execute("SELECT COUNT(*) FROM block_index").fetchone()
             self._total_blocks = row[0] if row else 0
 
-            # Load tag counts for sidechain auto-creation.
-            # PROFILING.md (2026-05-30): this is an O(all blocks) scan that
-            # parses every block's tags. `_tag_counts` is consumed ONLY by
-            # `_track_tags_for_sidechain` (line ~909), which is itself gated on
-            # `self._auto_sidechain`. So for read-only / auto_sidechain=False
-            # instances (e.g. the api's cached TimeChain, rebuilt every 60s) the
-            # whole scan builds a dict that is never read — it measured ~34% of
-            # one core in titan_hcl_api under py-spy --gil. Skip it when sidechain
-            # auto-creation is off. tags are stored as `str(list)` (Python repr),
-            # so parse with ast.literal_eval — safe (no code exec, unlike eval)
-            # and faster — for the write instance that does need the counts.
             if self._auto_sidechain:
                 import ast
                 for fork_id in range(FORK_DECLARATIVE, FORK_META + 1):
@@ -560,7 +470,7 @@ class TimeChain:
                             pass
                     self._tag_counts[fork_id] = counts
 
-            # Phase 14 / INV-Syn-26 — build the chain-local fork NAME → id index
+            # build the chain-local fork NAME → id index
             # from the authoritative fork_registry (covers primaries AND
             # sidechains). resolve_fork_id() reads this in O(1).
             self._fork_name_to_id = {
@@ -575,19 +485,7 @@ class TimeChain:
 
     def create_genesis(self, genesis_content: dict,
                        birth_timestamp: float = 0.0) -> Block:
-        """Create the genesis block (block 0 on main chain).
-
-        The genesis block is the root of the entire TimeChain.
-        It contains Titan's birth certificate and prime directives.
-        All subsequent blocks chain back to genesis via hashes.
-
-        Args:
-            genesis_content: Birth certificate data (maker pubkey, soul hash, etc.)
-            birth_timestamp: Titan's birth timestamp (defaults to now)
-
-        Returns:
-            The genesis Block.
-        """
+        """Create the genesis block (block 0 on main chain)."""
         if FORK_MAIN in self._fork_tips and self._fork_tips[FORK_MAIN][0] >= 0:
             existing = self._fork_tips.get(FORK_MAIN, (-1, b""))
             if existing[0] >= 0:
@@ -638,23 +536,7 @@ class TimeChain:
         return block
 
     def _register_primary_forks(self, created_at: float):
-        """Idempotently, additively (re)seed every primary fork by NAME.
-
-        Phase 14 / INV-Syn-26. Fork ids are CHAIN-LOCAL. For each canonical
-        primary in FORK_NAMES:
-          - a row with that fork_name already exists → keep it (idempotent), at
-            its canonical id OR a previously-relocated one;
-          - its canonical id is FREE → create the primary there (the happy path
-            for a freshly-born chain);
-          - its canonical id is OCCUPIED by a DIFFERENT fork (a genesis-era
-            sidechain that grabbed the slot before the constant existed) →
-            create the primary at the NEXT FREE id and record the real id.
-
-        NEVER updates or deletes an occupant — sovereign data (INV-3 /
-        directive_memory_preservation). This is the additive self-heal that
-        finally materializes the `conversation` fork on chains (T2/T3) born
-        before FORK_CONVERSATION=5 existed. Safe to call on every boot.
-        """
+        """Idempotently, additively (re)seed every primary fork by NAME."""
         conn = sqlite3.connect(str(self._index_db_path))
         try:
             existing = conn.execute(
@@ -675,9 +557,7 @@ class TimeChain:
                         # additively to the next free id (never clobber).
                         fid = max(FORK_SIDECHAIN_START, max(occupied_ids) + 1)
                         logger.warning(
-                            "[TimeChain] primary fork '%s' canonical id=%d "
-                            "occupied; reseeding at next free id=%d "
-                            "(chain-local, INV-Syn-26)",
+                            "[TimeChain] primary fork '%s' canonical id=%d occupied; reseeding at next free id=%d (chain-local)",
                             fork_name, canonical_id, fid)
                     conn.execute("""
                         INSERT INTO fork_registry
@@ -699,17 +579,10 @@ class TimeChain:
         finally:
             conn.close()
 
-    # ── Chain-local fork resolution (Phase 14 / INV-Syn-26) ─────────────
+    # ── Chain-local fork resolution ─────────────
 
     def resolve_fork_id(self, name: str) -> Optional[int]:
-        """Resolve a fork NAME to its chain-local id (INV-Syn-26).
-
-        Fork ids are chain-local; this is the SOLE sanctioned name→id authority
-        for primary forks (and works for sidechain names too). O(1) from the
-        in-memory index, with a one-shot SQLite fallback that warms the cache on
-        a miss. Returns None for an unknown name — the caller decides the
-        fallback (NEVER substitute a hardcoded FORK_* int).
-        """
+        """Resolve a fork NAME to its chain-local id."""
         fid = self._fork_name_to_id.get(name)
         if fid is not None:
             return fid
@@ -744,33 +617,15 @@ class TimeChain:
             return row[0]
         return None
 
-    # Phase 14 §3K.3.C — legacy-conversation provenance anchor.
+    # legacy-conversation provenance anchor.
     _CONVERSATION_ANCHOR_SOURCE = "phase14_conversation_anchor"
     _CONVERSATION_CHAT_MARKERS = ("verified_output", "chat")
 
     def write_conversation_legacy_anchor(self) -> Optional["Block"]:
-        """Phase 14 §3K.3.C — additive cross-ref provenance anchor (idempotent).
-
-        On a chain where the `conversation` primary was reseeded to a RELOCATED
-        id (T2/T3 — fork 5 was held by a genesis-era sidechain, INV-Syn-26), the
-        genuine historical chat blocks (tags ⊇ verified_output|chat) physically
-        live in the legacy fork 5. This appends a SINGLE provenance-anchor block
-        to the new conversation fork recording the legacy chat set (block hashes
-        + merkle root + count + height range) + cross-refs into fork 5.
-
-        ADDITIVE + IDEMPOTENT + sovereign-safe: never deletes/moves data
-        (`directive_memory_preservation`); skips if an anchor already exists;
-        a verified no-op on T1 (conversation == canonical id 5 — no relocation)
-        and on fresh chains (no legacy occupant). Recall still reads the new
-        fork; the anchor is provenance — a future reader can prove + locate the
-        pre-Phase-14 chat history. Single-writer: only the timechain_worker
-        (sole TimeChain owner) calls this, once, at boot after genesis.
-
-        Returns the committed anchor Block, or None when there is nothing to do.
-        """
+        """additive cross-ref provenance anchor (idempotent)."""
         conv_id = self.resolve_fork_id("conversation")
         if conv_id is None or conv_id == FORK_CONVERSATION:
-            return None  # absent, or canonical id 5 (T1-correct) — no relocation
+            return None
         conn = sqlite3.connect(str(self._index_db_path))
         try:
             # Idempotency — already anchored?
@@ -826,8 +681,7 @@ class TimeChain:
             chi_spent=0.0, neuromod_state={}, cross_refs=refs)
         if block:
             logger.info(
-                "[TimeChain] conversation legacy anchor committed → fork %d "
-                "height %d (%d legacy chat blocks, merkle %s, INV-Syn-26 §3K.3.C)",
+                "[TimeChain] conversation legacy anchor committed → fork %d height %d (%d legacy chat blocks, merkle %s)",
                 conv_id, block.header.block_height, len(chat), merkle_root[:16])
         return block
 
@@ -850,21 +704,7 @@ class TimeChain:
                      chi_spent: float, neuromod_state: dict,
                      cross_refs: Optional[list[CrossRef]] = None,
                      timestamp: Optional[float] = None) -> Optional[Block]:
-        """Commit a new block to the specified fork.
-
-        Args:
-            fork_id: Target fork (FORK_DECLARATIVE, FORK_PROCEDURAL, etc.)
-            epoch_id: Current epoch at time of commitment
-            payload: Block content
-            pot_nonce: Proof of Thought validation nonce
-            chi_spent: Metabolic energy consumed
-            neuromod_state: Dict with DA, ACh, NE, 5HT, GABA, endorphin levels
-            cross_refs: Optional cross-fork references (max 4)
-            timestamp: Override timestamp (defaults to now)
-
-        Returns:
-            The committed Block, or None if fork doesn't exist.
-        """
+        """Commit a new block to the specified fork."""
         if fork_id not in self._fork_tips:
             logger.warning("[TimeChain] Fork %d not registered", fork_id)
             return None
@@ -1057,11 +897,7 @@ class TimeChain:
                               neuromod_state: Optional[dict],
                               fork_id: int, height: int,
                               block_hash: bytes):
-        """Atomically index a block AND update fork tip in one transaction.
-
-        This prevents the race condition where block_index has the block but
-        fork_registry tip lags behind (causing mismatch warnings on next init).
-        """
+        """Atomically index a block AND update fork tip in one transaction."""
         nm = neuromod_state or {}
         refs_str = str([f"{r.fork_id}:{r.block_height}" for r in block.cross_refs])
         tags_str = str(block.payload.tags) if block.payload.tags else ""
@@ -1099,7 +935,7 @@ class TimeChain:
                 UPDATE fork_registry SET tip_height = ?, tip_hash = ?
                 WHERE fork_id = ?
             """, (height, block_hash, fork_id))
-            # Phase 9 Chunk 9K — stamp cache so next boot skips file scan.
+            # stamp cache so next boot skips file scan.
             self._refresh_fork_cache(
                 conn, fork_id, self._get_chain_file_path(fork_id),
             )
@@ -1165,7 +1001,7 @@ class TimeChain:
                 UPDATE fork_registry SET tip_height = ?, tip_hash = ?
                 WHERE fork_id = ?
             """, (height, block_hash, fork_id))
-            # Phase 9 Chunk 9K — stamp cache so next boot skips file scan.
+            # stamp cache so next boot skips file scan.
             self._refresh_fork_cache(
                 conn, fork_id, self._get_chain_file_path(fork_id),
             )
@@ -1239,15 +1075,7 @@ class TimeChain:
     # ── Chain Verification ─────────────────────────────────────────────
 
     def verify_fork(self, fork_id: int) -> tuple[bool, str]:
-        """Verify hash chain integrity for an entire fork.
-
-        Reads every block from the chain file and verifies:
-        1. prev_hash chains correctly
-        2. payload_hash matches actual payload
-
-        Returns (valid, error_message). Full verification from genesis —
-        thin wrapper over verify_fork_incremental(resume=None).
-        """
+        """Verify hash chain integrity for an entire fork."""
         valid, msg, _ = self.verify_fork_incremental(fork_id, resume=None)
         # resume=None never yields the valid=None "retry full" signal.
         return (bool(valid), msg)
@@ -1255,26 +1083,7 @@ class TimeChain:
     def verify_fork_incremental(
         self, fork_id: int, resume: dict | None = None,
     ) -> tuple[bool | None, str, dict | None]:
-        """Resumable fork verify (D-SPEC-143 F2 — incremental tc-verify warmer).
-
-        ``resume=None`` → full verify from genesis (byte-identical to the
-        historical verify_fork). ``resume={offset, height, prev_hash,
-        height_offset}`` (a prior return value) → seek to that previously-
-        verified tip and hash ONLY blocks appended since — turning the 60s
-        full re-hash of the whole (e.g. 100 MB) fork into a tiny delta scan.
-
-        Returns ``(valid, msg, new_resume)``:
-          - ``valid=True``  → fork valid through ``new_resume["height"]`` blocks;
-            cache ``new_resume`` for the next incremental call.
-          - ``valid=False`` → integrity failure (tamper / chain break / truncation).
-          - ``valid=None``  → the resume cache is inconsistent with the file
-            (shrank / rewrote / offset past EOF / malformed) — NOT a tamper
-            verdict; the caller must retry with ``resume=None`` (full verify).
-
-        Append-only chains never rewrite committed bytes, so resuming from a
-        byte offset is sound: a fork-reorg/compaction shrinks the file, which
-        the offset>EOF guard catches → full re-verify fallback.
-        """
+        """Resumable fork verify ( F2 — incremental tc-verify warmer)."""
         path = self._get_chain_file_path(fork_id)
         if not path.exists():
             return True, "Fork file does not exist (no blocks)", None
@@ -1396,11 +1205,7 @@ class TimeChain:
     # ── Merkle Checkpointing ───────────────────────────────────────────
 
     def compute_merkle_root(self) -> bytes:
-        """Compute Merkle root of all fork tip hashes.
-
-        This is what gets anchored on Solana — a single hash representing
-        the entire TimeChain state at this moment.
-        """
+        """Compute Merkle root of all fork tip hashes."""
         tip_hashes = []
         for fork_id in sorted(self._fork_tips.keys()):
             _, tip_hash = self._fork_tips[fork_id]
@@ -1503,7 +1308,7 @@ class TimeChain:
             conn.commit()
 
             self._fork_tips[new_id] = (-1, self.genesis_hash)
-            # Phase 14 / INV-Syn-26 — keep the chain-local name→id index current.
+            # keep the chain-local name→id index current.
             self._fork_name_to_id[f"topic:{topic}"] = new_id
             logger.info("[TimeChain] Auto-sidechain created: fork=%d topic=%s "
                        "parent=%d", new_id, topic, parent_fork)
@@ -1695,11 +1500,7 @@ class TimeChain:
 
     def compact_sidechain(self, fork_id: int, epoch_id: int,
                           summary: dict, neuromod_state: dict) -> Optional[Block]:
-        """Compact a sidechain into a summary block on the Meta fork.
-
-        Does NOT delete original blocks — marks them as compacted.
-        Creates a compaction block on Meta fork with Merkle root of compacted blocks.
-        """
+        """Compact a sidechain into a summary block on the Meta fork."""
         conn = sqlite3.connect(str(self._index_db_path))
         try:
             # Get all uncompacted blocks on this sidechain
@@ -1770,30 +1571,7 @@ class TimeChain:
     # ── Rebuild Index ──────────────────────────────────────────────────
 
     def rebuild_index(self):
-        """Rebuild the entire index from chain files.
-
-        Use when index.db is corrupted. Chain files are source of truth.
-
-        2026-04-27 PM rewrite (T1 timechain corruption recovery): the prior
-        implementation called per-block helpers `_index_block` + `_update_fork_tip`
-        which each opened a fresh sqlite3.connect() / commit() / close() —
-        ~2 connections per block × 185k blocks = 370k connections. Wall-clock
-        cost on T1's chain set: 30+ minutes. Unacceptable when used as a
-        recovery path.
-
-        New implementation:
-          - Single sqlite3 connection with WAL + busy_timeout=10000 + synchronous=NORMAL
-          - Single BEGIN..COMMIT transaction wrapping all INSERTs (executemany)
-          - One UPDATE per fork at end (not per block)
-          - Calls _register_primary_forks FIRST so fork_registry has all 7
-            primary fork rows before scan starts (the prior version would
-            silently skip non-system forks if fork_registry was empty)
-
-        Measured cost on T1's chain set (185,859 blocks, 7 forks, 174MB
-        chain_episodic.bin): 13s scan + 7s INSERT = 20s total, 90× speedup.
-
-        Same external API; callers don't need to change.
-        """
+        """Rebuild the entire index from chain files."""
         logger.info("[TimeChain] Rebuilding index from chain files (fast path)...")
 
         # 1. Open single connection for the whole rebuild
@@ -1807,7 +1585,7 @@ class TimeChain:
 
             # 2. Wipe stale block_index + checkpoints. Leave fork_registry
             #    intact — _register_primary_forks is idempotent + additive so
-            #    it's safe whether rows exist or not (Phase 14 / INV-Syn-26).
+            # it's safe whether rows exist or not.
             conn.executescript(
                 "DELETE FROM block_index; DELETE FROM checkpoints;"
             )
@@ -1819,13 +1597,6 @@ class TimeChain:
         finally:
             conn.close()
 
-        # 4. Ensure all primary forks are registered (idempotent + additive,
-        #    chain-local per INV-Syn-26 — relocates a primary whose canonical
-        #    id is occupied rather than silently skipping it). Without this,
-        #    fresh DBs (post-corruption + recreate) would only have FORK_SYSTEM
-        #    in fork_registry, leaving _load_fork_state blind to forks 0..5
-        #    even with their blocks indexed in block_index. Maintains the
-        #    chain-local name→id index too.
         self._register_primary_forks(time.time())
 
         # 5. Re-open the bulk-load connection for the block scan.
@@ -1840,8 +1611,7 @@ class TimeChain:
             tip_per_fork: dict[int, tuple[int, bytes]] = {}
 
             def _scan_into_memory(fork_id: int, path: Path) -> int:
-                """Read a chain file end-to-end, append rows to block_rows,
-                update tip_per_fork. Returns blocks scanned."""
+                """Read a chain file end-to-end, append rows to block_rows, update tip_per_fork. Returns blocks scanned."""
                 count = 0
                 with open(path, "rb") as f:
                     while True:

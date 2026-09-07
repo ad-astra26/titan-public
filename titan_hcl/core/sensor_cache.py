@@ -1,65 +1,4 @@
-"""
-sensor_cache — shared substrate for §L1 Trinity Daemon Internal Design.
-
-Microkernel v2 Phase A §A.7 / §L1 (S7, 2026-04-26). Provides the
-3-layer pattern that lets body / mind / future Trinity daemons keep
-the Schumann-rhythmic tick layer fully isolated from sensor I/O:
-
-    ┌──────────────────────┐
-    │ 1. Sensor refresh    │  background daemon thread per sense,
-    │    layer             │  refreshing at native cadence (file
-    │    (per-sense thread)│  reads ~1s, network ~10s, http ~30s)
-    └──────────┬───────────┘
-               ▼
-    ┌──────────────────────┐
-    │ 2. Cache substrate   │  this module — SensorCache class,
-    │    (locked dict)     │  always last-known-good value per
-    │                      │  sense, lock-protected dict reads.
-    └──────────┬───────────┘
-               ▼
-    ┌──────────────────────┐
-    │ 3. Tensor tick layer │  caller-defined Schumann-rhythmic
-    │    (Schumann)        │  thread reads cache, computes tensor,
-    │                      │  writes shm slot. NO I/O on hot path.
-    └──────────────────────┘
-
-Reference implementation: ``spirit_worker``'s S3b 70.47 Hz writer
-already validates the pattern at zero refactor cost (spirit tick
-has no sensor I/O — pure compute). S7 brings the pattern to body
-(524 ms → 100 μs target, 5,240×) and mind (73 ms → 100 μs, 730×).
-
-Spec: ``titan-docs/rFP_microkernel_v2_shadow_core.md`` §L1 +
-``titan-docs/PLAN_microkernel_phase_a_s7.md``.
-
-Threading model
-───────────────
-Each Trinity daemon worker runs as its own multiprocessing
-subprocess. Inside that subprocess, S7 adds:
-
-  - one background daemon thread per sense (5 for body, 5 for mind)
-  - one Schumann-rate shm writer daemon thread
-
-The main worker loop (already serving the recv_queue / send_queue
-bus interface) is unchanged in shape — it just calls helper functions
-from this module to start / stop the threads, and reads from the
-``SensorCache`` instead of calling sense functions inline.
-
-All threads check a shared ``threading.Event`` (``stop_event``) and
-exit cleanly on MODULE_SHUTDOWN. Daemon-flag ensures the subprocess
-itself exits even if the event is missed.
-
-Failure semantics
-─────────────────
-- Sense fn raises → cache keeps last-known-good (initial value if
-  never refreshed). NEVER blocks the tick.
-- Cache read during write → lock serializes (microsecond-scale
-  contention; tick is at 7.83-23.49 Hz, refresh is 0.03-1 Hz).
-- Tick path → cache read returns a shallow dict copy; caller can
-  mutate freely without stomping cache state.
-- shm writer fails → swallowed; chronic failures surface via
-  ``arch_map shm-status age_seconds``. Logging at Schumann rate
-  would flood. Same pattern as S3b spirit-fast writer.
-"""
+"""sensor_cache — shared substrate for Trinity Daemon Internal Design."""
 from __future__ import annotations
 
 import logging
@@ -77,18 +16,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class SensorCache:
-    """
-    Per-sense last-known-good cache for a Trinity daemon.
-
-    Stores ``dict`` readings keyed by sense name. Initial values come
-    from the caller (typically a synchronous warmup pass at boot) so
-    that the tick path never sees an empty cache.
-
-    Thread-safety: a single ``threading.Lock`` guards all reads /
-    writes. At 7.83-23.49 Hz tick rate vs 0.03-1 Hz refresh rate
-    contention is negligible; lock-free atomic-pointer-swap would
-    add complexity for zero measurable win.
-    """
+    """Per-sense last-known-good cache for a Trinity daemon."""
 
     initial: dict[str, dict[str, Any]] = field(default_factory=dict)
     _data: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
@@ -137,14 +65,7 @@ class SensorCache:
 
 @dataclass(frozen=True)
 class RefreshSpec:
-    """
-    Declarative spec for a single per-sense refresh thread.
-
-    name:        cache key + thread-name suffix (e.g. "interoception")
-    refresh_fn:  zero-arg callable returning a dict — typically a
-                 closure over the existing _sense_X(thresholds) fn
-    period_s:    refresh cadence (matches sensor's natural timescale)
-    """
+    """Declarative spec for a single per-sense refresh thread."""
 
     name: str
     refresh_fn: Callable[[], dict[str, Any]]
@@ -177,12 +98,8 @@ def start_refresh_threads(
     stop_event: threading.Event,
     thread_name_prefix: str = "sensor_refresh",
 ) -> list[threading.Thread]:
-    """
-    Spawn one daemon thread per RefreshSpec. Returns the thread list
-    so the caller can join() at shutdown if desired.
-
-    Daemon-flag ensures threads die when the worker subprocess exits
-    even if stop_event is missed (defense in depth).
+    """Spawn one daemon thread per RefreshSpec. Returns the thread list so the caller can join() at shutdown if
+    desired.
     """
     threads: list[threading.Thread] = []
     for spec in specs:
@@ -206,15 +123,8 @@ def _shm_writer_loop(
     stop_event: threading.Event,
     log_label: str,
 ) -> None:
-    """
-    Body of the Schumann-rate shm writer thread. Uses a target-time
-    scheduler so the cadence stays accurate even when ticks run a
-    few μs slow — without busy-looping when they run a few μs fast.
-
-    tick_fn captures the worker's tensor-compute + shm-write logic.
-    Failures inside tick_fn are swallowed at this level; the caller
-    is expected to handle its own per-tick exceptions cleanly so a
-    transient sensor cache miss doesn't kill the writer thread.
+    """Body of the Schumann-rate shm writer thread. Uses a target-time scheduler so the cadence stays accurate even
+    when ticks run a few μs slow — without busy-looping when they run a few μs fast.
     """
     next_tick = time.time()
     while not stop_event.is_set():
@@ -252,15 +162,7 @@ def start_shm_writer_thread(
     stop_event: threading.Event,
     thread_name: str,
 ) -> threading.Thread:
-    """
-    Spawn the Schumann-rate writer thread. Returns it so caller can
-    join() at shutdown.
-
-    period_s should be the Schumann-derived period (1/freq):
-      - body:   1/7.83  ≈ 0.1277 s  (Schumann fundamental)
-      - mind:   1/23.49 ≈ 0.0426 s  (Schumann × 3)
-      - spirit: 1/70.47 ≈ 0.0142 s  (Schumann × 9)
-    """
+    """Spawn the Schumann-rate writer thread. Returns it so caller can join() at shutdown."""
     t = threading.Thread(
         target=_shm_writer_loop,
         args=(tick_fn, period_s, stop_event, thread_name),
@@ -279,11 +181,9 @@ def stop_threads(
     threads: list[threading.Thread],
     timeout_s: float = 2.0,
 ) -> None:
-    """
-    Signal stop_event + join each thread up to timeout_s. Used at
-    MODULE_SHUTDOWN so we can verify thread cleanup in tests.
-    Daemon flag ensures the subprocess exits even if a join times
-    out — but a timeout in normal operation is a bug worth surfacing.
+    """Signal stop_event + join each thread up to timeout_s. Used at MODULE_SHUTDOWN so we can verify thread cleanup
+    in tests. Daemon flag ensures the subprocess exits even if a join times out — but a timeout in normal
+    operation is a bug worth surfacing.
     """
     stop_event.set()
     for t in threads:

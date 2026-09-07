@@ -1,16 +1,4 @@
-"""Archetype dispatcher (rFP_x_voice_enrichment §4.3 + §4.7).
-
-The gateway's ``_select_post_type`` probes this module on every post
-attempt. If any of the 9 archetypes produces an ``ArchetypeCandidate``
-the dispatcher returns it (priority-ordered + cross-archetype 4 h
-spacing already enforced inside ``ArchetypeBase``); the gateway then
-treats the candidate's ``archetype`` name as the post_type, uses the
-candidate's prompt template + layers + metadata + media_ids /
-quoted_tweet_id when assembling and posting.
-
-If no archetype fires the dispatcher returns ``None`` and the gateway
-falls back to the existing weighted FELT_STATE_POOL draw.
-"""
+"""Archetype dispatcher."""
 from __future__ import annotations
 
 import logging
@@ -54,8 +42,9 @@ PRIORITY_ORDER = (
 
 
 class ArchetypeDispatcher:
-    """Singleton-per-gateway. Constructed once with DB paths and invoked on
-    each post attempt. Stateless beyond the DB path config."""
+    """Singleton-per-gateway. Constructed once with DB paths and invoked on each post attempt. Stateless beyond the
+    DB path config.
+    """
 
     def __init__(self, *, gateway, social_x_db_path: str,
                  events_teacher_db: str = "./data/events_teacher.db",
@@ -65,12 +54,6 @@ class ArchetypeDispatcher:
                  experience_db: str = "./data/experience_orchestrator.db",
                  meta_wisdom_db: str = "./data/inner_memory.db",
                  kuzu_graph=None,
-                 # Phase C-S9 chunk 9G — per-Titan recency boost
-                 # (configurable in [social_x] section of config.toml).
-                 # Closes rFP_x_voice_enrichment §4.8 gate 9 math gap:
-                 # without these tunables, low-priority archetypes
-                 # (REFLECTION/COMPOSED_THOUGHT/PRACTICED_RESPONSE/
-                 # SELF_WATCHING) starve under the cross-archetype 4h gate.
                  recency_boost_per_day: float = 0.1,
                  recency_boost_threshold: float = 0.5,
                  recency_boost_max: float = 1.0):
@@ -126,18 +109,7 @@ class ArchetypeDispatcher:
     # ── Probe ──────────────────────────────────────────────────────
 
     def probe(self, context) -> ArchetypeCandidate | None:
-        """Return the first archetype candidate that fires, or None.
-
-        Reaps any pending pool-scoring observations whose 12 h window has
-        elapsed before probing — keeps the adaptive scoring loop closed
-        without requiring a separate cron.
-
-        Phase C-S9 chunk 9G — applies per-Titan recency-boost reordering
-        before iteration: archetypes whose `days since last fire` boost
-        exceeds the threshold jump ahead of fresher archetypes in dispatch
-        order. Preserves PRIORITY_ORDER baseline for fresh-fire archetypes;
-        gives starvation protection to long-deferred ones.
-        """
+        """Return the first archetype candidate that fires, or None."""
         try:
             reap_pending(self.social_x_db, self.events_teacher_db)
         except Exception as e:
@@ -168,18 +140,7 @@ class ArchetypeDispatcher:
     # ── Recency-boost helper (chunk 9G) ────────────────────────────
 
     def _boosted_priority_order(self, context) -> tuple[str, ...]:
-        """Compute dispatch order with per-Titan recency boost applied.
-
-        Algorithm (rFP_x_voice_enrichment §4.8 gate 9 closure):
-          1. Query last successful post timestamp per archetype for this Titan.
-          2. boost = min(recency_boost_max, recency_boost_per_day × days_since)
-          3. Archetypes with boost ≥ recency_boost_threshold are sorted by
-             boost DESC and placed BEFORE the unboosted PRIORITY_ORDER tail.
-          4. Archetypes that have NEVER fired get max boost (treated as
-             14d+ old by default — guarantees first-time chance).
-
-        Falls back to PRIORITY_ORDER on any DB error.
-        """
+        """Compute dispatch order with per-Titan recency boost applied."""
         titan_id = getattr(context, "titan_id", "") or ""
         if not titan_id:
             return PRIORITY_ORDER
@@ -237,9 +198,9 @@ class ArchetypeDispatcher:
         titan_id: str,
         tweet_id: str,
     ) -> None:
-        """Called after a successful X post for an archetype-driven post.
-        Writes a pending row to archetype_pool_scores so the reaper can
-        observe engagement at +12 h and update score (+1 / -1)."""
+        """Called after a successful X post for an archetype-driven post. Writes a pending row to archetype_pool_scores
+        so the reaper can observe engagement at +12 h and update score (+1 / -1).
+        """
         if not candidate.pool or not candidate.source_id:
             # PROOF_DAY / WORLD_MIRROR / SELF_WATCHING (single-pool) get a
             # synthetic pool entry too, so adaptive scoring captures them.

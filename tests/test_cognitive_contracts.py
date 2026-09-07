@@ -1,21 +1,4 @@
-"""
-Tests for TUNING-012 v2 Sub-phase C — Cognitive Contracts.
-
-Verifies:
-  - R1: _conclude_chain result dict carries the new contract fields
-        (chain_template, task_success, primitives_used, domain, unique_primitives).
-  - R3: MetaReasoningEngine.apply_diversity_pressure stores bias + decay state,
-        rejects unknown primitives, biases action selection, and decays per chain.
-  - R5: cognitive_contracts_dna eureka_threshold_* keys override the default
-        per-primitive thresholds AND introduce thresholds for primitives the
-        defaults didn't cover (RECALL, INTROSPECT, BREAK).
-  - R7: per-Titan contracts_dna passes through cfg["contracts_dna"] unchanged.
-  - Inverse-frequency weighting math (the formula used in the
-        META_STRATEGY_DRIFT handler).
-  - Contract JSON files in titan_hcl/contracts/meta_cognitive/ are valid + parseable.
-  - load_meta_cognitive_contracts loader is callable + computes a stable
-        bundle hash.
-"""
+"""Tests for — Cognitive Contracts."""
 
 import hashlib
 import json
@@ -32,7 +15,7 @@ from titan_hcl.logic.meta_reasoning import (
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# Phase C contracts live INSIDE the package (titan_hcl/contracts/...) so
+# contracts live INSIDE the package (titan_hcl/contracts/...) so
 # they ship via git pull. data/ is per-Titan runtime state and must not sync.
 CONTRACTS_DIR = os.path.join(REPO_ROOT, "titan_hcl", "contracts", "meta_cognitive")
 
@@ -41,8 +24,9 @@ CONTRACTS_DIR = os.path.join(REPO_ROOT, "titan_hcl", "contracts", "meta_cognitiv
 
 
 class TestConcludeChainResult:
-    """The R1 wire path requires the chain conclude result to carry the
-    fields the contracts/handlers downstream will read."""
+    """The R1 wire path requires the chain conclude result to carry the fields the contracts/handlers downstream will
+    read.
+    """
 
     def test_required_fields_present(self):
         engine = MetaReasoningEngine()
@@ -228,9 +212,9 @@ class TestContractsDnaR7:
 
 
 class TestInverseFrequencyMath:
-    """The handler computes:
-        score = mean_success / max(1, n ** (inv_freq_w / 2))
-    Verify: rare-but-strong template ranks higher than frequent-but-mediocre."""
+    """The handler computes: score = mean_success / max(1, n ** (inv_freq_w / 2)) Verify: rare-but-strong template
+    ranks higher than frequent-but-mediocre.
+    """
 
     @staticmethod
     def _score(mean_success: float, n: int, inv_freq_w: float) -> float:
@@ -262,25 +246,21 @@ class TestInverseFrequencyMath:
 class TestContractJsons:
     def test_directory_exists(self):
         assert os.path.isdir(CONTRACTS_DIR), \
-            f"Phase C contracts directory missing: {CONTRACTS_DIR}"
+            f"contracts directory missing: {CONTRACTS_DIR}"
 
     def test_all_contracts_present(self):
-        """Phase 2 (PLAN §2C) added 4 ACT-R default contracts alongside
-        the original 3 TUNING-012 v2 Sub-phase C contracts. The 3
-        existing contracts retain their genesis / META_* / fork=meta
-        shape; the 4 new contracts ship as algorithm-encoded recipes
-        consuming Phase 2 SC ops (SEARCH/FORK_READ/CROSS_REF/GROUP_BY)."""
+        """(PLAN) added 4 ACT-R default contracts alongside the original 3 contracts. The 3 existing contracts retain
+        their genesis / META_* / fork=meta shape; the 4 new contracts ship as algorithm-encoded recipes consuming SC
+        ops (SEARCH/FORK_READ/CROSS_REF/GROUP_BY).
+        """
         files = sorted(
             f for f in os.listdir(CONTRACTS_DIR)
             if f.endswith(".json") and not f.startswith(".")
         )
         assert files == [
-            # Original 3 (TUNING-012 v2 Sub-phase C, 2026-04-25).
             "abstract_pattern_extraction.json",
-            # Phase 2 ACT-R defaults (PLAN_synthesis_engine_Phase2.md §2C, 2026-05-24).
             "actr_episodic_recall_helper.json",
             "actr_procedural_skill_proposer.json",
-            # Phase 3 P3.E (D-SPEC-127, 2026-05-25) — sort-order before user bundle.
             "actr_topic_conversation_bundle.json",
             "actr_user_conversation_bundle.json",
             "actr_working_memory_decay.json",
@@ -368,12 +348,11 @@ class TestContractsDnaParsing:
             assert titan in ccd
             assert isinstance(ccd[titan], dict)
 
-        # T2 should have a more aggressive monoculture config (faster RECALL escape)
         assert ccd["T2"]["monoculture_share_threshold"] <= base["monoculture_share_threshold"]
         assert ccd["T2"]["monoculture_pressure_magnitude"] > base["monoculture_pressure_magnitude"]
 
 
-# ── A-finish: Subsystem signal cache (rFP §7.A) ──────────────────────
+# ── A-finish: Subsystem signal cache ──────────────────────
 
 
 class TestSubsystemCacheStaleness:

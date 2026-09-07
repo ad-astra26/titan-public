@@ -1,12 +1,4 @@
-"""Unit tests for the /v4/sensors endpoint.
-
-rFP_phase1_sensory_wiring §3: exposes raw producer outputs
-(system_sensor, network_monitor, timechain_v2 stats) alongside the current
-blended outer_body composite.
-
-Uses FastAPI TestClient + a stub plugin providing .network, .bus, and
-.outer_state.
-"""
+"""Unit tests for the /v4/sensors endpoint."""
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -27,7 +19,7 @@ def app_client():
     app = FastAPI()
     app.include_router(dashboard_router)
 
-    # Phase E: mount the v6 roof + legacy /v3,/v4→/v6 redirects so
+    # mount the v6 roof + legacy /v3,/v4→/v6 redirects so
     # deprecated paths resolve via 301/308 to the live v6 handler.
     from titan_hcl.api.v6 import router as _v6_router
     from titan_hcl.api.v6_deprecation import router as _v6_dep_router
@@ -99,9 +91,9 @@ def test_outer_body_dims_are_v6_semantic_labels(app_client):
 
 
 def test_outer_body_pulled_from_state_register(app_client):
-    """Fallback path: when coordinator cache has no 130D state_vector,
-    endpoint reads state_register directly. Most test fixtures land here
-    because MagicMock plugin has no real coordinator snapshot."""
+    """Fallback path: when coordinator cache has no 130D state_vector, endpoint reads state_register directly. Most
+    test fixtures land here because MagicMock plugin has no real coordinator snapshot.
+    """
     client, _ = app_client
     with patch(
         "titan_hcl.api.dashboard._get_cached_coordinator_async",
@@ -114,9 +106,9 @@ def test_outer_body_pulled_from_state_register(app_client):
 
 
 def test_outer_body_pulled_from_coordinator_state_vector(app_client):
-    """Primary path: coordinator cache provides a 130D state_vector and
-    outer_body is sliced from dims [65:70]. Mirrors the /v3/trinity source
-    of truth so both endpoints return identical composites."""
+    """Primary path: coordinator cache provides a 130D state_vector and outer_body is sliced from dims [65:70].
+    Mirrors the /v3/trinity source of truth so both endpoints return identical composites.
+    """
     client, plugin = app_client
     # Set state_register outer_body to a DIFFERENT value so we can assert
     # that the coordinator path wins.
@@ -134,8 +126,9 @@ def test_outer_body_pulled_from_coordinator_state_vector(app_client):
 
 
 def test_outer_body_falls_back_when_state_vector_too_short(app_client):
-    """If coordinator returns a too-short state_vector (malformed), the
-    code must fall back to state_register rather than slicing past end."""
+    """If coordinator returns a too-short state_vector (malformed), the code must fall back to state_register rather
+    than slicing past end.
+    """
     client, _ = app_client
     with patch(
         "titan_hcl.api.dashboard._get_cached_coordinator_async",
@@ -211,8 +204,7 @@ def test_block_delta_shape(app_client):
 
 
 def test_endpoint_survives_state_register_missing(app_client):
-    """If plugin has no outer_state AND no coordinator data, endpoint
-    returns default fallback."""
+    """If plugin has no outer_state AND no coordinator data, endpoint returns default fallback."""
     client, plugin = app_client
     plugin.outer_state = None
     plugin.state_register = None

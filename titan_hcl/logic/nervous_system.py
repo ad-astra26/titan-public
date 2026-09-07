@@ -1,38 +1,4 @@
-"""
-titan_hcl/logic/nervous_system.py — Nervous System Dispatcher (T4).
-
-Dispatches 11 TitanVM micro-programs that operate on observable state.
-TitanVM is the Trinity-level peer of CGN — the hand-coded supervisor
-that provides deterministic baseline priors which the V5 neural
-NervousSystem learns from during warmup and blends with outcome rewards.
-
-Programs (5 original + 6 added 2026-04-16 for rFP β Stage 1):
-
-INNER (autonomic — reactive to state):
-  1. REFLEX      — fires when velocity spikes (sudden perturbation)
-  2. FOCUS       — fires when polarity sustained beyond threshold
-  3. INTUITION   — fires when direction drops (erratic movement)
-  4. IMPULSE     — fires when magnitude + coherence both high (ready to act)
-  5. METABOLISM  — fires on metabolic stress (high inner magnitude OR low coherence)
-  6. VIGILANCE   — fires continuously at low level, spikes on velocity/perturbation
-
-OUTER (personality — cognitive/social):
-  7. INSPIRATION — fires when coherence high + velocity positive + direction novel
-  8. CREATIVITY  — fires on coherent outer_body + meaningful direction
-  9. CURIOSITY   — fires on ambivalent polarity + sustained outer_mind engagement
- 10. EMPATHY     — fires on outer-part harmony (social resonance signature)
- 11. REFLECTION  — fires on stillness + inner coherence (meditation/rest signature)
-
-Each program reads from context (flattened observables dict), outputs a
-score via SCORE opcode. Score > 0 means the signal fires with that urgency.
-The score also becomes the vm_baseline target the V5 NN learns during
-supervised warmup (neural_nervous_system.py _compute_targets).
-
-The NervousSystem is wired into InnerTrinityCoordinator (T3) and runs
-on every tick cycle.
-
-rFP β reference: titan-docs/rFP_ns_program_signal_restoration.md § 4a-bis
-"""
+"""titan_hcl/logic/nervous_system.py — Nervous System Dispatcher (T4)."""
 import logging
 from typing import Optional
 
@@ -44,16 +10,7 @@ logger = logging.getLogger(__name__)
 # ── Observable context flattening ────────────────────────────────────
 
 def flatten_observables(observables: dict[str, dict]) -> dict[str, float]:
-    """
-    Flatten 6-part × 5-observable dict into dotted paths for TitanVM LOAD.
-
-    Input:  {"inner_body": {"coherence": 0.9, "velocity": 0.1, ...}, ...}
-    Output: {"inner_body.coherence": 0.9, "inner_body.velocity": 0.1, ...}
-
-    Also computes aggregate averages:
-      - "inner.coherence_avg", "outer.coherence_avg", "all.coherence_avg"
-      - Same for magnitude, velocity, direction, polarity
-    """
+    """Flatten 6-part × 5-observable dict into dotted paths for TitanVM LOAD."""
     flat: dict[str, float] = {}
 
     inner_sums: dict[str, float] = {}
@@ -89,14 +46,6 @@ def flatten_observables(observables: dict[str, dict]) -> dict[str, float]:
     return flat
 
 
-# ── Nervous System Programs (TitanVM bytecode) ──────────────────────
-#
-# Each _make_<name>_program() factory accepts an optional `config` dict
-# corresponding to titan_params.toml [titan_vm.programs.<name>]. When
-# `config["v2_enabled"] == True`, the factory returns the rFP_titan_vm_v2
-# Phase 2 variant (smooth thresholds, rich observables, LOAD_EMA/LOAD_DT).
-# Otherwise it returns the legacy v1 bytecode. Default = v1 (gate flips
-# happen per-Titan via config; calibration-neutral on deploy).
 
 
 def _v2_enabled(config, name: str) -> bool:
@@ -128,12 +77,7 @@ def _v2_weighted_sum(
     clamp_lo: float = 0.0,
     clamp_hi: float = 1.0,
 ) -> list:
-    """Build bytecode: score = clamp(Σ weight_i × smooth_gate_i, lo, hi).
-
-    Each term is a tuple of bytecode fragments (already producing a single
-    stack value). This helper chains `ADD` across all terms and then
-    clamps + scores. Leaves output on the stack before HALT.
-    """
+    """Build bytecode: score = clamp(Σ weight_i × smooth_gate_i, lo, hi)."""
     out: list = []
     # First term pushed as-is
     if not terms:
@@ -187,12 +131,7 @@ def _gate_ema_soft_gt(path: str, alpha: float, threshold: float,
 
 def _gate_dt_soft_gt(path: str, threshold: float, steepness: float,
                    weight: float) -> list:
-    """Push: weight · sigmoid(k · (DT(path) − threshold)).
-
-    Useful for detecting rising signals (positive derivative above
-    threshold). LOAD_DT pushes (current − previous); a rising signal has
-    positive DT, so SOFT_GT(0) lights up only on the rise.
-    """
+    """Push: weight · sigmoid(k · (DT(path) − threshold))."""
     return [
         (Op.LOAD_DT, path),
         (Op.SOFT_GT, threshold, steepness),
@@ -204,12 +143,7 @@ def _gate_dt_soft_gt(path: str, threshold: float, steepness: float,
 
 
 def _make_reflex_program(config: dict | None = None) -> list:
-    """REFLEX: fires when average velocity spikes above threshold.
-
-    v2 observables: velocity + consciousness.drift spike + NE + Δdrift.
-    NE is the biological reflex-arousal correlate; drift-DT catches
-    fast-onset salience events.
-    """
+    """REFLEX: fires when average velocity spikes above threshold."""
     if _v2_enabled(config, "REFLEX"):
         k = _v2_cfg(config, "REFLEX", "steepness", 10.0)
         return _v2_weighted_sum([
@@ -241,12 +175,7 @@ def _make_reflex_program(config: dict | None = None) -> list:
 
 
 def _make_focus_program(config: dict | None = None) -> list:
-    """FOCUS: fires when polarity is sustained beyond threshold (strong bias).
-
-    v2 observables: polarity magnitude + ACh EMA + reasoning_reward_ema.
-    ACh is the biological attention/focus correlate; reasoning EMA
-    biases focus toward cognitive tasks with recent reward.
-    """
+    """FOCUS: fires when polarity is sustained beyond threshold (strong bias)."""
     if _v2_enabled(config, "FOCUS"):
         k = _v2_cfg(config, "FOCUS", "steepness", 10.0)
         # ABS via SUB-trick: polarity is in [-1, 1]; use magnitude as
@@ -283,12 +212,7 @@ def _make_focus_program(config: dict | None = None) -> list:
 
 
 def _make_intuition_program(config: dict | None = None) -> list:
-    """INTUITION: fires when direction drops (erratic, unpredictable movement).
-
-    v2 observables: inner_mind coherence EMA + DA + GABA + active_haovs.
-    DA + GABA signal "open-but-contained" exploratory state; active_haovs
-    > 0 indicates live hypotheses to leap from.
-    """
+    """INTUITION: fires when direction drops (erratic, unpredictable movement)."""
     if _v2_enabled(config, "INTUITION"):
         k = _v2_cfg(config, "INTUITION", "steepness", 10.0)
         return _v2_weighted_sum([
@@ -327,11 +251,7 @@ def _make_intuition_program(config: dict | None = None) -> list:
 
 
 def _make_impulse_program(config: dict | None = None) -> list:
-    """IMPULSE: fires when magnitude + coherence both high (ready to act).
-
-    v2 observables: magnitude + coherence + DA + ACh + outer-body direction-DT.
-    DA drives action-tendency; ACh + direction-DT catch motor-onset signature.
-    """
+    """IMPULSE: fires when magnitude + coherence both high (ready to act)."""
     if _v2_enabled(config, "IMPULSE"):
         k = _v2_cfg(config, "IMPULSE", "steepness", 10.0)
         return _v2_weighted_sum([
@@ -380,12 +300,7 @@ def _make_impulse_program(config: dict | None = None) -> list:
 
 
 def _make_inspiration_program(config: dict | None = None) -> list:
-    """INSPIRATION: fires when coherence high + velocity moderate + novel direction.
-
-    v2 observables: outer_mind coherence EMA + DA + DA-DT + grounded_density
-    + reasoning reward EMA. DA rising is the eureka signature; grounded
-    density confirms inspiration has real concept traction behind it.
-    """
+    """INSPIRATION: fires when coherence high + velocity moderate + novel direction."""
     if _v2_enabled(config, "INSPIRATION"):
         k = _v2_cfg(config, "INSPIRATION", "steepness", 10.0)
         return _v2_weighted_sum([
@@ -454,17 +369,7 @@ def _make_inspiration_program(config: dict | None = None) -> list:
 
 
 def _make_metabolism_program(config: dict | None = None) -> list:
-    """METABOLISM: fires when metabolic reserves are stressed.
-
-    v2 observables: inner_body magnitude + coherence (low) + sol balance EMA
-    + GABA (low = stress) + NE (inverse — high-NE hypervigilance also
-    taxes metabolic reserves). Slow SOL EMA picks up wallet-drain regimes.
-
-    Fire conditions (OR'd):
-      - inner_body.magnitude > 0.4 (body signaling load)
-      - all.coherence_avg < 0.3 (disorganized state needs energy consolidation)
-    Urgency = max signal strength, clamped [0, 1].
-    """
+    """METABOLISM: fires when metabolic reserves are stressed."""
     if _v2_enabled(config, "METABOLISM"):
         k = _v2_cfg(config, "METABOLISM", "steepness", 8.0)
         return _v2_weighted_sum([
@@ -519,17 +424,7 @@ def _make_metabolism_program(config: dict | None = None) -> list:
 
 
 def _make_creativity_program(config: dict | None = None) -> list:
-    """CREATIVITY: fires on coherent outer_body + meaningful direction.
-
-    v2 observables: outer_body coherence + direction-DT + Endorphin + ACh
-    + language reward EMA. Endorphin is the flow-state correlate; direction-
-    DT catches the "forming" phase of a creative move.
-
-    Fire conditions (AND):
-      - outer_body.coherence > 0.5 (body has ordered state)
-      - outer_body.direction > 0.4 (direction carries meaning)
-    Urgency = coherence × direction (peaks when both high).
-    """
+    """CREATIVITY: fires on coherent outer_body + meaningful direction."""
     if _v2_enabled(config, "CREATIVITY"):
         k = _v2_cfg(config, "CREATIVITY", "steepness", 10.0)
         return _v2_weighted_sum([
@@ -579,18 +474,7 @@ def _make_creativity_program(config: dict | None = None) -> list:
 
 
 def _make_curiosity_program(config: dict | None = None) -> list:
-    """CURIOSITY: fires on exploratory state — ambivalent polarity + engagement.
-
-    v2 observables: outer_mind magnitude + rising DA + low GABA + grounded
-    density + Δgrounded density. Rising DA in open-GABA state = biological
-    novelty-seeking; rising grounded-density means curiosity is finding
-    things (reinforces the loop).
-
-    Fire conditions (AND):
-      - |outer_mind.polarity| < 0.25 (no strong pre-commitment — open to learning)
-      - outer_mind.magnitude > 0.35 (mind actively engaged, not idle)
-    Urgency = (1 - |polarity|) × magnitude (peaks at full ambivalence + engagement).
-    """
+    """CURIOSITY: fires on exploratory state — ambivalent polarity + engagement."""
     if _v2_enabled(config, "CURIOSITY"):
         k = _v2_cfg(config, "CURIOSITY", "steepness", 10.0)
         return _v2_weighted_sum([
@@ -644,19 +528,7 @@ def _make_curiosity_program(config: dict | None = None) -> list:
 
 
 def _make_empathy_program(config: dict | None = None) -> list:
-    """EMPATHY: fires on outer-part harmony — signature of social resonance.
-
-    v2 observables: outer.coherence EMA + outer_mind.coherence + 5HT +
-    Endorphin + social reward EMA. 5HT is the social-bonding correlate;
-    social reward EMA biases empathy toward sustained interaction patterns.
-
-    Fire conditions:
-      - outer.coherence_avg > 0.5 (outer parts integrated, receptive to other)
-    Urgency = outer.coherence_avg clamped.
-
-    Distinct from INSPIRATION (whole-system novelty) — EMPATHY is specifically
-    the OUTER harmony that signals openness toward encounter.
-    """
+    """EMPATHY: fires on outer-part harmony — signature of social resonance."""
     if _v2_enabled(config, "EMPATHY"):
         k = _v2_cfg(config, "EMPATHY", "steepness", 10.0)
         return _v2_weighted_sum([
@@ -698,18 +570,7 @@ def _make_empathy_program(config: dict | None = None) -> list:
 
 
 def _make_reflection_program(config: dict | None = None) -> list:
-    """REFLECTION: fires on stillness + inner coherence — meditation signature.
-
-    v2 observables: low velocity + high coherence + low NE + ACh +
-    reasoning reward EMA. Low NE is the biological settled-attention state
-    that reflection requires; reasoning EMA biases reflection toward
-    cognitive-replay cadence.
-
-    Fire conditions (AND):
-      - all.velocity_avg < 0.15 (stillness — movement has settled)
-      - all.coherence_avg > 0.5 (clear state, not just exhausted)
-    Urgency = coherence × (1 - velocity) — peaks at stillness + clarity.
-    """
+    """REFLECTION: fires on stillness + inner coherence — meditation signature."""
     if _v2_enabled(config, "REFLECTION"):
         k = _v2_cfg(config, "REFLECTION", "steepness", 10.0)
         return _v2_weighted_sum([
@@ -761,22 +622,7 @@ def _make_reflection_program(config: dict | None = None) -> list:
 
 
 def _make_vigilance_program(config: dict | None = None) -> list:
-    """VIGILANCE: fires continuously at a low base level, spikes on perturbation.
-
-    Unlike the other 10 programs, VIGILANCE ALWAYS produces a positive score:
-      - Base = 0.15 (always-on tonic activation — biological NE baseline)
-      - Additive: + velocity_avg (spike on perturbation)
-    Urgency = clamp(0.15 + velocity_avg, 0, 1).
-
-    This maps directly to the biological noradrenergic vigilance system,
-    which has tonic baseline firing + phasic spikes on salience events.
-    rFP β § 4h clarifies that Stage 2 will use NE dynamics as VIGILANCE's
-    reward signal — here we just provide the hand-coded VM baseline the
-    NN learns from during warmup.
-
-    v2 observables: tonic base + NE level + NE-DT spike + inner_body
-    magnitude (somatic arousal) + inner_body magnitude-DT.
-    """
+    """VIGILANCE: fires continuously at a low base level, spikes on perturbation."""
     if _v2_enabled(config, "VIGILANCE"):
         k = _v2_cfg(config, "VIGILANCE", "steepness", 10.0)
         base = _v2_cfg(config, "VIGILANCE", "tonic_base", 0.15)
@@ -812,35 +658,7 @@ def _make_vigilance_program(config: dict | None = None) -> list:
 
 def load_nervous_system_programs(program_names: list[str] | None = None,
                                   config: dict | None = None) -> dict[str, list]:
-    """Load TitanVM bytecode programs by auto-discovery from this module.
-
-    For each program NAME requested, looks up `_make_{name.lower()}_program`
-    in the module namespace and calls it. This matches the auto-registration
-    pattern used by V5 NeuralNervousSystem (which reads program names from
-    `titan_params.toml [neural_nervous_system.programs.*]`).
-
-    Args:
-        program_names: Optional list of program names to load. If None,
-                       discovers ALL `_make_*_program` functions in this
-                       module (currently 11). Pass a config-derived list
-                       to filter to only the enabled programs from TOML.
-
-    Returns:
-        Dict of {program_name_upper: bytecode_list}. Programs without a
-        matching `_make_X_program` function are skipped with a WARNING
-        (not silently dropped).
-
-    Design (rFP β Stage 1 follow-up, 2026-04-16): originally a hardcoded
-    dict of 5 programs. The asymmetry with NeuralNS auto-registration was
-    one cause of the 6/11 supervision gap — adding a TOML entry didn't
-    auto-create a VM supervisor. Refactored to name-based auto-discovery
-    so adding a new program = (a) add config entry + (b) add
-    `_make_NAME_program()` function in this module. No third place to update.
-
-    Original V5 rFP design intent (memory/session_20260316_r5_r6_titanvm.md):
-    "Spirit could modify its own scoring programs (self-improvement)."
-    Auto-discovery is the foundation for that future capability.
-    """
+    """Load TitanVM bytecode programs by auto-discovery from this module."""
     import sys as _sys
     module = _sys.modules[__name__]
 
@@ -879,17 +697,12 @@ class NervousSystem:
     """Dispatches TitanVM micro-programs based on observable state."""
 
     def __init__(self, vm: Optional[TitanVM] = None, config: Optional[dict] = None):
-        """
-        Args:
-            vm: TitanVM instance. If None, creates a lightweight one
-                without state_register (programs use context only).
-            config: Optional dict passed to TitanVM (usually the parsed
-                [titan_vm] section from titan_params.toml). Ignored when a
-                pre-built ``vm`` is supplied. Plumbed 2026-04-16 so the toml
-                section actually reaches the VM — previously stranded.
+        """Args: vm: TitanVM instance. If None, creates a lightweight one without state_register (programs use context
+        only). config: Optional dict passed to TitanVM (usually the parsed [titan_vm] section from titan_params.toml).
+        Ignored when a pre-built ``vm`` is supplied.
         """
         self.vm = vm or TitanVM(config=config)
-        # rFP_titan_vm_v2 Phase 2: pass VM config through so each factory
+        # pass VM config through so each factory
         # can select v1 vs v2 bytecode per-program via
         # [titan_vm.programs.<name>].v2_enabled.
         self.programs = load_nervous_system_programs(config=config)
@@ -899,30 +712,9 @@ class NervousSystem:
     def evaluate(self, observables: dict[str, dict],
                  neuromod_state: Optional[dict] = None,
                  cgn_state: Optional[dict] = None) -> list[dict]:
-        """
-        Run all nervous system programs against current observables.
-
-        Args:
-            observables: Dict from ObservableEngine ({part: {5 metrics}}).
-            neuromod_state: Optional dict of neuromodulator levels (keys like
-                DA/NE/5HT/ACh/Endorphin/GABA with float values). Merged into
-                context with "neuromod." prefix so TitanVM bytecode can
-                `LOAD neuromod.DA` etc (rFP_titan_vm_v2 Phase 2 §3.7).
-            cgn_state: Optional dict of CGN grounding state (keys like
-                grounded_density, active_haovs, reasoning_V, language_V …).
-                Merged into context with "cgn." prefix (§3.8).
-
-        Returns:
-            List of fired signals [{system, urgency, result}].
-            Only includes programs that scored > 0.
-        """
+        """Run all nervous system programs against current observables."""
         context = flatten_observables(observables)
 
-        # rFP_titan_vm_v2 Phase 2: inject neuromod + cgn state as
-        # pre-flattened "neuromod.<name>" / "cgn.<key>" keys. TitanVM's
-        # _load_value uses `if path in context` as its first resolution
-        # step, so this is the minimal-surface way to expose new
-        # observable namespaces without widening _load_value itself.
         if neuromod_state:
             for name, level in neuromod_state.items():
                 if isinstance(level, (int, float)):
@@ -936,8 +728,8 @@ class NervousSystem:
 
         for name, program in self.programs.items():
             try:
-                # v2 (rFP_titan_vm_v2 Phase 1a): pass program_key so LOAD_EMA +
-                # LOAD_DT attribute state per-program (preparation for Phase 2
+                # v2: pass program_key so LOAD_EMA
+                # LOAD_DT attribute state per-program (preparation for
                 # rewrites that use temporal opcodes). Telemetry also accumulates.
                 result = self.vm.execute(program, context=context, program_key=name)
                 if result.score > 0:

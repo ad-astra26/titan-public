@@ -1,11 +1,4 @@
-"""IMW configuration — loaded from the SHM [persistence] config slot.
-
-RFP_config_as_shm_state §7.C/C.3b: config is SHM-state (INV-CFG-7). The loaders
-below read the per-section slot via ``params.get_params`` — a single-section
-msgpack decode — instead of re-parsing the whole config.toml per worker-hot-path
-call (the old mtime-gated cache that cost ~7.6% of agno_worker CPU, PROFILING.md
-F7, is no longer needed: SHM reads are already fast + always-fresh).
-"""
+"""IMW configuration — loaded from the SHM [persistence] config slot."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -27,19 +20,14 @@ DEFAULTS = {
     "fast_path_enabled": True,
     "busy_timeout_sec": 30.0,
     "service_wal_max_mb": 64,
-    # Periodic SQLite `wal_checkpoint(TRUNCATE)` cadence (s) that shrinks the
-    # owned DB's SQLite WAL *file*. autocheckpoint keeps the WAL functionally
-    # small (passive, in-place) but never shrinks the file — a long-lived writer
-    # otherwise pins it at a historical high-water mark (consciousness.db-wal hit
-    # 2.3GB, 2026-07-07). 0 = disable (only close() truncates, the old behavior).
     "wal_truncate_interval_s": 300.0,
     "max_in_flight_per_caller": 1000,
     "connect_timeout_sec": 5.0,
     "reconnect_backoff_min_ms": 100,
     "reconnect_backoff_max_ms": 5000,
     "direct_fallback_after_sec": 0,  # 0 = never fall back (block instead)
-    "shm_tables": [],                # Phase A: ["hormone_snapshots"]
-    "tables_canonical": [],          # per-table Phase 3 cutover list
+    "shm_tables": [],
+    "tables_canonical": [],          # per-table cutover list
 }
 
 
@@ -74,7 +62,7 @@ class IMWConfig:
             for k, v in section.items():
                 if k in d:
                     d[k] = v
-        # BUG-B1-SHARED-LOCKS: redirect lock-protected paths through
+        # redirect lock-protected paths through
         # TITAN_DATA_DIR when shadow kernel sets it. Original kernel
         # (env unset) sees default `data/...` paths unchanged.
         from titan_hcl.core.shadow_data_dir import resolve_data_path
@@ -90,21 +78,7 @@ class IMWConfig:
 
     @classmethod
     def from_titan_config_section(cls, section_name: str = "persistence") -> "IMWConfig":
-        """Generic loader: load a [persistence] subtable from the SHM config slot.
-
-        Added 2026-04-21 to support multiple writer instances (rFP_observatory_
-        writer_service Phase 0). ``section_name`` is a dotted path resolved
-        against the SHM config (RFP_config_as_shm_state §7-Phase-B(6) Tier-1
-        rename consolidated the per-writer DB sections under [persistence.<sub>]):
-          - section_name="persistence"               → IMW (inner_memory.db)
-          - section_name="persistence.observatory"   → ObservatoryWriter
-          - section_name="persistence.social_graph"  → SocialGraphWriter
-
-        RFP_config_as_shm_state §7.C/C.3b: reads the per-section SHM slot
-        (config-as-state, INV-CFG-7) — a single-section msgpack decode, far
-        cheaper than the whole-config.toml reparse this loader used to do per
-        worker-hot-path call (PROFILING.md F7); the old mtime cache is gone.
-        """
+        """Generic loader: load a [persistence] subtable from the SHM config slot."""
         from titan_hcl.params import get_params
         parts = section_name.split(".")
         node = get_params(parts[0])

@@ -1,6 +1,7 @@
-"""OML Phase C piece 7a — the live 20-D MSL distilled_context feeds the agno
-decision feature vector (Q4 full MSL; closes the "_v5 fetched after the decision"
-gap). Verifies _outer_policy_decide reads read_msl_context() into OuterFeatures."""
+"""OML piece 7a — the live 20-D MSL distilled_context feeds the agno decision feature vector (Q4 full MSL; closes
+the "_v5 fetched after the decision" gap). Verifies _outer_policy_decide reads read_msl_context() into
+OuterFeatures.
+"""
 import numpy as np
 import pytest
 
@@ -73,7 +74,7 @@ def test_decide_returns_none_without_published_policy():
 
 
 def test_flag_off_parity_gating():
-    # Piece 8 / G8 — flag-off parity: the LEARNED outer decide is entirely behind
+    # Piece 8 / — flag-off parity: the LEARNED outer decide is entirely behind
     # `_self_learning_enabled`. Default config → OFF → _outer_policy_decide is never
     # invoked at the call site → grounded_route stands byte-identical.
     p = _Plugin()

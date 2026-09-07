@@ -1,11 +1,4 @@
-"""Phase C — felt-at-lived-time plumbing tests (RFP_synthesis_engram_grounding §7.C / G3).
-
-Covers the pure units of the felt chain: the felt-coverage math
-(`(members_with_felt/total) × mean_magnitude`, magnitude = ‖levels − 0.5‖),
-the sidecar `felt` round-trip + the idempotent backward-compat ALTER, and the
-promotion-anchor determinism guarantee (neuromods is NOT a tx_hash input). The
-chat→add_to_mempool→promotion→consolidation integration is verified live on T3.
-"""
+"""felt-at-lived-time plumbing tests."""
 import json
 import os
 import sqlite3
@@ -119,8 +112,9 @@ def test_sidecar_felt_roundtrip(tmp_path):
 
 
 def test_sidecar_backward_compat_alter_adds_felt(tmp_path):
-    """A pre-Phase-B sidecar (no felt column) gains it via the idempotent ALTER on
-    re-open; the old row reads felt=None (no data loss)."""
+    """A pre-Phase-B sidecar (no felt column) gains it via the idempotent ALTER on re-open; the old row reads
+    felt=None (no data loss).
+    """
     p = os.path.join(str(tmp_path), "thought_sidecar.db")
     c = sqlite3.connect(p)
     c.execute(

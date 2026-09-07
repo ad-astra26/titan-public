@@ -1,33 +1,4 @@
-"""WAL read-mark invariant for ConsciousnessDB — BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816.
-
-**What is proven, and what is not — read this before trusting the file.**
-
-PROVEN `[V]` on live T1 (2026-08-16):
-  * The holder: `/proc/locks` shows PID 4426 (`corrective_events_persistence`)
-    holding a READ lock on byte 124 of `consciousness.db-shm` = WAL_READ_LOCK(1),
-    matching `aReadMark[1]=186` and `nBackfill=186` of 463,907 frames.
-  * The mechanism CLASS, reproduced standalone: a live cursor kept alive by a
-    retained traceback keeps the read transaction open, and releasing the
-    traceback releases the read-mark.
-
-NOT PROVEN `[I]`:
-  * That any *current* `ConsciousnessDB` method can produce that state. A probe
-    of every read method found no held read-mark, and under CPython refcounting
-    a bare `conn.execute(...).fetchall()` releases its temporary cursor exactly
-    as `closing()` does — the two are behaviourally equivalent here, and SQLite
-    additionally auto-resets a statement when a UDF raises. The `closing()`
-    helpers are therefore DEFENSIVE hardening (explicit finalization, no
-    reliance on refcount timing), **not** a demonstrated fix for the T1 pin.
-    The pin most likely originated in a transient event on 2026-08-13 07:27
-    that is not reproducible from the current code.
-
-So this file does NOT pretend to be a falsifier for the fix. It is a
-REGRESSION GUARD for the invariant that matters — *an idle ConsciousnessDB
-holds no WAL read-mark* — asserted against the kernel's own view
-(`/proc/locks`), which is the same evidence that identified PID 4426. If any
-future method leaks a read transaction, `test_no_read_mark_held_while_idle`
-goes red. Its positive control proves the detector is not blind.
-"""
+""""""
 import os
 import time
 
@@ -73,12 +44,7 @@ def _seed(db, n=25):
 
 
 def test_detector_is_not_blind(tmp_path):
-    """POSITIVE CONTROL — a guard that can never fire proves nothing.
-
-    Leak a read transaction the way T1's holder does (an un-exhausted cursor
-    kept alive) and assert the detector sees it. If this stops detecting, the
-    idle-invariant test below is vacuous and must not be trusted.
-    """
+    """POSITIVE CONTROL — a guard that can never fire proves nothing."""
     path = str(tmp_path / "control.db")
     db = ConsciousnessDB(path)
     try:
@@ -99,12 +65,7 @@ def test_detector_is_not_blind(tmp_path):
 
 
 def test_no_read_mark_held_while_idle(tmp_path):
-    """THE INVARIANT: after exercising every read path, nothing is pinned.
-
-    This is what actually went wrong on T1 — not a specific line of code, but
-    the *state* of holding a read-mark while idle. Any future method that
-    leaks a read transaction fails here, whatever the mechanism.
-    """
+    """THE INVARIANT: after exercising every read path, nothing is pinned."""
     path = str(tmp_path / "idle.db")
     db = ConsciousnessDB(path)
     try:
@@ -134,12 +95,7 @@ def test_no_read_mark_held_while_idle(tmp_path):
 
 
 def test_read_helpers_finalize_their_statement(tmp_path):
-    """`_read_all`/`_read_one` must not leave a statement open on return.
-
-    `_read_one` is the interesting one: it reads a single row from a
-    multi-row query, so the statement is NOT exhausted and only explicit
-    finalization ends the read transaction.
-    """
+    """`_read_all`/`_read_one` must not leave a statement open on return."""
     path = str(tmp_path / "helpers.db")
     db = ConsciousnessDB(path)
     try:

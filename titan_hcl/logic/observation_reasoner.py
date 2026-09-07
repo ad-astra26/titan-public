@@ -1,14 +1,4 @@
-"""
-Observation Mini-Reasoner — monitors neurochemical state and consciousness drift.
-
-Primitives:
-  COMPARE_STATE:  Compare neuromod levels vs setpoints → deviation map
-  DETECT_ANOMALY: Flag dimensions deviating >2σ from EMA → anomaly alert
-  TRACK_DRIFT:    Monitor 132D consciousness drift trend → acceleration
-
-Runs at Body rate. Feeds structured observations to main reasoning
-via MiniReasonerRegistry.query("observation").
-"""
+"""Observation Mini-Reasoner — monitors neurochemical state and consciousness drift."""
 import logging
 import numpy as np
 

@@ -1,17 +1,4 @@
-"""
-titan_hcl/logic/contact_maker.py — Emergency Contact Maker Protocol.
-
-Triggered when SOL critically low (EMERGENCY tier) or Chi critically low for >1h.
-
-Protocol:
-1. Send memo to maker wallet with emergency status
-2. If X account active: post authentic distress message
-3. Wait 24h (continue minimal operation)
-4. If no response: write testament → Arweave backup → HIBERNATION
-5. On SOL received: resume, send thank-you, boost Endorphin + DA
-
-State machine: NORMAL → EMERGENCY_DETECTED → MAKER_CONTACTED → WAITING → HIBERNATION
-"""
+"""titan_hcl/logic/contact_maker.py — Emergency Contact Maker Protocol."""
 import json
 import logging
 import os
@@ -84,17 +71,7 @@ class ContactMakerProtocol:
 
     def evaluate(self, metabolic_tier: str, sol_balance: float,
                  chi_total: float = 0.5) -> dict:
-        """Evaluate whether to advance the emergency protocol.
-
-        Called from spirit_worker periodic loop. Returns action dict.
-
-        Actions:
-          {"action": "none"} — no emergency
-          {"action": "contact_maker", "memo": "...", "post_x": True}
-          {"action": "write_testament"}
-          {"action": "hibernate"}
-          {"action": "recovery", "thank_you": True}
-        """
+        """Evaluate whether to advance the emergency protocol."""
         now = time.time()
 
         # Recovery check: if we were in emergency and SOL is back

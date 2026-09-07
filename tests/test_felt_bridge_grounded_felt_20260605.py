@@ -1,15 +1,4 @@
-"""Phase B — felt centroid on the CGN grounded-set (RFP_cgn_felt_state_exposure §7.B).
-
-Covers `synthesis/felt_bridge.py`:
-  • record_grounded(label, felt_centroid) → grounded_felt(label) (store + read the centroid)
-  • backward-compat: label-only emit → grounded_felt None, is_object_grounded still True
-  • felt_json column migration onto a pre-existing (pre-felt) table
-  • durability: a fresh FeltBridge boot-seeds the felt mirror from felt_json (G2)
-  • centroid refresh on re-emit (ON CONFLICT DO UPDATE)
-  • G18: grounded_felt reads the in-memory mirror ONLY — no DB/RPC at query time
-
-Run: python -m pytest tests/test_felt_bridge_grounded_felt_20260605.py -v -p no:anchorpy
-"""
+"""felt centroid on the CGN grounded-set."""
 from __future__ import annotations
 
 import duckdb
@@ -116,7 +105,7 @@ def test_migration_adds_felt_column():
     assert fb.grounded_felt("microbe") == {"DA": 0.5}
 
 
-# ── durability: boot-seed the felt mirror from felt_json (G2) ────────────────
+# ── durability: boot-seed the felt mirror from felt_json ────────────────
 def test_durability_boot_seed_restores_felt_mirror():
     conn = duckdb.connect(":memory:")
     fb1 = FeltBridge(conn, _DirectWriter())
@@ -132,7 +121,7 @@ def test_durability_boot_seed_restores_felt_mirror():
     assert fb2.grounded_felt("altitude") is None  # was felt-less
 
 
-# ── G18: grounded_felt reads in-memory only ─────────────────────────────────
+# ──: grounded_felt reads in-memory only ─────────────────────────────────
 def test_g18_grounded_felt_no_writer_at_query():
     class _ReadFailWriter(_DirectWriter):
         def __init__(self):
@@ -148,6 +137,6 @@ def test_g18_grounded_felt_no_writer_at_query():
     fb = FeltBridge(duckdb.connect(":memory:"), w)
     assert fb.ensure_schema() is True
     fb.record_grounded("microbe", felt_centroid={"DA": 0.5})
-    w.fail = True  # any submit_sync from here is a G18 violation
+    w.fail = True  # any submit_sync from here is a violation
     assert fb.grounded_felt("microbe") == {"DA": 0.5}  # served from in-memory mirror
     assert fb.grounded_felt("ghost") is None

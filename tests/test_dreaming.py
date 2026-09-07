@@ -1,27 +1,18 @@
-"""Tests for Dreaming clustering rewrite — rFP #3 Phase 2.
-
-Covers the `_distill_experiences` clustering path: element-wise aggregation
-with temporal-coherence clustering, proper `felt_tensor` list emission (the
-root fix), and edge cases around mixed-dim / empty / no-significant buffers.
-"""
+"""Tests for Dreaming clustering rewrite — #3."""
 import pytest
 
 from titan_hcl.logic.dreaming import DreamingEngine
 
 
 def _mk_engine(threshold: float = 0.85, distill_threshold: float = 0.005):
-    """Build a DreamingEngine with a controllable cluster merge threshold.
-
-    `cluster_merge_threshold` is loaded from DNA at construction time, so we
-    pass it via the `dna` dict — matching production loading convention.
-    """
+    """Build a DreamingEngine with a controllable cluster merge threshold."""
     eng = DreamingEngine(dna={"cluster_merge_threshold": threshold})
     eng._distill_threshold = distill_threshold
     return eng
 
 
 class TestDistillClusteringFelt130D:
-    """rFP #3 Phase 2 — clustering + felt_tensor-as-list."""
+    """#3 — clustering + felt_tensor-as-list."""
 
     def test_felt_tensor_is_list_not_scalar(self):
         """THE ROOT FIX: emitted insight.felt_tensor is a list, not scalar."""
@@ -101,18 +92,13 @@ class TestDistillClusteringFelt130D:
             assert isinstance(ins["felt_tensor"], list)
 
     def test_mixed_dim_buffer_handles_gracefully(self):
-        """Buffer with BOTH 130D and 65D (transition-window) → cross-dim never merges.
-
-        Cosine similarity returns 0.0 on dim mismatch, so snapshots of
-        different dims always start a new cluster. No crash, graceful
-        degradation — each insight's felt_tensor matches its own dim.
-        """
+        """Buffer with BOTH 130D and 65D (transition-window) → cross-dim never merges."""
         eng = _mk_engine(threshold=0.5)
         buffer = []
         # First 3 snapshots: 130D
         for i in range(3):
             buffer.append({"full_130dt": [0.9] * 65 + [0.1] * 65, "ts": float(i)})
-        # Next 3 snapshots: 65D only (simulating pre-rFP-#1 payload)
+        # Next 3 snapshots: 65D only (simulating pre--#1 payload)
         for i in range(3):
             buffer.append({"full_65dt": [0.9] * 32 + [0.1] * 33, "ts": float(i + 3)})
 

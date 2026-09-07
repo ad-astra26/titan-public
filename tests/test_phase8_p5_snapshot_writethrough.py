@@ -1,16 +1,4 @@
-"""Phase 8.X — P5 fork-snapshot write-through fold-in (D-SPEC-PHASE8).
-
-Closes the P5 cascade flake: "new fork visible in snapshot never appeared
-after 6s." The 60s recompute-loop snapshot was the only refresh trigger;
-P8.X adds synchronous snapshot_export after every lifecycle mutator.
-
-Covers:
-- create_fork → snapshot visible within ms (not seconds)
-- record_exploration_tx → snapshot visible within ms
-- abandon → snapshot reflects status="abandoned" + tombstone_tx
-- snapshot_path=None disables write-through (back-compat for existing callers)
-- snapshot_export() raise does NOT propagate to caller (soft-fail)
-"""
+"""P5 fork-snapshot write-through fold-in (D--PHASE8)."""
 from __future__ import annotations
 
 import json
@@ -146,9 +134,9 @@ def test_no_snapshot_path_no_write_through(store_no_writethrough, tmp_path):
 
 
 def test_snapshot_export_exception_is_swallowed(tmp_path, monkeypatch):
-    """If export_snapshot raises (disk full, permission denied, ...), the
-    lifecycle mutator must NOT propagate — the DuckDB transaction is
-    already committed."""
+    """If export_snapshot raises (disk full, permission denied, ...), the lifecycle mutator must NOT propagate — the
+    DuckDB transaction is already committed.
+    """
     from titan_hcl.synthesis.hypothesis_fork_store import HypothesisForkStore
     conn = duckdb.connect(":memory:")
     store = HypothesisForkStore(

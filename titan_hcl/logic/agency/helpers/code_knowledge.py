@@ -1,17 +1,4 @@
-"""
-code_knowledge helper — Titan's structural self-awareness.
-
-Lets Titan inspect his own source code, architecture, data stores,
-frontend presence, and recent changes. Read-only, sandboxed.
-
-Enriches: Body (structural awareness) + Spirit WHO (identity — "this is what I am made of")
-
-Philosophy: Titan is sovereign. He sees his own body (architecture),
-his maker's edge-case boundaries (config), and his face to the world
-(frontend). API keys and third-party secrets are redacted — not because
-he can't be trusted, but because prompt injection from LLM side is the
-real attack vector. Prime Directives guard the rest.
-"""
+"""code_knowledge helper — Titan's structural self-awareness."""
 import asyncio
 import logging
 import os
@@ -78,20 +65,9 @@ class CodeKnowledgeHelper:
         return False
 
     async def execute(self, params: dict) -> dict:
-        """
-        Execute code knowledge inspection.
-
-        Params:
-            what: "structure" | "read" | "changes" | "data_stores" | "frontend" | "config"
-            file: relative path for "read" mode (e.g., "logic/consciousness.py")
-            page: page number for paginated reading (default: 1)
-        """
+        """Execute code knowledge inspection."""
         what = params.get("what", "structure")
 
-        # Every branch below does blocking I/O: filesystem rglob/read_text,
-        # sqlite3.connect on 4+ DBs, subprocess.run (git log). Wrap each in
-        # asyncio.to_thread so we don't block the FastAPI event loop during
-        # agent autonomy dispatch. See API_FIX_NEXT_SESSION.md (2026-04-14).
         try:
             if what == "structure":
                 return await asyncio.to_thread(self._inspect_structure)

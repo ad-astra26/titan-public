@@ -1,10 +1,4 @@
-"""Tests for synthesis/context_assembler.py (RFP_synthesis_decision_authority P4).
-
-Covers the correctness core: source-tagging (activates the sovereignty V-term),
-content-hash de-dup across partitions (gate G6 — no content twice), de-dup
-collision priority (display==count), item_id assignment, and the SurfacedItem
-projection the cited-use / sovereignty path consumes.
-"""
+"""Tests for synthesis/context_assembler.py ( P4)."""
 
 import pytest
 
@@ -45,12 +39,12 @@ def test_each_partition_tagged_at_its_source():
 
 
 def test_vcb_grounds_E_recall_verifies_V():
-    """Refined P3 sovereignty: a cited `vcb` (inner-state) item grounds E
-    ("was it his") but is NOT timechain-anchored → V=0; a cited `recall` item
-    (tx_hash spine) is independently verifiable → it lifts V."""
-    resp = "We talked about how Jirka plays go-karts on Saturdays."
+    """Refined P3 sovereignty: a cited `vcb` (inner-state) item grounds E ("was it his") but is NOT timechain-
+    anchored → V=0; a cited `recall` item (tx_hash spine) is independently verifiable → it lifts V.
+    """
+    resp = "We talked about how Alex plays go-karts on Saturdays."
     # vcb: grounds E, not V.
-    vcb_out = assemble(vcb=[{"content": "Jirka plays go-karts on Saturdays"}])
+    vcb_out = assemble(vcb=[{"content": "Alex plays go-karts on Saturdays"}])
     vcb_surf = [it.to_surfaced() for it in vcb_out]
     assert vcb_surf[0].source == "vcb"
     vcb_score = compute_sovereignty_score(
@@ -61,7 +55,7 @@ def test_vcb_grounds_E_recall_verifies_V():
     assert vcb_score.v == 0.0
     assert vcb_score.e > 0.0 and vcb_score.s > 0.0   # E-term contributes
     # recall: timechain-anchored → verifies V.
-    rec_out = assemble(recall=[{"content": "Jirka plays go-karts on Saturdays"}])
+    rec_out = assemble(recall=[{"content": "Alex plays go-karts on Saturdays"}])
     rec_surf = [it.to_surfaced() for it in rec_out]
     assert rec_surf[0].source == "recall"
     rec_score = compute_sovereignty_score(
@@ -72,7 +66,7 @@ def test_vcb_grounds_E_recall_verifies_V():
     assert rec_score.v == 1.0
 
 
-# ── de-dup across partitions (G6) ──────────────────────────────────────────
+# ── de-dup across partitions ──────────────────────────────────────────
 
 def test_same_content_deduped_across_partitions():
     out = assemble(
@@ -80,13 +74,13 @@ def test_same_content_deduped_across_partitions():
         recall=[{"content": "Go-Karts   at the BRNO circuit"}],  # same fact, diff format
     )
     assert len(out) == 1
-    # D2 (recall-wins): the synthesis-supplied recall item is authoritative —
+    # (recall-wins): the synthesis-supplied recall item is authoritative
     # the enriching vcb duplicate is dropped (display==count, recall kept).
     assert out[0].source == "recall"
 
 
 def test_dedup_priority_follows_source_priority():
-    # D2 / INV-SDA-5 — recall WINS a content collision.
+    # recall WINS a content collision.
     assert SOURCE_PRIORITY[0] == "recall"
     out = assemble(
         memory=[{"content": "shared fact"}],

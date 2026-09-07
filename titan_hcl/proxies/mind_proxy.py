@@ -1,28 +1,4 @@
-"""
-Mind Module Proxy — SHM-direct bridge to the supervised Mind process.
-
-Phase C Session 4 (rFP_phase_c_async_shm_consumer_migration §4.C.2):
-state-lookup methods read mind_state.bin / inner_mind_15d.bin via
-StateRegistryReader (Preamble G18 — state transport is SHM, never bus).
-
-Methods classified per Preamble G19 + §1.B:
-  - get_mood_label          → SHM read mind_state.bin
-  - get_mood_valence        → SHM read mind_state.bin
-  - get_current_reward      → SHM read mind_state.bin (caller-side
-                              info_gain scaling — same formula as
-                              MoodEngine.get_current_reward)
-  - get_mind_tensor         → SHM read inner_mind_15d.bin (first 5 dims
-                              are current_5d per SPEC §23.5)
-  - record_interaction      → fire-and-forget publish (already non-blocking)
-  - _save_profile           → fire-and-forget publish (already non-blocking)
-  - get_or_create_user      → bus.request_async + 5s timeout (true
-                              work-RPC: write/upsert per Preamble G19;
-                              exemption rationale in
-                              titan-docs/specs/phase_c_rpc_exemptions.yaml)
-  - should_engage           → bus.request_async + 5s timeout (true
-                              work-RPC: computation that needs
-                              SocialGraph state — same exemption)
-"""
+"""Mind Module Proxy — SHM-direct bridge to the supervised Mind process."""
 from __future__ import annotations
 
 import logging
@@ -46,17 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 class MindProxy:
-    """
-    Drop-in proxy for Mind subsystem (MoodEngine state-lookup only).
-
-    v1.7.1 (D-SPEC-50) — SocialGraph methods removed from this proxy;
-    `_proxies["social_graph"] = SocialGraphProxy(...)` now binds to a
-    dedicated proxy backed by `social_graph_worker` subprocess. See
-    `rFP_titan_hcl_l2_separation_strategy §4.P`.
-
-    All remaining state-lookup paths read SHM directly (Phase C
-    SPEC §10.E + Preamble G18).
-    """
+    """Drop-in proxy for Mind subsystem (MoodEngine state-lookup only)."""
 
     def __init__(self, bus: DivineBus, guardian: Guardian):
         self._bus = bus
@@ -72,9 +38,7 @@ class MindProxy:
         self._fallback_counts: dict[str, int] = {}
 
         logger.info(
-            "[MindProxy] initialized SHM-direct readers — titan_id=%s "
-            "shm_root=%s (mind_state.bin + inner_mind_15d.bin per "
-            "Preamble G18)", self._titan_id, self._shm_root)
+            "[MindProxy] initialized SHM-direct readers — titan_id=%s shm_root=%s (mind_state.bin)", self._titan_id, self._shm_root)
 
     # ── Helpers ──────────────────────────────────────────────────────
 
@@ -106,10 +70,6 @@ class MindProxy:
                 slot_name, reason)
 
     def _ensure_started(self) -> None:
-        # Guardian.start() blocks the asyncio event loop when called from
-        # async endpoint handlers. The shared helper detects asyncio
-        # context and spawns a thread in that case so the event loop
-        # stays responsive.
         from ._start_safe import ensure_started_async_safe
         ready = ensure_started_async_safe(
             self._guardian, "mind", id(self), proxy_label="MindProxy"
@@ -134,15 +94,7 @@ class MindProxy:
         return float(decoded.get("mood_valence", 0.5))
 
     def get_current_reward(self, info_gain: float = 0.0) -> float:
-        """Get RL reward (info_gain-adjusted) via SHM.
-
-        Reward formula matches MoodEngine.get_current_reward:
-          reward = clamp(mood_delta + info_gain, -1.0, 2.0)
-
-        We publish mood_delta in mind_state.bin and apply the caller-
-        provided info_gain client-side (preserves per-call parameterization
-        without sync RPC).
-        """
+        """Get RL reward (info_gain-adjusted) via SHM."""
         decoded = self._read_mind_state()
         if decoded is None:
             return 0.5
@@ -151,11 +103,7 @@ class MindProxy:
         return max(-1.0, min(2.0, reward))
 
     def get_mind_tensor(self) -> list:
-        """Get the 5DT Mind state tensor.
-
-        SPEC §23.5: dims [0:5] of inner_mind_15d ARE current_5d (the
-        mind_worker._collect_mind_tensor output). Read those directly.
-        """
+        """Get the 5DT Mind state tensor."""
         try:
             arr = self._r_inner_mind.read()
         except Exception as e:
@@ -174,12 +122,3 @@ class MindProxy:
                                  f"decode_raised:{type(e).__name__}")
         return [0.5] * 5
 
-    # v1.7.1 (D-SPEC-50, rFP_titan_hcl_l2_separation_strategy §4.P):
-    # The 4 SocialGraph methods (`record_interaction`, `_save_profile`,
-    # `get_or_create_user`, `should_engage`) + the `_work_rpc_async` /
-    # `_work_rpc_sync` helpers + the `_DictProfile` class were REMOVED
-    # from MindProxy. SocialGraph is now hosted by `social_graph_worker`
-    # (its own subprocess) accessed via `SocialGraphProxy` —
-    # `_proxies["social_graph"] = SocialGraphProxy(self.bus, self.guardian)`
-    # in `plugin.py` + `legacy_core.py` (the legacy MindProxy alias was
-    # DELETED in same v1.7.1 PATCH).

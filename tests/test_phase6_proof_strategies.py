@@ -1,21 +1,4 @@
-"""Phase 6 — ProofStrategyPlug + ProofStrategyRegistry tests (§P6.G; INV-Syn-14).
-
-Covers:
-- MerkleProofStrategy: bytes payload, multi-leaf iterable, pre-hashed-hex,
-  string payload, round-trip verify(), wrong-payload verify-False,
-  empty-input edge case
-- ZKProofStrategy: commit_fn delegation, verify_fn delegation, cost
-  reporting, default unconfigured commit_fn raises (surfaces misconfig),
-  commit_fn exception → failed proof, payload-bytes vs payload-str
-- ProofStrategyRegistry: INV-Syn-14 HARD enforcement —
-    * Merkle is default everywhere
-    * Privacy domain whitelist → ZK auto-promote (3 domains parametrized)
-    * Per-fork "zk" flag → ZK
-    * Per-fork "merkle" flag → Merkle (explicit override)
-    * Both triggers together → ZK
-    * Neither trigger → Merkle (the default)
-- commit() convenience routes to right strategy by selection
-"""
+"""ProofStrategyPlug + ProofStrategyRegistry tests."""
 from __future__ import annotations
 
 import hashlib
@@ -128,8 +111,9 @@ def test_zk_strategy_id():
 
 
 def test_zk_commit_default_fn_raises_clearly():
-    """Misconfigured worker (forgot to inject commit_fn) MUST surface
-    immediately, not silently fall through to a degraded proof."""
+    """Misconfigured worker (forgot to inject commit_fn) MUST surface immediately, not silently fall through to a
+    degraded proof.
+    """
     s = ZKProofStrategy()
     with pytest.raises(NotImplementedError, match="commit_fn"):
         s.commit(b"x")
@@ -216,7 +200,7 @@ def test_zk_verify_wrong_strategy_is_false():
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# ProofStrategyRegistry — INV-Syn-14 HARD enforcement
+# ProofStrategyRegistry — HARD enforcement
 # ─────────────────────────────────────────────────────────────────────────
 
 
@@ -229,7 +213,7 @@ def _registry(privacy_domains=None) -> ProofStrategyRegistry:
 
 
 def test_registry_default_is_merkle_when_no_triggers_fire():
-    """INV-Syn-14: Merkle is the default everywhere."""
+    """Merkle is the default everywhere."""
     reg = _registry()
     s = reg.select(claim_domain="code_correctness", fork_proof_strategy="merkle")
     assert s is reg.merkle
@@ -245,13 +229,13 @@ def test_registry_no_args_returns_merkle():
     "domain", ["private_user_data", "user_pii", "private_transaction"]
 )
 def test_inv_syn_14_privacy_domain_whitelist_auto_promotes_to_zk_hard(domain):
-    """INV-Syn-14 (i): claim_domain in privacy whitelist → ZK."""
+    """(i): claim_domain in privacy whitelist → ZK."""
     reg = _registry(
         privacy_domains={"private_user_data", "user_pii", "private_transaction"}
     )
     s = reg.select(claim_domain=domain, fork_proof_strategy="merkle")
     assert s is reg.zk, (
-        f"INV-Syn-14 (i) violation: privacy domain {domain!r} did not auto-promote to ZK"
+        f"(i) violation: privacy domain {domain!r} did not auto-promote to ZK"
     )
 
 
@@ -262,7 +246,7 @@ def test_inv_syn_14_non_privacy_domain_stays_merkle():
 
 
 def test_inv_syn_14_per_fork_zk_flag_triggers_zk_hard():
-    """INV-Syn-14 (ii): per-fork proof_strategy="zk" → ZK."""
+    """(ii): per-fork proof_strategy="zk" → ZK."""
     reg = _registry()
     s = reg.select(claim_domain="code_correctness", fork_proof_strategy="zk")
     assert s is reg.zk

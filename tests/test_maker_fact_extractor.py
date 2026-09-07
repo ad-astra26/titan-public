@@ -1,5 +1,4 @@
-"""Tests for the Maker-fact extractor (RFP_missions_and_the_maker_model §7.1) — the
-pre-filter gate + JSON parse + LLM-injected extraction. No network."""
+"""Tests for the Maker-fact extractor — the pre-filter gate + JSON parse + LLM-injected extraction. No network."""
 from titan_hcl.synthesis.maker_fact_extractor import (
     looks_like_self_disclosure, build_extraction_prompt, extract_maker_facts,
     maker_fact_loop, _parse_facts,

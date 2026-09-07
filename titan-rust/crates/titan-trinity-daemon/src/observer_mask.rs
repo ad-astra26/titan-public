@@ -1,49 +1,12 @@
-//! observer_mask — Phase C C-S6 outer-spirit observer-dim masking.
-//!
-//! Per SPEC G8 + §7.1 + §10.F step 3 + outer_spirit_tensor.py:9 OBSERVER
-//! PRINCIPLE: outer_spirit dims `[0:5]` (= TITAN_SELF absolute `[85:90]`)
-//! are the **observer dims**. They are computed and STORED in the slot
-//! (so downstream consumers like CGN, reasoning, MSL see all 45D), but
-//! they are **MASKED at filter_down OUTPUT** — the
-//! `OUTER_SPIRIT_FILTER_DOWN.outer_spirit_content[40]` payload field
-//! contains exactly `outer_spirit_45d[5:45]`, never the observer dims.
-//!
-//! "Spirit observer is a reflection surface, not a target of filtering."
-//!
-//! # Why mask at output, not at compute
-//!
-//! Masking at compute would zero the observer dims in the slot, which
-//! would (a) lie to L2 consumers that read the slot for self-perception
-//! and (b) break the 45D shape contract. Masking at the FILTER_DOWN emit
-//! site preserves the slot's full 45D semantics + enforces the doctrine
-//! that the spirit's observer eye is never a vector consumers can bias.
-//!
-//! # Constants
-//!
-//! Bound to TOML constants (auto-generated from SPEC):
-//! - `OUTER_SPIRIT_OBSERVER_DIM_START` = 0
-//! - `OUTER_SPIRIT_OBSERVER_DIM_END` = 5
-//! - `OUTER_SPIRIT_CONTENT_DIM_START` = 5
-//! - `OUTER_SPIRIT_CONTENT_DIM_END` = 45
-//!
-//! Sourced via `titan-core::constants` (auto-regen from
-//! `SPEC_titan_architecture_constants.toml`).
-//!
-//! # API surface
-//!
-//! - [`extract_outer_spirit_content`]: returns the 40D content slice
-//!   `outer_spirit_45d[5:45]` for use in `OUTER_SPIRIT_FILTER_DOWN`.
-//! - [`mask_observer_dims_in_place`]: zeros `[0:5]` of any 45D slice in
-//!   place (defensive helper for callers that need to pre-mask before
-//!   serialization).
+//! observer_mask — outer-spirit observer-dim masking.
 
 use titan_core::constants::{
     OUTER_SPIRIT_CONTENT_DIM_END, OUTER_SPIRIT_CONTENT_DIM_START, OUTER_SPIRIT_OBSERVER_DIM_END,
     OUTER_SPIRIT_OBSERVER_DIM_START,
 };
 
-/// Number of observer dims to mask. Bound to SPEC constants at compile
-/// time so any TOML drift surfaces as a build error (not a runtime bug).
+/// Number of observer dims to mask. Bound to constants at compile time so any TOML drift surfaces as a build
+/// error (not a runtime bug).
 pub const OBSERVER_DIM_COUNT: usize =
     (OUTER_SPIRIT_OBSERVER_DIM_END - OUTER_SPIRIT_OBSERVER_DIM_START) as usize;
 
@@ -51,23 +14,15 @@ pub const OBSERVER_DIM_COUNT: usize =
 pub const CONTENT_DIM_COUNT: usize =
     (OUTER_SPIRIT_CONTENT_DIM_END - OUTER_SPIRIT_CONTENT_DIM_START) as usize;
 
-/// Byte-level start offset of the observer range in the 45D float32-LE
-/// payload. Useful for parity tests + low-level byte readers.
+/// Byte-level start offset of the observer range in the 45D float32-LE payload. Useful for parity tests + low-
+/// level byte readers.
 pub const OBSERVER_BYTE_START: usize = (OUTER_SPIRIT_OBSERVER_DIM_START as usize) * 4;
 
 /// Byte-level end (exclusive) offset of the observer range.
 pub const OBSERVER_BYTE_END: usize = (OUTER_SPIRIT_OBSERVER_DIM_END as usize) * 4;
 
-/// Extract the 40D content slice `outer_spirit_45d[5:45]` from a full 45D
-/// outer-spirit tensor. This is exactly what
-/// `OUTER_SPIRIT_FILTER_DOWN.multipliers.outer_spirit_content` contains
-/// per SPEC §8.6 row 4.
-///
-/// # Panics
-///
-/// Cannot panic — both ranges are compile-time SPEC-bound and the input
-/// is a fixed-size 45-element array. Index errors would surface at the
-/// `cargo build` step.
+/// Extract the 40D content slice `outer_spirit_45d[5:45]` from a full 45D outer-spirit tensor. This is exactly
+/// what `OUTER_SPIRIT_FILTER_DOWN.multipliers.outer_spirit_content` contains per row 4.
 pub fn extract_outer_spirit_content(outer_spirit_45d: &[f32; 45]) -> [f32; CONTENT_DIM_COUNT] {
     let mut content = [0.0_f32; CONTENT_DIM_COUNT];
     let start = OUTER_SPIRIT_CONTENT_DIM_START as usize;
@@ -76,10 +31,9 @@ pub fn extract_outer_spirit_content(outer_spirit_45d: &[f32; 45]) -> [f32; CONTE
     content
 }
 
-/// Zero out the observer dims `[0:5]` of a 45D outer-spirit slice in
-/// place. Defensive helper — most callers should use
-/// [`extract_outer_spirit_content`] which structurally cannot leak the
-/// observer dims into the output (different array length).
+/// Zero out the observer dims `[0:5]` of a 45D outer-spirit slice in place. Defensive helper — most callers
+/// should use [`extract_outer_spirit_content`] which structurally cannot leak the observer dims into the output
+/// (different array length).
 pub fn mask_observer_dims_in_place(outer_spirit_45d: &mut [f32; 45]) {
     let start = OUTER_SPIRIT_OBSERVER_DIM_START as usize;
     let end = OUTER_SPIRIT_OBSERVER_DIM_END as usize;
@@ -88,9 +42,8 @@ pub fn mask_observer_dims_in_place(outer_spirit_45d: &mut [f32; 45]) {
     }
 }
 
-/// Sanity-check helper for tests + debug assertions: returns true iff
-/// the first `OBSERVER_DIM_COUNT` elements of a 45D slice are exactly
-/// zero.
+/// Sanity-check helper for tests + debug assertions: returns true iff the first `OBSERVER_DIM_COUNT` elements of
+/// a 45D slice are exactly zero.
 pub fn observer_dims_are_zero(outer_spirit_45d: &[f32; 45]) -> bool {
     let start = OUTER_SPIRIT_OBSERVER_DIM_START as usize;
     let end = OUTER_SPIRIT_OBSERVER_DIM_END as usize;
@@ -101,8 +54,8 @@ pub fn observer_dims_are_zero(outer_spirit_45d: &[f32; 45]) -> bool {
 mod tests {
     use super::*;
 
-    /// Build a 45D vector where dim `i` has value `i as f32 + 0.5` so each
-    /// dim is uniquely identifiable in slice tests.
+    /// Build a 45D vector where dim `i` has value `i as f32 + 0.5` so each dim is uniquely identifiable in slice
+    /// tests.
     fn make_distinct_45d() -> [f32; 45] {
         let mut v = [0.0_f32; 45];
         for (i, slot) in v.iter_mut().enumerate() {
@@ -113,7 +66,7 @@ mod tests {
 
     #[test]
     fn constants_match_spec() {
-        // Compile-time: G8 + G9 + SPEC §7.1 row 7
+        // Compile-time: + + row 7
         assert_eq!(OUTER_SPIRIT_OBSERVER_DIM_START, 0);
         assert_eq!(OUTER_SPIRIT_OBSERVER_DIM_END, 5);
         assert_eq!(OUTER_SPIRIT_CONTENT_DIM_START, 5);

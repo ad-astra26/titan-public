@@ -1,9 +1,5 @@
-"""§7.D D-strategy — the Reasoning-composite library (D.1 provenance · D.2 anchor ·
-D.3 idea_type · D.4b macro-of-macros provenance).
-
-Real Kuzu graph so the macro node's `idea_type`, the REASONING_COMPOSED_FROM
-provenance edges, and the verified-only anchor are asserted end-to-end. No torch,
-no network; a deterministic fake embedder makes the FAISS round-trip exact.
+"""D-strategy — the Reasoning-composite library ( provenance · anchor · idea_type · D.4b macro-of-macros
+provenance).
 """
 import hashlib
 import os
@@ -61,7 +57,7 @@ def _composed_leaves(g, macro_id):
     return sorted(out)
 
 
-# ── D.1 — the macro→leaf provenance join (synthesis-side) ───────────────
+# ── — the macro→leaf provenance join (synthesis-side) ───────────────
 def test_d1_leaf_join_selects_verified_leaves_of_class_action(store_with_graph):
     s, _g = store_with_graph
     s.record_tool_use(reasoning_id="tx1", goal_class="combinatorics", action="tool",
@@ -83,7 +79,7 @@ def test_d1_leaf_join_selects_verified_leaves_of_class_action(store_with_graph):
     assert s.leaf_reasoning_ids("combinatorics", "research") == []
 
 
-# ── D.2 — verified-only Idea-tier anchor (OuterMemoryWriter) ────────────
+# ── — verified-only Idea-tier anchor (OuterMemoryWriter) ────────────
 def test_d2_composite_anchor_is_deterministic_procedural_fork():
     q = queue.Queue()
     w = OuterMemoryWriter(send_queue=q, src="d_test")
@@ -110,7 +106,7 @@ def test_d2_write_macro_stores_anchor_tx(store_with_graph):
     assert rec["anchor_tx"] == "deadbeef" * 8       # verified composite is anchored
 
 
-# ── D.3 — idea_type on the Kuzu node (FC-8) ─────────────────────────────
+# ── — idea_type on the Kuzu node (FC-8) ─────────────────────────────
 def test_d3_macro_node_carries_idea_type_procedural(store_with_graph):
     s, g = store_with_graph
     s.record_tool_use(reasoning_id="leaf1", goal_class="combinatorics", action="tool",
@@ -131,7 +127,7 @@ def test_d3_schema_migration_adds_column_to_existing_table():
     with tempfile.TemporaryDirectory() as tmp:
         db = kuzu.Database(os.path.join(tmp, "old.kuzu"))
         conn = kuzu.Connection(db)
-        # the pre-D.3 Reasoning table (no idea_type column)
+        # the pre- Reasoning table (no idea_type column)
         conn.execute(
             "CREATE NODE TABLE Reasoning(reasoning_id STRING, kind STRING, "
             "goal_class STRING, action STRING, oracle_id STRING, verdict STRING, "
@@ -145,7 +141,6 @@ def test_d3_schema_migration_adds_column_to_existing_table():
         assert _column_exists(conn, "Reasoning", "idea_type") is True
 
 
-# ── D.1+D.3 — provenance edges exist down to the evidence ───────────────
 def test_d1_composed_from_edges_deref_to_leaves(store_with_graph):
     s, g = store_with_graph
     for lid in ("e1", "e2", "e3"):

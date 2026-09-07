@@ -1,10 +1,4 @@
-"""Phase B (§7.B B.1) — agno emits SELF_LEARN_DECISION for NON-verifiable turns.
-
-A `direct`/`research`/`IDK` action has no synchronous oracle, so the agno PreHook
-stashes its `(features, action)` (keyed by a fresh reasoning_id) for an async reward
-(turn-judge / user / Maker) to join later. The verifiable `tool`/`skill_delegate`
-lane is skipped (Phase 1 trains it directly at the oracle verdict).
-"""
+"""agno emits SELF_LEARN_DECISION for NON-verifiable turns."""
 from titan_hcl import bus as _bus_mod
 from titan_hcl.modules.agno_hooks import _emit_nonverifiable_decision
 from titan_hcl.synthesis.outer_meta_policy import OUTER_ACTIONS

@@ -1,16 +1,5 @@
-"""ZK-Vault on-chain state — the dedicated owner of the vault shadow-hash +
-the per-Titan ZK-Vault snapshot history (RFP_backup_redesign_spine Phase E /
-Q-BRS-4).
-
-Evicted from the `RebirthBackup` god-class (INV-BRS-10: the vault shadow-hash +
-snapshot persistence are NOT a backup concern — they are vault-state writes that
-happen to be triggered around an anchor). The on-chain write goes through the
-in-process `HybridNetworkClient` (the SAME client the backup module already
-holds); this module owns NO keypair of its own.
-
-These were dormant on `backup.py` (their caller — the legacy `on_meditation_complete`
-ZK-epoch tail — was deleted in Phase B-1); they live here so the capability has a
-proper home when re-wired (e.g. a vault-state worker / the anchor step).
+"""ZK-Vault on-chain state — the dedicated owner of the vault shadow-hash + the per-Titan ZK-Vault snapshot
+history (Q-BRS-4).
 """
 from __future__ import annotations
 
@@ -25,10 +14,10 @@ logger = logging.getLogger(__name__)
 
 
 async def update_vault_shadow_hash(network, archive_hash: str) -> Optional[str]:
-    """Store the backup verification hash on-chain in the vault PDA
-    (`shadow_url_hash`), making it queryable via Photon alongside the TimeChain
-    merkle root. `network` is the in-process HybridNetworkClient. Returns the tx
-    signature on success, else None. Non-critical — never raises."""
+    """Store the backup verification hash on-chain in the vault PDA (`shadow_url_hash`), making it queryable via
+    Photon alongside the TimeChain merkle root. `network` is the in-process HybridNetworkClient. Returns the tx
+    signature on success, else None. Non-critical — never raises.
+    """
     if network is None or getattr(network, "pubkey", None) is None:
         return None
     try:
@@ -62,19 +51,14 @@ async def update_vault_shadow_hash(network, archive_hash: str) -> Optional[str]:
 
 
 def vault_snapshots_path(titan_id: str) -> str:
-    """Per-Titan ZK Vault snapshot history file (rFP_x_voice_enrichment §4.3.1)."""
+    """Per-Titan ZK Vault snapshot history file."""
     return f"data/zk_vault_snapshots_{titan_id}.json"
 
 
 def persist_vault_snapshot(titan_id: str, *, tx_sig: str, archive_hash: str,
                            memory_count: int, sovereignty_bp: int,
                            arweave_url: str = "") -> None:
-    """Append a successful ZK Vault snapshot to the per-Titan history file.
-
-    Atomic write via tmp+rename. Bounded to the last 200 entries (~6 months at
-    one meditation per ~daily). Failures are non-critical — the on-chain TX
-    already succeeded; this file is purely a queryable mirror (PROOF_DAY reads
-    the most-recent vault commit to render the 'Seal' URL)."""
+    """Append a successful ZK Vault snapshot to the per-Titan history file."""
     try:
         p = vault_snapshots_path(titan_id)
         os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
@@ -107,18 +91,12 @@ def persist_vault_snapshot(titan_id: str, *, tx_sig: str, archive_hash: str,
         logger.warning("[ZKVaultState] vault snapshot persist failed: %s", e)
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# ZK-compressed audit trail — Light Protocol `append_epoch_snapshot`
-# (PLAN_zk_vault_proof_completion.md / SPEC §B4 "the append-only audit trail").
-# Fired in-process on the daily Arweave backup event (NOT per-meditation).
-# ───────────────────────────────────────────────────────────────────────────
 
 def read_timechain_block_count(data_dir: str = "data") -> Optional[int]:
-    """Real, lock-free `memory_count` source for the epoch snapshot — the count
-    of TimeChain blocks (the Titan's recorded-experience ledger). Read-only over
-    the WAL'd `index.db`, so it never blocks the live writer. Returns None on any
-    failure (caller then SKIPS the snapshot rather than writing a 0 stub —
-    INV-NO-STUBS)."""
+    """Real, lock-free `memory_count` source for the epoch snapshot — the count of TimeChain blocks (the Titan's
+    recorded-experience ledger). Read-only over the WAL'd `index.db`, so it never blocks the live writer. Returns
+    None on any failure (caller then SKIPS the snapshot rather than writing a 0 stub).
+    """
     import sqlite3
     db_path = os.path.join(data_dir, "timechain", "index.db")
     if not os.path.exists(db_path):
@@ -145,8 +123,9 @@ def write_zk_audit_state(titan_id: str, *, enabled: bool, last_tx: Optional[str]
                          last_verified: Optional[bool] = None,
                          last_memory_count: Optional[int] = None,
                          last_error: Optional[str] = None) -> None:
-    """Persist the observable gate state (switch + last append_epoch_snapshot tx
-    + parse-back verify). Atomic tmp+rename. Non-critical."""
+    """Persist the observable gate state (switch + last append_epoch_snapshot tx + parse-back verify). Atomic
+    tmp+rename. Non-critical.
+    """
     try:
         p = zk_audit_state_path(titan_id)
         os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
@@ -182,11 +161,11 @@ def read_zk_audit_state(titan_id: str) -> Optional[dict]:
 
 async def verify_epoch_snapshot(photon, authority_b58: str,
                                 expected_state_root_hex: str) -> dict:
-    """Parse-back proof (mirrors `backup_zk_commit`'s commit_state verify): fetch
-    the Titan's compressed accounts via Photon, decode the most-recent
-    CompressedEpochSnapshot, and assert its `state_root` matches what we wrote.
-    Robust to a possible 8-byte LightDiscriminator prefix (tries both offsets).
-    Best-effort: the on-chain tx is the primary proof; this is the audit check."""
+    """Parse-back proof (mirrors `backup_zk_commit`'s commit_state verify): fetch the Titan's compressed accounts via
+    Photon, decode the most-recent CompressedEpochSnapshot, and assert its `state_root` matches what we wrote.
+    Robust to a possible 8-byte LightDiscriminator prefix (tries both offsets). Best-effort: the on-chain tx is
+    the primary proof; this is the audit check.
+    """
     import base64
     out = {"ok": False, "found": False, "state_root": None}
     if photon is None:
@@ -218,18 +197,9 @@ async def verify_epoch_snapshot(photon, authority_b58: str,
         return out
 
 
-# ───────────────────────────────────────────────────────────────────────────
-# E2 — SovereignState: the running canonical SNARK-per-write account.
-# RFP_zk_vault_snark_per_write.md. One addressed compressed account per Titan;
-# genesis = create (non-inclusion proof), every subsequent write = update
-# (new_mut, inclusion proof). Fires alongside E1's append-trail (option A) under
-# the SAME `zk_compressed_audit_enabled` switch. In-process, no new keypair.
-# ───────────────────────────────────────────────────────────────────────────
 
 def _b64_or_list_to_bytes(v) -> Optional[bytes]:
-    """Decode a Photon proof/byte field that may arrive as base64 str, hex str,
-    or list[int]. 🚩 [I]-VERIFY-ON-DEVNET: confirm Photon's actual encoding for
-    compressedProof a/b/c against the live indexer before trusting on mainnet."""
+    """"""
     import base64
     try:
         if v is None:
@@ -249,8 +219,7 @@ def _b64_or_list_to_bytes(v) -> Optional[bytes]:
 
 
 def _photon_proof_128(value: dict) -> Optional[bytes]:
-    """Extract the 128-byte Groth16 proof (a:32 ‖ b:64 ‖ c:32) from a Photon
-    getValidityProof `value`. 🚩 [I]-VERIFY-ON-DEVNET: field spelling."""
+    """"""
     if not isinstance(value, dict):
         return None
     cp = value.get("compressedProof") or value.get("compressed_proof") or value.get("proof")
@@ -265,8 +234,9 @@ def _photon_proof_128(value: dict) -> Optional[bytes]:
 
 
 def _first(value: dict, *keys, default=None):
-    """Return the first present key from a Photon `value` (tolerant of the
-    array-vs-scalar / camelCase spelling drift across Photon versions)."""
+    """Return the first present key from a Photon `value` (tolerant of the array-vs-scalar / camelCase spelling drift
+    across Photon versions).
+    """
     for k in keys:
         if isinstance(value, dict) and value.get(k) is not None:
             v = value[k]
@@ -276,9 +246,9 @@ def _first(value: dict, *keys, default=None):
 
 async def verify_sovereign_state(photon, address_bytes: bytes,
                                  expected_state_root_hex: str) -> dict:
-    """Parse-back proof for the running account: fetch by its canonical address,
-    decode the SovereignState, assert `state_root` == what we wrote (INV-ZKW-4).
-    Best-effort — the on-chain tx + its proof are the primary proof."""
+    """Parse-back proof for the running account: fetch by its canonical address, decode the SovereignState, assert
+    `state_root` == what we wrote. Best-effort — the on-chain tx + its proof are the primary proof.
+    """
     out = {"ok": False, "found": False, "state_root": None}
     if photon is None or not address_bytes:
         return out
@@ -315,8 +285,9 @@ def write_sovereign_state_status(titan_id: str, *, enabled: bool,
                                  last_op: Optional[str] = None,
                                  last_state_root: Optional[str] = None,
                                  last_error: Optional[str] = None) -> None:
-    """Persist the E2 observable: `snark_per_write` gate + last create/update tx.
-    Separate file from E1's zk_audit_state (decode-distinct accounts)."""
+    """Persist the E2 observable: `snark_per_write` gate + last create/update tx. Separate file from E1's
+    zk_audit_state (decode-distinct accounts).
+    """
     try:
         p = f"data/zk_sovereign_state_status_{titan_id}.json"
         os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
@@ -354,15 +325,9 @@ async def emit_sovereign_state(network, *, state_root_hex: str, sovereignty_bp: 
                                arweave_url: str, archive_hash: str, titan_id: str,
                                memory_count: int, photon=None,
                                program_id_str: Optional[str] = None) -> dict:
-    """Write the running canonical SovereignState (E2 SNARK-per-write) for a
-    backup event — in-process via the HybridNetworkClient.
-
-    Selector (RFP §6.5 3a): derive the canonical address → Photon lookup. Absent
-    ⇒ GENESIS `create_sovereign_state` (non-inclusion proof). Present ⇒
-    `update_sovereign_state` (new_mut, inclusion proof) consuming the prior leaf.
-
-    Returns {tx, op, verified, state_root, error}. Non-critical — never raises;
-    the backup chain + E1 append-trail committed independently."""
+    """Write the running canonical SovereignState (E2 SNARK-per-write) for a backup event — in-process via the
+    HybridNetworkClient.
+    """
     result = {"tx": None, "op": None, "verified": None,
               "state_root": state_root_hex, "error": None}
     if photon is None:
@@ -475,8 +440,6 @@ async def emit_sovereign_state(network, *, state_root_hex: str, sovereignty_bp: 
                                          last_error=result["error"])
             return result
 
-        # Addressed create + on-chain Groth16 verify + InsertIntoQueues exceeds the
-        # 200k-CU default → raise the limit (devnet-measured 2026-06-16).
         cu_ix = build_compute_unit_limit_instruction(500_000)
         ixs = [cu_ix, ix] if cu_ix is not None else [ix]
         sig = await network.send_sovereign_transaction(ixs, priority="HIGH")
@@ -513,14 +476,10 @@ async def emit_epoch_snapshot(network, *, state_root_hex: str, sovereignty_bp: i
                               archive_hash: str, arweave_url: str, titan_id: str,
                               memory_count: int, photon=None,
                               program_id_str: Optional[str] = None) -> dict:
-    """Write the ZK-compressed epoch snapshot (Light Protocol `append_epoch_snapshot`,
-    SPEC §B4 append-only audit trail) for a backup event — in-process via the
-    HybridNetworkClient (the SAME client the backup module holds; no new keypair).
-
-    Output-only addressless create ⇒ NO validity proof (the chain rejects one).
-    `state_root_hex` = the backup event_merkle_root (64-hex). Returns
-    {tx, verified, state_root, error}. Non-critical — never raises; the backup
-    chain already committed independently."""
+    """Write the ZK-compressed epoch snapshot (Light Protocol `append_epoch_snapshot`, append-only audit trail) for a
+    backup event — in-process via the HybridNetworkClient (the SAME client the backup module holds; no new
+    keypair).
+    """
     result = {"tx": None, "verified": None, "state_root": state_root_hex, "error": None}
     if network is None or getattr(network, "pubkey", None) is None:
         result["error"] = "no_network"

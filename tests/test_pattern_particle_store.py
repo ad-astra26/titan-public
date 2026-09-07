@@ -1,8 +1,4 @@
-"""Offline tests for PatternParticleStore — the proto-BRAIN particle lifecycle.
-
-Asserts a REAL evidence stream drives propose→merge→promote (mutate-not-update)
-and the G-REUSE citation path — NOT empty-input stubs (INV-NO-STUBS).
-"""
+"""Offline tests for PatternParticleStore — the proto-BRAIN particle lifecycle."""
 import os
 import tempfile
 
@@ -44,9 +40,9 @@ def test_transition_log_and_cluster_feed():
 
 
 def test_freshness_routing_lifecycle():
-    """The §1.3 worked example shape: RESEARCH reliably TRUE in a context region →
-    PATTERN forms low-c → evidence accrues → promotes to MODEL (mutate-not-update) →
-    cited (G-REUSE)."""
+    """The worked example shape: RESEARCH reliably TRUE in a context region → PATTERN forms low-c → evidence accrues
+    → promotes to MODEL (mutate-not-update) → cited (G-REUSE).
+    """
     with tempfile.TemporaryDirectory() as d:
         s = _store(d)
         sig = [1.0, 0.0, 0.0]
@@ -102,8 +98,9 @@ def test_freshness_routing_lifecycle():
 
 
 def test_low_f_pattern_not_promoted():
-    """A reliably-FALSE op (e.g. DIRECT→FALSE) is a valid PATTERN but NOT a MODEL
-    you 'apply' (f below floor) — the anti-pattern half of freshness routing."""
+    """A reliably-FALSE op (e.g. DIRECT→FALSE) is a valid PATTERN but NOT a MODEL you 'apply' (f below floor) — the
+    anti-pattern half of freshness routing.
+    """
     with tempfile.TemporaryDirectory() as d:
         s = _store(d)
         sig = [0.0, 1.0]

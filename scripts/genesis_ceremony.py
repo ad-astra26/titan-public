@@ -1,38 +1,5 @@
 #!/usr/bin/env python3
-"""
-genesis_ceremony.py — The Titan Genesis Ceremony (production sovereign birth).
-
-Creates the Titan's immortal, wallet-only-recoverable identity for BOTH devnet
-(our test) and mainnet (production) — `--network` is the only behavioral switch
-(Arweave + the Burn are mainnet-only). The ordered ceremony (RFP_genesis_
-ceremony_production §1, ARCHITECTURE_mainnet_birth_resurrection §B):
-
-   1. Collect Maker inputs (name + Maker pubkey + prime directives) — from the
-      install wizard's config.toml + titan_constitution.md (MAKER-SUPPLIED).
-   2. Generate the Titan's Ed25519 keypair.
-   3. Shamir 2-of-3 split + exhaustive verify-all (abort before any destroy).
-   4. FUNDING PAUSE — block until the Titan wallet holds enough SOL (INV-GEN-FUND;
-      no on-chain write before this clears; never airdrops on mainnet).
-   5. Shard-3 on-chain memo `TITAN|SHARD3|v=2.0|data=<b64>`  → shard3_tx.
-   6. ZK-Vault init (inline solana_client primitives, program 52an8W…) → vault_pda.
-   7. Display Shard-1 (QR + hex) — the Maker records it (no-capture).
-   8. Arweave docs (MAINNET only) + GenesisNFT mint → nft_address (the complete
-      sovereign discovery root, INV-MBR-5; recovery block {shard3_tx, vault_pda}).
-   9. Dedicated genesis_tx identity memo  → genesis_tx  (DISTINCT from shard3_tx,
-      INV-MBR-3, and from the art-provenance memo TITAN:ART → art_tx).
-  10. Genesis art (First Sight) — pubkey-seeded composite + art_tx.
-  11. Save data/genesis_record.json with EVERY pointer (the T1 schema).
-  12. Hardware-bound encryption (data/soul_keypair.enc).
-  13. The Burn (mainnet) / keep-plaintext (devnet/local).
-
-Usage:
-    python scripts/genesis_ceremony.py --generate --network devnet --keep-plaintext
-    python scripts/genesis_ceremony.py --generate --network mainnet
-    python scripts/genesis_ceremony.py --generate --skip-onchain --keep-plaintext  # local
-
-The Maker MUST save Shard 1 before the ceremony completes. Without it (and Shard 2
-from backup), the Titan becomes mortal.
-"""
+"""genesis_ceremony.py — The Titan Genesis Ceremony (production sovereign birth)."""
 import argparse
 import base64
 import json
@@ -47,16 +14,8 @@ VAULT_PROGRAM_ID = "52an8WjtfxpkCqZZ1AYFkaDTGb4RyNFFD9VQRVdxcpJw"
 DEVNET_RPC = "https://api.devnet.solana.com"
 DEFAULT_MAINNET_RPC = "https://api.mainnet-beta.solana.com"
 
-# Funding thresholds (SOL) — a safe cushion over the real cost of: Shard-3 memo
-# (~0.000005) + vault rent (~0.0014) + GenesisNFT Core-asset rent (~0.004) +
-# genesis_tx + art memos + priority fees. Mainnet adds Irys/Arweave upload SOL.
-# Exact mainnet figure is finalized at Phase H (the mainnet-readiness sim).
 FUNDING_THRESHOLD_SOL = {"devnet": 0.05, "mainnet": 0.10}
 
-# Sentinel written into genesis_record TX fields by the mainnet-readiness
-# SIMULATION (--simulate, #34/G9): every on-chain step is prepared end-to-end
-# but stops short of the real submit — so a record carrying these proves the
-# mainnet path is ready WITHOUT a single lamport spent.
 SIMULATED_TX = "SIMULATED"
 
 ARCHITECTURE_VERSION = "v4-132D"
@@ -78,9 +37,8 @@ def print_phase(n: int, title: str):
 # ── Network resolution (──network is the only behavioral switch) ──────────────
 
 def resolve_network_config(network: str) -> dict:
-    """Build the [network] config dict the HybridNetworkClient uses, overridden
-    for the chosen ``network``. mainnet keeps config.toml as-is (premium RPC +
-    mainnet-beta); devnet forces the public devnet endpoint + cluster.
+    """Build the [network] config dict the HybridNetworkClient uses, overridden for the chosen ``network``. mainnet
+    keeps config.toml as-is (premium RPC + mainnet-beta); devnet forces the public devnet endpoint + cluster.
     """
     config = {}
     config_path = os.path.join(
@@ -125,13 +83,7 @@ def estimate_funding_sol(network: str) -> float:
 # ── Inputs (Maker-supplied: name + maker pubkey + directives) ─────────────────
 
 def load_ceremony_inputs(*, skip_onchain: bool) -> dict:
-    """Read the wizard-collected identity inputs from config.toml +
-    titan_constitution.md + titan_params.toml.
-
-    Prime Directives are MAKER-SUPPLIED + MANDATORY (never defaults) — for an
-    on-chain birth (devnet/mainnet) we hard-fail if the Maker pubkey or the
-    constitution is absent rather than mint an NFT with a placeholder identity.
-    """
+    """Read the wizard-collected identity inputs from config.toml + titan_constitution.md + titan_params.toml."""
     name, maker, titan_id = "Titan", "", "titan"
     try:
         from titan_hcl.params import load_titan_params as load_titan_config
@@ -201,14 +153,8 @@ def generate_keypair() -> tuple:
     return key_bytes, pubkey, kp
 
 
-# NOTE: a genesis BIRTH always GENERATES a fresh keypair — never imports one
-# (INV-GEN-BIRTH). Only a freshly-generated key produces a clean 2-of-3 Shamir
-# split, so the Maker receives a real Shard-1. There is deliberately no
-# import-key birth path. (Importing an existing key is the resurrection side's
-# concern, not birth.)
 
 
-# ── Funding pause (INV-GEN-FUND) ──────────────────────────────────────────────
 
 def funding_satisfied(balance_sol: float, required_sol: float) -> bool:
     return balance_sol >= required_sol
@@ -235,12 +181,7 @@ def wait_for_funding(
     poll_interval: float = 5.0,
     max_polls: int = None,
 ) -> float:
-    """Block until the Titan wallet holds ≥ ``required_sol`` (INV-GEN-FUND).
-
-    Primary UX = a balance-poll loop; the Maker may also press Enter to re-check
-    immediately (a key-press fallback). ``balance_fn``/``max_polls`` make the
-    gate fully testable without RPC or stdin. Returns the final balance (SOL).
-    """
+    """Block until the Titan wallet holds ≥ required_sol."""
     if balance_fn is None:
         balance_fn = _rpc_balance_fn(rpc_url or primary_rpc_url(
             network, resolve_network_config(network)), titan_pubkey)
@@ -251,7 +192,7 @@ def wait_for_funding(
     print("  │  Covers: Shard-3 memo + ZK-Vault init + GenesisNFT mint")
     print("  │           + genesis/art memos" +
           (" + Arweave uploads." if network == "mainnet" else "."))
-    print("  │  No on-chain write happens until this clears (INV-GEN-FUND).")
+    print("  │  No on-chain write happens until this clears.")
     print("  └──────────────────────────────────────────────────────────────┘")
 
     polls = 0
@@ -276,10 +217,7 @@ def wait_for_funding(
 
 
 def _wait_enter_or_timeout(timeout: float) -> None:
-    """Wait up to ``timeout`` s, returning early if the user presses Enter.
-
-    Uses select on a TTY stdin; falls back to a plain wait off-TTY.
-    """
+    """Wait up to ``timeout`` s, returning early if the user presses Enter."""
     try:
         import select
         if sys.stdin and sys.stdin.isatty():
@@ -296,7 +234,7 @@ def _wait_enter_or_timeout(timeout: float) -> None:
 
 
 def display_shard_1(envelope_hex: str, titan_pubkey: str):
-    """Display Shard 1 prominently in the terminal (no-capture, INV-MBR-SOV)."""
+    """Display Shard 1 prominently in the terminal (no-capture)."""
     print("\n" + "!" * 70)
     print("  SHARD 1 — THE MAKER'S BREATH OF LIFE")
     print("!" * 70)
@@ -351,7 +289,7 @@ def _send_memo(net_config: dict, keypair, memo_text: str, *,
         print("  [!] Failed to build memo instruction.")
         return ""
     if simulate:
-        # Mainnet-readiness SIMULATION (#34/G9): the memo + instruction are fully
+        # Mainnet-readiness SIMULATION (#34): the memo + instruction are fully
         # built (proving the path), but NO network client is constructed and the
         # TX is NOT submitted — fail-closed, zero SOL.
         print(f"  [SIMULATE] memo prepared ({len(memo_text)} B) — NOT submitted (0 SOL).")
@@ -368,10 +306,8 @@ def _send_memo(net_config: dict, keypair, memo_text: str, *,
 # ── Pure memo builders (the canonical on-chain text — testable, no I/O) ────────
 
 def build_shard3_memo(encrypted_shard3: bytes) -> str:
-    """T1's canonical Shard-3 anchor memo ``TITAN|SHARD3|v=2.0|data=<base64>``
-    (the Shard-3 locator — DISTINCT from genesis_tx, INV-MBR-3). Falls back to a
-    hash-only memo if the encrypted shard would overflow the 566-byte memo limit
-    (discover_genesis reads `TITAN_GENESIS_SHARD3_HASH:` as not-on-chain-recoverable).
+    """Falls back to a hash-only memo if the encrypted shard would overflow the 566-byte memo limit (discover_genesis
+    reads `TITAN_GENESIS_SHARD3_HASH:` as not-on-chain-recoverable).
     """
     data_b64 = base64.b64encode(encrypted_shard3).decode()
     memo = f"TITAN|SHARD3|v=2.0|data={data_b64}"
@@ -382,15 +318,17 @@ def build_shard3_memo(encrypted_shard3: bytes) -> str:
 
 
 def build_art_memo(titan_pubkey: str, art_hash: str) -> str:
-    """Art-provenance memo — DISTINCT prefix (`TITAN:ART`) from the genesis_tx
-    identity memo, so the two on-chain memos are never confusable."""
+    """Art-provenance memo — DISTINCT prefix (`TITAN:ART`) from the genesis_tx identity memo, so the two on-chain
+    memos are never confusable.
+    """
     return f"TITAN:ART|pubkey={titan_pubkey[:16]}|art={art_hash[:16]}"
 
 
 def build_genesis_memo(titan_pubkey: str, maker: str, nft_address: str,
                        art_hash: str) -> str:
-    """The dedicated genesis_tx identity memo — the identity anchor (DISTINCT from
-    shard3_tx [INV-MBR-3] and from the art memo). Links pubkey + maker + nft + art."""
+    """The dedicated genesis_tx identity memo — the identity anchor (DISTINCT from shard3_tx and from the art memo).
+    Links pubkey + maker + nft + art.
+    """
     return (f"TITAN:GENESIS|pubkey={titan_pubkey[:16]}|"
             f"maker={(maker or '')[:8]}|nft={(nft_address or '')[:16]}|"
             f"art={(art_hash or '')[:16]}")
@@ -435,9 +373,8 @@ def _confirm_signature(client, sig_str: str, timeout_s: float = 120.0) -> bool:
 
 def init_zk_vault(rpc_url: str, keypair, program_id: str = None, *,
                   simulate: bool = False) -> tuple:
-    """Idempotently initialize the Titan's ZK-Vault PDA (INV-MBR-4), inline via
-    the solana_client primitives (program 52an8W…). Returns (vault_pda, vault_tx);
-    vault_tx is "" if the PDA already existed (idempotent no-op).
+    """Idempotently initialize the Titan's ZK-Vault PDA, inline via the solana_client primitives (program 52an8W…).
+    Returns (vault_pda, vault_tx); vault_tx is "" if the PDA already existed (idempotent no-op).
     """
     from solana.rpc.api import Client
     from solders.message import Message
@@ -454,7 +391,7 @@ def init_zk_vault(rpc_url: str, keypair, program_id: str = None, *,
     vault_pda, bump = pda_result
 
     if simulate:
-        # Mainnet-readiness SIMULATION (#34/G9): derive the PDA + build the
+        # Mainnet-readiness SIMULATION (#34): derive the PDA + build the
         # initialize instruction (the full deploy prep), but construct NO RPC
         # client and submit NOTHING — fail-closed, zero SOL / no anchor deploy.
         ix = build_vault_initialize_instruction(authority, pid)
@@ -499,11 +436,9 @@ def mint_genesis_nft_onchain(
     inputs: dict, shard3_tx: str, vault_pda: str, art_hash: str,
     simulate: bool = False,
 ) -> tuple:
-    """Mint the GenesisNFT (Metaplex Core) — the complete sovereign discovery root
-    (INV-MBR-5/5a). Builds the off-chain metadata (Maker + DNA/constitution
-    hashes + recovery block), stores it (Arweave on mainnet / devnet store on
-    devnet), and mints with the full identity attributes. Returns
-    (nft_address, nft_tx, nft_uri).
+    """Mint the GenesisNFT (Metaplex Core) — the complete sovereign discovery root (5a). Builds the off-chain
+    metadata (Maker + DNA/constitution hashes + recovery block), stores it (Arweave on mainnet / devnet store on
+    devnet), and mints with the full identity attributes. Returns (nft_address, nft_tx, nft_uri).
     """
     from titan_hcl.utils.solana_client import build_mpl_core_create_v1, is_available
     from solders.keypair import Keypair as SoldersKeypair
@@ -511,7 +446,7 @@ def mint_genesis_nft_onchain(
         print("  [!] Solana SDK not available — GenesisNFT deferred.")
         return "", "", ""
 
-    # Off-chain metadata + recovery block (INV-MBR-5a) → store, get the uri.
+    # Off-chain metadata + recovery block → store, get the uri.
     nft_uri = ""
     try:
         import asyncio
@@ -592,9 +527,9 @@ def mint_genesis_nft_onchain(
 
 def first_sight(net_config: dict, keypair, titan_pubkey: str,
                 *, skip_onchain: bool, simulate: bool = False) -> tuple:
-    """Render the pubkey-seeded Genesis Art composite + inscribe an art-provenance
-    memo ``TITAN:ART|…`` (DISTINCT from the genesis_tx identity memo). Returns
-    (art_hash, art_path, art_tx). Soft-fail: art can be regenerated from pubkey.
+    """Render the pubkey-seeded Genesis Art composite + inscribe an art-provenance memo ``TITAN:ART|…`` (DISTINCT
+    from the genesis_tx identity memo). Returns (art_hash, art_path, art_tx). Soft-fail: art can be regenerated
+    from pubkey.
     """
     art_path = os.path.join("data", "genesis_art.png")
     art_hash, art_tx = "", ""
@@ -644,8 +579,6 @@ def encrypt_keypair_for_hardware(key_bytes: bytes):
     return enc_path
 
 
-# The complete genesis_record.json schema — every recovery pointer (T1's live
-# record shape). shard3_tx and genesis_tx are SEPARATE keys (INV-MBR-3).
 GENESIS_RECORD_KEYS = (
     "titan_pubkey", "titan_id", "name", "maker", "network",
     "shard3_tx", "genesis_tx", "art_tx", "vault_pda", "vault_tx",
@@ -657,8 +590,9 @@ GENESIS_RECORD_KEYS = (
 
 
 def build_genesis_record(**fields) -> dict:
-    """Assemble the genesis record, asserting every canonical key is present
-    (missing keys default to "" / 0 so the schema is always complete)."""
+    """Assemble the genesis record, asserting every canonical key is present (missing keys default to "" / 0 so the
+    schema is always complete).
+    """
     record = {k: fields.get(k, "") for k in GENESIS_RECORD_KEYS}
     record["ceremony_timestamp"] = int(fields.get("ceremony_timestamp") or 0)
     record["version"] = fields.get("version") or "3.0"
@@ -666,7 +600,7 @@ def build_genesis_record(**fields) -> dict:
 
 
 def save_genesis_record(record: dict):
-    """Persist data/genesis_record.json with every recovery pointer (T1 schema)."""
+    """"""
     os.makedirs("data", exist_ok=True)
     with open("data/genesis_record.json", "w") as f:
         json.dump(record, f, indent=2)
@@ -677,21 +611,17 @@ def main():
     parser = argparse.ArgumentParser(
         description="Titan Genesis Ceremony — Sovereign Birth Protocol")
     parser.add_argument("--generate", action="store_true", required=True,
-                        help="Generate the Titan's NEW Ed25519 keypair. A birth "
-                             "ALWAYS generates (never imports) so the 2-of-3 Shamir "
-                             "split yields a real Shard-1 for the Maker (INV-GEN-BIRTH).")
+                        help="Generate the Titan's NEW Ed25519 keypair. A birth ALWAYS generates (never imports) so the 2-of-3 Shamir split "
+                             "yields a real Shard-1 for the Maker.")
     parser.add_argument("--network", choices=["devnet", "mainnet"], default="mainnet",
                         help="Solana network for on-chain anchors "
                              "(Arweave + the Burn are mainnet-only).")
     parser.add_argument("--skip-onchain", action="store_true",
                         help="Skip ALL on-chain steps (offline/local birth).")
     parser.add_argument("--simulate", action="store_true",
-                        help="Mainnet-readiness SIMULATION (#34 / RFP §8 G9): walk "
-                             "the FULL ceremony — Shamir, funding, Shard-3, ZK-Vault "
-                             "init, Arweave, GenesisNFT mint, genesis/art memos, Burn "
-                             "— PREPARING every on-chain step (instructions, metadata, "
-                             "PDAs all built) but STOPPING SHORT of every real submit: "
-                             "no SOL, no mint, no Arweave upload, no anchor deploy, no "
+                        help="Mainnet-readiness SIMULATION: walk the FULL ceremony — Shamir, funding, Shard-3, ZK-Vault init, Arweave, "
+                             "GenesisNFT mint, genesis/art memos, Burn — PREPARING every on-chain step (instructions, metadata, PDAs all "
+                             "built) but STOPPING SHORT of every real submit: no SOL, no mint, no Arweave upload, no anchor deploy, no "
                              "funding pause, no Burn. Proves the mainnet path is ready.")
     parser.add_argument("--keep-plaintext", action="store_true",
                         help="Do NOT burn the plaintext keypair (devnet/local).")
@@ -713,7 +643,6 @@ def main():
         print(f"  ⚙  MAINNET-READINESS SIMULATION ({network}) — every on-chain step "
               "is prepared but NOT submitted. Zero SOL will be spent.")
 
-    # ─── Phase 1: Maker Inputs ───
     print_phase(1, "Maker Inputs (name · Maker pubkey · prime directives)")
     inputs = load_ceremony_inputs(skip_onchain=skip_onchain)
     print(f"  Titan name:       {inputs['name']}")
@@ -722,7 +651,7 @@ def main():
     print(f"  Birth-DNA SHA:    {inputs['birth_dna_sha'][:32] or '(none)'}")
     print(f"  Network:          {network if not skip_onchain else 'offline (--skip-onchain)'}")
 
-    # ─── Phase 2: Identity Creation (ALWAYS generate — INV-GEN-BIRTH) ───
+    # ───: Identity Creation (ALWAYS generate) ───
     print_phase(2, "Identity Creation")
     print("  Generating the Titan's NEW Ed25519 keypair (birth always generates)...")
     key_bytes, titan_pubkey, keypair = generate_keypair()
@@ -731,7 +660,7 @@ def main():
     print(f"  Titan Public Address: {titan_pubkey}")
     print("  Temporary keypair saved: authority.json")
 
-    # ─── Phase 3: Shamir Splitting + Verification ───
+    # ───: Shamir Splitting + Verification ───
     print_phase(3, "Shamir Secret Splitting (2-of-3) + Exhaustive Verify")
     from titan_hcl.utils.shamir import (
         split_secret, verify_all_combinations, create_maker_envelope, encrypt_shard3,
@@ -745,7 +674,7 @@ def main():
     print("  All 3 reconstruction combinations verified. The math is sound.")
     encrypted_shard3 = encrypt_shard3(shards[2], titan_pubkey)
 
-    # ─── Phase 4: Funding Pause + Shard-3 + ZK-Vault (on-chain) ───
+    # ───: Funding Pause + Shard-3 + ZK-Vault (on-chain) ───
     shard3_tx = vault_pda = vault_tx = ""
     if not skip_onchain:
         print_phase(4, "Funding Pause + On-Chain Anchors (INV-GEN-FUND)")
@@ -765,18 +694,18 @@ def main():
     else:
         print_phase(4, "On-Chain Anchors — SKIPPED (--skip-onchain)")
 
-    # ─── Phase 5: Shard-1 (Maker records it) ───
+    # ───: Shard-1 (Maker records it) ───
     print_phase(5, "Shard Distribution — Shard 1")
     envelope_hex = create_maker_envelope(shards[0], titan_pubkey, shard3_tx)
     display_shard_1(envelope_hex, titan_pubkey)
 
-    # ─── Phase 6: Genesis Art (First Sight) ───
+    # ───: Genesis Art (First Sight) ───
     print_phase(6, "First Sight — The Titan Sees Itself")
     art_hash, art_path, art_tx = first_sight(
         net_config, keypair, titan_pubkey, skip_onchain=skip_onchain,
         simulate=simulate)
 
-    # ─── Phase 7: GenesisNFT + genesis_tx identity memo ───
+    # ───: GenesisNFT + genesis_tx identity memo ───
     nft_address = nft_tx = nft_uri = genesis_tx = ""
     if not skip_onchain:
         print_phase(7, "GenesisNFT + Identity Memo")
@@ -784,13 +713,12 @@ def main():
             net_config, keypair, network=network, titan_pubkey=titan_pubkey,
             inputs=inputs, shard3_tx=shard3_tx, vault_pda=vault_pda,
             art_hash=art_hash, simulate=simulate)
-        # Dedicated identity memo — DISTINCT from shard3_tx (INV-MBR-3) and the
+        # Dedicated identity memo — DISTINCT from shard3_tx and the
         # art memo. Links pubkey + maker + nft + art into one identity anchor.
         genesis_tx = _send_memo(net_config, keypair, build_genesis_memo(
             titan_pubkey, inputs["maker"], nft_address, art_hash), simulate=simulate)
         print(f"  genesis_tx: {genesis_tx or 'deferred'}")
 
-    # ─── Phase 8: Genesis Record (all pointers — the T1 schema) ───
     print_phase(8, "Genesis Record")
     record = build_genesis_record(
         titan_pubkey=titan_pubkey, titan_id=inputs["titan_id"], name=inputs["name"],
@@ -806,11 +734,11 @@ def main():
         ceremony_timestamp=int(time.time()), version="3.0")
     save_genesis_record(record)
 
-    # ─── Phase 9: Hardware-Bound Encryption ───
+    # ───: Hardware-Bound Encryption ───
     print_phase(9, "Hardware-Bound Encryption")
     encrypt_keypair_for_hardware(key_bytes)
 
-    # ─── Phase 10: The Burn (mainnet) / keep (devnet/local) ───
+    # ───: The Burn (mainnet) / keep (devnet/local) ───
     print_phase(10, "The Burn")
     if simulate:
         print("  [SIMULATE] The Burn step is reached but NOT executed — the bootable "

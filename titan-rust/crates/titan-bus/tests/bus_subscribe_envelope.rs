@@ -1,18 +1,4 @@
 //! BUS_SUBSCRIBE byte-wire parity test against Python ground truth.
-//!
-//! Closes the parity-test gap surfaced by `rFP_worker_broadcast_topics_completion §4.C-ter`
-//! (codified 2026-05-13). Pre-existing helper-only unit tests at
-//! `client.rs:499 + 538` exercised only `build_subscribe_payload`; the full
-//! `encode_simple` envelope path was uncovered, which is why the
-//! Binary-vs-Map encoder bug landed without CI catching it.
-//!
-//! Vectors loaded from `tests/parity/vectors.json :: bus_subscribe_envelope ::
-//! canonical_v1` — Python `msgpack.packb(use_bin_type=True)` ground truth.
-//! Rust `encode_simple` + `build_subscribe_payload` MUST produce
-//! byte-identical output per SPEC §8.2 line 789 + §8.10 line 900.
-//!
-//! Sibling Python pytest at `tests/parity/test_bus_subscribe_envelope.py`
-//! validates the Python side against the same vectors.
 
 use std::path::PathBuf;
 
@@ -35,9 +21,8 @@ fn load_vectors() -> JsonValue {
     serde_json::from_str(&raw).expect("vectors.json valid JSON")
 }
 
-/// Build BUS_SUBSCRIBE payload Value per SPEC §8.2 line 789 schema.
-/// Mirrors `titan_bus::client::build_subscribe_payload` (private helper
-/// re-implemented here so tests don't need a `pub` exposure).
+/// Build BUS_SUBSCRIBE payload Value per line 789 schema. Mirrors `titan_bus::client::build_subscribe_payload`
+/// (private helper re-implemented here so tests don't need a `pub` exposure).
 fn build_subscribe_payload(name: &str, topics: &[&str], reply_only: bool) -> Value {
     let topic_values: Vec<Value> = topics.iter().map(|t| Value::String((*t).into())).collect();
     Value::Map(vec![
@@ -71,7 +56,7 @@ fn broadcast_consumer_inner_body_matches_python_vector() {
         .collect();
 
     // Topics + name pulled from the vector's input so the Rust test stays
-    // locked to the same SPEC §9.A REQUIRED list documented in the vector.
+    // locked to the same REQUIRED list documented in the vector.
     let name = vec_root["input"]["payload"]["name"]
         .as_str()
         .expect("input name");
@@ -97,8 +82,7 @@ fn broadcast_consumer_inner_body_matches_python_vector() {
     assert_eq!(
         actual,
         expected_bytes,
-        "Rust BUS_SUBSCRIBE envelope bytes differ from Python ground truth — \
-         SPEC §8.10 byte-identical guarantee violated. Got {} bytes, hex={}",
+        "Rust BUS_SUBSCRIBE envelope bytes differ from Python ground truth — byte-identical guarantee violated. Got {} bytes, hex={}",
         actual.len(),
         actual
             .iter()
@@ -133,9 +117,7 @@ fn reply_only_titan_hcl_matches_python_vector() {
     assert_eq!(
         actual,
         expected_bytes,
-        "Rust BUS_SUBSCRIBE (reply_only=true) bytes differ from Python ground truth — \
-         SPEC §8.10 byte-identical guarantee violated for D-SPEC-42 row 2 intent. \
-         Got {} bytes, hex={}",
+        "Rust BUS_SUBSCRIBE (reply_only=true) bytes differ from Python ground truth — byte-identical guarantee violated for row 2 intent. Got {} bytes, hex={}",
         actual.len(),
         actual
             .iter()
@@ -144,14 +126,6 @@ fn reply_only_titan_hcl_matches_python_vector() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
-// §4.C-quater (2026-05-13): decoder-side parity test (closes the gap that
-// let the reply_only=false production drift land — encoder parity ONLY
-// verified bytes-out, never round-tripped through the decoder).
-// Per `feedback_function_parity_vs_contract_parity.md`: contract parity
-// requires BOTH encoder bytes match Python ground truth AND decoder
-// extracts the original fields back from those bytes.
-// ─────────────────────────────────────────────────────────────────────────
 
 use titan_bus::message::decode_bus_subscribe_payload;
 
@@ -186,7 +160,7 @@ fn decoder_round_trip_broadcast_consumer_inner_body() {
         .expect("decoder must succeed on canonical envelope");
 
     assert_eq!(got_name, Some(expected_name.clone()),
-        "decoder DROPPED name field from canonical envelope — SPEC §8.2 v1.4.0 forbidden-regression state");
+        "decoder DROPPED name field from canonical envelope — forbidden-regression state");
     assert_eq!(
         got_topics, expected_topics,
         "decoder DROPPED topics field — broadcasts to this subscriber would WARN+drop"
@@ -223,7 +197,7 @@ fn decoder_round_trip_reply_only_titan_hcl() {
     assert_eq!(
         got_name,
         Some(expected_name.clone()),
-        "decoder DROPPED name on reply_only=true subscriber — SPEC §8.2 v1.4.0 Row 2 broken"
+        "decoder DROPPED name on reply_only=true subscriber — Row 2 broken"
     );
     assert_eq!(
         got_topics,

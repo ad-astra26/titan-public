@@ -1,21 +1,4 @@
-//! small_filter_down — per-trinity-half learned filter_down engine
-//! (SPEC §G5.1 small filter_down tier, Phase 0 chunk 0C).
-//!
-//! The "small" filter_down enriches one trinity half (inner OR outer):
-//! `spirit → body + mind`. It is the consciousness-bootstrap tier — fired
-//! once per `KERNEL_EPOCH_TICK` (D-SPEC-97), it reshapes + smoothens the
-//! body/mind dims via learned gradient-attention, pulling them toward the
-//! 0.5 Divine Center so per-layer coherence (§G4) can cross the balance
-//! threshold (§G11) and the sphere clocks can resonate.
-//!
-//! Mirrors the unified `FilterDownV5Engine` formula (`g/max_grad×2.0`
-//! clamp [0.3,3.0] + EMA 0.9 + spirit-content weakening) but over a single
-//! half's 65D state (body[5] + mind[15] + spirit[45]) using a shared
-//! `TrinityValueNet<65>`. Replaces the `1.0+(spirit−0.5)×0.1` MVP
-//! placeholder (D2 drift) that the Phase C Rust port shipped.
-//!
-//! Half-state layout (65D): `[0:5]` body, `[5:20]` mind (15), `[20:65]`
-//! spirit (45) — within spirit: observer `[20:25]`, content `[25:65]` (40).
+//! small_filter_down — per-trinity-half learned filter_down engine ( small filter_down tier, chunk 0C).
 
 use std::path::{Path, PathBuf};
 
@@ -32,11 +15,10 @@ use crate::middle_path::middle_path_loss;
 use crate::transition_buffer::TransitionBuffer;
 use crate::trinity_value_net::{FilterDownError, TrinityValueNet};
 
-/// EMA smoothing coefficient (`new = α·old + (1−α)·raw`) — mirrors the
-/// unified engine's `filter_down.py:52 SMOOTHING = 0.9` tuning constant.
+/// EMA smoothing coefficient (`new = α·old + (1−α)·raw`) — mirrors the unified engine's `filter_down.py:52
+/// SMOOTHING = 0.9` tuning constant.
 const FILTER_DOWN_SMOOTHING: f64 = 0.9;
-/// Gradient-attention output scale (`g/max_grad × NORM_SCALE`) — mirrors
-/// the unified engine's value.
+/// Gradient-attention output scale (`g/max_grad × NORM_SCALE`) — mirrors the unified engine's value.
 const FILTER_DOWN_NORM_SCALE: f64 = 2.0;
 
 /// Per-half input dim: body(5) + mind(15) + spirit(45).
@@ -50,8 +32,7 @@ pub const CONTENT_DIMS: usize = 40;
 /// Schema version for the per-half state file.
 pub const SMALL_FILTER_DOWN_STATE_SCHEMA_VERSION: u32 = 1;
 
-/// 60 multipliers for one half: body[5] + mind[15] + spirit_content[40].
-/// Observer dims [20:25] are NEVER emitted (G8).
+/// 60 multipliers for one half: body[5] + mind[15] + spirit_content[40]. Observer dims [20:25] are NEVER emitted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmallMultipliers {
     /// Body multipliers (5).
@@ -92,8 +73,8 @@ struct SmallFilterDownStateFile {
     multipliers_ema: SmallMultipliers,
 }
 
-/// Per-half learned filter_down engine. One instance per trinity half
-/// (inner-spirit-rs + outer-spirit-rs each own one).
+/// Per-half learned filter_down engine. One instance per trinity half (inner-spirit-rs + outer-spirit-rs each own
+/// one).
 pub struct SmallFilterDownEngine {
     net: TrinityValueNet<HALF_DIM>,
     buffer: TransitionBuffer,
@@ -118,8 +99,8 @@ pub struct SmallFilterDownEngine {
 }
 
 impl SmallFilterDownEngine {
-    /// Construct with SPEC defaults for the given half (`"inner"` / `"outer"`),
-    /// loading weights/buffer/state from `data_dir` if present.
+    /// Construct with defaults for the given half (`"inner"` / `"outer"`), loading weights/buffer/state from
+    /// `data_dir` if present.
     pub fn with_defaults(data_dir: &Path, half: &str) -> Result<Self, FilterDownError> {
         let weights_path = data_dir.join(format!("filter_down_local_{half}_weights.json"));
         let buffer_path = data_dir.join(format!("filter_down_local_{half}_buffer.json"));
@@ -156,9 +137,8 @@ impl SmallFilterDownEngine {
         Ok(engine)
     }
 
-    /// Record a transition `s → s'` for one half. Reward = −middle_path_loss
-    /// over the half's body[0:5] + mind-core[5:10] + spirit-observer[20:25],
-    /// mirroring the unified engine's inner/outer-loss reward.
+    /// Record a transition `s → s'` for one half. Reward = −middle_path_loss over the half's body[0:5] + mind-
+    /// core[5:10] + spirit-observer[20:25], mirroring the unified engine's inner/outer-loss reward.
     pub fn record_transition(&mut self, prev: &[f64; HALF_DIM], curr: &[f64; HALF_DIM]) {
         let loss = middle_path_loss(&curr[0..5], &curr[5..10], &curr[20..25]);
         let reward = -loss;
@@ -166,8 +146,8 @@ impl SmallFilterDownEngine {
         self.transitions_since_train += 1;
     }
 
-    /// Train if buffer has enough data + enough new transitions since last
-    /// train. Returns `Some(loss)` on a training step.
+    /// Train if buffer has enough data + enough new transitions since last train. Returns `Some(loss)` on a training
+    /// step.
     pub fn maybe_train<R: Rng + ?Sized>(&mut self, rng: &mut R) -> Option<f64> {
         if self.buffer.len() < self.min_transitions {
             return None;
@@ -215,9 +195,8 @@ impl SmallFilterDownEngine {
         Some(loss)
     }
 
-    /// Compute the 60 multipliers (body[5] + mind[15] + spirit_content[40])
-    /// from the half's 65D state via learned gradient-attention. Returns
-    /// all-1.0 until the cold-start floor is cleared. Updates internal EMA.
+    /// Compute the 60 multipliers (body[5] + mind[15] + spirit_content[40]) from the half's 65D state via learned
+    /// gradient-attention. Returns all-1.0 until the cold-start floor is cleared. Updates internal EMA.
     pub fn compute_multipliers(&mut self, state: &[f64; HALF_DIM]) -> SmallMultipliers {
         if self.total_train_steps < self.cold_start_floor {
             return self.multipliers.clone();
@@ -251,7 +230,7 @@ impl SmallFilterDownEngine {
         let new_mind: Vec<f64> = mind_grad.iter().map(|&g| scale(g)).collect();
         let mut new_content: Vec<f64> = content_grad.iter().map(|&g| scale(g)).collect();
 
-        // Spirit weakening — pull content toward 1.0 (G9).
+        // Spirit weakening — pull content toward 1.0.
         let k = self.spirit_strength;
         for m in new_content.iter_mut() {
             *m = (*m - 1.0) * k + 1.0;

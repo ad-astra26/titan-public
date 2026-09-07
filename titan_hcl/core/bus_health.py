@@ -1,31 +1,4 @@
-"""
-Bus health monitoring — observability bundle for META-CGN v3 rewire.
-
-Built 2026-04-14 post-incident (rFP_meta_cgn_v3_clean_rewire.md § 10 Phase A).
-
-Tracks the two canonical health indicators the architecture rests on:
-  - Bus-clean (queue depths ~0 at steady state)
-  - Emission rate against per-producer rate budget
-
-The 2026-04-14 incident proved that without surfaced observability, bus
-pressure is invisible until it cascades (184 670 'Failed to send:' lines
-accumulated on T1 before anyone noticed). This module makes bus pressure
-visible at minute 1 of any session, via /v4/bus-health endpoint and
-/health embedding.
-
-Three metrics families:
-  1. Emission rates per (producer, event_type) — detects rate-budget
-     violations before they flood.
-  2. Queue depth per worker inbox — detects consumer back-pressure.
-  3. Orphan signals (rejected_unknown) — detects producer wiring that
-     has no SIGNAL_TO_PRIMITIVE entry. Logged WARN on first occurrence
-     per tuple so an operator sees it immediately, not hours later.
-
-Edge-detected events emitted to the cognitive bus (respecting the
-architecture — discrete state transitions only, no continuous telemetry):
-  BUS_BACKPRESSURE — fired once when any worker queue crosses > 30% full,
-                     cleared when all queues drop below 20% (hysteresis).
-"""
+"""Bus health monitoring — observability bundle for META-CGN v3 rewire."""
 from __future__ import annotations
 
 import collections
@@ -50,11 +23,7 @@ RATE_HISTORY_MAX = 2000
 
 
 class BusHealthMonitor:
-    """Single instance lives on TitanCore. Thread-safe.
-
-    Collect-only (no side effects on the bus) except for the one edge-
-    detected BUS_BACKPRESSURE transition which is published via the
-    injected publish_fn. Never modifies producer or consumer state."""
+    """Single instance lives on TitanCore. Thread-safe."""
 
     def __init__(
         self,
@@ -112,16 +81,17 @@ class BusHealthMonitor:
         consumer: str,
         event_type: str,
     ) -> None:
-        """Record that an emission was dropped due to rate-gate violation.
-        (producer emitted faster than its min_interval_s budget.)"""
+        """Record that an emission was dropped due to rate-gate violation. (producer emitted faster than its
+        min_interval_s budget.)
+        """
         key = (producer_src, consumer, event_type)
         with self._lock:
             self._rate_drops[key] = self._rate_drops.get(key, 0) + 1
 
     def record_orphan(self, consumer: str, event_type: str) -> None:
-        """Record a META_CGN_SIGNAL received with no SIGNAL_TO_PRIMITIVE
-        entry. Logs WARN exactly once per (consumer, event_type) so the
-        operator sees the problem immediately without log spam."""
+        """Record a META_CGN_SIGNAL received with no SIGNAL_TO_PRIMITIVE entry. Logs WARN exactly once per (consumer,
+        event_type) so the operator sees the problem immediately without log spam.
+        """
         key = (consumer, event_type)
         first_time = False
         with self._lock:
@@ -146,12 +116,7 @@ class BusHealthMonitor:
         self,
         depths: dict[str, tuple[int, int]],
     ) -> None:
-        """Update per-worker queue depth snapshot.
-
-        Args:
-            depths: worker_name → (current_depth, maxsize). maxsize=0 means
-                    unbounded (fraction always 0.0 in that case).
-        """
+        """Update per-worker queue depth snapshot."""
         now_max_fraction = 0.0
         with self._lock:
             new_snapshot: dict[str, tuple[int, int, float]] = {}
@@ -241,7 +206,7 @@ class BusHealthMonitor:
                 "overall_state": self._overall_state_locked(
                     max_queue_fraction, total_rate_1min
                 ),
-                "rate_budget_hz": 0.5,  # rFP § 3 hard budget
+                "rate_budget_hz": 0.5,
                 "total_emission_rate_1min_hz": round(total_rate_1min, 4),
                 "producers": sorted(
                     producers, key=lambda p: -p["rate_1min_hz"]
@@ -279,8 +244,9 @@ _singleton_lock = threading.Lock()
 
 
 def set_global_monitor(monitor: BusHealthMonitor) -> None:
-    """Wire a BusHealthMonitor as the global singleton. Called once at
-    TitanCore boot. Before this is called, emission recording is a no-op."""
+    """Wire a BusHealthMonitor as the global singleton. Called once at TitanCore boot. Before this is called,
+    emission recording is a no-op.
+    """
     global _singleton
     with _singleton_lock:
         _singleton = monitor

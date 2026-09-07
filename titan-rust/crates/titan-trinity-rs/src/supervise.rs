@@ -1,15 +1,4 @@
-//! supervise — Substrate-side supervisor for `titan-unified-spirit-rs`
-//! (placeholder in C-S3, real binary in C-S4).
-//!
-//! C-S3 chunk C3-3 ships the SPAWN-AND-WAIT scaffold:
-//!   - Builds the canonical child env per SPEC §3 D18 + §5
-//!   - Spawns the placeholder binary
-//!   - Tracks child PID for shutdown SIGTERM
-//!   - Waits via `tokio::process::Child::wait()` so SIGCHLD is observed
-//!
-//! C-S5+ chunks add full one_for_one supervision via
-//! `titan-core::supervisor` primitives (max_restarts=5, escalation handshake
-//! per SPEC §11.B.1, dependency-aware respawn per §11.G).
+//! supervise — Substrate-side supervisor for `titan-unified-spirit-rs` (placeholder, real binary).
 
 use std::collections::HashMap;
 
@@ -35,7 +24,7 @@ pub enum SuperviseError {
 }
 
 impl SuperviseError {
-    /// Map to canonical exit code per SPEC §15.
+    /// Map to canonical exit code
     pub fn to_exit_code(&self) -> SubstrateExitCode {
         match self {
             SuperviseError::SpawnFailed { .. } => SubstrateExitCode::ChildLimitReached,
@@ -43,13 +32,11 @@ impl SuperviseError {
     }
 }
 
-/// Build the canonical env passed to the unified-spirit child. Mirrors
-/// `titan-kernel-rs::spawn::build_child_env` but with the substrate's PID as
-/// parent + `unified-spirit` as daemon name.
+/// Build the canonical env passed to the unified-spirit child. Mirrors `titan-kernel-rs::spawn::build_child_env`
+/// but with the substrate's PID as parent + `unified-spirit` as daemon name.
 pub fn build_unified_spirit_env(cfg: &BootConfig) -> HashMap<String, String> {
     let mut env: HashMap<String, String> = HashMap::new();
 
-    // Canonical names per SPEC §5
     env.insert("TITAN_KERNEL_TITAN_ID".into(), cfg.titan_id.clone());
     env.insert(
         "TITAN_KERNEL_BOOT_GENERATION".into(),
@@ -92,7 +79,6 @@ pub fn build_unified_spirit_env(cfg: &BootConfig) -> HashMap<String, String> {
         std::process::id().to_string(),
     );
 
-    // Legacy aliases per SPEC §3 D18
     env.insert("TITAN_BUS_TITAN_ID".into(), cfg.titan_id.clone());
     env.insert("TITAN_ID".into(), cfg.titan_id.clone());
     env.insert(
@@ -100,11 +86,6 @@ pub fn build_unified_spirit_env(cfg: &BootConfig) -> HashMap<String, String> {
         cfg.shm_dir.to_string_lossy().into_owned(),
     );
 
-    // Phase C C-S7 (2026-05-05) — forward TITAN_DAEMON_BINARY_DIR if set
-    // in substrate's env (kernel-rs forwards from systemd Environment=).
-    // unified-spirit-rs's clap arg reads this env var to override its
-    // /usr/local/bin default. Lets each Titan have its own bin/ without
-    // /usr/local/bin symlinks.
     if let Ok(daemon_bin_dir) = std::env::var("TITAN_DAEMON_BINARY_DIR") {
         env.insert("TITAN_DAEMON_BINARY_DIR".into(), daemon_bin_dir);
     }
@@ -112,7 +93,7 @@ pub fn build_unified_spirit_env(cfg: &BootConfig) -> HashMap<String, String> {
     env
 }
 
-/// Spawn the unified-spirit child per PLAN §7.1 step S10.
+/// Spawn the unified-spirit child per PLAN step S10.
 pub fn spawn_unified_spirit(cfg: &BootConfig) -> Result<Child, SuperviseError> {
     let binary = &cfg.unified_spirit_binary;
     let env = build_unified_spirit_env(cfg);
@@ -122,7 +103,7 @@ pub fn spawn_unified_spirit(cfg: &BootConfig) -> Result<Child, SuperviseError> {
     info!(
         binary = ?binary,
         titan_id = %cfg.titan_id,
-        "substrate: spawning unified-spirit-placeholder per PLAN §7.1 S10"
+        "substrate: spawning unified-spirit-placeholder per PLAN S10"
     );
 
     cmd.spawn().map_err(|source| SuperviseError::SpawnFailed {
@@ -131,10 +112,10 @@ pub fn spawn_unified_spirit(cfg: &BootConfig) -> Result<Child, SuperviseError> {
     })
 }
 
-/// Tracked supervised children — `Mutex<Option<Child>>` so shutdown can take
-/// ownership + send SIGTERM. Only the unified-spirit child today.
+/// Tracked supervised children — `Mutex<Option<Child>>` so shutdown can take ownership + send SIGTERM. Only the
+/// unified-spirit child today.
 pub struct SupervisedChildren {
-    /// Unified spirit (placeholder in C-S3; real binary in C-S4).
+    /// Unified spirit (placeholder; real binary).
     pub unified_spirit: Mutex<Option<Child>>,
 }
 
@@ -164,8 +145,8 @@ impl Default for SupervisedChildren {
     }
 }
 
-/// Resolves the placeholder binary relative to the substrate's own binary
-/// when no explicit path is provided. Used at boot config resolution + tests.
+/// Resolves the placeholder binary relative to the substrate's own binary when no explicit path is provided. Used
+/// at boot config resolution + tests.
 pub fn default_unified_spirit_binary() -> std::path::PathBuf {
     std::env::current_exe()
         .ok()
@@ -173,14 +154,8 @@ pub fn default_unified_spirit_binary() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("titan-unified-spirit-rs"))
 }
 
-// ─── Phase C C-S7 Gap B — substrate→unified-spirit supervision ────────
-//
-// Wires titan-core::supervisor::Supervisor to actual unified-spirit child
-// lifecycle so unexpected exits trigger the SPEC §11.0 row 3 cascade
-// (substrate restarts unified-spirit; 6 daemons stay alive). Mirrors the
-// kernel-side KernelChildSupervisor + leaf-level DaemonSupervisor patterns.
 
-/// Canonical child name for unified-spirit per SPEC §9.A.
+/// Canonical child name for unified-spirit
 pub const CHILD_NAME_UNIFIED_SPIRIT: &str = "unified-spirit";
 
 /// Substrate's supervisor for the unified-spirit child.
@@ -224,15 +199,13 @@ impl UnifiedSpiritSupervisor {
         }))
     }
 
-    /// Mark substrate shutdown active so the watch task treats subsequent
-    /// child exit as clean.
+    /// Mark substrate shutdown active so the watch task treats subsequent child exit as clean.
     pub fn mark_shutdown_active(&self) {
         self.shutdown_active
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    /// True iff watch loop escalated to Terminate (substrate must exit
-    /// with code 64 → kernel cascades fresh tree per SPEC §11.B.1 + §15).
+    /// True iff watch loop escalated to Terminate (substrate must exit with code 64 → kernel cascades fresh tree).
     pub fn terminate_requested(&self) -> bool {
         self.terminate_requested
             .load(std::sync::atomic::Ordering::Acquire)
@@ -341,9 +314,6 @@ impl UnifiedSpiritSupervisor {
                     }
                 }
                 RestartDecision::Escalate { escalation_id } => {
-                    // Substrate has no Maker UI; apply kernel_default_decision
-                    // in-process per Maker decision (kernel is the canonical
-                    // escalation recipient — substrate mirrors that policy).
                     let policy_decision = kernel_default_decision(reason);
                     warn!(
                         event = "SUPERVISION_ESCALATION_DECIDED",

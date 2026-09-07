@@ -1,18 +1,4 @@
-"""Titan brand UI primitives — palette, Textual CSS, base App.
-
-Canonical brand source: `titan-console/src/index.css` (the TC² SPA brand tokens).
-Semantic names are used everywhere — never raw hex outside this file.
-
-Roles:
-    bg / card       surface
-    metal           muted text / borders (low-emphasis)
-    haze            gold accent — primary highlight, current focus
-    pulse           purple — secondary accent, action / Maker
-    growth          teal — success, "alive", positive state
-    danger          red — only for genuine errors
-
-Glows mirror the TC² console's haze-glow / pulse-glow / growth-glow shadows.
-"""
+"""Titan brand UI primitives — palette, Textual CSS, base App."""
 from __future__ import annotations
 
 # ── canonical brand palette (mirrors titan-console/src/index.css) ──

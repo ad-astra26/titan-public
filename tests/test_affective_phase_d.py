@@ -1,15 +1,4 @@
-"""tests/test_affective_phase_d.py — RFP_affective_grounding_loop §7.D offline gates.
-
-Covers the cross-platform cryptographically-verified Maker-bond build:
-  • D.1 — the maker_presence resolver (honest verified/unverified verdict).
-  • D.0 — the verified-Maker nonce-sign session marker (real Ed25519 round-trip).
-  • D.3 — the recency-based honest existential-delta valence (compute_maker_bond_nudge).
-  • D.4 — the MAKER_PRESENCE emot-cgn primitive + the central action-head 8→9
-          zero-init-append migration (learned weights preserved).
-
-Run isolated (TorchRL mmap Bus error if multiple TitanHCL instances share a buffer):
-    python -m pytest tests/test_affective_phase_d.py -v -p no:anchorpy --tb=short
-"""
+"""tests/test_affective_phase_d.py — offline gates."""
 import numpy as np
 import pytest
 
@@ -24,9 +13,6 @@ CFG = AffectiveConfig(enabled=True, k_surprise=0.04, max_mag=0.06,
                       ema_alpha=0.15, sigma_init=0.25, eps=1e-3, min_samples=2)
 
 
-# ─────────────────────────────────────────────────────────────────────
-# D.1 — maker_presence resolver (GD3 honest verified/unverified)
-# ─────────────────────────────────────────────────────────────────────
 
 def test_resolver_verified_on_bond_channel():
     for ch in ("chat", "app", "tcc", "chain"):
@@ -42,7 +28,7 @@ def test_resolver_channel_aliases_normalize():
 
 
 def test_resolver_claimed_but_unverified_is_maker_but_no_bond():
-    # GD3 — an internal-key chat-test caller (claims maker, no crypto proof):
+    # an internal-key chat-test caller (claims maker, no crypto proof)
     # is_maker True (behaviour preserved) but verified False (no maker_bond).
     p = resolve_maker_presence("chat", claimed_maker=True, crypto_verified=False)
     assert p.is_maker is True
@@ -63,7 +49,7 @@ def test_resolver_unverified_unclaimed_is_nothing():
 
 
 # ─────────────────────────────────────────────────────────────────────
-# D.0 — verified-Maker nonce-sign session marker (GD1 — real Ed25519)
+# verified-Maker nonce-sign session marker (real Ed25519)
 # ─────────────────────────────────────────────────────────────────────
 
 def _keypair():
@@ -145,7 +131,7 @@ def test_d0_session_key_from_claims():
 
 
 # ─────────────────────────────────────────────────────────────────────
-# D.3 — honest existential-delta valence (recency)
+# honest existential-delta valence (recency)
 # ─────────────────────────────────────────────────────────────────────
 
 def _path(tmp_path, name="mb.json"):
@@ -218,7 +204,7 @@ def test_d3_runtime_observe_maker_bond_updates_last_contact(tmp_path):
 
 
 # ─────────────────────────────────────────────────────────────────────
-# D.4 — MAKER_PRESENCE emot-cgn primitive + 8→9 migration
+# MAKER_PRESENCE emot-cgn primitive + 8→9 migration
 # ─────────────────────────────────────────────────────────────────────
 
 def test_d4_primitive_appended_last():

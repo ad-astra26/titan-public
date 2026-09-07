@@ -1,21 +1,4 @@
-"""MetricsAggregator — the synthesis observability bundle (Phase 10, arch §18).
-
-Computes the full metrics bundle each 60s recompute pass and writes
-`synthesis_metrics_snapshot.json` (atomic tmp+rename). INV-Syn-25: a read-only,
-rebuildable projection over canonical sources — never a write target, never a
-decision source of truth.
-
-Bundle:
-  - sovereignty   : SovereigntyRatioMeter.compute() (the headline)
-  - groundedness  : top-N concepts × groundedness `g` (read from spine_snapshot.json)
-  - skills        : library size + mean utility + verified count (skills_snapshot.json)
-  - retrieval     : p50/p95/p99 hot+warm per granularity (injected latency rings)
-  - chi           : chi-budget compliance (injected provider; B.5)
-  - chain_growth  : bytes-per-fork + block-rate + cost trend (data_dir scan; B.7)
-
-Every sub-metric is independently soft-fail: a missing source yields
-`{available: false}` for that sub-bundle, the rest still compute.
-"""
+"""MetricsAggregator — the synthesis observability bundle (arch)."""
 
 from __future__ import annotations
 
@@ -167,35 +150,12 @@ class MetricsAggregator:
         return (st.st_mtime_ns, st.st_size)
 
     def _groundedness(self) -> dict:
-        # ── parse the 28.9 MB spine ONLY when it has actually changed ──────
-        # `json.load` holds the GIL for the WHOLE parse, so every call froze
-        # every Python thread in the synthesis process — the writer and the
-        # heartbeat included. Measured 2026-08-23 on T1: 19,382 concepts +
-        # 182,654 composition edges = 28.9 MB, 2.14 s to parse on a quiet box
-        # and 5.5–24.5 s under real load, run EVERY export pass (~60 s) to
-        # produce a top-50 heatmap. The spine export is throttled to ~4 min,
-        # so three of every four parses re-read a byte-identical file.
-        #
-        # The CACHED VALUE is the small derived dict, never the parsed spine:
-        # holding ~200 MB of Python objects to avoid a parse would trade a CPU
-        # problem for a memory one on a box that has neither to spare.
         _ident = self._spine_identity()
         if _ident is None:
             return {"available": False}
         if _ident == self._g_cache_key:
             return self._g_cache_val
         if self._g_cache_key is not None:
-            # We already have a heatmap; the spine merely moved on. Serve the
-            # previous one NOW and re-parse behind it, so the export pass is
-            # never blocked by the parse. Same shape the api's engram handlers
-            # use to stay inside their 3.0 s budget — a proven in-repo pattern,
-            # not a new invention. The heatmap is a top-50 display: one pass
-            # stale is immaterial, a multi-second GIL freeze is not.
-            # Capture BEFORE spawning: `self._g_cache_val` is rebound by the
-            # refresh thread, so reading it after the spawn returns "whatever
-            # is there now" rather than "the value we had". Harmless in
-            # production, but it makes the contract imprecise and the test
-            # non-deterministic — a fast refresh would beat the read.
             prev = self._g_cache_val
             self._refresh_groundedness_async(_ident)
             return prev
@@ -203,9 +163,9 @@ class MetricsAggregator:
         return self._compute_groundedness(_ident)
 
     def _refresh_groundedness_async(self, ident) -> None:
-        """Recompute the heatmap off the caller's thread. At most one in
-        flight — a second would duplicate a multi-second parse for the same
-        bytes."""
+        """Recompute the heatmap off the caller's thread. At most one in flight — a second would duplicate a multi-second
+        parse for the same bytes.
+        """
         with self._g_refresh_lock:
             if self._g_refreshing:
                 return
@@ -248,10 +208,6 @@ class MetricsAggregator:
         rows.sort(key=lambda r: r["groundedness"], reverse=True)
         out = {"available": True, "count": len(rows),
                "heatmap": rows[: self._top_n]}
-        # Cache the SMALL derived dict against the file identity we parsed.
-        # `spine` and `rows` go out of scope here and are collected — only
-        # `out` (top-N) is retained. Caching the PARSED spine instead would
-        # trade a CPU problem for a ~200 MB memory one.
         if ident is not None:
             self._g_cache_key, self._g_cache_val = ident, out
         return out
@@ -316,6 +272,6 @@ class MetricsAggregator:
             "available": True,
             "total_bytes": total,
             "by_fork_bytes": by_fork,
-            # B.7 bounded-growth assertion is evaluated by the soak (trend over
+            # bounded-growth assertion is evaluated by the soak (trend over
             # snapshots); the snapshot reports the point-in-time bytes.
         }

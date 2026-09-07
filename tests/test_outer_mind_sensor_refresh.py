@@ -1,17 +1,4 @@
-"""
-Tests for ``titan_hcl.logic.outer_mind_sensor_refresh``.
-
-Structural twin to ``test_outer_body_sensor_refresh.py`` — covers the
-same 8 scenarios with outer_mind-specific source-keys + cadence:
-  1. Slot bytes round-trip
-  2. Source-dict normalization
-  3. Cadence — tick_count advances
-  4. sources_provider raise
-  5. Oversize payload skipped
-  6. Graceful stop
-  7. Wall_ns advances per successful tick
-  8. Restart-on-crash via in-process exception handler
-"""
+"""Tests for ``titan_hcl.logic.outer_mind_sensor_refresh``."""
 from __future__ import annotations
 
 import asyncio
@@ -51,11 +38,7 @@ def shm_root(tmp_path, monkeypatch):
 
 
 def _read_slot_payload(shm_path: Path) -> tuple[int, int, int, bytes]:
-    """Read header + payload from v1.0.0 triple-buffer slot.
-
-    Returns (version, schema, wall_ns, payload) — `version` is the
-    monotonically-incrementing publish counter extracted from header_seq.
-    """
+    """Read header + payload from triple-buffer slot."""
     raw = shm_path.read_bytes()
     header_seq, schema, payload_cap = struct.unpack(
         HEADER_STRUCT, raw[:HEADER_SIZE]
@@ -194,7 +177,7 @@ def test_oversize_payload_skipped(shm_root):
     assert sidecar.last_payload_bytes == 0
 
     seq, _, _, _ = _read_slot_payload(shm_root / f"{SLOT_NAME}.bin")
-    # v1.0.0 triple-buffer init publishes a zero-payload snapshot at seq=1;
+    # triple-buffer init publishes a zero-payload snapshot at seq=1
     # oversize skip means no further publish — seq retained at 1.
     assert seq == 1
 
@@ -272,17 +255,15 @@ async def test_restart_on_inner_crash(shm_root, monkeypatch):
     assert task.done() and task.exception() is None
 
 
-# ── 9. SPEC binding sanity (period from generated TOML constant) ────
+# ── 9. binding sanity (period from generated TOML constant) ────
 
 
 def test_default_period_matches_spec_toml():
     """REFRESH_PERIOD_S binds to OUTER_MIND_TICK_BASE_S from generated TOML."""
     assert REFRESH_PERIOD_S == OUTER_MIND_TICK_BASE_S
-    assert REFRESH_PERIOD_S == 15.0  # SPEC §18.1 + D-SPEC-100 (G13 1:3:9 mid)
+    assert REFRESH_PERIOD_S == 15.0
 
 
 def test_max_payload_matches_spec_toml():
     assert MAX_PAYLOAD_BYTES == OUTER_SENSOR_CACHE_MIND_MAX_BYTES
-    # Bumped 8KB→64KB 2026-05-10 (commit dd7e1d91) after Step 3 §4.2 P2
-    # SOURCE_KEYS extension produced ~33KB payloads on T3.
     assert MAX_PAYLOAD_BYTES == 65536

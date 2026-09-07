@@ -1,17 +1,5 @@
-"""
-Offline tests for the ZK-Vault SovereignState client (End-state 2 — the running
-canonical SNARK-per-write compressed account, RFP_zk_vault_snark_per_write).
-
-Locks down — WITHOUT touching the chain — the parts that would otherwise only be
-caught by a failed (real-SOL) devnet tx:
-  • the pure-Python Keccak-256 + light-sdk v1 `derive_address` (byte-exact vs the
-    crate's own test vectors — `light-sdk-types-0.23/src/address.rs` test mod),
-  • the anchor instruction discriminators (sha256("global:<name>")[:8]),
-  • the create/update instruction byte-layouts,
-  • the §7.B remaining-accounts orderings (CREATE 11 / UPDATE 10),
-  • the SovereignState serialize↔decode roundtrip.
-
-Run in its own pytest process: `python -m pytest tests/test_zk_vault_sovereign_state.py -v -p no:anchorpy`
+"""Offline tests for the ZK-Vault SovereignState client (End-state 2 — the running canonical SNARK-per-write
+compressed account).
 """
 import hashlib
 import struct
@@ -24,15 +12,6 @@ from titan_hcl.utils._keccak import keccak256
 pytestmark = pytest.mark.skipif(not sc.is_available(), reason="solders not installed")
 
 PROGRAM_ID = "52an8WjtfxpkCqZZ1AYFkaDTGb4RyNFFD9VQRVdxcpJw"
-# 🚨 A SYNTHETIC 32-byte base58 pubkey, and it must stay synthetic HERE specifically.
-# These tests PARSE the value (`Pubkey.from_string` / PDA derivation), and `tests/` is published:
-# the public sanitiser rewrites our real Deployer key to `YOUR_DEPLOYER_PUBKEY`, which is 20 chars
-# and not valid base58, so the published copy raises `ValueError: Invalid Base58 string`.
-# `[V]` 2026-08-26: 18 tests across four files were FAILING in the public repo for exactly this.
-# Maker's steer was right that the key itself is public and harmless — it is left in place in the
-# files that never parse it (test_backup_crypto, test_backup_restore_encryption,
-# test_genesis_ceremony). It cannot stay in these, because here the value has to survive as a
-# well-formed key. Decoded from b"TitanTestFixtureNotARealWallet!!" so it is reproducible.
 AUTH = "6gWWehFWBH4RGpEV9XZqwdCo18XEMAFFKhkNCkjRLbdz"
 
 
@@ -97,7 +76,7 @@ def test_instruction_discriminators():
     assert sc._VAULT_IX_UPDATE_SOVEREIGN_STATE == disc("update_sovereign_state")
 
 
-# ── CREATE instruction: layout + §7.B account ordering ───────────────────────
+# ── CREATE instruction: layout + account ordering ───────────────────────
 
 def test_build_create_sovereign_state_layout_and_accounts():
     from solders.pubkey import Pubkey
@@ -155,7 +134,7 @@ def test_create_rejects_bad_proof():
     assert ix is None
 
 
-# ── UPDATE instruction: layout + §7.B account ordering ───────────────────────
+# ── UPDATE instruction: layout + account ordering ───────────────────────
 
 def _sample_old_state():
     return {

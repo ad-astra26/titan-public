@@ -1,15 +1,4 @@
-"""BUG-CGN-SILENT-UNREGISTERED-CONSUMER Phase 0 observability tests.
-
-Background. language_worker.py sends CGN_TRANSITION for "language" (7 sites)
-and "social" (2 sites) but never CGN_REGISTERs them. On Titans without
-historical state to resurrect those names into self._consumers (T2/T3),
-record_outcome() silently no-oped — the for-loop scanned transitions, found
-no match, exited without logging. Hidden T1↔T2/T3 learning divergence
-(consumer_freq T1: {"language": 11622, "social": 654}; T2/T3: {}).
-
-Phase 0 = visibility ONLY (no behavior change). These tests verify the
-observability primitives are wired correctly.
-"""
+"""observability tests."""
 
 from __future__ import annotations
 
@@ -75,12 +64,7 @@ def test_telemetry_exposes_registered_consumers(cgn):
 
 
 def test_no_behavior_change_for_registered_consumer(cgn):
-    """Registered consumer's record_outcome path unchanged.
-
-    The function should still no-op silently when there's no matching
-    transition (the existing benign case). It should NOT increment
-    unregistered, but MAY increment unmatched.
-    """
+    """Registered consumer's record_outcome path unchanged."""
     from titan_hcl.logic.cgn import CGNConsumerConfig
     cgn.register_consumer(CGNConsumerConfig(name="reasoning"))
     cgn.record_outcome("reasoning", "no_such_concept", 0.5)

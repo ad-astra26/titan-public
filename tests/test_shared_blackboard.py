@@ -114,15 +114,7 @@ class TestDivineBusBlackboard:
         assert isinstance(bus.blackboard, SharedBlackboard)
 
     def test_migrated_trinity_state_writes_the_blackboard_and_no_queue(self):
-        """G18 — a migrated trinity STATE type reaches the blackboard, NOT a queue.
-
-        This test previously asserted the opposite ("state messages still go to
-        queues (dual-write)"). RFP_g18 §7.D / D-SPEC-162 (2026-06-22) put
-        BODY_STATE / MIND_STATE / SPIRIT_STATE into `_STATE_NO_BROADCAST_TYPES`:
-        their consumers read SHM, so the dst="all" fan-out is skipped ENTIRELY
-        and only the latest-value blackboard write is kept. Asserting the removed
-        half made a deliberate G18 migration look like a routing bug.
-        """
+        """a migrated trinity STATE type reaches the blackboard, NOT a queue."""
         bus = DivineBus(maxsize=100)
         q = bus.subscribe("consumer")
         msg = {"type": BODY_STATE, "src": "body", "dst": "all",
@@ -135,14 +127,7 @@ class TestDivineBusBlackboard:
             q.get_nowait()
 
     def test_unmigrated_state_type_still_dual_writes(self):
-        """The dual-write is not gone — it is gone for the MIGRATED types only.
-
-        OUTER_TRINITY_STATE is a STATE_MSG_TYPE in neither suppression set
-        (`_STATE_NO_BROADCAST_TYPES` nor the high-rate `_HIGH_RATE_BROADCAST_TYPES`
-        flood cap — SPHERE_PULSE is in the latter and would NOT arrive), so it must
-        still reach both surfaces. Without this the suite would go green on a
-        change that dropped every queue delivery, not just the three migrated ones.
-        """
+        """The dual-write is not gone — it is gone for the MIGRATED types only."""
         from titan_hcl.bus import OUTER_TRINITY_STATE
         bus = DivineBus(maxsize=100)
         q = bus.subscribe("consumer")

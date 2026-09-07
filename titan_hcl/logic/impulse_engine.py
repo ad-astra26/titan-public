@@ -1,21 +1,4 @@
-"""
-titan_hcl/logic/impulse_engine.py — Impulse Engine (Step 7.1).
-
-Real-time observer of the Inner Trinity state. Detects significant deficits
-in Body/Mind/Spirit tensors and fires IMPULSE events when the deficit
-exceeds an adaptive threshold.
-
-The threshold self-regulates via EMA outcome tracking:
-  - Success (Trinity improved after action): threshold decreases (fire more)
-  - Failure (Trinity worsened or no effect): threshold increases (fire less)
-  - Floor=0.1 (never suppress all impulses), Ceil=0.7 (never fire on every tick)
-
-Runs every Spirit publish cycle (60s). Impulses are the raw "urge" that
-gets enriched by Interface into an INTENT for the Agency Module.
-
-This is how Titan decides he wants to do something — not because he was
-told to, but because his inner state demands it.
-"""
+"""titan_hcl/logic/impulse_engine.py — Impulse Engine (Step 7.1)."""
 import logging
 import time
 from collections import deque
@@ -28,13 +11,7 @@ CENTER = 0.5
 
 
 class ImpulseEngine:
-    """
-    Detects Trinity deficits and fires IMPULSE events when above threshold.
-
-    Adaptive threshold uses asymmetric EMA:
-      - α=0.01: threshold decreases slowly on success (encourage more action)
-      - β=0.015: threshold increases faster on failure (suppress bad impulses)
-    """
+    """Detects Trinity deficits and fires IMPULSE events when above threshold."""
 
     def __init__(
         self,
@@ -46,11 +23,6 @@ class ImpulseEngine:
         cooldown_seconds: float = 300.0,
         config: dict | None = None,
     ):
-        # Config overrides take precedence when provided; fall back to
-        # explicit kwargs (which themselves default to historical constants).
-        # Plumbed 2026-04-16 after dead-wiring audit surfaced [impulse] toml
-        # section was silently ignored (ctor always fell through to hardcoded
-        # defaults because spirit_worker._init_impulse_engine passed nothing).
         cfg = config or {}
         self._threshold = float(cfg.get("threshold_initial", threshold))
         self._alpha = float(cfg.get("alpha_success", alpha))
@@ -83,11 +55,7 @@ class ImpulseEngine:
         spirit: Sequence[float],
         intuition_suggestion: Optional[dict] = None,
     ) -> Optional[dict]:
-        """
-        Observe current Trinity state and maybe fire an IMPULSE.
-
-        Returns IMPULSE payload dict or None if below threshold / in cooldown.
-        """
+        """Observe current Trinity state and maybe fire an IMPULSE."""
         now = time.time()
 
         # Cooldown check
@@ -191,17 +159,7 @@ class ImpulseEngine:
         trinity_before: dict,
         trinity_after: dict,
     ) -> dict:
-        """
-        Record the outcome of an impulse action and adjust threshold.
-
-        Args:
-            impulse_id: The impulse that triggered the action
-            trinity_before: {"body": [...], "mind": [...], "spirit": [...]}
-            trinity_after: {"body": [...], "mind": [...], "spirit": [...]}
-
-        Returns:
-            Outcome dict with delta and threshold adjustment.
-        """
+        """Record the outcome of an impulse action and adjust threshold."""
         from titan_hcl.logic.middle_path import middle_path_loss
 
         loss_before = middle_path_loss(

@@ -1,17 +1,4 @@
-"""Phase 1 X-voice enrichment — schema migrations.
-
-rFP §4.5 — additive, non-blocking, idempotent migrations:
-
-* `vocabulary`            +grounded_at, +grounded_felt_summary
-* `mention_tracking`      +reply_emotion, +reply_felt_summary, +reply_neuromods_json
-* `Kuzu Person`           +last_felt_emotion, +last_felt_summary, +last_felt_neuromods_json
-* `archetype_pool_scores` NEW table (adaptive scoring substrate, §4.7)
-* `distilled_wisdom`      verify created_at exists (no-op if present)
-
-All ALTER TABLE statements are wrapped in PRAGMA-aware idempotent helpers so
-applying twice is a no-op. Existing rows degrade gracefully — selectors skip
-rows with empty backfill columns until natural backfill catches up.
-"""
+"""X-voice enrichment — schema migrations."""
 from __future__ import annotations
 
 import logging
@@ -52,10 +39,7 @@ def _add_column_if_missing(
 # ── social_x.db (mention_tracking + archetype_pool_scores) ───────────
 
 def apply_social_x_migrations(db_path: str) -> dict:
-    """Apply mention_tracking ADDs + archetype_pool_scores CREATE.
-
-    Returns a summary dict for logging/test assertions.
-    """
+    """Apply mention_tracking ADDs + archetype_pool_scores CREATE."""
     out = {"db": db_path, "added": [], "created": []}
     conn = sqlite3.connect(db_path, timeout=5)
     try:
@@ -68,7 +52,7 @@ def apply_social_x_migrations(db_path: str) -> dict:
             if _add_column_if_missing(conn, "mention_tracking", col, decl):
                 out["added"].append(f"mention_tracking.{col}")
 
-        # archetype_pool_scores — adaptive scoring substrate (§4.7)
+        # archetype_pool_scores — adaptive scoring substrate
         if not _table_exists(conn, "archetype_pool_scores"):
             conn.execute(
                 """
@@ -116,8 +100,9 @@ def apply_inner_memory_migrations(db_path: str) -> dict:
 
 
 def verify_distilled_wisdom(db_path: str) -> bool:
-    """rFP §4.5: distilled_wisdom.created_at must exist. (Already does in
-    experience_orchestrator.py:174 — this is a runtime sanity check.)"""
+    """distilled_wisdom.created_at must exist. (Already does in experience_orchestrator.py:174 — this is a runtime
+    sanity check.)
+    """
     conn = sqlite3.connect(db_path, timeout=5)
     try:
         if not _table_exists(conn, "distilled_wisdom"):
@@ -150,12 +135,6 @@ def _kuzu_person_has_column(conn, column: str) -> bool:
     return False
 
 
-# ── Kuzu Person presence (Verifiable Autobiographical Presence Memory, Phase F) ──
-# Enriches the social-graph Person node with the presence-memory gradient so the
-# social brain can reason over who-was-present-when (the queryable history stays in
-# synthesis.duckdb::person_interactions; these fields are the graph-side index).
-# did_hash/ip_hash are salted-HMAC helping-signals for cross-handle identity merge —
-# internal-only, NEVER rendered (RFP §7.F / INV-PAM hashed-helping-signal).
 _KUZU_PERSON_PRESENCE_COLUMNS = (
     ("presence_last_seen_epoch",  "INT64 DEFAULT 0"),
     ("presence_evidence_strength", "STRING DEFAULT ''"),
@@ -168,11 +147,7 @@ _KUZU_PERSON_PRESENCE_COLUMNS = (
 
 
 def apply_kuzu_person_presence_migrations(graph) -> dict:
-    """Add presence_* + did_hash/ip_hash columns to the Kuzu Person node table.
-
-    `graph` is a TitanKnowledgeGraph instance (or anything exposing `_conn`).
-    All ADDs are idempotent (skip if the column already exists). RFP §7.F (F.1).
-    """
+    """Add presence_* + did_hash/ip_hash columns to the Kuzu Person node table."""
     out = {"added": []}
     conn = getattr(graph, "_conn", None)
     if conn is None:
@@ -193,11 +168,7 @@ def apply_kuzu_person_presence_migrations(graph) -> dict:
 
 
 def apply_kuzu_person_migrations(graph) -> dict:
-    """Add last_felt_* columns to Kuzu Person node table.
-
-    `graph` is a TitanKnowledgeGraph instance (or anything exposing `_conn`
-    that runs Cypher). All ADDs are idempotent.
-    """
+    """Add last_felt_* columns to Kuzu Person node table."""
     out = {"added": []}
     conn = getattr(graph, "_conn", None)
     if conn is None:
@@ -226,14 +197,7 @@ def apply_all(
     distilled_wisdom_db: str | None = None,
     kuzu_graph=None,
 ) -> dict:
-    """Apply every Phase 1 schema migration. Idempotent.
-
-    Args:
-        social_x_db: path to gateway's actions/mention_tracking SQLite DB
-        inner_memory_db: path to inner_memory's vocabulary SQLite DB
-        distilled_wisdom_db: optional path to verify created_at exists
-        kuzu_graph: optional TitanKnowledgeGraph instance for Person ALTERs
-    """
+    """Apply every schema migration. Idempotent."""
     summary: dict = {}
     summary["social_x"]    = apply_social_x_migrations(social_x_db)
     summary["inner_memory"] = apply_inner_memory_migrations(inner_memory_db)

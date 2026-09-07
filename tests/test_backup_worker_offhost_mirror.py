@@ -1,9 +1,4 @@
-"""Tests for rFP_backup_worker Phase 9.2 — BackupWorker → OffhostMirror wiring.
-
-Covers the `_run_offhost_mirror` helper that fires after a successful
-meditation cascade. Does not spawn a real subprocess; stubs the mirror
-and pump the state dict directly.
-"""
+"""Tests for — BackupWorker → OffhostMirror wiring."""
 import asyncio
 import os
 import sys

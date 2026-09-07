@@ -1,8 +1,4 @@
 //! dependency — `Dependency` declaration + `DepProbe` trait + DAG cycle check.
-//!
-//! Per SPEC §11.G.1 (declaration) + §11.G.2 (pre-respawn check) + §11.G.7
-//! (`arch_map phase-c verify --check-deps` cycle detection at SPEC-load
-//! time).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -59,8 +55,7 @@ impl Dependency {
         }
     }
 
-    /// Convert to soft (informational only — respawn proceeds even if
-    /// dep fails).
+    /// Convert to soft (informational only — respawn proceeds even if dep fails).
     pub fn soft(mut self) -> Self {
         self.severity = DependencySeverity::Soft;
         self
@@ -117,9 +112,6 @@ pub enum DependencyCheckOutcome {
 }
 
 /// Trait abstracting how dependencies are probed at runtime.
-///
-/// Real impl in C2-6 walks the supervisor's child registry + `/dev/shm/`
-/// + makes HTTP probes. Tests use [`MockDepProbe`] for determinism.
 pub trait DepProbe: Send + Sync {
     /// Check one dependency. Returns `Ok` (healthy) or `Down { reason }`.
     fn check(&self, dep: &Dependency) -> DependencyCheckOutcome;
@@ -131,8 +123,7 @@ pub struct MockDepProbe {
 }
 
 impl MockDepProbe {
-    /// New probe with no dependencies set (all checks fail with
-    /// `Down { reason: "not configured" }`).
+    /// New probe with no dependencies set (all checks fail with `Down { reason: "not configured" }`).
     pub fn new() -> Self {
         Self {
             states: parking_lot::Mutex::new(HashMap::new()),
@@ -198,14 +189,6 @@ pub enum DagCheckError {
 }
 
 /// Verify the dependency graph forms a DAG (no cycles).
-///
-/// Per SPEC §11.G.7 — `arch_map phase-c verify --check-deps` runs this at
-/// SPEC-load time (compile-time-equivalent at boot). Used by the
-/// `Supervisor::register_child` path in C2-6 to fail-fast on cyclic specs.
-///
-/// Only `DependencyKind::Module` and `DependencyKind::Binary` deps are
-/// checked for cycles — other kinds reference external resources, not
-/// other supervised children.
 pub fn check_dag(children: &HashMap<String, Vec<Dependency>>) -> Result<(), DagCheckError> {
     let mut visited: HashSet<String> = HashSet::new();
     let mut on_stack: HashSet<String> = HashSet::new();

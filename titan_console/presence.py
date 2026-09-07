@@ -1,10 +1,4 @@
-"""Per-device presence for the Titan ⇄ App event channel.
-
-RFP_titan_app_event_channel Phase 1. The phone reports its reachability on every
-``POST /console/app/heartbeat`` — foreground/background, last-seen, battery — so a sender
-knows whether a held long-poll exists or only the WorkManager cadence will deliver. Stored
-at ``~/.titan/devices/<id>/presence.json``; sole-writer = the Console Agent (AG-EVT-1).
-"""
+"""Per-device presence for the Titan ⇄ App event channel."""
 from __future__ import annotations
 
 import json
@@ -15,7 +9,6 @@ from .events import _device_dir, _lock_for, _safe_id
 from .pairing import _read_json, _titan_dir, _write_json, registered_device_ids
 
 _STATES = {"foreground", "background", "active", "inactive"}
-# The Maker's declared availability (RFP §7.3 3b). Transport-level only.
 _AVAILABILITY = {"available", "busy", "dnd"}
 
 
@@ -24,9 +17,6 @@ def put(ctx, device_id: str, hb: dict) -> dict:
     _safe_id(device_id)
     hb = hb if isinstance(hb, dict) else {}
     state = hb.get("state")
-    # availability is the Maker's *declared* status (RFP §7.3 3b) — a transport signal,
-    # NOT a coded gate on Titan's speech. Default "available". What "busy" *means* is
-    # learned in the cognition (missions RFP P4), never an if-busy mute here.
     avail = hb.get("availability")
     until = hb.get("availability_until")
     rec = {
@@ -47,14 +37,6 @@ def get(ctx, device_id: str) -> dict | None:
     return _read_json(_device_dir(ctx, device_id) / "presence.json", None)
 
 
-# ── Context / presence uplink (RFP_titan_mobile_app Phase 3, AG6 INV-OPT-IN) ───────────────
-# The phone uploads where-the-Maker-is samples (location / dual-time / motion / battery) via
-# POST /console/context. Each sample FIELD is gated by a per-sensor opt-in flag (default OFF —
-# the one place a flag defaults off, per SPEC AG6). The flags live in a CONSOLE-LOCAL store
-# (NOT config.toml): the kernel's config_schema validator is fail-closed on undeclared keys,
-# so a phone toggle must never touch the kernel-validated config — the decoupled Console Agent
-# owns its own presence gates. Sole-writer = the Console Agent (AG7). STOPS at persistence +
-# readout — NO cognition (that is Phase 4, deliberately not wired here; AG8).
 
 # Per-field opt-in → which sample keys it admits.
 _SENSOR_FIELDS = {
@@ -124,8 +106,9 @@ def _gate_sample(sample: dict, settings: dict) -> dict | None:
 
 
 def ingest(ctx, device_id: str, samples) -> dict:
-    """Persist opt-in-gated context samples for a device. Appends to the per-device
-    ``context_log.jsonl`` (sole-writer, AG7) + rewrites ``context_latest.json``."""
+    """Persist opt-in-gated context samples for a device. Appends to the per-device ``context_log.jsonl`` (sole-
+    writer, AG7) + rewrites ``context_latest.json``.
+    """
     _safe_id(device_id)
     settings = get_settings(ctx)
     rows = samples if isinstance(samples, list) else []
@@ -143,8 +126,9 @@ def ingest(ctx, device_id: str, samples) -> dict:
 
 
 def read_latest(ctx) -> dict:
-    """The newest context sample across all registered devices — 'where is the Maker'.
-    Returns {} when no device has ever uploaded. No cognition; a flat readout (AG8)."""
+    """The newest context sample across all registered devices — 'where is the Maker'. Returns {} when no device has
+    ever uploaded. No cognition; a flat readout (AG8).
+    """
     best: dict | None = None
     best_dev: str | None = None
     for dev in registered_device_ids(ctx):

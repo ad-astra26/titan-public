@@ -1,18 +1,4 @@
-"""
-Regression test for 11F/§11.I.2 probe-driven readiness.
-
-Phase 11 §11.I.2 (locked D1/D2): the legacy MODULE_READY bus path is DELETED.
-`_wait_for_module_running` is now SHM-only:
-
-  1. It polls the worker's `module_<name>_state.bin` slot.
-  2. When it observes `state=booted` it publishes MODULE_PROBE_REQUEST
-     (non-blocking) to drive the worker through probing→running.
-  3. On observed `state=running` it mirrors RUNNING into the in-process
-     ModuleInfo (state + ready_time) and returns True.
-
-These tests pin the SHM contract so a future refactor can't silently
-reintroduce the MODULE_READY bus dependency.
-"""
+"""Regression test for 11F/ probe-driven readiness."""
 from __future__ import annotations
 
 import threading
@@ -29,9 +15,9 @@ def _dummy_entry(*_a, **_kw) -> None:
 
 
 def test_wait_for_module_running_reaches_running_via_shm():
-    """When the worker's SHM slot transitions booted→running (the probe
-    response), `_wait_for_module_running` returns True and mirrors RUNNING
-    into the in-process ModuleInfo — no MODULE_READY bus event involved."""
+    """When the worker's SHM slot transitions booted→running (the probe response), `_wait_for_module_running` returns
+    True and mirrors RUNNING into the in-process ModuleInfo — no MODULE_READY bus event involved.
+    """
     bus = DivineBus()
     orch = Orchestrator(bus, config={
         "boot_stagger_delay_s": 0.0,
@@ -72,8 +58,9 @@ def test_wait_for_module_running_reaches_running_via_shm():
 
 
 def test_wait_for_module_running_times_out_for_silent_worker():
-    """If the slot never reaches running (worker stuck booted), the probe-wait
-    bounds at the timeout and returns False (no infinite block)."""
+    """If the slot never reaches running (worker stuck booted), the probe-wait bounds at the timeout and returns
+    False (no infinite block).
+    """
     bus = DivineBus()
     orch = Orchestrator(bus, config={
         "boot_stagger_delay_s": 0.0,

@@ -1,22 +1,4 @@
-"""ProceduralMiner — dream-time recurrent-sequence miner (Phase 8).
-
-Per `ARCHITECTURE_synthesis_engine.md §8.4` + `PLAN_synthesis_engine_Phase8.md §P8.B`.
-Runs inside synthesis_worker on DREAM_STATE_CHANGED (after LLMJudge, before
-ForkGC). Queries the last `window_hours` of procedural-fork tool-call TXs with
-`scored_by ∈ {oracle, llm}` (INV-Syn-15 closure via INV-Syn-21), canonicalizes
-each call as `(tool_id, args_shape_hash[:8])`, groups consecutive sequences by
-parent (`parent_chat_tx` falls back to `parent_goal`), slides windows of length
-∈ [min_seq_len, max_seq_len], GROUP_BY canonical sequence_tuple, keeps clusters
-with `≥ min_occurrences`, splits each cluster into positive (success-terminal)
-+ negative (failure-terminal), LLM-abstracts each into a `{nl_description,
-executable_spec, preconditions, postconditions}` dict, computes a deterministic
-`skill_id` from `(sequence_tuple, kind)`, persists via `ProceduralSkillStore`,
-emits META_SKILL_COMPILED, and anchors ONE `skill_mining_pass` meta-fork TX.
-
-The miner is idempotent: same recurrent shape on the next pass produces the
-same `skill_id`, so `ProceduralSkillStore.persist_skill` returns the existing
-row's preserved counters (success/failure/verified_at carry forward).
-"""
+"""ProceduralMiner — dream-time recurrent-sequence miner."""
 from __future__ import annotations
 
 import hashlib
@@ -31,9 +13,9 @@ logger = logging.getLogger(__name__)
 
 # ── Defaults (overridable by titan_params.toml [synthesis.skill]) ─────
 
-DEFAULT_WINDOW_HOURS: int = 168              # rFP §11.4 "last 7d"
-DEFAULT_MIN_SEQ_LEN: int = 2                 # rFP §11.4 "len ≥2"
-DEFAULT_MIN_OCCURRENCES: int = 3             # rFP §11.4 "≥3 occurrences"
+DEFAULT_WINDOW_HOURS: int = 168
+DEFAULT_MIN_SEQ_LEN: int = 2
+DEFAULT_MIN_OCCURRENCES: int = 3
 DEFAULT_MAX_SKILLS_PER_PASS: int = 10        # bounds LLM cost per dream window
 DEFAULT_MAX_SEQ_LEN: int = 8                 # sliding window upper bound
 
@@ -42,13 +24,7 @@ DEFAULT_MAX_SEQ_LEN: int = 8                 # sliding window upper bound
 
 
 def canonicalize_call(tx: dict) -> tuple[str, str]:
-    """Return `(tool_id, args_shape_hash[:8])`.
-
-    Argument-shape-aware, value-agnostic per Q2: two calls with the same
-    arg-keys and same arg-value types collapse onto the same canonical key
-    regardless of actual values. The hash is sha256 over a canonical JSON
-    of `{arg_key: type_name}` to make the shape stable across runs.
-    Returns `("unknown", "00000000")` on a malformed input."""
+    """Return `(tool_id, args_shape_hash[:8])`."""
     try:
         content = tx.get("content") or {}
         tool_id = content.get("tool_id") or content.get("tool") or "unknown"
@@ -67,8 +43,9 @@ def canonicalize_call(tx: dict) -> tuple[str, str]:
 
 
 def compute_skill_id(sequence_tuple: tuple, kind: str) -> str:
-    """Deterministic skill_id from (sequence_tuple, kind).
-    Same recurrent shape → same skill_id on every pass (idempotent miner)."""
+    """Deterministic skill_id from (sequence_tuple, kind). Same recurrent shape → same skill_id on every pass
+    (idempotent miner).
+    """
     payload = json.dumps(
         {"seq": list(sequence_tuple), "kind": kind},
         sort_keys=True, ensure_ascii=False, separators=(",", ":"),
@@ -118,8 +95,9 @@ class ProceduralMiner:
     # ── Group + cluster ────────────────────────────────────────────────
 
     def group_by_parent(self, txs: list[dict]) -> dict[str, list[dict]]:
-        """Group tool-call TXs by `parent_chat_tx` (or `parent_goal` fallback
-        for autonomous tool calls). Returns {parent_id: [tx, ...]} ordered by ts."""
+        """Group tool-call TXs by `parent_chat_tx` (or `parent_goal` fallback for autonomous tool calls). Returns
+        {parent_id: [tx, ...]} ordered by ts.
+        """
         groups: dict[str, list[dict]] = defaultdict(list)
         for tx in txs:
             content = tx.get("content") or {}
@@ -130,8 +108,9 @@ class ProceduralMiner:
         return dict(groups)
 
     def cluster_sequences(self, groups: dict[str, list[dict]]) -> dict[tuple, list[list[dict]]]:
-        """Slide windows of length ∈ [min_seq_len, max_seq_len] across each group,
-        emit (sequence_tuple, [member_txs[]] ...) clusters."""
+        """Slide windows of length ∈ [min_seq_len, max_seq_len] across each group, emit (sequence_tuple, [member_txs[]]
+        ...) clusters.
+        """
         clusters: dict[tuple, list[list[dict]]] = defaultdict(list)
         for parent, txs in groups.items():
             n = len(txs)
@@ -164,17 +143,7 @@ class ProceduralMiner:
     # ── Success/failure split ──────────────────────────────────────────
 
     def split_success_failure(self, cluster: dict) -> dict[str, list[list[dict]]]:
-        """rFP §11.3: compile failure too. For each member sequence, classify
-        by the LAST tx's outcome:
-
-          positive  ← success=True AND verdict-non-failure (scored_by ∈ {oracle, llm}
-                      AND a 'failure' tag was NOT set)
-          negative  ← all other terminal outcomes (exception, success=False, or
-                      verdict==failure in the LLM judge's eyes)
-
-        Returns {'positive': [member_seq, ...], 'negative': [member_seq, ...]}.
-        Clusters where either bucket has < min_occurrences are filtered out by
-        the caller's secondary check (so we may return empty lists here)."""
+        """compile failure too. For each member sequence, classify by the LAST tx's outcome:"""
         positive: list[list[dict]] = []
         negative: list[list[dict]] = []
         for member_seq in cluster.get("members") or []:
@@ -198,9 +167,9 @@ class ProceduralMiner:
     # ── LLM abstraction ────────────────────────────────────────────────
 
     def abstract_cluster(self, cluster: dict, members: list[list[dict]], kind: str) -> Optional[dict]:
-        """Invoke the LLM proposer to abstract a cluster.
-        Returns a dict with `{nl_description, executable_spec, preconditions,
-        postconditions, compiled_from}` or None on failure / unparseable."""
+        """Invoke the LLM proposer to abstract a cluster. Returns a dict with `{nl_description, executable_spec,
+        preconditions, postconditions, compiled_from}` or None on failure / unparseable.
+        """
         if not members:
             return None
         cluster_meta = {
@@ -241,12 +210,9 @@ class ProceduralMiner:
 
     def prepare_cluster(self, cluster: dict, members: list[list[dict]],
                         kind: str) -> Optional[dict]:
-        """Deterministic enqueue payload for the off-hot-path abstraction queue —
-        everything `abstract_cluster` does EXCEPT the LLM call (dream-hardening
-        2026-06-10: the LLM call moves to the abstraction daemon so it never blocks
-        the dream). Returns {cluster_id, sequence, occurrence_count, kind,
-        members_summary, compiled_from} or None. `cluster_id` = sha256(sequence|kind)
-        → idempotent across re-mines."""
+        """Returns {cluster_id, sequence, occurrence_count, kind, members_summary, compiled_from} or None. `cluster_id` =
+        sha256(sequence|kind) → idempotent across re-mines.
+        """
         if not members:
             return None
         seq = list(cluster.get("sequence") or [])
@@ -275,20 +241,7 @@ class ProceduralMiner:
     # ── mine_pass (the one-call surface) ───────────────────────────────
 
     def mine_pass(self, *, dream_pass_id: Optional[str] = None) -> dict:
-        """Run one full mining pass. Returns a summary dict suitable for the
-        consolidation_pass meta-fork anchor.
-
-        Steps (rFP §11.4 / arch §8.4):
-        1. Fetch tool-call TXs from window (scored_by ∈ {oracle, llm}).
-        2. Group by parent.
-        3. Cluster sliding windows.
-        4. Filter to recurrent clusters (≥ min_occurrences).
-        5. Split each cluster into positive/negative sub-clusters.
-        6. LLM-abstract each side (capped at max_skills_per_pass total).
-        7. persist_skill (idempotent — skill_id is deterministic).
-        8. Emit META_SKILL_COMPILED per skill.
-        9. Anchor ONE skill_mining_pass meta-fork TX summarizing the pass.
-        """
+        """Run one full mining pass. Returns a summary dict suitable for the consolidation_pass meta-fork anchor."""
         now = float(self._clock())
         since_ts = now - self._window_hours * 3600.0
         try:
@@ -311,20 +264,15 @@ class ProceduralMiner:
             if enqueued >= self._max_skills_per_pass:
                 break
             split = self.split_success_failure(cluster)
-            # EEL B1 (D-SPEC-153) — the miner is NEGATIVE-ONLY: positive skills now
+            # EEL B1 — the miner is NEGATIVE-ONLY: positive skills now
             # form per oracle-verified use (the skill_score_events queue), so the
-            # miner only compiles recurrent FAILURE shapes (INV-5 / B2 replay fuel).
+            # miner only compiles recurrent FAILURE shapes (B2 replay fuel).
             for kind in ("negative",):
                 if enqueued >= self._max_skills_per_pass:
                     break
                 members = split[kind]
                 if len(members) < self._min_occurrences:
                     continue
-                # Dream-hardening (2026-06-10): ENQUEUE the recurrent failure cluster
-                # for the off-hot-path abstraction daemon (fast, NO LLM here). The
-                # daemon makes the LLM call off the dream/writer thread + persists the
-                # negative skill WITH RETRY — so a slow/timed-out LLM never blocks the
-                # dream and the work is never lost (durable queue, resumes on restart).
                 prepared = self.prepare_cluster(cluster, members, kind)
                 if not prepared:
                     continue
@@ -404,9 +352,9 @@ def _has_failure_tag(tx: dict) -> bool:
 
 
 def _members_summary(members: list[list[dict]]) -> list[dict]:
-    """Compact, LLM-friendly representation of cluster members.
-    Per-sequence: just the tool_ids + arg-keys + ts. Cap at first 5 sequences
-    × first 8 steps each, so prompt size stays bounded."""
+    """Compact, LLM-friendly representation of cluster members. Per-sequence: just the tool_ids + arg-keys + ts. Cap
+    at first 5 sequences × first 8 steps each, so prompt size stays bounded.
+    """
     out = []
     for seq in members[:5]:
         rendered_seq = []

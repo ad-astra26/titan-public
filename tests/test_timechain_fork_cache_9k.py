@@ -1,14 +1,4 @@
-"""Phase 9 Chunk 9K — fork-state cache regression test.
-
-Verifies that `TimeChain._load_fork_state` skips the linear file scan when
-the sqlite cache (`cached_file_mtime` + `cached_file_size` columns added in
-Chunk 9K) matches the chain file's current mtime+size. Falls back correctly
-when the cache is stale (file mtime advanced) or absent (pre-9K database).
-
-Per RFP §3F.2.5 Chunk 9K acceptance: "TimeChain.__init__ wall time <100ms
-in happy path (cached tip); fall-back path test exercises stale-mtime
-branch correctly."
-"""
+"""fork-state cache regression test."""
 from __future__ import annotations
 
 import os

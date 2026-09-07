@@ -1,33 +1,4 @@
 //! chi_state — Chi state computation + serialization for `chi_state.bin`.
-//!
-//! Per SPEC §7.1 chi_state.bin: 6 × float32 LE = 24 bytes payload.
-//! Field order: total, spirit, mind, body, coherence, urgency.
-//!
-//! Per SPEC §7.1 row 13 (ratified by Maker 2026-05-06): owner =
-//! `titan-trinity-rs`. The substrate computes this slot per body cycle
-//! (~0.87 Hz) from substrate-scoped inputs alone.
-//!
-//! # Substrate-scoped chi vs Python `LifeForceEngine`
-//!
-//! Python's `titan_hcl/logic/life_force.py::LifeForceEngine` computes a
-//! richer chi from L2-only signals (vocabulary, sovereignty, sol_balance,
-//! anchor freshness, expression rate, etc.) — those signals are owned by
-//! Python L2 modules and are not visible to the substrate. The substrate's
-//! `chi_state.bin` is the substrate-scoped subset using only:
-//!   - 6 daemon tensors (inner+outer × body/mind/spirit) read from shm
-//!   - sphere_clocks state (coherence-driven contraction velocities)
-//!   - neuromod_state.bin (6 modulator levels) read from shm
-//!
-//! Layer weights are fixed at the Python `LifeForceEngine::compute_weights`
-//! "mature" terminus (0.40 / 0.35 / 0.25) because the substrate does not
-//! own a developmental-age clock — that's a Python L2 concept (π-clusters,
-//! ~5min each). The rFP §4.3 wording "read developmental_age from
-//! sphere_clocks Journey 2D state" conflated two concepts (Journey 2D =
-//! `[phase, velocity]` per `unified-spirit::self_assembly::extract_journey_2d`,
-//! NOT a dev-age signal). Higher-order chi computation that DOES need
-//! dev-age continues to live in Python L2 (LifeForceEngine.evaluate); it
-//! reads chi_state.bin as a substrate-scoped baseline + augments with its
-//! own L2 inputs.
 
 use titan_core::constants::{CHI_STATE_FIELD_COUNT, CHI_STATE_PAYLOAD_BYTES, NEUROMOD_FIELD_COUNT};
 
@@ -37,8 +8,8 @@ use crate::topology::{l2_norm, BODY_5D, MIND_15D, MIND_WILLING_RANGE, SPIRIT_45D
 const _: () = assert!(CHI_STATE_FIELD_COUNT == 6);
 const _: () = assert!(CHI_STATE_PAYLOAD_BYTES == 24);
 
-/// Layer weight constants — fixed at Python `LifeForceEngine::compute_weights`
-/// "mature" terminus. Substrate has no developmental-age clock.
+/// Layer weight constants — fixed at Python `LifeForceEngine::compute_weights` "mature" terminus. Substrate has
+/// no developmental-age clock.
 const W_SPIRIT: f32 = 0.40;
 const W_MIND: f32 = 0.35;
 const W_BODY: f32 = 0.25;
@@ -50,15 +21,14 @@ const _: () = {
     assert!(d * d < 1e-12);
 };
 
-/// Trinity-magnitude normalization scale: `BODY_5D=5` so theoretical max
-/// L2 norm of [1.0; 5] is √5 ≈ 2.236. Normalize by √5 to get [0,1] range
-/// for the body axis. Spirit (45D) max is √45, mind willing (5D) max is √5.
+/// Trinity-magnitude normalization scale: `BODY_5D=5` so theoretical max L2 norm of [1.0; 5] is √5 ≈ 2.236.
+/// Normalize by √5 to get [0,1] range for the body axis. Spirit (45D) max is √45, mind willing (5D) max is √5.
 const BODY_NORM: f32 = 2.236_068; // √5
 const SPIRIT_NORM: f32 = 6.708_204; // √45
 const MIND_NORM: f32 = BODY_NORM; // willing dims (5D subset of 15D)
 
-/// Inputs for [`compute_chi`]. All values come from substrate-readable
-/// sources (daemon tensors, sphere clocks state, neuromod_state.bin).
+/// Inputs for [`compute_chi`]. All values come from substrate-readable sources (daemon tensors, sphere clocks
+/// state, neuromod_state.bin).
 #[derive(Debug, Clone, Copy)]
 pub struct ChiInputs<'a> {
     /// Inner-body daemon tensor.
@@ -73,49 +43,44 @@ pub struct ChiInputs<'a> {
     pub outer_mind_15d: &'a [f32; MIND_15D],
     /// Outer-spirit daemon tensor.
     pub outer_spirit_45d: &'a [f32; SPIRIT_45D],
-    /// Current sphere-clocks state (post-tick) — contraction velocity per
-    /// clock encodes coherence pressure.
+    /// Current sphere-clocks state (post-tick) — contraction velocity per clock encodes coherence pressure.
     pub sphere_clocks: &'a SphereClockSet,
-    /// 6 neuromodulator levels read from `neuromod_state.bin` (DA, NE, ACh,
-    /// 5HT, GABA, ADO per Python L2 ordering). Each in [0, 1].
+    /// 6 neuromodulator levels read from `neuromod_state.bin` (DA, NE, ACh, 5HT, GABA, ADO per Python L2 ordering).
+    /// Each in [0, 1].
     pub neuromod_6: &'a [f32; NEUROMOD_FIELD_COUNT as usize],
 }
 
-/// 6-field chi state per SPEC §7.1 chi_state.bin layout.
+/// 6-field chi state per chi_state.bin layout.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ChiState {
-    /// Total chi: weighted sum of layer chi values per fixed mature weights
-    /// (W_SPIRIT × spirit + W_MIND × mind + W_BODY × body), clamped [0, 1].
+    /// Total chi: weighted sum of layer chi values per fixed mature weights (W_SPIRIT × spirit + W_MIND × mind +
+    /// W_BODY × body), clamped [0, 1].
     pub total: f32,
-    /// Spirit-component chi: spirit-tensor magnitude × spirit sphere clock
-    /// coherence pressure (avg of inner + outer spirit clocks). [0, 1].
+    /// Spirit-component chi: spirit-tensor magnitude × spirit sphere clock coherence pressure (avg of inner + outer
+    /// spirit clocks). [0, 1].
     pub spirit: f32,
-    /// Mind-component chi: mind willing magnitude × mind sphere clock
-    /// coherence pressure. [0, 1].
+    /// Mind-component chi: mind willing magnitude × mind sphere clock coherence pressure. [0, 1].
     pub mind: f32,
-    /// Body-component chi: body magnitude × body sphere clock coherence
-    /// pressure. [0, 1].
+    /// Body-component chi: body magnitude × body sphere clock coherence pressure. [0, 1].
     pub body: f32,
-    /// Cross-component coherence: average of body↔mind, mind↔spirit, body↔spirit
-    /// cosine similarities computed at the per-trinity (inner/outer) average.
-    /// [0, 1] (negative cosines clamped to 0).
+    /// Cross-component coherence: average of body↔mind, mind↔spirit, body↔spirit cosine similarities computed at the
+    /// per-trinity (inner/outer) average. [0, 1] (negative cosines clamped to 0).
     pub coherence: f32,
-    /// Urgency: peak neuromodulator level — captures somatic pressure that
-    /// the substrate experiences regardless of rich Python interpretation. [0, 1].
+    /// Urgency: peak neuromodulator level — captures somatic pressure that the substrate experiences regardless of
+    /// rich Python interpretation. [0, 1].
     pub urgency: f32,
 }
 
 impl ChiState {
-    /// All-zero chi state — used as initial state before the first body
-    /// cycle has populated real values. Once `body_cycle::run_substrate_body_cycle`
-    /// is running, every cycle computes a fresh `ChiState` via [`compute_chi`].
+    /// All-zero chi state — used as initial state before the first body cycle has populated real values. Once
+    /// `body_cycle::run_substrate_body_cycle` is running, every cycle computes a fresh `ChiState` via
+    /// [`compute_chi`].
     pub fn zero() -> Self {
         Self::default()
     }
 
-    /// Compute substrate-scoped chi from substrate-readable inputs.
-    /// Pure function — no I/O. Caller assembles [`ChiInputs`] and writes
-    /// the returned state via [`ChiState::serialize`].
+    /// Compute substrate-scoped chi from substrate-readable inputs. Pure function — no I/O. Caller assembles
+    /// [`ChiInputs`] and writes the returned state via [`ChiState::serialize`].
     pub fn compute(inputs: &ChiInputs<'_>) -> Self {
         // ── Layer magnitudes (normalized to [0, 1]) ─────────────────
         let body_inner_mag = l2_norm(inputs.inner_body_5d) / BODY_NORM;
@@ -123,7 +88,7 @@ impl ChiState {
         let body_mag = ((body_inner_mag + body_outer_mag) * 0.5).clamp(0.0, 1.0);
 
         // Mind willing dims [10..15] feed the magnitude — matches lower
-        // topology compute (Preamble G10).
+        // topology compute (Preamble).
         let inner_mind_willing: [f32; BODY_5D] =
             std::array::from_fn(|i| inputs.inner_mind_15d[MIND_WILLING_RANGE.start + i]);
         let outer_mind_willing: [f32; BODY_5D] =
@@ -194,7 +159,7 @@ impl ChiState {
         }
     }
 
-    /// Serialize to 24-byte float32 LE payload per SPEC §7.1.
+    /// Serialize to 24-byte float32 LE payload
     pub fn serialize(&self) -> [u8; CHI_STATE_PAYLOAD_BYTES as usize] {
         let mut out = [0u8; CHI_STATE_PAYLOAD_BYTES as usize];
         let fields = [
@@ -211,8 +176,8 @@ impl ChiState {
         out
     }
 
-    /// Deserialize from a 24-byte payload per SPEC §7.1. Used by parity tests
-    /// + downstream consumers that prefer typed access over byte slicing.
+    /// Deserialize from a 24-byte payload Used by parity tests + downstream consumers that prefer typed access over
+    /// byte slicing.
     pub fn from_bytes(bytes: &[u8; CHI_STATE_PAYLOAD_BYTES as usize]) -> Self {
         let read_f32 =
             |off: usize| f32::from_le_bytes(bytes[off..off + 4].try_into().expect("4 bytes"));
@@ -232,8 +197,8 @@ fn avg_pair<const N: usize>(a: &[f32; N], b: &[f32; N]) -> [f32; N] {
     std::array::from_fn(|i| (a[i] + b[i]) * 0.5)
 }
 
-/// Cosine similarity of two equal-size vectors. Returns 0.0 for either
-/// zero-magnitude input. Result clamped to [-1.0, 1.0] for numerical stability.
+/// Cosine similarity of two equal-size vectors. Returns 0.0 for either zero-magnitude input. Result clamped to
+/// [-1.0, 1.0] for numerical stability.
 fn cosine_similarity<const N: usize>(a: &[f32; N], b: &[f32; N]) -> f32 {
     let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
     let mag_a = l2_norm(a);

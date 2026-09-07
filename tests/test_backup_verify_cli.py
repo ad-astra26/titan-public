@@ -1,4 +1,4 @@
-"""SPEC §24.11 + rFP §3.6 — backup verify / audit-coverage CLI tests."""
+"""backup verify / audit-coverage CLI tests."""
 
 from __future__ import annotations
 
@@ -410,8 +410,7 @@ def test_audit_coverage_flags_undeclared(tmp_path):
 
 
 def test_audit_coverage_directory_declaration(tmp_path):
-    """A directory declaration like 'data/sage_memory/' covers everything
-    inside, including subdirectories."""
+    """A directory declaration like 'data/sage_memory/' covers everything inside, including subdirectories."""
     data = tmp_path / "data"
     sage = data / "sage_memory"
     sage.mkdir(parents=True)

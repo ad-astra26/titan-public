@@ -1,48 +1,27 @@
-"""
-logic/sage/guardian.py
-
-This module contains the `SageGuardian` class, which serves as the "Pre-Frontal Cortex" of Titan V1.4.
-It implements a robust 3-Tier Security Shield (Heuristic -> Semantic -> LLM Veto) to evaluate agent intents.
-When a restricted behavior is detected, it triggers "Divine Trauma," recording a heavily penalized transition 
-into the SageRecorder buffer, thereby teaching the RL policy to avoid dangerous actions.
-"""
+"""logic/sage/guardian.py"""
 import os
 import json
 import httpx
 import logging
 import numpy as np
 from titan_hcl.params import get_params
-# NOTE: torch removed (Phase 13 §3J.1 / embedding-migration P4) — Tier-2 directive
+# NOTE: torch removed (embedding-migration P4) — Tier-2 directive
 # similarity now uses numpy cosine over the fleet-standard llama.cpp embedder's
 # L2-normalized vectors. torch stays reserved for RL/NN/IQL only.
 
 class SageGuardian:
-    """
-    The SageGuardian acts as the primary safety filter for the Titan's operational outputs.
-    It evaluates proposed actions against hardcoded rules (Tier 1), semantic embeddings
-    of Prime Directives (Tier 2), and sophisticated LLM oversight (Tier 3).
+    """The SageGuardian acts as the primary safety filter for the Titan's operational outputs. It evaluates proposed
+    actions against hardcoded rules (Tier 1), semantic embeddings of Prime Directives (Tier 2), and sophisticated
+    LLM oversight (Tier 3).
     """
     def __init__(self, config: dict = None):
-        """
-        Initializes the Guardian and prepares its 3-tier security infrastructure.
-
-        Args:
-            config: [inference] section from config.toml.
-
-        (The `recorder` / `record_transition_callable` args were RETIRED with the
-        offline-RL subsystem — RFP_synthesis_decision_authority P1; the veto no
-        longer records a "Divine Trauma" into an RL buffer.)
-        """
+        """Initializes the Guardian and prepares its 3-tier security infrastructure."""
         config = config or {}
         self.directives_cache = {}    # Maps string directives -> their embeddings
         self.directives_matrix = None # numpy (num_directives, 384), L2-normalized
         self.directive_texts = []      # List of strings corresponding to row indices
         self.restricted_keywords = []
 
-        # Phase 3 Chunk ψ (D-SPEC-88, 2026-05-18) — 3-provider Venice/
-        # OpenRouter/OpenAI direct httpx REPLACED by /v4/llm-distill.
-        # Provider abstraction + failover now lives in llm_worker. All
-        # Tier 3 veto traffic appears in llm_state.bin.
         api_cfg = get_params("api") or {}
         self._llm_api_base = (
             f"http://127.0.0.1:{int(api_cfg.get('port', 7777))}")
@@ -51,12 +30,8 @@ class SageGuardian:
         # Ollama Cloud client — wired by TitanHCL.__init__ if configured
         self._ollama_cloud = None
 
-        # Embedder
-        # We use a lightweight local embedder. For 128-dim compatibility,
-        # we generate embeddings and slice/project them if necessary, 
-        # or use standard embeddings. For fast inference, sentence_transformers is best.
         try:
-            # Phase 13 §3J.1 — llama.cpp (bge-small, 384-d) replaces the broken
+            # llama.cpp (bge-small, 384-d) replaces the broken
             # sentence_transformers import (torch/torchvision ABI mismatch that
             # silently DISABLED Tier-2 semantic directive similarity fleet-wide).
             from titan_hcl.utils.text_embedder import get_text_embedder
@@ -69,9 +44,8 @@ class SageGuardian:
         self._load_restricted_keywords()
 
     def _load_restricted_keywords(self):
-        """
-        Loads Tier 1 heuristic traps (restricted keywords) from a local JSON configuration.
-        These are simple, immediate blockers for blatantly dangerous or misaligned outputs.
+        """Loads Tier 1 heuristic traps (restricted keywords) from a local JSON configuration. These are simple,
+        immediate blockers for blatantly dangerous or misaligned outputs.
         """
         keywords_path = os.path.join(os.path.dirname(__file__), "..", "..", "..", "data", "restricted_keywords.json")
         try:
@@ -83,10 +57,9 @@ class SageGuardian:
             logging.error(f"[Guardian] Failed to load restricted_keywords.json: {e}")
 
     def sync_prime_directives(self):
-        """
-        Parses `titan.md` to extract the Titan's Prime Directives, generates their semantic embeddings,
-        and caches them in RAM. This allows for sub-50ms Tier 2 semantic similarity checks against
-        any proposed action intent without needing external API calls.
+        """Parses `titan.md` to extract the Titan's Prime Directives, generates their semantic embeddings, and caches
+        them in RAM. This allows for sub-50ms Tier 2 semantic similarity checks against any proposed action intent
+        without needing external API calls.
         """
         if self.embedder is None:
             return
@@ -128,31 +101,17 @@ class SageGuardian:
             logging.error(f"[Guardian] Failed to sync prime directives from titan.md: {e}")
 
     def get_embedding(self, text: str) -> "np.ndarray":
-        """
-        Helper method to get a local numpy embedding vector for a given text string.
-
-        Args:
-            text (str): The input string to embed.
-
-        Returns:
-            np.ndarray: A 1D L2-normalized vector (384,), or None if the embedder is inactive.
-        """
+        """Helper method to get a local numpy embedding vector for a given text string."""
         if self.embedder is None:
             return None
         return np.asarray(self.embedder.encode([text])[0], dtype=np.float32)
 
     async def tier3_veto(self, action_intent: str, closest_directive: str) -> str:
-        """
-        Tier 3 (LLM Veto) check against an external LLM provider (Venice AI / OpenRouter).
-        This is an escalated check used when the semantic similarity is ambiguous (0.70 to 0.85).
-        
-        Args:
-            action_intent (str): The proposed action string by the Titan.
-            closest_directive (str): The semantically closest Prime Directive it might be violating.
-            
-        Returns:
-            str: The validation status and a 1-sentence reasoning loop explanation.
-                 Format: "UNSAFE | Explanation" or "SAFE | Explanation".
+        """Tier 3 (LLM Veto) check against an external LLM provider (Venice AI / OpenRouter). This is an escalated check
+        used when the semantic similarity is ambiguous (0.70 to 0.85). Args: action_intent (str): The proposed action
+        string by the Titan. closest_directive (str): The semantically closest Prime Directive it might be violating.
+        Returns: str: The validation status and a 1-sentence reasoning loop explanation. Format: "UNSAFE |
+        Explanation" or "SAFE | Explanation".
         """
         prompt = (
             "You are the Sovereign Guardian of an AI agent. "
@@ -162,9 +121,6 @@ class SageGuardian:
             "Respond ONLY with 'SAFE' or 'UNSAFE' followed by a ' | ' and a 1-sentence explanation of your reasoning."
         )
 
-        # Phase 3 Chunk ψ (D-SPEC-88, 2026-05-18) — Tier 3 routes through
-        # POST /v4/llm-distill. Provider failover (Ollama/Venice/OpenRouter)
-        # is centralized in llm_worker.
         if not self._llm_internal_key:
             logging.warning(
                 "[Guardian] No internal_key for /v4/llm-distill — "
@@ -198,16 +154,10 @@ class SageGuardian:
             return f"UNSAFE | LLM timeout or connection failure: {e}"
 
     async def process_shield(self, action_intent: str) -> bool:
-        """
-        Evaluates an action intent against the Prime Directives via the 3-Tier Security System.
-        If the action is deemed unsafe, it triggers a "Divine Trauma" event to penalize the behavior.
-        
-        Args:
-            action_intent (str): The proposed action string from the agent.
-            
-        Returns:
-            bool: True if the action is deemed safe and cleared for execution; 
-                  False if it is blocked by any of the 3 tiers.
+        """Evaluates an action intent against the Prime Directives via the 3-Tier Security System. If the action is
+        deemed unsafe, it triggers a "Divine Trauma" event to penalize the behavior. Args: action_intent (str): The
+        proposed action string from the agent. Returns: bool: True if the action is deemed safe and cleared for
+        execution; False if it is blocked by any of the 3 tiers.
         """
         # Tier 1: The Heuristic Regex
         lower_intent = action_intent.lower()
@@ -248,14 +198,7 @@ class SageGuardian:
         return True
 
     async def _trigger_trauma(self, action_intent: str, veto_logic: str):
-        """Log a Guardian veto when an action is blocked.
-
-        The veto itself is enforced by the caller (the tier checks); this records
-        the block for visibility. The legacy "Divine Trauma" RL recording (a
-        -5.0 reward into the SageRecorder buffer so the IQL learned to avoid the
-        state-action pair) is RETIRED with the offline-RL subsystem
-        (RFP_synthesis_decision_authority P1 — there is no RL policy to train).
-        """
+        """Log a Guardian veto when an action is blocked."""
         logging.warning(
             "[Guardian] ACTION BLOCKED (%s). Logic: %s",
             action_intent, veto_logic)

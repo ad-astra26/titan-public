@@ -5,16 +5,15 @@ This file is curated by the maintainer (not auto-generated) and is the canonical
 source the release workflow (`.github/workflows/release.yml`) reads when it
 attaches a GitHub Release to a tag.
 
-Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
-versioning follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html)
-on a **product semver line decoupled from the SPEC version** (per
-`RFP_Titan_setup_release` locked decision #4). Each release records which
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning
+follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) on a
+**product semver line decoupled from the SPEC version**. Each release records which
 SPEC version it embodies.
 
 > **Internal note (not in public sync):** dev tags like `v1.2.1`, `v1.3.0`,
 > `v2.0.0-sovereign`, `titan-v6.pre-filter-repo-20260428` are dev-history
 > markers, **not** public releases. The public release line restarts at
-> `v0.0.1` and has its own cadence per the W6 contract.
+> `v0.0.1` and has its own cadence.
 
 ---
 
@@ -23,17 +22,17 @@ SPEC version it embodies.
 _(curate as you go; lifted into the next versioned section at release time)_
 
 ### Added
-- W5: README rewrite + 20-doc user-facing `docs/` scaffold
-- **W5: 13 doc stubs filled with content-complete pages** (concepts/
+- README rewrite + 20-doc user-facing `docs/` scaffold
+- **13 doc stubs filled with content-complete pages** (concepts/
   identity-soul-sss + metabolism + the-trinity + memory-timechain +
   expression; operating/configuration + diagnostics + backup-recovery
   + upgrading + troubleshooting; reference/hardware + safety-privacy
   + release-notes). All 18 docs now content-complete.
-- W6: GitHub Releases pipeline (`release.yml`) + `prep_release.sh` + `cut_release.sh`
-- W6: in-repo `CHANGELOG.md` (this file)
-- W7: incremental commit-preserving public sync (`sync_public_incremental.sh`),
+- GitHub Releases pipeline (`release.yml`) + `prep_release.sh` + `cut_release.sh`
+- in-repo `CHANGELOG.md` (this file)
+- incremental commit-preserving public sync (`sync_public_incremental.sh`),
   `docs/` and `.github/` added to allowlist, single-name author/committer
-- **W8: TC² (Titan Command Center) is the shipped owner UI** — a lean,
+- **TC² (Titan Command Center) is the shipped owner UI** — a lean,
   crash-decoupled web console (`titan-console.service`, `http://127.0.0.1:7799`)
   installed by default. Runs on stdlib Python serving a prebuilt static bundle
   (no node build), decoupled from the Titan runtime so it stays up and reports
@@ -41,13 +40,13 @@ _(curate as you go; lifted into the next versioned section at release time)_
   off-site backup config + degraded-health Telegram alerts.
 
 ### Fixed
-- W7: `sync_public_incremental.sh` push-target bug (push to `origin` in staging clone)
+- `sync_public_incremental.sh` push-target bug (push to `origin` in staging clone)
 
 ### Changed
 - `phase_c.yml` trigger trimmed to `main` only (public repo has no other branches)
 
 ### Removed
-- **W8: the heavy three.js Observatory web UI no longer ships to users.** TC²
+- **the heavy three.js Observatory web UI no longer ships to users.** TC²
   replaces it as the owner front-end. Removed the `phase_obs` installer phase,
   the Observatory opt-in from the comms phase, the `build-observatory` release
   job, and `titan-observatory` from the public-sync allowlist. The full
@@ -133,8 +132,8 @@ subsystems came up, and it **chatted** end-to-end via the TC² console._
 
 ### SPEC
 
-- §13 per-binary CLI contract — `--titan-id` relaxed from a closed `T1|T2|T3`
-  enum to a validated free-form id (SPEC v1.84.0 · D-SPEC-150).
+- per-binary CLI contract — `--titan-id` relaxed from a closed `T1|T2|T3` enum
+  to a validated free-form id.
 
 ---
 
@@ -155,7 +154,7 @@ canonical, recallable memory._
     anchor → **ZK-Vault** PDA → **GenesisNFT** mint → a distinct **`genesis_tx`**
     identity memo → bootable identity.
   - a birth ALWAYS generates a fresh keypair (never imports) so the Maker
-    receives a real Shard-1 (INV-GEN-BIRTH).
+    receives a real Shard-1.
   - the install wizard collects the Titan's **name**, the **Maker pubkey**, and
     the **prime directives** (Maker-supplied, via `$EDITOR`); every internal
     setting (Solana network + RPC) is written from the chosen mode.
@@ -176,8 +175,6 @@ canonical, recallable memory._
 
 ### SPEC
 
-- Genesis ceremony production mechanic — `ARCHITECTURE_mainnet_birth_resurrection`
-  §B1.5 · `RFP_genesis_ceremony_production` (gates G1–G8 proven live on devnet).
 - Synthesis engine spine — Phases A–F shipped.
 
 ---
@@ -296,7 +293,7 @@ alpha after the in-flight Synthesis Engine soak completes._
 
 ### What's in this release
 
-- **`setup_titan` one-liner installer (W1, complete)** — thin `setup_titan.sh`
+- **`setup_titan` one-liner installer (complete)** — thin `setup_titan.sh`
   bootstrap → audited in-repo wizard: host preflight, 3 modes
   (mainnet/devnet/local), venv + deps, Rust-daemon fetch (checksum-verified)
   or `--build-rust`, inference auto-detect (Ollama → OpenRouter), Telegram +
@@ -313,15 +310,11 @@ alpha after the in-flight Synthesis Engine soak completes._
 
 ### What's *not* yet in this release (deliberately deferred)
 
-- `--restore` (SSS 2-of-3 recovery flow) — W1.5, its own UX pass.
+- `--restore` (SSS 2-of-3 recovery flow) — its own UX pass.
 - The full-screen Textual TUI wrapper — the CLI wizard is the canonical
   engine; Textual polish lands post-v0.0.1.
 - Inference providers beyond Ollama + OpenRouter (OpenAI / Anthropic APIs)
   are tracked for later.
-
-### SPEC version embodied
-
-`titan-docs/specs/SPEC_titan_architecture.md v1.68.0` (internal).
 
 ### Verifying the binaries
 

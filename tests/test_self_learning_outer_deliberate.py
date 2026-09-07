@@ -1,11 +1,4 @@
-"""Offline tests for OML Phase C piece 6 — the explore-tick deliberative path.
-
-Verifies: (a) candidate_macro_classes draws verified-win, not-yet-emitted classes;
-(b) _emit_macro produces the exact SELF_LEARN_MACRO_READY S2 payload + marks emitted;
-(c) _outer_deliberate emits ONLY on a verified composite + always trains the outer
-policies; (d) the real OuterMeta+OuterReasoning integrate end-to-end through the
-deliberation with the in-worker win-oracle (no crash, policies advance).
-"""
+"""Offline tests for OML piece 6 — the explore-tick deliberative path."""
 import numpy as np
 import pytest
 
@@ -141,9 +134,10 @@ def test_outer_deliberate_noop_without_candidates():
 
 
 def test_real_engines_integrate_end_to_end():
-    """The REAL OuterMeta + OuterReasoning run through a deliberation with the
-    in-worker win-oracle — proving the piece-3/4/5/6 stack composes. Emit is
-    stochastic (depends on the chain delegating), so we assert it RUNS + TRAINS."""
+    """The REAL OuterMeta + OuterReasoning run through a deliberation with the in-worker win-oracle — proving the
+    piece-3/4/5/6 stack composes. Emit is stochastic (depends on the chain delegating), so we assert it RUNS +
+    TRAINS.
+    """
     np.random.seed(17)
     s = _store()
     _seed_wins(s, "combinatorics", 1, 6)

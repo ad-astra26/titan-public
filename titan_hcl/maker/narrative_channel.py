@@ -1,17 +1,4 @@
-"""NarrativeChannel — Tier 3 dispatch layer for Maker-Titan narrative understanding.
-
-Emits MAKER_NARRATION_REQUEST via DivineBus so language_worker can:
-  1. Ground Maker's words somatically (CGN MAKER_RESPONSE_LINKED)
-  2. Generate LLM narration (Titan's first-person reflection)
-  3. Write back via MAKER_NARRATION_RESULT → spirit_worker → ProposalStore
-
-The iron rule: Titan FEELS the response (Tier 2 somatic) BEFORE he
-UNDERSTANDS it (Tier 3 narrative). This channel fires AFTER somatic.
-
-Bus pattern: same as SomaticChannel — uses plugin.bus.publish(make_msg(...)).
-Fire-and-forget (non-blocking). LLM call happens asynchronously in
-language_worker subprocess.
-"""
+"""NarrativeChannel — Tier 3 dispatch layer for Maker-Titan narrative understanding."""
 import logging
 from typing import Optional
 
@@ -34,15 +21,7 @@ class NarrativeChannel:
         response: str,
         reason: str,
     ) -> None:
-        """Emit MAKER_NARRATION_REQUEST. Non-blocking fire-and-forget.
-
-        Args:
-            proposal_id: which proposal was responded to
-            proposal_type: ProposalType enum or string
-            title: proposal title (for LLM context)
-            response: "approve" or "decline"
-            reason: Maker's written reason (≥10 chars)
-        """
+        """Emit MAKER_NARRATION_REQUEST. Non-blocking fire-and-forget."""
         try:
             from titan_hcl.bus import make_msg
             ptype = (proposal_type.value

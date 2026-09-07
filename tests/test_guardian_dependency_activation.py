@@ -1,20 +1,4 @@
-"""Unit tests for SPEC §11.G.2.5 — dependency-driven activation (D-SPEC-90, v1.29.0).
-
-Covers `Guardian._activate_dependencies` without spawning real subprocesses:
-- No-op when module has no deps
-- Action=PROBE is skipped (only ENSURE_RUNNING activates)
-- Severity=SOFT is skipped (only CRITICAL activates)
-- Kind != MODULE is skipped (BINARY/SHM_SLOT/etc. don't go through this path)
-- Dep RUNNING → no-op + no event emitted
-- Dep DISABLED → WARNING + no activation
-- Dep unregistered → SUPERVISION_DEPENDENCY_BLOCKED emitted; dependent proceeds
-- Dep STOPPED + reachable → SUPERVISION_DEPENDENCY_ACTIVATING emitted; start() called
-- Dep READY observed before timeout → activation succeeds
-- Dep never READY within timeout → WARNING; dependent proceeds anyway
-
-Integration with meditation_worker is covered live (T3 cascade per
-RFP_phase_c_enhancements.md §1.7 OBS gates).
-"""
+"""Unit tests for — dependency-driven activation."""
 from __future__ import annotations
 
 import time
@@ -57,8 +41,9 @@ def _make_guardian():
 
 
 def _capture_bus_events(g: Guardian, types: tuple[str, ...]) -> list[dict]:
-    """Subscribe to bus events of the given types and return the list of
-    payloads captured. The list mutates as events arrive."""
+    """Subscribe to bus events of the given types and return the list of payloads captured. The list mutates as
+    events arrive.
+    """
     captured: list[dict] = []
     original_publish = g.bus.publish
 
@@ -98,7 +83,7 @@ def test_activate_dependencies_unregistered_module_is_noop():
 
 
 def test_probe_action_is_skipped():
-    """PROBE deps stay on the §11.G.2 respawn-only path; no activation."""
+    """PROBE deps stay on the respawn-only path; no activation."""
     g = _make_guardian()
     g.register(_spec("dep_target"))
     g.register(_spec("dependent", dependencies=[
@@ -220,8 +205,9 @@ def test_disabled_dep_skipped_with_warning():
 
 
 def test_unregistered_dep_emits_blocked_event_and_continues():
-    """If a dep is declared but never registered, BLOCKED event fires; dependent
-    proceeds (start() is not called for the missing dep)."""
+    """If a dep is declared but never registered, BLOCKED event fires; dependent proceeds (start() is not called for
+    the missing dep).
+    """
     g = _make_guardian()
     g.register(_spec("dependent", dependencies=[
         Dependency(
@@ -248,9 +234,9 @@ def test_unregistered_dep_emits_blocked_event_and_continues():
 
 
 def test_stopped_dep_triggers_activation_and_start():
-    """The happy path: dep is registered + STOPPED → ACTIVATING event +
-    start(dep) called + (simulated) transition to RUNNING completes within
-    the activation timeout."""
+    """The happy path: dep is registered + STOPPED → ACTIVATING event + start(dep) called + (simulated) transition to
+    RUNNING completes within the activation timeout.
+    """
     g = _make_guardian()
     g.register(_spec("dep_target"))
     # state defaults to STOPPED via Guardian.register
@@ -294,19 +280,9 @@ def test_stopped_dep_triggers_activation_and_start():
 
 
 def test_dep_never_reaches_ready_logs_warning_and_continues(caplog):
-    """If dep stays STOPPED past SUPERVISION_DEPENDENCY_ACTIVATION_TIMEOUT_S,
-    Guardian logs a WARNING and lets the dependent's start proceed anyway —
-    §11.G.2 respawn check catches a truly-down dep on the next cycle.
-
-    The wait is normally 30s; this test shortens it to 1s via monkeypatching
-    to keep test runtime sane.
+    """If dep stays STOPPED past SUPERVISION_DEPENDENCY_ACTIVATION_TIMEOUT_S, Guardian logs a WARNING and lets the
+    dependent's start proceed anyway — respawn check catches a truly-down dep on the next cycle.
     """
-    # Post-Phase-11 carve (D-SPEC-141 / v1.65.0 / §11.I.1): the dep-activation
-    # constant is read from the OrchestratorDepActivationMixin's own module
-    # namespace, not from the package init. Patch at the leaf module — which
-    # moved from `titan_hcl.guardian_hcl.dep_activation` to
-    # `titan_hcl.orchestrator.dep_activation` per the orchestrator/supervisor
-    # role split.
     import titan_hcl.orchestrator.dep_activation as guardian_mod
 
     g = _make_guardian()
@@ -346,11 +322,10 @@ def test_dep_never_reaches_ready_logs_warning_and_continues(caplog):
 
 
 def test_start_invokes_activate_dependencies_before_spawn():
-    """SPEC §11.G.2.5 contract — start(name) must invoke _activate_dependencies(name)
-    before the lock-protected spawn body runs. Verified by observing that the
-    dep transitions to RUNNING (via the spy's side effect inside
-    _activate_dependencies) BEFORE start() touches the dependent's _modules entry
-    state machine (visible via _cleanup_module which runs inside the lock).
+    """contract — start(name) must invoke _activate_dependencies(name) before the lock-protected spawn body runs.
+    Verified by observing that the dep transitions to RUNNING (via the spy's side effect inside
+    _activate_dependencies) BEFORE start() touches the dependent's _modules entry state machine (visible via
+    _cleanup_module which runs inside the lock).
     """
     g = _make_guardian()
     g.register(_spec("dep_target"))

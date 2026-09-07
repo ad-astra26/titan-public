@@ -1,25 +1,4 @@
-"""titan_hcl/core/probe_dispatcher.py — Phase 11 Chunk 11D probe bus-RPC infra.
-
-Per SPEC §11.I.2 / §11.I.3 (D-SPEC-141 / v1.65.0):
-
-- **Worker side** (`handle_module_probe_request`): when a worker receives
-  `MODULE_PROBE_REQUEST(name, probe_id)`, it (1) writes `state=probing` to
-  its own SHM slot, (2) runs `probe_fn(bus)` with wall-time budget ≤2s,
-  (3) writes `state=running` or `state=unhealthy` plus `last_probe_result`
-  to its SHM slot, and (4) replies `MODULE_PROBE_RESPONSE(probe_id, result)`
-  to titan_hcl. The dual SHM-write + bus-RPC reply lets titan_hcl verify
-  via BOTH channels per §11.I.2.
-
-- **Orchestrator side** (`ProbeDispatcher`): titan_hcl's 1Hz SHM poll
-  detects a slot's state transitioning to `booted` → constructs + dispatches
-  `MODULE_PROBE_REQUEST` via async bus-RPC with `asyncio.wait_for` timeout
-  per locked D3 → awaits `MODULE_PROBE_RESPONSE` → returns `ProbeResult`.
-  The 11F orchestrator wraps this with the 3-state escalation logic per
-  locked D4 (1 retry → restart-trigger → DISABLED).
-
-NO bus broadcasts for state transitions are emitted by either side per
-locked D1/D2. Bus carries only the request/response pair + command events.
-"""
+"""titan_hcl/core/probe_dispatcher.py — probe bus-RPC infra."""
 from __future__ import annotations
 
 import asyncio
@@ -35,7 +14,6 @@ from .module_state import ModuleStateWriter, ProbeResult
 logger = logging.getLogger(__name__)
 
 
-# ── Probe budget (locked D3) ──────────────────────────────────────────────────
 PROBE_TIMEOUT_S: float = 2.0
 
 
@@ -50,37 +28,7 @@ def handle_module_probe_request(
     state_writer: ModuleStateWriter,
     bus_client: Any = None,
 ) -> ProbeResult:
-    """Worker-side handler for an inbound MODULE_PROBE_REQUEST envelope.
-
-    Called from the worker's recv-loop when it receives:
-        {"type": "MODULE_PROBE_REQUEST", "src": "titan_hcl",
-         "dst": "<module_name>", "rid": <probe_id>, "payload": {"name": ...,
-         "probe_id": <probe_id>}}
-
-    The handler runs the worker's `probe_fn(bus_client)` if provided, writes
-    the resulting state + ProbeResult to the worker's SHM slot, AND sends
-    MODULE_PROBE_RESPONSE back on `send_queue`.
-
-    Modules without a `probe_fn` (the common case for legacy workers) get a
-    trivial pass-through `ProbeResult.ok_()` per SPEC §11.I.2 backward-compat
-    contract.
-
-    Args:
-        msg: the raw MODULE_PROBE_REQUEST bus message dict.
-        probe_fn: optional callable returning a ProbeResult. Called with
-                  `bus_client` if provided; pass None for the trivial-pass
-                  contract.
-        send_queue: worker→broker send_queue (the MODULE_PROBE_RESPONSE goes here).
-        module_name: this worker's canonical name (carried in the response payload).
-        state_writer: the worker's ModuleStateWriter (writes state transitions
-                      to its SHM slot).
-        bus_client: optional bus-client object passed to probe_fn for any
-                    needed bus access during probe (typically the worker's
-                    DivineBus client).
-
-    Returns:
-        The ProbeResult that was sent (useful for tests + logging).
-    """
+    """Worker-side handler for an inbound MODULE_PROBE_REQUEST envelope."""
     probe_id = msg.get("rid") or (msg.get("payload") or {}).get("probe_id") or str(uuid.uuid4())
 
     # 1. Transition to PROBING in SHM (single-writer per slot).
@@ -102,7 +50,7 @@ def handle_module_probe_request(
             raw = probe_fn(bus_client)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             if elapsed_ms > PROBE_TIMEOUT_S * 1000.0:
-                # Over budget — treat as failed per §11.I.3 ("Probes >2s log
+                # Over budget — treat as failed per ("Probes >2s log
                 # a WARN + treated as failed").
                 logger.warning(
                     "[handle_module_probe_request] %s: probe budget exceeded "
@@ -202,22 +150,7 @@ def handle_module_probe_request(
 # ── Orchestrator-side: dispatch MODULE_PROBE_REQUEST ──────────────────────────
 
 class ProbeDispatcher:
-    """titan_hcl-side probe dispatcher.
-
-    Holds a DivineBus reference + dispatches MODULE_PROBE_REQUEST async to
-    target workers. The 11F orchestrator owns the boot-pipeline integration;
-    this class is the bus-RPC primitive on top of which the 3-state
-    escalation per locked D4 is built.
-
-    Usage:
-
-        dispatcher = ProbeDispatcher(bus)
-        result = await dispatcher.dispatch_probe("agno_worker", timeout_s=2.0)
-        if result.ok:
-            ...
-        else:
-            ...  # 11F runs retry → restart-trigger → DISABLED escalation
-    """
+    """titan_hcl-side probe dispatcher."""
 
     def __init__(self, bus: Any, *, src: str = "titan_hcl") -> None:
         self._bus = bus
@@ -230,12 +163,7 @@ class ProbeDispatcher:
         timeout_s: float = PROBE_TIMEOUT_S,
         probe_id: Optional[str] = None,
     ) -> ProbeResult:
-        """Dispatch a probe RPC to `module_name` and await the reply.
-
-        Returns:
-            ProbeResult: the worker's reply. On bus failure / timeout, returns
-            a synthetic failed ProbeResult with appropriate ModuleError.
-        """
+        """Dispatch a probe RPC to `module_name` and await the reply."""
         pid = probe_id or str(uuid.uuid4())
         request_payload = {
             "type": MODULE_PROBE_REQUEST,

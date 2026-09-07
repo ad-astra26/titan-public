@@ -1,27 +1,4 @@
-"""
-language_state_publisher — Phase C Session 4 §4.B.7.
-
-Publishes language_state.bin from language_worker's
-update_language_stats() output. Mirrors the LANGUAGE_STATS_UPDATE bus
-event payload so consumers can read the same data via SHM (Preamble G18 —
-state transport is SHM, never bus).
-
-Schema per SPEC §7.1 language_state.bin:
-    {
-        vocab_total: int,
-        vocab_producible: int,
-        vocab_contextual: int,
-        avg_confidence: float,
-        max_confidence: float,
-        recent_words: list[str],
-        teacher_sessions_last_hour: int,
-        teacher_sessions_last_day: int,
-        composition_level: str,
-        teacher_compositions_since: int,
-        teacher_last_fire_time: float,
-        ts: float,
-    }
-"""
+""""""
 from __future__ import annotations
 
 import time
@@ -44,11 +21,8 @@ class LanguageStatePublisher(BaseStatePublisher):
         teacher_compositions_since: int = 0,
         teacher_last_fire_time: float = 0.0,
     ) -> dict[str, Any]:
-        """
-        Args:
-          language_stats — dict from language_pipeline.update_language_stats()
-          teacher_compositions_since — counter from language_worker scope
-          teacher_last_fire_time — last teacher trigger timestamp
+        """Args: language_stats — dict from language_pipeline.update_language_stats() teacher_compositions_since —
+        counter from language_worker scope teacher_last_fire_time — last teacher trigger timestamp
         """
         if not isinstance(language_stats, dict):
             language_stats = {}

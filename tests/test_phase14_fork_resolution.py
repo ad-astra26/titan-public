@@ -1,17 +1,4 @@
-"""Phase 14 / INV-Syn-26 — chain-local fork resolution + idempotent reseed.
-
-Covers:
-  1. Idempotent additive reseed materializes a missing primary at the next
-     free id when its canonical id is occupied by a non-primary, WITHOUT
-     clobbering the occupant (the T2/T3 `conversation` fork class of bug).
-  2. resolve_fork_id is a verified no-op on a fresh chain (T1 regression guard
-     — returns exactly the canonical FORK_* ids).
-  3. All 6 primaries are name-resolvable on every chain (the §3K.6 invariant).
-  4. Grep guard: no fork-int resolution by hardcoded map outside the resolver
-     in the choke-point modules.
-
-Run: python -m pytest tests/test_phase14_fork_resolution.py -v -p no:anchorpy
-"""
+"""chain-local fork resolution + idempotent reseed."""
 import sqlite3
 import pathlib
 
@@ -33,8 +20,7 @@ def _new_chain(tmp_path, titan_id="TZ"):
 
 
 def test_fresh_chain_is_canonical_noop(tmp_path):
-    """T1 regression guard — a freshly-born chain resolves every primary to its
-    canonical FORK_* id. The resolver MUST be a no-op where ids already match."""
+    """The resolver MUST be a no-op where ids already match."""
     tc = _new_chain(tmp_path)
     assert tc.resolve_fork_id("main") == FORK_MAIN == 0
     assert tc.resolve_fork_id("declarative") == FORK_DECLARATIVE == 1
@@ -56,10 +42,9 @@ def test_all_six_primaries_name_resolvable(tmp_path):
 
 
 def test_reseed_relocates_when_canonical_id_occupied(tmp_path):
-    """Simulate a T2/T3 chain born before FORK_CONVERSATION=5 existed: a
-    sidechain (`topic:expression`) holds id 5 and there is no `conversation`
-    fork. Re-opening the chain must (a) materialize `conversation` at the next
-    FREE id, (b) leave `topic:expression` untouched at id 5 (sovereign data)."""
+    """Re-opening the chain must (a) materialize `conversation` at the next FREE id, (b) leave `topic:expression`
+    untouched at id 5 (sovereign data).
+    """
     tc = _new_chain(tmp_path)
     db = pathlib.Path(tmp_path) / "index.db"
 
@@ -129,8 +114,9 @@ def test_reseed_is_purely_additive_no_occupant_mutation(tmp_path):
 
 
 def test_no_hardcoded_fork_resolution_outside_resolver():
-    """Grep guard (§3K.3.D) — the choke-point modules must not resolve a fork
-    id via the static FORK_IDS / fork_id_map / FORK_CONVERSATION constant."""
+    """Grep guard — the choke-point modules must not resolve a fork id via the static FORK_IDS / fork_id_map /
+    FORK_CONVERSATION constant.
+    """
     repo = pathlib.Path(__file__).resolve().parents[1]
     forbidden = {
         "titan_hcl/modules/timechain_worker.py": ["fork_id_map", "FORK_CONVERSATION", "FORK_IDS"],
@@ -150,11 +136,11 @@ def test_no_hardcoded_fork_resolution_outside_resolver():
 
 
 def test_zero_fork_int_resolution_writes_fleetwide():
-    """Strict INV-Syn-26 (zero-tolerance) — no `fork_id=FORK_<NAME>` resolution
-    write/query target anywhere in the timechain stack. Forks 0-4 are genesis-
-    pinned and never relocate, but resolution still routes through the resolver
-    so the class of bug can never recur. Structural `== FORK_MAIN` identity
-    comparisons + the `FORK_MAIN = 0` class const are exempt (not resolution)."""
+    """Strict (zero-tolerance) — no `fork_id=FORK_<NAME>` resolution write/query target anywhere in the timechain
+    stack. Forks 0-4 are genesis- pinned and never relocate, but resolution still routes through the resolver so
+    the class of bug can never recur. Structural `== FORK_MAIN` identity comparisons + the `FORK_MAIN = 0` class
+    const are exempt (not resolution).
+    """
     repo = pathlib.Path(__file__).resolve().parents[1]
     files = [
         "titan_hcl/logic/timechain_integrity.py",
@@ -175,8 +161,9 @@ def test_zero_fork_int_resolution_writes_fleetwide():
 
 
 def test_timechain_v2_fork_ids_is_seed_only():
-    """timechain_v2.FORK_IDS may exist only as a seed-default definition — never
-    referenced for resolution (resolution goes through _resolve_fork_id)."""
+    """timechain_v2.FORK_IDS may exist only as a seed-default definition — never referenced for resolution
+    (resolution goes through _resolve_fork_id).
+    """
     repo = pathlib.Path(__file__).resolve().parents[1]
     text = (repo / "titan_hcl/logic/timechain_v2.py").read_text()
     bad = []
@@ -190,7 +177,6 @@ def test_timechain_v2_fork_ids_is_seed_only():
     assert not bad, "timechain_v2 still resolves via FORK_IDS:\n" + "\n".join(bad)
 
 
-# ── Timechain Guardian (§3K.7) ──────────────────────────────────────────
 
 def _guardian(tmp_path):
     from titan_hcl.health.timechain_guardian import TimechainGuardianHealthCheck
@@ -199,8 +185,7 @@ def _guardian(tmp_path):
 
 
 def test_guardian_clean_chain_all_ok(tmp_path):
-    """On a healthy chain (all 6 primaries present) the completeness layer is
-    OK and recommends no heal."""
+    """On a healthy chain (all 6 primaries present) the completeness layer is OK and recommends no heal."""
     _new_chain(tmp_path)
     results = _guardian(tmp_path).check()
     by_layer = {r.layer: r for r in results}
@@ -210,9 +195,7 @@ def test_guardian_clean_chain_all_ok(tmp_path):
 
 
 def test_guardian_flags_missing_conversation_and_heals(tmp_path):
-    """Pre-reseed T2/T3 state (no conversation fork, id 5 = topic:expression)
-    must FLAG fork_completeness DEGRADED + recommend the reseed heal — proving
-    the guardian catches the BUG-FORK-CONVERSATION-MISSING-T2T3 class."""
+    """"""
     _new_chain(tmp_path)
     db = pathlib.Path(tmp_path) / "index.db"
     conn = sqlite3.connect(str(db))
@@ -273,12 +256,10 @@ def test_guardian_discovered_by_registry():
     assert "timechain_guardian" in found
 
 
-# ── (C) §3K.3.C conversation legacy provenance anchor ───────────────────
+# ── (C) conversation legacy provenance anchor ───────────────────
 
 def _relocated_chain_with_legacy_chat(tmp_path, n_chat=3, n_noise=2):
-    """Build a T2/T3-shape chain: fork 5 = topic:expression holding `n_chat`
-    genuine chat blocks (verified_output|chat tags) + `n_noise` non-chat blocks;
-    `conversation` reseeded to a relocated id."""
+    """"""
     from titan_hcl.logic.timechain import BlockPayload
     tc = _new_chain(tmp_path)
     db = pathlib.Path(tmp_path) / "index.db"
@@ -335,7 +316,7 @@ def test_legacy_anchor_idempotent(tmp_path):
 
 
 def test_legacy_anchor_noop_on_canonical_chain(tmp_path):
-    """Fresh/T1-shape chain (conversation == id 5) → no relocation → no anchor."""
+    """"""
     tc = _new_chain(tmp_path)
     assert tc.resolve_fork_id("conversation") == 5
     assert tc.write_conversation_legacy_anchor() is None

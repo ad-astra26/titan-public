@@ -1,19 +1,4 @@
-"""LLMJudge — Tier-1-LLM fallback scorer (Phase 8, INV-Syn-21).
-
-Runs in dream consolidation BEFORE ProceduralMiner. For every tool-call TX
-in the dream window with `scored_by=null` (P6 oracle routing returned
-`unknown` or didn't fire), produces a `{verdict, rationale, version_tag}`
-via an injected LLM provider, anchors ONE meta-fork batch TX with all
-verdicts (Merkle-batched per INV-Syn-12), then anchors ONE follow-up
-ScoredByPatch TX so OracleCoverage sees the updated A.6 numerator.
-
-Per-pass cap (default 200, most-recent first) bounds LLM cost per dream
-window. Older items wait for the next dream cycle.
-
-`version_tag` = `{model_id}|{prompt_sha256[:12]}` recorded on every
-verdict so future scoring-drift audits can re-evaluate outcomes against
-historical judges (per rFP §20 "Tier-1-LLM scoring drift" failure mode).
-"""
+"""LLMJudge — Tier-1-LLM fallback scorer."""
 from __future__ import annotations
 
 import hashlib
@@ -57,8 +42,7 @@ def _prompt_version_tag(model_id: str) -> str:
 
 
 def _render_record(tx: dict) -> str:
-    """Compact record string for the judge prompt. Keep small — the prompt
-    pays per tool-call TX."""
+    """Compact record string for the judge prompt. Keep small — the prompt pays per tool-call TX."""
     content = tx.get("content") or {}
     summary = {
         "tool_id": content.get("tool_id") or content.get("tool"),
@@ -104,9 +88,9 @@ def _parse_verdict(raw: str) -> Optional[dict]:
 
 
 def _merkle_root(leaves: list[bytes]) -> str:
-    """SHA-256 binary tree root with leaf duplication on odd counts.
-    Empty input → sha256(b'') so the proof is provably-non-empty (mirrors
-    Phase 5 `synthesis/merkle.py`)."""
+    """SHA-256 binary tree root with leaf duplication on odd counts. Empty input → sha256(b'') so the proof is
+    provably-non-empty (mirrors `synthesis/merkle.py`).
+    """
     if not leaves:
         return hashlib.sha256(b"").hexdigest()
     layer = [hashlib.sha256(l).digest() for l in leaves]
@@ -118,21 +102,7 @@ def _merkle_root(leaves: list[bytes]) -> str:
 
 
 class LLMJudge:
-    """Tier-1-LLM fallback judge. INV-Syn-21.
-
-    Constructor params:
-      tool_call_reader: `(since_ts, limit) -> list[dict]` returns tool-call
-                        TX dicts in the window. Same shape miner uses.
-      llm_provider: `(prompt: str, timeout_s: float) -> str` returns raw text.
-                    Tests inject a deterministic mock; production wires the
-                    Ollama Cloud provider (mirrors P4 ConsolidationPass).
-      model_id: identifier baked into version_tag (e.g. "gemma4:31b").
-      outer_memory_writer: anchors the verdict batch + scored_by patch.
-      bus_emit: optional `(event, payload)` callable for telemetry.
-      clock: time source (overridable for tests).
-      per_pass_cap: bound LLM cost per dream window (default 200).
-      timeout_s: per-TX LLM timeout (default 30.0).
-    """
+    """Tier-1-LLM fallback judge."""
 
     def __init__(
         self,
@@ -159,8 +129,9 @@ class LLMJudge:
     # ── Per-TX scoring ────────────────────────────────────────────────
 
     def score_tx(self, tx: dict) -> Optional[dict]:
-        """Return `{verdict, rationale, confidence, version_tag}` or None on
-        LLM failure / timeout / unparseable response."""
+        """Return `{verdict, rationale, confidence, version_tag}` or None on LLM failure / timeout / unparseable
+        response.
+        """
         prompt = JUDGE_PROMPT_TEMPLATE.format(record=_render_record(tx))
         try:
             raw = self._llm(prompt, self._timeout_s)
@@ -246,12 +217,6 @@ class LLMJudge:
                 patch_tx_hash = self._writer.write_scored_by_patch(entries=scored_pairs)
             except Exception as e:
                 logger.warning("[LLMJudge] write_scored_by_patch failed: %s", e)
-            # G1 (AUDIT §5.3): ALSO anchor a per-call tool_call_score TX on the
-            # PROCEDURAL fork for each scored call. Its tags (scored_by + the
-            # full 64-hex parent tx) survive v2 batch-sealing, so the procedural
-            # tool_call_reader overlays scored_by onto the tool_call records —
-            # the meta scored_by_patch above is kept as audit but v2 sealing
-            # drops its per-entry content, so the miner can't read it from there.
             for pair in scored_pairs:
                 try:
                     self._writer.write_tool_call_score(

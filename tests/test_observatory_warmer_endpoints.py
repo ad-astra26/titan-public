@@ -1,20 +1,4 @@
-"""
-Tests for /v4/vocabulary + /v4/timechain/verify + /v4/history warm-cache
-infrastructure (OBSERVATORY-API-LATENCY-AUDIT closure 2026-05-05 +
-BUG-TIMECHAIN-VERIFY-INLINE-COMPUTE-20260505 closure).
-
-Coverage:
-- Builder functions exist and have stable shape contracts
-- Warmer module-level globals exist
-- Warmers are idempotent (start flag prevents duplicate threads)
-- Cached getter starts warmer lazily on first call
-- Endpoints registered with correct paths
-- Lifespan eager-start references all 4 warmer functions
-
-These tests run without booting the API — they exercise the cache primitives
-in isolation. Live latency/parity verification happens via the post-deploy
-curl probes (see commit message).
-"""
+""""""
 from __future__ import annotations
 
 import threading

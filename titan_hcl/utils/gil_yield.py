@@ -1,31 +1,4 @@
-"""Bounded GIL holds for bulk in-process compute — one decision, not per-site copies.
-
-**Why this exists.** A worker's SHM heartbeat is written by a *thread*. Threads
-share one GIL, so putting bulk compute "on its own daemon thread" does NOT stop
-it starving the heartbeat — a point the codebase has now learned three times:
-
-* 2026-06-10 — a ~1500-item pass held the GIL ~50s → heartbeat starved →
-  guardian `heartbeat_timeout` crash-loop.
-* 2026-06-15 — the spine export held the GIL ~10s → false `shm_pid_dead` →
-  5-in-600s flap → module terminated (`engram_store.py` yield precedent).
-* 2026-08-16 — `DREAM SEQUENCE END total=177.8s` on T1, against a 60s
-  `heartbeat_timeout`. 100 `shm_pid_dead` events in 110 minutes: healthy
-  modules killed and respawned, whose churn then drove swap thrashing.
-
-`time.sleep()` RELEASES the GIL, giving the heartbeat thread a window to tick.
-Yielding every N iterations bounds the worst-case GIL hold to roughly one
-chunk's work regardless of dataset size or box load — which is the property
-that matters, because the datasets keep growing.
-
-**This is a liveness fix, not a throughput fix.** The sleep is deliberately tiny
-(~0.5 ms per chunk): at the default cadence a 100k-item pass spends well under a
-second yielding in total, in exchange for never being mistaken for dead.
-
-Reference precedent: `titan_hcl/synthesis/engram_store.py`
-(`_EXPORT_YIELD_EVERY=256`, `_EXPORT_YIELD_S=0.0005`) — the constants here match
-it so behaviour is uniform, and new call sites stop re-deriving them.
-See `feedback_no_bulk_cpu_on_worker_thread_gil_starves_heartbeat`.
-"""
+"""Bounded GIL holds for bulk in-process compute — one decision, not per-site copies."""
 from __future__ import annotations
 
 import time
@@ -39,28 +12,13 @@ YIELD_S: float = 0.0005
 
 
 def gil_yield() -> None:
-    """Release the GIL once, unconditionally.
-
-    Use between coarse phases (each of which may itself be long) so the
-    heartbeat thread gets a window even when the phases are opaque calls into
-    C extensions we cannot chunk from the outside.
-    """
+    """Release the GIL once, unconditionally."""
     time.sleep(YIELD_S)
 
 
 def maybe_yield(index: int, *, every: int = YIELD_EVERY,
                 sleep_s: float = YIELD_S) -> bool:
-    """Yield the GIL every `every` iterations. Returns True if it yielded.
-
-    Drop into any bulk loop::
-
-        for i, row in enumerate(rows):
-            ...
-            maybe_yield(i)
-
-    `every <= 0` disables yielding (returns False) so a caller can switch it off
-    from config without branching at the call site.
-    """
+    """Yield the GIL every `every` iterations. Returns True if it yielded."""
     if every <= 0 or index <= 0:
         return False
     if index % every:
@@ -70,20 +28,7 @@ def maybe_yield(index: int, *, every: int = YIELD_EVERY,
 
 
 class PhaseYielder:
-    """Yield between named phases and record where the time actually went.
-
-    A long sequence of coarse steps (the synthesis dream sequence being the
-    motivating case) cannot be chunked from outside, but it CAN yield between
-    steps — and the per-phase timings are what tell a future session which step
-    to chunk internally. Without them the only datum is a useless total.
-
-    Usage::
-
-        y = PhaseYielder()
-        y.phase("consolidation"); consolidation_pass.run()
-        y.phase("fork_gc");       fork_gc.sweep()
-        logger.info("phases=%s", y.summary())
-    """
+    """Yield between named phases and record where the time actually went."""
 
     def __init__(self) -> None:
         self._t0 = time.monotonic()

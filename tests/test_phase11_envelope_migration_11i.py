@@ -1,21 +1,4 @@
-"""
-Phase 11 §11.I.4 / D-SPEC-141 — @with_error_envelope migration (Chunk 11I).
-
-Verifies that every worker entry function under titan_hcl/modules/ +
-titan_hcl/persistence_entry.py has been decorated with
-`@with_error_envelope(module_name=..., subsystem="entry", ...)` per
-RFP §3H.2 11I and §3H.3 adoption pattern.
-
-The decorator:
-  - Catches every Exception escaping the entry-fn
-  - Publishes a typed `ModuleError(severity=FATAL, ...)` envelope on the
-    bus (MODULE_ERROR topic) BEFORE re-raising
-  - Preserves the original traceback via bare `raise`
-
-A regression that drops the decorator (e.g. a developer adding a new
-worker without it, or a refactor that strips it) surfaces as a hard
-test failure here so the §11.I.4 contract stays load-bearing.
-"""
+"""@with_error_envelope migration."""
 from __future__ import annotations
 
 import importlib
@@ -65,10 +48,6 @@ ENTRY_ROSTER: list[tuple[str, str, str]] = [
     ("titan_hcl.modules.synthesis_worker",               "synthesis_worker_main", "synthesis"),
     ("titan_hcl.modules.timechain_worker",               "timechain_worker_main", "timechain"),
     ("titan_hcl.modules.warning_monitor_worker",         "warning_monitor_worker_main", "warning_monitor"),
-    # Added 2026-09-06 — these four shipped without roster rows, so §11.I.4
-    # coverage was never asserted for them. pattern_logic_worker_main was in
-    # fact UNDECORATED: an exception escaping it surfaced no typed ModuleError
-    # on the bus at all. The drift check below is what surfaced them.
     ("titan_hcl.modules.felt_teaching_worker",           "felt_teaching_worker_main", "felt_teaching"),
     ("titan_hcl.modules.pattern_logic_worker",           "pattern_logic_worker_main", "pattern_logic"),
     ("titan_hcl.modules.self_learning_worker",           "self_learning_worker_main", "self_learning"),
@@ -80,9 +59,9 @@ ENTRY_ROSTER: list[tuple[str, str, str]] = [
 @pytest.mark.parametrize("mod_path,fn_name,catalog_name", ENTRY_ROSTER)
 def test_entry_function_is_decorated_with_error_envelope(
         mod_path: str, fn_name: str, catalog_name: str):
-    """Every worker entry function must be wrapped by
-    `with_error_envelope` so escaping exceptions surface a typed
-    ModuleError on the bus per §11.I.4."""
+    """Every worker entry function must be wrapped by `with_error_envelope` so escaping exceptions surface a typed
+    ModuleError on the bus
+    """
     mod = importlib.import_module(mod_path)
     fn = getattr(mod, fn_name, None)
     assert fn is not None, f"{mod_path}: missing entry fn '{fn_name}'"
@@ -90,14 +69,13 @@ def test_entry_function_is_decorated_with_error_envelope(
     # __wrapped__ on a callable that came from titan_hcl.modules.* is a
     # reliable load-bearing signal.
     assert hasattr(fn, "__wrapped__"), (
-        f"{mod_path}.{fn_name} is not wrapped — Phase 11 §11.I.4 requires "
-        f"`@with_error_envelope(module_name={catalog_name!r}, ...)` on every "
-        f"worker entry function")
+        f"{mod_path}.{fn_name} is not wrapped — requires `@with_error_envelope(module_name={catalog_name!r},...)` on every worker entry function")
 
 
 def test_envelope_publishes_module_error_on_uncaught_exception():
-    """End-to-end: when a wrapped entry raises, a ModuleError envelope
-    is dispatched via `_publish_envelope_safely` BEFORE the raise."""
+    """End-to-end: when a wrapped entry raises, a ModuleError envelope is dispatched via `_publish_envelope_safely`
+    BEFORE the raise.
+    """
     import queue as _queue_mod
 
     from titan_hcl.bus import MODULE_ERROR
@@ -131,24 +109,14 @@ def test_envelope_publishes_module_error_on_uncaught_exception():
 
 
 def test_roster_size_matches_catalog_worker_count():
-    """Sanity: ENTRY_ROSTER must enumerate every worker that
-    titan_hcl/modules/*.py exposes (plus persistence_entry). Drift
-    surfaces here so adding a new worker without decorating it is loud.
+    """Sanity: ENTRY_ROSTER must enumerate every worker that titan_hcl/modules/*.py exposes (plus persistence_entry).
+    Drift surfaces here so adding a new worker without decorating it is loud.
     """
     import glob
     import os
     import re
     from pathlib import Path
 
-    # ⚠️ This compared COUNTS, against `*_worker.py` files + 1. Two things were
-    # wrong with that. It missed `backup_orchestrator.py` — a real entry module
-    # whose filename does not end in `_worker`, so the expected count was one low
-    # and the roster read as over-full while four workers were genuinely absent.
-    # And a count can balance while the MEMBERS are wrong: add one worker, drop
-    # another, and the drift check that exists to be loud says nothing.
-    #
-    # Define the population the way the product does — a module that exports an
-    # entry function `<something>_main` — and compare SETS.
     repo = Path(__file__).parent.parent
     entry_def = re.compile(r"^(?:async +)?def (\w+_main)\(", re.MULTILINE)
     on_disk: dict[str, str] = {}
@@ -165,7 +133,5 @@ def test_roster_size_matches_catalog_worker_count():
     missing = sorted(set(on_disk) - rostered)
     stale = sorted(rostered - set(on_disk))
     assert not missing and not stale, (
-        f"ENTRY_ROSTER drift.\n"
-        f"  entry modules with NO roster row (§11.I.4 coverage unasserted): {missing}\n"
-        f"  roster rows with no entry module on disk: {stale}\n"
-        f"Run scripts/_phase11_11i_apply_error_envelope.py + update ENTRY_ROSTER.")
+        f"ENTRY_ROSTER drift.\n  entry modules with NO roster row: {missing}\n  roster rows with no entry module on disk: "
+        f"{stale}\nRun scripts/_phase11_11i_apply_error_envelope.py + update ENTRY_ROSTER.")

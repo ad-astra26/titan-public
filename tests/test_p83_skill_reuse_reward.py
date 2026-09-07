@@ -1,14 +1,4 @@
-"""P8.3 — skill_delegate reuse reward (RFP_titan_research_agent §7.P8.3).
-
-Closes the dead skill_delegate loop: the policy routed skill_delegate 954x/27d but
-produced 0 reward tuples ever, because the action fell in a dead zone (excluded from
-the non-verifiable stash AND from the tool-only ToolBackstop verdict). A KNOWLEDGE /
-ground-concept skill match is an oracle-VERIFIED reuse (the delegate-gate itself is
-the oracle, INV-Syn-20) → a SYNCHRONOUS intrinsic reward (weight*match*util) on the
-v1.1 direct path (mirrors idk_oracle), so the policy finally learns delegate. Coding
-skills (oracle=coding_sandbox) are RESERVED for the Lane-2 sandbox-verdict path so the
-two never double-credit.
-"""
+"""skill_delegate reuse reward."""
 from titan_hcl import bus
 from titan_hcl.modules.agno_hooks import (
     _skill_reuse_cfg, _emit_skill_reuse_reward)
@@ -37,7 +27,7 @@ def test_cfg_enabled_default_and_weight():
 def test_cfg_disabled_returns_none():
     sc = _skill_reuse_cfg(_Plugin(
         {"synthesis": {"self_learning": {"skill_reuse_reward_enabled": False}}}))
-    assert sc is None   # kill-switch off → delegate stays unrewarded (pre-P8.3 dead loop)
+    assert sc is None   # kill-switch off → delegate stays unrewarded (pre- dead loop)
 
 
 def test_cfg_custom_weight():
@@ -93,7 +83,7 @@ def test_emit_zero_when_no_utility():
 
 
 def test_emit_never_raises_without_bus():
-    # hot path: a missing bus must never break chat (INV-OML-7)
+    # hot path: a missing bus must never break chat
     _emit_skill_reuse_reward(_Plugin(bus_obj=None), _feat(), SKILL_DELEGATE, "q",
                              match_score=0.9, utility=0.8, cfg={"weight": 0.5})
 
@@ -123,7 +113,7 @@ def test_skill_reuse_reward_trains_delegate_via_direct_path(tmp_path):
 
 
 def test_skill_reuse_oracle_registered_at_oracle_tier():
-    # INV-MC-8 landmine: an unregistered src defaults to rank 0 → dropped on a
+    # landmine: an unregistered src defaults to rank 0 → dropped on a
     # contended join. skill_reuse_oracle must sit at the oracle (top) tier.
     assert _REWARD_SOURCE_RANK["skill_reuse_oracle"] == _REWARD_SOURCE_RANK["oracle"]
     assert _REWARD_SOURCE_RANK["skill_reuse_oracle"] == max(_REWARD_SOURCE_RANK.values())

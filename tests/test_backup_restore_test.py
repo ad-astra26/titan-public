@@ -1,4 +1,4 @@
-"""SPEC §24.12 + rFP §3.5 — weekly restore-test tests."""
+"""weekly restore-test tests."""
 
 from __future__ import annotations
 
@@ -200,8 +200,9 @@ async def test_weekly_test_fail_emits_fail_callback(tmp_path):
 
 @pytest.mark.asyncio
 async def test_weekly_test_callback_exception_is_recorded(tmp_path):
-    """Callback raising must not crash the test — exception is captured
-    in result.notes so observability still gets the bus payload."""
+    """Callback raising must not crash the test — exception is captured in result.notes so observability still gets
+    the bus payload.
+    """
     arweave = FakeArweave(); memos = FakeMemos()
     m = UnifiedManifest("T1", base_dir=str(tmp_path))
     e1 = _build_event(

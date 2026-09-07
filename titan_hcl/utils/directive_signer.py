@@ -1,12 +1,4 @@
-"""
-titan_hcl/utils/directive_signer.py — Prime Directive Signing & Verification.
-
-Cryptographic integrity for Titan's soul constitution. The constitution is signed
-at boot with SHA256 + Ed25519. Every LLM call verifies the hash (microseconds).
-Tampering triggers CRITICAL alert and Arweave restoration (M2).
-
-This is Titan's constitutional immune system — the most important 50 lines in the codebase.
-"""
+"""titan_hcl/utils/directive_signer.py — Prime Directive Signing & Verification."""
 import hashlib
 import json
 import logging
@@ -38,16 +30,7 @@ def sign_directives(
     signature_file: str = SIGNATURE_FILE,
     keypair_path: str = None,
 ) -> dict:
-    """Sign the constitution and store the signature file.
-
-    Args:
-        constitution_path: Path to titan_constitution.md
-        signature_file: Where to store the .sig file
-        keypair_path: Solana keypair for Ed25519 signing (optional, for on-chain)
-
-    Returns:
-        Dict with hash, signature (if keypair), timestamp
-    """
+    """Sign the constitution and store the signature file."""
     directive_hash = compute_constitution_hash(constitution_path)
 
     sig_data = {
@@ -86,10 +69,7 @@ def verify_directives(
     constitution_path: str = CONSTITUTION_PATH,
     signature_file: str = SIGNATURE_FILE,
 ) -> bool:
-    """Verify constitution hash matches stored signature. Microsecond operation.
-
-    Returns True if constitution is untampered, False if compromised.
-    """
+    """Verify constitution hash matches stored signature. Microsecond operation."""
     try:
         if not os.path.exists(constitution_path):
             logger.error("[DirectiveSigner] Constitution file missing: %s", constitution_path)
@@ -112,11 +92,6 @@ def verify_directives(
         return False
 
 
-# Hash-keyed parse cache: {constitution_hash: [directive strings]}. The
-# constitution is tiny (~7 KB) so the read+sha256 is microseconds, but keying
-# the parsed result on the hash means we only re-parse when the file actually
-# changes (and a changed file with a stale signature is caught by
-# verify_directives, the caller's tamper gate).
 _PRIME_DIRECTIVES_CACHE: dict = {}
 
 
@@ -124,18 +99,8 @@ def get_prime_directives(
     constitution_path: str = CONSTITUTION_PATH,
     signature_file: str = SIGNATURE_FILE,
 ) -> list[str]:
-    """Return the Prime Directives as a list of strings, read DIRECTLY from the
-    signed constitution file — no bus-RPC.
-
-    Security: the constitution's integrity is verified (hash == signed hash)
-    before the parsed directives are returned, so a tampered/MITM'd file yields
-    `[]` rather than injecting forged directives into the LLM context. The
-    caller (pre-hook) ALSO runs verify_directives at the top as the hard tamper
-    gate; this is the in-band confirmation for the read itself.
-
-    Subsecond (local file read + sha256 + one-time parse, then hash-cached).
-    Parses the `## Prime Directives` section: each `* **Name**: text` /
-    `- text` bullet becomes one directive string (markdown bullet stripped).
+    """Return the Prime Directives as a list of strings, read DIRECTLY from the signed constitution file — no bus-
+    RPC.
     """
     try:
         if not (os.path.exists(constitution_path) and os.path.exists(signature_file)):
@@ -185,18 +150,7 @@ def get_stored_hash(signature_file: str = SIGNATURE_FILE) -> Optional[str]:
 
 
 def restore_from_arweave(genesis_nft_address: str = None, rpc_url: str = None) -> bool:
-    """Restore constitution from Arweave permanent storage.
-
-    This is a stub for M2 (GenesisNFT) — once the constitution is uploaded to
-    Arweave and the TX ID stored in the GenesisNFT, this function will:
-    1. Read GenesisNFT metadata → extract Arweave TX ID
-    2. Fetch constitution from Arweave
-    3. Verify against on-chain directive hash
-    4. Replace local copy
-    5. Re-sign
-
-    For now, logs the attempt and returns False.
-    """
+    """Restore constitution from Arweave permanent storage."""
     logger.critical(
         "[DirectiveSigner] Arweave restore requested (genesis=%s) — "
         "NOT YET IMPLEMENTED (requires M2 GenesisNFT)",
@@ -209,10 +163,7 @@ def ensure_signed(
     signature_file: str = SIGNATURE_FILE,
     keypair_path: str = None,
 ) -> dict:
-    """Ensure constitution is signed. Sign if not yet signed or if hash changed.
-
-    Called at boot. Returns the signature data.
-    """
+    """Ensure constitution is signed. Sign if not yet signed or if hash changed."""
     if verify_directives(constitution_path, signature_file):
         with open(signature_file) as f:
             sig_data = json.load(f)

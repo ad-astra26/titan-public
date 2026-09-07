@@ -1,41 +1,4 @@
-"""
-Reflex Worker — L3 Subprocess (rFP_microkernel_phase_a8 §A.8.5).
-
-Hosts a stateless ReflexCollector instance (no executors registered) that
-performs the aggregation step of the reflex arc:
-  group signals → guardian-shield fast-path → combined confidence
-  → threshold + cooldown filter → top-N selection.
-
-Cooldowns are owned by the parent's ReflexProxy (the parent runs the
-executors and writes cooldowns on successful fire). Each request from
-the proxy includes the current cooldowns snapshot.
-
-Bus protocol:
-  CONSUMES: QUERY(dst="reflex", payload.action="aggregate",
-              payload.signals, payload.stimulus_features,
-              payload.focus_magnitude, payload.cooldowns)
-  EMITS:    RESPONSE(dst=requester, payload={
-              "selected_serial": [{"reflex_type", "combined_confidence",
-                                   "signals"}],
-              "notices": []
-            })
-            REFLEX_READY (titan_id, ts) — once on boot
-            MODULE_HEARTBEAT — Guardian state machine
-            (MODULE_READY emit RETIRED 2026-05-27 per Phase 11
-            D-SPEC-141 / v1.65.0 locked D2 — readiness now flows via
-            module_reflex_state.bin SHM slot + MODULE_PROBE_REQUEST)
-
-When `microkernel.a8_reflex_subprocess_enabled=false` (default), this
-worker is NOT autostarted by Guardian — the parent's reflex_collector
-is the regular ReflexCollector (legacy behavior, byte-identical).
-
-When the flag flips, parent's reflex_collector becomes a ReflexProxy
-that bus-requests this worker for aggregation. Executors stay parent-
-resident (they reference plugin.soul / plugin.metabolism / plugin.
-memory_proxy etc. and cannot trivially move).
-
-See: titan-docs/rFP_microkernel_phase_a8_l2_l3_residency_completion.md §A.8.5
-"""
+"""Reflex Worker — L3 Subprocess."""
 from __future__ import annotations
 
 import logging
@@ -53,11 +16,6 @@ logger = logging.getLogger("reflex")
 _HEARTBEAT_INTERVAL_S = 30.0
 
 
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel mirrored to
-# `module_reflex_state.bin` via ModuleStateWriter so titan_hcl's 1Hz SHM
-# poll + the orchestrator's MODULE_PROBE_REQUEST dispatcher see real
-# liveness. Flipped True only after the ReflexCollector aggregator is
-# constructed.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -68,15 +26,8 @@ _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 @with_error_envelope(module_name="reflex", subsystem="entry", severity=_phase11_sev.FATAL)
 def reflex_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
-    """Main loop for the Reflex worker subprocess.
-
-    Args:
-        recv_queue: bus → worker
-        send_queue: worker → bus
-        name: Guardian module name (must equal "reflex")
-        config: full config dict — used for titan_id + reflex params.
-    """
-    # Phase 11 §11.I.5 — reset module-level readiness flag.
+    """Main loop for the Reflex worker subprocess."""
+    # reset module-level readiness flag.
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -86,7 +37,6 @@ def reflex_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 single-writer) ──
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -121,16 +71,15 @@ def reflex_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         logger.error("[ReflexWorker] aggregator init failed: %s — exiting", e)
         return
 
-    # ── Phase 11 §11.I.2 — SHM slot transition starting → booted ─────
-    # MODULE_READY bus emit DELETED per D-SPEC-141 / v1.65.0 locked D2.
+    # ── — SHM slot transition starting → booted ─────
+    # MODULE_READY bus emit DELETED per /.
     # REFLEX_READY broadcast retained — domain event for subscribers.
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[ReflexWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[ReflexWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[ReflexWorker] Phase 11 write_state(booted) failed: %s",
@@ -164,7 +113,7 @@ def reflex_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 })
             except Exception:
                 pass
-            # Phase 11 §11.I.5 — SHM slot heartbeat sidecar (same cadence
+            # SHM slot heartbeat sidecar (same cadence
             # as the legacy bus path so guardian_hcl's SHM-staleness
             # detector sees fresh data).
             if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
@@ -183,15 +132,11 @@ def reflex_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
         msg_type = msg.get("type")
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
-        # Spawn-mode workers outlive kernel swap via BUS_HANDOFF adoption.
-        # Added 2026-04-28 PM during shadow swap E2E test (newer worker
-        # missing original 15-worker wiring).
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
+        # ── — MODULE_PROBE_REQUEST handler ─────────────
         if msg_type == "MODULE_PROBE_REQUEST":
             try:
                 from titan_hcl.core.probe_dispatcher import (

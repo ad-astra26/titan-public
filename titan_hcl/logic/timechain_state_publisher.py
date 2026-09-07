@@ -1,13 +1,4 @@
-"""
-timechain_state_publisher — Phase C Session 3 §4.B.9.
-
-Publishes timechain_state.bin from a ``TimeChain`` instance + module-level
-``get_tx_latency_stats`` / ``get_block_delta_stats`` accessors. Owned by
-timechain_worker.
-
-Source: TimeChain instance attrs (total_blocks, chi_spent total, fork
-summary via ContractStore + Mempool) + module-level latency/delta stats.
-"""
+""""""
 from __future__ import annotations
 
 from typing import Any
@@ -61,14 +52,6 @@ class TimechainStatePublisher(BaseStatePublisher):
         total_blocks = int(getattr(tc, "total_blocks", 0) or 0)
         chi_spent_total = float(getattr(tc, "chi_spent_total", 0.0) or 0.0)
 
-        # Phase 11 W9 (2026-05-27) — publish genesis hash (16-char prefix)
-        # so OutputVerifier can read it via SHM instead of constructing its
-        # own TimeChain instance at agno_worker boot (the heavy ~169s
-        # cold-start that D-SPEC-138 eager-warmed was caused by exactly
-        # this redundant TimeChain.open). Consumers: OutputVerifier in
-        # agno_worker process + any other reader needing the genesis
-        # identifier. Empty string when genesis hasn't been written yet
-        # (cold-boot pre-genesis or chain corrupt).
         genesis_hash_hex_16 = ""
         try:
             if getattr(tc, "has_genesis", False):

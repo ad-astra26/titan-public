@@ -1,8 +1,4 @@
-"""
-Media Proxy — bridge to the MediaWorker for image/audio digestion.
-
-Lazy module: starts on first use (when media is first queued).
-"""
+"""Media Proxy — bridge to the MediaWorker for image/audio digestion."""
 import logging
 import os
 import shutil
@@ -24,12 +20,7 @@ class MediaProxy:
         os.makedirs(self._queue_dir, exist_ok=True)
 
     def queue_file(self, file_path: str) -> bool:
-        """
-        Queue a media file for digestion.
-
-        Copies the file to the media queue directory and ensures
-        the MediaWorker is running.
-        """
+        """Queue a media file for digestion."""
         try:
             src = Path(file_path)
             if not src.exists():

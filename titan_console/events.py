@@ -1,25 +1,4 @@
-"""Per-device outbound event queue for the Titan ⇄ App channel.
-
-RFP_titan_app_event_channel Phase 1. The Console Agent owns a durable, sole-writer
-per-device queue (AG-EVT-1). Anything that needs to reach a paired phone — Titan's
-cognition (an internal-key ``/console/events/enqueue`` call) or the Console Agent
-itself (``HealthMonitor``) — appends an event; the phone drains it over a held
-long-poll (``GET /console/events``) and acks a monotonic cursor so each event is
-delivered exactly once (AG-EVT-2). The queue lives entirely in the Console Agent,
-so it works while the kernel is down (AG-EVT-3 / AG2).
-
-Storage (under ``~/.titan/devices/<device_id>/``; redirected by ``ctx.secrets_path``
-in tests because the path comes from ``pairing._titan_dir``):
-  outbox.jsonl   one JSON event per line — appended on enqueue, rewritten-minus-acked
-                 on ack. Atomic single-writer (AG-EVT-1).
-  cursor.json    {"next_seq": int} — the monotonic sequence allocator. It never resets
-                 on prune, so a phone's cursor stays valid after the outbox empties.
-
-Concurrency: the Console Agent is a ``ThreadingHTTPServer`` — enqueue/ack/drain may be
-called on different request threads at once. A per-device lock serializes writes; a
-per-device ``threading.Event`` wakes a held long-poll the instant an event lands. The
-held wait runs on its own request thread, so it never blocks other console calls.
-"""
+"""Per-device outbound event queue for the Titan ⇄ App channel."""
 from __future__ import annotations
 
 import json
@@ -91,14 +70,14 @@ def _rewrite(outbox: Path, events: list) -> None:
     outbox.parent.mkdir(parents=True, exist_ok=True)
     tmp = outbox.with_suffix(outbox.suffix + ".tmp")
     tmp.write_text("".join(json.dumps(e) + "\n" for e in events))
-    tmp.replace(outbox)  # atomic single-writer (AG-EVT-1)
+    tmp.replace(outbox)  # atomic single-writer
 
 
 def enqueue(ctx, device_id: str, *, type: str, payload=None,
             urgency: str = "normal", dedupe_key: str | None = None) -> dict:
-    """Append an event to a device's queue and wake any held long-poll. Returns the
-    stored event. A ``dedupe_key`` that matches an already-pending (un-acked) event is a
-    no-op returning that event — no double delivery (AG-EVT-2)."""
+    """Append an event to a device's queue and wake any held long-poll. Returns the stored event. A dedupe_key that
+    matches an already-pending (un-acked) event is a no-op returning that event — no double delivery.
+    """
     sid = _safe_id(device_id)
     waiter = _waiter_for(sid)
     with _lock_for(sid):
@@ -135,9 +114,9 @@ def pending(ctx, device_id: str, since: int) -> tuple[list, int]:
 
 
 def drain(ctx, device_id: str, since: int, wait_s: int) -> tuple[list, int]:
-    """Long-poll drain: return pending events immediately, else hold up to ``wait_s``
-    (clamped to ``_MAX_WAIT_S``) for an enqueue, then return. ``wait_s<=0`` = instant
-    drain (what the WorkManager periodic job uses)."""
+    """Long-poll drain: return pending events immediately, else hold up to ``wait_s`` (clamped to ``_MAX_WAIT_S``)
+    for an enqueue, then return. ``wait_s<=0`` = instant drain (what the WorkManager periodic job uses).
+    """
     sid = _safe_id(device_id)
     waiter = _waiter_for(sid)
     waiter.clear()  # clear before reading → no lost wakeup if an enqueue races the wait
@@ -161,17 +140,12 @@ def ack(ctx, device_id: str, cursor: int) -> int:
     return pruned
 
 
-# ── inbound queue (phone → console → kernel) ─────────────────────────────────
-# The symmetric mirror of the outbox: when the Maker taps a Channel-2 action button
-# or a feedback chip (RFP §7.3), the phone POSTs /console/events/respond and the item
-# lands here, durably. The co-located kernel consumer drains it over a local internal-key
-# route. Sole-writer = the Console Agent (AG-EVT-1); it survives a kernel-down (AG-EVT-3)
-# because the Console Agent is the stable crash domain — the kernel reads it when back up.
 
 def append_inbox(ctx, device_id: str, item: dict) -> dict:
-    """Append a phone→kernel item (an action response or a feedback chip) to the device's
-    inbox and return it with an allocated monotonic ``seq`` + ``ts``. The kernel drains it
-    via ``drain_inbox``; this never blocks (no held wait — the consumer polls)."""
+    """Append a phone→kernel item (an action response or a feedback chip) to the device's inbox and return it with an
+    allocated monotonic ``seq`` + ``ts``. The kernel drains it via ``drain_inbox``; this never blocks (no held
+    wait — the consumer polls).
+    """
     sid = _safe_id(device_id)
     item = item if isinstance(item, dict) else {}
     with _lock_for(sid):

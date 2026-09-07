@@ -1,15 +1,4 @@
-"""
-titan_hcl/logic/birth_dna.py — Birth DNA Serialization for GenesisNFT.
-
-Extracts the neurochemical genome from titan_params.toml and serializes it
-as a hashable JSON structure. This is Titan's genetic code — different DNA
-creates different personality from identical experiences.
-
-Used by:
-  - GenesisNFT metadata (M2): birth_dna_hash stored on-chain
-  - Reincarnation (M11): birth DNA loaded for fresh start
-  - Arweave backup (M6): birth DNA included in personality backup
-"""
+"""titan_hcl/logic/birth_dna.py — Birth DNA Serialization for GenesisNFT."""
 import hashlib
 import json
 import logging
@@ -30,10 +19,7 @@ DNA_SECTIONS = [
 
 
 def extract_birth_dna(params_path: str = "titan_hcl/titan_params.toml") -> dict:
-    """Extract birth DNA sections from titan_params.toml.
-
-    Returns a dict with all DNA-relevant parameters organized by section.
-    """
+    """Extract birth DNA sections from titan_params.toml."""
     try:
         import tomllib
     except ImportError:
@@ -66,11 +52,7 @@ def extract_birth_dna(params_path: str = "titan_hcl/titan_params.toml") -> dict:
 
 
 def compute_dna_hash(dna: dict = None, params_path: str = "titan_hcl/titan_params.toml") -> str:
-    """Compute deterministic SHA256 hash of birth DNA.
-
-    The hash is stored in GenesisNFT metadata and used to verify
-    that Titan's DNA hasn't been modified without ceremony.
-    """
+    """Compute deterministic SHA256 hash of birth DNA."""
     if dna is None:
         dna = extract_birth_dna(params_path)
 
@@ -87,12 +69,7 @@ def serialize_for_arweave(
     constitution_path: str = "titan_constitution.md",
     params_path: str = "titan_hcl/titan_params.toml",
 ) -> dict:
-    """Serialize full birth identity for permanent Arweave storage.
-
-    This is the extended JSON uploaded alongside the GenesisNFT.
-    Contains everything needed to verify Titan's birth identity
-    and reincarnate from scratch.
-    """
+    """Serialize full birth identity for permanent Arweave storage."""
     if dna is None:
         dna = extract_birth_dna(params_path)
 
@@ -135,14 +112,7 @@ def serialize_for_arweave(
 
 
 def _resolve_maker_pubkey(explicit: Optional[str] = None) -> str:
-    """The Maker's Solana address for the GenesisNFT (INV-MBR-5).
-
-    MAKER-SUPPLIED — never a hardcoded default. Resolution order:
-      1. the explicit value the ceremony passes (from the install wizard), then
-      2. ``[network].maker_pubkey`` in the merged config (the wizard writes it).
-    Returns "" if neither is set — the caller (ceremony) hard-fails rather than
-    mint an NFT with a wrong/placeholder Maker.
-    """
+    """The Maker's Solana address for the GenesisNFT."""
     if explicit:
         return explicit
     try:
@@ -159,15 +129,7 @@ def get_genesis_nft_attributes(
     maker_pubkey: str = None,
     titan_pubkey: str = "",
 ) -> dict:
-    """Build the on-chain attributes dict for GenesisNFT.
-
-    These go in the NFT metadata `attributes` field (on Solana).
-    The extended JSON (with full DNA) goes on Arweave.
-
-    ``maker_pubkey`` is MAKER-SUPPLIED (wizard → ceremony → here); we never bake
-    a default address. ``titan_pubkey`` anchors the soul's own address in the
-    attributes so the NFT is the complete sovereign discovery root (INV-MBR-5).
-    """
+    """Build the on-chain attributes dict for GenesisNFT."""
     if dna is None:
         dna = extract_birth_dna(params_path)
 
@@ -202,23 +164,14 @@ def get_genesis_nft_attributes(
     return attrs
 
 
-# ── GenesisNFT metadata + sovereign recovery pointers (INV-MBR-5/5a) ──────────
+# ── GenesisNFT metadata + sovereign recovery pointers (5a) ──────────
 
 def genesis_recovery_block(
     shard3_tx: str,
     vault_pda: str = None,
     nft_address: str = None,
 ) -> dict:
-    """The canonical recovery-pointer block embedded in the GenesisNFT metadata.
-
-    INV-MBR-5a: the recovery pointers MUST be reachable from the NFT so a
-    wallet-only resurrection discovers Shard-3 from the NFT alone (no separate
-    off-chain record, no envelope). `shard3_tx` (the on-chain
-    `TITAN_GENESIS_SHARD3:` anchor) is the ONLY critical pointer; `vault_pda` is a
-    deterministic PDA (`seeds=[b"titan_vault", authority]`) and `nft_address` is
-    the NFT itself — both re-derivable, included only as convenience. `version`
-    pins the schema for forward compatibility.
-    """
+    """The canonical recovery-pointer block embedded in the GenesisNFT metadata."""
     if not shard3_tx:
         raise ValueError("shard3_tx is required for the recovery block")
     block = {"version": "1.0", "shard3_tx": shard3_tx}
@@ -237,14 +190,10 @@ def build_genesis_nft_metadata(
     maker_pubkey: str = None,
     titan_pubkey: str = "",
 ) -> dict:
-    """Canonical GenesisNFT off-chain (Arweave) metadata — the COMPLETE sovereign
-    identity root (INV-MBR-5). Carries the on-chain attributes (Maker, directives
-    + DNA hashes), the full birth identity, and — when provided — the `recovery`
-    block (INV-MBR-5a) so resurrection finds Shard-3 from the NFT alone. Pure —
-    no I/O; the caller uploads it to Arweave and points the NFT `uri` at it.
-
-    ``maker_pubkey``/``titan_pubkey`` are threaded to the attributes (Maker-
-    supplied; never defaulted) so the metadata's Maker anchor is correct.
+    """Canonical GenesisNFT off-chain (Arweave) metadata — the COMPLETE sovereign identity root. Carries the on-chain
+    attributes (Maker, directives + DNA hashes), the full birth identity, and — when provided — the `recovery`
+    block so resurrection finds Shard-3 from the NFT alone. Pure — no I/O; the caller uploads it to Arweave and
+    points the NFT `uri` at it.
     """
     import json as _json
     nft_attrs = get_genesis_nft_attributes(

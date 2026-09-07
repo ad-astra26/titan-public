@@ -1,5 +1,5 @@
-//! Build script: capture git short SHA + build timestamp at compile time per
-//! SPEC §13 `--version` output discipline. Mirrors `titan-kernel-rs/build.rs`.
+//! Build script: capture git short SHA + build timestamp at compile time per `--version` output discipline.
+//! Mirrors `titan-kernel-rs/build.rs`.
 
 use std::process::Command;
 

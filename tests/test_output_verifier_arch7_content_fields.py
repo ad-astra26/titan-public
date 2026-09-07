@@ -1,18 +1,4 @@
-"""arch §7 conformance — `build_timechain_payload` Phase 3 content carry.
-
-Phase 3 (D-SPEC-127). Verifies the pass-path conversation-fork TX
-content now carries the full arch §7 normative shape:
-
-    user_msg, agent_response, tool_calls[], neuromods{},
-    embedding_hash (132D), importance, topic_tags[]
-
-plus the Phase 2 closure fields (chat_id, user_id_hash, turn_index,
-output_hash, prompt_hash, signature, channel, checks, violation_type,
-titan_id) — both pre-P3 and P3-NEW must be present.
-
-Also verifies tool_calls cap + non-dict defensive coercion +
-backward-compat (callers passing no P3 kwargs get safe defaults).
-"""
+"""arch conformance — `build_timechain_payload` content carry."""
 from __future__ import annotations
 
 import unittest
@@ -23,8 +9,7 @@ from titan_hcl.synthesis import user_id_hash as uih
 
 
 class _OVGStub:
-    """Just enough OutputVerifier to test build_timechain_payload in
-    isolation."""
+    """Just enough OutputVerifier to test build_timechain_payload in isolation."""
 
     def __init__(self) -> None:
         self._titan_id = "T_TEST"
@@ -112,8 +97,9 @@ class TestArchSection7ContentFields(unittest.TestCase):
         self.assertAlmostEqual(payload["content"]["importance"], 0.85)
 
     def test_topic_tags_carried_in_content_AND_tags(self):
-        """topic_tags appear BOTH in tags list (auto-sidechain trigger)
-        AND in content (self-describing payload for retrieval)."""
+        """topic_tags appear BOTH in tags list (auto-sidechain trigger) AND in content (self-describing payload for
+        retrieval).
+        """
         payload = self.ov.build_timechain_payload(
             _pass_result(), prompt_text="hi",
             user_id="maker", chat_id="s1",
@@ -125,16 +111,6 @@ class TestArchSection7ContentFields(unittest.TestCase):
         self.assertEqual(payload["content"]["topic_tags"],
                          ["topic:solana", "topic:kuzu"])
 
-    # ── P3 sovereignty anchor (RFP_synthesis_decision_authority) ──────
-    #
-    # History: the v0.22.0 `sovereignty{needed,satisfied}` dict was reverted
-    # in synthesis-engine 0.24.0 (it was used as a boot-seed READBACK source,
-    # which the conv-fork v2 seal made unreadable → the rolling meter now seeds
-    # from synthesis.duckdb::sovereignty_marks, tests in
-    # tests/test_sovereignty_boot_seed.py). The Decision-Authority RFP re-adds a
-    # DIFFERENT field — the ONE per-reply scalar `S = 0.7·E + 0.3·V` — to ANCHOR
-    # it on the reply's TX (committed to tx_merkle_root). It is NOT a readback
-    # source (that's sovereignty_marks); it rides the thought as provenance.
 
     def test_sovereignty_anchored_on_pass_path(self):
         payload = self.ov.build_timechain_payload(
@@ -160,8 +136,9 @@ class TestArchSection7ContentFields(unittest.TestCase):
         self.assertEqual(payload["content"]["sovereignty"], 0.0)
 
     def test_sovereignty_default_is_zero(self):
-        """Non-chat callers (no sovereignty kwarg) anchor S=0.0 — the honest
-        'Titan supplied none of this reply from substrate' reading."""
+        """Non-chat callers (no sovereignty kwarg) anchor S=0.0 — the honest 'Titan supplied none of this reply from
+        substrate' reading.
+        """
         payload = self.ov.build_timechain_payload(
             _pass_result(), prompt_text="hi",
             user_id="maker", chat_id="s1")
@@ -170,8 +147,9 @@ class TestArchSection7ContentFields(unittest.TestCase):
     # ── Defaults preserve byte-compatible behavior ────────────────
 
     def test_no_p3_kwargs_yields_safe_defaults(self):
-        """Pre-P3 callers passing no new kwargs get explicit empty
-        defaults — content shape is a strict superset of the P2 shape."""
+        """Pre-P3 callers passing no new kwargs get explicit empty defaults — content shape is a strict superset of the
+        P2 shape.
+        """
         payload = self.ov.build_timechain_payload(
             _pass_result(), prompt_text="hi",
             user_id="maker", chat_id="s1", turn_index=0)
@@ -185,7 +163,7 @@ class TestArchSection7ContentFields(unittest.TestCase):
         self.assertEqual(c["topic_tags"], [])
 
     def test_p2_fields_kept_alongside_p3(self):
-        """Phase 2 closure fields MUST still be present."""
+        """closure fields MUST still be present."""
         payload = self.ov.build_timechain_payload(
             _pass_result(), prompt_text="hi",
             user_id="maker", chat_id="s1", turn_index=7)
@@ -214,8 +192,7 @@ class TestArchSection7ContentFields(unittest.TestCase):
         self.assertEqual(len(payload["content"]["tool_calls"]), cap)
 
     def test_non_dict_tool_call_entries_skipped(self):
-        """Defensive — caller could be a misconfigured agno; OVG must
-        not crash on garbage entries."""
+        """Defensive — caller could be a misconfigured agno; OVG must not crash on garbage entries."""
         mixed = [
             {"tool": "a"},
             "not-a-dict",
@@ -241,11 +218,10 @@ class TestArchSection7ContentFields(unittest.TestCase):
         nm["DA"] = 0.99
         self.assertEqual(payload["content"]["neuromods"]["DA"], 0.5)
 
-    # ── Blocked path is unchanged (no §7 content carry) ───────────
+    # ── Blocked path is unchanged (no content carry) ───────────
 
     def test_blocked_path_unchanged_no_p3_fields(self):
-        """Blocked TXs route to meta fork as security alerts — no
-        §7 content carry (those fields are conversation-only)."""
+        """Blocked TXs route to meta fork as security alerts — no content carry (those fields are conversation-only)."""
         result = OVGResult(
             passed=False, output_text="",
             signature="",

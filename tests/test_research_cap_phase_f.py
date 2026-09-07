@@ -1,16 +1,4 @@
-"""Phase F (RFP_research_resilience_and_knowledge_unification §7.F) — offline.
-
-Verifies the unified agent research-tool path + the per-turn invocation cap:
-  1. The cap helpers (_research_cap_reset / _research_cap_allow) bound calls per
-     turn and reset cleanly (fail-open).
-  2. The RESEARCH reflex (reflex_executors.execute_research) routes through the
-     shared _dispatch_knowledge_research helper and respects the cap.
-  3. The agno research TOOL (agno_tools.create_tools → research) routes through
-     the SAME helper, respects the SHARED cap, and returns a steering message
-     when capped.
-
-Run isolated (TorchRL mmap Bus): python -m pytest tests/test_research_cap_phase_f.py -v -p no:anchorpy
-"""
+"""offline."""
 import asyncio
 
 import pytest
@@ -29,8 +17,9 @@ class _StubMemory:
 
 
 class _StubPlugin:
-    """Minimal plugin: truthy sage_researcher (the cap/route guards), a memory
-    stub, and the source-extractor the tool calls on a hit."""
+    """Minimal plugin: truthy sage_researcher (the cap/route guards), a memory stub, and the source-extractor the
+    tool calls on a hit.
+    """
     def __init__(self):
         self.sage_researcher = object()
         self.memory = _StubMemory()

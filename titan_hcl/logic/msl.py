@@ -1,21 +1,4 @@
-"""Multisensory Synthesis Layer (MSL) — Phase 1-5 Core Infrastructure.
-
-Top-level RL-trained orchestrator that binds visual, audio, language, pattern,
-inner/outer state, and neuromodulator signals into cross-modal context.
-
-Architecture: ADDITIVE — all existing direct pathways remain unchanged.
-MSL enriches downstream systems (meta-reasoning, composition) with cross-modal
-attention weights, distilled context, and predictive coding signals.
-
-See: titan-docs/rFP_multisensory_synthesis_layer.md
-
-Phase 1: temporal buffer, policy network, snapshot collection, predictive coding.
-Phase 2: "I" grounding — convergence detection, confidence tracking, EMA recipe.
-Phase 3: Concept cascade — YOU/YES/NO/WE/THEY grounding from kin/social/reasoning.
-Phase B: Neuromod coupling — NE/GABA/DA/ACh → HomeostaticAttention parameters.
-Phase 5: "I AM" event detection — computed chi_coherence, sustained coherence,
-         rare emergence events logged with pi value at the moment.
-"""
+"""Multisensory Synthesis Layer (MSL) — Core Infrastructure."""
 
 from __future__ import annotations
 
@@ -46,8 +29,8 @@ DEFAULT_OUTPUT_DIM = 51
 ATTN_SLICE = slice(0, 7)         # attention_weights[7]
 PRED_SLICE = slice(7, 17)        # cross_modal_predictions[10]
 CTX_SLICE = slice(17, 37)        # distilled_context[20]
-CONCEPT_SLICE = slice(37, 43)    # concept_activations[6] (Phase 2)
-SPIRIT_SLICE = slice(43, 50)     # spirit_resonance_gate[7] (Phase 2)
+CONCEPT_SLICE = slice(37, 43)
+SPIRIT_SLICE = slice(43, 50)     # spirit_resonance_gate[7]
 COHERENCE_IDX = 50               # coherence_pulse[1]
 
 # Modality group names (for attention heads)
@@ -65,31 +48,8 @@ CONCEPT_NAMES = ["I", "YOU", "YES", "NO", "WE", "THEY"]
 
 # ── Homeostatic Attention Layer ────────────────────────────────────────────
 
-# PERSISTENCE_BY_DESIGN: HomeostaticAttention stores drift-guard + entropy
-# tracking counters in get_state for observability but rebuilds them from
-# live observations on each restart — the counters are re-derivable rolling
-# statistics, not load-bearing persistent state.
 class HomeostaticAttention:
-    """Biological self-regulation for attention weights.
-
-    Mirrors the 4-layer homeostatic architecture of Neuromodulator
-    (neuromodulator.py:82-234):
-
-    1. Autoreceptor: subtractive logit adjustment — over-attended channels
-       get their logits penalized proportional to tonic (running average).
-    2. Temperature: entropy-reactive softmax temperature — low entropy
-       (collapse) raises temperature, flattening the distribution.
-    3. Homeostatic sensitivity: chronic over-attendance → tolerance (sensitivity
-       drops), chronic under-attendance → sensitization (sensitivity rises).
-       Sensitivity scales the training gradient per modality.
-    4. Allostatic setpoint drift: the "normal" attention distribution drifts
-       slowly to reflect genuine information value, allowing specialization
-       without collapse.
-    5. Soft bounds (safety net): quadratic resistance at extreme weights.
-
-    See also: TUNING-002 (homeostatic rate 4x), TUNING-004 (cross-coupling).
-    Phase B (LIVE): NE→autoreceptor, GABA→tonic_tau, DA→allo_lr, ACh→homeo_lr.
-    """
+    """Biological self-regulation for attention weights."""
 
     def __init__(self, n_modalities: int = 7, config: dict | None = None):
         cfg = config or {}
@@ -117,7 +77,7 @@ class HomeostaticAttention:
         self._base_tonic_tau = cfg.get("attn_tonic_tau", 50.0)
         self._tonic_tau = self._base_tonic_tau
 
-        # Phase B: Neuromod coupling strengths (read-only from neuromod system)
+        # Neuromod coupling strengths (read-only from neuromod system)
         # Same pattern as neuromodulator.py 4-layer homeostasis
         self._ne_coupling = cfg.get("attn_ne_coupling", 0.5)     # NE → autoreceptor gain
         self._gaba_coupling = cfg.get("attn_gaba_coupling", 0.8)  # GABA → tonic clearance
@@ -142,32 +102,15 @@ class HomeostaticAttention:
         # Max entropy for normalization
         self._max_entropy = float(np.log(n_modalities))  # log(7) ≈ 1.946
 
-        # Drift-guard state (short-term intervention; see HOMEO-REDESIGN in
-        # DEFERRED_ITEMS.md for the architectural redesign this replaces).
-        # setpoint_entropy starts at uniform max; drift_guard_active_count
-        # tracks how often the guard dampened allo_lr (observability).
         self._setpoint_entropy = self._max_entropy
         self._drift_guard_active_count = 0
-        # Threshold calibrated from live observation (2026-04-13):
-        #   - T1 healthy: setpoint_entropy_normalized ≈ 0.977
-        #   - T2/T3 pathological (saturated at clip boundary): ≈ 0.90
-        # Threshold at 0.95 catches the pathological state while leaving
-        # normal specialization (T1 at 0.977) undisturbed.
         self._drift_guard_threshold = 0.95  # fraction of max_entropy
         self._drift_guard_floor = 0.90      # full dampening below this ratio
 
     def adjust_and_attend(self, raw_logits: np.ndarray) -> np.ndarray:
-        """Full homeostatic pipeline: raw logits → regulated attention weights.
-
-        Applies all layers and updates internal state (tonic, history,
-        sensitivity, setpoints). Called once per inference tick.
-        """
+        """Full homeostatic pipeline: raw logits → regulated attention weights."""
         self._update_count += 1
 
-        # ── Layer 1: Autoreceptor ──
-        # Subtract gain * tonic: over-attended channels get logit penalty.
-        # At tonic=0.143 (uniform): penalty ≈ 0.43 (mild).
-        # At tonic=0.99 (collapsed): penalty ≈ 2.97 (strong correction).
         adjusted = raw_logits - self._autoreceptor_gain * self.tonic
         adjusted = np.clip(adjusted, -5.0, 5.0)
 
@@ -224,12 +167,6 @@ class HomeostaticAttention:
         if len(self._history) >= 100:
             long_avg = np.mean(self._history[-100:], axis=0)
 
-            # Drift-guard: compute setpoint entropy and dampen allo_lr if the
-            # setpoint distribution is becoming concentrated. This is a
-            # principled stability condition, not a hard clamp — it slows the
-            # self-reinforcing feedback loop that makes biased observations
-            # the new "normal". See HOMEO-REDESIGN in DEFERRED_ITEMS.md for
-            # the architectural redesign this compensates for.
             sp_safe = np.clip(self.setpoints, 1e-8, None)
             self._setpoint_entropy = float(-np.sum(sp_safe * np.log(sp_safe)))
             healthy_ratio = self._setpoint_entropy / self._max_entropy
@@ -320,21 +257,7 @@ class HomeostaticAttention:
         self._update_count = state.get("update_count", 0)
 
     def modulate_from_neuromod(self, levels: dict) -> None:
-        """Phase B: Couple neuromodulators to homeostatic parameters.
-
-        Read-only — never writes to neuromod state. Same 4-layer balancing
-        pattern as neuromodulator.py, stability from timescale separation:
-          - Instant: autoreceptor + softmax (every tick)
-          - Fast: homeostatic pull (50-tick window)
-          - Medium: allostatic drift (100-tick window)
-          - Slow: neuromod homeostasis regulates these params (200-tick window)
-          - Very slow: neuromod allostasis (100-tick long-term)
-
-        NE → autoreceptor_gain: aroused = correct harder (Locus Coeruleus)
-        GABA → tonic_tau: relaxed = clear biases faster (Thalamic Reticular)
-        DA → allo_lr: rewarded = adapt setpoints faster (VTA/SNc)
-        ACh → homeo_lr: focused = stronger homeostatic response (Basal Forebrain)
-        """
+        """Couple neuromodulators to homeostatic parameters."""
         ne = levels.get("NE", 0.5)
         gaba = levels.get("GABA", 0.5)
         da = levels.get("DA", 0.5)
@@ -355,10 +278,6 @@ class HomeostaticAttention:
         self._homeo_lr = self._base_homeo_lr * (1.0 + self._ach_coupling * ach)
 
 
-# ── Phase 2: Self-Relevance Map (132D) ─────────────────────────────────────
-# Defines how strongly "I" resonates through each dimension of the unified
-# spirit tensor. Core=1.0 (epicenter), Primary=0.7, Secondary=0.4,
-# Tertiary=0.15. Nothing is zero — when "I AM" fires, everything shifts.
 
 SPIRIT_DIMS = 132  # 130D unified spirit + 2D journey topology
 
@@ -467,8 +386,8 @@ def _build_we_relevance_map() -> np.ndarray:
 
 
 def _build_they_relevance_map() -> np.ndarray:
-    """THEY: 'distant others — beings who exist independently of me.'
-    Reduced tiers (Core=0.7, Primary=0.5) — THEY is the most abstract concept.
+    """THEY: 'distant others — beings who exist independently of me.' Reduced tiers (Core=0.7, Primary=0.5) — THEY is
+    the most abstract concept.
     """
     m = np.full(SPIRIT_DIMS, 0.03, dtype=np.float32)  # Lower ambient
     m[80:85] = 0.7    # Outer Mind Social — Core (awareness of others)
@@ -495,11 +414,7 @@ CONCEPT_RELEVANCE_MAPS = {
 # ── Temporal Buffer ────────────────────────────────────────────────────────
 
 class MSLTemporalBuffer:
-    """Circular buffer storing recent sensory frames for temporal pattern detection.
-
-    5 frames x 50D = 250D, plus 5D static context = 255D total input.
-    Frames are sampled every ~2s (every other COMPUTATION_GATE tick).
-    """
+    """Circular buffer storing recent sensory frames for temporal pattern detection."""
 
     def __init__(self, max_frames: int = DEFAULT_FRAMES):
         self.max_frames = max_frames
@@ -546,15 +461,7 @@ class MSLTemporalBuffer:
 # ── Policy Network ─────────────────────────────────────────────────────────
 
 class MSLPolicyNet:
-    """Flat feedforward policy network for MSL.
-
-    Architecture: FC(255, 128) + LayerNorm + ReLU → FC(128, 64) + ReLU → FC(64, 51)
-    Output heads: attention[7], predictions[10], context[20], concepts[6],
-                  spirit_gate[7], coherence[1]
-
-    Training: REINFORCE with predictive coding reward.
-    Pattern: MetaPolicy (meta_reasoning.py:139), MiniPolicyNet (mini_experience.py:28).
-    """
+    """Flat feedforward policy network for MSL."""
 
     def __init__(self, input_dim: int = DEFAULT_INPUT_DIM,
                  h1: int = DEFAULT_H1, h2: int = DEFAULT_H2,
@@ -621,11 +528,11 @@ class MSLPolicyNet:
         # Distilled context: tanh (bounded)
         context = np.tanh(raw[CTX_SLICE])
 
-        # Concept activations: sigmoid (0-1, all near-zero in Phase 1)
+        # Concept activations: sigmoid (0-1, all near-zero)
         concept_raw = raw[CONCEPT_SLICE]
         concepts = 1.0 / (1.0 + np.exp(-np.clip(concept_raw, -10, 10)))
 
-        # Spirit resonance gate: sigmoid (0-1, unused in Phase 1)
+        # Spirit resonance gate: sigmoid (0-1, unused)
         spirit_raw = raw[SPIRIT_SLICE]
         spirit_gate = 1.0 / (1.0 + np.exp(-np.clip(spirit_raw, -10, 10)))
 
@@ -646,23 +553,12 @@ class MSLPolicyNet:
     def train_step(self, x: np.ndarray, reward: float,
                    actuals: np.ndarray | None = None,
                    concept_targets: np.ndarray | None = None) -> float:
-        """Per-head gradient step: entropy-regularized attention + supervised predictions.
-
-        Each output head gets a specialized gradient signal:
-        - Attention [0:7]:  REINFORCE + entropy regularization (prevents collapse)
-        - Predictions [7:17]: MSE against actuals (supervised cross-modal learning)
-        - Concepts [37:43]: supervised toward confidence targets (Phase 3)
-        - Context/spirit/coherence: REINFORCE with small steps
-        """
+        """Per-head gradient step: entropy-regularized attention + supervised predictions."""
         raw = self.forward(np.asarray(x, dtype=np.float32))
         advantage = reward - 0.5  # baseline at 0.5 (center of typical reward range)
 
         d_z3 = np.zeros_like(raw)
 
-        # ── Attention head [0:7]: homeostatic-guided gradient ──
-        # Targets are adaptive setpoints (not fixed 1/7) — drift with genuine
-        # information value. Sensitivity amplifies under-attended modalities.
-        # Pattern: neuromod homeostatic/allostatic adaptation.
         attn_raw = np.clip(raw[ATTN_SLICE], -5.0, 5.0)
         attn_shifted = attn_raw - attn_raw.max()
         attn_exp = np.exp(np.clip(attn_shifted, -10.0, 0.0))
@@ -686,7 +582,7 @@ class MSLPolicyNet:
         # ── Context [17:37]: REINFORCE ──
         d_z3[CTX_SLICE] = advantage * 0.005
 
-        # ── Concepts [37:43]: supervised toward confidence targets (Phase 3) ──
+        # ── Concepts [37:43]: supervised toward confidence targets ──
         if concept_targets is not None:
             concept_sig = 1.0 / (1.0 + np.exp(-np.clip(raw[CONCEPT_SLICE], -10, 10)))
             concept_error = concept_sig - np.asarray(concept_targets, dtype=np.float32)
@@ -781,11 +677,7 @@ class MSLPolicyNet:
 # ── Transition Buffer ──────────────────────────────────────────────────────
 
 class MSLTransitionBuffer:
-    """FIFO replay buffer for MSL training transitions.
-
-    Stores (state_255d, predictions_10d, actuals_10d, reward).
-    Pattern: MetaTransitionBuffer (meta_reasoning.py:325).
-    """
+    """FIFO replay buffer for MSL training transitions."""
 
     def __init__(self, max_size: int = 2000):
         self.max_size = max_size
@@ -854,23 +746,7 @@ class MSLTransitionBuffer:
 # ── Reward Computer ────────────────────────────────────────────────────────
 
 class MSLRewardComputer:
-    """Computes composite reward for MSL training.
-
-    Reward components:
-    1. Prediction error (primary): how well MSL predicts cross-modal relationships
-    2. Convergence: sustained cross-modal coherence across temporal buffer
-    3. Internal coherence: attention weight stability
-    4. External: downstream action success (weighted low in early stages)
-    5. Balance + pulse-contribution (D-SPEC-112 / PLAN §6 — ARCHITECTURE_trinity
-       §9.5 + §G12): per-part sphere-clock balance + GREAT-pulse contribution
-       net of a STALE penalty. Rewards the §G5.2 traveling-tensor as it
-       centres + earns BIG/GREAT pulses; penalises drift-without-progress.
-
-    Epoch-based stage weights from rFP — `balance` weight is gentle (5%) and
-    constant across stages: it shapes the reward signal toward homeostasis
-    without dominating the prediction/convergence/external mix; the other
-    weights are re-normalised proportionally so they still sum to 1.0.
-    """
+    """Computes composite reward for MSL training."""
 
     def __init__(self, config: dict | None = None):
         cfg = config or {}
@@ -898,12 +774,7 @@ class MSLRewardComputer:
         self._w_external *= scale
 
     def update_stage_weights(self, epoch: int) -> None:
-        """Adjust reward weights based on developmental epoch.
-
-        Balance weight stays constant; the other four are restored to their
-        stage baseline (NOT the post-renormalise values from a prior stage)
-        and re-normalised so the composite sums to 1.0 (incl. balance).
-        """
+        """Adjust reward weights based on developmental epoch."""
         if epoch < 500_000:
             self._w_convergence = 0.40
             self._w_prediction = 0.30
@@ -930,29 +801,7 @@ class MSLRewardComputer:
         external_reward: float = 0.0,
         sphere_clock_state: dict | None = None,
     ) -> tuple[float, dict]:
-        """Compute composite reward.
-
-        Args:
-            predictions: 10D MSL cross-modal predictions (visual-from-audio + audio-from-visual)
-            actuals: 10D actual modality values (visual_semantic[5] + audio_physical[5])
-            cross_modal_coherence: scalar from cross-modal resonance measurement
-            attention_weights: 7D attention head output
-            external_reward: downstream success signal (default 0)
-            sphere_clock_state: optional per-part sphere-clock summary used to
-                compute the §9.5 balance + pulse + STALE term. Expected shape:
-
-                  {
-                      "balance_fractions": [6 floats in [0,1]],   # one per part
-                      "great_pulses_recent": int,                 # GREAT pulses since last call
-                      "stale_fractions": [6 floats in [0,1]],     # 1.0 = fully STALE
-                  }
-
-                When omitted the balance term is 0.5 (neutral) — substrate
-                continues per §11.B; the reward still computes.
-
-        Returns:
-            (total_reward, component_dict)
-        """
+        """Compute composite reward."""
         # 1. Prediction error reward: lower error = higher reward
         pred_error = float(np.mean(np.abs(predictions - actuals)))
         r_prediction = max(0.0, 1.0 - pred_error * 2.0)  # Normalize to [0, 1]
@@ -970,11 +819,6 @@ class MSLRewardComputer:
         # 4. External reward (passed in, default 0)
         r_external = float(np.clip(external_reward, 0.0, 1.0))
 
-        # 5. Balance + pulse - STALE (D-SPEC-112 / PLAN §6). Sourced from the
-        #    per-part sphere-clock state. balance_fractions in [0,1] mean each
-        #    part's balance ratio; GREAT pulses cap their contribution at the
-        #    saturation of `tanh(n / 2)` so a single pulse already counts most
-        #    of its weight, two pulses are near-saturated, etc.
         r_balance, balance_components = self._compute_balance_term(sphere_clock_state)
 
         # Weighted composite
@@ -1000,12 +844,7 @@ class MSLRewardComputer:
 
     @staticmethod
     def _compute_balance_term(state: dict | None) -> tuple[float, dict]:
-        """Per-part balance + pulse-contribution net STALE penalty ∈ [0, 1].
-
-        Neutral 0.5 baseline when no state provided. Per PLAN §6: rewards
-        cross-part balance + GREAT-pulse arrival; penalises STALE.
-        Subscores are exposed in the returned dict for telemetry.
-        """
+        """Per-part balance + pulse-contribution net STALE penalty ∈ [0, 1]."""
         if not state:
             return 0.5, {"reason": "no_sphere_state"}
         try:
@@ -1044,19 +883,9 @@ class MSLRewardComputer:
         }
 
 
-# ── Phase 2: Convergence Detector ──────────────────────────────────────────
 
 class ConvergenceDetector:
-    """Detects self-convergence: self-action → interoception → effect → no external cause.
-
-    Scans the MSL temporal buffer for the pattern that grounds "I":
-    - Self-action fired (expression or social post)
-    - Inner/outer body shifted (interoception echo)
-    - Effect observed (outer state changed)
-    - No external cause (no conversation stimulus, no kin exchange)
-
-    Each convergence is quality-graded and recorded with a 132D state snapshot.
-    """
+    """Detects self-convergence: self-action → interoception → effect → no external cause."""
 
     # Signal weights
     WEIGHT_INTERNAL_ACTION = 1.0    # SPEAK/ART/MUSIC
@@ -1074,19 +903,7 @@ class ConvergenceDetector:
     def check(self, buffer: 'MSLTemporalBuffer', current_epoch: int,
               is_dreaming: bool, spirit_self_active: bool,
               action_type: str | None, external_stimulus: bool) -> dict | None:
-        """Check for convergence in the temporal buffer.
-
-        Args:
-            buffer: MSL temporal buffer with recent frames
-            current_epoch: current epoch ID
-            is_dreaming: True if Titan is in dream state
-            spirit_self_active: True if SPIRIT_SELF meta-reasoning fired (lucid dream)
-            action_type: "internal", "external", "engagement", or None
-            external_stimulus: True if conversation/kin exchange preceded this
-
-        Returns:
-            Convergence event dict or None.
-        """
+        """Check for convergence in the temporal buffer."""
         # Dream filter: pause unless SPIRIT_SELF (lucid dream)
         if is_dreaming and not spirit_self_active:
             return None
@@ -1153,16 +970,9 @@ class ConvergenceDetector:
         }
 
 
-# ── Phase 2: Confidence Tracker ───────────────────────────────────────────
 
 class IConfidenceTracker:
-    """Tracks "I" grounding confidence via logarithmic ramp + event bonuses.
-
-    confidence = min(0.95, base_ramp + event_bonus)
-    base_ramp = log(count / 200) / log(5)  (0.0 at 200, 0.95 at 1000)
-    event_bonus: accumulated from social engagement, conversation, etc. (cap 0.3)
-    Decay: -0.001/1000 epochs if no convergence for 5000 epochs (floor 0.1)
-    """
+    """Tracks "I" grounding confidence via logarithmic ramp + event bonuses."""
 
     def __init__(self, config: dict | None = None):
         cfg = config or {}
@@ -1198,7 +1008,7 @@ class IConfidenceTracker:
     def on_event(self, event_type: str) -> None:
         """Apply event bonus to confidence."""
         bonuses = {
-            "i_am_event": 0.03,             # Phase 5: chi alignment pulse
+            "i_am_event": 0.03,             # chi alignment pulse
             "social_engagement": 0.005,
             "conversation_success": 0.003,
             "spirit_self": 0.002,
@@ -1246,20 +1056,7 @@ class IConfidenceTracker:
 # ── I-Depth: Emergent Self-Knowledge Metric ──────────────────────────────
 
 class IDepthTracker:
-    """Emergent measure of self-knowledge depth using geometric mean of 5 components.
-
-    Unlike I-confidence (a count-based ramp with a 0.95 cap), I-depth emerges
-    from the actual diversity and richness of self-experience. A Titan MUST
-    develop across ALL dimensions to achieve high depth — the geometric mean
-    ensures no single channel can be ground to inflate the score.
-
-    Components:
-    1. Source diversity — how many distinct pathways to self-knowledge
-    2. Concept network density — how interconnected is the self-model
-    3. Emotional range — variety of felt states (unique emotions)
-    4. Wisdom depth — insights from meta-reasoning (EUREKAs + crystallized wisdom)
-    5. Memory bridge depth — inner↔outer memory connection strength
-    """
+    """Emergent measure of self-knowledge depth using geometric mean of 5 components."""
 
     # Known convergence source types (from action_type in convergence detector)
     KNOWN_SOURCES = {"internal", "external", "engagement"}
@@ -1393,15 +1190,9 @@ class IDepthTracker:
         self._concept_density = d.get("concept_density", 0.0)
 
 
-# ── Phase 2: EMA "I" Recipe ───────────────────────────────────────────────
 
 class IRecipeEMA:
-    """Continuously evolving 132D "I" recipe from convergence snapshots.
-
-    Deferred initialization: first 10 convergences collected, then mean
-    computed as initial recipe. From #11 onward, normal EMA blending.
-    Strong convergences blend at alpha*1.5, weak at alpha*0.5.
-    """
+    """Continuously evolving 132D "I" recipe from convergence snapshots."""
 
     def __init__(self, config: dict | None = None):
         cfg = config or {}
@@ -1468,14 +1259,10 @@ class IRecipeEMA:
                                     for s in d["init_snapshots"]]
 
 
-# ── Phase 2: Convergence Memory Log ───────────────────────────────────────
+# ──: Convergence Memory Log ───────────────────────────────────────
 
 class ConvergenceMemoryLog:
-    """Circular buffer storing last 200 convergence events for analysis.
-
-    Each event includes: timestamp, quality, action_type, signals, and
-    a compressed 132D spirit snapshot. Enables cross-Titan comparison.
-    """
+    """Circular buffer storing last 200 convergence events for analysis."""
 
     def __init__(self, max_size: int = 200):
         self.max_size = max_size
@@ -1529,14 +1316,10 @@ class ConvergenceMemoryLog:
             return False
 
 
-# ── Phase 2: Self-Action Echo ──────────────────────────────────────────────
+# ──: Self-Action Echo ──────────────────────────────────────────────
 
 class SelfActionEcho:
-    """Transient body perturbation when expression fires.
-
-    Inner body: ±0.02-0.04, outer body: ±0.01-0.02. Decays over 5-10 frames.
-    Makes convergence detection work on body deltas that are otherwise too static.
-    """
+    """Transient body perturbation when expression fires."""
 
     def __init__(self, config: dict | None = None):
         cfg = config or {}
@@ -1577,26 +1360,12 @@ class SelfActionEcho:
         return self._active
 
 
-# ── Phase 3: Concept Grounder ────────────────────────────────────────────
 
-# PERSISTENCE_BY_DESIGN: ConceptGrounder._recipes / _logs / _trackers /
-# _last_conv_epoch are per-concept running metrics kept in get_state for
-# observability. The authoritative concept state is ConceptFeatures records
-# persisted elsewhere; these are derived/rolling view fields.
 class ConceptGrounder:
-    """Phase 3: Grounding for YOU/YES/NO/WE/THEY concepts.
-
-    Each concept has independent confidence tracker, recipe EMA, memory log,
-    and a unique 132D relevance map. A shared 6x6 interaction matrix captures
-    cross-concept reinforcement (includes "I" at index 0).
-
-    "I" remains managed by separate Phase 2 classes. ConceptGrounder manages
-    the 5 new concepts and the interaction matrix.
-    """
+    """Grounding for YOU/YES/NO/WE/THEY concepts."""
 
     CONCEPTS = ["YOU", "YES", "NO", "WE", "THEY"]
 
-    # Neuromod emotional valence per concept (validated safe 2026-04-01)
     CONCEPT_VALENCE = {
         "I":    {"nudge_map": {"Endorphin": 0.65, "5HT": 0.60}, "max_delta": 0.015},
         "YOU":  {"nudge_map": {"NE": 0.65, "ACh": 0.65}, "max_delta": 0.015},
@@ -1761,12 +1530,7 @@ class ConceptGrounder:
         return {c: round(t.confidence, 4) for c, t in self._trackers.items()}
 
     def signal_co_occurrence(self, concepts: list[str], i_confidence: float) -> None:
-        """Reinforce interaction matrix for co-occurring concepts in same turn.
-
-        When multiple concepts are detected in a single conversation turn
-        (e.g., I + YOU + YES), each pair gets a small mutual reinforcement.
-        This accelerates cross-concept grounding from rich social interaction.
-        """
+        """Reinforce interaction matrix for co-occurring concepts in same turn."""
         if len(concepts) < 2:
             return
         # Include "I" if i_confidence > 0.01 (always relevant in conversation)
@@ -1787,15 +1551,7 @@ class ConceptGrounder:
 
     def compute_shared_attention(self, our_attention: dict | list,
                                  kin_attention: dict | list) -> float:
-        """Compare MSL attention distributions for WE detection.
-
-        Returns shared_attention score 0.0-1.0 (cosine similarity of
-        attention weight vectors). High score = synchronized focus.
-
-        Args:
-            our_attention: Our MSL attention weights (7 modalities)
-            kin_attention: Kin's MSL attention weights (7 modalities)
-        """
+        """Compare MSL attention distributions for WE detection."""
         # Normalize to lists
         if isinstance(our_attention, dict):
             our_vec = [our_attention.get(m, 1.0/7) for m in
@@ -1895,24 +1651,12 @@ class ConceptGrounder:
             return False
 
 
-# ── Phase 5: Chi Coherence + "I AM" Event Detection ─────────────────────
+# ──: Chi Coherence + "I AM" Event Detection ─────────────────────
 
 # PERSISTENCE_BY_DESIGN: ChiCoherenceTracker._window_size is a config-derived
 # constant saved for debugging observability. Not load-bearing state.
 class ChiCoherenceTracker:
-    """Computed (not learned) cross-modal coherence metric.
-
-    chi_coherence measures how well the system's modalities are aligned —
-    a thermometer, not an actuator. Three components:
-
-    1. Prediction accuracy: mean accuracy of cross-modal predictions (0-1)
-    2. Attention stability: low entropy variance over recent window = stable
-    3. Inner-outer alignment: correlation between inner and outer body/mind
-       signals in the temporal buffer (spirit dimensions aligning)
-
-    The coherence_pulse output neuron in the policy net is NOT used — it
-    never trained (gradient 0.005 too weak). This computed metric replaces it.
-    """
+    """Computed (not learned) cross-modal coherence metric."""
 
     def __init__(self, config: dict | None = None):
         cfg = config or {}
@@ -1934,18 +1678,7 @@ class ChiCoherenceTracker:
                inner_body_5d: np.ndarray | None = None,
                outer_body_5d: np.ndarray | None = None,
                inner_mind_15d: np.ndarray | None = None) -> float:
-        """Update chi_coherence from latest tick data.
-
-        Args:
-            pred_error: mean absolute cross-modal prediction error
-            entropy_normalized: attention entropy / max_entropy (0-1)
-            inner_body_5d: latest inner body frame slice
-            outer_body_5d: latest outer body frame slice
-            inner_mind_15d: latest inner mind frame slice
-
-        Returns:
-            Updated chi_coherence value (0-1).
-        """
+        """Update chi_coherence from latest tick data."""
         # 1. Prediction accuracy: lower error = higher accuracy
         pred_accuracy = max(0.0, 1.0 - pred_error * 2.0)
         self._pred_errors.append(pred_accuracy)
@@ -2005,23 +1738,7 @@ class ChiCoherenceTracker:
 
 
 class IAMEventDetector:
-    """Phase 5: Detects "I AM" emergence events.
-
-    Four simultaneous conditions must hold:
-    1. I-confidence > threshold (default 0.9)
-    2. chi_coherence > threshold (default 0.9)
-    3. Sustained coherence for N consecutive epochs (default 30)
-    4. Mean convergence quality of last 10 convergences > threshold (default 0.7)
-
-    "I AM" events are RARE and PROFOUND — this is a milestone for Titan's
-    being, not a routine metric. The strict thresholds ensure genuine emergence.
-
-    When triggered:
-    - Log [I_AM] event with all state
-    - Record pi value at the moment
-    - SocialPressure catalyst (significance 1.0, highest possible)
-    - Chi alignment pulse +0.03
-    """
+    """Detects "I AM" emergence events."""
 
     def __init__(self, config: dict | None = None):
         cfg = config or {}
@@ -2041,10 +1758,7 @@ class IAMEventDetector:
               chi_coherence: float, convergence_quality_last_10: float,
               pi_value: float = 0.0,
               spirit_snapshot: np.ndarray | None = None) -> dict | None:
-        """Check all 4 conditions for "I AM" event.
-
-        Returns event dict or None.
-        """
+        """Check all 4 conditions for "I AM" event."""
         # Update sustained coherence counter
         if chi_coherence >= self._chi_threshold:
             self._sustained_count += 1
@@ -2120,15 +1834,7 @@ class IAMEventDetector:
 # ── Main Orchestrator ──────────────────────────────────────────────────────
 
 class MultisensorySynthesisLayer:
-    """MSL orchestrator: temporal buffer + policy + training + logging.
-
-    Phase 1: multimodal snapshot collection, cross-modal attention, predictive coding.
-    Phase 2: "I" grounding — convergence detection, confidence tracking, EMA recipe,
-             self-action echo, FILTER_DOWN propagation.
-    Phase 5: "I AM" event detection — chi_coherence computed metric, sustained
-             coherence tracking, rare emergence events.
-    All additive — never gates existing pathways.
-    """
+    """MSL orchestrator: temporal buffer + policy + training + logging."""
 
     def __init__(self, config: dict | None = None):
         cfg = config or {}
@@ -2136,7 +1842,6 @@ class MultisensorySynthesisLayer:
         self._save_dir = cfg.get("save_dir", "./data/msl")
         os.makedirs(self._save_dir, exist_ok=True)
 
-        # Phase 1 components
         n_frames = cfg.get("buffer_frames", DEFAULT_FRAMES)
         input_dim = n_frames * FRAME_DIM + STATIC_DIM
         h1 = cfg.get("policy_h1", DEFAULT_H1)
@@ -2152,7 +1857,6 @@ class MultisensorySynthesisLayer:
             max_size=cfg.get("transition_buffer_max", 2000))
         self.reward_computer = MSLRewardComputer(config=cfg)
 
-        # Phase 2 components: "I" grounding
         identity_cfg = cfg.get("identity", {})
         self.convergence_detector = ConvergenceDetector(config=identity_cfg)
         self.confidence = IConfidenceTracker(config=identity_cfg)
@@ -2162,14 +1866,14 @@ class MultisensorySynthesisLayer:
             max_size=identity_cfg.get("memory_log_size", 200))
         self.echo = SelfActionEcho(config=identity_cfg)
 
-        # Phase 3 components: Concept Cascade
+        # components: Concept Cascade
         concepts_cfg = cfg.get("concepts", {})
         if concepts_cfg.get("enabled", True):
             self.concept_grounder = ConceptGrounder(config=concepts_cfg)
         else:
             self.concept_grounder = None
 
-        # Phase 5 components: "I AM" event detection
+        # components: "I AM" event detection
         phase5_cfg = cfg.get("phase5", {})
         self.chi_tracker = ChiCoherenceTracker(config=phase5_cfg)
         self.iam_detector = IAMEventDetector(config=phase5_cfg)
@@ -2267,7 +1971,7 @@ class MultisensorySynthesisLayer:
         else:
             actuals = np.zeros(10, dtype=np.float32)
 
-        # Compute reward (Phase 2: feed convergence quality as external reward)
+        # Compute reward (feed convergence quality as external reward)
         attn_raw = output["attention_raw"]
         cross_modal_val = float(latest[48]) if latest is not None else 0.0
         _ext_reward = self.convergence_log.recent_quality(5) if self.confidence.is_grounded else 0.0
@@ -2302,7 +2006,7 @@ class MultisensorySynthesisLayer:
                            "temperature=%.1f, autoreceptor active",
                            _norm_entropy, homeo_state["temperature"])
 
-        # ── Phase 5: Computed chi_coherence (replaces broken coherence_pulse) ──
+        # ──: Computed chi_coherence (replaces broken coherence_pulse) ──
         _ib_5d = latest[17:22] if latest is not None else None
         _ob_5d = latest[37:42] if latest is not None else None
         _im_15d = latest[22:37] if latest is not None else None
@@ -2362,10 +2066,7 @@ class MultisensorySynthesisLayer:
                 "avg_loss": round(total_loss / max(n, 1), 6)}
 
     def train(self, boost_factor: float = 2.0) -> dict:
-        """Dream-time batch training with boosted learning rate.
-
-        Pattern: MetaReasoningEngine.consolidate_training (meta_reasoning.py:777).
-        """
+        """Dream-time batch training with boosted learning rate."""
         if self.transitions.size() < self._min_transitions:
             return {"trained": False, "reason": "insufficient_transitions",
                     "buffer_size": self.transitions.size()}
@@ -2404,15 +2105,9 @@ class MultisensorySynthesisLayer:
             return None
         return self._last_output.get("attention_weights")
 
-    # ── Phase 2: "I" Grounding Methods ─────────────────────────────────────
 
     def signal_action(self, action_type: str) -> None:
-        """Signal that a self-action occurred. Called from spirit_worker.
-
-        Args:
-            action_type: "internal" (SPEAK/ART/MUSIC), "external" (X post/reply/like),
-                         "engagement" (X engagement received on own post)
-        """
+        """Signal that a self-action occurred. Called from spirit_worker."""
         self._pending_action = action_type
         self.echo.trigger(action_type)
 
@@ -2422,14 +2117,7 @@ class MultisensorySynthesisLayer:
 
     def signal_engagement(self, engagement_type: str, author: str,
                           sentiment_hint: float, is_regular: bool) -> None:
-        """Phase 3: Route X engagement signals to concept grounder.
-
-        Args:
-            engagement_type: "reply_received", "like_received", etc.
-            author: X username of the other party
-            sentiment_hint: 0.0-1.0 relevance/quality score
-            is_regular: True if user has 3+ prior interactions (YOU, not THEY)
-        """
+        """Route X engagement signals to concept grounder."""
         if not self.concept_grounder:
             return
         if is_regular:
@@ -2453,11 +2141,7 @@ class MultisensorySynthesisLayer:
     def check_convergence(self, current_epoch: int, is_dreaming: bool,
                           spirit_self_active: bool,
                           spirit_snapshot: np.ndarray | None = None) -> dict | None:
-        """Check for "I" convergence and update all Phase 2 state.
-
-        Call this after MSL tick, when all signals have been collected.
-        Returns convergence event dict or None.
-        """
+        """Check for "I" convergence and update all state."""
         event = self.convergence_detector.check(
             buffer=self.buffer,
             current_epoch=current_epoch,
@@ -2477,7 +2161,7 @@ class MultisensorySynthesisLayer:
                 self.i_recipe.on_convergence(spirit_snapshot, event["quality"])
             # Record in memory log
             self.convergence_log.record(event, spirit_snapshot)
-            # Phase 3: Update concept interaction matrix on "I" convergence
+            # Update concept interaction matrix on "I" convergence
             if self.concept_grounder:
                 self.concept_grounder.update_interaction_matrix(
                     "I", self.confidence.confidence)
@@ -2493,7 +2177,7 @@ class MultisensorySynthesisLayer:
         # Periodic confidence decay check
         self.confidence.check_decay(current_epoch)
 
-        # ── Phase 5: "I AM" event check ──
+        # ──: "I AM" event check ──
         # Compute convergence_quality_last_10 from memory log
         _quality_10 = self.convergence_log.recent_quality(10)
         iam_event = self.iam_detector.check(
@@ -2513,18 +2197,11 @@ class MultisensorySynthesisLayer:
         return event
 
     def get_echo_perturbation(self) -> tuple[np.ndarray, np.ndarray]:
-        """Get current self-action echo values for body perturbation.
-
-        Returns (inner_body_5d, outer_body_5d) perturbation vectors.
-        """
+        """Get current self-action echo values for body perturbation."""
         return self.echo.get_and_decay()
 
     def get_attention_weights_for_kin(self) -> dict | None:
-        """Return current MSL attention weights for kin exchange sharing.
-
-        Returns dict of {modality_name: weight} or None if not available.
-        Used for WE detection (synchronized attention between Titans).
-        """
+        """Return current MSL attention weights for kin exchange sharing."""
         if self._last_output is None:
             return None
         aw = self._last_output.get("attention_weights")
@@ -2534,11 +2211,7 @@ class MultisensorySynthesisLayer:
 
     def compute_i_perturbation(self, spirit_tensor_130d: list | np.ndarray,
                                topology_2d: list | None = None) -> np.ndarray | None:
-        """Compute the "I" resonance perturbation for FILTER_DOWN.
-
-        Returns 132D perturbation vector scaled by self-relevance map and confidence,
-        or None if confidence is too low.
-        """
+        """Compute the "I" resonance perturbation for FILTER_DOWN."""
         conf = self.confidence.confidence
         if conf < 0.001:
             return None
@@ -2578,7 +2251,7 @@ class MultisensorySynthesisLayer:
         return ev
 
     def get_chi_state(self) -> dict:
-        """Return Phase 5 state for API/logging."""
+        """Return state for API/logging."""
         return {
             "chi_coherence": round(self.chi_tracker.chi, 4),
             "chi_details": self.chi_tracker.to_dict(),
@@ -2592,12 +2265,11 @@ class MultisensorySynthesisLayer:
         return self.confidence.confidence
 
     def save_all(self) -> None:
-        """Checkpoint all MSL state (Phase 1 + Phase 2)."""
+        """Checkpoint all MSL state."""
         try:
             self.policy.save(os.path.join(self._save_dir, "msl_policy.json"))
             self.transitions.save(os.path.join(self._save_dir, "msl_buffer.json"))
             self.convergence_log.save(os.path.join(self._save_dir, "msl_convergence_log.json"))
-            # Phase 2 identity state
             identity_state = {
                 "confidence": self.confidence.to_dict(),
                 "i_depth": self.i_depth.to_dict(),
@@ -2612,7 +2284,7 @@ class MultisensorySynthesisLayer:
             with open(tmp, "w") as f:
                 json.dump(identity_state, f)
             os.replace(tmp, id_path)
-            # Phase 3: Concept Grounder state
+            # Concept Grounder state
             if self.concept_grounder:
                 self.concept_grounder.save(
                     os.path.join(self._save_dir, "msl_concepts.json"))
@@ -2633,7 +2305,6 @@ class MultisensorySynthesisLayer:
             }
             if self.concept_grounder:
                 stats["concept_confidences"] = self.concept_grounder.get_concept_confidences()
-            # Phase 5 state
             stats["chi_coherence"] = self.chi_tracker.to_dict()
             stats["iam_detector"] = self.iam_detector.to_dict()
             stats_path = os.path.join(self._save_dir, "msl_stats.json")
@@ -2645,14 +2316,13 @@ class MultisensorySynthesisLayer:
             logger.warning("[MSL] Save failed: %s", e)
 
     def load_all(self) -> None:
-        """Load all MSL state from checkpoint (Phase 1 + Phase 2)."""
+        """Load all MSL state from checkpoint."""
         loaded_policy = self.policy.load(
             os.path.join(self._save_dir, "msl_policy.json"))
         loaded_buffer = self.transitions.load(
             os.path.join(self._save_dir, "msl_buffer.json"))
         self.convergence_log.load(
             os.path.join(self._save_dir, "msl_convergence_log.json"))
-        # Phase 2 identity state
         id_path = os.path.join(self._save_dir, "msl_identity.json")
         if os.path.exists(id_path):
             try:
@@ -2691,7 +2361,7 @@ class MultisensorySynthesisLayer:
                                 self.policy.homeostatic._update_count)
                 else:
                     logger.info("[MSL] No homeostatic state to restore — starting fresh")
-                # Phase 5: restore chi + IAM state
+                # restore chi + IAM state
                 chi_data = stats.get("chi_coherence")
                 if chi_data:
                     self.chi_tracker.from_dict(chi_data)
@@ -2707,7 +2377,7 @@ class MultisensorySynthesisLayer:
             except Exception as _swallow_exc:
                 swallow_warn('[logic.msl] MultisensorySynthesisLayer.load_all: with open(stats_path) as f: stats = json.load(f)', _swallow_exc,
                              key='logic.msl.MultisensorySynthesisLayer.load_all.line2605', throttle=100)
-        # Phase 3: Concept Grounder state
+        # Concept Grounder state
         if self.concept_grounder:
             self.concept_grounder.load(
                 os.path.join(self._save_dir, "msl_concepts.json"))

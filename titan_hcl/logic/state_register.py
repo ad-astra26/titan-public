@@ -1,94 +1,4 @@
-"""
-OuterState (formerly StateRegister) — Real-time state buffer for the Titan Trinity.
-
-⚠️ RETIRED AS A LIVE COMPONENT — RFP_g18 §7.B / D-SPEC-162 (2026-06-22).
-The kernel no longer instantiates StateRegister or calls .start() — its
-bus-subscribe to BODY/MIND/SPIRIT_STATE (the last consumer keeping that
-high-rate broadcast alive) is gone; under rust-L0 trinity STATE is read from
-SHM (ShmReaderBank / the 6 component slots). This class survives ONLY as the
-reflex-VM (titan_vm) data-interface + its test fixtures, where it is None in
-production. Its full deletion + repointing titan_vm's dotted-path data source
-to SHM is scoped to the v3/v4→v6 purge. Do NOT re-wire this to the bus.
-
-A thread-safe, always-current snapshot of Titan's entire cognitive state.
-Updated from DivineBus messages. Any component reads instantly — no bus
-round-trip, no queries, no waiting.
-
-This IS Titan's real-time "params body" — the 2D data matrix of pure
-numbers that mirrors the Trinity tensor architecture.
-
-T2 upgrade: Renamed to OuterState (conscious-facing state). The is_active
-flag allows dreaming cycle (T6) to pause bus updates while Inner Trinity
-continues processing. StateRegister alias kept for backward compatibility.
-
-Usage:
-    from titan_hcl.logic.state_register import OuterState  # preferred
-    from titan_hcl.logic.state_register import StateRegister  # compat
-
-    register = OuterState()
-    register.start(bus)
-    body = register.body_tensor     # [5 floats]
-    full = register.snapshot()      # complete state dict
-
-Dimensional Taxonomy — Canonical Atomic Signals (rFP #1, 2026-04-14)
-====================================================================
-
-STATE_SNAPSHOT payload keys and their semantic meaning:
-
-    full_30dt         30D   LEGACY concatenated state
-                            (iB5 + iM5 + iS5 + oB5 + oM5 + oS5)
-                            — low-resolution felt state, kept for
-                              backward compatibility.
-
-    full_65dt         65D   INNER-ONLY extended state
-                            (iB5 + iM15 + iS45)
-                            — inner trinity at full resolution.
-                            NOTE: yields 15D (5+5+5) during legacy fallback
-                            when mind_tensor_15d / spirit_tensor_45d not
-                            populated; this pre-existing behaviour is NOT
-                            changed by rFP #1.
-
-    full_130dt        130D  FULL FELT STATE   (rFP #1 NEW, additive)
-                            (iB5 + iM15 + iS45 + oB5 + oM15 + oS45)
-                            — "what I feel, whole being."
-                            Always exactly 130 floats (missing extended
-                            dims are padded with 0.5, the neutral midpoint
-                            of [0,1]-normalized felt space — avoids biasing
-                            cosine similarity toward 'inner only').
-                            Consumed by:
-                              - rFP #2 TITAN_SELF composition (weight 1.0)
-                              - rFP #3 dreaming felt_tensor storage
-
-    full_30d_topology 30D   SPACE TOPOLOGY   (rFP #1 NEW, additive)
-                            (6 body parts × 5 observables:
-                             coherence, magnitude, velocity, direction, polarity)
-                            — "the shape of my being right now."
-                            Always exactly 30 floats (missing parts/keys
-                            pad with 0.0; observables are signed/centered,
-                            0.0 is the neutral default, NOT 0.5 which is
-                            the felt-state midpoint).
-                            Consumed by:
-                              - rFP #2 TITAN_SELF topology distillation
-                                (buffered across epoch, element-wise mean,
-                                 weight 0.3)
-
-                            SEMANTICALLY DIFFERENT from full_30dt despite
-                            matching dim. Consumers MUST NOT confuse them.
-
-Internal message (rFP #1 Phase 2):
-
-    OBSERVABLES_SNAPSHOT    spirit_worker → state_register
-      payload:
-        observables_dict    dict[part_name → {coh, mag, vel, dir, pol}]
-        observables_30d     flat 30D vector (via
-                            ObservableEngine.get_observations_30d).
-      Used so state_register can expose full_30d_topology via STATE_SNAPSHOT
-      without owning its own ObservableEngine (observer state is stateful
-      and cannot be safely shared).
-
-Reference: rFP #1 = titan-docs/rFP_state_register_130d_foundation.md
-           Wiring = titan-docs/PLAN_rFP1_state_register_130d_wiring.md
-"""
+"""OuterState (formerly StateRegister) — Real-time state buffer for the Titan Trinity."""
 import logging
 import math
 import threading
@@ -101,19 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 def _decode_msg(msg):
-    """Normalize a bus message envelope to a dict.
-
-    Phase B.2 §C7 socket-mode broker may forward raw msgpack wire frames
-    (bytes) into subscriber queues; legacy mp.Queue mode delivers dicts
-    directly. StateRegister must accept both — same pattern as
-    cognitive_worker `_decode_payload` (commit d0468f0e) and
-    `bus_socket.py:633` / `kernel_rpc.py:312`.
-
-    Returns {} for None / undecodable input so the caller can short-circuit
-    without raising AttributeError on `.get(...)`.
-
-    Closes BUG-STATE-REGISTER-BYTES-NO-GET-ATTR-20260505.
-    """
+    """Normalize a bus message envelope to a dict."""
     if msg is None:
         return {}
     if isinstance(msg, dict):
@@ -149,15 +47,7 @@ def _decode_payload(payload):
 
 
 def _pad_to(values, target_dim: int, pad_val: float = 0.5) -> list[float]:
-    """Return exactly target_dim floats.
-
-    Pad shorter inputs with pad_val (default 0.5 = neutral midpoint of
-    [0,1]-normalized felt-state space; avoids biasing cosine similarity).
-    Truncate longer inputs. Missing/None → full pad_val vector.
-
-    For space-topology observations (signed / centered), callers should
-    pass pad_val=0.0 explicitly — see get_full_30d_topology.
-    """
+    """Return exactly target_dim floats."""
     if not values:
         return [pad_val] * target_dim
     out = list(values)
@@ -167,17 +57,7 @@ def _pad_to(values, target_dim: int, pad_val: float = 0.5) -> list[float]:
 
 
 class OuterState:
-    """
-    Thread-safe real-time state buffer (conscious-facing).
-
-    Updated by a background bus listener loop. All reads are lock-protected
-    but fast (dict reads, no computation). Write frequency: ~1 update/s
-    from combined Body(10s) + Mind(20s) + Spirit(60s) broadcasts.
-
-    The is_active flag (T2/T6) controls whether bus updates are applied.
-    When False (dreaming), the outer state freezes — Inner Trinity continues
-    processing independently.
-    """
+    """Thread-safe real-time state buffer (conscious-facing)."""
 
     def __init__(self):
         self._lock = threading.RLock()
@@ -231,7 +111,7 @@ class OuterState:
                 "sol_balance": 0.0,
             },
 
-            # rFP #1 Phase 2: Space-topology observables (pushed by spirit_worker
+            # #1: Space-topology observables (pushed by spirit_worker
             # via OBSERVABLES_SNAPSHOT). 30D flat vector + full dict form.
             "observables_30d":  [0.0] * 30,
             "observables_dict": {},
@@ -251,24 +131,10 @@ class OuterState:
         self._running = False
         self._thread: Optional[threading.Thread] = None
 
-        # T2: Active flag — when False, bus updates are ignored (dreaming state)
         self.is_active: bool = True
 
-        # rFP_titan_vm_v2 Phase 2: snapshots that feed TitanVM's "neuromod.*"
-        # and "cgn.*" observable namespaces. Both are dicts populated by
-        # other systems; TitanVM programs read via dotted paths like
-        # "neuromod.DA" or "cgn.grounded_density" (resolved via context
-        # injection in InnerTrinityCoordinator.tick()).
-        #   - neuromod_state: filled by InnerTrinityCoordinator from
-        #     self._neuromod_system.modulators every tick (no bus trip).
-        #   - cgn_state: filled by spirit_worker's CGN_STATE_SNAPSHOT bus
-        #     subscriber — cgn_worker emits a snapshot every 10 cgn ticks.
         self.neuromod_state: dict = {}
         self.cgn_state: dict = {}
-        # Microkernel v2 amendment 2026-04-26: aggregates pulled from
-        # SPIRIT_STATE.payload["v4"] when spirit_worker is a subprocess.
-        # Forward-compatible with Phase B (workers persist) and Phase C
-        # (Rust L0 reads same dict shape from msgpack).
         self.expression_composites: dict = {}
         self.neural_nervous_system_stats: dict = {}
 
@@ -346,11 +212,7 @@ class OuterState:
         return inner_body + inner_mind + inner_spirit + outer_body + outer_mind + outer_spirit
 
     def get_full_extended(self) -> dict:
-        """Assemble extended state: Body 5D + Mind 15D + Spirit 45D per Trinity.
-
-        Returns dict with inner/outer Trinity tensors at full dimensionality.
-        Falls back to legacy 5D if extended not available.
-        """
+        """Assemble extended state: Body 5D + Mind 15D + Spirit 45D per Trinity."""
         with self._lock:
             return {
                 "inner_body": list(self._state["body_tensor"]),  # 5D
@@ -367,21 +229,7 @@ class OuterState:
             }
 
     def get_full_130dt(self) -> list[float]:
-        """Assemble complete 130D felt-state vector.
-
-        Layout (matches unified_spirit.py:8-14 tensor layout exactly):
-          [  0:  5] inner_body
-          [  5: 20] inner_mind    (15D, 0.5-padded from 5D if extended not present)
-          [ 20: 65] inner_spirit  (45D, 0.5-padded from 5D if extended not present)
-          [ 65: 70] outer_body
-          [ 70: 85] outer_mind    (15D, 0.5-padded from 5D if extended not present)
-          [ 85:130] outer_spirit  (45D, 0.5-padded from 5D if extended not present)
-
-        Always returns exactly 130 floats across all maturity states.
-        Values in [0, 1]. Missing extended dims pad with 0.5 (neutral
-        midpoint) — avoids biasing cosine similarity toward "inner only"
-        when outer extension isn't yet populated.
-        """
+        """Assemble complete 130D felt-state vector."""
         with self._lock:
             inner_body   = _pad_to(self._state.get("body_tensor"), 5)
             inner_mind   = _pad_to(self._state.get("mind_tensor_15d",
@@ -396,22 +244,7 @@ class OuterState:
         return inner_body + inner_mind + inner_spirit + outer_body + outer_mind + outer_spirit
 
     def get_full_30d_topology(self) -> list[float]:
-        """Return the latest 30D space-topology observation vector.
-
-        Layout (6 body parts × 5 observables, canonical order from
-        observables.py ALL_PARTS):
-          [  0:  5] inner_body observables    (coh, mag, vel, dir, pol)
-          [  5: 10] inner_mind observables
-          [ 10: 15] inner_spirit observables
-          [ 15: 20] outer_body observables
-          [ 20: 25] outer_mind observables
-          [ 25: 30] outer_spirit observables
-
-        Populated by OBSERVABLES_SNAPSHOT handler from spirit_worker.
-        Returns 30 × 0.0 if no snapshot received yet (pre-boot or
-        observables pipeline disabled) — 0.0 is the neutral default for
-        centered/signed observables, NOT 0.5.
-        """
+        """Return the latest 30D space-topology observation vector."""
         with self._lock:
             flat = self._state.get("observables_30d", [])
         if not isinstance(flat, list) or len(flat) != 30:
@@ -456,26 +289,11 @@ class OuterState:
     # ── Bus Integration ──────────────────────────────────────────────
 
     def start(self, bus) -> None:
-        """Subscribe to bus and start the background state-update thread.
-
-        Phase D (D-SPEC-116): the periodic STATE_SNAPSHOT publisher was retired
-        — it only ever published to the (now-deleted) spirit_worker, and all
-        three downstream legs are superseded (observe_topology → Rust/kernel
-        topology_30d composition; experience-buffer → EXPERIENCE_RECORD;
-        micro_enrich → Rust unified-spirit). The kernel still reads this
-        register's get_full_30d_topology() directly for TITAN_SELF composition.
-        """
+        """Subscribe to bus and start the background state-update thread."""
         if self._running:
             return
 
         self._bus = bus
-        # Option B (2026-04-29): explicit broadcast filter matching the
-        # `if msg_type == bus.X` elif chain in _process_bus_message().
-        # Auto-extracted via scripts/migrate_bus_filters.py and verified
-        # against bus.py constants. Targeted dst="state_register" msgs
-        # bypass the filter (none currently used; path stays open).
-        # NOTE: the `bus` parameter shadows the module-level `bus` import
-        # in this method, so we import the constants by name directly.
         from titan_hcl.bus import (
             BODY_STATE,
             FILTER_DOWN,
@@ -535,15 +353,7 @@ class OuterState:
                              key="logic.state_register.error_processing_message", throttle=100)
 
     def _process_bus_message(self, msg) -> None:
-        """Route bus message to appropriate state update.
-
-        When is_active=False (dreaming), all updates are silently skipped.
-
-        Accepts dict, bytes (msgpack wire frame), bytearray, memoryview,
-        or None — defensively decoded via `_decode_msg`. Phase B.2 §C7
-        socket-mode bus may forward raw wire frames into subscriber queues
-        (closes BUG-STATE-REGISTER-BYTES-NO-GET-ATTR-20260505).
-        """
+        """Route bus message to appropriate state update."""
         if not self.is_active:
             return
         if not isinstance(msg, dict):
@@ -554,10 +364,6 @@ class OuterState:
         payload = _decode_payload(msg.get("payload"))
 
         if msg_type == bus.BODY_STATE:
-            # SPEC §8.5 (post-D3 2026-05-06): src ∈ {inner, outer} routes
-            # the canonical BODY_STATE event to the correct field set.
-            # Default "inner" preserves Phase A+B behavior. Rust outer-body-rs
-            # daemon publishes with src="outer" + values=[5 floats].
             src = payload.get("src", "inner")
             values = payload.get("values", [0.5] * 5)
             if src == "outer":
@@ -578,11 +384,6 @@ class OuterState:
             self._update_many(updates)
 
         elif msg_type == bus.MIND_STATE:
-            # SPEC §8.5 (post-D3 2026-05-06): src ∈ {inner, outer} routing.
-            # Inner: values=[5] + optional values_15d=[15] → mind_tensor + mind_tensor_15d.
-            # Outer: values=[15] (Rust outer-mind-rs canonical) → outer_mind (values[:5])
-            # + outer_mind_15d. Preserves the willing-slice GROUND_UP merge logic
-            # from the legacy OUTER_MIND_STATE handler at line 729.
             src = payload.get("src", "inner")
             values = payload.get("values", [0.5] * 5)
             if src == "outer":
@@ -623,12 +424,6 @@ class OuterState:
             self._update_many(updates)
 
         elif msg_type == bus.SPIRIT_STATE:
-            # SPEC §8.5 (post-D3 2026-05-06): src ∈ {inner, outer} routing.
-            # Inner: values=[5] + optional values_45d=[45] + consciousness +
-            # v4 fields → spirit_tensor + spirit_tensor_45d + consciousness.
-            # Outer: values=[45] (Rust outer-spirit-rs canonical) → outer_spirit
-            # (values[:5]) + outer_spirit_45d. Consciousness/V4 only meaningful
-            # for inner src.
             src = payload.get("src", "inner")
             values = payload.get("values", [0.5] * 5)
             if src == "outer":
@@ -665,12 +460,6 @@ class OuterState:
                     "curvature": consciousness.get("curvature", 0.0),
                     "density": consciousness.get("density", 0.0),
                 }
-                # rFP_observatory_data_loading_v1 §3.2 (2026-04-26):
-                # preserve state_vector when present so api_subprocess
-                # endpoints (/v3/trinity inner Spirit 45D heatmap,
-                # /v4/inner-trinity coord.consciousness.state_vector) can
-                # extract the per-tier slices: sv[5:20]=mind15D,
-                # sv[20:65]=spirit45D, sv[85:130]=outer_spirit45D.
                 sv = consciousness.get("state_vector")
                 if isinstance(sv, list) and sv:
                     cons_update["state_vector"] = list(sv)
@@ -684,11 +473,6 @@ class OuterState:
             if v4.get("unified_spirit"):
                 updates["unified_spirit"] = v4["unified_spirit"]
             self._update_many(updates)
-            # Microkernel v2 amendment 2026-04-26: in legacy mode,
-            # InnerTrinityCoordinator wrote neuromod_state directly via
-            # attribute access. In microkernel + spirit_worker subprocess,
-            # that doesn't cross the process boundary — pull from v4 block
-            # instead. Same forward-compatibility note applies for Phase B/C.
             if isinstance(v4.get("neuromodulators"), dict):
                 self.neuromod_state = dict(v4["neuromodulators"])
             if isinstance(v4.get("expression_composites"), dict):
@@ -726,7 +510,7 @@ class OuterState:
                     self._state["last_update_ts"] = time.time()
 
         elif msg_type == bus.OBSERVABLES_SNAPSHOT:
-            # rFP #1 Phase 2: space-topology observables pushed by spirit_worker
+            # #1: space-topology observables pushed by spirit_worker
             # after coordinator.tick_inner_only / tick_outer_only computes them.
             flat = payload.get("observables_30d")
             d = payload.get("observables_dict")
@@ -739,7 +523,7 @@ class OuterState:
                 self._update_many(updates)
 
         elif msg_type == bus.OUTER_BODY_STATE:
-            # Phase A.S8: outer_body_worker publishes 5D body tensor
+            # outer_body_worker publishes 5D body tensor
             updates = {
                 "outer_body": payload.get("outer_body",
                               payload.get("values", [0.5] * 5)),
@@ -747,7 +531,7 @@ class OuterState:
             self._update_many(updates)
 
         elif msg_type == bus.OUTER_MIND_STATE:
-            # Phase A.S8: outer_mind_worker publishes 5D + 15D mind tensors.
+            # outer_mind_worker publishes 5D + 15D mind tensors.
             # Willing-slice GROUND_UP merge logic preserved from legacy handler.
             updates = {
                 "outer_mind": payload.get("outer_mind",
@@ -765,7 +549,7 @@ class OuterState:
             self._update_many(updates)
 
         elif msg_type == bus.OUTER_SPIRIT_STATE:
-            # Phase A.S8: outer_spirit_worker publishes 5D + 45D spirit tensors.
+            # outer_spirit_worker publishes 5D + 45D spirit tensors.
             updates = {
                 "outer_spirit": payload.get("outer_spirit",
                                 payload.get("values", [0.5] * 5)),
@@ -798,10 +582,7 @@ class OuterState:
     # ── Minimal State Summary (for fallback) ─────────────────────────
 
     def format_minimal_state(self) -> str:
-        """
-        Generate a minimal [INNER STATE] block from cached tensors.
-        Used as fallback when no reflexes fire.
-        """
+        """Generate a minimal [INNER STATE] block from cached tensors. Used as fallback when no reflexes fire."""
         with self._lock:
             body = self._state["body_tensor"]
             mind = self._state["mind_tensor"]
@@ -845,5 +626,4 @@ class OuterState:
         return "[INNER STATE]\n" + "\n".join(parts)
 
 
-# T2: Backward-compatible alias
 StateRegister = OuterState

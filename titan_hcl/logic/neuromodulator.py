@@ -1,22 +1,4 @@
-"""
-titan_hcl/logic/neuromodulator.py — Self-Learning Neuromodulator Meta-Layer.
-
-6 neuromodulators that adjust PARAMETERS of existing systems (not signals):
-  DA:        Reward prediction error → learning rates + thresholds
-  5-HT:     Patience/stability → temporal discount + emotional baseline
-  NE:       Unexpected uncertainty → gain + explore/exploit
-  ACh:      Expected uncertainty → learning rate + memory encoding
-  Endorphin: Intrinsic reward/flow → motivation + discomfort suppression
-  GABA:     Global inhibition/calm → all thresholds raised
-
-Self-regulation (3 layers, NO hardcoding):
-  1. Autoreceptors (fast): negative feedback prevents runaway levels
-  2. Homeostatic density (slow): sensitivity adapts to chronic over/under-activation
-  3. Allostatic set-point (very slow): "normal" drifts → personality evolution
-
-Emotions EMERGE as patterns across all 6 modulators + hormones + 130D state.
-We don't program joy — joy arises when DA↑ + 5-HT↑ + NE↓ + Endorphin↑.
-"""
+"""titan_hcl/logic/neuromodulator.py — Self-Learning Neuromodulator Meta-Layer."""
 import json
 import logging
 import math
@@ -38,12 +20,6 @@ CLEARANCE_RATES = {
     "GABA": 0.15,      # Moderate → calming dynamics
 }
 
-# Cross-coupling matrix: [source][target] = weight
-# Positive = facilitatory, Negative = inhibitory
-# NOTE (2026-03-22): Reduced 5HT↔GABA mutual facilitation and GABA→NE suppression.
-# Original values (+0.20, -0.15) created a positive feedback loop → bliss lock.
-# Biological brains counteract this via metabolic cost (planned: Chi-governed production).
-# Until metabolic regulation is implemented, halved coupling prevents runaway saturation.
 COUPLING_MATRIX = {
     "DA":        {"5HT": -0.20, "NE": +0.10, "ACh": +0.10, "Endorphin": +0.15, "GABA": -0.07},
     "5HT":       {"DA": -0.15, "NE": -0.08, "ACh": +0.05, "Endorphin": +0.10, "GABA": +0.10},
@@ -65,12 +41,6 @@ METABOLIC_COSTS = {
     "GABA": 0.375,       # Glutamate conversion — cheapest
 }
 
-# Per-modulator allostatic set-point bounds (rFP_meditation_emergent_onset_redesign
-# §2.7 / D-SPEC-107). The legacy global clamp [0.3, 0.7] floored ABOVE GABA's true
-# resting baseline (~0.15) → GABA's setpoint could never converge → gain stuck
-# <1.0 → homeostat read GABA as eternally dysregulated, poisoning any
-# homeostatic-balance signal. GABA's floor now sits below its baseline so its
-# gain can center at ~1.0 at rest; the rest keep legacy bounds (unchanged).
 SETPOINT_BOUNDS: dict[str, tuple[float, float]] = {
     "DA": (0.3, 0.7),
     "5HT": (0.3, 0.7),
@@ -79,10 +49,6 @@ SETPOINT_BOUNDS: dict[str, tuple[float, float]] = {
     "Endorphin": (0.3, 0.7),
     "GABA": (0.10, 0.7),
 }
-# Per-modulator initial set-point (fresh boot only — persisted state overrides
-# on restart). GABA seeded at its true resting baseline so fresh Titans read
-# "balanced" at rest; on existing Titans the allostatic drift converges the
-# restored setpoint down into the widened bound over time.
 INITIAL_SETPOINTS: dict[str, float] = {
     "GABA": 0.15,
 }
@@ -92,18 +58,8 @@ INITIAL_SETPOINTS: dict[str, float] = {
 NEUROMOD_PRESSURE_RATE = 0.00045
 
 
-# PERSISTENCE_BY_DESIGN: Neuromodulator._peak_level / _trough_level are
-# dynamic observability metrics that recompute from the live level stream;
-# restoring them from stale disk state would be misleading. Only level /
-# tonic / sensitivity / setpoint are restored via restore_state.
 class Neuromodulator:
-    """A single neuromodulator with self-regulating dynamics.
-
-    Three-layer self-regulation:
-    1. Autoreceptor: fast negative feedback (prevents runaway)
-    2. Homeostatic: slow sensitivity adaptation (tolerance/sensitization)
-    3. Allostatic: very slow set-point drift (personality evolution)
-    """
+    """A single neuromodulator with self-regulating dynamics."""
 
     def __init__(
         self,
@@ -132,13 +88,6 @@ class Neuromodulator:
         self.setpoint: float = initial_setpoint  # what "normal" means
         self._homeo_lr = homeo_lr
         self._allo_lr = allo_lr
-        # Per-modulator allostatic set-point bounds. The legacy global clamp
-        # [0.3, 0.7] floored ABOVE GABA's true resting baseline (~0.15), so
-        # GABA's setpoint could never converge to where its level actually
-        # lives → gain permanently <1.0 → the homeostat read GABA as eternally
-        # dysregulated (rFP_meditation_emergent_onset_redesign §2.7). Bounds are
-        # now per-modulator so a low-resting modulator (GABA) can center its
-        # gain at ~1.0 at its real baseline. Defaults preserve legacy behavior.
         self._setpoint_min = setpoint_min
         self._setpoint_max = setpoint_max
         # Clamp the (possibly default-0.5) initial setpoint into the bounds.
@@ -156,16 +105,7 @@ class Neuromodulator:
 
     def update(self, input_signal: float, cross_coupling: float = 0.0,
                dt: float = 1.0, chi_health: float = 1.0) -> float:
-        """Update neuromodulator level from input + cross-coupling.
-
-        Args:
-            input_signal: raw input (0-1) from Titan's state
-            cross_coupling: sum of coupling influences from other modulators
-            dt: time delta (clamped to prevent explosion)
-
-        Returns:
-            Current level after update
-        """
+        """Update neuromodulator level from input + cross-coupling."""
         dt = min(dt, 30.0)
         self._total_updates += 1
 
@@ -187,20 +127,10 @@ class Neuromodulator:
         _dream_boost = getattr(self, '_dream_clearance_boost', 1.0)
         clearance = self.clearance_rate * self.level * _dream_boost
 
-        # Net change — biological clearance separation (2026-03-24)
-        # Sensitivity only gates production (receptor-mediated response).
-        # Clearance always runs at full rate (physical reuptake/MAO process).
-        # When tolerance develops (sensitivity↓), production drops but clearance
-        # continues, naturally pulling levels toward equilibrium.
-        # OLD: delta = (production - clearance) * dt * self.sensitivity
         delta = production * self.sensitivity * dt - clearance * dt
         self.level += delta
         self.level = max(0.0, min(1.0, self.level))
 
-        # Soft bound resistance: exponential pull-back prevents saturation.
-        # Linear 10% was too weak — 5-HT/GABA/Endorphin still saturated at
-        # 0.99 over long runs, causing bliss lock (NE suppressed to floor).
-        # Exponential: gentle at 0.85, strong at 0.95, overwhelming at 0.99.
         if self.level > 0.85:
             excess = self.level - 0.85
             self.level -= excess * excess * 3.0  # quadratic: 0.85→0%, 0.90→0.75%, 0.95→3%, 0.99→5.9%
@@ -247,10 +177,7 @@ class Neuromodulator:
         return self.level
 
     def get_gain(self, base_value: float = 1.0) -> float:
-        """Get multiplicative gain factor for modulating a downstream parameter.
-
-        Returns a value in [0.3, 3.0] centered around 1.0 at setpoint.
-        """
+        """Get multiplicative gain factor for modulating a downstream parameter."""
         deviation = (self.level - self.setpoint) / max(0.01, self.setpoint)
         gain = base_value * (1.0 + deviation * self.sensitivity)
         return max(0.3, min(3.0, gain))
@@ -264,11 +191,6 @@ class Neuromodulator:
             "setpoint": round(self.setpoint, 4),
             "peak": round(self._peak_level, 4),
             "trough": round(self._trough_level, 4),
-            # AUDIT §C fix (rFP §P2): activation_history drives the homeostatic
-            # sensitivity adaptation + allostatic setpoint drift (lines 232-245).
-            # It was in from_state() but NOT in this shallow get_state/restore
-            # path (the one _save_state/_load_state actually use) → the adaptation
-            # layer froze for ~50-100 samples after every respawn. Now persisted.
             "activation_history": list(self._activation_history),
         }
 
@@ -282,10 +204,6 @@ class Neuromodulator:
             self._activation_history = [float(x) for x in hist][-self._history_max:]
 
 
-# PERSISTENCE_BY_DESIGN: NeuromodulatorSystem._total_evaluations is a
-# cumulative observability counter. Saved for debugging (in get_state) but
-# reset on boot is acceptable — the live neuromod levels themselves are
-# what actually persist.
 class NeuromodulatorSystem:
     """Manages all 6 neuromodulators with cross-coupling and emotion detection."""
 
@@ -319,15 +237,7 @@ class NeuromodulatorSystem:
             len(self.modulators), ", ".join(self.modulators.keys()))
 
     def evaluate(self, inputs: dict[str, float], dt: float = 1.0) -> dict:
-        """Evaluate all neuromodulators with cross-coupling.
-
-        Args:
-            inputs: {modulator_name: input_signal} from Titan's state
-            dt: time delta
-
-        Returns:
-            {modulator_name: {"level", "gain", "phasic"}}
-        """
+        """Evaluate all neuromodulators with cross-coupling."""
         self._total_evaluations += 1
 
         # Compute cross-coupling for each modulator
@@ -375,27 +285,7 @@ class NeuromodulatorSystem:
         max_delta: float = 0.015,
         developmental_age: float = 0.0,
     ) -> None:
-        """Apply gentle external nudge to modulators (e.g., from visual resonance).
-
-        Each entry in nudge_map is {modulator_name: target_value}.
-        The nudge pulls the modulator TOWARD the target, not additive.
-        This is self-correcting: overshoot naturally reverses direction.
-
-        Safety:
-        - GABA is ALWAYS excluded (hard gate — bliss-lock prevention)
-        - Max delta clamped to [-max_delta, +max_delta] per modulator per call
-        - Autoreceptor/homeostatic/allostatic layers are NOT modified
-
-        NOTE (2026-06-16, Maker-directed): the old developmental-age gate
-        (`if developmental_age < 0.1: return`) is REMOVED. It read the maturity
-        from `read_pi_heartbeat()` — which does NOT carry `developmental_age` (only
-        phase/pulse_count/age_seconds/seq) → it was ALWAYS 0.0 → it silently
-        suppressed EVERY external nudge fleet-wide, including the entire Affective
-        Grounding Loop (A+B+C), so events never moved emot. Runaway is regulated by
-        the native metabolic→sleep→neuromod-reset homeostat (INV-AFF-NO-BACKSTOP) +
-        the per-call clamp, not this gate. `developmental_age` is kept as an accepted
-        (now-unused) kwarg for caller back-compat.
-        """
+        """Apply gentle external nudge to modulators (e.g., from visual resonance)."""
         if not nudge_map:
             return
 
@@ -415,16 +305,7 @@ class NeuromodulatorSystem:
         self._chi_health = max(0.1, min(1.0, chi_health))
 
     def get_modulation(self) -> dict:
-        """Get current modulation gains for downstream systems.
-
-        Returns dict of parameter multipliers that other systems should apply.
-
-        Refactored 2026-05-15 (§4.Q): delegates byte-identical math to the
-        module-level pure helper `compute_modulation_from_state` so the
-        cross-process consumer in cognitive_worker (which reads the 4-field
-        neuromod_state.bin SHM slot) gets the same modulation dict without
-        access to the live NeuromodulatorSystem instance.
-        """
+        """Get current modulation gains for downstream systems."""
         state = {
             name: {
                 "level": mod.level,
@@ -437,16 +318,7 @@ class NeuromodulatorSystem:
         return compute_modulation_from_state(state)
 
     def _detect_emotion(self) -> tuple[str, float]:
-        """Detect emergent emotion from neuromodulator pattern.
-
-        Maps current modulator levels to the closest emotion template.
-        Returns (emotion_name, confidence). Thin wrapper over the pure
-        module-level helper `detect_emotion_from_levels` so cross-process
-        consumers (e.g. social_worker reading neuromod_state.bin via
-        ShmReaderBank under D-SPEC-66 PLAN §1.4) can compute the same
-        result from the SHM-published level dict without the live
-        NeuromodulatorSystem instance.
-        """
+        """Detect emergent emotion from neuromodulator pattern."""
         levels = {name: mod.level for name, mod in self.modulators.items()}
         return detect_emotion_from_levels(levels)
 
@@ -486,10 +358,6 @@ class NeuromodulatorSystem:
         obj.data_dir = state.get("data_dir", "./data/neuromodulator")
         os.makedirs(obj.data_dir, exist_ok=True)
 
-        # Initialize modulators with default clearance rates + per-modulator
-        # set-point bounds (rFP_meditation §2.7). restore_state below overrides
-        # level/setpoint/sensitivity from persisted state, but the bounds govern
-        # subsequent allostatic drift.
         obj.modulators = {}
         for name, clearance in CLEARANCE_RATES.items():
             _smin, _smax = SETPOINT_BOUNDS.get(name, (0.3, 0.7))
@@ -525,11 +393,7 @@ class NeuromodulatorSystem:
         return obj
 
     def _save_state(self) -> None:
-        """Save neuromod state with rolling snapshots (keeps last 5).
-
-        Atomic write (tmp→rename) prevents corruption on crash.
-        Rolling snapshots allow recovery from bad state without losing history.
-        """
+        """Save neuromod state with rolling snapshots (keeps last 5)."""
         try:
             import time as _time
             state = {
@@ -618,11 +482,6 @@ class NeuromodulatorSystem:
             return False
 
 
-# D-SPEC-66 v1.11.0 PLAN §1.4 — pure module-level helper extracted from
-# NeuromodulatorSystem._detect_emotion so cross-process consumers
-# (social_worker via ShmReaderBank.read_neuromod) can derive
-# current_emotion from level dict without holding the live system
-# instance. Byte-identical to the in-process logic (extract-only refactor).
 _EMOTION_TEMPLATES: dict[str, dict[str, float]] = {
     "joy":       {"DA": 0.8, "5HT": 0.7, "NE": 0.3, "ACh": 0.5, "Endorphin": 0.8, "GABA": 0.3},
     "peace":     {"DA": 0.5, "5HT": 0.8, "NE": 0.2, "ACh": 0.3, "Endorphin": 0.6, "GABA": 0.7},
@@ -639,17 +498,7 @@ _EMOTION_TEMPLATES: dict[str, dict[str, float]] = {
 
 def detect_emotion_from_levels(
         levels: dict[str, float]) -> tuple[str, float]:
-    """Return (best_emotion, confidence) for a 6-modulator level dict.
-
-    Pure helper: takes {"DA": float, "5HT": float, "NE": float, "ACh":
-    float, "Endorphin": float, "GABA": float} (any missing keys default
-    to 0.5) and returns the closest-matching emotion template by cosine
-    similarity over the 6 level vector. Used by NeuromodulatorSystem.
-    _detect_emotion (in-process owner) AND by social_worker after
-    reading neuromod_state.bin levels via ShmReaderBank — guarantees
-    byte-identical emotion derivation across process boundaries
-    without requiring SHM schema bump.
-    """
+    """Return (best_emotion, confidence) for a 6-modulator level dict."""
     best_emotion = "neutral"
     best_similarity = -1.0
     mag_l = math.sqrt(sum(v * v for v in levels.values()))
@@ -665,32 +514,7 @@ def detect_emotion_from_levels(
 
 
 def compute_modulation_from_state(state: dict) -> dict:
-    """Compute the modulation gains dict from a 4-field neuromod state.
-
-    Pure helper — no access to live `Neuromodulator` instances required.
-    Used by `NeuromodulatorSystem.get_modulation()` (in-process owner) AND by
-    `cognitive_worker` after reading the 4-field `neuromod_state.bin` SHM slot
-    (cross-process consumer). Single source of truth for the modulation math.
-
-    Args:
-        state: `{modulator_name: {"level": float, "gain": float,
-                                  "phasic": float, "tonic": float}}` for each
-            of the 6 canonical modulators (DA, 5HT, NE, ACh, Endorphin, GABA).
-            Missing modulators default to gain=1.0 (no modulation).
-
-    Returns:
-        14-key modulation dict matching the legacy `get_modulation()` output:
-            learning_rate_gain, fire_threshold_gain, working_memory_retention,
-            accumulation_rate_gain, refractory_gain, patience_factor,
-            sensory_gain, exploration_temperature, filter_down_strength,
-            training_frequency_gain, memory_encoding_gain, observation_precision,
-            intrinsic_motivation, discomfort_suppression,
-            global_threshold_raise, system_energy.
-
-    Added 2026-05-15 (§4.Q neuromod_worker.evaluate migration) — see
-    `titan-docs/PLAN_microkernel_phase_c_neuromod_worker_evaluate_migration.md`
-    chunk Q1.
-    """
+    """Compute the modulation gains dict from a 4-field neuromod state."""
     da_gain = state.get("DA", {}).get("gain", 1.0)
     sht_gain = state.get("5HT", {}).get("gain", 1.0)
     ne_gain = state.get("NE", {}).get("gain", 1.0)
@@ -737,22 +561,7 @@ def compute_emergent_inputs(
     is_dreaming: bool,
     dna: dict,
 ) -> dict[str, float]:
-    """Compute neuromodulator inputs from architectural state + DNA weights.
-
-    DESIGN: Every signal is derived from a different architectural subsystem.
-    No two modulators share the same primary source. No circular dependencies.
-    Weight coefficients are DNA (birth parameters from titan_params.toml).
-
-    Sources:
-      DA       → Prediction Engine + Experience Memory
-      5-HT     → Sphere Clock System (balance, body×1 mind×3)
-      NE       → Life Force + Consciousness State Vectors
-      ACh      → Consciousness Dynamics + Neural NS
-      Endorphin → π-Heartbeat + Resonance Detector
-      GABA     → Dreaming Engine + Metabolism + Expression
-
-    Validated: 2026-03-23 via scripts/neuromod_simulation.py
-    """
+    """Compute neuromodulator inputs from architectural state + DNA weights."""
     _c = lambda v: max(0.0, min(1.0, v))
 
     # ── DA: Reward Prediction Error (minimal change — already emergent) ──
@@ -844,19 +653,7 @@ def apply_movement_excess_clearance(
     topology_velocity: float,
     movement_dna: float,
 ) -> None:
-    """Apply topology-modulated excess clearance after neuromod update.
-
-    Biology: physical activity speeds neurotransmitter turnover, preferentially
-    clearing excess above setpoint (Michaelis-Menten-like substrate dependence).
-
-    Only drains EXCESS above setpoint. Never pushes below 80% of setpoint.
-    Per-modulator sensitivity defined by DNA (movement_dna param).
-
-    Args:
-        mod: The Neuromodulator to apply clearance to
-        topology_velocity: normalized state-space movement speed (0-1)
-        movement_dna: per-modulator movement sensitivity from DNA
-    """
+    """Apply topology-modulated excess clearance after neuromod update."""
     excess = max(0.0, mod.level - mod.setpoint)
     if excess > 0 and topology_velocity > 0 and movement_dna > 0:
         drain = movement_dna * excess * topology_velocity
@@ -882,9 +679,7 @@ def compute_inputs_from_titan(
     chi_body_vitality: float = 0.5,
     chi_circulation: float = 0.5,
 ) -> dict[str, float]:
-    """LEGACY: Pre-emergent neuromod inputs. Kept for rollback.
-    Use compute_emergent_inputs() instead.
-    """
+    """LEGACY: Pre-emergent neuromod inputs. Kept for rollback. Use compute_emergent_inputs() instead."""
     da_input = max(0.0, min(1.0,
         0.5 + (action_outcome - 0.5) * 0.4 +
         prediction_surprise * 0.3 +

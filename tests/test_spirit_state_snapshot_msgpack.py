@@ -1,14 +1,4 @@
-"""SpiritState.snapshot() msgpack-round-trip safety.
-
-Regression test for the 2026-04-28 malformed-frame incident, where Fix B's
-hex-dump diagnostic in titan_hcl/core/bus_socket.py caught spirit's
-RESPONSE payloads being unpackable with `strict_map_key=True` because the
-nested `topology["distance_matrix"]` dict used tuple keys (msgpack
-serializes tuples as arrays — "list as map key" — which strict unpack
-rejects).
-
-Fix: SpiritState.snapshot() now sanitizes dict keys recursively.
-"""
+"""SpiritState.snapshot() msgpack-round-trip safety."""
 from __future__ import annotations
 
 import msgpack
@@ -31,8 +21,7 @@ def test_empty_state_round_trips():
 
 
 def test_topology_with_tuple_keys_round_trips():
-    """Reproduces the 2026-04-28 bug — without the fix this raises:
-    'list is not allowed for map key when strict_map_key=True'."""
+    """"""
     s = SpiritState()
     s.topology = {
         "distance_matrix": {
@@ -119,8 +108,9 @@ def test_string_keys_unchanged():
 
 
 def test_int_keys_coerced_to_strings():
-    """msgpack strict_map_key=True rejects int keys too — sanitizer
-    coerces them to str() form so the snapshot survives round-trip."""
+    """msgpack strict_map_key=True rejects int keys too — sanitizer coerces them to str() form so the snapshot
+    survives round-trip.
+    """
     s = SpiritState()
     s.topology = {"int_keyed": {1: "one", 2: "two"}}
     snap = s.snapshot()

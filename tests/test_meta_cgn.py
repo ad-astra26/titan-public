@@ -1,8 +1,4 @@
-"""META-CGN Phase 1 tests — consumer lifecycle, encoding, persistence, failsafe.
-
-Run isolated (separate pytest process) per TorchRL mmap convention:
-    python -m pytest tests/test_meta_cgn.py -v -p no:anchorpy --tb=short
-"""
+"""META-CGN tests — consumer lifecycle, encoding, persistence, failsafe."""
 import json
 import os
 import tempfile
@@ -14,12 +10,9 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _pin_test_ema_gamma(monkeypatch):
-    """Isolate META-CGN unit tests from the production [meta_cgn].ema_decay_gamma
-    tuning. These tests validate the decay *mechanism/math* at the historical
-    default γ=0.999; production lowered it to 0.99 (2026-05-20 K1, V-saturation
-    lever) which would otherwise shift every decay-magnitude assertion. Tests
-    that need a different γ set ``c._ema_decay_gamma`` on the instance (wins over
-    this config pin). Patches the config getter the consumer reads at __init__.
+    """Isolate META-CGN unit tests from the production [meta_cgn].ema_decay_gamma tuning. Tests that need a different
+    γ set ``c._ema_decay_gamma`` on the instance (wins over this config pin). Patches the config getter the
+    consumer reads at __init__.
     """
     import titan_hcl.params as _params
     _orig = _params.get_params
@@ -118,12 +111,7 @@ def test_encode_state_clips_out_of_range():
 # ── Grounding updates ────────────────────────────────────────────────
 
 def test_update_primitive_V_ema_moves_toward_target():
-    """Repeated quality=1.0 updates must raise V toward 1.0.
-
-    2026-04-21 B-phase: under per-update EMA (γ<1.0, see COMPOSITION_DEFAULTS),
-    n_samples reflects geometric-series effective-sample-size not raw count.
-    At γ=0.9999 with 30 updates, n_samples ≈ 29.996 → int = 29 or 30 depending
-    on float rounding. Use range assertion to accept either."""
+    """Repeated quality=1.0 updates must raise V toward 1.0."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -200,7 +188,7 @@ def test_send_transition_no_queue_is_silent():
 # ── Shadow-mode composition ──────────────────────────────────────────
 
 def test_compose_template_score_returns_shadow_only():
-    """Phase 1 composition must mark shadow_only=True and never raise."""
+    """composition must mark shadow_only=True and never raise."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -233,10 +221,6 @@ def test_compose_logs_disagreement_only_when_confident():
             template_primitives=["FORMULATE"],
         )
         assert c._total_disagreements == 0
-        # Ground FORMULATE until confidence > 0.3
-        # B.2 (2026-04-21): iterations increased 200 → 500 so assertion holds
-        # under BOTH old hard-cap `min(1.0, n/500)` (gives 1.0 at n=500) AND
-        # new asymptotic `n/(n+500)` (gives 0.5 at n=500). Both >= 0.3.
         for _ in range(500):
             c.update_primitive_V("FORMULATE", quality=0.1)
         assert c._primitives["FORMULATE"].confidence > 0.3
@@ -314,7 +298,7 @@ def test_not_ready_to_graduate_at_init():
         assert c.get_stats()["ready_to_graduate"] is False
 
 
-# ── Phase 2: HAOV hypothesis tests ──────────────────────────────────
+# ──: HAOV hypothesis tests ──────────────────────────────────
 
 def test_seed_hypotheses_loaded_at_init():
     """5 seed hypotheses must be registered at construction."""
@@ -486,18 +470,10 @@ def test_confirmed_hypothesis_raises_confidence_multiplier():
         assert h.confidence_multiplier > 1.0
 
 
-# ── Phase 3: composition aggregation + HAOV multiplier ─────────────
+# ──: composition aggregation + HAOV multiplier ─────────────
 
 def test_composition_confidence_weighted_arithmetic_mean():
-    """P6: Compose still uses confidence-weighted arithmetic (not geometric).
-
-    With F anti-monoculture bonus, over-sampled primitives receive equal tanh-
-    bounded penalty (≈ −κ_explore). So both primitives' contributions shift
-    down by the same constant; the weighted mean remains arithmetic, shifted.
-    Geometric mean of (0.8, 0.2) would be √0.16 ≈ 0.4 pre-shift → ≈ 0.25 shifted.
-    Arithmetic mean ≈ 0.5 pre-shift → ≈ 0.35 shifted. Assertion: arithmetic-
-    distinctive range, clearly above geometric post-shift floor.
-    """
+    """P6: Compose still uses confidence-weighted arithmetic (not geometric)."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -567,7 +543,7 @@ def test_confirmed_haov_boosts_composition_weight():
 
 
 def test_graduation_requires_hypothesis_confirmations():
-    """Phase 2-tightened graduation requires ≥3 confirmed hypotheses."""
+    """graduation requires ≥3 confirmed hypotheses."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer, PRIMITIVES
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -582,7 +558,7 @@ def test_graduation_requires_hypothesis_confirmations():
         assert stats["ready_to_graduate"] is False
 
 
-# ── Phase 4: Graduation state machine + rollback ───────────────────
+# ──: Graduation state machine + rollback ───────────────────
 
 def test_boot_selftest_passes_on_fresh_consumer():
     """P5 I-8: fresh consumer must pass boot self-test."""
@@ -593,11 +569,7 @@ def test_boot_selftest_passes_on_fresh_consumer():
 
 
 def test_boot_selftest_self_heals_from_stale_disabled_state():
-    """2026-04-22: when watchdog state loads from disk as
-    `disabled_boot_selftest_failed` (e.g. stuck from a prior code bug),
-    boot selftest must RETRY and, if passing, flip status to `shadow_mode`
-    and persist. `disabled_failsafe` (recent failsafe trip) remains sticky.
-    """
+    """`disabled_failsafe` (recent failsafe trip) remains sticky."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     import json
     import os
@@ -630,8 +602,9 @@ def test_boot_selftest_self_heals_from_stale_disabled_state():
 
 
 def test_boot_selftest_failsafe_state_stays_sticky():
-    """Complement to self-heal test: disabled_failsafe (recent failsafe trip)
-    must NOT retry on boot — cooldown machinery handles clearing it."""
+    """Complement to self-heal test: disabled_failsafe (recent failsafe trip) must NOT retry on boot — cooldown
+    machinery handles clearing it.
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     import json
     import os
@@ -653,21 +626,13 @@ def test_boot_selftest_failsafe_state_stays_sticky():
 
 
 def test_boot_selftest_passes_with_gamma_decay_on_saturated_posterior():
-    """2026-04-22 regression: selftest must pass for persistence_loaded
-    consumers even when γ<1.0 and n_samples is so large that the decay
-    term (1-γ)·n dominates the +1 evidence → n_samples can DECREASE on
-    update. Previous `n_samples == pre+1` check was mathematically
-    impossible for saturated primitives and persistently failed boot
-    after γ=0.9999/0.999 activation (commits 3427dfe, 64a92be).
+    """Previous `n_samples == pre+1` check was mathematically impossible for saturated primitives and persistently
+    failed boot after γ=0.9999/0.999 activation (commits 3427dfe, 64a92be).
     """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     import json
     import os
     with tempfile.TemporaryDirectory() as tmp:
-        # Pre-seed a saturated RECALL posterior — α+β ≫ 1/(1-γ) = 1000.
-        # At these values, one update with w·q=0.5, w·(1-q)=0.5 yields
-        # new (α+β) ≈ γ·(α+β) + 1 < α+β, and n_samples derived from
-        # int(α+β-2·FLOOR) drops by ~(1-γ)·n_pre − 1 ≈ 5.
         grounding = {
             "version": 3,
             "titan_id": "T1",
@@ -836,7 +801,7 @@ def test_shadow_quality_metric_reports_health():
         assert c.shadow_quality_metric()["health"] == "too_low_beta_adds_little"
 
 
-# ── Phase 5: Failsafe + impasse detection ──────────────────────────
+# ──: Failsafe + impasse detection ──────────────────────────
 
 def test_failsafe_trips_on_severity_9():
     """P5 I-5: 3 composition_errors (severity 3 each) → severity_sum=9 → trip."""
@@ -995,8 +960,7 @@ def test_get_failsafe_status_schema():
 
 
 def test_record_chain_outcome_feeds_rollback_detector():
-    """record_chain_outcome splits raw reward floats into pre-grad vs post-grad
-    deques. Scale-invariant after Option B refactor (2026-04-19)."""
+    """record_chain_outcome splits raw reward floats into pre-grad vs post-grad deques."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1015,10 +979,10 @@ def test_record_chain_outcome_feeds_rollback_detector():
 
 
 def test_rollback_detector_scale_invariant_no_drop():
-    """Scale-invariance regression: if rewards stay at the same scale as
-    pre-grad (no actual drop), rollback must NOT fire — even if the absolute
-    reward level is well below 0.5. Bug: pre-Option-B the hardcoded 0.5
-    threshold would rollback any scale < 0.5."""
+    """Scale-invariance regression: if rewards stay at the same scale as pre-grad (no actual drop), rollback must NOT
+    fire — even if the absolute reward level is well below 0.5. Bug: pre-Option-B the hardcoded 0.5 threshold
+    would rollback any scale < 0.5.
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1046,8 +1010,9 @@ def test_rollback_detector_scale_invariant_no_drop():
 
 
 def test_rollback_detector_fires_on_real_regression():
-    """Positive case: if post-grad rewards really drop below baseline − k·σ,
-    rollback DOES fire. Prevents over-loosening the detector."""
+    """Positive case: if post-grad rewards really drop below baseline − k·σ, rollback DOES fire. Prevents over-
+    loosening the detector.
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1074,12 +1039,7 @@ def test_rollback_detector_fires_on_real_regression():
 # ══════════════════════════════════════════════════════════════════════
 
 def test_beta_posterior_update_accumulates_alpha_beta():
-    """Beta update: α += quality; β += (1 − quality). n_eff grows with samples.
-
-    With γ=0.999 (shipped 2026-04-21, commit 64a92be), each update also decays
-    existing excess by 0.1%. At 100 updates the γ-loss is ~5% of accumulated
-    n, so n_samples converges below the nominal 100.
-    """
+    """Beta update: α += quality; β += (1 − quality). n_eff grows with samples."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer, BETA_PARAM_FLOOR
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1115,9 +1075,9 @@ def test_beta_ci_narrows_with_more_samples():
 
 
 def test_migration_v2_to_v3_preserves_v_ordering_and_caps_n_eff():
-    """Converted bootstrap: α=V·n_eff+1, β=(1−V)·n_eff+1, n_eff≤200.
-    Preserves V ordering but caps FORMULATE's prior strength so it stays
-    learning-responsive (no α≈0.01 lock-in)."""
+    """Converted bootstrap: α=V·n_eff+1, β=(1−V)·n_eff+1, n_eff≤200. Preserves V ordering but caps FORMULATE's prior
+    strength so it stays learning-responsive (no α≈0.01 lock-in).
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, MIGRATION_N_EFF_CAP)
     import json, os
@@ -1162,9 +1122,9 @@ def test_migration_v2_to_v3_preserves_v_ordering_and_caps_n_eff():
 
 
 def test_f_novelty_bounded_by_kappa_explore():
-    """F anti-monoculture bonus uses tanh, so magnitude is bounded by κ.
-    Even a primitive with n=10000 vs pool n_mean=0 can't drag the score more
-    than κ_explore below the V_effective + UCB shift."""
+    """F anti-monoculture bonus uses tanh, so magnitude is bounded by κ. Even a primitive with n=10000 vs pool
+    n_mean=0 can't drag the score more than κ_explore below the V_effective + UCB shift.
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, COMPOSITION_DEFAULTS)
     kappa = COMPOSITION_DEFAULTS["kappa_explore"]
@@ -1184,8 +1144,9 @@ def test_f_novelty_bounded_by_kappa_explore():
 
 
 def test_ucb_composition_flips_at_n_anchor():
-    """D4: under-sampled primitives get optimistic shift (+κ·(hi−V)),
-    over-sampled get pessimistic shift (−κ·(V−lo)). Flip happens at N_ANCHOR."""
+    """under-sampled primitives get optimistic shift (κ·(hi−V)), over-sampled get pessimistic shift (−κ·(V−lo)). Flip
+    happens at N_ANCHOR.
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, COMPOSITION_DEFAULTS)
     with tempfile.TemporaryDirectory() as tmp:
@@ -1209,16 +1170,11 @@ def test_ucb_composition_flips_at_n_anchor():
 
 
 def test_chain_decay_reduces_n_but_preserves_V(monkeypatch):
-    """D2: Batch decay shrinks (α, β) proportionally → n drops, V unchanged,
-    confidence re-opens. Skips primitives under skip_n_min floor.
-
-    2026-04-21 B-phase update: batch decay is now GATED to only fire when
-    `ema_decay_gamma == 1.0` (per-update EMA takes over otherwise). This
-    test forces γ=1.0 to exercise the legacy batch path that remains the
-    active decay mechanism whenever EMA is disabled."""
+    """Batch decay shrinks (α, β) proportionally → n drops, V unchanged, confidence re-opens. Skips primitives under
+    skip_n_min floor.
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, COMPOSITION_DEFAULTS)
-    # γ pinned via ctor arg below (config now overrides COMPOSITION_DEFAULTS — 2026-05-20 K1)
     cadence = COMPOSITION_DEFAULTS["decay_cadence_chains"]
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp, ema_decay_gamma=1.0)
@@ -1238,12 +1194,9 @@ def test_chain_decay_reduces_n_but_preserves_V(monkeypatch):
 
 
 def test_chain_decay_skips_low_n_primitives(monkeypatch):
-    """D2 skip_n_min: under-sampled primitives must be spared decay.
-
-    2026-04-21 B-phase: forces γ=1.0 to exercise the batch-decay path."""
+    """skip_n_min: under-sampled primitives must be spared decay."""
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, COMPOSITION_DEFAULTS)
-    # γ pinned via ctor arg below (config now overrides COMPOSITION_DEFAULTS — 2026-05-20 K1)
     cadence = COMPOSITION_DEFAULTS["decay_cadence_chains"]
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp, ema_decay_gamma=1.0)
@@ -1257,18 +1210,13 @@ def test_chain_decay_skips_low_n_primitives(monkeypatch):
         assert c._primitives["RECALL"].n_samples == n_before
 
 
-# ══════════════════════════════════════════════════════════════════════
-# B-phase γ activation (2026-04-21 afternoon) — per-update EMA decay
-# replaces batch decay once ema_decay_gamma < 1.0.
-# ══════════════════════════════════════════════════════════════════════
 
 def test_batch_decay_gated_off_when_ema_active(monkeypatch):
-    """B-phase gate: `_maybe_apply_decay` must early-return when
-    `ema_decay_gamma < 1.0`. Prevents compound decay from batch × EMA."""
+    """B-phase gate: `_maybe_apply_decay` must early-return when `ema_decay_gamma < 1.0`. Prevents compound decay
+    from batch × EMA.
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, COMPOSITION_DEFAULTS, BETA_PARAM_FLOOR)
-    # Activate EMA — any value < 1.0
-    # γ pinned via ctor arg below (config now overrides COMPOSITION_DEFAULTS — 2026-05-20 K1)
     cadence = COMPOSITION_DEFAULTS["decay_cadence_chains"]
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp, ema_decay_gamma=0.9999)
@@ -1296,16 +1244,11 @@ def test_batch_decay_gated_off_when_ema_active(monkeypatch):
 
 
 def test_ema_decay_shrinks_posterior_when_active(monkeypatch):
-    """B-phase: per-update EMA with γ<1.0 multiplies (α-FLOOR, β-FLOOR)
-    by γ each observation. Demonstrates that the Beta posterior forgets
-    stale evidence at a rate determined by γ — the whole point of B-phase.
-
-    Test setup: at γ=0.9 (extreme value for visibility), 50 identical
-    observations should yield α+β ≈ weight × 1/(1-γ) ≈ 10 (not the 50
-    raw accumulation we'd see at γ=1.0)."""
+    """B-phase: per-update EMA with γ<1.0 multiplies (α-FLOOR, β-FLOOR) by γ each observation. Demonstrates that the
+    Beta posterior forgets stale evidence at a rate determined by γ — the whole point of B-phase.
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, COMPOSITION_DEFAULTS, BETA_PARAM_FLOOR)
-    # γ pinned via ctor arg below (config now overrides COMPOSITION_DEFAULTS — 2026-05-20 K1)
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp, ema_decay_gamma=0.9)
         # At γ=0.9, steady-state (α-FLOOR) + (β-FLOOR) ≈ 1 × 1/0.1 = 10
@@ -1321,12 +1264,11 @@ def test_ema_decay_shrinks_posterior_when_active(monkeypatch):
 
 
 def test_ema_gamma_one_is_mathematical_identity(monkeypatch):
-    """Regression: γ=1.0 must be the exact no-op identity case. At γ=1.0,
-    α+β grows linearly with the number of observations (no decay). This
-    was the SHIPPED NEUTRAL behavior from B.1 (commit c17ee12)."""
+    """Regression: γ=1.0 must be the exact no-op identity case. At γ=1.0, α+β grows linearly with the number of
+    observations (no decay). This was the SHIPPED NEUTRAL behavior from (commit c17ee12).
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, COMPOSITION_DEFAULTS, BETA_PARAM_FLOOR)
-    # γ pinned via ctor arg below (config now overrides COMPOSITION_DEFAULTS — 2026-05-20 K1)
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp, ema_decay_gamma=1.0)
         for _ in range(100):
@@ -1339,8 +1281,9 @@ def test_ema_gamma_one_is_mathematical_identity(monkeypatch):
 
 
 def test_per_domain_V_diverges_from_pooled_when_domain_grounded():
-    """I3: when a domain has ≥ threshold observations, composition uses its
-    specific V posterior. Verifies the domain routing is effective."""
+    """I3: when a domain has ≥ threshold observations, composition uses its specific V posterior. Verifies the domain
+    routing is effective.
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, COMPOSITION_DEFAULTS)
     threshold = COMPOSITION_DEFAULTS["domain_obs_threshold"]
@@ -1387,8 +1330,9 @@ def test_per_domain_fallback_below_threshold():
 
 
 def test_impasse_2x_weighting_accelerates_convergence():
-    """Impasse α-boost port: during impasse_alpha_boost_remaining, Beta
-    updates use 2× observation weight → posterior moves twice as fast."""
+    """Impasse α-boost port: during impasse_alpha_boost_remaining, Beta updates use 2× observation weight → posterior
+    moves twice as fast.
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1409,8 +1353,7 @@ def test_impasse_2x_weighting_accelerates_convergence():
 
 
 def test_beta_dispersion_ema_moves_when_templates_differ():
-    """I1: β-dispersion EMA should rise when top-K candidates produce
-    meaningfully different composed_V scores."""
+    """I1: β-dispersion EMA should rise when top-K candidates produce meaningfully different composed_V scores."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1465,8 +1408,7 @@ def test_schema_v3_round_trip_persists_alpha_beta_and_by_domain():
 # ══════════════════════════════════════════════════════════════════════
 
 def test_eureka_weight_amplifies_beta_posterior():
-    """EUREKA chain with trigger primitive applies 5× weight — α/β deltas
-    grow 5× vs baseline chain."""
+    """EUREKA chain with trigger primitive applies 5× weight — α/β deltas grow 5× vs baseline chain."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1525,8 +1467,6 @@ def test_advisor_conflict_emits_bus_event():
     q = Queue()
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=q, save_dir=tmp)
-        # Ground FORMULATE well so V_confidence > 0.3
-        # B.2 (2026-04-21): 200 → 500 for new asymptotic confidence function
         for _ in range(500):
             c.update_primitive_V("FORMULATE", quality=0.9)
         # Drain any queue events from registration
@@ -1560,7 +1500,6 @@ def test_advisor_conflict_throttle_suppresses_duplicate_signature():
     q = Queue()
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=q, save_dir=tmp)
-        # B.2 (2026-04-21): 200 → 500 for new asymptotic confidence function
         for _ in range(500):
             c.update_primitive_V("FORMULATE", quality=0.9)
         while not q.empty():
@@ -1588,7 +1527,6 @@ def test_advisor_conflict_throttle_clears_after_cooldown():
     q = Queue()
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=q, save_dir=tmp)
-        # B.2 (2026-04-21): 200 → 500 for new asymptotic confidence function
         for _ in range(500):
             c.update_primitive_V("FORMULATE", quality=0.9)
         ctx = {"domain": "reasoning", "chain_id": 1}
@@ -1609,8 +1547,9 @@ def test_advisor_conflict_throttle_clears_after_cooldown():
 
 
 def test_h6_advisor_disagreement_observation_and_test():
-    """H6 accumulates disagreement→quality pairs; confirms when high-disagree
-    chains under-perform low-disagree chains by ≥ threshold."""
+    """H6 accumulates disagreement→quality pairs; confirms when high-disagree chains under-perform low-disagree
+    chains by ≥ threshold.
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1640,7 +1579,7 @@ def _force_impasse(c, signal="v_flatline", diagnostic="test"):
 
 
 def test_p8_impasse_emits_knowledge_req_with_request_id_and_broadcast():
-    """D8.1 + I-P8.2: impasse → CGN_KNOWLEDGE_REQ with dst='all' + request_id."""
+    """1 + I-: impasse → CGN_KNOWLEDGE_REQ with dst='all' + request_id."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     from queue import Queue
     q = Queue()
@@ -1656,14 +1595,14 @@ def test_p8_impasse_emits_knowledge_req_with_request_id_and_broadcast():
         req_msgs = [m for m in msgs if m.get("type") == "CGN_KNOWLEDGE_REQ"]
         assert len(req_msgs) == 1
         m = req_msgs[0]
-        assert m["dst"] == "all"               # D8.1 broadcast
-        assert "request_id" in m["payload"]    # I-P8.2 correlation ID
+        assert m["dst"] == "all"
+        assert "request_id" in m["payload"]
         assert len(m["payload"]["request_id"]) >= 8
         assert c._knowledge_requests_emitted == 1
 
 
 def test_p8_request_deduplication_same_signature():
-    """I-P8.1: second impasse entry with same signature does NOT re-emit request."""
+    """I-: second impasse entry with same signature does NOT re-emit request."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     from queue import Queue
     q = Queue()
@@ -1678,7 +1617,7 @@ def test_p8_request_deduplication_same_signature():
 
 
 def test_p8_aggregation_window_finalizes_after_timeout():
-    """D8.2: after 2s window closes, pending request is finalized."""
+    """2: after 2s window closes, pending request is finalized."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     from queue import Queue
     q = Queue()
@@ -1701,9 +1640,9 @@ def test_p8_aggregation_window_finalizes_after_timeout():
 
 
 def test_p8_b_hybrid_ranks_source_affinity_wins_over_confidence():
-    """D8.3: B-hybrid uses source affinity as primary. A high-confidence
-    response from the wrong source loses to a modestly-confident response
-    from the canonical source for the impasse signal."""
+    """3: B-hybrid uses source affinity as primary. A high-confidence response from the wrong source loses to a
+    modestly-confident response from the canonical source for the impasse signal.
+    """
     from titan_hcl.logic.meta_cgn import _rank_hybrid
     # v_flatline canonical source = knowledge (affinity 1.0)
     # social has affinity 0.3 — lower
@@ -1720,7 +1659,7 @@ def test_p8_b_hybrid_ranks_source_affinity_wins_over_confidence():
 
 
 def test_p8_response_aggregation_picks_highest_ranked():
-    """D8.3: winner of a multi-response aggregation is the highest-ranked."""
+    """3: winner of a multi-response aggregation is the highest-ranked."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     from queue import Queue
     q = Queue()
@@ -1748,8 +1687,7 @@ def test_p8_response_aggregation_picks_highest_ranked():
 
 
 def test_p8_meta_cgn_responds_to_external_knowledge_request():
-    """D8.4: META-CGN responds with primitive grounding summary when another
-    consumer broadcasts CGN_KNOWLEDGE_REQ."""
+    """4: META-CGN responds with primitive grounding summary when another consumer broadcasts CGN_KNOWLEDGE_REQ."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1770,7 +1708,7 @@ def test_p8_meta_cgn_responds_to_external_knowledge_request():
 
 
 def test_p8_meta_cgn_ignores_own_requests():
-    """D8.4: META-CGN must not respond to its own broadcast requests."""
+    """4: META-CGN must not respond to its own broadcast requests."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1783,7 +1721,7 @@ def test_p8_meta_cgn_ignores_own_requests():
 
 
 def test_p8_source_credit_tracking():
-    """D8.5: provided_by_source increments on response; helpful_by_source on inject."""
+    """5: provided_by_source increments on response; helpful_by_source on inject."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     from queue import Queue
     q = Queue()
@@ -1817,7 +1755,7 @@ def test_p9_blend_weights_shadow_mode_zero_grounded():
 
 
 def test_p9_blend_weights_active_stage_half_grounded():
-    """Active stage → w_grounded ≈ 0.5 (rFP §7 Mature), subject to E3 gate."""
+    """Active stage → w_grounded ≈ 0.5 ( Mature), subject to E3 gate."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1831,10 +1769,9 @@ def test_p9_blend_weights_active_stage_half_grounded():
 
 
 def test_p9_e3_beta_dispersion_gate_caps_w_grounded():
-    """E3: β-dispersion EMA below threshold caps w_grounded at the configured
-    `e3_dispersion_cap` (regardless of graduation stage). Asserts against the
-    configured cap rather than a magic number — the cap is prod-tunable
-    (0.05 → 0.20 as of 2026-05-20 K1 composition-weight)."""
+    """E3: β-dispersion EMA below threshold caps w_grounded at the configured `e3_dispersion_cap` (regardless of
+    graduation stage).
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1847,7 +1784,7 @@ def test_p9_e3_beta_dispersion_gate_caps_w_grounded():
 
 
 def test_p9_d4_disabled_auto_zero_grounded():
-    """D4 safety: disabled states → w_grounded = 0."""
+    """safety: disabled states → w_grounded = 0."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1857,8 +1794,9 @@ def test_p9_d4_disabled_auto_zero_grounded():
 
 
 def test_p9_e1_pessimistic_ci_lowers_r_grounded():
-    """E1: r_grounded uses pessimistic shift — primitive with wide CI
-    contributes less than its posterior mean would suggest."""
+    """E1: r_grounded uses pessimistic shift — primitive with wide CI contributes less than its posterior mean would
+    suggest.
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1913,12 +1851,13 @@ def test_p9_e5_blend_weights_history_written():
 
 
 # ══════════════════════════════════════════════════════════════════════
-# P10 — Cross-consumer signal flow (Layer 1 only; narrative bridge = sep rFP)
+# P10 — Cross-consumer signal flow (Layer 1 only; narrative bridge = sep)
 # ══════════════════════════════════════════════════════════════════════
 
 def test_p10_known_signal_applies_pseudo_observation():
-    """D10.1 + D10.2: a (language, concept_grounded) signal nudges FORMULATE
-    and RECALL's Beta posterior by P10_SIGNAL_WEIGHT × intensity."""
+    """1 +.2: a (language, concept_grounded) signal nudges FORMULATE and RECALL's Beta posterior by P10_SIGNAL_WEIGHT
+    × intensity.
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer, P10_SIGNAL_WEIGHT
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -1969,8 +1908,9 @@ def test_p10_intensity_scales_signal_weight():
 
 
 def test_p10_narrative_hook_triggers_when_intensity_above_threshold():
-    """P10 Layer 2 stub: high-intensity signals with narrative_context record
-    a counter (deferred to standalone narrative rFP for real bridging)."""
+    """P10 Layer 2 stub: high-intensity signals with narrative_context record a counter (deferred to standalone
+    narrative for real bridging).
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, P10_NARRATIVE_TRIGGER_INTENSITY)
     with tempfile.TemporaryDirectory() as tmp:
@@ -2012,15 +1952,11 @@ def test_p10_per_consumer_counter_tracked():
         assert c._signals_by_consumer == {"language": 2, "knowledge": 1}
 
 
-# ══════════════════════════════════════════════════════════════════════
-# SOAR Phase 3 — primitive_repeat_impasse dynamic mapping (2026-04-21)
-# Consolidated tracker §2.3; replaces Phase 2 static {"FORMULATE": 0.5}
-# observability-only mapping with payload-driven learning nudge.
-# ══════════════════════════════════════════════════════════════════════
 
 def test_soar_phase3_dynamic_mapping_nudges_repeated_primitive():
-    """Phase 3: when narrative_context.repeated_primitive is present, the
-    signal nudges THAT primitive (not the static FORMULATE fallback)."""
+    """when narrative_context.repeated_primitive is present, the signal nudges THAT primitive (not the static
+    FORMULATE fallback).
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -2041,8 +1977,6 @@ def test_soar_phase3_dynamic_mapping_nudges_repeated_primitive():
                         + c._primitives["RECALL"].beta - b0_recall)
         assert recall_delta > 0, \
             f"RECALL should have been nudged; delta={recall_delta}"
-        # FORMULATE's posterior did NOT move (Phase 2 static mapping
-        # was overridden by Phase 3 dynamic mapping)
         formulate_delta = (c._primitives["FORMULATE"].alpha - a0_formulate
                            + c._primitives["FORMULATE"].beta - b0_formulate)
         assert abs(formulate_delta) < 1e-6, \
@@ -2050,8 +1984,9 @@ def test_soar_phase3_dynamic_mapping_nudges_repeated_primitive():
 
 
 def test_soar_phase3_quality_below_neutral_penalizes_repetition():
-    """Phase 3: dynamic mapping uses quality=0.35 (below 0.5 neutral),
-    shifting the Beta posterior toward penalty (β grows more than α)."""
+    """dynamic mapping uses quality=0.35 (below 0.5 neutral), shifting the Beta posterior toward penalty (β grows
+    more than α).
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -2071,15 +2006,15 @@ def test_soar_phase3_quality_below_neutral_penalizes_repetition():
 
 
 def test_soar_phase3_fallback_to_static_when_no_payload():
-    """Phase 3 preserves backwards compatibility: if narrative_context is
-    missing or repeated_primitive absent, the static {"FORMULATE": 0.5}
-    fallback from Phase 2 applies (neutral observability nudge)."""
+    """preserves backwards compatibility: if narrative_context is missing or repeated_primitive absent, the static
+    {"FORMULATE": 0.5} fallback from applies (neutral observability nudge).
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
         a0 = c._primitives["FORMULATE"].alpha
         b0 = c._primitives["FORMULATE"].beta
-        # Signal with NO narrative_context — Phase 2 static mapping applies
+        # Signal with NO narrative_context — static mapping applies
         ok = c.handle_cross_consumer_signal(
             consumer="meta", event_type="primitive_repeat_impasse",
             intensity=1.0)
@@ -2090,8 +2025,9 @@ def test_soar_phase3_fallback_to_static_when_no_payload():
 
 
 def test_soar_phase3_ignores_invalid_repeated_primitive():
-    """Phase 3: if payload has an unrecognized primitive name, fall back
-    to static mapping rather than silently succeeding with no effect."""
+    """if payload has an unrecognized primitive name, fall back to static mapping rather than silently succeeding
+    with no effect.
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -2105,15 +2041,11 @@ def test_soar_phase3_ignores_invalid_repeated_primitive():
         assert c._primitives["FORMULATE"].alpha != a0_formulate
 
 
-# ══════════════════════════════════════════════════════════════════════
-# META-CGN drift mechanism (§2.6, 2026-04-21)
-# Magnitude-capped nudge drift from analyzer hints.
-# ══════════════════════════════════════════════════════════════════════
 
 def test_drift_apply_increases_nudge_within_cap():
-    """Positive-direction hint with sample count ≥ DRIFT_MIN_SAMPLES
-    increases the quality_nudge for that (consumer, event, primitive) tuple,
-    capped at DRIFT_MAX_PER_APPLY per call."""
+    """Positive-direction hint with sample count ≥ DRIFT_MIN_SAMPLES increases the quality_nudge for that (consumer,
+    event, primitive) tuple, capped at DRIFT_MAX_PER_APPLY per call.
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, SIGNAL_TO_PRIMITIVE, DRIFT_MAX_PER_APPLY)
     with tempfile.TemporaryDirectory() as tmp:
@@ -2170,8 +2102,9 @@ def test_drift_apply_skips_low_sample_hints():
 
 
 def test_drift_apply_rejects_unknown_tuples_and_primitives():
-    """Hints referencing tuples/primitives absent from SIGNAL_TO_PRIMITIVE
-    are rejected cleanly (no crash, skipped counter increments)."""
+    """Hints referencing tuples/primitives absent from SIGNAL_TO_PRIMITIVE are rejected cleanly (no crash, skipped
+    counter increments).
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -2193,8 +2126,9 @@ def test_drift_apply_rejects_unknown_tuples_and_primitives():
 
 
 def test_drift_overrides_consulted_in_signal_handling():
-    """After apply_drift_hints, subsequent handle_cross_consumer_signal
-    uses the drifted quality_nudge instead of the static one."""
+    """After apply_drift_hints, subsequent handle_cross_consumer_signal uses the drifted quality_nudge instead of the
+    static one.
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, SIGNAL_TO_PRIMITIVE, P10_SIGNAL_WEIGHT)
     with tempfile.TemporaryDirectory() as tmp:
@@ -2227,8 +2161,7 @@ def test_drift_overrides_consulted_in_signal_handling():
 
 
 def test_drift_overrides_persist_across_restart():
-    """drift_overrides + applies_total + last_applied_ts survive
-    save_state → fresh-consumer → _load_state cycle."""
+    """drift_overrides + applies_total + last_applied_ts survive save_state → fresh-consumer → _load_state cycle."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c1 = MetaCGNConsumer(send_queue=None, save_dir=tmp)
@@ -2250,8 +2183,9 @@ def test_drift_overrides_persist_across_restart():
 
 
 def test_drift_overrides_bounded_at_dmin_dmax():
-    """Overrides clamp to [DRIFT_BOUND_MIN, DRIFT_BOUND_MAX] even under
-    many successive applies pushing same direction."""
+    """Overrides clamp to [DRIFT_BOUND_MIN, DRIFT_BOUND_MAX] even under many successive applies pushing same
+    direction.
+    """
     from titan_hcl.logic.meta_cgn import (
         MetaCGNConsumer, DRIFT_BOUND_MIN, DRIFT_BOUND_MAX)
     with tempfile.TemporaryDirectory() as tmp:
@@ -2302,8 +2236,7 @@ def test_drift_get_stats_snapshot_shape():
 # ══════════════════════════════════════════════════════════════════════
 
 def test_p11_export_kin_snapshot_has_correct_schema():
-    """export_kin_snapshot returns v1 schema with primitives, hypotheses,
-    protocol version."""
+    """export_kin_snapshot returns v1 schema with primitives, hypotheses, protocol version."""
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:
         c = MetaCGNConsumer(send_queue=None, save_dir=tmp, titan_id="T1")
@@ -2321,17 +2254,16 @@ def test_p11_export_kin_snapshot_has_correct_schema():
 
 
 def test_p11_import_kin_snapshot_adds_priors_at_scaled_strength():
-    """Imported (α,β) contributions scaled by confidence_scale, merged into
-    local posterior. V moves toward peer's V proportionally."""
+    """Imported (α,β) contributions scaled by confidence_scale, merged into local posterior. V moves toward peer's V
+    proportionally.
+    """
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer, BETA_PARAM_FLOOR
     with tempfile.TemporaryDirectory() as tmp1, \
             tempfile.TemporaryDirectory() as tmp2:
-        # T1 builds grounding
         t1 = MetaCGNConsumer(send_queue=None, save_dir=tmp1, titan_id="T1")
         for _ in range(100):
             t1.update_primitive_V("SPIRIT_SELF", quality=0.9)
         snap = t1.export_kin_snapshot()
-        # T2 starts fresh, imports T1's priors at 0.5× confidence
         t2 = MetaCGNConsumer(send_queue=None, save_dir=tmp2, titan_id="T2")
         a_before = t2._primitives["SPIRIT_SELF"].alpha
         b_before = t2._primitives["SPIRIT_SELF"].beta
@@ -2339,9 +2271,6 @@ def test_p11_import_kin_snapshot_adds_priors_at_scaled_strength():
         assert result["imported"] is True
         assert result["peer_titan"] == "T1"
         assert result["primitives_imported"] == 9
-        # SPIRIT_SELF on T2 should now have α roughly:
-        # before + 0.5 · (t1.alpha − floor). T1 spent ~90 updates at q=0.9 →
-        # t1.alpha ≈ 1 + 90 = 91 → delta ≈ 0.5 × 90 = 45
         a_after = t2._primitives["SPIRIT_SELF"].alpha
         assert a_after > a_before + 30, (a_before, a_after)
         # V_effective should have moved meaningfully toward 0.9
@@ -2404,9 +2333,6 @@ def test_p11_import_kin_snapshot_merges_per_domain_entries():
         assert t2._primitives["FORMULATE"].by_domain["reasoning"][2] == 0
 
 
-# ══════════════════════════════════════════════════════════════════════
-# COMPLETE-9 HAOV signal↔chain correlation telemetry (2026-04-19)
-# ══════════════════════════════════════════════════════════════════════
 
 def test_haov_signal_entry_written():
     """handle_cross_consumer_signal writes an entry to the HAOV log."""
@@ -2455,8 +2381,9 @@ def test_haov_chain_entry_written():
 
 
 def test_haov_log_rotates_at_cap():
-    """Log rotation: when line cap hit, current becomes .archive, new file
-    starts fresh. Prevents unbounded disk growth."""
+    """Log rotation: when line cap hit, current becomes .archive, new file starts fresh. Prevents unbounded disk
+    growth.
+    """
     import json as _json
     from titan_hcl.logic.meta_cgn import MetaCGNConsumer
     with tempfile.TemporaryDirectory() as tmp:

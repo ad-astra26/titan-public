@@ -1,16 +1,4 @@
-"""
-output_verifier_state_publisher — Phase C Session 3 §4.B.11.
-
-Publishes output_verifier_state.bin from an OutputVerifier instance owned
-by output_verifier_worker. Mirrors the `OUTPUT_VERIFIER_STATS` bus event
-schema (output_verifier_worker.py:116-118 + 177-179) so consumers see
-the same shape via SHM.
-
-Schema per SPEC §7.1:
-  { verified_count, rejected_count, sovereignty_score,
-    threats_24h: { directive, injection, consistency, identity, qualia },
-    recent_rejections_digest, ts }
-"""
+""""""
 from __future__ import annotations
 
 from typing import Any
@@ -33,13 +21,6 @@ class OutputVerifierStatePublisher(BaseStatePublisher):
 
         verified_count = int(getattr(verifier, "verified_count", 0) or 0)
         rejected_count = int(getattr(verifier, "rejected_count", 0) or 0)
-        # output_integrity — the fraction of Titan's outputs that passed his own
-        # verification: verified / (verified + rejected); 1.0 when nothing has
-        # been verified yet. A verifier-OWNED metric of output trustworthiness,
-        # distinct from the ONE sovereignty score S (synthesis). Replaces the
-        # retired, always-0.0 `sovereignty_score` field (output_verifier.py:438)
-        # which read as a misleading second sovereignty score ("only one
-        # sovereignty score = S"; sovereignty-audit 2026-06-09).
         _ov_total = verified_count + rejected_count
         output_integrity = (verified_count / _ov_total) if _ov_total > 0 else 1.0
 

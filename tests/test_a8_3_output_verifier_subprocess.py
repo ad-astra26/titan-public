@@ -1,15 +1,4 @@
-"""
-L3 Phase A.8.3 — Output Verifier subprocess extraction regression tests.
-
-Covers:
-  - output_verifier_worker handles verify_and_sign / build_timechain_payload / stats
-  - output_verifier_worker ignores non-QUERY messages cleanly
-  - OutputVerifierProxy translates calls via bus.request
-  - Proxy returns hard-fail OVGResult on bus timeout
-  - Proxy update_cached_stats refreshes attributes
-  - core/plugin.py flag-routing: flag-off → local OutputVerifier, flag-on → proxy
-  - ModuleSpec for "output_verifier" registered in Guardian
-"""
+"""L3 — Output Verifier subprocess extraction regression tests."""
 from __future__ import annotations
 
 import dataclasses
@@ -57,9 +46,6 @@ class TestOutputVerifierProxyCore(unittest.TestCase):
         from titan_hcl.proxies.output_verifier_proxy import OutputVerifierProxy
         bus = self._make_bus_mock()
         proxy = OutputVerifierProxy(bus)
-        # `sovereignty_score` was REMOVED (RFP_synthesis_decision_authority P3) — it was always
-        # 0.0, and sovereignty is now the ONE synthesis metric S=0.7E+0.3V. Asserting its ABSENCE
-        # is what keeps the retirement from silently regrowing.
         self.assertFalse(hasattr(proxy, "sovereignty_score"),
                          "the retired always-0 sovereignty_score field is back")
         self.assertEqual(proxy.verified_count, 0)
@@ -87,7 +73,7 @@ class TestOutputVerifierProxyCore(unittest.TestCase):
         ))
         bus = self._make_bus_mock(response_payload=valid_dict)
         proxy = OutputVerifierProxy(bus)
-        # G19 (no sync bus.request) moved the transport behind `_request_sync_fallback`, so a
+        # (no sync bus.request) moved the transport behind `_request_sync_fallback`, so a
         # `bus.request` mock no longer intercepts anything — this test had been asserting on a seam
         # the proxy stopped using. Patch the seam the proxy ACTUALLY calls.
         seen = {}
@@ -127,10 +113,6 @@ class TestOutputVerifierProxyCore(unittest.TestCase):
 
     def test_proxy_get_stats(self):
         from titan_hcl.proxies.output_verifier_proxy import OutputVerifierProxy
-        # 🚨 Preamble G18: "state transport is SHM, never bus." `get_stats()` was migrated to read
-        # `output_verifier_state.bin`; this test kept feeding a bus mock and asserting the reply came
-        # back, so it had been failing since the migration while describing the pre-G18 design.
-        # Asserting the INVARIANT is worth more than restoring the old assertion.
         bus = self._make_bus_mock(response_payload={
             "verified_count": 100, "rejected_count": 7,
         })
@@ -254,11 +236,6 @@ class TestOutputVerifierWorkerHandler(unittest.TestCase):
                 break
         ready_msgs = [m for m in sent if m.get("type") == "OUTPUT_VERIFIER_READY"]
         self.assertEqual(len(ready_msgs), 1)
-        # The worker resolves titan_id from GLOBAL params, not from the `config` argument — by
-        # design (module_catalog registers it with `config={}` and the comment
-        # "C.6: reads info_banner/memory_and_storage/network via get_params"). This test passed
-        # {"info_banner": {"titan_id": "TEST"}} and asserted it came back, so it had been failing
-        # against intended behaviour. Assert the ACTUAL contract instead.
         from titan_hcl.params import get_params
         expected = ((get_params("info_banner") or {}).get("titan_id")
                     or __import__("titan_hcl.core.state_registry", fromlist=["x"])
@@ -283,12 +260,7 @@ class TestPluginFlagRouting(unittest.TestCase):
         self.assertIn("False", src)
 
     def test_module_spec_registered_with_flag_aware_autostart(self):
-        """Guardian.register is called with name='output_verifier' and autostart bound to flag.
-
-        The registration MOVED from TitanHCL to `module_catalog.py` when the catalog was extracted;
-        the ModuleSpec itself is unchanged. This test kept reading TitanHCL's source and had been
-        failing ever since — asserting the spec had vanished when it had only relocated.
-        """
+        """Guardian.register is called with name='output_verifier' and autostart bound to flag."""
         import inspect
 
         from titan_hcl import module_catalog

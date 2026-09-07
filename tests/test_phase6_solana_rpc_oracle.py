@@ -1,25 +1,4 @@
-"""Phase 6 — `solana_rpc` TruthOraclePlug tests (§P6.C).
-
-Covers `titan_hcl/synthesis/oracles/solana_rpc_oracle.py` against
-SPEC §25.3 + arch §11.1 + INV-Syn-13 metered cost class:
-
-- can_handle covers the three Solana claim domains and nothing else
-- cost_class == "metered" (gated by daily_sol_budget["helius_rpc"])
-- solana_tx_confirmed verdict mapping (confirmed/finalized→true;
-  err→false; processed/null→unknown/false)
-- solana_account_balance_gte verdict mapping (≥ threshold→true; <→false)
-- solana_program_invoked verdict mapping (program in accountKeys→true;
-  not present→false; signature not found→false)
-- defensive: missing payload fields return clean "unknown"
-- defensive: no RPC URL configured → "unknown" with evidence_ref="no_rpc_configured"
-- defensive: RPC timeout / HTTP non-200 / JSON-RPC error / connection error
-  → "unknown" with evidence_ref="rpc_unreachable"
-- defensive: domain not supported → "unknown" with evidence_ref="domain_unsupported"
-- evidence_ref shape (signature for tx; "<account>@<slot>" for balance;
-  "<sig>@<program>" for program-invoked)
-- latency_ms + ts populated
-- HTTPS calls are mocked — no actual network traffic
-"""
+"""`solana_rpc` TruthOraclePlug tests."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch

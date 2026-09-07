@@ -1,9 +1,6 @@
-"""§7.E (E.3) — research→tool crystallization: a matched crystallized research::{gc}
-recipe's source is fetched DIRECTLY (bypassing the full multi-URL research lane), with
-a switchable source-allowlist guard (default OFF). Covers hit / non-research / no-source
-/ allowlist on+off / disabled / empty-content fall-through.
-
-Run: python -m pytest tests/test_e3_research_tool_call.py -v -p no:anchorpy
+"""research→tool crystallization: a matched crystallized research::{gc} recipe's source is fetched DIRECTLY
+(bypassing the full multi-URL research lane), with a switchable source-allowlist guard (default OFF). Covers
+hit / non-research / no-source / allowlist on+off / disabled / empty-content fall-through.
 """
 import asyncio
 

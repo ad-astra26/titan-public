@@ -1,14 +1,4 @@
-"""Tests for EventsTeacher._fetch_own_engagement response-shape parsing.
-
-Closes rFP_social_x_improvements §B.3.F-1 (RC-1) — engagement_snapshots
-table was empty on T1+T2+T3 because the twitterapi.io `last_tweets`
-endpoint returns shape C (`{"data": {"tweets": [...]}}`) but the parser
-only unwrapped shapes A (`{"tweets": [...]}`) and B (`{"data": [...]}`).
-Mirror gateway's verify-post unwrap at `social_x_gateway.py:2486-2491`.
-
-These tests are the regression bar — if the response-shape unwrap
-breaks again, this file fails before the bug reaches @your_x_handle.
-"""
+"""Tests for EventsTeacher._fetch_own_engagement response-shape parsing."""
 import sqlite3
 import time
 from unittest.mock import patch, MagicMock
@@ -32,8 +22,7 @@ def teacher_with_db(tmp_path):
 
 
 def _seed_social_x_with_posts(social_x_path, tweet_ids):
-    """Seed social_x.db with verified posts so _fetch_own_engagement
-    finds candidates to score."""
+    """Seed social_x.db with verified posts so _fetch_own_engagement finds candidates to score."""
     conn = sqlite3.connect(str(social_x_path), timeout=5)
     conn.execute(
         "CREATE TABLE actions ("
@@ -55,8 +44,7 @@ def _seed_social_x_with_posts(social_x_path, tweet_ids):
 
 
 def _shape_c_response(tweet_ids, *, likes=2, replies=1, quotes=0):
-    """twitterapi.io `last_tweets` actual response shape (verified live
-    2026-05-17 via direct probe with valid API key)."""
+    """"""
     return {
         "status": "success",
         "code": 0,
@@ -79,9 +67,9 @@ def _shape_c_response(tweet_ids, *, likes=2, replies=1, quotes=0):
 
 
 def test_shape_c_response_writes_snapshots(teacher_with_db):
-    """The bug: twitterapi.io returns `{data: {tweets: [...]}}` and the
-    parser must unwrap the dict before iterating. Pre-fix, the inner
-    for-loop never ran and engagement_snapshots stayed at 0."""
+    """The bug: twitterapi.io returns `{data: {tweets: [...]}}` and the parser must unwrap the dict before iterating.
+    Pre-fix, the inner for-loop never ran and engagement_snapshots stayed at 0.
+    """
     teacher, db, tmp_path = teacher_with_db
     social_x = tmp_path / "social_x.db"
     _seed_social_x_with_posts(social_x, ["111", "222", "333"])
@@ -117,8 +105,9 @@ def test_shape_c_response_writes_snapshots(teacher_with_db):
 
 
 def test_shape_a_response_still_works(teacher_with_db):
-    """Backwards-compat: the older shape `{tweets: [...]}` must still
-    write snapshots — we widened the parser, not replaced it."""
+    """Backwards-compat: the older shape `{tweets: [...]}` must still write snapshots — we widened the parser, not
+    replaced it.
+    """
     teacher, db, tmp_path = teacher_with_db
     social_x = tmp_path / "social_x.db"
     _seed_social_x_with_posts(social_x, ["AAA"])
@@ -147,8 +136,7 @@ def test_shape_a_response_still_works(teacher_with_db):
 
 
 def test_shape_b_response_still_works(teacher_with_db):
-    """Backwards-compat: `{data: [...]}` (list-direct) must still
-    write snapshots."""
+    """Backwards-compat: `{data: [...]}` (list-direct) must still write snapshots."""
     teacher, db, tmp_path = teacher_with_db
     social_x = tmp_path / "social_x.db"
     _seed_social_x_with_posts(social_x, ["BBB"])
@@ -177,9 +165,9 @@ def test_shape_b_response_still_works(teacher_with_db):
 
 
 def test_circuit_breaker_response_skips_writes(teacher_with_db):
-    """A circuit-breaker / error response must NOT produce snapshot
-    writes — verifies the outer `if status not in (error, circuit_breaker)`
-    gate still works after the unwrap widen."""
+    """A circuit-breaker / error response must NOT produce snapshot writes — verifies the outer `if status not in
+    (error, circuit_breaker)` gate still works after the unwrap widen.
+    """
     teacher, db, tmp_path = teacher_with_db
     social_x = tmp_path / "social_x.db"
     _seed_social_x_with_posts(social_x, ["CCC"])
@@ -206,8 +194,7 @@ def test_circuit_breaker_response_skips_writes(teacher_with_db):
 
 
 def test_empty_tweets_in_shape_c_no_writes(teacher_with_db):
-    """Shape C with empty inner tweets list must not write anything
-    and must not crash."""
+    """Shape C with empty inner tweets list must not write anything and must not crash."""
     teacher, db, tmp_path = teacher_with_db
     social_x = tmp_path / "social_x.db"
     _seed_social_x_with_posts(social_x, ["DDD"])
@@ -236,8 +223,9 @@ def test_empty_tweets_in_shape_c_no_writes(teacher_with_db):
 
 
 def test_delta_computation_with_prior_snapshot(teacher_with_db):
-    """Second fetch with bumped counts produces non-zero deltas — the
-    `_last_engagement` cache + delta math survives the unwrap fix."""
+    """Second fetch with bumped counts produces non-zero deltas — the `_last_engagement` cache + delta math survives
+    the unwrap fix.
+    """
     teacher, db, tmp_path = teacher_with_db
     social_x = tmp_path / "social_x.db"
     _seed_social_x_with_posts(social_x, ["EEE"])

@@ -1,16 +1,4 @@
-"""
-channels/discord_bot.py — Discord channel adapter for Titan.
-
-Uses ``discord.py`` (v2.x, async-native).  The library is an optional
-dependency — if not installed the module logs a warning and
-``start_discord()`` becomes a no-op.
-
-Features:
-  - Unified command registry (shared with all channels)
-  - Typing indicator while processing
-  - Auto-retry on transient errors (via forward_to_titan)
-  - User-friendly error messages
-"""
+"""channels/discord_bot.py — Discord channel adapter for Titan."""
 import logging
 
 from titan_hcl.channels import (

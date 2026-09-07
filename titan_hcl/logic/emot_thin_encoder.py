@@ -1,45 +1,4 @@
-"""EMOT-CGN thin encoder — assembles Titan's native state for the bundle
-(rFP §19 bridge encoder).
-
-PHILOSOPHY: NO PROJECTION TODAY. Titan's native Trinity dimensions
-(130D felt + 2D trajectory + 30D space topology + 6D neuromod = 168D
-consciousness) are the bundle's primary representation. The "thin
-encoder" is pure assembly — it gathers inputs from callers and packs
-them losslessly. HDBSCAN runs over the native representation; nothing
-is thrown away before density discovery.
-
-This matches Maker's architectural principle: Titan IS a 130+2+30D
-entity. Squeezing him through a 96D bottleneck just to satisfy an L5
-convention meant for NS action heads would be false compression.
-
-L5 forward compatibility
-------------------------
-When rFP_titan_unified_learning_v1.md Phase 0 ships its trained AIF
-trunk/inner/outer encoder, a new encoder class populates the
-3×32D z_trunk/z_inner/z_outer slots IN ADDITION to native fields
-(not instead of). `encoder_id` advances from ENCODER_THIN_ASSEMBLY=0
-to ENCODER_L5_PHASE0=1. Consumers that want the compressed view read
-z_*; consumers that want the full state read native fields. Bundle
-bytes unchanged; no schema bump.
-
-Inputs (all optional; missing → zeros):
-    felt_tensor_130d       — 130D felt (IB+IM+IS + OB+OM+OS)
-    trajectory_2d          — 2D journey (T3+T4)
-    space_topology_30d     — 30D space/chi context
-    neuromod_state_6d      — DA, 5HT, NE, ACh, Endorphin, GABA
-    hormone_levels_11d     — per-NS-program hormonal accumulators
-    ns_urgencies_11d       — per-NS-program urgency
-    cgn_beta_states_8d     — per-CGN-consumer dominant V
-    msl_activations_6d     — I, YOU, ME, WE, YES, NO
-    pi_phase_6d            — sphere-clock phases (6 — Trinity × Inner/Outer)
-
-Outputs (dict ready for BundleWriter.write()):
-    All native + side-channel fields, passed through unchanged
-    (coerced + padded to expected dims).
-    valence    f32    — Russell circumplex [-1,+1] (reward-EMA based)
-    arousal    f32    — Russell circumplex [-1,+1] (neuromod-based)
-    novelty    f32    — inverse-density proxy [0,1] (cosine-to-centroid)
-"""
+"""EMOT-CGN thin encoder — assembles Titan's native state for the bundle ( bridge encoder)."""
 from __future__ import annotations
 
 import logging
@@ -57,24 +16,8 @@ logger = logging.getLogger(__name__)
 
 
 class ThinEmotEncoder:
-    """Pure-assembly encoder — no projection, no training, no cold-start.
+    """Pure-assembly encoder — no projection, no training, no cold-start."""
 
-    Packs Titan's native state into the bundle dict shape. Also computes
-    derived scalar projections (valence / arousal / novelty) from simple
-    reward/neuromod/centroid-distance proxies. All cheap (< 0.1 ms).
-
-    When L5 Phase 0 ships, a new `L5PhaseZeroEncoder` class with the
-    same `encode(...)` signature will ALSO populate z_trunk/z_inner/
-    z_outer — the worker swaps the instance, the bundle writer is
-    unchanged.
-    """
-
-    # Novelty tier-1 constants (rFP §19.3 novelty proxy, v2 formulation 2026-04-22):
-    # the original cosine-to-running-mean flat-lined near 0 because the running
-    # mean had no decay and cosine on mostly-positive vectors is compressed to
-    # 0.98-1.00. Tier-1 replaces it with an EMA-based rescaled deviation that
-    # self-calibrates to Titan's observed variability. Tier-2 (future) replaces
-    # this with HDBSCAN-membership distance once ≥1 region is persistent.
     NOVELTY_EMA_MEAN_ALPHA = 0.05    # ~20-observation half-life for trajectory baseline
     NOVELTY_EMA_DEV_ALPHA = 0.02     # ~50-observation half-life for deviation baseline
     NOVELTY_WARMUP_OBS = 10          # first N observations return 0.5 (neutral)
@@ -111,11 +54,7 @@ class ThinEmotEncoder:
         pi_phase_6d=None,
         last_terminal_reward: Optional[float] = None,
     ) -> dict:
-        """Assemble native state + compute derived scalars.
-
-        Returns a dict suitable as kwargs to BundleWriter.write()
-        (plus valence/arousal/novelty keys).
-        """
+        """Assemble native state + compute derived scalars."""
         def _vec(x, n: int) -> np.ndarray:
             if x is None:
                 return np.zeros(n, dtype=np.float32)
@@ -173,30 +112,7 @@ class ThinEmotEncoder:
         }
 
     def _update_novelty(self, core: np.ndarray) -> float:
-        """EMA-based rescaled-deviation novelty (rFP §19.3, Tier-1 2026-04-22).
-
-        Returns a value in [0, 1] where:
-          - 0.0  Titan's current state exactly matches his recent trajectory
-                (static state, low interest)
-          - 0.5  current deviation ≈ typical deviation (baseline variability)
-          - 1.0  deviation is ≥2× the typical magnitude (a genuinely surprising
-                moment — a persona session firing, a kin exchange landing, an
-                ARC puzzle shifting Titan into novel state space)
-
-        Why EMA and not cumulative mean:
-        Original v1 implementation averaged ALL past observations without
-        decay. After ~100 observations the mean went rigid and cosine
-        similarity on mostly-positive 168D vectors stayed >0.99 → novelty
-        compressed to <0.01 regardless of actual state variation. Tier-1
-        uses two EMAs — one for the trajectory baseline (α=0.05, ~20-obs
-        half-life), one for typical deviation (α=0.02, ~50-obs half-life
-        so single events still pop through). This yields a self-calibrating
-        novelty that responds to genuine state shifts.
-
-        Tier-2 (future, once HDBSCAN regions persist): replace with
-        distance-to-nearest-centroid normalized by core_distance. Until
-        then, this proxy provides real dynamic range during the soak.
-        """
+        """"""
         try:
             import math as _m
 

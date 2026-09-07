@@ -1,23 +1,4 @@
-"""
-Proof of Thought (PoT) — Cognitive Validation Gate for TimeChain.
-
-Biological parallel: Long-Term Potentiation (LTP) requires ATP for synaptic
-remodeling, sustained neural activity, and protein synthesis. Not every sensory
-input becomes a memory — energy constraints naturally filter significant
-experiences from noise.
-
-PoT is the computational analog. Every thought entering the TimeChain must pass
-a multi-criteria validation gate that consumes chi (metabolic energy). Only
-thoughts worth the metabolic cost get committed to permanent memory.
-
-Validation criteria:
-  1. Energy gate — chi must be available to spend
-  2. Cognitive readiness — attention, I-confidence, chi-coherence
-  3. Neuromodulator profile — DA+ACh+NE = optimal memory formation
-  4. Content quality — novelty, significance, coherence
-  5. π-curvature adjustment — surprising moments lower threshold
-  6. Fork-specific thresholds — episodic easy, meta hard
-"""
+"""Proof of Thought (PoT) — Cognitive Validation Gate for TimeChain."""
 
 import logging
 from dataclasses import dataclass, field
@@ -52,11 +33,7 @@ BASE_CHI_COSTS = {
 
 @dataclass
 class ProofOfThought:
-    """Validation gate for TimeChain block admission.
-
-    Captures the full cognitive state at the moment of thought formation.
-    The PoT score determines whether the thought enters the chain.
-    """
+    """Validation gate for TimeChain block admission."""
 
     # ── Energy Gate ────────────────────────────────────────────────
     chi_cost: float = 0.0       # metabolic energy to consume (computed)
@@ -96,10 +73,7 @@ class ProofOfThought:
 
 
 class PoTValidator:
-    """Validates Proof of Thought for TimeChain admission.
-
-    Configurable thresholds from titan_params.toml [timechain.pot_thresholds].
-    """
+    """Validates Proof of Thought for TimeChain admission."""
 
     def __init__(self, thresholds: dict = None, chi_costs: dict = None):
         self._thresholds = thresholds or dict(DEFAULT_THRESHOLDS)
@@ -114,13 +88,7 @@ class PoTValidator:
     # ── Public API ─────────────────────────────────────────────────
 
     def validate(self, pot: ProofOfThought) -> ProofOfThought:
-        """Validate a Proof of Thought.
-
-        Computes the PoT score, applies curvature adjustment,
-        and determines if the thought passes the threshold.
-
-        Mutates and returns the same ProofOfThought instance.
-        """
+        """Validate a Proof of Thought."""
         self._total_submitted += 1
 
         # Compute chi cost if not already set
@@ -155,11 +123,7 @@ class PoTValidator:
     def compute_chi_cost(self, thought_type: str, significance: float,
                          payload_size: int = 500,
                          fork_depth: int = 0) -> float:
-        """Compute chi cost for committing a thought.
-
-        More significant thoughts cost more energy (deeper encoding).
-        Deeper forks (sidechains) cost slightly less.
-        """
+        """Compute chi cost for committing a thought."""
         base = self._chi_costs.get(thought_type, 0.005)
 
         # Significance multiplier (1x - 3x)
@@ -209,11 +173,7 @@ class PoTValidator:
     # ── Scoring ────────────────────────────────────────────────────
 
     def _compute_score(self, pot: ProofOfThought) -> float:
-        """Compute Proof of Thought validation score.
-
-        Score > threshold -> thought admitted to chain.
-        Mirrors how biological memory formation depends on multiple factors.
-        """
+        """Compute Proof of Thought validation score."""
         # Energy gate: must have chi to spend
         if pot.chi_available < pot.chi_cost:
             pot.rejection_reason = "insufficient_chi"
@@ -258,14 +218,7 @@ class PoTValidator:
 
     def _apply_curvature(self, base_threshold: float,
                          curvature: float) -> float:
-        """Apply pi-curvature to PoT threshold.
-
-        High curvature (surprising) -> LOWER threshold (easier to commit)
-        because surprising events are biologically more memorable.
-
-        Low curvature (routine) -> HIGHER threshold (harder to commit)
-        because routine events are naturally forgotten.
-        """
+        """Apply pi-curvature to PoT threshold."""
         # Curvature typically 0.5 - 3.0, normalized to modifier
         curvature_modifier = 1.0 - min(0.4, (curvature - 1.0) * 0.2)
         # At curvature 1.0 (normal): modifier = 1.0
@@ -294,11 +247,7 @@ class PoTValidator:
         }
 
     def get_neuromod_dict(self, neuromods: dict) -> dict:
-        """Extract standard neuromod dict from various input formats.
-
-        Accepts both flat dict {"DA": 0.5, ...} and nested
-        {"levels": {"DA": 0.5, ...}} formats.
-        """
+        """Extract standard neuromod dict from various input formats."""
         if "levels" in neuromods:
             return neuromods["levels"]
         return {

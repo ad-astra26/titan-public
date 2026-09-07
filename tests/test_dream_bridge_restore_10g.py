@@ -1,9 +1,4 @@
-"""Phase 10G (rFP §3G) — Dream Bridge A restoration.
-
-Verifies the harvest relocated to logic/dream_bridge.py produces felt-tagged
-memories from the inner DBs, deduplicates, and marks reasoning chains — the
-inner→outer injection loop that was dropped at the D8-3 spirit_worker gutting.
-"""
+"""Phase 10G — Dream Bridge A restoration."""
 import json
 import os
 import sqlite3

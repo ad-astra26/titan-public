@@ -1,10 +1,4 @@
-"""Phase 9 — RECALL → EngineRecall archive/autobiographical branches (INV-Syn-22).
-
-Drives `EngineRecall.recall(granularity="archive"|"autobiographical")` through the
-real RuleEvaluator + an in-memory block_index. These FORK_READ-based sub-modes
-(arch §13.2: chain_archive → FORK_READ(meta)+CROSS_REF; autobiographical_relevant
-→ FORK_READ(main genesis)+DIFF) bypass the embedder (recency/frequency-ranked).
-"""
+"""RECALL → EngineRecall archive/autobiographical branches."""
 
 from __future__ import annotations
 
@@ -33,7 +27,7 @@ def _make_index_db(rows):
         "INSERT INTO block_index VALUES "
         "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
     # Chain-local fork NAME→id registry — RuleEvaluator._resolve_fork_id
-    # resolves FORK_READ targets against this table (INV-Syn-26), NEVER the
+    # resolves FORK_READ targets against this table, NEVER the
     # static FORK_IDS map. Seed it to agree with the ids the rows use.
     conn.execute(
         "CREATE TABLE fork_registry ("
@@ -79,7 +73,7 @@ def test_archive_reads_meta_fork():
 
 
 def test_archive_works_without_embedder():
-    # FORK_READ-based mode must NOT require an embedder (INV-Syn-22).
+    # FORK_READ-based mode must NOT require an embedder.
     rows = [_row(1, "meta")]
     er, _ = _engine(rows, embedder=None)
     res = er.recall("q", granularity=GRANULARITY_ARCHIVE)
@@ -125,7 +119,6 @@ def test_evaluator_failure_returns_none():
     assert er.recall("q", granularity=GRANULARITY_ARCHIVE) is None
 
 
-# ── meta_resolvers EngineRecall wrapper (INV-Syn-22 routing) ───────────
 
 import asyncio
 

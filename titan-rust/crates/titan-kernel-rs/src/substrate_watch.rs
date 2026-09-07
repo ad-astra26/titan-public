@@ -1,20 +1,4 @@
 //! substrate_watch — Kernel-side substrate-child supervisor task.
-//!
-//! Per PLAN §11 substrate supervision contract + SPEC §11.0 + chunk C3-7.
-//!
-//! C-S3 chunk C3-7 ships the OBSERVABILITY half of substrate supervision:
-//!   - Spawns a tokio task that takes ownership of the substrate `Child`
-//!   - Awaits `Child::wait()` so SIGCHLD is observed
-//!   - On unexpected exit (NOT during shutdown): logs `SUPERVISION_CHILD_DOWN`
-//!     event to substrate's structured logs + bumps a respawn-counter for
-//!     diagnostics
-//!
-//! C-S3 does NOT yet implement automatic respawn — that requires extending
-//! `SpawnedChildren` with a respawn loop + max_restarts handshake. The full
-//! one_for_one supervisor lands in C-S4 when substrate is more stable + has
-//! a real bus client. C-S3 logs the exit so OBS-c-s3-substrate-boots-clean
-//! has data to gate on (kill substrate manually → kernel logs the event →
-//! gate evidence captured).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -53,15 +37,8 @@ pub struct SubstrateWatchSnapshot {
     pub clean_exits: u32,
 }
 
-/// Spawn a watch task that takes ownership of the substrate child + awaits
-/// its exit. On exit, logs the appropriate event + bumps stats.
-///
-/// The task uses a shared `child_slot` (a `Mutex<Option<Child>>`) so callers
-/// can both pass the child INTO the watch task AND retain the ability to
-/// SIGTERM it on shutdown via a separate code path. The watch task takes
-/// the Child OUT of the slot at startup; subsequent SIGTERM-by-shutdown
-/// code finds None and is a no-op (the watch task itself observes the
-/// SIGTERM-induced exit).
+/// Spawn a watch task that takes ownership of the substrate child + awaits its exit. On exit, logs the
+/// appropriate event + bumps stats.
 pub fn spawn_substrate_watch(
     child_slot: Arc<Mutex<Option<Child>>>,
     shutdown: Arc<Notify>,
@@ -93,7 +70,7 @@ pub fn spawn_substrate_watch(
                     pid,
                     exit_code,
                     unexpected_exit_count = n,
-                    "substrate exited unexpectedly — automatic respawn deferred to C-S4"
+                    "substrate exited unexpectedly"
                 );
             }
             _ = shutdown_fut => {

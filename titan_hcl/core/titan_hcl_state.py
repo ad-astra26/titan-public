@@ -1,27 +1,4 @@
-"""titan_hcl/core/titan_hcl_state.py — Phase 11 §11.I.7 orchestrator state slot.
-
-Per SPEC §11.I.1 + §11.I.7 (D-SPEC-141 / v1.65.0):
-
-  - The Orchestrator (titan_hcl) owns a single SHM slot
-    `/dev/shm/titan_<id>/titan_hcl_state.bin` (G21 single-writer = the
-    orchestrator process).
-  - After Phase A (MANDATORY) completes — every MANDATORY module's
-    `module_<name>_state.bin` shows state=RUNNING — titan_hcl writes
-    `fleet_ready=true` to this slot.
-  - After Phase B (OPTIONAL_POST_BOOT) completes, titan_hcl writes
-    `fleet_optional_ready=true` (informational; kernel-rs only blocks on
-    fleet_ready).
-  - kernel-rs + guardian_hcl + observatory + api READ this slot via
-    `TitanHclStateReader` (1Hz polling, no broker mediation).
-
-NO bus broadcast accompanies the write (locked D1). The transition is the
-SHM write itself.
-
-Wire encoding: msgpack-serialized `TitanHclStateEntry.as_wire_dict()` into
-a variable-size StateRegistryWriter slot. Capacity is small (counter dict
-is tiny) but uses the same `variable_size=True` pattern as
-`module_<name>_state.bin` for consistency.
-"""
+"""titan_hcl/core/titan_hcl_state.py — orchestrator state slot."""
 from __future__ import annotations
 
 import threading
@@ -44,28 +21,13 @@ from .state_registry import (
 # 8 KB holds the fixed-shape counter dict + the canonical module roster
 # (~44 (name, boot_priority, pid) triples ≈ 1.6 KB msgpack; 8 KB leaves headroom).
 TITAN_HCL_STATE_PAYLOAD_BYTES: int = 8 * 1024
-# CONTAINER byte-layout version (state_registry slot header, bytes [8:12]; readers
-# reject on mismatch per state_registry.py:439). UNCHANGED at 2 — the roster-pid
-# addition (D-SPEC-143) is a msgpack PAYLOAD change inside the same variable-size
-# container, NOT a container-layout change, so bumping this would only risk a
-# stale-/dev/shm-header schema_mismatch on rollout for no benefit.
 TITAN_HCL_STATE_SCHEMA_VERSION: int = 2
-# PAYLOAD logical-schema version (advertised inside the msgpack, informational —
-# from_wire_dict reads it tolerantly, never rejects). v2 = roster as
-# (name, boot_priority); v3 (D-SPEC-143 / SPEC §11.I.5, INV-PROC-7 part b) =
-# roster as (name, boot_priority, pid). from_wire_dict reads dict/2-tuple/3-tuple
-# encodings → always normalizes to 3-tuples (missing pid → 0).
 TITAN_HCL_STATE_PAYLOAD_VERSION: int = 3
 
 
 @dataclass(frozen=True)
 class TitanHclStateEntry:
-    """Per §11.I.7 — the orchestrator's published fleet-readiness snapshot.
-
-    `boot_phase` transitions: ``"booting_a" → "phase_a_done" → "booting_b"
-    → "phase_b_done" → "quiescent"``. Workers + observatory ignore the
-    string and gate purely on the booleans; the string is operator-facing.
-    """
+    """Per — the orchestrator's published fleet-readiness snapshot."""
     fleet_ready: bool = False                  # all MANDATORY modules state=RUNNING
     fleet_optional_ready: bool = False         # all OPTIONAL_POST_BOOT modules state=RUNNING
     boot_phase: str = "booting_a"
@@ -74,15 +36,6 @@ class TitanHclStateEntry:
     post_boot_total: int = 0
     post_boot_ready: int = 0
     lazy_total: int = 0
-    # Canonical module roster the orchestrator manages: (name, boot_priority,
-    # pid) triples (v3 / D-SPEC-143; v2 was (name, boot_priority)). Set after
-    # build_catalog with pid=0 (pids unknown until STARTING), then refreshed by
-    # the 1Hz readiness poller from each live `module_<name>_state.bin.pid`.
-    # §11.I.5 readiness uses this as the authoritative "expected" set — a module
-    # in the roster with no live slot is genuinely not_booted; nothing outside
-    # the roster (rust substrate procs, kernel peers, route-manifest producer
-    # aliases) can manufacture a phantom not_booted entry. The pid gives a
-    # single-read authoritative name→pid map (INV-PROC-7 part b).
     roster: tuple = ()
     boot_started_at: float = 0.0
     fleet_ready_at: float = 0.0
@@ -152,11 +105,7 @@ def make_titan_hcl_state_registry_spec() -> RegistrySpec:
 
 
 class TitanHclStateWriter:
-    """Orchestrator-side single-writer for `titan_hcl_state.bin`.
-
-    Holds the latest entry in-process so each phase-boundary write only
-    needs to flip the relevant booleans + bump counters + republish.
-    """
+    """Orchestrator-side single-writer for `titan_hcl_state.bin`."""
 
     def __init__(self, *, titan_id: Optional[str] = None) -> None:
         shm_root: Path = ensure_shm_root(titan_id)
@@ -164,12 +113,6 @@ class TitanHclStateWriter:
         self._writer = StateRegistryWriter(self._spec, shm_root)
         self._entry: TitanHclStateEntry = TitanHclStateEntry(
             boot_started_at=time.time())
-        # Phase 11 §11.I.7 — update() is called from multiple orchestrator
-        # threads (start_all boot thread, Phase B thread, the 1Hz probe poller
-        # refreshing live counters). The read-modify-write below MUST be atomic,
-        # else a racing counter-only update can clobber the fleet_ready=True
-        # latch back to False (kernel-rs/api read fleet_ready). One process is
-        # the writer (G21); this lock serializes its threads.
         self._lock = threading.Lock()
         self._publish()
 
@@ -190,12 +133,7 @@ class TitanHclStateWriter:
         lazy_total: Optional[int] = None,
         roster: Optional[tuple] = None,
     ) -> TitanHclStateEntry:
-        """Mutate the in-memory entry then publish to SHM.
-
-        Only the supplied keyword args change; the rest carry forward.
-        First-true transitions of fleet_ready / fleet_optional_ready also
-        latch their wall-clock timestamps.
-        """
+        """Mutate the in-memory entry then publish to SHM."""
         with self._lock:
             now = time.time()
             new = TitanHclStateEntry(
@@ -250,8 +188,7 @@ class TitanHclStateWriter:
 
 
 class TitanHclStateReader:
-    """Read-only view of `titan_hcl_state.bin`. Used by kernel-rs +
-    guardian_hcl + observatory + api."""
+    """Read-only view of `titan_hcl_state.bin`. Used by kernel-rs + guardian_hcl + observatory + api."""
 
     def __init__(self, *, titan_id: Optional[str] = None) -> None:
         shm_root: Path = resolve_shm_root(titan_id)

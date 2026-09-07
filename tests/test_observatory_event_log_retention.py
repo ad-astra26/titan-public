@@ -1,10 +1,4 @@
-"""Falsifier: `event_log` must be bounded.
-
-It was append-only with NO retention and reached 12,418,808 rows / ~4.3 GB on
-T1 — 94% of observatory.db, the single largest reclaimable item on a box at
-93% disk (2026-08-16). Every reader takes only the newest rows
-(`ORDER BY ts DESC LIMIT ...`), so the tail was pure dead weight.
-"""
+"""Falsifier: `event_log` must be bounded."""
 import sqlite3
 
 import pytest
@@ -45,8 +39,9 @@ def test_prune_bounds_the_table(db):
 
 
 def test_prune_keeps_the_NEWEST_rows(db):
-    """The half that matters: readers show newest-first, so keeping the wrong
-    end would silently blank every surface while the row count looked fine."""
+    """The half that matters: readers show newest-first, so keeping the wrong end would silently blank every surface
+    while the row count looked fine.
+    """
     _seed(db, 300)
     db.prune_event_log(keep_rows=50)
     conn = sqlite3.connect(db._db_path)

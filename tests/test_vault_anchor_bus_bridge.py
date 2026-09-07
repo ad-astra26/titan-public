@@ -1,27 +1,4 @@
-"""
-Tests for the vault anchor bus-bridge (BUG-VAULT-COMMITS-NOT-LANDING fix).
-
-Two surfaces under test:
-
-  * ``titan_hcl.modules.memory_worker._request_anchor_via_kernel``
-    — sends ANCHOR_REQUEST, registers a Future in `InFlightRegistry`, and
-    blocks until the kernel's RESPONSE arrives (resolved by the main loop)
-    or the timeout expires.
-
-    Phase A refactor (rFP §3.4.1, 2026-05-12): the function no longer reads
-    from recv_queue directly. The main loop is the SOLE recv_queue reader
-    and uses `registry.resolve(msg)` to route RESPONSE messages to the
-    waiting Future. Unrelated messages and wrong-rid responses are NOT the
-    bus-bridge's concern any more — the main loop dispatches them normally.
-
-  * ``titan_hcl.core.kernel.TitanKernel._handle_anchor_request``
-    — limbo guard, no-vault-program-id guard, build_failed path, send_failed
-    path, success path. We mock self.network + self.bus + self._anchor_helper
-    so we can assert the response payload without touching Solana.
-
-Reference: titan_hcl/bus.py (ANCHOR_REQUEST docstring + wire contract),
-PLAN_phase_c_memory_worker_concurrent_dispatch.md §2.4 (InFlightRegistry).
-"""
+"""Tests for the vault anchor bus-bridge ( fix)."""
 from __future__ import annotations
 
 import asyncio
@@ -39,7 +16,7 @@ from titan_hcl.core.kernel import TitanKernel
 
 
 # ---------------------------------------------------------------------------
-# memory_worker._request_anchor_via_kernel (Phase A — InFlightRegistry)
+# memory_worker._request_anchor_via_kernel (InFlightRegistry)
 # ---------------------------------------------------------------------------
 
 
@@ -55,9 +32,9 @@ def _make_response(rid: str, tx_signature: str | None, error: str | None) -> dic
 
 
 def test_request_anchor_returns_tx_signature_on_match():
-    """Happy path: ANCHOR_REQUEST published; kernel simulator reads it,
-    builds matching RESPONSE, resolves the registered Future via
-    `registry.resolve(...)`. Bus-bridge returns the kernel's payload."""
+    """Happy path: ANCHOR_REQUEST published; kernel simulator reads it, builds matching RESPONSE, resolves the
+    registered Future via `registry.resolve(...)`. Bus-bridge returns the kernel's payload.
+    """
     send_queue: Queue = Queue()
     registry = InFlightRegistry()
 
@@ -91,8 +68,7 @@ def test_request_anchor_returns_tx_signature_on_match():
 
 
 def test_request_anchor_times_out_when_no_response():
-    """Timeout returns explicit error, never blocks indefinitely.
-    Registry is purged on timeout (rid cancelled)."""
+    """Timeout returns explicit error, never blocks indefinitely. Registry is purged on timeout (rid cancelled)."""
     send_queue: Queue = Queue()
     registry = InFlightRegistry()
 
@@ -117,9 +93,9 @@ def test_request_anchor_times_out_when_no_response():
 
 
 def test_request_anchor_does_not_touch_recv_queue():
-    """The Phase A refactor guarantees the bus-bridge never reads from
-    recv_queue. We assert this structurally: pass a Queue with items in
-    it; verify it's untouched after the bus-bridge runs."""
+    """The refactor guarantees the bus-bridge never reads from recv_queue. We assert this structurally: pass a Queue
+    with items in it; verify it's untouched after the bus-bridge runs.
+    """
     send_queue: Queue = Queue()
     # An "unused" queue that the bus-bridge MUST NOT touch
     recv_queue: Queue = Queue()
@@ -157,15 +133,9 @@ def test_request_anchor_does_not_touch_recv_queue():
 
 
 def test_request_anchor_ignores_response_with_wrong_rid():
-    """A RESPONSE with non-matching rid does NOT resolve our Future
-    (registry.resolve returns False for unknown rids). The bus-bridge
-    keeps waiting until the matching rid arrives.
-
-    Under the new InFlightRegistry contract, wrong-rid messages are
-    silently no-ops as far as the bus-bridge is concerned — the main
-    loop's normal dispatcher handles them. We don't put wrong-rid msgs
-    into the registry at all; we just call resolve(...) and check it
-    returns False before the correct-rid resolve."""
+    """A RESPONSE with non-matching rid does NOT resolve our Future (registry.resolve returns False for unknown
+    rids). The bus-bridge keeps waiting until the matching rid arrives.
+    """
     send_queue: Queue = Queue()
     registry = InFlightRegistry()
 
@@ -205,11 +175,7 @@ def _make_kernel_for_anchor(
     vault_program_id: str = "VAULT_PROG_ID_DEVNET",
     inference_cfg: dict | None = None,
 ):
-    """Build a TitanKernel-like duck-type just for _handle_anchor_request.
-
-    We bypass __init__ (which boots Soul + Guardian + bus + shm writers)
-    and inject only the attributes the anchor handler reads.
-    """
+    """Build a TitanKernel-like duck-type just for _handle_anchor_request."""
     kernel = TitanKernel.__new__(TitanKernel)
     kernel._limbo_mode = limbo
     kernel.network = network
@@ -335,8 +301,7 @@ def test_handle_anchor_request_success_replies_tx_signature():
 
 
 def test_handle_anchor_request_send_returns_none_replies_error():
-    """send_sovereign_transaction returns None (budget exceeded / RPC down)
-    → reply with tx_returned_none."""
+    """send_sovereign_transaction returns None (budget exceeded / RPC down) → reply with tx_returned_none."""
     async def _send_none(instructions, priority):
         return None
     network = MagicMock()

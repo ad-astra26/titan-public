@@ -1,14 +1,4 @@
-"""Phase 5 — OuterMemoryWriter extensions tests (P5.E + P5.G).
-
-Covers `write_concept_version_with_proof` + `write_tombstone` added in
-Phase 5 to the existing `OuterMemoryWriter`.
-
-- write_concept_version_with_proof: emits TWO TXs (concept-version + verdict);
-  both carry the right tags + fork routing
-- write_tombstone: meta fork; payload includes exploration_root + reason;
-  intent truncated to 256 chars on-chain
-- TX-content hashes are deterministic across calls
-"""
+"""OuterMemoryWriter extensions tests."""
 from __future__ import annotations
 
 import json
@@ -81,10 +71,9 @@ def test_write_with_proof_emits_two_canonical_txs(writer, queue):
 
 
 def test_write_with_proof_returns_valid_hex_hashes(writer):
-    """Concept anchor + verdict hash are 64-char hex. They differ across
-    calls because the canonical content includes `created_at = time.time()`
-    (TXs are temporally unique by design — Phase 0 CAS hash + chain ordering
-    invariant)."""
+    """Concept anchor + verdict hash are 64-char hex. They differ across calls because the canonical content includes
+    `created_at = time.time()` (TXs are temporally unique by design — CAS hash + chain ordering invariant).
+    """
     concept_tx, verdict_tx = writer.write_concept_version_with_proof(
         concept_id="x", version=1, name="X", memory_type="declarative",
         parent_version_tx=None, composed_from=[], derivation_evidence=[],
@@ -152,9 +141,9 @@ def test_write_tombstone_repair_fork_includes_root_anchor_tag(writer, queue):
 
 
 def test_write_tombstone_hash_deterministic(queue):
-    """Two writes with identical content (modulo created_at) produce different
-    hashes only because of timestamp — the test asserts the *content* hash
-    formula treats every field deterministically."""
+    """Two writes with identical content (modulo created_at) produce different hashes only because of timestamp — the
+    test asserts the *content* hash formula treats every field deterministically.
+    """
     w1 = OuterMemoryWriter(FakeSendQueue(), src="t")
     w2 = OuterMemoryWriter(FakeSendQueue(), src="t")
     # We can't easily freeze time.time(); just verify the writer returned a

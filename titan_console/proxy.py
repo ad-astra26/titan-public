@@ -1,10 +1,4 @@
-"""Proxy live cognition + chat to api_hcl:7777.
-
-The agent holds no Titan state of its own — Stats/Chat panels are proxied to
-the real API. When the Titan is down these return a structured
-``{"titan_down": true}`` envelope (HTTP 503 from the agent) so the SPA can show
-"Titan down" inline instead of a dead panel.
-"""
+"""Proxy live cognition + chat to api_hcl:7777."""
 from __future__ import annotations
 
 import json
@@ -18,7 +12,7 @@ _ALLOWED_PREFIXES = (
     "/v6/social", "/v6/timechain", "/v6/backup", "/v6/reflexes", "/v6/manifest",
     # /v6/readiness is the kernel WORKER-module roster (module_count / modules[name,state,pid]
     # / module_state_summary). /v6/nervous-system is the 11 cognitive AXES, not the workers —
-    # the Diagnostics subsystem card + the Phase 2b L2 tree need the worker roster (readiness).
+    # the Diagnostics subsystem card + the L2 tree need the worker roster (readiness).
     "/v6/readiness",
 )
 
@@ -44,18 +38,7 @@ def proxy_readout(ctx: Context, path: str) -> tuple[int, dict]:
 
 def proxy_chat(ctx: Context, message: str, *, session: str | None = None,
                maker_verified: bool = False) -> tuple[int, dict]:
-    """POST an owner chat turn to /v6/pitch/chat using the api internal_key.
-
-    The owner bypass on that endpoint authenticates the local console via the
-    X-Titan-Internal-Key header (no Privy/wallet, no pitch token). Payload matches
-    PitchChatRequest: {titan, thread_id (≥8 chars), message (≤500)}.
-
-    `maker_verified` — RFP_affective_grounding_loop §7.D (D.2): the originating
-    request was `device_authed` (the phone's pairing-Ed25519 signature verified
-    against the maker_pubkey-bound binding) → relay X-Titan-Maker-Verified so the
-    Titan fires the app-channel maker_bond. NEVER set for a non-device-authed
-    (local web-UI) owner chat — the bond is cryptographic-only (INV-AFF-HONEST).
-    """
+    """POST an owner chat turn to /v6/pitch/chat using the api internal_key."""
     if not message or not message.strip():
         return 400, {"error": "empty message"}
     if not ctx.internal_key:
@@ -85,13 +68,8 @@ def proxy_chat(ctx: Context, message: str, *, session: str | None = None,
 
 def proxy_admin(ctx: Context, kernel_path: str, *, method: str = "POST",
                 payload: dict | None = None, timeout: float = 30.0) -> tuple[int, dict]:
-    """POST a kernel ADMIN call (module reload/restart/enable, reload-api) using the api
-    internal_key — the L2/L3 ops surface for RFP_titan_mobile_app §7.2b.
-
-    The kernel admin endpoints (`/v6/admin/*`, `/v4/reload-api`, guardian enable) are POST
-    and authenticate the co-located console via X-Titan-Internal-Key — the SAME owner bypass
-    `proxy_chat` uses (`ctx.internal_key`). This is NOT a generalized proxy: `dispatch()` only
-    ever calls it with explicit, `_safe_id`-validated paths built from the §7.2b matrix.
+    """POST a kernel ADMIN call (module reload/restart/enable, reload-api) using the api internal_key — the L2/L3 ops
+    surface for
     """
     if not ctx.internal_key:
         return 503, {"error": "admin ops unavailable — no internal_key configured "

@@ -1,13 +1,4 @@
-"""
-Integration tests for Microkernel v2 Phase A §A.2 — cross-process shm
-reads via persistent mmap.
-
-These tests spawn real subprocesses to validate the cross-process
-contract (the production scenario: main-process writes Trinity state,
-dashboard reads; in Phase B+, spirit_worker subprocess reads).
-
-Reference: titan-docs/PLAN_microkernel_phase_a.md §5.5.3
-"""
+"""Integration tests for Microkernel — cross-process shm reads via persistent mmap."""
 from __future__ import annotations
 
 import multiprocessing as mp
@@ -67,10 +58,8 @@ def _reader_child(shm_root_str: str, num_reads: int, results_path: str):
 
 
 def test_cross_process_writer_reader(tmp_path, monkeypatch):
-    """
-    Producer subprocess writes values 1..100; consumer subprocess reads
-    100 times in parallel. Consumer MUST observe monotonic values (no
-    time travel) and each value MUST be a uniform vector (not torn).
+    """Producer subprocess writes values 1..100; consumer subprocess reads 100 times in parallel. Consumer MUST
+    observe monotonic values (no time travel) and each value MUST be a uniform vector (not torn).
     """
     shm_root = tmp_path / "shm"
     shm_root.mkdir()
@@ -105,12 +94,6 @@ def test_cross_process_writer_reader(tmp_path, monkeypatch):
     with open(results_path) as f:
         values = [float(line.strip()) for line in f if line.strip()]
 
-    # Correctness gate (primary): monotonic reads when any happen.
-    # Liveness gate (secondary): at least one successful read.
-    # Under heavy CPU contention, the reader may legitimately miss quiet
-    # windows — SeqLock correctly returns None then rather than corrupt
-    # data. The architectural invariant is monotonicity of whatever DID
-    # succeed, not a throughput threshold.
     for i in range(1, len(values)):
         assert values[i] >= values[i - 1], (
             f"Non-monotonic: values[{i-1}]={values[i-1]}, values[{i}]={values[i]}"
@@ -122,22 +105,14 @@ def test_cross_process_writer_reader(tmp_path, monkeypatch):
 
 
 def test_multiple_readers_same_registry(tmp_path, monkeypatch):
-    """
-    1 writer, 3 concurrent reader processes. All readers must complete
-    without errors and observe monotonic values.
+    """1 writer, 3 concurrent reader processes. All readers must complete without errors and observe monotonic
+    values.
     """
     shm_root = tmp_path / "shm"
     shm_root.mkdir()
 
     ctx = mp.get_context("spawn")
 
-    # Slower writer cadence (10ms between writes) + more reads per
-    # reader so at least ONE reader consistently lands during a quiet
-    # window even on noisy CI boxes. Individual-reader starvation can
-    # happen under OS-scheduler bad luck with 3 reader processes all
-    # starting in the same wall-clock tick; the architectural invariant
-    # is that the SYSTEM serves readers (not that every individual reader
-    # gets >N successful reads under stress).
     writer_proc = ctx.Process(
         target=_writer_child, args=(str(shm_root), 100, 0.010),
     )

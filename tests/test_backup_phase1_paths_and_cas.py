@@ -1,17 +1,4 @@
-"""Tests for SPEC §24 / rFP_backup_diff_baseline_unified_v1 Phase 1:
-
-(a) PERSONALITY_PATHS / WEEKLY_EXTRA_PATHS / TIMECHAIN_PATHS canonical inventory
-    matches SPEC §24.4.B/C/D (11 dropped + 8 added on personality, after
-    titan_chronicles.md re-added 2026-05-22; 5 dropped +
-    sage_memory dir added on weekly; new TIMECHAIN_PATHS list with 7 chain .bin
-    files + index.db + maker_proposals.db).
-
-(b) Daily-personality dedup race CLOSED via async CAS lock per `on_meditation_
-    complete` — regression guard against AUDIT_irys_arweave_costs_20260514 §4
-    BUG-2 pattern (15 personality uploads on 2026-05-12 from concurrent
-    MEDITATION_COMPLETE events all passing the bare `if today != _last_*_date`
-    check before any of them could set the date).
-"""
+"""Tests for"""
 
 import asyncio
 
@@ -20,7 +7,7 @@ import pytest
 from titan_hcl.logic.backup import RebirthBackup
 
 
-# ── §24.4.B — PERSONALITY_PATHS canonical inventory ──────────────────────
+# ── — PERSONALITY_PATHS canonical inventory ──────────────────────
 
 
 def _personality_path_set():
@@ -29,9 +16,6 @@ def _personality_path_set():
 
 @pytest.mark.parametrize("dropped", [
     "titan_constitution.md",
-    # NOTE: titan_chronicles.md was RE-ADDED 2026-05-22 once the chronicle
-    # writer was restored (BUG-CHRONICLE-WRITER-DEAD-POST-A87 fixed) — see
-    # test_personality_readds_chronicle_after_writer_restored below.
     "data/titan_directives.sig",
     "data/genesis_record.json",
     "data/genesis_nft_metadata.json",
@@ -44,52 +28,42 @@ def _personality_path_set():
     "data/timechain/contract_stats.json",
 ])
 def test_personality_drops_static_birth_and_ephemeral_files(dropped):
-    """SPEC §24.4.B / rFP §4.1 — 11 entries dropped from PERSONALITY_PATHS.
-
-    (Was 12; titan_chronicles.md re-added 2026-05-22 — writer restored.)
-    """
+    """11 entries dropped from PERSONALITY_PATHS."""
     assert dropped not in _personality_path_set(), (
-        f"{dropped!r} should be dropped from PERSONALITY_PATHS per SPEC §24.4.B "
-        f"(static birth identity → §24.4.A on Arweave via GenesisNFT, OR "
-        f"ephemeral / reconstructable)"
+        f"{dropped!r} should be dropped from PERSONALITY_PATHS per (OR ephemeral / reconstructable)"
     )
 
 
 def test_personality_readds_chronicle_after_writer_restored():
-    """SPEC §24.4.B — titan_chronicles.md RE-ADDED 2026-05-22.
-
-    BUG-CHRONICLE-WRITER-DEAD-POST-A87 is fixed (titan_HCL._append_to_chronicle
-    writes meditation reflections on MEDITATION_COMPLETE again), so the
-    narrative diary must be captured in the daily personality backup again.
-    """
+    """"""
     assert "titan_chronicles.md" in _personality_path_set(), (
-        "titan_chronicles.md should be back in PERSONALITY_PATHS now that the "
-        "chronicle writer is restored (BUG-CHRONICLE-WRITER-DEAD fixed)"
+        "titan_chronicles.md should be back in PERSONALITY_PATHS now that the chronicle writer is restored"
     )
 
 
 @pytest.mark.parametrize("added", [
-    "data/word_recipes.json",                       # SPEC §11.H critical
-    "data/outer_interface_state.json",              # SPEC §11.H critical
-    "data/prediction/novelty_state.json",           # SPEC §11.H critical
+    "data/word_recipes.json",
+    "data/outer_interface_state.json",
+    "data/prediction/novelty_state.json",
     "data/word_resonance_dynamic.json",
     "data/dim_history/assessment_history.json",
     "data/meta_teacher/adoption_metrics.json",
     "data/mini_reasoning/",
-    "data/titan_vm_v2/",                            # Maker decision 2026-05-15 Q5
+    "data/titan_vm_v2/",
 ])
 def test_personality_adds_critical_substrate_files(added):
-    """SPEC §24.4.B / rFP §4.1 — 8 entries added to PERSONALITY_PATHS."""
+    """8 entries added to PERSONALITY_PATHS."""
     assert added in _personality_path_set(), (
-        f"{added!r} should be added to PERSONALITY_PATHS per SPEC §24.4.B"
+        f"{added!r} should be added to PERSONALITY_PATHS"
     )
 
 
-# ── §24.4.B — config.toml conditional inclusion (D-SPEC-147) ──────────────
+# ── — config.toml conditional inclusion ──────────────
 
 def test_config_toml_listed_in_personality_paths():
-    """SPEC §24.4.B / D-SPEC-147 — config.toml is statically listed (for the
-    restore inverse-map) even though the producer gate decides inclusion."""
+    """config.toml is statically listed (for the restore inverse-map) even though the producer gate decides
+    inclusion.
+    """
     paths = {p[0] for p in RebirthBackup.PERSONALITY_PATHS}
     assert "titan_hcl/config.toml" in paths, (
         "titan_hcl/config.toml must be in PERSONALITY_PATHS so "
@@ -103,22 +77,15 @@ def test_config_toml_listed_in_personality_paths():
     (None, False),    # flag absent → DEFAULT is opt-OUT (false) — the safe default
 ])
 def test_config_toml_backup_gate(tmp_path, monkeypatch, flag, expected):
-    """The opt-in gate: create_personality_archive includes config.toml ONLY when
-    [backup].backup_config_toml is true (default false). PERSONALITY_PATHS are
-    cwd-relative, so build a minimal tree with just config.toml present."""
+    """The opt-in gate: create_personality_archive includes config.toml ONLY when [backup].backup_config_toml is true
+    (default false). PERSONALITY_PATHS are cwd-relative, so build a minimal tree with just config.toml present.
+    """
     import tarfile
     import titan_hcl.logic.backup as _backup_mod
     (tmp_path / "titan_hcl").mkdir()
     (tmp_path / "titan_hcl" / "config.toml").write_text('[api]\ninternal_key = ""\n')
     monkeypatch.chdir(tmp_path)
 
-    # The gate reads `get_params("backup")` (backup.py:795), NOT the constructor's
-    # `full_config`. And `get_params` falls back to `_bootstrap_merge`, which resolves
-    # titan_params.toml/config.toml relative to the REPO's titan_hcl/ package dir — not to
-    # cwd. So this test previously drove the flag through TWO channels the product never
-    # reads (`full_config`, and a config.toml under tmp_path) and silently measured the
-    # repo's own config instead: the True case could only pass on a checkout that happened
-    # to enable it. Patch the actual reader.
     _real_get_params = _backup_mod.get_params
 
     def _fake_get_params(section):
@@ -142,7 +109,7 @@ def test_config_toml_backup_gate(tmp_path, monkeypatch, flag, expected):
     )
 
 
-# ── §24.4.C — WEEKLY_EXTRA_PATHS canonical inventory ─────────────────────
+# ── — WEEKLY_EXTRA_PATHS canonical inventory ─────────────────────
 
 
 def _weekly_path_set():
@@ -150,31 +117,31 @@ def _weekly_path_set():
 
 
 @pytest.mark.parametrize("dropped", [
-    "data/timechain/",          # → §24.4.D dedicated TIMECHAIN_PATHS
+    "data/timechain/",          # → dedicated TIMECHAIN_PATHS
     "data/meditation_memos/",   # on-chain Solana memos
     "data/daily_nfts/",         # on-chain NFTs
     "data/testaments/",         # already on-chain AND on Arweave
     "data/backup_records/",     # reconstructable from unified manifest
 ])
 def test_weekly_drops_redundant_or_dedicated_paths(dropped):
-    """SPEC §24.4.C / rFP §4.1 — 5 entries dropped from WEEKLY_EXTRA_PATHS."""
+    """5 entries dropped from WEEKLY_EXTRA_PATHS."""
     assert dropped not in _weekly_path_set(), (
-        f"{dropped!r} should be dropped from WEEKLY_EXTRA_PATHS per SPEC §24.4.C"
+        f"{dropped!r} should be dropped from WEEKLY_EXTRA_PATHS"
     )
 
 
 def test_weekly_adds_sage_memory_full_dir():
-    """SPEC §24.4.C — `data/sage_memory/` FULL DIR replaces the 2 pointer-only
-    entries previously in PERSONALITY_PATHS; closes the half-broken state
-    where pointer JSONs were in tarball but .memmap data was not."""
+    """`data/sage_memory/` FULL DIR replaces the 2 pointer-only entries previously in PERSONALITY_PATHS; closes the
+    half-broken state where pointer JSONs were in tarball but.memmap data was not.
+    """
     assert "data/sage_memory/" in _weekly_path_set()
 
 
-# ── §24.4.D — NEW TIMECHAIN_PATHS list ────────────────────────────────────
+# ── — NEW TIMECHAIN_PATHS list ────────────────────────────────────
 
 
 def test_timechain_paths_lists_7_chain_bin_files():
-    """SPEC §24.4.D — separate physical tarball, 7 chain .bin files."""
+    """separate physical tarball, 7 chain.bin files."""
     t_set = {p[0] for p in RebirthBackup.TIMECHAIN_PATHS}
     for fork in ("conversation", "declarative", "episodic", "main",
                  "meta", "procedural", "system"):
@@ -182,34 +149,23 @@ def test_timechain_paths_lists_7_chain_bin_files():
 
 
 def test_timechain_paths_includes_index_db_and_auxiliary():
-    """SPEC §24.4.D — index.db (sqlite over chains) + auxiliary maker_proposals."""
+    """index.db (sqlite over chains) + auxiliary maker_proposals."""
     t_set = {p[0] for p in RebirthBackup.TIMECHAIN_PATHS}
     assert "data/timechain/index.db" in t_set
     assert "data/timechain/auxiliary/maker_proposals.db" in t_set
 
 
 def test_timechain_paths_count_matches_spec():
-    """SPEC §24.4.D — 7 chain .bin + index.db + maker_proposals.db = 9."""
+    """7 chain.bin + index.db + maker_proposals.db = 9."""
     assert len(RebirthBackup.TIMECHAIN_PATHS) == 9
 
 
-# ── Dedup race — async CAS lock regression test ─────────────────────────
-#
-# DELETED (RFP_backup_redesign_spine Phase D): the two legacy per-tier CAS
-# tests (`test_personality_cas_lock_dedup_blocks_concurrent_meditations` +
-# `test_timechain_cas_lock_dedup_blocks_concurrent_meditations`) exercised the
-# LEGACY per-type cascade (`upload_personality_to_arweave` / the legacy
-# `TimeChainBackup` ship) that Phase B-1 RETIRED from `on_meditation_complete`
-# (no-shim). They tested deleted behaviour (→ 0 uploads) and were stale-red on
-# origin. The unified_v2 daily-gate dedup (the live "ships exactly once across
-# concurrent meditations" guarantee — atomic events, no per-tier split) is
-# covered below by `test_unified_v2_ships_once_per_day_across_concurrent_meditations`.
 
 
 def test_cas_locks_are_lazy_constructed():
-    """Locks must be created lazily on first async use (not in sync __init__)
-    so RebirthBackup can be instantiated at plugin boot before the event
-    loop exists."""
+    """Locks must be created lazily on first async use (not in sync __init__) so RebirthBackup can be instantiated at
+    plugin boot before the event loop exists.
+    """
     rb = RebirthBackup(network_client=None, titan_id="T1",
                        arweave_store=None, full_config={})
     assert rb._personality_cas_lock is None
@@ -223,14 +179,6 @@ def test_cas_locks_are_lazy_constructed():
     assert rb._get_personality_cas_lock() is lock
 
 
-# ── §24 unified_v2 — daily (1st-meditation-of-day) gate ──────────────────
-# Regression guard (2026-05-30): pre-fix, the unified ship fired on EVERY
-# meditation (the per-tier daily CAS gates were dead code for the unified_v2
-# path), shipping 2+ Arweave backups/day (observed on T1). The fix gates on the
-# manifest-as-truth daily check + the personality CAS lock, so the unified event
-# ships exactly once per UTC day. (2026-06-11: the ship + this gate live in the
-# shared `_ship_daily_event_v2`, driven by both meditation + the manual trigger;
-# the legacy whole-file `_run_unified_event_v2` was deleted.)
 
 
 def _unified_v2_rb(monkeypatch, ship_counter, tmp_path, *, shipped=True, raises=False):
@@ -250,11 +198,6 @@ def _unified_v2_rb(monkeypatch, ship_counter, tmp_path, *, shipped=True, raises=
         if raises:
             raise RuntimeError("simulated pipeline failure")
         if shipped:
-            # Faithfully LAND a today-event in the manifest — exactly what a real
-            # ship does. The gate is manifest-as-truth (2026-05-31 redesign: NO
-            # separate claim flag), so landing the event is what makes the next
-            # serialized meditation correctly SKIP. A failed/no-ship run lands
-            # nothing → the next meditation retries (tested below).
             from titan_hcl.logic.backup_unified_manifest import (
                 UnifiedManifest, make_event)
             try:
@@ -273,11 +216,6 @@ def _unified_v2_rb(monkeypatch, ship_counter, tmp_path, *, shipped=True, raises=
                 m.save()
         return shipped
 
-    # RFP_backup_redesign_spine Phase D: with no fresh stage parked,
-    # on_meditation_complete's last-resort is now the BOUNDED
-    # `_inline_build_and_ship_v2` (build_slice + streamed ship via BackupWorker),
-    # NOT the legacy whole-file `_run_unified_event_v2`. The daily CAS gate this
-    # test pins is unchanged — it just drives the new ship method.
     monkeypatch.setattr(rb, "_inline_build_and_ship_v2", _fake_run)
     monkeypatch.setattr(rb, "_alert_backup_failure", lambda *a, **kw: None)
     monkeypatch.setattr(rb, "_save_backup_state", lambda *a, **kw: None)
@@ -317,8 +255,7 @@ def _today_utc():
 
 @pytest.mark.asyncio
 async def test_unified_v2_releases_day_on_failure_so_next_retries(monkeypatch, tmp_path):
-    """A raising pipeline must RELEASE the claimed day (date != today) so the
-    next meditation retries today's backup."""
+    """A raising pipeline must RELEASE the claimed day (date != today) so the next meditation retries today's backup."""
     counter = {"n": 0}
     rb = _unified_v2_rb(monkeypatch, counter, tmp_path, raises=True)
     rb._last_personality_date = ""  # cold start (no prior backup)
@@ -332,9 +269,9 @@ async def test_unified_v2_releases_day_on_failure_so_next_retries(monkeypatch, t
 
 @pytest.mark.asyncio
 async def test_unified_v2_releases_day_on_no_ship_so_next_retries(monkeypatch, tmp_path):
-    """shipped=False (no-change OR non-raising failure) must also release the
-    day — today's backup wasn't produced, so a later meditation can still
-    land exactly one backup."""
+    """shipped=False (no-change OR non-raising failure) must also release the day — today's backup wasn't produced,
+    so a later meditation can still land exactly one backup.
+    """
     counter = {"n": 0}
     rb = _unified_v2_rb(monkeypatch, counter, tmp_path, shipped=False)
     rb._last_personality_date = ""  # cold start

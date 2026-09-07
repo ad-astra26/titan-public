@@ -1,16 +1,6 @@
-"""
-logic/backup.py
-Sovereign backup system: Arweave permanent storage via Irys.
-V5.0: Meditation-triggered backups. Direct memory backend (DuckDB + FAISS + Kuzu).
-      Daily personality (~70MB compressed) + weekly full soul (~200MB compressed).
-      Triggered by MEDITATION_COMPLETE events (Titan's own time).
-
-Timing (agreed 2026-03-28):
-  - ZK epoch snapshot: every MEDITATION_COMPLETE (~4x/day, ~$0.08/mo)
-  - MyDay NFT: every 4th meditation (~1x/day, ~$0.07/mo)
-  - Personality backup: 1st meditation/day (Arweave, ~$10.50/mo)
-  - Soul package: 1st meditation/week on Sunday (Arweave, ~$4.04/mo)
-  - Total: ~$15/month for complete sovereign backup
+"""logic/backup.py Sovereign backup system: Arweave permanent storage via Irys. V5.0: Meditation-triggered
+backups. Direct memory backend (DuckDB + FAISS + Kuzu). Daily personality (~70MB compressed) + weekly full
+soul (~200MB compressed). Triggered by MEDITATION_COMPLETE events (Titan's own time).
 """
 import asyncio
 import logging
@@ -32,25 +22,12 @@ from titan_hcl.params import get_params
 
 logger = logging.getLogger(__name__)
 
-# Phase B (RFP_backup_arweave_sustainability) — committed default for the chained
-# diff model. Runtime config.toml [backup].chained_incrementals overrides it. NOT a
-# phase-c/Rust-synced constant (a Python-only L2 feature flag, so it must NOT live in
-# the generated _phase_c_constants.py — that file is kept in lock-step with the Rust
-# kernel's constants.rs by the phase-c generator-parity gate). The no-silent-full-ship
-# safety is ALWAYS on regardless of this flag (INV-BR-9).
 _BACKUP_CHAINED_INCREMENTALS_DEFAULT = False
 
 
 def _l5_cleanup_old_local_tarballs(local_dir: str, retention_days: int = 30) -> int:
-    """L5 retention helper — prune personality_baseline_*.tar.gz and
-    personality_incremental_*.tar.gz files older than retention_days.
-
-    The legacy cascade's `cleanup_local` only matches `personality_*.tar.gz`
-    by mtime which CATCHES these too (since they start with `personality_`),
-    but we also call this directly from create_local_diff_event because the
-    legacy cascade path is BYPASSED when local_diff_enabled=true.
-
-    Returns count of deleted files. Never raises.
+    """L5 retention helper — prune personality_baseline_*.tar.gz and personality_incremental_*.tar.gz files older
+    than retention_days.
     """
     import glob
     deleted = 0
@@ -79,51 +56,23 @@ def _l5_cleanup_old_local_tarballs(local_dir: str, retention_days: int = 30) -> 
 
 
 class BackupReconstructDeferred(Exception):
-    """The chained-mirror reconstruct failed for a TRANSIENT reason — the chain
-    provider isn't ready yet (early boot) or a fetch was unreachable — while the
-    chain is verifiably still on-chain (head=present) or unproven-gone
-    (head=unverified). The orchestrator SKIPS planning this tick and retries;
-    it must NEVER fall to an expensive self_heal baseline on a transient.
-
-    Maker rule (RFP_backup_redesign_spine, 2026-06-11): on mainnet a full baseline
-    fires ONLY on a genuine integrity failure (chain DATA corrupt, or a chain tx
-    DEFINITIVELY missing on-chain) — never because the incrementals couldn't run
-    (low Irys SOL / provider warming at boot). The 7-day-gap false self_heal
-    baseline on T1 (2026-06-11) was exactly this: the reconstruct ran during early
-    boot before the chain provider was ready → fetch failed → baseline. Now it
-    defers until the (free-to-read) chain is reachable, then ships a cheap
-    catch-up incremental."""
+    """The chained-mirror reconstruct failed for a TRANSIENT reason — the chain provider isn't ready yet (early boot)
+    or a fetch was unreachable — while the chain is verifiably still on-chain (head=present) or unproven-gone
+    (head=unverified). The orchestrator SKIPS planning this tick and retries; it must NEVER fall to an expensive
+    self_heal baseline on a transient.
+    """
 
 
 class RebirthBackup:
-    """
-    Manages sovereign backup triggered by meditation cycles:
-    - Daily personality archive → Arweave (1st meditation of day)
-    - Weekly full soul package → Arweave (1st meditation on Sunday)
-    - ZK compressed epoch snapshot → Solana (every meditation)
-    - MyDay NFT → Solana (every 4th meditation)
+    """Manages sovereign backup triggered by meditation cycles: - Daily personality archive → Arweave (1st meditation
+    of day) - Weekly full soul package → Arweave (1st meditation on Sunday) - ZK compressed epoch snapshot →
+    Solana (every meditation) - MyDay NFT → Solana (every 4th meditation)
     """
 
     def __init__(self, network_client, config: dict = None, titan_id: str = "T1",
                  arweave_store=None, full_config: dict = None, chain_provider=None):
-        """
-        Args:
-            network_client: Solana RPC client (for ZK snapshot + NFT mint)
-            config: memory_and_storage section from config.toml
-            titan_id: T1/T2/T3 — used for per-Titan manifest path
-            arweave_store: injected ArweaveStore (rFP Phase 1 BUG-5 fix —
-                constructed ONCE at boot rather than rebuilt per-backup)
-            full_config: optional full config dict (for mainnet_budget flag)
-            chain_provider: injected ChainProvider (RFP_chain_provider Phase A —
-                the data-plane path for Arweave put/get; tests inject a
-                FakeChainProvider). Lazily built by `_ensure_chain()` if None.
-        """
+        """Lazily built by `_ensure_chain()` if None."""
         config = config or {}
-        # Reclaim scratch dirs orphaned by a kill that ran no cleanup. Every clean exit path
-        # already releases its own (BUG-BACKUP-RSS-FLAP-AND-TMP-STAGING-LEAK), but no `finally`
-        # survives SIGKILL/OOM — and until now the only sweeper was an external cron, which is
-        # compensation rather than ownership. Boot is the one moment this Titan provably has no
-        # backup in flight. Never raises.
         try:
             from titan_hcl.logic.backup_scratch import sweep_orphans as _sweep_orphans
             _reclaimed = _sweep_orphans(titan_id)
@@ -136,8 +85,8 @@ class RebirthBackup:
         self.network = network_client
         self.current_snapshot_hash = None
         self._titan_id = titan_id
-        self._arweave_store = arweave_store  # BUG-5: injected once at boot
-        self._chain_provider = chain_provider  # RFP_chain_provider Phase A
+        self._arweave_store = arweave_store  # injected once at boot
+        self._chain_provider = chain_provider
         self._full_config = full_config or {}
 
         # Will be wired by TitanHCL.__init__
@@ -148,55 +97,32 @@ class RebirthBackup:
         # Backup state tracking (calendar-day based)
         self._last_personality_date = ""  # "YYYY-MM-DD"
         self._last_soul_date = ""         # "YYYY-MM-DD"
-        self._last_timechain_date = ""    # "YYYY-MM-DD" — added 2026-05-06
+        self._last_timechain_date = ""
         self._meditation_count = 0
         self._meditation_count_since_nft = 0
 
-        # SPEC §24 / rFP_backup_diff_baseline_unified_v1 Phase 1 (2026-05-15):
-        # Per-gate asyncio.Lock for atomic compare-and-swap on the daily date
-        # check + write. Closes the dedup race documented in AUDIT_irys_arweave
-        # _costs_20260514 §4 BUG-2: pre-fix, two MEDITATION_COMPLETE events
-        # firing close together both passed the `if today != _last_*_date`
-        # check before either could set the date — observed 15 personality
-        # uploads on 2026-05-12. Lock is created lazily on first use (so the
-        # constructor stays event-loop-agnostic — RebirthBackup is instantiated
-        # at plugin boot which is sync); see _get_*_cas_lock helpers.
         self._personality_cas_lock = None  # asyncio.Lock, lazy
         self._soul_cas_lock = None         # asyncio.Lock, lazy
         self._timechain_cas_lock = None    # asyncio.Lock, lazy
 
-        # Phase 2 pre-stage (2026-05-31): the backup worker's stager builds the
-        # day's event off the recv loop and parks it here; on_meditation_complete
-        # consumes it for a fast ship. _stage_lock guards the stager↔meditation
-        # handoff (a threading.Lock — both run on worker daemon threads, not the
-        # asyncio loop). {"staged": StagedEvent, "date": "YYYY-MM-DD"} or None.
         self._staged_event = None
         self._stage_lock = threading.Lock()
 
-        # RFP_backup_redesign_spine Phase D / INV-BRS-7 — orchestrator-owned
-        # recovery/scheduling SIDE-STATE, consolidated from 4 scattered side-files
-        # (.restore_test_halt / .force_baseline / backup_dry_run_result /
-        # .mirror_state) into ONE in-memory object persisted in _BACKUP_STATE_PATH
-        # (the ONE atomic state file). The orchestrator timer-flushes it + the
-        # existing SAVE_NOW / MODULE_SHUTDOWN wiring flushes it; halt/force-baseline
-        # flush IMMEDIATELY (fail-closed: a crash must never lose a halt). Consumers
-        # (dashboard) read the consolidated JSON readout (synthesis-snapshot style —
-        # ModuleStateWriter carries only a state string, hand-rolled SHM is barred).
         self._halted = False
         self._halt_reason = ""
         self._halt_failed_event_id = None
-        self._force_baseline_pending = False   # one-shot R4 recovery token (INV-BKP-5)
+        self._force_baseline_pending = False   # one-shot R4 recovery token
         self._last_dry_run = None              # dashboard backup-health card
-        self._last_restore_test_date = None    # §24.12 Sunday once/day gate
+        self._last_restore_test_date = None    # Sunday once/day gate
         self._mirror_state = None              # {event_id, chained, arcs, ts} | None
 
         # Load persisted backup state if available
         self._load_backup_state()
 
     def stage_built_event(self, staged, day: str) -> None:
-        """Stager entry-point (called from the worker's background thread): park a
-        freshly-built StagedEvent for today's ship. Won't clobber an unconsumed
-        fresh stage for the same day."""
+        """Stager entry-point (called from the worker's background thread): park a freshly-built StagedEvent for today's
+        ship. Won't clobber an unconsumed fresh stage for the same day.
+        """
         with self._stage_lock:
             cur = self._staged_event
             if cur is not None and cur.get("date") == day:
@@ -205,15 +131,7 @@ class RebirthBackup:
 
     @staticmethod
     def _release_staged_scratch(staged, why: str) -> None:
-        """Release a staged build's scratch dir. Idempotent, never raises.
-
-        🚨 **Why this exists.** `_take_fresh_staged_event` CONSUMES EXACTLY ONCE — it clears
-        `self._staged_event` before returning — so the moment a stage is taken and then not shipped,
-        **nothing in the process references it any more and its ~900 MB scratch dir is unreachable.**
-        Every such path is a permanent leak of a directory only the janitor will ever find.
-        `[V]` 2026-08-21: ~5.3 GB/day of `/tmp` while backups were halted.
-        `scripts/titan_hygiene.sh` sweeps these at `-mmin +120`, but that is compensation, not
-        release: **a resource is freed by the code that orphaned it, or it is not freed at all.**"""
+        """Release a staged build's scratch dir. Idempotent, never raises."""
         try:
             import shutil
             d = getattr(staged, "scratch_dir", None)
@@ -224,11 +142,9 @@ class RebirthBackup:
             pass
 
     def _take_fresh_staged_event(self, day: str):
-        """Atomically take + clear today's staged event (or None if absent/stale).
-        Consumed exactly once; a stale (prior-day) stage is dropped.
-
-        ⚠️ A dropped stale stage owns a scratch dir. Dropping the REFERENCE without releasing the
-        DIRECTORY is how a prior-day ~900 MB stage became unreachable garbage every single day."""
+        """Atomically take + clear today's staged event (or None if absent/stale). Consumed exactly once; a stale (prior-
+        day) stage is dropped.
+        """
         with self._stage_lock:
             entry = self._staged_event
             self._staged_event = None
@@ -270,15 +186,9 @@ class RebirthBackup:
                     state = json.load(f)
                 self._last_personality_date = state.get("last_personality_date", "")
                 self._last_soul_date = state.get("last_soul_date", "")
-                # 2026-05-06 fix: timechain backup date now persisted across
-                # restarts. Pre-fix it was in-memory only → every restart
-                # re-triggered timechain on next meditation. Caused 160-backup
-                # bloat on T3 (10/day vs target 1/day) — see BUG-TIMECHAIN-
-                # BACKUP-RESTART-LEAK-20260506.
                 self._last_timechain_date = state.get("last_timechain_date", "")
                 self._meditation_count = state.get("meditation_count", 0)
                 self._meditation_count_since_nft = state.get("meditation_count_since_nft", 0)
-                # Phase D side-state (INV-BRS-7 consolidation)
                 self._halted = bool(state.get("halted", False))
                 self._halt_reason = state.get("halt_reason", "") or ""
                 self._halt_failed_event_id = state.get("halt_failed_event_id")
@@ -296,12 +206,7 @@ class RebirthBackup:
                          key="logic.backup.no_backup_state_loaded", throttle=100)
 
     def _save_backup_state(self):
-        """Persist backup tracking state to disk — ATOMIC (§11.H.2 / §11.H.9).
-
-        Used by both the periodic path and the §11.H.9 SAVE_NOW + MODULE_SHUTDOWN
-        flush wiring (backup_worker). tmp+os.replace so a crash mid-write can never
-        corrupt backup_state.json (a torn file → silent loss of the dedup dates →
-        duplicate/re-shipped backups)."""
+        """Persist backup tracking state to disk — ATOMIC."""
         import json
         os.makedirs(os.path.dirname(self._BACKUP_STATE_PATH) or ".", exist_ok=True)
         try:
@@ -313,7 +218,7 @@ class RebirthBackup:
                     "last_timechain_date": self._last_timechain_date,
                     "meditation_count": self._meditation_count,
                     "meditation_count_since_nft": self._meditation_count_since_nft,
-                    # Phase D side-state (INV-BRS-7) — ONE owned state file
+                    # side-state — ONE owned state file
                     "halted": self._halted,
                     "halt_reason": self._halt_reason,
                     "halt_failed_event_id": self._halt_failed_event_id,
@@ -331,19 +236,7 @@ class RebirthBackup:
     # Main Entry Point: Meditation-Triggered Backup
     # -------------------------------------------------------------------------
     async def on_meditation_complete(self, payload: dict):
-        """
-        Central backup handler called on every MEDITATION_COMPLETE event.
-
-        Decides what backup actions to take based on meditation count and calendar:
-        1. ZK epoch snapshot (every meditation)
-        2. Personality → Arweave (1st meditation of day)
-        3. Soul package → Arweave (1st meditation on Sunday)
-        4. MyDay NFT (every 4th meditation)
-
-        Args:
-            payload: MEDITATION_COMPLETE bus payload with keys:
-                epoch, promoted, pruned, trigger, success, ts
-        """
+        """Central backup handler called on every MEDITATION_COMPLETE event."""
         if not payload.get("success", False):
             logger.debug("[Backup] Meditation was not successful — skipping backup")
             return
@@ -365,134 +258,63 @@ class RebirthBackup:
             self._meditation_count, epoch, promoted, total_nodes, today, weekday,
         )
 
-        # devnet retention (2026-06-21): sweep orphaned arweave_devnet bundles
-        # BEFORE staging a ship, so a near-full devnet box frees space instead of
-        # deadlocking (ship fails at staging → never reaches the post-baseline
-        # prune → stays full). No-op on mainnet (4 guards inside). Non-fatal.
         try:
             self._sweep_orphan_devnet_bundles()
         except Exception as e:
             logger.warning("[Backup] orphan-sweep failed (non-fatal): %s", e)
 
-        # SPEC §24 — Unified backup pipeline (Phase 5.5, 2026-05-16; D-SPEC-123
-        # follow-up 2026-05-23: legacy fallback DISABLED — Maker decision).
-        # When [backup].unified_v2_enabled = true (default false), route this
-        # meditation through the new diff/baseline/manifest/ZK pipeline
-        # (titan_hcl.logic.backup_upload_pipeline). When flag is off, legacy
-        # cascade runs unchanged — that's the T2/T3 default + T1 rollback.
-        #
-        # NO LEGACY FALLBACK on unified_v2 failure. Legacy cascade is bug-laden
-        # + costs money per AUDIT_irys_arweave_costs_20260514; silently falling
-        # back to it on every unified_v2 hiccup is strictly worse than failing
-        # the event loudly and letting the next meditation retry. The root-
-        # cause fix for the TOCTOU race that originally triggered this
-        # fallback ships in the same commit (full_ship.encode_diff now
-        # hardlinks rolling-retention sources at encode time — see
-        # titan_hcl/logic/diff_encoders/full_ship.py + the defense-in-depth
-        # skip-with-WARN in pack_event_tarball:209). If unified_v2 still
-        # raises after those fixes, that's a real bug to investigate, not a
-        # signal to ship the legacy path.
         if self._unified_v2_enabled():
-            # SPEC §24 — the unified_v2 event IS the daily backup; it ships ONCE
-            # per UTC day. The ship + daily gate live in the SINGLE shared path
-            # `_ship_daily_event_v2` (also driven by the Maker-forced manual
-            # trigger). Gate = MANIFEST-AS-TRUTH (no stuck-claim flag): a success
-            # appends today's event (next meditation skips); a failure appends
-            # nothing (next meditation retries) — nothing can get stuck.
             await self._ship_daily_event_v2(today, weekday)
             return
 
-        # ── Legacy non-unified_v2 backup path RETIRED (RFP_backup_redesign_spine
-        #    Phase B / B-1, 2026-06-10; no-shim). The ZK-epoch-snapshot + the legacy
-        #    per-type personality/NFT full-tarball path lived here and was DEAD on every
-        #    Titan (unified_v2_enabled=true fleet-wide — the branch above returns). The
-        #    unified §24 pipeline (BackupWorker) owns backups now; mint_epoch_nft +
-        #    vault/frontmatter eviction is Phase E.
 
     async def _ship_daily_event_v2(self, today: str, weekday: int) -> bool:
-        """SPEC §24 — ship the daily unified_v2 backup event ONCE per UTC day.
-
-        The SINGLE ship path, shared by MEDITATION_COMPLETE and the Maker-forced
-        manual trigger (2026-06-11: the heavy whole-file `_run_unified_event_v2`
-        was deleted — both triggers now ship via the bounded primitives below,
-        so a manual force-ship can never re-trip BUG-BACKUP-RSS-FLAP).
-
-        Gate = MANIFEST-AS-TRUTH (no stuck-claim flag): a SUCCESSFUL ship appends
-        today's event (the next trigger correctly skips); a FAILED ship appends
-        nothing (the next trigger retries). The personality CAS lock only
-        serializes two near-simultaneous triggers → still exactly one ship/day.
-
-        Prefers the pre-staged finalized drip (`_ship_staged_event_v2` — streams
-        the ready tarballs, bounded RSS); falls back to a bounded inline build
-        (`_inline_build_and_ship_v2` — build_slice byte-budget + streamed pack).
-        Returns True iff an event shipped (manifest appended)."""
+        """ship the daily unified_v2 backup event ONCE per UTC day."""
         async with self._get_personality_cas_lock():
             if self._todays_backup_already_landed():
                 logger.info(
-                    "[Backup] §24 daily backup already LANDED for %s "
-                    "(manifest event exists) — skipping", today)
+                    "[Backup] daily backup already LANDED for %s (manifest event exists) — skipping", today)
                 return False
 
-            # Irys auto-fund via ChainProvider (RFP Phase C tail) — top up before
-            # the upload; bounded by the daily cap inside chain.fund. Best-effort;
-            # a fund hiccup never blocks the backup.
             try:
                 await self._auto_fund_irys_before_upload()
             except Exception as _af_err:
                 logger.warning(
-                    "[Backup] §24 Irys auto-fund check raised: %s", _af_err)
+                    "[Backup] Irys auto-fund check raised: %s", _af_err)
 
-            # Ship: prefer a fresh pre-staged event (built off-loop by the drip);
-            # fall back to a bounded inline build on cold-start / stale-baseline.
-            # On ANY failure we return — the manifest has no today-event, so the
-            # next trigger retries (nothing stuck, no claim to release).
             try:
                 _staged = self._take_fresh_staged_event(today)
                 if _staged is not None:
                     shipped = await self._ship_staged_event_v2(_staged)
                     if not shipped:
                         logger.info(
-                            "[Backup] §24 staged ship declined (stale/failed) — "
-                            "falling back to a bounded inline build "
-                            "(Phase D last-resort)")
+                            "[Backup] staged ship declined (stale/failed) — falling back to a bounded inline build")
                         shipped = await self._inline_build_and_ship_v2(weekday)
                 else:
-                    # Phase D failsafe-2 (INV-BRS-3): no fresh stage → bounded
+                    # failsafe-2: no fresh stage → bounded
                     # inline build+ship via BackupWorker (NOT a whole-file path).
                     shipped = await self._inline_build_and_ship_v2(weekday)
             except Exception as e:
                 logger.exception(
-                    "[Backup] §24 unified_v2 ship raised — no backup; next "
-                    "trigger retries (manifest has no today-event → nothing "
+                    "[Backup] unified_v2 ship raised — no backup; next trigger retries (manifest has no today-event → nothing "
                     "stuck): %s", e)
                 self._alert_backup_failure("unified_v2", f"raised: {e}")
                 return False
 
             if shipped:
                 logger.info(
-                    "[Backup] §24 unified_v2 event SHIPPED — daily backup landed "
-                    "for %s; manifest updated", today)
+                    "[Backup] unified_v2 event SHIPPED — daily backup landed for %s; manifest updated", today)
             else:
                 logger.info(
-                    "[Backup] §24 ship did not land for %s — no manifest event "
-                    "written; next trigger will retry (nothing stuck)", today)
+                    "[Backup] ship did not land for %s — no manifest event written; next trigger will retry (nothing stuck)", today)
             return shipped
 
-    # _compute_sovereignty DELETED (RFP_backup_redesign_spine Phase E — INV: ONE
-    # sovereignty score). It was a 0-caller wrapper around the canonical
-    # synthesis/sovereignty_readout.read_rolling_sovereignty; any consumer reads
-    # that directly (S × 100 for the 0-100 scale, S × 10000 bp on-chain).
 
     # -------------------------------------------------------------------------
     # Boot Check
     # -------------------------------------------------------------------------
     async def check_on_boot(self):
-        """Boot-time verification + rFP Phase 4 catch-up.
-
-        1. Verify critical data files exist.
-        2. If last personality upload > 24h ago AND mode is mainnet_arweave
-           AND Irys has runway → fire personality backup immediately.
-        """
+        """Boot-time verification + catch-up."""
         critical_paths = [
             ("data/titan_memory.duckdb", "DuckDB memory store"),
             ("data/memory_vectors.faiss", "FAISS vector index"),
@@ -504,12 +326,6 @@ class RebirthBackup:
             else:
                 logger.warning("[Backup] Boot check: %s MISSING (%s)", label, path)
 
-        # Backup catch-up is owned by unified_v2: the BackupOrchestrator drips
-        # the daily incremental and the meditation event ships it. The legacy
-        # boot catch-up (full-tarball re-upload via TimeChainBackup/BackupCascade)
-        # was retired here with the write-path reconciliation — it was a SOL
-        # drain and ran synchronously before `booted`, stalling boot into a
-        # Guardian-kill loop (RFP_backup_redesign_spine, 2026-06-10).
         return {"critical_ok": True}
 
     # -------------------------------------------------------------------------
@@ -523,29 +339,6 @@ class RebirthBackup:
     # Personality Backup → Arweave (Daily)
     # =========================================================================
 
-    # All personality-critical data paths — SPEC §24.4.B canonical inventory.
-    #
-    # SPEC §24 / rFP_backup_diff_baseline_unified_v1 Phase 1 (2026-05-15)
-    # remediated:
-    #   REMOVED (12 entries):
-    #     - 6 static birth identity files → §24.4.A (on Arweave via GenesisNFT)
-    #       (titan_constitution.md, titan_directives.sig, genesis_record.json,
-    #        genesis_nft_metadata.json, birth_dna_snapshot.json, titan_identity.json)
-    #     - titan_chronicles.md (RE-ADDED 2026-05-22 below — BUG-CHRONICLE-WRITER-DEAD-POST-A87 fixed)
-    #     - data/runtime_keypair.json (ephemeral — regenerated every boot from soul_keypair.enc)
-    #     - data/zk_queue/pending.json (reconstructable from memory.db uncommitted rows)
-    #     - data/sage_memory/buffer_metadata.json + meta.json (pointer-only — moved to weekly with FULL dir)
-    #     - data/timechain/contract_stats.json (derivable from chain blocks)
-    #   ADDED (8 entries — §11.H critical-data files missed by prior audit + new substrate paths):
-    #     - data/word_recipes.json (SPEC §11.H critical — outer_interface_worker)
-    #     - data/outer_interface_state.json (SPEC §11.H critical — outer_interface_worker)
-    #     - data/prediction/novelty_state.json (SPEC §11.H critical — self_reflection_worker)
-    #     - data/word_resonance_dynamic.json
-    #     - data/dim_history/assessment_history.json
-    #     - data/meta_teacher/adoption_metrics.json
-    #     - data/mini_reasoning/ (full dir)
-    #     - data/titan_vm_v2/ (FULL DIR — Maker decision 2026-05-15 Q5)
-    # Size hints refreshed to current observed sizes (audit 2026-05-14).
     PERSONALITY_PATHS = [
         ("data/neural_nervous_system/", "neural_ns"),              # ~129MB: NS weights + training buffers
         ("data/neuromodulator/", "neuromodulator"),                # ~7KB: DNA + allostatic state
@@ -553,60 +346,35 @@ class RebirthBackup:
         ("data/titan_memory.duckdb", "titan_memory.duckdb"),      # ~34MB: all memory nodes
         ("data/memory_vectors.faiss", "memory_vectors.faiss"),    # ~4MB: FAISS semantic index
         ("data/memory_vectors.faiss.idmap.json", "memory_vectors.faiss.idmap.json"),  # ID map
-        # ── Synthesis spine + learning (Phase D — resurrection-completeness, added
-        # 2026-06-13). Without these a restored Titan comes back WITHOUT his sovereign
-        # wiki concepts (DK.1/2), macros/skills (D-strategy/EEL-B), research recipes
-        # (DK.5), and RL policy. The anchored TXs survive on the timechain chains, but
-        # the rebuildable indices + the sidecar deref-target are not chain-derivable
-        # cheaply, so they are snapshotted directly. See ARCHITECTURE_storage_topology.md.
         ("data/synthesis.duckdb", "synthesis.duckdb"),            # skills, reasoning_records, engram axes, research_recipes
         ("data/synthesis_spine.kuzu", "synthesis_spine.kuzu"),    # Engram concepts (wiki) + Reasoning macros + Production skills
         ("data/reasoning_vectors.faiss", "reasoning_vectors.faiss"),  # macro signature embeddings (composite recall)
         ("data/thought_sidecar.db", "thought_sidecar.db"),        # tx_hash→content deref bridge (concept evidence)
         ("data/self_learning.duckdb", "self_learning.duckdb"),    # RL policy weights + reward/decision accounting
-        # Affective Grounding Loop (RFP_affective_grounding_loop §7.B, added
-        # 2026-06-13). The per-Titan EMA baseline + the learned AffectiveNudgeNet
-        # weights ARE the Titan's divergent emotional personality (INV-AFF-SELF-
-        # SOVEREIGN) — without these a restored Titan loses its habituation
-        # history + felt-value net (it would re-learn from scratch). Tiny (<1MB).
         ("data/affective/", "affective"),                          # affective_nudge_state.json + affective_nudge_net.npz
         ("data/experience_orchestrator.db", "experience_orchestrator.db"),  # ~336MB: learned action wisdom
         ("data/experience_memory.db", "experience_memory.db"),    # ~51MB: experience records
         ("data/episodic_memory.db", "episodic_memory.db"),        # ~99MB: episodic records
         ("data/experiential_memory.db", "experiential_memory.db"),  # ~856KB: dream insights
         ("data/pi_heartbeat_state.json", "pi_heartbeat_state.json"),  # ~1KB
-        # Narrative diary — RE-ADDED 2026-05-22 (BUG-CHRONICLE-WRITER-DEAD-POST-A87
-        # fixed: titan_HCL._append_to_chronicle writes meditation reflections again
-        # on MEDITATION_COMPLETE). Was removed from §24.4.B while the writer was dead.
         ("titan_chronicles.md", "titan_chronicles.md"),            # ~varies: Scholar's Chronicle reflections
-        # Soul-diary hash-chain ledger — RFP_titan_authored_soul_diary P8 / INV-SD-12:
-        # the 3rd triple-anchor root (daily diff-incremental + Arweave for T1) so the
-        # tamper-evident {entry_hash, cumulative_hash} chain + public projection survive.
         ("data/soul_diary_chain.json", "soul_diary_chain.json"),   # ~varies: tamper-evident diary ledger
         # MSL concept state — "I" identity + concept cascade (critical for resurrection)
         ("data/msl/msl_identity.json", "msl/msl_identity.json"),    # ~2KB: I-confidence, recipe, convergences
         ("data/msl/msl_concepts.json", "msl/msl_concepts.json"),    # ~90KB: YOU/YES/NO/WE/THEY + interaction matrix
         ("data/msl/msl_policy.json", "msl/msl_policy.json"),        # ~918KB: policy network weights
         ("data/msl/msl_buffer.json", "msl/msl_buffer.json"),        # ~2.2MB: policy replay buffer
-        # Memory graph + CGN (added 2026-04-06 — critical for resurrection)
         ("data/memory_nodes.db", "memory_nodes.db"),                # ~11MB: core memory node records
         ("data/cgn/", "cgn"),                                        # ~467KB: CGN state tensor + affinity + telemetry
-        # Social state (added 2026-04-06 — Titan forgets relationships without these)
         ("data/social_graph.db", "social_graph.db"),                # ~100KB: social relationships
         ("data/social_x.db", "social_x.db"),                        # ~948KB: X interaction history
-        # Operational state (added 2026-04-06 — prevents double-anchoring / gaps)
         ("data/anchor_state.json", "anchor_state.json"),            # ~0.3KB: Solana anchor counter + last TX
-        # ─── Added 2026-04-20 (rFP_backup_worker Phase 0 persistence audit) ────
         ("data/reasoning/", "reasoning"),                                               # ~7.6MB: meta_stats, chain_iql, policy_net, value_head, sequence_quality, meta_policy, meta_autoencoder
         ("data/meta_cgn/", "meta_cgn"),                                                 # ~4.5MB: META-CGN consumer (jsonl logs filtered from daily, included in soul)
         ("data/emot_cgn/", "emot_cgn"),                                                 # ~64KB: EMOT-CGN 8th consumer
         ("data/filter_down_v5_state.json", "filter_down_v5_state.json"),                # ~4KB
         ("data/filter_down_v5_weights.json", "filter_down_v5_weights.json"),            # ~616KB
         ("data/filter_down_v5_buffer.json", "filter_down_v5_buffer.json"),              # ~5.5MB: V5 replay buffer
-        # ─── Small (per-half LOCAL) filter_down nets — Phase 0 chunk 0C (2026-05-20) ───
-        # Per-half learned TrinityValueNet<65> brains (inner/outer body+mind+spirit).
-        # MUST be backed up per directive_memory_preservation — the unified v5 brains
-        # above were lost in the Phase C migration; do not repeat that for the small tier.
         ("data/filter_down_local_inner_state.json", "filter_down_local_inner_state.json"),    # ~1.4KB
         ("data/filter_down_local_inner_weights.json", "filter_down_local_inner_weights.json"),# ~463KB
         ("data/filter_down_local_inner_buffer.json", "filter_down_local_inner_buffer.json"),  # ~1MB: inner-half replay buffer
@@ -633,51 +401,26 @@ class RebirthBackup:
         ("data/social_delegate_queue.json", "social_delegate_queue.json"),              # ~723KB: pending social delegations
         ("data/events_teacher.db", "events_teacher.db"),                                # ~232KB: events teacher memory
         ("data/grammar_rules.db", "grammar_rules.db"),                                  # ~20KB: learned grammar
-        # ─── Added 2026-05-15 (SPEC §24 / rFP_backup_diff_baseline_unified_v1 Phase 1) ────
-        ("data/word_recipes.json", "word_recipes.json"),                                # SPEC §11.H critical — outer_interface_worker
-        ("data/outer_interface_state.json", "outer_interface_state.json"),              # SPEC §11.H critical — outer_interface_worker
-        ("data/prediction/novelty_state.json", "prediction/novelty_state.json"),        # SPEC §11.H critical — self_reflection_worker
+        ("data/word_recipes.json", "word_recipes.json"),                                # critical — outer_interface_worker
+        ("data/outer_interface_state.json", "outer_interface_state.json"),              # critical — outer_interface_worker
+        ("data/prediction/novelty_state.json", "prediction/novelty_state.json"),        # critical — self_reflection_worker
         ("data/word_resonance_dynamic.json", "word_resonance_dynamic.json"),
         ("data/dim_history/assessment_history.json", "dim_history/assessment_history.json"),
         ("data/meta_teacher/adoption_metrics.json", "meta_teacher/adoption_metrics.json"),
         ("data/mini_reasoning/", "mini_reasoning"),                                     # mini-reasoning state subtree
-        ("data/titan_vm_v2/", "titan_vm_v2"),                                           # FULL DIR — Maker decision 2026-05-15 Q5; small now, grows with rFP_titan_vm_v2
-        # ─── Added 2026-05-25 (D-SPEC-125 / v1.57.1 — §G5.2 item 4 traveling-tensor checkpoints) ───
-        # Per-part tensor state (prev, prev2, last 5D observable signature) written
-        # by each BMS+spirit daemon (G21 single-writer); enables tensor journey to
-        # survive systemctl restart AND host reboot AND restore-from-Arweave.
+        ("data/titan_vm_v2/", "titan_vm_v2"),
         ("data/inner_body_checkpoint.bin", "inner_body_checkpoint.bin"),                # 68B  (body 5D × 2 + obs)
         ("data/inner_mind_checkpoint.bin", "inner_mind_checkpoint.bin"),                # 148B (mind 15D × 2 + obs)
         ("data/inner_spirit_checkpoint.bin", "inner_spirit_checkpoint.bin"),            # 388B (spirit 45D × 2 + obs)
         ("data/outer_body_checkpoint.bin", "outer_body_checkpoint.bin"),                # 68B
         ("data/outer_mind_checkpoint.bin", "outer_mind_checkpoint.bin"),                # 148B
         ("data/outer_spirit_checkpoint.bin", "outer_spirit_checkpoint.bin"),            # 388B
-        # ─── Configuration (CONDITIONAL — SPEC §24.4.B / D-SPEC-147, 2026-05-31) ──────
-        # titan_hcl/config.toml — the Titan's full runtime config. Included so a
-        # sovereign resurrection restores a FULLY-configured Titan that boots ready
-        # (inference/comms/all settings read from the restored config — no re-prompt).
-        # Gated by [backup].backup_config_toml (default FALSE — opt-in): the producer
-        # SKIPS it unless enabled (see create_personality_archive); the installer turns
-        # it on for a mainnet install + strongly recommends encryption. Listing it here
-        # (statically) is also what lets the restore inverse-map
-        # (backup_restore.build_arc_to_target) map the "config.toml" archive entry back
-        # to titan_hcl/config.toml. Dev↔public divergence: on the maintainer fleet
-        # config.toml is kept SECRET-FREE (untracked + scrubbed 2026-05-31; real secrets
-        # live out-of-repo in ~/.titan/secrets.toml, never backed up). A public install
-        # carries the user's real creds → with encryption OFF (Mode A) an enabled
-        # config-backup ships them to Arweave in the clear, hence opt-in + the encryption
-        # recommendation + warning. Identity keypair is NEVER backed up (§24.4.A /
-        # G16(8)); config.toml carries no keypair.
         ("titan_hcl/config.toml", "config.toml"),
     ]
 
-    # Filename patterns excluded from ALL archives — historical dev backups that
-    # accumulated in tracked dirs over time. NOT live state. Examples:
-    #   data/reasoning/policy_net_backup_20260328_pre_reward_fix.json
-    #   data/reasoning/meta_autoencoder.json.bak_20260417
     _BACKUP_SKIP_PATTERNS = ('_backup_', '.bak_', '.bak', '.pre_', '.bksnap')
 
-    # rFP Phase 2 failsafe cascade — local-always snapshot directory
+    # failsafe cascade — local-always snapshot directory
     _LOCAL_BACKUP_DIR = "data/backups"
 
     # Arweave-excluded paths: large DBs that rebuild from experience, uploaded weekly not daily
@@ -686,34 +429,15 @@ class RebirthBackup:
         "experience_orchestrator.db",   # ~118MB: rebuilds from new experiences
         "experience_memory.db",         # ~51MB: historical experience records
         "episodic_memory.db",           # ~99MB: episodic records
-        # ─── Added 2026-04-20 (rFP_backup_worker Phase 0 shrink-daily) ────────
-        # State audit revealed daily personality had grown to 212MB because
-        # inner_memory.db + NS buffers tripled in size. Both are already in
-        # WEEKLY_EXTRA_PATHS coverage via Sunday soul package.
         "inner_memory.db",              # ~730MB on disk — weekly only
         "neural_ns",                    # ~129MB — weekly only
     }
 
-    # Weekly full backup — SPEC §24.4.C canonical inventory.
-    #
-    # SPEC §24 / rFP_backup_diff_baseline_unified_v1 Phase 1 (2026-05-15)
-    # remediated:
-    #   REMOVED (5 entries):
-    #     - data/timechain/ → §24.4.D dedicated TIMECHAIN_PATHS tarball (was duplicate with daily)
-    #     - data/meditation_memos/ (on-chain Solana memos — refetchable)
-    #     - data/daily_nfts/ (on-chain NFTs — refetchable)
-    #     - data/testaments/ (already on-chain AND on Arweave per testament.py:11 — fully redundant)
-    #     - data/backup_records/ (reconstructable from backup_unified_manifest itself)
-    #   ADDED (1 dir + 1 pattern):
-    #     - data/sage_memory/ (FULL DIR — closes the half-broken state where pointer JSONs were
-    #       in personality tarball but .memmap data was not; replaces buffer_metadata.json + meta.json)
-    #     - data/meta_teacher/critiques.YYYYMMDD.jsonl (rotating daily files — pattern coverage
-    #       handled by including data/meta_teacher/ subset via filter; see archive builder)
     WEEKLY_EXTRA_PATHS = [
         ("data/consciousness.db", "consciousness.db"),            # ~4GB: chronological epoch log (primary diff target)
         ("data/knowledge_graph.kuzu", "knowledge_graph.kuzu"),    # Kuzu entity graph
         # Sage memory — FULL DIR (replaces pointer-only buffer_metadata.json + meta.json
-        # entries that were in PERSONALITY_PATHS pre-§24; closes half-broken state where
+        # entries that were in PERSONALITY_PATHS pre-; closes half-broken state where
         # pointer JSONs were in tarball but .memmap data was not).
         ("data/sage_memory/", "sage_memory"),                      # ~103MB raw incl. .memmap buffers
         # MSL extended state (convergence history)
@@ -722,9 +446,6 @@ class RebirthBackup:
         # Defense patterns + persona profiles (added post-March 28)
         ("data/adversary_attacks/", "adversary_attacks"),          # ~36KB: jailbreak defense patterns
         ("data/persona_profiles/", "persona_profiles"),            # ~56KB: companion/visitor/adversary configs
-        # ─── Added 2026-04-20 (rFP_backup_worker Phase 0) ──────────────────────
-        # CGN-family rotating jsonl logs — excluded from daily personality to
-        # save Arweave cost, included here for weekly forensic replay coverage.
         ("data/meta_cgn/signals_log.jsonl", "meta_cgn/signals_log.jsonl"),
         ("data/meta_cgn/disagreements.jsonl", "meta_cgn/disagreements.jsonl"),
         ("data/meta_cgn/shadow_mode_log.jsonl", "meta_cgn/shadow_mode_log.jsonl"),
@@ -733,17 +454,9 @@ class RebirthBackup:
         ("data/emot_cgn/shadow_mode_log.jsonl", "emot_cgn/shadow_mode_log.jsonl"),
         ("data/cgn/affinity_history.jsonl", "cgn/affinity_history.jsonl"),
         ("data/cgn/cgn_telemetry.jsonl", "cgn/cgn_telemetry.jsonl"),
-        # Meta-teacher rotating critiques (added 2026-05-15 — SPEC §24.4.C; daily-file pattern
-        # — directory-level inclusion captures all critiques.YYYYMMDD.jsonl rotations).
         ("data/meta_teacher/", "meta_teacher"),
     ]
 
-    # NEW 2026-05-15 (SPEC §24 / rFP_backup_diff_baseline_unified_v1 §24.4.D):
-    # TimeChain dedicated tarball — separate physical archive, gated/anchored in
-    # the same backup event as personality (one event → one Merkle commit on ZK
-    # Vault even though two physical tarballs go to Arweave). Daily tail-only
-    # diff per §24.5 (chains are append-only fixed-record format; incremental =
-    # bytes since previous event's prev_offset). Monthly baseline ships full.
     TIMECHAIN_PATHS = [
         # 7 chain .bin files (one per fork — fork ID embedded in filename)
         ("data/timechain/chain_conversation.bin", "timechain/chain_conversation.bin"),
@@ -761,15 +474,7 @@ class RebirthBackup:
 
     def create_personality_archive(self, output_path: str = None,
                                     arweave_tier: bool = False) -> Optional[str]:
-        """Create compressed tar.gz of personality-critical data.
-
-        Args:
-            output_path: Override output path. Default: /tmp/titan_personality_<ts>.tar.gz
-            arweave_tier: If True, exclude large experience DBs (ARWEAVE_DAILY_EXCLUDE)
-                          to reduce Arweave upload cost. Full archive for local backup.
-
-        Returns output path on success, None on failure.
-        """
+        """Create compressed tar.gz of personality-critical data."""
         if not output_path:
             tag = "arweave" if arweave_tier else "full"
             output_path = f"/tmp/titan_personality_{tag}_{int(time.time())}.tar.gz"
@@ -828,16 +533,7 @@ class RebirthBackup:
             return None
 
     def _build_v3_encryptor(self):
-        """Mode-B encryptor for the v=3 event pipeline (RFP G2 / INV-MBR-13).
-
-        When `[backup].encryption_enabled` is true, returns a callable
-        (plaintext_tarball, component) → (ciphertext, iv_b64) that encrypts each
-        component tarball under a key derived from the soul keypair's master key —
-        the SAME key a wallet-only restore re-derives (from Shard-1+Shard-3) and
-        the arc[:16] backup_id. Mode-A → None (plaintext upload). Raises loudly on
-        init failure (no silent downgrade — an encrypted Titan must NOT ship
-        plaintext).
-        """
+        """Mode-B encryptor for the v=3 event pipeline."""
         backup_cfg = get_params("backup") or {}
         if not backup_cfg.get("encryption_enabled", False):
             return None
@@ -860,12 +556,7 @@ class RebirthBackup:
     _MANIFEST_VERSION = "1.0"
 
     def _store_backup_record(self, backup_type: str, record: dict):
-        """Store backup record locally for verification queries.
-
-        Phase 7 — bumps manifest_version to 1.0 and preserves the `encryption`
-        stanza threaded through by the unified backup pipeline. Legacy records lacking these
-        fields are treated as manifest_version="0" + encryption.algorithm="none".
-        """
+        """Store backup record locally for verification queries."""
         import json
         record_dir = Path("data/backup_records")
         record_dir.mkdir(parents=True, exist_ok=True)
@@ -898,7 +589,7 @@ class RebirthBackup:
         if not record:
             return {"verified": False, "error": "No backup record found"}
 
-        # Phase E.2.4: tarball creation is CPU-bound — wrap to_thread.
+        # tarball creation is CPU-bound — wrap to_thread.
         import asyncio as _asyncio_local
         if backup_type == "personality":
             archive_path = await _asyncio_local.to_thread(self.create_personality_archive)
@@ -925,19 +616,11 @@ class RebirthBackup:
             "uploaded_at": record.get("uploaded_at", 0),
         }
 
-    # -------------------------------------------------------------------------
-    # Maker alerts — backup events (RFP_backup_redesign_spine Phase E eviction)
-    # -------------------------------------------------------------------------
-    # The duplicate in-class Telegram POST (`_send_telegram_alert`) + its
-    # token/chat-id constants + the orphaned `_alert_backup_success` were DELETED:
-    # backup alerts now route through the unified, rate-limited
-    # `titan_hcl.utils.maker_alert.send_maker_alert` (ONE Telegram impl fleet-wide;
-    # its defaults mirror the old backup token/chat). `_alert_backup_failure`
-    # stays as the backup-specific failure FORMATTER (4 callers).
 
     def _alert_backup_failure(self, backup_type: str, error: str):
-        """Alert Maker on backup failure via the unified send_maker_alert
-        (rate-limited per failure-type to avoid storms — RFP Phase E)."""
+        """Alert Maker on backup failure via the unified send_maker_alert (rate-limited per failure-type to avoid
+        storms).
+        """
         send_maker_alert(
             f"🔴 *Titan Backup FAILED*\n"
             f"Type: {backup_type}\n"
@@ -951,11 +634,7 @@ class RebirthBackup:
     # -------------------------------------------------------------------------
 
     def restore_personality(self, archive_path: str) -> dict:
-        """Restore Titan's personality from a backup archive.
-
-        Unpacks tar.gz to the correct paths, verifying each file.
-        Returns dict with restored_files count and any errors.
-        """
+        """Restore Titan's personality from a backup archive."""
         if not os.path.exists(archive_path):
             return {"success": False, "error": f"Archive not found: {archive_path}"}
 
@@ -1017,12 +696,7 @@ class RebirthBackup:
         return None
 
     def _find_backup_record_by_tx(self, backup_type: str, tx_id: str) -> Optional[dict]:
-        """Scan data/backup_records/{backup_type}_*.json for a matching arweave_tx.
-
-        Phase 7 — restore needs the encryption stanza that was captured at upload
-        time. Returns the newest matching record, or None if no match (legacy
-        records without this tx, or fresh install).
-        """
+        """Scan data/backup_records/{backup_type}_*.json for a matching arweave_tx."""
         import json as _json
         record_dir = Path("data/backup_records")
         if not record_dir.exists():
@@ -1038,19 +712,7 @@ class RebirthBackup:
         return None
 
     async def restore_personality_from_arweave(self, tx_id: str) -> dict:
-        """Download personality archive from Arweave and restore it.
-
-        Phase 7 (2026-04-20) — transparently decrypts if the local backup record
-        for this tx indicates AES-256-GCM. Legacy (pre-toggle) entries with
-        encryption.algorithm="none" or no record at all fall through to the
-        plaintext extraction path.
-
-        Args:
-            tx_id: Arweave transaction ID of the backup archive.
-
-        Returns:
-            dict with success, restored count, errors.
-        """
+        """Download personality archive from Arweave and restore it."""
         try:
             from titan_hcl.utils.arweave_store import ArweaveStore
             store = ArweaveStore(
@@ -1067,7 +729,6 @@ class RebirthBackup:
             if not data:
                 return {"success": False, "error": f"Failed to fetch from Arweave: {tx_id}"}
 
-            # Phase 7 — detect + decrypt
             record = self._find_backup_record_by_tx("personality", tx_id)
             encryption = (record or {}).get("encryption", {}) or {}
             algo = encryption.get("algorithm", "none")
@@ -1120,14 +781,6 @@ class RebirthBackup:
             self._alert_backup_failure("arweave_restore", msg)
             return {"success": False, "error": msg}
 
-    # -------------------------------------------------------------------------
-    # Backup Hash → Solana Memo (daily integrity anchor)
-    # Phase 8 — v=2 hash chain (rFP §5.9): each anchor references the previous
-    # entry's full archive_hash, making the full backup history tamper-evident
-    # on Solana. The local append-only file data/backup_anchor_chain_{titan_id}.json
-    # mirrors the on-chain sequence so `arch_map backup --verify-chain` can walk
-    # it without scanning Solana memos.
-    # -------------------------------------------------------------------------
 
     def _anchor_chain_path(self) -> str:
         return f"data/backup_anchor_chain_{self._titan_id}.json"
@@ -1147,11 +800,7 @@ class RebirthBackup:
             return []
 
     def _append_chain_entry(self, entry: dict) -> None:
-        """Append a new anchor entry. Atomic write via tmp+rename.
-
-        Entry shape: {backup_id, archive_hash, prev_anchor_hash, tx, ts,
-                       backup_type, size_mb}
-        """
+        """Append a new anchor entry. Atomic write via tmp+rename."""
         import json as _json
         chain = self._read_chain()
         chain.append(entry)
@@ -1174,15 +823,7 @@ class RebirthBackup:
 
     async def anchor_backup_hash(self, archive_hash: str, size_mb: float,
                                   backup_type: str = "personality") -> Optional[str]:
-        """Inscribe backup hash as Solana memo for tamper-proof verification.
-
-        Phase 8 — memo format v=2 includes prev=PREV[:16] linking to the previous
-        anchor, forming a verifiable chain. Legacy v=1 parsing remains supported
-        in the verifier for pre-Phase-8 entries.
-
-        Format v=2: TITAN|BACKUP|v=2|date=YYYY-MM-DD|h=HASH[:16]|prev=PREV[:16]|size=NNmb|type=TYPE
-        Returns TX signature on success, None on failure.
-        """
+        """Inscribe backup hash as Solana memo for tamper-proof verification."""
         if not self.network or not hasattr(self.network, 'send_sovereign_transaction'):
             return None
 
@@ -1207,7 +848,7 @@ class RebirthBackup:
             if sig:
                 logger.info("[Backup] Backup hash anchored on-chain: %s (hash=%s...)",
                             sig[:20] if len(sig) > 20 else sig, archive_hash[:12])
-                # Phase 8 — append to local chain file only on confirmed on-chain write
+                # append to local chain file only on confirmed on-chain write
                 try:
                     self._append_chain_entry({
                         "backup_id": len(self._read_chain()),
@@ -1228,7 +869,7 @@ class RebirthBackup:
             logger.warning("[Backup] Backup hash anchor failed (non-critical): %s", e)
             return None
 
-    # ── SPEC §24.12 (5J-2) — Sovereign v=3 chain commit (per-component memos) ─
+    # ── (5J-2) — Sovereign v=3 chain commit (per-component memos) ─
     async def commit_event_v3_chain(
         self,
         event_id: str,
@@ -1239,27 +880,7 @@ class RebirthBackup:
         prev_sig: Optional[str] = None,
         commit_state: bool = True,
     ) -> Optional[dict]:
-        """Emit one v=3 memo per uploaded component for a single backup event.
-
-        `commit_state` (default True) co-bundles the ZK-Vault `commit_state` on the
-        head TX — correct for a LIVE event (the vault holds the LATEST event-merkle,
-        INV-MBR-4). A historical BACKFILL must pass `commit_state=False`: it posts
-        memo-only catalogue TXs and MUST NOT regress the vault PDA to an old event's
-        root.
-
-        Option 1 (Maker 2026-05-30): components = ordered
-        [{"tier": "PT"|"TC"|"SL", "tx_id": <arweave>, "arc": <tarball sha256>}].
-        Each memo carries arc + url (the Arweave tx) + the shared event_merkle_root
-        (mrkl); the head (PT) TX co-bundles `commit_state(event_merkle_root)`.
-        prev= is event-level — every memo points at the prior event's head sig.
-
-        Mode: `[backup].encryption_enabled` true → data is ciphertext → Mode B
-        (plaintext URL); false → Mode A (URL AES-encrypted with the soul-seed
-        HKDF key, decryptable only after 2-of-3 Shamir recovery).
-
-        Returns {"head_sig", "component_sigs": {tier: sig}} or None on ANY failure
-        (the pipeline then emits BACKUP_EVENT_FAILED — no silent fallback).
-        """
+        """Emit one v=3 memo per uploaded component for a single backup event."""
         if not self.network or not hasattr(self.network, "send_sovereign_transaction"):
             logger.warning("[Backup] v=3 chain commit: no network client")
             return None
@@ -1307,7 +928,7 @@ class RebirthBackup:
 
         try:
             # P3 (Synthesis Decision Authority) — the ONE sovereignty score S
-            # (basis points), read from the synthesis snapshot (G18). Was the
+            # (basis points), read from the synthesis snapshot. Was the
             # vestigial `_last_sovereignty_idx` (never set → 0bp).
             from titan_hcl.synthesis.sovereignty_readout import (
                 rolling_sovereignty_bp,
@@ -1318,7 +939,7 @@ class RebirthBackup:
 
         component_sigs: dict = {}
         head_sig: Optional[str] = None
-        chain = self._ensure_chain()  # RFP_chain_provider Phase B tail
+        chain = self._ensure_chain()
         for i, comp in enumerate(components):
             try:
                 memo = build_v3_memo(
@@ -1332,11 +953,6 @@ class RebirthBackup:
                 logger.error("[Backup] v=3 memo build failed (%s): %s",
                              comp.get("tier"), e)
                 return None
-            # RFP_chain_provider Phase B tail — the memo-ix build, the head's
-            # vault commit_state bundle, and the tx send all move INTO
-            # `chain.commit_memo`: ONE tx per component, `state_root` set ⇒ the
-            # head ([commit_ix, memo_ix]); None ⇒ a tail (or a backfill, the
-            # commit_state=False case). Memo BUILDING stays above (build_v3_memo).
             head = (i == 0 and commit_state)
             try:
                 sig = await chain.commit_memo(
@@ -1359,11 +975,6 @@ class RebirthBackup:
                         comp.get("tier"), event_id[:8],
                         sig[:16] if len(sig) > 16 else sig)
 
-        # ── ZK-compressed audit trail (SPEC §B4 — `append_epoch_snapshot`) ──
-        # On the HEAD backup event, fire the Light-Protocol compressed-account
-        # snapshot in-process (same network client), gated by the per-Titan
-        # switch. NON-BLOCKING: the v=3 chain + commit_state already committed
-        # above; a failure here never regresses them (PLAN_zk_vault_proof_completion).
         if commit_state and head_sig and self._zk_compressed_audit_enabled():
             try:
                 from titan_hcl.logic.zk_vault_state import (
@@ -1372,7 +983,7 @@ class RebirthBackup:
                 )
                 mem_count = read_timechain_block_count()
                 if mem_count is None:
-                    # INV-NO-STUBS: never write a 0 memory_count — skip honestly.
+                    # never write a 0 memory_count — skip honestly.
                     logger.warning(
                         "[Backup] ZK audit: timechain count unavailable — "
                         "skipping epoch snapshot (no 0-stub)")
@@ -1395,10 +1006,6 @@ class RebirthBackup:
                         program_id_str=vault_program_id,
                         photon=getattr(self, "_photon", None),
                     )
-                    # E2 (option A): alongside the E1 append-trail, write the
-                    # running canonical SovereignState (SNARK-per-write). Selector
-                    # (create-vs-update) lives inside emit_sovereign_state. Needs
-                    # Photon (proofs) — no-ops cleanly if it's absent.
                     photon = getattr(self, "_photon", None)
                     if photon is not None:
                         from titan_hcl.logic.zk_vault_state import emit_sovereign_state
@@ -1421,8 +1028,7 @@ class RebirthBackup:
         return {"head_sig": head_sig, "component_sigs": component_sigs}
 
     def _zk_compressed_audit_enabled(self) -> bool:
-        """Per-Titan switch for the ZK-compressed audit trail (SPEC §B4
-        append_epoch_snapshot on the backup event). Default OFF."""
+        """Per-Titan switch for the ZK-compressed audit trail ( append_epoch_snapshot on the backup event). Default OFF."""
         try:
             return bool(
                 get_params("backup").get(
@@ -1431,13 +1037,6 @@ class RebirthBackup:
         except Exception:  # noqa: BLE001
             return False
 
-    # ── SPEC §24 — Unified backup pipeline (Phase 5.5, 2026-05-16) ─────────
-    #
-    # Production wiring for backup_upload_pipeline.run_unified_event.
-    # Gated by [backup].unified_v2_enabled (default false). When enabled,
-    # replaces the legacy full-tarball personality+soul+timechain cascade
-    # in on_meditation_complete with one event-level ship that records to
-    # UnifiedManifest + commits to ZK Vault per event.
 
     def _unified_v2_enabled(self) -> bool:
         try:
@@ -1449,17 +1048,16 @@ class RebirthBackup:
             return False
 
     def _baseline_working_dir(self) -> str:
-        """Per-titan baseline-snapshot dir. After each baseline event, the
-        current on-disk source files for personality + timechain + soul are
-        copied here so subsequent incremental events have a stable
-        diff-source. Refreshed by `_refresh_baseline_working_dir`."""
+        """Per-titan baseline-snapshot dir. After each baseline event, the current on-disk source files for personality +
+        timechain + soul are copied here so subsequent incremental events have a stable diff-source. Refreshed by
+        `_refresh_baseline_working_dir`.
+        """
         return f"data/backups/unified_baseline_{self._titan_id}"
 
     def _refresh_baseline_working_dir(self) -> None:
-        """Snapshot current source files into baseline working dir. Called
-        after a baseline event ships so incremental events can diff
-        against a stable reference rather than re-snapshotting at every
-        meditation."""
+        """Snapshot current source files into baseline working dir. Called after a baseline event ships so incremental
+        events can diff against a stable reference rather than re-snapshotting at every meditation.
+        """
         import shutil
         base = self._baseline_working_dir()
         os.makedirs(base, exist_ok=True)
@@ -1489,22 +1087,7 @@ class RebirthBackup:
                     )
 
     def _refresh_baseline_dir_from_tarballs(self, tarball_paths: list) -> int:
-        """§24 #3 (2026-06-01) — refresh the baseline working dir from the
-        FULL-mode files INSIDE the just-shipped tarballs, NOT a re-copy of live
-        source.
-
-        The baseline-dir bytes MUST equal the bytes uploaded to Arweave so a
-        future incremental diff (xdelta3) reconstructs correctly at restore.
-        Re-copying live source drifts — especially on the STAGED path, where
-        the pack (off-loop stager) and the post-ship refresh can be ~20 min of
-        live writes apart, and for live sqlite DBs a raw re-read is a torn
-        snapshot. The shipped tarball IS the canonical bytes; extracting its
-        full-mode payloads makes the diff base exact.
-
-        Only diff_mode=="full" files are written (a baseline's tiers are all
-        full; a Sunday incremental's soul diff is left to anchor on the prior
-        full soul). get_patch_bytes() verifies each file's sha256.
-        """
+        """"""
         from titan_hcl.logic.backup_event_tarball import unpack_event_tarball
         base = self._baseline_working_dir()
         os.makedirs(base, exist_ok=True)
@@ -1532,44 +1115,36 @@ class RebirthBackup:
                     os.replace(tmp, dst)
                     written += 1
         logger.info(
-            "[Backup] §24 baseline-dir refreshed from %d full-mode file(s) "
-            "across %d tarball(s) — bytes == shipped (no source-drift)",
+            "[Backup] baseline-dir refreshed from %d full-mode file(s) across %d tarball(s) — bytes == shipped (no "
+            "source-drift)",
             written, len(tarball_paths))
         return written
 
-    # ── Phase B: chained-incremental diff-base (RFP_backup_arweave_sustainability, 2026-06-09) ──
-    #
-    # The baseline-mirror (`_baseline_working_dir`) becomes a ROLLING "last-shipped
-    # state" mirror: each incremental diffs vs the PREVIOUS event's reconstructed
-    # bytes (held in the mirror), not vs the monthly baseline → ~3-4x less Arweave.
-    # A `.mirror_state.json` sidecar records {event_id, arc→sha} so a cheap daily
-    # precheck can detect mirror drift; a missing diff-base for a KNOWN file forces
-    # a labeled `self_heal` baseline (never a silent full-ship — INV-BR-9). The flag
-    # gates the chained behaviour; the no-silent-full-ship safety is always on.
 
     def _chained_incrementals_enabled(self) -> bool:
-        """Flag gate. Runtime config.toml [backup].chained_incrementals overrides
-        the committed default _BACKUP_CHAINED_INCREMENTALS_DEFAULT."""
+        """Flag gate. Runtime config.toml [backup].chained_incrementals overrides the committed default
+        _BACKUP_CHAINED_INCREMENTALS_DEFAULT.
+        """
         cfg = get_params("backup") or {}
         return bool(cfg.get("chained_incrementals",
                             _BACKUP_CHAINED_INCREMENTALS_DEFAULT))
 
     def _load_mirror_state(self) -> Optional[dict]:
-        """The rolling-mirror integrity sidecar — {"event_id": str, "chained":
-        bool, "arcs": {arc: sha}} — Phase D (INV-BRS-7): now lives IN-MEMORY in
-        the consolidated _BACKUP_STATE_PATH, not a co-located .mirror_state.json.
-        None if never written (→ precheck adopts the mirror or recovers,
-        fail-closed). A regenerable cache: a loss only forces a self_heal
-        baseline, never data loss (a stale .mirror_state.json from before the
-        Phase-D deploy is simply ignored → one self-heal baseline on first run)."""
+        """The rolling-mirror integrity sidecar — {"event_id": str, "chained": bool, "arcs": {arc: sha}} —: now lives IN-
+        MEMORY in the consolidated _BACKUP_STATE_PATH, not a co-located.mirror_state.json. None if never written (→
+        precheck adopts the mirror or recovers, fail-closed). A regenerable cache: a loss only forces a self_heal
+        baseline, never data loss (a stale .mirror_state.json from before the Phase-D deploy is simply ignored → one
+        self-heal baseline on first run).
+        """
         st = self._mirror_state
         if not isinstance(st, dict) or not isinstance(st.get("arcs"), dict):
             return None
         return st
 
     def _write_mirror_state(self, event_id: str, arcs: dict) -> None:
-        """Record the mirror's arc→sha map after an advance/recover (Phase D:
-        into the consolidated state object, persisted via _save_backup_state)."""
+        """Record the mirror's arc→sha map after an advance/recover (into the consolidated state object, persisted via
+        _save_backup_state).
+        """
         self._mirror_state = {
             "event_id": event_id,
             "chained": self._chained_incrementals_enabled(),
@@ -1577,8 +1152,9 @@ class RebirthBackup:
         self._save_backup_state()
 
     def _hash_mirror_dir(self, base: str) -> dict:
-        """{arc(relpath): file_merkle_root} for every file in the mirror, EXCLUDING
-        the sidecar + transient scratch. This is the true mirror state."""
+        """{arc(relpath): file_merkle_root} for every file in the mirror, EXCLUDING the sidecar + transient scratch. This
+        is the true mirror state.
+        """
         from titan_hcl.logic import diff_encoders
         out: dict = {}
         if not os.path.isdir(base):
@@ -1597,10 +1173,10 @@ class RebirthBackup:
         return out
 
     def _alarm_self_heal_baseline(self, reason: str) -> None:
-        """maker_notify + WARN when a missing/drifted diff-base forces a labeled
-        self_heal baseline (INV-BR-9). The baseline preserves lineage (it is
-        prev_event_id-linked, not an orphan) — this is the LOUD, never-silent
-        recovery that replaces the 06-03 silent full-ship."""
+        """maker_notify + WARN when a missing/drifted diff-base forces a labeled self_heal baseline. The baseline
+        preserves lineage (it is prev_event_id-linked, not an orphan) — this is the LOUD, never-silent recovery that
+        replaces the 06-03 silent full-ship.
+        """
         msg = (f"⚠️ §24 backup self-heal: forcing a labeled baseline (diff-base "
                f"recovery) — {reason}. Chain lineage preserved (prev-linked); the "
                f"next backup is a full snapshot.")
@@ -1614,10 +1190,10 @@ class RebirthBackup:
                 _swallowed, key="backup.self_heal_alert", throttle=100)
 
     def _make_diff_base_resolver(self, base_dir: str, known_arcs):
-        """Build the baseline_resolver passed to the pipeline. Returns the mirror
-        path for a present arc; RAISES for a KNOWN arc whose bytes vanished (the
-        fail-closed backstop — the precheck must have forced a baseline first);
-        returns None for a NEW arc (never shipped) → legit per-file full-ship."""
+        """Build the baseline_resolver passed to the pipeline. Returns the mirror path for a present arc; RAISES for a
+        KNOWN arc whose bytes vanished (the fail-closed backstop — the precheck must have forced a baseline first);
+        returns None for a NEW arc (never shipped) → legit per-file full-ship.
+        """
         from titan_hcl.logic.backup_upload_pipeline import MissingDiffBaseError
 
         def _resolver(component, arc_name):
@@ -1626,15 +1202,15 @@ class RebirthBackup:
                 return candidate
             if arc_name in known_arcs:
                 raise MissingDiffBaseError(
-                    f"diff-base for KNOWN arc {arc_name!r} missing under "
-                    f"{base_dir!r} — the precheck must force a baseline "
-                    f"(INV-BR-9); refusing a silent full-ship")
+                    f"diff-base for KNOWN arc {arc_name!r} missing under {base_dir!r} — the precheck must force a baseline; refusing a silent "
+                    f"full-ship")
             return None  # NEW file (never shipped) → legitimate per-file full-ship
         return _resolver
 
     def _mirror_verifies(self, base_dir: str, known_arcs, state, latest_id) -> bool:
-        """Chained-mode check: the sidecar tracks the LATEST event AND every known
-        arc's mirror bytes still hash to the recorded sha."""
+        """Chained-mode check: the sidecar tracks the LATEST event AND every known arc's mirror bytes still hash to the
+        recorded sha.
+        """
         from titan_hcl.logic import diff_encoders
         if not state or state.get("event_id") != latest_id:
             return False
@@ -1652,40 +1228,23 @@ class RebirthBackup:
         return True
 
     def _rebase_params(self) -> tuple[str, int]:
-        """Backup CADENCE by mode (RFP_backup_redesign_spine, 2026-06-11).
-
-        Discriminator = the MAINNET BIRTH CERTIFICATE (data/genesis_record.json —
-        the on-chain genesis-NFT ceremony record). A mainnet-born Titan has it;
-        devnet/local installs do NOT (verified: T1 has it, T3 doesn't). This is the
-        RELIABLE signal — `self._arweave_store is not None` is NOT, because
-        `_ensure_arweave_store_for_unified` lazy-inits a *devnet* ArweaveStore (the
-        local arweave_devnet/ cache) on devnet too, so it goes non-None there.
-          • mainnet (birth cert present) → ("none", 90): incremental AS LONG AS
-            POSSIBLE; a full baseline (expensive on Arweave) fires only on
-            first_event / self_heal / the depth_cap-90 restore-chain safety. No
-            calendar trigger → a missed daily incremental (low SOL) is NOT a rebase;
-            the next incremental covers the gap.
-          • devnet/local (no birth cert) → ("weekly", 30): re-baseline once the
-            baseline is ≥7d old, then prune older events (local disk is cheap)."""
+        """"""
         if os.path.exists(os.path.join("data", "genesis_record.json")):
             return ("none", 90)
         return ("weekly", 30)
 
     def _configure_manifest_cadence(self, manifest) -> None:
-        """Apply this Titan's mode cadence to a freshly-loaded manifest so every
-        should_rebase() call on it is mode-aware (the one configured object covers
-        the precheck, plan_build, and build_unified_event callers). Defensive: a
-        test double without configure_rebase is left at the legacy default."""
+        """Apply this Titan's mode cadence to a freshly-loaded manifest so every should_rebase() call on it is mode-aware
+        (the one configured object covers the precheck, plan_build, and build_unified_event callers). Defensive: a
+        test double without configure_rebase is left at the legacy default.
+        """
         if hasattr(manifest, "configure_rebase"):
             manifest.configure_rebase(*self._rebase_params())
 
     def _prune_old_local_backups(self, manifest) -> int:
-        """devnet/local RETENTION (Maker 2026-06-11): after a weekly baseline lands,
-        delete BOTH the manifest events AND their local devnet-cache tarballs that
-        PRECEDE the current baseline. mainnet keeps INDEFINITE retention (the on-chain
-        chain is the sovereign record — never prune it). Safe to call after every
-        ship: it no-ops unless the current baseline has older events before it (i.e.
-        right after a fresh weekly baseline). Returns the number of events pruned."""
+        """Safe to call after every ship: it no-ops unless the current baseline has older events before it (i.e. right
+        after a fresh weekly baseline). Returns the number of events pruned.
+        """
         cadence, _ = self._rebase_params()
         if cadence != "weekly":          # mainnet/none → indefinite retention
             return 0
@@ -1713,33 +1272,18 @@ class RebirthBackup:
                             deleted += 1
                         except OSError as e:
                             logger.warning(
-                                "[Backup] §24 retention: could not delete %s: %s",
+                                "[Backup] retention: could not delete %s: %s",
                                 p, e)
         logger.info(
-            "[Backup] §24 retention (devnet/local): pruned %d pre-baseline event(s) "
-            "+ %d local cache file(s) older than baseline %s",
+            "[Backup] retention (devnet/local): pruned %d pre-baseline event(s) + %d local cache file(s) older than "
+            "baseline %s",
             len(pruned), deleted,
             (manifest.current_baseline_event_id or "?")[:8])
         return len(pruned)
 
     def _sweep_orphan_devnet_bundles(self) -> int:
-        """devnet-ONLY orphan retention (2026-06-21): delete `data/arweave_devnet/`
-        bundles referenced by NO manifest. These are unreachable orphans left by
-        failed/superseded ships (a ship `put`s the bundle then fails/supersedes
-        before its manifest event persists) — the manifest-based
-        `_prune_old_local_backups` can never reach them, so they accumulate
-        unbounded and fill the devnet box (root-caused 2026-06-21: 156 orphans/Titan
-        = 96G). The keep-set is every `devnet_` tx referenced by any `data/**/*.json`
-        (manifests + soul_diary_chain + timechain arweave_manifest = the resurrection
-        pointers). Idempotent + cheap; safe to call every backup tick.
-
-        🔒 NEVER touches mainnet — FOUR independent guards, any one fails → no-op:
-          (1) `data/genesis_record.json` present ⇒ mainnet-born ⇒ return 0
-              (mainnet uses REAL Arweave; those bundles are sovereign, never pruned);
-          (2) `_rebase_params()` cadence != 'weekly' ⇒ not devnet ⇒ return 0;
-          (3) `data/arweave_devnet/` only EXISTS on devnet (mainnet has no local
-              cache) ⇒ absent ⇒ return 0;
-          (4) an empty keep-set means the json scan failed ⇒ refuse to delete blind.
+        """The keep-set is every `devnet_` tx referenced by any `data/**/*.json` (manifests + soul_diary_chain +
+        timechain arweave_manifest = the resurrection pointers). Idempotent + cheap; safe to call every backup tick.
         """
         # GUARD 1 — mainnet birth certificate ⇒ sovereign Arweave, never sweep.
         if os.path.exists(os.path.join("data", "genesis_record.json")):
@@ -1791,21 +1335,11 @@ class RebirthBackup:
         return deleted
 
     async def _precheck_diff_base(self, manifest):
-        """RFP Phase B integrity precheck — runs BEFORE the tier build in BOTH ship
-        paths. Returns (force_event_type, force_trigger, known_arcs).
-
-        ALWAYS-ON (flag-independent): a KNOWN file whose mirror diff-base is gone →
-        a labeled self_heal baseline (never a silent full-ship — INV-BR-9).
-        CHAINED (flag on): additionally merkle-verifies the rolling mirror vs the
-        sidecar and runs the reconstruct ladder (incl. the Q2 flag-flip bridge)
-        before falling back to a baseline."""
-        # R4 recovery (§24.12): a failed weekly restore-test armed a one-shot
-        # force-baseline marker → the chain is suspect, so the FIRST event after
-        # the halt is cleared rebases to a clean labeled baseline (INV-BKP-5),
-        # never an append to a possibly-broken chain. One-shot: consumed as it fires.
+        """integrity precheck — runs BEFORE the tier build in BOTH ship paths. Returns (force_event_type, force_trigger,
+        known_arcs).
+        """
         if self._take_force_baseline():
-            logger.warning("[Backup] §24.12 recovery — forcing a clean baseline "
-                           "after a failed weekly restore-test")
+            logger.warning("[Backup] recovery — forcing a clean baseline after a failed weekly restore-test")
             return ("baseline", "self_heal", set())
         # A baseline full-ships regardless — nothing to pre-check.
         _cad, _depth = self._rebase_params()
@@ -1833,8 +1367,7 @@ class RebirthBackup:
             self._write_mirror_state(adopt_event, present)
             state = {"event_id": adopt_event, "arcs": present}
             known_arcs = set(present.keys())
-            logger.info("[Backup] §24 Phase B: adopted existing mirror as diff-base "
-                        "(%d arcs, no prior sidecar)", len(known_arcs))
+            logger.info("[Backup]: adopted existing mirror as diff-base (%d arcs, no prior sidecar)", len(known_arcs))
 
         missing_known = [a for a in known_arcs
                          if not os.path.exists(os.path.join(base_dir, a))]
@@ -1864,8 +1397,7 @@ class RebirthBackup:
             state = self._load_mirror_state()
             known_arcs = set(state.get("arcs", {}).keys()) if state else known_arcs
             if self._mirror_verifies(base_dir, known_arcs, state, latest_id):
-                logger.info("[Backup] §24 Phase B: mirror recovered to latest %s — "
-                            "chained incremental", (latest_id or "?")[:8])
+                logger.info("[Backup]: mirror recovered to latest %s — chained incremental", (latest_id or "?")[:8])
                 return (None, None, known_arcs)
 
         # Reconstruct FAILED → classify GENUINE corruption vs TRANSIENT unreachable
@@ -1901,24 +1433,18 @@ class RebirthBackup:
                 "on-chain (chain genuinely gone)")
             return ("baseline", "self_heal", known_arcs)
 
-        # head=present (chain reachable → transient fetch) or head=unverified
-        # (uncertain → never self_heal on uncertainty): DEFER + retry next tick.
-        # This is the boot-ordering root-cause fix — the reconstruct ran before the
-        # chain provider was ready; it must NOT manufacture a self_heal baseline.
         logger.warning(
-            "[Backup] §24 Phase B: chained mirror reconstruct DEFERRED — chain is "
-            "reachable/unproven-gone (head=%s, halt=%s); the provider is likely "
-            "still warming at boot. Skipping the plan this tick (NO self_heal "
-            "baseline on a transient); will retry + ship a cheap catch-up "
-            "incremental once the chain is fetchable.", head, halt_reason)
+            "[Backup]: chained mirror reconstruct DEFERRED — chain is reachable/unproven-gone (head=%s, halt=%s); the "
+            "provider is likely still warming at boot. Skipping the plan this tick (NO self_heal baseline on a transient); "
+            "will retry + ship a cheap catch-up incremental once the chain is fetchable.", head, halt_reason)
         raise BackupReconstructDeferred(
             f"reconstruct transient (head={head}, halt={halt_reason})")
 
     def _build_decrypting_fetch(self, manifest):
-        """An async arweave_fetch(tx_id)->PLAINTEXT bytes for restore_full that
-        transparently Mode-B decrypts using the LOCAL keypair + the manifest's
-        per-tx `iv` (no Solana RPC). Mode-A (iv None) → passthrough. Reuses the
-        audited backup_crypto helpers (same as the sovereign restore)."""
+        """An async arweave_fetch(tx_id)->PLAINTEXT bytes for restore_full that transparently Mode-B decrypts using the
+        LOCAL keypair + the manifest's per-tx `iv` (no Solana RPC). Mode-A (iv None) → passthrough. Reuses the audited
+        backup_crypto helpers (same as the sovereign restore).
+        """
         store = self._ensure_arweave_store_for_unified()
         tx_meta: dict = {}
         for ev in manifest.events:
@@ -1957,17 +1483,12 @@ class RebirthBackup:
         return _fetch
 
     def _build_fetch_to_file(self, manifest):
-        """An async fetch_to_file(tx_id, dest_path)->bool for restore_full that
-        STREAMS each component tarball from Arweave straight to disk in fixed
-        chunks — constant memory regardless of tarball size. This is the 2026-06-09
-        RSS close: the in-RAM `_build_decrypting_fetch` held the whole ~595MB
-        compressed salvage tarball (→ ~960MB worker RSS, over the 500MB rss_limit);
-        streaming keeps the live chained reconstruction under ~100MB. Mode-A (iv
-        None) streams the plaintext tarball directly; Mode-B decrypts to dest. The
-        staged file is ALWAYS the PLAINTEXT tarball, so its sha256 == the component
-        merkle_root (restore_full verifies that streamed). Reuses the audited
-        backup_crypto helpers + the streaming `ChainProvider.get_to_file`
-        (RFP_chain_provider Phase A — the restore-fetch caller migrated here)."""
+        """An async fetch_to_file(tx_id, dest_path)->bool for restore_full that STREAMS each component tarball from
+        Arweave straight to disk in fixed chunks — constant memory regardless of tarball size. Mode-A (iv None)
+        streams the plaintext tarball directly; Mode-B decrypts to dest. The staged file is ALWAYS the PLAINTEXT
+        tarball, so its sha256 == the component merkle_root (restore_full verifies that streamed). Reuses the audited
+        backup_crypto helpers + the streaming `ChainProvider.get_to_file` (the restore-fetch caller migrated here).
+        """
         chain = self._ensure_chain()
         tx_meta: dict = {}
         for ev in manifest.events:
@@ -1997,10 +1518,6 @@ class RebirthBackup:
                 return False
             meta = tx_meta.get(tx_id)
             if meta and meta.get("iv"):
-                # Mode-B: stream the CIPHERTEXT to a temp, then decrypt to dest.
-                # GCM auth needs the whole ciphertext so the decrypt itself is a
-                # single read — but it's the encrypted-user fallback (T1 is
-                # Mode-A) and still far below the old all-components-in-RAM peak.
                 ct_tmp = dest_path + ".ct"
                 ok = await chain.get_to_file(tx_id, ct_tmp)
                 if not ok:
@@ -2028,17 +1545,14 @@ class RebirthBackup:
         return _fetch_to_file
 
     async def _recover_mirror_to_latest(self, manifest, latest_id):
-        """Reconstruct the rolling mirror to the LATEST shipped event's state via
-        the chain-aware restore_full (decrypting fetch for Mode-B). Small per-link
-        patches, NO new full upload. Also performs the Q2 flag-flip bridge.
-
-        Returns (recovered: bool, halt_reason: Optional[str]). On failure the
-        halt_reason lets the precheck classify GENUINE corruption (→ self_heal)
-        vs a TRANSIENT fetch/connectivity failure (→ defer, never self_heal)."""
+        """Reconstruct the rolling mirror to the LATEST shipped event's state via the chain-aware restore_full
+        (decrypting fetch for Mode-B). Small per-link patches, NO new full upload. Also performs the Q2 flag-flip
+        bridge.
+        """
         base_dir = self._baseline_working_dir()
         store = self._ensure_arweave_store_for_unified()
         if store is None:
-            logger.warning("[Backup] §24 Phase B recover: no ArweaveStore")
+            logger.warning("[Backup] recover: no ArweaveStore")
             return (False, "no_store")
         try:
             from titan_hcl.logic.backup_restore import restore_full
@@ -2055,59 +1569,32 @@ class RebirthBackup:
                 manifest=manifest, target_dir=base_dir,
                 arweave_fetch=fetch, memo_fetch=_memo_noop,
                 arc_to_target=_arc_to_mirror, target_event_id=latest_id,
-                # STREAM each tarball to disk (constant memory) — keeps the live
-                # reconstruction under backup's 500MB rss_limit. The in-RAM
-                # `fetch` stays as the fallback for any tx the streamer can't
-                # handle; bytes are sha-verified vs the manifest, and the weekly
-                # §24.12 test does the full on-chain ZK walk (R4).
                 arweave_fetch_to_file=self._build_fetch_to_file(manifest),
                 verify_zk_chain=False,
-                # T1's baseline (560d, packed 2026-05-29) predates the ed5f4d0c
-                # copy-snapshot truncation-race fix (2026-05-31), so some per-file
-                # patch_bytes_sha256 / post-apply merkle values are STALE — the data
-                # is intact (the component tarball's sha256 IS verified above vs the
-                # manifest merkle_root, INV-MBR-4), but the per-file hash is a
-                # false-positive. Same situation the sovereign restore handles
-                # (mainnet §R4/INV-MBR-12, v0.4.6): downgrade per-file/post-apply
-                # mismatches to advisory once the component arc is verified. The
-                # xdelta3 baseline_merkle_root check STAYS strict (wrong source =
-                # garbage) — only the redundant per-file hashes go advisory.
                 verify_patch_hash=False)
             if result.status != "success":
                 halt = getattr(result, "halt_reason", None)
-                # `result.errors` carries the ACTUAL failure (restore_worker /
-                # backup_restore append the component, arc_name, event id and the
-                # underlying exception). Logging only `halt_reason` reduces a
-                # diagnosable fault to a symptom name — which is why a 68-day
-                # backup halt read as the single word "apply_failed" with no
-                # indication of WHICH component or event failed (2026-08-21).
-                logger.warning("[Backup] §24 Phase B recover: restore_full "
-                               "status=%s halt=%s halt_event=%s errors=%s",
+                logger.warning("[Backup] recover: restore_full status=%s halt=%s halt_event=%s errors=%s",
                                result.status, halt,
                                getattr(result, "halt_event_id", None),
                                (getattr(result, "errors", None) or [])[:5])
                 return (False, halt)
             self._write_mirror_state(latest_id, self._hash_mirror_dir(base_dir))
-            logger.info("[Backup] §24 Phase B: mirror RECONSTRUCTED to latest %s "
-                        "(%d files)", (latest_id or "?")[:8], result.restored_files)
+            logger.info("[Backup]: mirror RECONSTRUCTED to latest %s (%d files)", (latest_id or "?")[:8], result.restored_files)
             return (True, None)
         except Exception as e:
-            logger.warning("[Backup] §24 Phase B recover: reconstruct raised: %s", e)
+            logger.warning("[Backup] recover: reconstruct raised: %s", e)
             return (False, "exception")
 
     async def _probe_latest_chain_head(self, manifest, latest_id) -> str:
-        """Cheap reachability probe used to gate self_heal: HEAD the LATEST event's
-        component tx_ids via the gateway (a direct HTTP HEAD — daemon-INDEPENDENT,
-        so it works even when the fetch path's Irys daemon is still warming at
-        boot). Returns:
-          • 'present'    — ANY component tx is on the gateway (HTTP 200): the chain
-                           is reachable, so the reconstruct's fetch failure was
-                           TRANSIENT → DEFER, never self_heal.
-          • 'missing'    — EVERY probed tx is a DEFINITIVE 404/410: the chain is
-                           genuinely gone → self_heal is the honest recovery.
-          • 'unverified' — timeouts / no tx_ids / uncertain: never proven gone →
-                           treated as transient (DEFER). INV: self_heal needs
-                           POSITIVE proof the chain is gone, never a guess."""
+        """Cheap reachability probe used to gate self_heal: HEAD the LATEST event's component tx_ids via the gateway (a
+        direct HTTP HEAD — daemon-INDEPENDENT, so it works even when the fetch path's Irys daemon is still warming at
+        boot). Returns: • 'present'    — ANY component tx is on the gateway (HTTP 200): the chain is reachable, so the
+        reconstruct's fetch failure was TRANSIENT → DEFER, never self_heal. • 'missing'    — EVERY probed tx is a
+        DEFINITIVE 404/410: the chain is genuinely gone → self_heal is the honest recovery. • 'unverified' — timeouts
+        / no tx_ids / uncertain: never proven gone → treated as transient (DEFER). INV: self_heal needs POSITIVE proof
+        the chain is gone, never a guess.
+        """
         latest = manifest.get_latest_event()
         if not latest:
             return "unverified"
@@ -2134,13 +1621,12 @@ class RebirthBackup:
         return "unverified"
 
     def _advance_mirror_from_tarballs(self, tarball_paths, event_id) -> int:
-        """RFP Phase B mirror ADVANCE — make the rolling mirror equal the just-shipped
-        event's reconstructed state (the next event's chained diff-base), from the
-        shipped TARBALLS (canonical bytes; never a torn live-sqlite re-read), per arc
-        by diff_mode: full→write bytes · incremental→apply_diff onto the mirror ·
-        skipped→no-op. Then write the .mirror_state.json sidecar atomically. Returns
-        the count of files written/advanced. (Superset of
-        _refresh_baseline_dir_from_tarballs — also handles incremental + the sidecar.)"""
+        """mirror ADVANCE — make the rolling mirror equal the just-shipped event's reconstructed state (the next event's
+        chained diff-base), from the shipped TARBALLS (canonical bytes; never a torn live-sqlite re-read), per arc by
+        diff_mode: full→write bytes · incremental→apply_diff onto the mirror · skipped→no-op. Then write the
+        .mirror_state.json sidecar atomically. Returns the count of files written/advanced. (Superset of
+        _refresh_baseline_dir_from_tarballs — also handles incremental + the sidecar.)
+        """
         from titan_hcl.logic.backup_event_tarball import unpack_event_tarball
         from titan_hcl.logic import diff_encoders
         base = self._baseline_working_dir()
@@ -2180,26 +1666,23 @@ class RebirthBackup:
                         os.replace(scratch, dst)
                     written += 1
         self._write_mirror_state(event_id, self._hash_mirror_dir(base))
-        logger.info("[Backup] §24 Phase B: mirror ADVANCED to event %s "
-                    "(%d files written/advanced)", (event_id or "?")[:8], written)
+        logger.info("[Backup]: mirror ADVANCED to event %s (%d files written/advanced)", (event_id or "?")[:8], written)
         return written
 
-    # ── Phase R4: weekly full-chain restore-test + self-heal halt (§24.12, 2026-06-09) ──
 
     def _is_backups_halted(self) -> bool:
-        """True if a failed weekly restore-test HALTED scheduled backups (INV-BR-4).
-        Phase D (INV-BRS-7): in-memory, loaded from _BACKUP_STATE_PATH at boot +
-        flushed IMMEDIATELY on set/clear. The consolidated state file is atomic
-        (tmp+os.replace → never torn), so the prior 'fail-closed on an unreadable
-        SEPARATE halt file' paranoia is subsumed (an unreadable main state file is
-        a far bigger problem, surfaced by _load_backup_state)."""
+        """True if a failed weekly restore-test HALTED scheduled backups. in-memory, loaded from _BACKUP_STATE_PATH at
+        boot + flushed IMMEDIATELY on set/clear. The consolidated state file is atomic (tmp+os.replace → never torn),
+        so the prior 'fail-closed on an unreadable SEPARATE halt file' paranoia is subsumed (an unreadable main state
+        file is a far bigger problem, surfaced by _load_backup_state).
+        """
         return bool(self._halted)
 
     def _set_backups_halt(self, reason: str, failed_event_id) -> None:
-        """HALT scheduled backups + arm the one-shot force-baseline recovery
-        token (INV-BR-4 / INV-BKP-5). force_baseline_pending survives a halt-clear
-        (so the resume event rebases to a clean baseline). Persists IMMEDIATELY —
-        a crash must never lose a halt → never back up a suspect chain."""
+        """HALT scheduled backups + arm the one-shot force-baseline recovery token. force_baseline_pending survives a
+        halt-clear (so the resume event rebases to a clean baseline). Persists IMMEDIATELY — a crash must never lose a
+        halt → never back up a suspect chain.
+        """
         self._halted = True
         self._halt_reason = reason
         self._halt_failed_event_id = failed_event_id
@@ -2207,9 +1690,9 @@ class RebirthBackup:
         self._save_backup_state()
 
     def _clear_backups_halt(self) -> None:
-        """Lift the halt (a green restore-test auto-clears; or an investigated
-        manual clear). Leaves force_baseline_pending intact → the resume event is
-        a baseline. Persists immediately."""
+        """Lift the halt (a green restore-test auto-clears; or an investigated manual clear). Leaves
+        force_baseline_pending intact → the resume event is a baseline. Persists immediately.
+        """
         if self._halted:
             self._halted = False
             self._halt_reason = ""
@@ -2225,8 +1708,7 @@ class RebirthBackup:
 
     # ── Operator admin surface (BACKUP_CLEAR_HALT / /v6/admin/backup/clear-halt) ──
     def halt_status(self) -> dict:
-        """Read-only snapshot of the §24.12 halt state (INV-BR-4) for the admin
-        readout. Cheap; no I/O."""
+        """Read-only snapshot of the halt state for the admin readout. Cheap; no I/O."""
         return {
             "halted": bool(self._halted),
             "halt_reason": self._halt_reason or "",
@@ -2235,14 +1717,12 @@ class RebirthBackup:
         }
 
     def clear_halt(self, *, force_baseline: bool = True) -> dict:
-        """Operator clear of the §24.12 backup HALT (INV-BR-4), exposed via the
-        admin route so recovery is possible without box access. Mirrors
-        `_clear_backups_halt` but is unconditional (clears even a flag set this
-        boot) and, when `force_baseline=True`, (re)arms the one-shot
-        force-baseline token (INV-BKP-5) so the NEXT ship rebases to a CLEAN
-        baseline — the suspect chain is never appended to. Persists immediately.
-        Returns a before/after status dict. INVESTIGATE the failure BEFORE
-        calling this — a halt means restore-from-Arweave may be at risk."""
+        """Operator clear of the backup HALT, exposed via the admin route so recovery is possible without box access.
+        Mirrors `_clear_backups_halt` but is unconditional (clears even a flag set this boot), when
+        `force_baseline=True`, (re)arms the one-shot force-baseline token so the NEXT ship rebases to a CLEAN baseline
+        — the suspect chain is never appended to. Persists immediately. Returns a before/after status dict.
+        INVESTIGATE the failure BEFORE calling this — a halt means restore-from-Arweave may be at risk.
+        """
         prior = self.halt_status()
         self._halted = False
         self._halt_reason = ""
@@ -2250,9 +1730,8 @@ class RebirthBackup:
             self._force_baseline_pending = True
         self._save_backup_state()
         logger.warning(
-            "[Backup] §24.12 HALT CLEARED by operator (was_halted=%s reason=%r "
-            "failed_event=%s) — force_baseline_pending=%s; next ship rebases to a "
-            "clean baseline.",
+            "[Backup] HALT CLEARED by operator (was_halted=%s reason=%r failed_event=%s) — force_baseline_pending=%s; next "
+            "ship rebases to a clean baseline.",
             prior["halted"], prior["halt_reason"],
             str(prior["halt_failed_event_id"])[:12], self._force_baseline_pending)
         return {"prior": prior, "now": self.halt_status()}
@@ -2266,16 +1745,11 @@ class RebirthBackup:
 
     async def _run_weekly_restore_test(self, *, memo_fetch=None,
                                        bus_emit=None) -> bool:
-        """§24.12 — weekly FULL-chain restore-test. Reconstructs the ENTIRE live chain
-        into a SCRATCH dir via restore_full (Mode-B decrypting fetch + verify_zk_chain
-        =True → restore_full byte-verifies every link's tarball sha, each apply's
-        output merkle, AND the on-chain v=3 ZK memo per event). So result.status==
-        "success" IS the byte-for-byte + on-chain proof (§24.12).
-
-        PASS → emit BACKUP_RESTORE_TEST_PASS + clear any stale halt.
-        FAIL → logger.critical + maker_notify + HALT scheduled backups (INV-BR-4)
-               + arm the one-shot force-baseline recovery (INV-BKP-5).
-        Returns True on PASS. Read-only — scratch dir only; never touches live data/."""
+        """weekly FULL-chain restore-test. Reconstructs the ENTIRE live chain into a SCRATCH dir via restore_full (Mode-B
+        decrypting fetch + verify_zk_chain =True → restore_full byte-verifies every link's tarball sha, each apply's
+        output merkle, AND the on-chain v=3 ZK memo per event). So result.status== "success" IS the byte-for-byte +
+        on-chain proof.
+        """
         import shutil
         import tempfile
         from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
@@ -2285,15 +1759,15 @@ class RebirthBackup:
         started = time.time()
         store = self._ensure_arweave_store_for_unified()
         if store is None:
-            logger.warning("[Backup] §24.12 restore-test: no ArweaveStore — skipped")
+            logger.warning("[Backup] restore-test: no ArweaveStore — skipped")
             return False
         try:
             manifest = UnifiedManifest.load(titan_id=self._titan_id, base_dir="data")
         except ValueError as e:
-            logger.error("[Backup] §24.12 restore-test: manifest load failed: %s", e)
+            logger.error("[Backup] restore-test: manifest load failed: %s", e)
             return False
         if not manifest.events:
-            logger.info("[Backup] §24.12 restore-test: no events yet — skipped")
+            logger.info("[Backup] restore-test: no events yet — skipped")
             return False
 
         scratch = new_scratch_dir("titan_restore_test", self._titan_id)
@@ -2308,34 +1782,10 @@ class RebirthBackup:
                 manifest=manifest, target_dir=scratch,
                 arweave_fetch=fetch, memo_fetch=mfetch,
                 arc_to_target=_arc_to_scratch, verify_zk_chain=True,
-                # DELIBERATELY STRICT, and deliberately different from the
-                # mirror reconstruct (`_recover_mirror_to_latest`, which passes
-                # False). This is the SAFETY GATE: it is the only thing that
-                # proves a backup is restorable, so it must not be relaxed to
-                # make a red light go green.
-                #
-                # The asymmetry is the point. The reconstruct is a best-effort
-                # repair of a local working mirror and may tolerate the stale
-                # per-file `patch_bytes_sha256` values in pre-2026-05-31
-                # baselines (the ed5f4d0c truncation-race). The restore-test
-                # must NOT: if the chain cannot be replayed strictly, the
-                # correct outcome is a halt.
-                #
-                # ⚠️ The 68-day outage found 2026-08-21 was NOT caused by this
-                # value being wrong — it was caused by it being IMPLICIT. The
-                # arg was omitted, inherited the True default, and nobody knew
-                # the restore-test disagreed with the reconstruct about a
-                # baseline the codebase had already documented as stale
-                # (`560d`, packed 2026-05-29). The recovery for a legacy
-                # baseline is the designed one — `clear_halt(force_baseline=
-                # True)` / `/v6/admin/backup/clear-halt`, which rebases the
-                # next ship onto a CLEAN baseline so this check passes on
-                # correct data — NOT switching this to False.
                 verify_patch_hash=True)
             dur = time.time() - started
             if result.status == "success":
-                logger.info("[Backup] §24.12 restore-test PASS — walked %d events, "
-                            "%d files verified, %.1fs",
+                logger.info("[Backup] restore-test PASS — walked %d events, %d files verified, %.1fs",
                             len(result.applied_events), result.restored_files, dur)
                 self._clear_backups_halt()
                 if bus_emit:
@@ -2351,10 +1801,8 @@ class RebirthBackup:
             reason = getattr(result, "halt_reason", None) or "restore_failed"
             fe = getattr(result, "halt_event_id", None)
             logger.critical(
-                "[Backup] §24.12 WEEKLY RESTORE-TEST FAILED — scheduled Arweave "
-                "backups HALTED. halt_reason=%s halt_event=%s errors=%s. The "
-                "restore-from-Arweave chain may be BROKEN; investigate before "
-                "clearing the halt (INV-BR-4 / INV-BKP-5).",
+                "[Backup] WEEKLY RESTORE-TEST FAILED — scheduled Arweave backups HALTED. halt_reason=%s halt_event=%s "
+                "errors=%s. The restore-from-Arweave chain may be BROKEN; investigate before clearing the halt.",
                 reason, fe, result.errors)
             self._set_backups_halt(reason=reason, failed_event_id=fe)
             try:
@@ -2376,8 +1824,7 @@ class RebirthBackup:
                     "duration_s": dur})
             return False
         except Exception as e:
-            logger.critical("[Backup] §24.12 restore-test raised: %s — HALTING "
-                            "backups (fail-closed)", e, exc_info=True)
+            logger.critical("[Backup] restore-test raised: %s — HALTING backups (fail-closed)", e, exc_info=True)
             self._set_backups_halt(reason=f"restore_test_exception: {e}",
                                    failed_event_id=None)
             return False
@@ -2385,19 +1832,7 @@ class RebirthBackup:
             shutil.rmtree(scratch, ignore_errors=True)
 
     def _tier_specs_from_paths(self, paths, format_hint=None):
-        """Convert PERSONALITY_PATHS-style tuples into TierFileSpec records
-        for the unified pipeline.
-
-        Directory entries (e.g. data/sage_memory/, data/mini_reasoning/,
-        data/titan_vm_v2/) are RECURSED — each file inside becomes a
-        separate spec with arc_name="<dir_arc>/<relative_path>". Mirrors
-        local_diff.build_incremental_tarball's recursion pattern so the
-        unified plane preserves the same coverage as L5 + the legacy
-        cascade.
-
-        Skip patterns: .bak / .bak.prev / .tmp / .restoring / .staging
-        (matches audit-coverage ignore_patterns + Phase 9 scratch artifacts).
-        """
+        """Convert PERSONALITY_PATHS-style tuples into TierFileSpec records for the unified pipeline."""
         from pathlib import Path
 
         from titan_hcl.logic.backup_upload_pipeline import TierFileSpec
@@ -2405,12 +1840,6 @@ class RebirthBackup:
         IGNORE_SUFFIXES = (
             ".bak", ".tmp", ".restoring", ".staging",
             ".corrupt", ".repair",
-            # 2026-05-29: backup-snapshot hardlinks created by
-            # diff_encoders/full_ship._race_safe_snapshot. New code places
-            # these in data/.bksnap_scratch (out of tree), but skip-list as
-            # defense in depth so a stray in-tree .bksnap can never be
-            # re-snapshotted into the exponential-orphan blowup that produced
-            # 340,445 phantom hardlinks / 358 GB phantom scope.
             ".bksnap",
         )
 
@@ -2454,8 +1883,9 @@ class RebirthBackup:
         return specs
 
     def _ensure_arweave_store_for_unified(self):
-        """Lazy-init ArweaveStore matching the pattern used elsewhere in
-        this class. Returns the store or None on init failure."""
+        """Lazy-init ArweaveStore matching the pattern used elsewhere in this class. Returns the store or None on init
+        failure.
+        """
         if self._arweave_store is not None:
             return self._arweave_store
         try:
@@ -2467,17 +1897,16 @@ class RebirthBackup:
             return store
         except Exception as e:
             logger.warning(
-                "[Backup] §24 unified_v2: ArweaveStore lazy-init failed: %s", e,
+                "[Backup] unified_v2: ArweaveStore lazy-init failed: %s", e,
             )
             return None
 
     def _ensure_chain(self):
-        """Lazy-init the ChainProvider (RFP_chain_provider). An injected provider
-        (tests → FakeChainProvider) wins. Otherwise build a real
-        ArweaveChainProvider: the data plane (Phase A) uses the same keypair/
-        network as `_ensure_arweave_store_for_unified`; the trust plane (Phase B)
-        is wired with `self.network` (the Solana signer for `commit_memo`) + the
-        vault program id. Construction does no I/O (daemon/RPC connect lazily)."""
+        """Lazy-init the ChainProvider. An injected provider (tests → FakeChainProvider) wins. Otherwise build a real
+        ArweaveChainProvider: the data plane uses the same keypair/ network as `_ensure_arweave_store_for_unified`;
+        the trust plane is wired with `self.network` (the Solana signer for `commit_memo`) + the vault program id.
+        Construction does no I/O (daemon/RPC connect lazily).
+        """
         if self._chain_provider is not None:
             return self._chain_provider
         from titan_hcl.chain import ArweaveChainProvider
@@ -2493,41 +1922,17 @@ class RebirthBackup:
         return self._chain_provider
 
 
-    # ── Phase 2 pre-stage (2026-05-31) ─────────────────────────────────────
-    #
-    # Splits the unified_v2 event into a heavy BUILD (snapshot+diff+pack — run by
-    # the backup worker's stager OFF the recv loop, ahead of the first meditation)
-    # and a fast SHIP (upload staged tarballs + ZK + manifest — run on meditation).
-    # Removes the multi-minute diff-build from the bus-blocking meditation path.
-    # Cold-start / no-fresh-stage fallback = the BOUNDED `_inline_build_and_ship_v2`
-    # (build_slice byte-budget + streamed pack), shared by meditation + the manual
-    # trigger via `_ship_daily_event_v2`. (The legacy whole-file inline path
-    # `_run_unified_event_v2` was DELETED 2026-06-11 — it was the only prod caller
-    # of `run_unified_event` + the RSS-flap footgun on a Maker-forced trigger.)
 
     def _todays_backup_already_landed(self) -> bool:
-        """SPEC §24 daily/weekly gate — the MANIFEST is the source of truth.
-
-        Returns True iff a valid backup event dated today (UTC) already exists in
-        the manifest. Cheap LOCAL read (no Solana/Arweave RPC — those are costly
-        timewise, per Maker). A manifest event is only appended on a FULLY
-        successful ship (all tiers uploaded + ZK committed), so existence == the
-        backup landed. Weekly (Sunday soul) is covered: Sunday's event is one
-        atomic event that includes the soul tier, so a today-event implies both.
-
-        On an unreadable manifest, returns False (not-landed) — safer than
-        falsely claiming done: a retry that finds an existing event no-ops, but a
-        false 'done' would block a needed backup (the exact bug this replaces).
-        """
+        """daily/weekly gate — the MANIFEST is the source of truth."""
         try:
             from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
             manifest = UnifiedManifest.load(
                 titan_id=self._titan_id, base_dir="data")
-            self._configure_manifest_cadence(manifest)  # mode-aware §24.2
+            self._configure_manifest_cadence(manifest)
         except Exception as e:
             logger.warning(
-                "[Backup] §24 gate: manifest load failed (%s) — treating as "
-                "not-landed (will attempt/retry)", e)
+                "[Backup] gate: manifest load failed (%s) — treating as not-landed (will attempt/retry)", e)
             return False
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         for ev in manifest.events:
@@ -2544,18 +1949,10 @@ class RebirthBackup:
 
     def _plan_staged_build_v2(self, weekday: int, scratch_dir=None,
                               *, byte_budget=None):
-        """RFP_backup_redesign_spine Phase D — the PLAN half of a staged build:
-        manifest load, tier specs, the §24 diff-base integrity precheck + the
-        new-vs-known resolver, and `BackupWorker.plan_build` (seeds the pending
-        specs — NO encode/pack yet). Returns `(worker, staged, baseline_resolver,
-        known_arcs)` or None (arweave gate off / manifest unloadable).
-
-        The BackupOrchestrator drives `build_slice` across idle ticks (the drip)
-        and `finalize_pack` at the deadline/ship; the one-shot
-        `_build_staged_event_v2` drains it inline (cold/inline fallback + tests).
-        `scratch_dir=None` → a fresh tempdir (one-shot); the Orchestrator passes
-        its STABLE per-Titan drip dir so a disk-persisted drip survives a restart.
-        `byte_budget` overrides the per-slice byte budget ([backup.orchestrator])."""
+        """the PLAN half of a staged build: manifest load, tier specs, the diff-base integrity precheck + the new-vs-
+        known resolver, and `BackupWorker.plan_build` (seeds the pending specs — NO encode/pack yet). Returns
+        `(worker, staged, baseline_resolver, known_arcs)` or None (arweave gate off / manifest unloadable).
+        """
         from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
         from titan_hcl.logic.backup_worker_pipeline import BackupWorker
         try:
@@ -2563,43 +1960,30 @@ class RebirthBackup:
         except Exception:
             _budget = {}
         if not _budget.get("backup_arweave_enabled", False):
-            logger.debug("[Backup] §24 build-stage: backup_arweave_enabled=false")
+            logger.debug("[Backup] build-stage: backup_arweave_enabled=false")
             return None
         try:
             manifest = UnifiedManifest.load(
                 titan_id=self._titan_id, base_dir="data")
-            self._configure_manifest_cadence(manifest)  # mode-aware §24.2
+            self._configure_manifest_cadence(manifest)
         except ValueError as e:
-            logger.error("[Backup] §24 build-stage: manifest load failed: %s", e)
+            logger.error("[Backup] build-stage: manifest load failed: %s", e)
             return None
         p_specs = self._tier_specs_from_paths(self.PERSONALITY_PATHS)
         t_specs = self._tier_specs_from_paths(
             self.TIMECHAIN_PATHS, format_hint="timechain_bin")
-        # §24.4.C conformance: soul ships on weekly Sundays AND on every baseline
+        # conformance: soul ships on weekly Sundays AND on every baseline
         # event (a baseline is a full snapshot of all in-scope paths).
         _cad, _depth = self._rebase_params()
         _should_rebase, _ = manifest.should_rebase(cadence=_cad, depth_cap=_depth)
         s_specs = (self._tier_specs_from_paths(self.WEEKLY_EXTRA_PATHS)
                    if (weekday == 6 or _should_rebase) else None)
         base_dir = self._baseline_working_dir()
-        # Phase B integrity precheck (sync caller thread → asyncio.run the async
-        # precheck; the only async part is a rare chain-reconstruct). Decides
-        # force-baseline (missing KNOWN diff-base) + builds the new-vs-known
-        # resolver. ⚠ One-shot side effect: `_take_force_baseline` is CONSUMED
-        # here — so the Orchestrator runs this ONCE per plan and persists
-        # `known_arcs`; on a drip RESUME it rebuilds the resolver from the
-        # persisted known_arcs (NOT a re-precheck), preserving the force-baseline.
         try:
             _force_et, _force_trig, _known_arcs = asyncio.run(
                 self._precheck_diff_base(manifest))
         except BackupReconstructDeferred as e:
-            # Transient: the chained mirror couldn't be reconstructed because the
-            # chain provider isn't fetch-ready yet (early boot) — NOT a genuine
-            # integrity failure. Skip planning this tick; the orchestrator retries
-            # and ships a cheap catch-up incremental once the chain is reachable.
-            # NEVER manufacture a self_heal baseline on a transient (Maker rule).
-            logger.warning("[Backup] §24 build-stage DEFERRED — no plan this tick "
-                           "(chain provider warming): %s", e)
+            logger.warning("[Backup] build-stage DEFERRED — no plan this tick (chain provider warming): %s", e)
             return None
         _baseline_resolver = self._make_diff_base_resolver(base_dir, _known_arcs)
 
@@ -2619,11 +2003,6 @@ class RebirthBackup:
                 soul_specs=s_specs, scratch_dir=scratch_dir,
                 force_event_type=_force_et, force_trigger=_force_trig)
         except BaseException:
-            # plan_build raised (e.g. ENOSPC mid-stage) → `staged` never returns,
-            # so the caller's finally can't rmtree it. Clean the scratch dir WE
-            # created here to stop the /tmp staging leak (a key contributor to the
-            # devnet disk-full deadlock, 2026-06-21). Don't touch a caller-supplied
-            # (Orchestrator-owned) scratch_dir.
             if _owns_scratch and os.path.isdir(scratch_dir):
                 import shutil
                 shutil.rmtree(scratch_dir, ignore_errors=True)
@@ -2631,36 +2010,30 @@ class RebirthBackup:
         return worker, staged, _baseline_resolver, _known_arcs
 
     def _build_staged_event_v2(self, weekday: int):
-        """Pre-BUILD a unified event in ONE shot (no upload, no manifest mutation).
-        Returns a StagedBuild or None. KEPT for the cold/inline fallback + the
-        prestage tests; Phase D's BackupOrchestrator drives the per-batch idle
-        drip via `_plan_staged_build_v2` + `build_slice` across ticks instead."""
+        """Pre-BUILD a unified event in ONE shot (no upload, no manifest mutation). Returns a StagedBuild or None. KEPT
+        for the cold/inline fallback + the prestage tests; 's BackupOrchestrator drives the per-batch idle drip via
+        `_plan_staged_build_v2` + `build_slice` across ticks instead.
+        """
         planned = self._plan_staged_build_v2(weekday)
         if planned is None:
             return None
         worker, staged, _baseline_resolver, _known_arcs = planned
-        # Drain the whole build now (one-shot). Phase D drips this batch-by-batch.
+        # Drain the whole build now (one-shot). drips this batch-by-batch.
         while worker.build_slice(staged, _baseline_resolver):
             pass
         worker.finalize_pack(staged)
         logger.info(
-            "[Backup] §24 staged event BUILT: id=%s type=%s (off-loop; "
-            "awaiting meditation to ship)", staged.event_id[:8],
+            "[Backup] staged event BUILT: id=%s type=%s (off-loop; awaiting meditation to ship)", staged.event_id[:8],
             staged.event_type)
         return staged
 
     async def _inline_build_and_ship_v2(self, weekday: int) -> bool:
-        """RFP_backup_redesign_spine Phase D synchronous last-resort (failsafe-2,
-        INV-BRS-3): when no fresh stage is ready at meditation, build the event
-        INLINE via the SAME bounded BackupWorker primitive the drip uses
-        (`build_slice` byte-budget + streamed `finalize_pack`), then stream-ship
-        it (`_ship_staged_event_v2`). This bounded path replaced the legacy
-        whole-file-buffering inline path (`_run_unified_event_v2`, deleted
-        2026-06-11) for BOTH the meditation fallback and the manual trigger. The
-        build runs in a thread (its precheck `asyncio.run` needs a clean loop +
-        the CPU-bound build_slice/pack stays OFF the meditation coroutine), so
-        RSS stays bounded and meditation waits only briefly. Returns True if
-        shipped."""
+        """synchronous last-resort (failsafe-2): when no fresh stage is ready at meditation, build the event INLINE via
+        the SAME bounded BackupWorker primitive the drip uses (`build_slice` byte-budget + streamed `finalize_pack`),
+        then stream-ship it (`_ship_staged_event_v2`). The build runs in a thread (its precheck `asyncio.run` needs a
+        clean loop + the CPU-bound build_slice/pack stays OFF the meditation coroutine), so RSS stays bounded and
+        meditation waits only briefly. Returns True if shipped.
+        """
         loop = asyncio.get_running_loop()
         staged = await loop.run_in_executor(
             None, self._build_staged_event_v2, weekday)
@@ -2669,30 +2042,29 @@ class RebirthBackup:
         return await self._ship_staged_event_v2(staged)
 
     async def _ship_staged_event_v2(self, staged) -> bool:
-        """SHIP a pre-built StagedEvent (fast, on meditation). Reloads the
-        manifest fresh for the staleness check + append. Returns True if shipped;
-        False on stale-baseline (caller rebuilds) / gate-off / failure."""
+        """SHIP a pre-built StagedEvent (fast, on meditation). Reloads the manifest fresh for the staleness check +
+        append. Returns True if shipped; False on stale-baseline (caller rebuilds) / gate-off / failure.
+        """
         from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
         from titan_hcl.logic.backup_worker_pipeline import BackupWorker
-        # §24.12 / INV-BR-4 — halt scheduled backups after a failed restore-test.
+        # halt scheduled backups after a failed restore-test.
         if self._is_backups_halted():
-            logger.warning("[Backup] §24.12 backups HALTED (failed restore-test) — "
-                           "not shipping the staged event until the halt is cleared")
+            logger.warning("[Backup] backups HALTED (failed restore-test) — not shipping the staged event until the halt is cleared")
             # The stage was ALREADY consumed-once by `_take_fresh_staged_event`; returning here
             # orphans it. This is the path that ran for 68 halted days.
             self._release_staged_scratch(staged, "backups halted")
             return False
         store = self._ensure_arweave_store_for_unified()
         if store is None:
-            logger.warning("[Backup] §24 ship-stage: no ArweaveStore available")
+            logger.warning("[Backup] ship-stage: no ArweaveStore available")
             self._release_staged_scratch(staged, "no ArweaveStore")
             return False
         try:
             manifest = UnifiedManifest.load(
                 titan_id=self._titan_id, base_dir="data")
-            self._configure_manifest_cadence(manifest)  # mode-aware §24.2
+            self._configure_manifest_cadence(manifest)
         except ValueError as e:
-            logger.error("[Backup] §24 ship-stage: manifest load failed: %s", e)
+            logger.error("[Backup] ship-stage: manifest load failed: %s", e)
             self._release_staged_scratch(staged, "manifest load failed")
             return False
 
@@ -2713,33 +2085,22 @@ class RebirthBackup:
                     "[Backup] §24 bus emit dropped — a ship-stage event never reached its subscriber",
                     _swallowed, key="backup.ship_stage_bus_emit", throttle=100)
 
-        # cleanup_scratch=False: keep the staged tarballs for the #3 baseline-dir
-        # refresh (CRITICAL on the staged path — the pack ran off-loop, possibly
-        # ~20 min before this ship, so re-copying live source would drift). We
-        # rmtree staged.scratch_dir ourselves in the finally below.
         worker = BackupWorker(titan_id=self._titan_id,
                               chain_provider=self._ensure_chain())
-        # ⚠️ The ship MUST be inside the try whose finally rmtree's
-        # staged.scratch_dir. It used to sit above it, so any exception from
-        # ship_event escaped before the finally and the ~890 MB staging dir was
-        # never released — ~5.3 GB/day of /tmp leak while backups were halted
-        # (BUG-BACKUP-RSS-FLAP-AND-TMP-STAGING-LEAK / 2026-08-21). A resource is
-        # released by the try it was acquired in, or it is not released at all.
         try:
             result = await worker.ship_event(
                 staged, manifest=manifest, zk_committer=_v3_chain_commit,
                 bus_emit=_bus_emit, encryptor=self._build_v3_encryptor())
             if result.status == "stale_baseline":
                 logger.info(
-                    "[Backup] §24 staged event STALE (baseline moved since build) — "
-                    "discarding, stager will rebuild: %s", result.skipped_reason)
+                    "[Backup] staged event STALE (baseline moved since build) — discarding, stager will rebuild: %s", result.skipped_reason)
                 return False
             if result.status != "shipped":
                 logger.warning(
-                    "[Backup] §24 staged ship NOT shipped: status=%s errors=%s",
+                    "[Backup] staged ship NOT shipped: status=%s errors=%s",
                     result.status, result.errors)
                 return False
-            # Phase B: ADVANCE the rolling mirror to this just-shipped event.
+            # ADVANCE the rolling mirror to this just-shipped event.
             # Chained → every event; cumulative → baseline only.
             if (self._chained_incrementals_enabled()
                     or result.event_type == "baseline"):
@@ -2749,23 +2110,18 @@ class RebirthBackup:
                     self._advance_mirror_from_tarballs(paths, result.event_id)
                 except Exception as e:
                     logger.warning(
-                        "[Backup] §24 ship-stage: mirror advance-from-tarball "
-                        "failed: %s — falling back to source copy", e)
+                        "[Backup] ship-stage: mirror advance-from-tarball failed: %s — falling back to source copy", e)
                     try:
                         self._refresh_baseline_working_dir()
                     except Exception as e2:
                         logger.warning(
-                            "[Backup] §24 ship-stage: source-copy fallback also "
-                            "failed: %s (next event may self-heal to a baseline)", e2)
-            # devnet/local RETENTION: a fresh weekly baseline supersedes the prior
-            # chain → drop manifest events + local cache tarballs older than it
-            # (Maker 2026-06-11). No-op on mainnet (indefinite) + on incrementals.
+                            "[Backup] ship-stage: source-copy fallback also failed: %s (next event may self-heal to a baseline)", e2)
             if result.event_type == "baseline":
                 try:
                     self._prune_old_local_backups(manifest)
                 except Exception as e:
                     logger.warning(
-                        "[Backup] §24 retention prune failed: %s (non-fatal)", e)
+                        "[Backup] retention prune failed: %s (non-fatal)", e)
             return True
         finally:
             import shutil
@@ -2773,17 +2129,14 @@ class RebirthBackup:
                 shutil.rmtree(staged.scratch_dir, ignore_errors=True)
 
     async def _auto_fund_irys_before_upload(self) -> None:
-        """Irys auto-fund via the ChainProvider (RFP_chain_provider Phase C tail) —
-        `chain.balance()` + the BOUNDED `chain.fund()` replace the legacy
-        subprocess-`node` Irys path (INV-CP-3). Config lives under `[backup.fund]`,
-        read via the per-section SHM slot (`get_params("backup")["fund"]`, the
-        config-as-SHM contract INV-CFG-7 — mirrors `[backup.mirror]`). Q-CP-3 chose
-        `[chain.fund]`, but config-as-SHM addresses config by worker-OWNED section
-        and `chain` is not one while `backup` owns funding, so the funding keys are
-        homed under the backup slot. No-op when disabled / runway sufficient /
-        devnet. The runway→amount DECISION here is contained; it moves to the
-        BackupOrchestrator in the next redesign step (which will also enforce the
-        wallet-reserve floor against the live wallet balance)."""
+        """Irys auto-fund via the ChainProvider ( tail) — `chain.balance()` + the BOUNDED `chain.fund()` replace the
+        legacy subprocess-`node` Irys path. Config lives under `[backup.fund]`, read via the per-section SHM slot
+        (`get_params("backup")["fund"]`, the config-as-SHM contract — mirrors `[backup.mirror]`). Q-CP-3 chose
+        `[chain.fund]`, but config-as-SHM addresses config by worker-OWNED section and `chain` is not one while
+        `backup` owns funding, so the funding keys are homed under the backup slot. No-op when disabled / runway
+        sufficient / devnet. The runway→amount DECISION here is contained; it moves to the BackupOrchestrator in the
+        next redesign step (which will also enforce the wallet-reserve floor against the live wallet balance).
+        """
         fcfg = (get_params("backup") or {}).get("fund", {}) or {}
         if not fcfg.get("enabled", False):
             return
@@ -2791,7 +2144,7 @@ class RebirthBackup:
         try:
             irys_sol = await chain.balance()
         except Exception as e:
-            logger.warning("[Backup] §24 Irys auto-fund: balance query failed: %s", e)
+            logger.warning("[Backup] Irys auto-fund: balance query failed: %s", e)
             return
         if irys_sol == float("inf"):
             return  # devnet — no real deposit
@@ -2808,9 +2161,6 @@ class RebirthBackup:
                 if total > 0:
                     size_mb = total / 1048576.0
         except Exception:
-            # REVIEWED 2026-08-22 (silent-swallow sweep): intentionally bare.
-            # Computes a DISPLAY size for the success notification only; the ship
-            # already succeeded and `size_mb` has a defined default.
             pass
         avg_cost = max(size_mb, 1.0) * 0.0002 * 2.0  # 2× safety margin (match S4)
         daily_burn = avg_cost * float(fcfg.get("avg_uploads_per_day", 3.0))
@@ -2825,38 +2175,16 @@ class RebirthBackup:
             tx = await chain.fund(
                 amount, daily_cap_sol=float(fcfg.get("daily_cap_sol", 0.05)))
         except Exception as e:
-            logger.warning("[Backup] §24 Irys auto-fund: fund failed: %s", e)
+            logger.warning("[Backup] Irys auto-fund: fund failed: %s", e)
             return
         if tx:
-            logger.info("[Backup] §24 Irys auto-fund: FUNDED ~%.4f SOL (runway was "
-                        "%.2fd) tx=%s", amount, runway, str(tx)[:16])
+            logger.info("[Backup] Irys auto-fund: FUNDED ~%.4f SOL (runway was %.2fd) tx=%s", amount, runway, str(tx)[:16])
 
-    # ── Local diff/baseline event (L5, 2026-05-14) ─────────────────────────
-    #
-    # Replaces "ship a full ~30MB personality tarball every meditation" with
-    # weekly full baseline + daily incremental patches (xdelta3). Local-only
-    # — does NOT touch the Arweave path. Opt-in via `[backup].local_diff_enabled`
-    # config (default OFF). When enabled + mode=local_only, on_meditation_complete
-    # calls this instead of the full-tarball cascade for personality.
-    #
-    # See titan_hcl/logic/local_diff.py for the diff/patch primitives + manifest
-    # schema. Reuses PERSONALITY_PATHS + _BACKUP_SKIP_PATTERNS from this class.
     def create_local_diff_event(
         self,
         local_dir: str = "data/backups",
     ) -> Optional[dict]:
-        """Build either a baseline or incremental tarball + update manifest.
-
-        Decision (per local_diff.should_create_baseline):
-          - Cold start (no prior baseline) → baseline
-          - Today is Sunday UTC → baseline (replaces prior baseline)
-          - Latest baseline older than 7 days → baseline (failsafe)
-          - Otherwise → incremental against current baseline
-
-        Returns dict with: type, event_id, tarball_path, size_mb, summary stats.
-        Returns None on failure (existing cascade is unaffected — caller falls
-        back to regular create_personality_archive path).
-        """
+        """Build either a baseline or incremental tarball + update manifest."""
         from . import local_diff as ld
         from dataclasses import asdict
 
@@ -2868,12 +2196,6 @@ class RebirthBackup:
             ts_hash = hashlib.sha256(
                 f"{self._titan_id}{time.time()}".encode()).hexdigest()[:8]
 
-            # L5 file selection: apply ARWEAVE_DAILY_EXCLUDE filter to keep
-            # the baseline tarball at the same size as today's daily local
-            # backups (~30 MB). The 5 big DBs (inner_memory.db, neural_ns/,
-            # experience_*.db, episodic_memory.db) continue to ride the
-            # weekly soul package, unchanged. Without this filter, baseline
-            # would balloon to ~400 MB (full PERSONALITY_PATHS).
             filtered_specs = [
                 (src, arc) for src, arc in self.PERSONALITY_PATHS
                 if arc not in self.ARWEAVE_DAILY_EXCLUDE
@@ -2902,10 +2224,6 @@ class RebirthBackup:
                 manifest["events"].append(asdict(event))
                 manifest["current_baseline_event_id"] = event.event_id
                 ld.save_manifest(manifest, local_dir, self._titan_id)
-                # L5 retention (after baseline land): prune old baselines +
-                # incrementals from prior baseline chains. Safe to do here
-                # because the new baseline + future incrementals can stand
-                # alone for restore.
                 _l5_cleanup_old_local_tarballs(
                     local_dir, retention_days=int(
                         get_params("backup").get("local_rolling_days", 30)))
@@ -2950,10 +2268,6 @@ class RebirthBackup:
                 return None
             manifest["events"].append(asdict(event))
             ld.save_manifest(manifest, local_dir, self._titan_id)
-            # L5 retention: prune personality_baseline_*.tar.gz and
-            # personality_incremental_*.tar.gz older than local_rolling_days.
-            # The legacy cascade's cleanup_local doesn't run when L5 is enabled
-            # (we bypass upload_personality_to_arweave entirely), so do it here.
             _l5_cleanup_old_local_tarballs(
                 local_dir, retention_days=int(
                     get_params("backup").get("local_rolling_days", 30)))
@@ -2974,41 +2288,14 @@ class RebirthBackup:
             logger.error("[Backup] create_local_diff_event failed: %s", e, exc_info=True)
             return None
 
-    # ── Monthly-archive consolidation + retention cap (L3+L4, 2026-05-14) ──
-    #
-    # Pre-2026-05-14: T1-only cron `0 5 * * 0` ran `scripts/personality_backup_archive.sh`
-    # which bundled personality_*.tar.gz files older than 7 days into a monthly
-    # archive kept INDEFINITELY in data/backups/archives/. T2/T3 had no equivalent.
-    # Result: T1 disk grew unbounded (13.5GB April 2026 archive observed); T2/T3
-    # accumulated loose tarballs only bounded by 30-day cleanup_local rolling window.
-    #
-    # Post-fix: BackupWorker calls this method after every successful backup event
-    # on ALL Titans. Logic:
-    #   1. Find personality_*.tar.gz files older than `monthly_archive_loose_days`
-    #      (default 7) that have not yet been archived
-    #   2. Group by year-month from filename (personality_YYYYMMDD_HASH.tar.gz)
-    #   3. For each year-month without an existing archive: create
-    #      data/backups/archives/personality_archive_YYYYMM.tar.gz containing those
-    #      loose files (gzip-9 — same compression as original; no nesting gain
-    #      but reduces inode pressure)
-    #   4. After tarball-verify, delete the loose files
-    #   5. Apply retention cap: delete monthly archives older than
-    #      `monthly_archive_retention_months` (default 12)
-    #
-    # Idempotent: re-running on the same day is a no-op (archives detected by
-    # filename, skipped). Atomic-write semantics: tarball built to .tmp then
-    # renamed; on partial failure no loose files are deleted.
     def consolidate_monthly_archives(
         self,
         local_dir: str = "data/backups",
         loose_retention_days: int = 7,
         archive_retention_months: int = 12,
     ) -> dict:
-        """Consolidate loose daily personality tarballs into monthly archives
-        + prune monthly archives older than retention cap.
-
-        Returns dict with: archived_count, deleted_loose_count, pruned_archives_count.
-        Never raises; logs warnings on individual file failures.
+        """Consolidate loose daily personality tarballs into monthly archives + prune monthly archives older than
+        retention cap.
         """
         import glob
         import re

@@ -1,16 +1,4 @@
-"""Phase H — research runtime services: OCR system deps + the SearXNG search
-service (rFP_setup_titan_auto_provisioner §1.2/§7; INV-PROV-8/9).
-
-SearXNG is the search backbone for `knowledge_worker` + `SageRecorder` (queried
-over base httpx; the heavier scrape/distill libs are the venv-phase `[research]`
-extra). This phase installs the OCR apt deps `unstructured` needs for full
-PDF/OCR + runs the SearXNG Docker container — idempotently, vCPU-safe,
-mode-independent. `--minimal` skips it.
-
-vCPU premise (INV-PROV-9): NO chromium browser, NO local Ollama — only the
-container runtime + OCR libs + the SearXNG image. Privilege (INV-PROV-7): the
-apt installs are explicit, streamed `sudo` commands the user sees.
-"""
+"""research runtime services: OCR system deps + the SearXNG search service (9)."""
 from __future__ import annotations
 
 import secrets
@@ -24,8 +12,6 @@ from .ui import cprint
 SEARXNG_IMAGE = "searxng/searxng:latest"
 SEARXNG_CONTAINER = "searxng"
 SEARXNG_PORT = 8080
-# unstructured's full PDF/OCR path (Maker: provision the fuller OCR stack, beyond
-# T1's current libmagic1-only set).
 OCR_APT_DEPS = ("libmagic1", "poppler-utils", "tesseract-ocr")
 # docker.io = the container runtime for SearXNG.
 RUNTIME_APT_DEPS = ("docker.io",)
@@ -68,8 +54,9 @@ def _container_state(name: str) -> str:
 
 
 def _ensure_searxng_settings(install_root: Path) -> Path:
-    """Write the SearXNG settings.yml (JSON format ON) once; keep the secret
-    stable across re-runs (regenerating would needlessly churn CSRF tokens)."""
+    """Write the SearXNG settings.yml (JSON format ON) once; keep the secret stable across re-runs (regenerating
+    would needlessly churn CSRF tokens).
+    """
     cfg_dir = install_root / "searxng"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     settings = cfg_dir / "settings.yml"
@@ -80,9 +67,10 @@ def _ensure_searxng_settings(install_root: Path) -> Path:
 
 
 def run_services_phase(install_root: Path, *, minimal: bool = False) -> list[Result]:
-    """Provision the research services. `--minimal` skips entirely (returns a
-    warn, not a fail — the Titan still boots, web-search is just inert until set
-    up). A real failure returns a 'fail' Result → the walker halts (resumable)."""
+    """Provision the research services. `--minimal` skips entirely (returns a warn, not a fail — the Titan still
+    boots, web-search is just inert until set up). A real failure returns a 'fail' Result → the walker halts
+    (resumable).
+    """
     if minimal:
         return [Result("services", "warn",
                        "--minimal: research services (SearXNG + OCR deps) skipped — "
@@ -91,7 +79,7 @@ def run_services_phase(install_root: Path, *, minimal: bool = False) -> list[Res
 
     results: list[Result] = []
 
-    # 1. OCR system deps + the docker runtime (explicit sudo; INV-PROV-7).
+    # 1. OCR system deps + the docker runtime (explicit sudo).
     pkgs = (*OCR_APT_DEPS, *RUNTIME_APT_DEPS)
     cprint(f"  Installing OCR system deps + docker runtime (sudo apt-get): {', '.join(pkgs)}…",
            role="text_strong")

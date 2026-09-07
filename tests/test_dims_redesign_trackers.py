@@ -1,9 +1,4 @@
-"""Unit tests for the D-SPEC-101 dims-redesign breath trackers.
-
-Covers the shared expression/willing/change/variance trackers plus the
-extended InnerSpiritWindowTracker (Phase-1 completion + Phase-2 outer).
-Run: python -m pytest tests/test_dims_redesign_trackers.py -v -p no:anchorpy
-"""
+"""Unit tests for the dims-redesign breath trackers."""
 from titan_hcl.logic.expression_window_tracker import (
     ExpressionWindowTracker, ChangeBreathTracker, EmaVarianceTracker, MODALITIES)
 from titan_hcl.logic.inner_spirit_sidecar import InnerSpiritWindowTracker

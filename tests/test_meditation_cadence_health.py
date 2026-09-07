@@ -1,17 +1,4 @@
-"""Falsifiers for claim C (PLAN_meditation_supervision_selfheal) — close the
-meditation-monitoring blind spot.
-
-The overdue-watchdog lives INSIDE the meditation worker, so a dead/DISABLED
-worker = dead watchdog = no alert (why the Maker heard 73h late). Two parts:
-
-C1 — HEALTH_HEAL_FAILED must reach the Maker. It was emitted to the bus but NO
-     subscriber turned it into a Maker alert — a P1 escalation into the void.
-     `_record_heal_outcome` now calls send_maker_alert on escalation.
-
-C2 — a worker-INDEPENDENT meditation-cadence health plugin reads the meditation
-     SHM slot's last_ts (via MeditationStateReader) and returns DOWN + heal when
-     staleness exceeds the ceiling — regardless of whether the worker is alive.
-"""
+"""Falsifiers for claim C — close the meditation-monitoring blind spot."""
 from __future__ import annotations
 
 import queue
@@ -116,8 +103,9 @@ def test_plugin_ok_when_recent():
 
 
 def test_plugin_no_baseline_is_not_down():
-    """A Titan that has never meditated (last_ts=0/count=0) must NOT alarm —
-    mirrors the in-worker watchdog's skip-if-no-baseline."""
+    """A Titan that has never meditated (last_ts=0/count=0) must NOT alarm — mirrors the in-worker watchdog's skip-
+    if-no-baseline.
+    """
     p = _plugin({"last_ts": 0.0, "count": 0, "in_meditation": False})
     r = p.check()[0]
     assert r.status != "DOWN"

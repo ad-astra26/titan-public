@@ -1,34 +1,4 @@
-"""`haov.verified_rules` is computed, is read by four dims, and reaches neither.
-
-**The producer computes it.** ``MetaCGNConsumer.get_haov_stats`` returns
-``verified_rules`` (confirmed hypotheses) and ``verified_rules_high_conf``
-(confirmed with ``confidence_multiplier >= 1.2``), with an in-place comment citing
-SPEC §23.9 and noting that both *"previously defaulted to 0 because the producer
-published only the by_status nested dict."*
-
-**The consumers read it.** Four outer-spirit dims weight it:
-CHIT[5] situation_recognition (0.2) · CHIT[13] causal_attribution (**0.4**) ·
-ANANDA[5] information_accuracy (0.3) · ANANDA[9] discovery_value. The live
-formula is the Rust port (``titan-outer-spirit-rs/src/tick_loop.rs``); the Python
-``outer_spirit_tensor.py:372,479`` is the reference implementation of the same read.
-
-**Nothing in between carries it.** Two independent projections drop it:
-
-  1. ``MetaReasoningStatePublisher`` builds ``meta_cgn.haov`` as *only*
-     ``{"by_status": {"confirmed": N}}`` — the SHM slot never learns the
-     SPEC-named field.
-  2. ``outer_source_assembly`` projects ``meta_cgn_stats`` onto an 8-key
-     allowlist that does not contain ``haov`` at all — so even a fixed
-     publisher would be cut here, before the sensor cache.
-
-Fixing either alone leaves the dims reading 0. This is the same
-producer-writes-one-key / reader-wants-another family as the HAOV reward key,
-the failsafe telemetry and the knowledge miss counters — the fifth in this arc,
-and the first with **two** cuts on one path.
-
-⚠️ Bounded on purpose: ``get_haov_stats()["details"]`` carries one entry per
-hypothesis and must NOT be forwarded — the spirit sensor cache budget is 64 KiB (measured payload 10,952 B on 2026-09-06).
-"""
+"""`haov.verified_rules` is computed, is read by four dims, and reaches neither."""
 import types
 
 from titan_hcl.logic.meta_cgn import MetaCGNConsumer
@@ -127,11 +97,7 @@ def _assembled_meta_cgn_stats():
 
 
 def test_verified_rules_survives_the_sensor_cache_projection():
-    """THE CLAIM (cut 2): the 8-key allowlist drops `haov` wholesale.
-
-    titan-outer-spirit-rs reads `meta_cgn.haov.verified_rules` out of
-    sensor_cache_outer_spirit.bin. A publisher fix alone dies right here.
-    """
+    """THE CLAIM (cut 2): the 8-key allowlist drops `haov` wholesale."""
     haov = _assembled_meta_cgn_stats().get("haov")
     assert isinstance(haov, dict), (
         "outer_source_assembly projects meta_cgn onto 8 keys, none of them `haov` — "

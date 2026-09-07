@@ -1,14 +1,5 @@
-"""DK.3 (RFP §7.D-knowledge, pinned M0–M4) — the librarian wiki-lint rhythm:
-TTL re-verify (M2) · contradiction (M3) · orphan/decay (M4), + the M0
-created_epoch round-trip on the real Engram spine. Covers GD8.
-
-The lint logic (`run_wiki_lint`) is pure orchestration over an injected store, so
-M2/M3/M4 are unit-tested with a fake store; a separate integration test proves the
-M0 `created_epoch` column round-trips through the real Kuzu Engram node and that
-`decay_groundedness` durably lowers `axis_used` + `concept_has_consumers` detects
-an incoming COMPOSED_FROM edge.
-
-Run: python -m pytest tests/test_wiki_lint.py -v -p no:anchorpy
+"""DK.3 (pinned M0–M4) — the librarian wiki-lint rhythm: TTL re-verify (M2) · contradiction (M3) · orphan/decay
+(M4), + the M0 created_epoch round-trip on the real Engram spine. Covers.
 """
 from __future__ import annotations
 
@@ -24,8 +15,9 @@ from titan_hcl.synthesis.wiki_lint import run_wiki_lint
 # ── Fake store recording the lint's groundedness moves ────────────────
 
 class _FakeStore:
-    """Holds declarative concepts as mutable dicts; records lint operations the
-    way the real @on_writer EngramStore methods would apply them."""
+    """Holds declarative concepts as mutable dicts; records lint operations the way the real @on_writer EngramStore
+    methods would apply them.
+    """
 
     def __init__(self, concepts, consumers=None):
         # each concept: {concept_id, version, name, groundedness, anchor_tx,

@@ -1,16 +1,5 @@
-"""
-core/metabolism.py
-Monitors SOL balance for metabolic state and feature gating.
-V2.0: Real growth metrics from memory graph data.
-V3.0: 6-tier starvation table with graceful degradation (M7 Mainnet).
-
-Starvation Table (configurable via titan_params.toml [metabolism.tiers.*]):
-  > 1.0 SOL  → THRIVING    — Full capabilities, rate 100%
-  0.3 - 1.0  → HEALTHY     — Normal operation, rate 100%
-  0.15 - 0.3 → CONSERVING  — All services at 50% rate
-  0.05 - 0.15→ SURVIVAL    — Consciousness + memory only, services stopped
-  < 0.05     → EMERGENCY   — Contact Maker Protocol (M9), minimal loop
-  < 0.01     → HIBERNATION — Save state, write testament, stop
+"""core/metabolism.py Monitors SOL balance for metabolic state and feature gating. V2.0: Real growth metrics from
+memory graph data. V3.0: 6-tier starvation table with graceful degradation (M7 Mainnet).
 """
 import logging
 import math
@@ -51,8 +40,8 @@ def _load_metabolic_config() -> tuple[dict, dict, bool]:
     features = {k: dict(v) for k, v in _DEFAULT_FEATURES.items()}
     gates_enforced = False
 
-    # RFP_config_as_shm_state §7.C/C.3b: read [metabolism] from the SHM slot
-    # (config-as-state, INV-CFG-7) instead of re-parsing titan_params.toml.
+    # C.3b: read [metabolism] from the SHM slot
+    # (config-as-state) instead of re-parsing titan_params.toml.
     try:
         from titan_hcl.params import get_params
         mcfg = get_params("metabolism")
@@ -85,20 +74,15 @@ METABOLIC_TIERS, TIER_FEATURES, _GATES_ENFORCED = _load_metabolic_config()
 
 
 class MetabolismController:
-    """
-    Manages the agent's metabolic state and SOL balance.
-    Regulates energy levels, enforces governance reserves, and calculates
-    Divine Growth metrics from actual memory graph data.
+    """Manages the agent's metabolic state and SOL balance. Regulates energy levels, enforces governance reserves,
+    and calculates Divine Growth metrics from actual memory graph data.
     """
 
     def __init__(self, soul, network, memory=None, config: dict = None, social_graph=None):
-        """
-        Args:
-            soul: The SovereignSoul instance managing agent identity.
-            network: The HybridNetworkClient for Solana balance checks.
-            memory: The TieredMemoryGraph instance for growth calculations.
-            config: Optional [growth_metrics] section from config.toml.
-            social_graph: Optional SocialGraph instance for real interaction data.
+        """Args: soul: The SovereignSoul instance managing agent identity. network: The HybridNetworkClient for Solana
+        balance checks. memory: The TieredMemoryGraph instance for growth calculations. config: Optional
+        [growth_metrics] section from config.toml. social_graph: Optional SocialGraph instance for real interaction
+        data.
         """
         self.soul = soul
         self.network = network
@@ -123,8 +107,6 @@ class MetabolismController:
         # Cached balance for banner (updated by get_current_state)
         self._last_balance: float | None = None
 
-        # Mainnet Lifecycle Wiring rFP (2026-04-20): gate kill-switch +
-        # ring buffer of recent gate decisions for observability.
         self._gates_enforced = _GATES_ENFORCED
         self._gate_decisions: deque = deque(maxlen=_GATE_DECISION_RING_SIZE)
         self._gate_decision_counts: dict[str, int] = {}  # caller → total evaluations
@@ -139,12 +121,7 @@ class MetabolismController:
         return max(1.0, min(100.0, (bal / 2.0) * 100))
 
     async def get_current_state(self) -> str:
-        """
-        Check wallet balance and return metabolic state.
-
-        Returns legacy states for backwards compatibility.
-        Use get_metabolic_tier() for the 6-tier system.
-        """
+        """Check wallet balance and return metabolic state."""
         balance = await self.network.get_balance()
         self._last_balance = balance
 
@@ -159,10 +136,7 @@ class MetabolismController:
             return "STARVATION"
 
     def _update_tier(self, balance: float) -> str:
-        """Update the 6-tier metabolic state from SOL balance.
-
-        Thresholds are read from METABOLIC_TIERS (configurable via titan_params.toml).
-        """
+        """Update the 6-tier metabolic state from SOL balance."""
         prev_tier = self._current_tier
 
         # Walk tiers top-down by min_sol threshold
@@ -193,21 +167,12 @@ class MetabolismController:
         return self._current_tier
 
     def can_use_feature(self, feature: str) -> bool:
-        """Check if a feature is available at the current metabolic tier.
-
-        Features: memos, nfts, expression, research, social
-        """
+        """Check if a feature is available at the current metabolic tier."""
         tier_features = TIER_FEATURES.get(self._current_tier, {})
         return tier_features.get(feature, False)
 
     def get_service_gate(self, feature: str) -> tuple[bool, float, str]:
-        """Check if a service should run and at what rate.
-
-        Returns (allowed, rate_factor, reason) — a universal gate for any service.
-        - allowed: True if the feature is enabled at this tier
-        - rate_factor: 1.0 = every invocation, 0.5 = half, 0.0 = none
-        - reason: human-readable explanation
-        """
+        """Check if a service should run and at what rate."""
         tier = self._current_tier
         features = TIER_FEATURES.get(tier, {})
         tier_info = METABOLIC_TIERS.get(tier, {})
@@ -235,26 +200,7 @@ class MetabolismController:
         return self._gate_decisions[-1].get("reason", "")
 
     def evaluate_gate(self, feature: str, caller: str = "") -> tuple[bool, float]:
-        """Universal call-site entry point for metabolism gates.
-
-        Decides whether a service/call should proceed at the current tier, and
-        records the decision in a ring buffer for observability.
-
-        Semantics:
-          - `gates_enforced = False` (observation-only): always returns (True, 1.0).
-            The underlying decision is still logged + ringed so 24h soaks can
-            confirm decisions match expectations before flipping enforcement.
-          - `gates_enforced = True`: returns the real decision. If the gate is
-            closed, the caller MUST skip the work. `rate_multiplier < 1.0` means
-            the caller should probabilistically skip (random() > rate → skip).
-
-        Args:
-            feature: One of TIER_FEATURES keys (memos, nfts, expression, research, social).
-            caller: Human-readable call-site name for log + ring buffer. Optional.
-
-        Returns:
-            (should_proceed, rate_multiplier)
-        """
+        """Universal call-site entry point for metabolism gates."""
         allowed, rate, reason = self.get_service_gate(feature)
         tier = self._current_tier
         enforced = self._gates_enforced
@@ -351,12 +297,8 @@ class MetabolismController:
     # Divine Growth Metrics (real data from memory graph)
     # -------------------------------------------------------------------------
     async def get_learning_velocity(self) -> float:
-        """
-        Learning Velocity from actual memory graph data.
-        Score = min(1.0, ln(effective_nodes + 1) / ln(saturation + 1))
-
-        Uses persistent node count weighted by average effective_weight
-        (neuroplasticity-adjusted) from the last 24 hours.
+        """Learning Velocity from actual memory graph data. Score = min(1.0, ln(effective_nodes + 1) / ln(saturation +
+        1))
         """
         if not self.memory:
             return 0.5
@@ -380,17 +322,7 @@ class MetabolismController:
         return score
 
     async def get_social_density(self) -> float:
-        """
-        Social Density based on unique interactors, median sentiment, and Social Gravity.
-
-        Social Gravity captures two ratio-based signals:
-          - Social Pressure:  mentions_received / max(1, replies_sent)
-            High ratio = the world wants the Titan's attention (increases arousal).
-          - Social Reward:    reply_likes / max(1, replies_sent)
-            High ratio = the Titan's replies resonate (increases valence).
-
-        Final Score = (Volume * 0.25) + (Sentiment * 0.35) + (Gravity * 0.40)
-        """
+        """Social Density based on unique interactors, median sentiment, and Social Gravity."""
         if not self.memory:
             return 0.5
 
@@ -450,12 +382,8 @@ class MetabolismController:
         return 0.1
 
     async def get_directive_alignment(self) -> float:
-        """
-        Directive alignment score based on gatekeeper routing history.
-        Higher sovereign action ratio = better alignment with prime directives.
-
-        Uses gatekeeper stats from memory if available, otherwise estimates
-        from the ratio of high-weight persistent memories.
+        """Directive alignment score based on gatekeeper routing history. Higher sovereign action ratio = better
+        alignment with prime directives.
         """
         if not self.memory:
             return 0.5

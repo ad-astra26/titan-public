@@ -1,6 +1,7 @@
-"""P7 — clean-baseline reset (uncollapse). reset_policy_artifacts clears the
-collapsed routing-policy state (π weights, IQL nets, level, replay buffer) so the
-next boot cold-starts on the IQL loop, while KEEPING the verified macros."""
+"""P7 — clean-baseline reset (uncollapse). reset_policy_artifacts clears the collapsed routing-policy state (π
+weights, IQL nets, level, replay buffer) so the next boot cold-starts on the IQL loop, while KEEPING the
+verified macros.
+"""
 import os
 import tempfile
 

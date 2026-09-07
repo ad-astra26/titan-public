@@ -1,17 +1,4 @@
-"""
-Tests for Phase C Session 3 publishers (rFP §4.B.2-5 + §4.B.9-11).
-
-Covers:
-  - BaseStatePublisher: init, encode/oversize/write fail isolation,
-    heartbeat ticks, get_stats
-  - 7 concrete publishers: schema correctness, cold-boot stub, msgpack
-    round-trip via StateRegistryReader
-  - MultiSlotStatePublisher: composition + per-slot failure isolation
-  - WorkerPublisherRunner: thread starts + state_fetcher exception
-    isolation
-
-Run: ``python -m pytest tests/test_session3_publishers.py -v -p no:anchorpy``
-"""
+""""""
 from __future__ import annotations
 
 import logging
@@ -63,9 +50,9 @@ def _read_slot(spec, shm_root):
 
 
 class _DummySpec:
-    """Tiny RegistrySpec-shaped duck for base-class tests not tied to
-    a real SPEC slot (we keep BaseStatePublisher unit tests independent
-    from session3 specs to stay focused)."""
+    """Tiny RegistrySpec-shaped duck for base-class tests not tied to a real slot (we keep BaseStatePublisher unit
+    tests independent from session3 specs to stay focused).
+    """
 
     name = "test_dummy"
     schema_version = 1
@@ -124,8 +111,9 @@ def test_base_oversize_logged_critical_no_write(shm_root, caplog):
 
 
 def test_base_compute_payload_raises_isolated(shm_root):
-    """Subclass _compute_payload raising must NOT crash the thread —
-    BaseStatePublisher.publish catches and counts it."""
+    """Subclass _compute_payload raising must NOT crash the thread — BaseStatePublisher.publish catches and counts
+    it.
+    """
     import numpy as np
     from titan_hcl.core.state_registry import RegistrySpec
 
@@ -229,11 +217,9 @@ def test_agency_state_cold_boot(shm_root):
 
 
 def test_agency_state_full_history_stays_under_cap(shm_root):
-    """Regression for BUG-AGENCY-STATE-PAYLOAD-OVER-8192B (2026-06-22): a full
-    500-entry `_history` deque must NOT overflow AGENCY_STATE_MAX_BYTES — the
-    serialized posture digest is bounded while the aggregate counters span the
-    full deque. Before the fix, all 500 entries were serialized (~29KB) and
-    every publish was rejected oversize, freezing the slot."""
+    """Before the fix, all 500 entries were serialized (~29KB) and every publish was rejected oversize, freezing the
+    slot.
+    """
     from titan_hcl._phase_c_constants import AGENCY_STATE_MAX_BYTES
     from titan_hcl.logic.agency_state_publisher import _POSTURE_DIGEST_MAX
 
@@ -340,11 +326,7 @@ def test_reflex_state_cold_boot(shm_root):
 
 
 def test_social_perception_state_round_trip(shm_root, tmp_path, monkeypatch):
-    """D-SPEC-89 (2026-05-18): sentiment fields come from the
-    `events_teacher.db.felt_experiences` table, NOT `inner_state.observables`
-    (the old observables path was a dead end → sentiment_ema=0 fleet-wide).
-    Seed a temp DB and assert the [-1,1]→[0,1] sentiment mapping + derived
-    rates."""
+    """Seed a temp DB and assert the [-1,1]→[0,1] sentiment mapping + derived rates."""
     import sqlite3
     import titan_hcl.logic.social_perception_state_publisher as sp_mod
 
@@ -426,8 +408,7 @@ def test_output_verifier_state_cold_boot(shm_root):
 
 
 def test_multi_slot_composition(shm_root):
-    """Multi-slot composer publishes to ALL slots per tick; failure of
-    one slot does NOT block the others."""
+    """Multi-slot composer publishes to ALL slots per tick; failure of one slot does NOT block the others."""
     p1 = AssessmentStatePublisher(titan_id="T_TEST")
     p2 = AgencyStatePublisher(titan_id="T_TEST")
     multi = MultiSlotStatePublisher(publishers=[p1, p2])
@@ -438,10 +419,6 @@ def test_multi_slot_composition(shm_root):
                     "trend": 0.0, "score_variance": 0.0,
                     "research_avg_score": 0.5}
 
-    # Both publishers receive the SAME args here — but only the first
-    # one matches; the second one expects an AgencyModule, gets the
-    # _Assess stub, runs its defensive shape walk, returns cold-boot-style
-    # payload (since _Assess doesn't have _action_counter).
     multi.publish(_Assess())
 
     s1 = p1.get_stats()
@@ -456,8 +433,9 @@ def test_multi_slot_composition(shm_root):
 
 
 def test_worker_publisher_runner_thread_starts(shm_root):
-    """run_worker_publisher must start a daemon thread that ticks and
-    survives state_fetcher returning None or raising."""
+    """run_worker_publisher must start a daemon thread that ticks and survives state_fetcher returning None or
+    raising.
+    """
     from titan_hcl.logic.worker_publisher_runner import run_worker_publisher
     pub = _make_dummy_publisher(shm_root)
     fetch_count = {"n": 0}

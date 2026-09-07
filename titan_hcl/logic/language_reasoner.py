@@ -1,14 +1,4 @@
-"""
-Language Mini-Reasoner — analyzes composition quality and vocabulary dynamics.
-
-Primitives:
-  PARSE_INTENT:       Analyze recent composition queue → dominant intent, emotional tone
-  MATCH_PATTERN:      Compare compositions vs grammar patterns → novelty score
-  EVALUATE_EXPRESSION: Rate quality of recent compositions → improvement direction
-
-Runs at Mind rate (23.49 Hz computation gate). Feeds language analysis
-to main reasoning via MiniReasonerRegistry.query("language").
-"""
+"""Language Mini-Reasoner — analyzes composition quality and vocabulary dynamics."""
 import logging
 import numpy as np
 

@@ -1,13 +1,4 @@
-"""Tests for ChainArchive.update_embeddings_batch — the Tier 1 fix for
-autoencoder dream-cycle bottleneck (2026-04-16).
-
-Validates:
- - All pairs persist
- - Single-transaction semantics (no partial writes on exception)
- - Empty input is a no-op
- - Large batches (100+ pairs) complete in O(1) commits not O(N) commits
- - Retry/backoff still applies on BUSY
-"""
+""""""
 
 from __future__ import annotations
 
@@ -97,10 +88,8 @@ def test_batch_preserves_other_rows(chain_archive):
 
 
 class _ConnectionWrapper:
-    """Proxy that forwards everything to a real sqlite3.Connection while
-    letting us observe commit/executemany calls. Needed because sqlite3
-    Connection attributes are read-only C slots, so you can't just assign
-    to conn.commit.
+    """Proxy that forwards everything to a real sqlite3.Connection while letting us observe commit/executemany calls.
+    Needed because sqlite3 Connection attributes are read-only C slots, so you can't just assign to conn.commit.
     """
     def __init__(self, real_conn):
         self._real = real_conn

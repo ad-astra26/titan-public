@@ -1,10 +1,4 @@
-"""Tests — llm_pipeline.topic_extractor (Phase 3 P3.C).
-
-Deterministic in-process topic-tag derivation from
-inner_memory.db.knowledge_concepts.topic. Used by verify_post_async
-to populate the conversation-fork TX `topic_tags` carry + arch §7
-`topic:<X>` tag list.
-"""
+"""Tests — llm_pipeline.topic_extractor."""
 from __future__ import annotations
 
 import os

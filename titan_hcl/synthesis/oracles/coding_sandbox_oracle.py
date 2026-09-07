@@ -1,37 +1,4 @@
-"""Phase 6 — `coding_sandbox` TruthOraclePlug (§P6.B; SPEC §25.3 + §25.5).
-
-Wraps the existing `CodingSandboxHelper`
-(`titan_hcl/logic/agency/helpers/coding_sandbox.py`) as a
-`TruthOraclePlug` for deterministic code + math claims.
-
-Per SPEC §25.3 day-one set + arch §11.1: free oracle (always admits per
-INV-Syn-13). Claim domains served:
-
-- **code_correctness** — "does this Python code produce X?" The claim
-  payload carries `{language: "python", code: <src>, expected_stdout?:
-  <str>, assertion?: <str>}`. Verdict:
-    - `"true"` if `expected_stdout` matches stdout (or `assertion`
-      evaluates to truthy when explicit).
-    - `"false"` if stdout disagrees / assertion fails / runtime exception.
-    - `"unknown"` if AST validation rejects the source (un-verifiable
-      shape — caller might re-issue with valid code).
-
-- **math_correctness** — "does this expression equal X?" The claim
-  payload carries `{expression: <str>, expected: <number-or-str>,
-  tolerance?: <float>}`. Internally rewritten as a single-line print
-  + tolerance-aware comparison. Same verdict semantics as
-  `code_correctness`.
-
-The wrapper is **synchronous** (the `TruthOraclePlug` protocol is sync).
-The underlying `CodingSandboxHelper._run_code()` is itself sync — the
-helper's `async execute()` wrapper exists for the FastAPI hot path.
-The synthesis_worker process calls `verify()` synchronously from its
-recv loop; no asyncio bridge needed here.
-
-`evidence_ref` carries a content-addressed digest of the (code,
-expected) tuple so two callers verifying the same claim get the same
-ref — making the verdict re-discoverable on the chain by stable hash.
-"""
+"""`coding_sandbox` TruthOraclePlug."""
 from __future__ import annotations
 
 import hashlib
@@ -53,25 +20,13 @@ SUPPORTED_DOMAINS = frozenset({"code_correctness", "math_correctness"})
 
 
 def _evidence_ref(payload: dict[str, Any]) -> str:
-    """Stable hash of the claim payload — re-discovery key for the chain.
-
-    Hashing the FULL canonical payload (not just `code`) so a claim
-    with a different `expected_stdout` is a distinct verdict from the
-    same code with another expectation — both are independently
-    verifiable + auditable.
-    """
+    """Stable hash of the claim payload — re-discovery key for the chain."""
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _math_payload_to_code(payload: dict[str, Any]) -> tuple[str, Optional[str], Optional[str]]:
-    """Lower a math_correctness claim to a code_correctness shape.
-
-    Returns ``(generated_code, expected_stdout, assertion)``. The
-    generated code is a minimal print(expression). Tolerance handling
-    lives in the verdict comparator below — we always compare stdout as
-    a string, then if both sides parse as floats we apply `tolerance`.
-    """
+    """Lower a math_correctness claim to a code_correctness shape."""
     expr = str(payload.get("expression", ""))
     expected = payload.get("expected")
     if expr == "":
@@ -102,25 +57,19 @@ def _stdout_matches(actual: str, expected: str, tolerance: float) -> bool:
 
 
 class CodingSandboxOracle:
-    """TruthOraclePlug wrapping `CodingSandboxHelper`.
-
-    Instantiate once per synthesis_worker boot; pass the same instance
-    to the `ToolPlug` wrapper in P6.I so one underlying helper serves
-    both surfaces (sandbox-as-oracle + sandbox-as-tool — arch §11.1
-    "doubles as a ToolPlug"; SPEC §25.3 "same instance as the
-    truth-oracle, two thin wrappers").
-    """
+    """TruthOraclePlug wrapping `CodingSandboxHelper`."""
 
     oracle_id: str = "coding_sandbox"
-    cost_class: str = "free"  # INV-Syn-13: always admits
+    cost_class: str = "free"
 
     def __init__(self, helper: Optional[CodingSandboxHelper] = None):
         self._helper = helper or CodingSandboxHelper()
 
     @property
     def helper(self) -> CodingSandboxHelper:
-        """Expose the underlying helper so the P6.I `coding_sandbox_tool`
-        wrapper can share the same instance (one resource, two surfaces)."""
+        """Expose the underlying helper so the `coding_sandbox_tool` wrapper can share the same instance (one resource,
+        two surfaces).
+        """
         return self._helper
 
     def can_handle(self, domain: str) -> bool:
@@ -131,7 +80,7 @@ class CodingSandboxOracle:
         ts_now = time.time()
 
         if not self.can_handle(claim.domain):
-            # Defensive — the OracleRouter (P6.F) should not dispatch
+            # Defensive — the OracleRouter should not dispatch
             # claims this plug rejects, but if it does, return a clean
             # "unknown" so the router doesn't crash mid-routing.
             return OracleVerdict(

@@ -1,10 +1,4 @@
-"""
-titan_hcl.inference.openrouter — OpenRouter inference provider.
-
-Lifts `agent.py:_build_openrouter` into the provider abstraction. Used
-for Agno chat agent paths when configured; direct HTTP inference is
-also exposed via the standard chat() / stream_chat() surface.
-"""
+"""titan_hcl.inference.openrouter — OpenRouter inference provider."""
 from __future__ import annotations
 
 import json
@@ -25,16 +19,10 @@ class OpenRouterProvider(InferenceProvider):
     """OpenRouter inference provider — multi-model gateway."""
 
     def __init__(self, cfg: dict[str, Any]):
-        """Build from [inference] config block.
-
-        Required: openrouter_api_key (or api_key).
-        Optional: openrouter_model_id (default 'meta-llama/llama-3.3-70b-instruct'),
-                 max_tokens (default 4096).
-        """
+        """Build from [inference] config block."""
         self._api_key = cfg.get("openrouter_api_key", cfg.get("api_key", ""))
         self._model = cfg.get("openrouter_model_id", _DEFAULT_MODEL)
         self._max_tokens = int(cfg.get("max_tokens", 4096))
-        # Phase 2 Chunk ζ.0 (D-SPEC-79, 2026-05-18) — model-class registry.
         self._model_class_map = {
             "fast":  cfg.get("openrouter_fast_model",  self._model),
             "light": cfg.get("openrouter_light_model", self._model),

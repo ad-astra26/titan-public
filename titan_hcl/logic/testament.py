@@ -1,15 +1,4 @@
-"""
-titan_hcl/logic/testament.py — Testament Writing for Reincarnation (M11).
-
-Before voluntary reincarnation (or forced hibernation), Titan writes a testament:
-- Why reincarnating / what happened
-- What was learned
-- Message to future self
-- Message to maker
-- Full state snapshot hash (verifiable against Arweave backup)
-
-The testament is inscribed on-chain (Solana memo) and permanently stored on Arweave.
-"""
+"""titan_hcl/logic/testament.py — Testament Writing for Reincarnation (M11)."""
 import hashlib
 import json
 import logging
@@ -57,10 +46,7 @@ class Testament:
         return hashlib.sha256(canonical.encode()).hexdigest()
 
     def format_memo(self) -> str:
-        """Format testament for on-chain memo inscription (~250 bytes).
-
-        Human-readable AND Titan-parseable.
-        """
+        """Format testament for on-chain memo inscription (~250 bytes)."""
         lines = [
             f"TESTAMENT|type={self.testament_type}|cycle={self.great_cycle}|"
             f"e={self.epoch_id}|age={self.developmental_age}|em={self.emotion}",

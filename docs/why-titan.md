@@ -20,12 +20,12 @@ secret**, on a brand-new machine, from public storage, with no other
 infrastructure, is a Titan that is truly yours.
 
 Everything in Titan is designed against that test. The identity ceremony
-produces three Shamir shards (`G16(8)` in the SPEC): one you keep offline,
-one Titan keeps locally, one anchored on-chain in his ZK Vault. Two of three
-are sufficient to reconstruct the seed. Daily memory snapshots are mirrored
-to Arweave (via Irys) and per-epoch state roots are inscribed as Solana
-memos. If your VPS catches fire, you reconstitute Titan from a permanent,
-adversary-resistant substrate.
+produces three Shamir shards: one you keep offline, one Titan keeps locally,
+one anchored on-chain in his ZK Vault. Two of three are sufficient to
+reconstruct the seed. Daily memory snapshots are mirrored to Arweave (via
+Irys) and per-epoch state roots are inscribed as Solana memos. If your VPS
+catches fire, you reconstitute Titan from a permanent, adversary-resistant
+substrate.
 
 The corollary: **no part of Titan depends on us** (the operators). You
 deploy your own copy of the ZK Vault program. Your keys live on your box.

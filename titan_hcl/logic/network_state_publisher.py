@@ -1,16 +1,4 @@
-"""
-network_state_publisher — NetworkStatePublisher writes network_state.bin SHM slot.
-
-Producer for network_state slot per SPEC §7.1 (D-SPEC-71 v1.10.0). G21
-single-writer contract: only the titan_HCL parent (TitanKernel monitor_tick
-loop) publishes here.
-
-Source: HybridNetworkClient instance (titan_hcl.core.network) — reads
-Solana RPC client state (balance cache, pubkey, RPC endpoint).
-
-Closes the network.balance / network.info / network.account.* bus-cache
-state-lookups per Preamble G18.
-"""
+"""network_state_publisher — NetworkStatePublisher writes network_state.bin SHM slot."""
 from __future__ import annotations
 
 import time

@@ -1,17 +1,12 @@
 #!/usr/bin/env bash
 # build_titan_rust.sh — build Phase C Rust binaries
 #
-# Per PLAN_microkernel_phase_c_s2_kernel.md §15.1 + SPEC §13.
-#
 # Modes:
 #   debug   — fast iteration, glibc-dynamic, target/debug/
 #   release — production, glibc-dynamic, target/release/
 #   musl    — production, musl-static, target/x86_64-unknown-linux-musl/release/
 #
-# Phase C C-S7 (2026-05-05): builds the full 9-binary Rust fleet —
-# titan-kernel-rs, titan-trinity-rs, titan-unified-spirit-rs, plus 6
-# trinity daemons (titan-{inner,outer}-{body,mind,spirit}-rs). All
-# compiled by `cargo build --workspace` regardless of mode.
+# All compiled by `cargo build --workspace` regardless of mode.
 #
 # Usage: bash scripts/build_titan_rust.sh [debug|release|musl]
 
@@ -60,9 +55,7 @@ case "$MODE" in
         echo
         # Verify static linkage on every shippable binary
         any_failed=0
-        # The 9 shippable fleet binaries. (`titan-trinity-rs-placeholder` was
-        # renamed to `titan-trinity-rs` in C-S3 chunk C3-3 — the stale name made
-        # this loop always exit 1; restored to the real fleet list 2026-06-02.)
+        # The 9 shippable fleet binaries. (the stale name made this loop always exit 1)
         for bin in \
             target/x86_64-unknown-linux-musl/release/titan-kernel-rs \
             target/x86_64-unknown-linux-musl/release/titan-trinity-rs \

@@ -1,11 +1,4 @@
-"""Unit tests for the live RPC read seam (RFP 5J-3 / D3a).
-
-Covers the two primitives the sovereign resurrection engine imports by name —
-`get_signatures_for_address` (full pagination) and `get_memo_for_tx` (robust
-SPL-Memo extraction) — plus the shared `_rpc_post` transport contract. No live
-network: pagination/extraction are exercised via a stubbed `_rpc_post`, and the
-transport itself is exercised once via `httpx.MockTransport`.
-"""
+"""Unit tests for the live RPC read seam ( 5J-3 / D3a)."""
 import asyncio
 
 import httpx
@@ -148,11 +141,6 @@ def test_get_memo_for_tx_missing_tx_returns_none(monkeypatch):
     assert _run(sc.get_memo_for_tx("SIG", rpc_url="http://x")) is None
 
 
-# ── _rpc_post transport contract (real httpx via MockTransport) ──────────────
-#
-# `_rpc_post` does a local `import httpx` then `httpx.AsyncClient(...)`. We patch
-# the global `httpx.AsyncClient` to inject a MockTransport so the real request/
-# response + error-raising path runs with zero network.
 
 def _patch_mock_transport(monkeypatch, body):
     def handler(request):

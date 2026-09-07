@@ -1,17 +1,4 @@
-"""Phase 7 — BufferCache unit tests (D-SPEC-PHASE7 / INV-Syn-16/17).
-
-Covers:
-- get returns None on unset; cached value otherwise
-- set updates dict + emits bus payload (op=set)
-- clear drops dict entry + emits bus payload (op=clear)
-- bus emit failure soft-fails (no raise) per INV-Syn-17
-- lazy hydrate from snapshot on first cold access
-- stale snapshot (> warm_threshold_s) skips hydration
-- missing snapshot is silent (no raise)
-- corrupt snapshot is silent
-- unknown buffer raises ValueError on set/clear (programmer error)
-- writes_emitted / clears_emitted counters advance
-"""
+"""BufferCache unit tests (D--PHASE7 / /17)."""
 from __future__ import annotations
 
 import json
@@ -89,7 +76,7 @@ def test_get_all_returns_all_buffers_for_chat(cache_state):
     assert set(all_bufs.keys()) == {"goal", "retrieval"}
 
 
-# ── INV-Syn-17: bus emit failure soft-fails ────────────────────────────
+# ──: bus emit failure soft-fails ────────────────────────────
 
 
 def test_set_bus_emit_failure_does_not_raise(tmp_path):
@@ -223,8 +210,9 @@ def test_clear_unknown_buffer_raises(cache_state):
 
 
 def test_get_unknown_buffer_returns_none(cache_state):
-    """get is permissive — used by tools that may pass through unknown
-    names (caller-side validation lives in the tool layer)."""
+    """get is permissive — used by tools that may pass through unknown names (caller-side validation lives in the
+    tool layer).
+    """
     cache, _, _, _ = cache_state
     assert cache.get("x", "brain") is None
 

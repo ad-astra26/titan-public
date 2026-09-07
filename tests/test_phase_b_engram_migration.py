@@ -1,11 +1,4 @@
-"""Phase B — Concept→Engram Kuzu copy-migration tests (RFP_synthesis_engram_grounding §7.B / G2).
-
-Builds a graph on the LEGACY (pre-Phase-B) `Concept` schema, runs
-`migrate_concept_to_engram`, and asserts: node count preserved, all 4 spine
-edge types preserved, the 5 new columns present (axes 0.0 / domain_hint NULL),
-`Concept` dropped, `Engram` present, `COMPILED_FROM` (non-spine rel) untouched,
-plus idempotency + the fresh-install guard.
-"""
+"""Concept→Engram Kuzu copy-migration tests."""
 import pytest
 
 kuzu = pytest.importorskip("kuzu")
@@ -90,7 +83,7 @@ def test_migration_preserves_nodes_edges_and_adds_axes(tmp_path):
     assert out["migrated"] is True and out["reason"] == "ok"
     assert out["nodes"] == 2
     assert out["edges"] == 3  # COMPOSED_FROM + USES_SKILL + EXPLORES
-    # Concept gone, Engram present with no node loss (G2).
+    # Concept gone, Engram present with no node loss.
     assert not _table_exists(c, "Concept")
     assert _table_exists(c, "Engram")
     assert _count_nodes(c, "Engram") == 2
@@ -130,8 +123,9 @@ def test_migration_fresh_install_no_concept_is_noop(tmp_path):
 
 
 def test_migration_empty_concept_trivial(tmp_path):
-    """knowledge_graph.kuzu case: a Concept table with zero rows migrates to an
-    empty Engram (0 nodes, 0 edges) and drops Concept — no snapshot needed."""
+    """knowledge_graph.kuzu case: a Concept table with zero rows migrates to an empty Engram (0 nodes, 0 edges) and
+    drops Concept — no snapshot needed.
+    """
     g = _make_legacy_graph(str(tmp_path / "empty.kuzu"))
     out = migrate_concept_to_engram(g)
     assert out["migrated"] is True and out["nodes"] == 0 and out["edges"] == 0

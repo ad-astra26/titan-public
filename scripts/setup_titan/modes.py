@@ -1,14 +1,4 @@
-"""The three setup modes, locked 2026-05-22 in RFP_Titan_setup_release.md.
-
-mainnet  — real GenesisNFT + own ZK Vault program deploy on Solana mainnet.
-           Requires real SOL. Full sovereign.
-devnet   — same as mainnet on devnet (airdropped test SOL). The realistic
-           tester path.
-local    — NO chain. Real identity + soul.md + birth-certificate + SSS
-           ceremony are still performed, but the on-chain anchor is skipped
-           (`genesis_ceremony.py --skip-on-chain`) and backups are OFF.
-           Lets a user *see* the whole birth ceremony with zero deps.
-"""
+""""""
 from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum

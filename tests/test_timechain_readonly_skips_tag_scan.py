@@ -1,18 +1,4 @@
-"""PROFILING.md — TimeChain read-only instances skip the O(all-blocks) tag scan.
-
-`_load_fork_state` scanned every block's tags (via eval) at every __init__ to
-build `_tag_counts`, which is consumed ONLY by `_track_tags_for_sidechain`
-(gated on `self._auto_sidechain`). For read-only / auto_sidechain=False
-instances (e.g. the api's cached TimeChain, rebuilt every 60s) that scan built a
-dict that was never read — it measured ~34% of one core in titan_hcl_api.
-
-Verifies:
-  1. auto_sidechain=True still builds _tag_counts (write instance unaffected).
-  2. auto_sidechain=False skips the scan (_tag_counts empty) BUT still builds
-     the _fork_name_to_id index that read queries depend on.
-  3. The re-scan parses the stored `str(list)` tags via ast.literal_eval
-     (no eval), so the counts round-trip correctly.
-"""
+"""PROFILING.md — TimeChain read-only instances skip the O(all-blocks) tag scan."""
 from titan_hcl.logic.timechain import (
     BlockPayload, TimeChain, FORK_DECLARATIVE,
 )

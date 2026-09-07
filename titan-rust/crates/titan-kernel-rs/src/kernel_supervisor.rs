@@ -1,39 +1,4 @@
-//! kernel_supervisor — Kernel's child supervisor wrapper (Phase C C-S7).
-//!
-//! Wires the existing `titan-core::supervisor::Supervisor` framework
-//! (decision logic + escalation handshake + reason classification) to
-//! actual `tokio::process::Child` lifecycles for the kernel's two direct
-//! children:
-//!
-//! 1. `trinity-substrate` (titan-trinity-rs)
-//! 2. `titan_HCL` (python -m titan_hcl)
-//!
-//! Mirrors the proven shape of `titan-unified-spirit-rs::supervise::DaemonSupervisor`
-//! that already supervises the 6 leaf trinity daemons.
-//!
-//! # Restart cascade (SPEC §11.B)
-//!
-//! For each child, a tokio task awaits `Child::wait()`. On exit:
-//!
-//! 1. If shutdown is in progress → log clean exit, return.
-//! 2. Else → classify exit code → `Supervisor::handle_child_exit` → match
-//!    `RestartDecision`:
-//!    - `Respawn { delay }` → sleep delay, call spawn_fn again, register
-//!      new pid, loop.
-//!    - `Escalate { escalation_id }` → kernel-self short-circuit: call
-//!      `kernel_default_decision(reason)` directly (kernel IS the
-//!      escalation recipient per SPEC §11.B.1 step 4) → act on decision:
-//!        - `Terminate` → kernel exits with code 64 (escalation range
-//!          per SPEC §15) → systemd cascades a fresh kernel restart.
-//!        - `Halt` → leave child dead; periodic CHILD_DOWN reminder.
-//!        - `Continue` → reset counter, loop (re-attempt respawn).
-//!    - `RespawnBlocked { blocked_dep, recheck_interval }` → sleep
-//!      recheck_interval, retry pre-respawn dep check (handled by
-//!      Supervisor on next exit cycle).
-//!    - `NoRestart` → log + return (child marked restart_on_crash=false).
-//!
-//! Every transition is published via `JsonlSupervisionPublisher` →
-//! supervision.jsonl + bus broker fanout.
+//! kernel_supervisor — Kernel's child supervisor wrapper.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -62,24 +27,21 @@ use crate::spawn::{
 };
 use crate::supervision_log::{JsonlSupervisionPublisher, SupervisionLogError};
 
-/// Canonical child name for the trinity-substrate (titan-trinity-rs)
-/// child. MUST match SPEC §9.A.
+/// Canonical child name for the trinity-substrate (titan-trinity-rs) child. MUST match
 pub const CHILD_NAME_SUBSTRATE: &str = "trinity-substrate";
 
-/// Canonical child name for the guardian_hcl (L1 supervisor) Python peer.
-/// Historically "titan_HCL" (the supervised "python" child); kept stable for
-/// the supervision.jsonl audit trail. MUST match SPEC §9.B.
+/// Canonical child name for the guardian_hcl (L1 supervisor) Python peer. Historically "titan_HCL" (the
+/// supervised "python" child); kept stable for the supervision.jsonl audit trail. MUST match
 pub const CHILD_NAME_PYTHON: &str = "titan_HCL";
 
-/// Phase 11 §11.I.1 / §11.B.4 — the titan_hcl (L2 orchestrator) Python peer.
+/// the titan_hcl (L2 orchestrator) Python peer.
 pub const CHILD_NAME_TITAN_HCL: &str = "titan_hcl";
 
-/// Phase 11 §11.I.1 / §11.B.4 — the titan_hcl_api (L3) Python peer.
+/// the titan_hcl_api (L3) Python peer.
 pub const CHILD_NAME_TITAN_HCL_API: &str = "titan_hcl_api";
 
-/// Which spawn function respawns a given supervised child (Phase 11.x — kernel
-/// now supervises all 3 Python peers + substrate; each must respawn via its
-/// OWN spawn fn, not a single hardcoded one). Normalizes the substrate spawn
+/// Which spawn function respawns a given supervised child (kernel now supervises all 3 Python peers + substrate;
+/// each must respawn via its OWN spawn fn, not a single hardcoded one). Normalizes the substrate spawn
 /// (`Result<Child>`) to the python peers' `Result<Option<Child>>` shape.
 #[derive(Clone, Copy, Debug)]
 enum RespawnKind {
@@ -100,10 +62,9 @@ impl RespawnKind {
     }
 }
 
-/// SPEC §11.B.5 / D-SPEC-149 — a deliberate, zero-downtime api code-reload
-/// request delivered to the api `watch_loop` from the kernel's inbound
-/// `KERNEL_API_RELOAD_REQUEST` bus subscriber. Carries the bus-payload
-/// provenance fields (`{reason, requested_by}` per §8.1) for the audit log.
+/// a deliberate, zero-downtime api code-reload request delivered to the api `watch_loop` from the kernel's
+/// inbound `KERNEL_API_RELOAD_REQUEST` bus subscriber. Carries the bus-payload provenance fields (`{reason,
+/// requested_by}`) for the audit log.
 #[derive(Debug, Clone)]
 pub struct ApiReloadCommand {
     /// Free-text reason from the operator (`reload-api` surface).
@@ -112,15 +73,14 @@ pub struct ApiReloadCommand {
     pub requested_by: String,
 }
 
-/// What a `watch_loop` iteration woke on: the child exited (crash path) or a
-/// planned api-reload command arrived (api child only). Distinguishing these
-/// is load-bearing — a planned drain must NOT be classified as a crash (the
-/// §11.B.5 crash-vs-planned-swap trap).
+/// What a `watch_loop` iteration woke on: the child exited (crash path) or a planned api-reload command arrived
+/// (api child only). Distinguishing these is load-bearing — a planned drain must NOT be classified as a crash
+/// (the crash-vs-planned-swap trap).
 enum WatchEvent {
     /// `child.wait()` resolved — the child process exited.
     Exit(std::io::Result<std::process::ExitStatus>),
-    /// A reload command arrived on the api reload channel (`Some`), or the
-    /// channel closed (`None` → drop reload capability, keep crash-watching).
+    /// A reload command arrived on the api reload channel (`Some`), or the channel closed (`None` → drop reload
+    /// capability, keep crash-watching).
     Reload(Option<ApiReloadCommand>),
 }
 
@@ -144,50 +104,43 @@ pub enum KernelSupervisorError {
     },
 }
 
-/// Kernel-level supervisor — tracks substrate + python_main with full
-/// SPEC §11.B restart cascade.
+/// Kernel-level supervisor — tracks substrate + python_main with full restart cascade.
 pub struct KernelChildSupervisor {
     /// Wrapped titan-core Supervisor (bookkeeping + decision logic).
     supervisor: Arc<Mutex<Supervisor>>,
-    /// supervision.jsonl publisher (writes JSONL + fans to bus broker).
-    /// Held via Arc shared with the wrapped Supervisor — the Supervisor
-    /// invokes it on every state transition; we keep an explicit reference
-    /// so the lifetime is tied to the KernelChildSupervisor.
+    /// supervision.jsonl publisher (writes JSONL + fans to bus broker). Held via Arc shared with the wrapped
+    /// Supervisor — the Supervisor invokes it on every state transition; we keep an explicit reference so the
+    /// lifetime is tied to the KernelChildSupervisor.
     #[allow(dead_code)]
     publisher: Arc<JsonlSupervisionPublisher>,
     /// Spawn config (binaries, env, paths) — shared by both children.
     spawn_config: Arc<SpawnConfig>,
-    /// Notifies the steady-state loop that we want to exit (e.g. on
-    /// `EscalationDecision::Terminate`).
+    /// Notifies the steady-state loop that we want to exit (e.g. on `EscalationDecision::Terminate`).
     shutdown: Arc<Notify>,
-    /// Whether kernel shutdown is in progress (used to distinguish clean
-    /// exits during shutdown from unexpected crashes).
+    /// Whether kernel shutdown is in progress (used to distinguish clean exits during shutdown from unexpected
+    /// crashes).
     shutdown_active: Arc<std::sync::atomic::AtomicBool>,
     /// Tokio runtime handle (for spawning watch tasks).
     runtime: tokio::runtime::Handle,
-    /// Whether the escalation policy has resolved to terminate (set by
-    /// any watch task; checked by main loop).
+    /// Whether the escalation policy has resolved to terminate (set by any watch task; checked by main loop).
     terminate_requested: Arc<std::sync::atomic::AtomicBool>,
-    /// SPEC §11.B.5 — sender half of the api-only reload channel. The
-    /// kernel's `KERNEL_API_RELOAD_REQUEST` bus subscriber clones this to
-    /// hand reload commands to the api `watch_loop`. `None` for every other
-    /// child; one bounded channel for the api.
+    /// sender half of the api-only reload channel. The kernel's `KERNEL_API_RELOAD_REQUEST` bus subscriber clones
+    /// this to hand reload commands to the api `watch_loop`. `None` for every other child; one bounded channel for
+    /// the api.
     api_reload_tx: mpsc::Sender<ApiReloadCommand>,
-    /// Receiver half — taken once by `spawn_and_watch_titan_hcl_api` and
-    /// moved into the api watch task's `tokio::select!`. Wrapped so the
-    /// single-consumer move is explicit + idempotent-guarded.
+    /// Receiver half — taken once by `spawn_and_watch_titan_hcl_api` and moved into the api watch task's
+    /// `tokio::select!`. Wrapped so the single-consumer move is explicit + idempotent-guarded.
     api_reload_rx: Mutex<Option<mpsc::Receiver<ApiReloadCommand>>>,
-    /// Broker handle for emitting the §11.B.5 `SUPERVISION_API_*` bus events
-    /// (reloaded / failed / rejected / degraded). `None` in test fixtures.
+    /// Broker handle for emitting the `SUPERVISION_API_*` bus events (reloaded / failed / rejected / degraded).
+    /// `None` in test fixtures.
     broker: Option<Arc<BusBroker>>,
-    /// shm dir (for reading the NEW api's `module_api_reload_state.bin`
-    /// readiness slot during the health-gate). Mirrors `spawn_config.shm_dir`.
+    /// shm dir (for reading the NEW api's `module_api_reload_state.bin` readiness slot during the health-gate).
+    /// Mirrors `spawn_config.shm_dir`.
     shm_dir: PathBuf,
 }
 
 impl KernelChildSupervisor {
-    /// Construct a kernel-level supervisor and register substrate + python
-    /// ChildSpecs.
+    /// Construct a kernel-level supervisor and register substrate + python ChildSpecs.
     pub fn new(
         spawn_config: SpawnConfig,
         boot_generation: u64,
@@ -203,7 +156,7 @@ impl KernelChildSupervisor {
                 .file_name()
                 .unwrap_or_else(|| std::ffi::OsStr::new("supervision.jsonl")),
         );
-        // Keep a broker handle for §11.B.5 SUPERVISION_API_* emits + capture
+        // Keep a broker handle for SUPERVISION_API_* emits + capture
         // shm_dir for the reload health-gate before spawn_config is moved.
         let broker_for_self = broker.clone();
         let shm_dir = spawn_config.shm_dir.clone();
@@ -215,24 +168,19 @@ impl KernelChildSupervisor {
         )?);
 
         // Kernel children have no critical-dep declarations yet (Maker can
-        // add via runtime override later via §11.G framework).
+        // add via runtime override later via framework).
         let dep_probe = Arc::new(MockDepProbe::default());
         let mut sup = Supervisor::new("kernel", publisher.clone(), dep_probe);
 
         // Register both ChildSpecs. critical_data_writer=true on both:
         // substrate writes shm slots, python plugin writes inner_memory.db
-        // + observatory.db etc. Their shutdown discipline matters per §11.H.
+        // observatory.db etc. Their shutdown discipline matters
         sup.register_child(ChildSpec::new(CHILD_NAME_SUBSTRATE).critical_data_writer())?;
         sup.register_child(ChildSpec::new(CHILD_NAME_PYTHON).critical_data_writer())?;
-        // Phase 11.x — titan_hcl (L2 orchestrator) + titan_hcl_api (L3) are
-        // kernel peers too; register them so the kernel watches + respawns them
-        // (previously fire-and-forget spawned → zombied on death). titan_hcl is
-        // a critical-data writer (inner_memory.db etc.); the api is read-only
-        // SHM-direct (state reads survive its restart) so not critical-data.
         sup.register_child(ChildSpec::new(CHILD_NAME_TITAN_HCL).critical_data_writer())?;
         sup.register_child(ChildSpec::new(CHILD_NAME_TITAN_HCL_API))?;
 
-        // SPEC §11.B.5 — bounded api reload channel (depth 8: a reload is a
+        // bounded api reload channel (depth 8: a reload is a
         // rare operator action; the concurrency guard in P3 rejects overlap
         // anyway, so a small buffer is ample).
         let (api_reload_tx, api_reload_rx) = mpsc::channel::<ApiReloadCommand>(8);
@@ -252,36 +200,21 @@ impl KernelChildSupervisor {
         }))
     }
 
-    /// SPEC §11.B.5 — a clone of the api reload-channel sender for the
-    /// kernel's `KERNEL_API_RELOAD_REQUEST` bus subscriber to publish
-    /// reload commands onto. The api `watch_loop` owns the receiver.
+    /// a clone of the api reload-channel sender for the kernel's `KERNEL_API_RELOAD_REQUEST` bus subscriber to
+    /// publish reload commands onto. The api `watch_loop` owns the receiver.
     pub fn api_reload_sender(&self) -> mpsc::Sender<ApiReloadCommand> {
         self.api_reload_tx.clone()
     }
 
-    /// Mark kernel shutdown in progress. Watch tasks observing child exit
-    /// after this point treat the exit as clean (graceful cascade per
-    /// SPEC §17). Idempotent.
+    /// Mark kernel shutdown in progress. Watch tasks observing child exit after this point treat the exit as clean
+    /// (graceful cascade). Idempotent.
     pub fn mark_shutdown_active(&self) {
         self.shutdown_active
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    /// SPEC §18.4 / RFP_supervision_lifecycle §7.D — explicitly SIGTERM every
-    /// supervised child (substrate, guardian_hcl, titan_hcl, titan_hcl_api) at
+    /// explicitly SIGTERM every supervised child (substrate, guardian_hcl, titan_hcl, titan_hcl_api) at
     /// SHUTDOWN_BEGIN, while the bus broker is still alive.
-    ///
-    /// This is the ordered-drain trigger under `KillMode=mixed`: systemd
-    /// signals only the kernel ($MAINPID), so the kernel — not systemd, not
-    /// PDEATHSIG — must start the children draining. Without this, the children
-    /// would only get SIGTERM via PDEATHSIG when the kernel EXITS, i.e. AFTER
-    /// `broker.stop()`, so every worker's bus-dependent save-handshake would
-    /// hang → SIGKILL (the pre-fix bug). The kernel then awaits the watch
-    /// handles (children drain over the LIVE bus) before stopping the broker.
-    ///
-    /// `mark_shutdown_active()` MUST be called first so the resulting child
-    /// exits are classified clean (no respawn). Best-effort: a missing/already-
-    /// dead pid is logged, not fatal.
     pub async fn sigterm_children(&self) {
         use nix::sys::signal::{kill, Signal};
         use nix::unistd::Pid;
@@ -298,10 +231,9 @@ impl KernelChildSupervisor {
         }
     }
 
-    /// The pids of currently-tracked (tokio-managed) children. The orphan reaper
-    /// (`crate::orphan_reaper`) uses this to distinguish OUR workers — which tokio's
-    /// per-worker `Child::wait()` reaps — from adopted orphans, which nothing else
-    /// reaps. It must never reap a pid in this set.
+    /// The pids of currently-tracked (tokio-managed) children. The orphan reaper (`crate::orphan_reaper`) uses this
+    /// to distinguish OUR workers — which tokio's per-worker `Child::wait()` reaps — from adopted orphans, which
+    /// nothing else reaps. It must never reap a pid in this set.
     pub fn tracked_pids(&self) -> std::collections::HashSet<i32> {
         self.supervisor
             .lock()
@@ -311,16 +243,14 @@ impl KernelChildSupervisor {
             .collect()
     }
 
-    /// True iff a watch task escalated to Terminate (kernel must exit
-    /// with code 64 so systemd cascades a fresh restart per SPEC §11.B.1
-    /// step 6b + §15 escalation range).
+    /// True iff a watch task escalated to Terminate (kernel must exit with code 64 so systemd cascades a fresh
+    /// restart per step 6b + escalation range).
     pub fn terminate_requested(&self) -> bool {
         self.terminate_requested
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Spawn substrate + start its watch task. Returns the JoinHandle for
-    /// the watch task (for orderly shutdown).
+    /// Spawn substrate + start its watch task. Returns the JoinHandle for the watch task (for orderly shutdown).
     pub fn spawn_and_watch_substrate(
         self: &Arc<Self>,
     ) -> Result<JoinHandle<()>, KernelSupervisorError> {
@@ -378,7 +308,7 @@ impl KernelChildSupervisor {
         Ok(Some(handle))
     }
 
-    /// Spawn titan_hcl (L2 orchestrator) + start its watch task (Phase 11.x).
+    /// Spawn titan_hcl (L2 orchestrator) + start its watch task.
     pub fn spawn_and_watch_titan_hcl(
         self: &Arc<Self>,
     ) -> Result<Option<JoinHandle<()>>, KernelSupervisorError> {
@@ -410,7 +340,7 @@ impl KernelChildSupervisor {
         Ok(Some(handle))
     }
 
-    /// Spawn titan_hcl_api (L3) + start its watch task (Phase 11.x).
+    /// Spawn titan_hcl_api (L3) + start its watch task.
     pub fn spawn_and_watch_titan_hcl_api(
         self: &Arc<Self>,
     ) -> Result<Option<JoinHandle<()>>, KernelSupervisorError> {
@@ -435,7 +365,7 @@ impl KernelChildSupervisor {
         self.supervisor
             .lock()
             .mark_running(CHILD_NAME_TITAN_HCL_API, pid)?;
-        // SPEC §11.B.5 — take the single api reload receiver (idempotent: a
+        // take the single api reload receiver (idempotent: a
         // second spawn after a watch-task exit reuses None → crash-watch only,
         // matching the channel's single-consumer contract).
         let reload_rx = self.api_reload_rx.lock().take();
@@ -452,16 +382,7 @@ impl KernelChildSupervisor {
         Ok(Some(handle))
     }
 
-    /// Per-child watch loop: await child exit, classify, decide, respawn
-    /// or escalate per SPEC §11.B.
-    ///
-    /// `reload_rx` is `Some` only for the api child (SPEC §11.B.5): the loop
-    /// then `select!`s between `child.wait()` (the unchanged crash path) and a
-    /// planned `KERNEL_API_RELOAD_REQUEST` reload command. The reload arm runs
-    /// the zero-downtime swap inline (P3) — for P2 it logs that the command
-    /// reached the loop. **Crash-vs-planned distinction is load-bearing**: a
-    /// planned drain must never be misread as a crash (it is consumed by the
-    /// swap's own `wait()`, not the loop's top-level `child.wait()`).
+    /// Per-child watch loop: await child exit, classify, decide, respawn or escalate
     async fn watch_loop(
         self: Arc<Self>,
         name: &'static str,
@@ -487,12 +408,6 @@ impl KernelChildSupervisor {
 
             let wait_result = match event {
                 WatchEvent::Reload(Some(cmd)) => {
-                    // SPEC §11.B.5 — run the zero-downtime swap inline. The
-                    // swap owns the OLD `child` handle, so the PID swap is
-                    // local + race-free. On success `child` becomes NEW; on
-                    // rollback OLD is untouched. Either way we `continue` (OLD
-                    // never enters the crash path — the planned drain consumes
-                    // OLD's exit inside the swap).
                     info!(
                         event = "KERNEL_API_RELOAD_RECEIVED",
                         child = name,
@@ -503,9 +418,9 @@ impl KernelChildSupervisor {
                     );
                     match self.run_api_swap(&mut child).await {
                         Some(new_child) => child = new_child,
-                        None => { /* rollback: keep OLD child serving */ }
+                        None => {  }
                     }
-                    // INV-API-RELOAD-2 — reject (not queue) any reload commands
+                    // reject (not queue) any reload commands
                     // that arrived during the swap. A single swap at a time.
                     if let Some(rx) = reload_rx.as_mut() {
                         while let Ok(rejected) = rx.try_recv() {
@@ -513,7 +428,7 @@ impl KernelChildSupervisor {
                                 event = "SUPERVISION_API_RELOAD_REJECTED",
                                 reason = "swap_in_flight",
                                 rejected_reason = %rejected.reason,
-                                "api reload rejected — a swap was already in-flight (INV-API-RELOAD-2)"
+                                "api reload rejected — a swap was already in-flight"
                             );
                             self.emit_api_event(
                                 "SUPERVISION_API_RELOAD_REJECTED",
@@ -586,10 +501,6 @@ impl KernelChildSupervisor {
                         delay_ms = delay.as_millis() as u64,
                         "respawning child"
                     );
-                    // Re-spawn via the child's OWN spawn function (Phase 11.x —
-                    // was a single hardcoded spawn_guardian_hcl for any python
-                    // child, which would have respawned titan_hcl/api as
-                    // guardian_hcl; RespawnKind routes each to its own fn).
                     let respawn = match kind.spawn(&self.spawn_config) {
                         Ok(Some(c)) => Some(c),
                         Ok(None) => None,
@@ -618,17 +529,6 @@ impl KernelChildSupervisor {
                     }
                 }
                 RestartDecision::Escalate { escalation_id } => {
-                    // SPEC §11.B.5 D6 / INV-API-HA — the api child must NEVER
-                    // escalate to Terminate (a full-tree bounce would take the
-                    // whole Titan down — exactly the crashloop INV-API-HA
-                    // forbids). On api escalation we override the default
-                    // policy: keep retrying the last-known-good with a CAPPED
-                    // exponential backoff (never a tight loop), reset the
-                    // counter so we never give up, and emit SUPERVISION_API_
-                    // DEGRADED so the operator sees the degraded state. A bad
-                    // *reload* can't reach here (it's caught at the §5.1 health-
-                    // gate → rollback before adoption); this is the safety net
-                    // for an adopted api that later crashes repeatedly.
                     if matches!(kind, RespawnKind::TitanHclApi) {
                         let restart_count = self
                             .supervisor
@@ -642,7 +542,7 @@ impl KernelChildSupervisor {
                             escalation_id = %escalation_id,
                             restart_count,
                             backoff_s = backoff.as_secs_f64(),
-                            "api repeated crash — capped-backoff Continue (NEVER Terminate, INV-API-HA)"
+                            "api repeated crash — capped-backoff Continue (NEVER Terminate)"
                         );
                         self.emit_api_event(
                             "SUPERVISION_API_DEGRADED",
@@ -696,12 +596,6 @@ impl KernelChildSupervisor {
                         }
                     }
 
-                    // Phase C C-S7 Gap B per Maker decision (2026-05-05):
-                    // when supervisor IS kernel, short-circuit the bus
-                    // round-trip and apply kernel_default_decision in-process.
-                    // The SUPERVISION_ESCALATION event was already published
-                    // by handle_child_exit (so supervision.jsonl has the
-                    // audit record); we just need to act on the decision.
                     let policy_decision = kernel_default_decision(reason);
                     warn!(
                         event = "SUPERVISION_ESCALATION_DECIDED",
@@ -713,12 +607,6 @@ impl KernelChildSupervisor {
                     );
                     match policy_decision {
                         EscalationDecision::Continue => {
-                            // Kernel grants more restarts: reset counter
-                            // and continue. Re-spawn on next loop iteration.
-                            // The titan-core Supervisor doesn't yet expose
-                            // a reset-counter API; for now we just exit the
-                            // watch task and let systemd handle it. (Future:
-                            // add Supervisor::reset_restart_counter.)
                             warn!(
                                 child = name,
                                 "Continue policy: counter reset not yet \
@@ -732,8 +620,7 @@ impl KernelChildSupervisor {
                         EscalationDecision::Terminate => {
                             error!(
                                 child = name,
-                                "Terminate policy: kernel will exit with code 64 \
-                                 → systemd cascades fresh tree per SPEC §11.B.1 step 6b"
+                                "Terminate policy: kernel will exit with code 64 → systemd cascades fresh tree per step 6b"
                             );
                             self.terminate_requested
                                 .store(true, std::sync::atomic::Ordering::Release);
@@ -748,7 +635,7 @@ impl KernelChildSupervisor {
                             );
                             // For Halt: leave the watch task dead; child
                             // stays down. Future: emit periodic CHILD_DOWN
-                            // reminder per SPEC §11.B.1 step 6c.
+                            // reminder per step 6c.
                             return;
                         }
                     }
@@ -782,15 +669,8 @@ impl KernelChildSupervisor {
         }
     }
 
-    /// SPEC §11.B.5 — the zero-downtime api swap (runs inside the api
-    /// watch_loop's reload arm; `old_child` is the tracked OLD api Child).
-    ///
-    /// spawn-NEW(reload-child) → SHM health-gate → drain-OLD → adopt. NEW
-    /// inherits the kernel-owned listen fd (socket activation) so it shares
-    /// OLD's accept queue — draining OLD drops zero connections.
-    /// Returns `Some(new_child)` to adopt NEW, or `None` (rollback) to keep OLD
-    /// serving. INV-API-HA: OLD is never signalled until NEW is proven RUNNING;
-    /// a failure at any gate is a no-op on OLD.
+    /// the zero-downtime api swap (runs inside the api watch_loop's reload arm; `old_child` is the tracked OLD api
+    /// Child).
     async fn run_api_swap(self: &Arc<Self>, old_child: &mut Child) -> Option<Child> {
         let old_pid = old_child.id().unwrap_or(0);
 
@@ -837,13 +717,13 @@ impl KernelChildSupervisor {
         );
 
         // 2. Health-gate NEW (SHM, pid-specific). NEW must reach RUNNING before
-        //    OLD is touched (INV-API-RELOAD-1).
+        // OLD is touched.
         let health_start = tokio::time::Instant::now();
         let healthy = self.gate_api_health(new_pid).await;
         let health_wait_s = health_start.elapsed().as_secs_f64();
 
         if !healthy {
-            // 3. Rollback — SIGKILL NEW, leave OLD serving (INV-API-RELOAD-3).
+            // 3. Rollback — SIGKILL NEW, leave OLD serving.
             warn!(
                 event = "KERNEL_API_SWAP_ROLLBACK",
                 old_pid,
@@ -901,10 +781,9 @@ impl KernelChildSupervisor {
         Some(new_child)
     }
 
-    /// Poll the NEW api's `module_api_reload_state.bin` readiness slot until
-    /// `state=="running"` AND `pid==new_pid` (pid-specific — Preamble G18 state
-    /// via SHM), bounded by `API_RELOAD_HEALTH_TIMEOUT_S`. Returns `true` once
-    /// NEW is healthy, `false` on timeout.
+    /// Poll the NEW api's `module_api_reload_state.bin` readiness slot until `state=="running"` AND `pid==new_pid`
+    /// (pid-specific — Preamble state via SHM), bounded by `API_RELOAD_HEALTH_TIMEOUT_S`. Returns `true` once NEW is
+    /// healthy, `false` on timeout.
     async fn gate_api_health(self: &Arc<Self>, new_pid: u32) -> bool {
         let slot_path = self.shm_dir.join("module_api_reload_state.bin");
         let deadline =
@@ -922,10 +801,9 @@ impl KernelChildSupervisor {
         }
     }
 
-    /// Drain + retire the OLD api: SIGTERM (uvicorn graceful — finishes
-    /// in-flight requests, closes WebSockets), bounded by
-    /// `API_RELOAD_DRAIN_TIMEOUT_S`; SIGKILL only on drain-timeout. The OLD
-    /// exit is consumed HERE (not by the watch_loop's crash arm).
+    /// Drain + retire the OLD api: SIGTERM (uvicorn graceful — finishes in-flight requests, closes WebSockets),
+    /// bounded by `API_RELOAD_DRAIN_TIMEOUT_S`; SIGKILL only on drain-timeout. The OLD exit is consumed HERE (not by
+    /// the watch_loop's crash arm).
     async fn drain_old_api(self: &Arc<Self>, old_child: &mut Child, old_pid: u32) {
         // Graceful SIGTERM (tokio's start_kill sends SIGKILL — we want a clean
         // uvicorn shutdown, so signal explicitly via nix).
@@ -953,14 +831,14 @@ impl KernelChildSupervisor {
         }
     }
 
-    /// Emit a `SUPERVISION_API_*` bus event (§8.1) via the kernel broker. A
-    /// `ts` field is appended automatically. No-op if no broker (tests).
+    /// Emit a `SUPERVISION_API_*` bus event via the kernel broker. A `ts` field is appended automatically. No-op if
+    /// no broker (tests).
     fn emit_api_event(&self, topic: &str, mut fields: Vec<(String, rmpv::Value)>) {
         let broker = match &self.broker {
             Some(b) => b.clone(),
             None => return,
         };
-        // Append a wall-clock ts (seconds) per the §8.1 payload schemas.
+        // Append a wall-clock ts (seconds) per the payload schemas.
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs_f64())
@@ -993,9 +871,8 @@ impl KernelChildSupervisor {
     }
 }
 
-/// Read the api reload-readiness slot (`module_api_reload_state.bin`) and
-/// return `(state, pid)` from the msgpack `ModuleStateEntry`, or `None` if the
-/// slot is missing / uninitialized / undecodable. Uses the canonical
+/// Read the api reload-readiness slot (`module_api_reload_state.bin`) and return `(state, pid)` from the msgpack
+/// `ModuleStateEntry`, or `None` if the slot is missing / uninitialized / undecodable. Uses the canonical
 /// `titan_state::Slot` SeqLock-safe reader (never hand-rolled offset reads).
 fn read_api_reload_state(slot_path: &Path) -> Option<(String, u32)> {
     let slot = titan_state::Slot::open(slot_path).ok()?;
@@ -1032,7 +909,7 @@ mod tests {
 
     #[test]
     fn child_names_match_spec_9a() {
-        // Per SPEC §9.A naming — these are the canonical names that
+        // Per naming — these are the canonical names that
         // appear in supervision.jsonl + arch_map supervision-log queries.
         assert_eq!(CHILD_NAME_SUBSTRATE, "trinity-substrate");
         assert_eq!(CHILD_NAME_PYTHON, "titan_HCL");
@@ -1054,7 +931,7 @@ mod tests {
 
     #[test]
     fn read_api_reload_state_decodes_state_and_pid() {
-        // SPEC §11.B.5 health-gate reader: decodes {state, pid} from the
+        // health-gate reader: decodes {state, pid} from the
         // dedicated reload-readiness slot via the canonical SeqLock Slot.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("module_api_reload_state.bin");

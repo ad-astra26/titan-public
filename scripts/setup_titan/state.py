@@ -1,14 +1,4 @@
-"""Install-state marker — idempotency + resume across runs.
-
-Lives at ~/.titan/install_state.json (alongside per-Titan config — see
-reference_t2_t3_deploy_mechanic_kernel_binary_and_rename for the convention
-that per-Titan runtime config lives in ~/.titan/, not in the repo).
-
-Stores: schema version, the chosen mode, which phases have completed, the
-timestamp of last action, the install_root path, and the version of
-setup_titan that wrote it. Used by `setup_titan repair` to know what to
-re-run, by `install --resume`, and by every phase to skip itself if already done.
-"""
+"""Install-state marker — idempotency + resume across runs."""
 from __future__ import annotations
 
 import json

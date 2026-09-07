@@ -1,11 +1,4 @@
-"""PROFILING.md F11 — get_top_memories: cadence-gated bulk decay + nlargest.
-
-get_top_memories previously applied _apply_decay to EVERY persistent node and
-did a full sort on every call (n=max(pcount,1000) every 5 s from the memory
-publisher ≈ 1.5-2% of a core). Anchor decay is negligible second-to-second, so
-the bulk sweep is now gated to once per _DECAY_ALL_INTERVAL_S and selection uses
-heapq.nlargest. Verifies ordering, exclusion, the cadence gate, and n>=len.
-"""
+"""PROFILING.md F11 — get_top_memories: cadence-gated bulk decay + nlargest."""
 import time
 
 from titan_hcl.core.memory import TieredMemoryGraph, _DECAY_ALL_INTERVAL_S

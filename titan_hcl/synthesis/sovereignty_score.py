@@ -1,40 +1,4 @@
-"""Sovereignty score — the ONE token-economy metric (RFP_synthesis_decision_authority P3).
-
-`S = w_e·E + w_v·V`, the single per-reply sovereignty score that replaces the four
-disagreeing legacy scores (gatekeeper / output_verifier / meditation / the old
-recall-ratio meter). It measures **how much of each reply Titan supplied from his
-own substrate** vs fresh LLM generation. The LLM always stays in the loop
-(INV-SDA-7) — S *measures* the saving, it does not skip the LLM.
-
-Terms (both in [0,1]):
-
-  • **E — substrate-cited token share.** Of the salient tokens in the response,
-    the fraction that trace to a *cited* substrate item. We take the union of
-    each cited item's salient tokens that actually appear in the response
-    (the `CitedUseDetector` substring heuristic, reused for tokenizer parity),
-    divided by the count of salient response tokens. High E = most of the reply's
-    vocabulary came from Titan's recalled/known substrate, not LLM construction.
-
-  • **V — verification share.** Of the cited substrate, the fraction that is
-    *independently checked* — "truth he can prove," not just produce. A cited
-    item counts as verified when its `source` is on the timechain `tx_hash`
-    spine (`TX_ANCHORED_SOURCES` — recall / self-recall / concept-spine /
-    self-skill / procedural-skill, all anchored, audit-able). Two reply-level
-    signals refine it: if the turn's tool/sandbox/oracle returned a *passing*
-    verdict (`oracle_verified`), the answer itself was computed/checked → V=1.0
-    (a sandbox-proven answer is fully provable even if it cited no substrate);
-    and if the reply *failed* the OVG consistency gate (`consistency_ok=False`),
-    it contradicted verified ground truth and is **not** verified → V=0.
-    High V = the reply leaned on truth Titan can prove (chain / oracle), not on
-    unverifiable LLM construction. (Inner-state "vcb" grounding still counts
-    toward E — "was it his" — it is just not "was it proven".)
-
-  S = clamp(w_e·E + w_v·V, 0, 1). Default weights 0.7 / 0.3 (RFP §6 D; tweakable
-  in ONE place). Pure + deterministic — no LLM call, no I/O, never raises. Computed
-  once at the post-LLM OVG boundary (cheap, O(response tokens)) so the reply's
-  TIMECHAIN_COMMIT can anchor S; persistence + rolling aggregation run off the hot
-  path in the synthesis post-turn pipeline (INV-SDA-11).
-"""
+"""Sovereignty score — the ONE token-economy metric ( P3)."""
 
 from __future__ import annotations
 
@@ -51,17 +15,9 @@ __all__ = [
     "compute_sovereignty_score",
 ]
 
-# The ONE place the weights live (RFP §6 D — calibration is a follow-up that
-# edits only these two constants / their override).
 WEIGHT_E = 0.7
 WEIGHT_V = 0.3
 
-# Surfaced-item `source` tags that are on the timechain `tx_hash` spine — i.e.
-# anchored, audit-able, independently verifiable substrate (the V numerator's
-# per-item signal). Kept as a constant so the producer (agno / context_assembler
-# surfaced-item registration) and this consumer never drift on the strings.
-# `vcb` (live inner state) and `memory`/`agno_chat` (un-anchored) are NOT here:
-# they ground E ("was it his") but do not, alone, make a claim *provable*.
 TX_ANCHORED_SOURCES = frozenset({
     "recall",
     "synthesis_self_recall",
@@ -95,24 +51,7 @@ def compute_sovereignty_score(
     oracle_verified: bool = False,
     consistency_ok: bool = True,
 ) -> SovereigntyScore:
-    """Compute the per-reply sovereignty score `S = w_e·E + w_v·V`.
-
-    Args:
-        response_text: the finalized LLM response.
-        surfaced_items: every item surfaced into context this turn (each tagged
-            with `.source`). The cited subset is selected by `cited_item_ids`.
-        cited_item_ids: the `item_id`s the response cited (from
-            `CitedUseDetector.detect` / `knowledge_moment_signal`) — the single
-            cited-use computation is reused, never recomputed here.
-        detector: a `CitedUseDetector` whose tokenizer defines "salient token"
-            (defaults to a fresh one so the function is self-contained + the
-            tokenization matches the cited-use gate exactly).
-        w_e, w_v: weights (default 0.7 / 0.3).
-
-    Soft + total: never raises; degenerate input → an all-zero score. A reply
-    that cited nothing (or surfaced nothing) is S=0 — Titan supplied none of it
-    from substrate, which is the honest reading.
-    """
+    """Compute the per-reply sovereignty score `S = w_e·E + w_v·V`."""
     det = detector or CitedUseDetector()
     items = [it for it in (surfaced_items or [])
              if isinstance(it, SurfacedItem) and it.item_id]

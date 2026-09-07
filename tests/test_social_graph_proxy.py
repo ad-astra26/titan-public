@@ -1,13 +1,4 @@
-"""tests/test_social_graph_proxy.py — SocialGraphProxy contract tests.
-
-Per PLAN_microkernel_phase_c_social_graph_worker_extraction.md §7.2 +
-SPEC v1.7.1 §9.B social_graph_worker + D-SPEC-50.
-
-The flagship test in this file is
-test_proxy_exposes_record_interaction_async — the regression gate for
-BUG-MINDPROXY-MISSING-RECORD-INTERACTION-ASYNC-20260514 (the production
-AttributeError that motivated this extraction).
-"""
+"""tests/test_social_graph_proxy.py — SocialGraphProxy contract tests."""
 from __future__ import annotations
 
 import asyncio
@@ -57,21 +48,10 @@ def _build_proxy_with_mocks():
 
 
 def test_proxy_exposes_record_interaction_async():
-    """BUG-MINDPROXY-MISSING-RECORD-INTERACTION-ASYNC-20260514 regression gate.
-
-    Pre-fix: `_proxies["social_graph"]` aliased to MindProxy, which had
-    NO `record_interaction_async` method — every chat post-hook fired
-    `AttributeError: 'MindProxy' object has no attribute
-    'record_interaction_async'` fleet-wide, silently breaking
-    KnownUserResolver familiarity scoring.
-
-    Post-fix: SocialGraphProxy has `record_interaction_async`.
-    """
+    """"""
     proxy, _, _ = _build_proxy_with_mocks()
     assert hasattr(proxy, "record_interaction_async"), (
-        "BUG-MINDPROXY-MISSING-RECORD-INTERACTION-ASYNC-20260514 regressed — "
-        "SocialGraphProxy MUST expose record_interaction_async per rFP §4.P + "
-        "D-SPEC-50 (v1.7.1)")
+        "regressed — SocialGraphProxy MUST expose record_interaction_async")
     assert callable(getattr(proxy, "record_interaction_async"))
     # And asyncio.iscoroutinefunction check
     assert asyncio.iscoroutinefunction(proxy.record_interaction_async)
@@ -98,11 +78,7 @@ def test_proxy_exposes_record_interaction_async():
     "ledger_cleanup_async",
 ])
 def test_proxy_async_method_exists(method_name):
-    """Every SocialGraph public *_async method has a proxy sibling.
-
-    Closes the class of bug where the proxy is missing an async method
-    that callers expect (the original failure class).
-    """
+    """Every SocialGraph public *_async method has a proxy sibling."""
     proxy, _, _ = _build_proxy_with_mocks()
     assert hasattr(proxy, method_name), (
         f"SocialGraphProxy missing required async method: {method_name}")
@@ -110,7 +86,7 @@ def test_proxy_async_method_exists(method_name):
         f"{method_name} must be a coroutine function")
 
 
-# ── Pure compute path (G19-exempt) ────────────────────────────────────
+# ── Pure compute path (exempt) ────────────────────────────────────
 
 
 def test_proxy_get_donation_mood_boost_is_pure_compute():
@@ -142,11 +118,11 @@ def test_proxy_donation_tiers_match_social_graph_module():
     assert _DONATION_TIERS == DONATION_TIERS
 
 
-# ── SHM stats path (G18) ──────────────────────────────────────────────
+# ── SHM stats path ──────────────────────────────────────────────
 
 
 def test_proxy_get_stats_reads_shm_not_bus():
-    """get_stats reads social_graph_state.bin via SHM (G18); never bus."""
+    """get_stats reads social_graph_state.bin via SHM; never bus."""
     proxy, bus, _ = _build_proxy_with_mocks()
 
     import msgpack
@@ -190,8 +166,9 @@ def test_proxy_get_stats_cold_boot_returns_zeros():
 
 @pytest.mark.asyncio
 async def test_proxy_record_interaction_async_routes_to_worker():
-    """record_interaction_async fires a bus.request_async with
-    dst=social_graph and action=record_interaction (G19 work-RPC)."""
+    """record_interaction_async fires a bus.request_async with dst=social_graph and action=record_interaction ( work-
+    RPC).
+    """
     proxy, bus, _ = _build_proxy_with_mocks()
 
     async def fake_request_async(src, dst, payload, **kw):
@@ -213,7 +190,7 @@ async def test_proxy_record_interaction_async_routes_to_worker():
     assert payload["action"] == "record_interaction"
     assert payload["user_id"] == "alice"
     assert payload["quality"] == 0.7
-    assert kw.get("timeout") == 5.0  # G19 ≤5s
+    assert kw.get("timeout") == 5.0
 
 
 def test_dict_profile_attribute_access():
@@ -242,8 +219,9 @@ def test_dict_profile_empty_returns_none_attrs():
 
 
 def test_proxy_subscribes_reply_only():
-    """Proxy registers under name 'social_graph_proxy' with reply_only=True
-    so the broker silently skips it from dst='all' broadcasts."""
+    """Proxy registers under name 'social_graph_proxy' with reply_only=True so the broker silently skips it from
+    dst='all' broadcasts.
+    """
     _, bus, _ = _build_proxy_with_mocks()
     bus.subscribe.assert_called_once()
     args, kwargs = bus.subscribe.call_args

@@ -1,14 +1,4 @@
-"""ProposalStore — sqlite layer for the TitanMaker substrate.
-
-Storage for Maker-Titan dialogic exchanges. Separate from inner_memory.db
-because governance state and cognitive state have different invariants
-and different backup cadences (this DB is wired into the Arweave tarball
-via timechain_backup.AUXILIARY_BACKUP_PATHS).
-
-Thread-safety: every method opens its own sqlite3.connect (short-lived,
-context-managed) — no shared connection, so safe across threads. The
-RLock guards the create-or-find idempotency window.
-"""
+"""ProposalStore — sqlite layer for the TitanMaker substrate."""
 import hashlib
 import json
 import logging

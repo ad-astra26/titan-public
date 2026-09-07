@@ -1,35 +1,4 @@
-"""
-Agency Proxy — bus-routed bridge to agency_worker (L3 §A.8.6).
-
-Drop-in interface match for `AgencyModule`. When flag
-`microkernel.a8_agency_subprocess_enabled=true`, parent's
-`_agency` becomes this proxy; calls translate to bus
-QUERY/RESPONSE round-trips against the agency_worker.
-
-When flag is false (default), parent retains a local AgencyModule
-instance — no proxy is created, no behavior change.
-
-ASYNC-FRIENDLY (vs A.8.3's sync OutputVerifierProxy): handle_intent +
-dispatch_from_nervous_signals run via `await self._bus.request_async(...)`
-so the parent's event loop is NEVER blocked during the worker's LLM
-round-trip (which can take 1-30 seconds). request_async routes through
-the dedicated bus_ipc_pool (RCA 2026-04-29) — isolates this LLM-time
-RPC wait from the default 64-worker asyncio pool that serves Observatory
-snapshots, so saturation bursts can't queue this behind heavy work.
-This is the architectural unblock that lets shadow-swap adoption +
-general bus traffic flow even while agency is mid-LLM-call.
-
-Cached stats (action_count, llm_calls_this_hour, recent_actions etc.)
-are refreshed by parent's _agency_loop on AGENCY_STATS broadcast (every
-60s from worker). Dashboard /v3/agency reads return immediately from
-the cache without a per-call bus round-trip.
-
-Hard-fail return on timeout: handle_intent → None (Agency-skipped
-semantics, parent gracefully advances), dispatch_from_nervous_signals
-→ [] (no actions), get_stats → cached snapshot (or empty dict).
-
-See: titan-docs/rFP_microkernel_phase_a8_l2_l3_residency_completion.md §A.8.6
-"""
+"""Agency Proxy — bus-routed bridge to agency_worker (L3)."""
 from __future__ import annotations
 
 import asyncio
@@ -51,26 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class AgencyProxy:
-    """Bus-routed proxy that mirrors AgencyModule's public surface.
-
-    Methods (mirrors AgencyModule):
-        handle_intent(intent: dict) → action_result dict | None    [async]
-        dispatch_from_nervous_signals(outer_signals, trinity_snapshot) → list  [async]
-        get_stats() → cached stats dict                            [sync]
-
-    Attributes (cached, updated by AGENCY_STATS broadcast):
-        action_count, llm_calls_this_hour, budget_per_hour,
-        budget_remaining, registered_helpers, helper_statuses,
-        recent_actions
-
-    Compatibility shim:
-        The current AgencyModule exposes a private `_registry` attribute
-        that core/plugin.py:_handle_impulse reads
-        (`self._agency._registry.list_helper_names()`). When proxy mode is
-        on, helpers live in the worker — `_registry` is a thin facade that
-        returns cached helper names from the most recent AGENCY_READY /
-        AGENCY_STATS broadcast.
-    """
+    """Bus-routed proxy that mirrors AgencyModule's public surface."""
 
     def __init__(self, bus: DivineBus, request_timeout_s: float = 60.0):
         self._bus = bus
@@ -92,8 +42,6 @@ class AgencyProxy:
         # Compat shim — see _registry property below.
         self._registry = _RegistryFacade(self)
 
-        # Phase C Session 4 (rFP §4.C.12) — SHM-direct reader for
-        # agency_state.bin (Session 3 publisher in agency_worker).
         self._titan_id = resolve_titan_id()
         self._shm_root: Path = ensure_shm_root(self._titan_id)
         self._r_agency_state = StateRegistryReader(
@@ -103,11 +51,10 @@ class AgencyProxy:
     # ── Hot path (async) ───────────────────────────────────────────
 
     async def handle_intent(self, intent: dict) -> Optional[dict]:
-        """Async-friendly bus.request — yields to event loop while worker
-        runs the LLM call + helper.execute(). Returns the action_result
-        dict (same shape as AgencyModule._build_result) or None when the
-        worker reports Agency skipped (no helpers / budget exhausted /
-        no_suitable_helper)."""
+        """Async-friendly bus.request — yields to event loop while worker runs the LLM call + helper.execute(). Returns
+        the action_result dict (same shape as AgencyModule._build_result) or None when the worker reports Agency
+        skipped (no helpers / budget exhausted / no_suitable_helper).
+        """
         payload = {"action": "handle_intent", "intent": intent}
         body = await self._await_response(payload, timeout=self._timeout)
         if body is None:
@@ -123,9 +70,9 @@ class AgencyProxy:
         outer_signals: list[dict],
         trinity_snapshot: Optional[dict] = None,
     ) -> list[dict]:
-        """Async-friendly mirror of AgencyModule.dispatch_from_nervous_signals.
-        Returns list of action_result dicts (one per executed signal); empty
-        list on timeout or worker-side error."""
+        """Async-friendly mirror of AgencyModule.dispatch_from_nervous_signals. Returns list of action_result dicts (one
+        per executed signal); empty list on timeout or worker-side error.
+        """
         payload = {
             "action": "dispatch_from_nervous_signals",
             "outer_signals": list(outer_signals or []),
@@ -144,15 +91,13 @@ class AgencyProxy:
     # ── Cold path (cached, sync) ───────────────────────────────────
 
     def get_stats(self) -> dict:
-        """Cached stats — refreshed by AGENCY_STATS broadcast (60s).
-        Dashboard /v3/agency hits this — never a bus round-trip on the
-        request path."""
+        """Cached stats — refreshed by AGENCY_STATS broadcast (60s). Dashboard /v3/agency hits this — never a bus round-
+        trip on the request path.
+        """
         return dict(self._stats_cache)
 
     def refresh_stats(self) -> dict:
-        """Force-fetch fresh stats via SHM read of agency_state.bin
-        (Session 3 publisher). Preamble G18 — state transport is SHM,
-        never bus. Replaces prior sync bus.request("agency_stats") path."""
+        """Preamble — state transport is SHM, never bus. Replaces prior sync bus.request("agency_stats") path."""
         try:
             raw = self._r_agency_state.read_variable()
         except Exception as e:
@@ -196,9 +141,7 @@ class AgencyProxy:
     # ── Bus plumbing ───────────────────────────────────────────────
 
     async def _await_response(self, payload: dict, timeout: float) -> Optional[dict]:
-        """Bus IPC reply via dedicated bus_ipc_pool — isolated from the
-        default 64-worker pool so Observatory snapshot bursts can't queue
-        this latency-sensitive RPC behind heavy work (RCA 2026-04-29)."""
+        """"""
         try:
             reply = await self._bus.request_async(
                 "agency_proxy", "agency_worker", payload, timeout, self._reply_queue,
@@ -211,17 +154,7 @@ class AgencyProxy:
         return reply.get("payload") or {}
 
 class _RegistryFacade:
-    """Thin compat facade — replicates the subset of HelperRegistry that
-    parent code reads on the proxy path.
-
-    Today's only callsite (core/plugin.py:1527-1528):
-        available = self._agency._registry.list_helper_names() \\
-            if hasattr(self._agency._registry, 'list_helper_names') else []
-
-    We satisfy that single read by returning the cached helper-names list
-    populated from AGENCY_READY + AGENCY_STATS broadcasts. Any other
-    accessor falls through to an empty result (no AttributeError — proxy
-    mode degrades gracefully)."""
+    """Thin compat facade — replicates the subset of HelperRegistry that parent code reads on the proxy path."""
 
     def __init__(self, proxy: "AgencyProxy"):
         self._proxy = proxy

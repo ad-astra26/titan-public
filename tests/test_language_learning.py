@@ -241,10 +241,6 @@ class TestLanguageLearningPlugin:
         assert len(pert["outer_body"]) == 5
         assert len(pert["outer_mind"]) == 15
         assert len(pert["outer_spirit"]) == 45
-        # "warm" has inner_body thermal +0.4 (recipe value);
-        # FEEL pass scales by 0.5 → 0.2 (scale narrowed from 1.0/0.3 to
-        # 0.5/0.15 to test autonomous word selection with less
-        # scaffolding — see language_learning.compute_perturbation).
         assert pert["inner_body"][4] == pytest.approx(0.2)
         assert "hormone_stimuli" in pert
         assert pert["hormone_stimuli"].get("EMPATHY", 0) == pytest.approx(0.05)

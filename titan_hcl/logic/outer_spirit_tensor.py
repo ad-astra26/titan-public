@@ -1,24 +1,4 @@
-"""
-titan_hcl/logic/outer_spirit_tensor.py — 45D Outer Spirit Tensor (OT2).
-
-Sat-Chit-Ananda consciousness architecture applied to MATERIAL engagement:
-  SAT    (15D) — Material Being — Does Titan EXIST in the world?
-  CHIT   (15D) — Material Awareness — Does Titan KNOW the world?
-  ANANDA (15D) — Material Fulfillment — Is world-engagement FRUITFUL?
-
-OBSERVER PRINCIPLE: Outer Spirit observes the WHOLE Outer Trinity
-(itself + outer_mind + outer_body). Every dimension measures MATERIAL
-engagement, not inner experience.
-
-Density gradient: Outer Spirit is denser than Inner Spirit but lighter
-than Outer Mind. It is the material witness — observing how the
-world-facing self functions in concrete, measurable terms.
-
-CHIT-25 (dream_recall) — REWIRED 2026-03-20:
-  Now measures dream recall ratio (0.6 weight) blended with body coherence
-  (0.4 weight). Dream recall = fraction of e_mem insights recalled during
-  waking material actions. See rFP_dreaming_architecture_complete.md.
-"""
+"""titan_hcl/logic/outer_spirit_tensor.py — 45D Outer Spirit Tensor (OT2)."""
 from titan_hcl.utils.silent_swallow import swallow_warn
 import logging
 import math
@@ -28,24 +8,18 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 OUTER_SPIRIT_DIM_NAMES = [
-    # SAT — Material Being (0-14). SPEC §23.9 names.
+    # SAT — Material Being (0-14). names.
     "world_recognition", "expressive_authenticity", "action_sovereignty",
     "boundary_enforcement", "operational_persistence", "origin_anchoring",
     "observable_growth", "world_footprint", "behavioral_consistency",
     "action_purity", "recovery_speed", "environmental_adaptation",
     "distinctive_voice", "transactional_integrity", "operational_vitality",
-    # CHIT — Material Awareness (15-29). SPEC §23.9 names.
-    # Indices 25 + 26 renamed 2026-05-07 from `idle_awareness` /
-    # `temporal_context` (pre-redesign 2025 labels) to `dream_recall` /
-    # `circadian_alignment` to match the SPEC §23.9 lock 2026-05-06 +
-    # the formula docstring above ("CHIT-25 (dream_recall) — REWIRED
-    # 2026-03-20"). Surfaced by Phase 0 dim-live tooling 2026-05-07.
     "world_model_depth", "signal_clarity", "threat_discernment",
     "cross_domain_integration", "witness_stability", "situation_recognition",
     "knowledge_growth", "information_quality", "engagement_depth",
     "outcome_reflection", "dream_recall", "circadian_alignment",
     "network_awareness", "causal_attribution", "self_trajectory",
-    # ANANDA — Material Fulfillment (30-44). SPEC §23.9 names.
+    # ANANDA — Material Fulfillment (30-44). names.
     "purpose_effectiveness", "interaction_depth", "creative_impact",
     "system_harmony", "aesthetic_quality", "information_accuracy",
     "community_connection", "capability_growth", "expression_reach",
@@ -72,7 +46,7 @@ def collect_outer_spirit_45d(
     solana_stats: Optional[dict] = None,
     assessment_stats: Optional[dict] = None,
     history: Optional[dict] = None,
-    # rFP_trinity_130d_awakening §12 / SPEC §23.9 — rich producer kwargs
+    # rich producer kwargs
     anchor_state: Optional[dict] = None,
     bus_stats: Optional[dict] = None,
     cgn_stats: Optional[dict] = None,
@@ -87,16 +61,7 @@ def collect_outer_spirit_45d(
     deltas_24h: Optional[dict] = None,
     llm_calls_this_hour: int = 0,
 ) -> list:
-    """
-    Collect 45D Outer Spirit tensor: SAT(15) + CHIT(15) + ANANDA(15).
-
-    Every dimension follows the Observer Principle:
-    Outer Spirit observes the WHOLE Outer Trinity (itself + outer_mind + outer_body).
-
-    Phase 1 (SPEC §23.9) — many dims redesigned to read rich producers
-    (jailbreak_alerts, anchor_state, meta_cgn, KG, language, memory growth, etc.)
-    instead of ghost agency keys.
-    """
+    """Collect 45D Outer Spirit tensor: SAT(15) + CHIT(15) + ANANDA(15)."""
     acts = action_stats or {}
     crea = creative_stats or {}
     guard = guardian_stats or {}
@@ -138,7 +103,7 @@ def collect_outer_spirit_45d(
                              bus_s, mcgn, cgn_s, lang, mem_growth, llm_calls_this_hour, dlt)
 
     tensor_45d = sat + chit + ananda
-    # Phase 2.5.A — record firing for /v4/debug/dim-sources diagnostics.
+    # record firing for /v4/debug/dim-sources diagnostics.
     try:
         from titan_hcl.api.dim_registry import get_firing_tracker
         get_firing_tracker().record_block(
@@ -182,30 +147,15 @@ def collect_outer_spirit_45d(
 def _collect_sat(spirit, body, mind, acts, crea, guard, sovereignty,
                  uptime, recov, sol, assess, hist, body_coh, mind_coh,
                  anc, jb, ov, wf, mcgn) -> list:
-    """SAT — Material Being (15D): Does Titan EXIST in the world?
-
-    REDESIGNED 2026-05-06 (rFP_trinity_130d_awakening §12 / SPEC §23.9):
-    [0,5]   wired to solana_local_stats (local-file checks, no RPC)
-    [1]     wired to action_history hormone-coherence (uses trinity_before)
-    [3]     boundary_enforcement reads jailbreak_alerts + output_verifier
-    [7]     world_footprint REDESIGNED — weighted log-sum across all artifacts
-    [10]    recovery_speed reads anchor_state.consecutive_failures
-    [13]    transactional_integrity reads anchor_state directly
-    """
+    """SAT — Material Being (15D): Does Titan EXIST in the world?"""
     import math as _math
 
     sat = [_DEFAULT] * 15
 
     # [0] World recognition: identity-verified flag from solana_local_stats.
-    # SPEC §23.9 SAT[0] — local check (soul keypair loaded AND not limbo).
+    # SAT[0] — local check (soul keypair loaded AND not limbo).
     sat[0] = _clamp(sol.get("identity_verified", 0.5))
 
-    # [1] Expressive authenticity — REDESIGNED. Ratio of recent actions
-    # where the posture's target hormone WAS dominant in trinity_before.
-    # Producer: agency._history dicts already carry trinity_before; the
-    # worker computes the coherent-action ratio and passes it as
-    # `acts.inner_outer_coherence`. Phase 1 falls back to 0.5 mid-point if
-    # worker hasn't yet computed it (action_history not seeded).
     sat[1] = _clamp(acts.get("inner_outer_coherence", 0.5))
 
     # [2] Action sovereignty: ExpressionTranslator.sovereignty_ratio.
@@ -239,7 +189,7 @@ def _collect_sat(spirit, body, mind, acts, crea, guard, sovereignty,
     sat[6] = _clamp(0.5 + assess.get("trend", 0.0))
 
     # [7] World footprint — REDESIGNED. Weighted log-sum across every
-    # artifact stream Titan now produces (SPEC §23.3 + §23.9 SAT[7]).
+    # artifact stream Titan now produces (SAT[7]).
     # `world_footprint_inputs` carries pre-computed counts from worker.
     if wf:
         try:
@@ -267,12 +217,6 @@ def _collect_sat(spirit, body, mind, acts, crea, guard, sovereignty,
     consecutive_failures = float(anc.get("consecutive_failures", 0) or 0)
     sat[10] = _clamp(1.0 - min(1.0, consecutive_failures / 10.0))
 
-    # [11] Environmental adaptation — SPEC §23.9 SAT[11].
-    # Phase 2 producer: EnvironmentalAdaptationTracker reads assessment
-    # scores during high-cpu_thermal windows (cpu_thermal > 0.6) and
-    # exposes precomputed `environmental_adaptation = 1 - clamp(var*4)`
-    # via outer_spirit_history_stats. Fallback to assessment-variance
-    # proxy if the producer hasn't reported yet (cold-start).
     sat[11] = _clamp(hist.get(
         "environmental_adaptation",
         1.0 - assess.get("load_variance", assess.get("score_variance", 0.3)),
@@ -286,7 +230,7 @@ def _collect_sat(spirit, body, mind, acts, crea, guard, sovereignty,
     anchor_count = float(anc.get("anchor_count", 0) or 0)
     cf = float(anc.get("consecutive_failures", 0) or 0)
     if anchor_count == 0:
-        sat[13] = 0.5  # No data — explicit empty-state mid-point per SPEC.
+        sat[13] = 0.5  # No data — explicit empty-state mid-point.
     else:
         sat[13] = _clamp(anchor_count / (anchor_count + 5.0 * cf))
 
@@ -300,18 +244,7 @@ def _collect_sat(spirit, body, mind, acts, crea, guard, sovereignty,
 def _collect_chit(spirit, body, mind, acts, guard, soc, mem, assess, hist,
                   body_coh, mind_coh, combined_coh,
                   jb, ov, mcgn, cgn_s, lang, mem_growth, kg, imem, dlt) -> list:
-    """CHIT — Material Awareness (15D): Does Titan KNOW the world?
-
-    REDESIGNED 2026-05-06 (rFP §12 / SPEC §23.9):
-    [0,15] world_model_depth — KG nodes/edges + meta_cgn primitives + action_chains + vocab
-    [2,17] threat_discernment — jailbreak.confirmed/total + verifier ratio
-    [3,18] cross_domain_integration — meta_cgn knowledge_helpful diversity
-    [5,20] situation_recognition — meta_cgn.usage_gini + cgn.consolidations + haov
-    [6,21] knowledge_growth — memory.learning_velocity + vocab + meta_cgn deltas
-    [7,22] information_quality — meta_cgn knowledge_helpful + memory.directive_alignment
-    [13,28] causal_attribution — meta_cgn primitive_V_summary confidence + haov
-    [14,29] self_trajectory — Phase 2 (deque history)
-    """
+    """CHIT — Material Awareness (15D): Does Titan KNOW the world?"""
     chit = [_DEFAULT] * 15
 
     # ── Helpers ────────────────────────────────────────────────────
@@ -401,13 +334,13 @@ def _collect_chit(spirit, body, mind, acts, guard, soc, mem, assess, hist,
     # [9] Outcome reflection: assessment trend.
     chit[9] = _clamp(0.5 + assess.get("trend", 0.0))
 
-    # [10] Dream recall — Phase 2 (needs dreaming↔action match tracking).
+    # [10] Dream recall — (needs dreaming↔action match tracking).
     _recall_ratio = 0.0
     if hist and isinstance(hist, dict):
         _recall_ratio = hist.get("dream_recall_ratio", 0.0)
     chit[10] = _clamp(_recall_ratio * 0.6 + body_coh * 0.4)
 
-    # [11] Temporal context — Phase 2 (circadian_alignment over action history)
+    # [11] Temporal context — (circadian_alignment over action history)
     chit[11] = _clamp(hist.get("circadian_alignment", 0.5))
 
     # [12] Network awareness: infrastructure topology coherence.
@@ -428,7 +361,7 @@ def _collect_chit(spirit, body, mind, acts, guard, soc, mem, assess, hist,
         + 0.4 * min(1.0, haov_verified / 10.0)
     )
 
-    # [14] Self-trajectory — Phase 2 (snapshot history deque).
+    # [14] Self-trajectory — (snapshot history deque).
     chit[14] = _clamp(hist.get("outer_spirit_trajectory", 0.5))
 
     return chit
@@ -437,15 +370,7 @@ def _collect_chit(spirit, body, mind, acts, guard, soc, mem, assess, hist,
 def _collect_ananda(spirit, body, mind, acts, crea, guard, soc, mem, hlvl,
                     assess, hist, body_coh, mind_coh, combined_coh,
                     bus_s, mcgn, cgn_s, lang, mem_growth, llm_calls_this_hour, dlt) -> list:
-    """ANANDA — Material Fulfillment (15D): Is world-engagement FRUITFUL?
-
-    REDESIGNED 2026-05-06 (rFP §12 / SPEC §23.9):
-    [3,33]  system_harmony — bus.dropped/published ratio
-    [5,35]  information_accuracy — meta_cgn helpful + memory + verified rules
-    [7,37]  capability_growth — composition_level + meta_cgn + vocab + reflex deltas
-    [9,39]  discovery_value — meta_cgn knowledge_requests + felt_experiences + cgn
-    [13,43] resource_appreciation — outputs_per_hour / llm_calls_this_hour
-    """
+    """ANANDA — Material Fulfillment (15D): Is world-engagement FRUITFUL?"""
     ananda = [_DEFAULT] * 15
 
     def _knowledge_helpful_ratio() -> float:
@@ -486,7 +411,7 @@ def _collect_ananda(spirit, body, mind, acts, crea, guard, soc, mem, hlvl,
         + 0.2 * _clamp(mem_growth.get("directive_alignment", 0.5))
     )
 
-    # [6] Community connection — Phase 2 (needs new x_handles delta tracking).
+    # [6] Community connection — (needs new x_handles delta tracking).
     new_connections = soc.get("new_connections_per_window", 0)
     ananda[6] = _clamp(min(1.0, new_connections / 5.0))
 
@@ -506,7 +431,7 @@ def _collect_ananda(spirit, body, mind, acts, crea, guard, soc, mem, hlvl,
         + 0.20 * min(1.0, reflex_distinct_24h / 5.0)
     )
 
-    # [8] Expression reach — Phase 2 (engagement aggregation).
+    # [8] Expression reach — (engagement aggregation).
     ananda[8] = _clamp(soc.get("creative_engagement", 0.5))
 
     # [9] Discovery value — REDESIGNED.
@@ -525,7 +450,6 @@ def _collect_ananda(spirit, body, mind, acts, crea, guard, soc, mem, hlvl,
         + 0.2 * cgn_per_day_norm
     )
 
-    # [10] Graceful rest — Phase 2.
     ananda[10] = _clamp(hist.get("rest_performance_floor", 0.5))
 
     # [11] Creative tension: CREATIVITY hormone × time since last creation.
@@ -535,8 +459,8 @@ def _collect_ananda(spirit, body, mind, acts, crea, guard, soc, mem, hlvl,
     ananda[11] = _clamp(tension)
 
     # [12] Surrender capacity: needs failed_retry_rate + burst_frequency
-    # from agency (Phase 2 §4.2). For Phase 1, partial: body_coh proxy only
-    # (acts.failed_retry_rate / burst_frequency are 0 until §4.2 ships).
+    # from agency. For, partial: body_coh proxy only
+    # (acts.failed_retry_rate / burst_frequency are 0 until ships).
     failed_retry = acts.get("failed_retry_rate", 0.0)
     resource_depletion = 1.0 - body_coh
     burst_freq = acts.get("burst_frequency", 0.0)
@@ -571,23 +495,7 @@ def collect_outer_spirit_5d(
     total_assessed: int = 0,
     avg_score: float = 0.5,
 ) -> list:
-    """
-    Collect 5D Outer Lower Spirit tensor — meta-awareness levers.
-
-    Pure function used by outer_spirit_worker subprocess on each tick.
-    Extracted from OuterTrinityCollector._collect_outer_spirit.
-
-    Args:
-        outer_body: 5D outer body tensor (from SHM or sources)
-        outer_mind: 5D outer mind tensor (from SHM or sources)
-        soul_health: soul alignment score [0.0-1.0]
-        total_impulses: cumulative ImpulseEngine fires
-        total_assessed: cumulative SelfAssessment assessments
-        avg_score: SelfAssessment rolling average score
-
-    Returns:
-        [5 floats] normalized to [0.0, 1.0].
-    """
+    """Collect 5D Outer Lower Spirit tensor — meta-awareness levers."""
     identity_coherence = _clamp(soul_health)
 
     if total_impulses > 0 and total_assessed > 0:

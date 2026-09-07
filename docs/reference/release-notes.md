@@ -32,8 +32,7 @@ about).
 
 ## How releases are versioned
 
-**Product semver, decoupled from SPEC version** (per RFP_Titan_setup_release
-locked decision #4):
+**Product semver, decoupled from SPEC version**:
 
 - **PATCH** (`vX.Y.Z` → `vX.Y.Z+1`) — critical bugfix; no API changes;
   no DNA changes; no SPEC contract changes
@@ -113,7 +112,7 @@ SHA256SUMS.
 
 ## Release process (for maintainers)
 
-The professional flow, per the W6 scripts:
+The professional flow:
 
 ### Step 1: prep the CHANGELOG entry (on dev, titan-v6)
 

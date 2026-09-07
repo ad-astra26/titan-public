@@ -1,22 +1,4 @@
-"""COMPOSED_THOUGHT archetype (rFP_x_voice_enrichment §4.3.8).
-
-POV: Two concepts I've been holding separately just collapsed into one.
-
-Phase 1 (simplified, bridge-replaceable):
-  Pool A — Co-occurrence synthesis: two concepts both appearing in the
-           same ``knowledge_concepts.associations`` JSON list (cheapest
-           source — structured + indexed)
-  Pool B — Felt-state proximity: two concepts with felt_tensor cosine
-           similarity ∈ [0.4, 0.7], both grounded in last 14d.
-
-Lifetime pair-dedup: same (concept_A, concept_B) pair (order-insensitive)
-never composed twice. Individual concepts CAN appear in multiple bridges /
-GROUNDED_TODAYs separately.
-
-Phase 2b adds: image generation, additional co-occurrence sources,
-real ``concept_composition`` Transactions on the meta TimeChain fork
-(bridge integration).
-"""
+"""COMPOSED_THOUGHT archetype."""
 from __future__ import annotations
 
 import json
@@ -93,20 +75,12 @@ class ComposedThoughtArchetype(ArchetypeBase):
     # ── Pool queries ────────────────────────────────────────────────
 
     def _pool_a(self, *, now: float, cited_pairs: set[tuple[str, str]]) -> dict | None:
-        """rFP §4.3.8 Pool A — co-occurrence in knowledge_concepts.associations
-        JSON list. Walk recent rows, find any pair both appearing in the same
-        row's associations list."""
+        """Pool A — co-occurrence in knowledge_concepts.associations JSON list. Walk recent rows, find any pair both
+        appearing in the same row's associations list.
+        """
         try:
             conn = sqlite3.connect(self._k_db, timeout=5)
             conn.row_factory = sqlite3.Row
-            # SCHEMA NOTE 2026-05-12: knowledge_concepts PK-name column is
-            # `topic`, NOT `concept_name`. Prior `SELECT concept_name`
-            # silently raised "no such column" → debug-logged → Pool A
-            # always returned None → composed_thought never fired (verified
-            # via dry-run probe + sqlite3 .schema knowledge_concepts:
-            # id INTEGER PK, topic TEXT NOT NULL, …, associations TEXT
-            # DEFAULT '[]', …). This is one of the 4 archetype bugs that
-            # blocked rFP §4.8 gate-9 14-day acceptance.
             rows = conn.execute(
                 "SELECT id, topic, associations, source, created_at, "
                 "       summary "
@@ -146,9 +120,9 @@ class ComposedThoughtArchetype(ArchetypeBase):
 
     def _pool_b(self, *, now: float,
                  cited_pairs: set[tuple[str, str]]) -> dict | None:
-        """rFP §4.3.8 Pool B — felt_tensor cosine ∈ [0.4, 0.7]. Walk
-        producible vocabulary (the only source of `felt_tensor` we have
-        reliably populated) and find a pair in the resonance band."""
+        """Pool B — felt_tensor cosine ∈ [0.4, 0.7]. Walk producible vocabulary (the only source of `felt_tensor` we have
+        reliably populated) and find a pair in the resonance band.
+        """
         try:
             conn = sqlite3.connect(self._im_db, timeout=5)
             conn.row_factory = sqlite3.Row

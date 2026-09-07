@@ -1,4 +1,4 @@
-"""Tests for DialogueComposer — Phase 5 composed responses."""
+"""Tests for DialogueComposer — composed responses."""
 import os
 import pytest
 import tempfile

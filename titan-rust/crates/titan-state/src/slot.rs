@@ -1,69 +1,4 @@
 //! slot — Atomic shm slot creation + triple-buffer writer/reader.
-//!
-//! Per SPEC §7.0 (universal triple-buffer wire format v1.0.0) + §7.3 (slot
-//! lifecycle) + §7.4 (Rust port byte-identical guarantee). Reuses
-//! [`titan_core::shm::SlotHeader`] + [`titan_core::shm::BufferMeta`] for
-//! byte-exact 16+16+N bytes-per-buffer layout.
-//!
-//! Closes `titan-docs/rFP_rust_seqlock_retry_exhaustion.md` (D-SPEC-35
-//! v0.2.0 → v1.0.0 MAJOR). Replaces the legacy 24-byte SeqLock format.
-//!
-//! Slot layout:
-//!
-//! ```text
-//! [0:16]                          fixed header  (header_seq atomic + schema + capacity)
-//! [16:16 + (16+N)]                buffer 0 — meta(16) + payload(N)
-//! [16 + (16+N):16 + 2(16+N)]      buffer 1
-//! [16 + 2(16+N):16 + 3(16+N)]     buffer 2
-//! ```
-//!
-//! Total slot size = `16 + 3·(16+N) = 64 + 3·N`.
-//!
-//! # Writer protocol — single writer per slot
-//!
-//! Writer holds local `last_published_idx` (init 2 ⇒ first publish lands
-//! on idx 0) and `version` (init 0 ⇒ first publish bumps to 1).
-//!
-//! ```text
-//! 1. next_idx ← (last_published_idx + 1) mod 3
-//! 2. off ← buffer_offset(next_idx) = 16 + next_idx · (16+N)
-//! 3. write metadata prefix: mmap[off:off+8] = wall_ns; mmap[off+8:off+12] = payload.len()
-//! 4. memcpy mmap[off+16 : off+16+payload.len()] ← payload
-//! 5. crc ← CRC32(mmap[off:off+12] || payload[0:payload.len()])
-//!    write mmap[off+12:off+16] ← crc
-//! 6. ATOMIC STORE mmap[0:8] ← (version+1) << 8 | next_idx, Release ordering
-//! 7. local: last_published_idx ← next_idx; version ← version + 1
-//! ```
-//!
-//! Critically, writer NEVER touches the buffer at the previous `ready_idx`
-//! during steps 1-5 — readers' chosen buffer is frozen.
-//!
-//! # Reader protocol — zero retries, zero spinning
-//!
-//! ```text
-//! 1.  s1 ← ATOMIC LOAD mmap[0:8] (Acquire)
-//! 2.  if version1 == 0: return Err(Uninitialized)
-//! 3.  if idx > 2: return Err(ReadyIdxOutOfRange)
-//! 4.  off ← buffer_offset(idx)
-//! 5.  read meta: wall_ns, payload_bytes, stored_crc from mmap[off:off+16]
-//! 6.  copy payload from mmap[off+16:off+16+payload_bytes]
-//! 7.  compute_crc ← CRC32(mmap[off:off+12] || payload)
-//! 8.  s2 ← ATOMIC LOAD mmap[0:8] (Acquire); delta ← (s2 >> 8) - version1
-//! 9.  if delta > 2: return Err(ReaderLapped)  -- writer lapped us mid-read,
-//!     buffer may carry torn payload (CRC may have spuriously mismatched OR
-//!     happened to verify); recoverable, caller retries on next tick.
-//! 10. if compute_crc ≠ stored_crc: return Err(BufferCrcMismatch)  -- writer
-//!     did NOT lap us (delta ≤ 2 = our buffer was frozen during read), so
-//!     a CRC failure here is real corruption, not torn data.
-//! 11. return Ok(payload)
-//! ```
-//!
-//! **Version-check-before-CRC-classify ordering** (codified after rFP §13
-//! 2026-05-08): putting the version check BEFORE the CRC-mismatch return
-//! lets us correctly classify torn-reads as `ReaderLapped` (recoverable)
-//! rather than misdiagnosing them as `BufferCrcMismatch` (fatal corruption).
-//! Pre-fix the body cycle on T3 saw ~0.2% BODY_CYCLE_READ_ERROR / SKIPPED
-//! events under host pressure that were actually transient torn-reads.
 
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
@@ -144,8 +79,8 @@ pub enum SlotIoError {
         expected: u32,
     },
 
-    /// Reader was preempted long enough that writer lapped through all
-    /// 3 buffers during the read — buffer the reader copied was overwritten.
+    /// Reader was preempted long enough that writer lapped through all 3 buffers during the read — buffer the reader
+    /// copied was overwritten.
     #[error("slot at {path} reader lapped — version delta {delta} > 2 (writer overwrote buffer)")]
     ReaderLapped {
         /// Slot path.
@@ -177,11 +112,6 @@ fn now_ns() -> u64 {
 }
 
 /// Atomic-load the `header_seq` u64 at offset 0 with Acquire ordering.
-///
-/// SAFETY: caller guarantees `mmap` has at least 8 bytes mapped and that
-/// the mapping is page-aligned (mmap regions always are). The atomic at
-/// offset 0 is naturally 8-byte aligned ⇒ single-instruction atomic on
-/// x86_64 + aarch64.
 #[inline]
 fn load_header_seq_acquire(mmap: &[u8]) -> u64 {
     let ptr = mmap.as_ptr() as *const AtomicU64;
@@ -195,18 +125,17 @@ fn store_header_seq_release(mmap: &mut [u8], value: u64) {
     unsafe { (*ptr).store(value, Ordering::Release) };
 }
 
-/// Ergonomic handle to one slot file. Holds the mmap'd memory + path so
-/// callers don't have to re-open for each write/read.
+/// Ergonomic handle to one slot file. Holds the mmap'd memory + path so callers don't have to re-open for each
+/// write/read.
 pub struct Slot {
     path: PathBuf,
     mmap: MmapMut,
     /// Per-buffer payload capacity (bytes). Total mmap = 16 + 3·(16+payload_capacity).
     payload_capacity: usize,
-    /// Writer state: index of the buffer most recently published. Initialized
-    /// to `SHM_BUFFER_COUNT - 1` (= 2) so the first `write()` lands on idx 0.
+    /// Writer state: index of the buffer most recently published. Initialized to `SHM_BUFFER_COUNT - 1` (= 2) so the
+    /// first `write()` lands on idx 0.
     writer_last_published_idx: u8,
-    /// Writer state: monotonic publish counter. Initialized to 0; first
-    /// `write()` bumps to 1.
+    /// Writer state: monotonic publish counter. Initialized to 0; first `write()` bumps to 1.
     writer_version: u64,
 }
 
@@ -275,17 +204,6 @@ impl Slot {
             writer_version: 0,
         };
 
-        // Initial publish: write a zero-FILLED payload of the declared
-        // capacity at version=1 so the slot is immediately readable post-
-        // create with the expected byte-count. This matches legacy SeqLock
-        // semantics where a freshly-created slot with seq=0 (even, stable)
-        // was a readable zero-payload snapshot of declared size — many call
-        // sites (trinity orchestration, content-hash gates, struct decode
-        // paths) require read() to return capacity bytes even before the
-        // first user write. Variable-size slots (e.g. cgn_live_weights)
-        // also publish capacity-bytes initially; consumers using
-        // `read_variable()` semantics see actual_payload_bytes from the
-        // per-buffer metadata, not the declared capacity.
         let zero_payload = vec![0u8; payload_bytes as usize];
         slot.write(&zero_payload)
             .expect("initial zero-fill publish must succeed (slot just created)");
@@ -293,9 +211,8 @@ impl Slot {
         Ok(slot)
     }
 
-    /// Open an existing slot. Reconstructs writer state from the persisted
-    /// `header_seq` so a writer reattaching after a restart continues
-    /// monotonic versioning + buffer rotation.
+    /// Open an existing slot. Reconstructs writer state from the persisted `header_seq` so a writer reattaching after
+    /// a restart continues monotonic versioning + buffer rotation.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SlotIoError> {
         let path = path.as_ref().to_path_buf();
         let file = fs::OpenOptions::new()
@@ -305,13 +222,6 @@ impl Slot {
             .map_err(|e| SlotIoError::io(&path, e))?;
         let meta = file.metadata().map_err(|e| SlotIoError::io(&path, e))?;
         let total = meta.len() as usize;
-        // Guard against a 0-byte / truncated sidecar (race window during a
-        // mid-write, or a foreign process touching the file). Without this the
-        // `mmap[..SHM_HEADER_BYTES]` slice below would panic with an
-        // out-of-bounds index instead of returning a recoverable error, so the
-        // `Slot::open(...).ok()` callers could not degrade to `None`
-        // (BUG-SLOT-OPEN-PANICS-ON-EMPTY-MMAP-20260523). Since the mmap length
-        // equals `total`, this single check makes every header-slice safe.
         if total < SHM_HEADER_BYTES as usize {
             return Err(SlotIoError::io(
                 &path,
@@ -376,8 +286,8 @@ impl Slot {
             .expect("buffer metadata block always has 16 bytes")
     }
 
-    /// Triple-buffer writer: write metadata + payload to inactive buffer,
-    /// then atomic-publish header_seq with Release ordering.
+    /// Triple-buffer writer: write metadata + payload to inactive buffer, then atomic-publish header_seq with Release
+    /// ordering.
     pub fn write(&mut self, payload: &[u8]) -> Result<(), SlotIoError> {
         if payload.len() > self.payload_capacity {
             return Err(SlotIoError::PayloadTooLarge {
@@ -469,11 +379,6 @@ impl Slot {
         let version2 = s2 >> HEADER_SEQ_VERSION_SHIFT;
         let delta = version2.wrapping_sub(version1);
 
-        // Step 8: classify result. Triple-buffer guarantee: delta ≤ 2 means
-        // writer cycled through other buffers but did NOT lap back to ours;
-        // our buffer was frozen during read. delta > 2 means writer lapped
-        // us — the buffer at `idx` is now mid-rewrite and our payload may
-        // be torn (whether CRC happened to verify or not).
         if delta > (SHM_BUFFER_COUNT - 1) {
             return Err(SlotIoError::ReaderLapped {
                 path: self.path.clone(),
@@ -616,11 +521,6 @@ mod tests {
 
     #[test]
     fn read_uninitialized_returns_uninitialized_error() {
-        // Manually craft a slot file with version=0 in the header_seq word
-        // (Slot::create does an initial publish so we can't get this state
-        // from the public API anymore — this scenario only happens if a
-        // reader attaches to a slot file mid-creation, before the writer's
-        // first publish lands).
         let dir = tempdir();
         let path = dir.path().join("test_slot.bin");
         let mut slot = Slot::create(&path, 1, 64).unwrap();
@@ -752,10 +652,6 @@ mod tests {
 
     #[test]
     fn open_zero_byte_file_returns_err() {
-        // A 0-byte sidecar (mid-write race / foreign touch) must yield a
-        // recoverable SlotIoError, NOT an out-of-bounds panic, so that
-        // `Slot::open(...).ok()` callers degrade to None
-        // (BUG-SLOT-OPEN-PANICS-ON-EMPTY-MMAP-20260523).
         let dir = tempdir();
         let path = dir.path().join("empty.bin");
         std::fs::File::create(&path).unwrap(); // 0 bytes
@@ -812,10 +708,6 @@ mod tests {
 
     #[test]
     fn buffer_crc_mismatch_returns_error() {
-        // Real-corruption path: tamper buf CRC while header_seq stays
-        // stable across the read. The version-check at step 8 sees
-        // delta=0, so the read correctly returns BufferCrcMismatch
-        // (NOT ReaderLapped). Per rFP §13 reordering 2026-05-08.
         let dir = tempdir();
         let path = dir.path().join("badcrc.bin");
         let mut slot = Slot::create(&path, 1, 64).unwrap();
@@ -829,26 +721,6 @@ mod tests {
 
     #[test]
     fn crc_mismatch_with_version_advance_returns_reader_lapped() {
-        // Torn-read path (rFP §13 fix 2026-05-08): if CRC fails AND the
-        // version advanced > BUFFER_COUNT-1 between s1 and s2, the buffer
-        // we read was lapped by the writer mid-read — the CRC mismatch
-        // is from torn data, not corruption. Must return ReaderLapped
-        // (recoverable on next tick), NOT BufferCrcMismatch (fatal).
-        //
-        // Simulate by:
-        //   1. Set up a slot with a known good payload at idx=X, version=N.
-        //   2. Tamper the CRC at idx=X (so step 6 will compute mismatch).
-        //   3. Manually advance header_seq version by SHM_BUFFER_COUNT
-        //      (= 3) keeping idx=X — emulates "writer lapped 3 times back
-        //      to our buffer".
-        //   4. Read → version1=N (snapshot from step 1 baseline read),
-        //      version2=N+3, delta=3 > (BUFFER_COUNT-1)=2 → ReaderLapped.
-        //
-        // The natural read() does s1 fresh each call, so we need to drive
-        // the race deterministically: open the slot, then between reader's
-        // two header-seq loads bump the version. Easiest path: bracket
-        // the tamper between two header-seq stores so that the read sees
-        // a stable v1 at step 1 but a v1+N at step 7 (≥ 3 advance).
         let dir = tempdir();
         let path = dir.path().join("torn.bin");
         let mut slot = Slot::create(&path, 1, 64).unwrap();
@@ -866,21 +738,8 @@ mod tests {
         let lapped_seq = pack_header_seq(v_before + SHM_BUFFER_COUNT, active_idx);
         store_header_seq_release(&mut slot.mmap[..], lapped_seq);
 
-        // Reader now: step 1 reads v1 = v_before+3; step 7 reads v2 =
-        // v_before+3 too (no further writes). delta = 0, so the simple
-        // store-then-read gives delta=0. To deterministically test the
-        // "v1 < v2" path, we'd need a real concurrent writer.
-        //
-        // Instead, we directly test the integrated logic via a unit
-        // function that takes (crc_ok, delta) and returns the classifier
-        // verdict — see `classify_read_result` below. This isolates the
-        // step-8 ordering decision from the racing read.
         let _ = slot;
 
-        // The integration of the race is exercised by
-        // `concurrent_writer_reader_sustained_load` already (and now
-        // tolerates lapped torn-reads correctly). The classifier-level
-        // unit test below pins the ordering invariant.
         assert_eq!(
             classify_read_result(false, SHM_BUFFER_COUNT),
             ClassifierVerdict::ReaderLapped,
@@ -895,11 +754,6 @@ mod tests {
 
     #[test]
     fn crc_mismatch_with_no_version_advance_returns_corruption() {
-        // Sibling pin: when version is stable (delta=0), CRC mismatch
-        // MUST be classified as BufferCrcMismatch (real corruption),
-        // not ReaderLapped. Same scenario as buffer_crc_mismatch_returns_error
-        // but at the classifier level so the ordering invariant is
-        // explicit.
         assert_eq!(
             classify_read_result(false, 0),
             ClassifierVerdict::BufferCrcMismatch
@@ -942,9 +796,8 @@ mod tests {
         );
     }
 
-    /// Classifier-level outcome used by the unit tests above to pin the
-    /// step-8 ordering invariant of `Slot::read` independently of the
-    /// integration path.
+    /// Classifier-level outcome used by the unit tests above to pin the step-8 ordering invariant of `Slot::read`
+    /// independently of the integration path.
     #[derive(Debug, PartialEq, Eq)]
     enum ClassifierVerdict {
         Ok,
@@ -984,11 +837,6 @@ mod tests {
 
     #[test]
     fn concurrent_writer_reader_sustained_load() {
-        // Sustained writer at high rate + reader from a different process
-        // (via Slot::open to a separate mmap of the same file). With per-buffer
-        // metadata + version-delta check, reader should see ZERO torn metadata
-        // (no BufferCrcMismatch), zero retries, only the rare ReaderLapped
-        // case if reader is preempted ≥ 3 publish cycles.
         use std::sync::Arc;
         use std::thread;
         use std::time::Duration;

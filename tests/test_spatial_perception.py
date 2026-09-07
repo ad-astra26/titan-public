@@ -1,9 +1,4 @@
-"""
-Tests for General-Purpose Spatial Perception module.
-
-Verifies 30D feature extraction, value bounds, delta tracking,
-source detection, performance, and backward compatibility.
-"""
+"""Tests for General-Purpose Spatial Perception module."""
 import time
 
 import numpy as np

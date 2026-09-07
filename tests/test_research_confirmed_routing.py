@@ -1,21 +1,4 @@
-"""BUG-RESEARCH-CONFIRMED-DST-ALL regression guard.
-
-Commit 942e2652e (2026-06-21) flipped the agno PreHook RESEARCH_CONFIRMED emit
-from targeted dst="memory" to dst="all" so that synthesis_worker would receive
-it (P3 skill-cell path). But memory_worker is `reply_only=True`, and a reply_only
-subscriber is SILENTLY SKIPPED from every dst="all" broadcast fan-out (D-SPEC-42).
-The "fix" therefore gained synthesis and broke memory — killing the chat-path
-research → memory-anchor → RESEARCH_CONCEPT_SEED → declarative-Engram concept seed
-pipeline.
-
-The correct emit is TWO targeted messages (dst="memory" + dst="synthesis"), which
-reach both consumers (targeted delivery bypasses both the reply_only skip and the
-broadcast filter) without flooding every other subscriber.
-
-Two layers of guard here:
-  1. the underlying DivineBus routing invariant (reply_only ↔ targeted-only);
-  2. that `_emit_research_confirmed` actually emits two targeted msgs, never dst="all".
-"""
+"""regression guard."""
 
 from titan_hcl import bus as _bus_mod
 from titan_hcl.bus import DivineBus, make_msg
@@ -33,9 +16,9 @@ def _drain(q):
 
 
 def test_reply_only_skipped_from_broadcast_but_receives_targeted():
-    """The invariant that makes dst='all' wrong for a reply_only consumer: a
-    reply_only subscriber gets NOTHING from a dst='all' broadcast, but DOES get a
-    targeted dst=<name> message; a normal subscriber gets the broadcast."""
+    """The invariant that makes dst='all' wrong for a reply_only consumer: a reply_only subscriber gets NOTHING from
+    a dst='all' broadcast, but DOES get a targeted dst=<name> message; a normal subscriber gets the broadcast.
+    """
     bus = DivineBus()
     mem_q = bus.subscribe("memory", reply_only=True)   # mirrors memory_worker's spec
     syn_q = bus.subscribe("synthesis")                  # normal (wildcard) subscriber
@@ -68,8 +51,9 @@ class _FakePlugin:
 
 
 def test_research_confirmed_emits_two_targeted_not_broadcast():
-    """The fix: _emit_research_confirmed publishes exactly two RESEARCH_CONFIRMED
-    messages, targeted to memory AND synthesis, never a dst='all' broadcast."""
+    """The fix: _emit_research_confirmed publishes exactly two RESEARCH_CONFIRMED messages, targeted to memory AND
+    synthesis, never a dst='all' broadcast.
+    """
     rb = _RecordingBus()
     node = {
         "id": 4242,

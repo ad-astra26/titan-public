@@ -1,21 +1,4 @@
-"""
-titan_hcl/logic/intuition.py — INTUITION: RL-based suggestions for the Trinity.
-
-Uses the FILTER_DOWN value network to suggest attention allocation.
-Given the current Trinity state, evaluates which senses to focus on
-and suggests behavioral postures.
-
-Suggestions are never overrides — sovereignty is always preserved.
-Asymmetric penalty: bad INTUITION updates the model's confidence,
-but ignoring good INTUITION costs trust (tracked, not enforced).
-
-Postures:
-  0 = rest      — reduce activity, conserve energy (body stressed)
-  1 = research  — seek new information (vision fading)
-  2 = socialize — engage more (hearing/taste low)
-  3 = create    — express, generate art/audio (mood needs lift)
-  4 = meditate  — reduce load, seek equilibrium (overall drift high)
-"""
+"""titan_hcl/logic/intuition.py — INTUITION: RL-based suggestions for the Trinity."""
 import logging
 import time
 from typing import Optional, Sequence
@@ -43,12 +26,7 @@ MIN_DEFICIT_THRESHOLD = 0.15  # Below this, no suggestion surfaces
 
 
 class IntuitionEngine:
-    """
-    Suggests behavioral postures based on Trinity state analysis.
-
-    Uses a simple heuristic mapping from tensor deficits to postures,
-    combined with value network confidence when FILTER_DOWN is trained.
-    """
+    """Suggests behavioral postures based on Trinity state analysis."""
 
     def __init__(self, config: Optional[dict] = None):
         section = get_params("intuition") if isinstance(config, dict) else {}
@@ -71,11 +49,7 @@ class IntuitionEngine:
         spirit: Sequence[float],
         filter_down=None,
     ) -> Optional[dict]:
-        """
-        Analyze Trinity state and suggest a posture.
-
-        Returns dict with posture info, or None if no strong suggestion.
-        """
+        """Analyze Trinity state and suggest a posture."""
         # Compute per-dimension deficits (how far from center)
         body_deficit = [abs(v - CENTER) for v in body]
         mind_deficit = [abs(v - CENTER) for v in mind]
@@ -126,12 +100,7 @@ class IntuitionEngine:
         return suggestion
 
     def record_outcome(self, followed: bool, loss_before: float, loss_after: float) -> None:
-        """
-        Record whether the suggestion was followed and the outcome.
-
-        If followed and loss improved → boost trust
-        If ignored and loss worsened → penalize trust
-        """
+        """Record whether the suggestion was followed and the outcome."""
         improved = loss_after < loss_before
 
         if followed and improved:

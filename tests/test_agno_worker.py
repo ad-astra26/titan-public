@@ -1,20 +1,4 @@
-"""
-tests/test_agno_worker.py — Chunk C2 regression tests for agno_worker
-with Agno Agent integration (D-SPEC-72 / SPEC v1.17.0).
-
-Supersedes tests/test_agno_worker_scaffold.py (C1, deleted in C2). Covers:
-  - WorkerPlugin construction + state cache surface
-  - WorkerPlugin proxy property accessors (lazy, cached)
-  - WorkerPlugin _extract_sources_from_findings helper
-  - agno_agent_factory.create_agent end-to-end with mocked Agno Agent class
-  - _init_worker_plugin_and_agent integration
-  - _handle_chat_request: dispatches via agent.arun, emits CHAT_RESPONSE
-  - _handle_chat_stream_request: yields CHAT_STREAM_CHUNK then done=True
-  - Per-request state caching (user_id propagates pre→post hook)
-  - Error paths: agent.arun raises → CHAT_RESPONSE with error field
-  - _WorkerBusClient publish + subscribe contract
-  - extract_sources_from_findings utility (lifted from TitanHCL)
-"""
+"""tests/test_agno_worker.py — regression tests for agno_worker with Agno Agent integration."""
 from __future__ import annotations
 
 import asyncio
@@ -102,9 +86,9 @@ class TestWorkerPluginProxies:
         return WorkerPlugin(bus_client=fake_bus)
 
     def test_proxies_dict_back_compat(self):
-        """agno_hooks.py does plugin._proxies.get("spirit") — must work.
-        (recorder/gatekeeper keys RETIRED with the offline-RL subsystem,
-        RFP_synthesis_decision_authority P1.)"""
+        """agno_hooks.py does plugin._proxies.get("spirit") — must work. (recorder/gatekeeper keys RETIRED with the
+        offline-RL subsystem, P1.)
+        """
         p = self._make_plugin()
         d = p._proxies
         for key in ["memory", "social_graph", "mind",
@@ -128,10 +112,7 @@ class TestWorkerPluginProxies:
         assert p.consciousness is None
 
     def test_sage_researcher_constructed_in_process(self):
-        """2026-06-15 — sage_researcher is wired in-process for the chat
-        research lane (was hardcoded None, which silently degraded every
-        STATE_NEED_RESEARCH to empty). Real StealthSageResearcher; falls back
-        to None only on init failure."""
+        """Real StealthSageResearcher; falls back to None only on init failure."""
         p = self._make_plugin()
         sr = p.sage_researcher
         assert sr is not None
@@ -242,22 +223,11 @@ class TestCreateAgentFactory:
             assert kwargs["post_hooks"] == ["post_hook"]
             assert kwargs["tools"] == ["tool1", "tool2"]
             assert kwargs["name"] == "TitanTest"
-            # D-SPEC-159 — agno per-run history bypass defaults ON
-            # (agno_history_bypass=True) ⇒ add_history_to_context is False.
-            # (create_agent now flows through build_shared_chat_context +
-            # make_agent for concurrent chat — the wiring above is unchanged.)
             assert kwargs["add_history_to_context"] is False
 
     def test_create_agent_raises_on_unknown_provider_no_venice_fallback(self):
-        """An unknown/failing inference provider must surface LOUDLY — it must
-        NOT silently fall back to a hardcoded 'venice'.
-
-        The venice fallback was REMOVED 2026-06-24 (Maker rule: no hardcoded
-        inference provider) because it masked the real provider failure AND hit
-        depleted Venice credits. `agno_agent_factory.build_shared_chat_context`
-        now re-raises the provider-construction error. (This test previously
-        asserted the old fall-back-to-venice behavior — updated to the new
-        contract.)
+        """An unknown/failing inference provider must surface LOUDLY — it must NOT silently fall back to a hardcoded
+        'venice'.
         """
         from titan_hcl.modules.agno_worker_plugin import WorkerPlugin
         plugin = WorkerPlugin(
@@ -318,15 +288,7 @@ class TestChatRequestHandler:
         assert call_args.kwargs["user_id"] == "alice"
 
     def test_chat_request_updates_worker_plugin_state(self):
-        """The handler sets _current_user_id + _pre_chat_user_id so the hooks +
-        arun see this turn's identity.
-
-        RFP §7.B0 (B0-state): the per-turn fields are now REQUEST-SCOPED via a
-        ContextVar bag, so they are visible DURING the chat task (where arun +
-        the hooks run) but do NOT leak out of it afterward (that leakage is the
-        exact cross-contamination B0 fixes). So we capture the values at
-        arun-time (inside the task) and assert isolation after the task returns.
-        """
+        """The handler sets _current_user_id + _pre_chat_user_id so the hooks + arun see this turn's identity."""
         from titan_hcl.modules.agno_worker import _handle_chat_request
 
         send_q = Queue()
@@ -423,9 +385,9 @@ class TestChatRequestHandler:
         assert stats["last_chat_ts"] == 0.0
 
     def test_chat_request_dream_state_gate_buffers_and_returns_dream_mode(self):
-        """D-SPEC-56 + Chunk H: when dream_state.bin.is_dreaming=True, the
-        worker emits DREAM_INBOX_ENQUEUE + returns a dream-mode CHAT_RESPONSE
-        instead of calling agent.arun()."""
+        """when dream_state.bin.is_dreaming=True, the worker emits DREAM_INBOX_ENQUEUE + returns a dream-mode
+        CHAT_RESPONSE instead of calling agent.arun().
+        """
         from titan_hcl.modules.agno_worker import _handle_chat_request
 
         send_q = Queue()
@@ -578,9 +540,8 @@ class TestChatStreamRequestHandler:
     """_handle_chat_stream_request yields chunks then done=True."""
 
     def test_stream_handler_emits_chunks_then_done(self):
-        """D-SPEC-78 Chunk δ: agno_worker runs agent.arun() to completion
-        (PostHook does OVG), then chunks the verified response into
-        ~200-char segments for SSE delivery. Final chunk carries ovg_headers.
+        """Chunk δ: agno_worker runs agent.arun() to completion (PostHook does OVG), then chunks the verified response
+        into ~200-char segments for SSE delivery. Final chunk carries ovg_headers.
         """
         from titan_hcl.modules.agno_worker import _handle_chat_stream_request
 
@@ -588,7 +549,6 @@ class TestChatStreamRequestHandler:
         stats = {"in_flight": 0, "total_chats_24h": 0, "last_chat_ts": 0.0}
         worker_plugin = MagicMock()
         worker_plugin._chat_ctx = None  # legacy path → uses the passed agent mock
-        # OVG result with ovg_data dict (D-SPEC-74 VerifiedResult shape)
         worker_plugin._last_ovg_result.ovg_data = {
             "verified": True, "signature": "sig123",
             "block_height": 42, "merkle_root": "mr"}
@@ -612,7 +572,7 @@ class TestChatStreamRequestHandler:
         chunks: list = []
         while not send_q.empty():
             chunks.append(send_q.get_nowait())
-        # §7.B (B.4) live-progress frames (carry a `phase`: thinking/
+        # live-progress frames (carry a `phase`: thinking
         # writing-reply) precede the SSE delivery — filter to the real
         # content/done frames (phase is None).
         sse = [c for c in chunks if not c["payload"].get("phase")]
@@ -716,12 +676,13 @@ class TestPublicSurface:
 
 
 # ═════════════════════════════════════════════════════════════════════
-# D-SPEC-76 (SPEC v1.18.0) — agno session pre-warm LRU
+# agno session pre-warm LRU
 # ═════════════════════════════════════════════════════════════════════
 
 class TestSessionLRUCache:
-    """_handle_chat_request maintains per-(user_id, session_id) LRU cache
-    with hit/miss counters surfaced in stats_ref → agno_state.bin."""
+    """_handle_chat_request maintains per-(user_id, session_id) LRU cache with hit/miss counters surfaced in
+    stats_ref → agno_state.bin.
+    """
 
     def _make_stats(self, capacity: int = 3):
         return {
@@ -776,8 +737,7 @@ class TestSessionLRUCache:
         assert stats["session_cache_size"] == 1
 
     def test_different_user_is_miss(self):
-        """LRU keyed by (user_id, session_id) — same session_id from
-        different user does NOT hit."""
+        """LRU keyed by (user_id, session_id) — same session_id from different user does NOT hit."""
         stats = self._make_stats()
         self._run(self._make_msg("alice", "s1"), stats)
         self._run(self._make_msg("bob", "s1"), stats)
@@ -797,8 +757,9 @@ class TestSessionLRUCache:
         assert stats["session_misses"] == 5
 
     def test_recency_promotes_session(self):
-        """LRU touch on hit moves the entry to most-recent; the eviction
-        target on next insert is the LEAST-recently-accessed entry."""
+        """LRU touch on hit moves the entry to most-recent; the eviction target on next insert is the LEAST-recently-
+        accessed entry.
+        """
         stats = self._make_stats(capacity=2)
         # Setup: cache [a, b]
         self._run(self._make_msg("u", "a"), stats)   # miss

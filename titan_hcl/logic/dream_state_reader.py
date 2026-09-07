@@ -1,34 +1,4 @@
-"""
-dream_state_reader — sub-µs G18 SHM-direct reader for dream_state.bin.
-
-Phase C v1.8.2 (D-SPEC-56) per `rFP_titan_hcl_l2_separation_strategy.md §4.I`.
-
-Used by all in-process consumers that need `is_dreaming` or full dream state
-on a hot path (no bus RPC, no kernel_rpc, just mmap read):
-
-  - plugin chat handler (`_post_chat`) — chat-during-dream buffer decision
-  - api_subprocess `chat_pipeline.py` — same shape as plugin chat handler
-  - spirit_worker `_read_is_dreaming_from_shm()` helper (replacing the
-    deleted `_shared_is_dreaming` module-level flag + 20+ readers across
-    reasoning_engine / msl / observatory / meditation / etc.)
-  - expression_worker tick-gate cache (DREAM_STATE_CHANGED subscriber STAYS
-    for transition edge notifications, but for "should I tick now" the SHM
-    read is the fast path)
-  - timechain_worker dream-hook (DREAM_STATE_CHANGED subscriber stays)
-  - dashboard / api state_accessor for `/v4/dreaming`
-
-100ms cache to absorb hot-path call volume (reasoning engine + msl + observatory
-each tick at sub-second cadence; cache prevents thrashing mmap reads at >Hz rate).
-
-Cold-boot safe: returns defaults (is_dreaming=False, state="awake",
-recovery_pct=0.0) if the slot hasn't been written yet by dream_state_worker.
-Logs a one-shot DEBUG when first successful read happens.
-
-Staleness detection: reader exposes `is_stale()` for callers that want to
-distinguish "definitely awake" from "worker hung". Based on the
-`last_transition_ts` freshness probe + `DREAM_STATE_REPUBLISH_CADENCE_S × 5`
-threshold per Maker Q6 greenlight.
-"""
+"""dream_state_reader — sub-µs SHM-direct reader for dream_state.bin."""
 from __future__ import annotations
 
 import logging
@@ -75,12 +45,7 @@ _DEFAULT_PAYLOAD: dict[str, Any] = {
 
 
 class DreamStateReader:
-    """Sub-µs G18 SHM reader for dream_state.bin.
-
-    Per-process singleton — instantiate once at boot, call `read()` /
-    `is_dreaming()` from hot paths. Internally caches the last decoded
-    payload for `_READ_CACHE_TTL_S` to absorb tick-rate call volume.
-    """
+    """Sub-µs SHM reader for dream_state.bin."""
 
     def __init__(self, titan_id: Optional[str] = None):
         self._titan_id = titan_id or resolve_titan_id()
@@ -99,12 +64,7 @@ class DreamStateReader:
         return self._reader
 
     def read(self) -> dict[str, Any]:
-        """Read the full dream state payload. Cached for `_READ_CACHE_TTL_S`.
-
-        Returns a defensive copy so callers can mutate without affecting the
-        cache (defensive against accidental aliasing — copy is sub-µs for
-        the small fixed-shape payload).
-        """
+        """Read the full dream state payload. Cached for `_READ_CACHE_TTL_S`."""
         now = time.time()
         if (self._cached_payload is not None
                 and (now - self._cached_at) < _READ_CACHE_TTL_S):
@@ -157,9 +117,8 @@ class DreamStateReader:
         return bool(self.read().get("is_dreaming", False))
 
     def is_stale(self) -> bool:
-        """Return True if last_transition_ts is older than the staleness
-        threshold (worker may be hung). Use sparingly — most callers should
-        just trust `is_dreaming()` and not worry about freshness.
+        """Return True if last_transition_ts is older than the staleness threshold (worker may be hung). Use sparingly —
+        most callers should just trust `is_dreaming()` and not worry about freshness.
         """
         payload = self.read()
         last_ts = float(payload.get("last_transition_ts", 0.0) or 0.0)

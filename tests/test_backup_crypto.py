@@ -1,14 +1,4 @@
-"""Tests for titan_hcl/logic/backup_crypto.py — rFP_backup_worker Phase 7.1.
-
-Covers:
-  1. Roundtrip encrypt/decrypt
-  2. HKDF determinism (same inputs → same keys)
-  3. Domain separation (different pubkey OR different backup_id/type → different key)
-  4. Wrong key / tampered ciphertext / tampered IV → InvalidTag
-  5. Shamir-reconstruction equivalence: splitting keypair into shards and recombining
-     yields the same master key (the primary Maker-recovery invariant).
-  6. Input validation on bad sizes / empty args
-"""
+"""Tests for titan_hcl/logic/backup_crypto.py —."""
 import os
 import pytest
 
@@ -163,10 +153,9 @@ def test_tampered_tag_raises():
 # ────────────────────────────────────────────────────────────────────────────
 
 def test_shamir_reconstructed_keypair_yields_same_master():
-    """Primary Maker recovery invariant:
-    If Maker reconstructs the 64-byte keypair via 2-of-3 Shamir, they derive the
-    same master key → can decrypt any backup. Without this property, encryption
-    breaks the existing resurrection SDK.
+    """Primary Maker recovery invariant: If Maker reconstructs the 64-byte keypair via 2-of-3 Shamir, they derive the
+    same master key → can decrypt any backup. Without this property, encryption breaks the existing resurrection
+    SDK.
     """
     kp = _fake_keypair(0xA5)
     shards = split_secret(kp, n=3, t=2)

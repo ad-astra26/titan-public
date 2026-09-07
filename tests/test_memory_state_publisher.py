@@ -1,10 +1,4 @@
-"""
-Tests for ``titan_hcl.logic.memory_state_publisher``.
-
-Phase C Session 2 of rFP_phase_c_async_shm_consumer_migration §4.B.8.
-
-Run: ``python -m pytest tests/test_memory_state_publisher.py -v -p no:anchorpy``
-"""
+"""Tests for ``titan_hcl.logic.memory_state_publisher``."""
 from __future__ import annotations
 
 import logging
@@ -110,12 +104,6 @@ def test_publish_rich_memory_writes_correct_payload(shm_root):
                 "directive_alignment", "kg_node_count", "kg_edge_count",
                 "kg_stats_by_table", "ts"):
         assert key in decoded, f"missing key {key}"
-    # Value sanity. PROFILING.md (2026-05-30): _compute_payload now derives
-    # persistent_count from the single node_store pass (NOT a separate
-    # get_persistent_count() scan), so it equals total_persistent_for_growth —
-    # the node_store truth (8). In production these are always equal
-    # (get_persistent_count is the identical type==MemoryNode/status==persistent
-    # scan); the stub's old 42 was an impossible divergence.
     assert decoded["persistent_count"] == 8
     assert decoded["persistent_count"] == decoded["total_persistent_for_growth"]
     assert decoded["mempool_size"] == 3
@@ -135,8 +123,7 @@ def test_publish_rich_memory_writes_correct_payload(shm_root):
 
 
 def test_publish_with_partial_memory_attrs(shm_root):
-    """Memory ref with missing attrs (broken init) — publisher should
-    publish stub fields without crashing."""
+    """Memory ref with missing attrs (broken init) — publisher should publish stub fields without crashing."""
     class _Partial:
         # Missing _node_store, _graph, _cognee_ready, get_persistent_count
         _mempool = []
@@ -161,7 +148,6 @@ def test_heartbeat_at_tick_1_and_10(shm_root, caplog):
     assert len(heartbeat_logs) >= 2
 
 
-# ── 6. Monotonic ts advancement (G21 single-writer) ───────────────────
 
 
 def test_repeated_publish_advances_ts(shm_root):
@@ -178,13 +164,12 @@ def test_repeated_publish_advances_ts(shm_root):
     assert decoded2["ts"] > decoded1["ts"]
 
 
-# ── 7. Broken graph property (G20 hot-path resilience) ────────────────
 
 
 def test_publish_with_broken_graph_doesnt_crash(shm_root, caplog):
-    """A graph object whose get_stats raises must not prevent the
-    publisher from writing the slot — publisher logs warning and
-    continues with kg_node_count=0."""
+    """A graph object whose get_stats raises must not prevent the publisher from writing the slot — publisher logs
+    warning and continues with kg_node_count=0.
+    """
     caplog.set_level(logging.WARNING,
                      logger="titan_hcl.logic.memory_state_publisher")
 
@@ -216,11 +201,6 @@ def test_get_stats_shape(shm_root):
     assert stats["writer_attached"] is True
 
 
-# ── 5. Single-pass correctness (PROFILING.md memory _compute_payload) ──────
-# The publisher computes persistent_count + high_quality + effective_24h AND
-# the top-20 in ONE node_store pass (was 3 scans + a full sort). Verify the
-# single pass matches a brute-force recomputation, incl. top-20 ordering when
-# there are far more than 20 persistent nodes.
 
 def test_single_pass_matches_bruteforce_and_top20_ordering(shm_root):
     import time as _t

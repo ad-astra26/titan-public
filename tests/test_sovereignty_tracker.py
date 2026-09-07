@@ -1,16 +1,4 @@
-"""tests/test_sovereignty_tracker.py — Mainnet Lifecycle Wiring rFP (2026-04-20)
-
-Unit tests for GreatCycleTracker lifecycle: record_epoch, convergence
-bookkeeping, state save/load round-trip, confirm_maker, and
-increment_great_cycle.
-
-NOTE: This file is distinct from tests/test_sovereignty.py which tests
-the jailbreak-defense suite (private-key extraction attacks).
-
-Run:
-    source test_env/bin/activate
-    python -m pytest tests/test_sovereignty_tracker.py -v -p no:anchorpy --tb=short
-"""
+""""""
 import json
 import os
 import tempfile
@@ -110,12 +98,7 @@ def test_increment_great_cycle(tmp_state_file):
 
 
 def test_state_save_load_round_trip(tmp_state_file):
-    """Persist → load returns the same tracker state (rFP acceptance).
-
-    Every field that _save_state writes MUST round-trip through _load_state.
-    This test caught: (1) _maker_confirmed not persisted originally,
-    (2) _developmental_age written with wrong attr name in _load_state.
-    """
+    """Persist → load returns the same tracker state ( acceptance)."""
     t1 = GreatCycleTracker()
     t1.confirm_maker()
     t1.increment_great_cycle()
@@ -130,8 +113,7 @@ def test_state_save_load_round_trip(tmp_state_file):
     assert t2._sovereignty_mode == "ENFORCING"
     # Every persisted field must actually populate the expected attribute.
     assert t2._developmental_age == 1234, (
-        "developmental_age must round-trip — "
-        "regression guard for 2026-04-23 _total_developmental_age typo")
+        "developmental_age must round-trip")
 
 
 def test_transition_to_advisory_rejects_unmet_criteria(tmp_state_file):

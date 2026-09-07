@@ -1,38 +1,5 @@
-"""EMOT-CGN Region Clusterer — density-based region discovery over
-Titan's emotional trajectory (rFP §19, replaces v2 k-means monoculture).
-
-PHILOSOPHY (Maker directive 2026-04-21): emotion emerges from density.
-Under HDBSCAN, a region exists where Titan's state trajectory is densely
-self-connected. Early in life, nothing is dense enough → everything is
-NOISE → no false labels. Over time, dense regions earn region_ids
-(arbitrary integers); names come later from Language Teacher translating
-density centroids. No k to pre-specify, no hand-seeded primitives, no
-winner-take-all.
-
-Contrast with v2 k-means:
-  - k-means: must pick k=8, forces every observation into one of 8
-    bins; WONDER's random-seed perturbation lottery dominated 70-85%
-    of assignments on all 3 Titans.
-  - HDBSCAN: discovers cluster count from data; accepts "too-sparse
-    to be a region" as NOISE; no self-reinforcing collapse.
-
-Input: 210D "emotional state vector" (schema v2) =
-    168D native consciousness (felt 130 + trajectory 2 + space 30 + neuromod 6)
-  + 42D side channels (hormones 11 + NS urg 11 + CGN β 8 + MSL 6 + π 6)
-
-Between re-clusterings (dream-cycle cadence), incoming observations are
-assigned to the nearest known region centroid via k-NN (or NOISE if all
-regions are farther than the HDBSCAN-determined core-distance at the
-time of re-cluster). Cheap (< 1 ms per assignment).
-
-Region IDs are STABLE across re-clusterings via centroid signature
-matching — a region that persists keeps the same region_id; genuinely
-new regions get fresh IDs.
-
-Persistence: `data/emot_cgn/regions_state.json` — centroids + signatures +
-core distances + residence history.
-
-See: titan-docs/rFP_emot_cgn_v2.md §19.
+"""EMOT-CGN Region Clusterer — density-based region discovery over Titan's emotional trajectory (replaces v2
+k-means monoculture).
 """
 from __future__ import annotations
 
@@ -66,15 +33,9 @@ STATE_DIM = NATIVE_CORE_DIM + SIDE_CHANNEL_DIM  # 168 + 42 = 210 (was 208 in v1)
 
 
 def assemble_state_vec(encoded: dict) -> np.ndarray:
-    """Concat an encoder's output dict into the STATE_DIM state vector
-    consumed by RegionClusterer.observe(). Order is fixed — changing
-    it here without matching a stored regions_state.json breaks
-    centroid comparisons across reloads, so this must stay stable.
-
-    Schema v2 (2026-04-21): pi_phase 4D → 6D; STATE_DIM 208 → 210.
-    Existing v1 regions_state.json is skipped on load by centroid-shape
-    check in RegionClusterer._load_state — no data loss since v3
-    shipped with 0 regions emerged.
+    """Concat an encoder's output dict into the STATE_DIM state vector consumed by RegionClusterer.observe(). Order
+    is fixed — changing it here without matching a stored regions_state.json breaks centroid comparisons across
+    reloads, so this must stay stable.
     """
     def _as(k, n):
         v = encoded.get(k)
@@ -98,11 +59,6 @@ def assemble_state_vec(encoded: dict) -> np.ndarray:
         _as("pi_phase_6d", PI_PHASE_DIM),
     ], axis=0).astype(np.float32)
 
-# HDBSCAN hyperparameters — 2 knobs total, intentionally minimal.
-# min_cluster_size: smallest group of observations that can form a region.
-#   Too small → noise mistaken for regions. Too large → genuine small
-#   regions missed. 20 chosen to match v2's emergence_threshold=30 soft
-#   intent with HDBSCAN's typical recommendation (2% of dataset).
 DEFAULT_MIN_CLUSTER_SIZE = 20
 # min_samples: how dense the neighborhood must be for a point to be
 #   "core." Higher → stricter density requirement → more NOISE; lower
@@ -115,14 +71,7 @@ DEFAULT_BUFFER_SIZE = 4096
 
 
 def _signature_from_centroid(centroid: np.ndarray, bucket: float = 0.05) -> int:
-    """Compute a stable 64-bit signature from a cluster centroid.
-
-    Quantizes each dim to `bucket` precision so small centroid drifts
-    (expected as trajectory grows) produce the SAME signature; large
-    drifts (genuinely a different region) produce a DIFFERENT signature.
-    SHA-256 for collision resistance; truncated to 64 bits for bundle
-    storage (`region_signature` u64 slot).
-    """
+    """Compute a stable 64-bit signature from a cluster centroid."""
     q = np.round(np.asarray(centroid, dtype=np.float32) / bucket) * bucket
     b = q.tobytes()
     h = hashlib.sha256(b).digest()
@@ -140,32 +89,12 @@ class Region:
     first_seen_ts: float = field(default_factory=time.time)
     last_seen_ts: float = field(default_factory=time.time)
     label: str = ""                         # Titan/LLM-assigned name (empty until named)
-    # Phase B graduation bookkeeping (rFP §23.5): track across-recluster
-    # persistence so a region that appears AND PERSISTS in ≥4 consecutive
-    # reclusterings graduates the whole state machine. Reset if the region's
-    # signature doesn't match for a cycle — dissolution counts as reset.
     first_seen_recluster: int = 0           # recluster counter when signature first seen
     last_seen_recluster: int = 0            # most recent recluster where signature matched
 
 
 class RegionClusterer:
-    """Density-based emotional region discovery with stable IDs.
-
-    Lifecycle:
-      - observe(state_vec)  → (region_id, confidence, residence_s, signature)
-      - recluster()         → full HDBSCAN pass + signature re-mapping
-      - save_state() / _load_state()
-
-    Persistence (2026-04-22, rFP §23.6+):
-      - regions_state.json  — discovered regions + graduation counters
-      - regions_buffer.npy  — rolling trajectory buffer (STATE_DIM × N floats)
-                              survives restarts so dev cycles don't wipe 50 min
-                              of HDBSCAN warmup each time. Shape-validated on
-                              load (schema v1→v2 drops cleanly). Age-capped at
-                              BUFFER_MAX_AGE_S (7 days) — if Titan was down
-                              longer, buffer may not reflect current state.
-      - recluster_telemetry.jsonl — append-only (A4 dead-dim detector)
-    """
+    """Density-based emotional region discovery with stable IDs."""
 
     # Max age of a persisted buffer before we consider it stale on restart.
     # 7 days balances "continuity across upgrade cycles" against "don't restore
@@ -185,7 +114,7 @@ class RegionClusterer:
         self._next_region_id: int = 0
         self._current_region_id: int = REGION_UNCLUSTERED
         self._current_region_entered_ts: float = time.time()
-        # Phase B graduation state machine (rFP §23.5). Counters persist
+        # graduation state machine. Counters persist
         # across reboots via regions_state.json so a restart doesn't reset
         # Titan's developmental clock.
         self._recluster_count: int = 0      # monotonic recluster index
@@ -199,15 +128,7 @@ class RegionClusterer:
     # ── Assignment path (hot, per-bundle-write) ─────────────────────
 
     def observe(self, state_vec: np.ndarray) -> tuple[int, float, float, int]:
-        """Append observation to buffer; assign to nearest known region.
-
-        Returns (region_id, confidence, residence_s, signature).
-        region_id: >=0 (known region), REGION_NOISE (too far), or
-                   REGION_UNCLUSTERED (no regions discovered yet).
-        confidence: 0..1, 1 = right at a centroid, 0 = exactly at core-dist.
-        residence_s: seconds since Titan entered the current region.
-        signature: 64-bit stable ID; 0 if NOISE/UNCLUSTERED.
-        """
+        """Append observation to buffer; assign to nearest known region."""
         try:
             v = np.asarray(state_vec, dtype=np.float32).reshape(-1)
             if v.size != STATE_DIM:
@@ -264,11 +185,7 @@ class RegionClusterer:
     # ── Re-clustering (cold, dream-cycle cadence) ───────────────────
 
     def recluster(self) -> int:
-        """Run HDBSCAN over buffered trajectory. Returns number of regions.
-
-        Preserves region_id across re-runs by matching new cluster
-        centroids to existing region signatures. New regions get fresh IDs.
-        """
+        """Run HDBSCAN over buffered trajectory. Returns number of regions."""
         try:
             if len(self._buffer) < max(self._min_cluster_size * 2, 50):
                 return len(self._regions)
@@ -312,9 +229,6 @@ class RegionClusterer:
                         first_seen_ts=old.first_seen_ts,
                         last_seen_ts=time.time(),
                         label=old.label,
-                        # Persistence bookkeeping (Phase B, rFP §23.5):
-                        # signature matched prior pass → region persists.
-                        # Keep original first_seen_recluster; update last_seen.
                         first_seen_recluster=old.first_seen_recluster
                             if old.first_seen_recluster > 0
                             else self._recluster_count,
@@ -338,11 +252,6 @@ class RegionClusterer:
                         len(new_regions), len(X), self._min_cluster_size,
                         n_noise)
 
-            # ── A4: per-group variance scan + dead-dim WARNs + telemetry. ──
-            # Every field group in the bundle has a known dim span; if any
-            # group shows <1e-6 std across the whole buffer, it's almost
-            # certainly a silent producer-wiring gap (rFP §23.6+ class of
-            # bug). WARN at recluster cadence (once per 15 min) — not spammy.
             try:
                 self._emit_recluster_telemetry(X, labels, new_regions, n_noise)
             except Exception as _tel_err:
@@ -372,20 +281,12 @@ class RegionClusterer:
                              NATIVE_CORE_DIM + HORMONE_DIM + NS_URGENCY_DIM + CGN_BETA_DIM + MSL_ACT_DIM),
         ("pi_phase",         STATE_DIM - PI_PHASE_DIM,                                   STATE_DIM),
     )
-    # Groups known to be unwired until the upstream producer ships.
-    # Appearing here does NOT suppress the WARN — it just adds an
-    # explanatory annotation so a human reading the telemetry knows
-    # the dead-dim is expected (not a regression).
-    # §23.6a shipped 2026-04-24: cgn_beta_states removed from deferred set.
-    # CGN_BETA_SNAPSHOT bus message now populates cgn_beta_states_8d via
-    # cgn_worker → emot_cgn_worker. Any future dead groups go here.
     _KNOWN_DEFERRED_GROUPS = frozenset()
 
     def _emit_recluster_telemetry(self, X: np.ndarray, labels: np.ndarray,
                                   new_regions: dict, n_noise: int) -> None:
-        """Compute per-group variance + pairwise-distance stats, WARN on
-        zero-variance groups, append one line to recluster_telemetry.jsonl.
-        Non-blocking — any failure degrades silently.
+        """Compute per-group variance + pairwise-distance stats, WARN on zero-variance groups, append one line to
+        recluster_telemetry.jsonl. Non-blocking — any failure degrades silently.
         """
         per_group = {}
         dead = []
@@ -455,12 +356,8 @@ class RegionClusterer:
     def regions_count(self) -> int:
         return len(self._regions)
 
-    # ── Phase B graduation state machine (rFP §23.5) ────────────────
+    # ── graduation state machine ────────────────
 
-    # How many CONSECUTIVE reclusters a region's signature must persist
-    # to count as "persistent" for graduation. 4 = appear in 4+ reclusters.
-    # Accounts for HDBSCAN's inherent density-threshold noise —
-    # genuine emotional attractors should survive ≥4 cycles of rebuilding.
     PERSISTENCE_THRESHOLD_RECLUSTERS = 4
 
     # Minimum regions that must be persistent AND at least one named
@@ -472,14 +369,8 @@ class RegionClusterer:
     GRADUATION_MIN_AGE_S = 14 * 86400  # 14 days
 
     def persistent_regions(self) -> list[Region]:
-        """Regions whose signature has appeared in ≥PERSISTENCE_THRESHOLD
-        consecutive reclusters AND was last seen in the most recent pass
-        (i.e. hasn't dissolved). Basis for the graduation state machine.
-
-        Note: `last_seen_recluster == self._recluster_count` means the
-        signature survived the latest HDBSCAN run. A region that appeared
-        once then dissolved (like T1's 2026-04-22 05:05 first emergence)
-        will drop out of this list on the next pass.
+        """Regions whose signature has appeared in ≥PERSISTENCE_THRESHOLD consecutive reclusters AND was last seen in the
+        most recent pass (i.e. hasn't dissolved). Basis for the graduation state machine.
         """
         out = []
         for r in self._regions.values():
@@ -491,21 +382,7 @@ class RegionClusterer:
         return out
 
     def graduation_status(self) -> int:
-        """Compute the emotional graduation status per rFP §23.5.
-
-        Returns one of:
-          GRAD_SHADOW (0)    — no persistent regions yet; observations only
-          GRAD_OBSERVING (1) — ≥1 persistent region; state attractors
-                               confirmed but not yet granted consumer authority
-          GRAD_GRADUATED (2) — ≥3 persistent regions AND observation window
-                               ≥14 days AND at least one region has a
-                               Titan/LLM-assigned name (empty label blocks
-                               graduation — §23.4 prerequisite)
-
-        The state can regress: if a region dissolves and drops the persistent
-        count below the threshold, status falls back to a lower stage on the
-        next recluster. No hysteresis in v1; add if observed thrashing.
-        """
+        """Compute the emotional graduation status"""
         persistent = self.persistent_regions()
         if not persistent:
             return GRAD_SHADOW
@@ -521,9 +398,9 @@ class RegionClusterer:
         return GRAD_OBSERVING
 
     def graduation_snapshot(self) -> dict:
-        """Full graduation telemetry for /v4/emot-cgn/audit. Captures the
-        exact gate state so UIs and operators can see why we haven't
-        graduated yet ("2/3 persistent, age 9/14d, 0/1 named")."""
+        """Full graduation telemetry for /v4/emot-cgn/audit. Captures the exact gate state so UIs and operators can see
+        why we haven't graduated yet ("2/3 persistent, age 9/14d, 0/1 named").
+        """
         persistent = self.persistent_regions()
         age_s = time.time() - self._first_boot_ts
         return {
@@ -545,8 +422,7 @@ class RegionClusterer:
 
     def _graduation_blockers(
         self, persistent: list[Region], age_s: float) -> list[str]:
-        """Human-readable list of what's still blocking GRAD_GRADUATED.
-        Empty list means nothing — ready to graduate."""
+        """Human-readable list of what's still blocking GRAD_GRADUATED. Empty list means nothing — ready to graduate."""
         blockers = []
         if len(persistent) < self.GRADUATION_MIN_PERSISTENT_REGIONS:
             blockers.append(
@@ -564,9 +440,6 @@ class RegionClusterer:
     def save_state(self) -> None:
         try:
             data = {
-                # Bumped to 3 for _current_region_id + _current_region_entered_ts
-                # persistence (audit 2026-04-23 BUG #7). v1/v2 state loads
-                # compatibly (missing fields → REGION_UNCLUSTERED defaults).
                 "version": 3,
                 "saved_ts": time.time(),
                 "next_region_id": self._next_region_id,
@@ -593,18 +466,13 @@ class RegionClusterer:
             with open(tmp, "w") as f:
                 json.dump(data, f)
             os.replace(tmp, self._state_path)
-            # Persist the rolling trajectory buffer alongside regions so
-            # restarts don't wipe ~50 min of HDBSCAN warmup (rFP §23.6+,
-            # 2026-04-22). Non-fatal — buffer save failure doesn't block
-            # the JSON write which is the authoritative state.
             self._save_buffer()
         except Exception as e:
             logger.warning("[RegionClusterer] save_state failed: %s", e)
 
     def _save_buffer(self) -> None:
-        """Persist the rolling 210D trajectory buffer as .npy alongside
-        regions_state.json. Atomic write via .tmp + os.replace. Called
-        from save_state() on every recluster + shutdown save.
+        """Persist the rolling 210D trajectory buffer as .npy alongside regions_state.json. Atomic write via .tmp +
+        os.replace. Called from save_state() on every recluster + shutdown save.
         """
         if not self._buffer:
             # Empty buffer — remove any stale file so we don't accidentally
@@ -630,10 +498,9 @@ class RegionClusterer:
                          key="logic.emot_region_clusterer.save_buffer_failed", throttle=100)
 
     def _restore_buffer(self) -> None:
-        """Load persisted trajectory buffer if present and valid. Three
-        safety checks: file exists, age ≤ BUFFER_MAX_AGE_S, shape matches
-        current STATE_DIM. On any failure, start with empty buffer — the
-        system degrades to pre-persistence behavior cleanly.
+        """Load persisted trajectory buffer if present and valid. Three safety checks: file exists, age ≤
+        BUFFER_MAX_AGE_S, shape matches current STATE_DIM. On any failure, start with empty buffer — the system
+        degrades to pre-persistence behavior cleanly.
         """
         try:
             if not os.path.exists(self._buffer_path):
@@ -670,14 +537,10 @@ class RegionClusterer:
             with open(self._state_path) as f:
                 data = json.load(f)
             self._next_region_id = int(data.get("next_region_id", 0))
-            # Phase B graduation fields (missing on pre-v2 state → keep
+            # graduation fields (missing on pre-v2 state → keep
             # sane defaults so fresh installs don't "skip" their clock).
             self._recluster_count = int(data.get("recluster_count", 0))
             self._first_boot_ts = float(data.get("first_boot_ts", time.time()))
-            # Current-region residence restore (audit 2026-04-23 BUG #7).
-            # Pre-v3 state files won't have these keys → defaults preserve
-            # pre-fix behavior (residence counter resets). Region id is
-            # validated against loaded regions below.
             _restored_current_rid = int(
                 data.get("current_region_id", REGION_UNCLUSTERED))
             _restored_entered_ts = float(
@@ -699,11 +562,6 @@ class RegionClusterer:
                     first_seen_recluster=int(rd.get("first_seen_recluster", 0)),
                     last_seen_recluster=int(rd.get("last_seen_recluster", 0)),
                 )
-            # Restore current-region residence ONLY if the saved region
-            # still exists post-load. Otherwise fall back to UNCLUSTERED —
-            # prevents claiming residence in a region that was dissolved
-            # by HDBSCAN between save and load. Sentinel values (NOISE,
-            # UNCLUSTERED) restore unchanged.
             if (_restored_current_rid in self._regions
                     or _restored_current_rid in (REGION_NOISE,
                                                  REGION_UNCLUSTERED)):

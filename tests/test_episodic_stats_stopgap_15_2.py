@@ -1,11 +1,4 @@
-"""
-test_episodic_stats_stopgap_15_2 — §3L Phase 15 chunk 15.2 stopgap.
-
-The frozen episodic_memory.db GROUP-BY bleed is mtime-gated in the coord-build:
-get_stats is recomputed ONLY when the backing DB file's mtime changes (while
-frozen → computed once then cached; recomputes automatically when the rehoming
-RFP restores the write path). Verifies the cache behavior — no stale bug.
-"""
+"""test_episodic_stats_stopgap_15_2 — chunk 15.2 stopgap."""
 import types
 
 from titan_hcl.logic import snapshot_builders
@@ -51,7 +44,7 @@ def test_recomputes_when_mtime_advances(tmp_path, monkeypatch):
     snapshot_builders._episodic_stats_mtime_gated(em)
     assert em.calls == 1
 
-    # Simulate the rehoming RFP restoring writes (mtime advances).
+    # Simulate the rehoming restoring writes (mtime advances).
     import os
     st = os.stat(str(db))
     os.utime(str(db), (st.st_atime + 10, st.st_mtime + 10))

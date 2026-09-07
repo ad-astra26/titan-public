@@ -1,22 +1,4 @@
-"""
-logic/sage/researcher.py
-
-The Stealth-Sage Retrieval Pipeline Orchestrator for Titan V2.0.
-
-Implements the full autonomous research loop (§24.11 tiered, 2026-06-12):
-  Step A: Discovery via self-hosted SearXNG (or Firecrawl search) — returns
-          URLs AND per-result content snippets in one call
-  Tier 1: SNIPPET-FIRST — distill the answer from the SearXNG snippets directly
-          (no scrape, ~3s); fall through only if thin / flagged insufficient
-  Tier 2: Web scraping — httpx + trafilatura main-content extraction (strips
-          nav/ads/boilerplate; html2text fallback), or Firecrawl API (premium)
-  Step C: X/Twitter pulse via TwitterAPI.io (conditional trigger)
-  Step D: Distillation via Ollama Cloud (or Venice/OpenRouter)
-  Step E: Formatted findings returned as [SAGE_RESEARCH_FINDINGS] block
-
-All external services degrade gracefully if unconfigured or unreachable.
-A configurable hard timeout prevents research from blocking responses.
-"""
+"""logic/sage/researcher.py"""
 
 import asyncio
 import json
@@ -46,7 +28,7 @@ _STEALTH_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/203.0.113.10 Safari/537.36"
+        "Chrome/122.0.0.0 Safari/537.36"
     ),
     "Accept-Language": "en-US,en;q=0.9",
     "Referer": "https://www.google.com/",
@@ -67,7 +49,7 @@ _DISTILL_PROMPT_TEMPLATE = (
     "Research Data:\n{research_data}"
 )
 
-# Tier-1 sufficiency sentinel (§24.11): when distilling from search SNIPPETS, the
+# Tier-1 sufficiency sentinel: when distilling from search SNIPPETS, the
 # LLM returns EXACTLY this token if the snippets don't actually answer the
 # question → the pipeline falls through to the scrape tier (Tier 2).
 _INSUFFICIENT_SENTINEL = "INSUFFICIENT_EVIDENCE"
@@ -81,21 +63,7 @@ _RESEARCH_LOG_PATH = Path("data/logs/sage_research.log")
 
 
 class StealthSageResearcher:
-    """
-    Orchestrates the full Titan Stealth-Sage research pipeline.
-
-    On each call to research(), the Titan:
-    1. Queries SearXNG (or Firecrawl) for relevant URLs + content snippets.
-    1b. TIER 1 (snippet-first): distills the answer from the search snippets
-        directly when they suffice — no scrape (~3s).
-    2. TIER 2 (fallback): scrapes each URL via httpx + trafilatura main-content
-       extraction (html2text fallback; no browser), or Firecrawl API (premium).
-    3. Routes document links (.pdf, .docx, .pptx, .xlsx) to DocumentProcessor.
-    4. Optionally searches X/Twitter via XResearcher for live sentiment.
-    5. Distills all raw content via Ollama Cloud into a concise summary.
-    6. Logs the research event to sage_research.log with a transition_id link.
-    7. Returns the formatted [SAGE_RESEARCH_FINDINGS] block for context injection.
-    """
+    """Orchestrates the full Titan Stealth-Sage research pipeline."""
 
     def __init__(self, config: dict) -> None:
         self._searxng_host = config.get("searxng_host", "http://localhost:8080").rstrip("/")
@@ -123,30 +91,15 @@ class StealthSageResearcher:
         # Firecrawl premium provider (optional — set firecrawl_api_key to enable)
         self._firecrawl_api_key = config.get("firecrawl_api_key", "").strip()
 
-        # Scrape strategy: "fast" (httpx + trafilatura main-content extraction —
-        # strips nav/ads/boilerplate, mean F1 0.883 SIGIR'23; html2text fallback)
-        # or "firecrawl" (premium API). The heavy Playwright "crawl4ai" strategy
-        # was RETIRED 2026-06-12 (too heavy for the box; trafilatura cascades to
-        # readability/jusText internally, covering most JS-light pages).
-        # Default to "fast" unless a Firecrawl key is set.
         if self._firecrawl_api_key:
             self._scrape_strategy = config.get("scrape_strategy", "firecrawl")
         else:
             self._scrape_strategy = config.get("scrape_strategy", "fast")
 
-        # Snippet-first (research Tier 1, §24.11): SearXNG returns a per-result
-        # `content` snippet in the SAME call as the URLs — distill the answer from
-        # those directly (~3s, no scrape) and only fall through to scrape (Tier 2)
-        # when the snippets are too thin or the distiller flags them insufficient.
-        # The pre-2026-06-12 pipeline discarded these snippets, then scraped +
-        # distilled to re-derive what was already in hand. (2026-06-12.)
         self._snippet_first = bool(config.get("snippet_first_enabled", True))
         self._snippet_min_chars = int(config.get("snippet_min_chars", 400))
         self._snippet_min_results = int(config.get("snippet_min_results", 2))
 
-        # Phase 3 Chunk ψ (D-SPEC-88, 2026-05-18) — Venice/OpenRouter direct
-        # httpx REPLACED by /v4/llm-distill. Provider abstraction +
-        # failover now centralized in llm_worker.
         api_cfg = get_params("api") or {}
         self._llm_api_base = (
             f"http://127.0.0.1:{int(api_cfg.get('port', 7777))}")
@@ -173,23 +126,7 @@ class StealthSageResearcher:
         self,
         knowledge_gap: str,
     ) -> str:
-        """
-        Executes the full Stealth-Sage research pipeline for the given knowledge gap.
-
-        Wrapped in asyncio.wait_for with a hard timeout to prevent blocking the
-        OpenClaw response loop. Returns "" on timeout or total failure.
-
-        Args:
-            knowledge_gap (str): The question or topic the Titan needs to research.
-
-        Returns:
-            str: A formatted "[SAGE_RESEARCH_FINDINGS]: ..." block ready for
-                 injection into the LLM system prompt, or "" if nothing was found.
-
-        (The `transition_id` arg — which linked the research event to the
-        SageRecorder RL buffer — was RETIRED with the offline-RL subsystem,
-        RFP_synthesis_decision_authority P1.)
-        """
+        """Executes the full Stealth-Sage research pipeline for the given knowledge gap."""
         try:
             return await asyncio.wait_for(
                 self._research_pipeline(knowledge_gap),
@@ -215,9 +152,6 @@ class StealthSageResearcher:
         sources_used: list[str] = []
         doc_summaries: list[str] = []
 
-        # [PERF-INSTRUMENT 2026-06-15] Per-phase wall-clock timing — logging only,
-        # zero behavior change. Diagnoses the ~80s research turn (research-speed
-        # MUST-DO). Remove or demote to debug once the round/phase fix lands.
         _t_start = time.monotonic()
         _ms = lambda t0: round((time.monotonic() - t0) * 1000)
 
@@ -238,10 +172,6 @@ class StealthSageResearcher:
             for r in results if r.get("content")]
         snippet_evidence = "\n\n".join(snippet_parts)
 
-        # ---- Tier 1: SNIPPET-FIRST (§24.11) — distill from the snippets the
-        # search already returned (no scrape, ~3s). Fall through to the scrape
-        # tier only when the snippets are too thin OR the distiller flags them
-        # insufficient (the INSUFFICIENT sentinel). ----
         _tier1_eligible = (self._snippet_first
                 and len(snippet_parts) >= self._snippet_min_results
                 and len(snippet_evidence) >= self._snippet_min_chars)
@@ -329,19 +259,12 @@ class StealthSageResearcher:
         return findings
 
     async def _searxng_search(self, query: str) -> list[dict]:
-        """
-        Queries the self-hosted SearXNG instance and returns the top N results as
-        `{url, title, content}` dicts. `content` is SearXNG's per-result snippet —
-        the answer is frequently in it directly, so Tier-1 (snippet-first) distills
-        from these without scraping. The pre-2026-06-12 path kept only the URLs.
-
-        Returns up to searxng_top_num_urls result dicts, or [] on failure.
+        """Queries the self-hosted SearXNG instance and returns the top N results as `{url, title, content}` dicts.
+        `content` is SearXNG's per-result snippet — the answer is frequently in it directly, so Tier-1 (snippet-first)
+        distills from these without scraping.
         """
         try:
             params = {"q": query, "format": "json", "language": "en"}
-            # SearXNG is local — never proxy localhost requests.
-            # 2026-04-09: timeout 10s → 20s (SearXNG waits on slow upstream
-            # engines like wikidata, ~9-12s real latency; 90s pipeline budget).
             async with httpx.AsyncClient(timeout=20.0) as client:
                 response = await client.get(
                     f"{self._searxng_host}/search", params=params)
@@ -371,16 +294,12 @@ class StealthSageResearcher:
             return []
 
     async def _searxng_discover(self, query: str) -> list[str]:
-        """URLs-only wrapper over `_searxng_search` (used by the Firecrawl-search
-        fallback path, which only needs URLs)."""
+        """URLs-only wrapper over `_searxng_search` (used by the Firecrawl-search fallback path, which only needs URLs)."""
         return [r["url"] for r in await self._searxng_search(query)]
 
 
     async def _firecrawl_search(self, query: str) -> list[str]:
-        """
-        Search via Firecrawl API (premium). Returns top N URLs.
-        Falls back to SearXNG if Firecrawl search fails.
-        """
+        """Search via Firecrawl API (premium). Returns top N URLs. Falls back to SearXNG if Firecrawl search fails."""
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 response = await client.post(
@@ -404,16 +323,7 @@ class StealthSageResearcher:
             return await self._searxng_discover(query)
 
     async def _scrape_urls(self, urls: list[str]) -> tuple[list[str], list[str]]:
-        """
-        Routes each URL to the appropriate scraper based on configured strategy.
-
-        Strategies:
-          - "fast" (default): httpx + trafilatura main-content extraction
-            (html2text fallback) — no browser, sub-second per page, strips boilerplate
-          - "firecrawl": Firecrawl API (premium, best quality)
-
-        Documents (.pdf, .docx, .pptx, .xlsx) always route to DocumentProcessor.
-        """
+        """Routes each URL to the appropriate scraper based on configured strategy."""
         web_chunks: list[str] = []
         doc_chunks: list[str] = []
 
@@ -445,17 +355,12 @@ class StealthSageResearcher:
         """Scrape a single URL using the configured strategy."""
         if self._scrape_strategy == "firecrawl":
             return await self._firecrawl_scrape(url)
-        # "fast" — httpx + trafilatura main-content extraction (default).
-        # ("crawl4ai" Playwright strategy retired 2026-06-12; trafilatura's
-        # internal readability/jusText cascade covers most JS-light pages.)
         return await self._fast_scrape(url)
 
     async def _fast_scrape(self, url: str) -> str:
-        """
-        Fast scraping via httpx + trafilatura main-content extraction. No browser.
-        trafilatura strips nav/ads/boilerplate (mean F1 0.883, SIGIR'23) and
-        cascades to readability/jusText internally; html2text is the last-resort
-        fallback when trafilatura returns nothing.
+        """Fast scraping via httpx + trafilatura main-content extraction. No browser. trafilatura strips
+        nav/ads/boilerplate (mean F1 0.883, SIGIR'23) and cascades to readability/jusText internally; html2text is the
+        last-resort fallback when trafilatura returns nothing.
         """
         try:
             client_kwargs: dict = {
@@ -498,8 +403,9 @@ class StealthSageResearcher:
 
     @staticmethod
     def _extract_main_content(html: str) -> str:
-        """Main-content extraction: trafilatura (strips nav/ads/boilerplate) →
-        html2text whole-page fallback. Both pure-python, no browser."""
+        """Main-content extraction: trafilatura (strips nav/ads/boilerplate) → html2text whole-page fallback. Both pure-
+        python, no browser.
+        """
         # Primary: trafilatura — the SIGIR'23 benchmark winner for clean text.
         try:
             import trafilatura
@@ -532,9 +438,8 @@ class StealthSageResearcher:
             return ""
 
     async def _firecrawl_scrape(self, url: str) -> str:
-        """
-        Premium scraping via Firecrawl API. Returns clean markdown.
-        Requires firecrawl_api_key in [stealth_sage] config.
+        """Premium scraping via Firecrawl API. Returns clean markdown. Requires firecrawl_api_key in [stealth_sage]
+        config.
         """
         if not self._firecrawl_api_key:
             return await self._fast_scrape(url)
@@ -563,21 +468,7 @@ class StealthSageResearcher:
 
     async def _distill_with_ollama(self, knowledge_gap: str, research_data: str,
                                    *, sufficiency_check: bool = False) -> str:
-        """
-        Distills research data into a concise summary via /v4/llm-distill.
-
-        Phase 3 Chunk ψ (D-SPEC-88, 2026-05-18): replaces the 2-tier
-        Venice/OpenRouter direct httpx + Ollama-Cloud-direct fallback.
-        Provider abstraction + failover now lives in llm_worker. All
-        distillation traffic appears in llm_state.bin.
-
-        Args:
-            knowledge_gap (str): The original research question.
-            research_data (str): All concatenated raw research content.
-
-        Returns:
-            str: The distilled summary text, or "" on failure.
-        """
+        """Distills research data into a concise summary via /v4/llm-distill."""
         if not self._llm_internal_key:
             log.warning(
                 "[StealthSage] No internal_key for /v4/llm-distill — "
@@ -624,15 +515,8 @@ class StealthSageResearcher:
 
     @staticmethod
     def _should_trigger_x_search(query: str) -> bool:
-        """
-        Returns True if the query contains keywords indicating that social/sentiment
-        data from X/Twitter would add meaningful context to the research.
-
-        Args:
-            query (str): The raw knowledge gap query string.
-
-        Returns:
-            bool: True if X-Search should be triggered for this query.
+        """Returns True if the query contains keywords indicating that social/sentiment data from X/Twitter would add
+        meaningful context to the research.
         """
         lower = query.lower()
         return any(kw in lower for kw in _X_TRIGGER_KEYWORDS)
@@ -644,28 +528,7 @@ class StealthSageResearcher:
         urls_scraped: list[str],
         distilled_summary: str,
     ) -> None:
-        """
-        Appends a structured JSON line to the Sage Research Chronicle log.
-
-        Log format (one JSON object per line):
-            {
-              "timestamp": "2026-03-09T08:45:00Z",
-              "knowledge_gap": "<query>",
-              "sources_used": ["Web", "Document", "X"],
-              "urls_scraped": ["https://..."],
-              "distilled_summary": "<3-5 sentence summary>"
-            }
-
-        Args:
-            knowledge_gap (str): The original research query.
-            sources_used (list[str]): Sources that contributed data (Web, Document, X).
-            urls_scraped (list[str]): URLs passed to the scraping pipeline.
-            distilled_summary (str): The Ollama-distilled summary.
-
-        (The `transition_id` field — which linked the research event to the
-        SageRecorder RL transition log — was RETIRED with the offline-RL
-        subsystem, RFP_synthesis_decision_authority P1.)
-        """
+        """Appends a structured JSON line to the Sage Research Chronicle log."""
         entry = {
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "knowledge_gap": knowledge_gap,

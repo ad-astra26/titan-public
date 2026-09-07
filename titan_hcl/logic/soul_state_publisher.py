@@ -1,15 +1,4 @@
-"""
-soul_state_publisher — SoulStatePublisher writes soul_state.bin SHM slot.
-
-Producer for the soul_state slot per SPEC §7.1 (D-SPEC-71 v1.10.0) /
-rFP_phase_c_state_read_unification_l0_l1_canonical Phase A.4. G21 single-writer
-contract: only sovereignty_worker publishes here.
-
-Source: titan_hcl.core.soul.Soul instance — reads maker_pubkey,
-nft_address, current_gen, active_directives via Soul's public surface.
-
-Closes the soul.state bus-cache state-lookup per Preamble G18.
-"""
+"""soul_state_publisher — SoulStatePublisher writes soul_state.bin SHM slot."""
 from __future__ import annotations
 
 import time

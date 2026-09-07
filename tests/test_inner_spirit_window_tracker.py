@@ -1,10 +1,4 @@
-"""Unit tests for InnerSpiritWindowTracker (D-SPEC-101, rFP Dims Redesign
-Closure Phase 1).
-
-The tracker turns saturating cumulative counters into *breathing* 0..1 signals
-via a dual time-decay EMA (fast ~90s ÷ slow ~30min baseline), so the
-re-grounded inner_spirit dims carry true variance from self-observation.
-"""
+"""Unit tests for InnerSpiritWindowTracker (Dims Redesign Closure)."""
 from titan_hcl.logic.inner_spirit_sidecar import (
     InnerSpiritWindowTracker,
     _AUTHENTICITY_CLUSTER,
@@ -12,7 +6,7 @@ from titan_hcl.logic.inner_spirit_sidecar import (
 
 _KEYS = (
     "fire_rate_INTUITION", "fire_rate_REFLECTION", "fire_rate_CREATIVITY",
-    # D-SPEC-101 Phase-1 completion additions:
+    # Phase-1 completion additions
     "fire_rate_EMPATHY", "fire_rate_CURIOSITY", "fire_rate_INSPIRATION",
     "self_churn", "growth", "authenticity_change", "topo_change",
     "hormone_velocity", "coherence_depth", "clock_pulse_rate",
@@ -63,8 +57,7 @@ def test_quiet_reads_low_burst_reads_higher():
 
 
 def test_fire_counter_reset_is_safe():
-    """A cumulative counter that DECREASES (process restart / wrap) must not
-    produce a negative rate."""
+    """A cumulative counter that DECREASES (process restart / wrap) must not produce a negative rate."""
     t = InnerSpiritWindowTracker()
     t.update(0.0, {"INTUITION": 5000}, _base(), [0.1] * 10, {})
     t.update(1.0, {"INTUITION": 5050}, _base(), [0.1] * 10, {})
@@ -73,8 +66,9 @@ def test_fire_counter_reset_is_safe():
 
 
 def test_authenticity_isolated_to_identity_cluster():
-    """authenticity_change reflects ONLY movement of the identity cluster,
-    not arbitrary dims (e.g. a fire-driven CHIT dim moving)."""
+    """authenticity_change reflects ONLY movement of the identity cluster, not arbitrary dims (e.g. a fire-driven
+    CHIT dim moving).
+    """
     t = InnerSpiritWindowTracker()
     s = _base()
     t.update(0.0, {}, s, [0.1] * 10, {})
@@ -96,9 +90,9 @@ def test_authenticity_isolated_to_identity_cluster():
 
 
 def test_temporal_continuity_complement_semantics():
-    """self_churn rises with 45D movement → the consuming dim computes
-    1 − self_churn, so heavy movement ⇒ low continuity. Here we assert the
-    tracker's self_churn rises when the 45D moves vs holds steady."""
+    """self_churn rises with 45D movement → the consuming dim computes 1 − self_churn, so heavy movement ⇒ low
+    continuity. Here we assert the tracker's self_churn rises when the 45D moves vs holds steady.
+    """
     t = InnerSpiritWindowTracker()
     s = _base()
     for i in range(40):

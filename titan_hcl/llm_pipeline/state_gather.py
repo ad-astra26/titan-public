@@ -1,24 +1,5 @@
-"""
-titan_hcl.llm_pipeline.state_gather — SHM/DB-direct readers for the
-inputs needed by compose_pre() and verify_post().
-
-Designed to be callable from ANY context: agno_worker subprocess, llm_worker,
-social_x_gateway (in-parent), api_subprocess, autonomous_language_pipeline
-script. Reads from canonical sources via async helpers so no in-process
-plugin reference is required.
-
-Sources:
-  - felt_state         → consciousness.db `epochs.state_vector` (most recent row)
-  - vocabulary         → inner_memory.db `vocabulary` (top 128 by confidence)
-  - chain_state.neuromods → caller-provided OR neuromod_state.bin SHM (D-SPEC-54)
-  - chain_state.vocab_size + composition_level → caller-provided OR language SHM
-  - chain_state.i_confidence → caller-provided OR msl SHM
-
-Fallback semantics: every gather function returns SENSIBLE DEFAULTS on
-read failure (empty list / empty dict / OVG default values). Callers do
-NOT need to wrap gather calls in try/except — the pipeline degrades to
-"no felt-state sentence prepended; OVG verifies with default chain state"
-rather than blocking the chat path.
+"""titan_hcl.llm_pipeline.state_gather — SHM/DB-direct readers for the inputs needed by compose_pre() and
+verify_post().
 """
 from __future__ import annotations
 
@@ -48,16 +29,7 @@ async def gather_felt_state_and_vocab(
     vocab_limit: int = 128,
     min_confidence: float = 0.1,
 ) -> tuple[list, list]:
-    """Read latest 130D-132D felt_state + top-N vocabulary rows.
-
-    Mirrors `titan_hcl.api.dashboard._get_dialogue_state()` so call
-    sites migrating to this library see byte-identical behavior. Both
-    DBs are file-backed — readable from any process; no plugin instance
-    needed.
-
-    Returns:
-        (felt_state, vocabulary). Empty lists if either DB read fails.
-    """
+    """Read latest 130D-132D felt_state + top-N vocabulary rows."""
     felt_state: list = []
     vocabulary: list[dict] = []
 
@@ -76,7 +48,7 @@ async def gather_felt_state_and_vocab(
             fetch="one",
         )
         if row and row[0]:
-            # SPEC §11.H.1.bis dual-read: BLOB f32-LE (new) or TEXT-JSON (legacy)
+            # dual-read: BLOB f32-LE (new) or TEXT-JSON (legacy)
             from titan_hcl.logic.consciousness import unpack_vector
             felt_state = unpack_vector(row[0])
     except Exception as e:
@@ -114,19 +86,7 @@ async def gather_felt_state_and_vocab(
 
 
 def build_hormone_shifts(input_signal: dict) -> dict[str, float]:
-    """Map InputExtractor signal → DialogueComposer hormone_shifts.
-
-    Verbatim port of the inline block in api/chat.py:362-376 + sibling sites.
-    Used to drive intent detection (empathize / ask_question / share_insight
-    / respond_feeling) inside DialogueComposer.
-
-    Args:
-        input_signal: dict from InputExtractor.extract(message, user_id),
-                      containing at least 'valence' and 'engagement' keys.
-
-    Returns:
-        Dict of {hormone_name: shift_delta}.
-    """
+    """Map InputExtractor signal → DialogueComposer hormone_shifts."""
     valence = float(input_signal.get("valence", 0.0))
     engagement = float(input_signal.get("engagement", 0.0))
     return {
@@ -141,32 +101,7 @@ def gather_chain_state(
     coordinator_snapshot: Optional[dict] = None,
     override: Optional[dict] = None,
 ) -> dict[str, Any]:
-    """Assemble OVG chain_state (Proof of Qualia) dict.
-
-    Two-tier source:
-      1. If `override` is supplied (caller has SHM-direct readings), use it.
-      2. Else if `coordinator_snapshot` supplied (parent process or
-         dashboard cache), extract neuromods + vocab + msl from it.
-      3. Else return defaults — OVG still verifies with reasonable values,
-         signature still attaches.
-
-    Verbatim port of the inline block in api/chat.py:303-330 + agno_hooks
-    PostHook + chat_pipeline.run_chat. Centralizing here means OVG calls
-    fleet-wide get the SAME shape — no drift between sites.
-
-    Args:
-        coordinator_snapshot: dict from `dashboard._get_cached_coordinator(plugin)`
-                              (in-parent contexts). May contain nested keys:
-                              `neuromodulators.modulators.{mod}.level`,
-                              `language.vocab_total`, `language.composition_level`,
-                              `msl.i_confidence`.
-        override: Pre-gathered chain_state dict (worker contexts that
-                  read SHM directly). If supplied, returned as-is.
-
-    Returns:
-        chain_state dict with keys: neuromods (dict), vocab_size (int),
-        composition_level (int), i_confidence (float).
-    """
+    """Assemble OVG chain_state (Proof of Qualia) dict."""
     if override is not None:
         return dict(override)
 
@@ -219,11 +154,7 @@ def gather_chain_state(
 
 
 def default_chain_state() -> dict[str, Any]:
-    """Return the documented OVG chain_state default dict.
-
-    Useful for tests and for callers that explicitly want "no neuromod
-    influence" verification.
-    """
+    """Return the documented OVG chain_state default dict."""
     return {
         "neuromods": dict(_DEFAULT_NEUROMODS),
         "vocab_size": _DEFAULT_VOCAB_SIZE,

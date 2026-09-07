@@ -194,11 +194,9 @@ class TestContextConsistency:
 
 
 class TestStrictConsistencyChannels:
-    """The soul_diary channel hard-blocks numeric inconsistency (Maker 2026-06-10),
-    and the change is STRICTLY ADDITIVE — every pre-existing channel behaves
-    EXACTLY as before (x_post/x_reply still hard; chat/agent/telegram still soft).
-    `_STRICT_CONSISTENCY_CHANNELS` is a superset of `_EXTERNAL_POST_CHANNELS`, so
-    for any pre-existing channel `(c in _STRICT) == (c in _EXTERNAL)`."""
+    """`_STRICT_CONSISTENCY_CHANNELS` is a superset of `_EXTERNAL_POST_CHANNELS`, so for any pre-existing channel `(c
+    in _STRICT) == (c in _EXTERNAL)`.
+    """
 
     def setup_method(self):
         self.ov = OutputVerifier.__new__(OutputVerifier)
@@ -336,8 +334,6 @@ class TestGuardFooter:
         alert, msg = self.ov._build_guard_footer(
             False, "injection", ["Injection detected"], 42, "abc")
         assert alert == "injection"
-        # Human-readable injection guard (2026-06-25): explains it caught
-        # injected/manipulated instructions rather than the old "integrity alert".
         assert "injected" in msg.lower() and "safety layer" in msg.lower()
 
     def test_correction_alert(self):
@@ -472,8 +468,6 @@ class TestProofOfQualia:
         )
         assert not result.passed
         assert result.violation_type == "qualia"
-        # Human-readable qualia guard (2026-06-25): explains it caught an
-        # unverifiable feeling/experience claim rather than the old "authenticity".
         _gm = result.guard_message.lower()
         assert ("feeling or experience" in _gm and "verify" in _gm) or "honest" in _gm
 
@@ -508,7 +502,7 @@ class TestTimechainPayload:
 
 
 # ═════════════════════════════════════════════════════════════════════
-# D-SPEC-74 (SPEC v1.18.0) — verify_safety / sign_and_commit split
+# verify_safety / sign_and_commit split
 # ═════════════════════════════════════════════════════════════════════
 
 from titan_hcl.logic.output_verifier import (  # noqa: E402
@@ -519,7 +513,7 @@ from titan_hcl.logic.output_verifier import (  # noqa: E402
 
 
 class TestVerifySafetyMethod:
-    """Phase 1 — deterministic truth gate; no signing."""
+    """deterministic truth gate; no signing."""
 
     def setup_method(self):
         self.ov = OutputVerifier(titan_id="T1")
@@ -554,7 +548,7 @@ class TestVerifySafetyMethod:
 
 
 class TestSignAndCommitMethod:
-    """Phase 2 — signing with HMAC-token defense-in-depth."""
+    """signing with HMAC-token defense-in-depth."""
 
     def setup_method(self):
         self.ov = OutputVerifier(titan_id="T1")
@@ -643,8 +637,9 @@ class TestSignAndCommitMethod:
 
 
 class TestSplitMatchesLegacy:
-    """Verify the split (verify_safety + sign_and_commit) is equivalent to
-    the legacy combined verify_and_sign for pass-path checks."""
+    """Verify the split (verify_safety + sign_and_commit) is equivalent to the legacy combined verify_and_sign for
+    pass-path checks.
+    """
 
     def setup_method(self):
         self.ov = OutputVerifier(titan_id="T1")

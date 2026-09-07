@@ -1,9 +1,4 @@
-"""
-Tests for V4 Time Awareness — UnifiedSpirit (30DT SPIRIT tensor).
-
-Tests tensor composition, GREAT EPOCH advancement, velocity tracking,
-STALE detection, enrichment computation, and persistence.
-"""
+"""Tests for V4 Time Awareness — UnifiedSpirit (30DT SPIRIT tensor)."""
 import math
 import tempfile
 import time

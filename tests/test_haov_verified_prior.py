@@ -1,12 +1,4 @@
-"""INV-LOOP-7 — verified-causal prior on the consumer learned policy.
-
-RFP_cgn_loop_closure §7.D (the corrected apply mechanic). Tests the four pure
-units that close the symbolic learning→behaviour loop without live SHM:
-  1. cgn-side serialize of action-bearing verified rules → `extra` blob
-  2. consumer-side parse of `extra` → self._verified_action_rules
-  3. the bounded prior (nudges, never overrides; correct attribution)
-  4. the throttled CGN_HAOV_RULE_APPLIED emit
-"""
+"""verified-causal prior on the consumer learned policy."""
 import time
 from types import SimpleNamespace
 

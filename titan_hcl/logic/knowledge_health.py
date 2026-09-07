@@ -1,35 +1,4 @@
-"""
-knowledge_health — per-backend health tracker for the knowledge pipeline.
-
-Owns four concerns, all persisted across knowledge_worker restart:
-
-  1. Circuit breaker per backend (Essential B)
-     Three states — closed / open / half_open — with N consecutive-error
-     threshold + M-second cooldown. On success in half-open → closed.
-     On failure in half-open → re-open.
-
-  2. Per-backend daily bandwidth budget + rolling counters (Essential C)
-     Requests + errors + bytes_consumed per backend, scoped to UTC day,
-     survive process restart by reloading from disk. Explicit reset via
-     /v4/search-pipeline/budget-reset (KP-5) or Maker override.
-
-  3. Decision log (Essential D)
-     data/logs/knowledge_router_decisions.jsonl — rolling JSONL with one
-     line per dispatch() decision. Auto-rotates at size cap. Feeds KP-8's
-     smart routing learning + arch_map analytics.
-
-  4. Near-duplicate detection (Optional E)
-     Rolling window of recent normalized queries. On cache miss, compare
-     Jaccard similarity; WARN when > 0.8 against a non-matching hash so
-     we see whether callers send semantically-same queries with
-     punctuation / stopword differences.
-
-Persistence: health state goes to data/knowledge_pipeline_health.json via
-atomic write (write-tmp-then-rename). Load at __init__ restores counters
-+ circuit state. Decision log is append-only.
-
-Per rFP_knowledge_pipeline_v2.md §3.3 + §4.5 + KP-4 essentials.
-"""
+"""knowledge_health — per-backend health tracker for the knowledge pipeline."""
 
 from __future__ import annotations
 
@@ -125,15 +94,7 @@ class BackendHealth:
 # ── Tracker ──────────────────────────────────────────────────────────
 
 class HealthTracker:
-    """Thread-safe health tracker + decision logger + near-dup detector.
-
-    Single instance shared by every dispatch() call (passed via dispatcher
-    kwarg). knowledge_worker instantiates one at boot and keeps it alive
-    for the subprocess lifetime; WebSearchHelper instantiates its own
-    (separate process in titan_hcl). Both share data/knowledge_pipeline
-    _health.json via atomic writes — last-writer-wins is acceptable since
-    each process is the authoritative counter for its own backends.
-    """
+    """Thread-safe health tracker + decision logger + near-dup detector."""
 
     def __init__(self,
                  health_path: str = "data/knowledge_pipeline_health.json",
@@ -235,12 +196,7 @@ class HealthTracker:
     # ── Circuit breaker ─────────────────────────────────────────────
 
     def should_attempt(self, backend_name: str) -> bool:
-        """True if dispatcher should attempt this backend right now.
-
-        Returns False when circuit is OPEN and cooldown hasn't elapsed.
-        Transitions OPEN → HALF_OPEN once cooldown passes; returns True
-        to allow the probe request.
-        """
+        """True if dispatcher should attempt this backend right now."""
         now = time.time()
         with self._lock:
             h = self._ensure_backend(backend_name)
@@ -297,19 +253,7 @@ class HealthTracker:
                         success: bool, error_type: str = "",
                         bytes_consumed: int = 0,
                         latency_ms: float = 0.0) -> None:
-        """Update counters + circuit state for one completed attempt.
-
-        error_type="" means success. Circuit state transitions:
-          * closed + success → closed (errors counter reset)
-          * closed + failure → consecutive_errors++
-                               → if >= threshold → OPEN  (fires alert)
-          * half_open + success → closed (recovery)
-          * half_open + failure → OPEN (cooldown restarts, fires alert)
-
-        Budget alerts (KP-7):
-          * Crosses 80% of budget_daily_bytes → fires budget_warning once
-          * Crosses 100% → fires budget_exceeded once (pipeline-blocking)
-        """
+        """Update counters + circuit state for one completed attempt."""
         now = time.time()
         alerts_to_fire: List[tuple] = []   # (kind, ctx) collected under lock,
                                             # fired AFTER release to avoid
@@ -421,11 +365,7 @@ class HealthTracker:
     # ── Decision log ────────────────────────────────────────────────
 
     def append_decision(self, entry: dict) -> None:
-        """Append a single decision entry to the rolling JSONL log.
-
-        Auto-rotates at decision_log_max_bytes. Best-effort: logs error
-        but never raises back to dispatcher.
-        """
+        """Append a single decision entry to the rolling JSONL log."""
         try:
             line = json.dumps(entry, default=str) + "\n"
             # Rotate if file would exceed cap
@@ -460,11 +400,7 @@ class HealthTracker:
     # ── Near-duplicate detection (Optional E) ──────────────────────
 
     def note_query_for_near_dup(self, normalized: str) -> Optional[str]:
-        """Track recent normalized queries + return the best near-duplicate.
-
-        Returns the previous normalized string if Jaccard(tokens) >
-        near_dup_jaccard AND it's not identical. None otherwise.
-        """
+        """Track recent normalized queries + return the best near-duplicate."""
         if not normalized:
             return None
         tokens_now = set(normalized.split())

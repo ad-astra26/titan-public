@@ -1,17 +1,4 @@
-"""ACT-R default contracts — Phase 2 (PLAN_synthesis_engine_Phase2.md §2C).
-
-Algorithm-encoded contracts (D-P2-1): each JSON encodes the FULL decision
-rule end-to-end via Phase 2 SC ops (FORK_READ / SEARCH / CROSS_REF /
-GROUP_BY / DIFF) culminating in a Maker-tunable action verb. Tests verify:
-
-  - All 4 JSONs load + match their declared schema.
-  - Each contract fires (or correctly fails to fire) against a
-    representative fixture context — exercising the live RuleEvaluator
-    + Phase 2 SC ops + STARTSWITH_ANY + $var binding end-to-end.
-  - 7-contract bundle hash is deterministic.
-
-Acceptance gate: PLAN §2C definition-of-done.
-"""
+"""ACT-R default contracts —."""
 from __future__ import annotations
 
 import hashlib
@@ -40,7 +27,7 @@ ACTR_CONTRACTS = (
     "actr_procedural_skill_proposer.json",
     "actr_working_memory_decay.json",
     "actr_user_conversation_bundle.json",
-    # Phase 3 P3.E (D-SPEC-127) — companion to user bundle.
+    # companion to user bundle.
     "actr_topic_conversation_bundle.json",
 )
 
@@ -58,7 +45,7 @@ class TestActrContractsLoad(unittest.TestCase):
     """Each of the 4 new contracts parses + has the declared shape."""
 
     def test_all_five_present(self) -> None:
-        """Phase 3 P3.E adds the per-topic companion bundle — total = 5."""
+        """adds the per-topic companion bundle — total = 5."""
         for f in ACTR_CONTRACTS:
             assert os.path.exists(os.path.join(CONTRACTS_DIR, f)), \
                 f"missing contract JSON: {f}"
@@ -117,8 +104,7 @@ class TestActrContractsLoad(unittest.TestCase):
         assert action["fork"] == "conversation"
 
     def test_topic_bundle_schema(self) -> None:
-        """P3.E — per-topic standing bundle (D-SPEC-127). Mirrors the
-        per-user bundle but matches on `topic:` tag prefix."""
+        """per-topic standing bundle. Mirrors the per-user bundle but matches on `topic:` tag prefix."""
         d = _load_contract("actr_topic_conversation_bundle.json")
         assert d["contract_id"] == "actr_topic_conversation_bundle"
         assert d["contract_type"] == "trigger"
@@ -192,9 +178,9 @@ def _proc_block_row(idx: int) -> tuple:
 # ─────────────────────────────────────────────────────────────────────────
 
 class TestRecallHelperFires(unittest.TestCase):
-    """Drive the recall_helper contract through a live RuleEvaluator with
-    real FORK_READ + SEARCH + CROSS_REF + OR composition. Verifies the
-    algorithm-encoded recipe actually produces rank_composite."""
+    """Drive the recall_helper contract through a live RuleEvaluator with real FORK_READ + SEARCH + CROSS_REF + OR
+    composition. Verifies the algorithm-encoded recipe actually produces rank_composite.
+    """
 
     def setUp(self) -> None:
         self.contract = _load_contract("actr_episodic_recall_helper.json")
@@ -269,10 +255,6 @@ class TestRecallHelperFires(unittest.TestCase):
                 "$current_chat_tx": "PIVOT_HASH",
             },
         )
-        # OR clause fires because $threaded.length ≥ 1, even though
-        # $base / $semantic are empty.
-        # But wait — $base is also fed by FORK_READ on the same conn, so
-        # it'll have 1 row (the T block). Either way, OR fires.
         assert result is not None
         assert result["action"] == "rank_composite"
         conn.close()
@@ -347,10 +329,10 @@ class TestWorkingMemoryDecayFires(unittest.TestCase):
 # ─────────────────────────────────────────────────────────────────────────
 
 class TestUserBundleFires(unittest.TestCase):
-    """The user-bundle contract is exercised via the post-seal hook
-    (PLAN §2B) — we already covered the hook in test_standing_post_seal_hook;
-    here we just verify the JSON's rule + action shape match what the hook
-    consumes (live end-to-end happy path)."""
+    """The user-bundle contract is exercised via the post-seal hook (PLAN) — we already covered the hook in
+    test_standing_post_seal_hook; here we just verify the JSON's rule + action shape match what the hook consumes
+    (live end-to-end happy path).
+    """
 
     def setUp(self) -> None:
         self.contract = _load_contract("actr_user_conversation_bundle.json")
@@ -390,13 +372,12 @@ class TestUserBundleFires(unittest.TestCase):
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# actr_topic_conversation_bundle (P3.E) — mirror of user-bundle on `topic:`
+# actr_topic_conversation_bundle — mirror of user-bundle on `topic:`
 # ─────────────────────────────────────────────────────────────────────────
 
 
 class TestTopicBundleFires(unittest.TestCase):
-    """Per-topic standing bundle (D-SPEC-127). Same wiring as user-bundle;
-    matches on `topic:` tag prefix."""
+    """Per-topic standing bundle. Same wiring as user-bundle; matches on `topic:` tag prefix."""
 
     def setUp(self) -> None:
         self.contract = _load_contract("actr_topic_conversation_bundle.json")
@@ -436,18 +417,14 @@ class TestTopicBundleFires(unittest.TestCase):
         assert self.ev.evaluate(self.contract["rules"], ctx) is None
 
 
-# ─────────────────────────────────────────────────────────────────────────
-# Bundle hash determinism for the 8-contract bundle (P3.E adds 1)
-# ─────────────────────────────────────────────────────────────────────────
 
 class TestSevenContractBundle(unittest.TestCase):
-    """The R8 bundle ceremony hashes all JSONs in the directory. After
-    P3.E adds the topic bundle, total = 8 contracts. Maker re-signs the
-    new bundle at end of P3 cascade. Hash must be deterministic across
-    reads."""
+    """The R8 bundle ceremony hashes all JSONs in the directory. After adds the topic bundle, total = 8 contracts.
+    Maker re-signs the new bundle at end of P3 cascade. Hash must be deterministic across reads.
+    """
 
     def test_eight_contracts_in_bundle(self) -> None:
-        """P3.E adds actr_topic_conversation_bundle.json (8th contract)."""
+        """adds actr_topic_conversation_bundle.json (8th contract)."""
         files = sorted(
             f for f in os.listdir(CONTRACTS_DIR)
             if f.endswith(".json") and not f.startswith(".")
@@ -475,8 +452,7 @@ class TestSevenContractBundle(unittest.TestCase):
         assert len(_hash()) == 64
 
     def test_bundle_hash_matches_contractstore_compute(self) -> None:
-        """ContractStore.compute_bundle_hash_and_names() must compute the
-        same hash as the standalone hash routine."""
+        """ContractStore.compute_bundle_hash_and_names() must compute the same hash as the standalone hash routine."""
         from titan_hcl.logic.timechain_v2 import ContractStore
 
         # Construct with no timechain — we only call the static-like helper.
@@ -491,7 +467,7 @@ class TestSevenContractBundle(unittest.TestCase):
             "abstract_pattern_extraction",
             "actr_episodic_recall_helper",
             "actr_procedural_skill_proposer",
-            "actr_topic_conversation_bundle",   # Phase 3 P3.E
+            "actr_topic_conversation_bundle",
             "actr_user_conversation_bundle",
             "actr_working_memory_decay",
             "monoculture_detector",

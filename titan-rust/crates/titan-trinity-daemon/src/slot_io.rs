@@ -1,13 +1,4 @@
 //! slot_io — Typed read/write helpers wrapping `titan-state::Slot`.
-//!
-//! Daemons work with fixed-dim float32 payloads:
-//! - inner_body_5d / outer_body_5d: `[f32; 5]` (20 bytes)
-//! - inner_mind_15d / outer_mind_15d: `[f32; 15]` (60 bytes)
-//! - inner_spirit_45d / outer_spirit_45d: `[f32; 45]` (180 bytes)
-//! - topology_30d: `[f32; 30]` (120 bytes; daemons read 10D slices)
-//!
-//! All multi-byte values are **little-endian** per SPEC §7.4 endianness lock
-//! (`<` Python struct format = native LE on x86_64).
 
 use std::path::Path;
 
@@ -16,10 +7,6 @@ use titan_state::Slot;
 use crate::error::{DaemonError, DaemonResult};
 
 /// Read a fixed-dim float32 payload from an open slot.
-///
-/// `N` is the number of float32 dims (e.g. 5 / 15 / 45). The decoded
-/// payload size MUST equal `N * 4` bytes; otherwise a [`DaemonError::DimMismatch`]
-/// is returned.
 pub fn read_dim_slice<const N: usize>(slot: &Slot) -> DaemonResult<[f32; N]> {
     let payload = slot
         .read()
@@ -39,8 +26,7 @@ pub fn open_slot(path: impl AsRef<Path>) -> DaemonResult<Slot> {
     Slot::open(path).map_err(|source| DaemonError::ShmOpen { source })
 }
 
-/// Decode `N`-element float32-LE payload from a byte buffer.
-/// Public for parity-test reuse.
+/// Decode `N`-element float32-LE payload from a byte buffer. Public for parity-test reuse.
 pub fn decode_floats<const N: usize>(payload: &[u8]) -> DaemonResult<[f32; N]> {
     let expected = N * 4;
     if payload.len() != expected {
@@ -59,8 +45,7 @@ pub fn decode_floats<const N: usize>(payload: &[u8]) -> DaemonResult<[f32; N]> {
     Ok(out)
 }
 
-/// Encode `N`-element float32 array to little-endian bytes.
-/// Public for parity-test reuse.
+/// Encode `N`-element float32 array to little-endian bytes. Public for parity-test reuse.
 pub fn encode_floats<const N: usize>(values: &[f32; N]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(N * 4);
     for v in values.iter() {
@@ -70,9 +55,6 @@ pub fn encode_floats<const N: usize>(values: &[f32; N]) -> Vec<u8> {
 }
 
 /// Read the inner-lower 10D slice from `topology_30d.bin`.
-///
-/// Per SPEC G4 byte layout: `topology_30d[10:20]` = inner_lower (10D).
-/// Inner daemons (body / mind) consume this for ground_up.
 pub fn read_topology_inner_lower(slot: &Slot) -> DaemonResult<[f32; 10]> {
     let topology = read_dim_slice::<30>(slot)?;
     let mut out = [0.0_f32; 10];
@@ -81,10 +63,6 @@ pub fn read_topology_inner_lower(slot: &Slot) -> DaemonResult<[f32; 10]> {
 }
 
 /// Read the outer-lower 10D slice from `topology_30d.bin`.
-///
-/// Per SPEC G4 byte layout: `topology_30d[0:10]` = outer_lower (10D).
-/// Outer daemons (body / mind) consume this for ground_up. Provided here
-/// for C-S6 reuse.
 pub fn read_topology_outer_lower(slot: &Slot) -> DaemonResult<[f32; 10]> {
     let topology = read_dim_slice::<30>(slot)?;
     let mut out = [0.0_f32; 10];
@@ -93,9 +71,6 @@ pub fn read_topology_outer_lower(slot: &Slot) -> DaemonResult<[f32; 10]> {
 }
 
 /// Read the whole/unified-spirit 10D slice from `topology_30d.bin`.
-///
-/// Per SPEC G4: `topology_30d[20:30]` = whole topology (10D). Used by
-/// titan-unified-spirit-rs (C-S4); included here for crate completeness.
 pub fn read_topology_whole(slot: &Slot) -> DaemonResult<[f32; 10]> {
     let topology = read_dim_slice::<30>(slot)?;
     let mut out = [0.0_f32; 10];

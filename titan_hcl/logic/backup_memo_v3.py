@@ -1,40 +1,6 @@
-"""SPEC §24.12 (rFP_phase_c_enhancements §3B.A chunk 5J-1) — Sovereign v=3
-backup-chain memo: the Arweave URL lives ON-CHAIN so a Titan recovers from
-the wallet alone (plus SSS shards in Mode A), with NO local files or off-host
-mirror. Closes the §3B.0(4) sovereignty flaw.
-
-Two modes, selected per event by `[backup].encryption_enabled`:
-
-  Mode A (data plaintext on Arweave — current T1 default):
-      the URL is AES-256-GCM **encrypted** on-chain with a key derived from
-      the soul keypair seed → the public can verify the hash chain but cannot
-      browse the (plaintext) data.
-  Mode B (data ciphertext on Arweave — after the encryption flip):
-      the URL is **plaintext** on-chain — a URL leak is harmless because the
-      payload itself is encrypted.
-
-Each memo declares its own mode, so a chain may mix A/B if config flips
-between events.
-
-Memo schema (Solana Memo program; one TX co-bundles `commit_state` + this memo):
-
-    v=3;evt=<event_id>;ts=<unix>;typ=B|I;tier=PT|TC|SL;arc=<archive_hash[:32]>;
-    mrkl=<event_merkle_root[:32]>;url=<enc:<b64>|raw:<tx_id>>;prev=<prev_sig[:16]|genesis>
-
-  - typ:   B=baseline, I=incremental — the event type, recorded ON-CHAIN so the
-           recovery semantics are themselves sovereign + immutable + forever. A
-           sovereign restore finds the latest baseline and applies forward WITHOUT
-           any local manifest or apply-order inference (Titan ethos: indestructible).
-  - tier:  PT=personality, TC=timechain, SL=soul
-  - url:   Mode A → `enc:<base64(iv || ciphertext || tag)>`
-           Mode B → `raw:<arweave_tx_id>`  (Arweave/Irys ids are already base64url)
-  - prev:  first event in a chain → `genesis`; else the prior event's Solana
-           signature truncated to 16 chars (base58).
-
-PURE LOGIC — no Solana I/O, no network, no disk. Reuses the Phase 7 AES-GCM
-primitives in `backup_crypto` so there is exactly one crypto implementation.
-The on-chain submission lives in `RebirthBackup` (chunk 5J-2); the chain walk
-+ restore lives in `scripts/backup_restore_sovereign.py` (chunk 5J-3).
+"""( chunk 5J-1) — Sovereign v=3 backup-chain memo: the Arweave URL lives ON-CHAIN so a Titan recovers from the
+wallet alone (plus SSS shards in Mode A), with NO local files or off-host mirror. Closes the (4) sovereignty
+flaw.
 """
 
 from __future__ import annotations
@@ -60,7 +26,7 @@ V3_MEMO_VERSION = 3
 V3_MEMO_MAX_BYTES = 566
 
 # HKDF domain separation for the Mode-A URL key (distinct from the per-backup
-# data keys in backup_crypto). info string IS the domain tag per §3B.A design.
+# data keys in backup_crypto). info string IS the domain tag per design.
 URL_KEY_INFO = b"titan_backup_url_v1"
 URL_KEY_SALT = b""  # matches backup_crypto.derive_backup_key (empty salt)
 
@@ -80,14 +46,7 @@ _TYPE_BY_TYPCODE = {v: k for k, v in _TYPCODE_BY_TYPE.items()}
 
 
 def derive_backup_url_key(soul_keypair_seed: bytes) -> bytes:
-    """HKDF-SHA256 → 32-byte AES key for Mode-A URL encryption.
-
-    `soul_keypair_seed` is the Ed25519 seed — the first 32 bytes of the 64-byte
-    identity keypair. Any instance that reconstructs the keypair (live load or
-    2-of-3 Shamir recovery) derives the SAME key, so a Mode-A URL encrypted at
-    backup time decrypts at restore time. info-string domain-separates this key
-    from the per-backup data keys.
-    """
+    """HKDF-SHA256 → 32-byte AES key for Mode-A URL encryption."""
     if not isinstance(soul_keypair_seed, (bytes, bytearray)) or len(soul_keypair_seed) < SEED_LEN:
         raise ValueError(
             f"soul_keypair_seed must be >= {SEED_LEN} bytes "
@@ -120,15 +79,11 @@ def tier_to_component(tier: str) -> str:
         raise ValueError(f"unknown tier {tier!r}; expected one of {sorted(_COMPONENT_BY_TIER)}") from None
 
 
-# ── Mode-A URL encryption (reuses Phase 7 AES-256-GCM) ───────────────────────
+# ── Mode-A URL encryption (reuses AES-256-GCM) ───────────────────────
 
 
 def encrypt_url_mode_a(tx_id: str, url_key: bytes) -> str:
-    """AES-256-GCM encrypt an Arweave tx_id → base64(iv || ciphertext || tag).
-
-    A fresh random 96-bit IV is generated per call (via the Phase 7 helper), so
-    encrypting the same tx_id twice yields distinct blobs — no nonce reuse.
-    """
+    """AES-256-GCM encrypt an Arweave tx_id → base64(iv || ciphertext || tag)."""
     if not isinstance(url_key, (bytes, bytearray)) or len(url_key) != KEY_LEN:
         raise ValueError(f"url_key must be {KEY_LEN} bytes")
     if not tx_id:
@@ -176,16 +131,7 @@ def build_v3_memo(
     url_key: Optional[bytes] = None,
     iv_b64: Optional[str] = None,
 ) -> str:
-    """Build the canonical v=3 memo string. Pure — no I/O.
-
-    `event_type`: "baseline" or "incremental" (recorded on-chain as typ=B|I).
-    `mode`: "A" (plaintext data, encrypted URL via `url_key`) or "B" (ENCRYPTED
-        data, plaintext URL). Mode B REQUIRES `iv_b64` — the random AES-GCM IV of
-        the encrypted component tarball — so a wallet-only restore can re-derive
-        the per-backup key (from the soul keypair + arc[:16]) and decrypt (G2).
-    `prev_sig`: prior event's Solana signature; None/"" → `genesis`.
-    Raises ValueError on malformed input or if the memo exceeds the Solana cap.
-    """
+    """Build the canonical v=3 memo string. Pure — no I/O."""
     typ = _TYPCODE_BY_TYPE.get(event_type)
     if typ is None:
         raise ValueError(
@@ -257,12 +203,7 @@ V3_MEMO_PATTERN = re.compile(
 
 
 def parse_v3_memo(memo: str) -> Optional[dict]:
-    """Inverse of `build_v3_memo`. Returns a struct dict, or None if malformed.
-
-    Shape: {event_id, ts (int), tier, component, arc, mrkl, mode ("A"/"B"),
-            url (raw enc:/raw: field), prev}. `mode` is inferred from the url
-            prefix. Resolve the url to a tx_id with `read_url(parsed, url_key)`.
-    """
+    """Inverse of `build_v3_memo`. Returns a struct dict, or None if malformed."""
     if not isinstance(memo, str):
         return None
     m = V3_MEMO_PATTERN.match(memo)
@@ -293,10 +234,7 @@ def parse_v3_memo(memo: str) -> Optional[dict]:
 
 
 def read_url(parsed: dict, url_key: Optional[bytes] = None) -> str:
-    """Resolve a parsed memo's `url` field to the Arweave tx_id.
-
-    Mode B → strip `raw:`. Mode A → `url_key` required; decrypt `enc:` payload.
-    """
+    """Resolve a parsed memo's `url` field to the Arweave tx_id."""
     url = parsed["url"]
     if url.startswith("raw:"):
         return url[len("raw:"):]

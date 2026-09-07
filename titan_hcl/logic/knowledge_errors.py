@@ -1,14 +1,4 @@
-"""
-knowledge_errors — structured exception taxonomy for the knowledge pipeline.
-
-Maps the stable string `error_type` field carried on BackendResult to typed
-exceptions callers can catch selectively. Every backend fetch records a
-string tag (rFP §3.3); this module lifts that tag to a real exception
-hierarchy so downstream code (retry policy, Maker alerts, bus events,
-arch_map panels) can pattern-match without string comparisons.
-
-Per rFP_knowledge_pipeline_v2.md §3.3.
-"""
+"""knowledge_errors — structured exception taxonomy for the knowledge pipeline."""
 
 from __future__ import annotations
 
@@ -16,11 +6,7 @@ from typing import Optional
 
 
 class KnowledgePipelineError(Exception):
-    """Base for every typed pipeline error.
-
-    Exposes backend name + original string tag so catchers can log
-    structured context without knowing each subclass individually.
-    """
+    """Base for every typed pipeline error."""
 
     # Stable mapping from BackendResult.error_type → subclass. Populated
     # at module load by subclass declarations below.
@@ -40,11 +26,7 @@ class KnowledgePipelineError(Exception):
 
 
 class ProxyQuotaExhausted(KnowledgePipelineError):
-    """Upstream proxy ran out of quota (Webshare 402-style).
-
-    Distinct from BackendRateLimit because the remedy is different
-    (renew plan / rotate proxy vs wait-and-retry).
-    """
+    """Upstream proxy ran out of quota (Webshare 402-style)."""
     error_type = "proxy_quota"
 
 
@@ -59,18 +41,12 @@ class BackendDown(KnowledgePipelineError):
 
 
 class BackendTimeout(KnowledgePipelineError):
-    """Backend exceeded per-request timeout.
-
-    Not cached (Q-KP3) — next call retries from scratch.
-    """
+    """Backend exceeded per-request timeout."""
     error_type = "timeout"
 
 
 class BackendNetworkError(KnowledgePipelineError):
-    """Connection refused / DNS failure / transport failure.
-
-    Not cached (Q-KP3) — next call retries.
-    """
+    """Connection refused / DNS failure / transport failure."""
     error_type = "network"
 
 
@@ -80,13 +56,7 @@ class QueryMalformed(KnowledgePipelineError):
 
 
 class QueryRejectedInternal(KnowledgePipelineError):
-    """Titan-internal name rejected at router entry.
-
-    Raised only when callers explicitly opt-in to exception-mode
-    (knowledge_dispatcher defaults to returning DispatchResult.rejected
-    instead). This exception exists for KP-5 API error paths that want
-    HTTP 400 semantics.
-    """
+    """Titan-internal name rejected at router entry."""
     error_type = "internal_rejected"
 
 
@@ -101,21 +71,12 @@ class Backend4xx(KnowledgePipelineError):
 
 
 class BandwidthBudgetExceeded(KnowledgePipelineError):
-    """Per-backend daily bandwidth budget reached — request blocked.
-
-    Circuit breaker keeps this state until daily reset. Surface via
-    SEARCH_PIPELINE_BUDGET_EXCEEDED bus event + Maker Telegram alert
-    (KP-7 wiring).
-    """
+    """Per-backend daily bandwidth budget reached — request blocked."""
     error_type = "budget_exceeded"
 
 
 class CircuitBreakerOpen(KnowledgePipelineError):
-    """Backend circuit breaker is open — request skipped without trying.
-
-    Set by HealthTracker after N consecutive failures within a window.
-    Recovery: half-open probe after M seconds → closed on first success.
-    """
+    """Backend circuit breaker is open — request skipped without trying."""
     error_type = "circuit_open"
 
 
@@ -134,11 +95,7 @@ _ERROR_TYPE_TO_CLASS = {
 def error_type_to_exception(error_type: str, message: str = "",
                              *, backend: str = "", status_code: int = 0,
                              query: str = "") -> Optional[KnowledgePipelineError]:
-    """Instantiate the matching exception class for a stable error_type.
-
-    Returns None if error_type is empty string or unknown (caller should
-    treat as generic KnowledgePipelineError or skip).
-    """
+    """Instantiate the matching exception class for a stable error_type."""
     if not error_type:
         return None
     cls = _ERROR_TYPE_TO_CLASS.get(error_type, KnowledgePipelineError)

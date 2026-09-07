@@ -1,10 +1,4 @@
-"""Unit tests for timechain_v2 rich-signal stats (Phase 1 sensory wiring).
-
-Covers:
-- record_tx_latency / get_tx_latency_stats
-- get_block_delta_stats (mocked sqlite reads)
-- Edge cases: NaN, negative duration, empty buffer
-"""
+"""Unit tests for timechain_v2 rich-signal stats ( sensory wiring)."""
 import sqlite3
 import tempfile
 import time

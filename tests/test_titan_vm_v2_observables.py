@@ -1,15 +1,4 @@
-"""Tests for TitanVM v2 Phase 2 — rich observables + smooth thresholds.
-
-Covers rFP_titan_vm_v2 Phase 2 acceptance (§3.10):
-  - neuromod.* paths resolve from context
-  - cgn.* paths resolve from context
-  - NervousSystem.evaluate() accepts + merges neuromod_state + cgn_state
-  - All 11 programs have a v2 bytecode variant behind v2_enabled flag
-  - Each v2 program produces non-degenerate scores (variance > 0.05)
-    across a 100-tick simulated sequence with varying inputs
-  - v2_enabled=false keeps v1 bytecode intact (no regression)
-  - CGN.get_vm_snapshot() produces expected keys
-"""
+"""Tests for TitanVM — rich observables + smooth thresholds."""
 from __future__ import annotations
 
 import statistics
@@ -65,7 +54,6 @@ def _rich_context(da=0.6, ne=0.6, fiveht=0.55, ach=0.55, gaba=0.35,
         "outer_mind.magnitude": 0.45, "outer_mind.direction": 0.5,
         "inner_body.magnitude": 0.5, "inner_body.coherence": 0.55,
         "inner_mind.coherence": 0.55, "inner_mind.magnitude": 0.45,
-        # rFP_titan_vm_v2 Phase 2 namespaces
         "neuromod.DA": da, "neuromod.NE": ne, "neuromod.5HT": fiveht,
         "neuromod.ACh": ach, "neuromod.GABA": gaba,
         "neuromod.Endorphin": endo,
@@ -210,8 +198,8 @@ class TestNSEvaluateWithRichState:
 # ── Per-program variance under varying inputs ───────────────────────
 
 class TestProgramVariance:
-    """Each v2 program should produce non-degenerate scores across a
-    sequence of varying inputs — no saturation at 0 or 1 baked in.
+    """Each v2 program should produce non-degenerate scores across a sequence of varying inputs — no saturation at 0
+    or 1 baked in.
     """
 
     @pytest.mark.parametrize("program_name", PROGRAM_NAMES)

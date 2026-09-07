@@ -1,32 +1,4 @@
-"""
-mind_state_publisher — Phase C Session 4 §4.B.6.
-
-Publishes mind_state.bin from mind_worker's MoodEngine instance.
-Mirrors MoodEngine.previous_mood / _prior_mood / get_mood_label() output
-so consumers (MindProxy) can derive every queryable field without a sync
-RPC round-trip.
-
-Schema per SPEC §7.1 mind_state.bin:
-    {
-        mood_label: str,
-        mood_valence: float,         # = previous_mood
-        mood_intensity: float,       # alias of mood_valence (legacy)
-        previous_mood: float,        # MoodEngine.previous_mood (t-1)
-        prior_mood: float,           # MoodEngine._prior_mood (t-2)
-        mood_delta: float,           # = previous_mood - prior_mood
-        current_reward: float,       # = clamp(mood_delta + 0.0, -1.0, 2.0) base reward
-        info_gain_ema: float,        # rolling EMA of recent info_gain inputs
-        mood_history_digest: list,   # last N mood_label transitions (diagnostics)
-        ts: float,
-    }
-
-The reward formula is:
-    reward(info_gain) = clamp(mood_delta + info_gain, -1.0, 2.0)
-
-Consumers compute info_gain-adjusted reward client-side from the published
-base. This avoids G19 sync-RPC and matches MoodEngine.get_current_reward()
-exactly.
-"""
+""""""
 from __future__ import annotations
 
 import time
@@ -54,7 +26,7 @@ class MindStatePublisher(BaseStatePublisher):
 
     def _compute_payload(self, mood_engine: Any) -> dict[str, Any]:
         if mood_engine is None:
-            # Cold-boot stub: SPEC-stable defaults so consumers see a
+            # Cold-boot stub: -stable defaults so consumers see a
             # well-formed slot before mood_engine init completes.
             return {
                 "mood_label": "Unknown",

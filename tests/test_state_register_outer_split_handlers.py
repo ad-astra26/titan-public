@@ -1,9 +1,4 @@
-"""
-tests/test_state_register_outer_split_handlers.py — Phase A.S8 state_register handler tests.
-
-Verifies that the 3 new OUTER_*_STATE handlers in state_register populate the
-same _state dict keys as the legacy OUTER_TRINITY_STATE combined handler.
-"""
+"""tests/test_state_register_outer_split_handlers.py — state_register handler tests."""
 import threading
 import time
 import pytest

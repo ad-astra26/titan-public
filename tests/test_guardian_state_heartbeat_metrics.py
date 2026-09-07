@@ -1,14 +1,4 @@
-"""D-SPEC-146 — guardian_state per-module {pid, rss_mb, cpu_delta_s} via MODULE_HEARTBEAT.
-
-Covers the SPEC §1339 heartbeat self-metrics contract end to end:
-  1. BusSocketClient.publish stamps {pid, rss_mb, cpu_delta_s} onto MODULE_HEARTBEAT
-     at the single producer chokepoint (and leaves other message types untouched).
-  2. Orchestrator._ingest_hb_self_metrics ingests pid + cpu_delta_s (+ rss) and
-     reconciles STOPPED→RUNNING on a live heartbeat (guardian_hcl metadata path).
-  3. GuardianStatePublisher._compute_payload publishes pid + cpu_delta_s.
-  4. ProfileReport.collect_proc_report surfaces self-reported rss_mb/cpu_delta_s even
-     when pid is falsy (imw-class writers) instead of collapsing to a 2-key stub.
-"""
+"""guardian_state per-module {pid, rss_mb, cpu_delta_s} via MODULE_HEARTBEAT."""
 import os
 
 from titan_hcl import bus

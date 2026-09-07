@@ -1,16 +1,4 @@
-"""Fix 2 (§24.9) — the cold-start feature-discriminating seed.
-
-A FRESH OuterMetaPolicy's argmax is ~uniform; the first dense live reward stream
-(the turn-judge, which rewards a single action regardless of features) collapses
-it to that action BEFORE it learns to discriminate on features — the routing-
-collapse failure mode quantified live across T1/T2/T3 (2026-06-12). `_seed_cold_start`
-warm-starts a cold policy from the SAME verifiable structural oracle the idle pass
-teaches (`structural_target_action`), on a synthetic balanced lane set, via the
-cross-entropy `train_step`. These tests pin that the SEEDED policy routes feature-
-conditionally BEFORE any live turn — INCLUDING under live-like non-zero MSL noise
-(the seed jitters the MSL block precisely so the net keys on the base features, not
-a memorized vector) — that it is bounded (not pathological), and that it is
-deterministic (identical warm-start every cold boot)."""
+"""Fix 2 — the cold-start feature-discriminating seed."""
 import numpy as np
 
 from titan_hcl.modules.self_learning_worker import (
@@ -32,16 +20,16 @@ _LANE_ACTION = {
 _CFG = {
     "cold_start_seed_epochs": 300,
     "cold_start_seed_advantage": 3.0,
-    "explore_know_threshold": 0.65,   # calibrated to grounded recall_known_floor (§24.9)
+    "explore_know_threshold": 0.65,   # calibrated to grounded recall_known_floor
     "explore_skill_floor": 0.3,
 }
 
 
 def _eval_vec(rng, overrides: dict) -> np.ndarray:
-    """A held-out LIVE-LIKE eval vector for one lane: the pinned discriminating
-    base features (same as the seed) but FRESH non-zero MSL/retrieval noise from
-    an independent rng — so a pass proves the seeded routing survives live MSL,
-    not just the exact training distribution."""
+    """A held-out LIVE-LIKE eval vector for one lane: the pinned discriminating base features (same as the seed) but
+    FRESH non-zero MSL/retrieval noise from an independent rng — so a pass proves the seeded routing survives live
+    MSL, not just the exact training distribution.
+    """
     n_base = len(_BASE_FEATURE_NAMES)
     vec = np.empty(OUTER_POLICY_INPUT_DIM, dtype=np.float32)
     vec[:n_base] = rng.uniform(0.0, 0.2, size=n_base).astype(np.float32)
@@ -57,10 +45,10 @@ def _eval_vec(rng, overrides: dict) -> np.ndarray:
 
 # ── the seed teaches the 4 feature-discriminable lanes ──────────────────────
 def test_seed_routes_feature_conditionally_under_live_msl():
-    """The closer: a cold-seeded policy routes computable→tool, known→direct,
-    unknowable→research, skill→skill_delegate — under independent live-like MSL
-    noise (16 held-out vecs per lane). This is what the live judge-collapse
-    destroyed; the seed installs it from boot."""
+    """The closer: a cold-seeded policy routes computable→tool, known→direct, unknowable→research,
+    skill→skill_delegate — under independent live-like MSL noise (16 held-out vecs per lane). This is what the
+    live judge-collapse destroyed; the seed installs it from boot.
+    """
     np.random.seed(0)
     policy = OuterMetaPolicy()
     n = _seed_cold_start(policy, _CFG)
@@ -77,9 +65,10 @@ def test_seed_routes_feature_conditionally_under_live_msl():
 
 
 def test_fresh_policy_does_NOT_route_conditionally():
-    """Control: WITHOUT the seed, a fresh policy does not feature-discriminate
-    across the 4 lanes (it argmaxes one/few actions regardless of features) —
-    i.e. the seed is what installs the routing, not the lane vectors themselves."""
+    """Control: WITHOUT the seed, a fresh policy does not feature-discriminate across the 4 lanes (it argmaxes
+    one/few actions regardless of features) — i.e. the seed is what installs the routing, not the lane vectors
+    themselves.
+    """
     np.random.seed(0)
     policy = OuterMetaPolicy()
     rng = np.random.default_rng(1234)
@@ -97,8 +86,9 @@ def test_fresh_policy_does_NOT_route_conditionally():
 
 # ── the seed is bounded + deterministic ─────────────────────────────────────
 def test_seeded_policy_not_pathological():
-    """The seed must not blow the policy past the runaway threshold (the §24.2
-    regularization bounds the cross-entropy steps)."""
+    """The seed must not blow the policy past the runaway threshold (the regularization bounds the cross-entropy
+    steps).
+    """
     np.random.seed(0)
     policy = OuterMetaPolicy()
     _seed_cold_start(policy, _CFG)
@@ -106,8 +96,7 @@ def test_seeded_policy_not_pathological():
 
 
 def test_seed_is_deterministic():
-    """Fixed rng(0) ⇒ identical warm-start every cold boot (same starting policy
-    weights ⇒ same seeded weights)."""
+    """Fixed rng(0) ⇒ identical warm-start every cold boot (same starting policy weights ⇒ same seeded weights)."""
     np.random.seed(7)
     p1 = OuterMetaPolicy()
     flat0 = p1.to_flat().copy()
@@ -119,8 +108,9 @@ def test_seed_is_deterministic():
 
 # ── the synthetic vecs land in the intended structural lane ─────────────────
 def test_synth_vecs_map_to_intended_targets():
-    """Every lane's synthetic vec must make `structural_target_action` return the
-    intended action — else the seed would teach the wrong target."""
+    """Every lane's synthetic vec must make `structural_target_action` return the intended action — else the seed
+    would teach the wrong target.
+    """
     rng = np.random.default_rng(0)
     for label, overrides, afford in _COLD_START_LANES:
         for _ in range(50):

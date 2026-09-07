@@ -1,27 +1,4 @@
-"""SPEC §24 — Arweave-plane backup event tarball schema.
-
-One tarball per (event, component) — components are personality, timechain,
-soul. Each tarball carries:
-  - `__event_metadata.json` — per-file index keyed by arc_name (file path
-    inside the tarball), with the diff_dict subset needed to reconstruct
-    that file via diff_encoders.apply_diff() at restore time.
-  - `files/<arc_name>` — the patch_bytes for each per-file diff payload.
-    For diff_mode="full" / "incremental" / "tail" the bytes are whatever
-    the encoder produced; the encoder name in the metadata routes the
-    apply step correctly.
-
-This schema is the bridge between:
-  - the §24.5 diff_encoders (Phase 3, SHIPPED), which produce per-file
-    diff_dicts during the upload-side
-  - the §24 UnifiedManifest (Phase 2, SHIPPED), which records the
-    tarball's tx_id + merkle_root on the manifest event
-  - the §3.1 restore protocol (Phase 6, this file's caller), which walks
-    the manifest, fetches tarballs from Arweave, and unpacks them to
-    feed apply_diff() per file.
-
-Schema is intentionally flat (no nested manifests) so a Maker inspecting
-a tarball via `tar tzf` sees the file list immediately.
-"""
+"""Arweave-plane backup event tarball schema."""
 
 from __future__ import annotations
 
@@ -54,11 +31,6 @@ EVENT_METADATA_MEMBER = "__event_metadata.json"
 # inspect with `tar tzf`.
 FILES_PREFIX = "files/"
 
-# Phase 5 chunk 5F (2026-05-19) — gzip-9 → zstd-3 for unified_v2 tarballs.
-# zstd-3 produces ~same ratio as gzip-9 on diff payloads (xdelta3-compressed
-# bytes are already near-entropy) at ~10× CPU and ~5× less peak RAM during
-# compress. Read side auto-detects via magic bytes for backwards-compat with
-# existing 17 historical Arweave entries + Day 1 genesis anchor (all gzip).
 EVENT_TARBALL_ZSTD_LEVEL = 3
 EVENT_TARBALL_EXT = ".tar.zst"
 GZIP_MAGIC = b"\x1f\x8b"
@@ -66,11 +38,7 @@ ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 
 
 def _detect_compression(head: bytes) -> str:
-    """Return 'zstd' | 'gzip' from the first few bytes of a tarball.
-
-    Raises ValueError on unknown magic — caller's tarball is not a
-    pack_event_tarball product (corruption / wrong-format upload).
-    """
+    """Return 'zstd' | 'gzip' from the first few bytes of a tarball."""
     if len(head) >= 4 and head[:4] == ZSTD_MAGIC:
         return "zstd"
     if len(head) >= 2 and head[:2] == GZIP_MAGIC:
@@ -83,25 +51,13 @@ def _detect_compression(head: bytes) -> str:
 
 @dataclass(frozen=True)
 class FileDiffSpec:
-    """One file's pack-time specification.
-
-    arc_name: stable identifier for the file inside the manifest + tarball
-        (NOT the on-host source path — that varies between hosts). Matches
-        the second element of PERSONALITY_PATHS/TIMECHAIN_PATHS tuples.
-    diff_dict: output of diff_encoders.encode_diff() for this file.
-    """
+    """One file's pack-time specification."""
     arc_name: str
     diff_dict: dict
 
 
 def _file_meta_from_diff(diff_dict: dict) -> dict:
-    """Extract the metadata subset needed at restore time.
-
-    Excludes patch_bytes / patch_path / patch_owned / patch_size_bytes
-    (the bytes live in their own tarball member; the local file-system
-    pointers are upload-only). Keeps everything else verbatim so the
-    diff_dict can be reconstructed at apply time by adding patch_bytes back.
-    """
+    """Extract the metadata subset needed at restore time."""
     _SKIP = {"patch_bytes", "patch_path", "patch_owned", "patch_size_bytes"}
     meta = {k: v for k, v in diff_dict.items() if k not in _SKIP}
     # Required fields per all encoders
@@ -123,24 +79,7 @@ def pack_event_tarball(
     ts_unix: Optional[float] = None,
     extra_metadata: Optional[dict] = None,
 ) -> dict:
-    """Pack one event's per-file diffs into a gzipped tarball at output_path.
-
-    Args:
-        event_id: UnifiedManifest event_id this tarball belongs to.
-        event_type: "baseline" | "incremental".
-        component: "personality" | "timechain" | "soul".
-        file_specs: Per-file FileDiffSpec entries (one per in-scope file).
-            Order is preserved in the metadata for deterministic Merkle.
-        output_path: Where to write the tarball.
-        ts_unix: Event timestamp (defaults to time.time()).
-        extra_metadata: Optional dict merged into the top-level event
-            metadata (e.g. {"block_range": [first, last]} for timechain).
-
-    Returns: dict with {"path", "size_bytes", "tarball_sha256", "file_count"}.
-        tarball_sha256 is the on-disk gzipped file hash — that's what the
-        UnifiedManifest event's merkle_root should be set to so restore can
-        verify the byte sequence we shipped to Arweave matches what came back.
-    """
+    """Pack one event's per-file diffs into a gzipped tarball at output_path."""
     if event_type not in ("baseline", "incremental"):
         raise ValueError(
             f"event_type must be 'baseline' or 'incremental', got {event_type!r}"
@@ -167,24 +106,9 @@ def pack_event_tarball(
 
     files_meta = []
     ts = ts_unix if ts_unix is not None else time.time()
-    # Phase 5 (2026-05-19) — STREAMING refactor. Encoders return patch_path
-    # (on-disk pointer) instead of patch_bytes (in-memory bytes). pack_event_tarball
-    # streams from patch_path into the gzipped tar via tar.addfile() reading
-    # the file-handle directly (tarfile reads info.size bytes from the fd —
-    # no Python bytes object materialized for the file content). For backward-
-    # compatibility with any legacy diff_dict that still carries patch_bytes
-    # (e.g. tests that pre-date this refactor), we fall through to the
-    # in-memory path. Owned temp paths (encoder-created vcdiff / tail files)
-    # are unlinked AFTER tarball is finalized.
     owned_paths_to_cleanup: list[str] = []
     size_race_skips = 0   # files skipped by the encode→pack size-race guard
 
-    # Helper: stream sha256 from a file-handle WHILE reading exactly N bytes,
-    # so we don't read the file twice (once for sha256, once for tar.addfile).
-    # We achieve this by reading the file ONCE into the tar, but for the
-    # per-file patch_bytes_sha256 record (needed at restore-time verify) we
-    # re-hash via streaming. Per-file extra disk read is unavoidable here
-    # unless we tee — RSS impact is zero (1 MiB chunks).
     def _sha256_path(path: str) -> str:
         h = hashlib.sha256()
         with open(path, "rb") as f:
@@ -192,10 +116,6 @@ def pack_event_tarball(
                 h.update(chunk)
         return h.hexdigest()
 
-    # Write the zstd-compressed tarball atomically via a .tmp file. Crash
-    # mid-write leaves the prior (if any) output_path intact.
-    # Phase 5 chunk 5F: zstd-3 streaming writer wraps the tar in mode "w|"
-    # so neither the patch_bytes nor the tar buffer is materialized in RAM.
     tmp_path = output_path + ".tmp"
     try:
         cctx = zstandard.ZstdCompressor(level=EVENT_TARBALL_ZSTD_LEVEL)
@@ -205,19 +125,6 @@ def pack_event_tarball(
             for spec in file_specs:
                 patch_path = spec.diff_dict.get("patch_path")
                 if patch_path is not None:
-                    # STREAMING PATH (Phase 5 default): tar reads from fd in
-                    # blocksize chunks; no bytes object holds the file content.
-                    # 2026-05-23 D-SPEC-123 follow-up: if the patch_path
-                    # disappeared between encode and pack (rolling-retention
-                    # source that the encoder did NOT snapshot — e.g. a
-                    # future encoder regression), SKIP the file with a clear
-                    # WARN rather than raising. Raising aborts the whole
-                    # unified_v2 event and falls back to the bug-laden legacy
-                    # cascade — strictly worse than missing one file from one
-                    # event (the next event picks up the new content; legacy
-                    # cascade costs money + has known bugs). The primary
-                    # mitigation is the encoder-side hardlink snapshot in
-                    # full_ship.encode_diff; this is defense-in-depth.
                     if not os.path.exists(patch_path):
                         logger.warning(
                             "[pack_event_tarball] SKIP %s — patch_path "
@@ -228,19 +135,6 @@ def pack_event_tarball(
                     patch_size = spec.diff_dict.get(
                         "patch_size_bytes", os.path.getsize(patch_path)
                     )
-                    # INSTRUMENT (RFP_backup_redesign_spine, 2026-06-10): guard the
-                    # encode→pack SIZE RACE. `info.size` is the size recorded at
-                    # ENCODE; tar.addfile then reads exactly that many bytes. If the
-                    # artifact shrank since (a hardlinked LIVE binary that mutated in
-                    # place, the owned=False direct-source fallback, or a torn/
-                    # disk-pressured write), copyfileobj hits EOF → OSError
-                    # "unexpected end of data", aborting the WHOLE event (observed on
-                    # T3, every drip tick). Re-stat now; on ANY mismatch NAME the
-                    # culprit (arc_name + recorded vs actual + owned) and SKIP it (the
-                    # next event re-captures it) rather than crash. This stops the
-                    # abort AND captures which source isn't a stable snapshot so the
-                    # structural fix can target it (a stable copy/sqlite-snap is
-                    # immutable → actual == recorded → never skipped here).
                     actual_size = os.path.getsize(patch_path)
                     if actual_size != patch_size:
                         logger.warning(
@@ -311,7 +205,7 @@ def pack_event_tarball(
             tar.addfile(info, io.BytesIO(metadata_bytes))
 
         # Compute final hash (post-zstd-compress; this is what Arweave will
-        # receive and what the §24.7 event Merkle commits to).
+        # receive and what the event Merkle commits to).
         h = hashlib.sha256()
         size = 0
         with open(tmp_path, "rb") as f:
@@ -336,9 +230,6 @@ def pack_event_tarball(
                 pass
         raise
 
-    # Phase 5 (2026-05-19) — clean up encoder-owned temp paths now that the
-    # tarball has been written + atomically renamed into place. Best-effort:
-    # OS error on unlink does NOT fail the cascade.
     for _p in owned_paths_to_cleanup:
         try:
             os.unlink(_p)
@@ -353,7 +244,7 @@ def pack_event_tarball(
         "files_requested": len(file_specs),           # what caller asked for
         "files_skipped_vanished": (
             len(file_specs) - len(files_meta) - size_race_skips
-        ),    # SKIP'd by the patch_path-vanished guard (D-SPEC-123 follow-up)
+        ),
         "files_skipped_size_race": size_race_skips,  # SKIP'd by the encode→pack size-race guard
         "packed_arc_names": [m["arc_name"] for m in files_meta],
     }
@@ -361,16 +252,7 @@ def pack_event_tarball(
 
 @dataclass
 class UnpackedEvent:
-    """Parsed event metadata + a streaming accessor for per-file patch bytes.
-
-    Holds the open tarfile so per-file patches can be lazily extracted
-    without re-reading the whole archive. Call .close() when done (or use
-    as a context manager).
-
-    For zstd-compressed path inputs we materialize a temp-decompressed file
-    alongside (random-access requires seek, which zstd stream readers don't
-    provide pre-Python-3.14). The temp file is unlinked on close().
-    """
+    """Parsed event metadata + a streaming accessor for per-file patch bytes."""
     event_id: str
     event_type: str
     component: str
@@ -400,26 +282,7 @@ class UnpackedEvent:
             self._temp_decompressed_path = None
 
     def get_patch_bytes(self, arc_name: str, verify_hash: bool = True) -> bytes:
-        """Return the raw patch_bytes for one file in this event tarball.
-
-        Verifies the bytes' sha256 matches `patch_bytes_sha256` recorded
-        at pack time. Mismatch raises ValueError — tarball corruption
-        between pack and unpack (rare on Arweave but possible with
-        gateway-rewriting proxies).
-
-        `verify_hash=False` downgrades a per-file mismatch to a logged WARNING
-        and returns the bytes anyway. This is ONLY safe when the WHOLE tarball
-        has already been authenticated against its on-chain arc
-        (`sha256(tarball)[:32]==arc`, the v=3 memo, INV-MBR-4/12): once the arc
-        matches, every member byte is provably what was committed on-chain, so
-        the per-file `patch_bytes_sha256` is strictly redundant — and for
-        tarballs packed before the 2026-05-31 copy-snapshot fix (commit
-        ed5f4d0c) it can be STALE (a live append-only log grew between the
-        addfile write and the separate verify-hash re-read). The sovereign
-        restore passes verify_hash=False because it verifies the on-chain arc
-        per component before apply; every other (arc-unverified) caller keeps
-        the default strict behaviour.
-        """
+        """Return the raw patch_bytes for one file in this event tarball."""
         meta = next(
             (f for f in self.files if f.get("arc_name") == arc_name), None
         )
@@ -463,22 +326,9 @@ class UnpackedEvent:
     def stream_member_to(self, arc_name: str, output_path: str,
                          verify_hash: bool = True,
                          chunk_size: int = 1 << 20) -> int:
-        """Stream a tarball member's bytes directly to `output_path` in chunks,
-        hashing on the fly — NEVER materializing the (possibly multi-GB) member
-        in a Python `bytes` object. Returns bytes written.
-
-        This is the memory-bounded sibling of `get_patch_bytes` for FULL-ship
-        files (where the member IS the raw file content — e.g. a 2.2 GB
-        `consciousness.db` baseline). `get_patch_bytes` does `f.read()` on the
-        whole member, which is fine for a rare out-of-band resurrection on a
-        dedicated box but blows the RSS budget when the chained flip-bridge runs
-        `restore_full` INSIDE the live BackupWorker (the 2026-06-09 2.8 GB
-        RSS-kill loop). Peak here is `chunk_size`, independent of file size.
-
-        sha256 is verified against the recorded `patch_bytes_sha256` exactly like
-        `get_patch_bytes` — `verify_hash=False` downgrades a mismatch to a WARNING
-        (only safe when the whole tarball was already on-chain-arc-authenticated;
-        see `get_patch_bytes` docstring)."""
+        """Stream a tarball member's bytes directly to `output_path` in chunks, hashing on the fly — NEVER materializing
+        the (possibly multi-GB) member in a Python `bytes` object. Returns bytes written.
+        """
         meta = next(
             (f for f in self.files if f.get("arc_name") == arc_name), None
         )
@@ -532,15 +382,7 @@ class UnpackedEvent:
         return written
 
     def diff_dict_for(self, arc_name: str, verify_hash: bool = True) -> dict:
-        """Reconstruct the diff_dict for `arc_name` (metadata + patch_bytes).
-
-        Returned dict is suitable for `diff_encoders.apply_diff(baseline, dict,
-        output)`. patch_bytes is loaded lazily via get_patch_bytes().
-
-        `verify_hash` is forwarded to get_patch_bytes — see its docstring; pass
-        False ONLY from a caller that has already authenticated the tarball
-        against its on-chain arc.
-        """
+        """Reconstruct the diff_dict for `arc_name` (metadata + patch_bytes)."""
         meta = next(
             (f for f in self.files if f.get("arc_name") == arc_name), None
         )
@@ -555,23 +397,7 @@ class UnpackedEvent:
 
 
 def unpack_event_tarball(source: str | bytes) -> UnpackedEvent:
-    """Open a packed event tarball for streaming access.
-
-    `source` is either a filesystem path (str) or the raw compressed bytes
-    (bytes — used when fetched from Arweave in-memory).
-
-    Auto-detects gzip vs zstd compression via magic bytes so the 17
-    pre-chunk-5F historical Arweave entries (gzip-9) remain readable
-    alongside new zstd-3 events.
-
-    Caller MUST close (via context manager or .close()).
-
-    Raises ValueError on:
-      - unknown/corrupt magic bytes
-      - missing/corrupt __event_metadata.json
-      - schema_version mismatch
-      - missing required metadata fields
-    """
+    """Open a packed event tarball for streaming access."""
     temp_decompressed_path: Optional[str] = None
     if isinstance(source, (bytes, bytearray)):
         head = bytes(source[:4])
@@ -597,10 +423,6 @@ def unpack_event_tarball(source: str | bytes) -> UnpackedEvent:
             head = f_head.read(4)
         comp = _detect_compression(head)
         if comp == "zstd":
-            # Random-access requires seekable input; zstd stream readers in
-            # zstandard ≤0.25 are forward-only. Materialize a decompressed
-            # sibling, opened in tarfile "r:" mode for getmember()/extractfile().
-            # The sibling is unlinked when UnpackedEvent.close() runs.
             temp_decompressed_path = source + ".decomp.tmp"
             dctx = zstandard.ZstdDecompressor()
             with open(source, "rb") as f_in, open(

@@ -1,31 +1,4 @@
-"""Phase 6 — `MerkleProofStrategy` (§P6.G — default everywhere).
-
-Wraps the Phase-5 ``synthesis/merkle.py:merkle_root_hex`` (pairwise
-SHA-256 binary tree with leaf duplication on odd counts) under the
-`ProofStrategyPlug` protocol.
-
-Per arch §11.2:
-  > Merkle (default workhorse): integrity + inclusion. Cheap; sufficient
-  > for all internal consolidation where the verifier is Titan or a
-  > chain-trusting observer.
-
-Per INV-Syn-14: Merkle is the default proof strategy everywhere — ZK
-fires only on the (privacy-domain whitelist UNION per-fork flag) union.
-
-The strategy accepts payloads in two shapes:
-
-- **bytes** — the caller has already serialized; the strategy treats the
-  bytes as a single leaf and returns the root of a 1-leaf tree
-  (SHA-256(leaf || leaf) per merkle_root_hex's odd-count duplication).
-- **iterable of leaves** — multiple leaves to roll up. The caller passes
-  ``[leaf1_bytes, leaf2_bytes, ...]`` (or ``[hex_str, hex_str, ...]``);
-  the strategy normalizes to hex + computes the root.
-
-``verify(proof, payload)`` recomputes the root from the supplied payload
-and compares against ``proof.commitment``. Without the payload, Merkle
-verification is impossible by design (that's why we need ZK for the
-"skeptic cannot see the data" case — INV-Syn-14).
-"""
+"""`MerkleProofStrategy` (default everywhere)."""
 from __future__ import annotations
 
 import hashlib
@@ -62,24 +35,12 @@ def _normalize_leaves(payload: MerkleInput) -> list[str]:
 
 
 class MerkleProofStrategy:
-    """ProofStrategyPlug — Merkle root commitments.
-
-    Cost is always 0.0 SOL (pure off-chain hashing — energy-consistent
-    per INV-7 + arch §11.2 no-GPU-farm budget).
-    """
+    """ProofStrategyPlug — Merkle root commitments."""
 
     strategy: str = "merkle"
 
     def commit(self, payload: MerkleInput) -> Proof:
-        """Compute the Merkle root over the payload.
-
-        ``payload_ref`` is left None — the caller (synthesis_worker)
-        decides whether to CAS-store the leaves separately. For the
-        Phase-6 hypothesis-fork graduation / tombstone path, the leaves
-        are the fork's exploration TX hashes which already live on the
-        chain (no CAS needed); for arbitrary attestations the caller
-        passes a CAS hash to ``commit(...)`` via the iterable shape.
-        """
+        """Compute the Merkle root over the payload."""
         leaves = _normalize_leaves(payload)
         root_hex = merkle_root_hex(leaves)
         return Proof(
@@ -90,9 +51,9 @@ class MerkleProofStrategy:
         )
 
     def verify(self, proof: Proof, payload: Optional[MerkleInput] = None) -> bool:
-        """Re-walk the leaves and compare roots. Merkle verification REQUIRES
-        the payload (or its leaves) — without it returns False (the proof
-        is unverifiable by design)."""
+        """Re-walk the leaves and compare roots. Merkle verification REQUIRES the payload (or its leaves) — without it
+        returns False (the proof is unverifiable by design).
+        """
         if payload is None:
             return False
         if proof.strategy != "merkle":

@@ -1,24 +1,4 @@
-"""
-titan_hcl/logic/reasoning_interpreter.py — V6 Interpreter Layer.
-
-The "premotor cortex" of Titan's cognitive architecture.
-Translates abstract reasoning conclusions (COMMIT/ABANDON/plan)
-into concrete domain-specific actions.
-
-Architecture:
-  Main Reasoning → COMMIT with plan
-      ↓
-  ReasoningInterpreter → routes to DomainInterpreter
-      ↓
-  DomainInterpreter → concrete action + confidence
-      ↓
-  Action system executes (ARC, composition, expression, self-explore)
-      ↓
-  Outcome feeds back → interpreter learns
-
-Pluggable: new domains added via InterpreterRegistry.register().
-Each domain interpreter has its own learning NN (contextual bandit).
-"""
+"""titan_hcl/logic/reasoning_interpreter.py — V6 Interpreter Layer."""
 import json
 import logging
 import math
@@ -36,11 +16,7 @@ logger = logging.getLogger(__name__)
 # ── Interpreter NN (Contextual Bandit) ────────────────────────────
 
 class InterpreterPolicyNet:
-    """Small NN mapping reasoning plan → action preference scores.
-
-    Fastest learning loop: direct reward per interpretation.
-    Architecture: plan_features → h1 → h2 → action_scores.
-    """
+    """Small NN mapping reasoning plan → action preference scores."""
 
     def __init__(self, input_dim: int, output_dim: int,
                  hidden_1: int = 16, hidden_2: int = 8,
@@ -145,11 +121,7 @@ class InterpreterPolicyNet:
 # ── Domain Interpreter Base Class ─────────────────────────────────
 
 class DomainInterpreter(ABC):
-    """Base class for domain-specific reasoning interpretation.
-
-    Subclass this to add new action domains.
-    Each domain has its own policy NN that learns from outcomes.
-    """
+    """Base class for domain-specific reasoning interpretation."""
 
     domain: str = "base"
     action_names: list[str] = []
@@ -189,10 +161,7 @@ class DomainInterpreter(ABC):
         """Translate action index → domain-specific action dict."""
 
     def interpret(self, reasoning_output: dict, context: dict) -> dict:
-        """Main entry: translate reasoning conclusion → concrete action.
-
-        Returns dict with: domain, action, action_name, confidence, plan_intent
-        """
+        """Main entry: translate reasoning conclusion → concrete action."""
         plan = reasoning_output.get("reasoning_plan", {})
         confidence = reasoning_output.get("confidence", 0.5)
 
@@ -464,12 +433,7 @@ class InterpreterRegistry:
 # ── Main Reasoning Interpreter ────────────────────────────────────
 
 class ReasoningInterpreter:
-    """Orchestrates interpretation across all registered domains.
-
-    Routes reasoning COMMIT output to the most appropriate domain interpreter
-    based on context. Falls through to default behavior if no interpreter
-    has confidence.
-    """
+    """Orchestrates interpretation across all registered domains."""
 
     def __init__(self, config: dict = None):
         cfg = config or {}
@@ -487,15 +451,7 @@ class ReasoningInterpreter:
         self._last_interpretation: Optional[dict] = None
 
     def interpret(self, reasoning_output: dict, context: dict) -> Optional[dict]:
-        """Interpret reasoning output for the appropriate domain.
-
-        Args:
-            reasoning_output: From ReasoningEngine.tick() with action=COMMIT
-            context: Domain context dict with "domain" key to route
-
-        Returns:
-            Interpreted action dict, or None if no interpreter matches
-        """
+        """Interpret reasoning output for the appropriate domain."""
         if reasoning_output.get("action") != "COMMIT":
             return None
 

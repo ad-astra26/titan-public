@@ -1,11 +1,4 @@
-"""
-llm_state_publisher — LLMStatePublisher writes llm_state.bin SHM slot.
-
-Producer for llm_state slot per SPEC §7.1 (D-SPEC-71 v1.10.0). G21
-single-writer contract: only llm_worker publishes here.
-
-Closes the llm.stats bus-cache state-lookup per Preamble G18.
-"""
+"""llm_state_publisher — LLMStatePublisher writes llm_state.bin SHM slot."""
 from __future__ import annotations
 
 import time

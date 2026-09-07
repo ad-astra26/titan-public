@@ -1,10 +1,4 @@
-"""FakeChainProvider — in-memory ChainProvider for hermetic tests.
-
-Mirrors the test FakeArweave/FakeMemoStore but behind the real `ChainProvider`
-interface, so every redesign test (backup, restore, orchestrator) shares ONE
-double. Deterministic, no network, no daemon. Data plane is fully implemented;
-trust + funding are implemented minimally so Phase B/C tests can use it too.
-"""
+"""FakeChainProvider — in-memory ChainProvider for hermetic tests."""
 from __future__ import annotations
 
 import hashlib
@@ -52,7 +46,7 @@ class FakeChainProvider(ChainProvider):
             return "unverified"
         return "present" if tx_id in self._store else "missing"
 
-    # ── TRUST plane (minimal; for Phase B tests) ──
+    # ── TRUST plane (minimal; for tests) ──
     async def commit_memo(self, memo_text: str, *, state_root: Optional[str] = None,
                           sovereignty_bp: Optional[int] = None) -> Optional[str]:
         sig = "fakesig_" + hashlib.sha256(
@@ -67,7 +61,7 @@ class FakeChainProvider(ChainProvider):
     async def list_memos(self, address: str, *, limit: Optional[int] = None) -> list[str]:
         return list(reversed(self._memo_order))[:limit]   # newest-first; None ⇒ all
 
-    # ── FUNDING plane (minimal; for Phase C tests) ──
+    # ── FUNDING plane (minimal; for tests) ──
     async def balance(self) -> float:
         return self._balance_sol
 

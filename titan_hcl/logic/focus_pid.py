@@ -1,17 +1,4 @@
-"""
-titan_hcl/logic/focus_pid.py — FOCUS: PID drift controller for the Trinity.
-
-Monitors each layer's distance from the Middle Path (Divine Center).
-Gentle nudges escalate if tensor values head off-cliff.
-
-PID per dimension:
-  P — proportional to current drift (how far from center)
-  I — integral of accumulated drift (chronic imbalance)
-  D — derivative of drift change (acute deterioration)
-
-Output: per-dimension nudge values that Body/Mind can use to adjust sensitivity.
-Nudges are suggestions — sovereignty is always preserved.
-"""
+"""titan_hcl/logic/focus_pid.py — FOCUS: PID drift controller for the Trinity."""
 import logging
 import time
 from typing import Sequence
@@ -38,11 +25,7 @@ NUDGE_THRESHOLD = 0.05  # Only publish nudges above this magnitude
 # state conventionally reset on warm-boot to avoid cross-session integral
 # windup. get_state returns them for observability only.
 class FocusPID:
-    """
-    PID controller for one Trinity layer (Body or Mind).
-
-    Tracks per-dimension error and produces nudge vectors.
-    """
+    """PID controller for one Trinity layer (Body or Mind)."""
 
     def __init__(self, name: str, dims: int = 5):
         self.name = name
@@ -54,16 +37,7 @@ class FocusPID:
         self._prev_ts = 0.0
 
     def update(self, tensor: Sequence[float]) -> list[float]:
-        """
-        Compute PID nudge vector for this layer.
-
-        Args:
-            tensor: current 5DT tensor values
-
-        Returns:
-            nudges: [5 floats] — positive = push up, negative = push down.
-                    Magnitude indicates urgency. Zero = no action needed.
-        """
+        """Compute PID nudge vector for this layer."""
         now = time.time()
         dt = now - self._prev_ts if self._prev_ts > 0 else 1.0
         dt = max(0.1, min(dt, 120.0))  # Clamp to reasonable range

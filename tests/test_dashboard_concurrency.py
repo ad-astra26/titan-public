@@ -1,21 +1,4 @@
-"""
-Concurrency smoke test for dashboard endpoints — rFP_meta_cgn_v3 § 15 item 6.
-
-Verifies that the 9 HIGH-severity async-block sites identified in § 15 audit
-remain non-blocking under concurrent load. Each test hits a dashboard endpoint
-20 times concurrently and asserts no single request exceeds 2s.
-
-Runs against a LIVE local T1 (http://localhost:7777). Skips gracefully if
-T1 is unreachable — integration smoke test, not a unit test.
-
-Rationale (why live, not mocked): § 15 fixed event-loop stalls caused by
-sync proxy calls from async endpoints. Mocks would not reproduce the
-real asyncio + multiprocessing.Queue boundary where the stall manifests.
-A live test captures actual dashboard behaviour end-to-end. Deploy gate:
-these tests should PASS before any PR touching dashboard.py async routes.
-
-Budget: ~30s total runtime (9 endpoints × 20 concurrent requests, parallelized).
-"""
+"""Concurrency smoke test for dashboard endpoints — item 6."""
 import asyncio
 import os
 import time
@@ -29,12 +12,6 @@ T1_BASE = os.environ.get("TITAN_T1_URL", "http://localhost:7777")
 CONCURRENT = 20
 LATENCY_THRESHOLD_S = 2.0
 
-# The endpoints that § 15 identified as async-block hotspots. All should now
-# wrap proxy calls in asyncio.to_thread or use the cached warmer.
-#
-# /v4/mood-narrative is INTENTIONALLY excluded from the fast set: it makes an
-# outbound Ollama LLM call (~2-5s typical) — the bottleneck is the upstream
-# API, not the event loop. It's tested separately with a looser threshold.
 ENDPOINTS = [
     "/health",
     "/status",
@@ -53,7 +30,7 @@ SLOW_ENDPOINT_THRESHOLD_S = 8.0  # LLM call + event-loop overhead budget
 
 
 async def _titan_reachable() -> bool:
-    """Return True if T1 /health returns 200 within 2s."""
+    """"""
     try:
         import httpx  # noqa: WPS433 — deferred import so missing httpx doesn't crash collection
         async with httpx.AsyncClient(timeout=2.0) as client:
@@ -64,16 +41,7 @@ async def _titan_reachable() -> bool:
 
 
 def _system_quiet_enough() -> bool:
-    """Return True if 1-minute load average < 2× CPU count.
-
-    The latency thresholds (2s under 20-concurrent) assume a quiet system.
-    Live T1 runs production workers (meditation, dreaming, social,
-    cognitive, etc.) — under heavy load the to_thread pool legitimately
-    saturates and /status climbs to 4-7s. That's not an async-block
-    regression; it's CPU contention. We skip rather than false-fail so
-    CI on a quiet box still catches regressions, but we don't block
-    on a busy dev box.
-    """
+    """Return True if 1-minute load average < 2× CPU count."""
     try:
         load1, _, _ = os.getloadavg()
         cpu_count = os.cpu_count() or 1
@@ -124,8 +92,8 @@ async def test_endpoint_concurrent_latency(endpoint: str):
 
 @pytest.mark.parametrize("endpoint", SLOW_ENDPOINTS)
 async def test_slow_endpoint_concurrent_latency(endpoint: str):
-    """Endpoints with inherent external latency (LLM calls): tolerate higher
-    threshold but still verify event-loop doesn't serialize further.
+    """Endpoints with inherent external latency (LLM calls): tolerate higher threshold but still verify event-loop
+    doesn't serialize further.
     """
     if not await _titan_reachable():
         pytest.skip(f"T1 at {T1_BASE} unreachable — skipping live integration test")
@@ -149,9 +117,8 @@ async def test_slow_endpoint_concurrent_latency(endpoint: str):
 
 
 async def test_all_endpoints_parallel_no_stall():
-    """All fast endpoints hit 20× concurrently at the SAME TIME — simulates
-    frontend opening all observatory tabs at once. Tests the event loop
-    doesn't serialize across endpoints.
+    """All fast endpoints hit 20× concurrently at the SAME TIME — simulates frontend opening all observatory tabs at
+    once. Tests the event loop doesn't serialize across endpoints.
     """
     if not await _titan_reachable():
         pytest.skip(f"T1 at {T1_BASE} unreachable — skipping live integration test")

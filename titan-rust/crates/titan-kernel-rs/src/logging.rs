@@ -1,14 +1,4 @@
-//! logging — `tracing-subscriber` JSON formatter per SPEC §16.
-//!
-//! Mandatory structured-JSON fields per SPEC §16:
-//! `ts`, `level`, `binary`, `titan_id`, `boot_generation`, `pid`, `msg`,
-//! `event`, `span`.
-//!
-//! `tracing-subscriber`'s built-in JSON layer covers `ts` (auto), `level`,
-//! `pid` (target field), `msg` (the format string), `span`. The
-//! supervisor-mandated fields (`binary`, `titan_id`, `boot_generation`,
-//! `event`) are added as fields on emission OR as global span attributes
-//! at boot via `init()`.
+//! logging — `tracing-subscriber` JSON formatter
 
 use std::sync::Arc;
 
@@ -16,14 +6,6 @@ use tracing::Level;
 use tracing_subscriber::fmt::format::FmtSpan;
 
 /// Initialize the tracing subscriber for JSON output.
-///
-/// Sets `binary="kernel"`, `titan_id`, and the chosen log level as global
-/// attributes. Returns an opaque guard handle (Arc-wrapped) — kept for
-/// the lifetime of the kernel process.
-///
-/// Per SPEC §16: every line ends up with the mandatory fields. Per-event
-/// optional fields (e.g. `event=BOOT_COMPLETE`, `child_name=...`) are
-/// added at the emission site via `tracing::info!(event = "...", ...)`.
 pub fn init(level: Level, titan_id: &str) -> Arc<()> {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
@@ -53,7 +35,7 @@ pub fn init(level: Level, titan_id: &str) -> Arc<()> {
         titan_id = %titan_id,
         event = "LOGGING_INITIALIZED",
         level = ?level,
-        "structured-JSON logging initialized per SPEC §16",
+        "structured-JSON logging initialized",
     );
     Arc::new(())
 }

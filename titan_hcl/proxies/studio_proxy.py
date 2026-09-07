@@ -1,40 +1,4 @@
-"""
-StudioProxy — G18+G19+G20-compliant client for studio_worker (v1.8.3 / D-SPEC-57).
-
-Per `rFP_titan_hcl_l2_separation_strategy.md §4.K` + Maker greenlight 2026-05-15
-(Q1-Q4). Replaces direct `StudioCoordinator` access in `titan_HCL._wire_studio`.
-
-Three call patterns:
-
-  1. Fire-and-forget request_* methods (returns request_id only):
-       request_meditation_art(...) → str
-       request_epoch_bundle(...)   → str
-       request_eureka(...)         → str
-     Caller publishes STUDIO_RENDER_REQUEST and ignores the eventual
-     STUDIO_RENDER_COMPLETED. Use when the result is not needed (currently
-     no production callsite — all 5 await the path).
-
-  2. Awaiting `*_with_completion` methods (D-SPEC-46 Future-registry,
-     race-free per the memory_proxy precedent):
-       generate_meditation_art_with_completion(timeout=15.0)
-       generate_epoch_bundle_with_completion(timeout=60.0)
-       express_eureka_with_completion(timeout=30.0)
-     Each registers a Future in `_RenderCompletionRegistry` BEFORE publishing
-     STUDIO_RENDER_REQUEST, then awaits the matching STUDIO_RENDER_COMPLETED
-     broadcast. Returns the completion payload dict
-       {request_id, type, success, paths, haiku_text, error, ts}.
-     On timeout: cancels Future + returns {success: False, error: "timeout", paths: {}}.
-
-  3. Parameterized read + SHM-direct (one each):
-       async get_gallery_async(category, limit) — work-RPC ≤2s (G19 strict)
-       get_stats()                              — SHM-direct (G18, sub-µs)
-
-ALL work-RPC paths in this proxy are ≤5s per G19 strict; renders use the
-D-SPEC-46 event-driven pattern instead so they NEVER exceed the cap. ZERO
-new `phase_c_rpc_exemptions.yaml` entries for renders. Gallery exemption
-is documented in `phase_c_rpc_exemptions.yaml::work_rpc_sites:` under
-`studio_proxy:` (≤2s, parameterized read).
-"""
+"""StudioProxy — ++-compliant client for studio_worker."""
 from __future__ import annotations
 
 import asyncio
@@ -69,20 +33,11 @@ from titan_hcl.logic.studio_state_specs import (
 logger = logging.getLogger(__name__)
 
 
-# ── D-SPEC-46 Future-registry for STUDIO_RENDER_COMPLETED ──────────────────
+# ── Future-registry for STUDIO_RENDER_COMPLETED ──────────────────
 
 
 class _RenderCompletionRegistry:
-    """Routes STUDIO_RENDER_COMPLETED broadcasts to per-request_id Futures.
-
-    Race-free contract: callers MUST call `register(request_id)` BEFORE
-    publishing STUDIO_RENDER_REQUEST. Otherwise the COMPLETED broadcast can
-    arrive before the Future is in the dict and be silently dropped.
-
-    Mirrors memory_proxy._IngestCompletionRegistry (Phase B / D-SPEC-46)
-    line-for-line. One subscription + one daemon dispatcher thread per
-    proxy instance, spun up lazily on first register call.
-    """
+    """Routes STUDIO_RENDER_COMPLETED broadcasts to per-request_id Futures."""
 
     SUBSCRIBE_NAME = "studio_render_proxy"
 
@@ -161,12 +116,8 @@ class _RenderCompletionRegistry:
 
 
 class StudioStateShmReader:
-    """Sub-µs G18 SHM-direct reader for studio_state.bin (G21 sole writer is
-    studio_worker). Used by `StudioProxy.get_stats()` and by Observatory
-    `/v4/studio/stats` route.
-
-    Returns the decoded msgpack dict, or a cold-boot stub if the slot is
-    unavailable / undecodable (first fallback logs INFO; subsequent silent).
+    """Sub-µs SHM-direct reader for studio_state.bin ( sole writer is studio_worker). Used by
+    `StudioProxy.get_stats()` and by Observatory `/v4/studio/stats` route.
     """
 
     def __init__(self, titan_id: Optional[str] = None):
@@ -223,21 +174,13 @@ class StudioStateShmReader:
 # ── StudioProxy ────────────────────────────────────────────────────────────
 
 
-# Render-type timeouts per Q1 greenlight (D-SPEC-46 event model; these are
-# upper-bound waits on STUDIO_RENDER_COMPLETED, NOT work-RPC timeouts — the
-# bus.request_async G19 ≤5s rule does NOT apply to one-way + broadcast).
 _TIMEOUT_MEDITATION_S = 15.0
 _TIMEOUT_EPOCH_S = 60.0
 _TIMEOUT_EUREKA_S = 30.0
 
 
 class StudioProxy:
-    """G18+G19+G20-compliant proxy for studio_worker.
-
-    Replaces direct `StudioCoordinator` access. Same public surface for
-    callers (path-returning renders) via `_with_completion` variants;
-    callers that don't need the result use fire-and-forget `request_*`.
-    """
+    """compliant proxy for studio_worker."""
 
     def __init__(self, bus: DivineBus, guardian: Guardian):
         self._bus = bus
@@ -245,17 +188,15 @@ class StudioProxy:
         self._reply_queue = bus.subscribe("studio_proxy", reply_only=True)
         self._started = False
 
-        # D-SPEC-46 Future-registry for STUDIO_RENDER_COMPLETED.
+        # Future-registry for STUDIO_RENDER_COMPLETED.
         self._completion = _RenderCompletionRegistry(bus)
 
-        # SHM-direct reader for studio_state.bin (G18, sub-µs).
+        # SHM-direct reader for studio_state.bin (sub-µs).
         self._shm_reader = StudioStateShmReader()
 
         logger.info(
-            "[StudioProxy] initialized — D-SPEC-57 / SPEC §9.B v1.8.3. "
-            "renders via D-SPEC-46 (STUDIO_RENDER_REQUEST → "
-            "STUDIO_RENDER_COMPLETED Future-registry); get_gallery work-RPC "
-            "≤2s (G19); get_stats SHM-direct (G18).")
+            "[StudioProxy] initialized — /. renders via (STUDIO_RENDER_REQUEST → STUDIO_RENDER_COMPLETED Future-registry); "
+            "get_gallery work-RPC ≤2s; get_stats SHM-direct.")
 
     def _ensure_started(self) -> None:
         from ._start_safe import ensure_started_async_safe
@@ -328,17 +269,12 @@ class StudioProxy:
                 "[StudioProxy] STUDIO_RENDER_REQUEST publish raised "
                 "(request_id=%s type=%s): %s", request_id, render_type, e)
 
-    # ── Awaiting variants (D-SPEC-46 Future-registry) ────────────────────
 
     async def generate_meditation_art_with_completion(
         self, state_root: str, age_nodes: int, avg_intensity: int,
         timeout: float = _TIMEOUT_MEDITATION_S,
     ) -> dict:
-        """Publish STUDIO_RENDER_REQUEST and await matching COMPLETED.
-
-        Returns {request_id, type, success, paths: {art_path: str|None},
-        haiku_text: None, error: str|None, ts}.
-        """
+        """Publish STUDIO_RENDER_REQUEST and await matching COMPLETED."""
         return await self._render_with_completion(
             "meditation",
             {
@@ -387,8 +323,8 @@ class StudioProxy:
     async def _render_with_completion(
         self, render_type: str, args: dict, timeout: float,
     ) -> dict:
-        """Race-free: register Future BEFORE publishing REQUEST so a
-        COMPLETED arriving before the registration can never orphan.
+        """Race-free: register Future BEFORE publishing REQUEST so a COMPLETED arriving before the registration can never
+        orphan.
         """
         self._ensure_started()
         request_id = uuid.uuid4().hex
@@ -438,14 +374,13 @@ class StudioProxy:
                 "ts": time.time(),
             }
 
-    # ── Parameterized read (work-RPC ≤2s, G19 strict) ─────────────────────
+    # ── Parameterized read (work-RPC ≤2s, strict) ─────────────────────
 
     async def get_gallery_async(
         self, category: str = "all", limit: int = 20,
     ) -> list[dict]:
-        """Fetch recent artifacts via bus.QUERY work-RPC. G19-compliant (≤2s).
-        Allowlisted in `titan-docs/specs/phase_c_rpc_exemptions.yaml` under
-        `studio_proxy:`. Returns [] on timeout / error.
+        """Fetch recent artifacts via bus.QUERY work-RPC. compliant (≤2s). Allowlisted in under `studio_proxy:`. Returns
+        [] on timeout / error.
         """
         self._ensure_started()
         try:
@@ -461,28 +396,20 @@ class StudioProxy:
             return []
         if reply:
             return reply.get("payload", {}).get("items", []) or []
-        logger.warning("[StudioProxy] get_gallery_async timed out (2s G19 cap)")
+        logger.warning("[StudioProxy] get_gallery_async timed out")
         return []
 
-    # ── SHM-direct sync (G18, sub-µs) ─────────────────────────────────────
+    # ── SHM-direct sync (sub-µs) ─────────────────────────────────────
 
     def get_stats(self) -> dict:
-        """Return studio statistics via sub-µs SHM-direct read.
-
-        Replaces today's `StudioCoordinator.get_stats()` (in-parent dir scan).
-        Same payload shape with the addition of `last_render_ts` +
-        `last_render_type` + `ts` for freshness checks.
-        """
+        """Return studio statistics via sub-µs SHM-direct read."""
         return self._shm_reader.read()
 
     # ── Gallery sync wrapper (backwards-compat for non-async callers) ─────
 
     def get_gallery(self, category: str = "all", limit: int = 20) -> list[dict]:
-        """Sync wrapper around `get_gallery_async`. Used by FastAPI sync
-        handlers + tests. Prefer `get_gallery_async` from coroutines.
-
-        Implementation: bounded run via asyncio.run if no loop, else raises
-        a helpful error directing the caller to the async variant.
+        """Sync wrapper around `get_gallery_async`. Used by FastAPI sync handlers + tests. Prefer `get_gallery_async`
+        from coroutines.
         """
         try:
             asyncio.get_running_loop()

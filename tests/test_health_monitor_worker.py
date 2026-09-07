@@ -1,28 +1,4 @@
-"""tests/test_health_monitor_worker.py — SPEC v1.12.0 §9.B + D-SPEC-67.
-
-Coverage (Phase 1 MVP):
-  • Bus event constants defined (5 new HEALTH_* + HEAL_REQUEST/RESULT).
-  • Plugin contract: HealthResult dataclass + HealthCheckPlugin abstract
-    enforcement (cannot instantiate abstract base).
-  • social_x plugin: instantiation, class attributes, heal descriptor
-    contract (refresh_session on posting-DEGRADED; None on pipeline).
-  • _PluginRuntime: cooldown_ok, heal_attempts_in_window, prune.
-  • _maybe_emit_heal_request: emits HEAL_REQUEST when cap+cooldown OK;
-    skips on cap-exhaustion + emits HEALTH_HEAL_FAILED.
-  • _record_heal_outcome: emits HEALTH_HEAL_ATTEMPT; consecutive-
-    failure-threshold escalates to HEALTH_HEAL_FAILED P1.
-  • _check_pending_heal_timeouts: in-flight correlation_id expires
-    after HEALTH_HEAL_REPLY_TIMEOUT_S → timeout outcome recorded.
-  • State persistence: atomic write + round-trip load preserves
-    next_fire_time + heal_history + consecutive_failures.
-  • social_worker._handle_heal_request: unknown action replies failure;
-    refresh_session with absent gateway replies gateway_not_initialized;
-    refresh_session with mock gateway returning empty string replies
-    refresh_returned_empty; refresh_session with mock returning new
-    session replies session_refreshed=True.
-
-Per CLAUDE.md: pytest -p no:anchorpy, separate process per file.
-"""
+"""tests/test_health_monitor_worker.py — +."""
 from __future__ import annotations
 
 import json
@@ -105,11 +81,11 @@ def test_healthresult_default_heal_not_recommended():
 
 def test_social_x_class_attributes():
     assert SocialXHealthCheck.name == "social_x"
-    # Phase 1.6: each Titan posts independently to its own DB → applies_on=all
+    # each Titan posts independently to its own DB → applies_on=all
     # so each Titan monitors its own X health. The "canonical_poller" pattern
     # is for POLLING X mentions (avoiding 3x API spend); POSTING is per-Titan.
     assert SocialXHealthCheck.applies_on == "all"
-    # Phase 1.7: owning_worker MUST match the live bus subscriber name —
+    # owning_worker MUST match the live bus subscriber name
     # social_worker subscribes as "social_worker", NOT "social". Using
     # "social" would silently drop HEAL_REQUEST (broker has no such subscriber).
     assert SocialXHealthCheck.owning_worker == "social_worker"
@@ -118,10 +94,7 @@ def test_social_x_class_attributes():
 
 
 def test_social_x_posting_filters_by_titan_id():
-    """Phase 1.6 fix: T1's social_x.db has cross-Titan rows (canonical
-    poller visibility into T2+T3 posts). Without titan_id filter, T1's
-    posting layer would falsely flip OK when T2 posts even if T1 itself
-    is silent. With filter, each Titan only counts its own verified posts."""
+    """With filter, each Titan only counts its own verified posts."""
     import sqlite3
     sx = SocialXHealthCheck({"api_key": "K", "user_name": "u",
                               "titan_id": "T1"})
@@ -131,8 +104,6 @@ def test_social_x_posting_filters_by_titan_id():
         sx._db_path = str(db)
         conn = sqlite3.connect(str(db))
         _make_actions_table(conn)
-        # T2 + T3 posted recently with verified_at set (live data shape);
-        # without titan_id filter T1 would show OK.
         conn.execute(
             "INSERT INTO actions (status, titan_id, created_at, "
             "verified_at) VALUES ('verified', 'T2', ?, ?)",
@@ -144,15 +115,13 @@ def test_social_x_posting_filters_by_titan_id():
         conn.commit()
         conn.close()
         posting = sx._check_posting()
-    # T1 should see DEGRADED (its own count = 0) despite T2/T3 rows present.
     assert posting.status == "DEGRADED"
     assert "verified_posts_6h=0" in posting.reason
     assert posting.heal_recommended is True
 
 
 def test_social_x_posting_counts_own_titan_posts():
-    """Reciprocal: when this Titan DID post, status is OK regardless of
-    cross-Titan visibility."""
+    """Reciprocal: when this Titan DID post, status is OK regardless of cross-Titan visibility."""
     import sqlite3
     sx = SocialXHealthCheck({"api_key": "K", "user_name": "u",
                               "titan_id": "T2"})
@@ -193,11 +162,6 @@ def test_social_x_heal_returns_none_on_pipeline_down():
 
 
 def test_social_x_check_missing_api_key_pipeline_down(monkeypatch):
-    # Force secrets-layer to be empty so the plugin truly has no api_key.
-    # (Without this, the plugin's secrets-merge fallback would pick up the
-    # dev VM's real ~/.titan/secrets.toml[stealth_sage].twitterapi_io_key.)
-    # C.5/C.6: the plugin resolves secrets via params.load_titan_params (SHM
-    # whole-config), not the retired config_loader.load_titan_config.
     import titan_hcl.health.social_x as _sx
     monkeypatch.setattr(_sx, "load_titan_params", lambda **kw: {})
     sx = SocialXHealthCheck({"api_key": "", "user_name": "u"})
@@ -215,10 +179,6 @@ def test_social_x_check_posting_db_missing_degraded():
     sx = SocialXHealthCheck({"api_key": "K", "user_name": "u"})
     with tempfile.TemporaryDirectory() as tmp:
         sx._db_path = str(Path(tmp) / "no_such.db")
-        # api_key=K means pipeline will try a real HTTP call — patch
-        # `requests.get` via the plugin's _check_pipeline level using
-        # MagicMock isn't straightforward across the import; assert
-        # posting layer only.
         posting = sx._check_posting()
     assert posting.status == "DEGRADED"
     assert posting.reason == "social_x_db_missing"
@@ -227,9 +187,9 @@ def test_social_x_check_posting_db_missing_degraded():
 
 
 def _make_actions_table(conn):
-    """Phase 1.9: full actions table schema mirrors production
-    (logic/social_x_gateway.py:351). posted_at + verified_at are BOTH
-    nullable and routinely NULL in live data."""
+    """full actions table schema mirrors production (logic/social_x_gateway.py:351). posted_at + verified_at are BOTH
+    nullable and routinely NULL in live data.
+    """
     conn.execute(
         "CREATE TABLE actions ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -261,8 +221,9 @@ def test_social_x_check_posting_db_present_zero_posts_degraded():
 
 
 def test_social_x_check_posting_recent_verified_ok():
-    """Production path: gateway sets verified_at (NOT posted_at) for many
-    rows. Phase 1.9 uses COALESCE so verified_at alone is sufficient."""
+    """Production path: gateway sets verified_at (NOT posted_at) for many rows. uses COALESCE so verified_at alone is
+    sufficient.
+    """
     import sqlite3
     sx = SocialXHealthCheck({"api_key": "K", "user_name": "u",
                               "titan_id": "T1"})
@@ -286,8 +247,7 @@ def test_social_x_check_posting_recent_verified_ok():
 
 
 def test_social_x_check_posting_coalesce_falls_back_to_posted_at():
-    """When verified_at is NULL but posted_at is set (older gateway flow),
-    COALESCE should still pick it up."""
+    """When verified_at is NULL but posted_at is set (older gateway flow), COALESCE should still pick it up."""
     import sqlite3
     sx = SocialXHealthCheck({"api_key": "K", "user_name": "u",
                               "titan_id": "T1"})
@@ -309,8 +269,7 @@ def test_social_x_check_posting_coalesce_falls_back_to_posted_at():
 
 
 def test_social_x_check_posting_coalesce_falls_back_to_created_at():
-    """When both verified_at and posted_at are NULL but row exists with
-    status='verified', use created_at."""
+    """When both verified_at and posted_at are NULL but row exists with status='verified', use created_at."""
     import sqlite3
     sx = SocialXHealthCheck({"api_key": "K", "user_name": "u",
                               "titan_id": "T1"})
@@ -652,7 +611,7 @@ def test_social_worker_handle_heal_request_no_gateway_replies_failure():
 
 
 def test_social_worker_handle_heal_request_refresh_success(monkeypatch):
-    # Phase 1.10: handler now uses gateway._load_config() as canonical
+    # handler now uses gateway._load_config() as canonical
     # resolution. Mock returns the gateway-merged dict shape.
     import titan_hcl.modules.social_worker as _sw
     monkeypatch.setattr(_sw, "get_params", lambda section: {})
@@ -691,9 +650,9 @@ def test_social_worker_handle_heal_request_refresh_empty_replies_failure():
 
 def test_social_x_plugin_resolves_api_key_from_stealth_sage_secrets(
         monkeypatch):
-    """Phase 1.5 fix: api_key in [stealth_sage].twitterapi_io_key (the live
-    production location) MUST resolve through load_titan_config secrets
-    merge when not passed via ctor."""
+    """fix: api_key in [stealth_sage].twitterapi_io_key (the live production location) MUST resolve through
+    load_titan_config secrets merge when not passed via ctor.
+    """
     import titan_hcl.health.social_x as _sx
     monkeypatch.setattr(
         _sx, "load_titan_params",
@@ -715,10 +674,10 @@ def test_social_x_plugin_ctor_config_overrides_secrets(monkeypatch):
 
 
 def test_social_worker_handle_heal_resolves_from_stealth_sage(monkeypatch):
-    """Phase 1.10 fallback: when gateway._load_config raises, handler
-    falls through to load_titan_config + stealth_sage.twitterapi_io_key
-    resolution chain (mirrors gateway's own production fallback)."""
-    # C.5/C.6: the heal fallback reads params.get_params per-section, not the
+    """fallback: when gateway._load_config raises, handler falls through to load_titan_config +
+    stealth_sage.twitterapi_io_key resolution chain (mirrors gateway's own production fallback).
+    """
+    # the heal fallback reads params.get_params per-section, not the
     # retired config_loader.load_titan_config.
     import titan_hcl.modules.social_worker as _sw
     _whole = {"stealth_sage": {"twitterapi_io_key": "FAKE_TEST_TOKEN_NOT_REAL_CCC"},
@@ -739,7 +698,7 @@ def test_social_worker_handle_heal_resolves_from_stealth_sage(monkeypatch):
     gw._refresh_session.assert_called_once()
     call_args = gw._refresh_session.call_args
     assert call_args[0][0] == "FAKE_TEST_TOKEN_NOT_REAL_CCC"
-    # Phase 1.10 closure: proxy MUST also resolve via the fallback chain
+    # closure: proxy MUST also resolve via the fallback chain
     # (this would have caught the prod bug — missing webshare_static_url
     # fallback caused twitterapi.io 400 "proxy is required" responses).
     assert call_args[0][1] == "http://proxy.example:80"
@@ -749,7 +708,7 @@ def test_social_worker_handle_heal_resolves_from_stealth_sage(monkeypatch):
 
 def test_social_worker_handle_heal_request_missing_api_key_replies_failure(
         monkeypatch):
-    # Phase 1.10: all 3 resolution layers empty → expect api_key_missing.
+    # all 3 resolution layers empty → expect api_key_missing.
     import titan_hcl.modules.social_worker as _sw
     monkeypatch.setattr(_sw, "get_params", lambda section: {})
     monkeypatch.setattr(_sw, "load_titan_params", lambda **kw: {})
@@ -771,33 +730,27 @@ def test_social_worker_handle_heal_request_missing_api_key_replies_failure(
 
 
 def test_discover_plugins_loads_social_x_on_all_titans():
-    """Phase 1.6: social_x.applies_on = 'all' (was 'canonical_poller')
-    because each Titan posts independently to its own social_x.db and
-    needs its own X health monitor."""
+    """social_x.applies_on = 'all' (was 'canonical_poller') because each Titan posts independently to its own
+    social_x.db and needs its own X health monitor.
+    """
     from titan_hcl.modules.health_monitor_worker import (
         _discover_plugins)
     config = {"social_x": {"api_key": "K", "user_name": "u"}}
     # All 3 Titans should load social_x.
     for tid in ("T1", "T2", "T3"):
-        plugins = _discover_plugins(tid)  # C.6: reads sections via get_params
+        plugins = _discover_plugins(tid)  # reads sections via get_params
         names = {p.name for p in plugins}
         assert "social_x" in names, f"social_x missing on {tid}"
 
 
 def test_discover_plugins_applies_on_canonical_poller_still_filters():
-    """A hypothetical plugin with applies_on='canonical_poller' MUST still
-    be filtered to canonical_poller Titan only (contract preserved for
-    future plugins)."""
+    """A hypothetical plugin with applies_on='canonical_poller' MUST still be filtered to canonical_poller Titan only
+    (contract preserved for future plugins).
+    """
     from titan_hcl.modules.health_monitor_worker import (
         _discover_plugins, HealthCheckPlugin)
-    # Use a mock subclass with applies_on=canonical_poller; we can't add
-    # one to the package without registry side-effects, so instead just
-    # verify the filter LOGIC handles canonical_poller correctly by
-    # checking social_x continues to load when we artificially restrict.
-    # (The real applies_on=canonical_poller branch is exercised by the
-    # health_monitor_worker logic itself — kept here as contract sentinel.)
     config = {"social_x": {"canonical_poller_titan_id": "T1",
                             "api_key": "K", "user_name": "u"}}
-    plugins = _discover_plugins("T1")  # C.6: reads sections via get_params
+    plugins = _discover_plugins("T1")  # reads sections via get_params
     names = {p.name for p in plugins}
     assert "social_x" in names

@@ -1,4 +1,4 @@
-"""Tests for chat_tier_config + provider resolve_model_class (D-SPEC-79)."""
+"""Tests for chat_tier_config + provider resolve_model_class."""
 from __future__ import annotations
 
 import pytest
@@ -218,13 +218,7 @@ class TestProviderResolveModelClass:
         return p
 
     def test_ollama_resolves_fast_light_heavy(self):
-        """Tiers resolve against the LIVE catalogue, not verbatim from config.
-
-        REWRITTEN 2026-08-25. This used to assert the config value came back unchanged, with
-        `gemma3:4b` and `deepseek-v3.1:671b` as fixtures — both since retired by the provider. That
-        contract is exactly what let a dead tag sit in `ollama_cloud_fast_model` while every
-        fast-tier call returned HTTP 410 Gone.
-        """
+        """Tiers resolve against the LIVE catalogue, not verbatim from config."""
         cfg = {
             "ollama_cloud_api_key": "test",
             "ollama_cloud_fast_models": ["gemma4:31b"],
@@ -237,18 +231,9 @@ class TestProviderResolveModelClass:
         assert p.resolve_model_class("heavy") == "qwen3.5:397b"
 
     def test_ollama_REFUSES_a_tier_pinned_to_a_retired_model(self):
-        """🚨 The anti-regression for the 2026-08-25 incident.
-
-        A tier whose only candidate is gone must RAISE — never return the dead tag, and never
-        silently substitute a live one. A quiet downgrade means Titan reasons with the wrong brain
-        while every metric still reads green.
-        """
+        """"""
         import pytest
         from titan_hcl.inference.model_resolver import ModelUnavailable
-        # NOTE the empty legacy key. `_as_candidates` appends `ollama_cloud_fast_model` as a
-        # last-resort candidate, and its module default is a live model — so a tier is only in
-        # TOTAL failure once that safety net is empty too. That net is a CONFIGURED fallback, not
-        # a silent substitution, which is why it is allowed to exist.
         cfg = {"ollama_cloud_api_key": "test",
                "ollama_cloud_fast_models": ["gemma3:4b"],
                "ollama_cloud_fast_model": ""}
@@ -303,13 +288,7 @@ class TestProviderResolveModelClass:
 
 
 class TestPreHookFeatureGates:
-    """Verify create_pre_hook wires every documented feature gate.
-
-    These are source-level assertions (not runtime) because constructing a
-    full TitanHCL to invoke the hook requires ~40 attached subsystems.
-    The gates are critical contract surfaces — if a future edit drops one,
-    these tests fail before the cascade ever sees a regression.
-    """
+    """Verify create_pre_hook wires every documented feature gate."""
 
     @pytest.fixture
     def hook_source(self) -> str:

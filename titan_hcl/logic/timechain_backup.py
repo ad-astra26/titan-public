@@ -1,22 +1,4 @@
-"""
-titan_hcl/logic/timechain_backup.py — TimeChain restore / resurrection + genesis verification.
-
-The TimeChain backup WRITE path was unified into the BackupOrchestrator /
-BackupWorker pipeline (RFP_backup_redesign_spine, 2026-06-10): the TimeChain
-fork files + index.db + auxiliary/maker_proposals.db ship as the `timechain`
-tier of the daily incremental event via the ChainProvider — there is no
-separate TimeChain upload anymore (the old snapshot_to_arweave/BackupCascade
-write path was removed with this reconciliation).
-
-This module is now the READ / verify half:
-  - restore_from_arweave(): fetch + rebuild a TimeChain from a permanent
-    snapshot (used by scripts/resurrect_timechain.py — the resurrection path).
-  - verify_genesis_integrity(): check genesis against soul directives + identity.
-  - get_backup_status(): read the legacy Arweave manifest for observability.
-
-Restore-path unification onto the RFP RestoreWorker is the deliberate next
-step (GC1 warm-unification).
-"""
+"""titan_hcl/logic/timechain_backup.py — TimeChain restore / resurrection + genesis verification."""
 
 import base64
 import hashlib
@@ -31,19 +13,13 @@ from typing import Optional
 
 logger = logging.getLogger("TimeChainBackup")
 
-# Manifest tracks all Arweave uploads for resurrection.
-# Legacy path (pre-2026-04-13) used single hardcoded file. Per-Titan path now
-# computed in _manifest_path() — with one-time migration on first load per
-# rFP_backup_worker Phase 1 (BUG-4 fix). MANIFEST_PATH kept as the legacy
-# fallback for backward compatibility with scripts/resurrect_timechain.py
-# and for tests that monkeypatch this attribute.
 MANIFEST_PATH = "data/timechain/arweave_manifest.json"
 
 
 def _manifest_path(titan_id: str) -> str:
-    """Compute per-Titan manifest path. If legacy (non-suffixed) file exists
-    and per-Titan doesn't, first caller performs one-time migration.
-    Tests may monkeypatch module-level MANIFEST_PATH to override."""
+    """Compute per-Titan manifest path. If legacy (non-suffixed) file exists and per-Titan doesn't, first caller
+    performs one-time migration. Tests may monkeypatch module-level MANIFEST_PATH to override.
+    """
     import os
     # Honor module-level override (test isolation)
     if MANIFEST_PATH != "data/timechain/arweave_manifest.json":
@@ -68,45 +44,21 @@ def _manifest_path(titan_id: str) -> str:
             logger.warning("[TimeChainBackup] Manifest migration failed: %s", e)
     return per_titan
 
-# Auxiliary databases included in every TimeChain backup tarball.
-# Maps tarball arc_name → on-disk path. During restore, files extracted
-# under <target>/auxiliary/ are relocated to their disk paths.
-#
-# 2026-04-09: added maker_proposals.db (TitanMaker substrate, R8 + future
-# Maker-Titan dialogic exchanges). MUST be wired here at creation time —
-# leaving as TODO is unacceptable: yesterday's daily-backup work was
-# already deferred once and we cannot afford to lose governance state.
-#
-# Tier 3 (next session) will add: "auxiliary/maker_profile.duckdb"
 AUXILIARY_BACKUP_PATHS: dict[str, str] = {
     "auxiliary/maker_proposals.db": "data/maker_proposals.db",
 }
 
 
-# PERSISTENCE_BY_DESIGN: TimeChainBackup._manifest is rebuilt from the
-# filesystem scan on load (scans backup dir + Arweave index). Saving the
-# manifest is a cache for debugging; the authoritative state is on-disk
-# backup files themselves.
 class TimeChainBackup:
-    """TimeChain restore + genesis verification — the read/verify half of
-    sovereign memory. The write path lives in the unified BackupOrchestrator
-    (TimeChain ships as the `timechain` tier of the daily incremental)."""
+    """TimeChain restore + genesis verification — the read/verify half of sovereign memory. The write path lives in
+    the unified BackupOrchestrator (TimeChain ships as the `timechain` tier of the daily incremental).
+    """
 
     def __init__(self, data_dir: str = "data/timechain",
                  titan_id: str = "T1",
                  arweave_store=None,
                  chain_provider=None):
-        """
-        Args:
-            data_dir: Path to TimeChain data directory
-            titan_id: T1/T2/T3
-            arweave_store: legacy ArweaveStore — drives the WRITE path (upload
-                cascade) until that path's redesign; also the restore-read
-                fallback when no chain_provider is injected.
-            chain_provider: ChainProvider for restore READS — the one sanctioned
-                chain-read path (RFP_chain_provider). Preferred over arweave_store
-                for fetches when set.
-        """
+        """Preferred over arweave_store for fetches when set."""
         self._data_dir = Path(data_dir)
         self._titan_id = titan_id
         self._arweave = arweave_store
@@ -120,8 +72,7 @@ class TimeChainBackup:
         return _manifest_path(self._titan_id)
 
     def _load_manifest(self) -> dict:
-        """Load Arweave upload manifest (TX IDs, timestamps, merkle roots).
-        Per-Titan path per rFP_backup_worker Phase 1 (BUG-4 fix)."""
+        """Load Arweave upload manifest (TX IDs, timestamps, merkle roots). Per-Titan path per ( fix)."""
         path = self._manifest_path()
         try:
             if os.path.exists(path):
@@ -170,15 +121,7 @@ class TimeChainBackup:
 
     async def restore_from_arweave(self, tx_id: str,
                                     target_dir: str = None) -> bool:
-        """Download and restore TimeChain from an Arweave snapshot.
-
-        Args:
-            tx_id: Arweave TX ID to restore from
-            target_dir: Where to write restored files (default: self._data_dir)
-
-        Returns:
-            True if restoration succeeded and chain verifies.
-        """
+        """Download and restore TimeChain from an Arweave snapshot."""
         if not self._chain_provider and not self._arweave:
             logger.error("[TimeChainBackup] No chain reader configured "
                          "(chain_provider or arweave_store)")
@@ -241,7 +184,7 @@ class TimeChainBackup:
                     return False
             tar.extractall(path=str(target))
 
-        # Phase C R8 / TitanMaker — relocate auxiliary files (v3 tarballs)
+        # R8 / TitanMaker — relocate auxiliary files (v3 tarballs)
         # to their absolute disk paths. v2 tarballs have no auxiliary/ section
         # so this loop is a no-op for them (backward compatible).
         import shutil
@@ -308,15 +251,7 @@ class TimeChainBackup:
     # ── Genesis Verification ──────────────────────────────────────────
 
     def verify_genesis_integrity(self) -> dict:
-        """Verify genesis block against soul directives and on-chain identity.
-
-        Returns:
-            {
-                "valid": bool,
-                "genesis_hash": str,
-                "checks": {check_name: {"passed": bool, "detail": str}},
-            }
-        """
+        """Verify genesis block against soul directives and on-chain identity."""
         from titan_hcl.logic.timechain import TimeChain
 
         tc = TimeChain(data_dir=str(self._data_dir), titan_id=self._titan_id)

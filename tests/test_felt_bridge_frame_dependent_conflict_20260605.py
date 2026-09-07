@@ -1,18 +1,4 @@
-"""Phase C — true felt-vector frame_dependent (RFP_cgn_felt_state_exposure §7.C).
-
-The producer (`consolidation._queue_felt_gaps`) no longer blindly skips a grounded
-Object. It reads CGN's per-concept felt centroid (event-sourced via felt_bridge,
-G18 — no RPC) and compares it to the cluster's lived felt:
-
-  • ungrounded                       → status="candidate"  (unchanged)
-  • grounded + divergent (>thresh)   → status="frame_dependent"  (a NEW felt frame)
-  • grounded + aligned (≤thresh)     → skip  (genuinely redundant)
-  • grounded + no centroid yet       → skip-safe  (nothing to compare)
-
-Still propose-only — no CGN handle in the path (INV-Syn-ENG-4).
-
-Run: python -m pytest tests/test_felt_bridge_frame_dependent_conflict_20260605.py -v -p no:anchorpy
-"""
+"""true felt-vector frame_dependent."""
 from __future__ import annotations
 
 import types

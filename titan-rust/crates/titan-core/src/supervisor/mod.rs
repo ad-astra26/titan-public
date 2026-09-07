@@ -1,35 +1,4 @@
 //! supervisor — Erlang/OTP-style one_for_one supervisor primitives.
-//!
-//! Per SPEC §11.B (restart strategy) + §11.B.1 (reason-tracking escalation
-//! handshake) + §11.B.2 (kernel escalation policy) + §11.C (PR_SET_PDEATHSIG +
-//! PR_SET_CHILD_SUBREAPER) + §11.G (dependency-aware respawn).
-//!
-//! # Submodules
-//!
-//! - [`types`] — `SupervisionReason`, `ReasonRecord`, `EscalationDecision`,
-//!   `DependencyKind`, `DependencySeverity`. Stable enums used by the rest
-//!   of the workspace (e.g. `titan-bus::heartbeat`).
-//! - [`backoff`] — Jittered exponential backoff per §11.B step 5
-//!   (`100ms → 200 → 400 → 800 → 1600` capped at `2s`, ±25% jitter).
-//! - [`event`] — `SupervisionEvent` enum + `SupervisionPublisher` trait.
-//!   The supervisor emits events to a publisher; `titan-bus` provides the
-//!   real broker-backed impl in C2-6, tests use `NoopPublisher` /
-//!   `RecordingPublisher`.
-//! - [`child`] — `ChildSpec` (declarative) + `ChildState` (live runtime
-//!   state) + `ChildLifecycle` (Running / RespawnBlocked /
-//!   EscalationPending / Halted / Dead).
-//! - [`restart`] — `Supervisor` struct: child registry, intensity window
-//!   per child, restart counter, sustained-uptime reset.
-//! - [`escalation`] — Reason-tracking escalation handshake state machine.
-//! - [`dependency`] — `Dependency` + `DepProbe` trait + DAG cycle check.
-//! - [`prctl_unix`] — `PR_SET_PDEATHSIG` + `PR_SET_CHILD_SUBREAPER` syscall
-//!   wrappers for Linux. Per SPEC §11.C.
-//!
-//! # Public API stability
-//!
-//! All types previously exported from the flat `supervisor.rs` (C2-1
-//! skeleton) remain at the same paths via `pub use` re-exports below.
-//! Downstream crates (`titan-bus`, `titan-state`) require no changes.
 
 pub mod backoff;
 pub mod child;

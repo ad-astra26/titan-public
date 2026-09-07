@@ -1,15 +1,4 @@
-"""
-skills/installer.py — Smart skill installer with URL handling and validation.
-
-Handles installation from:
-  - Local file path: titan install ./my-skill.md
-  - Full URL: titan install https://github.com/user/repo/blob/main/SKILL.md
-  - Raw GitHub URL: titan install https://raw.githubusercontent.com/...
-  - Partial GitHub: titan install github.com/user/repo/SKILL.md
-  - Gist URL: titan install https://gist.github.com/user/hash
-
-Validates content through the 3-layer security pipeline before installing.
-"""
+"""skills/installer.py — Smart skill installer with URL handling and validation."""
 import hashlib
 import logging
 import os
@@ -61,17 +50,7 @@ class InstallResult:
 
 
 class SkillInstaller:
-    """
-    Smart skill installer with URL resolution and security validation.
-
-    Flow:
-      1. Resolve source (local file, URL, GitHub)
-      2. Download content if remote
-      3. Validate content type (is this actually a skill file?)
-      4. Run 3-layer security validation
-      5. Install to registry if safe
-      6. Optionally store as research memory
-    """
+    """Smart skill installer with URL resolution and security validation."""
 
     def __init__(self, registry: SkillRegistry, validator: SkillValidator,
                  memory=None):
@@ -81,16 +60,7 @@ class SkillInstaller:
         self._http_timeout = 30.0
 
     async def install(self, source: str, force: bool = False) -> InstallResult:
-        """
-        Install a skill from a file path or URL.
-
-        Args:
-            source: Local file path or URL to a skill .md file.
-            force: If True, skip user confirmation for WARN-level risks.
-
-        Returns:
-            InstallResult with success status and details.
-        """
+        """Install a skill from a file path or URL."""
         result = InstallResult()
         result.source = source
 
@@ -170,23 +140,13 @@ class SkillInstaller:
         return result
 
     async def uninstall(self, name: str) -> bool:
-        """
-        Uninstall a skill by name. Removes file and unloads from registry.
-
-        Returns:
-            True if successfully uninstalled.
-        """
+        """Uninstall a skill by name. Removes file and unloads from registry."""
         return self.registry.remove_skill(name)
 
     # ── Content Fetching ──
 
     async def _fetch_content(self, source: str) -> Tuple[str, str, str]:
-        """
-        Resolve source and fetch content.
-
-        Returns:
-            (content, resolved_source_label, error_or_empty)
-        """
+        """Resolve source and fetch content."""
         source = source.strip()
 
         # Local file?
@@ -251,9 +211,7 @@ class SkillInstaller:
             return "", url, f"Fetch error: {e}"
 
     def _resolve_url(self, url: str) -> str:
-        """
-        Smart URL resolution: convert GitHub/Gist URLs to raw content URLs.
-        """
+        """Smart URL resolution: convert GitHub/Gist URLs to raw content URLs."""
         url = url.strip()
 
         # Ensure scheme
@@ -298,9 +256,7 @@ class SkillInstaller:
 
     @staticmethod
     def _looks_like_skill(content: str) -> bool:
-        """
-        Basic sanity check: does this content look like a skill file?
-        """
+        """Basic sanity check: does this content look like a skill file?"""
         content = content.strip()
         if not content:
             return False

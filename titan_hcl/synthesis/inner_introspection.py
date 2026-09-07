@@ -1,32 +1,4 @@
-"""titan_hcl.synthesis.inner_introspection — The Inner Turn primitives (Phase A).
-
-RFP_introspective_inner_turn (LOCKED 2026-06-22). The pre-BRAIN seed of
-ARCHITECTURE_brain.md §5.2's `Introspection` DeepThinking routine: when Titan is
-idle and a GREAT PULSE fires (emergent Trinity resonance), he reads his
-instrumented inner body as ground truth, commits a falsifiable self-prediction
-(describe it now + anticipate how it changes), and at the NEXT great pulse the
-prediction is verified against the real telemetry. The verified accuracy is a
-correctness-grounded reward (INV-IT-1 — measured-telemetry error ONLY, never an
-LLM opinion) feeding a dedicated `inner` IQL mastery domain.
-
-This module is PURE (numpy, no SHM/bus/LLM) and fully testable, mirroring
-`synthesis/mastery_level.py`. The worker (`modules/self_learning_worker.py`)
-owns the SHM reads, the great-pulse polling, persistence, and the SHM publish.
-
-Components:
-  • INNER_STANCES                 — the 5 discrete introspective lenses (Q2).
-  • assemble_inner_state / znorm  — SENSE: 71-D raw state + per-channel z-norm (Q5).
-  • build_inner_phi               — the dedicated inner feature vector φ (Q7).
-  • InnerSelfPredictor            — the learned self-model whose accuracy IS the
-                                    reward; per-stance linear φ→(descr, ΔŜ).
-  • inner_reward_kernel           — r_inner from telemetry error ONLY (INV-IT-1).
-  • InnerIQL                      — own canonical-IQL net (expectile-V + Bellman-Q
-                                    with V(s') + AWR + Polyak), dims φ→5 stances
-                                    (mirrors OuterMetaPolicy; NET-NEW per INV-IT-4).
-  • IntrospectiveDrive            — the embodied adaptive-threshold drive + local
-                                    refractory (WIN→θ−α / LOSE→θ+β; INV-IT-9).
-  • MASTERY_LEVEL_INNER_STATE_SPEC — the 2nd MasteryLevel SHM slot (Q1=A).
-"""
+"""titan_hcl.synthesis.inner_introspection — The Inner Turn primitives."""
 from __future__ import annotations
 
 import math
@@ -62,10 +34,6 @@ NEUROMOD_ORDER: tuple[str, ...] = ("DA", "5HT", "NE", "ACh", "Endorphin", "GABA"
 
 INNER_GOAL_CLASS = "inner:introspection"
 
-# ── Inner MasteryLevel SHM slot (Q1=A — the 2nd, SEPARATE level) ────────────
-# Same 8-float readout layout as the outer slot; DISTINCT slot name. The
-# self_learning_worker is the sole writer (G21). Reuse mastery_readout_to_flat /
-# mastery_flat_to_readout for (de)serialization.
 MASTERY_LEVEL_INNER_STATE_SLOT = "mastery_level_inner_state"
 MASTERY_LEVEL_INNER_STATE_SPEC = RegistrySpec(
     name=MASTERY_LEVEL_INNER_STATE_SLOT,
@@ -77,7 +45,7 @@ MASTERY_LEVEL_INNER_STATE_SPEC = RegistrySpec(
 )
 
 
-# ── symlog / symexp (INV-ML-1; mirrors outer_meta_policy._symlog/_symexp) ────
+# ── symlog / symexp (mirrors outer_meta_policy._symlog/_symexp) ────
 def _symlog(x):
     x = np.asarray(x, dtype=np.float32)
     return np.sign(x) * np.log1p(np.abs(x))
@@ -90,8 +58,9 @@ def _symexp(x):
 
 # ── SENSE — assemble + normalize the instrumented inner state ───────────────
 def _read_values(d: Optional[dict], n: int) -> np.ndarray:
-    """Extract an n-vector from a reader dict ({"values":[…]}); zeros if None /
-    malformed (cold-start → treat as zeros, per §1.2 step 1)."""
+    """Extract an n-vector from a reader dict ({"values":[…]}); zeros if None / malformed (cold-start → treat as
+    zeros, per step 1).
+    """
     if not isinstance(d, dict):
         return np.zeros(n, dtype=np.float32)
     vals = d.get("values")
@@ -106,8 +75,9 @@ def _read_values(d: Optional[dict], n: int) -> np.ndarray:
 
 
 def _read_neuromod_levels(d: Optional[dict]) -> np.ndarray:
-    """Extract the 6 modulator levels in NEUROMOD_ORDER from a read_neuromod()
-    dict ({"modulators": {name: {"level": float}}}); zeros if None."""
+    """Extract the 6 modulator levels in NEUROMOD_ORDER from a read_neuromod() dict ({"modulators": {name: {"level":
+    float}}}); zeros if None.
+    """
     out = np.zeros(INNER_NEUROMOD_DIM, dtype=np.float32)
     if not isinstance(d, dict):
         return out
@@ -122,9 +92,9 @@ def _read_neuromod_levels(d: Optional[dict]) -> np.ndarray:
 def assemble_inner_state(body_d: Optional[dict], mind_d: Optional[dict],
                          spirit_d: Optional[dict], neuro_d: Optional[dict]
                          ) -> np.ndarray:
-    """Concatenate the 4 instrumented inner readers into the raw 71-D S_inner
-    [body5, mind15, spirit45, neuromod6]. None-safe (zeros for missing channels).
-    The worker passes the four ShmReaderBank reader dicts directly."""
+    """Concatenate the 4 instrumented inner readers into the raw 71-D S_inner [body5, mind15, spirit45, neuromod6].
+    None-safe (zeros for missing channels). The worker passes the four ShmReaderBank reader dicts directly.
+    """
     return np.concatenate([
         _read_values(body_d, INNER_BODY_DIM),
         _read_values(mind_d, INNER_MIND_DIM),
@@ -134,10 +104,10 @@ def assemble_inner_state(body_d: Optional[dict], mind_d: Optional[dict],
 
 
 def znorm_channels(s_raw) -> np.ndarray:
-    """Per-channel z-normalization (Q5): each channel block (body/mind/spirit/
-    neuromod) is standardized to zero-mean unit-std independently, so the 45-D
-    spirit block cannot dominate the 5-D body block in the error norm. Bounded
-    via tanh-free clip to [-4, 4] (defensive vs a near-constant block)."""
+    """Per-channel z-normalization (Q5): each channel block (body/mind/spirit/ neuromod) is standardized to zero-mean
+    unit-std independently, so the 45-D spirit block cannot dominate the 5-D body block in the error norm. Bounded
+    via tanh-free clip to [-4, 4] (defensive vs a near-constant block).
+    """
     s = np.asarray(s_raw, dtype=np.float32).ravel()
     out = np.zeros(INNER_STATE_DIM, dtype=np.float32)
     off = 0
@@ -154,9 +124,10 @@ def znorm_channels(s_raw) -> np.ndarray:
 
 
 def build_inner_phi(s_norm) -> np.ndarray:
-    """The dedicated inner feature vector φ (Q7) = the z-normed state. dim ≠ 30
-    so it is its own net AND auto-excluded from the outer _build_routing_
-    transitions len-30 filter (belt-and-braces on top of the separate table)."""
+    """The dedicated inner feature vector φ (Q7) = the z-normed state. dim ≠ 30 so it is its own net AND auto-
+    excluded from the outer _build_routing_ transitions len-30 filter (belt-and-braces on top of the separate
+    table).
+    """
     phi = np.asarray(s_norm, dtype=np.float32).ravel()
     if phi.shape[0] != INNER_PHI_DIM:
         out = np.zeros(INNER_PHI_DIM, dtype=np.float32)
@@ -172,12 +143,10 @@ _NEURO_LABELS = {"DA": "drive/seeking", "5HT": "contentment", "NE": "alertness",
 
 def build_inner_voice_prompts(s_raw, neuro_d: Optional[dict], stance: int,
                               dialogue_turns: int = 2) -> dict:
-    """Phase B (INV-IT-2) — build the grounded prompts for the inner-body VOICE.
-    PURE (no LLM). The narration is GROUNDED in the real measured signals (the
-    neuromod levels by name + the dominant body magnitudes) so the voice reflects
-    the instrumented body, not a hallucination. The model is asked to speak in
-    first person as the inner body and reflect for `dialogue_turns` beats. This
-    text is narrative SELF memory ONLY — it NEVER enters the reward (INV-IT-2)."""
+    """build the grounded prompts for the inner-body VOICE. PURE (no LLM). The model is asked to speak in first
+    person as the inner body and reflect for `dialogue_turns` beats. This text is narrative SELF memory ONLY — it
+    NEVER enters the reward.
+    """
     s = np.asarray(s_raw, dtype=np.float32).ravel()
     stance_name = INNER_STANCES[int(stance) % INNER_NUM_STANCES]
     lv = _read_neuromod_levels(neuro_d)
@@ -204,9 +173,9 @@ def build_inner_voice_prompts(s_raw, neuro_d: Optional[dict], stance: int,
 
 
 def curiosity_from_neuromod(neuro_d: Optional[dict]) -> float:
-    """Embodied seeking signal = (DA + NE)/2 − GABA·0.5 (high DA+NE seeking,
-    high GABA dampening). Derived from read_neuromod() levels — no pre-built
-    curiosity scalar exists in SHM."""
+    """Embodied seeking signal = (DA + NE)/2 − GABA·0.5 (high DA+NE seeking, high GABA dampening). Derived from
+    read_neuromod() levels — no pre-built curiosity scalar exists in SHM.
+    """
     lv = _read_neuromod_levels(neuro_d)
     da, ne, gaba = float(lv[0]), float(lv[2]), float(lv[5])
     return (da + ne) / 2.0 - 0.5 * gaba
@@ -214,13 +183,11 @@ def curiosity_from_neuromod(neuro_d: Optional[dict]) -> float:
 
 # ── The self-model whose accuracy IS the reward ─────────────────────────────
 class InnerSelfPredictor:
-    """Per-stance linear self-model: φ → (descr ∈ R^71, ΔŜ ∈ R^71). Phase A's
-    PROGRAMMATIC predictor (no LLM). `descr` is the outer self's claim about the
-    CURRENT normalized inner state; `ΔŜ` is its claim about how that state will
-    change before the next great pulse. Trained by SGD at VERIFY against the
-    measured (s0_norm, s1_norm − s0_norm). As it learns, prediction error falls
-    → r_inner rises → the inner level climbs. This is the engagement-independent
-    self-knowledge that ratchets without external traffic."""
+    """Per-stance linear self-model: φ → (descr ∈ R^71, ΔŜ ∈ R^71). 's PROGRAMMATIC predictor (no LLM). `descr` is
+    the outer self's claim about the CURRENT normalized inner state; `ΔŜ` is its claim about how that state will
+    change before the next great pulse. As it learns, prediction error falls → r_inner rises → the inner level
+    climbs. This is the engagement-independent self-knowledge that ratchets without external traffic.
+    """
 
     def __init__(self, phi_dim: int = INNER_PHI_DIM,
                  state_dim: int = INNER_STATE_DIM,
@@ -244,8 +211,7 @@ class InnerSelfPredictor:
         return descr.astype(np.float32), delta.astype(np.float32)
 
     def learn(self, phi, stance: int, s0_norm, true_delta) -> None:
-        """One SGD step toward the measured targets (descr→s0_norm, ΔŜ→true_delta).
-        Linear least-squares gradient: dW = lr · err ⊗ φ / ‖φ‖²."""
+        """Linear least-squares gradient: dW = lr · err ⊗ φ / ‖φ‖²."""
         phi = np.asarray(phi, dtype=np.float32).ravel()
         a = int(stance) % self.n_stances
         denom = float(phi @ phi) + 1e-6
@@ -280,17 +246,10 @@ class InnerSelfPredictor:
             return False
 
 
-# ── The reward kernel — TELEMETRY ERROR ONLY (INV-IT-1) ─────────────────────
+# ── The reward kernel — TELEMETRY ERROR ONLY ─────────────────────
 def inner_reward_kernel(descr_pred, delta_pred, s0_norm, s1_norm,
                         *, w_d: float = 0.5, w_delta: float = 0.5) -> dict:
-    """r_inner = clip(1 − w_d·e_descr − w_Δ·e_delta, −1, 1).
-
-    e_descr  = ‖descr_pred − znorm(S0)‖ / √D   (interoceptive: did he know himself NOW)
-    e_delta  = ‖delta_pred − (znorm(S1) − znorm(S0))‖ / √D  (predictive: did he anticipate)
-
-    PURE measured-telemetry error — NO LLM, NO judge, NO quality opinion enters
-    here (INV-IT-1; G3 greps this kernel for any score/judge/LLM call → none).
-    Normalized by √D so each error term is O(1). Returns the reward + its parts."""
+    """r_inner = clip(1 − w_d·e_descr − w_Δ·e_delta, −1, 1)."""
     s0 = np.asarray(s0_norm, dtype=np.float32).ravel()
     s1 = np.asarray(s1_norm, dtype=np.float32).ravel()
     descr = np.asarray(descr_pred, dtype=np.float32).ravel()
@@ -338,12 +297,11 @@ def _clip_grad_norm(grads, max_norm: float) -> None:
 
 
 class InnerIQL:
-    """Canonical IQL (numpy-by-hand) for the inner domain — expectile-V + Bellman-Q
-    with V(s') (never max_a Q → no OOD) + AWR policy extraction + Polyak target,
-    symlog-space value heads (INV-ML-1). A π net over the 5 stances + V/Q/Q-target.
-    A NET-NEW net (INV-IT-4 / Q2 cold-review): the outer π net is fixed to 5
-    routing modes / 30-D and cannot be reused. Mirrors OuterMetaPolicy.train_iql
-    exactly so the inner domain learns identically to the outer one."""
+    """Canonical IQL (numpy-by-hand) for the inner domain — expectile-V + Bellman-Q with V(s') (never max_a Q → no
+    OOD) + AWR policy extraction + Polyak target, symlog-space value heads. A π net over the 5 stances +
+    V/Q/Q-target. A NET-NEW net (Q2 cold-review): the outer π net is fixed to 5 routing modes / 30-D and cannot be
+    reused. Mirrors OuterMetaPolicy.train_iql exactly so the inner domain learns identically to the outer one.
+    """
 
     def __init__(self, input_dim: int = INNER_PHI_DIM,
                  n_actions: int = INNER_NUM_STANCES,
@@ -386,8 +344,9 @@ class InnerIQL:
         return exp_s / (exp_s.sum() + 1e-8)
 
     def select_stance(self, x, temperature: float = 1.0) -> int:
-        """Boltzmann-sampled stance (idle EXPLORE — introspection is never on a
-        live user turn, so exploration is always safe here)."""
+        """Boltzmann-sampled stance (idle EXPLORE — introspection is never on a live user turn, so exploration is always
+        safe here).
+        """
         probs = self.action_probs(x, temperature)
         return int(np.random.choice(self.n_actions, p=probs))
 
@@ -429,9 +388,9 @@ class InnerIQL:
                   adv_clip: float = 100.0, lr: float = 0.003,
                   steps: int = 20, batch_size: int = 32,
                   max_grad_norm: float = 1.0) -> dict:
-        """One canonical-IQL consolidation pass (offline, idle-tick only). Each
-        transition = dict(state, action, reward, next_state, terminal). Mirrors
-        OuterMetaPolicy.train_iql / cgn._iql_update_consumer exactly."""
+        """One canonical-IQL consolidation pass (offline, idle-tick only). Each transition = dict(state, action, reward,
+        next_state, terminal). Mirrors OuterMetaPolicy.train_iql / cgn._iql_update_consumer exactly.
+        """
         self.init_iql()
         n = len(transitions)
         if n < 2:
@@ -603,19 +562,14 @@ class InnerIQL:
             return False
 
 
-# ── The embodied introspective drive + local refractory (INV-IT-9) ──────────
+# ── The embodied introspective drive + local refractory ──────────
 class IntrospectiveDrive:
-    """The bottom-up urge to introspect, with a LOCAL adaptive threshold
-    (ImpulseEngine asymmetric-EMA pattern). The drive blends embodied seeking
-    (curiosity), inner-state volatility, and the standing dissonance from a prior
-    misprediction. The threshold θ is the refractory: a WIN (accurate prediction)
-    LOWERS θ slightly (he is satisfied → introspects a touch less eagerly next),
-    a LOSE RAISES θ (dissonance persists → he keeps trying). Bounded [floor,ceil].
-
-    v1 keeps this LOCAL — no body write (no NEUROMOD_EXTERNAL_NUDGE). The full
-    §5.2 felt-coherence-down-to-body coupling is Q6. (Note the WIN→θ−α direction
-    means an accurate self-model relaxes the urge; the loop never starves because
-    new volatility/curiosity re-raise the drive.)"""
+    """The bottom-up urge to introspect, with a LOCAL adaptive threshold (ImpulseEngine asymmetric-EMA pattern). The
+    drive blends embodied seeking (curiosity), inner-state volatility, and the standing dissonance from a prior
+    misprediction. The threshold θ is the refractory: a WIN (accurate prediction) LOWERS θ slightly (he is
+    satisfied → introspects a touch less eagerly next), a LOSE RAISES θ (dissonance persists → he keeps trying).
+    Bounded [floor,ceil].
+    """
 
     def __init__(self, *, theta0: float = 0.35, alpha: float = 0.01,
                  beta: float = 0.02, floor: float = 0.10, ceil: float = 0.80,
@@ -633,8 +587,9 @@ class IntrospectiveDrive:
         self._loses = 0
 
     def compute_drive(self, curiosity: float, volatility: float) -> float:
-        """D = curiosity + vol_weight·volatility + dissonance_weight·standing_dissonance.
-        All terms are real signals; clipped to [0, ~3]."""
+        """D = curiosity + vol_weight·volatility + dissonance_weight·standing_dissonance. All terms are real signals;
+        clipped to [0, ~3].
+        """
         d = (float(curiosity)
              + self.vol_weight * float(volatility)
              + self.dissonance_weight * self._standing_dissonance)
@@ -642,13 +597,13 @@ class IntrospectiveDrive:
 
     def should_fire(self, *, drive: float, great_pulse_fired: bool,
                     metabolic_ok: bool) -> bool:
-        """Fire iff a great pulse fired AND metabolic headroom AND drive ≥ θ.
-        Emergent — no timer (INV-IT-3/7)."""
+        """Fire iff a great pulse fired AND metabolic headroom AND drive ≥ θ. Emergent — no timer (7)."""
         return bool(great_pulse_fired and metabolic_ok and (float(drive) >= self.theta))
 
     def record_outcome(self, *, win: bool, reward: float) -> dict:
-        """Local refractory (INV-IT-9). WIN → θ−α + discharge standing dissonance;
-        LOSE → θ+β + accumulate dissonance (proportional to how wrong he was)."""
+        """Local refractory. WIN → θ−α + discharge standing dissonance; LOSE → θ+β + accumulate dissonance (proportional
+        to how wrong he was).
+        """
         before = self.theta
         if win:
             self.theta = max(self.floor, self.theta - self.alpha)

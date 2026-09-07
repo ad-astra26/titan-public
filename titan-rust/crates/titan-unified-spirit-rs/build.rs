@@ -1,9 +1,4 @@
-//! Build script: capture git short SHA at compile time per SPEC §13
-//! `--version` output discipline.
-//!
-//! Mirrors `titan-rust/crates/titan-kernel-rs/build.rs` to keep build-time
-//! discipline consistent across all Rust binaries. Shells out to `git`
-//! directly + degrades gracefully when git is missing (tarball builds).
+//! Build script: capture git short SHA at compile time per `--version` output discipline.
 
 use std::process::Command;
 

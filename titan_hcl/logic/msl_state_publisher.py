@@ -1,13 +1,4 @@
-"""
-msl_state_publisher — MSLStatePublisher writes msl_state.bin SHM slot.
-
-Producer for msl_state slot per SPEC §7.1 (D-SPEC-71 v1.10.0). G21
-single-writer contract: only cognitive_worker publishes here (MSL engine
-lives in cognitive_worker per SPEC §1 glossary preamble_extensions_pending
-"L2 perception (MSL Multisensory Synthesis Layer + sensory wiring)").
-
-Closes the msl.state bus-cache state-lookup per Preamble G18.
-"""
+"""msl_state_publisher — MSLStatePublisher writes msl_state.bin SHM slot."""
 from __future__ import annotations
 
 import time
@@ -32,13 +23,6 @@ class MSLStatePublisher(BaseStatePublisher):
             stats = msl.get_stats() if hasattr(msl, "get_stats") else {}
         except Exception:
             stats = {}
-        # ── Additive extension: i_confidence + i_depth + eureka_count ──
-        # MultisensorySynthesisLayer doesn't define a top-level get_stats(),
-        # so `stats` above is empty in practice; pull the values directly
-        # from the engine's public attributes the way save_all() does (msl.py
-        # L2520-2525). i_depth is a float in IDepthTracker.depth and the
-        # eureka_count comes from IDepthTracker._eureka_count (canonical
-        # accumulator for the dashboard Insights card).
         i_confidence = 0.0
         i_depth_value = 0.0
         eureka_count = 0
@@ -71,10 +55,6 @@ class MSLStatePublisher(BaseStatePublisher):
                     pass
         except Exception:
             pass
-        # ── Concept confidences for the IDepthTab "Concept Confidences /
-        # MSL grounded concepts" grid. ConceptGrounder.get_concept_confidences()
-        # → dict[concept→0-1]. Bounded to the top 30 by confidence to respect
-        # the msl_state.bin payload cap.
         concept_confidences: dict[str, float] = {}
         try:
             cg = getattr(msl, "concept_grounder", None)
@@ -96,9 +76,6 @@ class MSLStatePublisher(BaseStatePublisher):
                 stats.get("cross_modal_bindings", 0) or 0),
             "decay_rate": float(stats.get("decay_rate", 0.0) or 0.0),
             "current_capacity": int(stats.get("current_capacity", 0) or 0),
-            # Additive (D-SPEC-71 v1.10.0 → v2 additive): identity telemetry
-            # that the dashboard /status.lifetime + Cognitive Depth card +
-            # Insights card consume. Reader-tolerant (defaults to 0).
             "i_confidence": round(i_confidence, 4),
             "i_depth": round(i_depth_value, 4),
             "eureka_count": eureka_count,

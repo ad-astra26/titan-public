@@ -1,11 +1,4 @@
-"""rFP_x_voice_enrichment Phase 1 — 9 archetypes.
-
-Each archetype subclasses ``ArchetypeBase`` and implements ``find_candidate``.
-The gateway dispatcher constructs all 9 once and probes them in priority
-order each post-attempt; the first one whose ``find_candidate`` returns a
-non-None ``ArchetypeCandidate`` wins (with cross-archetype 4 h spacing
-enforced inside ``ArchetypeBase``).
-"""
+"""9 archetypes."""
 from .base import ArchetypeBase, ArchetypeCandidate
 from .proof_day import ProofDayArchetype, PROOF_DAY_POST_TYPE
 from .soul_diary import SoulDiaryArchetype, SOUL_DIARY_POST_TYPE

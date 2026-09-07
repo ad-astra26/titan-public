@@ -1,10 +1,4 @@
-"""Regression test for the procedural tool_call index query (2026-06-01).
-
-Both `block_index` and `fork_registry` carry a `fork_id` column. The reader's
-SELECT listed `fork_id` unqualified → sqlite3 "ambiguous column name", which the
-reader swallowed to []. Result: oracle coverage read 0 for the entire Phase-6
-lifetime even when tool_call TXs were on chain. This pins the table-qualified
-fix at the SQL level (no chain-file fixture needed)."""
+""""""
 import sqlite3
 
 from titan_hcl.synthesis.procedural_tx_reader import (
@@ -85,16 +79,11 @@ def test_tool_id_from_tags():
     assert _tool_id_from_tags(["tool_call"]) == ""
 
 
-# ── G1 (AUDIT §5.3): per-call tool_call_score overlay ──────────────────────
-# The LLM judge anchors a tool_call_score TX on the PROCEDURAL fork per scored
-# call. Its tags survive v2 batch-sealing (content does not), so the reader
-# overlays scored_by onto the matching unscored tool_call record — letting the
-# miner + coverage see llm-scored calls (the meta scored_by_patch TX can't be
-# read back because v2 sealing drops its per-entry content).
 
 def _build_overlay_index(idx_path, *, parent_scored="none"):
-    """index.db with one tool_call block (offset 0) + one tool_call_score
-    block (offset 1), both on the procedural fork."""
+    """index.db with one tool_call block (offset 0) + one tool_call_score block (offset 1), both on the procedural
+    fork.
+    """
     conn = sqlite3.connect(str(idx_path))
     conn.execute("CREATE TABLE fork_registry (fork_id INTEGER, fork_name TEXT, "
                  "fork_type TEXT)")
@@ -139,8 +128,7 @@ def test_parent_from_tags():
 
 
 def test_index_sql_includes_tool_call_score():
-    """G1 SQL filter must fetch tool_call_score blocks too, but still exclude
-    unrelated thought_types (e.g. concept)."""
+    """SQL filter must fetch tool_call_score blocks too, but still exclude unrelated thought_types (e.g. concept)."""
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE fork_registry (fork_id INTEGER, fork_name TEXT, "
@@ -162,8 +150,9 @@ def test_index_sql_includes_tool_call_score():
 
 
 def test_overlay_fills_scored_by_from_tool_call_score(tmp_path, monkeypatch):
-    """End-to-end: a tool_call_score TX overlays its verdict onto the matching
-    unscored tool_call record; the score TX itself is not emitted as a record."""
+    """End-to-end: a tool_call_score TX overlays its verdict onto the matching unscored tool_call record; the score
+    TX itself is not emitted as a record.
+    """
     import titan_hcl.synthesis.chain_reader as chain_reader
     from titan_hcl.synthesis.procedural_tx_reader import (
         default_procedural_tool_call_reader,
@@ -200,8 +189,9 @@ def test_overlay_disabled_leaves_scored_by_none(tmp_path, monkeypatch):
 
 
 def test_overlay_does_not_overwrite_write_time_oracle_score(tmp_path, monkeypatch):
-    """A call already scored_by:oracle at write-time must NOT be overwritten by
-    a later llm overlay — oracle write-time wins, no double-count."""
+    """A call already scored_by:oracle at write-time must NOT be overwritten by a later llm overlay — oracle write-
+    time wins, no double-count.
+    """
     import titan_hcl.synthesis.chain_reader as chain_reader
     from titan_hcl.synthesis.procedural_tx_reader import (
         default_procedural_tool_call_reader,

@@ -1,11 +1,4 @@
-"""
-titan_hcl.inference.custom — Generic OpenAI-compatible provider.
-
-Escape hatch for any OpenAI-compatible endpoint (self-hosted vLLM,
-LM Studio, llama.cpp server, Together, Anyscale, Fireworks, etc.)
-that wasn't worth a dedicated provider file. Lifts `agent.py:_build_custom`
-into the provider abstraction.
-"""
+"""titan_hcl.inference.custom — Generic OpenAI-compatible provider."""
 from __future__ import annotations
 
 import json
@@ -26,19 +19,13 @@ class CustomProvider(InferenceProvider):
     """Generic OpenAI-compatible provider for endpoints without dedicated impl."""
 
     def __init__(self, cfg: dict[str, Any]):
-        """Build from [inference] config block.
-
-        Required: custom_llm_api_key (or api_key).
-        Optional: custom_model_id (default 'gpt-4o'),
-                 custom_base_url (default OpenAI endpoint).
-        """
+        """Build from [inference] config block."""
         self._api_key = cfg.get("custom_llm_api_key", cfg.get("api_key", ""))
         self._model = cfg.get("custom_model_id", _DEFAULT_MODEL)
         self._base_url = cfg.get(
             "custom_base_url", _DEFAULT_BASE_URL
         ).rstrip("/")
         self._provider_name = cfg.get("custom_provider_name", "CustomLLM")
-        # Phase 2 Chunk ζ.0 (D-SPEC-79, 2026-05-18) — model-class registry.
         self._model_class_map = {
             "fast":  cfg.get("custom_fast_model",  self._model),
             "light": cfg.get("custom_light_model", self._model),

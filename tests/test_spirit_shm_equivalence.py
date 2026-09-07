@@ -1,23 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.7 / S3b — INNER_SPIRIT_45D shm registry.
-
-Covers:
-  - RegistrySpec INNER_SPIRIT_45D is well-formed (name, dtype, shape, feature flag)
-  - Writer roundtrip: write a 45D float32 tensor, read it back byte-equivalent
-  - Feature flag gating: is_enabled respects microkernel.shm_spirit_fast_enabled
-  - Seq counter advances monotonically under repeated writes
-  - Shape mismatch is surfaced (writer raises when shape != (45,))
-  - Content-hash gate is implicit (each write bumps seq regardless — content
-    hashing is the CALLER'S responsibility, matching spirit_worker hook design)
-  - Payload size: 45 × 4 bytes = 180 B + 24 B header = 204 B total
-
-Uses pytest tmp_path + TITAN_SHM_ROOT env override. No /dev/shm pollution.
-
-Reference:
-  - titan-docs/PLAN_microkernel_phase_a_s3.md §6.3
-  - titan_hcl/core/state_registry.py INNER_SPIRIT_45D declaration
-  - titan_hcl/modules/spirit_worker.py:2036+ writer hook
-"""
+"""Tests for Microkernel / S3b — INNER_SPIRIT_45D shm registry."""
 from __future__ import annotations
 
 import numpy as np
@@ -48,10 +29,10 @@ def test_inner_spirit_45d_spec_shape():
 
 
 def test_inner_spirit_45d_payload_size():
-    """45D × 4 bytes = 180 B payload. total_bytes follows the §7.0 triple-buffer
-    SeqLock layout: HEADER_SIZE + BUFFER_COUNT × (BUFFER_META_SIZE + payload)
-    = 16 + 3 × (16 + 180) = 604 B. (Was asserted as 180 + single header before
-    the triple-buffer upgrade — rFP_rust_seqlock_retry_exhaustion.)"""
+    """45D × 4 bytes = 180 B payload. total_bytes follows the triple-buffer SeqLock layout: HEADER_SIZE +
+    BUFFER_COUNT × (BUFFER_META_SIZE + payload) = 16 + 3 × (16 + 180) = 604 B. (Was asserted as 180 + single
+    header before the triple-buffer upgrade —.)
+    """
     assert INNER_SPIRIT_45D.payload_bytes == 180
     assert INNER_SPIRIT_45D.total_bytes == HEADER_SIZE + BUFFER_COUNT * (
         BUFFER_META_SIZE + 180)
@@ -124,10 +105,10 @@ def test_shape_mismatch_rejected(shm_root):
 
 
 def test_multiple_writes_same_content_still_advance_seq(shm_root):
-    """Writer seq advances even on identical content — content-hash
-    gating is the CALLER'S responsibility (done in spirit_worker hook
-    per PLAN §5.2). This matches the Trinity writer pattern where the
-    content-hash lives in _start_trinity_shm_writer, not the Writer."""
+    """Writer seq advances even on identical content — content-hash gating is the CALLER'S responsibility (done in
+    spirit_worker hook per PLAN). This matches the Trinity writer pattern where the content-hash lives in
+    _start_trinity_shm_writer, not the Writer.
+    """
     writer = StateRegistryWriter(INNER_SPIRIT_45D, shm_root)
     reader = StateRegistryReader(INNER_SPIRIT_45D, shm_root)
     try:

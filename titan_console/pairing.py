@@ -1,17 +1,4 @@
-"""QR mutual-pairing + Ed25519 request signing for the mobile app (SPEC AG3/AG4/AG5, §3).
-
-Stdlib-only (vendored `_ed25519`), so the Console Agent keeps its crash-decoupling
-(AG2). State files — sole writer = this module (AG7):
-  ~/.titan/console_server_key.json   server Ed25519 keypair (TOFU pin in the QR)
-  ~/.titan/pairing_pending.json      the in-flight pairing session (single-use, TTL)
-  ~/.titan/devices.json              registered devices [{device_id,pubkey,label,...}]
-
-Crypto contract (MUST match the Kotlin shared/ side, vectors pinned in tests):
-  code6  = uint32_be( sha256(pairing_token_raw ‖ device_pubkey_raw)[0:4] ) % 1_000_000
-  signed = ed25519( "<method>\\n<path>\\n<timestamp>\\n<sha256hex(body)>" )
-Both `pairing_token` and `device_pubkey` are compared/hashed as RAW bytes
-(base64-decoded first) — never the base64 text.
-"""
+"""QR mutual-pairing + Ed25519 request signing for the mobile app ( AG3/AG4/AG5)."""
 from __future__ import annotations
 
 import base64
@@ -102,13 +89,14 @@ _VALID_MODES = {"local", "remote", "install"}
 
 
 def _detect_lan_ip() -> str | None:
-    """Default-route interface IP via a connect-less UDP socket (no packets sent).
-    Defensive: returns None on any failure so the caller can omit the endpoint."""
+    """Default-route interface IP via a connect-less UDP socket (no packets sent). Defensive: returns None on any
+    failure so the caller can omit the endpoint.
+    """
     import socket
     s = None
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("203.0.113.10", 80))  # picks the iface for the default route; sends nothing
+        s.connect(("1.1.1.1", 80))  # picks the iface for the default route; sends nothing
         return s.getsockname()[0]
     except OSError:
         return None
@@ -118,8 +106,9 @@ def _detect_lan_ip() -> str | None:
 
 
 def _https_endpoint(host: str, port: int) -> str:
-    """Normalize an operator-supplied/detected host into an https endpoint (AG-TLS:
-    every mode is pinned-TLS, so the endpoint is always https)."""
+    """Normalize an operator-supplied/detected host into an https endpoint (every mode is pinned-TLS, so the endpoint
+    is always https).
+    """
     host = host.strip()
     for scheme in ("https://", "http://"):
         if host.startswith(scheme):
@@ -131,14 +120,7 @@ def _https_endpoint(host: str, port: int) -> str:
 
 def mint_pairing(ctx: Context, *, ttl: int = _TTL_DEFAULT, public_url: str | None = None,
                  mode: str | None = None, now: float | None = None) -> tuple[int, dict]:
-    """Operator-triggered: mint a single-use QR pairing token. (token-gated route)
-
-    `mode` ∈ {local, remote, install} resolves the endpoint (AG-MODE/AD-8):
-      local  → https://<LAN-ip>:<console_port>   (auto-detected)
-      remote → public_url (Maker-typed, normalized to https)
-      install→ no endpoint (the CLI drives both ends on the box)
-    The QR additionally carries the TLS pin (AG-TLS) when the agent serves TLS.
-    """
+    """Operator-triggered: mint a single-use QR pairing token. (token-gated route)"""
     now = now if now is not None else time.time()
     if mode is not None and mode not in _VALID_MODES:
         return 400, {"error": f"invalid mode {mode!r}; one of {sorted(_VALID_MODES)}"}
@@ -222,18 +204,18 @@ def pair_status(ctx: Context, pairing_token: str, *, now: float | None = None) -
         out["code6"] = pend.get("code6")
         out["label"] = pend.get("label")
         # The device pubkey (public, not secret) so the Maker panel can wallet-sign it
-        # for the additive on-chain Maker-binding (AG-MAKER-BIND).
+        # for the additive on-chain Maker-binding.
         out["device_pubkey"] = pend.get("device_pubkey")
     return 200, out
 
 
 def _maker_binding(device_pubkey_b64: str, maker_pubkey: str | None,
                    maker_sig: str | None) -> dict:
-    """Additive Maker-binding (AG-MAKER-BIND/AD-10). If the Observatory path supplied a
-    wallet signature over the device pubkey, verify it (vendored Ed25519, AG2) and record
-    {method:'wallet', maker_pubkey}; otherwise the operator-token gate that admitted this
-    confirm IS the Maker proof → {method:'operator_token'}. A SUPPLIED-but-INVALID
-    signature is a hard error (caller maps to 403) — we never downgrade silently."""
+    """Additive Maker-binding (AD-10). If the Observatory path supplied a wallet signature over the device pubkey,
+    verify it (vendored Ed25519, AG2) and record {method:'wallet', maker_pubkey}; otherwise the operator-token
+    gate that admitted this confirm IS the Maker proof → {method:'operator_token'}. A SUPPLIED-but-INVALID
+    signature is a hard error (caller maps to 403) — we never downgrade silently.
+    """
     if not (maker_pubkey and maker_sig):
         return {"method": "operator_token"}
     try:
@@ -251,12 +233,7 @@ def _maker_binding(device_pubkey_b64: str, maker_pubkey: str | None,
 def confirm_device(ctx: Context, pairing_token: str, code: str,
                    *, maker_pubkey: str | None = None, maker_sig: str | None = None,
                    now: float | None = None) -> tuple[int, dict]:
-    """Operator-confirmed mutual code match → register the device. Token-gated.
-
-    Optionally carries an additive Maker wallet-binding (AG-MAKER-BIND): the Maker's
-    Solana/Privy wallet signs the device pubkey on the Observatory path; console/CLI
-    paths omit it and bind by operator-token possession.
-    """
+    """Operator-confirmed mutual code match → register the device. Token-gated."""
     now = now if now is not None else time.time()
     pend = _load_valid_pending(ctx, pairing_token, now)
     if not pend:
@@ -271,9 +248,6 @@ def confirm_device(ctx: Context, pairing_token: str, code: str,
         return 403, {"error": str(e)}
     devices = _read_json(_devices_path(ctx), [])
     existing = next((d for d in devices if d.get("device_id") == pend["device_id"]), None)
-    # `primary` (RFP_titan_mobile_app §7.2b decision-a): the device authorized to trigger a
-    # VPS reboot. The FIRST device ever paired becomes primary (the Maker's own phone);
-    # a re-pair of an already-primary device preserves the flag. Never auto-demotes.
     first_device = not devices
     was_primary = bool(existing and existing.get("primary"))
     devices = [d for d in devices if d.get("device_id") != pend["device_id"]]  # re-pair replaces
@@ -307,21 +281,13 @@ def registered_device_ids(ctx: Context) -> list[str]:
 
 
 def is_primary_device(ctx: Context, device_id: str) -> bool:
-    """Whether `device_id` carries the `primary` flag (RFP §7.2b decision-a).
-
-    Only a primary device may trigger a VPS reboot. Fail-closed: an unknown /
-    unflagged device is NOT primary.
-    """
+    """Whether `device_id` carries the `primary` flag ( decision-a)."""
     d = _find_device(ctx, device_id)
     return bool(d and d.get("primary"))
 
 
 def device_record(ctx: Context, device_id: str) -> dict | None:
-    """Public registration view for the signed /console/device/me self-check.
-
-    The app polls this (signed) after submit; a 200 means the operator confirmed
-    the code-match and this device is now in devices.json. None ⇒ not registered.
-    """
+    """Public registration view for the signed /console/device/me self-check."""
     d = _find_device(ctx, device_id)
     if not d:
         return None

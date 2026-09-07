@@ -1,31 +1,4 @@
-"""TxIndexBuilder — populate the tx_hash-native FAISS index from the chain.
-
-Synthesis Engine Operator Closure, Phase A (A1 + A2 + A4). This is the bridge
-that binds the chain spine to the outer-memory vectors: it walks the canonical
-`block_index` for the indexed forks, dereferences each anchored thought's content
-from the chain `.bin` at its `file_offset`, embeds the content, and adds it to
-`SynthesisVectorStore` keyed by the block's canonical hash (`block_index`'s PK —
-the dereferenceable key the SEARCH op returns and the operator resolves).
-
-Why a pull (vs. a seal-time push): the canonical hash + the content live together
-only on the chain after a block is written; `block_index` carries the hash +
-`file_offset` but not the content, and the v1-commit path writes immediately.
-A read-only pull over `block_index` + the chain files (the same shape
-`consolidation_defaults.mine` already uses) keeps this fully decoupled from the
-timechain worker — no new bus events, no coupling, idempotent (a tx already in
-the shard is skipped), and naturally uniform across forks.
-
-  * **Incremental (A2):** synthesis_worker calls `run(...)` on a cadence /
-    after seal; a per-fork `(fork_id → max block_height indexed)` watermark
-    bounds the scan to new blocks.
-  * **Backfill (A4):** `scripts/backfill_synthesis_tx_index.py` constructs the
-    same builder with a zeroed watermark + `dry_run` to report-then-populate
-    the full history. Read-only on the chain (adds the new index, never mutates
-    `chain_*.bin`).
-
-The builder is the SOLE writer's helper — it runs inside synthesis_worker (the
-`SynthesisVectorStore` owner, G21). Cross-process consumers read via `FaissReader`.
-"""
+"""TxIndexBuilder — populate the tx_hash-native FAISS index from the chain."""
 from __future__ import annotations
 
 import json
@@ -56,15 +29,7 @@ SAVE_EVERY = 2048
 
 
 def _embeddable_text(fork: str, content: dict) -> str:
-    """Extract the semantically rich text to embed from a TX content dict.
-
-    Fork-aware with robust fallbacks (TX shapes vary by producer):
-      conversation → the chat turn (user msg + agent response)
-      declarative  → the concept name / id
-      procedural   → the tool id + result summary
-    Falls back to common text keys, then a bounded JSON dump, so no anchored
-    thought is silently un-embeddable.
-    """
+    """Extract the semantically rich text to embed from a TX content dict."""
     if not isinstance(content, dict) or not content:
         return ""
     parts: list[str] = []
@@ -119,10 +84,6 @@ class TxIndexBuilder:
         self._owns_conn = index_db is None
         if index_db is not None:
             self._conn = index_db
-            # Defensive: an injected conn may lack row_factory; our queries use
-            # string-key access. Row is tuple-compatible so this is safe for any
-            # positional consumer sharing the conn. (2026-06-01 — was the
-            # "tuple indices must be integers or slices, not str" boot failure.)
             try:
                 self._conn.row_factory = sqlite3.Row
             except Exception:
@@ -151,14 +112,7 @@ class TxIndexBuilder:
             return None
 
     def _resolve_fork_ids(self) -> None:
-        """Resolve the indexed fork NAMES → chain-local ids via fork_registry
-        (INV-Syn-26 — ids are chain-local; conversation is 5 on T1, 115 on T3).
-
-        Orders `_fork_ids` by `self._forks` (INDEXED_FORKS), NOT by fork_id, so
-        the SMALL + chat-critical `conversation` fork is indexed FIRST — chat
-        recall fires as soon as the backfill starts, rather than after the
-        large declarative/procedural forks (fork_id order would do conversation
-        last on T3, where it is sidechain id 115)."""
+        """"""
         if self._conn is None:
             return
         try:
@@ -203,11 +157,10 @@ class TxIndexBuilder:
         from_scratch: bool = False,
         dry_run: bool = False,
     ) -> dict:
-        """Index up to `max_blocks` not-yet-indexed blocks across the indexed
-        forks. Returns a summary dict. Idempotent: a block already in the shard
-        (or at/below the watermark) is skipped. `from_scratch=True` ignores the
-        watermark (backfill). `dry_run=True` reads + counts but never embeds or
-        writes (the A4 report pass)."""
+        """Index up to `max_blocks` not-yet-indexed blocks across the indexed forks. Returns a summary dict. Idempotent:
+        a block already in the shard (or at/below the watermark) is skipped. `from_scratch=True` ignores the watermark
+        (backfill). `dry_run=True` reads + counts but never embeds or writes (the A4 report pass).
+        """
         summary = {
             "scanned": 0, "indexed": 0, "skipped": 0, "no_content": 0,
             "by_fork": {}, "dry_run": dry_run, "ts": time.time(),
@@ -250,10 +203,6 @@ class TxIndexBuilder:
                 fork_name, e)
             return stats
 
-        # Accumulate (tx_hash, text) and flush to the store in batches — ONE
-        # embedder call per batch is dramatically faster + lighter than per-text
-        # (critical on a small/contended box). Periodic save + watermark advance
-        # so an interruption keeps progress (the index saves only on flush).
         batch: list[tuple[str, str]] = []
         since_save = 0
 
@@ -317,14 +266,7 @@ class TxIndexBuilder:
         return stats
 
     def run_sidecar(self, *, max_items: int = 2000, dry_run: bool = False) -> dict:
-        """Index PROMOTED thoughts from the content sidecar (RFP spine Phase C).
-
-        Embeds the REAL thought (`user_prompt` / `agent_response` from
-        `thought_sidecar.db`) — NOT the chain envelope — keyed by its per-TX hash,
-        into the per-fork vector store, so SEARCH returns promoted-thought
-        tx_hashes the deref resolves to real content. Idempotent (`store.has`
-        skip). Forks outside `INDEXED_FORKS` (e.g. episodic) clamp to
-        `declarative` so nothing promoted is left unsearchable."""
+        """Index PROMOTED thoughts from the content sidecar ( spine)."""
         summary = {"scanned": 0, "indexed": 0, "skipped": 0, "no_content": 0,
                    "by_fork": {}, "dry_run": dry_run, "ts": time.time()}
         try:
@@ -339,13 +281,6 @@ class TxIndexBuilder:
             txh = row.get("tx_hash")
             if not txh:
                 continue
-            # Index into the CONVERSATION shard — that is the shard the default
-            # chat recall helper (`actr_episodic_recall_helper`, fork_scope=
-            # conversation) SEARCHes. The chain fork (declarative/episodic, set
-            # at promotion) stays the SEMANTIC anchor (Phase B); this FAISS shard
-            # is the RECALL INDEX and MUST match what recall queries, or promoted
-            # thoughts are never searched. (RFP Phase C: "replace
-            # conversation-fork-envelope indexing" with real promoted thoughts.)
             fork = "conversation"
             if self._store.has(fork, txh):
                 summary["skipped"] += 1
@@ -387,23 +322,12 @@ class TxIndexBuilder:
 
 
 class TxContentDeref:
-    """Read-only `tx_hash → outer-memory content` dereference (arch §3.6).
-
-    SEARCH/recall return `tx_hashes`; the OPERATOR dereferences them into content
-    to assemble context. This is that dereference, for any consumer process
-    (agno / cognitive): look up the block by its canonical hash in the read-only
-    `block_index` (→ fork_id + file_offset), read the content from the chain
-    `.bin`, and return a bounded snippet. Caches a small LRU so a hot chat turn
-    that surfaces the same tx repeatedly doesn't re-read the chain.
-
-    Soft-fail throughout — a missing index.db / block / file yields None so the
-    operator simply drops that candidate from the injected context.
-    """
+    """Read-only `tx_hash → outer-memory content` dereference (arch)."""
 
     def __init__(self, *, data_dir: str, index_db: Optional[sqlite3.Connection] = None,
                  cache_size: int = 512):
         self._data_dir = str(data_dir)
-        # Phase C: prefer the lock-free content sidecar (real promoted thoughts)
+        # prefer the lock-free content sidecar (real promoted thoughts)
         # over the chain envelope. Soft — an absent sidecar just means chain-only.
         try:
             self._sidecar: Optional[ThoughtSidecarReader] = ThoughtSidecarReader(self._data_dir)
@@ -432,11 +356,7 @@ class TxContentDeref:
             return None
 
     def snippet(self, tx_hash: str, fork: str = "", *, max_chars: int = 512) -> Optional[str]:
-        """Return a bounded content snippet for `tx_hash`, or None.
-
-        Phase C (RFP spine): prefer the lock-free content SIDECAR — a promoted
-        thought's REAL text keyed by its per-TX hash — and fall back to the chain
-        block ENVELOPE only for legacy / non-promoted keys (block_hashes)."""
+        """Return a bounded content snippet for `tx_hash`, or None."""
         if not tx_hash:
             return None
         if tx_hash in self._cache:

@@ -1,18 +1,4 @@
-"""RFP_cgn_loop_closure §7.B (Q1 Option-β) — grounded V drives per-step selection.
-
-The crux: the 9 meta-primitives must walk the populated CGN matrix because the
-grounded V(s) of the concept's neighbourhood makes a primitive the right move —
-NOT from a context-free FORMULATE-attractor policy. These tests pin:
-  1. _softmax is stable + normalized.
-  2. _grounded_primitive_vectors builds (composed_V, conf) aligned to
-     META_PRIMITIVES from meta_cgn's per-primitive Beta posteriors; returns
-     (None, None) when meta_cgn is cold (→ caller falls back to the policy).
-  3. THE crux: a high-confidence grounded V on a non-FORMULATE primitive
-     overrides the FORMULATE policy logit advantage in the Option-β blend.
-  4. An UNPROVEN (low-confidence) grounded V defers to the policy (λ=conf).
-
-Run: python -m pytest tests/test_cgn_loop_closure_phaseB.py -v -p no:anchorpy
-"""
+"""(Q1 Option-β) — grounded V drives per-step selection."""
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -71,12 +57,11 @@ def _blend(composed_V, conf, policy, temperature=1.0):
 
 
 def test_high_conf_grounded_v_shifts_off_formulate():
-    """THE crux (G6): when the grounded matrix is CONFIDENT that the overused
-    FORMULATE has low value (high conf + low V) and another primitive has high
-    value, the Option-β blend shifts the argmax OFF FORMULATE despite the
-    FORMULATE-attractor policy (+5 logit, §5.5). This is the monoculture-break
-    mechanism: FORMULATE is suppressed by its OWN high-confidence low grounded V.
-    λ=conf, so 'full authority' arrives as evidence accumulates (RFP §6 Q1)."""
+    """THE crux: when the grounded matrix is CONFIDENT that the overused FORMULATE has low value (high conf + low V)
+    and another primitive has high value, the Option-β blend shifts the argmax OFF FORMULATE despite the
+    FORMULATE-attractor policy (5 logit). This is the monoculture-break mechanism: FORMULATE is suppressed by its
+    OWN high-confidence low grounded V. λ=conf, so 'full authority' arrives as evidence accumulates ( Q1).
+    """
     eng = _make_engine()
     # All primitives moderately sampled so conf is meaningful; FORMULATE proven
     # LOW value (overused → low reward), HYPOTHESIZE proven HIGH (n_eff≈10k →
@@ -102,8 +87,7 @@ def test_high_conf_grounded_v_shifts_off_formulate():
 
 
 def test_unproven_grounded_v_defers_to_policy():
-    """λ=confidence: an UNPROVEN primitive (low n → low conf) lets the policy
-    decide — grounded V only takes over once it has earned confidence."""
+    """"""
     eng = _make_engine()
     # All primitives near-prior (alpha≈beta≈1 → conf≈0): grounded V is neutral.
     for p in META_PRIMITIVES:
@@ -119,11 +103,10 @@ def test_unproven_grounded_v_defers_to_policy():
 
 
 def test_escalation_suppresses_formulate_for_concept_chains():
-    """§3/§7.B redesign-escalation: for a concept-carrying chain, sharpening
-    (grounded_v_temperature<1) + the concept authority floor drives FORMULATE's
-    blended probability below 0.50 even at MODERATE confidence + a +5 FORMULATE
-    policy attractor — what the basic blend (test above) couldn't do. V still
-    decides WHICH primitive (INV-EMERGENCE)."""
+    """redesign-escalation: for a concept-carrying chain, sharpening (grounded_v_temperature<1) + the concept
+    authority floor drives FORMULATE's blended probability below 0.50 even at MODERATE confidence + a +5 FORMULATE
+    policy attractor — what the basic blend (test above) couldn't do. V still decides WHICH primitive.
+    """
     eng = _make_engine()
     assert eng._grounded_v_temp < 1.0                      # sharpening on
     assert eng._grounded_v_concept_authority > 0.0         # authority floor on
@@ -138,11 +121,6 @@ def test_escalation_suppresses_formulate_for_concept_chains():
     # Basic blend (temp=1, no authority) leaks FORMULATE high...
     basic = _blend(composed_V, conf, policy)
     assert basic[f] > 0.5
-    # ...escalated blend (engine params) drops FORMULATE's SAMPLED share below
-    # 0.50 (the engine samples final, not argmax) → dominant_share<0.50 → the
-    # monoculture metric breaks. (FORMULATE may still be the single largest
-    # bucket while the other 8 split the remainder — that's a healthy spread,
-    # not a monoculture.)
     conf_eff = np.maximum(conf, eng._grounded_v_concept_authority)
     esc = conf_eff * _softmax(composed_V, eng._grounded_v_temp) \
         + (1.0 - conf_eff) * _softmax(policy, 1.0)
@@ -169,4 +147,4 @@ if __name__ == "__main__":
     test_high_conf_grounded_v_shifts_off_formulate()
     test_unproven_grounded_v_defers_to_policy()
     test_grounded_v_selection_flag_default_on()
-    print("OK — Phase B grounded-V selection checks passed")
+    print("OK — grounded-V selection checks passed")

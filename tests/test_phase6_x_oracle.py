@@ -1,9 +1,4 @@
-"""Phase 6 — `x_oracle` TruthOraclePlug tests (§P6.E).
-
-Covers `titan_hcl/synthesis/oracles/x_oracle.py`. The plug takes any
-``GatewayLike`` instance; tests inject a fake gateway with scripted
-responses so no real X API traffic is required.
-"""
+"""`x_oracle` TruthOraclePlug tests."""
 from __future__ import annotations
 
 import time

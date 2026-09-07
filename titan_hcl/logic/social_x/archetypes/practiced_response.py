@@ -1,21 +1,4 @@
-"""PRACTICED_RESPONSE archetype (rFP_x_voice_enrichment §4.3.6).
-
-POV: ``I've learned to handle this kind of moment in this way.``
-
-Two Phase 1 source pools (adaptive selection §4.7):
-  A. ``meta_wisdom`` — abstract distilled rule
-       crystallized=1 AND outcome_score≥0.6 AND times_reused≥2
-       Match: cosine similarity between current neuromod-vector and
-       problem_embedding ≥ 0.7
-  B. ``action_chains`` — concrete past act
-       success=1 AND timestamp within 30 d AND not previously cited
-       Filter: terminal_reward ≥ 0.6 AND confidence ≥ 0.6
-       (gut_agreement OMITTED — broken/stuck-at-default; restore when
-        rFP_reasoning_reward_redesign β ships)
-
-Strategy phrasing maps `meta_wisdom.strategy_sequence` → flowing English
-via ``social_x.strategy_phrasing.humanize_strategy``.
-"""
+"""PRACTICED_RESPONSE archetype."""
 from __future__ import annotations
 
 import json
@@ -152,19 +135,6 @@ class PracticedResponseArchetype(ArchetypeBase):
         try:
             im = sqlite3.connect(self._im_db, timeout=5)
             im.row_factory = sqlite3.Row
-            # SCHEMA NOTE 2026-05-12: action_chains has columns
-            # {id, timestamp, impulse_id, triggering_program, posture, helper,
-            #  params, success, score, reasoning, trinity_before, trinity_after,
-            #  trinity_delta, epoch_id}. Prior query referenced
-            # `terminal_reward` + `confidence` which never existed in this
-            # table — silent "no such column" → DEBUG-logged → pool B always
-            # returned None. Mapping per intent: `score` is the closest match
-            # to "terminal_reward" (post-action quality metric, [0..1] range);
-            # use `score` as both the reward gate and the confidence proxy
-            # (success=1 already filters out failures, so high-score successes
-            # are exactly the "practiced responses worth quoting" Pool B
-            # targets). Caller-facing dict keys (terminal_reward, salience)
-            # preserved so _build_candidate text rendering unchanged.
             rows = im.execute(
                 "SELECT id, helper, triggering_program, posture, "
                 "       score, success, timestamp "
@@ -178,13 +148,6 @@ class PracticedResponseArchetype(ArchetypeBase):
         except Exception as e:
             logger.debug("[practiced_response] pool B failed: %s", e)
             return None
-        # F-3 (2026-05-17): fix sentinel mismatch + 30-day window.
-        # Pre-fix: cited_set(titan_id="*lifetime*") matched no rows (real
-        # titan_ids are T1/T2/T3), so Pool B had NO effective dedup —
-        # same chainB:<id> could be re-cited freely. Comment said
-        # "lifetime once-cited" but behavior was "never deduped".
-        # Now: real titan_id + 30-day window — each chain is dedup'd
-        # for 30d, then re-eligible.
         cited = self.cited_set(titan_id=titan_id,
                                 window_seconds=30 * 86400)
         for r in rows:
@@ -284,9 +247,9 @@ class PracticedResponseArchetype(ArchetypeBase):
 
 
 def _neuromod_vector(neuromods: dict) -> list[float]:
-    """Project a neuromods dict to a fixed-length vector matching how
-    meta_wisdom stores problem_embedding. Phase 1 uses a simple ordered
-    DA/5HT/NE/ACh/GABA/Endorphin/Glutamate vector."""
+    """Project a neuromods dict to a fixed-length vector matching how meta_wisdom stores problem_embedding. uses a
+    simple ordered DA/5HT/NE/ACh/GABA/Endorphin/Glutamate vector.
+    """
     keys = ("DA", "5HT", "NE", "ACh", "GABA", "Endorphin", "Glutamate")
     out = []
     for k in keys:

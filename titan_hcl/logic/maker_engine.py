@@ -1,31 +1,4 @@
-"""
-logic/maker_engine.py — Maker Relationship Engine.
-
-Builds and maintains a living profile of the Maker through conversation analysis,
-topic extraction, and proactive care. Runs during idle cycles (after meditation)
-and surfaces insights during conversations.
-
-The engine does NOT force anything — it observes, scores, and promotes only
-when certainty crosses a threshold. Topics must recur across multiple sessions
-before being committed to the Maker profile.
-
-Architecture:
-  1. Harvest: Pull recent maker conversations from memory
-  2. Extract: Topic/entity clusters via LLM-assisted analysis
-  3. Score: Frequency × recency × emotional weight
-  4. Compare: Diff against existing Cognee maker profile
-  5. Promote: High-certainty topics → Cognee maker profile
-  6. Enrich: titan.md shorthand under Relationships section
-  7. Proactive: Queue care actions (surfaced whenever Titan next sees maker)
-
-Profile Structure (Cognee):
-  maker_profile (root)
-    ├── interests (things maker likes/does)
-    ├── concerns (things maker worries about)
-    ├── people (maker's social connections)
-    ├── work (projects, goals, professional context)
-    └── preferences (communication style, habits)
-"""
+"""logic/maker_engine.py — Maker Relationship Engine."""
 import json
 import logging
 import os
@@ -38,26 +11,7 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# RFP_affective_grounding_loop §7.D (D.1) — the cross-platform maker_presence
-# resolver.
-#
-# A single, STATELESS verification normalizer every channel calls. It does NOT
-# perform the crypto itself — each channel already owns its proof: web `/chat`
-# = the nonce-signed verified-Maker session marker (D.0); app = the device's
-# pairing Ed25519 binding (`titan_console/pairing.py`); TCC/Maker Console =
-# `verify_maker_auth`'s per-request Ed25519 of "{ts}:{body}" (`api/auth.py`);
-# chain = the funding-tx feePayer == `maker_pubkey` (`synthesis_worker`). The
-# resolver collapses "did this channel CRYPTOGRAPHICALLY prove the actor IS the
-# Maker?" into one honest verdict and enforces the channel allowlist + the
-# INV-AFF-HONEST rule: a CLAIM with no cryptographic proof resolves
-# verified=False and NEVER fires maker_bond (no hallucinated bond).
-# ─────────────────────────────────────────────────────────────────────────────
 
-# The four channels on which the Maker's identity is cryptographically provable.
-# X/social is deliberately ABSENT — a like/reply cannot be cryptographically
-# attributed to the Maker (handle-in-config is asserted, not signed) → it stays
-# the crowd `x_engagement` signal, never a maker_bond tap (§7.D D.2 cold-review).
 MAKER_BOND_CHANNELS: frozenset = frozenset({"chat", "app", "tcc", "chain"})
 
 # Channel-name normalization — the HTTP layer labels web chat "web"; the bond
@@ -71,16 +25,7 @@ _CHANNEL_ALIASES = {
 
 @dataclass(frozen=True)
 class MakerPresence:
-    """The resolver verdict (RFP §7.D D.1).
-
-    is_maker  — the channel ASSERTS this actor is the Maker (a claim; may be
-                unverified — e.g. an internal-key operator/test caller, or a
-                configured platform-id). Drives behavioural Maker-treatment.
-    verified  — the actor is CRYPTOGRAPHICALLY proven to be the Maker on a
-                bond-eligible channel. ONLY this fires maker_bond (INV-AFF-HONEST).
-    channel   — the normalized bond channel ("chat"/"app"/"tcc"/"chain"), or the
-                raw lower-cased label for non-bond channels.
-    """
+    """The resolver verdict."""
 
     is_maker: bool
     verified: bool
@@ -89,13 +34,7 @@ class MakerPresence:
 
 def resolve_maker_presence(channel: str, *, claimed_maker: bool = False,
                            crypto_verified: bool = False) -> MakerPresence:
-    """Normalize a channel's Maker assertion + cryptographic proof into one
-    honest verdict (RFP §7.D D.1).
-
-    `crypto_verified` MUST be the channel's REAL Ed25519/feePayer proof result —
-    never a bare claim. Honesty is structural: `verified` is True only when the
-    proof passed AND the channel is bond-eligible; anything else → verified=False
-    → no maker_bond (the INV-AFF-HONEST "unverified ≠ bond" guarantee, GD3)."""
+    """Normalize a channel's Maker assertion + cryptographic proof into one honest verdict."""
     ch = (channel or "").strip().lower()
     ch = _CHANNEL_ALIASES.get(ch, ch)
     verified = bool(crypto_verified) and ch in MAKER_BOND_CHANNELS
@@ -169,9 +108,8 @@ Max 3 actions."""
 # the maker-registry config (Solana address list) at boot — config data, not
 # self-owned state.
 class MakerRelationshipEngine:
-    """
-    Builds a living profile of the Maker through conversation analysis.
-    Runs in idle cycles and surfaces insights during interactions.
+    """Builds a living profile of the Maker through conversation analysis. Runs in idle cycles and surfaces insights
+    during interactions.
     """
 
     def __init__(
@@ -209,8 +147,8 @@ class MakerRelationshipEngine:
 
     def _load_maker_ids(self) -> None:
         """Load maker platform IDs from config."""
-        # RFP_config_as_shm_state §7.C/C.3b: read [channels] from the SHM slot
-        # (config-as-state, INV-CFG-7) instead of re-parsing config.toml.
+        # C.3b: read [channels] from the SHM slot
+        # (config-as-state) instead of re-parsing config.toml.
         try:
             from titan_hcl.params import get_params
             ids = get_params("channels").get("maker_platform_ids", "")
@@ -230,12 +168,7 @@ class MakerRelationshipEngine:
     # ------------------------------------------------------------------
 
     async def run(self) -> dict:
-        """
-        Main relationship engine cycle. Called after meditation.
-
-        Returns:
-            Summary dict with counts of extracted/promoted/queued items.
-        """
+        """Main relationship engine cycle. Called after meditation."""
         start = time.time()
         logger.info("[MakerEngine] Starting relationship analysis cycle...")
 
@@ -278,10 +211,6 @@ class MakerRelationshipEngine:
         self._last_run_ts = time.time()
         result["duration_seconds"] = round(time.time() - start, 1)
 
-        # Persist learned relationship state at the end of each cycle so
-        # accumulated topic scores + promoted-topic dedup survive a restart.
-        # run() is an idle/post-meditation async path (not a heartbeat loop),
-        # and the file is a small JSON, so a synchronous write is fine here.
         self.save_state()
 
         logger.info(
@@ -659,10 +588,8 @@ class MakerRelationshipEngine:
     # ------------------------------------------------------------------
 
     def get_pending_care_actions(self) -> list[dict]:
-        """
-        Get unsurfaced proactive care actions for injection into pre-hook.
-        Called during every maker interaction — Titan decides when to use them.
-        Actions are marked as surfaced after retrieval.
+        """Get unsurfaced proactive care actions for injection into pre-hook. Called during every maker interaction —
+        Titan decides when to use them. Actions are marked as surfaced after retrieval.
         """
         pending = [a for a in self._proactive_queue if not a.get("surfaced")]
         if not pending:
@@ -675,9 +602,8 @@ class MakerRelationshipEngine:
         return pending
 
     def get_maker_profile_summary(self) -> str:
-        """
-        Build a concise maker profile summary for context injection.
-        Used in pre-hook to give Titan awareness of what it knows about the maker.
+        """Build a concise maker profile summary for context injection. Used in pre-hook to give Titan awareness of what
+        it knows about the maker.
         """
         if not self._promoted_topics:
             return ""

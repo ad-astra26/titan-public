@@ -1,12 +1,4 @@
-"""
-Experience Orchestrator — Close the Learning Loop
-
-General-purpose experiential learning module with pluggable domain plugins.
-Three-phase cycle: Record → Distill (during dreaming) → Bias (before action)
-
-Domain-agnostic: works for puzzles, language, art, communication, anything.
-Perception-keyed: experiences indexed by perception features, not task strings.
-"""
+"""Experience Orchestrator — Close the Learning Loop"""
 
 import json
 import hashlib
@@ -27,8 +19,9 @@ logger = logging.getLogger("titan.experience_orchestrator")
 # ── Plugin Interface ───────────────────────────────────────────────
 
 class ExperiencePlugin(ABC):
-    """Each domain registers a plugin that knows how to extract
-    perception features and interpret outcomes for that domain."""
+    """Each domain registers a plugin that knows how to extract perception features and interpret outcomes for that
+    domain.
+    """
 
     @property
     @abstractmethod
@@ -37,8 +30,9 @@ class ExperiencePlugin(ABC):
 
     @abstractmethod
     def extract_perception_key(self, context: dict) -> list[float]:
-        """Extract domain-specific perception features from context.
-        Returns a fixed-length float vector that indexes this experience."""
+        """Extract domain-specific perception features from context. Returns a fixed-length float vector that indexes
+        this experience.
+        """
 
     @abstractmethod
     def compute_outcome_score(self, result: dict) -> float:
@@ -46,15 +40,14 @@ class ExperiencePlugin(ABC):
 
     @abstractmethod
     def summarize_for_distillation(self, experiences: list[dict]) -> dict:
-        """Compress N raw experiences into a distilled insight.
-        Returns: {'pattern': str, ...plugin-specific fields}"""
+        """Compress N raw experiences into a distilled insight. Returns: {'pattern': str, ...plugin-specific fields}"""
 
     def bias_weight(self) -> float:
         """How much this domain's experience should influence action selection."""
         return 1.0
 
 
-# ── Experience Bias (return type for Phase 3) ──────────────────────
+# ── Experience Bias (return type for) ──────────────────────
 
 @dataclass
 class ExperienceBias:
@@ -69,9 +62,8 @@ class ExperienceBias:
     insights: list = field(default_factory=list)
 
     def apply_to_threshold(self, base_threshold: float) -> float:
-        """Modulate a composite threshold based on experience.
-        High confidence + high success → lower threshold (fire more easily).
-        High confidence + low success → raise threshold (fire less easily).
+        """Modulate a composite threshold based on experience. High confidence + high success → lower threshold (fire
+        more easily). High confidence + low success → raise threshold (fire less easily).
         """
         if self.confidence < 0.2 or self.relevant_experiences < 3:
             return base_threshold
@@ -102,9 +94,8 @@ def _state_hash(state: list) -> str:
 # ── Core Orchestrator ──────────────────────────────────────────────
 
 class ExperienceOrchestrator:
-    """
-    Closes the learn-from-experience loop via a four-phase cycle:
-      RECORD → DISTILL (dreaming) → GRAPH PROMOTE → BIAS (before action)
+    """Closes the learn-from-experience loop via a four-phase cycle: RECORD → DISTILL (dreaming) → GRAPH PROMOTE →
+    BIAS (before action)
     """
 
     def __init__(
@@ -113,8 +104,8 @@ class ExperienceOrchestrator:
         cognee_memory=None,
         db_path: str = "./data/experience_orchestrator.db",
     ):
-        # §3L Phase 15 chunk 15.1: the former `ex_mem` (ExperienceMemory) dep
-        # was assignment-only (never read) and is RETIRED — see D-SPEC-PHASE15.
+        # chunk 15.1: the former `ex_mem` (ExperienceMemory) dep
+        # was assignment-only (never read) and is RETIRED — see D--PHASE15.
         self._e_mem = e_mem
         self._cognee = cognee_memory
         self._plugins: dict[str, ExperiencePlugin] = {}
@@ -242,7 +233,6 @@ class ExperienceOrchestrator:
         logger.info("[ExperienceOrch] Registered plugin: %s (%dD perception)",
                     plugin.domain, _dim)
 
-    # ── Phase 1: RECORD ────────────────────────────────────────────
 
     def record_outcome(
         self,
@@ -257,11 +247,7 @@ class ExperienceOrchestrator:
         epoch_id: int = 0,
         is_dreaming: bool = False,
     ) -> int:
-        """Record an action outcome with full context.
-
-        is_dreaming: If True, record is tagged pending_distillation=0
-            (will be promoted to pending=1 after dream ends, consolidated in next dream).
-        """
+        """Record an action outcome with full context."""
         # During waking: pending_distillation=1 (ready for next dream)
         # During dreaming: pending_distillation=0 (wait for next cycle)
         pending = 0 if is_dreaming else 1
@@ -296,17 +282,11 @@ class ExperienceOrchestrator:
                         self._record_count, domain)
         return row_id
 
-    # ── Phase 2: DISTILL ───────────────────────────────────────────
 
     def distill_cycle(
         self, dream_cycle: int, current_epoch_id: int
     ) -> list[dict]:
-        """Process undistilled PRE-DREAM records into wisdom during dreaming.
-
-        Only processes records with pending_distillation=1 (tagged during waking).
-        Records created during THIS dream (pending_distillation=0) are skipped —
-        they'll be consolidated in the next dream cycle.
-        """
+        """Process undistilled PRE-DREAM records into wisdom during dreaming."""
         rows = self._conn.execute(
             "SELECT * FROM experience_records WHERE distilled = 0 "
             "AND pending_distillation = 1 "
@@ -483,7 +463,6 @@ class ExperienceOrchestrator:
                 )
             self._conn.commit()
 
-    # ── Phase 2b: GRAPH PROMOTE ────────────────────────────────────
 
     def promote_to_graph(self) -> int:
         """Promote high-confidence wisdom to Cognee graph nodes."""
@@ -525,7 +504,6 @@ class ExperienceOrchestrator:
 
         return promoted
 
-    # ── Phase 3: BIAS ──────────────────────────────────────────────
 
     def recall_similar(
         self,
@@ -533,17 +511,7 @@ class ExperienceOrchestrator:
         current_inner: list | None = None,
         top_k: int = 5,
     ) -> list[dict]:
-        """Recall recent experiences for a domain from the LIVE experience_records.
-
-        §3L Phase 15 chunk 15.1 (D-SPEC-PHASE15) — successor to the retired
-        ExperienceMemory.recall_similar (which read the now-frozen
-        experience_memory.db). Bounded recency query (LIMIT 50) + optional
-        cosine re-rank on the stored 132D inner_state when current_inner is
-        provided. Returns row dicts (JSON fields deserialized) with a
-        `similarity` key, matching the shape the meta_reasoning RECALL
-        primitives (experience / episodic_specific / autobiographical_relevant)
-        expect. Empty list on no match (caller guards gracefully).
-        """
+        """Recall recent experiences for a domain from the LIVE experience_records."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT domain, action_taken, outcome_score, inner_state, "
@@ -676,12 +644,7 @@ class ExperienceOrchestrator:
     # ── Dream Tagging ─────────────────────────────────────────────
 
     def retag_dream_experiences(self) -> int:
-        """After dream ends: promote all untagged (during-dream) experiences.
-
-        Sets pending_distillation=1 for all records where pending_distillation=0.
-        These will be consolidated in the NEXT dream cycle.
-        Returns count of re-tagged records.
-        """
+        """After dream ends: promote all untagged (during-dream) experiences."""
         with self._lock:
             cursor = self._conn.execute(
                 "UPDATE experience_records SET pending_distillation = 1 "
@@ -731,15 +694,7 @@ class ExperienceOrchestrator:
         }
 
     def get_experience_stats_payload(self) -> dict:
-        """experience_stats.bin SHM-slot payload (§3L Phase 15 chunk 15.1).
-
-        Live successor to the retired ExperienceMemory.get_stats — computed
-        from the INCREMENTAL action_stats table (bounded ~dozens of rows,
-        running avg/success maintained O(1) in _update_action_stats) +
-        record counts, NEVER a per-read GROUP BY over the 100k+ row
-        experience_records table. Consumers: api StateAccessor.experience,
-        coord-snapshot build, neuromod_inputs_builder._prediction_state.
-        """
+        """experience_stats.bin SHM-slot payload ( chunk 15.1)."""
         with self._lock:
             total_records = self._conn.execute(
                 "SELECT COUNT(*) AS c FROM experience_records"

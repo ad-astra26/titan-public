@@ -1,20 +1,4 @@
-"""
-L3 Phase A.8.5 — Reflex subprocess extraction regression tests.
-
-Covers:
-  - ReflexCollector refactor: collect_and_fire still produces same output
-    (back-compat for legacy in-parent path)
-  - _aggregate_inline pure function: same selection as old logic
-  - _execute_selected step: still runs registered executors + writes
-    cooldowns
-  - reflex_worker handles QUERY(action="aggregate") + emits MODULE_READY
-  - reflex_worker uses caller-supplied cooldowns, not its own state
-  - ReflexProxy translates collect_and_fire → bus.request(aggregate)
-  - ReflexProxy reconstructs selected from worker's serial response
-  - ReflexProxy returns empty PerceptualField on bus timeout
-  - ReflexProxy executes executors locally + cooldowns are written on parent
-  - ModuleSpec for "reflex" registered + autostart bound to flag
-"""
+"""L3 — Reflex subprocess extraction regression tests."""
 from __future__ import annotations
 
 import asyncio

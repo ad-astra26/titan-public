@@ -1,29 +1,4 @@
-"""SynthesisWriter — the single in-process persistence authority (Option C).
-
-Root cause this closes (AUDIT_synthesis_engine_crashloop_concurrency_20260602.md):
-the synthesis_worker shared ONE non-thread-safe ``duckdb.Connection`` (plus the
-Kuzu spine graph and the FAISS shards) across six daemon threads guarded by
-disjoint per-store locks. DuckDB/Kuzu/FAISS handles are NOT thread-safe;
-concurrent ``.execute()`` from two threads corrupts native memory → SIGSEGV →
-guardian respawn → crash-loop. The sole-writer invariants (INV-Syn-3/7/8/16/19)
-were honored at the PROCESS level but violated at the THREAD level.
-
-The fix realizes "sole writer" at the THREAD level: ONE writer thread is the
-sole *invoker* of every native handle. All other threads (recv, recompute, the
-dream orchestrator) submit closures; the writer drains them serially. Because a
-single thread can never call ``.execute()`` concurrently with itself, the race
-is impossible BY CONSTRUCTION — and there are no locks, so there is no
-lock-ordering deadlock surface (the failure mode a multi-lock fix would carry).
-
-Enforcement, not convention: connections are handed out via :func:`guard_conn`,
-a thin proxy that raises ``WriterThreadViolation`` if ``.execute()`` is called
-off the writer thread. A forgotten ``submit()`` therefore fails LOUDLY in tests
-instead of segfaulting in production.
-
-SPEC: the intra-process single-writer-thread invariant ratified alongside this
-module (ARCHITECTURE_synthesis_engine.md §6 / new INV-Syn). G21 "one slot, one
-writer" — at the thread level.
-"""
+"""SynthesisWriter — the single in-process persistence authority (Option C)."""
 
 from __future__ import annotations
 
@@ -49,11 +24,6 @@ from titan_hcl._phase_c_constants import (
 
 logger = logging.getLogger(__name__)
 
-# ── INV-Syn-32 · op classes ──────────────────────────────────────────
-# The class is not an optimisation — it is the PRECONDITION for every safe
-# decision the queue makes. Without it the queue cannot cancel (cancelling a
-# WRITE is silent data loss), cannot prioritise, and cannot shed. See
-# D-SPEC-172; the 2026-08-22 congestion collapse is the evidence.
 READ = "READ"      # mutates no handle → cancellable on deadline, sheddable
 WRITE = "WRITE"    # mutates a handle  → NEVER cancelled, skipped or shed
 BULK = "BULK"      # periodic, deferrable → admission-controlled, yields to interactive
@@ -68,21 +38,12 @@ _DEADLINE = {
 }
 
 
-#: Caller-side lane selection. READ/WRITE is a property of the METHOD (does it
-#: mutate a handle?), but BULK is a property of the CALLER: the same store
-#: method is interactive when chat calls it and deferrable when the periodic
-#: export thread does. A decorator cannot know that, so the caller declares it
-#: for the duration of a block. Thread-local because the export pass runs on its
-#: own daemon thread — see synthesis_worker._export_loop.
 _lane_ctx = threading.local()
 
 
 @contextlib.contextmanager
 def bulk_lane():
-    """Mark every WRITE submitted from THIS thread as BULK for the block.
-
-    READ is deliberately left alone: a read is still cancellable and cheap, and
-    demoting it would only cost us the cancellation we want."""
+    """Mark every WRITE submitted from THIS thread as BULK for the block."""
     prev = getattr(_lane_ctx, "op_class", None)
     _lane_ctx.op_class = BULK
     try:
@@ -98,17 +59,7 @@ def _effective_class(op_class: str) -> str:
 
 
 def _caller_label(depth: int = 2) -> str:
-    """Derive `module.qualname` of the code that submitted this op.
-
-    The @on_writer decorator supplies a label for the ~87 decorated methods,
-    but DIRECT `submit()` / `submit_sync()` calls had none and all collapsed
-    into a single `?` bucket. Measured on T1 2026-08-23 that bucket was the
-    single largest consumer of the writer thread — **280 calls, 980 seconds** —
-    i.e. the thing we most needed to name was the one thing we could not.
-
-    Walking one frame is ~a microsecond and only happens when no explicit
-    label was given, so decorated paths pay nothing.
-    """
+    """Derive `module.qualname` of the code that submitted this op."""
     try:
         f = sys._getframe(depth)
         code = f.f_code
@@ -119,12 +70,7 @@ def _caller_label(depth: int = 2) -> str:
 
 
 class BatchResult:
-    """Outcome of ONE `submit_batch` unit.
-
-    ⚠️ `ok_slices` and `ok_rows` differ by up to `SYNTHESIS_WRITER_BATCH_SLICE`
-    (76 vs 19,413 on the groundedness recompute). Callers that log "N/M rows"
-    MUST use `ok_rows`; confusing them re-creates the `18413/19413` mis-report
-    this mechanism exists to kill (RFP_writer_batch_unit R2)."""
+    """Outcome of ONE `submit_batch` unit."""
 
     __slots__ = ("ok_slices", "failed_slices", "ok_rows", "errors")
 
@@ -142,13 +88,9 @@ class BatchResult:
 
 
 class _ActiveBatch:
-    """The single in-flight batch. `items` are RAW ROWS; `apply(slice) -> int`
-    is how the caller applies one slice and reports rows written.
-
-    The WRITER slices, never the caller — that IS the invariant. An earlier
-    draft had the caller pre-build per-slice callables, which would have let
-    the writer take all of them in ONE slice: a single 366-second op again,
-    the exact defect being removed (RFP_writer_batch_unit R1)."""
+    """The single in-flight batch. `items` are RAW ROWS; `apply(slice) -> int` is how the caller applies one slice
+    and reports rows written.
+    """
 
     __slots__ = ("items", "apply", "pos", "op_class", "label", "fut",
                  "ok_slices", "failed_slices", "ok_rows", "errors", "on_error")
@@ -171,29 +113,13 @@ class _ActiveBatch:
 
 
 class WriterQueueFull(RuntimeError):
-    """Admission refused: the queue is at its INV-Syn-32 bound.
-
-    Loud and countable by design. The pre-2026-08-22 queue was unbounded, so
-    overload was absorbed silently as memory (RSS tracked queue depth
-    702→1639→802 MB) instead of being reported. A refusal that is visible is
-    strictly better than a backlog that is not."""
+    """Admission refused: the queue is at its bound."""
 
 # Default timeout for submit_sync / flush. Generous: the writer only does fast
 # native ops (SQL execute, faiss.add) — never LLM/compute (that stays on the
 # caller thread). A blocked submit_sync beyond this is a real bug, not slowness.
 DEFAULT_SYNC_TIMEOUT_S = 30.0
 
-# Boot-only timeout for the heavy, boot-CRITICAL native ops (the one
-# ``duckdb.connect`` that opens data/synthesis.duckdb + its schema/load).
-# Root cause (2026-06-04, T1 mainnet): when synthesis RESPAWNS during a
-# boot-grace cascade (dozens of modules restarting at once → box-wide CPU/I/O
-# starvation), the writer thread cannot be scheduled to run the connect within
-# the steady-state 30s → ``TimeoutError`` → the worker crashes on init and
-# synthesis is silently non-functional (process up, init dead). Boot is exactly
-# when the box is most contended, so the boot connect must tolerate transient
-# congestion. Generous (3×) + the guardian respawn loop is the retry mechanism
-# (a fresh process each time → no double-connect). Steady-state submit_sync stays
-# 30s so chat-path blockages still surface fast as the real bugs they are.
 BOOT_SYNC_TIMEOUT_S = 90.0
 
 # Sentinel enqueued by close() to stop the drain loop after all prior ops run.
@@ -205,72 +131,26 @@ _BATCH_SLICE = object()
 
 
 class WriterQueueTimeout(TimeoutError):
-    """A ``submit_sync`` gave up waiting for the single writer thread.
-
-    Subclasses :class:`TimeoutError` so existing ``except TimeoutError``
-    callers are unaffected — but unlike the bare ``TimeoutError`` that
-    ``Future.result`` raises, this one CARRIES THE QUEUE STATE in its message.
-
-    That is the whole point. The bare version has an empty ``str()``, so every
-    one of these logged as ``TimeoutError (no message)`` and the backlog behind
-    it was invisible: 2026-08-22 found a single export pass with four ops at
-    exactly 30000ms and no way to see how deep the queue was
-    (BUG-SYNTHESIS-WRITER-QUEUE-STARVATION-20260822)."""
+    """A ``submit_sync`` gave up waiting for the single writer thread."""
 
 
 class WriterThreadViolation(RuntimeError):
-    """Raised when a guarded native handle is touched off the writer thread.
-
-    Converts the silent SIGSEGV (concurrent handle use) into a loud,
-    test-catchable error. If you see this, a handle op was not routed through
-    SynthesisWriter.submit()/submit_sync()."""
+    """Raised when a guarded native handle is touched off the writer thread."""
 
 
 class SynthesisWriter:
-    """Single-thread serial executor for all synthesis native-handle ops.
-
-    Not tied to any specific handle — it is the one thread permitted to touch
-    the DuckDB connection, the Kuzu spine graph, AND the FAISS shards, so every
-    op submitted here is serialized against every other regardless of which
-    substrate it touches.
-
-    Usage::
-
-        writer = SynthesisWriter(name="T3")
-        conn = guard_conn(writer, duckdb.connect(path))   # boot, single-threaded
-        writer.start()
-        # ... from any thread:
-        writer.submit(lambda: conn.execute("INSERT ...", params))      # fire-and-forget
-        fid = writer.submit_sync(lambda: _create_fork_returning_id())  # blocking, returns value
-        writer.flush()                                                 # barrier
-        # shutdown:
-        writer.submit_sync(lambda: conn.execute("CHECKPOINT"))
-        writer.close()
-    """
+    """Single-thread serial executor for all synthesis native-handle ops."""
 
     def __init__(self, name: str = "", maxsize: int = 0) -> None:
         self._name = name
-        # ── INV-Syn-32 · two lanes, one thread ───────────────────────────
-        # INV-Syn-28 is untouched: exactly ONE thread still owns the DuckDB /
-        # Kuzu / FAISS handles. The lanes decide only the ORDER in which that
-        # one thread takes work, so no handle is ever touched concurrently.
-        # A plain queue.Queue cannot express "prefer interactive", so the
-        # lanes are deques under one condition variable.
         self._q_interactive: "collections.deque[Any]" = collections.deque()
         self._q_bulk: "collections.deque[Any]" = collections.deque()
         #: Bound. `maxsize=0` (the old unbounded default) now means "use the
-        #: SPEC bound", never "unbounded" — an unbounded queue is the defect.
+        # bound", never "unbounded" — an unbounded queue is the defect.
         self._maxsize = int(maxsize) if maxsize and maxsize > 0 else int(SYNTHESIS_WRITER_QUEUE_MAX)
         self._stopping = False
         self._last_bulk_run = time.monotonic()
-        #: The ONE in-flight batch (RFP_writer_batch_unit Q3). A second
-        #: submit_batch is REFUSED rather than queued — more would make
-        #: completion order opaque on a single serialized writer.
         self._batch: Optional["_ActiveBatch"] = None
-        # ── depth/starvation observables ───────────────────────────────
-        # Depth is derived (submitted - completed) rather than read from
-        # Queue.qsize(), which is documented as approximate. `_lock` guards
-        # only these ints; it is never held across an op.
         self._lock = threading.Lock()
         self._cv = threading.Condition(self._lock)
         self._submitted = 0
@@ -281,20 +161,9 @@ class SynthesisWriter:
         self._abandoned_skipped = 0   # READs the caller gave up on, not executed
         self._rejected = 0            # admission refusals (WriterQueueFull)
         self._bulk_promoted = 0       # anti-starvation promotions
-        # ── service-time accounting ──────────────────────────────────────
-        # Depth tells you the queue is DEEP; it cannot tell you WHY. Busy
-        # (many fast ops arriving) and starved (few ops, each slow because the
-        # thread cannot get a core) produce the SAME depth curve. Only
-        # service time separates them — and on a 2.4x-oversubscribed box that
-        # is the whole question (D-SPEC-172 / BUG-SPINE-EXPORT-...-20260822).
         self._service_s = 0.0         # cumulative time the thread spent RUNNING ops
         self._service_max_s = 0.0     # slowest single op
         self._busy_since = time.monotonic()
-        #: label -> [count, total_s, max_s]. Bounded by the number of decorated
-        #: methods (~87), so it cannot grow without bound. Exists because
-        #: `max_op` alone told us an op took 366 s and could not say WHICH —
-        #: the culprit had to be found by correlating log timestamps by hand
-        #: (2026-08-23). A number that cannot name its source costs a session.
         self._op_stats: "dict[str, list]" = {}
         self._thread = threading.Thread(
             target=self._run, name=f"synthesis-writer-{name}", daemon=True)
@@ -336,11 +205,6 @@ class SynthesisWriter:
                 "rejected": self._rejected,
                 "bulk_promoted": self._bulk_promoted,
                 "maxsize": self._maxsize,
-                # utilisation in [0,1]: fraction of wall-clock the single
-                # thread spent actually executing. Near 1.0 ⇒ genuinely
-                # saturated (a capacity problem). Well under 1.0 while the
-                # queue is deep ⇒ the thread is being STARVED of CPU, not
-                # overloaded with work — a very different fix.
                 "utilisation": round(
                     self._service_s / max(1e-9, time.monotonic() - self._busy_since), 3),
                 "service_total_s": round(self._service_s, 1),
@@ -355,20 +219,14 @@ class SynthesisWriter:
             }
 
     def _top_locked(self, idx: int, n: int = 3) -> str:
-        """Render the n worst labels by `idx` (1=total_s, 2=max_s). Caller
-        holds the lock."""
+        """Render the n worst labels by `idx` (1=total_s, 2=max_s). Caller holds the lock."""
         items = sorted(self._op_stats.items(), key=lambda kv: kv[1][idx],
                        reverse=True)[:n]
         return " ".join(
             f"{k}({v[0]}x,{v[idx]:.1f}s)" for k, v in items) or "-"
 
-    # ── admission (INV-Syn-32) ─────────────────────────────────────────
     def _admit(self, item: tuple, op_class: str) -> int:
-        """Enqueue `item` or raise WriterQueueFull. Returns the new depth.
-
-        Admission is where overload becomes VISIBLE. The unbounded predecessor
-        absorbed it as memory instead, which is why a 1.8 GB backlog could form
-        with nothing in the system able to report it."""
+        """Enqueue `item` or raise WriterQueueFull. Returns the new depth."""
         with self._cv:
             depth = self._depth_locked()
             if depth >= self._maxsize:
@@ -406,13 +264,6 @@ class SynthesisWriter:
                     and not self._q_bulk and self._batch is None):
                 return None
             starved = (time.monotonic() - self._last_bulk_run) >= SYNTHESIS_WRITER_BULK_STARVATION_S
-            # ── RANK ORDER (RFP_writer_batch_unit Q1) ────────────────────
-            # 1. bulk-if-STARVED — outranks EVERYTHING, batch included. A long
-            #    batch would otherwise starve periodic maintenance, the exact
-            #    failure the promotion window exists to prevent.
-            # 2. interactive     — a batch yields to it between slices.
-            # 3. batch slice     — outranks ordinary bulk.
-            # 4. bulk
             if self._q_bulk and starved:
                 if self._q_interactive or self._batch is not None:
                     self._bulk_promoted += 1
@@ -441,10 +292,6 @@ class SynthesisWriter:
                 fn, fut, op_class, label = item
                 if fut is not None and getattr(fut, "_titan_abandoned", False):
                     if op_class == READ:
-                        # The caller gave up and a READ mutates nothing, so
-                        # running it now would be pure waste AND would let a
-                        # timed-out+retried read cost two units of work — the
-                        # retry amplification that drove depth 5→55.
                         with self._lock:
                             self._abandoned_skipped += 1
                         continue
@@ -484,10 +331,7 @@ class SynthesisWriter:
                             _st[2] = _dur
 
     def _run_batch_slice(self) -> None:
-        """Apply ONE slice of the active batch, on the writer thread.
-
-        Timed and attributed as a single op under the batch's label, so
-        `top_by_total` names the batch rather than hiding it."""
+        """Apply ONE slice of the active batch, on the writer thread."""
         b = self._batch
         if b is None:
             return
@@ -529,11 +373,9 @@ class SynthesisWriter:
                                          b.ok_rows, b.errors))
 
     def close(self, timeout: float = 10.0) -> None:
-        """Stop accepting ops, drain everything already queued, join the
-        thread. Submit any final CHECKPOINT/close ops BEFORE calling this.
-
-        Drains rather than dropping: an enqueued WRITE that is discarded at
-        shutdown is the same silent data loss the op classes exist to prevent."""
+        """Stop accepting ops, drain everything already queued, join the thread. Submit any final CHECKPOINT/close ops
+        BEFORE calling this.
+        """
         if not self._started or self._closed.is_set():
             return
         self._closed.set()
@@ -563,11 +405,9 @@ class SynthesisWriter:
 
     def submit(self, fn: Callable[[], Any], op_class: str = WRITE,
                label: str = "?") -> None:
-        """Fire-and-forget: enqueue fn() to run on the writer thread. Returns
-        immediately. Op failures are logged at WARN (never swallowed).
-
-        Raises :class:`WriterQueueFull` if admission is refused — callers that
-        can defer (BULK) should treat that as "next cycle", not as an error."""
+        """Fire-and-forget: enqueue fn() to run on the writer thread. Returns immediately. Op failures are logged at WARN
+        (never swallowed).
+        """
         if self._closed.is_set():
             raise RuntimeError("SynthesisWriter is closed — submit rejected")
         op_class = _effective_class(op_class)
@@ -579,16 +419,8 @@ class SynthesisWriter:
                     timeout: Optional[float] = None,
                     op_class: str = WRITE,
                     label: str = "?") -> Any:
-        """Enqueue fn() and BLOCK until the writer runs it; returns its result
-        or re-raises its exception. If already on the writer thread, run inline
-        to avoid deadlock.
-
-        The deadline comes from `op_class` unless `timeout` overrides it. What
-        happens ON expiry is the load-bearing part (INV-Syn-32):
-          * READ  — the op is ABANDONED; the writer skips it when dequeued, so
-                    the caller's retry does the work exactly once.
-          * WRITE — failure is REPORTED, but the op still runs. Cancelling a
-                    queued write is silent data loss.
+        """Enqueue fn() and BLOCK until the writer runs it; returns its result or re-raises its exception. If already on
+        the writer thread, run inline to avoid deadlock.
         """
         if op_class not in OP_CLASSES:
             raise ValueError(f"unknown op_class {op_class!r}; expected one of {OP_CLASSES}")
@@ -626,8 +458,7 @@ class SynthesisWriter:
                 st["service_max_s"], st["top_by_total"], st["top_by_max"],
                 "The op is ABANDONED and will be skipped (READ mutates nothing)."
                 if op_class == READ else
-                "The op is NOT cancelled and WILL still run — dropping a queued "
-                "write is silent data loss (INV-Syn-32).")
+                "The op is NOT cancelled and WILL still run — dropping a queued write is silent data loss.")
             raise WriterQueueTimeout(
                 f"synthesis writer {self._name!r} did not run a {op_class} op "
                 f"within {deadline:.1f}s (depth_at_submit={depth} "
@@ -640,25 +471,7 @@ class SynthesisWriter:
                      op_class: str = WRITE,
                      on_error: str = "continue",
                      label: str = "?") -> "Future":
-        """Submit bulk work as ONE unit; the WRITER decides how to slice it.
-
-        `items` are RAW ROWS. `apply(slice) -> int` applies one slice and
-        returns the rows it wrote. The caller does NOT pre-chunk — that is the
-        whole invariant. Caller-side chunking forced 39 round-trips, inflated
-        the recompute 366s→457s and consolidation 83–192s→790s, and silently
-        dropped 1,000 rows when two chunks reported a missed deadline
-        (measured T1 2026-08-23).
-
-        Returns a Future resolving to :class:`BatchResult`. **Awaiting it is a
-        real happens-before edge** — every write in the unit has been applied
-        when it returns — which is what INV-Syn-21 requires and what `flush()`
-        provides today. Fire-and-forget would break that silently, and only
-        under load.
-
-        `on_error="continue"` (default): a failing SLICE is counted and the
-        unit proceeds, because rows are independent. `on_error="abort"`
-        resolves the future early with whatever completed.
-        """
+        """Submit bulk work as ONE unit; the WRITER decides how to slice it."""
         if op_class not in OP_CLASSES:
             raise ValueError(
                 f"unknown op_class {op_class!r}; expected one of {OP_CLASSES}")
@@ -681,28 +494,14 @@ class SynthesisWriter:
         return fut
 
     def flush(self, timeout: Optional[float] = None) -> None:
-        """Barrier: block until every op enqueued before this call has run.
-        Used between the judge and miner dream passes so the judge's scored_by
-        writes are durably visible before the miner reads (INV-Syn-21).
-
-        WRITE-class deliberately: a barrier that could be abandoned is not a
-        barrier, and INV-Syn-21's ordering guarantee depends on it."""
+        """Barrier: block until every op enqueued before this call has run. Used between the judge and miner dream passes
+        so the judge's scored_by writes are durably visible before the miner reads.
+        """
         self.submit_sync(lambda: None, timeout=timeout, op_class=WRITE)
 
 
 class InlineWriter:
-    """Synchronous, thread-less SynthesisWriter implementation.
-
-    Runs every submitted op inline on the calling thread. This is the default
-    a store falls back to when no real writer is injected — i.e. in unit tests,
-    which construct stores with a raw (unguarded) connection and exercise them
-    single-threaded. Production ALWAYS injects the real threaded
-    :class:`SynthesisWriter`, so the store code path is uniform
-    (``self._writer.submit_sync(...)``) with no production dual-mode branch.
-
-    NOT a shim for an old production path — it is a legitimate synchronous
-    writer for single-threaded contexts (per feedback_no_shim: the production
-    path fully uses the threaded writer; this is the test/inline path)."""
+    """Synchronous, thread-less SynthesisWriter implementation."""
 
     def start(self) -> "InlineWriter":
         return self
@@ -730,19 +529,7 @@ class InlineWriter:
                      op_class: str = WRITE,
                      on_error: str = "continue",
                      label: str = "?") -> "Future":
-        """Interface parity with SynthesisWriter — REQUIRED, not optional.
-
-        `resolve_writer()` hands back an InlineWriter whenever no threaded
-        writer is injected, so a missing `submit_batch` here does not fail
-        loudly: the caller's `except` swallows it and the batch writes
-        NOTHING. That is exactly how `test_recompute_uses_combiner_when_active`
-        started returning 0.5 instead of 0.982 — a silent no-write that looks
-        like a wrong value rather than a missing method.
-
-        Runs inline on the calling thread; there is no queue to interleave
-        with, so slicing would buy nothing. Failure semantics match the
-        threaded writer so callers cannot tell them apart.
-        """
+        """Interface parity with SynthesisWriter — REQUIRED, not optional."""
         fut: "Future" = Future()
         ok_slices = failed_slices = ok_rows = 0
         errors: list = []
@@ -769,9 +556,9 @@ class InlineWriter:
         return None
 
     def stats(self) -> dict:
-        """Interface parity with SynthesisWriter. An inline writer runs every
-        op on the calling thread, so it can never build a backlog — the depths
-        are structurally zero, not merely untracked."""
+        """Interface parity with SynthesisWriter. An inline writer runs every op on the calling thread, so it can never
+        build a backlog — the depths are structurally zero, not merely untracked.
+        """
         return {"depth": 0, "depth_interactive": 0, "depth_bulk": 0,
                 "peak_depth": 0, "submitted": 0, "completed": 0,
                 "timeouts": 0, "abandoned_ran": 0, "abandoned_skipped": 0,
@@ -782,47 +569,19 @@ class InlineWriter:
 
 
 def resolve_writer(writer: Any) -> Any:
-    """Return ``writer`` if provided, else a fresh :class:`InlineWriter`.
-    Stores use this so a test that omits the writer still gets a working
-    (synchronous) one, while production injects the threaded writer."""
+    """Return ``writer`` if provided, else a fresh :class:`InlineWriter`. Stores use this so a test that omits the
+    writer still gets a working (synchronous) one, while production injects the threaded writer.
+    """
     return writer if writer is not None else InlineWriter()
 
 
 def on_writer(method_or_class: Any = None, **_kw: Any) -> Callable:
-    """Decorator: run a store method on its ``self._writer`` thread.
-
-    Two forms, and the difference is load-bearing (INV-Syn-32)::
-
-        @on_writer            # ⇒ WRITE — the SAFE default
-        @on_writer(READ)      # ⇒ cancellable on deadline, sheddable
-        @on_writer(BULK)      # ⇒ admission-controlled, yields to interactive
-
-    **An undeclared method is WRITE, never READ.** A misclassification must
-    fail toward durability: calling a real write a READ would let the queue
-    silently discard it, which is strictly worse than the backlog the classes
-    exist to prevent. So the migration of existing call sites is safe by
-    construction — declaring nothing changes nothing.
-
-    Apply to methods whose body is a PURE native-handle op (DuckDB/Kuzu/FAISS)
-    with no heavy compute — it then executes serially on the single writer
-    thread, so it can never race another handle user. The store must expose
-    ``self._writer`` (a SynthesisWriter or InlineWriter).
-
-    Re-entrancy is safe: ``submit_sync`` runs inline when already on the writer
-    thread, so a decorated method calling another decorated method does not
-    deadlock. Do NOT use this on methods that embed/compute heavily (split the
-    compute off and submit only the handle op) — the fork GC's N+1 was exactly
-    that mistake and it stalled the nightly sweep permanently.
-    """
+    """Decorator: run a store method on its ``self._writer`` thread."""
     import functools
 
     def _wrap(method: Callable, op_class: str) -> Callable:
         @functools.wraps(method)
         def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
-            # Prefer `self._db_writer` when the store already uses `self._writer`
-            # for something else (HypothesisForkStore / EngramStore hold the
-            # bus-only OuterMemoryWriter on `self._writer`); else `self._writer`
-            # IS the SynthesisWriter (ActivationStore, buffer/skill/vector stores).
             w = getattr(self, "_db_writer", None) or self._writer
             return w.submit_sync(lambda: method(self, *args, **kwargs),
                                  op_class=op_class,
@@ -842,13 +601,7 @@ def on_writer(method_or_class: Any = None, **_kw: Any) -> Callable:
 
 
 class _GuardedConn:
-    """Thread-guard proxy over a DuckDB/Kuzu Connection.
-
-    Delegates every attribute to the wrapped connection, but intercepts the
-    mutating/execution entry points (``execute``/``executemany``) to assert the
-    call is on the writer thread — raising :class:`WriterThreadViolation`
-    otherwise. Result objects (``.fetchall()`` etc.) are returned as-is; they
-    are consumed inside the same submitted closure, on the writer thread."""
+    """Thread-guard proxy over a DuckDB/Kuzu Connection."""
 
     __slots__ = ("_writer", "_conn")
 
@@ -865,10 +618,6 @@ class _GuardedConn:
         return self._conn.executemany(*args, **kwargs)
 
     def __getattr__(self, name: str) -> Any:
-        # Passthrough for non-execution attributes (close, checkpoint, cursor,
-        # commit helpers, etc.). DuckDB/Kuzu transactions in this codebase are
-        # SQL-driven via .execute("BEGIN"/"COMMIT"/"ROLLBACK"), so the guard on
-        # execute() already covers the transaction path.
         return getattr(self._conn, name)
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -876,7 +625,8 @@ class _GuardedConn:
 
 
 def guard_conn(writer: SynthesisWriter, conn: Any) -> Any:
-    """Wrap a DuckDB/Kuzu connection so any off-writer-thread ``execute`` raises
-    WriterThreadViolation. Hand the guarded object to the stores; they may hold
-    the reference freely — it can only be *invoked* inside a writer closure."""
+    """Wrap a DuckDB/Kuzu connection so any off-writer-thread ``execute`` raises WriterThreadViolation. Hand the
+    guarded object to the stores; they may hold the reference freely — it can only be *invoked* inside a writer
+    closure.
+    """
     return _GuardedConn(writer, conn)

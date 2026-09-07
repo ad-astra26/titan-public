@@ -1,19 +1,4 @@
 //! titan-outer-spirit-rs — Outer-spirit trinity daemon.
-//!
-//! Per SPEC §9.A `titan-outer-spirit-rs` row + §18.1 + master plan
-//! §10.6 chunk C6-5. Jittered ~30s ±10% tick, reads outer_body_5d.bin
-//! + outer_mind_15d.bin (Observer Principle G8) + sensor_cache_outer_spirit
-//! (msgpack pre-aggregated outer-state from Python sidecar), computes
-//! 45D Sat-Chit-Ananda Material (SAT[0:15] + CHIT[15:30] + ANANDA[30:45]),
-//! writes outer_spirit_45d.bin (204 bytes total) content-hash gated.
-//!
-//! **Two distinct publications per tick:**
-//! 1. SPIRIT_STATE (P1, src=outer, full 45D unmasked) — for L2 consumers
-//!    (CGN, reasoning, MSL) that need the complete spirit state.
-//! 2. OUTER_SPIRIT_FILTER_DOWN (P1, LOCAL bias) — payload contains
-//!    `outer_spirit_content[40]` = `outer_spirit_45d[5:45]` with observer
-//!    dims `[0:5]` MASKED per SPEC G8 + §10.F step 3 (Observer Principle:
-//!    "Spirit observer is a reflection surface, not a target of filtering").
 
 use titan_outer_spirit_rs::tick_loop;
 

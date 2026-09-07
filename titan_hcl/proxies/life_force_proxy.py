@@ -1,34 +1,4 @@
-"""
-LifeForce Proxy — bridge to the supervised life_force_worker subprocess.
-
-Phase C v1.8.3 (D-SPEC-57) per rFP_titan_hcl_l2_separation_strategy §4.G.
-Replaces the in-process `LifeForceEngine` reference at
-`cognitive_worker.py:1558` chunk 8M.6 (Track 1 drift retired).
-
-Classification per SPEC Preamble G18-G22:
-
-  • get_chi_total / get_metabolic_drain /        → SHM read of
-    get_chi_state (full payload) / get_state /     life_force_state.bin
-    get_developmental_phase / get_circulation /    (G18 sub-µs — hot
-    is_dreaming                                    path for cognitive_worker
-                                                   MSL static_context,
-                                                   reasoning body_state,
-                                                   hormonal_pressure inputs,
-                                                   ground_up enricher
-                                                   chi_overlay, NN
-                                                   modulation cap)
-
-  • get_stats / get_chi_history /                → bus.request_async
-    get_contemplation_status                       work-RPC ≤5s per
-                                                   G19 strict. Allow-listed
-                                                   under `life_force_proxy:`
-                                                   in `phase_c_rpc_exemptions.yaml`.
-
-The proxy mirrors `MetabolismShmReader` + `MetabolismProxy` ergonomics
-exactly (matches §4.J D-SPEC-51 pattern). cognitive_worker instantiates
-`LifeForceShmReader` directly at the 5 hot-path read sites; plugin
-wires `LifeForceProxy` for full-surface access.
-"""
+"""LifeForce Proxy — bridge to the supervised life_force_worker subprocess."""
 from __future__ import annotations
 
 import asyncio
@@ -63,20 +33,7 @@ _COLD_DEFAULT_PHASE = "BIRTH"
 
 
 class LifeForceShmReader:
-    """Sub-µs SHM-direct reader for life_force_state.bin hot-path fields.
-
-    Used by cognitive_worker at 5 sites previously reading
-    `life_force_engine._latest_chi.get("total")` and `_metabolic_drain`
-    directly (MSL static_context build, reasoning body_state,
-    hormonal_pressure inputs, ground_up enricher chi_overlay, NN
-    modulation cap). Also embedded in LifeForceProxy for the full
-    surface.
-
-    No bus dependency — only a per-Titan SHM root path is needed.
-
-    Cold-boot tolerant: returns sensible defaults if the slot hasn't
-    been written yet (worker not yet up, or first run after restart).
-    """
+    """Sub-µs SHM-direct reader for life_force_state.bin hot-path fields."""
 
     def __init__(self, titan_id: Optional[str] = None,
                  shm_root: Optional[Path] = None):
@@ -132,14 +89,12 @@ class LifeForceShmReader:
     # ── Diagnostic reads (full payload) ───────────────────────────────
 
     def get_chi_state(self) -> dict[str, Any]:
-        """Full life_force_state.bin payload (msgpack-decoded). Empty dict
-        on cold-boot."""
+        """Full life_force_state.bin payload (msgpack-decoded). Empty dict on cold-boot."""
         decoded = self._read_state()
         return decoded if isinstance(decoded, dict) else {}
 
     def get_state(self) -> str:
-        """Behavioral state classifier
-        (FLOURISHING/HEALTHY/CONSERVING/SURVIVAL/STARVATION/BOOTSTRAP)."""
+        """Behavioral state classifier (FLOURISHING/HEALTHY/CONSERVING/SURVIVAL/STARVATION/BOOTSTRAP)."""
         decoded = self._read_state()
         if decoded is None:
             return _COLD_DEFAULT_STATE
@@ -171,17 +126,7 @@ class LifeForceShmReader:
 
 
 class LifeForceProxy:
-    """Drop-in proxy for the life_force_worker subprocess.
-
-    Replaces the in-process `LifeForceEngine` reference per rFP §4.G +
-    D-SPEC-57. Exposes:
-
-      - Hot reads (SHM, sub-µs): get_chi_total, get_metabolic_drain,
-        get_chi_state, get_state, get_developmental_phase, get_circulation,
-        is_dreaming (delegated to embedded LifeForceShmReader).
-      - Diagnostic queries (work-RPC ≤5s): get_stats, get_chi_history,
-        get_contemplation_status.
-    """
+    """Drop-in proxy for the life_force_worker subprocess."""
 
     def __init__(self, bus: DivineBus, guardian: Guardian):
         self._bus = bus
@@ -194,9 +139,8 @@ class LifeForceProxy:
         self._reader = LifeForceShmReader()
 
         logger.info(
-            "[LifeForceProxy] initialized — SHM-direct reads for chi_total "
-            "+ metabolic_drain + state; bus work-RPC for get_stats + "
-            "chi_history + contemplation_status (rFP §4.G + D-SPEC-57)")
+            "[LifeForceProxy] initialized — SHM-direct reads for chi_total + metabolic_drain + state; bus work-RPC for "
+            "get_stats + chi_history + contemplation_status")
 
     # ── Lifecycle ────────────────────────────────────────────────────
 
@@ -232,7 +176,6 @@ class LifeForceProxy:
     def is_dreaming(self) -> bool:
         return self._reader.is_dreaming()
 
-    # ── Work-RPC primitives (G19 ≤5s) ────────────────────────────────
 
     async def _work_rpc_async(self, action: str, extra: dict | None = None,
                               timeout: float = 5.0) -> dict:
@@ -283,9 +226,9 @@ class LifeForceProxy:
     # ── Diagnostic queries (work-RPC) ────────────────────────────────
 
     async def get_stats(self) -> dict[str, Any]:
-        """LifeForceEngine.get_stats() proxy — total_evaluations, current_state,
-        last_chi, contemplation_phase, conviction_counter, chi_trend,
-        metabolic_drain, total_neuromod_cost, total_somatic_cost, is_dreaming."""
+        """LifeForceEngine.get_stats() proxy — total_evaluations, current_state, last_chi, contemplation_phase,
+        conviction_counter, chi_trend, metabolic_drain, total_neuromod_cost, total_somatic_cost, is_dreaming.
+        """
         result = await self._work_rpc_async("get_stats")
         if isinstance(result, dict):
             inner = result.get("result")
@@ -304,8 +247,9 @@ class LifeForceProxy:
         return []
 
     async def get_contemplation_status(self) -> dict[str, Any]:
-        """Contemplation/GRAND-CYCLE state — {active, phase, phase_name,
-        conviction, conviction_threshold, mature_enough}."""
+        """Contemplation/GRAND-CYCLE state — {active, phase, phase_name, conviction, conviction_threshold,
+        mature_enough}.
+        """
         result = await self._work_rpc_async("get_contemplation_status")
         if isinstance(result, dict):
             inner = result.get("result")

@@ -1,21 +1,4 @@
-"""Decoupled degraded-health alert push (W8, decision #13/#14).
-
-The Console Agent's killer feature: because it runs in its own crash domain
-(stdlib-only, not Guardian-supervised), it can tell the owner *why their Titan
-is down* — over Telegram — precisely when the Titan (and its own command bot)
-can't. This module is the outbound push half:
-
-  - resolve_telegram_creds() reads the bot token + chat id straight from
-    config.toml/secrets.toml with stdlib tomllib (NO titan_hcl import — the
-    whole point is to survive a broken Titan).
-  - HealthMonitor polls titan_status() on a timer and pushes a Telegram alert
-    on a state TRANSITION (up→down with the why + journal tail; down→up
-    recovery). Edge-triggered + deduped so a flapping Titan doesn't spam.
-
-The inbound `/status` command stays with the in-Titan CommandRegistry (works
-when the Titan is up); the agent does not poll getUpdates (that would steal
-updates from the Titan's own bot on the shared token). Push-only here.
-"""
+"""Decoupled degraded-health alert push (decision #13/#14)."""
 from __future__ import annotations
 
 import json
@@ -39,13 +22,7 @@ def _read_toml(path: Path) -> dict:
 
 
 def resolve_telegram_creds(ctx: Context) -> tuple[Optional[str], Optional[str]]:
-    """(bot_token, chat_id) from config.toml ⊕ secrets.toml ⊕ [console] override.
-
-    Precedence (high→low): secrets.toml > config.toml; within each, a [console]
-    section override beats the shared [channels]/[maker_relationship] keys so an
-    owner can route console alerts to a different chat without touching the
-    Titan's own bot config.
-    """
+    """(bot_token, chat_id) from config.toml ⊕ secrets.toml ⊕ [console] override."""
     config = _read_toml(ctx.install_root / "titan_hcl" / "config.toml")
     secrets = _read_toml(_secrets_path(ctx))
 
@@ -67,12 +44,7 @@ def resolve_telegram_creds(ctx: Context) -> tuple[Optional[str], Optional[str]]:
 
 
 def resolve_internal_key(ctx: Context) -> Optional[str]:
-    """api.internal_key from secrets.toml ⊕ config.toml (secrets wins).
-
-    This is the owner auth the console sends as X-Titan-Internal-Key to chat with
-    its own Titan (pitch_chat owner bypass). setup_titan generates it into
-    ~/.titan/secrets.toml [api] at install.
-    """
+    """api.internal_key from secrets.toml ⊕ config.toml (secrets wins)."""
     config = _read_toml(ctx.install_root / "titan_hcl" / "config.toml")
     secrets = _read_toml(_secrets_path(ctx))
     for src in (secrets, config):                 # secrets wins
@@ -126,8 +98,7 @@ def format_alert(ctx: Context, status: dict) -> str:
 
 
 class HealthMonitor:
-    """Edge-triggered Telegram pusher. Poll check_once() on a timer (or let
-    start() run its own daemon thread)."""
+    """Edge-triggered Telegram pusher. Poll check_once() on a timer (or let start() run its own daemon thread)."""
 
     def __init__(self, ctx: Context, *, interval_s: float = 60.0,
                  sender=send_telegram, down_after: int = 3):
@@ -135,32 +106,13 @@ class HealthMonitor:
         self.interval_s = interval_s
         self._sender = sender
         self._last_up: Optional[bool] = None     # None = unknown (no alert on boot)
-        # Consecutive failed probes required before declaring DOWN.
-        #
-        # WHY (2026-08-21): the probe is a SINGLE `GET /health` with a 3.0s
-        # timeout (`titan_status._probe_health`) and the alert fired on any
-        # state change, so ONE slow sample produced "🔴 T1 is DOWN" followed by
-        # "✅ recovered" a minute later. Observed twice in ~1h on 2026-08-21
-        # (05:04→05:05, 06:16→06:17) while T1 had in fact been up CONTINUOUSLY
-        # for 4.5 days — the service never restarted, and `/health` measures
-        # 7ms mean / 14ms max, i.e. ~200x under the timeout.
-        #
-        # A single sample cannot distinguish "Titan is down" from "one probe was
-        # slow", and the probe runs in the SEPARATE titan_console process, so a
-        # stall on the monitor's own side is indistinguishable from a stall on
-        # Titan's. Confirming across consecutive polls is what makes this a
-        # LIVENESS check rather than a latency sample.
-        #
-        # Recovery stays edge-triggered on the FIRST success: being slow to say
-        # "down" is prudence, being slow to say "recovered" is just noise.
         self.down_after = max(1, int(down_after))
         self._consec_fail = 0
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
     def check_once(self) -> dict:
-        """One poll. Pushes an alert iff up/down state CHANGED. Returns a dict
-        describing what happened (for tests/logs)."""
+        """One poll. Pushes an alert iff up/down state CHANGED. Returns a dict describing what happened (for tests/logs)."""
         status = titan_status(self.ctx)
         up = bool(status.get("up"))
 
@@ -180,7 +132,7 @@ class HealthMonitor:
         if prev is None or prev == up:
             return {"transition": None, "up": up}
 
-        # App event channel: enqueue a health event to every paired phone (AG-EVT-3).
+        # App event channel: enqueue a health event to every paired phone.
         # Independent of Telegram + best-effort — the monitor must never crash the agent.
         try:
             from . import events, pairing

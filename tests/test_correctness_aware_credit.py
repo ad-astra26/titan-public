@@ -1,13 +1,4 @@
-"""Fix 1 (§24.10) — correctness-aware credit.
-
-When the OuterMetaPolicy chose a NON-tool action whose numeric claim the OVG
-POST-backstop had to SALVAGE (verdict "false" → the chosen action's answer was
-WRONG; `coding_sandbox` computed the right value), the reward must follow the
-verification OUTCOME, NOT the turn-judge's QUALITY score: credit `tool` (+1) AND
-penalize the chosen action (−1). These tests pin the producer payloads, the
-consumer training effect, the behavioral routing shift, and the `oracle` source
-authority — the live T3 soak proved the judge-quality reward alone collapses the
-policy to `direct` (2026-06-12)."""
+"""Fix 1 — correctness-aware credit."""
 import numpy as np
 
 from titan_hcl.modules.self_learning_worker import (
@@ -19,10 +10,6 @@ from titan_hcl.synthesis.outer_meta_policy import (
 TOOL = OUTER_ACTIONS.index("tool")
 DIRECT = OUTER_ACTIONS.index("direct")
 
-# These tests pin the PER-TURN correctness-credit training contract (immediate
-# policy.forward shift). With IQL on (the P2 default) _handle_reward buffers
-# instead of training per-turn, so they run the legacy REINFORCE path — which
-# also makes them the INV-MC-7 flag-off parity guard for correctness-aware credit.
 _LEGACY = {"synthesis": {"self_learning": {"oml_iql_enabled": False}}}
 
 
@@ -76,9 +63,9 @@ def test_consumer_credit_trains_tool_penalty_trains_chosen(tmp_path):
 
 
 def test_routing_shifts_toward_tool_after_repeated_salvage(tmp_path):
-    """The behavioral outcome: a feature-shape the policy keeps routing wrong
-    (its answer salvaged) is pushed toward `tool` over repeated corrections —
-    even starting from a policy that argmaxes `direct` on it."""
+    """The behavioral outcome: a feature-shape the policy keeps routing wrong (its answer salvaged) is pushed toward
+    `tool` over repeated corrections — even starting from a policy that argmaxes `direct` on it.
+    """
     store = _SelfLearningStore(path=str(tmp_path / "sl.duckdb"))
     np.random.seed(0)
     policy = OuterMetaPolicy(lr=0.05)

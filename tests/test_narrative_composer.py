@@ -1,4 +1,4 @@
-"""Tests for NarrativeComposer — Phase 6 multi-sentence narratives."""
+"""Tests for NarrativeComposer — multi-sentence narratives."""
 import os
 import pytest
 import tempfile

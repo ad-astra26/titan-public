@@ -1,10 +1,4 @@
 //! outer_mind_parity_dump — Cross-language parity helper for outer-mind 15D.
-//!
-//! Reads a JSON fixture from stdin (per `tests/parity/test_outer_mind_parity.py`
-//! schema), msgpack-encodes the source dict, invokes `project_outer_mind_15d`,
-//! emits a JSON `{"mind_15d": [...]}` object on stdout.
-//!
-//! Build: `cargo build -p titan-outer-mind-rs --example outer_mind_parity_dump`.
 
 use std::io::Read;
 
@@ -15,9 +9,8 @@ use titan_outer_mind_rs::tick_loop::project_outer_mind_15d;
 
 #[derive(Deserialize)]
 struct Fixture {
-    /// Raw upstream source dict (mirrors `outer_mind_sensor_refresh.py:SOURCE_KEYS`).
-    /// Encoded as JSON here; the harness converts JSON → msgpack to match
-    /// what the Python sidecar writes to `sensor_cache_outer_mind.bin`.
+    /// Raw upstream source dict (mirrors `outer_mind_sensor_refresh.py:SOURCE_KEYS`). Encoded as JSON here; the
+    /// harness converts JSON → msgpack to match what the Python sidecar writes to `sensor_cache_outer_mind.bin`.
     sources: JsonValue,
     /// Outer-body 5D vector (slot read freshly each tick by the Rust daemon).
     outer_body: Vec<f32>,

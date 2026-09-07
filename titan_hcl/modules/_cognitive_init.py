@@ -1,29 +1,4 @@
-"""Cognitive engine init helpers — extracted from spirit_worker.py.
-
-Per chunk 8C of PLAN_microkernel_phase_c_s8_cognitive_worker_extraction.md.
-
-Pure relocation — no behavior change. The four init helpers below were
-introduced in spirit_worker.py during the L3 cognitive engine bring-up
-(InnerTrinityCoordinator + ObservableEngine + NeuralNervousSystem +
-T2 state registries). Chunk 8E will add cognitive_worker.py which
-imports these same helpers for the l0_rust_enabled=true path; the
-legacy spirit_worker_main path (l0_rust_enabled=false) continues to
-import them too. The shared module ensures one canonical implementation
-honors G17 (one crate per concept — applied to Python by analogy).
-
-All helpers:
-    - Return None on failure (engines optional / lazy / per-Titan capability)
-    - Do all heavy imports lazily inside the function (per
-      feedback_lazy_imports_titan_hcl.md — heavy imports MUST be lazy)
-    - Use the [SpiritWorker] log prefix unchanged for chunk 8C (no behavior
-      change). Chunk 8E will genericize the prefix when cognitive_worker
-      starts calling these helpers.
-
-Path math note: `_cognitive_init.py` lives in the same directory as
-`spirit_worker.py` (titan_hcl/modules/). All `os.path.dirname(__file__)`
-expressions resolve identically — the relocation is bytewise behavior-
-preserving for `titan_params.toml` lookup + data_dir resolution.
-"""
+"""Cognitive engine init helpers — extracted from spirit_worker.py."""
 from __future__ import annotations
 
 import logging
@@ -34,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 
 def _init_observable_engine():
-    """Initialize T1 Observable Engine (5 observables × 6 body parts)."""
+    """"""
     try:
         from titan_hcl.logic.observables import ObservableEngine
         return ObservableEngine()
@@ -46,8 +21,8 @@ def _init_observable_engine():
 def _init_neural_nervous_system(config: dict):
     """Initialize V5 Neural Nervous System (config-driven, learned reflexes)."""
     try:
-        # RFP_config_as_shm_state §7.C/C.3b: read [neural_nervous_system] from
-        # the SHM slot (config-as-state, INV-CFG-7).
+        # C.3b: read [neural_nervous_system]
+        # the SHM slot (config-as-state).
         params_config = {}
         try:
             params_config = get_params("neural_nervous_system")
@@ -83,12 +58,7 @@ def _init_neural_nervous_system(config: dict):
 
 def _init_coordinator(inner_state, spirit_state, observable_engine,
                       neural_nervous_system=None, config: dict | None = None):
-    """Initialize T3 Inner Trinity Coordinator with T4/V5 Nervous System.
-
-    ``config`` (the full spirit worker config dict) is threaded through so
-    the [titan_vm] toml section reaches the lightweight T4 VM. Added
-    2026-04-16 with the [titan_vm] plumb fix.
-    """
+    """"""
     try:
         from titan_hcl.logic.inner_coordinator import InnerTrinityCoordinator
         # T4: Create NervousSystem with lightweight TitanVM (context-only)
@@ -144,7 +114,7 @@ def _init_coordinator(inner_state, spirit_state, observable_engine,
 
 
 def _init_t2_state_registries():
-    """Initialize T2 InnerState + SpiritState registries."""
+    """"""
     inner, spirit = None, None
     try:
         from titan_hcl.logic.inner_state import InnerState

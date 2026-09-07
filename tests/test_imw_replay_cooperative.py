@@ -1,8 +1,5 @@
-"""IMW boot-resilience (2026-06-18): the service-WAL replay must be COOPERATIVE +
-batched so a large uncommitted wal can't GIL-starve the heartbeat/bus threads →
-guardian kill → infinite boot loop (observed live on T1: 61MB wal, per-record
-COMMIT, no yield). Verifies a large wal (> 2× the replay batch) replays every good
-record, a poison-pill record is skipped (not fatal), and the offset advances.
+"""Verifies a large wal (> 2× the replay batch) replays every good record, a poison-pill record is skipped (not
+fatal), and the offset advances.
 """
 import asyncio
 import sqlite3

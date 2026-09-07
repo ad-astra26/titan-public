@@ -1,11 +1,4 @@
-"""Tests for titan_hcl.logic.meta_teacher.MetaTeacher.
-
-Covers per rFP §10 "Tests" checklist:
-  - evaluate_chain output shape (via parse_critique + build_feedback_payload)
-  - reward-weight schedule advances correctly across critique count
-  - sampling respects uncertainty_threshold + rate_cap + random_sample_rate
-  - disabled teacher produces no bus traffic
-"""
+"""Tests for titan_hcl.logic.meta_teacher.MetaTeacher."""
 import random
 import time
 
@@ -308,15 +301,9 @@ class TestTelemetry:
         assert t._schedule_phase_name() == "phase_2_stable"
 
 
-# ─────────────────────────────────────────────────────────────────────
-# v2 (2026-04-24) — MISSING-primitives-only + adoption intersection
-# ─────────────────────────────────────────────────────────────────────
 
 class TestV2PromptContract:
     def test_prompt_version_is_current(self):
-        # v2 = diversity-failure fix (2026-04-24 morning)
-        # v3 = teaching memory bump (rFP_meta_teacher_v2 Phase B, 2026-04-24)
-        # OBS-meta-teacher-* gates reset on any version bump.
         assert SYSTEM_PROMPT_VERSION >= 2
 
     def test_all_primitives_set_has_9(self):

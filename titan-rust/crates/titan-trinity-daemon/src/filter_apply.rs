@@ -1,67 +1,25 @@
 //! filter_apply — Daemon-side application of FILTER_DOWN multipliers.
-//!
-//! Mirrors `filter_down.py:483-498` + `titan_params.toml:256-284` byte-
-//! identically. Inner daemons receive UNIFIED_SPIRIT_FILTER_DOWN multipliers
-//! from titan-unified-spirit-rs (C-S4) AND optionally local
-//! INNER_SPIRIT_FILTER_DOWN multipliers from titan-inner-spirit-rs (THIS
-//! session). The two are composed multiplicatively + clipped, then applied
-//! multiplicatively to the daemon's tensor with `[0, 1]` clipping.
-//!
-//! # SPEC ground truths
-//!
-//! - **G5** FILTER_DOWN + GROUND_UP push toward 0.5 — productive tension.
-//! - **G7** Output is 120 multipliers (60 inner + 60 outer); inner consumed
-//!   here = body[5] + mind[15] + spirit_content[40] = 60.
-//! - **G8** Inner-Spirit observer dims `[0:5]` (= absolute `[20:25]`) NEVER
-//!   appear as multipliers. Daemon receives 40D for inner_spirit_content.
-//! - **G9** Spirit content multipliers scaled by
-//!   [`SPIRIT_FILTER_STRENGTH_MULT`] toward 1.0 — applied at PUBLISH side
-//!   (V5 engine's `_scale` per filter_down.py:737-740). Daemon-side apply
-//!   does NOT re-scale.
-//!
-//! # Constants
-//!
-//! All values lifted from SPEC G7 prose + `filter_down.py:50-52` +
-//! `titan_params.toml:256/262/284`. C-S3 lands them in
-//! `titan-core::constants` as `FILTER_DOWN_MULTIPLIER_FLOOR/CEIL/...` per
-//! SPEC TOML v0.1.3 (already in progress at
-//! `.claude/worktrees/phase_c_s3_substrate`). When C-S3 merges to titan-v6,
-//! refactor to `use titan_core::constants::FILTER_DOWN_*` and delete the
-//! local consts below.
-//!
-//! # EMA smoothing on the publisher side
-//!
-//! Per `filter_down.py:429` + `:742-743`, EMA happens at the V5 engine's
-//! publish path (smoothing 0.9 across consecutive UNIFIED_SPIRIT_FILTER_DOWN
-//! emissions). The DAEMON receives ALREADY-SMOOTHED multipliers and does
-//! NOT apply EMA again. The [`EmaSmoother`] helper in this module is for
-//! the **inner-spirit daemon's INNER_SPIRIT_FILTER_DOWN publish path** —
-//! when inner-spirit publishes its LOCAL multipliers, it smooths them
-//! exactly like V5 does.
 
-// SPEC v0.1.3 (C-S3) ships the canonical f64 versions in
+// ships the canonical f64 versions
 // titan-core::constants. Daemon-facing f32 aliases below — slot payloads
-// + multipliers are float32 per SPEC §7.1.
+// multipliers are float32
 
-/// Minimum severity multiplier — never fully mute a sense.
-/// Sourced from `titan_core::constants::FILTER_DOWN_MULTIPLIER_FLOOR`.
-/// Per SPEC G7 + `filter_down.py:50`.
+/// Minimum severity multiplier — never fully mute a sense. Sourced from
+/// `titan_core::constants::FILTER_DOWN_MULTIPLIER_FLOOR`. Per + `filter_down.py:50`.
 pub const MULTIPLIER_FLOOR: f32 = titan_core::constants::FILTER_DOWN_MULTIPLIER_FLOOR as f32;
 
-/// Maximum severity multiplier.
-/// Sourced from `titan_core::constants::FILTER_DOWN_MULTIPLIER_CEIL`.
-/// Per SPEC G7 + `filter_down.py:51`.
+/// Maximum severity multiplier. Sourced from `titan_core::constants::FILTER_DOWN_MULTIPLIER_CEIL`. Per +
+/// `filter_down.py:51`.
 pub const MULTIPLIER_CEIL: f32 = titan_core::constants::FILTER_DOWN_MULTIPLIER_CEIL as f32;
 
-/// Spirit content multiplier strength (pulls spirit mults toward 1.0).
-/// Sourced from `titan_core::constants::FILTER_DOWN_SPIRIT_STRENGTH_MULT`.
-/// Per SPEC G9 + `filter_down.py:737-740`. Applied at PUBLISH side.
+/// Spirit content multiplier strength (pulls spirit mults toward 1.0). Sourced from
+/// `titan_core::constants::FILTER_DOWN_SPIRIT_STRENGTH_MULT`. Per + `filter_down.py:737-740`. Applied at PUBLISH
+/// side.
 pub const SPIRIT_FILTER_STRENGTH_MULT: f32 =
     titan_core::constants::FILTER_DOWN_SPIRIT_STRENGTH_MULT as f32;
 
-/// EMA smoothing factor for multiplier updates between consecutive publishes.
-/// `new_mult = SMOOTHING * old + (1 - SMOOTHING) * incoming`.
-/// Per `filter_down.py:52 SMOOTHING=0.9` + `:742-743`.
+/// EMA smoothing factor for multiplier updates between consecutive publishes. `new_mult = SMOOTHING * old + (1 -
+/// SMOOTHING) * incoming`. Per `filter_down.py:52 SMOOTHING=0.9` + `:742-743`.
 pub const FILTER_DOWN_EMA_SMOOTHING: f32 = 0.9;
 
 /// Tensor value lower bound (Titan tensors live in `[0, 1]`).
@@ -70,10 +28,7 @@ pub const TENSOR_MIN: f32 = 0.0;
 /// Tensor value upper bound.
 pub const TENSOR_MAX: f32 = 1.0;
 
-/// Apply a multiplier vector to a tensor in place. `out[i] = clip(tensor[i] *
-/// mults[i], TENSOR_MIN, TENSOR_MAX)`.
-///
-/// `tensor.len()` and `mults.len()` MUST match. Shorter `mults` panics.
+/// Apply a multiplier vector to a tensor in place.
 pub fn apply_multipliers(tensor: &mut [f32], mults: &[f32]) {
     debug_assert_eq!(tensor.len(), mults.len(), "tensor + mults dim mismatch");
     for i in 0..tensor.len() {
@@ -81,12 +36,7 @@ pub fn apply_multipliers(tensor: &mut [f32], mults: &[f32]) {
     }
 }
 
-/// Compose two multiplier vectors element-wise: `out[i] = clip(a[i] * b[i],
-/// FLOOR, CEIL)`. Used to combine UNIFIED + LOCAL filter_down multipliers
-/// before apply.
-///
-/// Returns a new `Vec<f32>` since fixed-size composition lives at the call
-/// site.
+/// Used to combine UNIFIED + LOCAL filter_down multipliers before apply.
 pub fn compose_multipliers(a: &[f32], b: &[f32], floor: f32, ceil: f32) -> Vec<f32> {
     debug_assert_eq!(a.len(), b.len(), "a + b dim mismatch");
     a.iter()
@@ -95,26 +45,21 @@ pub fn compose_multipliers(a: &[f32], b: &[f32], floor: f32, ceil: f32) -> Vec<f
         .collect()
 }
 
-/// Compose two multiplier vectors with the SPEC-default floor / ceil.
+/// Compose two multiplier vectors with the -default floor / ceil.
 pub fn compose_multipliers_default(a: &[f32], b: &[f32]) -> Vec<f32> {
     compose_multipliers(a, b, MULTIPLIER_FLOOR, MULTIPLIER_CEIL)
 }
 
-/// Apply spirit-strength scaling (pulls multipliers toward 1.0): `out[i] =
-/// (m[i] - 1.0) * k + 1.0`. Used by inner-spirit daemon when publishing
-/// INNER_SPIRIT_FILTER_DOWN. Per `filter_down.py:737-740`.
+/// Used by inner-spirit daemon when publishing INNER_SPIRIT_FILTER_DOWN. Per `filter_down.py:737-740`.
 pub fn apply_spirit_strength(mults: &mut [f32], strength: f32) {
     for m in mults.iter_mut() {
         *m = (*m - 1.0) * strength + 1.0;
     }
 }
 
-/// Stateful EMA smoother for multiplier publish paths. Inner-spirit holds
-/// one of these per multiplier vector field (inner_body / inner_mind /
-/// inner_spirit_content) and runs `update(new_mults)` per publish to get
+/// Stateful EMA smoother for multiplier publish paths. Inner-spirit holds one of these per multiplier vector
+/// field (inner_body / inner_mind / inner_spirit_content) and runs `update(new_mults)` per publish to get
 /// smoothed values.
-///
-/// Mirrors `filter_down.py:742-743` byte-identically.
 #[derive(Debug, Clone)]
 pub struct EmaSmoother {
     smoothing: f32,
@@ -123,8 +68,8 @@ pub struct EmaSmoother {
 }
 
 impl EmaSmoother {
-    /// New smoother of size `dim`. State initialized to zeros (overwritten
-    /// on first `update` call to avoid bias toward zero).
+    /// New smoother of size `dim`. State initialized to zeros (overwritten on first `update` call to avoid bias
+    /// toward zero).
     pub fn new(dim: usize) -> Self {
         Self::with_smoothing(dim, FILTER_DOWN_EMA_SMOOTHING)
     }
@@ -138,8 +83,7 @@ impl EmaSmoother {
         }
     }
 
-    /// First-call replaces state directly with `new` (avoids bias toward
-    /// zero start). Subsequent calls EMA-smooth.
+    /// First-call replaces state directly with `new` (avoids bias toward zero start). Subsequent calls EMA-smooth.
     pub fn update(&mut self, new: &[f32]) -> &[f32] {
         debug_assert_eq!(new.len(), self.state.len(), "EMA dim mismatch");
         if !self.initialized {

@@ -1,16 +1,4 @@
-"""
-Observatory SQLite Database — long-term metrics, expressive archive, and event history.
-
-Lightweight persistent storage for the Observatory Dashboard.
-All writes happen via background calls; reads are lazy-loaded on user request.
-Zero new dependencies — uses Python stdlib sqlite3.
-
-Per-process singleton (`get_observatory_db()`): collapses any in-process
-duplicate constructions to one instance. Cross-process coherence is handled
-by the canonical-mode writer daemon (see rFP_universal_sqlite_writer.md);
-the singleton is defense-in-depth against accidental N-instance bugs in the
-same process.
-"""
+"""Observatory SQLite Database — long-term metrics, expressive archive, and event history."""
 import json
 import logging
 import os
@@ -192,16 +180,6 @@ class ObservatoryDB:
     """Thread-safe SQLite wrapper for Observatory long-term storage."""
 
     def __init__(self, db_path: str = None, writer_client=None):
-        # Track whether the caller passed an explicit db_path. Production
-        # callers leave it None; test callers pass a tmp file. Only the
-        # explicit case needs the path-isolation guard against silently
-        # diverging from the writer's configured DB. (rFP_universal_sqlite_
-        # writer 2026-04-27 hot-fix: the previous guard fired in production
-        # too because cfg.db_path is relative `data/observatory.db` while
-        # self._db_path resolves to absolute via __file__, so the comparison
-        # always failed → writer client silently skipped → all writes went
-        # direct-to-disk → multi-process lock contention. This is what
-        # caused BUG-TRINITY-SNAPSHOT-DB-LOCKED to keep firing post-Phase-2.)
         explicit_db_path = db_path is not None
         if db_path is None:
             base = os.path.join(os.path.dirname(__file__), "..", "..", "data")
@@ -210,15 +188,6 @@ class ObservatoryDB:
         self._db_path = os.path.normpath(db_path)
         self._lock = threading.Lock()
         self._init_db()
-        # rFP_observatory_writer_service Phase 1: optional writer client.
-        # If [persistence_observatory].enabled = true, we route writes through
-        # a second IMW-pattern daemon to relieve multi-process lock contention.
-        # The client handles all mode logic (disabled/shadow/dual/canonical/
-        # hybrid + per-table cutover via tables_canonical); ObservatoryDB
-        # just calls _route_write() and lets the client decide direct vs writer.
-        # Caller may pass an explicit client; otherwise we auto-construct from
-        # [persistence_observatory] section so existing instantiation sites
-        # don't need code changes.
         self._writer = writer_client
         if self._writer is None:
             try:
@@ -227,15 +196,6 @@ class ObservatoryDB:
                     InnerMemoryWriterClient,
                 )
                 cfg = IMWConfig.from_titan_config_section("persistence.observatory")
-                # Path-isolation safety — only checked when caller passed an
-                # explicit db_path. The check uses realpath to handle
-                # absolute-vs-relative + symlinks; tested against the
-                # writer's configured DB (also realpath'd from cwd). Two
-                # paths that resolve to the same file are equivalent — only
-                # genuinely different files (e.g., tmp test files) trip the
-                # guard. Production case (db_path=None) skips the guard
-                # entirely because the constructor's default IS the writer's
-                # configured DB by construction.
                 if explicit_db_path and cfg.db_path:
                     self_real = os.path.realpath(self._db_path)
                     cfg_real = os.path.realpath(cfg.db_path)
@@ -288,16 +248,7 @@ class ObservatoryDB:
         return conn
 
     def _route_write(self, sql: str, params: tuple, *, table: str) -> None:
-        """Single write helper.
-
-        Phase 4 sunset (2026-04-21, post 30-min canonical soak with zero errors
-        across 25,107 writes): when writer is enabled, it is the SOLE write
-        path. Errors propagate to caller — no silent direct-path fallback.
-        Loud failure beats silent data divergence.
-
-        Direct path remains in place for the writer-disabled deployment case
-        (e.g. someone running ObservatoryDB without the writer service).
-        """
+        """Single write helper."""
         if self._writer is not None:
             self._writer.write(sql, params, table=table)
             return
@@ -310,15 +261,7 @@ class ObservatoryDB:
                 conn.close()
 
     def flush(self, timeout: float = 30.0) -> None:
-        """Block until buffered async writes are ACKed by the writer daemon.
-
-        AUDIT §C fix (rFP §P2): the InnerMemoryWriterClient buffers writes and
-        ACKs them asynchronously. observatory_worker had no flush at
-        MODULE_SHUTDOWN, so snapshot writes queued in the final second(s) before
-        a hot-reload / kill-respawn silently evaporated. The worker now calls
-        this in its `finally`. No-op when running writer-disabled (direct WAL —
-        already committed synchronously).
-        """
+        """Block until buffered async writes are ACKed by the writer daemon."""
         if self._writer is not None:
             try:
                 self._writer.flush(timeout=timeout)
@@ -355,16 +298,7 @@ class ObservatoryDB:
         )
 
     def get_vital_history(self, days: int = 7, metrics: list = None) -> list[dict]:
-        """
-        Fetch vital snapshot history.
-
-        Args:
-            days: How many days back to query.
-            metrics: Optional list of column names to return. None = all.
-
-        Returns:
-            List of dicts with ts + requested metrics, ordered by time ascending.
-        """
+        """Fetch vital snapshot history."""
         cutoff = int(time.time()) - (days * 86400)
         all_cols = [
             "ts", "sovereignty_pct", "life_force_pct", "sol_balance", "energy_state",
@@ -415,15 +349,7 @@ class ObservatoryDB:
         )
 
     def get_trinity_history(self, hours: int = 24) -> list[dict]:
-        """
-        Fetch Trinity tensor time-series.
-
-        Args:
-            hours: How many hours back to query.
-
-        Returns:
-            List of dicts with ts, body/mind/spirit tensors, loss, distances.
-        """
+        """Fetch Trinity tensor time-series."""
         cutoff = int(time.time()) - (hours * 3600)
         with self._lock:
             conn = self._connect()
@@ -507,11 +433,6 @@ class ObservatoryDB:
             (ts, type_, title, content, media_path, media_hash, meta_json),
             table="expressive_archive",
         )
-        # rFP_trinity_130d_awakening Phase 2 — fan out to inner perception
-        # tracker. Plugin sets ``self._on_expressive_create_hook`` at boot;
-        # all record_expressive sites (helpers, meditation, etc.) notify
-        # InnerPerceptionState through this single point. Best-effort —
-        # hook errors must NEVER break archival.
         hook = getattr(self, "_on_expressive_create_hook", None)
         if hook is not None:
             try:
@@ -560,11 +481,7 @@ class ObservatoryDB:
     # ------------------------------------------------------------------
 
     def record_event(self, event_type: str, summary: str = "", details: dict = None):
-        """Log a significant event (meditation, guardian_block, memory_commit, etc.).
-
-        rFP_observatory_writer_service: event_log is the **first canary table**
-        for Phase 2 canonical cutover (highest contention → highest payoff).
-        """
+        """Log a significant event (meditation, guardian_block, memory_commit, etc.)."""
         ts = int(time.time())
         details_json = json.dumps(details) if details else "{}"
         self._route_write(
@@ -574,28 +491,7 @@ class ObservatoryDB:
         )
 
     def prune_event_log(self, keep_rows: int = 100_000) -> int:
-        """Bound `event_log` to the newest `keep_rows`. Returns rows deleted.
-
-        WHY THIS EXISTS. `event_log` was append-only with **no retention of any
-        kind** and had grown to **12,418,808 rows / ~4.3 GB** on T1 — 94% of
-        observatory.db and the single largest reclaimable item on a box at 93%
-        disk (2026-08-16).
-
-        Safe by construction: every reader takes only the newest rows —
-        `dashboard.py` (`ORDER BY ts DESC LIMIT 20`), `pitch_chat.py`
-        (`ORDER BY ts DESC LIMIT ?`) and `get_events` (`ORDER BY ts DESC LIMIT ?
-        OFFSET ?`). Nothing scans the tail, so old rows are unreachable by the
-        product. `keep_rows` is deliberately generous (100k ≈ far beyond any
-        page the UI can reach) so paging can never fall off the end.
-
-        Deletes by id, not by timestamp: `id` is the INTEGER PRIMARY KEY, so the
-        cut is index-driven and cannot be skewed by clock changes or by rows
-        that share a `ts` (ts has 1-second resolution and bursts share it).
-
-        NOTE: DELETE returns pages to the SQLite freelist — the FILE only
-        shrinks on VACUUM, which needs exclusive access. Pruning stops the
-        growth immediately; reclaiming the bytes is a maintenance-window step.
-        """
+        """Bound `event_log` to the newest `keep_rows`. Returns rows deleted."""
         with self._lock:
             conn = self._connect()
             try:
@@ -712,17 +608,7 @@ class ObservatoryDB:
         )
 
     def get_reflex_history(self, hours: int = 24, reflex_type: str = None, limit: int = 200) -> list[dict]:
-        """
-        Fetch reflex firing history.
-
-        Args:
-            hours: How many hours back to query.
-            reflex_type: Optional filter by reflex type.
-            limit: Max rows to return.
-
-        Returns:
-            List of reflex log dicts, newest first.
-        """
+        """Fetch reflex firing history."""
         cutoff = int(time.time()) - (hours * 3600)
         with self._lock:
             conn = self._connect()
@@ -744,9 +630,7 @@ class ObservatoryDB:
                 conn.close()
 
     def get_reflex_stats(self, hours: int = 24) -> dict:
-        """
-        Aggregate reflex statistics: fire counts, success rates, avg confidence per type.
-        """
+        """Aggregate reflex statistics: fire counts, success rates, avg confidence per type."""
         cutoff = int(time.time()) - (hours * 3600)
         with self._lock:
             conn = self._connect()
@@ -839,16 +723,7 @@ class ObservatoryDB:
         )
 
     def get_v4_history(self, hours: int = 24, scalars_only: bool = False) -> list[dict]:
-        """
-        Fetch V4 Time Awareness time-series.
-
-        Args:
-            hours: How many hours back to query.
-            scalars_only: If True, return only ts + scalar columns (faster for graphs).
-
-        Returns:
-            List of dicts ordered by time ascending.
-        """
+        """Fetch V4 Time Awareness time-series."""
         cutoff = int(time.time()) - (hours * 3600)
 
         if scalars_only:
@@ -887,31 +762,12 @@ class ObservatoryDB:
     # ------------------------------------------------------------------
 
     def prune_old_data(self, max_days: int = 90):
-        """Remove data older than max_days to keep the DB lean.
-
-        Two failure modes this guards against (2026-04-21 fix):
-        1. **VACUUM-blocks-writer**: The original implementation ran a
-           DB-wide VACUUM at the end of prune. On a 1.88 GB observatory.db,
-           VACUUM holds an exclusive lock for minutes — fatal for the new
-           observatory_writer service. We skip VACUUM when the writer is
-           enabled (writer service can do maintenance separately).
-        2. **DELETE-races-writer**: With writer active, direct DELETEs
-           contend for the lock. We route DELETEs through the writer so
-           it serializes them with INSERTs.
-
-        Pre-existing observation: spirit_worker calls this method after
-        EVERY dream cycle (~22 min on T1/T2/T3) — far more frequent than
-        necessary. A separate follow-up should cap to once per day.
-        """
+        """Remove data older than max_days to keep the DB lean."""
         cutoff = int(time.time()) - (max_days * 86400)
         tables = ["vital_snapshots", "event_log", "guardian_log",
                   "trinity_snapshots", "growth_snapshots", "v4_snapshots",
                   "reflex_log"]
         if self._writer is not None:
-            # Route DELETEs through writer so they serialize with INSERTs.
-            # Skip VACUUM — writer-side maintenance handles it (and a 1.88GB
-            # VACUUM under load is exactly what triggered the T3 degradation
-            # incident on 2026-04-21).
             for table in tables:
                 self._route_write(
                     f"DELETE FROM {table} WHERE ts < ?",
@@ -936,7 +792,7 @@ class ObservatoryDB:
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Per-process singleton accessor — rFP_universal_sqlite_writer Phase 2
+# Per-process singleton accessor
 # ──────────────────────────────────────────────────────────────────────
 
 _singleton_lock = threading.Lock()
@@ -944,19 +800,7 @@ _singleton_instance: Optional["ObservatoryDB"] = None
 
 
 def get_observatory_db(db_path: Optional[str] = None) -> "ObservatoryDB":
-    """Return the per-process ObservatoryDB singleton.
-
-    Multiple call sites historically constructed `ObservatoryDB()` directly,
-    producing N parallel SQLite connections + N writer-clients per process.
-    Closing `BUG-TRINITY-SNAPSHOT-DB-LOCKED` requires a single instance per
-    process (cross-process coherence is then provided by the canonical-mode
-    writer daemon — see [persistence_observatory] in config.toml).
-
-    `db_path`: if specified AND differs from the existing singleton's path,
-    a new instance is constructed and returned WITHOUT replacing the
-    singleton (test isolation: temp files stay isolated from production).
-    Pass None in production code.
-    """
+    """Return the per-process ObservatoryDB singleton."""
     global _singleton_instance
     if db_path is not None:
         # Test/explicit-path branch: never poison the singleton.
@@ -983,11 +827,7 @@ def get_observatory_db(db_path: Optional[str] = None) -> "ObservatoryDB":
 
 
 def reset_observatory_db_singleton_for_tests() -> None:
-    """Reset the singleton so a test can get a fresh instance.
-
-    DO NOT call from production code — only from pytest fixtures that need
-    to verify the singleton's lazy init or swap in a new db_path.
-    """
+    """Reset the singleton so a test can get a fresh instance."""
     global _singleton_instance
     with _singleton_lock:
         _singleton_instance = None

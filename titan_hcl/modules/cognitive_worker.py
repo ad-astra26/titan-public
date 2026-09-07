@@ -1,92 +1,4 @@
-"""cognitive_worker — Python L2 module hosting the L3 cognitive engines.
-
-CANONICAL L2 WORKER TEMPLATE
-============================
-This file is the canonical template for the L2 separation strategy
-(rFP_titan_hcl_l2_separation_strategy.md §6). Worker #1 of the 14
-candidate L2 extractions ships here; workers #2 (expression_worker),
-#3 (social_worker), #4 (meditation_worker), … COPY this file's shape
-when they ship. Sections labelled ``=== BOILERPLATE ===`` are the
-parts to copy verbatim (rename ``CognitiveWorker`` log prefix +
-``cognitive_worker_main`` → ``<your>_worker_main`` + flag check).
-Sections labelled ``=== MODULE-SPECIFIC ===`` are the parts to replace
-with your module's engine init + dispatcher logic. Comments inside the
-file flag both.
-
-Per chunk 8E of PLAN_microkernel_phase_c_s8_cognitive_worker_extraction.md
-+ SPEC §1 glossary (cognitive_worker term) + SPEC §9.B Python tree (NEW v0.1.8).
-
-ACTIVE UNDER: ``microkernel.l0_rust_enabled = true`` ONLY.
-Under ``l0_rust_enabled = false`` the legacy ``spirit_worker_main`` code path
-runs the cognitive engines instead per Maker D3 (b) — cognitive_worker
-exits early in that mode (after MODULE_READY) so no double-cognitive-engine
-work runs simultaneously.
-
-This module is the architecturally-correct home for the L3 cognitive engines.
-It replaced ``spirit_worker.py``'s slim-shim 4A interim (the function
-formerly named ``_spirit_worker_shim_loop``, deleted in chunk 8I and
-replaced with a heartbeat-only ``_spirit_worker_heartbeat_stub`` for the
-l0_rust_enabled=true mode). cognitive_worker owns:
-  - ``ReasoningEngine`` + ``MetaReasoningEngine``
-  - ``DreamingEngine`` + ``TopologyEngine`` + ``NeuralNervousSystem`` (via
-    ``InnerTrinityCoordinator``)
-  - ``PiHeartbeatMonitor``, ``ObservableEngine``, ``ExpressionManager``
-  - ``ChainArchive``, ``MetaWisdomStore``, ``MetaAutoencoder``
-  - ``InnerState``, ``SpiritState`` (T2 registries)
-
-Subscribe contract (SPEC §8.5): 3 trinity event TYPES — BODY_STATE,
-MIND_STATE, SPIRIT_STATE — coalesce-disambiguated by ``payload.src ∈
-{"inner", "outer"}`` for 6 streams. Dispatcher fans into 6 first-class
-internal cache slots (``_inner_body_state``, ``_outer_body_state``, …)
-per G1 inner↔outer doctrinal symmetry. The 6-stream symmetry Maker D5
-specified is preserved via the bus broker's ``coalesce=("src", "type")``
-design — inner-BODY and outer-BODY occupy separate coalesce slots, both
-survive backpressure.
-
-Adaptive consciousness epoch driver (1–30s tick, Schumann_body × {1, 9, 27}):
-  - ``COGNITIVE_EPOCH_MIN_INTERVAL_S``     = 1.15  (1× Schumann body  — floor)
-  - ``COGNITIVE_EPOCH_DEFAULT_INTERVAL_S`` = 10.35 (9× Schumann body  — legacy parity)
-  - ``COGNITIVE_EPOCH_MAX_INTERVAL_S``     = 31.05 (27× Schumann body — staleness ceiling)
-  - ``COGNITIVE_PERSIST_EVERY_N_EPOCHS``   = 100
-
-CHUNK SCOPE
------------
-Chunk 8E (this file): boot section (setup_worker_bus + pdeathsig + engine
-init via _cognitive_init) + ModuleSpec registration + heartbeat-only main
-loop. NO bus subscriptions, NO epoch driver, NO snapshot publishers — those
-land in chunks 8F → 8H.
-
-Chunk 8F (next): bus dispatcher — subscribe to BODY_STATE/MIND_STATE/
-SPIRIT_STATE/NEUROMOD_STATE/KERNEL_EPOCH_TICK/CGN_DREAM_CONSOLIDATE/
-CONVERSATION_STIMULUS/EXPERIENCE_STIMULUS/MODULE_SHUTDOWN/SAVE_NOW; fan
-trinity events into 6 cache slots indexed by ``payload.src``.
-
-Chunk 8G: adaptive 1–30s epoch tick driver — read 6 cache slots →
-``coordinator.update(inner_65D, outer_65D)`` → ``_run_consciousness_epoch``
-→ ``pi_monitor.observe`` → ``reasoning_engine.step`` → ``meta_engine.tick``;
-persist every 100 epochs.
-
-Chunk 8H: snapshot publishers — call ``start_snapshot_builder_threads``
-from spirit_loop with the cognitive_worker state_refs dict; daemon
-threads then publish ``REASONING_STATS_UPDATED`` / ``DREAMING_STATE_UPDATED``
-/ etc. on 2.5s cadence.
-
-Entry point: ``cognitive_worker_main(recv_queue, send_queue, name, config)``.
-
-ARG ORDER — every Guardian-spawned L2 worker entry function follows the
-order ``(recv_queue, send_queue, name, config)`` in the Titan codebase.
-Note: the docstring inside ``titan_hcl/core/worker_bus_bootstrap.py``
-shows ``(name, recv_q, send_q, config)`` — that is STALE and contradicts
-all production workers (outer_body_worker, mind_worker, body_worker,
-spirit_worker, etc.). Use the production order shown here, not the
-bootstrap docstring. Future extractions: do not copy the wrong order.
-
-GENERIC HELPERS BELOW — ``_send_msg``, ``_send_heartbeat``,
-``_load_toml_section`` exist in 5+ workers in slightly different shapes.
-When the 3rd L2 extraction lands (per L2 separation strategy rFP §5),
-extract these to a shared ``titan_hcl/modules/_worker_skeleton.py``
-helper module. YAGNI today; plan ahead.
-"""
+"""cognitive_worker — Python L2 module hosting the L3 cognitive engines."""
 from __future__ import annotations
 
 import logging
@@ -111,42 +23,27 @@ from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
-# Heartbeat cadence per SPEC §9.C (10s — guardian_HCL liveness contract).
+# Heartbeat cadence per (10s — guardian_HCL liveness contract).
 _HEARTBEAT_INTERVAL_S = 10.0
 # Main loop poll cadence (kept tight so MODULE_SHUTDOWN is responsive).
 _POLL_INTERVAL_S = 0.2
 
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel; SHM heartbeat
+# module-level readiness sentinel; SHM heartbeat
 # is suppressed until the worker has finished in-process scaffolding.
 _WORKER_READY: bool = False
 
-# Phase 11 §11.I.5 — process-global ModuleStateWriter ref. Set in
+# process-global ModuleStateWriter ref. Set
 # cognitive_worker_main; consumed by _send_heartbeat so the SHM heartbeat
 # rides alongside the bus heartbeat on the same cadence.
 _STATE_WRITER = None
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Session 3 CGN_KNOWLEDGE_REQ response builders
-# RFP_meta-reasoning_CGN_FIX.md §4.2 rows 1/2/5. Each builder produces a
-# REAL output dict from the corresponding cognitive engine (reasoning_engine
-# state, pattern-archive query, chain_archive query) — these flow back to
-# meta_service resolvers as META_REASON_RESPONSE.insight so consumer-driven
-# outcomes can populate the dynamic-reward accumulator α-blend.
-# ──────────────────────────────────────────────────────────────────────
 
 
 def _build_reasoning_response(reasoning_engine, name: str,
                               payload: dict) -> dict:
-    """Build a reasoning-kind response. The `name` is the post-dot portion
-    of the selected recruiter (e.g., "DECOMPOSE", "COMPARE", "CONTRAST",
-    "IF_THEN", "ANALOGIZE", "GENERALIZE", "consistency_check").
-
-    Session 3 surface: returns reasoning_engine's current state summary +
-    a per-name action signature so the consumer's outcome computer has
-    real differentiated input. Tighter coupling to per-name engine entry
-    points (e.g., decompose_query) is a follow-on enrichment — out of
-    scope for this rFP per §4.3.4.
+    """Build a reasoning-kind response. The `name` is the post-dot portion of the selected recruiter (e.g.,
+    "DECOMPOSE", "COMPARE", "CONTRAST", "IF_THEN", "ANALOGIZE", "GENERALIZE", "consistency_check").
     """
     if reasoning_engine is None:
         return {"engine": "unavailable", "name": name,
@@ -157,7 +54,7 @@ def _build_reasoning_response(reasoning_engine, name: str,
         stats = {}
     commit_rate = float(stats.get("commit_rate", 0.0))
     avg_len = float(stats.get("avg_chain_length", 0.0))
-    # RFP_meta-reasoning_CGN_FIX.md Fix4 — suggested_action derived from
+    # reasoning_CGN_FIX.md Fix4 — suggested_action derived
     # engine's real state. Consumers feed this to their outcome computer
     # to learn whether the suggestion was useful.
     if commit_rate < 0.5:
@@ -183,15 +80,8 @@ def _build_reasoning_response(reasoning_engine, name: str,
 
 def _build_pattern_response(state_refs: dict, name: str,
                             payload: dict) -> dict:
-    """Build a pattern_primitives-kind response. The `name` is the
-    post-dot recruiter portion (e.g., "extract_structure", "merge",
-    "abstract", "match", "extrapolate").
-
-    Session 3 surface: returns chain_archive's recent pattern frequency
-    (which pattern signatures recur across recent chains) so the consumer
-    learns which patterns its meta_service request maps to. Per-name
-    pattern operations land in a follow-on rFP if soak telemetry shows
-    they're load-bearing.
+    """Build a pattern_primitives-kind response. The `name` is the post-dot recruiter portion (e.g.,
+    "extract_structure", "merge", "abstract", "match", "extrapolate").
     """
     chain_archive = state_refs.get("chain_archive")
     if chain_archive is None:
@@ -227,10 +117,10 @@ def _build_pattern_response(state_refs: dict, name: str,
 
 def _build_meta_wisdom_response(meta_engine, name: str,
                                 payload: dict) -> dict:
-    """meta_wisdom.{query_by_embedding,store_wisdom} response — delegates
-    to MetaCGNConsumer.handle_knowledge_request (which lives inside
-    MetaReasoningEngine instantiated in cognitive_worker per Track 1
-    canonical home). RFP_meta-reasoning_CGN_FIX.md §4.2 row 4."""
+    """meta_wisdom.{query_by_embedding,store_wisdom} response — delegates to MetaCGNConsumer.handle_knowledge_request
+    (which lives inside MetaReasoningEngine instantiated in cognitive_worker per canonical home).
+    reasoning_CGN_FIX.md row 4.
+    """
     if meta_engine is None:
         return {"engine": "unavailable", "name": name,
                 "suggested_action": "fallback_static"}
@@ -273,12 +163,11 @@ def _build_meta_wisdom_response(meta_engine, name: str,
 
 
 def _build_language_transitional_response(name: str, payload: dict) -> dict:
-    """language.* transitional response — cognitive_worker doesn't host
-    LanguageReasoner directly. This is a placeholder until the future
-    language_worker carve-out ships per L2 separation strategy §4
-    (currently not in the §4 table — TBD). Returns a minimal-but-shaped
-    response so the consumer's outcome computer sees real input rather
-    than a None/exception. RFP_meta-reasoning_CGN_FIX.md §4.2 row 3."""
+    """language.* transitional response — cognitive_worker doesn't host LanguageReasoner directly. This is a
+    placeholder until the future language_worker carve-out ships per L2 separation strategy (currently not in the
+    table — TBD). Returns a minimal-but-shaped response so the consumer's outcome computer sees real input rather
+    than a None/exception. reasoning_CGN_FIX.md row 3.
+    """
     # Fix4 — transitional but still useful suggested_action for consumers
     return {
         "engine": "language",
@@ -295,13 +184,7 @@ def _build_language_transitional_response(name: str, payload: dict) -> dict:
 
 def _build_chain_archive_response(chain_archive, name: str,
                                   payload: dict) -> dict:
-    """Build a chain_archive-kind response. The `name` is the post-dot
-    recruiter portion (typically "query").
-
-    Returns chain_archive query results based on the consumer's domain
-    hint (extracted from question_type + consumer_id). Real DB query —
-    consumer outcome computers can compare against ground truth.
-    """
+    """Build a chain_archive-kind response. The `name` is the post-dot recruiter portion (typically "query")."""
     if chain_archive is None:
         return {"engine": "unavailable", "name": name,
                 "suggested_action": "fallback_static"}
@@ -340,133 +223,54 @@ def _build_chain_archive_response(chain_archive, name: str,
         "suggested_action": sugg,
     }
 
-# === MODULE-SPECIFIC: subscribe topics list (PLAN §3.1 driver table) ===
-# Enumerated per PLAN §11 acceptance criterion #3. Trinity events are
-# 3 TYPES × payload.src ∈ {inner, outer} = 6 streams (SPEC §8.5).
-# NEUROMOD_STATE is a SHM SLOT not a bus event — read via shm at each
-# epoch tick (chunk 8G) per SPEC §10.G shm-direct-read fallback.
-# EXPRESSION events are produced internally by the epoch driver
-# (expression_manager.evaluate_all() in chunk 8G), not bus-subscribed.
 _COGNITIVE_WORKER_SUBSCRIBE_TOPICS = [
-    # RFP_g18 §7.C (2026-06-22): BODY/MIND/SPIRIT_STATE removed — trinity STATE
-    # is now read from SHM (the 6 component slots via ShmReaderBank) in the
-    # epoch driver, per G18 (state=SHM). Was a bus-subscribe per SPEC §8.5;
-    # G-PARITY-verified the SHM slot carries the same tensor (T3 2026-06-22).
     bus.KERNEL_EPOCH_TICK,         # circadian phase update (1Hz)
     bus.CGN_DREAM_CONSOLIDATE,     # → coordinator.dreaming.consolidate_pending
-    # v1.8.2 (D-SPEC-56): dream_state_worker forwards DREAM_WAKE_REQUEST here
+    # dream_state_worker forwards DREAM_WAKE_REQUEST here
     # (dst="cognitive" targeted; broadcast_topics inclusion is defensive +
     # explicit so the subscription contract is visible in this list).
     bus.DREAM_WAKE_FORWARD,        # → coordinator.dreaming.request_wake(reason)
-    # Force-dream wiring (post-§4.I D8-3 cleanup, 2026-05-15 evening):
-    # FORCE_DREAM_REQUEST from CommandSender (admin / maker test path) lands
-    # here under Phase C since cognitive_worker owns DreamingEngine via
-    # InnerTrinityCoordinator. Closes the orphan handler whose subscriber
-    # lived in the deleted spirit_worker BEGIN_DREAMING coord_event block.
     bus.FORCE_DREAM_REQUEST,       # → coordinator.dreaming.request_dream(reason)
     bus.CONVERSATION_STIMULUS,     # chat → reasoning_engine.observe_stimulus
     bus.EXPERIENCE_STIMULUS,       # experience replay → reasoning_engine
     bus.MEDITATION_COMPLETE,       # meditation phase tracking via coordinator
     bus.MODULE_SHUTDOWN,           # clean shutdown
-    bus.SAVE_NOW,                  # B.1 shadow_swap orchestrator (when re-enabled)
-    # Track 2 SPEAK gating (v1.2.1 — closes T3 SPEAK quality regression).
-    # outer_interface_worker → cognitive_worker advisor-refractory cache feed.
+    bus.SAVE_NOW,                  # shadow_swap orchestrator (when re-enabled)
     bus.ADVISOR_REFRACTORY_STATE,  # cache → SPEAK gate (skip emit if refractory)
-    # Track 2 prediction_engine drift correction (v1.2.1 commit B8).
-    # PredictionEngine relocated to self_reflection_worker; cognitive_worker
-    # consumes novelty surrogate via bus event (one-tick latency, per G19).
     bus.PREDICTION_GENERATED,      # cache → _latest_prediction for novelty consumer
-    # §4.B Track 3 — expression_worker → cognitive_worker bridges (2026-05-15).
-    # SPEAK_REQUEST_PENDING — Tier-1 SPEAK detection from expression_worker;
-    #   cognitive_worker assembles the language-pipeline SPEAK_REQUEST using
-    #   in-proc consciousness / msl / exp_orchestrator state.
-    # NS_REWARD — composite → NS program reward; cognitive_worker calls
-    #   neural_nervous_system.record_outcome with the payload's reward+program.
     bus.SPEAK_REQUEST_PENDING,     # → state_refs["_speak_pending_from_bus"]
     bus.NS_REWARD,                 # → neural_nervous_system.record_outcome
-    # HORMONE_CONSUME — EXPRESSION composite fire → deplete the driving
-    # hormones in the NNS HormonalSystem (neural_nervous_system._hormonal),
-    # which is the instance published to nns_hormonal_state.bin and read by
-    # expression_worker. Restores the consumption→refractory loop the Phase C
-    # split severed (2026-06-01). MUST live here, NOT hormonal_worker: that
-    # owns a DIFFERENT hormonal_state.bin instance that expression never reads.
     bus.HORMONE_CONSUME,           # → neural_nervous_system._hormonal.consume
-    # EXPERIENCE_RECORD — Record stage of the ExperienceOrchestrator loop
-    # (rFP_experience_distillation_phase_c). Per-worker producers emit; this
-    # worker enriches + records via _dispatch_experience_record. Targeted
-    # dst="cognitive_worker" (P2, never dst=all) — bus-hygiene §3.1.
     bus.EXPERIENCE_RECORD,         # → _dispatch_experience_record (exp_orchestrator.record_outcome)
-    # EPISODE_RECORD — the durable twin (RFP_phase_c_actr_memory_rehoming §4.1).
-    # Restores the dead ACT-R Episodic faculty: enrich felt-state + hormones,
-    # score emergent surprise-significance, persist via EpisodicMemory.record_episode
-    # (G21 sole writer of episodic_memory.db). Phase-1 triggers are in-proc (direct
-    # call); subscription is for Phase-2 cross-process (synthesis) episodes.
     bus.EPISODE_RECORD,            # → _dispatch_episode_record (episodic_mem.record_episode)
-    # WORD_LEARNED — language_worker word-grounding (RFP_phase_c_actr_memory_
+    # WORD_LEARNED — language_worker word-grounding (
     # rehoming Tier 2). cognitive_worker owns episodic_mem + working_mem, so it
     # does BOTH the word_learned episode + the active_word working-mem attend.
     bus.WORD_LEARNED,              # → record_episode("word_learned") + working_mem.attend("active_word")
-    # TURN_CONTEXT — the 2nd deferred WM leg (RFP_phase_c_actr_memory_rehoming §7.2).
+    # TURN_CONTEXT — the 2nd deferred WM leg.
     # synthesis re-emits per chat turn; cognitive_worker attends conversation_context
     # (the current interlocutor) into the canonical working_mem. UNGATED, per-turn.
     bus.TURN_CONTEXT,              # → working_mem.attend("conversation_context")
-    # MEMORY_RECALL_PERTURBATION — Phase D (D-SPEC-116). i_depth + working_mem
-    # legs of the recall bridge, re-homed from the retired spirit_worker. Emitted
-    # by agno_hooks (interface) targeted dst="cognitive_worker"; the neuromod-nudge
-    # leg of the same bridge goes to dst="neuromod" separately.
     bus.MEMORY_RECALL_PERTURBATION,  # → msl.i_depth + working_mem.attend
-    # TEACHER_SIGNALS — Phase D (D-SPEC-116). language_worker teacher feedback,
+    # TEACHER_SIGNALS —. language_worker teacher feedback
     # re-homed from the retired spirit_worker. Restored legs: MSL concept
     # grounding + neuromod nudge (others superseded/covered — see handler).
     bus.TEACHER_SIGNALS,             # → msl.concept_grounder + neuromod nudge
-    # OUTER_OBSERVATION — Phase D (D-SPEC-116). action-result observation,
+    # OUTER_OBSERVATION —. action-result observation
     # re-homed from the retired spirit_worker. Only the X-engagement→MSL leg
     # is live-needed here (other legs superseded/re-homed — see handler).
     bus.OUTER_OBSERVATION,           # → msl.signal_engagement
-    # §4.Q (2026-05-15) — bus event sources for neuromod_inputs.bin builder +
-    # /v4/neuromodulators cache + TimeChain heartbeat emit. Producer wiring:
-    #   PREDICTION_STATS_UPDATED  ← self_reflection_worker (2.5s coalesced)
-    #   EXPRESSION_COMPOSITES_UPDATED ← expression_worker (1 Hz)
-    #   KIN_SIGNATURE_UPDATED     ← outer_interface_worker (2.5s coalesced)
-    #   NEUROMOD_STATS_UPDATED    ← neuromod_worker (2.5s coalesced, §4.Q Q12)
-    # Without these subscriptions the handlers in the dispatcher are dead
-    # code → state_refs["_last_neuromod_stats"]/_expression_composites/
-    # _kin_signature/_prediction_stats stay empty → builder + Fix3 cache
-    # fall back to defaults.
     bus.PREDICTION_STATS_UPDATED,  # → state_refs["_prediction_stats"]
     bus.EXPRESSION_COMPOSITES_UPDATED,  # → state_refs["_expression_composites"]
     bus.KIN_SIGNATURE_UPDATED,     # → state_refs["_kin_signature"]
     bus.NEUROMOD_STATS_UPDATED,    # → state_refs["_last_neuromod_stats"]
-    # D-SPEC-66 v1.11.0 PLAN §1.6 — kin resonance catalyst emit (D8-3
-    # site #7 closure). cognitive_worker subscribes to KIN_SIGNAL +
-    # reads DA from neuromod_reader callable (available in handler
-    # context); if resonance>0.5 AND DA>0.5 emit SOCIAL_CATALYST
-    # (type=kin_resonance). Was spirit_worker.py:8644 dead under
-    # Phase C heartbeat-stub.
     bus.KIN_SIGNAL,
-    # Session 3 (RFP_meta-reasoning_CGN_FIX.md §4.1 + §4.2 row 1/2/5):
-    # cognitive_worker hosts ReasoningEngine + pattern_primitives + chain_archive
-    # + MetaCGNConsumer (via MetaReasoningEngine) — receives CGN_KNOWLEDGE_REQ
-    # with payload.kind ∈ {reasoning, pattern_primitives, chain_archive,
-    # meta_wisdom, language} from meta_service resolvers and publishes
-    # CGN_KNOWLEDGE_RESP back via the correlation_id contract.
     bus.CGN_KNOWLEDGE_REQ,
-    # RFP_meta-reasoning_CGN_FIX.md Chunk B.7b — MetaService relocated
-    # from spirit_worker (D8 retirement target) to cognitive_worker. The
-    # 8 CGN consumers now publish META_REASON_REQUEST + META_REASON_OUTCOME
-    # with dst="cognitive_worker" via meta_service_client.send_meta_*.
-    # CGN_KNOWLEDGE_RESP + TIMECHAIN_QUERY_RESP arrive here as well, so
-    # MetaService.handle_response can correlate them with awaiting
-    # resolver Futures.
     bus.META_REASON_REQUEST,
     bus.META_REASON_OUTCOME,
-    bus.CGN_CONCEPT_GROUNDED,      # Phase B (§9.2) → meta_engine.note_concept_grounded
+    bus.CGN_CONCEPT_GROUNDED,      # → meta_engine.note_concept_grounded
     bus.CGN_KNOWLEDGE_RESP,
     bus.TIMECHAIN_QUERY_RESP,
-    # Subsystem-signal cache refresh (restored from spirit_worker, lost in
-    # 72f95a6b D8-3). CONTRACT_LIST_RESP feeds meta_engine.update_subsystem_cache
-    # for the contract_* compound-reward signals. TIMECHAIN_QUERY_RESP (above)
-    # already subscribed. rFP_subsystem_reward_refresh_restore.md.
     bus.CONTRACT_LIST_RESP,
 ]
 
@@ -475,33 +279,16 @@ _COGNITIVE_WORKER_SUBSCRIBE_TOPICS = [
 # L2 worker entry follows (recv_queue, send_queue, name, config).
 @with_error_envelope(module_name="cognitive_worker", subsystem="entry", severity=_phase11_sev.FATAL)
 def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
-    """Main loop for the cognitive_worker subprocess.
-
-    Chunk 8E skeleton — heartbeat-only main loop. Bus dispatcher (chunk 8F),
-    consciousness epoch driver (chunk 8G), and snapshot publishers
-    (chunk 8H) land in subsequent commits.
-    """
-    # === BOILERPLATE: spawn-mode sys.path bootstrap ===
-    # Spawn mode starts a fresh Python interpreter without inheriting the
-    # parent's sys.path. Re-add the project root so `from titan_hcl.X
-    # import Y` works inside this subprocess. Fork mode inherits sys.path
-    # so this is a no-op there.
+    """Main loop for the cognitive_worker subprocess."""
     project_root = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
-    # === BOILERPLATE: Phase B.2 §C7 socket-mode bus client setup ===
-    # Falls back to mp.Queue in legacy mode (loud WARNING from
-    # worker_bus_bootstrap if env vars missing). The `topics` list is
-    # MODULE-SPECIFIC and enumerates every event type the worker's
-    # dispatcher handles. Broker filters dst="all" broadcasts at publish
-    # time so only listed types reach this subscriber (closes the
-    # per-subscriber flood class identified 2026-04-30).
     from titan_hcl.core.worker_bus_bootstrap import setup_worker_bus
     try:
         recv_queue, send_queue, _bus_client = setup_worker_bus(
             name, recv_queue, send_queue,
-            topics=_COGNITIVE_WORKER_SUBSCRIBE_TOPICS,   # MODULE-SPECIFIC
+            topics=_COGNITIVE_WORKER_SUBSCRIBE_TOPICS,
         )
     except Exception as _err:
         logger.error(
@@ -509,31 +296,16 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             exc_info=True)
         return
 
-    # RFP_meta-reasoning_CGN_FIX.md Chunk B.7b Fix1c — register "meta_service"
-    # as a BUS_SUBSCRIBE alias on cognitive_worker per SPEC §8.2 v1.3.0
-    # D-SPEC multi-name. MetaService resolvers publish bus events with
-    # src="meta_service" (virtual identity); downstream handlers respond
-    # with dst=msg.src; without this alias the broker would have no target
-    # for "meta_service" and drop the response (→ resolver_timeout). The
-    # alias keeps the virtual identity stable across future MetaService
-    # relocations: only this one line updates if MetaService moves again.
     if _bus_client is not None and hasattr(_bus_client, "subscribe_alias"):
         try:
             _bus_client.subscribe_alias("meta_service")
             logger.info(
-                "[CognitiveWorker] BUS_SUBSCRIBE alias 'meta_service' "
-                "registered (SPEC §8.2 v1.3.0 multi-name; Session 3 "
-                "response routing)")
+                "[CognitiveWorker] BUS_SUBSCRIBE alias 'meta_service' registered (Session 3 response routing)")
         except Exception as _alias_err:
             logger.warning(
                 "[CognitiveWorker] subscribe_alias('meta_service') failed: %s",
                 _alias_err)
 
-    # === BOILERPLATE: pdeathsig installation ===
-    # Linux PR_SET_PDEATHSIG: kernel delivers SIGTERM if titan_HCL parent
-    # dies, so this worker can't outlive its supervisor (matches A.8
-    # graduated-spawn worker pattern). Failure is non-fatal — the
-    # parent_watcher fallback in worker_lifecycle handles it.
     try:
         from titan_hcl.core.worker_lifecycle import install_parent_death_signal
         install_parent_death_signal()
@@ -550,10 +322,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     global _WORKER_READY, _STATE_WRITER
     _WORKER_READY = False
 
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 per worker) ──
-    # Created BEFORE flag check + slow engine init so the slot publishes
-    # state="starting" immediately; _send_heartbeat refreshes last_heartbeat
-    # during boot to keep guardian's staleness detector at bay.
     try:
         from titan_hcl.core.module_state import BootPriority, ModuleStateWriter
         _STATE_WRITER = ModuleStateWriter(
@@ -568,28 +336,13 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             "[CognitiveWorker] Phase 11 ModuleStateWriter init failed: %s",
             _sw_err)
 
-    # l0_rust is permanently true (Phase C canonical) — the legacy
-    # spirit_worker_main no-op branch was retired (config-shm Phase D).
     logger.info(
         "[CognitiveWorker] Booting (titan_id=%s, l0_rust=true) — chunk 8E "
         "skeleton. Bus dispatcher / epoch driver / snapshot publishers "
         "land in chunks 8F–8H.", titan_id)
 
-    # === MODULE-SPECIFIC: engine init ===
-    # Each L2 worker has its own engine cluster — replace this call with
-    # your worker's equivalent (e.g., `_init_expression_engines(config)`,
-    # `_init_social_engines(config)`). The state_refs dict shape (one key
-    # per engine, value = engine instance or None on init failure) is the
-    # template-canonical shape consumed by snapshot builder threads.
     state_refs = _init_cognitive_engines(config, send_queue)
 
-    # === MODULE-SPECIFIC: 6 trinity cache slots (SPEC §8.5 + G1) ===
-    # Bus dispatcher (below) writes here on each BODY_STATE/MIND_STATE/
-    # SPIRIT_STATE event indexed by payload.src. Epoch driver (chunk 8G)
-    # reads all 6 at each tick into coordinator.update(...). Default
-    # values are 0.5 center per SPEC G5 (Middle Path equilibrium). GIL
-    # makes list-pointer reassignment atomic — no explicit lock needed
-    # for write-from-main-loop / read-from-epoch-driver pattern.
     state_refs["_inner_body_state"] = [0.5] * 5
     state_refs["_outer_body_state"] = [0.5] * 5
     state_refs["_inner_mind_state"] = [0.5] * 15
@@ -598,7 +351,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     state_refs["_outer_spirit_state"] = [0.5] * 45
     state_refs["_circadian_phase"] = 0.0  # KERNEL_EPOCH_TICK target
 
-    # === MODULE-SPECIFIC: consciousness DB + topology (chunk 8G epoch driver) ===
+    # === MODULE-IFIC: consciousness DB + topology (chunk 8G epoch driver) ===
     try:
         from titan_hcl.logic.consciousness_epoch import _init_consciousness  # Phase 10D
         state_refs["consciousness"] = _init_consciousness(config)
@@ -606,13 +359,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         logger.warning("[CognitiveWorker] _init_consciousness failed: %s", _err)
         state_refs["consciousness"] = None
 
-    # === RFP_meta-reasoning_CGN_FIX.md Chunk B.7b — MetaService relocation ==
-    # MetaService + MetaRecruitment instances move from spirit_worker (D8
-    # retirement target) to cognitive_worker (canonical home of
-    # MetaReasoningEngine + MetaCGNConsumer per SPEC §9.B §4.A SHIPPED
-    # 2026-05-05). cognitive_worker becomes the F-phase request/response
-    # hub. All 8 CGN consumers now target dst="cognitive_worker" via
-    # meta_service_client.send_meta_request (single helper updated atomically).
     state_refs["_meta_service"] = None
     state_refs["_meta_recruitment"] = None
     try:
@@ -642,29 +388,20 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         )
         logger.info(
             "[CognitiveWorker] Meta-service booted (Session 3 live dispatch)")
-        # Phase A (RFP_cgn_enhancements §9.1) — CANONICAL grounding_sink wiring.
-        # _init_cognitive_engines (line 588) already built meta_engine and stored
-        # state_refs["meta_engine"], so by here BOTH exist regardless of the
-        # symmetric (no-op-when-first) attempt inside _init_cognitive_engines.
-        # This routes concept-grounding META_REASON_REQUESTs into the engine's
-        # chain-trigger queue (should_trigger_meta Path #0).
         _eng_for_grounding = state_refs.get("meta_engine")
         if _eng_for_grounding is not None and state_refs["_meta_service"] is not None:
             state_refs["_meta_service"]._grounding_sink = \
                 _eng_for_grounding.enqueue_grounding
             logger.info(
-                "[CognitiveWorker] Phase A — meta_service grounding_sink wired to "
-                "meta_engine.enqueue_grounding (learning-event Path #0 ACTIVE)")
+                "[CognitiveWorker] — meta_service grounding_sink wired to meta_engine.enqueue_grounding (learning-event Path "
+                "#0 ACTIVE)")
         else:
             logger.warning(
-                "[CognitiveWorker] Phase A — meta_engine=%s at meta-service init; "
-                "grounding_sink NOT wired (Path #0 INACTIVE)",
+                "[CognitiveWorker] — meta_engine=%s at meta-service init; grounding_sink NOT wired (Path #0 INACTIVE)",
                 "present" if _eng_for_grounding is not None else "MISSING")
     except Exception as _ms_err:
         logger.warning("[CognitiveWorker] Meta-service init: %s", _ms_err)
 
-    # Register the 10 Session 3 LIVE async resolvers (each closes over
-    # send_queue + pending_registry).
     if state_refs["_meta_recruitment"] is not None:
         try:
             from titan_hcl.logic.meta_resolvers import (
@@ -673,14 +410,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             _pending_reg = (state_refs["_meta_service"].pending_registry
                             if state_refs["_meta_service"] is not None
                             else None)
-            # Phase 9 INV-Syn-22: build the read-only EngineRecall recall reader
-            # so meta-reasoning RECALL resolves in-process (no sync bus.request).
-            # Defensive: any failure → engine_recall=None → pure legacy dispatch
-            # (zero regression). Embedder/faiss/kuzu read handles are not wired
-            # in cognitive_worker yet, so embedding-dependent granularities
-            # (turn/concept) soft-fall-back to the legacy resolver during the
-            # parity-soak window (recall_parity_soft_fallback); archive routes
-            # through the engine today.
             _engine_recall = None
             _recall_enabled = True
             _recall_soft_fallback = True
@@ -709,8 +438,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                     )
             except Exception as _er_err:
                 logger.warning(
-                    "[CognitiveWorker] INV-Syn-22 recall reader build failed: "
-                    "%s — RECALL stays on legacy dispatch", _er_err)
+                    "[CognitiveWorker] recall reader build failed: %s — RECALL stays on legacy dispatch", _er_err)
                 _engine_recall = None
             _rr = _rdr(
                 state_refs["_meta_recruitment"],
@@ -732,17 +460,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 "[CognitiveWorker] Session 3 resolver registration failed: %s",
                 _rdr_err)
 
-    # RFP_meta-reasoning_CGN_FIX.md Chunk B.7b followup — attach MetaService
-    # to coordinator so spirit_loop.get_coordinator snapshot exposes
-    # /v4/meta-service status (reads coordinator._meta_service at
-    # spirit_loop.py:1753). Runs HERE (in cognitive_worker_main, post
-    # _init_cognitive_engines return) because:
-    #   - state_refs is built by _init_cognitive_engines and returned;
-    #     state_refs["coordinator"] is set during that function;
-    #   - MetaService init above also writes state_refs["_meta_service"];
-    #   - this is the first scope where BOTH coordinator + _meta_service
-    #     are available together.
-    # Mirrors the legacy spirit_worker.py:1826-1828 post-init attachment.
     _coord = state_refs.get("coordinator")
     _ms = state_refs.get("_meta_service")
     _mr = state_refs.get("_meta_recruitment")
@@ -757,24 +474,10 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             "OK" if _ms is not None else "None",
             "OK" if _mr is not None else "None")
 
-    # === MODULE-SPECIFIC: NEUROMOD_STATE shm reader (SPEC §10.G fallback) ===
-    # neuromod_state.bin is a 6-float shm slot owned by neuromod_worker
-    # (DA, 5HT, NE, ACh, Endorphin, GABA in canonical order). Read at
-    # each epoch tick — drives coordinator.update_neuromodulators.
     state_refs["_neuromod_reader"] = _make_neuromod_reader()
 
-    # === MODULE-SPECIFIC: full shm reader bank (chunk 8M.4) ===
-    # Per SPEC §1096 cognitive_worker reads 12+ Rust-owned shm slots each
-    # epoch tick. Closes rFP_phase_c_observatory_data_pipeline.md Gap A
-    # (§2.1) + Gap H (§2.8) — the missing read-back layer that left
-    # /v4/inner-trinity subfields empty under l0_rust_enabled=true.
     state_refs["_shm_reader_bank"] = _init_shm_reader_bank(titan_id)
 
-    # §4.B Track 3 — expression_state.bin reader (2026-05-15).
-    # Composite stats now live in this SHM slot, written by
-    # expression_worker. Used in the LifeForceEngine compute path
-    # (compute_expression_fire_rate) where expression_manager.get_stats()
-    # used to be called pre-extraction.
     state_refs["expression_state_reader"] = None
     try:
         from titan_hcl.core.state_registry import (
@@ -791,17 +494,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             "expression_fire_rate input to chi will fall back to 0",
             _exrerr)
 
-    # === inner_spirit sensor cache writer (Sprint 7 §4.6 +
-    # rFP_phase_c_130d_rust_l1_port closure) ===
-    # cognitive_worker hosts the InnerSpiritSensorRefresh sidecar because
-    # spirit_worker has been retired on T3 (D8-3 partial). Without this
-    # writer, sensor_cache_inner_spirit.bin is never produced and
-    # titan-inner-spirit-rs starves on constant-zero input → all 45
-    # inner_spirit dims stuck at PARTIAL. Per
-    # `feedback_verify_worker_runs_on_target_before_implementing.md`
-    # codified 2026-05-12 after this mistake was caught post-deploy.
-    # The same sidecar runs in spirit_worker on T1+T2 (Phase A+B) via
-    # the same `start_inner_spirit_sensor_refresh` entry point.
     state_refs["_inner_spirit_stop_event"] = threading.Event()
     try:
         from titan_hcl.logic.inner_spirit_sidecar import (
@@ -832,7 +524,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         state_refs["observable_engine"] is not None,
     )
 
-    # Phase 11 §11.I.2 — MODULE_READY bus-emit deleted per locked D2.
+    # MODULE_READY bus-emit deleted.
     # SHM slot transitions starting → booted; titan_hcl's 1Hz SHM poll
     # dispatches MODULE_PROBE_REQUEST after seeing this.
     _WORKER_READY = True
@@ -840,31 +532,13 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         try:
             _STATE_WRITER.write_state("booted")
             logger.info(
-                "[CognitiveWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[CognitiveWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[CognitiveWorker] Phase 11 write_state(booted) failed: %s",
                 _swb_err)
     logger.info("[CognitiveWorker] online")
 
-    # === MODULE-SPECIFIC: launch snapshot publisher daemon threads (chunk 8H) ===
-    # start_snapshot_builder_threads (lives in spirit_loop.py per PLAN §2.1)
-    # spawns 3 daemon threads that periodically read engine .get_stats() +
-    # publish *_UPDATED bus events on 2.5s cadence:
-    #   REASONING_STATS_UPDATED      → cache.reasoning.state       → /v4/reasoning
-    #   META_REASONING_STATS_UPDATED → cache.meta_reasoning.state  → /v4/meta-reasoning
-    #   DREAMING_STATE_UPDATED       → cache.dreaming.state        → /v4/dreaming
-    #   PI_HEARTBEAT_UPDATED         → cache.pi_heartbeat.state    → /v4/pi-heartbeat
-    #   NEUROMOD_STATS_UPDATED       → cache.neuromods.state       → /v4/inner-trinity
-    #   EXPRESSION_COMPOSITES_UPDATED → cache.expression.composites → /v4/expression-composites
-    #   MSL_STATE_UPDATED            → cache.msl.state             → /v4/inner-trinity.msl
-    #   TOPOLOGY_STATE_UPDATED       → cache.topology.state        → /v4/inner-trinity.topology
-    # Threads consume the state_refs dict (engines wired by chunk 8E init +
-    # 6 trinity cache slots populated by chunk 8F dispatcher + epoch updates
-    # from chunk 8G coordinator.tick). _safe_set in build_coordinator_snapshot
-    # tolerates None entries, so engines that failed to init at boot are
-    # cleanly skipped.
     try:
         # Phase 10E — snapshot builders relocated out of the retiring spirit_loop
         # into logic/snapshot_builders.py (driven here; they read cognitive_worker's
@@ -890,11 +564,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             "[CognitiveWorker] snapshot builder threads start failed — "
             "/v4/* routes will return empty values: %s", _err, exc_info=True)
 
-    # === MODULE-SPECIFIC: launch adaptive consciousness epoch thread (chunk 8G) ===
-    # Daemon thread fires every 1-30s adaptively (default 10.35s = 9× Schumann
-    # body period per SPEC §18.1 + COGNITIVE_EPOCH_DEFAULT_INTERVAL_S).
-    # Thread reads from state_refs (written by main loop dispatcher); GIL
-    # covers list-pointer atomicity for the cache-slot read pattern.
     _epoch_stop_event = threading.Event()
     _epoch_early_fire_event = threading.Event()
     state_refs["_epoch_early_fire_event"] = _epoch_early_fire_event
@@ -915,46 +584,32 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         COGNITIVE_PERSIST_EVERY_N_EPOCHS,
     )
 
-    # v0 app-inbox consumer (RFP_titan_app_event_channel §7.3) — drains phone→kernel
+    # v0 app-inbox consumer — drains phone→kernel
     # Channel-2 responses/feedback + logs declared availability. Observability ONLY (no
-    # self-regulation; that's missions RFP Phase 4). Best-effort daemon; never fatal.
+    # self-regulation; that's missions). Best-effort daemon; never fatal.
     try:
         from titan_hcl.utils.app_inbox_consumer import start_app_inbox_consumer
         state_refs["_app_inbox_stop_event"] = start_app_inbox_consumer()
     except Exception as e:
         logger.warning("[CognitiveWorker] app-inbox consumer not started: %s", e)
 
-    # === BOILERPLATE: Phase B.1 readiness reporter ===
-    # Lets shadow_swap orchestrator drain this worker's state before
-    # kernel swap. The `save_state_cb` is MODULE-SPECIFIC — return a
-    # list of file paths that shadow_swap should persist. For chunk 8E
-    # skeleton this is `[]`; chunks 8G/8I wire reasoning_totals.json,
-    # dreaming_state.json, pi_heartbeat_state.json, neural_ns/* etc.
     try:
         from titan_hcl.core.readiness_reporter import trivial_reporter
         _b1_reporter = trivial_reporter(
             worker_name=name, layer="L2", send_queue=send_queue,
-            save_state_cb=lambda: [],   # MODULE-SPECIFIC: chunk 8G/8I wire state files
+            save_state_cb=lambda: [],   # MODULE-IFIC: chunk 8G/8I wire state files
         )
     except Exception:
         _b1_reporter = None
 
-    # === BOILERPLATE: main loop skeleton (heartbeat + B.1 + B.2.1 + dispatcher) ===
-    # Heartbeat-only for chunk 8E. Chunks 8F (dispatcher) / 8G (epoch
-    # tick) / 8H (snapshot publishers) extend this loop without changing
-    # its top-level shape.
     last_heartbeat_ts = 0.0
     last_meta_sweep_ts = 0.0
-    _META_SWEEP_INTERVAL_S = 1.0  # RFP §4.4 — sweep stale dispatches every ~1s
+    _META_SWEEP_INTERVAL_S = 1.0  # sweep stale dispatches every ~1s
     while True:
         now = time.time()
         if now - last_heartbeat_ts >= _HEARTBEAT_INTERVAL_S:
             _send_heartbeat(send_queue, name)
             last_heartbeat_ts = now
-        # RFP_meta-reasoning_CGN_FIX.md Chunk B.7b — MetaService sweep_timeouts
-        # tick (relocated from spirit_worker). Stale dispatches exceeding
-        # resolver_dispatch_timeout_s (default 5s) surface failure_mode=
-        # resolver_timeout within ~1s of timeout.
         if now - last_meta_sweep_ts >= _META_SWEEP_INTERVAL_S:
             _ms = state_refs.get("_meta_service")
             if _ms is not None:
@@ -976,7 +631,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
 
         msg_type = msg.get("type")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────
+        # ── — MODULE_PROBE_REQUEST handler ─────────
         if msg_type == bus.MODULE_PROBE_REQUEST and _STATE_WRITER is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -984,7 +639,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 )
                 handle_module_probe_request(
                     msg,
-                    probe_fn=None,  # trivial pass-through per §11.I.2
+                    probe_fn=None,  # trivial pass-through
                     send_queue=send_queue,
                     module_name=name,
                     state_writer=_STATE_WRITER,
@@ -995,14 +650,14 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                     _phb_err)
             continue
 
-        # Phase B.1 shadow swap dispatch.
+        # shadow swap dispatch.
         if _b1_reporter is not None and _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
             if _b1_reporter.should_exit():
                 break
             continue
 
-        # Phase B.2.1 supervision-transfer dispatch — preserves spawn-mode adoption.
+        # supervision-transfer dispatch — preserves spawn-mode adoption.
         try:
             from titan_hcl.core import worker_swap_handler as _swap
             if _swap.maybe_dispatch_swap_msg(msg):
@@ -1015,9 +670,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             _epoch_stop_event.set()
             _epoch_early_fire_event.set()  # unblock the wait in epoch loop
             _epoch_thread.join(timeout=5.0)
-            # Let an in-flight off-tick dream consolidation finish its save_all
-            # so we don't tear a write (daemon threads die on exit otherwise).
-            # rFP_dream_consolidation_suite_offtick_restoration §2.3 / D-SPEC-105.
             _shutdown_coord = state_refs.get("coordinator")
             if _shutdown_coord is not None and hasattr(
                     _shutdown_coord, "join_consolidation"):
@@ -1033,17 +685,11 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 logger.warning("[CognitiveWorker] final persist on shutdown failed: %s", _err)
             return
 
-        # === MODULE-SPECIFIC: bus dispatcher (PLAN §3.1 driver table) ===
-        # 3 trinity event types × payload.src ∈ {inner, outer} → 6 cache
-        # slots (SPEC §8.5 + G1 doctrinal symmetry). All other handlers
-        # delegate to engine methods on state_refs. Failures per-handler
-        # are logged + swallowed so one bad payload doesn't take down
-        # the dispatcher loop.
         try:
             payload = _decode_payload(msg.get("payload"))
 
-            # RFP_g18 §7.C: BODY/MIND/SPIRIT_STATE no longer bus-dispatched —
-            # the epoch driver reads the 6 trinity tensors from SHM (G18).
+            # BODY/MIND/SPIRIT_STATE no longer bus-dispatched
+            # the epoch driver reads the 6 trinity tensors from SHM.
             if msg_type == bus.KERNEL_EPOCH_TICK:
                 # Circadian phase (1Hz tick from Rust kernel-rs).
                 # Used by epoch driver (chunk 8G) for arming logic.
@@ -1055,18 +701,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 _dispatch_dream_consolidate(state_refs, payload)
 
             elif msg_type == bus.DREAM_WAKE_FORWARD:
-                # v1.8.2 (D-SPEC-56): dream_state_worker forwards
-                # DREAM_WAKE_REQUEST (originally from chat-API maker-fast-wake
-                # + world-observer DI:URGENT interrupt) here. cognitive_worker
-                # owns DreamingEngine via InnerTrinityCoordinator — calling
-                # `request_wake(reason)` in-process sets the engine's
-                # `_wake_requested` flag. The next `check_transition()` in
-                # the DREAMING branch (after `min_dream_s` gate) returns
-                # END_DREAMING, the dream lifecycle exits, and
-                # spirit_loop._publish_coord_subdomains emits the
-                # `DREAMING_STATE_UPDATED.state="dream_end"` payload that
-                # dream_state_worker detects → emits DREAM_STATE_CHANGED +
-                # flushes inbox via DREAM_INBOX_REPLAY.
                 try:
                     coordinator = state_refs.get("coordinator")
                     dreaming = getattr(coordinator, "dreaming", None) \
@@ -1093,20 +727,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                         _wake_err, exc_info=True)
 
             elif msg_type == bus.FORCE_DREAM_REQUEST:
-                # Force-dream wiring (post-§4.I D8-3 cleanup, 2026-05-15 evening):
-                # admin / maker testing / maintenance / inspection path. The
-                # CommandSender publishes FORCE_DREAM_REQUEST originally to
-                # dst="spirit"; that handler lived in the deleted spirit_worker
-                # BEGIN_DREAMING coord_event block (chunk I8 cleanup) → orphaned.
-                # Now rewired to cognitive_worker (which owns DreamingEngine via
-                # InnerTrinityCoordinator). Symmetric to DREAM_WAKE_FORWARD
-                # above. `request_dream(reason)` sets the engine's
-                # `_dream_requested` flag; the next `check_transition()` in the
-                # AWAKE branch (before FORCE SLEEP path, bypassing wake_inertia
-                # + drive gate) returns BEGIN_DREAMING, the dream lifecycle
-                # starts, and spirit_loop._publish_coord_subdomains emits the
-                # `DREAMING_STATE_UPDATED.state="dream_start"` payload that
-                # dream_state_worker detects → emits canonical DREAM_STATE_CHANGED.
                 try:
                     coordinator = state_refs.get("coordinator")
                     dreaming = getattr(coordinator, "dreaming", None) \
@@ -1136,20 +756,11 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 _dispatch_stimulus(state_refs, msg_type, payload)
 
             elif msg_type == bus.KIN_SIGNAL:
-                # D-SPEC-66 v1.11.0 PLAN §1.6 — kin resonance catalyst
-                # (D8-3 site #7 closure). Reads kin payload + DA from
-                # neuromod_reader; if resonance>0.5 AND DA>0.5 emit
-                # SOCIAL_CATALYST(type=kin_resonance). Was
-                # spirit_worker.py:8644 dead under Phase C heartbeat-stub.
                 try:
                     _kin_payload = payload or {}
                     _kin_resonance = float(_kin_payload.get("resonance", 0.0))
                     _kin_emotion = _kin_payload.get("kin_emotion", "neutral")
                     _kin_pubkey = str(_kin_payload.get("kin_pubkey", "unknown"))
-                    # Record stage (rFP_experience_distillation_phase_c): a kin
-                    # exchange is a communication experience. Recorded in-proc —
-                    # cognitive_worker owns the ExperienceOrchestrator, so no bus
-                    # hop (mirrors deleted spirit_worker.py:8609 kin_sense record).
                     _dispatch_experience_record(state_refs, {
                         "domain": "communication",
                         "action_taken": "kin_sense",
@@ -1159,10 +770,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                             "kin_emotion": _kin_emotion,
                         },
                     })
-                    # Episodic record (RFP_phase_c_actr_memory_rehoming §4.1): a kin
-                    # exchange is an autobiographical event. In-proc → direct call;
-                    # significance = surprise of the resonance vs the kin_exchange
-                    # baseline (an unusually-strong exchange is the memorable one).
                     _kin_ep = int((state_refs.get("consciousness", {}) or {}).get(
                         "latest_epoch", {}).get("epoch_id", 0) or 0)
                     _dispatch_episode_record(state_refs, {
@@ -1211,15 +818,10 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             elif msg_type == bus.SAVE_NOW:
                 # Persist all engine state (chunk 8G persistence cadence
                 # is the 100-epoch tick; SAVE_NOW is the on-demand path
-                # for shadow_swap B.1 readiness).
+                # for shadow_swap readiness).
                 _persist_engine_state(state_refs)
 
             elif msg_type == bus.ADVISOR_REFRACTORY_STATE:
-                # Track 2 (v1.2.1) — cache outer_interface_worker's advisor
-                # refractory snapshot. Consumed by the SPEAK emit block in
-                # _drive_one_epoch (chunk A8) to skip emit when SPEAK is
-                # within its refractory window. Coalesced at broker by
-                # ("titan_id",) so freshest snapshot wins in place.
                 state_refs["_advisor_state"] = {
                     "action_refractory": payload.get("action_refractory", {}),
                     "cooldown_multiplier": payload.get("cooldown_multiplier", 9.0),
@@ -1227,13 +829,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 }
 
             elif msg_type == bus.PREDICTION_GENERATED:
-                # Track 2 (v1.2.1 commit B8) — drift correction consumer side.
-                # self_reflection_worker emits PREDICTION_GENERATED whenever
-                # PredictionEngine._total_predictions counter grows.
-                # cognitive_worker caches the latest prediction surrogate for
-                # novelty-driven exploration paths (formerly in-process via
-                # prediction_engine.predict_next; now bus-event with one-tick
-                # latency, acceptable per G19).
                 state_refs["_latest_prediction"] = {
                     "total_predictions": payload.get("total_predictions", 0),
                     "total_surprises": payload.get("total_surprises", 0),
@@ -1242,10 +837,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 }
 
             elif msg_type == bus.PREDICTION_STATS_UPDATED:
-                # §4.Q (2026-05-15) — cached prediction stats feed for the
-                # neuromod_inputs.bin builder. self_reflection_worker publishes
-                # this 2.5s coalesced; carries novelty_signal + total_predictions
-                # + total_surprises + EMA from PredictionEngine.
                 state_refs["_prediction_stats"] = {
                     "novelty_signal": payload.get("novelty_signal", 0.0),
                     "total_predictions": payload.get("total_predictions", 0),
@@ -1254,20 +845,12 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 }
 
             elif msg_type == bus.EXPRESSION_COMPOSITES_UPDATED:
-                # §4.Q (2026-05-15) — cached expression composite stats feed
-                # for the neuromod_inputs.bin builder. expression_worker
-                # publishes this 1 Hz; carries the 6-composite ledger.
                 state_refs["_expression_composites"] = (
                     payload.get("composites") or payload or {})
                 state_refs["_expression_composites_ts"] = payload.get(
                     "ts", time.time())
 
             elif msg_type == bus.KIN_SIGNATURE_UPDATED:
-                # §4.Q (2026-05-15) — cached kin signature feed for the
-                # neuromod_inputs.bin builder. outer_interface_worker
-                # publishes this 2.5s coalesced; carries kin resonance +
-                # last exchange timestamp for the kin → DA/Endorphin/5HT/NE
-                # boost injection.
                 state_refs["_kin_signature"] = {
                     "last_resonance": payload.get("last_resonance", 0.0),
                     "last_exchange_ts": payload.get("last_exchange_ts", 0.0),
@@ -1276,9 +859,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 }
 
             elif msg_type == bus.NEUROMOD_STATS_UPDATED:
-                # §4.Q chunk Q11 (2026-05-15) — cached emotion + modulators
-                # snapshot. Used by TimeChain heartbeat emit (current_emotion
-                # field). Publisher: neuromod_worker (2.5s coalesced).
                 state_refs["_last_neuromod_stats"] = {
                     "modulators": payload.get("modulators", {}) or {},
                     "modulation": payload.get("modulation", {}) or {},
@@ -1289,10 +869,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 }
 
             elif msg_type == bus.SPEAK_REQUEST_PENDING:
-                # §4.B Track 3 (2026-05-15) — Tier-1 SPEAK detection
-                # arrives from expression_worker. Block 8.5 in
-                # _drive_one_epoch consumes
-                # state_refs["_speak_pending_from_bus"] with a 5s TTL.
                 state_refs["_speak_pending_from_bus"] = {
                     "urge": payload.get("urge", 0.0),
                     "hormones": payload.get("hormones", {}) or {},
@@ -1304,9 +880,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 }
 
             elif msg_type == bus.NS_REWARD:
-                # §4.B Track 3 (2026-05-15) — composite → NS program
-                # reward bridge from expression_worker. Dispatch to
-                # neural_nervous_system.record_outcome in-process here.
                 nns = state_refs.get("neural_nervous_system")
                 if nns is not None:
                     try:
@@ -1322,14 +895,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                             "raised: %s", _nsr_err)
 
             elif msg_type == bus.HORMONE_CONSUME:
-                # 2026-06-01 — EXPRESSION composite fire (expression_worker)
-                # depletes the driving hormones in the NNS HormonalSystem
-                # (the instance published to nns_hormonal_state.bin that
-                # expression_worker reads). Restores the consumption→refractory
-                # loop severed by the Phase C split — without it composites
-                # re-fire every tick (EXPRESSION.SOCIAL runaway). Applied here,
-                # NOT in hormonal_worker, whose hormonal_state.bin instance the
-                # expression urge never reads.
                 nns = state_refs.get("neural_nervous_system")
                 _hsys = getattr(nns, "_hormonal", None) if nns is not None else None
                 if _hsys is not None:
@@ -1345,27 +910,12 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                 _hname, _hc_err)
 
             elif msg_type == bus.EXPERIENCE_RECORD:
-                # Record stage of the distillation loop — enrich producer-emitted
-                # semantic content with in-proc inner-state + hormones + perception
-                # key, then persist via ExperienceOrchestrator (G21 sole writer).
                 _dispatch_experience_record(state_refs, payload)
 
             elif msg_type == bus.EPISODE_RECORD:
-                # Record stage of the ACT-R Episodic faculty (RFP_phase_c_actr_
-                # memory_rehoming §4.1) — enrich felt-state + hormones, score
-                # emergent surprise-significance, persist via record_episode
-                # (G21 sole writer of episodic_memory.db). Phase-2 cross-process
-                # episodes arrive here; Phase-1 native triggers call direct.
                 _dispatch_episode_record(state_refs, payload)
 
             elif msg_type == bus.WORD_LEARNED:
-                # RFP_phase_c_actr_memory_rehoming Tier 2 — faithful port of the
-                # dropped spirit_worker word-learning pair (L9049 attend + L9056
-                # episode). language_worker grounded a word; cognitive_worker owns
-                # BOTH stores, so it does both here: (1) the word_learned episode
-                # (emergent significance = surprise of the grounding confidence),
-                # (2) the active_word working-mem attend. Epoch filled from the
-                # local consciousness snapshot (language_worker doesn't carry it).
                 _wl_word = str(payload.get("word", "")).strip()
                 if _wl_word:
                     _wl_conf = float(payload.get("confidence", 0.0) or 0.0)
@@ -1385,11 +935,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                         except Exception as _wl_err:
                             logger.debug("[CognitiveWorker] active_word attend "
                                          "raised: %s", _wl_err)
-                        # dream_context (RFP_phase_c §4.2, port of spirit_worker
-                        # L9076): on word-learning, recall the dream insight most
-                        # resonant with the current felt-state and, if strong
-                        # (sig>0.6), pin it as `dream_context` — the word's dream
-                        # resonance. e_mem in-proc; never breaks the handler.
                         _wl_em = state_refs.get("e_mem")
                         if _wl_em is not None:
                             try:
@@ -1398,7 +943,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                     "latest_epoch", {}).get(
                                     "state_vector", []) or [])
                                 # 65D inner felt-tensor — matches the stored insight
-                                # dim (see D6 note); 130D would match only low-sig
+                                # dim (see note); 130D would match only low-sig
                                 # rows and leave dream_context inert.
                                 _wl_sl = 65 if len(_wl_sv) >= 65 else 0
                                 if _wl_sl:
@@ -1418,12 +963,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                              "recall raised: %s", _wl_dc_err)
 
             elif msg_type == bus.TURN_CONTEXT:
-                # RFP_phase_c_actr_memory_rehoming §7.2 — the 2nd deferred working-
-                # memory leg (`conversation_context`). synthesis re-emits per chat
-                # turn; cognitive_worker (the canonical working_mem owner) attends the
-                # CURRENT interlocutor so reasoning.get_context() sees who Titan is
-                # talking to. UNGATED + per-turn (distinct from the gated, judge-
-                # deferred `conversation` EPISODE_RECORD). Mirrors active_word.
                 _tc_uid = str(payload.get("user_id", "")).strip()
                 if _tc_uid and _tc_uid != "anonymous":
                     _tc_wm = state_refs.get("working_mem")
@@ -1442,12 +981,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                          "attend raised: %s", _tc_err)
 
             elif msg_type == bus.MEMORY_RECALL_PERTURBATION:
-                # Phase D (D-SPEC-116) — i_depth + working_mem legs of the recall
-                # bridge, re-homed from the retired spirit_worker handler. The
-                # neuromod-nudge leg is emitted separately by agno_hooks (it owns
-                # the delta→target conversion via the neuromod SHM read). Here we
-                # only close the two legs that need msl + working_mem (both live
-                # in cognitive_worker).
                 _mrp_msl = state_refs.get("msl")
                 _mrp_nudge = payload.get("nudge_map", {})
                 if _mrp_msl is not None and hasattr(_mrp_msl, "i_depth"):
@@ -1473,20 +1006,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                      "attend raised: %s", _mrp_wm_err)
 
             elif msg_type == bus.TEACHER_SIGNALS:
-                # Phase D (D-SPEC-116) — language_worker teacher feedback, re-homed
-                # from the retired spirit_worker. Of the old handler's 6 legs only
-                # two were genuinely dropped + not otherwise covered; the rest are
-                # superseded or already handled in Phase C:
-                #   • perturbation_deltas → body/mind = Rust-owned now (superseded)
-                #   • dynamic_recipes → covered by the durable path (vocab DB +
-                #     language_pipeline narrator.register_dynamic_recipe + the
-                #     word_recipes.json save/reload in outer_interface_worker)
-                #   • conversation_eval (exp_orchestrator) → covered by
-                #     language_worker's EXPERIENCE_RECORD(domain="language") emit
-                #     (rFP_experience_distillation_phase_c)
-                #   • conversation_question → no live consumer (Phase C routes
-                #     conversation through the chat/SPEAK path, not teacher-pending)
-                # Restored here: (1) MSL concept grounding, (2) neuromod nudge.
                 _tmsl = state_refs.get("msl")
                 if _tmsl is not None and getattr(_tmsl, "concept_grounder", None):
                     _tcg = _tmsl.concept_grounder
@@ -1506,11 +1025,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                         except Exception as _tsig_err:
                             logger.debug("[CognitiveWorker] TEACHER msl signal "
                                          "%s raised: %s", _tc, _tsig_err)
-                # Neuromod nudge — old handler applied additive deltas to the
-                # in-proc neuromod system (which lived in spirit). neuromod is now
-                # its own worker; convert delta→target via the neuromod SHM reader
-                # (cognitive owns _neuromod_reader) and emit the standard §4.Q
-                # target-shaped NEUROMOD_EXTERNAL_NUDGE to dst="neuromod".
                 _tnudge = payload.get("neuromod_nudge", {})
                 if _tnudge:
                     try:
@@ -1539,15 +1053,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                      "raised: %s", _tnudge_err)
 
             elif msg_type == bus.OUTER_OBSERVATION:
-                # Phase D (D-SPEC-116) — action-result observation, re-homed from
-                # the retired spirit_worker. Of the old handler's legs only the
-                # X-engagement→MSL signal is restored here (no other live consumer):
-                #   • outer_body/mind/inner delta-application → Rust-owned (superseded)
-                #   • process_action_result narrator learning → outer_interface_worker
-                #     (EXPRESSION_FIRED, rFP §2.A.3)
-                #   • creative_journal art/music writes → language_worker
-                #   • KIN ingestion → KIN_SIGNAL→cognitive (D-SPEC-66)
-                # Restored: msl.signal_engagement from X engagement_details.
                 _oo_msl = state_refs.get("msl")
                 if _oo_msl is not None and hasattr(_oo_msl, "signal_engagement"):
                     _oo_result = payload.get("result", {}) or {}
@@ -1567,29 +1072,12 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                          "signal_engagement raised: %s", _oo_err)
 
             elif msg_type == bus.CGN_KNOWLEDGE_REQ:
-                # Session 3 live-dispatch handler — RFP_meta-reasoning_CGN_FIX.md
-                # §4.1 + §4.2 rows 1/2/5. Receives requests from meta_service
-                # resolvers tagged with payload.kind ∈ {reasoning,
-                # pattern_primitives, chain_archive} and replies with
-                # CGN_KNOWLEDGE_RESP carrying the same correlation_id.
-                #
-                # SPEC anchors:
-                #   - §8.2 D-SPEC-42 + D-SPEC-52: dst="meta_service" targeted
-                #     routing delivers to the awaiting resolver coroutine
-                #   - §8.0.ter D-SPEC-48: publish via send_queue.put_nowait
-                #     (non-blocking on caller's thread)
-                #   - Preamble G19: handler responds synchronously without
-                #     blocking the bus loop (computation is bounded)
                 _ckr_payload = msg.get("payload", {}) or {}
                 _ckr_corr = _ckr_payload.get("correlation_id")
                 _ckr_kind = _ckr_payload.get("kind", "")
                 _ckr_name = _ckr_payload.get("name", "")
                 _ckr_src = msg.get("src", "meta_service")
 
-                # Only handle Session 3 dispatch envelopes. Legacy
-                # CGN_KNOWLEDGE_REQ (from spirit_worker P8 META-CGN responder
-                # path) doesn't carry correlation_id + kind — drop silently
-                # so the existing spirit_worker handler can answer them.
                 if not _ckr_corr or _ckr_kind not in (
                         "reasoning", "pattern_primitives", "chain_archive",
                         "meta_wisdom", "language"):
@@ -1616,10 +1104,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                         _ckr_output = _build_meta_wisdom_response(
                             _me, _ckr_name, _ckr_payload)
                     elif _ckr_kind == "language":
-                        # Transitional target (no language_worker extracted
-                        # yet per L2 strategy §4). cognitive_worker doesn't
-                        # host language_reasoner directly — surface graceful
-                        # placeholder until carve-out ships. RFP §4.2 row 3.
                         _ckr_output = _build_language_transitional_response(
                             _ckr_name, _ckr_payload)
                     else:  # defense-in-depth — never hit due to filter above
@@ -1632,7 +1116,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                     _ckr_output = {"error": str(_ckr_err)}
                     _ckr_failure = "handler_error"
 
-                # Publish response back. dst=meta_service via D-SPEC-52
+                # Publish response back. dst=meta_service
                 # targeted self-route (meta_service lives in spirit_worker).
                 _resp_payload = {
                     "correlation_id": _ckr_corr,
@@ -1656,7 +1140,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                         "failed (corr=%s): %s", _ckr_corr[:8], _sq_err)
 
             elif msg_type == bus.META_REASON_REQUEST:
-                # RFP_meta-reasoning_CGN_FIX.md Chunk B.7b — MetaService relocated
+                # reasoning_CGN_FIX.md — MetaService relocated
                 # to cognitive_worker. Route incoming requests to the dispatcher.
                 _ms = state_refs.get("_meta_service")
                 if _ms is not None:
@@ -1682,25 +1166,15 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                             _mso_err)
 
             elif msg_type == bus.CGN_CONCEPT_GROUNDED:
-                # Phase B (RFP_cgn_enhancements §9.2) — a concept matured across
-                # ≥2 consumers (from cgn_worker). Feed the meta engine's Level-B
-                # abstraction accumulator; it fires synthesis when enough mature
-                # AND a neuromod gate opens (checked in meta_engine.tick).
                 _me = state_refs.get("meta_engine")
                 if _me is not None:
                     try:
                         _me.note_concept_grounded(msg.get("payload", {}) or {})
                     except Exception as _ncg_err:
                         logger.warning(
-                            "[Phase B] note_concept_grounded error: %s", _ncg_err)
+                            "note_concept_grounded error: %s", _ncg_err)
 
             elif msg_type == bus.CGN_KNOWLEDGE_RESP:
-                # Session 3 live-dispatch response routing — RFP §4.1 Chunk B.7b.
-                # If payload carries correlation_id, route to MetaService for
-                # resolver Future resolution. The legacy P8 aggregator path
-                # (META-CGN knowledge response) stays in spirit_worker for
-                # backward compat — Session 3 responses are tagged with
-                # correlation_id which the legacy path doesn't emit.
                 _resp_p = msg.get("payload", {}) or {}
                 if _resp_p.get("correlation_id"):
                     _ms = state_refs.get("_meta_service")
@@ -1713,7 +1187,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                 "error: %s", _rh_err)
 
             elif msg_type == bus.TIMECHAIN_QUERY_RESP:
-                # Same Session 3 routing pattern as CGN_KNOWLEDGE_RESP.
                 _resp_p = msg.get("payload", {}) or {}
                 if _resp_p.get("correlation_id"):
                     _ms = state_refs.get("_meta_service")
@@ -1725,9 +1198,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                 "[MetaService] TIMECHAIN_QUERY_RESP routing "
                                 "error: %s", _rh_err)
                 else:
-                    # Subsystem-signal cache populate path (no correlation_id),
-                    # restored from spirit_worker (lost in 72f95a6b D8-3).
-                    # rFP_subsystem_reward_refresh_restore.md.
                     try:
                         _me = state_refs.get("meta_engine")
                         if _me is not None:
@@ -1743,9 +1213,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                             "error: %s", _tcrerr)
 
             elif msg_type == bus.CONTRACT_LIST_RESP:
-                # Subsystem-signal cache populate path for contract_* signals,
-                # restored from spirit_worker (lost in 72f95a6b D8-3).
-                # rFP_subsystem_reward_refresh_restore.md.
                 try:
                     _me = state_refs.get("meta_engine")
                     if _me is not None:
@@ -1770,19 +1237,10 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     logger.info("[CognitiveWorker] Exiting")
 
 
-# === MODULE-SPECIFIC: engine init ==================================
-# Replace this whole section with your module's engine init when adapting
-# the template. The state_refs dict shape (one key per engine, value =
-# instance or None on init failure) is the template-canonical contract.
 
 
 def _init_cognitive_engines(config: dict, send_queue) -> dict:
-    """Initialize all L3 cognitive engines and return the state_refs dict.
-
-    Each block is best-effort: any single failure returns None for that
-    subsystem (build_coordinator_snapshot's _safe_set tolerates None).
-    The worker keeps running with whatever was successfully booted.
-    """
+    """Initialize all L3 cognitive engines and return the state_refs dict."""
     from titan_hcl.modules._cognitive_init import (
         _init_t2_state_registries, _init_observable_engine,
         _init_neural_nervous_system, _init_coordinator,
@@ -1792,13 +1250,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
     neural_nervous_system = coordinator = None
     pi_monitor = reasoning_engine = meta_engine = None
 
-    # Block F: pre-D8 ownership audit Track 1 — memory + monitor engines.
-    # Track 2 (v1.2.1 — commit B8): prediction_engine REMOVED from
-    # cognitive_worker per rFP_phase_c_self_improvement_subsystem_migration §0
-    # drift correction. PredictionEngine now lives in self_reflection_worker
-    # (its strategy-correct home per rFP_titan_hcl_l2_separation_strategy §4.E).
-    # cognitive_worker consumes PREDICTION_GENERATED bus events for
-    # novelty-driven exploration (one-tick latency, acceptable per G19).
     working_mem = None
     intuition_convergence = None
     wallet_observer = None
@@ -1834,16 +1285,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
     except Exception as _err:
         logger.warning("[CognitiveWorker] InnerTrinityCoordinator init failed: %s", _err)
 
-    # RFP_meta-reasoning_CGN_FIX.md Chunk B.7b — coordinator attachment.
-    # MetaService + MetaRecruitment locals are declared at L1081-1082 of this
-    # function (currently always None — instantiation happens in
-    # cognitive_worker_main after this function returns, at L455-484). The
-    # attach block is preserved for forward-compatibility when MetaService
-    # init migrates here. 2026-05-15: replaced `state_refs.get(...)` (NameError
-    # — state_refs is the return value of this function, not in scope inside
-    # it) with the local meta_service / meta_recruitment vars. Crash-fix only;
-    # the actual MetaService attachment-to-coordinator still happens in
-    # cognitive_worker_main at the post-_init_cognitive_engines wire-up site.
     if coordinator is not None:
         _ms = meta_service
         _mr = meta_recruitment
@@ -1857,23 +1298,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
             "OK" if _ms is not None else "None",
             "OK" if _mr is not None else "None")
 
-    # Wire NeuromodulatorSystem onto the coordinator for Phase C
-    # (l0_rust_enabled=true). On Phase A+B spirit_worker.py:2168 calls
-    # `coordinator.set_dream_subsystems(neuromod_system=...)` with the
-    # same instance — under Phase C spirit_worker is heartbeat-only so
-    # nothing wired the coordinator's neuromod attribute, leaving
-    # `coordinator._neuromod_system = None` AND `coordinator.neuromodulator_system`
-    # undefined. Closes BUG-T3-NEUROMODULATORS-EMPTY-PAYLOAD-PHASE-C-OWNERSHIP-MISS:
-    # /v4/neuromodulators returned `data={}` on T3 because:
-    #   1. build_coordinator_snapshot couldn't find the live instance,
-    #   2. spirit_loop._publish_coord_subdomains gated `if nm:` and skipped.
-    # We construct ONE NeuromodulatorSystem here, wire it via both the
-    # canonical `set_dream_subsystems` (writes `_neuromod_system` — used by
-    # InnerTrinityCoordinator's own dream-side-effect helpers AND chi
-    # computation at cognitive_worker.py:1549/1726) AND set the public
-    # alias `.neuromodulator_system` (read by `_publish_coord_subdomains`
-    # via build_coordinator_snapshot fall-back path). Both attributes
-    # point at the same instance.
     if coordinator is not None:
         try:
             from titan_hcl.logic.neuromodulator import NeuromodulatorSystem
@@ -1914,12 +1338,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
     except Exception as _err:
         logger.warning("[CognitiveWorker] ReasoningEngine init failed: %s", _err)
 
-    # ── Block F (Track 1): WorkingMemory + PredictionEngine ──
-    # 2026-05-10 — pre-D8 ownership audit Track 1 closure. Both small,
-    # dep-free engines mirroring spirit_worker.py:1156+1159.
-    # WorkingMemory is load-bearing for reasoning_engine.tick (chain
-    # context); PredictionEngine drives per-epoch novelty signal that
-    # feeds chi + dreaming.
     try:
         from titan_hcl.logic.working_memory import WorkingMemory
         working_mem = WorkingMemory(capacity=7, decay_epochs=5)
@@ -1929,10 +1347,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
         logger.warning(
             "[CognitiveWorker] WorkingMemory init failed: %s", _wm_err)
 
-    # PredictionEngine relocated to self_reflection_worker per Track 2 drift
-    # correction (rFP §0 + commit B8). cognitive_worker subscribes to
-    # PREDICTION_GENERATED bus events instead of in-process method calls.
-    # See _dispatch_prediction_generated handler below.
 
     # ── EpisodicMemory ──
     try:
@@ -2028,11 +1442,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
         logger.info(
             "[CognitiveWorker] MiniReasonerRegistry booted — %d reasoners",
             len(mini_registry.all()))
-        # Wire onto the coordinator so the off-tick dream-consolidation suite
-        # (_on_dream_begin) can run `_mini_registry.consolidate_all` — without
-        # this the `if hasattr(self, '_mini_registry')` guard is False and the
-        # mini-reasoner dream consolidation silently no-ops (the rest of the
-        # suite's engines are wired below at coordinator._meta_*). D-SPEC-105.
         if coordinator is not None:
             coordinator._mini_registry = mini_registry
     except Exception as _mri_err:
@@ -2054,27 +1463,8 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
             "[CognitiveWorker] ReasoningInterpreter init failed: %s",
             _ri_err)
 
-    # ── MeditationWatchdog — NOT owned here. ──
-    # The MeditationWatchdog is constructed + checked by its canonical owner,
-    # meditation_worker (which holds the `_meditation_tracker` + calls
-    # `watchdog.check(tracker_view, now, backup_state_count=...)` at cadence).
-    # cognitive_worker has NO meditation tracker, so a watchdog here could never
-    # function: the old construction raised (`config=` kwarg + missing titan_id),
-    # and the per-epoch check driver below called `check()` with no args — both
-    # latent-dead, masked only because the construction always failed → None.
-    # Leave med_watchdog = None (set above); the check driver is None-guarded and
-    # cleanly no-ops. Meditation cadence/alerts remain fully live in meditation_worker.
-    # (Merge 2026-06-02: titan-v6 c7a9602a removal supersedes the f1038bd5 titan_id
-    # construction my reconcile carried — MeditationWatchdog is meditation_worker's.)
     med_watchdog = None
 
-    # ── Meta-Reasoning Foundation (M1-M3) ──
-    # 2026-05-10: post-deploy follow-up to the pre-D8 ownership audit.
-    # Boot-driver parity audit caught that meta_engine was wired but its
-    # 4 required positional deps (chain_archive, meta_wisdom, exp_orchestrator,
-    # meta_autoencoder) were missing in cognitive_worker — meta_engine.tick
-    # was raising TypeError silently every epoch (now visible after
-    # _log_driver_err visibility upgrade). Mirrors spirit_worker.py:1415-1434.
     chain_archive = None
     meta_wisdom = None
     meta_autoencoder = None
@@ -2105,13 +1495,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
         from titan_hcl.logic.meta_reasoning import MetaReasoningEngine
         _meta_cfg = _load_toml_section("meta_reasoning")
         if _meta_cfg.get("enabled", True):
-            # REGRESSION FIX (2026-05-20): enrich the bare [meta_reasoning]
-            # section with titan_id + per-Titan-merged DNA. Without this,
-            # MetaReasoningEngine ran with self._dna={} and titan_id="T1" on
-            # ALL Titans since the spirit→cognitive engine migration — every
-            # [meta_reasoning_dna.*] / [cognitive_contracts_dna.*] override was
-            # inert (e.g. compound_legacy_blend_alpha, sunset_task4, contract
-            # monoculture thresholds). See PLAN_cgn_k1_gamma_canary_and_dna_regression.md.
             from titan_hcl.core.state_registry import (
                 resolve_titan_id as _resolve_tid_meta)
             _mr_titan_id = (
@@ -2125,9 +1508,8 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
                     "cognitive_contracts_dna", _mr_titan_id),
             }
             logger.info(
-                "[CognitiveWorker] meta_reasoning DNA enriched: titan_id=%s "
-                "dna_keys=%d contracts_dna_keys=%d compound_blend_alpha=%s "
-                "(OBS-meta-dna-enrichment-restored)",
+                "[CognitiveWorker] meta_reasoning DNA enriched: titan_id=%s dna_keys=%d contracts_dna_keys=%d "
+                "compound_blend_alpha=%s",
                 _mr_titan_id, len(_meta_cfg["dna"]),
                 len(_meta_cfg["contracts_dna"]),
                 _meta_cfg["dna"].get("compound_legacy_blend_alpha", "default"))
@@ -2135,30 +1517,11 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
                 config=_meta_cfg, send_queue=send_queue)
             if coordinator is not None:
                 coordinator._meta_engine = meta_engine
-            # NOTE (2026-06-10 fix): the grounding_sink is wired CANONICALLY in the
-            # caller (search "CANONICAL grounding_sink wiring", ~line 657) where BOTH
-            # meta_engine (returned as state_refs["meta_engine"]) AND _meta_service
-            # (built in the caller, AFTER this function returns) exist. The earlier
-            # in-function attempt here referenced `state_refs` — which is NOT in scope
-            # inside _init_cognitive_engines (it is THIS function's RETURN value; see
-            # the same note at the top of this function) — so it raised
-            # `NameError: name 'state_refs' is not defined`, which the outer
-            # `except` swallowed as "MetaReasoningEngine init failed", aborting the
-            # init mid-way (meta_engine half-wired → started one chain then FROZE,
-            # tmc pinned, monoculture never moved). Removed; the canonical wiring is
-            # the sole, correct path. (Introduced by ff3583b4; broke T2 meta-reasoning.)
-            # D-SPEC-70 v1.15.0 — attach inner_self_insight.bin SHM reader
-            # so _prim_introspect can read pre-warmed cache per G20.
-            # ShmReaderBank lazy-inited in state_refs at boot (see
-            # state_refs["_shm_reader_bank"] population further down).
-            # The reader is attached here (not in state_refs.get later)
-            # because MetaReasoning.tick is in-process from this point on.
             try:
                 from titan_hcl.api.shm_reader_bank import ShmReaderBank
                 meta_engine._inner_self_insight_reader = ShmReaderBank()
                 logger.info(
-                    "[CognitiveWorker] meta_engine._inner_self_insight_reader "
-                    "attached — D-SPEC-70 v1.15.0 / closes F-8")
+                    "[CognitiveWorker] meta_engine._inner_self_insight_reader attached — / closes F-8")
             except Exception as _shm_err:
                 logger.warning(
                     "[CognitiveWorker] inner_self_insight SHM reader attach "
@@ -2167,30 +1530,8 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
     except Exception as _err:
         logger.warning("[CognitiveWorker] MetaReasoningEngine init failed: %s", _err)
 
-    # ExpressionManager — MOVED to expression_worker per §4.B Track 3
-    # (SHIPPED 2026-05-15). cognitive_worker no longer instantiates the
-    # manager or owns the 6 composites. The Tier-2 evaluate_all driver
-    # (formerly Block 8 below) is replaced by expression_worker's
-    # KERNEL_EPOCH_TICK subscriber. SPEAK Tier-1 detection arrives via
-    # SPEAK_REQUEST_PENDING bus event (handled in Block 8.5).
-    # Composite → NS program reward arrives via NS_REWARD bus event
-    # (handled in the main recv loop) and is dispatched to
-    # neural_nervous_system.record_outcome here.
     expression_manager = None  # retained as None for state_refs symmetry
 
-    # === §4.G — LifeForceShmReader + LifeForceInputsPublisher init ===
-    # Per rFP_titan_hcl_l2_separation_strategy.md §4.G + D-SPEC-57: the
-    # LifeForceEngine (chunk 8M.6 Track 1 drift) was extracted to its own
-    # L2 worker (`life_force_worker`). cognitive_worker no longer hosts
-    # the engine — instead, it:
-    #   (a) reads chi state via LifeForceShmReader at the 5 hot-path
-    #       sites (MSL static_context chi_total, reasoning body_state,
-    #       hormonal_pressure inputs, ground_up_enricher chi_overlay,
-    #       NN modulation cap)
-    #   (b) writes life_force_inputs.bin via LifeForceInputsPublisher
-    #       at every KERNEL_EPOCH_TICK (cross-process 16-input bridge
-    #       mirroring §4.Q neuromod_inputs.bin pattern)
-    # See SPEC v1.8.3 §9.B life_force_worker block for the contract.
     life_force_engine = None  # retained as None for state_refs symmetry
     life_force_shm_reader = None
     life_force_inputs_publisher = None
@@ -2198,9 +1539,8 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
         from titan_hcl.proxies.life_force_proxy import LifeForceShmReader
         life_force_shm_reader = LifeForceShmReader()
         logger.info(
-            "[CognitiveWorker] LifeForceShmReader attached "
-            "(§4.G — reads life_force_state.bin for chi_total/drain at "
-            "5 hot-path sites)")
+            "[CognitiveWorker] LifeForceShmReader attached (reads life_force_state.bin for chi_total/drain at 5 hot-path "
+            "sites)")
     except Exception as _err:
         logger.warning(
             "[CognitiveWorker] LifeForceShmReader init failed: %s — "
@@ -2216,31 +1556,13 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
         )
         life_force_inputs_publisher = LifeForceInputsPublisher(titan_id=_lf_tid)
         logger.info(
-            "[CognitiveWorker] LifeForceInputsPublisher attached "
-            "(§4.G — writes life_force_inputs.bin G21 single-writer "
-            "for life_force_worker.evaluate)")
+            "[CognitiveWorker] LifeForceInputsPublisher attached")
     except Exception as _err:
         logger.warning(
             "[CognitiveWorker] LifeForceInputsPublisher init failed: %s — "
             "life_force_worker will not receive cross-process inputs",
             _err)
 
-    # === Phase A.4 publishers (D-SPEC-70 v1.10.0) ===
-    # cognitive_worker owns 3 of the 9 Python L2 SHM slots introduced for
-    # the api_subprocess SHM-canonical migration per Preamble G18:
-    #   reasoning_state.bin       (ReasoningEngine — lives here)
-    #   meta_reasoning_state.bin  (MetaReasoningEngine — lives here)
-    #   msl_state.bin             (MSL — lives here, per `coordinator._msl`)
-    # NOTE: meta_teacher_state.bin is owned by meta_teacher_worker (G21
-    # single-writer; the MetaTeacher class lives in its own dedicated
-    # worker per `titan_hcl/modules/meta_teacher_worker.py`).
-    # Phase B.5 closure 2026-05-18: this block runs inside
-    # _init_cognitive_engines, where `state_refs` does NOT exist (the
-    # return dict is constructed at the bottom). Use locals + add to
-    # the return dict — same pattern as LifeForceInputsPublisher at
-    # line 1693. The prior shape silently failed with `name 'state_refs'
-    # is not defined` and left reasoning_state.bin /
-    # meta_reasoning_state.bin / msl_state.bin un-published fleet-wide.
     _reasoning_state_publisher = None
     _meta_reasoning_state_publisher = None
     _msl_state_publisher = None
@@ -2272,37 +1594,18 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
         _meta_reasoning_state_publisher = MetaReasoningStatePublisher(
             titan_id=_a4_tid)
         _msl_state_publisher = MSLStatePublisher(titan_id=_a4_tid)
-        # §3L Phase 15 chunk 15.1 (D-SPEC-PHASE15) — experience_stats.bin
-        # publisher. Replaces the retired ExperienceMemory.get_stats
-        # recompute-on-read; sources from ExperienceOrchestrator's
-        # incremental action_stats. Event-driven publish (boot-seed +
-        # post-record_outcome); in-proc consumers read the orchestrator
-        # directly (always fresh), only the api reads the slot.
         _experience_stats_publisher = ExperienceStatsPublisher(
             titan_id=_a4_tid)
-        # D-SPEC-85 v1.25.0 (2026-05-18) — consciousness_age.bin slot.
-        # Producer = cognitive_worker; Consciousness object lives in
-        # spirit_loop under this worker per SPEC §1 glossary.
         _consciousness_age_publisher = ConsciousnessAgePublisher(
             titan_id=_a4_tid)
         logger.info(
-            "[CognitiveWorker] Phase A.4 publishers attached: "
-            "reasoning_state / meta_reasoning_state / msl_state / "
-            "consciousness_age / experience_stats "
-            "(G21 single-writers; rFP_phase_c_state_read_unification_l0_l1_canonical "
-            "+ D-SPEC-85 + D-SPEC-PHASE15)")
+            "[CognitiveWorker] publishers attached: reasoning_state / meta_reasoning_state / msl_state / consciousness_age "
+            "/ experience_stats (D--PHASE15)")
     except Exception as _err:
         logger.warning(
-            "[CognitiveWorker] Phase A.4 publishers init failed: %s — "
-            "api_subprocess will read cold-boot stubs from those slots",
+            "[CognitiveWorker] publishers init failed: %s — api_subprocess will read cold-boot stubs from those slots",
             _err)
 
-    # === chunk 8M.7 — Multisensory Synthesis Layer (MSL) init ===
-    # Per rFP §3.7 + Gap F (§2.6): MSL hosts the L2 perception engine
-    # (concept grounding, attention weighting, i-confidence). Under
-    # l0_rust=true the legacy spirit_worker stub doesn't init it.
-    # Mirrors spirit_worker.py:1949-1979 init pattern + same titan_params.toml
-    # [msl] section gate.
     msl = None
     try:
         from titan_hcl.logic.msl import MultisensorySynthesisLayer
@@ -2326,13 +1629,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
                     "[CognitiveWorker] MSL.load_all warned: %s", _msl_load_err)
             if coordinator is not None:
                 coordinator._msl = msl
-            # Phase A.4 gap-7 closure — msl reaches the MSLStatePublisher tick
-            # path (_drive_one_epoch) as state_refs["msl"] via this function's
-            # RETURN LITERAL ("msl": msl, ~line 2429). The prior `state_refs["msl"]
-            # = msl` here raised `NameError: name 'state_refs' is not defined`
-            # (state_refs is THIS function's return value, not in scope inside it)
-            # → the except swallowed it as "MSL init failed", aborting MSL boot.
-            # Removed; the return literal is the sole, correct path. (ff3583b4 bug.)
             logger.info(
                 "[CognitiveWorker] MSL booted: input=%dD, output=%dD, "
                 "buffer=%d frames, updates=%d, I-confidence=%.3f, "
@@ -2344,33 +1640,9 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
     except Exception as _msl_err:
         logger.warning("[CognitiveWorker] MSL init failed: %s", _msl_err)
 
-    # ── Boot NeuromodRewardObserver (rFP β Stage 2 Phase 2b) ──
-    #
-    # 2026-05-10: migrated from spirit_worker per pre-D8 ownership audit.
-    # Constructor refactored to take a `levels_provider` callable so the
-    # observer can read NEUROMOD_STATE shm (Rust-produced under
-    # l0_rust=true) without needing cross-process Python attr access on
-    # neuromodulator_system (which lives in neuromod_worker). NS lives
-    # in this process, so record_outcome calls are in-process.
-    # ── Boot ExperientialMemory + ExperienceOrchestrator ──
-    # (ExperienceMemory RETIRED — §3L Phase 15 chunk 15.1 / D-SPEC-PHASE15)
-    #
-    # 2026-05-10: Block D of pre-D8 ownership audit closure. Tier 1 SPEAK
-    # firing path emits SPEAK_REQUEST with experience_bias built by
-    # ExperienceOrchestrator.get_experience_bias("language", ...). Migrated
-    # from spirit_worker:1133-1880 (l0_rust=false legacy path) so SPEAK
-    # works on T3 (where spirit_worker is heartbeat-only). Plugins
-    # registered: ArcPuzzle, LanguageLearning, CreativeExpression, Communication.
     e_mem = None
     exp_orchestrator = None
     try:
-        # §3L Phase 15 chunk 15.1 (D-SPEC-PHASE15): ExperienceMemory RETIRED.
-        # Its sole writer (spirit_worker) was deleted in D8-3/72f95a6b, leaving
-        # data/experience_memory.db frozen fleet-wide since 2026-05-14. The
-        # live successor is ExperienceOrchestrator (records the same outcomes
-        # via DOMAIN_MAP + closes the recall/distill/bias loop). The former
-        # ex_mem constructor dep was assignment-only (never read). Stats now
-        # flow from the orchestrator's incremental action_stats → experience_stats.bin.
         from titan_hcl.logic.experiential_memory import ExperientialMemory
         from titan_hcl.logic.experience_orchestrator import (
             ExperienceOrchestrator)
@@ -2391,23 +1663,12 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
         exp_orchestrator.register_plugin(LanguageLearningPlugin())
         exp_orchestrator.register_plugin(CreativeExpressionPlugin())
         exp_orchestrator.register_plugin(CommunicationPlugin())
-        # Phase 1 enrichment (rFP_experience_distillation_phase_c §5) — extend
-        # distillation to the wisdom-bearing CGN consumer streams.
         exp_orchestrator.register_plugin(KnowledgePlugin())
         exp_orchestrator.register_plugin(SelfModelPlugin())
         exp_orchestrator.register_plugin(MetaReasoningPlugin())
         logger.info(
             "[CognitiveWorker] Experience Orchestrator booted: %s",
             list(exp_orchestrator._plugins.keys()))
-        # Wire the ExperienceOrchestrator into the coordinator's dream side-
-        # effects so `_on_dream_begin` runs `distill_cycle` (the Distill stage
-        # of the Record→Distill→Bias loop). The coordinator-init
-        # set_dream_subsystems(neuromod_system=...) call ran BEFORE
-        # exp_orchestrator existed, leaving coordinator._exp_orchestrator=None →
-        # distillation was skipped every dream. The additive setter
-        # (rFP_experience_distillation_phase_c) wires it now without clobbering
-        # neuromod_system. PURE IN-PROCESS wiring — distill_cycle is a local DB
-        # operation; no bus traffic.
         if coordinator is not None:
             coordinator.set_dream_subsystems(
                 exp_orchestrator=exp_orchestrator, e_mem=e_mem)
@@ -2415,9 +1676,9 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
                 "[CognitiveWorker] ExperienceOrchestrator + e_mem wired into "
                 "coordinator dream side-effects (distill_cycle now active on "
                 "_on_dream_begin)")
-        # §3L Phase 15 chunk 15.1 — boot-seed experience_stats.bin so the api
+        # chunk 15.1 — boot-seed experience_stats.bin so the api
         # reads live aggregates immediately (not a cold-boot stub) before the
-        # first record_outcome. G18: one-time slot publish at boot.
+        # first record_outcome.: one-time slot publish at boot.
         if _experience_stats_publisher is not None:
             _experience_stats_publisher.publish(exp_orchestrator)
     except Exception as _exp_err:
@@ -2425,11 +1686,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
             "[CognitiveWorker] Experience Orchestrator init failed: %s",
             _exp_err)
 
-    # ── Boot SocialPressureMeter (legacy social pressure tracking) ──
-    #
-    # Used to call on_social_fire(urge) when expression_manager fires SOCIAL
-    # composite. Persona system reads accumulated pressure for posting
-    # cadence regulation. Migrated from spirit_worker:1358 per Block D.
     _social_pressure_meter = None
     try:
         from titan_hcl.logic.social_pressure import SocialPressureMeter
@@ -2449,13 +1705,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
         _nro_cfg = (config or {}).get(
             "neuromod_reward_observer", {}) or {}
         if _nro_cfg.get("enabled", True) and neural_nervous_system is not None:
-            # Build a SHM-backed levels_provider locally — _init_cognitive_engines
-            # runs before cognitive_worker_main installs the shared
-            # `_neuromod_reader` on state_refs, so we construct our own here.
-            # _make_neuromod_reader returns None if the SHM slot is disabled
-            # (l0_rust=false / shm_neuromod_enabled=false), in which case the
-            # observer falls through to its empty-levels path until the
-            # provider becomes hot.
             _nro_levels_provider = _make_neuromod_reader()
             neuromod_reward_observer = NeuromodRewardObserver(
                 neural_nervous_system=neural_nervous_system,
@@ -2485,33 +1734,21 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
         "meta_engine": meta_engine,
         "observable_engine": observable_engine,
         # expression_manager — kept as None for symmetry; real owner is
-        # expression_worker per §4.B Track 3. Reads via /v4/expression-
+        # expression_worker. Reads via /v4/expression
         # composites route now go to expression_state.bin SHM slot.
         "expression_manager": expression_manager,
         "inner_state": inner_state,
         "spirit_state": spirit_state,
-        # §4.G + chunk 8M.7: chi reader/publisher + MSL engine accessible
-        # via state_refs. life_force_engine is None post-§4.G extraction
-        # (Track 1 drift retired; engine now lives in life_force_worker
-        # subprocess). LifeForceShmReader serves chi state at 5 hot-path
-        # sites; LifeForceInputsPublisher writes the 16-input bridge.
         "life_force_engine": life_force_engine,
         "_life_force_shm_reader": life_force_shm_reader,
         "_life_force_inputs_publisher": life_force_inputs_publisher,
-        # Phase A.4 SHM publishers (D-SPEC-70 v1.10.0). Initialized
-        # ~190 lines above; threaded into the return dict so
-        # _drive_one_epoch can call .publish(reasoning_engine) etc.
-        # per Preamble G18. None if init failed (warn log already
-        # emitted; readers fall back to cold-boot stub).
         "_reasoning_state_publisher": _reasoning_state_publisher,
         "_meta_reasoning_state_publisher":
             _meta_reasoning_state_publisher,
         "_msl_state_publisher": _msl_state_publisher,
-        # D-SPEC-85 v1.25.0 — consciousness_age.bin publisher (lifetime
+        # consciousness_age.bin publisher (lifetime
         # self-observation tick counter for post_dispatch footer "main age").
         "_consciousness_age_publisher": _consciousness_age_publisher,
-        # §3L Phase 15 chunk 15.1 — experience_stats.bin publisher
-        # (G21 single-writer; ExperienceOrchestrator-sourced).
         "_experience_stats_publisher": _experience_stats_publisher,
         "msl": msl,
         "neuromod_reward_observer": neuromod_reward_observer,
@@ -2523,10 +1760,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
         "chain_archive": chain_archive,
         "meta_wisdom": meta_wisdom,
         "meta_autoencoder": meta_autoencoder,
-        # Block F (Track 1) — pre-D8 ownership audit migrations:
-        # prediction_engine relocated to self_reflection_worker per Track 2
-        # drift correction (rFP §0 + commit B8). Consumer side via
-        # PREDICTION_GENERATED bus event → state_refs["_latest_prediction"].
         "working_mem": working_mem,
         "episodic_mem": episodic_mem,
         "intuition_convergence": intuition_convergence,
@@ -2539,20 +1772,13 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
     }
 
 
-# === MODULE-SPECIFIC: bus event dispatchers (PLAN §3.1 driver table) ===
+# === MODULE-IFIC: bus event dispatchers (PLAN driver table) ===
 # Each dispatcher reads from msg payload + writes to state_refs.
 # Failures per-dispatcher are caught at the call site (see main loop).
 
 
 def _decode_payload(payload):
-    """Normalize msg payload to a dict.
-
-    Phase B.2 §C7 socket-mode bus may deliver payloads as raw msgpack
-    bytes (when the broker forwards a wire frame without unpacking).
-    Phase B legacy mp.Queue mode delivers dicts directly. cognitive_worker
-    handles both — same pattern as `bus_socket.py:633` + `kernel_rpc.py:312`
-    (msgpack.unpackb with raw=False for Python str semantics).
-    """
+    """Normalize msg payload to a dict."""
     if payload is None:
         return {}
     if isinstance(payload, dict):
@@ -2583,19 +1809,8 @@ def _dispatch_dream_consolidate(state_refs: dict, payload: dict) -> None:
 
 
 def _run_dream_bridge(state_refs: dict, neuromod_reader, send_queue, name: str) -> None:
-    """Bridge A (rFP §3G Phase 10G restore) — harvest crystallized inner events
-    on the dreaming→waking falling edge and inject them into the outer memory
-    graph, felt-tagged for Bridge B recall perturbation.
-
-    This orchestration loop was DROPPED at the D8-3 spirit→cognitive migration
-    (the spirit_worker END_DREAMING handler that invoked the harvest was deleted
-    and never re-homed; zero invoker since). cognitive_worker owns the
-    DreamingEngine + chain_archive + meta_wisdom engines, so it is the correct
-    Phase C home. Harvest body lives in logic/dream_bridge.py (pure sqlite reads).
-
-    Read-only on engines + non-blocking bus emits; never raises into the epoch
-    driver (a missing engine degrades gracefully — a skipped dream bridge is
-    recoverable, not critical state).
+    """Bridge A ( Phase 10G restore) — harvest crystallized inner events on the dreaming→waking falling edge and
+    inject them into the outer memory graph, felt-tagged for Bridge B recall perturbation.
     """
     from titan_hcl.logic.dream_bridge import harvest_dream_memories
 
@@ -2660,29 +1875,13 @@ def _run_dream_bridge(state_refs: dict, neuromod_reader, send_queue, name: str) 
             "(cycle=%d, chains_marked=%d)",
             len(memories), dream_cycle, len(chain_ids))
 
-    # Observatory retention — once/day prune of telemetry rows older than 90d.
-    # Restores the spirit_worker "prune after every dream cycle" call DROPPED at
-    # the D8-3 spirit→cognitive migration (same class as the dream-bridge harvest
-    # above), capped to daily per observatory_db.prune_old_data's own follow-up
-    # note (spirit called it every ~22min dream cycle — far more than needed).
-    # The writer-routed path serializes DELETEs through observatory_writer and
-    # SKIPS VACUUM (a 1.88GB VACUUM under load caused the 2026-04-21 T3
-    # degradation), so this is lock-safe and bounds DB growth; the one-time
-    # on-disk shrink stays a separate maintenance-window op. Best-effort — a
-    # prune failure never raises into the dream/epoch path.
     try:
         _now = time.time()
         if _now - float(state_refs.get("_last_observatory_prune", 0.0)) >= 86400:
             from titan_hcl.utils.observatory_db import get_observatory_db
             _odb = get_observatory_db()
             # SAFETY: only prune when a writer is present → the writer-routed
-            # path (DELETEs serialized through observatory_writer, VACUUM SKIPPED).
-            # With NO writer, prune_old_data takes the direct path that runs
-            # VACUUM (observatory_db.py:867) — the 2026-04-21 T3-degradation
-            # trigger. Skip in that case; the writer-owning process owns retention.
             if getattr(_odb, "_writer", None) is not None:
-                # Tightened 90→45d (2026-06-18, Maker) — observatory.db reached 3.5GB,
-                # the fleet's largest db; 45d of telemetry is ample for the dashboards.
                 _odb.prune_old_data(max_days=45)
                 state_refs["_last_observatory_prune"] = _now
             else:
@@ -2691,12 +1890,6 @@ def _run_dream_bridge(state_refs: dict, neuromod_reader, send_queue, name: str) 
     except Exception as _prune_err:
         logger.debug("[DreamBridge] observatory prune skipped: %s", _prune_err)
 
-    # Inner-memory retention (A, 2026-06-18) — bound the high-frequency
-    # `program_fires` telemetry (478k rows / 1.1GB on T1; the inner programs fire
-    # several times/sec and nothing reads beyond a recent window). Unlike the daily
-    # observatory prune, this runs at ≥30min so the table can't bloat between runs;
-    # the DELETE is writer-routed (IMW), touches only OLD ids, and SKIPS VACUUM (same
-    # safety as above). Best-effort — never raises into the dream/epoch path.
     try:
         _now_im = time.time()
         if _now_im - float(state_refs.get("_last_inner_memory_prune", 0.0)) >= 1800:
@@ -2706,11 +1899,6 @@ def _run_dream_bridge(state_refs: dict, neuromod_reader, send_queue, name: str) 
     except Exception as _imp_err:
         logger.debug("[DreamBridge] inner-memory prune skipped: %s", _imp_err)
 
-    # Consciousness retention (2026-06-18) — bound `epochs` (1.23M rows, ~10s tick)
-    # + `trinity_journey_gifts` (676k) that bloated consciousness.db to 2.7GB on T1.
-    # epochs prune KEEPS the meaningful set (anchored + high-curvature) forever; gifts
-    # keep a recent window. Writer-routed (consciousness_writer), no VACUUM. ≥30min,
-    # best-effort. The local ConsciousnessDB is GC'd after (read conn released).
     try:
         _now_c = time.time()
         if _now_c - float(state_refs.get("_last_consciousness_prune", 0.0)) >= 1800:
@@ -2724,18 +1912,11 @@ def _run_dream_bridge(state_refs: dict, neuromod_reader, send_queue, name: str) 
 
 
 def _dispatch_experience_record(state_refs: dict, payload: dict) -> None:
-    """EXPERIENCE_RECORD consumer — Record stage of the ExperienceOrchestrator
-    Record→Distill→Bias loop (rFP_experience_distillation_phase_c_restoration_and_
-    enrichment.md). Per-worker producers emit the semantic content they own
-    (domain / action / outcome / context); cognitive_worker — sole owner of the
-    ExperienceOrchestrator + experience_orchestrator.db (G21) — ENRICHES here with
-    the in-proc consciousness inner-state + hormonal snapshot + the domain plugin's
-    perception key, then persists via record_outcome().
-
-    Mirrors the recording shape of the deleted spirit_worker.py callsites
-    (L7451/8609/8955/10920). Sub-ms; no downstream bus emit; graceful degradation —
-    a missing engine/plugin never raises (an experience record is recoverable, not
-    critical state).
+    """EXPERIENCE_RECORD consumer — Record stage of the ExperienceOrchestrator Record→Distill→Bias loop (
+    enrichment.md). Per-worker producers emit the semantic content they own (domain / action / outcome / context);
+    cognitive_worker — sole owner of the ExperienceOrchestrator + experience_orchestrator.db — ENRICHES here with
+    the in-proc consciousness inner-state + hormonal snapshot + the domain plugin's perception key, then persists
+    via record_outcome().
     """
     exp_orchestrator = state_refs.get("exp_orchestrator")
     if exp_orchestrator is None:
@@ -2814,24 +1995,10 @@ def _dispatch_experience_record(state_refs: dict, payload: dict) -> None:
             epoch_id=epoch_id,
             is_dreaming=is_dreaming,
         )
-        # §3L Phase 15 chunk 15.1 — event-driven publish of experience_stats.bin
-        # after each recorded outcome (EXPERIENCE_RECORD is upstream-throttled
-        # to ≥2s via emit_experience_record). Keeps the api-read slot current
-        # without a periodic thread; in-proc consumers read the orchestrator
-        # directly. G18/G21 single-writer (cognitive_worker owns the slot).
         _exp_stats_pub = state_refs.get("_experience_stats_publisher")
         if _exp_stats_pub is not None:
             _exp_stats_pub.publish(exp_orchestrator)
 
-        # ── Episodic record: action_completed ───────────────────────────
-        # RFP_phase_c_actr_memory_rehoming §4.1 — faithful port of the dropped
-        # spirit_worker block (L7406): a high-scoring autonomous ACTION is an
-        # autobiographical event. Pre-Phase-C this rode the ACTION_RESULT handler;
-        # post-Phase-C agency action outcomes flow here via EXPERIENCE_RECORD
-        # (agency_worker.py:913 emit, context carries `helper`/`success`). Gate is
-        # faithful (an action with score>0.7); only EXPERIENCE_RECORDs that ARE
-        # actions (context.helper present) qualify — language/kin domains do not.
-        # Significance is EMERGENT surprise of the score (was the raw `score`).
         if (state_refs.get("episodic_mem") is not None
                 and context.get("helper") and outcome_score > 0.7):
             _dispatch_episode_record(state_refs, {
@@ -2846,20 +2013,15 @@ def _dispatch_experience_record(state_refs: dict, payload: dict) -> None:
 
 
 def _dispatch_episode_record(state_refs: dict, payload: dict) -> None:
-    """EPISODE_RECORD consumer — Record stage of the ACT-R Episodic faculty
-    (RFP_phase_c_actr_memory_rehoming §4.1). The durable twin of
-    _dispatch_experience_record: producers (the real recovered-source triggers —
-    pi_cluster / hormonal_spike / action_completed / kin_exchange / word_learned)
-    supply {event_type, description, metric, epoch_id}; this owner — G21 sole writer of
-    episodic_memory.db — enriches with the in-proc consciousness felt-state (full
-    state_vector, 65D inner-trinity fallback) + the hormonal snapshot (verbatim from
-    _dispatch_experience_record), computes EMERGENT significance = the affective-loop
-    SURPRISE of `metric` folded into its OWN per-event EMA (episodic_significance_
-    state.json, beside the DB — single-writer; surprise-only, NO net), then persists
-    via record_episode (which gates at SIGNIFICANCE_THRESHOLD).
-
-    Sub-ms; no downstream bus emit; graceful degradation — a missing engine / no
-    earned surprise never raises (an episode is recoverable, not critical state)."""
+    """EPISODE_RECORD consumer — Record stage of the ACT-R Episodic faculty. The durable twin of
+    _dispatch_experience_record: producers (the real recovered-source triggers — pi_cluster / hormonal_spike /
+    action_completed / kin_exchange / word_learned) supply {event_type, description, metric, epoch_id}; this owner
+    — sole writer of episodic_memory.db — enriches with the in-proc consciousness felt-state (full state_vector,
+    65D inner-trinity fallback) + the hormonal snapshot (verbatim from _dispatch_experience_record), computes
+    EMERGENT significance = the affective-loop SURPRISE of `metric` folded into its OWN per-event EMA
+    (episodic_significance_ state.json, beside the DB — single-writer; surprise-only, NO net), then persists via
+    record_episode (which gates at SIGNIFICANCE_THRESHOLD).
+    """
     episodic_mem = state_refs.get("episodic_mem")
     if episodic_mem is None:
         return
@@ -2870,17 +2032,11 @@ def _dispatch_episode_record(state_refs: dict, payload: dict) -> None:
         description = str(payload.get("description", ""))[:500]
         metric = payload.get("metric", None)
         epoch_id = int(payload.get("epoch_id", 0) or 0)
-        # §7.2 — Phase-2 additive passthrough fields (None/"" for Phase-1 callers).
+        # Phase-2 additive passthrough fields (None/"" for Phase-1 callers).
         _passthrough_sig = payload.get("significance", None)
         _felt_impact = payload.get("felt_impact", None)
         _person_id = str(payload.get("person_id", "") or "")
 
-        # Significance source (§7.2):
-        #   • passthrough — the synthesis-resident affective signals ALREADY folded
-        #     the surprise (Nudge.surprise); use it verbatim, no recompute. This keeps
-        #     ONE currency with the metric path (same 0.3 gate, comparable column).
-        #   • else — the Phase-1 metric→EMA path: surprise of `metric` vs this event's
-        #     running baseline (cognitive_worker-owned EMA file, co-located with the DB).
         if _passthrough_sig is not None:
             significance = float(_passthrough_sig)
         else:
@@ -2894,7 +2050,7 @@ def _dispatch_episode_record(state_refs: dict, payload: dict) -> None:
             significance = _episodic_significance(
                 event_type, float(metric), _sig_path)
             if significance is None:
-                return  # no earned surprise (first-ever / warming up / on-baseline)
+                return
 
         # Felt-state enrichment — verbatim from _dispatch_experience_record: prefer
         # the full consciousness state_vector, fall back to the cached 65D inner
@@ -2939,12 +2095,7 @@ def _dispatch_episode_record(state_refs: dict, payload: dict) -> None:
 
 
 def _dispatch_stimulus(state_refs: dict, msg_type: str, payload: dict) -> None:
-    """Feed CONVERSATION_STIMULUS / EXPERIENCE_STIMULUS to ReasoningEngine.
-
-    PLAN §3.1: both event types drive `reasoning_engine.observe_stimulus(...)`
-    so the engine can begin a new chain. The `source` field tags which
-    upstream produced the stimulus — useful for chain-cause attribution.
-    """
+    """Feed CONVERSATION_STIMULUS / EXPERIENCE_STIMULUS to ReasoningEngine."""
     reasoning_engine = state_refs.get("reasoning_engine")
     if reasoning_engine is None:
         return
@@ -2957,14 +2108,7 @@ def _dispatch_stimulus(state_refs: dict, msg_type: str, payload: dict) -> None:
 
 
 def _dispatch_meditation_complete(state_refs: dict, payload: dict) -> None:
-    """Notify InnerTrinityCoordinator that a meditation phase completed.
-
-    Coordinator's meditation_observe (if present) tracks meditation
-    cadence as input to the dreaming/consciousness scheduler. Future
-    extraction: meditation_worker (rFP_titan_hcl_l2_separation_strategy.md
-    §4 worker #4) will own this concern entirely; cognitive_worker will
-    just consume the snapshot.
-    """
+    """Notify InnerTrinityCoordinator that a meditation phase completed."""
     coordinator = state_refs.get("coordinator")
     if coordinator is None:
         return
@@ -2974,24 +2118,7 @@ def _dispatch_meditation_complete(state_refs: dict, payload: dict) -> None:
 
 
 def _init_shm_reader_bank(titan_id: str):
-    """Construct the SPEC §1096 shm reader bank for cognitive_worker.
-
-    chunk 8M.4 (2026-05-05) — closes rFP_phase_c_observatory_data_pipeline.md
-    Gap A (§2.1): cognitive_worker previously only read NEUROMOD_STATE.
-    Per SPEC §1096 the cognitive_worker MUST read all 12 Rust-owned shm
-    slots (self_162d, all 6 inner/outer trinity slots, topology_30d,
-    neuromod_state, titanvm_registers, hormonal_state, identity,
-    epoch_counter, sphere_clocks, chi_state, cgn_live_weights).
-
-    Reuses ``titan_hcl.api.shm_reader_bank.ShmReaderBank`` — same bank
-    api_subprocess uses (defense in depth: cognitive_worker write path +
-    api_subprocess fallback path both go through one set of typed
-    accessors that own per-registry SeqLock-validated reads).
-
-    Returns ``None`` if the bank can't be constructed (titan-rust kernel
-    not running, shm root missing, etc.) — the epoch driver tolerates a
-    None bank by falling back to bus-cache slots only (chunk 8G behavior).
-    """
+    """Construct the shm reader bank for cognitive_worker."""
     try:
         from titan_hcl.api.shm_reader_bank import ShmReaderBank
         bank = ShmReaderBank(titan_id=titan_id)
@@ -3004,33 +2131,14 @@ def _init_shm_reader_bank(titan_id: str):
 
 
 def _make_neuromod_reader():
-    """Return a callable that reads neuromod_state.bin shm slot, or None.
-
-    Per SPEC §10.G shm-direct-read pattern. neuromod_state.bin is owned
-    by neuromod_worker (writes 6 floats: DA, 5HT, NE, ACh, Endorphin,
-    GABA in canonical order). Cognitive_worker reads at each epoch tick
-    to drive `coordinator.update_neuromodulators(...)`.
-
-    Returns ``None`` if shm reader can't be constructed (slot disabled,
-    Rust microkernel unavailable, etc.) — coordinator will use default
-    values.
-    """
+    """Return a callable that reads neuromod_state.bin shm slot, or None."""
     try:
         from titan_hcl.core.state_registry import NEUROMOD_STATE, RegistryBank
-        # 2026-05-10 — pass the merged runtime config so is_enabled() can
-        # evaluate microkernel.shm_neuromod_enabled against the canonical
-        # value from titan_params.toml + per-Titan overrides. Pre-fix
-        # `RegistryBank()` defaulted to empty config → is_enabled always
-        # returned False → reader was always None → NeuromodRewardObserver
-        # ran in dormant levels_provider=none mode on T3.
         bank = RegistryBank(config=load_titan_params())
         if not bank.is_enabled(NEUROMOD_STATE):
             return None
         reader = bank.reader(NEUROMOD_STATE)
 
-        # 2026-05-15 (§4.Q): use decode_neuromod_levels which accepts both
-        # v1 (6,) and v2 (6, 4) layouts so consumers don't break during the
-        # schema transition. Pre-§4.Q this used hardcoded arr[0..5] indices.
         from titan_hcl.modules.neuromod_worker import decode_neuromod_levels
 
         def _read():
@@ -3040,8 +2148,6 @@ def _make_neuromod_reader():
             try:
                 return decode_neuromod_levels(arr)
             except ValueError:
-                # Unexpected shape — log and return None rather than silently
-                # mis-decode. Matches feedback_three_state_health_checks.md.
                 logger.warning(
                     "[CognitiveWorker] neuromod_state.bin unexpected shape "
                     "%s — slot reader returning None", getattr(arr, "shape", None))
@@ -3055,30 +2161,7 @@ def _make_neuromod_reader():
 def _cognitive_epoch_loop(state_refs: dict, config: dict, send_queue,
                           name: str, stop_event: threading.Event,
                           early_fire_event: threading.Event) -> None:
-    """Adaptive 1–30s consciousness epoch driver (PLAN §4 pseudocode).
-
-    Per tick:
-      1. Snapshot all 6 trinity cache slots (SPEC §8.5 + G1 symmetry).
-      2. Drive coordinator.tick(inner_tensors, outer_tensors) — which
-         drives DreamingEngine, TopologyEngine, ObservableEngine, NS.
-      3. Read NEUROMOD_STATE shm slot (SPEC §10.G fallback) and pass to
-         coordinator.update_neuromodulators if available.
-      4. Run consciousness epoch via spirit_loop._run_consciousness_epoch
-         — computes drift/trajectory/curvature/density and inserts
-         EpochRecord into consciousness DB.
-      5. Drive PiHeartbeatMonitor.observe(curvature, epoch_id) on each
-         tick.
-      6. Step ReasoningEngine if it has an active chain.
-      7. Tick MetaReasoningEngine.
-      8. Persist engine state every COGNITIVE_PERSIST_EVERY_N_EPOCHS.
-
-    Adaptive interval (chunk 8G simple form): default cadence
-    COGNITIVE_EPOCH_DEFAULT_INTERVAL_S; early_fire_event allows the bus
-    dispatcher to wake the loop immediately on resonance/urgency
-    signals (chunk 8F+ wires this — currently unused, future-ready).
-    Future tuning: adaptive ramp-up under high arousal / ramp-down
-    under quiescence; bounded by [MIN, MAX] per SPEC v0.2.0 constants.
-    """
+    """Adaptive 1–30s consciousness epoch driver (PLAN pseudocode)."""
     from titan_hcl.logic.consciousness_epoch import _run_consciousness_epoch
 
     consciousness = state_refs.get("consciousness")
@@ -3135,35 +2218,9 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                      reasoning_engine, meta_engine, neuromod_reader,
                      shm_bank=None,
                      send_queue, name) -> None:
-    """One pass of the adaptive consciousness epoch (extracted for testability).
-
-    All engines optional — None checks per call site. Single epoch tick
-    succeeds even if a subset of engines failed to init at boot.
-
-    chunk 8M.4 (2026-05-05): adds Step 1.5 — shm read pass. Per SPEC §1096
-    + rFP_phase_c_observatory_data_pipeline.md §2.1+§2.8, cognitive_worker
-    reads all Rust-owned shm slots each epoch and:
-      (a) overrides empty/missing bus-cache trinity tensors (defense in
-          depth: when bus delivery is silent, shm holds last-known-good)
-      (b) populates ``coordinator._<key>_snapshot`` attributes consumed
-          by spirit_loop.build_coordinator_snapshot's shm-fallback path
-          (chunk 8M.5).
-      (c) syncs consciousness.epoch_number from epoch_counter shm so
-          /v4/inner-trinity.coordinator.consciousness.epoch_number
-          tracks the kernel-rs counter (was stuck at 0 per rFP §1.3).
-    """
+    """One pass of the adaptive consciousness epoch (extracted for testability)."""
     from titan_hcl.logic.consciousness_epoch import _run_consciousness_epoch
 
-    # §4.Q (2026-05-15) — helper for emitting NEUROMOD_EXTERNAL_NUDGE bus
-    # events to neuromod_worker. Defined at the top of _drive_one_epoch so
-    # all call sites below resolve the name. Replaces the 6 in-process
-    # `neuromodulator_system.apply_external_nudge(...)` calls that pre-§4.Q
-    # lived in dead spirit_worker.py code:
-    #   - MSL concept valence ×2 (spirit_worker.py:4055, 4065)
-    #   - FILTER_DOWN reasoning confidence + ABANDON ×2 (5205, 5234)
-    #   - META eureka DA burst (7244)
-    #   - SPIRIT_SELF nudge (7270+)
-    # Each call site below documents which legacy line it replaces.
     def _emit_neuromod_nudge(
         nudge_map: dict[str, float],
         max_delta: float,
@@ -3191,8 +2248,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
             _ne_counts[_ne_key] = _ne_counts.get(_ne_key, 0) + 1
             if _ne_counts[_ne_key] == 1 or _ne_counts[_ne_key] % 100 == 0:
                 logger.warning(
-                    "[CognitiveWorker] §4.Q nudge emit failed source=%s "
-                    "count=%d: %s", source, _ne_counts[_ne_key], _ne)
+                    "[CognitiveWorker] nudge emit failed source=%s count=%d: %s", source, _ne_counts[_ne_key], _ne)
 
     # 1. Snapshot 6 trinity cache slots — GIL-atomic list-pointer reads.
     inner_body = state_refs.get("_inner_body_state") or [0.5] * 5
@@ -3202,15 +2258,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
     outer_mind_15 = state_refs.get("_outer_mind_state") or [0.5] * 15
     outer_spirit_45 = state_refs.get("_outer_spirit_state") or [0.5] * 45
 
-    # 1.5 chunk 8M.4 — shm-direct-read pass (SPEC §1096 + §10.G).
-    #
-    # Per rFP_phase_c_observatory_data_pipeline.md Gap A: the bus-cache
-    # paths above (filled by chunk 8F dispatcher from BODY/MIND/SPIRIT_STATE
-    # bus events) can be silent if the Rust-side broker is bottlenecked or
-    # subscriber filter dropped events. In that case shm holds the last-
-    # known-good payload (Rust daemons publish-and-write atomically per
-    # SPEC §10.E). Fall back to shm reads when bus cache is at the all-
-    # 0.5 default (i.e. never populated).
     sphere_clocks_snap = None
     chi_snap = None
     topology_snap = None
@@ -3221,16 +2268,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
     epoch_counter_snap = None
 
     if shm_bank is not None:
-        # RFP_g18 §7.C (2026-06-22): SHM is the PRIMARY source for the 6 trinity
-        # tensors (G18 state=SHM) — read UNCONDITIONALLY each epoch. Previously a
-        # bus-cache fallback ("only override when the bus cache is at default");
-        # the BODY/MIND/SPIRIT_STATE bus-subscribe is now retired, so SHM is the
-        # source. G-PARITY-verified live (T3 2026-06-22) that the slot carries
-        # the same tensor the bus event did. Each read keeps the prior value if
-        # the slot is momentarily unpopulated (snap None / no values), then the
-        # 6 values are written back to the cache slots so the event-driven
-        # felt-tensor readers (_dispatch_experience_record / _dispatch_episode_
-        # record) stay SHM-sourced rather than regressing to the 0.5 default.
         try:
             snap = shm_bank.read_inner_body_5d()
             if snap and snap.get("values"):
@@ -3266,7 +2303,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
             logger.debug(
                 "[CognitiveWorker] shm trinity-tensor read failed: %s", _err)
 
-        # Read remaining SPEC §1096 slots — these are pure shm-owned
+        # Read remaining slots — these are pure shm-owned
         # (no bus equivalent), so always read regardless of cache state.
         try:
             sphere_clocks_snap = shm_bank.read_sphere_clocks()
@@ -3311,7 +2348,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         coordinator._inner_spirit_45d_snapshot = inner_spirit_45d_snap
 
     # 1.7 Sync consciousness.epoch_number from epoch_counter shm — was stuck
-    # at 0 per rFP §1.3 because Python consciousness dict is initialized at
+    # at 0 per because Python consciousness dict is initialized at
     # boot and never refreshed from the kernel-rs counter. Read here.
     if consciousness is not None and epoch_counter_snap is not None:
         kernel_epoch = epoch_counter_snap.get("epoch")
@@ -3346,30 +2383,10 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             logger.debug("[CognitiveWorker] coordinator.tick failed: %s", _err)
 
-    # 2.5 Resolve is_dreaming ONCE (authoritative source = inner_state) and
-    # gate waking engine-mutation on it. During a dream the full consolidation
-    # suite trains the engines off-tick (coordinator daemon thread); the waking
-    # epoch driver must NOT train the SAME policy/networks concurrently or the
-    # backprop / net.lr races corrupt weights (Phase 0 §8). Biologically: no
-    # waking learning during sleep. reasoning_engine.tick already self-gates;
-    # NS / reasoning.step / meta.tick / mini.tick_all are gated below using
-    # this flag. rFP_dream_consolidation_suite_offtick_restoration / D-SPEC-105.
     _epoch_is_dreaming = bool(
         getattr(getattr(coordinator, "inner", None), "is_dreaming", False)
     ) if coordinator is not None else False
 
-    # ── DreamingMeta consultation (D-SPEC-116 restore) ──────────────────
-    # On the waking→dreaming RISING EDGE, consult the meta-reasoner so the
-    # DreamingMeta consumer learns from each dream cycle. This loop was dropped
-    # at the §4.I dream_state_worker extraction (D-SPEC-56 deleted spirit_worker's
-    # BEGIN_DREAMING block incl. this hook). NOTE: the original used
-    # question_type="consolidate_themes" which was NEVER whitelisted in
-    # KNOWN_QUESTION_TYPES → it was rejected (dead-on-arrival); we use the valid
-    # `synthesize_insight` (→ SYNTHESIZE primitive), the apt realization of the
-    # intent (dreaming synthesizes themes). EXTRA-CARE (D-SPEC-105 dream mechanic):
-    # this runs in the WAKING epoch driver — NOT the off-tick consolidation suite —
-    # is purely read-only + a non-blocking bus emit, and touches no dream/engine
-    # state, so it cannot perturb the dream state machine. Fires once per cycle.
     if _epoch_is_dreaming and not state_refs.get("_dreaming_meta_was_dreaming", False):
         try:
             from titan_hcl.logic.meta_service_client import (
@@ -3396,21 +2413,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
             logger.debug("[DreamingMeta] dream-entry consult skipped: %s", _dm_err)
     state_refs["_dreaming_meta_was_dreaming"] = _epoch_is_dreaming
 
-    # ── CGN dream consolidation trigger (restore — dropped at D8-3) ──────
-    # On the waking→dreaming RISING EDGE, emit CGN_DREAM_CONSOLIDATE so CGN
-    # runs its full dream consolidation. This emit lived in the deleted
-    # spirit_worker BEGIN_DREAMING block and was never re-homed at the §4.I /
-    # D8-3 spirit→cognitive migration → CGN dream consolidation went dead
-    # fleet-wide (last real one 2026-05-14; cgn.consolidate(dream_phase=True)
-    # had zero invoker → per-consumer policy training, cross-insight transfer,
-    # decay + the consolidation telemetry/timechain procedural fork all frozen).
-    # Symmetric to the DreamingMeta rising-edge consult above. language_worker
-    # is the live consumer (forwards → CGN_CONSOLIDATE → cgn.consolidate(
-    # dream_phase=True)); the cognitive_worker CGN_DREAM_CONSOLIDATE subscriber
-    # routes to dreaming.consolidate_pending (currently a no-op — method absent).
-    # Read-only here + non-blocking emit; touches no dream/engine state; fires
-    # once per dream cycle. Restored 2026-06-15 (RFP_cgn_canonical_iql_upgrade
-    # session — surfaced while verifying the IQL dream-training path live).
     if _epoch_is_dreaming and not state_refs.get(
             "_cgn_consolidate_was_dreaming", False):
         try:
@@ -3423,14 +2425,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                            _cgn_cons_err, exc_info=True)
     state_refs["_cgn_consolidate_was_dreaming"] = _epoch_is_dreaming
 
-    # ── Dream Bridge A (rFP §3G Phase 10G restore) ──────────────────────
-    # Symmetric to the DreamingMeta rising-edge consult above: on the
-    # dreaming→waking FALLING EDGE (dream just ended), harvest crystallized
-    # inner events (wisdom / eureka chains / CGN milestones / compositions /
-    # social) and inject them into the outer memory graph, felt-tagged for
-    # Bridge B recall perturbation. This loop was dropped at the D8-3
-    # spirit_worker gutting (zero invoker since); restored here per Maker
-    # (2026-05-28). Read-only + non-blocking emits; fires once per cycle.
     if state_refs.get("_dream_bridge_was_dreaming", False) and not _epoch_is_dreaming:
         try:
             _run_dream_bridge(state_refs, neuromod_reader, send_queue, name)
@@ -3450,13 +2444,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             logger.debug("[CognitiveWorker] neuromod read/apply failed: %s", _err)
 
-    # 3.5 §4.Q (2026-05-15) — Modulation reconstruction → NNS._modulation.
-    # Read the 4-field neuromod_state.bin v2 layout written by neuromod_worker
-    # and reconstruct the 14-key modulation dict via compute_modulation_from_state
-    # (byte-identical to NeuromodulatorSystem.get_modulation()). Apply to
-    # neural_nervous_system._modulation in-process before each NS evaluate so
-    # learning_rate_gain / sensory_gain / training_frequency_gain / etc. modulate
-    # NS training. Replaces dead spirit_worker.py:4344-4350.
     _nns_for_mod = state_refs.get("neural_nervous_system")
     if _nns_for_mod is not None:
         try:
@@ -3483,7 +2470,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     # Self-emergent hormonal governors injection (preserves
                     # spirit_worker.py:4347-4350 math).
                     _gaba_q10 = _state_q10.get("GABA", {}).get("level", 0.5)
-                    # §4.G — chi read via SHM (was: life_force_engine._latest_chi)
+                    # chi read via SHM (was: life_force_engine._latest_chi)
                     _lf_reader_q10 = state_refs.get("_life_force_shm_reader")
                     _chi_total_q10 = (
                         float(_lf_reader_q10.get_chi_total())
@@ -3501,8 +2488,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
             state_refs["_neuromod_mod_err_counts"][_mk] = _mc
             if _mc == 1 or _mc % 100 == 0:
                 logger.warning(
-                    "[CognitiveWorker] §4.Q modulation reconstruction failed "
-                    "(count=%d): %s", _mc, _mod_err)
+                    "[CognitiveWorker] modulation reconstruction failed (count=%d): %s", _mc, _mod_err)
 
     # 4. Run consciousness epoch — populates consciousness["latest_epoch"]
     #    with curvature/density/state_vector/journey_point/etc.
@@ -3523,14 +2509,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             logger.debug("[CognitiveWorker] _run_consciousness_epoch failed: %s", _err)
 
-        # Bug E (rFP_dead_dim_wiring_fix §2.E, SPEC §7.1 + D-SPEC-69
-        # v1.14.0): write trajectory_state.bin SHM slot — G18-pure
-        # replacement for the retired TRAJECTORY_UPDATE bus event.
-        # Source-of-truth: `consciousness["latest_epoch"]` dict that
-        # spirit_loop._run_consciousness_epoch just mutated above (same
-        # dict reference; same process; no cross-process snapshot pipe
-        # in between — bypasses the broken `state_vector` path that
-        # caused [0.5, 0.5] degenerate emit via meta_reasoning padding).
         try:
             if "_trajectory_state_writer" not in state_refs:
                 from titan_hcl.core.state_registry import (
@@ -3540,9 +2518,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 state_refs["_trajectory_state_writer"] = StateRegistryWriter(
                     TRAJECTORY_STATE, ensure_shm_root(_titan_id_traj))
                 logger.info(
-                    "[CognitiveWorker] trajectory_state.bin writer attached "
-                    "(G21 single-writer; SPEC §7.1 D-SPEC-69 — replaces "
-                    "TRAJECTORY_UPDATE bus event per G18)")
+                    "[CognitiveWorker] trajectory_state.bin writer attached")
 
             _latest = (consciousness or {}).get("latest_epoch") or {}
             _curv = float(_latest.get("curvature", 0.0) or 0.0)
@@ -3560,14 +2536,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     "[CognitiveWorker] trajectory_state write failed "
                     "(count=%d): %s", _c + 1, _traj_err)
 
-        # Phase 3.A D-SPEC-86: write consciousness_state.bin SHM slot.
-        # Inner-spirit-rs producer reads this slot for 6 dims (temporal_continuity,
-        # self_awareness_depth, wisdom_accumulation, dream_awareness, meta_cognition,
-        # meaning_depth). Pre-fix, slot had no writer → all 6 dims dead fleet-wide.
-        # Schema matches Rust constants.rs:299: {epoch_id, density, curvature,
-        # dream_quality, fatigue, trajectory_magnitude, latest_epoch, ts}. dream_quality
-        # + fatigue sourced from coordinator.dreaming + state_refs.inner_state when
-        # available; producer-side defaults preserve dim semantics otherwise.
         try:
             if "_consciousness_state_writer" not in state_refs:
                 from titan_hcl.logic.spirit_state_specs import (
@@ -3578,9 +2546,8 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 state_refs["_consciousness_state_writer"] = StateRegistryWriter(
                     CONSCIOUSNESS_STATE_SPEC, ensure_shm_root(_titan_id_cs))
                 logger.info(
-                    "[CognitiveWorker] consciousness_state.bin writer attached "
-                    "(G21 single-writer; Phase 3.A D-SPEC-86 — feeds "
-                    "inner_spirit_sidecar.bin for 6 chit/ananda dims)")
+                    "[CognitiveWorker] consciousness_state.bin writer attached (feeds inner_spirit_sidecar.bin for 6 chit/ananda "
+                    "dims)")
             _dream_q = 0.0
             _fatigue = 0.0
             try:
@@ -3621,24 +2588,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     "[CognitiveWorker] consciousness_state write failed "
                     "(count=%d): %s", _csc + 1, _cs_err)
 
-        # ── RFP_meta-reasoning_CGN_FIX.md §8 — substrate emits ──────
-        # Direct producer-side emits to emot_cgn, replacing the retiring
-        # spirit_worker._attach_emot_producer_ctx bridge (D8 retirement
-        # per feedback_phase_c_spirit_worker_d8_retirement.md). Each
-        # emit is best-effort: if the substrate value isn't available
-        # (e.g. boot warmup, dream-state pause, snapshot read failed),
-        # the put_nowait is skipped — emot_cgn falls back to its cached
-        # last_* value, which is the same defensive pattern as the
-        # legacy ctx-attach contract. Cadence is consciousness-epoch
-        # ~1Hz; bus traffic is two P3 fire-and-forget messages per tick
-        # (well under §8.0.ter publish budget).
-        # Bug B fix (rFP_dead_dim_wiring_fix §2 B): shm_bank.read_topology_30d()
-        # returns {"values": [30 floats], "parts": {...}, "age_seconds":..., "seq":...}.
-        # The 30D payload lives in `values` (canonical 6 body parts × 5 features
-        # layout). The previous read paths (`outer_lower_topology_10d`,
-        # `inner_lower_topology_10d`, `_last_whole_10d`) were invented keys that
-        # never existed in the SHM reader output → emit gated → space_topology
-        # bundle dead.
         try:
             _topo_snap = getattr(coordinator, "_topology_snapshot", None) or {}
             _values = list(_topo_snap.get("values") or [])[:30]
@@ -3654,12 +2603,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception:
             pass  # graceful — emit is best-effort
 
-        # Bug A fix (rFP_dead_dim_wiring_fix §2 A): shm_bank.read_sphere_clocks()
-        # returns {"clocks": {sphere_name: {"phase":..., "radius":..., ...}, ...},
-        # "age_seconds":..., "seq":...}. Phases are nested under `clocks`, each
-        # clock is a dict containing a `phase` key. The previous flat `.get(name)`
-        # path always returned 0.0 → gate `any(abs(v)>1e-9)` skipped emit →
-        # pi_phase bundle dead.
         try:
             _sc_snap = getattr(coordinator, "_sphere_clocks_snapshot", None)
             _clocks = (_sc_snap or {}).get("clocks") if isinstance(
@@ -3683,28 +2626,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception:
             pass  # graceful — emit is best-effort
 
-        # Bug C fix (rFP_dead_dim_wiring_fix §2.C, SPEC §7.1 + D-SPEC-68
-        # v1.13.0): canonical NS-program urgency snapshot written to the
-        # `ns_program_urgencies_input.bin` SHM slot (G18-compliant; G21
-        # single-writer = cognitive_worker). Closes the load-bearing
-        # cross-process wire-up gap from the ns_worker L2 carve-out
-        # (Phase C migration).
-        #
-        # Source-of-truth: inner_coordinator.tick() calls the LEGACY
-        # `self.nervous_system.evaluate(...)` (NervousSystem class). The
-        # V5 `self.neural_ns` is the same instance bound to
-        # state_refs["neural_nervous_system"] and is evaluated by section
-        # 4.6 below — not by the coordinator's tick path.
-        # The legacy `evaluate()` returns `list[dict]` of FIRED programs
-        # `{system, urgency, result}` (only `urgency > 0` entries) which
-        # InnerTrinityCoordinator caches at `_last_nervous_signals`.
-        #
-        # ns_worker reads this slot per tick, applies peak-hold-decay
-        # 0.9 (URGENCY_PEAK_HOLD_DECAY) to preserve fired-program peaks
-        # across the ~10-tick post-fire reset cycle, then writes the
-        # downstream titanvm_registers.bin urgency column + emits
-        # NS_URGENCIES_UPDATE → emot_cgn substrate cache. Pattern mirrors
-        # `neuromod_inputs.bin` (§4.Q) + `life_force_inputs.bin` (§4.G).
         try:
             if "_ns_urg_input_writer" not in state_refs:
                 from titan_hcl.core.state_registry import (
@@ -3715,10 +2636,8 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     NS_PROGRAM_URGENCIES_INPUT,
                     ensure_shm_root(_titan_id_urg))
                 logger.info(
-                    "[CognitiveWorker] ns_program_urgencies_input.bin "
-                    "writer attached (G21 single-writer; feeds ns_worker "
-                    "→ titanvm_registers.bin urgency column + emot_cgn "
-                    "ns_urgencies substrate cache)")
+                    "[CognitiveWorker] ns_program_urgencies_input.bin writer attached (feeds ns_worker → titanvm_registers.bin "
+                    "urgency column + emot_cgn ns_urgencies substrate cache)")
 
             _signals = getattr(
                 coordinator, "_last_nervous_signals", None) or []
@@ -3755,21 +2674,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
     epoch_id = latest.get("epoch_id", 0)
     curvature = latest.get("curvature", 0.0)
 
-    # 4.5 §4.G life_force_inputs.bin publish (cross-process bridge).
-    #
-    # Track 1 drift retired per rFP §4.G + D-SPEC-57: the previous
-    # ~140-line chi evaluate+publish block (which read 16 inputs from
-    # cognitive_worker in-process state and called life_force_engine.evaluate
-    # directly) has been replaced by a 2-step bridge:
-    #   1. compute_life_force_inputs(state_refs) — pure helper aggregates
-    #      the 16 inputs (extracted to logic/life_force_inputs_builder.py)
-    #   2. LifeForceInputsPublisher.publish(...) — writes msgpack to
-    #      life_force_inputs.bin SHM slot (G21 single-writer)
-    # life_force_worker subscribes to KERNEL_EPOCH_TICK, reads the slot,
-    # runs LifeForceEngine.evaluate, writes life_force_state.bin, and emits
-    # CHI_UPDATED. cognitive_worker's downstream chi readers (the 5
-    # hot-path sites below) now read life_force_state.bin via
-    # LifeForceShmReader instead of the in-process engine's _latest_chi.
     expression_manager = state_refs.get("expression_manager")  # always None
     neural_nervous_system = state_refs.get("neural_nervous_system")
     _lf_inputs_publisher = state_refs.get("_life_force_inputs_publisher")
@@ -3779,9 +2683,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 compute_life_force_inputs,
             )
             _lf_bank = state_refs.get("_shm_reader_bank")
-            # sol_balance — real cached SOL from network_state.bin (kernel
-            # balance-publisher loop; cheap G18 SHM read), replacing the 13.0
-            # stub (BUG-LIFEFORCE-INPUT-STUBS, 2026-06-05).
             _lf_sol = None
             try:
                 _lf_ns = _lf_bank.read_network_state() if _lf_bank is not None else None
@@ -3791,7 +2692,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 _lf_sol = None
             # anchor_freshness — real linear-over-24h freshness from the cached
             # on-chain anchor age (timechain_state.bin.recent_anchor_age_s; cheap
-            # G18 SHM read), replacing the 0.5 stub (BUG-LIFEFORCE-INPUT-STUBS).
+            # SHM read), replacing the 0.5 stub.
             _lf_anchor = None
             try:
                 _lf_tc = _lf_bank.read_timechain_state() if _lf_bank is not None else None
@@ -3801,10 +2702,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         _lf_anchor = 1.0 - min(float(_lf_age) / 86400.0, 1.0)
             except Exception:
                 _lf_anchor = None
-            # sovereignty_index — the ONE synthesis sovereignty score S in basis
-            # points (int(S×10000)) via synthesis.sovereignty_readout (G18
-            # snapshot read, the same source backup consumes), replacing the 0
-            # stub (BUG-LIFEFORCE-INPUT-STUBS; "only one sovereignty score = S").
             _lf_sov = None
             try:
                 from titan_hcl.synthesis.sovereignty_readout import (
@@ -3851,33 +2748,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception:
             pass
 
-    # 4.6 NeuralNervousSystem evaluation loop (full Phase C migration).
-    #
-    # 2026-05-10 — closes a SILENT 42-hour T3 production gap. Maker
-    # observed home-route NEURAL MATURITY = 0% post-chi-fix; investigation
-    # found T3 NeuralNervousSystem.evaluate() had not been called since
-    # l0_rust_enabled flipped 2026-05-08 21:18 UTC. Symptoms:
-    #   - last_train_ts frozen at 2026-05-08 14:38 UTC
-    #   - total_transitions / total_train_steps frozen at boot-restore values
-    #   - hormonal maturity stuck at 0.0 (formula needs evaluate() to fire)
-    #   - all NS program signals stale (REFLEX/FOCUS/IMPULSE/etc.)
-    #
-    # Root cause: chunk 8E shipped engine init in cognitive_worker but the
-    # per-tick observation-space build + evaluate() call was left in
-    # spirit_worker.py:4470-4598 (heartbeat-only on T3). Same chunk 8M.6
-    # sibling-gap class as the chi fix earlier today.
-    #
-    # Mirrors spirit_worker.py:4470-4598 with cognitive_worker context
-    # adaptations: where spirit_worker had in-process refs to
-    # filter_down/focus_*/impulse_engine/neuromodulator_system/etc.,
-    # cognitive_worker reads from state_refs + SHM (read_sphere_clocks /
-    # read_resonance_state / read_unified_spirit_metadata).
-    #
-    # Per `feedback_no_quick_patches_only_spec_correct_solutions.md`:
-    # this is the SPEC-correct closure of a Phase C migration gap, not
-    # a quick patch. cognitive_worker.evaluate-loop becomes the SOLE NS
-    # driver under l0_rust_enabled=true (spirit_worker keeps its block
-    # for l0_rust_enabled=false rollback path).
     if neural_nervous_system is not None:
         try:
             # ── Build observation_space inputs from cognitive_worker context ──
@@ -3941,7 +2811,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         _nn_neuromod_setpoints[_nm_n] = float(getattr(_nm_m, "setpoint", 0.0) or 0.0)
                 except Exception:
                     pass
-            # §4.G — chi state read via SHM (was: life_force_engine._latest_chi)
+            # chi state read via SHM (was: life_force_engine._latest_chi)
             _nn_chi: dict = {}
             _nn_drain = 0.0
             _lf_reader_nn = state_refs.get("_life_force_shm_reader")
@@ -3986,24 +2856,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 except Exception:
                     pass
 
-            # Observables source — the live 30D inner/outer-trinity observables
-            # the coordinator recomputes EVERY tick (observe_all →
-            # inner.update_observables; inner_coordinator.py:159,163) and stores
-            # on coordinator.inner.observables, keyed by the 6 body parts each
-            # carrying {coherence,magnitude,velocity,direction,polarity} —
-            # exactly the tier1 layout _build_tier1 consumes.
-            #
-            # 2026-06-11 — closes BUG-REASONING-TIER1-OBSERVABLES-STARVED. The
-            # Phase C NNS-loop migration read observables via
-            # `coordinator.observable_engine.get_observables()`, but the
-            # coordinator stores the engine as `.observables` (NOT
-            # `.observable_engine`) AND ObservableEngine exposes no
-            # get_observables/snapshot method — so _nn_obs was ALWAYS {} →
-            # tier1 (observation[:30]) all-zeros → COMPARE (inner[:15] vs
-            # outer[15:30]) never `significant` → the +0.1 confidence boost
-            # never fired → reasoning never crossed the 0.6 commit threshold
-            # (commit_rate=0 fleet-wide / 231k conclusions, 0 commits). Read the
-            # live dict the coordinator already maintains.
             _nn_obs: dict = {}
             _inner_ref = getattr(coordinator, "inner", None) if (
                 coordinator is not None) else None
@@ -4060,13 +2912,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     consciousness_epochs=_mat_epochs,
                 )
 
-            # Propagate dreaming state into the NS (canonical circadian-
-            # modulation API). This was an orphaned wiring gap in Phase C —
-            # set_dreaming() had zero callers, so neural_ns._is_dreaming was
-            # stuck False fleet-wide (Phase 0 §8). With it wired, _train_all
-            # is gated off during the dream (neural_nervous_system.py) so the
-            # off-tick consolidation suite has exclusive access to the program
-            # nets; perception/hormonal/signals still run. D-SPEC-105.
             _set_dreaming_fn = getattr(
                 neural_nervous_system, "set_dreaming", None)
             if callable(_set_dreaming_fn):
@@ -4081,15 +2926,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
             evaluate_fn = getattr(neural_nervous_system, "evaluate", None)
             if callable(evaluate_fn):
                 _nn_signals = evaluate_fn(_nn_obs, temporal=None) or []
-                # §4.B Track 3 migration-preserving fix (2026-05-15): publish
-                # the in-process HormonalSystem state to nns_hormonal_state.bin
-                # SHM slot. expression_worker reads this slot via
-                # HormonalShmReader to drive ExpressionManager.evaluate_all
-                # with the SAME live hormone levels that pre-extraction
-                # in-process evaluate_all saw. WITHOUT this publish, the
-                # cross-process expression_worker reads hormonal_module's
-                # different HormonalSystem instance (only stimulated by
-                # ns_worker IMPULSE), composites stay at near-zero urge.
                 _h = getattr(neural_nervous_system, "_hormonal", None)
                 if _h is not None:
                     try:
@@ -4103,10 +2939,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                             state_refs["_nns_hormonal_writer"] = StateRegistryWriter(
                                 NNS_HORMONAL_STATE, ensure_shm_root(_titan_id))
                             logger.info(
-                                "[CognitiveWorker] nns_hormonal_state.bin "
-                                "writer attached (G21 single-writer; feeds "
-                                "expression_worker.HormonalShmReader per "
-                                "§4.B Track 3 migration-preserving fix)")
+                                "[CognitiveWorker] nns_hormonal_state.bin writer attached")
                         from titan_hcl.modules.hormonal_worker import (
                             encode_hormonal_state)
                         _arr = encode_hormonal_state(_h)
@@ -4114,18 +2947,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     except Exception as _hw_err:
                         _log_driver_err("nns_hormonal.publish", _hw_err)
 
-                    # Phase 3.A D-SPEC-86: write hormone_fires.bin SHM slot.
-                    # Inner-spirit-rs producer reads this slot for 7 dims
-                    # (authenticity, pattern_recognition, reflective_capacity,
-                    # creative_joy, truth_resonance, connection_fulfillment,
-                    # exploration_joy). Pre-fix, slot had no writer → all 7
-                    # dead fleet-wide. Schema matches Rust constants.rs:291
-                    # + inner_spirit_sidecar.py:130 reader contract:
-                    # {"fires": {HORMONE_NAME: int_count, ...}, "ts": float}.
-                    # G21 single-writer = cognitive_worker (in-process
-                    # NeuralNervousSystem._hormonal owns the authoritative
-                    # fire counts; same instance feeds ExpressionManager via
-                    # NNS_HORMONAL_STATE above).
                     try:
                         if "_hormone_fires_writer" not in state_refs:
                             from titan_hcl.logic.spirit_state_specs import (
@@ -4139,10 +2960,8 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                                     HORMONE_FIRES_SPEC,
                                     ensure_shm_root(_titan_id_hf)))
                             logger.info(
-                                "[CognitiveWorker] hormone_fires.bin writer "
-                                "attached (G21 single-writer; Phase 3.A "
-                                "D-SPEC-86 — feeds inner_spirit_sidecar.bin "
-                                "for 7 fire-derived chit/ananda dims)")
+                                "[CognitiveWorker] hormone_fires.bin writer attached (feeds inner_spirit_sidecar.bin for 7 fire-derived "
+                                "chit/ananda dims)")
                         _fires = {
                             str(n): int(getattr(h, "fire_count", 0) or 0)
                             for n, h in (getattr(_h, "_hormones", {}) or {}).items()
@@ -4165,11 +2984,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         len(_nn_signals),
                         getattr(getattr(neural_nervous_system, "_hormonal", None), "maturity", 0.0))
 
-                # ── §4.Q neuromod_inputs.bin publish ────────────────────
-                # Build the 6 emergent neuromod inputs + chi_health +
-                # topology_velocity + dt and write to the SHM slot for
-                # neuromod_worker to consume in its evaluate driver.
-                # Mirrors the nns_hormonal_state.bin pattern above.
                 try:
                     if "_neuromod_inputs_builder" not in state_refs:
                         from titan_hcl.logic.neuromod_inputs_builder import (
@@ -4178,8 +2992,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                             NeuromodInputsBuilder(
                                 dna=_load_toml_section("neuromodulator_dna")))
                         logger.info(
-                            "[CognitiveWorker] NeuromodInputsBuilder attached "
-                            "(§4.Q feeds neuromod_inputs.bin → neuromod_worker.evaluate)")
+                            "[CognitiveWorker] NeuromodInputsBuilder attached")
                     if "_neuromod_inputs_writer" not in state_refs:
                         from titan_hcl.core.state_registry import (
                             NEUROMOD_INPUTS, StateRegistryWriter,
@@ -4189,8 +3002,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                             StateRegistryWriter(
                                 NEUROMOD_INPUTS, ensure_shm_root(_titan_id)))
                         logger.info(
-                            "[CognitiveWorker] neuromod_inputs.bin writer "
-                            "attached (G21 single-writer; feeds neuromod_worker)")
+                            "[CognitiveWorker] neuromod_inputs.bin writer attached (feeds neuromod_worker)")
 
                     _builder = state_refs["_neuromod_inputs_builder"]
                     _topo_v = float(getattr(
@@ -4202,10 +3014,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     _payload = _builder.build(
                         coordinator=coordinator,
                         neural_nervous_system=neural_nervous_system,
-                        # §4.G — life_force_engine retired (Track 1 drift closed,
-                        # G7). chi_health bridges via NEUROMOD_EXTERNAL_NUDGE bus
-                        # event from life_force_worker per G9. Builder is
-                        # None-tolerant.
                         life_force_engine=None,
                         pi_monitor=pi_monitor,
                         exp_orchestrator=state_refs.get("exp_orchestrator"),
@@ -4229,10 +3037,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     _msg_bytes = _msgpack_neuromod.packb(_payload, use_bin_type=True)
                     state_refs["_neuromod_inputs_writer"].write_variable(_msg_bytes)
                 except Exception as _ni_err:
-                    # Visibility: log first occurrence + every 100th of each
-                    # error class. Mirrors the _ns_eval_err_counts pattern at
-                    # L2036 (avoids forward reference to _log_driver_err
-                    # which is defined later in this function scope).
                     if "_neuromod_inputs_err_counts" not in state_refs:
                         state_refs["_neuromod_inputs_err_counts"] = {}
                     _nik = f"{type(_ni_err).__name__}:{str(_ni_err)[:80]}"
@@ -4243,15 +3047,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                             "[CognitiveWorker] neuromod_inputs.publish failed "
                             "(count=%d): %s", _nic, _ni_err, exc_info=True)
 
-                # ── §4.Q chunk Q11: SOVEREIGNTY_EPOCH + TimeChain heartbeat ──
-                # Mainnet Lifecycle (rFP 2026-04-20) — fires every 10
-                # consciousness epochs to stay within bus budget. v1.8.3 §4.L
-                # (D-SPEC-57, 2026-05-15): sovereignty_worker subprocess
-                # subscribes (dst="sovereignty") and calls
-                # tracker.record_epoch(...). Great-pulse count comes from
-                # resonance._great_pulse_count delta (read via SHM resonance
-                # state).
-                # Replaces spirit_worker.py:4389-4427 (dead under Phase C).
                 try:
                     _sov_eid = int(epoch_id or 0)
                     _sov_last = int(state_refs.get("_sov_last_sent_epoch", 0) or 0)
@@ -4293,7 +3088,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         "_tc_last_heartbeat_epoch", 0) or 0)
                     if _sov_eid > 0 and (_sov_eid - _tc_last) >= 100:
                         state_refs["_tc_last_heartbeat_epoch"] = _sov_eid
-                        # §4.G — chi via SHM (was: life_force_engine._latest_chi)
+                        # chi via SHM (was: life_force_engine._latest_chi)
                         _lf_reader_tc = state_refs.get("_life_force_shm_reader")
                         _tc_chi = (
                             _lf_reader_tc.get_chi_state()
@@ -4331,14 +3126,8 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     state_refs["_sov_emit_err_counts"][_sek] = _sec
                     if _sec == 1 or _sec % 100 == 0:
                         logger.warning(
-                            "[CognitiveWorker] §4.Q sovereignty/timechain emit "
-                            "failed (count=%d): %s", _sec, _sov_err)
+                            "[CognitiveWorker] sovereignty/timechain emit failed (count=%d): %s", _sec, _sov_err)
         except Exception as _ns_err:
-            # 2026-05-10 — error visibility upgrade per directive_error_visibility.md.
-            # Was logger.debug — silenced silent failures (this is exactly how the
-            # 42-hour T3 NS gap stayed invisible). Promote to ERROR for the FIRST
-            # failure per-error-class + every 100th repeat (prevents flood while
-            # keeping silent failure impossible).
             if not hasattr(state_refs, "_ns_eval_err_counts"):
                 state_refs["_ns_eval_err_counts"] = {}
             _err_key = f"{type(_ns_err).__name__}:{str(_ns_err)[:80]}"
@@ -4350,11 +3139,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     "[CognitiveWorker] NS evaluation loop failed (count=%d): %s",
                     _count, _ns_err, exc_info=True)
 
-    # 2026-05-10 — error visibility helper. The 42-hour T3 NS gap was silent
-    # because exception handlers in this driver used logger.debug. Per
-    # directive_error_visibility.md + feedback_all_tests_must_pass_no_exceptions.md,
-    # promote all engine-driver exceptions to ERROR (first occurrence per
-    # error class + every 100th repeat — flood-safe but never silent).
     def _log_driver_err(driver_name: str, err: Exception) -> None:
         if "_engine_drv_err_counts" not in state_refs:
             state_refs["_engine_drv_err_counts"] = {}
@@ -4376,7 +3160,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
 
     # 6. Step ReasoningEngine if it has an active chain. Gated off during
     #    dreams (no waking chain advancement during sleep — the off-tick
-    #    consolidation owns the reasoning engine; D-SPEC-105 §8).
+    # consolidation owns the reasoning engine).
     if reasoning_engine is not None and not _epoch_is_dreaming:
         try:
             has_active = getattr(reasoning_engine, "has_active_chain", None)
@@ -4386,14 +3170,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("reasoning_engine.step", _err)
 
-    # 6.5 Drive ReasoningEngine.tick — IQL training driver.
-    #
-    # 2026-05-10 closes BUG-COGNITIVE-WORKER-REASONING-TICK-MISSING-20260510.
-    # tick() runs the per-epoch IQL learning + reward update loop.
-    # step() (above, step 6) only advances the active chain by one action.
-    # Different methods, different intents — both must run per epoch.
-    # Mirrors spirit_worker.py:4793 input contract; cross-process unavailable
-    # state (working_memory, neuromodulator setpoints) defaults gracefully.
     neural_nervous_system = state_refs.get("neural_nervous_system")
     if reasoning_engine is not None:
         try:
@@ -4402,9 +3178,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         "is_dreaming", False)
             ) if coordinator else False
             if not _is_dreaming_r:
-                # Gut signals — hormone-augmented program urgencies (rFP β
-                # Phase 3). Falls back to raw _all_urgencies, then to fired
-                # signals from coordinator's last NS evaluation.
                 _r_gut = {}
                 if neural_nervous_system is not None:
                     try:
@@ -4419,7 +3192,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         _r_gut[_rs.get("system", "")] = _rs.get("urgency", 0.0)
 
                 # Body state — fatigue + chi + metabolic_drain + dreaming.
-                # §4.G — chi/drain via SHM (was: life_force_engine._latest_chi)
+                # chi/drain via SHM (was: life_force_engine._latest_chi)
                 _lf_reader_r = state_refs.get("_life_force_shm_reader")
                 _r_body = {
                     "fatigue": float(_nn_exp_p) if "_nn_exp_p" in dir() else 0.3,
@@ -4438,10 +3211,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 if not isinstance(_r_neuromods, dict):
                     _r_neuromods = {}
 
-                # Working memory items — Block F migration (2026-05-10)
-                # boots WorkingMemory in cognitive_worker. get_context()
-                # returns recent attended items for IQL chain context;
-                # falls back to [] if engine boot failed.
                 _wm_for_reas = state_refs.get("working_mem")
                 _r_wm_items: list = []
                 if _wm_for_reas is not None:
@@ -4479,12 +3248,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     # threaded into the bus payload when COMMIT@conf>=0.5).
                     state_refs["_last_reasoning_result"] = _r_result
 
-                    # §4.Q (2026-05-15) FILTER_DOWN nudges — emit via bus
-                    # event to neuromod_worker. Replaces in-process
-                    # spirit_worker.py:5197-5207 (COMMIT confidence → DA)
-                    # + spirit_worker.py:5229-5237 (ABANDON long chain → NE).
-                    # Reasoning is "one of many neuromod inputs" — DA/NE
-                    # nudges are tuned downwards (max_delta=0.03).
                     if isinstance(_r_result, dict):
                         _r_dev_age = float(getattr(
                             pi_monitor, "developmental_age", 1.0) or 1.0) \
@@ -4510,12 +3273,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                                     developmental_age=_r_dev_age,
                                     source="filter_down_abandon")
 
-                        # ── Working-memory attend: reasoning_conclusion ──────
-                        # RFP_phase_c_actr_memory_rehoming §4.2 — faithful port of
-                        # the dropped spirit_worker attend (L4338): on a reasoning
-                        # COMMIT, hold the committed plan in working memory so
-                        # downstream cognition (reasoning.get_context) sees the
-                        # current conclusion. ONE canonical working_mem (state_refs).
                         if _r_result.get("action") == "COMMIT":
                             _rc_wm = state_refs.get("working_mem")
                             if _rc_wm is not None:
@@ -4538,16 +3295,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                                         "[CognitiveWorker] reasoning_conclusion "
                                         "attend raised: %s", _rc_err)
 
-                            # ── experience_feel episode (RFP §7.2, Phase 2) ──────
-                            # A reasoning COMMIT is a felt outcome. cognitive_worker-
-                            # NATIVE (in-proc) so it calls the recorder DIRECTLY (like
-                            # the KIN handler), surprise-only via the metric→EMA path
-                            # (no affective net — this isn't a synthesis signal). The
-                            # felt scalar is the recovered pre-C FOCUS-hook score
-                            # (spirit_worker ~L4289): confidence*0.6 + gut_agreement
-                            # *0.4 — both keys are on the reasoning conclusion dict
-                            # (reasoning.py:1749-1750). Kept DISTINCT from skill_score
-                            # (different site/granularity → no double-log). Never raises.
                             try:
                                 _ef_conf = float(
                                     _r_result.get("confidence", 0.0) or 0.0)
@@ -4571,39 +3318,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                                     "[CognitiveWorker] experience_feel episode "
                                     "raised: %s", _ef_err)
 
-                        # ── rFP α §2b — CGN reasoning_strategy emission (RESTORED).
-                        #
-                        # REGRESSION FIX (REASONING-STRATEGY-CGN-LOW-EMISSION-RATE,
-                        # closed 2026-05-26). The reasoning engine attaches a
-                        # `cgn_reasoning_strategy` payload to the conclusion dict
-                        # on COMMIT@reward>=cgn_emission_threshold (reasoning.py:
-                        # 1811-1832, default threshold 0.55 from
-                        # [reasoning_rewards] in titan_params.toml). The matching
-                        # bus emission block lived at the deleted
-                        # spirit_worker.py:4634-4659 path until commit 72f95a6b
-                        # (D8-3 spirit_worker retirement) dropped it WITHOUT
-                        # re-homing — exactly the orphaned-orchestration-loop
-                        # class warned by `project_spirit_cognitive_migration_
-                        # dropped_orchestration_loops`. The payload kept being
-                        # attached to conclusions, but nothing read it, so
-                        # `_consumers.reasoning_strategy` stayed `formed=0
-                        # tested=0` fleet-wide (T1: 0 hits across 64,438+ commits).
-                        #
-                        # SPEC anchors:
-                        #   * §9.B cognitive_worker block (L3 cognitive home post
-                        #     D-SPEC-110 v1.48.0). Reasoning engine lives here →
-                        #     emission must live here too (locality + restart-
-                        #     isolation per §11.G + `feedback_l2_migration_audit_
-                        #     three_categories.md`).
-                        #   * §8 bus catalog — `CGN_TRANSITION` (no version
-                        #     bump; existing constant) routed to consumer
-                        #     `cgn`. META-CGN observes the standard CGN→META
-                        #     flow per D16; no duplicate emit_meta_cgn_signal.
-                        #   * §23.1 (BUG #3 Phase C completion 2026-04-24) —
-                        #     peer-publish CGN_CROSS_INSIGHT via
-                        #     `emit_chain_outcome_insight()` for emot_cgn
-                        #     learning from reasoning_strategy outcomes
-                        #     (rate-gated + informative-only inside helper).
                         _cgn_payload = _r_result.get("cgn_reasoning_strategy")
                         if _cgn_payload:
                             try:
@@ -4614,25 +3328,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                                 )
                                 _cgn_concept = "strategy_" + "_".join(
                                     _cgn_payload.get("chain_signature", []))[:80]
-                                # NB: "CGN_TRANSITION" is a fleet-wide string
-                                # literal (not yet a `bus.py` constant) —
-                                # cgn_consumer_client.py:495,529 +
-                                # language_worker.py:502+ + coding_explorer.py:821
-                                # all use the literal form. Adding the constant
-                                # to bus.py is a separate convention-cleanup
-                                # follow-up under `feedback_bus_emit_use_constants`;
-                                # this restoration matches the current fleet
-                                # convention to keep the migration regression
-                                # closure scope-tight.
-                                # §7.D-A2 IQL-complete wiring: CGN is fully IQL
-                                # (cgn_iql_enabled) — the transition MUST carry the
-                                # informative `state` (the 30D tier1 embedding the
-                                # producer already computed) + `action` so the
-                                # per-consumer ConsumerQNet/V actually trains.
-                                # Previously the state rode only in outcome_context
-                                # → the IQL learner saw no state (reasoning_strategy
-                                # stayed formed=0). reasoning_strategy is
-                                # consumer-only (action_dims=1, ["observe"]) → idx 0.
                                 _rs_state = _cgn_payload.get(
                                     "state_embedding_tier1") or []
                                 _send_msg(
@@ -4666,29 +3361,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("reasoning_engine.tick", _err)
 
-    # 7. Tick MetaReasoningEngine — feeds latest_epoch state.
-    #
-    # 2026-05-10 post-deploy fix: MetaReasoningEngine.tick signature
-    # (logic/meta_reasoning.py:1056) requires 4 additional positional
-    # deps — chain_archive, meta_wisdom, exp_orchestrator, meta_autoencoder —
-    # that were missing from this call site. Was raising TypeError
-    # silently every epoch. Foundation engines now booted in
-    # _init_cognitive_engines and threaded through state_refs.
-    #
-    # Gated off during dreams: meta_engine.tick trains meta_policy /
-    # sub_mode_policies, which the off-tick consolidate_training also trains —
-    # concurrent backprop would race (Phase 0 §8 / D-SPEC-105). No waking
-    # meta-cognition during sleep.
     if meta_engine is not None and not _epoch_is_dreaming:
-        # ── A-finish: Subsystem signal cache refresh (restored from
-        #    spirit_worker, lost in 72f95a6b D8-3 — never re-homed). Per
-        #    architecture §5.5 / rFP_subsystem_reward_refresh_restore.md: fire
-        #    TIMECHAIN_QUERY + CONTRACT_LIST async (non-blocking) when the cache
-        #    is stale and no refresh is in flight. The RESP handlers in the bus
-        #    dispatcher call meta_engine.update_subsystem_cache() to populate
-        #    the 14 compound-reward signals (were stubbed at 0 → only FORMULATE
-        #    earned reward → fleet-wide meta-primitive monoculture). Fire before
-        #    tick() so the next chain reads fresh signals within the TTL window.
         try:
             if (meta_engine.is_subsystem_cache_stale()
                     and not meta_engine.is_subsystem_cache_pending()):
@@ -4706,16 +3379,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
             tick_fn = getattr(meta_engine, "tick", None)
             if callable(tick_fn):
                 _meta_neuromods = neuromod_reader() if neuromod_reader else None
-                # D-SPEC-70 v1.15.0 — populate _introspect_context so
-                # _prim_introspect's META_INTROSPECT_REQUEST publish carries
-                # the in-process state self_reflection_worker needs to run
-                # sr.introspect() with full ctx (msl_data.chi_coherence for
-                # Producer #14 coherence_gain detection, etc.).
-                #
-                # Minimal-context for F-8 initial closure: epoch + chi_coherence
-                # (the Producer #14 input). Other fields (reasoning_stats /
-                # language_stats / coordinator_data) stay None — sr.introspect
-                # handles Optional gracefully. Follow-up rFP may surface them.
                 try:
                     _intr_ctx = {"epoch": 0, "msl_data": None,
                                  "reasoning_stats": None,
@@ -4756,17 +3419,8 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     meta_wisdom=state_refs.get("meta_wisdom"),
                     exp_orchestrator=state_refs.get("exp_orchestrator"),
                     meta_autoencoder=state_refs.get("meta_autoencoder"),
-                    # RFP_phase_c_actr_memory_rehoming §5.2 (Recall) — the ACT-R
-                    # Episodic faculty, so meta-reasoning's RECALL.episodic_specific
-                    # / .autobiographical_relevant dispatch to real episodes
-                    # (recall_by_feeling / get_autobiography) instead of the
-                    # session-1 exp_orchestrator stub.
                     episodic_mem=state_refs.get("episodic_mem"),
                 )
-                # §4.Q (2026-05-15) META reward nudges — emit via bus events.
-                # Replaces in-process spirit_worker.py:7238-7275 (eureka DA
-                # burst + SPIRIT_SELF nudge). meta_engine.tick returns a
-                # dict with `eureka` + `nudge_request` keys on trigger.
                 if isinstance(_meta_result, dict):
                     _meta_dev_age = float(getattr(
                         pi_monitor, "developmental_age", 1.0) or 1.0) \
@@ -4783,11 +3437,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                                 {"DA": _da_target}, max_delta=_da_burst,
                                 developmental_age=_meta_dev_age,
                                 source="meta_eureka")
-                        # D-SPEC-66 v1.11.0: publish META_EUREKA bus event
-                        # (closes latent silent-emit bug — sole producer
-                        # was spirit_worker.py:6193 dead under fleet-wide
-                        # Phase C 2026-05-14) + SOCIAL_CATALYST per D8-3
-                        # catalyst-producer site #2 closure (PLAN §1.2).
                         _send_msg(send_queue, bus.META_EUREKA, name, "all",
                                   _eureka)
                         _has_ss = "SPIRIT_SELF" in str(
@@ -4806,9 +3455,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                                           f"{_eureka.get('novelty', 0):.2f}"),
                                       "data": _eureka,
                                   })
-                        # Record stage (rFP_experience_distillation_phase_c §5) —
-                        # an eureka is a meta_reasoning experience. Targeted self-
-                        # emit (dst=cognitive_worker delivers back per D-SPEC-52).
                         bus.emit_experience_record(
                             send_queue, name,
                             domain="meta_reasoning",
@@ -4825,10 +3471,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                             },
                             coalesce_key="meta_reasoning:eureka",
                         )
-                    # D-SPEC-66 v1.11.0: BREAK primitive → SOCIAL_CATALYST
-                    # (type=vulnerability) per D8-3 catalyst-producer
-                    # site #3 closure (PLAN §1.3). Was spirit_worker.py:
-                    # 6218 dead under Phase C heartbeat-stub.
                     if _meta_result.get("primitive") == "BREAK":
                         _send_msg(send_queue, bus.SOCIAL_CATALYST, name,
                                   "social", {
@@ -4858,18 +3500,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("meta_engine.tick", _err)
 
-    # 7.1 Drain P14 (Producer #14) coherence_gain META-CGN events.
-    #
-    # 2026-05-10 closes the P14 coherence detector audit item from the
-    # pre-D8 ownership audit. meta_engine.tick (above) populates
-    # `_pending_cgn_coherence_events` with chi_coh observations that
-    # crossed coherence thresholds. The drain block converts them into
-    # META_CGN_SIGNAL emissions, gated by an EdgeDetector per the
-    # "discrete state transitions only" invariant — first crossing of
-    # thresholds [0.3, 0.5, 0.7, 0.9] per chi_coh emits, sustained
-    # elevated state is silent, drop-and-re-cross emits again. Persisted
-    # state in ./data/edge_detector_state.json under "coherence_gain"
-    # key. Mirrors spirit_worker.py:7005-7048.
     if meta_engine is not None:
         try:
             _p14_pending = getattr(
@@ -4922,14 +3552,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                                     "bus — threshold=%.1f chi=%.3f "
                                     "(rate-gate or queue-full)",
                                     _p14_thr, _p14_chi)
-                            # ── Phase A (RFP_cgn_enhancements §9.1) ──────────
-                            # A coherence-threshold crossing is a self_model
-                            # learning event: spirit_self_nudge → SPIRIT_SELF.
-                            # Walk the self-coherence concept downstream so the
-                            # chain reasons about THIS event (§5.3 fix) rather
-                            # than collapsing to FORMULATE. Same EdgeDetector
-                            # gate as the emit; rides the meta-service
-                            # rate-limiter; never breaks the drain loop.
                             try:
                                 from titan_hcl.logic.meta_service_client import (
                                     send_meta_request as _p14_mrq)
@@ -4950,16 +3572,11 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                                         f"thr_{_p14_thr}"),
                                 )
                                 logger.info(
-                                    "[Phase A] self_model.coherence_gain → "
-                                    "META_REASON_REQUEST (thr=%.1f)",
+                                    "self_model.coherence_gain → META_REASON_REQUEST (thr=%.1f)",
                                     _p14_thr)
                             except Exception as _p14_mrq_err:
                                 logger.warning(
-                                    "[Phase A] self_model coherence_gain "
-                                    "meta-request failed: %s", _p14_mrq_err)
-                            # Record stage (rFP_experience_distillation_phase_c
-                            # §5) — a coherence-threshold crossing is a self_model
-                            # experience. Targeted self-emit (D-SPEC-52).
+                                    "self_model coherence_gain meta-request failed: %s", _p14_mrq_err)
                             bus.emit_experience_record(
                                 send_queue, name,
                                 domain="self_model",
@@ -4973,13 +3590,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("meta_cgn.p14_coherence_drain", _err)
 
-    # 7.5 Drive MSL (Meta-State Learning) — confidence/depth/attention.
-    #
-    # 2026-05-10 closes BUG-COGNITIVE-WORKER-MSL-TICK-MISSING-20260510.
-    # cognitive_worker boots MSL via msl.load_all() at line 637 but the
-    # per-epoch tick driver was forgotten in chunk 8E. Mirrors
-    # spirit_worker.py:3792-3793. set_pi_value() injects π-heartbeat ratio
-    # into MSL's gating context BEFORE tick advances state.
     msl = state_refs.get("msl")
     if msl is not None:
         try:
@@ -4987,17 +3597,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 _set_pi = getattr(msl, "set_pi_value", None)
                 if callable(_set_pi):
                     _set_pi(pi_monitor.heartbeat_ratio)
-            # Break E (RFP_synthesis_reuse_and_routing_revival) — RESTORE the MSL
-            # buffer feed. The D8-3 spirit→cognitive migration restored msl.tick()
-            # but DROPPED the collect_snapshot() that pushes a sensor frame into the
-            # temporal buffer (it has no live caller — confirmed) → the buffer never
-            # reached is_ready() → tick() returned None every epoch → _last_output
-            # stayed None → the 20-D distilled_context block read zeros fleet-wide
-            # (outer_msl_context_state slot never published; live-diagnosed on T2:
-            # "_last_output is None — buffer not ready"). Feed the live modalities in
-            # scope each epoch so the buffer fills and tick() yields a REAL, varying
-            # context. Absent modalities (visual/audio/pattern — no such sensors)
-            # default neutral inside collect_snapshot. MUST run BEFORE tick().
             _collect = getattr(msl, "collect_snapshot", None)
             if callable(_collect):
                 try:
@@ -5023,12 +3622,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 if coordinator is not None:
                     coordinator._msl_latest_output = _msl_output
 
-                # §4.Q (2026-05-15) MSL concept emotional valence nudges —
-                # emit via bus events. Replaces in-process
-                # spirit_worker.py:4048-4068 (Phase 3 concept emotional valence
-                # → neuromod nudges + "I" valence). Iterates the concept
-                # grounder's confidences; for each grounded concept with a
-                # valence entry in CONCEPT_VALENCE, emit a NUDGE.
                 _cg = getattr(msl, "concept_grounder", None)
                 if _cg is not None:
                     _msl_dev_age = float(getattr(
@@ -5048,7 +3641,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                                     1.0, float(_cconf)),
                                 developmental_age=_msl_dev_age,
                                 source=f"msl_concept_valence:{_cname}")
-                        # "I" valence — Phase 2 concept, Phase 3 wiring
+                        # "I" valence — concept, wiring
                         # (spirit_worker.py:4060-4068).
                         _get_i = getattr(msl, "get_i_confidence", None)
                         _i_conf = float(_get_i()) if callable(_get_i) else 0.0
@@ -5067,19 +3660,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("msl.tick", _err)
 
-    # 8. ExpressionManager.evaluate_all — MOVED to expression_worker
-    # per §4.B Track 3 (SHIPPED 2026-05-15). expression_worker subscribes
-    # to KERNEL_EPOCH_TICK and runs evaluate_all on each tick, publishing
-    # EXPRESSION_FIRED / NS_REWARD / META_CGN_SIGNAL / SOCIAL_CATALYST
-    # per fire + SPEAK_REQUEST_PENDING on Tier-1 SPEAK detection.
-    # cognitive_worker's role narrows to:
-    #   - subscribing to SPEAK_REQUEST_PENDING (handled by Block 8.5 via
-    #     a bus-event-fed `state_refs["_speak_pending_from_bus"]` cache);
-    #   - subscribing to NS_REWARD (main recv loop calls
-    #     neural_nervous_system.record_outcome on receipt);
-    #   - NOT owning composites, NOT instantiating ExpressionManager,
-    #     NOT driving evaluate_all (G21 — expression_worker is sole
-    #     writer of composite-ledger state + expression_state.bin).
     expression_manager = None  # vestigial reference for Block 8.5 SPEAK
     # injection — replaced by bus-fed _speak_pending_from_bus cache below.
     _bus_speak_pending = state_refs.get("_speak_pending_from_bus") or {}
@@ -5091,32 +3671,10 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
     _t2_fired: list = []
     _t2_hormones: dict = (
         _bus_speak_pending.get("hormones") or {}) if _t2_speak_pending else {}
-    # (Block 8 evaluate_all body REMOVED — entire block migrated to
-    # expression_worker. Per-fire bus emits (EXPRESSION_FIRED,
-    # NS_REWARD, META_CGN_SIGNAL, SOCIAL_CATALYST(strong_composition))
-    # now fire from expression_worker. cognitive_worker consumes
-    # NS_REWARD events in the main recv loop and dispatches to
-    # neural_nervous_system.record_outcome here.)
     state_refs["_last_t2_speak_pending"] = _t2_speak_pending
     state_refs["_last_t2_hormones"] = _t2_hormones
     state_refs["_last_t2_fired"] = _t2_fired
 
-    # 8.5 Tier 1 SPEAK firing path — SPEAK injection + SOCIAL pressure +
-    #     SPEAK_REQUEST emission to language_worker.
-    #
-    # 2026-05-10 closes BUG SPEAK-silent-on-T3 (filed in this session as
-    # part of the pre-D8 ownership audit). Mirrors spirit_worker.py:8775-8916
-    # except for the second evaluate_all call — Tier 2 (step 8 above)
-    # already evaluated all composites WITH exclude={"SPEAK"}; injecting
-    # the synthetic SPEAK fire when _t2_speak_pending is enough. The
-    # Tier 1 re-evaluate in spirit_worker_main duplicates ART/MUSIC fires
-    # at publish-cycle cadence — we drop that here for cleaner per-epoch
-    # semantics on T3 (MAY revisit if Tier 1 cadence-gating proves needed).
-    #
-    # Cross-process safe defaults: setpoint=0.5 + lr_gain=1.0 +
-    # emotion_confidence=0.5 when neuromodulator_system isn't accessible
-    # (it lives in neuromod_worker under l0_rust=true). Same pattern as
-    # the chi block at line 1185 — graceful degradation.
     if (expression_manager is not None
             and neural_nervous_system is not None
             and getattr(neural_nervous_system, "_hormonal_enabled", False)):
@@ -5124,12 +3682,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
             social_pressure_meter = state_refs.get("social_pressure_meter")
             exp_orchestrator = state_refs.get("exp_orchestrator")
 
-            # SPEAK injection if expression_worker flagged it via
-            # SPEAK_REQUEST_PENDING bus event (§4.B Track 3, 2026-05-15).
-            # The urge value comes from the bus payload (set by
-            # expression_worker's Tier-1 SPEAK detection); no in-proc
-            # composite lookup needed since ExpressionManager now lives
-            # in expression_worker.
             if _t2_speak_pending:
                 _speak_in_fired = any(
                     f.get("composite") == "SPEAK" for f in _t2_fired)
@@ -5145,13 +3697,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         "total_consumption": 0,
                     })
 
-            # Social Pressure: SOCIAL composite fires are now consumed
-            # directly by social_worker (subscribes to EXPRESSION_FIRED
-            # which expression_worker publishes per §4.C+§4.B Track 3).
-            # No in-proc social_pressure_meter call here under l0_rust=true
-            # — cognitive_worker doesn't see Tier-2 fires in _t2_fired
-            # anymore (Block 8 removed). Kept guarded for l0_rust=false
-            # legacy where state_refs is populated differently.
             if social_pressure_meter is not None:
                 for _spf in _t2_fired:
                     if _spf.get("composite") == "SOCIAL":
@@ -5167,12 +3712,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 if _ef.get("composite") != "SPEAK":
                     continue
 
-                # ── Track 2 advisor-refractory gate (v1.2.1) ───────────────
-                # Per SPEC §8.5 + rFP §2.A.7. Consult outer_interface_worker's
-                # cached ADVISOR_REFRACTORY_STATE — if SPEAK is within its
-                # refractory window, skip emit. Closes the T3 SPEAK quality
-                # regression where the same SPEAK fired repetitively without
-                # advisor backoff under l0_rust=true.
                 _adv_state = state_refs.get("_advisor_state") or {}
                 _adv_refrac = (_adv_state.get("action_refractory") or {})
                 _adv_speak = _adv_refrac.get("SPEAK") or _adv_refrac.get("speak")
@@ -5288,15 +3827,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 _ch_epoch = (consciousness or {}).get(
                     "latest_epoch", {}).get("epoch_id", 0) if consciousness else 0
 
-                # ── Track 2 SPEAK_REQUEST_PENDING precursor (v1.2.1) ──────
-                # Per SPEC §8.5 + rFP §2.A.7. Emit candidate words from MSL
-                # concept_confidences keys so outer_interface_worker can
-                # compute narrator.get_word_perturbation per candidate and
-                # publish WORD_PERTURBATION_HINT for language_worker to
-                # consume. The precursor fires INSIDE the same per-fire
-                # block (back-to-back with SPEAK_REQUEST) so the broker
-                # delivers them in order; language_worker correlates by
-                # request_id with ≤200ms TTL on the HINT.
                 import uuid as _uuid  # local import — keep hot path uncluttered
                 _speak_request_id = _uuid.uuid4().hex
                 _candidate_words: list[str] = []
@@ -5336,13 +3866,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _t1_err:
             _log_driver_err("expression_manager.tier1_speak", _t1_err)
 
-    # 8.6 Block F (Track 1) drivers — pre-D8 ownership audit closure.
-    #
-    # 2026-05-10: 9 GREEN + 4 YELLOW engines migrated boot+drive into
-    # cognitive_worker so spirit_worker_main is fully unreferenced on T3
-    # under l0_rust_enabled=true (D8 retirement-ready). Each driver runs
-    # per-epoch with _log_driver_err for first-fail + every-100th
-    # visibility per directive_error_visibility.md.
 
     # working_mem.decay — per-epoch attention decay (spirit_worker:6012).
     working_mem = state_refs.get("working_mem")
@@ -5354,14 +3877,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("working_mem.decay", _err)
 
-    # ── Episodic record: consciousness-epoch milestones ──────────────────
-    # RFP_phase_c_actr_memory_rehoming §4.1 — faithful port of the dropped
-    # spirit_worker P2a block (L5305-5318): a π-curvature cluster or a large
-    # state-drift IS an autobiographical event. Same event DEFINITIONS as the
-    # original (curv>2.9 / drift>3.0, elif — mutually exclusive, π takes priority);
-    # significance is now EMERGENT surprise of the metric (via _dispatch_episode_
-    # record's per-event baseline) instead of the old 0.6 / drift÷5 constants. The
-    # dispatch enriches felt_state (full state_vector) + hormones. In-proc direct.
     if state_refs.get("episodic_mem") is not None and latest:
         _ep_curv = float(latest.get("curvature", 0.0) or 0.0)
         _ep_drift = float(latest.get("drift_magnitude", 0.0) or 0.0)
@@ -5380,16 +3895,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 "epoch_id": int(epoch_id or 0),
             })
 
-    # ── D6: Waking-Dream Recall ──────────────────────────────────────────
-    # RFP_phase_c_actr_memory_rehoming §4.2 — faithful port of the dropped
-    # spirit_worker D6 block (L5324-5375). During WAKING cognition, recall the
-    # experiential (dream-distilled) insights resonant with the current felt-state
-    # and pin the significant ones to working memory as `dream_recall`; if a
-    # REFLECTION program fired recently, bookmark the strongest recent insights
-    # (D6-D). e_mem is written LIVE via store_insight (experience_orchestrator
-    # confidence>0.5 + inner_coordinator on dream_end) — NOT frozen — so
-    # recall_by_state has data. In-proc (e_mem + working_mem + consciousness all in
-    # cognitive_worker); `_epoch_is_dreaming` already resolved (`:3172`). Never raises.
     _d6_emem = state_refs.get("e_mem")
     if (_d6_emem is not None and not _epoch_is_dreaming
             and working_mem is not None and latest):
@@ -5398,12 +3903,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
             if hasattr(_d6_sv, "to_list"):
                 _d6_sv = _d6_sv.to_list()
             _d6_sv = list(_d6_sv) if _d6_sv else []
-            # Probe the 65D INNER felt-tensor — store_insight writes felt_tensor =
-            # inner_tensor = optimal[:65] (experience_orchestrator.py:421), so the
-            # high-significance insights are 65D. The original's 130D-preference is
-            # stale against the current store (live T3 probe 2026-06-22: 130D→sig
-            # 0.11 / 65D→sig 1.0), which would leave dream_recall inert. _cosine_sim
-            # returns 0 on dim mismatch, so 65D matches the 65D rows cleanly.
             _d6_slice = 65 if len(_d6_sv) >= 65 else 0
             if _d6_slice:
                 _d6_recalled = _d6_emem.recall_by_state(
@@ -5416,7 +3915,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                             {"significance": _d6_r.get("significance"),
                              "dream_cycle": _d6_r.get("dream_cycle", 0)},
                             epoch_id)
-                # D6-D: REFLECTION bookmarking (e_mem write). Current
+                # D: REFLECTION bookmarking (e_mem write). Current
                 # bookmark_insight signature is (insight_id, reason_tensor=...) —
                 # the old `reason=` kwarg was dropped, so it is NOT passed.
                 _d6_refl = False
@@ -5441,15 +3940,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
             logger.debug(
                 "[CognitiveWorker] D6 waking-recall raised: %s", _d6_err)
 
-    # ── §5.2 (Recall) Leg 1 — ambient EPISODIC resonance ─────────────────
-    # RFP_phase_c_actr_memory_rehoming §5.2: the twin of D6, over the
-    # autobiographical EPISODIC store (not e_mem dream-insights). During waking
-    # cognition, recall the life-episodes Titan FELT resonant-with right now and
-    # pin the SIGNIFICANT one to working memory as `episodic_echo`, so
-    # reasoning.get_context() grounds the current turn in lived experience ("this
-    # resonates with [past moment]"). In-proc (episodic_mem + working_mem +
-    # consciousness all here); recall_by_feeling stores/probes the SAME full
-    # state_vector space (so the cosine is valid by construction). Never raises.
     _er_mem = state_refs.get("episodic_mem")
     if (_er_mem is not None and not _epoch_is_dreaming
             and working_mem is not None and latest):
@@ -5473,7 +3963,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                              "similarity": _er.get("similarity"),
                              "person_id": _er.get("person_id")},
                             epoch_id)
-                        # Verifiability (§5.2) — throttled confirmation the leg fires
+                        # Verifiability — throttled confirmation the leg fires
                         # live (the Phase-1 lesson: prove recall RETURNS, not just wired).
                         _ec_n = int(state_refs.get("_episodic_echo_n", 0)) + 1
                         state_refs["_episodic_echo_n"] = _ec_n
@@ -5490,13 +3980,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
             logger.debug(
                 "[CognitiveWorker] episodic_echo recall raised: %s", _er_err)
 
-    # prediction_engine driver REMOVED — Track 2 drift correction (rFP §2.C
-    # + commit B8). PredictionEngine now lives in self_reflection_worker;
-    # cognitive_worker reads novelty signal from state_refs["_latest_prediction"]
-    # cache slot (populated by the PREDICTION_GENERATED bus handler at
-    # ~line 470 in the main loop dispatcher). One-tick latency vs the
-    # legacy in-process predict_next call — acceptable per G19 SHM-only
-    # state transport doctrine.
 
     # intuition_convergence.check — per-epoch convergence detection.
     intuition_convergence = state_refs.get("intuition_convergence")
@@ -5535,24 +4018,13 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("meta_recruitment.catalog_health_check", _err)
 
-    # timeseries_store — per-epoch metric record (gated by should_record).
-    # 2026-05-15 (post-§4.Q): expanded from {epoch_id, curvature, chi_total}
-    # to include neuromod.* + expression.*.urge metrics so the observatory's
-    # "Neuromodulator History (24h)" + expression timeseries charts populate
-    # under Phase C. Pre-§4.Q the only writer was dead spirit_worker.py:2639;
-    # cognitive_worker's existing 3-metric record didn't cover what the
-    # frontend (TimeseriesChart with metrics=['neuromod.DA', 'neuromod.5HT',
-    # ...]) actually queries. T3 (fresh-start 2026-05-14) showed empty
-    # because timeseries.db never gained neuromod rows; T1+T2 had stale
-    # pre-Phase-C rows that gradually decay out of the 30-day retention
-    # window. This block restores live writes fleet-wide.
     timeseries_store = state_refs.get("timeseries_store")
     if timeseries_store is not None and epoch_id:
         try:
             _ts_should = getattr(timeseries_store, "should_record", None)
             _ts_record = getattr(timeseries_store, "record", None)
             if callable(_ts_should) and callable(_ts_record) and _ts_should():
-                # §4.G — chi via SHM (was: life_force_engine._latest_chi)
+                # chi via SHM (was: life_force_engine._latest_chi)
                 _lf_reader_ts = state_refs.get("_life_force_shm_reader")
                 _ts_metrics = {
                     "epoch_id": epoch_id,
@@ -5561,10 +4033,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         _lf_reader_ts.get_chi_total()
                         if _lf_reader_ts is not None else 0.5),
                 }
-                # Neuromod levels — sourced from cached NEUROMOD_STATS_UPDATED
-                # (published 2.5s coalesced by neuromod_worker per §4.Q Q12).
-                # Falls back to SHM-read via neuromod_reader on cold-start
-                # before the first NEUROMOD_STATS_UPDATED arrives.
                 _ts_neuromod_stats = state_refs.get("_last_neuromod_stats") or {}
                 _ts_mods = _ts_neuromod_stats.get("modulators") or {}
                 if not _ts_mods and neuromod_reader:
@@ -5580,23 +4048,12 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     if isinstance(_nm_entry, dict) and "level" in _nm_entry:
                         _ts_metrics[f"neuromod.{_nm_name}"] = float(
                             _nm_entry["level"])
-                # Expression composite urges — sourced from cached
-                # EXPRESSION_COMPOSITES_UPDATED (1Hz from expression_worker
-                # per §4.B). Field shape: {composite: {urge, threshold,
-                # fire_count}}.
                 _ts_composites = state_refs.get("_expression_composites") or {}
                 if isinstance(_ts_composites, dict):
                     for _xc_name, _xc_data in _ts_composites.items():
                         if isinstance(_xc_data, dict) and "urge" in _xc_data:
                             _ts_metrics[f"expression.{_xc_name}.urge"] = float(
                                 _xc_data["urge"])
-                # ── Restore the msl.* / pi.* / reasoning.* / meta.* / ns.*
-                # series that the retired spirit_worker.collect_snapshot used
-                # to write (stopped 2026-05-14 at Phase C fleet migration →
-                # IDepthTab "I-Depth & Chi History (24h)" + PiHeartbeatStrip
-                # went flat). cognitive_worker hosts all these engines via
-                # state_refs, so it is the canonical writer per G21. Each guarded
-                # so a single missing engine never breaks the record tick.
                 _ts_msl = state_refs.get("msl")
                 if _ts_msl is not None:
                     try:
@@ -5615,9 +4072,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 _ts_pi = state_refs.get("pi_monitor")
                 if _ts_pi is not None:
                     try:
-                        # get_stats() is the canonical accessor. The old
-                        # getattr(pi,"cluster_count") read a PRIVATE attr and
-                        # silently logged 0 — fixed + expanded 2026-06-04.
                         _ps = _ts_pi.get_stats() if hasattr(_ts_pi, "get_stats") else {}
                         _ts_metrics["pi.heartbeat_ratio"] = float(
                             _ps.get("heartbeat_ratio", getattr(_ts_pi, "heartbeat_ratio", 0.0)) or 0.0)
@@ -5661,12 +4115,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                                 getattr(_ts_hrm, "maturity", 0.0) or 0.0)
                     except Exception:
                         pass
-                # ── Higher-system + inner-layer gauges (2026-06-05) — read the
-                # canonical SHM state slots via the reader bank (G18; never
-                # hand-rolled offsets). Gated by should_record (5-min) → zero
-                # per-epoch cost; each guarded so a missing slot never breaks the
-                # tick. Curated to REAL publishers ONLY — the life_force INPUT
-                # stubs (sovereignty_index, sol_balance) are deliberately excluded.
                 _ts_bank = state_refs.get("_shm_reader_bank")
                 if _ts_bank is not None:
                     def _ts_put(_name, _d, _key):
@@ -5719,12 +4167,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         _ts_put("vocab.producible", _lg, "vocab_producible")
                     except Exception:
                         pass
-                    # Self-reflection cumulative counters (2026-06-22) — onto
-                    # the observatory timeline so introspections/predictions/
-                    # observed-chains accumulate historically and survive
-                    # restart. Source = self_reflection_state.bin (writer =
-                    # self_reflection_worker); the engine reloads the counters
-                    # from its DB on boot so the series is monotonic.
                     try:
                         _sr = _ts_bank.read_self_reflection_state()
                         _sr_stats = _sr.get("stats") if isinstance(_sr, dict) else None
@@ -5744,13 +4186,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("timeseries_store.record", _err)
 
-    # mini_registry.tick_all — per-epoch distributed mini-reasoner tick
-    # across body/mind/spirit rate tiers. Signature per
-    # logic/mini_experience.py:460 is tick_all(context, rate_tier) where
-    # rate_tier ∈ {"body", "mind", "spirit"}. Mirrors spirit_worker:4666-4668.
-    # Gated off during dreams: tick_all trains each domain's _policy, which
-    # the off-tick consolidate_all also trains — concurrent backprop would
-    # race (Phase 0 §8 / D-SPEC-105).
     mini_registry = state_refs.get("mini_registry")
     if mini_registry is not None and not _epoch_is_dreaming:
         try:
@@ -5766,20 +4201,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("mini_registry.tick_all", _err)
 
-    # interpreter — passive per-event (consumes chain commits via bus).
-    # Reference here ensures parity test sees it; concrete consumers
-    # (chain commit handlers) migrated as part of Track 2 self-improvement
-    # subsystem rFP. Bare reference satisfies the boot-driver invariant.
-    #
-    # §4.Q (2026-05-15) ORPHAN: spirit_worker.py:5181-5192 had a
-    # `self_exploration → seek_novelty → DA+NE nudge` flow that consumed the
-    # interpreter result. Phase C has the interpreter object but no live
-    # result-handler wiring (interpretation results are passive-per-event).
-    # When that flow ships (Track 2 follow-up), emit
-    # NEUROMOD_EXTERNAL_NUDGE(source="self_exploration_seek_novelty",
-    # nudge_map={"DA": da+0.03, "NE": ne+0.02}, max_delta=0.03,
-    # developmental_age=pi_monitor.developmental_age) here. Tracked in
-    # PLAN_microkernel_phase_c_neuromod_worker_evaluate_migration.md §6 R-orphan.
     interpreter = state_refs.get("interpreter")
     _ = interpreter  # parity-anchor; future commit wires concrete drivers
 
@@ -5793,25 +4214,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("med_watchdog.check", _err)
 
-    # episodic_mem — the ACT-R Episodic faculty now has LIVE writers
-    # (RFP_phase_c_actr_memory_rehoming §4.1, faithful port of the recovered
-    # spirit_worker triggers): pi_cluster + hormonal_spike @ the consciousness-epoch
-    # block (after working_mem.decay), action_completed @ _dispatch_experience_record
-    # (agency score>0.7), kin_exchange @ KIN_SIGNAL — all call _dispatch_episode_
-    # record → record_episode. (word_learned arrives cross-process from language_
-    # worker = Tier 2.) The pre-Phase-C `_ = episodic_mem` parity-anchor (which gamed
-    # the boot-driver-parity test while the faculty was dead) is DELETED; write-
-    # liveness is now asserted by tests/test_episodic_rehoming.py.
 
-    # 9. Drive NeuromodRewardObserver — emits per-program reward from
-    #    neuromod EMAs every tick_interval ticks.
-    #
-    # 2026-05-10 closes the NeuromodRewardObserver cross-process audit
-    # item from the pre-D8 ownership audit. Constructor was refactored to
-    # accept a `levels_provider` callable so the SHM-backed neuromod
-    # reader (NEUROMOD_STATE slot, written by neuromod_worker) feeds the
-    # observer without cross-process Python attr access. NS lives here,
-    # so the observer's record_outcome calls are in-process.
     neuromod_reward_observer = state_refs.get("neuromod_reward_observer")
     if neuromod_reward_observer is not None:
         try:
@@ -5819,27 +4222,11 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("neuromod_reward_observer.tick", _err)
 
-    # 10. Phase A.4 (rFP_phase_c_state_read_unification_l0_l1_canonical /
-    #     D-SPEC-70 v1.10.0) — publish 3 cognitive_worker-owned Python L2
-    #     SHM slots so api_subprocess StateAccessor reads canonical SHM
-    #     instead of bus-cache per Preamble G18:
-    #       reasoning_state.bin       (ReasoningEngine)
-    #       meta_reasoning_state.bin  (MetaReasoningEngine)
-    #       msl_state.bin             (Multisensory Synthesis Layer)
-    #     meta_teacher_state.bin is owned by meta_teacher_worker (G21).
-    #     All publishers extend BaseStatePublisher — failures are caught +
-    #     throttled-warned internally; never break the epoch tick.
     _reasoning_pub = state_refs.get("_reasoning_state_publisher")
     if _reasoning_pub is not None:
         _reasoning_pub.publish(reasoning_engine)
     _meta_reasoning_pub = state_refs.get("_meta_reasoning_state_publisher")
     if _meta_reasoning_pub is not None:
-        # Pass NS + pi_monitor too so the publisher can co-publish
-        # neural_maturity (Hormonal._maturity) AND the rich π-heartbeat stats
-        # (PiHeartbeat cluster/streak/dev_age/heartbeat_ratio) alongside
-        # meta_reasoning telemetry — all live in cognitive_worker, so this is
-        # the natural co-located surface for the dashboard /status.lifetime
-        # composer + SovereigntyGauge + /v4/pi-heartbeat PiHeartbeatStrip.
         _meta_reasoning_pub.publish(
             meta_engine,
             nns=state_refs.get("neural_nervous_system"),
@@ -5848,20 +4235,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
     _msl_pub = state_refs.get("_msl_state_publisher")
     if _msl_pub is not None:
         _msl_pub.publish(state_refs.get("msl"))
-    # Phase C (OML §7.C piece 2) — publish the FULL MSL distilled_context[20]
-    # to a DEDICATED fixed float32 SHM slot so the agno DECIDE path reads it
-    # O(1) AT decision-time (the `_v5["msl"]` overlay is fetched AFTER the
-    # decision — Q4). ADDITIVE: reads the engine's stored `_last_output`
-    # (msl.py:2256) — does NOT touch MSLStatePublisher / msl_state.bin or any
-    # inner behavior; publish failures never break the tick. G21 single-writer.
     _msl_for_ctx = state_refs.get("msl")
-    # Break E (RFP_synthesis_reuse_and_routing_revival) — the outer_msl_context_state
-    # slot was ABSENT from /dev/shm/<id>/ (V+C) → read_msl_context() returned None →
-    # the 20-D MSL block (the LARGEST OML input) read all-zeros on 344/344 live
-    # decides. The publish code (added 2026-06-11) IS deployed, so the write is being
-    # skipped at runtime. Diagnose the exact skip-reason ONCE per cause (msl-None /
-    # last_output-None / no-distilled_context / write-error) so the live boot log
-    # tells us where to fix — do NOT silently swallow it.
     def _msl_ctx_diag(reason: str) -> None:
         _seen = state_refs.setdefault("_msl_ctx_diag_seen", set())
         if reason not in _seen:
@@ -5895,32 +4269,21 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         ensure_shm_root(resolve_titan_id()))
                     state_refs["_msl_context_writer"] = _ctx_writer
                     logger.info(
-                        "[CognitiveWorker] outer_msl_context_state.bin writer "
-                        "attached (Phase C — full MSL context[20] for the agno "
-                        "DECIDE path, O(1) read; G18/G20 single-writer)")
+                        "[CognitiveWorker] outer_msl_context_state.bin writer attached (full MSL context[20] for the agno DECIDE path, "
+                        "O(1) read)")
                 _ctx_writer.write(msl_context_to_fixed(_ctx))
         except Exception as _msl_ctx_err:
             _msl_ctx_diag(f"publish raised: {_msl_ctx_err!r}")
             logger.debug(
                 "[CognitiveWorker] msl_context publish soft-fail: %s",
                 _msl_ctx_err, exc_info=True)
-    # D-SPEC-85 v1.25.0 — consciousness_age slot publish (lifetime
-    # self-observation tick counter from consciousness.db). G21
-    # single-writer = cognitive_worker; surfaces Titan's "main age" to
-    # post_dispatch footer (cannot reach consciousness.db per G18).
     _conscage_pub = state_refs.get("_consciousness_age_publisher")
     if _conscage_pub is not None:
         _conscage_pub.publish(consciousness)
 
 
 def _persist_engine_state(state_refs: dict) -> None:
-    """Persist all cognitive engine state to disk (G16 atomic-write).
-
-    Called from SAVE_NOW (B.1 shadow-swap orchestrator) and from the
-    chunk 8G epoch driver every COGNITIVE_PERSIST_EVERY_N_EPOCHS=100
-    epochs. Each engine's persist call is wrapped so one failure
-    doesn't block the others.
-    """
+    """Persist all cognitive engine state to disk ( atomic-write)."""
     reasoning_engine = state_refs.get("reasoning_engine")
     pi_monitor = state_refs.get("pi_monitor")
     neural_nervous_system = state_refs.get("neural_nervous_system")
@@ -5931,24 +4294,14 @@ def _persist_engine_state(state_refs: dict) -> None:
     meta_service = state_refs.get("_meta_service")
 
     for engine, name_, method in (
-        # AUDIT §C fix (rFP §P2): was "save_state" — ReasoningEngine only has
-        # save_all() (logic/reasoning.py:2216); the getattr(method) lookup
-        # silently returned None → policy/buffer/totals never persisted →
-        # reasoning state lost on every respawn. Corrected to save_all.
         (reasoning_engine, "reasoning_engine", "save_all"),
         (pi_monitor, "pi_monitor", "_save_state"),
         (neural_nervous_system, "neural_nervous_system", "save_all"),
         (meta_engine, "meta_engine", "save_all"),
-        # intuition_convergence loaded its state at boot but never wrote it —
-        # save_state() (added 2026-05-30) closes that silent learning-loss gap.
         (intuition_convergence, "intuition_convergence", "save_state"),
         # MSL loaded at boot via msl.load_all() but was absent from this persist
-        # list → its mutations were lost on respawn (AUDIT §C secondary). Added.
+        # list → its mutations were lost on respawn (AUDIT secondary). Added.
         (msl, "msl", "save_all"),
-        # INV-PERSIST (RFP_cgn_loop_closure §7.A / G10) — the emergent-reward
-        # accumulator (DynamicRewardAccumulator) lives in MetaService, not the
-        # engine; without this its outcome tuples + α outcome-count reset every
-        # restart → emergent reward never leaves cold-start. save_all delegates.
         (meta_service, "_meta_service", "save_all"),
     ):
         if engine is None:
@@ -5979,14 +4332,7 @@ def _persist_engine_state(state_refs: dict) -> None:
 
 
 def _load_toml_section(section: str) -> dict:
-    """Load a single top-level config section from the SHM slot.
-
-    RFP_config_as_shm_state §7.C/C.3b: config-as-state (INV-CFG-7) — reads the
-    per-section slot via ``get_params`` instead of re-parsing titan_params.toml.
-    Returns {} on any failure (slot absent, SHM unavailable in pytest).
-    Per-Titan DNA sub-tables (``[<section>.T1/T2/T3]``) are carried verbatim in
-    the slot, so ``_merge_per_titan_dna`` resolves them exactly as before.
-    """
+    """Load a single top-level config section from the SHM slot."""
     try:
         from titan_hcl.params import get_params
         return get_params(section)
@@ -5995,19 +4341,7 @@ def _load_toml_section(section: str) -> dict:
 
 
 def _merge_per_titan_dna(section: str, titan_id: str) -> dict:
-    """Load a flat DNA section + apply its per-Titan override sub-table.
-
-    DNA sections (``[meta_reasoning_dna]``, ``[cognitive_contracts_dna]``) are
-    flat tables of base values plus ``[<section>.T1/T2/T3]`` override sub-tables.
-    Returns ``{**base_keys, **section[titan_id]}`` — per-Titan keys win.
-
-    REGRESSION FIX (2026-05-20): MetaReasoningEngine moved spirit_worker →
-    cognitive_worker; the bare ``_load_toml_section("meta_reasoning")`` at the
-    construct site dropped the ``dna``/``contracts_dna``/``titan_id`` enrichment
-    the spirit path used to do (see meta_reasoning.py self._dna), leaving every
-    per-Titan DNA override inert fleet-wide. This restores the merge. Idiom
-    mirrors language_config.py:79 (``section.get(titan_id, {})``).
-    """
+    """Load a flat DNA section + apply its per-Titan override sub-table."""
     raw = _load_toml_section(section)
     if not isinstance(raw, dict):
         return {}
@@ -6016,24 +4350,10 @@ def _merge_per_titan_dna(section: str, titan_id: str) -> dict:
     return {**base, **override}
 
 
-# === BOILERPLATE: heartbeat + messaging helpers ====================
-# These three helpers (_heartbeat_loop, _send_heartbeat, _send_msg) are
-# generic L2 worker boilerplate. They're inlined here for chunk 8E so
-# cognitive_worker is self-contained, but should be promoted to a shared
-# `titan_hcl/modules/_worker_skeleton.py` module when the 3rd L2
-# extraction lands (per L2 separation strategy rFP §5 sequencing). Until
-# then, copy verbatim into each new L2 worker — change only the
-# `[CognitiveWorker]` log prefix + the `chunk` payload field.
 
 
 def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool) -> None:
-    """Heartbeat-only loop for the l0_rust_enabled=false defensive branch.
-
-    Exits cleanly on MODULE_SHUTDOWN. No engine init, no dispatcher.
-    Phase 11 §11.I.3 — also handles MODULE_PROBE_REQUEST via the trivial
-    pass-through contract (flag_off worker is "ready" by definition: it
-    has nothing to init).
-    """
+    """Heartbeat-only loop for the l0_rust_enabled=false defensive branch."""
     last_heartbeat_ts = 0.0
     while True:
         now = time.time()
@@ -6067,12 +4387,7 @@ def _heartbeat_loop(recv_queue, send_queue, name: str, *, flag_off: bool) -> Non
 
 
 def _send_heartbeat(send_queue, name: str, extra: dict | None = None) -> None:
-    """Emit MODULE_HEARTBEAT to guardian_HCL with current RSS.
-
-    Phase 11 §11.I.5 — also publishes ModuleStateWriter.heartbeat() on the SHM
-    state slot when _STATE_WRITER is set AND _WORKER_READY is True (gate keeps
-    the slot in state="starting"/"booted" until in-process scaffolding done).
-    """
+    """Emit MODULE_HEARTBEAT to guardian_HCL with current RSS."""
     try:
         import resource
         rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0

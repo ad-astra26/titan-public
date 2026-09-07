@@ -1,11 +1,4 @@
-"""
-tests/test_t4_t7_nervous_topology_dreaming.py — T4-T7 combined tests.
-
-T4: Nervous System (15 tests planned, 10 here)
-T5: Space Topology (10 tests)
-T6: Dreaming Cycle (12 tests planned, 8 here)
-T7: Emergent GREAT PULSE (8 tests planned, 5 here)
-"""
+"""tests/test_t4_t7_nervous_topology_dreaming.py — T4-T7 combined tests."""
 import math
 import time
 import pytest
@@ -228,14 +221,7 @@ class TestTopologyEngine:
 
 class TestDreamingCycle:
     def test_fatigue_rises_with_depleted_observables(self):
-        """Depleted outer + inner signals → composite fatigue rises.
-
-        Updated 2026-04-20: fatigue formula now combines outer (45%) + inner
-        (55%) weighted composites. Providing only outer observables gives
-        ~0.17 (outer_weight × outer_fatigue alone). Test now exercises the
-        full formula by also passing neurochemical + experience inputs so
-        inner_fatigue contributes meaningfully.
-        """
+        """Depleted outer + inner signals → composite fatigue rises."""
         from titan_hcl.logic.dreaming import DreamingEngine
         engine = DreamingEngine()
         obs = _make_obs(coherence=0.2, magnitude=0.2, direction=0.3)
@@ -249,14 +235,7 @@ class TestDreamingCycle:
         assert fatigue > 0.3
 
     def test_wake_drive_rises_with_alert_neurochemistry(self):
-        """High NE + DA + low fatigue → high wake_drive.
-
-        Replaces test_readiness_rises_with_restored_observables — the old
-        compute_readiness method was removed; dreaming onset is now
-        governed by sleep_drive vs wake_drive competition (no separate
-        readiness metric). Testing wake_drive directly is the closest
-        semantic replacement.
-        """
+        """High NE + DA + low fatigue → high wake_drive."""
         from titan_hcl.logic.dreaming import DreamingEngine
         engine = DreamingEngine()
         engine.last_fatigue = 0.1  # well-rested
@@ -264,13 +243,7 @@ class TestDreamingCycle:
         assert wake > 0.5
 
     def test_begin_dreaming_transition(self):
-        """sleep_drive > wake_drive triggers BEGIN_DREAMING.
-
-        Updated 2026-04-20: onset is no longer fatigue-threshold-based.
-        It's neurochemical competition: sleep_drive (drain × GABA × exp
-        pressure × adenosine) vs wake_drive (NE × DA × fatigue dampening).
-        Test provides high sleep-promoting + low wake-promoting values.
-        """
+        """sleep_drive > wake_drive triggers BEGIN_DREAMING."""
         from titan_hcl.logic.dreaming import DreamingEngine
         from titan_hcl.logic.inner_state import InnerState
         engine = DreamingEngine()

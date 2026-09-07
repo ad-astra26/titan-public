@@ -1,42 +1,4 @@
-"""
-focus_pid_publisher — write the §G12 FOCUS cascade nudge sidecar.
-
-Per SPEC §G5.2 item 2 + §G12 (D-SPEC-112) + PLAN_trinity_homeostasis_p0 §1.4 +
-§6: this publisher runs the canonical [`FocusPID`] controllers against each of
-the 6 trinity tensors (inner/outer × body/mind/spirit) and writes a fixed-layout
-SHM sidecar ``focus_input.bin`` (528 bytes) under the per-Titan ``shm_dir``.
-
-Each Rust daemon retry-opens the slot at boot and reads its part's slice on
-every Schumann tick, composing the nudge into ``enrichment_force`` for the
-§G5.2 stateful-update kernel (see
-``titan-trinity-daemon::focus_input::read_nudge``).
-
-Single-writer per G21/INV-4: NO other process writes ``focus_input.bin``.
-
-## Byte layout (528 bytes, all f32 little-endian)
-
-    [0..4]    ts                       — Python time.time()
-    [4..8]    stale_focus_multiplier   — ≥ 1.0 (cascade amplifier)
-    [8..28]   inner_body 5×f32         — 20 bytes
-    [28..88]  inner_mind 15×f32        — 60 bytes
-    [88..268] inner_spirit 45×f32      — 180 bytes
-    [268..288] outer_body 5×f32
-    [288..348] outer_mind 15×f32
-    [348..528] outer_spirit 45×f32
-
-## §G12 stale_focus_multiplier (PLAN §1.4)
-
-The PLAN says the multiplier "folds into the same slot (the cascade
-SPIRIT→Lower-Spirit→Mind→Body amplifies the nudge to the imbalanced part)".
-At P0 we compute a conservative scalar from the inner-spirit tensor's L2
-distance from the 0.5 Divine Centre — when spirit drifts off-centre the
-multiplier rises (≥ 1.0, clamped ≤ 8.0). This is the simplest unified-spirit
-"is_stale" proxy that respects the SPEC's "amplify the cascade when STALE"
-intent without a full UnifiedSpirit-stale wire-up at P0. The unified-spirit
-detector (§G11) ships separately; once it publishes a stale flag, this
-publisher can read it directly — for P0 the L2-from-centre proxy is the
-intentionally-loose surrogate.
-"""
+"""focus_pid_publisher — write the FOCUS cascade nudge sidecar."""
 from __future__ import annotations
 
 import logging
@@ -86,14 +48,7 @@ def _l2_from_centre(tensor: Sequence[float]) -> float:
 
 
 def _compute_stale_focus_multiplier(inner_spirit_45d: Optional[Sequence[float]]) -> float:
-    """Map inner-spirit's L2-from-centre to the cascade amplifier ∈ [1.0, 8.0].
-
-    Conservative proxy at P0: when spirit drifts far from centre we want
-    SPIRIT→Lower-Spirit→Mind→Body amplification. Theoretical max L2 for a 45D
-    tensor in [0,1] = sqrt(45 · 0.25) ≈ 3.354. Map [0, max] → [1.0, 8.0].
-    Returns 1.0 (no amplification) when inner-spirit isn't yet readable —
-    substrate continues; ≥ 1.0 is enforced by the Rust clamp anyway.
-    """
+    """Map inner-spirit's L2-from-centre to the cascade amplifier ∈ [1.0, 8.0]."""
     if not inner_spirit_45d:
         return STALE_FOCUS_MULT_MIN
     l2 = _l2_from_centre(inner_spirit_45d)
@@ -147,27 +102,7 @@ def _pack_payload(
 
 
 class FocusPIDPublisher:
-    """Publishes ``focus_input.bin`` at ~7.83 Hz from the 6 canonical tensors.
-
-    Construct with a ``trinity_reader`` callable returning the latest tensor
-    snapshot (``{inner_body: [5], inner_mind: [15], inner_spirit: [45],
-    outer_body: [5], outer_mind: [15], outer_spirit: [45]}`` — None entries
-    mean "not yet readable"). The publisher runs the canonical FocusPID per
-    part, computes the §G12 cascade amplifier, and writes the sidecar.
-
-    Atomic write via tmp + rename so daemons never read a half-written payload.
-    Failure mode: log + continue (substrate continues per §11.B).
-
-    Lifecycle::
-
-        publisher = FocusPIDPublisher(trinity_reader)
-        thread = publisher.start_thread(stop_event)
-        ...
-        stop_event.set()
-        thread.join(timeout=2.0)
-
-    Single-instance per Titan (G21 / INV-4 — one writer for focus_input.bin).
-    """
+    """Publishes ``focus_input.bin`` at ~7.83 Hz from the 6 canonical tensors."""
 
     def __init__(
         self,

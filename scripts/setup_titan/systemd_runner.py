@@ -1,25 +1,4 @@
-"""Phase 7 — systemd install + first start + health gate (W1.e).
-
-Mirrors the fleet's `titan-tN.service` (a system-level unit owned by the
-installing user) but generalized to the tester's install root + resolved
-titan_id. Survives reboot (system unit, `WantedBy=multi-user.target`) without
-needing `loginctl enable-linger`.
-
-Steps:
-  1. Resolve titan_id (data/titan_identity.json → fallback "T1", matching
-     state_registry.resolve_titan_id) + the installing user + paths.
-  2. Verify the kernel binary + identity keypair exist (the unit's ExecStart
-     target + ConditionPathExists). Missing binary → fail with remediation;
-     missing keypair → warn (the unit installs but won't start until genesis).
-  3. Render `titan.service` and the generic ExecStartPre/ExecStopPost cleanup.
-  4. Install with an EXPLICIT, MINIMAL sudo footprint — every privileged
-     command is printed before it runs (RFP: "print exactly what runs as root").
-  5. `daemon-reload` + `enable --now`.
-  6. Health-gate: poll http://127.0.0.1:<api_port>/health for HTTP 200, up to
-     5 minutes (RFP W1.e).
-
-Stdlib-only (urllib for the health probe) — runs on the system interpreter.
-"""
+"""systemd install + first start + health gate."""
 from __future__ import annotations
 
 import getpass
@@ -38,7 +17,7 @@ from .ui import cprint
 UNIT_NAME = "titan.service"
 UNIT_DEST = Path("/etc/systemd/system") / UNIT_NAME
 DEFAULT_API_PORT = 7777
-HEALTH_TIMEOUT_S = 300      # RFP W1.e — 5-minute first-start health gate
+HEALTH_TIMEOUT_S = 300      # 5-minute first-start health gate
 HEALTH_INTERVAL_S = 5
 
 
@@ -46,7 +25,7 @@ HEALTH_INTERVAL_S = 5
 
 
 def resolve_install_titan_id(install_root: Path) -> str:
-    """Mirror state_registry.resolve_titan_id (data/titan_identity.json → T1)."""
+    """"""
     identity = install_root / "data" / "titan_identity.json"
     try:
         if identity.exists():
@@ -76,19 +55,7 @@ def microkernel_override(titan_id: str) -> Path:
 
 
 def ensure_l0_rust_override(titan_id: str) -> Result:
-    """Phase C: turn ON the Rust L0 compute path for this install.
-
-    setup_titan ALWAYS provisions the Rust binaries (release assets, or
-    `--build-rust`), so this is a genuine Phase C microkernel — `l0_rust_enabled`
-    MUST be true. Without it the kernel boots but the L0 drivers stay dark: IQL
-    reasoning never trains, and the dream/fatigue + trinity compute never run, so
-    the Titan never dreams or meditates. The config.toml base default stays `false`
-    (safe for a binary-less source checkout); the per-Titan override at
-    ~/.titan/microkernel_<id>.toml is the authoritative on-switch and wins.
-
-    Idempotent: flips an existing `false`, inserts under an existing
-    `[microkernel]`, or creates the file — never clobbers unrelated override keys.
-    """
+    """turn ON the Rust L0 compute path for this install."""
     ov = microkernel_override(titan_id)
     ov.parent.mkdir(parents=True, exist_ok=True)
     text = ov.read_text() if ov.exists() else ""
@@ -216,16 +183,15 @@ def wait_for_health(port: int, *, deadline_s: int = HEALTH_TIMEOUT_S) -> bool:
     return _health_ok(port)
 
 
-# ── Phase 7 body ────────────────────────────────────────────────────────────
 
 
 def run_systemd_phase(state: dict, install_root: Path, mode: Mode, *,
                       default: bool, prompter=None,
                       api_port: int = DEFAULT_API_PORT) -> list[Result]:
-    """Install the systemd unit, ask the user whether to start now, then (if yes)
-    first-start + health-gate. The unit is ALWAYS installed by the installer — a
-    normal user can't hand-roll a system-supervised service — only the *start* is
-    the user's choice."""
+    """Install the systemd unit, ask the user whether to start now, then (if yes) first-start + health-gate. The unit
+    is ALWAYS installed by the installer — a normal user can't hand-roll a system-supervised service — only the
+    *start* is the user's choice.
+    """
     results: list[Result] = []
     titan_id = resolve_install_titan_id(install_root)
     user = getpass.getuser()
@@ -250,7 +216,7 @@ def run_systemd_phase(state: dict, install_root: Path, mode: Mode, *,
     # zip-download of the release would not).
     cleanup_script(install_root).chmod(0o755)
 
-    # Phase C: enable the Rust L0 compute path BEFORE first start, else the kernel
+    # enable the Rust L0 compute path BEFORE first start, else the kernel
     # boots with L0 dark (no IQL training, no dreams/meditation). Always-on for a
     # setup_titan install since it ships the Rust binaries.
     results.append(ensure_l0_rust_override(titan_id))

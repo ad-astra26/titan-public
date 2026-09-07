@@ -1,14 +1,4 @@
-"""contract_bundle — disk-only helpers for the Phase C contract bundle.
-
-Computes the deterministic bundle hash from contract JSON files and reads
-the on-disk verification state, WITHOUT depending on ContractStore (which
-lives in the timechain_worker subprocess). This lets TitanMaker (running
-in the main process) autoseed the R8 proposal at boot without IPC.
-
-The hashing algorithm here MUST stay byte-identical to ContractStore's
-load_meta_cognitive_contracts() bundle hash — they read the same files
-and must produce the same hash, otherwise R8 verification will mismatch.
-"""
+"""contract_bundle — disk-only helpers for the contract bundle."""
 import hashlib
 import json
 import os
@@ -26,16 +16,7 @@ def _default_contracts_dir() -> str:
 def compute_bundle_hash_and_names(
     contracts_dir: Optional[str] = None,
 ) -> tuple[str, list[str]]:
-    """Compute the deterministic SHA-256 bundle hash + contract id list.
-
-    Mirrors the bundle hashing inside ContractStore.load_meta_cognitive_contracts()
-    so that TitanMaker (main process) can compute the SAME hash as ContractStore
-    (timechain_worker subprocess) using only the on-disk JSON files.
-
-    Returns:
-        (bundle_hash_hex, contract_names_list)
-        ("", []) if the directory doesn't exist or has no JSON contract files.
-    """
+    """Compute the deterministic SHA-256 bundle hash + contract id list."""
     if contracts_dir is None:
         contracts_dir = _default_contracts_dir()
     if not os.path.isdir(contracts_dir):
@@ -68,12 +49,7 @@ def compute_bundle_hash_and_names(
 def is_bundle_verified_on_disk(
     contracts_dir: Optional[str] = None,
 ) -> bool:
-    """Check if .bundle_signature.json exists AND its hash matches the live bundle.
-
-    Returns True if R8 ceremony has been completed and the signature is
-    still valid for the current bundle. Returns False if no signature exists
-    OR if it's stale (bundle changed since signing).
-    """
+    """Check if .bundle_signature.json exists AND its hash matches the live bundle."""
     if contracts_dir is None:
         contracts_dir = _default_contracts_dir()
     sig_path = os.path.join(contracts_dir, ".bundle_signature.json")

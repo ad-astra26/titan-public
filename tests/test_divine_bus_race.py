@@ -1,16 +1,4 @@
-"""Regression tests for DivineBus thread-safety.
-
-The 2026-04-26 H4 first-deploy hit "dictionary changed size during
-iteration" when a fresh thread published while kernel boot was still
-adding subscribers. publish() iterated _subscribers.items() without a
-lock; subscribe() mutated the dict from another thread → RuntimeError
-inside publish, which corrupted bus state and prevented uvicorn from
-binding :7777 in api_subprocess.
-
-These tests exercise the race directly. They MUST pass; if they fail
-again it means the lock got removed or a new iteration site bypassed
-the snapshot pattern.
-"""
+"""Regression tests for DivineBus thread-safety."""
 import threading
 import time
 
@@ -25,11 +13,8 @@ def bus():
 
 
 def test_publish_does_not_race_with_concurrent_subscribe(bus):
-    """Hammer publish on one thread + subscribe on another. With the
-    pre-2026-04-26 implementation this would raise RuntimeError
-    'dictionary changed size during iteration' within ~50ms. With the
-    lock + snapshot pattern, both threads run cleanly and every
-    publish returns a non-error delivered count.
+    """Hammer publish on one thread + subscribe on another. With the lock + snapshot pattern, both threads run
+    cleanly and every publish returns a non-error delivered count.
     """
     # Seed at least one subscriber so publishes have something to iterate.
     bus.subscribe("seed")
@@ -79,8 +64,8 @@ def test_publish_does_not_race_with_concurrent_subscribe(bus):
 
 
 def test_publish_dst_specific_does_not_race(bus):
-    """Same race surface but via dst=<specific>, which hits the
-    other branch in publish (subscribers list lookup + queue iteration).
+    """Same race surface but via dst=<specific>, which hits the other branch in publish (subscribers list lookup +
+    queue iteration).
     """
     bus.subscribe("target")
 
@@ -118,8 +103,8 @@ def test_publish_dst_specific_does_not_race(bus):
 
 
 def test_subscribe_unsubscribe_concurrent(bus):
-    """Two threads subscribing+unsubscribing concurrently must not
-    corrupt the internal dict (no exceptions, final state consistent).
+    """Two threads subscribing+unsubscribing concurrently must not corrupt the internal dict (no exceptions, final
+    state consistent).
     """
     errors = []
 

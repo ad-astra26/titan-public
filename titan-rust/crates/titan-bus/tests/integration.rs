@@ -1,8 +1,4 @@
-//! Integration tests for the full broker — real Unix socket, real
-//! handshake, real frame round-trip, real fanout.
-//!
-//! Per PLAN_microkernel_phase_c_s2_kernel.md §13.1 chunk C2-2.b: prove the
-//! broker works end-to-end before declaring C-S2.b shipped.
+//! Integration tests for the full broker — real Unix socket, real handshake, real frame round-trip, real fanout.
 
 use std::path::Path;
 use std::time::Duration;
@@ -15,17 +11,14 @@ use titan_core::frame::{compute_hmac, decode_length_prefix, encode_frame};
 
 const AUTHKEY: &[u8] = b"shared-broker-authkey-32-bytesXX";
 
-/// Encode a `BUS_SUBSCRIBE` envelope with `{name, topics, reply_only}`
-/// NESTED-MAP payload — mirrors Python BusSocketClient + SPEC §8.2 v1.4.0
-/// (`decode_bus_subscribe_payload` expects `payload` to be a Map, not
-/// Binary). Used by tests to declare each subscriber's intent.
+/// Encode a `BUS_SUBSCRIBE` envelope with `{name, topics, reply_only}` NESTED-MAP payload — mirrors Python
+/// BusSocketClient + (`decode_bus_subscribe_payload` expects `payload` to be a Map, not Binary). Used by tests to
+/// declare each subscriber's intent.
 fn encode_subscribe_with_topics(src: &str, topics: &[&str]) -> Vec<u8> {
     encode_subscribe_with_intent(src, topics, false)
 }
 
-/// D-SPEC-42 (SPEC v1.4.0, 2026-05-12) — encode BUS_SUBSCRIBE with
-/// explicit `reply_only` intent. Used by tests that verify the broker's
-/// silent-skip-on-broadcast behavior for reply-only subscribers.
+/// Used by tests that verify the broker's silent-skip-on-broadcast behavior for reply-only subscribers.
 fn encode_subscribe_with_intent(src: &str, topics: &[&str], reply_only: bool) -> Vec<u8> {
     let topic_values: Vec<rmpv::Value> = topics
         .iter()
@@ -66,8 +59,7 @@ fn encode_subscribe_with_intent(src: &str, topics: &[&str], reply_only: bool) ->
 }
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Connect a client to the broker socket + perform handshake. Returns the
-/// connected stream.
+/// Connect a client to the broker socket + perform handshake. Returns the connected stream.
 async fn connect_and_handshake(sock_path: &Path, authkey: &[u8]) -> UnixStream {
     let mut stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, UnixStream::connect(sock_path))
         .await
@@ -189,10 +181,6 @@ async fn two_clients_publish_fanout() {
     let mut alice = connect_and_handshake(&sock_path, AUTHKEY).await;
     let mut bob = connect_and_handshake(&sock_path, AUTHKEY).await;
 
-    // Alice subscribes with explicit topics — post-§4.C contract: all
-    // subscribers MUST declare `broadcast_topics`. Subscribe-all (empty
-    // topics) now triggers WARN+drop per rFP_worker_broadcast_topics_completion
-    // §4.C.
     let alice_sub = encode_subscribe_with_topics("alice", &["BODY_STATE"]);
     send_frame(&mut alice, &alice_sub).await;
 
@@ -234,7 +222,7 @@ async fn two_clients_publish_fanout() {
 
 #[tokio::test]
 async fn drift_bridge_dual_emit() {
-    // Per SPEC §3.1 D15: publisher sends EPOCH_TICK; subscriber listening on
+    // Per: publisher sends EPOCH_TICK; subscriber listening on
     // KERNEL_EPOCH_TICK should receive it (and vice versa).
     let dir = tempfile::tempdir().unwrap();
     let sock_path = dir.path().join("titan_bus_T1.sock");
@@ -246,7 +234,7 @@ async fn drift_bridge_dual_emit() {
     let mut subscriber = connect_and_handshake(&sock_path, AUTHKEY).await;
 
     // Subscribe with both legacy + canonical drift-bridge names so the
-    // dual-emit fanout delivers BOTH frames to subscriber. Per rFP §4.C
+    // dual-emit fanout delivers BOTH frames to subscriber.
     // empty-topics path is now WARN+drop; declare exactly what we expect.
     let pub_sub = encode_subscribe_with_topics("publisher", &["EPOCH_TICK", "KERNEL_EPOCH_TICK"]);
     send_frame(&mut publisher, &pub_sub).await;
@@ -284,15 +272,8 @@ async fn drift_bridge_dual_emit() {
     broker.stop().await;
 }
 
-/// Post-rFP_worker_broadcast_topics_completion §4.C contract: broker MUST
-/// filter `dst="all"` broadcasts by per-subscriber `subscribed_topics`.
-/// A subscriber that declares `["BODY_STATE"]` does NOT receive
-/// `MIND_STATE` even though both are broadcast `dst=all`.
-///
-/// This closes the parity gap with `BusSocketServer.publish` lines 798-809
-/// + Python side §4.C retirement. Discovered 2026-05-12 via T3 soak gate
-/// (816,560 `neuromod_module` queue-full drops in 24h on T3 because the
-/// Rust DivineBus didn't honor `broadcast_topics`).
+/// Post- contract: broker MUST filter `dst="all"` broadcasts by per-subscriber `subscribed_topics`. A subscriber
+/// that declares `["BODY_STATE"]` does NOT receive `MIND_STATE` even though both are broadcast `dst=all`.
 #[tokio::test]
 async fn broadcast_filter_blocks_unsubscribed_types() {
     let dir = tempfile::tempdir().unwrap();
@@ -305,7 +286,7 @@ async fn broadcast_filter_blocks_unsubscribed_types() {
     let mut body_listener = connect_and_handshake(&sock_path, AUTHKEY).await;
 
     // publisher subscribes only because all clients must declare topics
-    // (post-§4.C); it doesn't receive its own publishes anyway.
+    // (post); it doesn't receive its own publishes anyway.
     let pub_sub = encode_subscribe_with_topics("publisher", &["BODY_STATE"]);
     send_frame(&mut publisher, &pub_sub).await;
 
@@ -354,10 +335,9 @@ async fn broadcast_filter_blocks_unsubscribed_types() {
     broker.stop().await;
 }
 
-/// Targeted routing (`dst != "all"`) bypasses the `subscribed_topics`
-/// filter — a worker addressed by name MUST receive RPC replies + control
-/// messages regardless of its broadcast filter. Mirrors Python lines
-/// 794-797 (the `if dst != "all"` branch).
+/// Targeted routing (`dst != "all"`) bypasses the `subscribed_topics` filter — a worker addressed by name MUST
+/// receive RPC replies + control messages regardless of its broadcast filter. Mirrors Python lines 794-797 (the
+/// `if dst != "all"` branch).
 #[tokio::test]
 async fn targeted_routing_bypasses_topics_filter() {
     let dir = tempfile::tempdir().unwrap();
@@ -397,11 +377,9 @@ async fn targeted_routing_bypasses_topics_filter() {
     broker.stop().await;
 }
 
-// ── D-SPEC-42 (SPEC v1.4.0, 2026-05-12) reply_only contract tests ────────────
 
-/// reply_only=true subscribers MUST NOT receive `dst="all"` broadcasts.
-/// Mirrors Python `tests/test_bus_socket_broadcast_filter.py
-/// ::test_reply_only_subscriber_silently_skipped_on_broadcast`.
+/// reply_only=true subscribers MUST NOT receive `dst="all"` broadcasts. Mirrors Python
+/// `tests/test_bus_socket_broadcast_filter.py ::test_reply_only_subscriber_silently_skipped_on_broadcast`.
 #[tokio::test]
 async fn reply_only_subscriber_silently_skipped_on_broadcast() {
     let dir = tempfile::tempdir().unwrap();
@@ -418,7 +396,7 @@ async fn reply_only_subscriber_silently_skipped_on_broadcast() {
     send_frame(&mut publisher, &pub_sub).await;
 
     // rpc_reply_queue is reply_only=true with topics=[] — the canonical
-    // pattern for RPC reply queues per SPEC §8.2 v1.4.0 D-SPEC-42.
+    // pattern for RPC reply queues.
     let reply_sub = encode_subscribe_with_intent("rpc_reply_queue", &[], true);
     send_frame(&mut rpc_reply_queue, &reply_sub).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -444,9 +422,8 @@ async fn reply_only_subscriber_silently_skipped_on_broadcast() {
     broker.stop().await;
 }
 
-/// reply_only=true subscriber DOES receive targeted dst=<name> messages.
-/// Confirms the SPEC §8.2 v1.4.0 carve-out: only broadcast fan-out is
-/// affected; targeted routing is unconditional.
+/// reply_only=true subscriber DOES receive targeted dst=<name> messages. Confirms the carve-out: only broadcast
+/// fan-out is affected; targeted routing is unconditional.
 #[tokio::test]
 async fn reply_only_subscriber_receives_targeted_messages() {
     let dir = tempfile::tempdir().unwrap();
@@ -483,9 +460,8 @@ async fn reply_only_subscriber_receives_targeted_messages() {
     broker.stop().await;
 }
 
-/// Backward compatibility: pre-v1.4.0 BUS_SUBSCRIBE frames omit the
-/// `reply_only` key. The broker decoder MUST default to `reply_only=false`
-/// (broadcast-consumer intent), preserving byte-identical prior behavior.
+/// Backward compatibility: pre- BUS_SUBSCRIBE frames omit the `reply_only` key. The broker decoder MUST default
+/// to `reply_only=false` (broadcast-consumer intent), preserving byte-identical prior behavior.
 #[tokio::test]
 async fn missing_reply_only_field_defaults_to_false() {
     let dir = tempfile::tempdir().unwrap();
@@ -497,7 +473,7 @@ async fn missing_reply_only_field_defaults_to_false() {
     let mut publisher = connect_and_handshake(&sock_path, AUTHKEY).await;
     let mut legacy_sub = connect_and_handshake(&sock_path, AUTHKEY).await;
 
-    // Build a pre-v1.4.0 BUS_SUBSCRIBE frame (no reply_only key in payload).
+    // Build a pre- BUS_SUBSCRIBE frame (no reply_only key in payload).
     let payload_map = rmpv::Value::Map(vec![
         (
             rmpv::Value::String("name".into()),
@@ -507,7 +483,7 @@ async fn missing_reply_only_field_defaults_to_false() {
             rmpv::Value::String("topics".into()),
             rmpv::Value::Array(vec![rmpv::Value::String("BODY_STATE".into())]),
         ),
-        // intentionally NO reply_only key — simulates pre-v1.4.0 client
+        // intentionally NO reply_only key — simulates pre- client
     ]);
     let envelope = rmpv::Value::Map(vec![
         (
@@ -552,26 +528,9 @@ async fn missing_reply_only_field_defaults_to_false() {
     broker.stop().await;
 }
 
-// ─────────────────────────────────────────────────────────────────────────
-// SPEC §8.0.bis — Boot-window buffer integration tests
-// ─────────────────────────────────────────────────────────────────────────
-// Closes the bootstrap-race class observed live on T3 2026-05-13
-// (agency_worker stuck in state=starting because MODULE_READY emitted
-// before Guardian's "guardian" alias subscribed → broker dropped frame).
-//
-// Per Phase A of rFP_phase_c_bus_delivery_continuity_and_hot_reload.md.
 
 #[tokio::test]
 async fn boot_buffer_delivers_module_ready_to_late_attaching_subscriber() {
-    // Scenario: live T3 agency_worker bug.
-    //   1. Worker connects + subscribes
-    //   2. Worker emits MODULE_READY targeting dst="guardian"
-    //      — but "guardian" has NOT yet subscribed
-    //   3. Pre-fix: frame silently dropped → state stuck "starting"
-    //   4. Post-fix (SPEC §8.0.bis): frame buffered in
-    //      boot_buffer["guardian"]
-    //   5. Guardian-aliased connection attaches later
-    //   6. Buffer drains in arrival order → guardian receives MODULE_READY
     let dir = tempfile::tempdir().unwrap();
     let sock_path = dir.path().join("titan_bus_T1.sock");
     let mut broker = BusBroker::new("T1", AUTHKEY.to_vec());
@@ -599,7 +558,7 @@ async fn boot_buffer_delivers_module_ready_to_late_attaching_subscriber() {
 
     // Now guardian subscribes — reply_only=true (it only receives targeted).
     let mut guardian = connect_and_handshake(&sock_path, AUTHKEY).await;
-    let guardian_sub = encode_subscribe_with_intent("guardian", &[], /*reply_only=*/ true);
+    let guardian_sub = encode_subscribe_with_intent("guardian", &[],  true);
     send_frame(&mut guardian, &guardian_sub).await;
 
     // Buffer drains on the BUS_SUBSCRIBE processing → guardian receives.
@@ -660,10 +619,6 @@ async fn boot_buffer_drains_multiple_frames_in_arrival_order() {
 
 #[tokio::test]
 async fn boot_buffer_does_not_buffer_non_listed_types() {
-    // Negative: non-BOOT_BUFFERED_TYPES drop on no-subscriber (existing
-    // SPEC §8.2 D-SPEC-42 behavior — broker WARN+drop or silent based
-    // on subscriber intent; for absent dst, drop). Boot-buffer must
-    // NOT absorb application messages.
     let dir = tempfile::tempdir().unwrap();
     let sock_path = dir.path().join("titan_bus_T1.sock");
     let mut broker = BusBroker::new("T1", AUTHKEY.to_vec());
@@ -701,24 +656,9 @@ async fn boot_buffer_does_not_buffer_non_listed_types() {
     broker.stop().await;
 }
 
-// ── D-SPEC-52 (SPEC v1.7.3, 2026-05-14) publisher-skip parity tests ──────────
-//
-// Per rFP_broker_publisher_skip_parity_fix: the broker's publisher-skip rule
-// (preventing self-echo) MUST apply ONLY to dst="all" broadcasts. Targeted
-// dst=<name> MUST deliver to the named subscriber even when the publisher IS
-// that subscriber (e.g. spirit_worker emits META_CGN_SIGNAL with dst="spirit"
-// where MetaCGNConsumer lives in-process).
-//
-// Pre-D-SPEC-52 the broker.rs fanout filter `map_key.as_str() != from_name`
-// was applied UNCONDITIONALLY, dropping these legitimate self-targeted
-// deliveries. Symptom: META-CGN + EMOT-CGN signal pipelines silent fleet-wide
-// post-fleet-Phase-C migration on 2026-05-14.
-//
-// Mirrors Python tests/test_broker_publisher_skip_parity.py.
 
-/// Self-targeted dst=<own-name> MUST deliver to publisher per SPEC §8.2
-/// v1.4.0 D-SPEC-42 + D-SPEC-52 (v1.7.3). This is the critical bug-catcher
-/// for the META-CGN signal-starvation regression.
+/// Self-targeted dst=<own-name> MUST deliver to publisher per +. This is the critical bug-catcher for the META-
+/// CGN signal-starvation regression.
 #[tokio::test]
 async fn self_targeted_dst_delivers_to_publisher() {
     let dir = tempfile::tempdir().unwrap();
@@ -747,8 +687,7 @@ async fn self_targeted_dst_delivers_to_publisher() {
     let received = tokio::time::timeout(Duration::from_secs(2), recv_frame(&mut spirit))
         .await
         .expect(
-            "self-targeted dst=<own-name> was filtered — D-SPEC-52 contract broken; \
-             this is the META-CGN signal-starvation regression",
+            "self-targeted dst=<own-name> was filtered — contract broken; this is the META-CGN signal-starvation regression",
         );
     let hdr = titan_bus::message::decode_header(&received).unwrap();
     assert_eq!(hdr.msg_type.as_deref(), Some("META_CGN_SIGNAL"));
@@ -757,9 +696,8 @@ async fn self_targeted_dst_delivers_to_publisher() {
     broker.stop().await;
 }
 
-/// Self-broadcast dst="all" MUST skip publisher per SPEC §8.2 v1.4.0 —
-/// the broadcast publisher-skip rule (anti-feedback-loop) remains correct.
-/// The fix only carved out the targeted case; broadcasts are unchanged.
+/// Self-broadcast dst="all" MUST skip publisher per — the broadcast publisher-skip rule (anti-feedback-loop)
+/// remains correct. The fix only carved out the targeted case; broadcasts are unchanged.
 #[tokio::test]
 async fn self_broadcast_dst_all_skips_publisher() {
     let dir = tempfile::tempdir().unwrap();
@@ -806,9 +744,8 @@ async fn self_broadcast_dst_all_skips_publisher() {
     broker.stop().await;
 }
 
-/// Cross-worker targeted dst=<other-name> MUST deliver to the addressed
-/// subscriber (sanity check — the bug only affected self-targeted, this
-/// path was already correct, but verify no regression).
+/// Cross-worker targeted dst=<other-name> MUST deliver to the addressed subscriber (sanity check — the bug only
+/// affected self-targeted, this path was already correct, but verify no regression).
 #[tokio::test]
 async fn cross_worker_targeted_delivers_normally_d_spec_51() {
     let dir = tempfile::tempdir().unwrap();

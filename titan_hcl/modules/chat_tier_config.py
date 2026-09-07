@@ -1,31 +1,4 @@
-"""
-titan_hcl.modules.chat_tier_config — adaptive prompt classifier.
-
-D-SPEC-79 (Phase 2 Chunk ζ.0, 2026-05-18). Loads the [chat] config section
-and provides a single-call `classify(prompt)` API that PreHook uses to
-decide WHICH features to load and WHICH abstract model class to invoke.
-
-Design intent (from Maker, 2026-05-18):
-    - Tiers are config-tunable; adding a tier = one [[chat.tiers]] block.
-    - Features are orthogonal boolean flags toggled per-tier.
-    - model_class is provider-agnostic; resolved at runtime by
-      InferenceProvider.resolve_model_class().
-    - First-match wins; classifier is construction-cheap, compiles regexes
-      once. Per-request classify() is O(num_tiers * num_patterns) regex test
-      which is microseconds for the current ~12 patterns.
-
-Adding a tier:
-    [[chat.tiers]]
-    name = "newtier"
-    model_class = "light"
-    detect.max_chars = 80
-    detect.regex_any = ["^pattern$"]
-    features = ["directives", "felt_state"]
-
-Adding a feature:
-    Append the feature key to a tier's `features` list AND add the gate
-    `if "feature_name" in active_features:` in agno_hooks.py PreHook.
-"""
+"""titan_hcl.modules.chat_tier_config — adaptive prompt classifier."""
 from __future__ import annotations
 
 import logging
@@ -47,16 +20,7 @@ class TierConfig:
     min_chars: int | None
     regex_any: tuple[re.Pattern, ...]
     topic_memory_regex: tuple[re.Pattern, ...]
-    # ζ.6 (D-SPEC-79, 2026-05-18) — per-tier response cap. When set, the
-    # router swaps agent.model.max_tokens alongside model.id. Greeting tier
-    # uses ~60-80 (no need for 1200-char replies to "Hi"); reasoning uses
-    # the default (no cap). None = leave the model's default in place.
     max_tokens: int | None
-    # ζ.7 (2026-06-11) — per-tier reply-length GUIDANCE injected into the
-    # agent's instructions so the model PLANS a complete reply within budget
-    # (and finishes its thought) instead of being hard-cut at max_tokens.
-    # max_tokens stays the safety ceiling ABOVE the guided length. None = no
-    # guidance (model unconstrained beyond the ceiling).
     reply_guidance: str | None = None
 
     def matches(self, prompt: str) -> bool:
@@ -117,17 +81,7 @@ class ClassifyResult:
 
 
 class ChatTierClassifier:
-    """Classifier built once from [chat] config; classify() per request.
-
-    Usage in agno_worker startup:
-        from titan_hcl.modules.chat_tier_config import ChatTierClassifier
-        classifier = ChatTierClassifier.from_config(plugin.config)
-
-    Usage in PreHook:
-        result = classifier.classify(prompt_text)
-        model_id = provider.resolve_model_class(result.tier.model_class)
-        if "directives" in result.active_features: ...
-    """
+    """Classifier built once from [chat] config; classify() per request."""
 
     def __init__(
         self,
@@ -145,16 +99,7 @@ class ChatTierClassifier:
 
     @classmethod
     def from_config(cls, full_config: dict[str, Any]) -> "ChatTierClassifier":
-        """Construct from a config's [chat] section.
-
-        Prefers an explicit `chat` section in `full_config` (callers that
-        already hold the merged config, and tests that inject one); falls back
-        to the live SHM-backed `get_params("chat")` when the passed config has
-        no `chat` key (the config-as-SHM canonical read — the agno_worker is
-        spawned with only the merged [agent]+[inference] block, so its
-        `_full_config` typically lacks [chat]). Restores the `full_config`
-        parameter that the Phase B SHM sweep (2c43f78db) had left unused.
-        """
+        """Construct from a config's [chat] section."""
         if isinstance(full_config, dict) and "chat" in full_config:
             chat_cfg = full_config.get("chat") or {}
         else:
@@ -203,10 +148,7 @@ class ChatTierClassifier:
         return self._default_tier
 
     def classify(self, prompt: str) -> ClassifyResult:
-        """First-match wins; falls back to default_tier when no match.
-
-        active_features = tier.features ∪ tier.dynamic_features(prompt).
-        """
+        """First-match wins; falls back to default_tier when no match."""
         text = prompt or ""
         for tier in self._tiers:
             if tier.matches(text):

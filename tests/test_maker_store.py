@@ -1,11 +1,4 @@
-"""Tests for MakerStore — Titan's persistent, sovereign model of his Maker
-(RFP_missions_and_the_maker_model §7.1).
-
-Covers the DuckDB scalar path (graph=None — the convention; record/recall/dynamic-
-placement/provenance/confidence/significance) AND the real Kuzu schema + spine helpers
-(a temp TitanKnowledgeGraph: Maker/MakerFact tables + Self→Maker→MakerFact edges). No
-torch, no network.
-"""
+"""Tests for MakerStore — Titan's persistent, sovereign model of his Maker."""
 import os
 import tempfile
 
@@ -39,10 +32,10 @@ def test_record_and_recall(tmp_path):
 
 
 def test_confidence_never_absolute(tmp_path):
-    # INV-MIS-EPISTEMIC-HONESTY: nothing about the Maker is 100% truth, not even
+    # nothing about the Maker is 100% truth, not even
     # maker-told. A confidence of 1.0 is capped below certainty.
     s = _store(tmp_path)
-    s.record_fact(category="name", value="Jirka", confidence=1.0)
+    s.record_fact(category="name", value="Alex", confidence=1.0)
     f = s.recall("name")[0]
     assert f["confidence"] <= _CONF_CEIL
     assert f["confidence"] < 1.0

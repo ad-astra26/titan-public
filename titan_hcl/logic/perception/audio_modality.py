@@ -1,16 +1,4 @@
-"""
-Audio modality declaration for SensoryHub.
-
-15D features from AudioPerception → outer_body (Physical) + oMind Feeling (Pattern).
-Temporal features modulate outer_body.
-
-Index remaps preserve the original wiring from the 15D handler:
-  physical[4] (harmony)           → outer_body[0] (interoception)
-  physical[1] (harmonic_ratio)    → outer_body[1] (proprioception)
-  physical[2] (rhythmic_regularity)→ outer_body[3] (entropy)  ← NOTE: [2] not [3]
-  physical[0] (spectral_centroid) → outer_body[4] (thermal)
-  outer_body[2] (somatosensation) gets flat nudge only
-"""
+"""Audio modality declaration for SensoryHub."""
 from . import SensoryModality, TargetSpec, ModulationSpec
 
 MODALITY = SensoryModality(

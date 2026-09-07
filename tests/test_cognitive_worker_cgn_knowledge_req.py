@@ -1,8 +1,4 @@
-"""Chunk B.3 (RFP_meta-reasoning_CGN_FIX.md §4.2 rows 1/2/5) — verify the
-cognitive_worker CGN_KNOWLEDGE_REQ handler dispatches by `kind` and
-produces the expected response shape for the 3 Session 3 categories:
-reasoning, pattern_primitives, chain_archive.
-"""
+""""""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -24,8 +20,7 @@ from titan_hcl.modules.cognitive_worker import (
 
 
 def test_cgn_knowledge_req_in_subscribe_topics():
-    """cognitive_worker must subscribe to CGN_KNOWLEDGE_REQ so Session 3
-    meta_service resolvers can dispatch to it."""
+    """"""
     assert bus.CGN_KNOWLEDGE_REQ in _COGNITIVE_WORKER_SUBSCRIBE_TOPICS
 
 
@@ -160,8 +155,9 @@ def test_chain_archive_response_none_archive_graceful():
     ("reflection", "introspect"),
 ])
 def test_chain_archive_consumer_domain_mapping(consumer, expected_domain):
-    """All 9 KNOWN_CONSUMERS have an explicit domain mapping (else they fall
-    through to 'general' which is a less-targeted query)."""
+    """All 9 KNOWN_CONSUMERS have an explicit domain mapping (else they fall through to 'general' which is a less-
+    targeted query).
+    """
     fake = _FakeChainArchive(domain_rows=[])
     rsp = _build_chain_archive_response(
         fake, "query", {"consumer_id": consumer})

@@ -1,15 +1,4 @@
-"""
-Tests for titan_hcl/bus_specs.py — declarative priority + coalesce table.
-
-Covers:
-- BusMsgSpec dataclass: frozen, hashable, sane defaults
-- get_spec lookup: known type returns its spec, unknown returns DEFAULT_SPEC
-- coalesce_key extraction: tuple of fields, missing fields → None entry, never raises
-- Priority bounds: every shipped spec is in [0, 3]
-- Drift detection: audit_against_bus_constants finds zero issues against
-  current bus.py constants (the table never claims a constant that doesn't exist)
-- P0/P1/P3 spec correctness (P2 is the implicit default)
-"""
+"""Tests for titan_hcl/bus_specs.py — declarative priority + coalesce table."""
 from __future__ import annotations
 
 import pytest
@@ -110,12 +99,7 @@ def test_default_spec_priority_in_range():
 
 
 def test_audit_against_bus_constants_clean():
-    """Every spec.name must correspond to a constant in bus.py with matching value.
-
-    This is the main drift guard — surfaces typos, renames, or stale entries
-    immediately. New entries that depend on constants added in later chunks
-    must NOT be in MSG_SPECS until those constants land.
-    """
+    """Every spec.name must correspond to a constant in bus.py with matching value."""
     issues = audit_against_bus_constants()
     assert issues == [], f"bus_specs ↔ bus.py drift: {issues}"
 
@@ -150,7 +134,7 @@ def test_table_has_no_p_outside_range():
         assert 0 <= spec.priority <= 3, f"{name} priority={spec.priority} OOR"
 
 
-# ── Phase B.2.1 supervision-transfer messages ─────────────────────────────
+# ── supervision-transfer messages ─────────────────────────────
 
 
 def test_b2_1_adoption_messages_registered_p0():
@@ -163,7 +147,7 @@ def test_b2_1_adoption_messages_registered_p0():
 
 
 def test_b2_1_constants_match_bus_module():
-    """B.2.1 constants in bus.py match their bus_specs.MSG_SPECS keys."""
+    """constants in bus.py match their bus_specs.MSG_SPECS keys."""
     from titan_hcl import bus
     for name in ("BUS_WORKER_ADOPT_REQUEST", "BUS_WORKER_ADOPT_ACK",
                  "BUS_HANDOFF_CANCELED"):
@@ -173,12 +157,12 @@ def test_b2_1_constants_match_bus_module():
 
 
 def test_b2_1_audit_finds_zero_drift():
-    """audit_against_bus_constants stays clean after B.2.1 additions."""
+    """audit_against_bus_constants stays clean after additions."""
     issues = audit_against_bus_constants()
     assert issues == [], f"drift detected: {issues}"
 
 
 def test_b2_1_priorities_in_range():
-    """B.2.1 specs respect priority bounds (re-check via all_priorities_in_range)."""
+    """specs respect priority bounds (re-check via all_priorities_in_range)."""
     issues = all_priorities_in_range()
     assert issues == [], f"B.2.1 priority bounds violation: {issues}"

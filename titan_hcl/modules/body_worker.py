@@ -1,34 +1,4 @@
-"""
-Body Module Worker — 5DT somatic sensor array with urgency-aware tensor.
-
-Runs in its own supervised process, collecting system telemetry and
-producing a 5-dimensional Body tensor that reflects Titan's physical
-state on the infrastructure he lives on.
-
-Each sensor output is categorized as INFO/WARNING/CRITICAL with
-exponential weighting. A velocity component detects sudden changes
-(acute pain vs chronic stress).
-
-5DT Body Senses (Physical + Digital Topology Synthesis):
-  [0] Interoception — SOL balance / metabolic energy
-  [1] Proprioception — BODY TOPOLOGY self-sensing (sphere radius, volume)
-  [2] Somatosensation — system resources (CPU, RAM, disk, swap)
-  [3] Entropy — disorder + network health (errors, connectivity)
-  [4] Thermal — heat synthesis: physical (CPU load) × digital (topology activity)
-
-S7 (microkernel v2 §A.7 / §L1, 2026-04-26): when
-``microkernel.shm_body_fast_enabled`` is true, this worker runs the
-3-layer Trinity Daemon Internal Design pattern: per-sense background
-refresh threads at native cadences populate a SensorCache; the tick
-layer reads cache only and writes the 5D tensor to /dev/shm at the
-Schumann fundamental rate (7.83 Hz, 127.7 ms period). Pre-S7 inline
-sensor calls (524 ms/call worst-case) drop to ~100 μs/tick.
-
-Default flag-OFF preserves byte-identical pre-S7 behavior — no
-threads start, sensor calls happen inline as before.
-
-Entry point: body_worker_main(recv_queue, send_queue, name, config)
-"""
+"""Body Module Worker — 5DT somatic sensor array with urgency-aware tensor."""
 import logging
 import os
 import sys
@@ -43,13 +13,6 @@ from titan_hcl.errors import Severity as _phase11_sev
 logger = logging.getLogger(__name__)
 
 
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel; mirrored to
-# `module_body_state.bin` via ModuleStateWriter so titan_hcl's 1Hz SHM
-# poll + the orchestrator's MODULE_PROBE_REQUEST dispatcher see real
-# liveness. Flipped True once sensors + (optional) fast-path are warm.
-# Under `l0_rust_enabled=true` body_worker runs as a SHADOW providing
-# sensor_cache_inner_body.bin input — the SHM slot tracks the Python
-# shadow lifecycle, not the Rust daemon's.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -57,23 +20,13 @@ from titan_hcl.modules._heartbeat_grace import (
 _WORKER_READY: bool = False
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
-# Module-level state writer — populated at entry; consulted by the
-# inline heartbeat helper so it can publish state_writer.heartbeat() on
-# the same cadence as the bus MODULE_HEARTBEAT (§11.I.5 dual path).
 _state_writer = None  # type: ignore[assignment]
 
 
-# ── S7 Schumann shm writer cadence (microkernel v2 §A.7 / §L1) ─────
+# ── S7 Schumann shm writer cadence (microkernel v2) ─────
 _BODY_SCHUMANN_HZ = 7.83  # Schumann fundamental
 _BODY_TICK_PERIOD_S = 1.0 / _BODY_SCHUMANN_HZ  # ≈ 0.1277 s
 
-# ── S7 per-sense refresh cadences (matches sensor's natural timescale) ──
-# - interoception:  2 file reads (anchor + balance); 5s captures changes
-# - proprioception: 1 file read (body_topology written by spirit clock);
-#                   2s aligned with spirit clock tick (~1.15s)
-# - somatosensation: psutil.cpu_percent(interval=0.5) — fastest sense; 1Hz
-# - entropy:        4 socket connects (≤8s) + log tail; 10s amortizes cost
-# - thermal:        loadavg + topology read + circadian math; 2s
 _BODY_REFRESH_PERIODS_S = {
     "interoception": 5.0,
     "proprioception": 2.0,
@@ -121,13 +74,12 @@ def _load_body_state(config: dict):
 
 
 def _save_body_state(config: dict, severity_multipliers, focus_nudges) -> None:
-    """Atomically persist Body's Spirit-learned FILTER_DOWN weights + focus
-    nudges (§11.H.2 tmp+os.replace). AUDIT §C fix (rFP §P2): these were NEVER
-    persisted (the only save fn, `_b1_save_state`, is the B1 readiness-reporter
-    callback that returns [] — not the persistence path), so they reset to
-    [1.0]*5 / [0.0]*5 on every respawn, losing Spirit-learned modulation until
-    the next EVENT-ONLY FILTER_DOWN arrives. The sensor `history` deques
-    re-accumulate from live sensors (~5min) → intentionally not persisted."""
+    """Atomically persist Body's Spirit-learned FILTER_DOWN weights + focus nudges ( tmp+os.replace). AUDIT fix:
+    these were NEVER persisted (the only save fn, `_b1_save_state`, is the B1 readiness-reporter callback that
+    returns — not the persistence path), so they reset to [1.0]*5 / [0.0]*5 on every respawn, losing Spirit-
+    learned modulation until the next EVENT-ONLY FILTER_DOWN arrives. The sensor `history` deques re-accumulate
+    from live sensors (~5min) → intentionally not persisted.
+    """
     import json
     path = _body_state_path(config)
     try:
@@ -146,7 +98,7 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     """Main loop for the Body module process."""
     from queue import Empty
 
-    # Phase 11 §11.I.5 — reset module-level readiness flags (fork inherits
+    # reset module-level readiness flags (fork inherits
     # parent's True; spawn gets fresh False; explicit reset covers both).
     global _WORKER_READY, _BOOT_DEADLINE, _state_writer
     _WORKER_READY = False
@@ -159,10 +111,6 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
     logger.info("[BodyWorker] Initializing 5DT somatic sensors...")
 
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 single-writer) ──
-    # Constructed BEFORE the (possibly slow) fast-path thread startup so
-    # the slot publishes state="starting" immediately. titan_hcl's 1Hz
-    # SHM poll sees the worker is alive while it warms.
     try:
         from titan_hcl.core.module_state import (
             BootPriority, ModuleStateWriter,
@@ -196,7 +144,7 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     # FOCUS nudges from Spirit PID controller (suggestions, not overrides)
     focus_nudges = [0.0] * 5
 
-    # AUDIT §C fix (rFP §P2): restore Spirit-learned FILTER_DOWN weights + focus
+    # AUDIT fix: restore Spirit-learned FILTER_DOWN weights + focus
     # nudges from disk so they survive hot-reload / kill-respawn instead of
     # resetting to defaults until the next event-only FILTER_DOWN.
     _saved_sm, _saved_fn = _load_body_state(config)
@@ -205,20 +153,10 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     if _saved_fn is not None:
         focus_nudges = _saved_fn
 
-    # RFP_supervision_lifecycle §7.D / Phase D.1 — bus-INDEPENDENT save of the
-    # Spirit-learned FILTER_DOWN weights + focus nudges on any shutdown
-    # (SIGTERM/control-group/PDEATHSIG). The lambda is late-binding, so it reads
-    # the CURRENT severity_multipliers/focus_nudges at shutdown (both are
-    # body_worker_main locals reassigned in the loop). _save_body_state is
-    # idempotent (atomic file write).
     from titan_hcl.core.worker_shutdown import register_shutdown_save
     register_shutdown_save(
         name, lambda: _save_body_state(config, severity_multipliers, focus_nudges))
 
-    # ── S7: §L1 fast-path setup (flag-gated) ──────────────────────
-    # When microkernel.shm_body_fast_enabled is true, start per-sense
-    # refresh threads + 7.83 Hz shm writer thread. Tick layer reads
-    # from cache (no I/O on hot path).
     sensor_cache = None
     refresh_threads = []
     shm_writer_thread = None
@@ -227,13 +165,6 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     fast_stop_event = threading.Event()
 
     fast_enabled = _read_flag(config, "microkernel.shm_body_fast_enabled", False)
-    # Phase C/D: l0_rust is permanently true → _start_fast_path always runs.
-    # body_worker provides the sensor compute + 7.83 Hz cadence; the Rust
-    # titan-inner-body-rs daemon owns inner_body_5d.bin output but NEEDS
-    # sensor_cache_inner_body.bin as input. _start_fast_path's internal
-    # if/elif redirects the write target from inner_body_5d.bin (Phase A+B,
-    # gated by the separate shm_body_fast_enabled flag) to
-    # sensor_cache_inner_body.bin (Phase C — the canonical path).
     try:
         sensor_cache, refresh_threads, shm_bank, body_5d_writer, shm_writer_thread = (
             _start_fast_path(thresholds, config, fast_stop_event,
@@ -241,15 +172,12 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         )
         if fast_enabled:
             logger.info(
-                "[BodyWorker] §L1 fast path ON: 5 refresh threads + "
-                "7.83 Hz inner_body_5d.bin writer (Phase A+B)"
+                "[BodyWorker] fast path ON: 5 refresh threads + 7.83 Hz inner_body_5d.bin writer"
             )
         else:
             logger.info(
-                "[BodyWorker] Phase C path ON: 5 refresh threads + "
-                "7.83 Hz sensor_cache_inner_body.bin writer "
-                "(l0_rust_enabled=true; Rust titan-inner-body-rs owns "
-                "inner_body_5d.bin output)"
+                "[BodyWorker] path ON: 5 refresh threads + 7.83 Hz sensor_cache_inner_body.bin writer (l0_rust_enabled=true; "
+                "Rust titan-inner-body-rs owns inner_body_5d.bin output)"
             )
     except Exception as exc:
         logger.warning(
@@ -260,29 +188,18 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         refresh_threads = []
         shm_writer_thread = None
 
-    # ── Phase 11 §11.I.2 — SHM slot transition starting → booted ─────
-    # MODULE_READY bus emit DELETED per D-SPEC-141 / v1.65.0 locked D2.
-    # body_worker is a shadow under l0_rust_enabled=true (Rust owns
-    # inner_body_5d.bin), but the SHM slot still tracks the Python
-    # shadow's lifecycle so the orchestrator can probe it independently.
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[BodyWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[BodyWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[BodyWorker] Phase 11 write_state(booted) failed: %s",
                 _swb_err)
     logger.info("[BodyWorker] 5DT somatic sensors online (fast=%s)", bool(sensor_cache))
 
-    # Phase C Session 4 (rFP §4.B.6) — SHM-direct body_state.bin publisher.
-    # Closes the deadlock-prone sync bus.request path for body_proxy
-    # method get_body_details. The Rust-owned inner_body_5d.bin slot
-    # carries the bare 5D tensor; this slot carries the queryable
-    # details/urgency/focus_nudges metadata.
     def _body_state_fetcher():
         # Cheap recompute on each tick — uses the same cache the QUERY
         # path uses; no new I/O on hot path beyond what _collect_body_tensor
@@ -321,7 +238,7 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     last_heartbeat = 0.0
     publish_count = 0  # observability — periodic summary cadence
 
-    # ── Microkernel v2 Phase B.1 §6 — readiness/hibernate reporter ──
+    # ── Microkernel — readiness/hibernate reporter ──
     from titan_hcl.core.readiness_reporter import trivial_reporter
     def _b1_save_state():
         return []
@@ -365,19 +282,19 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
         msg_type = msg.get("type", "")
 
-        # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────
+        # ── Microkernel — shadow swap dispatch ────
         if _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
             if _b1_reporter.should_exit():
                 break
             continue
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
+        # ── Microkernel — supervision-transfer dispatch ──
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────────
+        # ── — MODULE_PROBE_REQUEST handler ─────────────
         if msg_type == "MODULE_PROBE_REQUEST":
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -395,10 +312,6 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[BodyWorker] Shutdown: %s", msg.get("payload", {}).get("reason"))
-            # AUDIT §C fix (rFP §P2): flush the current Spirit-learned weights +
-            # focus nudges before exit so a hot-reload / kill-respawn restores
-            # them. The locals here hold the live values (severity_multipliers is
-            # reassigned by FILTER_DOWN; focus_nudges is mutated in place).
             _save_body_state(config, severity_multipliers, focus_nudges)
             # Stop S7 fast-path threads cleanly so they don't keep
             # writing shm during/after subprocess teardown.
@@ -418,11 +331,6 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                 logger.info("[BodyWorker] FILTER_DOWN received: %s",
                             [round(m, 2) for m in severity_multipliers])
 
-        # Phase 10K (rFP §3G / audit §5.3): the FOCUS_NUDGE bus-consumer branch
-        # was removed — its sole producer (spirit_loop._run_focus) is deleted and
-        # the live focus path is focus_input.bin SHM (FocusPIDPublisher @7.83 Hz),
-        # which the Rust trinity daemons read + apply as the cascade directly. The
-        # bus message never arrives, so the handler was unreachable dead code.
 
         # Receive conversation stimulus → compute Body reflex Intuition
         elif msg_type == bus.CONVERSATION_STIMULUS:
@@ -431,7 +339,6 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                                               severity_multipliers, focus_nudges,
                                               cache=sensor_cache)
             signals = _compute_body_reflex_intuition(stimulus, tensor)
-            # REFLEX_SIGNAL broadcast removed — no consumer exists (audit 2026-03-26)
 
         # Receive Interface input signals (human conversation → somatic impact)
         elif msg_type == bus.INTERFACE_INPUT:
@@ -453,11 +360,6 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             rid = msg.get("rid")
             src = msg.get("src", "")
 
-            # Phase C Session 5 (rFP §4.D.3): get_tensor / get_status /
-            # get_details handlers RETIRED. Proxy consumers migrated to
-            # SHM-direct via inner_body_5d.bin (Rust) + body_state.bin
-            # (Session 4 §4.C.3). Static caller graph confirms zero
-            # remaining callers.
             pass
 
     logger.info("[BodyWorker] Exiting")
@@ -469,23 +371,7 @@ def _collect_body_tensor(history: dict, thresholds: dict,
                          severity_multipliers: list | None = None,
                          focus_nudges: list | None = None,
                          cache=None) -> tuple[list, dict]:
-    """
-    Collect all 5 body senses, categorize, weight, compute velocity.
-
-    FILTER_DOWN multipliers modulate the urgency formula:
-      urgency = raw * category * multiplier / CRITICAL + velocity_contrib
-    FOCUS nudges apply a gentle bias toward center after scoring.
-
-    cache (S7 §L1):
-      - None  → call _sense_X(thresholds) inline (pre-S7 byte-identical)
-      - SensorCache → read from cache (populated by background refresh
-        threads); fall back to inline call if a sense is missing from
-        the cache (defensive — should only happen pre-warmup)
-
-    Returns:
-        (tensor, details) where tensor is [5 floats, 0.0-1.0 normalized]
-        and details is a dict with per-sense breakdown.
-    """
+    """Collect all 5 body senses, categorize, weight, compute velocity."""
     if severity_multipliers is None:
         severity_multipliers = [1.0] * 5
     if focus_nudges is None:
@@ -501,10 +387,6 @@ def _collect_body_tensor(history: dict, thresholds: dict,
     }
 
     if cache is not None:
-        # §L1 fast path — read from cache populated by per-sense
-        # refresh threads. Fallback to inline call only if cache is
-        # cold for a particular sense (defensive — boot warmup is
-        # done synchronously so this should never fire in steady state).
         for sense_name, sense_fn in sense_fns.items():
             cached = cache.get(sense_name)
             if cached is not None and "value" in cached and "severity" in cached:
@@ -559,7 +441,7 @@ def _collect_body_tensor(history: dict, thresholds: dict,
             "filter_down_multiplier": round(multiplier, 4),
         }
 
-    # Phase 2.5.A — record firing for /v4/debug/dim-sources diagnostics.
+    # record firing for /v4/debug/dim-sources diagnostics.
     try:
         from titan_hcl.api.dim_registry import get_firing_tracker
         get_firing_tracker().record_block(
@@ -573,10 +455,7 @@ def _collect_body_tensor(history: dict, thresholds: dict,
 
 
 def _calculate_velocity(hist: deque) -> float:
-    """
-    Calculate rate of change over recent readings.
-    Positive velocity = worsening (raw_value increasing).
-    """
+    """Calculate rate of change over recent readings. Positive velocity = worsening (raw_value increasing)."""
     if len(hist) < 2:
         return 0.0
 
@@ -596,12 +475,7 @@ def _calculate_velocity(hist: deque) -> float:
 # ── Individual Sensors ──────────────────────────────────────────────
 
 def _sense_interoception(thresholds: dict) -> dict:
-    """
-    SOL balance + anchor freshness — energy state AND physical-world connection.
-
-    Blends: SOL balance (metabolic energy) + time since last on-chain anchor
-    (how recently Titan "touched" the physical world). Both are REAL data.
-    """
+    """SOL balance + anchor freshness — energy state AND physical-world connection."""
     try:
         import json as _json
 
@@ -637,15 +511,7 @@ def _sense_interoception(thresholds: dict) -> dict:
 
 
 def _sense_proprioception(thresholds: dict) -> dict:
-    """
-    Body topology self-sensing — Titan feels his own body shape.
-
-    Reads sphere clock mean radius from shared state file (written by
-    spirit_worker). Lower radius = more contracted/balanced = healthier.
-
-    This is TRUE proprioception: sensing one's own body position/shape,
-    not external network latency (which is now in entropy).
-    """
+    """Body topology self-sensing — Titan feels his own body shape."""
     try:
         # Read topology state from shared file (spirit_worker writes this)
         topo_file = os.path.join(
@@ -676,11 +542,7 @@ def _sense_proprioception(thresholds: dict) -> dict:
 _soma_prev = {"cpu": 0.0, "ram": 0.0}  # Track previous readings for delta sensing
 
 def _sense_somatosensation(thresholds: dict) -> dict:
-    """System resources — CPU, RAM, swap, disk with DELTA sensing.
-
-    Senses both absolute resource pressure AND rate of change.
-    Delta component provides natural variability as workloads shift.
-    """
+    """System resources — CPU, RAM, swap, disk with DELTA sensing."""
     try:
         import psutil
 
@@ -742,9 +604,9 @@ def _sense_entropy(thresholds: dict) -> dict:
         latencies = []
         endpoints = [
             ("127.0.0.1", 7777),      # Self (local API)
-            ("203.0.113.10", 7777),      # Twin (T2 via VPC)
+            ("203.0.113.10", 7777),
             ("203.0.113.10", 443),     # Solana RPC (api.devnet.solana.com)
-            ("203.0.113.10", 443),          # Cloudflare DNS — global internet health
+            ("1.1.1.1", 443),          # Cloudflare DNS — global internet health
         ]
         for host, port in endpoints:
             try:
@@ -784,16 +646,7 @@ def _sense_entropy(thresholds: dict) -> dict:
 
 
 def _sense_thermal(thresholds: dict) -> dict:
-    """
-    Heat synthesis — physical (CPU load) × digital (topology activity density).
-
-    Heat is one of the most fundamental parameters in the universe.
-    This dimension synthesizes both worlds Titan exists in:
-    - Physical: CPU load, silicon heating up
-    - Digital: topology activity density, mathematical space "heating"
-
-    Both ARE the same phenomenon: energy being transformed.
-    """
+    """Heat synthesis — physical (CPU load) × digital (topology activity density)."""
     try:
         load_1, load_5, load_15 = os.getloadavg()
         cpu_count = os.cpu_count() or 1
@@ -886,26 +739,15 @@ def _send_response(send_queue, src: str, dst: str, payload: dict, rid: str) -> N
     _send_msg(send_queue, bus.RESPONSE, src, dst, payload, rid)
 
 
-# Phase 10J — Body reflex intuition relocated to logic/body_helpers.py (pure,
-# torch/cgn-free) so agno_hooks (via logic/reflex_intuition) no longer imports
-# from this worker module body per SPEC §11.B.4. body_worker self-imports it
-# back for its own internal reflex callsite.
 from titan_hcl.logic.body_helpers import _compute_body_reflex_intuition  # noqa: E402
 from titan_hcl.params import get_params
 
 
-# Heartbeat throttle (Phase E Fix 2): 3s min interval per process.
 _last_hb_ts: float = 0.0
 
 
 def _send_heartbeat(send_queue, name: str) -> None:
-    """Send MODULE_HEARTBEAT on bus + Phase 11 SHM-slot heartbeat sidecar.
-
-    Phase 11 §11.I.5 — when `_state_writer` is set AND `_WORKER_READY` is
-    True, also publish `state_writer.heartbeat()` so guardian_hcl's
-    SHM-staleness detector + observatory /v6/readiness see fresh data on
-    the same cadence as the legacy bus path. SHM publish is best-effort.
-    """
+    """Send MODULE_HEARTBEAT on bus + SHM-slot heartbeat sidecar."""
     global _last_hb_ts
     now = time.time()
     if now - _last_hb_ts < 3.0:
@@ -924,21 +766,11 @@ def _send_heartbeat(send_queue, name: str) -> None:
             pass
 
 
-# ── S7 §L1 fast-path helpers ────────────────────────────────────────
+# ── S7 fast-path helpers ────────────────────────────────────────
 
 
 def _read_flag(config: dict, dotted_path: str, default: bool) -> bool:
-    """
-    Resolve a dotted feature flag path through the worker's config dict.
-
-    Workers receive the section of titan_params they need (config dict
-    is built upstream in plugin.py / legacy_core.py module registration).
-    The body worker config has been observed to contain either:
-      - the [body] section directly (legacy)
-      - the full titan_params (which includes [microkernel])
-
-    We try both forms; default if neither resolves.
-    """
+    """Resolve a dotted feature flag path through the worker's config dict."""
     parts = dotted_path.split(".")
     node = config
     for part in parts:
@@ -954,17 +786,8 @@ def _read_flag(config: dict, dotted_path: str, default: bool) -> bool:
 
 def _start_fast_path(thresholds: dict, config: dict, stop_event,
                      get_modulators) -> tuple:
-    """
-    Start the §L1 fast-path threads for body. Returns:
-      (sensor_cache, refresh_threads, shm_bank, body_5d_writer, shm_writer_thread)
-
-    get_modulators: callable returning current (severity_multipliers,
-    focus_nudges) — closure over worker-local mutables so the shm
-    writer always uses the live values.
-
-    Synchronous warmup is run BEFORE refresh threads start, so the
-    cache is fully populated when the writer thread fires its first
-    tick (no chance of cold-cache reads).
+    """Start the fast-path threads for body. Returns: (sensor_cache, refresh_threads, shm_bank, body_5d_writer,
+    shm_writer_thread)
     """
     from titan_hcl.core.sensor_cache import (
         RefreshSpec, SensorCache, start_refresh_threads, start_shm_writer_thread,
@@ -1013,29 +836,10 @@ def _start_fast_path(thresholds: dict, config: dict, stop_event,
         specs, cache, stop_event, thread_name_prefix="body_refresh",
     )
 
-    # Schumann shm writer — two modes depending on Phase A+B vs Phase C:
-    #
-    # Phase A+B (microkernel.l0_rust_enabled = false):
-    #   shm_body_fast_enabled gates body_worker's direct write to
-    #   inner_body_5d.bin (the FINAL OUTPUT slot). No Rust daemon involved.
-    #
-    # Phase C (microkernel.l0_rust_enabled = true):
-    #   shm_body_fast_enabled is false (per /root/.titan/microkernel_T<id>.toml
-    #   override). Instead body_worker writes the SAME 5D tensor to
-    #   sensor_cache_inner_body.bin (sensor INPUT slot for the Rust daemon).
-    #   The Rust binary titan-inner-body-rs reads sensor_cache_inner_body.bin
-    #   every Schumann tick, applies UNIFIED + LOCAL filter_down +
-    #   GROUND_UP, and writes the FINAL OUTPUT to inner_body_5d.bin.
-    #   See inner_body_sensor_refresh.py for the canonical writer class.
-    #   SPEC §G1 + §23.4 + §9.A line 1014.
     shm_bank = RegistryBank(titan_id=None, config=config)
     body_5d_writer = None
     shm_writer_thread = None
 
-    # History deque (separate from main-loop's history) for the writer's
-    # velocity calculation — needs its own state since the writer runs at
-    # 7.83 Hz vs main loop at 0.29 Hz. Used by both Phase A+B legacy
-    # writer + Phase C sensor cache writer.
     writer_history = {
         "interoception": deque(maxlen=_HISTORY_SIZE),
         "proprioception": deque(maxlen=_HISTORY_SIZE),
@@ -1045,7 +849,7 @@ def _start_fast_path(thresholds: dict, config: dict, stop_event,
     }
 
     if shm_bank.is_enabled(INNER_BODY_5D):
-        # Phase A+B path — direct write to inner_body_5d.bin.
+        # B path — direct write to inner_body_5d.bin.
         body_5d_writer = shm_bank.writer(INNER_BODY_5D)
 
         def tick():
@@ -1064,35 +868,17 @@ def _start_fast_path(thresholds: dict, config: dict, stop_event,
             tick, _BODY_TICK_PERIOD_S, stop_event, "body_shm_writer",
         )
     else:
-        # Phase C path (l0_rust permanently true) — Step 7 §4.4 schema v1→v2:
-        # Publish msgpack source dict (per-sense {value, severity, velocity})
-        # to sensor_cache_inner_body.bin instead of pre-computed 5D tensor.
-        # titan-inner-body-rs decodes msgpack + executes per-dim urgency-
-        # weighted health-score formula in Rust L1 per SPEC §23.4 + G1.
         try:
             from titan_hcl.logic.inner_body_sensor_refresh import (
                 InnerBodySensorRefresh)
             import msgpack as _msgpack
 
-            # P0.6-B re-grounding (D-SPEC-104 / Maker call 2026-05-26):
-            # inner_body[3] = entropy was std=0.016–0.020 fleet-wide per audit
-            # 2026-05-25 because the raw composite (error_score + net_entropy)
-            # is mostly low + stable. Re-ground the dim's `value` field via a
-            # module-local ChangeBreathTracker so the dim reflects |Δlevel|/dt
-            # rather than the level itself. Severity + velocity stay as-is
-            # (Rust formula still applies its urgency aggregate).
             from titan_hcl.logic.expression_window_tracker import (
                 ChangeBreathTracker as _CBT,
             )
             _entropy_change_tracker = _CBT()
 
             def _provide_body_source_dict() -> bytes:
-                # Per-sense raw readings (value + severity + velocity from
-                # rolling history). Rust applies urgency formula:
-                #   urgency = raw * sev_value * mult / CRITICAL + |vel| * 0.3
-                #   health = max(0, 1 - urgency)
-                # The sense interpretation (_sense_*) stays Python because
-                # OS reads (procfs etc.) are platform-specific.
                 from titan_hcl.modules.body_worker import (
                     _sense_interoception, _sense_proprioception,
                     _sense_somatosensation, _sense_entropy, _sense_thermal,

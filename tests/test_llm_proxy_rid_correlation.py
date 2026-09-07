@@ -1,28 +1,4 @@
-"""Regression test for the 2026-05-23 LLMProxy rid-correlation bug.
-
-Before the fix, `LLMProxy._await_response` only filtered responses by
-`message_type` — not by `rid`. When two distill calls were in flight on
-the shared `_reply_queue` (e.g. in-kernel `social_x_composer.distill()`
-+ HTTP `/v4/llm-distill` from `events_teacher`), the first matching-type
-response in the queue was returned to ANY waiter regardless of which
-request it actually was for.
-
-This caused 7 X posts on T2/T3 (2026-05-23) to leak `events_teacher`'s
-verbatim JSON distillation as the tweet body. The 4 affected post_types
-were `world_mirror`, `bilingual`, `outer_rumination`, `practiced_response`,
-`vulnerability` × 2 — proof the bug was at the LLM-proxy layer, not the
-archetype layer (every caller of the shared proxy was vulnerable).
-
-SPEC anchors for the canonical correlation-id pattern:
-  - §8.2 D-SPEC-65 (correlation_id-keyed cache for multi-request demux)
-  - bus.py:1446-1471 (DivineBus.request: filter by type AND rid, put back
-    non-matching responses)
-
-This test simulates the racing scenario: two distill awaiters concurrently
-poll the same reply_queue while responses for BOTH arrive in arbitrary
-order. The test asserts each awaiter receives the response carrying its
-own rid — never the other's.
-"""
+""""""
 from __future__ import annotations
 
 import asyncio
@@ -71,9 +47,9 @@ def _make_proxy():
 
 @pytest.mark.asyncio
 async def test_await_response_filters_by_rid_not_just_type():
-    """When two responses of the same type land in the shared reply queue
-    with different rids, _await_response must hand each caller its OWN
-    response — not the first one it sees."""
+    """When two responses of the same type land in the shared reply queue with different rids, _await_response must
+    hand each caller its OWN response — not the first one it sees.
+    """
     proxy = _make_proxy()
 
     rid_a = uuid.uuid4().hex
@@ -94,9 +70,9 @@ async def test_await_response_filters_by_rid_not_just_type():
 
 @pytest.mark.asyncio
 async def test_await_response_puts_back_non_matching_rid():
-    """A reply with the right type but wrong rid must be put back into the
-    queue so the rightful waiter can find it later. This mirrors
-    DivineBus.request at bus.py:1467-1468 — the SPEC-canonical pattern."""
+    """A reply with the right type but wrong rid must be put back into the queue so the rightful waiter can find it
+    later. This mirrors DivineBus.request at bus.py:1467-1468 — the -canonical pattern.
+    """
     proxy = _make_proxy()
 
     rid_a = uuid.uuid4().hex
@@ -121,10 +97,10 @@ async def test_await_response_puts_back_non_matching_rid():
 
 @pytest.mark.asyncio
 async def test_await_response_legacy_unfiltered_path_still_works():
-    """With `expected_rid=None`, the legacy type-only path remains. This
-    keeps a graceful fallback for callers that haven't migrated yet (and
-    documents that omitting rid is unsafe under concurrency — see the
-    bug context above)."""
+    """With `expected_rid=None`, the legacy type-only path remains. This keeps a graceful fallback for callers that
+    haven't migrated yet (and documents that omitting rid is unsafe under concurrency — see the bug context
+    above).
+    """
     proxy = _make_proxy()
     proxy._bus.inject_response(rid="some-rid", result_text="legacy-grab")
 

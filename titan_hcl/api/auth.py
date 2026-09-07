@@ -1,14 +1,4 @@
-"""
-api/auth.py
-Authentication middleware for the Sovereign Observatory.
-
-Two tiers:
-  1. Maker auth (Ed25519) — for admin /maker/* endpoints
-  2. Privy JWT auth — for user-facing /chat endpoints (wallet, OAuth, email login)
-
-Anti-replay: Maker requests expire after 30 seconds.
-Privy JWTs are verified via JWKS with key caching.
-"""
+"""api/auth.py Authentication middleware for the Sovereign Observatory."""
 import logging
 import time
 from typing import Optional
@@ -65,13 +55,7 @@ def _decode_privy_token(token: str, jwks: dict, app_id: str) -> dict:
 
 
 async def verify_privy_token(request: Request) -> Optional[dict]:
-    """
-    FastAPI dependency that verifies a Privy Bearer token.
-
-    Also accepts X-Titan-Internal-Key for internal scripts (endurance tests, MCP bridge).
-    Returns the decoded JWT claims dict on success, or a synthetic claims dict for internal keys.
-    Raises HTTPException 401 on invalid/missing credentials.
-    """
+    """FastAPI dependency that verifies a Privy Bearer token."""
     # Internal API key bypass (for endurance tests, scripts, MCP bridge)
     internal_key = request.headers.get("X-Titan-Internal-Key", "")
     if internal_key:
@@ -125,12 +109,9 @@ _REQUEST_TTL = 60
 
 
 def resolve_maker_pubkey(request: Request) -> str:
-    """Resolve the Maker's Base58 pubkey (the sovereign trust root) from the api
-    process — SoulAccessor SHM-direct first (G18), then the legacy
-    plugin.soul._maker_pubkey fallback. Returns "" if unresolvable.
-
-    Shared by verify_maker_auth (admin Ed25519) and the §7.D (D.0) verified-Maker
-    presence endpoint, so both verify against the SAME maker_pubkey Titan holds."""
+    """Resolve the Maker's Base58 pubkey (the sovereign trust root) from the api process — SoulAccessor SHM-direct
+    first, then the legacy plugin.soul._maker_pubkey fallback. Returns "" if unresolvable.
+    """
     maker_pubkey_str = ""
     titan_state = getattr(request.app.state, "titan_state", None)
     if titan_state is not None:
@@ -162,23 +143,7 @@ def resolve_maker_pubkey(request: Request) -> str:
 
 
 async def verify_maker_auth(request: Request):
-    """
-    FastAPI dependency that enforces Maker Ed25519 authentication.
-
-    Required headers (one of):
-        - Ed25519 path:
-            X-Titan-Signature: Base58-encoded Ed25519 signature of "{timestamp}:{body}"
-            X-Titan-Timestamp: Unix timestamp (float) of when the request was signed
-        - Internal-key path (CLI / scripts / MCP bridge):
-            X-Titan-Internal-Key: matches config api.internal_key
-
-    Internal-key bypass mirrors verify_privy_token's pattern — used by
-    scripts/shadow_swap.py and other operator tools that don't have
-    direct access to the maker keypair.
-
-    Raises:
-        HTTPException 401 on missing/invalid/expired credentials.
-    """
+    """FastAPI dependency that enforces Maker Ed25519 authentication."""
     # Internal-key bypass (CLI scripts, MCP bridge, shadow_swap.py)
     internal_key = request.headers.get("X-Titan-Internal-Key", "")
     if internal_key:
@@ -215,23 +180,10 @@ async def verify_maker_auth(request: Request):
     body = await request.body()
     message = f"{ts_str}:{body.decode('utf-8')}"
 
-    # Get maker pubkey — try the SoulAccessor first (G18 SHM-direct), then
-    # fall back to plugin.soul._maker_pubkey for the legacy path. The original
-    # code referenced an undefined `titan_state` variable (pre-existing typo
-    # / incomplete refactor), which made every Ed25519-signed admin call
-    # crash with 500 NameError. MakerPanel had been silently using the
-    # internal-key bypass instead; the wallet-sig path was untested for
-    # months until /admin/pitch-sessions exercised it (2026-05-27).
     plugin = getattr(request.app.state, "titan_hcl", None)
     if plugin is None:
         raise HTTPException(status_code=503, detail="Titan plugin not initialized.")
 
-    # The original code referenced an undefined `titan_state` variable
-    # (pre-existing typo / incomplete refactor), which made every Ed25519-signed
-    # admin call crash with 500 NameError. MakerPanel had been silently using the
-    # internal-key bypass instead; the wallet-sig path was untested for months
-    # until /admin/pitch-sessions exercised it (2026-05-27). Pubkey resolution is
-    # now the shared resolve_maker_pubkey helper (also used by §7.D D.0).
     maker_pubkey_str = resolve_maker_pubkey(request)
 
     if not maker_pubkey_str:
@@ -257,11 +209,6 @@ async def verify_maker_auth(request: Request):
         raise HTTPException(status_code=401, detail="Invalid signature.")
 
     logger.info("[Auth] Maker authenticated successfully.")
-    # RFP_affective_grounding_loop §7.D (D.2) — a cryptographically-verified Maker
-    # interaction on the TCC / Maker-Console channel. Fire the cross-platform
-    # maker_bond tap (fire-and-forget → synthesis_worker). ONLY the Ed25519 path
-    # reaches here; the internal-key bypass returned early above and does NOT fire
-    # (a bearer secret is not a cryptographic Maker-presence proof — INV-AFF-HONEST).
     try:
         from titan_hcl.api.maker_presence_session import emit_maker_presence
         emit_maker_presence(request, "tcc")

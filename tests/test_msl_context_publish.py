@@ -1,9 +1,4 @@
-"""Tests for the MSL distilled_context[20] SHM publish/read (OML Phase C piece 2).
-
-A dedicated fixed float32(20) slot lets the agno DECIDE path read Titan's FULL
-MSL `distilled_context` O(1) at decision-time (Q4 = full MSL). Pure SHM
-round-trip — no cognitive_worker / MSL engine needed.
-"""
+"""Tests for the MSL distilled_context[20] SHM publish/read (OML piece 2)."""
 import numpy as np
 import pytest
 

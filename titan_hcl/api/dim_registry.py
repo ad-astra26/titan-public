@@ -1,32 +1,4 @@
-"""
-titan_hcl/api/dim_registry.py — Trinity 130D dim canonical registry.
-
-Single source-of-truth dict mapping every one of the 130 trinity dims to:
-  * its tensor block (inner_body / inner_mind / inner_spirit / outer_body /
-    outer_mind / outer_spirit)
-  * full-tensor index (0..129)
-  * SPEC §23 sub-block index (0..14 for SAT/CHIT/ANANDA, 0..4 for body, etc.)
-  * canonical SPEC §23 name (harvested from the tensor module *_DIM_NAMES lists)
-  * documented "default" / "neutral" formula output (the value the formula
-    returns when its inputs are absent or producer wiring is incomplete)
-  * SPEC §23 reference
-
-This is the lean Phase 0 (rFP_trinity_130d_awakening §2.3 simplified): the
-``arch_map dim-live`` subcommand reads ``/v4/unified-spirit`` to fetch the
-130D tensor, then uses this registry to render an ALIVE / SILENT
-classification per dim. Per-input introspection (rFP §2.4 endpoint) is
-deferred to a follow-up; for the immediate goal of "verify 130/130 alive",
-value-vs-default classification is sufficient.
-
-Layout (matches SPEC §23 + UnifiedSpirit.full_130dt order):
-
-  [  0:  5)  inner_body 5D   — body_worker._collect_body_tensor
-  [  5: 20)  inner_mind 15D  — mind_tensor.collect_mind_15d
-  [ 20: 65)  inner_spirit 45D — spirit_tensor.collect_spirit_45d
-  [ 65: 70)  outer_body 5D   — outer_body_tensor.collect_outer_body_5d
-  [ 70: 85)  outer_mind 15D  — outer_mind_tensor.collect_outer_mind_15d
-  [ 85:130)  outer_spirit 45D — outer_spirit_tensor.collect_outer_spirit_45d
-"""
+"""titan_hcl/api/dim_registry.py — Trinity 130D dim canonical registry."""
 from __future__ import annotations
 
 import threading
@@ -98,22 +70,18 @@ OUTER_MIND_DIM_NAMES = [
 ]
 
 OUTER_SPIRIT_DIM_NAMES = [
-    # SAT (15) — Material Being. SPEC §23.9 names.
+    # SAT (15) — Material Being. names.
     "world_recognition", "expressive_authenticity", "action_sovereignty",
     "boundary_enforcement", "operational_persistence", "origin_anchoring",
     "observable_growth", "world_footprint", "behavioral_consistency",
     "action_purity", "recovery_speed", "environmental_adaptation",
     "distinctive_voice", "transactional_integrity", "operational_vitality",
-    # CHIT (15) — Material Knowing. SPEC §23.9 names. Indices 25 + 26
-    # were renamed 2026-05-07 from legacy `idle_awareness` /
-    # `temporal_context` to `dream_recall` / `circadian_alignment` —
-    # registry + tensor module list now agree (drift fix 2026-05-07).
     "world_model_depth", "signal_clarity", "threat_discernment",
     "cross_domain_integration", "witness_stability", "situation_recognition",
     "knowledge_growth", "information_quality", "engagement_depth",
     "outcome_reflection", "dream_recall", "circadian_alignment",
     "network_awareness", "causal_attribution", "self_trajectory",
-    # ANANDA (15) — Material Fulfillment. SPEC §23.9 names.
+    # ANANDA (15) — Material Fulfillment. names.
     "purpose_effectiveness", "interaction_depth", "creative_impact",
     "system_harmony", "aesthetic_quality", "information_accuracy",
     "community_connection", "capability_growth", "expression_reach",
@@ -122,12 +90,6 @@ OUTER_SPIRIT_DIM_NAMES = [
 ]
 
 
-# Per-dim documented default / neutral output. When the formula's inputs
-# are missing/default, the formula returns one of these — they're how
-# arch_map dim-live distinguishes ALIVE (value far from default) vs
-# SILENT (value at default). 0.5 is the dominant midpoint default; 0.0
-# is the cold-start of count-derived dims; 1.0 for binary-presence dims
-# whose default is "present" (rare).
 _DEFAULTS: dict[tuple[str, int], float] = {
     # Most dims default to 0.5 (the formula's mid-range fallback).
     # Exceptions documented below.
@@ -145,7 +107,7 @@ _DEFAULTS: dict[tuple[str, int], float] = {
     ("outer_spirit", 41): 0.0,
     # outer_spirit ANANDA[14] flow_state: cold-start gated by surrender → 0.0
     ("outer_spirit", 44): 0.0,
-    # inner_mind feeling[4] inner_smell — SPEC §23.5: ambient_change cold-start = 0.0
+    # inner_mind feeling[4] inner_smell —: ambient_change cold-start = 0.0
     ("inner_mind", 9): 0.0,
 }
 
@@ -156,9 +118,9 @@ class DimEntry(NamedTuple):
     full_index: int       # 0..129 — index into the 130D tensor
     block: str            # inner_body | inner_mind | inner_spirit | outer_*
     block_index: int      # 0..N-1 within the block (e.g. 0..14 for spirit)
-    name: str             # canonical SPEC §23 name
+    name: str
     default_value: float  # documented formula default when inputs absent
-    spec_section: str     # SPEC §23.X reference
+    spec_section: str
 
 
 _BLOCK_NAMES: dict[str, list[str]] = {
@@ -216,27 +178,7 @@ assert sum(L for _, L, _ in _BLOCKS) == 130, (
 )
 
 
-# ────────────────────────────────────────────────────────────────────────────
-# Phase 2.5.A — Producer-firing tracker
-# rFP_trinity_130d_phase2_5_closure §2.1, §2.2
-# ────────────────────────────────────────────────────────────────────────────
-#
-# Tracks per-tensor-block firing (last_call_ts + calls_total + inputs state)
-# and per-dim values, so the Phase 2.5.B classifier can decide whether
-# a dim sitting at its SPEC default is PARTIAL (producer firing on
-# all-default inputs) vs SILENT (producer dead). Process-local; no SHM
-# (G18-G22 says state transport is SHM, but this is purely diagnostic
-# in the API process, not load-bearing for any consumer).
-# Maker directive 2026-05-12 collapsed ALIVE_AT_DEFAULT into PARTIAL.
 
-# Per-block input-arg names (the keyword args each tensor function takes).
-# Used by /v4/debug/dim-sources to render per-input state. Order is from
-# the tensor function signature; only the "producer-bearing" args are listed
-# (current_*d / body_tensor / mind_tensor are intra-trinity, not producers).
-#
-# These names MUST match the keys passed by each tensor function's
-# `record_block(...)` call. Adding a name here without a matching key in
-# the call site → that input will always show as "absent" in the endpoint.
 _BLOCK_INPUT_NAMES: dict[str, list[str]] = {
     "inner_body": [
         # body_worker._collect_body_tensor — single composite "body_state"
@@ -274,49 +216,12 @@ _BLOCK_INPUT_NAMES: dict[str, list[str]] = {
 }
 
 
-# SPEC §2.6.A per-input-to-dim mapping — Maker-locked refinement.
-#
-# Block-level inputs_state flags ALL of a block's dims as PARTIAL when any
-# one input is absent. This produces false-positives — e.g. if
-# ``recovery_stats`` is absent on outer_spirit, only SAT[10]
-# ``recovery_speed`` actually depends on it, yet up to 45 dims get flagged.
-#
-# This map gives dim-precision: for each block, ``input_name → set of
-# block-relative dim indices`` that read this input in their formula. The
-# four-state classifier in ``arch_map dim-live`` uses this to ask: "for THIS
-# specific dim, are any of ITS specific inputs degraded?"
-#
-# Coverage: high-confidence subset derived from the tensor module formulas
-# (``titan_plugin/logic/{mind,spirit,outer_body,outer_mind,outer_spirit}_tensor.py``
-# + ``body_worker._collect_body_tensor``) and SPEC §23.x. Dims/inputs not
-# listed below are treated by the classifier as block-level fallback
-# (current behavior). This is a partial-coverage refinement — populating
-# the remaining mappings is additive and never breaks the classifier.
-#
-# Block-relative indices match each block's *_DIM_NAMES list above.
 _BLOCK_INPUT_TO_DIM_INDICES: dict[str, dict[str, set[int]]] = {
     # inner_body 5D — all dims read from the single composite body_state
     # (interoception, proprioception, somatosensation, entropy, thermal).
     "inner_body": {
         "body_state": {0, 1, 2, 3, 4},
     },
-    # inner_mind 15D — per ``mind_tensor.collect_mind_15d`` formulas.
-    #   [0]  memory_depth        ← memory_stats (not in block inputs list;
-    #                              flows via current_5d) → none mapped here
-    #   [1]  social_cognition    ← interaction_quality
-    #   [2]  perceptual_thinking ← audio_state + visual_state composite
-    #   [3]  emotional_thinking  ← hormone_levels (emotional pressure)
-    #   [4]  conceptual_thinking ← assessment_quality
-    #   [5]  inner_hearing       ← audio_state
-    #   [6]  inner_touch         ← interaction_quality
-    #   [7]  inner_sight         ← visual_state
-    #   [8]  inner_taste         ← assessment_quality
-    #   [9]  inner_smell         ← ambient_change
-    #   [10] action_drive        ← hormone_levels.IMPULSE
-    #   [11] social_will         ← hormone_levels.EMPATHY
-    #   [12] creative_will       ← hormone_levels.CREATIVITY
-    #   [13] protective_will     ← hormone_levels.VIGILANCE
-    #   [14] growth_will         ← hormone_levels.CURIOSITY
     "inner_mind": {
         "audio_state":          {2, 5},
         "interaction_quality":  {1, 6},
@@ -325,18 +230,6 @@ _BLOCK_INPUT_TO_DIM_INDICES: dict[str, dict[str, set[int]]] = {
         "ambient_change":       {9},
         "hormone_levels":       {3, 10, 11, 12, 13, 14},
     },
-    # outer_body 5D — per ``outer_body_tensor.collect_outer_body_5d`` and
-    # outer-body-rs ``tick_loop.rs`` (re-grounded D-SPEC-104):
-    #   [0] interoception   ← timechain_v2_stats (pi-heartbeat HRV)
-    #   [1] proprioception  ← change-rate of body_state composite
-    #   [2] somatosensation ← change-rate of body_state composite
-    #   [3] entropy         ← change-rate (system_sensor cpu_thermal +
-    #                        circadian)
-    #   [4] thermal         ← change-rate (system_sensor cpu_thermal)
-    # anchor_state + network_monitor + agency_stats + hormone_levels feed
-    # the composite via _gather_outer_sources; the rate-of-change Tracker
-    # observes the composite movement, so any of these absent could
-    # contribute to the change signal being flat.
     "outer_body": {
         "timechain_v2_stats": {0},
         "system_sensor":      {3, 4},
@@ -346,29 +239,6 @@ _BLOCK_INPUT_TO_DIM_INDICES: dict[str, dict[str, set[int]]] = {
         "hormone_levels":     {1, 2},
         "circadian_stats":    {3},
     },
-    # outer_mind 15D — per SPEC §23.8 + D-SPEC-89/104 reframes. Only the
-    # high-confidence subset is listed; remaining dims fall back to block-
-    # level (which is correct).
-    #   [0]  research_effectiveness   ← cgn_stats + memory_stats
-    #   [1]  knowledge_retrieval      ← memory_stats + knowledge_graph_stats
-    #   [2]  situational_awareness    ← events_teacher_stats
-    #                                   (felt_experiences_24h)
-    #   [3]  problem_solving          ← cgn_stats + reflex_stats
-    #   [4]  communication_clarity    ← language_stats + assessment_stats
-    #   [5]  social_temperature       ← social_x_gateway_stats
-    #   [6]  social_connection        ← social_x_gateway_stats
-    #   [7]  network_weather          ← bus_stats (kept here even though
-    #                                   bus_stats isn't in input names —
-    #                                   block-level fallback covers)
-    #   [8]  environmental_rhythm     ← circadian via outer_body composite
-    #   [9]  external_information_flow← social_x_gateway_stats + meta_cgn
-    #   [10] action_throughput        ← substrate activity (EMA)
-    #   [11] social_initiative        ← social_x_gateway_stats
-    #                                   (willing_window social_rate)
-    #   [12] creative_output          ← creative composite EMA
-    #   [13] protective_response      ← verifier_stats + jailbreak_stats
-    #                                   (willing_window protective_rate)
-    #   [14] exploration_drive        ← cgn_stats + meta_cgn_stats
     "outer_mind": {
         "events_teacher_stats":   {2},
         "social_x_gateway_stats": {5, 6, 9, 11},
@@ -381,45 +251,6 @@ _BLOCK_INPUT_TO_DIM_INDICES: dict[str, dict[str, set[int]]] = {
         "jailbreak_stats":        {13},
         "reflex_stats":           {3},
     },
-    # outer_spirit 45D — per SPEC §23.9 v1.37.0 + D-SPEC-104 reframes. Only
-    # the well-attested mappings are listed; remaining outer_spirit dims
-    # fall back to block-level (which is the current behavior).
-    #
-    # SAT (15):
-    #   [0]  world_recognition       ← rate-of-change of the other 44 dims
-    #   [1]  expressive_authenticity ← expression_window (variety+volume)
-    #   [2]  action_sovereignty      ← expression_window
-    #   [3]  boundary_enforcement    ← guardian_stats + jailbreak_alerts
-    #   [4]  operational_persistence ← uptime_ratio
-    #   [5]  origin_anchoring        ← anchor_state + timechain genesis
-    #   [6]  observable_growth       ← memory_growth_metrics
-    #   [7]  world_footprint         ← world_footprint_inputs
-    #   [8]  behavioral_consistency  ← action_stats
-    #   [9]  action_purity           ← sovereignty_ratio
-    #   [10] recovery_speed          ← recovery_stats   (THE canonical
-    #                                  example from SPEC line 5852)
-    #   [11] environmental_adaptation← assessment_stats (cpu_thermal-gated)
-    #   [12] distinctive_voice       ← expression_window
-    #   [13] transactional_integrity ← solana_stats
-    #   [14] operational_vitality    ← hormone_levels + uptime_ratio
-    # CHIT (15) — sub-block starts at idx 15:
-    #   [15] world_model_depth       ← cgn_stats + knowledge_graph_stats
-    #   [17] discernment_quality     ← output_verifier_stats
-    #   [21] knowledge_growth        ← memory_growth_metrics + cgn_stats
-    #   [22] information_quality     ← language_stats
-    #   [25] dream_recall            ← memory_stats (recall_ratio)
-    #   [26] circadian_alignment     ← deltas_24h / pi-pulse cadence
-    #   [28] causal_attribution      ← cgn_stats (chain success rate)
-    #   [29] self_trajectory         ← history (outer_spirit_trajectory)
-    # ANANDA (15) — sub-block starts at idx 30:
-    #   [32] creative_impact         ← creative_stats + expression_window
-    #   [34] aesthetic_quality       ← expression_window
-    #   [36] community_connection    ← social_stats
-    #   [37] capability_growth       ← memory_growth_metrics
-    #   [38] expression_reach        ← social_stats engagement
-    #   [40] graceful_rest           ← assessment_stats
-    #   [43] resource_appreciation   ← hormone_levels + life_force chi
-    #   [44] flow_state              ← action_stats (substrate_success_rate)
     "outer_spirit": {
         # SAT subset
         "anchor_state":           {5},
@@ -450,24 +281,12 @@ _BLOCK_INPUT_TO_DIM_INDICES: dict[str, dict[str, set[int]]] = {
 
 
 def get_dims_for_block_input(block: str, input_name: str) -> set[int]:
-    """Return the block-relative dim indices that consume ``input_name``.
-
-    Empty set means either (a) ``input_name`` is not mapped (caller should
-    fall back to block-level), or (b) the input is documented but no dim
-    consumes it. Callers can distinguish via membership test on
-    ``_BLOCK_INPUT_TO_DIM_INDICES[block]``.
-    """
+    """Return the block-relative dim indices that consume ``input_name``."""
     return set(_BLOCK_INPUT_TO_DIM_INDICES.get(block, {}).get(input_name, set()))
 
 
 def get_inputs_for_block_dim(block: str, block_dim_idx: int) -> set[str]:
-    """Return the input arg names that this specific dim's formula reads.
-
-    Computes the inverse of ``_BLOCK_INPUT_TO_DIM_INDICES``. Returns the set
-    of input arg names whose mapping includes ``block_dim_idx``. Empty set
-    means no mappings recorded yet for this dim — caller should fall back
-    to block-level (treat all block inputs as relevant).
-    """
+    """Return the input arg names that this specific dim's formula reads."""
     out: set[str] = set()
     for name, indices in _BLOCK_INPUT_TO_DIM_INDICES.get(block, {}).items():
         if block_dim_idx in indices:
@@ -478,13 +297,7 @@ def get_inputs_for_block_dim(block: str, block_dim_idx: int) -> set[str]:
 def filter_inputs_state_for_dim(
     block: str, block_dim_idx: int, block_inputs_state: dict[str, str]
 ) -> dict[str, str]:
-    """Return only the entries in ``block_inputs_state`` that this dim reads.
-
-    If no per-dim mapping is recorded for ``(block, block_dim_idx)``, the
-    full block-level ``inputs_state`` is returned (conservative fallback —
-    preserves current classifier behavior so the SPEC §2.6.A refinement is
-    purely additive).
-    """
+    """Return only the entries in ``block_inputs_state`` that this dim reads."""
     relevant = get_inputs_for_block_dim(block, block_dim_idx)
     if not relevant:
         return dict(block_inputs_state)
@@ -493,16 +306,7 @@ def filter_inputs_state_for_dim(
 
 @dataclass
 class DimFiringRecord:
-    """Per-dim firing snapshot. Updated every time a tensor block fires.
-
-    The Phase 2.5.B classifier (post Maker directive 2026-05-12) consumes this:
-        ALIVE       ← |last_value − spec_default| ≥ EPSILON (real signal)
-        PARTIAL     ← within EPSILON, block fired ≤ firing_window_s ago
-                       (producer firing on default/absent inputs)
-        SILENT      ← within EPSILON, block has not fired in firing_window_s
-        CORRUPTED   ← NaN/inf/out-of-range
-        GHOST       ← producer not registered
-    """
+    """Per-dim firing snapshot. Updated every time a tensor block fires."""
     full_index: int
     name: str
     block: str
@@ -521,22 +325,18 @@ class BlockFiringRecord:
     calls_total: int = 0
     last_inputs_state: dict[str, str] = field(default_factory=dict)
     # last_inputs_state values: "real" (non-None, has content) | "default"
-    # (passed but matches a SPEC default like 0.5/1.0/empty-dict) | "absent"
+    # (passed but matches a default like 0.5/1.0/empty-dict) | "absent"
     # (None or not passed).
 
 
 def _classify_input(name: str, value: Any) -> str:
-    """Classify an input arg value as 'real' | 'default' | 'absent'.
-
-    rFP §2.2 three-state classification. Conservative heuristics here; the
-    four-state classifier (2.5.B) can refine per-input as needed.
-    """
+    """Classify an input arg value as 'real' | 'default' | 'absent'."""
     if value is None:
         return "absent"
     # Empty dict / list = absent (producer didn't populate)
     if isinstance(value, (dict, list)) and not value:
         return "absent"
-    # Numeric defaults (the "neutral" values from rFP §2.2):
+    # Numeric defaults (the "neutral" values)
     #   0.5 = mid-range default, 0.0 = cold-start zero, 1.0 = full-presence
     if isinstance(value, (int, float)):
         # Specific neutral values that producers return when their underlying
@@ -552,17 +352,8 @@ def _classify_input(name: str, value: Any) -> str:
 
 
 class DimFiringTracker:
-    """Process-local tracker + SHM publisher. Phase 2.5.A.2 closes the
-    ``api_process_separation_enabled=true`` blind-spot where the API
+    """Process-local tracker + SHM publisher. closes the api_process_separation_enabled=true blind-spot where the API
     process couldn't see in-memory tracker state from worker subprocesses.
-
-    Each tensor block has a dedicated SHM slot (``<block>_firing.bin``);
-    the tracker writes the block's slot every time ``record_block`` runs
-    in the worker that owns that block. Single-writer per G21 — each
-    block's tensor function lives in exactly one worker process.
-
-    Thread-safe: tensor producers may call ``record_block`` from multiple
-    worker threads (body, mind, spirit each tick on their own loops).
     """
 
     def __init__(self) -> None:
@@ -583,12 +374,6 @@ class DimFiringTracker:
             )
         for _, _, block_name in _BLOCKS:
             self._blocks[block_name] = BlockFiringRecord(block=block_name)
-        # NOTE (config-shm Phase D): l0_rust is permanently true (Phase C
-        # canonical) → the Rust trinity daemons own every *_firing.bin slot
-        # write (titan_trinity_daemon::FiringSlotWriter, G21 single-writer).
-        # The legacy Phase-A+B Python slot writer was retired here; this
-        # tracker keeps in-memory state for diagnostics, and the SHM READER
-        # (read_all_blocks_from_shm) reads the Rust-written slots.
 
     def record_block(
         self,
@@ -597,17 +382,7 @@ class DimFiringTracker:
         inputs: dict[str, Any],
         ts: Optional[float] = None,
     ) -> None:
-        """Called by each tensor producer immediately after computing values.
-
-        Args:
-            block: 'inner_body' | 'inner_mind' | 'inner_spirit' |
-                   'outer_body' | 'outer_mind' | 'outer_spirit'
-            values: Tensor values for the block (length matches block size).
-            inputs: Map of input_arg_name → value passed to the tensor function.
-                    Args not in _BLOCK_INPUT_NAMES[block] are ignored;
-                    args in the list but missing from this dict are 'absent'.
-            ts: Override timestamp (default time.time()). Used by tests.
-        """
+        """Called by each tensor producer immediately after computing values."""
         if block not in self._blocks:
             return  # unknown block — ignore (defensive)
         ts = ts if ts is not None else time.time()
@@ -690,29 +465,13 @@ def reset_firing_tracker() -> None:
         _TRACKER = None
 
 
-# ────────────────────────────────────────────────────────────────────────────
-# SHM reader — used by /v4/debug/dim-sources endpoint in the api_subprocess.
-# Reads the per-block firing slots written by tensor producers in their
-# respective worker processes. Returns the same shape as the in-process
-# tracker would produce, so the endpoint code can stay block-agnostic.
-# ────────────────────────────────────────────────────────────────────────────
 
 
 _SHM_READERS: dict[str, Any] = {}
 
 
 def read_all_blocks_from_shm() -> dict[str, dict]:
-    """Read every block's firing slot via StateRegistryReader.
-
-    Returns dict keyed by block name; each value is the msgpack-decoded
-    payload as written by the Rust trinity ``FiringSlotWriter`` (G21
-    single-writer; in tests the slot is seeded directly via StateRegistryWriter).
-    Blocks whose slot is unavailable/empty return an empty dict for that
-    block — callers should fall back to spec defaults for those dims.
-
-    Lazy-inits readers on first call in the calling process; readers are
-    multi-reader-safe (G21 contract). Cached for the process lifetime.
-    """
+    """Read every block's firing slot via StateRegistryReader."""
     try:
         from titan_hcl.core.state_registry import (
             StateRegistryReader, ensure_shm_root, resolve_titan_id,

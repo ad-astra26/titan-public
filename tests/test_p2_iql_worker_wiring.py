@@ -1,5 +1,6 @@
-"""P2 — worker-side wiring: trajectory builder, IQL store persistence, and the
-buffer-only _handle_reward branch (full-IQL pure-offline path)."""
+"""P2 — worker-side wiring: trajectory builder, IQL store persistence, and the buffer-only _handle_reward branch
+(full-IQL pure-offline path).
+"""
 
 import os
 import tempfile
@@ -88,9 +89,9 @@ def test_store_iql_transitions_orders_and_carries_goal_class():
 
 
 def test_iql_consolidation_endtoend_from_store():
-    """Record a balanced reward stream where goal_class 'compute' is rewarded on
-    action 'tool'; the IQL pass over store transitions must learn Q(tool)>others
-    on that pattern."""
+    """Record a balanced reward stream where goal_class 'compute' is rewarded on action 'tool'; the IQL pass over
+    store transitions must learn Q(tool)>others on that pattern.
+    """
     from titan_hcl.modules.self_learning_worker import (
         _SelfLearningStore, _build_routing_transitions,
     )

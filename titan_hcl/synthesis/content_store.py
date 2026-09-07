@@ -1,23 +1,4 @@
-"""Content-addressed store (CAS) — Synthesis Engine Phase 0 / 0B.
-
-A Timechain payload carries a `content_hash` reference instead of inlining large
-content; the bytes live here, stored exactly once. SPEC §11.H.1 (critical-data row
-`data/content_blobs/`) + §24.4.D (Arweave backup tier). D-SPEC-102 / v1.40.0.
-
-Invariants:
-- **Content-addressed**: blob filename = `sha256(content)` (hex). Identical content
-  collapses to one file (free dedup) — `put` is idempotent and write-once.
-- **Self-verifying**: `get` recomputes the hash and rejects a blob whose bytes no
-  longer match its name (corruption / tamper).
-- **Immutable + append-only**: blobs are never mutated or deleted here. Reference-
-  counted GC is a later phase (read-only audit in Phase 0); canonical blobs are never
-  removed (INV-3 / G16).
-- **Atomic writes**: tempfile in the shard dir → fsync → `os.replace` (POSIX atomic).
-  No rotate-`.bak` pattern — immutable content needs none.
-
-This module is pure storage: it has no Timechain, bus, or SHM coupling. It is safe to
-import and exercise in isolation (Phase-0 Step 1).
-"""
+"""Content-addressed store (CAS) — Synthesis Engine / 0B."""
 from __future__ import annotations
 
 import hashlib

@@ -1,12 +1,6 @@
-"""RFP_supervision_lifecycle §7.B/§7.F (INV-SUP-1/2/8) — a RESOURCE condition
-(RssAnon over rss_limit) THROTTLES + is surfaced; it NEVER drives a kill→respawn.
-Only genuine critical faults (dead pid / hung heartbeat / FATAL ModuleError)
-restart. The legacy rss→restart stays behind a kill-switch for emergency revert.
-
-This is the fix for the load→restart→load cascade (agno 82×/40min on T1 mainnet
-2026-06-16): a single rss-over-limit must not detonate a restart storm.
-
-Run isolated: python -m pytest tests/test_supervisor_rss_throttle_not_restart.py -v -p no:anchorpy
+"""(2/8) — a RESOURCE condition (RssAnon over rss_limit) THROTTLES + is surfaced; it NEVER drives a kill→respawn.
+Only genuine critical faults (dead pid / hung heartbeat / FATAL ModuleError) restart. The legacy rss→restart
+stays behind a kill-switch for emergency revert.
 """
 import os
 import time

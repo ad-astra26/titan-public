@@ -1,19 +1,4 @@
-"""7-phase install walker — orchestrates the wizard past preflight.
-
-Phase 1 is `preflight.run_preflight` (already shipped in W1.a).
-Phase 2-7 owners per RFP_Titan_setup_release.md §W1 sub-phase plan:
-
-    Phase 2 — Mode confirm + Maker wallet + Solana RPC  (W1.b — this module)
-    Phase 3 — Venv + `pip install -e .` + import check  (W1.b — this module)
-    Phase 4 — Inference autodetect                      (W1.c — inference.py)
-    Phase 5 — Comms (Telegram req'd, X/Obs opt-in)      (W1.d — stub)
-    Phase 6 — Genesis ceremony                          (W1.b — genesis_runner.py)
-    Phase 7 — Systemd install + first start + health    (W1.e — stub)
-
-Each phase function returns list[Result] (matching the preflight pattern).
-The walker (`run_phases`) renders them through ui.cprint, persists per-phase
-status via state.mark_phase, and halts on any 'fail' Result.
-"""
+"""7-phase install walker — orchestrates the wizard past preflight."""
 from __future__ import annotations
 
 import getpass
@@ -89,18 +74,12 @@ def venv_pip(install_root: Path) -> Path:
     return install_root / "test_env" / "bin" / "pip"
 
 
-# ── Phase 2 — Mode confirm + Maker wallet + Solana RPC ─────────────────────
+# ── — Mode confirm + Maker wallet + Solana RPC ─────────────────────
 
 
 def run_mode_phase(state: dict, mode: Mode, *, default: bool,
                    prompter: Prompter) -> list[Result]:
-    """Confirm mode + capture Maker wallet + Solana RPC (modes 1/2 only).
-
-    The mode itself is chosen earlier (CLI flag, `--default` provisional, or
-    the wizard's earlier mode-chooser screen). This phase persists it and
-    captures the per-mode credentials. Already-collected creds (CLI flags, a
-    prior resume, or the TUI seeding ``state``) short-circuit the prompts.
-    """
+    """Confirm mode + capture Maker wallet + Solana RPC (modes 1/2 only)."""
     results: list[Result] = []
     spec = spec_for(mode)
     state["mode"] = mode.value
@@ -138,22 +117,14 @@ def run_mode_phase(state: dict, mode: Mode, *, default: bool,
     return results
 
 
-# ── Phase 3 — Venv + Python deps ───────────────────────────────────────────
+# ── — Venv + Python deps ───────────────────────────────────────────
 
 
-# ── Embedding model (GGUF) seed ──────────────────────────────────────────────
-# Sovereign, offline-first text embedder (§3J.1): the f16 GGUF is vendored into
-# the per-install model cache so the fleet NEVER does a runtime HF pull. Pinned by
-# sha256 so a fresh install gets byte-identical vectors to the live fleet.
 GGUF_REPO = "CompendiumLabs/bge-small-en-v1.5-gguf"
 GGUF_FILENAME = "bge-small-en-v1.5-f16.gguf"
 GGUF_SHA256 = "f0b2fef971e8366438bfd2d9aefea1b0115919389448806d290237f638bae999"
 GGUF_URL = f"https://huggingface.co/{GGUF_REPO}/resolve/main/{GGUF_FILENAME}"
 
-# CPU-only torch index (INV-PROV-9): on a vCPU server, PEP 440 ranks the `+cpu`
-# local-version wheel ABOVE the PyPI default (CUDA) build, so torch resolves to
-# the ~200MB CPU wheel instead of the ~5GB CUDA stack. Used for BOTH the base
-# `-e .` install and the `[research]` extra (unstructured-inference can pull torch).
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 
 
@@ -167,9 +138,9 @@ def _sha256(path: Path) -> str:
 
 
 def _seed_embedding_gguf(install_root: Path, py: Path) -> list[Result]:
-    """Vendor the bge-small f16 GGUF into <install_root>/data/.gguf_cache and
-    confirm the llama.cpp embedder embeds. Idempotent: skips the download when a
-    sha-matching GGUF is already present (existing boxes seeded at P1)."""
+    """Vendor the bge-small f16 GGUF into <install_root>/data/.gguf_cache and confirm the llama.cpp embedder embeds.
+    Idempotent: skips the download when a sha-matching GGUF is already present (existing boxes seeded at P1).
+    """
     import urllib.request
 
     results: list[Result] = []
@@ -200,7 +171,7 @@ def _seed_embedding_gguf(install_root: Path, py: Path) -> list[Result]:
         results.append(Result("embed_gguf", "ok",
                               f"vendored {GGUF_FILENAME} (sha verified)"))
 
-    # Strongest check: the §3J.1 boot self-test (constructs the singleton, embeds
+    # Strongest check: the boot self-test (constructs the singleton, embeds
     # a probe, asserts non-zero + semantically ordered) — fails LOUD, never silent.
     check = "from titan_hcl.utils.text_embedder import self_test; raise SystemExit(0 if self_test() else 1)"
     r = subprocess.run([str(py), "-c", check], capture_output=True, text=True,
@@ -216,9 +187,9 @@ def _seed_embedding_gguf(install_root: Path, py: Path) -> list[Result]:
 
 
 def _pip_install_research(pip: Path, install_root: Path, *, minimal: bool) -> list[Result]:
-    """Install the `[research]` extra (Crawl4AI · unstructured · OCR libs) into the
-    venv with the CPU torch index (INV-PROV-9 — never CUDA). Skipped under
-    `--minimal`. `knowledge_worker` + `SageRecorder` depend on this (INV-PROV-8)."""
+    """Install the `[research]` extra (Crawl4AI · unstructured · OCR libs) into the venv with the CPU torch index
+    (never CUDA). Skipped under `--minimal`. `knowledge_worker` + `SageRecorder` depend on this.
+    """
     if minimal:
         return [Result("research", "warn",
                        "--minimal: research pipeline ([research] extra) skipped.",
@@ -236,11 +207,7 @@ def _pip_install_research(pip: Path, install_root: Path, *, minimal: bool) -> li
 
 
 def run_venv_phase(install_root: Path, *, minimal: bool = False) -> list[Result]:
-    """Create venv at install_root/test_env; pip install -e . + import check.
-
-    Uses the system `python3` for the venv creation step (any 3.11+ works);
-    after creation, all pip + import calls go through the venv interpreter.
-    """
+    """Create venv at install_root/test_env; pip install -e . + import check."""
     venv_dir = install_root / "test_env"
     results: list[Result] = []
 
@@ -265,11 +232,6 @@ def run_venv_phase(install_root: Path, *, minimal: bool = False) -> list[Result]
 
     cprint("  Installing Titan core dependencies (pip install -e .) — this can take several minutes…",
            role="text_strong")
-    # --extra-index-url whl/cpu: on a CPU-only server, PEP 440 ranks the
-    # `+cpu` local-version wheel ABOVE the PyPI default (CUDA) build, so torch
-    # resolves to the ~200MB CPU wheel instead of dragging in the ~5GB CUDA
-    # stack — which would blow a 4GB / small-disk min-tier box (RFP P3).
-    # The CPU index is additive: every non-torch package still comes from PyPI.
     try:
         subprocess.check_call([str(pip), "install", "--extra-index-url", TORCH_CPU_INDEX,
                                "-e", str(install_root)])
@@ -288,10 +250,10 @@ def run_venv_phase(install_root: Path, *, minimal: bool = False) -> list[Result]
     results.append(Result("imports", "ok", "titan_hcl + duckdb + faiss + torch + llama_cpp importable"))
 
     # Research pipeline ([research] extra — Crawl4AI/unstructured/html2text), CPU-only,
-    # gated by --minimal. knowledge_worker + SageRecorder depend on it (INV-PROV-8/9).
+    # gated by --minimal. knowledge_worker + SageRecorder depend on it (9).
     results.extend(_pip_install_research(pip, install_root, minimal=minimal))
 
-    # Seed the sovereign embedding GGUF + run the §3J.1 self-test (a halting
+    # Seed the sovereign embedding GGUF + run the self-test (a halting
     # 'fail' Result if the embedder can't produce non-zero vectors).
     results.extend(_seed_embedding_gguf(install_root, py))
 
@@ -305,7 +267,7 @@ def run_venv_phase(install_root: Path, *, minimal: bool = False) -> list[Result]
 class PhaseDef:
     id: str           # "phase_2", "phase_3", … (used as install_state key)
     title: str
-    sub_phase: str    # which W1.<letter> owns this body
+    sub_phase: str    # which.<letter> owns this body
     runner: Callable  # takes (ctx) -> list[Result]
 
 
@@ -322,18 +284,7 @@ def run_phases(*, state: dict, mode: Mode, install_root: Path, default: bool,
                inference_key: str | None = None,
                simulate: bool = False,
                best_effort: bool = False) -> int:
-    """Walk the install phases (Phase 1 already ran in preflight). Returns exit code.
-
-    ``prompter`` injects the input source: the default :class:`StdinPrompter`
-    is the CLI flow; the Textual TUI passes a :class:`ScriptedPrompter` seeded
-    with answers it collected in its branded question screens. The phase bodies
-    are identical either way.
-
-    When ``resurrect`` is set (D1, mainnet only) the walker builds the env
-    (venv → Rust binaries) then SWAPS genesis/config/inference/comms for a single
-    :func:`run_resurrect_phase` (config + settings come from the restored backup,
-    not re-prompts), then systemd + console.
-    """
+    """Walk the install phases ( already ran in preflight). Returns exit code."""
     prompter = prompter or StdinPrompter()
     pins = toolchain_pins or toolchain.resolve_versions(None)
 
@@ -365,7 +316,7 @@ def run_phases(*, state: dict, mode: Mode, install_root: Path, default: bool,
         (PhaseDef("phase_2", "Mode + Maker wallet", "W1.b", None),
          lambda: run_mode_phase(state, mode, default=default, prompter=prompter)),
         # Provision the toolchain right after the quick mode/wallet capture and
-        # BEFORE venv/binaries/genesis (INV-PROV-5) — so a bad wallet fails fast
+        # BEFORE venv/binaries/genesis — so a bad wallet fails fast
         # instead of after a multi-minute toolchain install.
         (PhaseDef("phase_provision", "Toolchain provisioning (Rust · Solana · Anchor · Node)", "RFP-provisioner", None),
          lambda: run_provision_phase(install_root, mode, pins, resurrect=False,
@@ -398,10 +349,6 @@ def run_phases(*, state: dict, mode: Mode, install_root: Path, default: bool,
         (PhaseDef("phase_console", "TC² Console Agent (owner UI — the sole shipped front-end)", "W8", None),
          lambda: run_console_phase(state, install_root, user=getpass.getuser())),
     ]
-    # --simulate is a MAINNET-readiness rehearsal: the genesis phase runs the
-    # ceremony's --simulate (0 SOL, nothing minted), so there is no bootable
-    # identity to install/boot. Drop systemd + console and end with a readiness
-    # summary instead of standing up a (non-existent) live Titan.
     if simulate:
         phases = [p for p in phases if p[0].id not in ("phase_7", "phase_console")]
         phases.append(
@@ -427,7 +374,7 @@ def _walk(phases: list[tuple[PhaseDef, Callable[[], list[Result]]]], state: dict
             cprint(f"\nPhase '{phase.title}' FAILED — fix the issues above and re-run.",
                    role="error", bold=True)
             return 1
-        # Phases owned by un-shipped sub-phases (W1.d/W1.e) emit a single 'warn' Result —
+        # Phases owned by un-shipped sub-phases emit a single 'warn' Result
         # mark them 'skipped' so they re-run when their owning sub-phase ships.
         if any(r.severity == "warn" and "not yet implemented" in r.detail for r in results):
             install_state.mark_phase(state, phase.id, "skipped", action=phase.title)

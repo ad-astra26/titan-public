@@ -1,11 +1,4 @@
-//! logging — `tracing-subscriber` JSON formatter per SPEC §16.
-//!
-//! Mandatory structured-JSON fields per SPEC §16:
-//! `ts`, `level`, `binary`, `titan_id`, `boot_generation`, `pid`, `msg`,
-//! `event`, `span`. `binary` set to `"unified-spirit"` here.
-//!
-//! Mirrors `titan-rust/crates/titan-kernel-rs/src/logging.rs` to keep
-//! observability discipline consistent across all Rust binaries.
+//! logging — `tracing-subscriber` JSON formatter
 
 use std::sync::Arc;
 
@@ -13,10 +6,6 @@ use tracing::Level;
 use tracing_subscriber::fmt::format::FmtSpan;
 
 /// Initialize the tracing subscriber for JSON output.
-///
-/// Per SPEC §16: every line ends up with the mandatory fields. Per-event
-/// optional fields (e.g. `event=BOOT_COMPLETE`, `child_name=...`) are
-/// added at the emission site via `tracing::info!(event = "...", ...)`.
 pub fn init(level: Level, titan_id: &str) -> Arc<()> {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;

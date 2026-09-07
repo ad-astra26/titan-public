@@ -1,10 +1,4 @@
-"""Phase C — session-aware heaviness routing (fully emergent).
-
-RFP_load_adaptive_inference_routing §7.C. Asserts the in-memory heaviness tracker,
-the composite scalar, and the router's two coupling channels: the light|heavy context
-BUCKET dimension and the REWARD-modulation (heavier ⇒ quality weighted up + latency
-relaxed ⇒ the bandit LEARNS to keep gemma for deep sessions). No deterministic pin.
-"""
+"""session-aware heaviness routing (fully emergent)."""
 from titan_hcl.inference import session_heaviness as sh
 from titan_hcl.inference.adaptive_router import AdaptiveRouter
 
@@ -62,11 +56,7 @@ def test_bucket_carries_heaviness_dimension():
 
 
 def test_heaviness_zero_reward_is_identical_to_pre_c():
-    """At heaviness=0 both modulation scales vanish → the reward is the base
-    (no-modulation) formula. NB: R2.4 (§R2 2026-07-08) replaced the responsiveness
-    curve with the monotonic non-saturating `target/(target+lat)`; this parity test
-    tracks that base curve — its subject is the heaviness-modulation vanishing at
-    heaviness=0, not the specific responsiveness shape."""
+    """At heaviness=0 both modulation scales vanish → the reward is the base (no-modulation) formula."""
     r = _router()
     # recompute the base composite by hand for a mid-latency gemma turn
     wl, wq, wc, target = 0.6, 0.3, 0.1, 12.0
@@ -79,8 +69,9 @@ def test_heaviness_zero_reward_is_identical_to_pre_c():
 
 
 def test_heavy_session_rewards_slow_gemma_higher_than_light():
-    """The crux: a SLOW gemma (past the latency target) earns a higher composite in a
-    heavy session than a light one — so the bandit keeps gemma for depth, offloads light."""
+    """The crux: a SLOW gemma (past the latency target) earns a higher composite in a heavy session than a light one
+    — so the bandit keeps gemma for depth, offloads light.
+    """
     r = _router()
     light = r._reward("gemma4:31b", latency_s=30.0, is_chat=True, heaviness=0.0)
     heavy = r._reward("gemma4:31b", latency_s=30.0, is_chat=True, heaviness=1.0)
@@ -88,8 +79,9 @@ def test_heavy_session_rewards_slow_gemma_higher_than_light():
 
 
 def test_exploration_clamped_for_heavy_session_under_high_load():
-    """INV-AR-EXPLORE-BOUNDED (§7.C) — even with explore_eps=1.0 (always explore), a
-    heavy session under high load never explores off the greedy-best arm."""
+    """even with explore_eps=1.0 (always explore), a heavy session under high load never explores off the greedy-best
+    arm.
+    """
     r = _router(explore_eps=1.0, min_samples=1, min_dwell_s=0.0,
                 in_flight_ceiling=8, heaviness_threshold=0.5)
     # warm the heavy|high bucket so gemma is the clear greedy winner
@@ -103,9 +95,6 @@ def test_exploration_clamped_for_heavy_session_under_high_load():
 
 def test_light_session_under_load_still_explores():
     """Control: the clamp is specific to heavy+high-load — a light session still explores."""
-    # Explicit 3-arm ladder fixture (this test exercises multi-arm exploration
-    # logic, independent of the production default — which rotates as the provider
-    # retires models; see the 2026-07-15 ministral/gemma3 retirement).
     r = _router(explore_eps=1.0, min_samples=1, min_dwell_s=0.0, in_flight_ceiling=8,
                 model_ladder=["gemma4:31b", "arm_b", "arm_c"])
     bucket = r._bucket(20, True, 0.0)

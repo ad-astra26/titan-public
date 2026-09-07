@@ -1,16 +1,4 @@
-"""
-titan_hcl/logic/agency/registry.py — Helper Registry (Step 7.3).
-
-Central registry of all available helpers with capability manifests.
-Each helper implements the BaseHelper protocol. The registry provides:
-
-  - list_available() → formatted manifest string for LLM prompt injection
-  - get_helper(name) → helper instance
-  - status tracking: available / unavailable / degraded
-
-The manifest format is designed to be LLM-parseable (~200 tokens total)
-so the Agency Module can select the best helper for a given intent.
-"""
+"""titan_hcl/logic/agency/registry.py — Helper Registry (Step 7.3)."""
 import logging
 from typing import Optional, Protocol, runtime_checkable
 
@@ -19,12 +7,7 @@ logger = logging.getLogger(__name__)
 
 @runtime_checkable
 class BaseHelper(Protocol):
-    """
-    Protocol that all helpers must implement.
-
-    Helpers are Titan's hands in the Outer world — each wraps a real capability
-    (web search, social posting, art generation, coding, infrastructure inspection).
-    """
+    """Protocol that all helpers must implement."""
 
     @property
     def name(self) -> str:
@@ -62,35 +45,16 @@ class BaseHelper(Protocol):
         ...
 
     async def execute(self, params: dict) -> dict:
-        """
-        Run the helper with given parameters.
-
-        Returns:
-            {
-                "success": bool,
-                "result": str,           # Human-readable result summary
-                "enrichment_data": dict,  # Trinity dimension enrichment values
-                "error": str | None,      # Error message if failed
-            }
-        """
+        """Run the helper with given parameters."""
         ...
 
     def status(self) -> str:
-        """
-        Check helper availability.
-
-        Returns: 'available' | 'unavailable' | 'degraded'
-        """
+        """Check helper availability."""
         ...
 
 
 class HelperRegistry:
-    """
-    Central registry for helper discovery and management.
-
-    Helpers register themselves at boot. The Agency Module queries the registry
-    to build an LLM-readable manifest of available tools.
-    """
+    """Central registry for helper discovery and management."""
 
     def __init__(self):
         self._helpers: dict[str, BaseHelper] = {}
@@ -119,10 +83,7 @@ class HelperRegistry:
         return self._helpers.get(name)
 
     def get_status(self, name: str) -> str:
-        """
-        Get cached status for a helper.
-        Refreshes if cache expired.
-        """
+        """Get cached status for a helper. Refreshes if cache expired."""
         import time
 
         cached = self._status_cache.get(name)
@@ -150,12 +111,7 @@ class HelperRegistry:
                 if self.get_status(name) != "unavailable"]
 
     def list_available(self) -> str:
-        """
-        Generate a formatted manifest of available helpers for LLM consumption.
-
-        Returns a compact text block (~200 tokens) listing each helper
-        with its capabilities, cost, latency, and enrichment targets.
-        """
+        """Generate a formatted manifest of available helpers for LLM consumption."""
         lines = []
         for name, helper in sorted(self._helpers.items()):
             status = self.get_status(name)

@@ -1,12 +1,4 @@
-"""Per-Titan user_id hashing — Phase 2 closure tests.
-
-Covers: salt bootstrap (fresh Titan), salt persistence across restarts,
-hash determinism within a Titan, privacy across Titans (different salts
-→ different hashes for same user_id), anonymous short-circuit, tag
-format conformance with arch §7.
-
-PLAN_synthesis_engine_Phase2.md §B.5.
-"""
+"""Per-Titan user_id hashing — closure tests."""
 from __future__ import annotations
 
 import os
@@ -24,7 +16,7 @@ def _isolated_secrets_path(tmpdir: str) -> Path:
 
 
 class TestHashFormat(unittest.TestCase):
-    """The hash output is `user:<16-hex>` per arch §7."""
+    """The hash output is `user:<16-hex>` per arch"""
 
     def setUp(self) -> None:
         # Use a fixed in-memory salt to make outputs deterministic for
@@ -52,9 +44,9 @@ class TestHashFormat(unittest.TestCase):
         assert uih.hash_user_id(None) == ""  # type: ignore[arg-type]
 
     def test_anonymous_short_circuits(self) -> None:
-        """`"anonymous"` is the chat-pipeline sentinel for missing user_id.
-        We MUST NOT mint a bundle key for it (would aggregate every
-        anon visitor under one tag — misleading)."""
+        """`"anonymous"` is the chat-pipeline sentinel for missing user_id. We MUST NOT mint a bundle key for it (would
+        aggregate every anon visitor under one tag — misleading).
+        """
         assert uih.hash_user_id("anonymous") == ""
 
     def test_raw_form_strips_prefix(self) -> None:
@@ -98,8 +90,7 @@ class TestHashDeterminism(unittest.TestCase):
 
 
 class TestCrossTitanPrivacy(unittest.TestCase):
-    """Different per-Titan salts → different hashes for same user_id.
-    Sovereignty axiom (rFP §20 Q6)."""
+    """Different per-Titan salts → different hashes for same user_id. Sovereignty axiom ( Q6)."""
 
     def test_different_salts_yield_different_hashes(self) -> None:
         salt_t1 = b"\x11" * 32
@@ -118,8 +109,7 @@ class TestCrossTitanPrivacy(unittest.TestCase):
 
 
 class TestSaltBootstrapAndPersistence(unittest.TestCase):
-    """First-call bootstrap: generate salt → persist via update_secret →
-    cache. Second call: read from cache."""
+    """First-call bootstrap: generate salt → persist via update_secret → cache. Second call: read from cache."""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -131,8 +121,7 @@ class TestSaltBootstrapAndPersistence(unittest.TestCase):
         uih.clear_cache()
 
     def test_bootstrap_generates_and_persists_when_missing(self) -> None:
-        """No salt → generates fresh + writes to secrets.toml via
-        params.update_secret (RFP_config_as_shm_state §7.C/C.5)."""
+        """No salt → generates fresh + writes to secrets.toml via params.update_secret."""
         from titan_hcl import params
 
         # _SECRETS_PATH is the single read (_bootstrap_merge) + write (update_secret)
@@ -149,8 +138,7 @@ class TestSaltBootstrapAndPersistence(unittest.TestCase):
             assert salt_a == salt_b
 
     def test_persisted_salt_survives_cache_clear(self) -> None:
-        """Simulate restart: clear cache, re-resolve → identical salt
-        from secrets.toml."""
+        """Simulate restart: clear cache, re-resolve → identical salt from secrets.toml."""
         from titan_hcl import params
 
         with patch.object(params, "_SECRETS_PATH", str(self.secrets_path)):
@@ -161,11 +149,10 @@ class TestSaltBootstrapAndPersistence(unittest.TestCase):
             assert salt_first_boot == salt_second_boot
 
     def test_persistence_failure_falls_back_to_process_local(self) -> None:
-        """If update_secret raises (e.g. tomli_w missing, file perms, disk),
-        get_user_id_hash_salt MUST NOT propagate the exception. Returns
-        an in-process salt so OVG's build_timechain_payload never breaks
-        because of a persistence problem. This is the defensive path
-        that surfaced during T3 live test 2026-05-25."""
+        """If update_secret raises (e.g. tomli_w missing, file perms, disk), get_user_id_hash_salt MUST NOT propagate the
+        exception. Returns an in-process salt so OVG's build_timechain_payload never breaks because of a persistence
+        problem.
+        """
         from titan_hcl import params
         # Force params.update_secret to raise ImportError (mimics
         # tomli_w not installed on the target Titan).
@@ -204,8 +191,7 @@ class TestSaltBootstrapAndPersistence(unittest.TestCase):
 
 
 class TestHashStabilityAcrossSession(unittest.TestCase):
-    """The chat pipeline calls hash_user_id many times for the same user
-    over a session — must be byte-stable + fast."""
+    """The chat pipeline calls hash_user_id many times for the same user over a session — must be byte-stable + fast."""
 
     def setUp(self) -> None:
         self._patcher = patch.object(uih, "_salt_cache", b"\x99" * 32)
@@ -221,9 +207,9 @@ class TestHashStabilityAcrossSession(unittest.TestCase):
             assert uih.hash_user_id("maker") == first
 
     def test_call_latency_under_50us(self) -> None:
-        """Hot path: hash on every chat-TX construction. Must be sub-50µs
-        so OVG's <1ms post-sign overhead budget stays intact. Real cost
-        is ~1-3µs (single sha256) — 50µs is the loose ceiling."""
+        """Hot path: hash on every chat-TX construction. Must be sub-50µs so OVG's <1ms post-sign overhead budget stays
+        intact. Real cost is ~1-3µs (single sha256) — 50µs is the loose ceiling.
+        """
         import time
         # Warm cache.
         uih.hash_user_id("maker")

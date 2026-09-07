@@ -1,9 +1,4 @@
-//! Build script: capture git short SHA + build timestamp at compile time
-//! per SPEC §13 `--version` output discipline.
-//!
-//! We don't depend on the `vergen` crate (different API surface across
-//! versions and would force pinning); instead we shell out to `git` directly
-//! and degrade gracefully when git is missing (e.g. tarball builds).
+//! Build script: capture git short SHA + build timestamp at compile time per `--version` output discipline.
 
 use std::process::Command;
 

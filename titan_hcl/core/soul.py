@@ -1,15 +1,6 @@
-"""
-core/soul.py
-Sovereign identity via Metaplex Core NFTs on Solana.
-V2.0: Real keypair loading, Ed25519 signature verification, on-chain directive storage.
-V2.1: Live Metaplex Core NFT minting (Genesis + NextGen) with on-chain lineage.
-
-The SovereignSoul manages:
-  - Genesis/NextGen NFT lineage tracking via Metaplex Core
-  - Maker signature verification (Ed25519)
-  - Directive inscription via Memo program
-  - Soul evolution (NextGen NFT minting)
-  - NFT ownership verification from on-chain state
+"""core/soul.py Sovereign identity via Metaplex Core NFTs on Solana. V2.0: Real keypair loading, Ed25519
+signature verification, on-chain directive storage. V2.1: Live Metaplex Core NFT minting (Genesis + NextGen)
+with on-chain lineage.
 """
 import json
 import logging
@@ -33,11 +24,7 @@ def regenerate_soul_md(
     chronicle_path: str = CHRONICLE_PATH,
     merged_path: str = TITAN_MERGED_PATH,
 ) -> bool:
-    """Regenerate titan.md as merge of constitution + chronicle.
-
-    titan.md is the LLM context injection file. It is never edited directly —
-    always regenerated from the two source files.
-    """
+    """Regenerate titan.md as merge of constitution + chronicle."""
     try:
         constitution = ""
         chronicle = ""
@@ -92,20 +79,7 @@ def append_chronicle_entry(
     max_entries: int = 50,
     regenerate: bool = True,
 ) -> None:
-    """Append one authored entry to ``titan_chronicles.md`` (the soul-spine).
-
-    Keeps a rolling window of ``max_entries`` (oldest archived to
-    ``data/history/soul_archive.md``), atomic-writes (tmp + fsync + os.replace,
-    SPEC §11.H.2 — the chronicle is critical identity data), then regenerates
-    ``titan.md`` from constitution + chronicle.
-
-    The authored ``entry_text`` replaces the retired band-string template
-    (``RFP_titan_authored_soul_diary`` §1.0 ④ / INV-SD-1). Ported from the
-    deleted ``plugin._append_to_chronicle``; the legacy split-on-``"\\n["``
-    double-counted the first entry's ``"["`` (a latent bug, never triggered
-    while delivery was dead) — normalized here. Sole caller = the
-    ``soul_diary_worker`` (the soul-file single-writer, INV-SD-6).
-    """
+    """Append one authored entry to ``titan_chronicles.md`` (the soul-spine)."""
     import os
     import time
 
@@ -169,17 +143,13 @@ def append_chronicle_entry(
 
 
 class SovereignSoul:
-    """
-    Manages the agent's digital identity and lineage through Metaplex Core NFTs.
-    Handles cryptographic verification of Maker directives and soul evolution.
+    """Manages the agent's digital identity and lineage through Metaplex Core NFTs. Handles cryptographic
+    verification of Maker directives and soul evolution.
     """
 
     def __init__(self, wallet_path: str, network_client, config: dict = None):
-        """
-        Args:
-            wallet_path: File path to the Solana wallet keypair JSON.
-            network_client: HybridNetworkClient instance for blockchain ops.
-            config: Optional config dict (merged [network] section).
+        """Args: wallet_path: File path to the Solana wallet keypair JSON. network_client: HybridNetworkClient instance
+        for blockchain ops. config: Optional config dict (merged [network] section).
         """
         config = config or {}
         self._config = config
@@ -205,25 +175,12 @@ class SovereignSoul:
         self._state_file = Path("./data/soul_state.json")
         self._load_local_state()
 
-        # Mainnet Lifecycle Wiring rFP (2026-04-20) — superseded by
-        # rFP_titan_hcl_l2_separation_strategy §4.J + D-SPEC-51 (SPEC
-        # v1.7.2, 2026-05-14). The legacy in-process `_metabolism`
-        # reference + `set_metabolism()` reverse-injection are RETIRED
-        # (Maker-locked 2026-05-14 "Replace with SHM read from soul").
-        # Soul now constructs its own `MetabolismShmReader` for sub-ms
-        # tier + feature-flag reads. NFT mint gating in `_check_nft_gate`
-        # uses local TIER_FEATURES lookup via the reader — no bus
-        # roundtrip needed for the kernel-side gate decision.
         self._metabolism = None  # legacy attr kept None for back-compat
                                   # (set_metabolism() is a no-op below)
         try:
             from titan_hcl.proxies.metabolism_proxy import MetabolismShmReader
             self._metabolism_reader = MetabolismShmReader()
         except Exception as _mb_err:
-            # Defensive: if the reader can't initialize (e.g., SHM root
-            # not yet created during very early boot), fall back to None.
-            # _check_nft_gate fail-opens when reader is None — matches
-            # pre-extraction behavior when `_metabolism` was None.
             logger.debug(
                 "[Soul] MetabolismShmReader init deferred: %s", _mb_err)
             self._metabolism_reader = None
@@ -232,14 +189,6 @@ class SovereignSoul:
         self._verify_constitution_on_boot()
         regenerate_soul_md()
 
-    # -------------------------------------------------------------------------
-    # Public read surface (consumed by SoulStatePublisher → soul_state.bin →
-    # /health MAKER_AUTH + StateAccessor.soul). These expose the private
-    # `_maker_pubkey` / `_nft_address` / `_directives_cache` attrs that the
-    # publisher's getattr(soul, "maker_pubkey"/"nft_address"/"active_directives")
-    # reads expected — without them the publisher silently wrote "" / [] and
-    # /health reported MAKER_AUTH=DEGRADED despite a valid config maker_pubkey.
-    # -------------------------------------------------------------------------
     @property
     def maker_pubkey(self) -> str:
         return str(self._maker_pubkey) if self._maker_pubkey else ""
@@ -313,11 +262,7 @@ class SovereignSoul:
             logger.warning("[Soul] Constitution verification failed: %s", e)
 
     def _verify_nft_constitution(self, local_hash: str):
-        """A2: Verify local constitution hash against GenesisNFT on-chain data.
-
-        Reads the GenesisNFT metadata and checks prime_directives_hash.
-        Non-blocking: failure just logs a warning (RPC may be unavailable).
-        """
+        """A2: Verify local constitution hash against GenesisNFT on-chain data."""
         if not self._nft_address:
             logger.debug("[Soul] No GenesisNFT address — skipping on-chain verification")
             return
@@ -346,10 +291,6 @@ class SovereignSoul:
                 logger.debug("[Soul] GenesisNFT account not found on-chain")
                 return
 
-            # The birth block on TimeChain has the authoritative hash.
-            # Cross-verify: check that our birth block DNA matches local constitution.
-            # This is a lightweight check — full NFT metadata verification
-            # requires parsing Metaplex Core account data (deferred to A3 API).
             logger.info("[Soul] BOOT: GenesisNFT %s found on-chain — constitution cross-check OK",
                         self._nft_address[:16] + "...")
 
@@ -374,9 +315,8 @@ class SovereignSoul:
     # Directives
     # -------------------------------------------------------------------------
     async def get_active_directives(self) -> str:
-        """
-        Fetch the active directives. Returns cached directives from the most
-        recent soul evolution, or the genesis directive if no evolution has occurred.
+        """Fetch the active directives. Returns cached directives from the most recent soul evolution, or the genesis
+        directive if no evolution has occurred.
         """
         return " | ".join(self._directives_cache)
 
@@ -392,16 +332,8 @@ class SovereignSoul:
     async def verify_maker_signature(
         self, memo_data: str, memo_signature: str
     ) -> bool:
-        """
-        Verify that a directive update was signed by the Maker's Ed25519 key.
-        Delegates to the centralized crypto utility (Single Source of Truth).
-
-        Args:
-            memo_data: The payload data to verify.
-            memo_signature: Base58-encoded Ed25519 signature from the Maker.
-
-        Returns:
-            True if signature is valid and from the configured Maker pubkey.
+        """Verify that a directive update was signed by the Maker's Ed25519 key. Delegates to the centralized crypto
+        utility (Single Source of Truth).
         """
         if self._maker_pubkey is None:
             logger.warning(
@@ -419,16 +351,7 @@ class SovereignSoul:
     async def inscribe_new_directives(
         self, nft_pubkey: str, memo_data: str
     ) -> Optional[str]:
-        """
-        Write directives to the Solana ledger via the Memo program.
-
-        Args:
-            nft_pubkey: The public key of the active Sovereign Soul NFT.
-            memo_data: The directive data to inscribe on-chain.
-
-        Returns:
-            Transaction signature, or None on failure.
-        """
+        """Write directives to the Solana ledger via the Memo program."""
         if self.network.keypair is None:
             logger.error("[Soul] Cannot inscribe — no wallet keypair loaded.")
             return None
@@ -454,36 +377,14 @@ class SovereignSoul:
             return None
 
     # -------------------------------------------------------------------------
-    # Mainnet Lifecycle Wiring rFP — metabolism gate injection + helper
+    # Mainnet Lifecycle Wiring — metabolism gate injection + helper
     # -------------------------------------------------------------------------
     def set_metabolism(self, metabolism) -> None:
-        """No-op shim retained for back-compat.
-
-        Per rFP_titan_hcl_l2_separation_strategy §4.J + D-SPEC-51 (SPEC
-        v1.7.2, 2026-05-14), Soul no longer holds a MetabolismController
-        reference. The legacy `plugin.py:_wire_metabolism` injection site
-        is gone; Soul reads metabolism state from SHM via
-        `self._metabolism_reader` (constructed in __init__).
-
-        This method stays as a no-op for any callers that haven't been
-        updated yet — calling it has no effect but does not crash.
-        """
+        """No-op shim retained for back-compat."""
         return
 
     def _check_nft_gate(self, op_name: str) -> Optional[str]:
-        """Return None if mint is allowed, or an error string if gated.
-
-        At SURVIVAL/EMERGENCY/HIBERNATION tiers `can_use_feature('nfts')`
-        is False; when gates_enforced=true the mint must abort.
-
-        Per rFP_titan_hcl_l2_separation_strategy §4.J (SPEC v1.7.2 / D-SPEC-51,
-        Maker-locked "Replace with SHM read from soul"): reads tier from
-        metabolism_state.bin SHM and checks the feature flag locally
-        against the canonical TIER_FEATURES dict (sub-ms; no bus roundtrip).
-        Authoritative ring-buffer-tracked gate decisions still flow
-        through `MetabolismProxy.evaluate_gate` work-RPC at sites that
-        want the audit (memo_inscribe + dashboard).
-        """
+        """Return None if mint is allowed, or an error string if gated."""
         reader = getattr(self, "_metabolism_reader", None)
         if reader is None:
             return None  # fail-open when reader unavailable (early boot)
@@ -501,23 +402,11 @@ class SovereignSoul:
         self, name: str = "Titan Soul Gen 1", uri: str = "",
         art_hash: str = "", genesis_tx: str = "",
     ) -> Optional[str]:
-        """
-        Mint the Genesis NFT via Metaplex Core CreateV1.
-
-        Args:
-            name: NFT name.
-            uri: Metadata JSON URI (Shadow Drive / Arweave).
-            art_hash: SHA-256 of the genesis art image.
-            genesis_tx: Genesis ceremony transaction signature.
-
-        Returns:
-            Asset pubkey string on success, None on failure.
-        """
+        """Mint the Genesis NFT via Metaplex Core CreateV1."""
         if self.network.keypair is None:
             logger.error("[Soul] Cannot mint Genesis NFT — no wallet keypair.")
             return None
 
-        # Mainnet Lifecycle Wiring rFP (2026-04-20): NFT mint gate.
         gate_err = self._check_nft_gate("mint_genesis_nft")
         if gate_err:
             logger.warning("[Soul] Genesis NFT mint gated: %s", gate_err)
@@ -585,21 +474,11 @@ class SovereignSoul:
     async def mint_nextgen_nft(
         self, memo_data: str, generation: int = None,
     ) -> Optional[str]:
-        """
-        Mint a NextGen NFT representing soul evolution.
-
-        Args:
-            memo_data: The directive / evolution context.
-            generation: Generation number. Auto-incremented if None.
-
-        Returns:
-            Asset pubkey string on success, None on failure.
-        """
+        """Mint a NextGen NFT representing soul evolution."""
         if self.network.keypair is None:
             logger.error("[Soul] Cannot mint NextGen NFT — no wallet keypair.")
             return None
 
-        # Mainnet Lifecycle Wiring rFP (2026-04-20): NFT mint gate.
         gate_err = self._check_nft_gate("mint_nextgen_nft")
         if gate_err:
             logger.warning("[Soul] NextGen NFT mint gated: %s", gate_err)
@@ -662,12 +541,7 @@ class SovereignSoul:
             return None
 
     async def verify_nft_ownership(self) -> bool:
-        """
-        Verify that the current NFT is owned by this wallet by reading on-chain state.
-
-        Returns:
-            True if NFT exists on-chain and is owned by this wallet.
-        """
+        """Verify that the current NFT is owned by this wallet by reading on-chain state."""
         if not self._nft_address:
             logger.debug("[Soul] No NFT address to verify.")
             return False
@@ -699,11 +573,7 @@ class SovereignSoul:
     # Soul Evolution — NextGen NFT
     # -------------------------------------------------------------------------
     def generate_new_metadata_uri(self, memo_data: str) -> str:
-        """Generate metadata URI for NextGen NFT.
-
-        Uploads metadata JSON to Arweave via Irys for permanent storage.
-        Falls back to placeholder URI if upload fails (devnet safe).
-        """
+        """Generate metadata URI for NextGen NFT."""
         metadata = {
             "name": f"Titan Soul Gen {self.current_gen + 1}",
             "symbol": "TITAN",
@@ -738,11 +608,7 @@ class SovereignSoul:
         return f"ar://pending_gen_{self.current_gen + 1}"
 
     async def generate_genesis_metadata_uri(self, titan_name: str = "Titan") -> str:
-        """Generate and upload GenesisNFT metadata to Arweave.
-
-        Uploads the full birth identity (DNA, constitution, maker pubkey,
-        transition criteria) permanently. Returns Arweave URI for NFT mint.
-        """
+        """Generate and upload GenesisNFT metadata to Arweave."""
         try:
             from titan_hcl.logic.birth_dna import (
                 serialize_for_arweave, get_genesis_nft_attributes,
@@ -798,19 +664,9 @@ class SovereignSoul:
     async def evolve_soul(
         self, memo_data: str, memo_signature: str, current_balance: float = None
     ) -> str:
-        """
-        Soul Evolution: verify Maker signature, check balance, inscribe directives.
-        Full Metaplex Core NFT minting requires the on-chain program deployment
-        (titan_zk_vault). This method handles the verification + inscription flow.
-
-        Args:
-            memo_data: The new directive data to become law.
-            memo_signature: Maker's Ed25519 signature proving authenticity.
-            current_balance: SOL balance (fetched from network if not provided).
-
-        Returns:
-            Status string: "Unauthorized", "Insufficient Life Force...",
-            or description of the evolution result.
+        """Soul Evolution: verify Maker signature, check balance, inscribe directives. Full Metaplex Core NFT minting
+        requires the on-chain program deployment (titan_zk_vault). This method handles the verification + inscription
+        flow.
         """
         # 1. Verify Maker Signature
         if not await self.verify_maker_signature(memo_data, memo_signature):
@@ -855,14 +711,9 @@ class SovereignSoul:
 
 def update_titan_frontmatter(sovereignty_milestone: float,
                              epochs_completed: int) -> None:
-    """Update the YAML frontmatter in titan.md with current epoch/sovereignty
-    stats (sovereignty_milestone, epochs_completed, last_rebirth).
-
-    RFP_backup_redesign_spine Phase E (INV-BRS-10): evicted from the RebirthBackup
-    god-class — the titan.md narrative frontmatter is a SOUL concern, not a backup
-    concern (audit §1.1: "frontmatter updates have no business living in a backup
-    class"). Best-effort; never raises. (Dormant pending a re-wire from the
-    epoch/rebirth owner — its old backup caller was deleted in Phase B-1.)"""
+    """Update the YAML frontmatter in titan.md with current epoch/sovereignty stats (sovereignty_milestone,
+    epochs_completed, last_rebirth).
+    """
     import os
     import re
     from datetime import datetime, timezone

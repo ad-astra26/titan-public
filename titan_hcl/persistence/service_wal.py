@@ -1,23 +1,4 @@
-"""IMW service-side WAL — append every accepted request BEFORE it is committed to the DB.
-
-Purpose: if the service crashes between receiving a request and committing it to
-inner_memory.db, the next boot replays the WAL tail so no acknowledged-by-write
-request is ever lost.
-
-Semantics:
-- Each request appended with fsync BEFORE the service commits to the DB.
-- After a successful DB commit, the requests in that batch are marked "committed"
-  by writing a checkpoint record (a marker frame containing last_committed_offset).
-- On service boot: read WAL, find last checkpoint, replay everything after.
-
-File format:
-    [4-byte length][msgpack payload]
-    where payload is one of:
-        {"k": "req", "req_id": str, "sql": str, "params": list, "ts": float}
-        {"k": "ckpt", "offset": int, "ts": float}
-
-The WAL is truncated to the last checkpoint on clean shutdown. Rotation at max_mb.
-"""
+"""IMW service-side WAL — append every accepted request BEFORE it is committed to the DB."""
 from __future__ import annotations
 
 import logging
@@ -133,8 +114,9 @@ class ServiceWAL:
                 self._truncate_past_checkpoint()
 
     def _truncate_past_checkpoint(self) -> None:
-        """Safe-rotate: after a checkpoint we can compact by starting fresh
-        (anything before the checkpoint is committed to DB, so it's safe to drop)."""
+        """Safe-rotate: after a checkpoint we can compact by starting fresh (anything before the checkpoint is committed
+        to DB, so it's safe to drop).
+        """
         with self._lock:
             try:
                 self._file.close()
@@ -187,9 +169,10 @@ class ServiceWAL:
             return 0.0
 
     def uncommitted_mb(self) -> float:
-        """MB of wal PAST the last durable checkpoint — the real backlog. The raw
-        file (`size_mb`) stays large until rotation/clean-shutdown even when fully
-        committed, so backlog (not file size) is the signal that commits have stalled."""
+        """MB of wal PAST the last durable checkpoint — the real backlog. The raw file (`size_mb`) stays large until
+        rotation/clean-shutdown even when fully committed, so backlog (not file size) is the signal that commits have
+        stalled.
+        """
         try:
             size = self._path.stat().st_size
             return max(0, size - self._last_ckpt_offset) / (1024 * 1024)

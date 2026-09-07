@@ -1,14 +1,4 @@
-"""Offline tests for OML Phase C piece 5 — OuterMetaReasoningEngine.
-
-Verifies the outer two-level reasoner: (a) it inherits PrimitiveHandlersMixin
-(reuse, no duplication) and never constructs the inner MetaReasoningEngine
-(zero-inner-touch); (b) it uses FRESH MetaPolicy(9)+SubModePolicy selectors;
-(c) send_queue isolation (=None); (d) a full meta-chain runs to a composite
-conclusion with None subsystem deps; (e) DELEGATE drives the piece-3
-OuterReasoningEngine SYNCHRONOUSLY and resolves via the inherited _check_delegate;
-(f) the injected oracle scores the verifiable lane; (g) train_terminal credits
-the chain across MetaPolicy + the per-primitive SubModePolicies.
-"""
+"""Offline tests for OML piece 5 — OuterMetaReasoningEngine."""
 import numpy as np
 import pytest
 
@@ -39,8 +29,9 @@ def test_inherits_mixin_and_fresh_selectors():
 
 
 def test_never_constructs_inner_meta_engine(monkeypatch):
-    """Building + running the OUTER meta engine must not construct the inner
-    MetaReasoningEngine (the CGN/meta-CGN/neuromod-coupled one)."""
+    """Building + running the OUTER meta engine must not construct the inner MetaReasoningEngine (the CGN/meta-
+    CGN/neuromod-coupled one).
+    """
     def _boom(*a, **k):
         raise AssertionError("inner MetaReasoningEngine was constructed")
     monkeypatch.setattr(meta_reasoning.MetaReasoningEngine, "__init__", _boom)
@@ -69,8 +60,9 @@ def test_full_chain_runs_with_none_subsystem_deps():
 
 
 def test_delegate_drives_outer_reasoning_engine_sync():
-    """When the chain hits DELEGATE with a hypothesis, it drives the piece-3
-    engine's run_chain (advancing _total_chains) and resolves via _check_delegate."""
+    """When the chain hits DELEGATE with a hypothesis, it drives the piece-3 engine's run_chain (advancing
+    _total_chains) and resolves via _check_delegate.
+    """
     np.random.seed(3)
     eng = OuterMetaReasoningEngine(config={"max_steps": 20})
     re = OuterReasoningEngine()

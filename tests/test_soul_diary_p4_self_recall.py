@@ -1,12 +1,4 @@
-"""Soul-Diary P4 — self-domain recall tests.
-
-RFP_titan_authored_soul_diary §7.P4 (decided mechanic, conversation line 538):
-"query the SELF node" = traverse SELF_HAS_* from `Self` → his diary arc + skills
-+ self-engrams as a FOCUSED self-recall, WITHOUT scanning whole memory. Realized
-as `EngineRecall.recall(granularity="self")` → `_self_granularity_recall` →
-`TitanKnowledgeGraph.spine_self_recall` (the P3a hub traversal), mirroring the
-`granularity="concept"` pattern (kuzu_reader-gated).
-"""
+"""Soul-Diary P4 — self-domain recall tests."""
 from __future__ import annotations
 
 import os
@@ -30,8 +22,9 @@ def _engine(kuzu_reader):
 
 @pytest.fixture()
 def self_graph():
-    """Real Kuzu graph with self-engrams (diary + sovereignty) auto-linked to the
-    Self hub via the P3a create_concept hook, one NON-self engram, and a skill."""
+    """Real Kuzu graph with self-engrams (diary + sovereignty) auto-linked to the Self hub via the P3a create_concept
+    hook, one NON-self engram, and a skill.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         g = TitanKnowledgeGraph(os.path.join(tmp, "p4.kuzu"))
         w = OuterMemoryWriter(send_queue=queue.Queue(), src="p4_test")
@@ -60,9 +53,9 @@ def self_graph():
 # ── gating ──────────────────────────────────────────────────────────
 
 def test_self_granularity_without_kuzu_reader_returns_none():
-    """No kuzu_reader → caller falls back (same contract as concept granularity).
-    The agno chat path now wires a SnapshotSpineReader (P4 chat-exposure) — see
-    tests/test_spine_snapshot_reader.py for the chat-path proof."""
+    """No kuzu_reader → caller falls back (same contract as concept granularity). The agno chat path now wires a
+    SnapshotSpineReader (P4 chat-exposure) — see tests/test_spine_snapshot_reader.py for the chat-path proof.
+    """
     assert _engine(None).recall("who am i", granularity="self") is None
 
 
@@ -105,8 +98,9 @@ def test_self_recall_shape_disambiguates_engram_vs_skill(self_graph):
 
 
 def test_self_recall_query_token_boosts_matching_name(self_graph):
-    """A 'sovereignty' query boosts the Sovereignty engram above its un-boosted
-    score (name-match boost, like concept granularity)."""
+    """A 'sovereignty' query boosts the Sovereignty engram above its un-boosted score (name-match boost, like concept
+    granularity).
+    """
     eng = _engine(self_graph)
     boosted = next(r for r in eng.recall("my sovereignty path", granularity="self", k=10)
                    if r.summary == "Sovereignty Growth Arc").score
@@ -121,8 +115,9 @@ def test_self_recall_k_cap(self_graph):
 
 
 def test_self_recall_fresh_engram_surfaces_despite_zero_groundedness(self_graph):
-    """sovereignty_growth has no recomputed groundedness (≈0) — the 0.05 floor
-    must still surface it (the diary arc isn't hidden just because it's fresh)."""
+    """sovereignty_growth has no recomputed groundedness (≈0) — the 0.05 floor must still surface it (the diary arc
+    isn't hidden just because it's fresh).
+    """
     results = _engine(self_graph).recall("who am i", granularity="self", k=10)
     assert any(r.summary == "Sovereignty Growth Arc" for r in results)
 

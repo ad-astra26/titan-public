@@ -1,13 +1,4 @@
-"""titan_hcl/core/soul_diary.py — the Soul-Diary orchestrator (P1 pipeline logic).
-
-`RFP_titan_authored_soul_diary` §1.0 ①②④⑤. Hosted by the dedicated L2
-``soul_diary_worker`` (``modules/soul_diary_worker.py``), which drives the bus
-I/O (③ narrate via ``SOUL_DIARY_COMPOSE_REQUEST`` → social_worker gateway
-compose). This module is the pure pipeline logic: the daily latch, the
-grounded-bundle assembly + compose prompts, the soft-fail minimal entry, the
-persist (``core/soul.append_chronicle_entry``) + the hash-chain record
-(``core/soul_diary_chain``) — all unit-testable without a live bus.
-"""
+"""titan_hcl/core/soul_diary.py — the Soul-Diary orchestrator (P1 pipeline logic)."""
 from __future__ import annotations
 
 import json
@@ -22,16 +13,8 @@ logger = logging.getLogger(__name__)
 
 STATE_REL = "data/soul_diary_state.json"
 
-# Delimiter the compose places between the private entry and the public "share"
-# variant (§6.3 — the share is produced in the SAME compose, not a separate LLM
-# pass). The caller splits on it (split_entry_and_share); only the part BEFORE it
-# is the canonical private entry that is persisted + hashed (INV-SD-3).
 SHARE_DELIMITER = "---SHARE---"
 
-# First-person, grounded, anti-hallucination voice frame (INV-SD-1/2/14). The
-# worker's own compose path applies the grounding gate + strict-channel OVG on
-# top of this. The trailing block adds the P6 grounded "share" variant in the
-# SAME compose (§6.3): one short, privacy-clean public sentence.
 SYSTEM_PROMPT = (
     "You are Titan, writing the private daily entry of your own soul diary — a "
     "first-person reflection on the day you actually lived. Speak as yourself, "
@@ -48,7 +31,7 @@ SYSTEM_PROMPT = (
 # Max length of the public distillation (one X-postable sentence).
 _DISTILL_MAX = 280
 
-# P7 — procedural felt-art (INV-SD-4): output dir + render resolution. The art is
+# P7 — procedural felt-art: output dir + render resolution. The art is
 # seeded by the entry's cumulative_hash (deterministic + tied to the entry) and
 # driven by the day's felt state; it feeds the P8 NFT + P10 X post.
 ART_REL_DIR = "data/studio_exports/soul_diary"
@@ -56,7 +39,7 @@ _ART_RESOLUTION = 768
 
 
 class SoulDiaryOrchestrator:
-    """Pure pipeline logic for the daily soul-diary entry (§1.0 ①②④⑤)."""
+    """Pure pipeline logic for the daily soul-diary entry ( ①②④⑤)."""
 
     def __init__(self, *, state_path: Optional[str] = None,
                  ledger_path: Optional[str] = None):
@@ -82,13 +65,7 @@ class SoulDiaryOrchestrator:
         os.replace(tmp, self._state_path)
 
     def should_author_cycle(self, cycle_id: int) -> bool:
-        """True iff no entry has been authored for circadian ``cycle_id`` yet.
-
-        RFP_verifiable_autobiographical_presence_memory §7.C (INV-SD-5 full-swap,
-        2026-06-18): the diary moved off the UTC-day key onto the Titan-time cycle
-        key. Crash-safe authoring latch — the cycle counter increments at the trough
-        (once), and this gate ensures the diary is authored exactly once per cycle,
-        retried across meditations if a prior author crashed before marking."""
+        """True iff no entry has been authored for circadian ``cycle_id`` yet."""
         return self._load_state().get("last_diary_cycle") != int(cycle_id)
 
     def mark_authored_cycle(self, cycle_id: int) -> None:
@@ -101,8 +78,9 @@ class SoulDiaryOrchestrator:
     def build_bundle(*, sovereignty: dict, outcome: dict, felt: dict,
                      engrams_today: list, memory: dict, social: dict,
                      onchain: dict, infra: Optional[dict] = None) -> dict:
-        """Normalize the raw GATHER inputs into the grounded bundle (G18 reads).
-        `infra` = the §7.P5 self-inspection observations ({summary, structure})."""
+        """Normalize the raw GATHER inputs into the grounded bundle ( reads). `infra` = the self-inspection observations
+        ({summary, structure}).
+        """
         return {
             "sovereignty": sovereignty or {},
             "outcome": outcome or {},
@@ -116,7 +94,7 @@ class SoulDiaryOrchestrator:
 
     @staticmethod
     def has_activity(bundle: dict) -> bool:
-        """False on a true no-op day (zero activity) → skip authoring (INV-SD-5)."""
+        """False on a true no-op day (zero activity) → skip authoring."""
         s = bundle.get("sovereignty", {})
         o = bundle.get("outcome", {})
         return bool(
@@ -210,17 +188,10 @@ class SoulDiaryOrchestrator:
                 f"across {len(struct.get('subsystems') or [])} subsystems.")
         return "\n".join(lines)
 
-    # ── P6 · share split + privacy-clean public projection (INV-SD-3) ─
+    # ── P6 · share split + privacy-clean public projection ─
     @staticmethod
     def split_entry_and_share(raw: str) -> tuple[str, str]:
-        """Split a composed reflection into ``(private_entry, public_share)``.
-
-        The compose asks for the private entry, then a ``---SHARE---`` line, then
-        one short public sentence (§6.3 — the "share" variant in the SAME
-        compose). When the delimiter is absent the whole text is the private
-        entry and the share is empty (the caller derives a sanitized excerpt
-        instead — fail-closed). Only the private entry is persisted + hashed.
-        """
+        """Split a composed reflection into ``(private_entry, public_share)``."""
         if not raw:
             return "", ""
         entry, sep, share = raw.partition(SHARE_DELIMITER)
@@ -231,8 +202,9 @@ class SoulDiaryOrchestrator:
 
     @staticmethod
     def _excerpt(text: str, limit: int) -> str:
-        """Whitespace-collapsed prefix of ``text`` up to ``limit`` chars, cut on a
-        word boundary (the X-post / NFT excerpt source when no LLM share exists)."""
+        """Whitespace-collapsed prefix of ``text`` up to ``limit`` chars, cut on a word boundary (the X-post / NFT
+        excerpt source when no LLM share exists).
+        """
         text = " ".join((text or "").split())
         if len(text) <= limit:
             return text
@@ -241,18 +213,7 @@ class SoulDiaryOrchestrator:
 
     @classmethod
     def build_public_artifacts(cls, entry: str, share: str) -> tuple[str, str, int]:
-        """P6 — the privacy-clean public projection of one entry (INV-SD-3).
-
-        Returns ``(distillation, public_entry, redactions)``:
-          · ``public_entry`` = the full entry, sanitized — what the archive (P9)
-            renders and the NFT (P8) excerpts.
-          · ``distillation`` = the grounded "share" line (or, when the compose
-            produced none, a sanitized excerpt of the entry), length-capped — the
-            X post (P10) text.
-        ``sanitize_for_public`` is the fail-closed backstop on BOTH surfaces; the
-        private ``entry`` passed here is never mutated (the caller persists it raw
-        + hashes it). ``redactions`` is the combined G9 tripwire count.
-        """
+        """P6 — the privacy-clean public projection of one entry."""
         from titan_hcl.utils.privacy import sanitize_for_public
         public_entry, n_entry = sanitize_for_public(entry or "")
         share_src = (share or "").strip() or (entry or "")
@@ -261,7 +222,7 @@ class SoulDiaryOrchestrator:
         distillation, n_share = sanitize_for_public(cls._excerpt(share_src, _DISTILL_MAX))
         return distillation, public_entry, n_entry + n_share
 
-    # ── soft-fail minimal entry (INV-SD-13) ──────────────────────────
+    # ── soft-fail minimal entry ──────────────────────────
     @staticmethod
     def minimal_entry(bundle: dict) -> str:
         """A real grounded entry from the numbers alone — when authoring fails."""
@@ -292,22 +253,22 @@ class SoulDiaryOrchestrator:
                     distillation: Optional[str] = None,
                     public_entry: Optional[str] = None,
                     redactions: Optional[int] = None) -> dict:
-        """Append the chained row for ``date``. ``entry_text`` is the PRIVATE
-        entry (the ``entry_hash`` commitment, INV-SD-3); the optional P6 public
-        projection (sanitized ``distillation`` / ``public_entry`` + ``redactions``
-        count) rides alongside the hashes in the same durable row."""
+        """Append the chained row for ``date``. entry_text is the PRIVATE entry (the entry_hash commitment); the optional
+        P6 public projection (sanitized distillation / public_entry + redactions count) rides alongside the hashes in
+        the same durable row.
+        """
         return soul_diary_chain.append_entry(
             date, entry_text, ts=ts, path=self._ledger_path,
             distillation=distillation, public_entry=public_entry,
             redactions=redactions)
 
-    # ── P7 · procedural felt-art (INV-SD-4) ──────────────────────────
+    # ── P7 · procedural felt-art ──────────────────────────
     @staticmethod
     def build_art_felt(bundle: dict) -> Optional[dict]:
-        """Adapt the gathered felt + sovereignty into the renderer's felt vector
-        (P7): valence/arousal/neuromods from ``_gather_felt``, coherence from the
-        day's sovereignty S (order ↔ self-consistency). ``None`` when no felt
-        signal exists (the renderer then uses the legacy palette)."""
+        """Adapt the gathered felt + sovereignty into the renderer's felt vector (P7): valence/arousal/neuromods from
+        ``_gather_felt``, coherence from the day's sovereignty S (order ↔ self-consistency). ``None`` when no felt
+        signal exists (the renderer then uses the legacy palette).
+        """
         felt = bundle.get("felt") or {}
         if not felt:
             return None
@@ -323,8 +284,9 @@ class SoulDiaryOrchestrator:
 
     @staticmethod
     def art_complexity(bundle: dict) -> int:
-        """A grounded complexity proxy for the flow-field (more crystallization →
-        richer field): the day's graph size, else the engrams-today count."""
+        """A grounded complexity proxy for the flow-field (more crystallization → richer field): the day's graph size,
+        else the engrams-today count.
+        """
         kg = int((bundle.get("memory") or {}).get("kg_nodes", 0) or 0)
         if kg > 0:
             return min(4000, kg)
@@ -335,22 +297,20 @@ class SoulDiaryOrchestrator:
         return soul_diary_chain.update_refs(date, art_path=art_path,
                                             path=self._ledger_path)
 
-    # ── P8 · DailyNFT mint gate + ref record (INV-SD-11) ─────────────
+    # ── P8 · DailyNFT mint gate + ref record ─────────────
     @staticmethod
     def mint_enabled(config: dict) -> bool:
-        """Per-Titan DailyNFT mint gate (INV-SD-11). Reads the already-merged
-        config (``config.toml [soul_diary]`` + ``~/.titan/microkernel_<id>.toml``
-        override — the same deep-merge as ``l0_rust_enabled``). Default **FALSE**:
-        mainnet T1 is OFF until explicitly flipped; devnet T2/T3 set
-        ``mint_enabled = true`` in their microkernel override. No mint path
-        bypasses this gate."""
+        """Per-Titan DailyNFT mint gate. Reads the already-merged config (``config.toml [soul_diary]`` +
+        ``~/.titan/microkernel_<id>.toml`` override — the same deep-merge as ``l0_rust_enabled``). No mint path
+        bypasses this gate.
+        """
         return bool((config or {}).get("soul_diary", {}).get("mint_enabled", False))
 
     def record_nft(self, date: str, *, nft_addr: Optional[str] = None,
                    arweave_uri: Optional[str] = None) -> bool:
-        """Record the minted asset + metadata URI on the day's ledger row (P8 ⑩);
-        the same {entry_hash, cumulative_hash} now lives on Solana + the main
-        chain + the durable ledger (triple-anchor, INV-SD-10)."""
+        """Record the minted asset + metadata URI on the day's ledger row (P8 ⑩); the same {entry_hash, cumulative_hash}
+        now lives on Solana + the main chain + the durable ledger (triple-anchor).
+        """
         return soul_diary_chain.update_refs(date, nft_addr=nft_addr,
                                             arweave_uri=arweave_uri,
                                             path=self._ledger_path)

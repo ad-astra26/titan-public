@@ -1,16 +1,4 @@
-"""BUG-SPINE-EXPORT-IS-A-90S-OP-ON-THE-WRITER-THREAD-20260822.
-
-`EngramStore.export_snapshot` used to be `@on_writer`, so the single writer
-thread was held for the WHOLE export — dict building, sort, gap ranking and a
-full-history `json.dump` — measured at 90-180 s on a loaded box against a ~9 s
-healthy baseline. Nothing else could be scheduled meanwhile, which is why the
-nightly fork GC's 30 s read never once got a slot.
-
-INV-Syn-32's op classes could not fix that: lanes reorder what is WAITING, they
-cannot preempt what is RUNNING. Only splitting the compute off the writer can,
-and that is exactly what `@on_writer`'s own contract prescribes:
-"split the compute off and submit only the handle op".
-"""
+""""""
 import json
 import os
 import threading
@@ -71,8 +59,9 @@ def _store(writer, n_rows):
 
 
 def test_only_the_fetch_is_on_the_writer(writer):
-    """The split, stated structurally: the fetch is a declared READ, and
-    export_snapshot itself is NOT a writer op at all."""
+    """The split, stated structurally: the fetch is a declared READ, and export_snapshot itself is NOT a writer op at
+    all.
+    """
     assert EngramStore._fetch_spine_export_rows._titan_op_class == READ
     assert not hasattr(EngramStore.export_snapshot, "_titan_op_class"), (
         "export_snapshot is back on the writer thread — the whole export would "
@@ -80,11 +69,9 @@ def test_only_the_fetch_is_on_the_writer(writer):
 
 
 def test_writer_stays_available_while_the_export_computes(writer, tmp_path, monkeypatch):
-    """THE outcome test. While the export is doing its caller-side compute, an
-    unrelated op must still get scheduled on the writer.
-
-    Before the split that was impossible by construction: the compute WAS the
-    writer's current op."""
+    """THE outcome test. While the export is doing its caller-side compute, an unrelated op must still get scheduled
+    on the writer.
+    """
     import titan_hcl.synthesis.engram_store as es
 
     in_compute = threading.Event()
@@ -115,8 +102,9 @@ def test_writer_stays_available_while_the_export_computes(writer, tmp_path, monk
 
 
 def test_export_payload_is_unchanged_by_the_split(writer, tmp_path):
-    """The api read surface must lose nothing. The CONCEPT fields stay exactly
-    as they were; the edges moved to a sibling and must still be reachable."""
+    """The api read surface must lose nothing. The CONCEPT fields stay exactly as they were; the edges moved to a
+    sibling and must still be reachable.
+    """
     store = _store(writer, 3)
     snap = str(tmp_path / "spine.json")
     n = store.export_snapshot(snap)
@@ -130,20 +118,12 @@ def test_export_payload_is_unchanged_by_the_split(writer, tmp_path):
               "axis_felt", "axis_fluent", "domain_hint"):
         assert k in c0, f"{k} missing — the api read surface changed"
     assert "research_gaps" in payload
-    # `composition_edges` deliberately MOVED to the sibling file (2026-08-23).
-    # Nothing is lost — assert it is still REACHABLE, which is what the api
-    # read surface actually depends on.
     from titan_hcl.synthesis.engram_store import _EDGES_SNAPSHOT_NAME
     sib = os.path.join(os.path.dirname(snap), _EDGES_SNAPSHOT_NAME)
     assert os.path.exists(sib), "edges vanished rather than moved"
     assert set(json.loads(open(sib).read())["composition_edges"]) == {"from", "into"}
 
 
-# ── the edges split (2026-08-23) ──────────────────────────────────────
-# `composition_edges` was 23.3 MB of a 28.9 MB snapshot — 81 % — with exactly
-# ONE consumer (the api per-engram detail endpoint), while metrics, the chat
-# reader, soul_diary and agency all parsed them and never looked. The edges
-# MOVE to a sibling file; they are not copied, so no fact gains a second home.
 
 
 def test_edges_move_to_a_sibling_file_and_both_are_stamped(writer, tmp_path):
@@ -195,8 +175,9 @@ def test_api_reads_the_sibling_and_flags_skew(writer, tmp_path):
 
 
 def test_pre_split_snapshot_still_works(writer, tmp_path):
-    """A snapshot written before the split carries edges inline. The reader
-    must keep honouring it — the file on disk outlives the deploy."""
+    """A snapshot written before the split carries edges inline. The reader must keep honouring it — the file on disk
+    outlives the deploy.
+    """
     from titan_hcl.api import synthesis_engram_handlers as h
 
     legacy = {"version": 1, "concepts": [],
@@ -207,9 +188,9 @@ def test_pre_split_snapshot_still_works(writer, tmp_path):
 
 
 def test_a_failed_edge_write_does_not_publish_a_torn_pair(writer, tmp_path, monkeypatch):
-    """Edges are written FIRST and concepts last, so concepts is the commit
-    point. If the edge write fails, no concepts file may claim that
-    generation — a reader would join fresh concepts to stale edges forever."""
+    """Edges are written FIRST and concepts last, so concepts is the commit point. If the edge write fails, no
+    concepts file may claim that generation — a reader would join fresh concepts to stale edges forever.
+    """
     import titan_hcl.synthesis.engram_store as es
 
     store = _store(writer, 3)

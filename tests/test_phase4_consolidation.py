@@ -1,22 +1,4 @@
-"""Phase 4 — dream-boundary consolidation pass tests (§P4.G).
-
-Covers `titan_hcl/synthesis/consolidation.py` against PLAN §P4.G + arch §10.4:
-
-- pass mines + clusters + applies proposals + anchors summary TX
-- empty mine result → pass skipped + summary TX still anchored
-- clustering: cosine + jaccard gates; below-threshold doesn't cluster
-- min_cluster_size enforced (size 2 cluster rejected)
-- max_concepts_per_pass cap respected
-- llm_calls_max cap respected
-- new_concept proposal: registers CGN, creates concept, anchors TX,
-  maintains composition edges, recomputes groundedness
-- version_bump proposal: bumps existing concept; parent v(n) untouched
-- reject proposal: cluster counted as rejected, no spine writes
-- writer-side failures don't crash the pass (logged + counted)
-- C.5 invariant: ConsolidationPass NEVER deletes a Concept row
-- pass_id is unique across passes (timestamp-based)
-- summary TX content includes all required fields
-"""
+"""dream-boundary consolidation pass tests."""
 from __future__ import annotations
 
 import os
@@ -45,8 +27,7 @@ from titan_hcl.synthesis.outer_memory_writer import OuterMemoryWriter
 
 @pytest.fixture()
 def env():
-    """Real graph + engram_store + cgn_bridge + writer; collaborators
-    are stubbed below per-test."""
+    """Real graph + engram_store + cgn_bridge + writer; collaborators are stubbed below per-test."""
     with tempfile.TemporaryDirectory() as tmp:
         g = TitanKnowledgeGraph(os.path.join(tmp, "p4g.kuzu"))
         q = queue.Queue()
@@ -125,7 +106,7 @@ def test_run_with_empty_mine_skips_pass_anchors_summary(env):
     result = cp.run()
     assert result.skipped is True
     assert "insufficient_txs" in result.skip_reason
-    # Summary TX still anchored (auditable per §10.4).
+    # Summary TX still anchored (auditable).
     msgs = []
     while not env["queue"].empty():
         msgs.append(env["queue"].get_nowait())
@@ -218,7 +199,7 @@ def test_version_bump_proposal_bumps_existing(env):
     result = cp.run()
 
     assert result.concepts_bumped == [("solana_rpc", 2)]
-    # INV-3: v=1 untouched (anchor_tx + all identity fields preserved).
+    # v=1 untouched (anchor_tx + all identity fields preserved).
     v1_after = env["graph"].spine_get_concept_version("solana_rpc", 1)
     assert v1_after["anchor_tx"] == v1_anchor_before
     # v=2 row exists.
@@ -304,8 +285,7 @@ def test_llm_calls_max_cap_respected(env):
 
 
 def test_llm_propose_exception_counted_as_rejected(env):
-    """LLM raising for a cluster doesn't crash the pass; cluster counted
-    as rejected, pass continues."""
+    """LLM raising for a cluster doesn't crash the pass; cluster counted as rejected, pass continues."""
     emb = [1.0, 0.0]
     txs = [_mk_tx(f"t{i}", tags=["topic:a"], embedding=emb) for i in range(3)]
 
@@ -343,9 +323,9 @@ def test_mine_exception_aborts_pass_anchors_summary(env):
 
 
 def test_c5_invariant_no_kuzu_deletion(env):
-    """C.5: consolidation must NEVER delete a Concept row. We seed v=1 +
-    let consolidation propose a version_bump → both versions exist
-    afterwards."""
+    """consolidation must NEVER delete a Concept row. We seed v=1 + let consolidation propose a version_bump → both
+    versions exist afterwards.
+    """
     env["bridge"].register_spine_concept("base", "Base")
     env["store"].create_concept("base", "Base", memory_type="declarative")
     assert env["graph"].spine_count_concepts() == 1
@@ -403,7 +383,7 @@ def test_summary_tx_content_complete(env):
               "skipped", "skip_reason"):
         assert k in c, f"missing field {k!r} in summary content"
     assert c["concepts_created"] == [{"concept_id": "c1", "version": 1}]
-    # Summary TX tags carry §P4.G discriminators.
+    # Summary TX tags carry discriminators.
     assert summary["payload"]["tags"] == [
         "consolidation_pass", "synthesis_worker", "dream_boundary",
     ]

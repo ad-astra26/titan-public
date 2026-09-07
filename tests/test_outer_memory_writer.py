@@ -1,12 +1,4 @@
-"""Tests for OuterMemoryWriter + the knowledge_worker pilot migration (Phase 0 / 0C).
-
-Includes the INV-14 PARITY gate: the facade payload must equal knowledge_worker's
-old inline TIMECHAIN_COMMIT payload byte-for-structure, so the migration is provably
-like-for-like before the old path is gone.
-
-Run isolated:
-    python -m pytest tests/test_outer_memory_writer.py -v -p no:anchorpy --tb=short
-"""
+"""Tests for OuterMemoryWriter + the knowledge_worker pilot migration (0C)."""
 from pathlib import Path
 
 from titan_hcl import bus
@@ -64,7 +56,7 @@ def test_emit_envelope():
     assert "ts" in msg and isinstance(msg["payload"], dict)
 
 
-# ── INV-14 parity gate: facade payload == knowledge_worker's old inline payload ──
+# ── parity gate: facade payload == knowledge_worker's old inline payload ──
 
 def _kw_event(*, with_summary: bool, topic, summary, quality, source_backend,
               requestor, neuromods):
@@ -121,8 +113,9 @@ def test_parity_site2_fallback():
 
 
 def test_no_inline_timechain_commit_left_in_knowledge_worker():
-    """A.7-style coverage for the pilot: knowledge_worker no longer hand-emits
-    TIMECHAIN_COMMIT — it routes through the facade."""
+    """style coverage for the pilot: knowledge_worker no longer hand-emits TIMECHAIN_COMMIT — it routes through the
+    facade.
+    """
     src = (Path(__file__).resolve().parent.parent
            / "titan_hcl" / "modules" / "knowledge_worker.py").read_text()
     assert 'put({"type": bus.TIMECHAIN_COMMIT' not in src

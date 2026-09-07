@@ -1,16 +1,4 @@
-"""
-Mini-Reasoning Framework — distributed intelligence for Titan's cognitive architecture.
-
-Each perceptual subsystem gets its own lightweight reasoning engine + persistent
-mini-experience memory. These run at Body/Mind/Spirit rate (fast, reflexive) and
-produce structured conclusions that the main Mind reasoning can query.
-
-Architecture mirrors DomainInterpreter (reasoning_interpreter.py) with:
-- MiniPolicyNet: tiny NN selecting which of 3 domain primitives to fire
-- MiniExperienceBuffer: FIFO buffer for REINFORCE + dream IQL training
-- MiniReasoner ABC: pluggable base for domain-specific mini-reasoning
-- MiniReasonerRegistry: auto-discovery registry for all mini-modules
-"""
+"""Mini-Reasoning Framework — distributed intelligence for Titan's cognitive architecture."""
 import json
 import logging
 import math
@@ -26,12 +14,7 @@ logger = logging.getLogger(__name__)
 # ── Mini Policy Network ─────────────────────────────────────────────────────
 
 class MiniPolicyNet:
-    """Tiny NN selecting which of 3 domain primitives to fire.
-
-    Architecture: observation → 16 → 8 → 3 primitive scores.
-    Training: REINFORCE with delayed reward from main reasoning outcome.
-    Pattern: InterpreterPolicyNet (reasoning_interpreter.py:38).
-    """
+    """Tiny NN selecting which of 3 domain primitives to fire."""
 
     def __init__(self, input_dim: int, output_dim: int = 3,
                  hidden_1: int = 16, hidden_2: int = 8,
@@ -150,11 +133,7 @@ class MiniPolicyNet:
 # (_timestamps, _policy) is reconstructed from buffer+weights on load via
 # helper methods and shared-array indexing the AST scanner doesn't trace.
 class MiniExperienceBuffer:
-    """FIFO buffer for mini-reasoner transitions.
-
-    Stores (observation, primitive_idx, outcome) tuples for training.
-    Pattern: NervousTransitionBuffer (neural_reflex_net.py:301).
-    """
+    """FIFO buffer for mini-reasoner transitions."""
 
     def __init__(self, max_size: int = 500):
         self.max_size = max_size
@@ -231,17 +210,7 @@ class MiniExperienceBuffer:
 # ── Mini Reasoner ABC ────────────────────────────────────────────────────────
 
 class MiniReasoner(ABC):
-    """Base class for domain-specific mini-reasoning modules.
-
-    Subclass this to add new cognitive domains to Titan.
-    Registration is automatic via the MiniReasonerRegistry.
-
-    Each subclass defines:
-      - domain: str — unique identifier ("spatial", "observation", ...)
-      - primitives: list[str] — 3 domain-specific primitive names
-      - rate_tier: str — "body" | "mind" | "spirit" (determines tick frequency)
-      - observation_dim: int — input dimension for this domain
-    """
+    """Base class for domain-specific mini-reasoning modules."""
     domain: str = "base"
     primitives: list = []
     rate_tier: str = "body"
@@ -264,20 +233,18 @@ class MiniReasoner(ABC):
 
     @abstractmethod
     def perceive(self, context: dict) -> np.ndarray:
-        """Extract domain-specific observation from global context.
-        Returns: numpy array of shape (observation_dim,)
-        """
+        """Extract domain-specific observation from global context. Returns: numpy array of shape (observation_dim,)"""
 
     @abstractmethod
     def execute_primitive(self, primitive_idx: int, observation: np.ndarray) -> dict:
-        """Execute one domain primitive. Returns structured conclusion dict.
-        Must include: {"relevance": float, "confidence": float, ...domain_specific}
+        """Execute one domain primitive. Returns structured conclusion dict. Must include: {"relevance": float,
+        "confidence": float, ...domain_specific}
         """
 
     @abstractmethod
     def format_summary(self) -> dict:
-        """Format latest conclusion for main reasoning query.
-        Must include: {"relevance": float, "confidence": float, "primitive": str}
+        """Format latest conclusion for main reasoning query. Must include: {"relevance": float, "confidence": float,
+        "primitive": str}
         """
 
     # ── Provided by base class ───────────────────────────────────────
@@ -433,12 +400,7 @@ class MiniReasoner(ABC):
 # discovery plugin table rebuilt from module scan every boot. Not state
 # to persist — re-registered from code, not disk.
 class MiniReasonerRegistry:
-    """Auto-discovery registry for mini-reasoning modules.
-
-    Spirit worker calls registry.tick_all(context, rate_tier) each computation gate.
-    Main reasoning calls registry.query(domain) for summaries.
-    Dream consolidation calls registry.consolidate_all().
-    """
+    """Auto-discovery registry for mini-reasoning modules."""
 
     def __init__(self, save_dir: str = "./data/mini_reasoning"):
         self._reasoners: dict[str, MiniReasoner] = {}

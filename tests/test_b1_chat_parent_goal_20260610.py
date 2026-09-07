@@ -1,18 +1,4 @@
-"""EEL B1 regression — the chat-path tool invocation MUST thread the turn's goal
-as ``ToolCall.parent_goal`` (D-SPEC-153 / INV-Syn-29).
-
-Root cause found by the 2026-06-09 soak: `agno_tools._invoke_tool_plug_sync`
-built `ToolCall(...)` WITHOUT `parent_goal`, so every oracle-verified chat tool-use
-carried `parent_goal=None` → the OracleRouter flush dropped it
-(`if not e.parent_goal: continue`) → 0 positive skills formed despite oracle
-coverage = 1.0. The fix sources the goal from the `goal` working-memory buffer
-(written by the pre-LLM goal hook, INV-Syn-17) before agent.arun.
-
-These tests pin BOTH halves:
-  1. the chat-path ToolCall now carries the goal-buffer text as parent_goal, and
-  2. the OracleRouter flush only forwards a score event when parent_goal is present
-     (the guard the fix unblocks) — and the forwarded (oracle_id, goal_class) is right.
-"""
+"""EEL B1 regression — the chat-path tool invocation MUST thread the turn's goal as ToolCall.parent_goal."""
 import asyncio
 import types
 

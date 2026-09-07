@@ -1,12 +1,4 @@
-"""Integration test for the synthesis-aware _cognee_search wiring.
-
-D-SPEC-123 / SPEC v1.56.0 §25. Validates:
-  - TieredMemoryGraph accepts bus_emit + degrades gracefully when None
-  - When watermark stale/missing → cosine-only fallback (no regression)
-  - When watermark fresh + activation_state populated → composite re-rank
-    runs + MEMORY_RETRIEVAL_USED emitted per returned item
-  - Emit failures don't crash _cognee_search (degrade silently)
-"""
+"""Integration test for the synthesis-aware _cognee_search wiring."""
 from __future__ import annotations
 
 import asyncio
@@ -26,13 +18,7 @@ def isolated_shm(monkeypatch, tmp_path):
 
 @pytest.fixture
 def isolated_data_dir(monkeypatch, tmp_path):
-    """Point TITAN_DATA_DIR at a temp dir so the test owns its DuckDB.
-
-    The mempool semantic index uses the fleet-standard llama.cpp embedder, whose
-    GGUF is resolved from $TITAN_DATA_DIR/.gguf_cache (§3J.1). Since we override
-    TITAN_DATA_DIR for DB isolation, link the repo's vendored GGUF into the tmp
-    cache so the embedder actually embeds (the retired fastembed used to silently
-    network-download the model here; llama.cpp is offline-only)."""
+    """Point TITAN_DATA_DIR at a temp dir so the test owns its DuckDB."""
     data = tmp_path / "data"
     data.mkdir()
     monkeypatch.setenv("TITAN_DATA_DIR", str(data))
@@ -53,8 +39,7 @@ def isolated_data_dir(monkeypatch, tmp_path):
 
 
 def _make_memory_with_two_persistent_nodes(data_dir, bus_emit=None):
-    """Construct TieredMemoryGraph + insert 2 persistent nodes with
-    embeddings the test can FAISS-search against."""
+    """Construct TieredMemoryGraph + insert 2 persistent nodes with embeddings the test can FAISS-search against."""
     from titan_hcl.core.memory import TieredMemoryGraph
     cfg = {"data_dir": data_dir, "api": {"port": 7777, "internal_key": ""}}
     mem = TieredMemoryGraph(config=cfg, bus_emit=bus_emit)
@@ -108,14 +93,9 @@ async def test_cognee_search_without_bus_emit_returns_cosine_only(
 async def test_cognee_search_degrades_when_watermark_missing(
     isolated_data_dir, isolated_shm,
 ):
-    """No synthesis_worker booted → watermark slot missing → activation
-    lookup returns {} → composite_score falls through to cosine-only.
-
-    The retrieval-time `used_by_llm=False` soft emit was DROPPED by the
-    operator-closure (C1/W3b, memory.py) — it surfaced every re-ranked
-    CANDIDATE and over-counted. The agno post-LLM CitedUseDetector over the
-    ACTUALLY-injected items is the sole MEMORY_RETRIEVAL_USED emitter now, so
-    _cognee_search itself emits NOTHING at retrieval time."""
+    """No synthesis_worker booted → watermark slot missing → activation lookup returns {} → composite_score falls
+    through to cosine-only.
+    """
     emitted = []
     mem = _make_memory_with_two_persistent_nodes(
         isolated_data_dir,
@@ -136,9 +116,9 @@ async def test_cognee_search_degrades_when_watermark_missing(
 async def test_cognee_search_with_fresh_watermark_reranks(
     isolated_data_dir, isolated_shm,
 ):
-    """Pre-populate activation_state with a very high B_i for node 2 +
-    publish a fresh watermark → composite_score re-ranks node 2 above
-    node 1, even though node 1 has higher cosine."""
+    """Pre-populate activation_state with a very high B_i for node 2 + publish a fresh watermark → composite_score
+    re-ranks node 2 above node 1, even though node 1 has higher cosine.
+    """
     # Build memory + nodes + FAISS index FIRST so the DuckDB write below
     # adds to an already-initialized schema.
     emitted = []
@@ -187,8 +167,7 @@ async def test_cognee_search_with_fresh_watermark_reranks(
 async def test_cognee_search_survives_emit_failure(
     isolated_data_dir, isolated_shm,
 ):
-    """If bus_emit raises (broker dead, queue full, etc.) — _cognee_search
-    must still return results."""
+    """If bus_emit raises (broker dead, queue full, etc.) — _cognee_search must still return results."""
     def boom(*_args, **_kwargs):
         raise RuntimeError("simulated broker outage")
     mem = _make_memory_with_two_persistent_nodes(

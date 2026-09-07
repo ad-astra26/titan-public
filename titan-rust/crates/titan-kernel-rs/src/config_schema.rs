@@ -1,18 +1,4 @@
-//! config_schema — load + validate against the canonical `config_schema.toml`
-//! (RFP_config_as_shm_state_canonical_integrity §7.A / SPEC §14.A.1).
-//!
-//! Kept in kernel-rs (not titan-core) because schema validation is kernel-only:
-//! the in-kernel config daemon is the single validator (G21 single-writer). This
-//! avoids adding a `toml` dependency to titan-core. Per-key spec mirrors the
-//! Phase-0 generator: `type · constraint · reload · owner(set) · sensitive`.
-//!
-//! Format (one stanza/key, quoted dotted literal keys, two namespace tables):
-//! ```toml
-//! [config]
-//! "social_x.post_dispatch_tick_interval_seconds" = {type="float", constraint=">0", reload="hot", owner=["social_worker"], sensitive=false}
-//! [params]
-//! "synthesis.decision_authority.threshold" = {type="float", constraint="0..1", reload="hot", owner=["synthesis"], sensitive=false}
-//! ```
+//! config_schema — load + validate against the canonical `config_schema.toml`.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -46,8 +32,8 @@ struct RawSchema {
     params: HashMap<String, KeySpec>,
 }
 
-/// The loaded schema: one flat map of dotted-key → spec (config ⊎ params; the
-/// two namespaces are disjoint by INV-CFG-6, so a single map is unambiguous).
+/// The loaded schema: one flat map of dotted-key → spec (config ⊎ params; the two namespaces are disjoint, so a
+/// single map is unambiguous).
 #[derive(Debug, Clone)]
 pub struct ConfigSchema {
     entries: HashMap<String, KeySpec>,
@@ -110,8 +96,8 @@ impl ConfigSchema {
         self.entries.get(key)
     }
 
-    /// Validate the merged config against the schema, collecting EVERY violation.
-    /// Empty result ⇒ canonical. Each leaf must be declared + type-ok + constraint-ok.
+    /// Validate the merged config against the schema, collecting EVERY violation. Empty result ⇒ canonical. Each leaf
+    /// must be declared + type-ok + constraint-ok.
     pub fn validate(&self, merged: &toml::Value) -> Vec<ConfigError> {
         let mut flat = HashMap::new();
         flatten(merged, "", &mut flat);
@@ -145,8 +131,8 @@ impl ConfigSchema {
     }
 }
 
-/// Flatten a TOML table to dotted keys; array-of-tables → `<key>[].<leaf>`
-/// (element shape declared once, matching the Phase-0 generator + schema).
+/// Flatten a TOML table to dotted keys; array-of-tables → `<key>[].<leaf>` (element shape declared once, matching
+/// the Phase-0 generator + schema).
 fn flatten(val: &toml::Value, prefix: &str, out: &mut HashMap<String, toml::Value>) {
     match val {
         toml::Value::Table(t) => {
@@ -196,8 +182,8 @@ fn type_matches(declared: &str, v: &toml::Value) -> bool {
     }
 }
 
-/// Return `Some(reason)` if `value` violates `constraint`, else `None`.
-/// Supported: "" (none) · "a..b" (inclusive numeric range) · ">0" · ">=0".
+/// Return `Some(reason)` if `value` violates `constraint`, else `None`. Supported: "" (none) · "a..b" (inclusive
+/// numeric range) · ">0" · ">=0".
 fn constraint_violation(constraint: &str, v: &toml::Value) -> Option<String> {
     let c = constraint.trim();
     if c.is_empty() {

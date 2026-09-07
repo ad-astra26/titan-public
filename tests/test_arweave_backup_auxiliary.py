@@ -1,12 +1,4 @@
-"""Tests for AUXILIARY_BACKUP_PATHS relocation in TimeChainBackup (restore side).
-
-Verifies that maker_proposals.db (and any future auxiliary databases) are
-relocated to their disk paths during restore. Critical for governance state
-durability — without this, R8 signatures and Maker dialogue history would not
-survive infrastructure failure. (The create-time backup of these files now
-rides the unified `timechain` tier — data/timechain/auxiliary/maker_proposals.db
-is in RebirthBackup.TIMECHAIN_PATHS — not the retired create_snapshot_tarball.)
-"""
+"""Tests for AUXILIARY_BACKUP_PATHS relocation in TimeChainBackup (restore side)."""
 import io
 import os
 import tarfile

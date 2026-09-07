@@ -1,23 +1,4 @@
-"""
-Mini-Reasoning Layer — Fast, automatic perceptual grounding for meta-reasoning.
-
-System 1 cognition: runs every step, produces structured PatternBlocks
-that meta-reasoning (System 2) can reason about meaningfully.
-
-5 primitives:
-    DECOMPOSE — break grid into objects (connected components)
-    FILTER    — focus on what changed between steps
-    DISTILL   — reduce delta to single salient observation
-    COMPARE   — structural difference between two states
-    MATCH     — check against pattern primitive library
-
-Also tracks:
-    - Action-Effect Causal Memory (which actions produce which effects)
-    - Pattern Trend Window (sliding window of pattern profiles)
-    - Surprise Signal (unexpected pattern changes → NS boost)
-
-General-purpose: nothing here is game-specific.
-"""
+"""Mini-Reasoning Layer — Fast, automatic perceptual grounding for meta-reasoning."""
 import logging
 from dataclasses import dataclass, field
 from typing import Optional
@@ -71,12 +52,7 @@ class PatternBlock:
 # ═══════════════════════════════════════════════════════════════
 
 class MiniReasoningEngine:
-    """
-    Fast perceptual grounding layer.
-
-    Runs every ARC step. Produces PatternBlocks for meta-reasoning.
-    Maintains action-effect causal memory and pattern trend window.
-    """
+    """Fast perceptual grounding layer."""
 
     def __init__(self, trend_window: int = 10):
         self._trend_window = trend_window
@@ -110,11 +86,7 @@ class MiniReasoningEngine:
     # ─── DECOMPOSE ──────────────────────────────────────────────
 
     def decompose(self, grid: np.ndarray) -> list[GridObject]:
-        """Break grid into connected components (objects) by color.
-
-        Uses 4-connectivity flood fill. Background (color 0) is ignored.
-        Returns list of GridObject with bbox, centroid, size.
-        """
+        """Break grid into connected components (objects) by color."""
         rows, cols = grid.shape
         visited = np.zeros_like(grid, dtype=bool)
         objects = []
@@ -162,10 +134,7 @@ class MiniReasoningEngine:
                        prev_objects: list[GridObject],
                        curr_objects: list[GridObject],
                        action_id: int = -1) -> ActionEffect:
-        """Focus on what changed between two grid states.
-
-        Computes cell-level diff and tracks object movement/appearance/disappearance.
-        """
+        """Focus on what changed between two grid states."""
         diff_mask = prev_grid != curr_grid
         changed_cells = int(np.sum(diff_mask))
         total_cells = max(1, prev_grid.size)
@@ -286,11 +255,7 @@ class MiniReasoningEngine:
 
     def compute_surprise(self, action_id: int, effect: ActionEffect,
                          pattern_deltas: dict) -> float:
-        """Compute surprise: how unexpected was this action's effect?
-
-        Uses causal memory to predict expected effect, then measures
-        divergence from actual effect. High surprise = hypothesis opportunity.
-        """
+        """Compute surprise: how unexpected was this action's effect?"""
         if action_id < 0:
             return 0.0
 
@@ -344,11 +309,7 @@ class MiniReasoningEngine:
             self._causal_memory[action_id] = self._causal_memory[action_id][-20:]
 
     def get_action_profile(self, action_id: int) -> dict:
-        """Get summary of what an action typically does.
-
-        Returns dict with dominant_effect, avg_magnitude, consistency.
-        Designed for T2's RECALL personality.
-        """
+        """Get summary of what an action typically does."""
         effects = self._causal_memory.get(action_id, [])
         if not effects:
             return {"known": False}
@@ -377,11 +338,7 @@ class MiniReasoningEngine:
             self._pattern_history = self._pattern_history[-self._trend_window:]
 
     def get_trends(self) -> dict:
-        """Compute trend direction for each pattern over the window.
-
-        Returns {pattern_name: "rising"|"falling"|"stable"}.
-        Designed for T3's FORMULATE personality.
-        """
+        """Compute trend direction for each pattern over the window."""
         if len(self._pattern_history) < 3:
             return {}
 
@@ -412,18 +369,7 @@ class MiniReasoningEngine:
 
     def process_step(self, grid: np.ndarray, action_id: int = -1,
                      pattern_profile: Optional[dict] = None) -> PatternBlock:
-        """Run full mini-reasoning pipeline for one step.
-
-        Called every ARC step. Returns PatternBlock for meta-reasoning.
-
-        Args:
-            grid: Current grid state (numpy array)
-            action_id: Action that was just taken (-1 for first step)
-            pattern_profile: Pattern scores from pattern_primitives module
-
-        Returns:
-            PatternBlock with all pre-compiled observations
-        """
+        """Run full mini-reasoning pipeline for one step."""
         self._step += 1
         curr_grid = np.asarray(grid, dtype=np.float64)
         profile = pattern_profile or {}

@@ -1,10 +1,4 @@
-"""Tests for Fix A — per-worker HIBERNATE publish in shadow_orchestrator.
-
-Codifies the 2026-04-27 PM T2-shadow-swap-investigation finding: HIBERNATE
-must reach reply_only=True workers (IMW, observatory_writer) so they can
-hibernate cleanly and release DB locks BEFORE shadow's writers boot.
-The prior `dst="all"` broadcast skipped reply_only modules (bus.py:512).
-"""
+"""Tests for Fix A — per-worker HIBERNATE publish in shadow_orchestrator."""
 from __future__ import annotations
 
 import os
@@ -81,8 +75,9 @@ class TestHibernatePerWorkerPublish(unittest.TestCase):
                 f"Expected per-worker dst, found dst='all': {m}")
 
     def test_imw_receives_hibernate(self):
-        """Regression test: IMW must be in the publish list (it's reply_only=True
-        and was previously skipped by the dst='all' broadcast)."""
+        """Regression test: IMW must be in the publish list (it's reply_only=True and was previously skipped by the
+        dst='all' broadcast).
+        """
         self._run_phase(["imw", "memory", "spirit"])
         imw_hibernates = [
             m for m in self.bus.published
@@ -93,9 +88,9 @@ class TestHibernatePerWorkerPublish(unittest.TestCase):
                          f"{len(imw_hibernates)}")
 
     def test_other_signals_still_broadcast(self):
-        """SYSTEM_UPGRADE_STARTING + BUS_HANDOFF stay as dst='all'.
-        They reach socket-broker subscribers (no reply_only filter at
-        broker) and don't need per-worker fanout."""
+        """SYSTEM_UPGRADE_STARTING + BUS_HANDOFF stay as dst='all'. They reach socket-broker subscribers (no reply_only
+        filter at broker) and don't need per-worker fanout.
+        """
         self._run_phase(["imw"])
         sys_upgrade = [
             m for m in self.bus.published

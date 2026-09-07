@@ -1,21 +1,4 @@
-"""Phase 6 — OracleGate tests (§P6.A — INV-Syn-13 metabolic gate).
-
-Covers `titan_hcl/synthesis/oracle_gate.py` against SPEC §25.1 INV-Syn-13:
-
-    free oracles (cost_class="free"): always admit, no spend bookkeeping
-    metered oracles: admit IFF
-        admit_score = importance × (balance/baseline) ≥ admit_threshold
-        AND  remaining_daily_sol ≥ claim.cost_estimate_sol
-    gate-denied → GateDecision(admit=False, reason ∈ {metabolic_gate_denied,
-                                                       daily_budget_exhausted})
-
-Also covers:
-- build_gate_config defaults + numeric-coercion safety
-- zk_privacy_domains pulls from [synthesis.oracle.zk] (INV-Syn-14)
-- DDL helper is idempotent
-- Pathological config (baseline=0) falls back to module default
-- gate-denied verdicts still carry admit_score + latency_ms for auditability
-"""
+"""OracleGate tests (metabolic gate)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -39,10 +22,6 @@ from titan_hcl.synthesis.oracle_gate import (
 )
 
 
-# ─────────────────────────────────────────────────────────────────────────
-# Lightweight fakes (the real plugs land in P6.B–E; this test stays at
-# the gate's pure-functional surface).
-# ─────────────────────────────────────────────────────────────────────────
 
 
 @dataclass
@@ -119,7 +98,7 @@ def test_build_gate_config_none_input_returns_defaults():
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# zk_privacy_domains (INV-Syn-14 — privacy whitelist surface)
+# zk_privacy_domains (privacy whitelist surface)
 # ─────────────────────────────────────────────────────────────────────────
 
 
@@ -149,9 +128,6 @@ def test_zk_privacy_domains_reads_block():
     )
 
 
-# ─────────────────────────────────────────────────────────────────────────
-# OracleGate.admit — INV-Syn-13
-# ─────────────────────────────────────────────────────────────────────────
 
 
 def _default_gate() -> OracleGate:
@@ -159,7 +135,7 @@ def _default_gate() -> OracleGate:
 
 
 def test_free_oracle_always_admits_no_matter_what():
-    """INV-Syn-13: free oracles bypass the gate; balance/budget irrelevant."""
+    """free oracles bypass the gate; balance/budget irrelevant."""
     gate = _default_gate()
     decision = gate.admit(
         _FakeClaim(domain="code_correctness", payload={}, importance=0.0),
@@ -273,7 +249,7 @@ def test_pathological_zero_baseline_falls_back_to_default():
 
 
 def test_denied_verdict_still_carries_admit_score_and_latency():
-    """INV-Syn-13: gate-denied claims must still be auditable on-chain."""
+    """gate-denied claims must still be auditable on-chain."""
     gate = _default_gate()
     decision = gate.admit(
         _FakeClaim(domain="solana_tx_confirmed", payload={}, importance=0.0),

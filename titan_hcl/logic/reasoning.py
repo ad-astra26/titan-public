@@ -1,18 +1,4 @@
-"""
-titan_hcl/logic/reasoning.py — Mind's Deliberate Cognition.
-
-Reasoning engine with 7 composable logic primitives, cognitive EMA
-for neuromod stabilization, policy network for primitive selection,
-and Spirit observation protocol.
-
-Architecture:
-  Body (raw neuromods, NS programs) → gut signals rise via GroundUp
-  Mind (EMA-smoothed neuromods) → reasoning chains via logic primitives
-  Spirit (very slow EMA) → gentle nudges when reasoning stuck/exhausted
-
-The reasoning layer IS Mind's Thinking dimension properly realized.
-Feeling provides confidence. Willing provides commitment.
-"""
+"""titan_hcl/logic/reasoning.py — Mind's Deliberate Cognition."""
 import json
 import logging
 import math
@@ -41,20 +27,6 @@ PRIMITIVES = [
 
 NUM_ACTIONS = len(PRIMITIVES)  # 8
 
-# rFP β Phase 3 — Primitive-Affinity table for gut formula redesign.
-# Each NS program has visceral character that aligns with specific reasoning
-# primitives. Gut agreement is no longer the degenerate (1 - confidence)
-# formula but a measurement of how well firing programs match the chosen
-# primitive's semantic role.
-#
-# Encoding:
-#   1.0 = primary (program's defining cognitive operation)
-#   0.6 = secondary (program also resonates with this primitive)
-#   0.3 = explicit anti-affinity (program OPPOSES this primitive)
-#   not listed = 0.5 (true neutral — no contribution to gut)
-#
-# Formula: contribution = urgency × (affinity - 0.5) × 2  ∈ [-urgency, +urgency]
-# Symmetric by construction (Q4 lock-in 2026-04-16).
 PRIMITIVE_AFFINITY = {
     # Inner / autonomic programs
     "REFLEX":      {"CONCLUDE": 1.0},                        # end fast
@@ -86,14 +58,7 @@ DECOMPOSE_LABELS = {
 
 
 class ReasoningPolicyNet:
-    """Small feedforward network selecting which primitive to execute.
-
-    Input: observation + gut_signals + mind_neuromods + chain_state
-    Output: preference score per action (softmax → selection)
-
-    Architecture follows NeuralReflexNet pattern (manual numpy backprop,
-    Xavier init, gradient clipping) but outputs 8 action scores.
-    """
+    """Small feedforward network selecting which primitive to execute."""
 
     def __init__(self, input_dim: int, hidden_1: int = 48, hidden_2: int = 24,
                  learning_rate: float = 0.001):
@@ -150,11 +115,7 @@ class ReasoningPolicyNet:
 
     def train_step(self, x: np.ndarray, target_action: int,
                    advantage: float) -> float:
-        """Train via policy gradient (REINFORCE-style).
-
-        advantage > 0: encourage this action
-        advantage < 0: discourage this action
-        """
+        """Train via policy gradient (REINFORCE-style)."""
         scores = self.forward(x)
 
         # Softmax probabilities
@@ -298,15 +259,7 @@ class ReasoningPolicyNet:
 
 
 class CognitivePerception:
-    """EMA-filtered neuromod perception for Body/Mind/Spirit levels.
-
-    Body: raw (α=1.0) — reactive, per-tick
-    Mind: smoothed (α=0.05) — stable for reasoning chains
-    Spirit: very smooth (α=0.01) — patient, trend-aware
-
-    Validated with real data (2026-03-27):
-    GABA raw 0.16-0.77 → Mind ~0.35-0.55 → Spirit ~0.40-0.50
-    """
+    """EMA-filtered neuromod perception for Body/Mind/Spirit levels."""
 
     NEUROMOD_NAMES = ["DA", "5-HT", "NE", "ACh", "Endorphin", "GABA"]
 
@@ -345,23 +298,13 @@ class CognitivePerception:
         return np.array([self.mind[nm] for nm in self.NEUROMOD_NAMES])
 
     def get_reasoning_persistence(self) -> float:
-        """5-HT/GABA ratio — determines reasoning style.
-
-        High (>1.5): patient, thorough exploration
-        Low (<0.8): quick, decisive — cuts chains short
-        Balanced (~1.0): normal reasoning depth
-        """
+        """5-HT/GABA ratio — determines reasoning style."""
         sht = self.mind.get("5-HT", 0.5)
         gaba = self.mind.get("GABA", 0.5)
         return sht / (gaba + 0.1)
 
     def get_reasoning_temperature(self) -> float:
-        """Neuromod-derived temperature for action selection.
-
-        High DA → more exploratory (higher temperature)
-        High GABA → more conservative (lower temperature)
-        High NE → more focused (lower temperature)
-        """
+        """Neuromod-derived temperature for action selection."""
         da = self.mind.get("DA", 0.5)
         gaba = self.mind.get("GABA", 0.5)
         ne = self.mind.get("NE", 0.5)
@@ -388,11 +331,7 @@ class CognitivePerception:
 
 
 class SpiritReasoningObserver:
-    """Spirit watches reasoning quality. Gentle nudges only (max 2%).
-
-    Spirit perceives neuromods through very slow EMA (α=0.01),
-    sees long-term trends, not tick-by-tick noise.
-    """
+    """Spirit watches reasoning quality. Gentle nudges only (max 2%)."""
 
     def __init__(self, max_nudge: float = 0.02):
         self.max_nudge = max_nudge
@@ -403,13 +342,7 @@ class SpiritReasoningObserver:
         self._call_count = 0  # total observe() invocations (observability)
 
     def observe(self, reasoning_state: dict) -> float:
-        """Observe reasoning and return nudge [-max, +max].
-
-        Returns:
-            0.0: silent observation (default)
-            +max: "this feels right, keep going"
-            -max: "something is off, try different"
-        """
+        """Observe reasoning and return nudge [-max, +max]."""
         self._call_count += 1
         chain = reasoning_state.get("chain", [])
         confidence = reasoning_state.get("confidence", 0.5)
@@ -419,32 +352,16 @@ class SpiritReasoningObserver:
         nudge = 0.0
         nudge_reason = ""
 
-        # Stuck detection: same primitive repeated within current chain.
-        # Recalibrated 2026-04-08: chains in current operating mode rarely
-        # exceed 3 steps. Old threshold (chain≥6, last_3==prev_3) was
-        # structurally unreachable. New rule fires when the latest two
-        # primitives are identical at chain length ≥3 — the smallest
-        # reliable repetition signal in a 3-step chain.
         if chain_length >= 3 and chain[-1] == chain[-2]:
             nudge = -self.max_nudge  # "try something different"
             nudge_reason = "stuck"
             self._negative_nudges += 1
 
-        # Exhaustion detection: established chain with sub-baseline confidence.
-        # Recalibrated 2026-04-08: chains rarely exceed 3 steps so the old
-        # chain>8 threshold never fired. New rule fires when chain has at
-        # least 2 steps and confidence is below the 0.5 baseline.
         elif chain_length >= 2 and confidence < 0.45:
             nudge = -self.max_nudge  # "rest, let dreaming consolidate"
             nudge_reason = "exhausted"
             self._negative_nudges += 1
 
-        # Success reinforcement: clearly good outcome.
-        # Recalibrated 2026-04-08: actual operating range is conf 0.50-0.70,
-        # gut 0.30-0.45. Old thresholds (conf>0.7 AND gut>0.6) were never
-        # met. New thresholds fire on the high end of the actual range —
-        # intentionally tighter than negative branches (asymmetric: easier
-        # to correct, harder to reinforce, biases toward exploration).
         elif confidence > 0.60 and gut_agreement > 0.40:
             nudge = +self.max_nudge  # "this feels right"
             nudge_reason = "success"
@@ -501,11 +418,7 @@ class SpiritReasoningObserver:
 
 
 class ReasoningTransitionBuffer:
-    """Stores reasoning transitions for IQL training during dreams.
-
-    Each transition: (state, action, reward, next_state, done)
-    where state = policy network input vector.
-    """
+    """Stores reasoning transitions for IQL training during dreams."""
 
     def __init__(self, max_size: int = 2000):
         self.max_size = max_size
@@ -584,36 +497,13 @@ class ReasoningTransitionBuffer:
             return False
 
 
-# ── rFP α Mechanism A: Sequence-Quality Store ─────────────────────
-# Per-prefix EMA of terminal outcome score. Keys on tuple(chain[:step_idx]).
-# Visit-count-weighted for first N visits (true running mean), then fixed α.
-# LRU eviction at cap. No state bucketing in v1 (rFP §2a "start per-primitive").
 
 
 # PERSISTENCE_BY_DESIGN: SequenceQualityStore._table is loaded from the
 # EMA table JSON file on init via custom load pattern (dict rebuild from
 # prefix-hash iteration), not a self-assignment the scanner can trace.
 class SequenceQualityStore:
-    """Mechanism A — EMA table mapping primitive-prefix → expected terminal reward.
-
-    Built 2026-04-16 per rFP α §2a. Used to provide intermediate-step rewards
-    during reasoning chains: at step t with chain-so-far C[:t], query
-    `sequence_quality[C[:t]]` → lookup value multiplied by schedule weight.
-
-    Update cadence: on each chain conclusion, update the EMA for every
-    prefix of the completed chain with the terminal reward.
-
-    Count-weighted ramp:
-        visits < ramp_cutoff:  ema = running_mean (exact 1/n — trusts early aggregate)
-        visits ≥ ramp_cutoff:  ema = α × new + (1-α) × old (fixed rate, responsive)
-
-    Visit gate: query returns None (no signal) for prefixes with < visit_gate
-    visits — prevents spurious signal from under-sampled keys.
-
-    LRU eviction: when table exceeds cap, drop least-recently-updated entry.
-    Monitored via telemetry; rFP §2a anticipates growth to hundreds-thousands
-    of unique prefixes, cap 10k is generous.
-    """
+    """Mechanism A — EMA table mapping primitive-prefix → expected terminal reward."""
 
     def __init__(self, cap: int = 10000, visit_gate: int = 3,
                  ema_alpha: float = 0.1, ramp_cutoff: int = 20):
@@ -625,10 +515,7 @@ class SequenceQualityStore:
         self._evictions = 0  # Counter for telemetry
 
     def update_chain_prefixes(self, chain: list[str], terminal_reward: float) -> int:
-        """Update EMA for every prefix of the completed chain.
-
-        Returns number of prefixes updated.
-        """
+        """Update EMA for every prefix of the completed chain."""
         if not chain:
             return 0
         now = time.time()
@@ -656,10 +543,7 @@ class SequenceQualityStore:
         entry["last_ts"] = ts
 
     def query(self, prefix: tuple) -> Optional[float]:
-        """Return EMA if visit_gate satisfied, else None (no signal).
-
-        Updates last_ts for LRU ordering.
-        """
+        """Return EMA if visit_gate satisfied, else None (no signal)."""
         entry = self._table.get(prefix)
         if entry is None or entry["n"] < self._visit_gate:
             return None
@@ -668,10 +552,7 @@ class SequenceQualityStore:
 
     def query_blended(self, chain_prefix: list[str], last_k: int,
                       horizon_entire: float, horizon_last_k: float) -> float:
-        """Horizon-blended query per rFP §3 lock: 0.4 × entire + 0.6 × last_K.
-
-        Returns 0.0 if neither path returns signal (under-visited).
-        """
+        """Horizon-blended query per lock: 0.4 × entire + 0.6 × last_K."""
         entire = self.query(tuple(chain_prefix))
         lk_prefix = tuple(chain_prefix[-last_k:]) if len(chain_prefix) >= last_k else tuple(chain_prefix)
         last_k_v = self.query(lk_prefix)
@@ -737,7 +618,6 @@ class SequenceQualityStore:
                     "last_ts": float(entry["last_ts"]),
                 }
             self._evictions = int(data.get("evictions", 0))
-            # Restore config params (saved since schema 1 but were never loaded — 2026-04-17 fix)
             if "visit_gate" in data:
                 self._visit_gate = int(data["visit_gate"])
             if "ema_alpha" in data:
@@ -750,11 +630,7 @@ class SequenceQualityStore:
             return False
 
     def seed_from_archive(self, archive_rows: list[dict]) -> int:
-        """Bulk-seed from chain_archive rows. Used for warm-start on T1.
-
-        Each row: {"chain_sequence": [str], "outcome_score": float}.
-        Updates every prefix of every chain with its outcome_score.
-        """
+        """Bulk-seed from chain_archive rows."""
         seeded = 0
         now = time.time()
         for row in archive_rows:
@@ -769,29 +645,10 @@ class SequenceQualityStore:
         return seeded
 
 
-# ── rFP α Mechanism B: Step Value Net ─────────────────────────────
-# Tiny TD-regression net: V(state, chain_len, last_primitive) → terminal reward.
-# Input dim: policy_input_dim + 11 (conf + gut_agreement + chain_len_norm + last-prim one-hot 8).
-# Output: scalar predicted terminal reward.
-# Training: MSE vs z-score normalized terminal reward, running μ/σ via EMA.
 
 
 class StepValueNet:
-    """Mechanism B — tiny value net predicting terminal reward from mid-chain state.
-
-    Architecture (rFP α D1/D2 lock):
-        Input: policy_input + confidence + gut_agreement + chain_len_norm +
-               last_primitive_onehot(8)  →  total = policy_input_dim + 11
-        Hidden: 2 layers (default 64 + 32) ReLU, Xavier init
-        Output: 1 scalar (normalized), denormalized at inference
-
-    Training: TD regression — trains on completed chains during chain
-    conclusion. V-targets z-score normalized via running EMA (μ, σ) to
-    handle terminal-reward distribution drift (D25).
-
-    Cold-started in v1; warm-start path via offline pre-training on
-    action_chains_step table (Phase 0.5 persistence).
-    """
+    """Mechanism B — tiny value net predicting terminal reward from mid-chain state."""
 
     def __init__(self, policy_input_dim: int, hidden_1: int = 64, hidden_2: int = 32,
                  learning_rate: float = 0.001, vtarget_ema_alpha: float = 0.01):
@@ -813,7 +670,7 @@ class StepValueNet:
         self.w3 = np.random.randn(hidden_2, 1) * scale3
         self.b3 = np.zeros(1)
 
-        # V-target running normalization (D25)
+        # V-target running normalization
         self._vtarget_mean = 0.3   # seed near observed terminal-reward mean (~0.3)
         self._vtarget_std = 0.15   # seed std near observed range (~0.15)
         self._vtarget_alpha = vtarget_ema_alpha
@@ -828,10 +685,7 @@ class StepValueNet:
     def build_input(self, policy_input: np.ndarray, confidence: float,
                     gut_agreement: float, chain_len: int, max_chain: int,
                     last_primitive: Optional[str]) -> np.ndarray:
-        """Compose the 122D (or policy_input_dim+11) input vector.
-
-        last_primitive: None at chain start → all-zero one-hot.
-        """
+        """Compose the 122D (or policy_input_dim+11) input vector."""
         chain_len_norm = float(min(chain_len, max_chain)) / max(1, max_chain)
         last_prim_oh = np.zeros(NUM_ACTIONS, dtype=np.float64)
         if last_primitive and last_primitive in PRIMITIVES:
@@ -856,10 +710,7 @@ class StepValueNet:
         return v_norm * self._vtarget_std + self._vtarget_mean
 
     def train_step(self, x: np.ndarray, target_v: float) -> float:
-        """TD regression step. Updates running μ/σ then MSE-backprops.
-
-        target_v is the raw terminal reward; we z-score normalize for training.
-        """
+        """TD regression step. Updates running μ/σ then MSE-backprops."""
         # Update running μ/σ (EMA)
         delta = target_v - self._vtarget_mean
         self._vtarget_mean += self._vtarget_alpha * delta
@@ -954,12 +805,7 @@ class StepValueNet:
 
 def _primitive_compare(observation: np.ndarray, working_memory: list,
                        mind_neuromods: dict) -> dict:
-    """COMPARE: Detect similarity/difference between state regions.
-
-    ACh (attention) modulates granularity — high ACh → finer distinctions.
-    Compares inner Trinity [0:15] vs outer Trinity [15:30] — alignment
-    between internal state and external engagement.
-    """
+    """COMPARE: Detect similarity/difference between state regions."""
     ach = mind_neuromods.get("ACh", 0.5)
     threshold = 0.3 + (1.0 - ach) * 0.4  # High ACh → lower threshold → finer
 
@@ -998,11 +844,7 @@ def _primitive_compare(observation: np.ndarray, working_memory: list,
 
 def _primitive_if_then(observation: np.ndarray, working_memory: list,
                        mind_neuromods: dict) -> dict:
-    """IF_THEN: Conditional check based on observation thresholds.
-
-    DA (reward) drives acting on conclusions.
-    GABA (inhibition) gates: "strong enough evidence to act?"
-    """
+    """IF_THEN: Conditional check based on observation thresholds."""
     da = mind_neuromods.get("DA", 0.5)
     gaba = mind_neuromods.get("GABA", 0.5)
     act_threshold = 0.3 + gaba * 0.4  # High GABA → harder to trigger action
@@ -1027,10 +869,7 @@ def _primitive_if_then(observation: np.ndarray, working_memory: list,
 
 def _primitive_sequence(observation: np.ndarray, working_memory: list,
                         mind_neuromods: dict) -> dict:
-    """SEQUENCE: Ordered observation of multiple state aspects.
-
-    5-HT (patience) determines how many steps we complete.
-    """
+    """SEQUENCE: Ordered observation of multiple state aspects."""
     sht = mind_neuromods.get("5-HT", 0.5)
     max_steps = max(2, int(2 + sht * 3))  # 2-5 steps based on patience
 
@@ -1061,11 +900,7 @@ def _primitive_sequence(observation: np.ndarray, working_memory: list,
 
 def _primitive_associate(observation: np.ndarray, working_memory: list,
                          mind_neuromods: dict, mini_registry=None) -> dict:
-    """ASSOCIATE: Find most relevant working memory item OR mini-reasoner insight.
-
-    DA (reward) + Endorphin (recognition) drive association quality.
-    Hierarchical search: working memory first, then mini-experience summaries.
-    """
+    """ASSOCIATE: Find most relevant working memory item OR mini-reasoner insight."""
     endorphin = mind_neuromods.get("Endorphin", 0.5)
 
     # Search working memory
@@ -1105,10 +940,7 @@ def _primitive_associate(observation: np.ndarray, working_memory: list,
 
 def _primitive_decompose(observation: np.ndarray, working_memory: list,
                          mind_neuromods: dict) -> dict:
-    """DECOMPOSE: Split observation into labeled sub-vectors.
-
-    NE (analytical alertness) determines decomposition depth.
-    """
+    """DECOMPOSE: Split observation into labeled sub-vectors."""
     ne = mind_neuromods.get("NE", 0.5)
 
     parts = {}
@@ -1143,10 +975,7 @@ def _primitive_decompose(observation: np.ndarray, working_memory: list,
 
 def _primitive_loop(observation: np.ndarray, working_memory: list,
                     mind_neuromods: dict, last_result: Optional[dict] = None) -> dict:
-    """LOOP: Re-evaluate last result, looking for change.
-
-    GABA (stop) + 5-HT (persist) ratio determines whether to continue.
-    """
+    """LOOP: Re-evaluate last result, looking for change."""
     gaba = mind_neuromods.get("GABA", 0.5)
     sht = mind_neuromods.get("5-HT", 0.5)
 
@@ -1163,10 +992,7 @@ def _primitive_loop(observation: np.ndarray, working_memory: list,
 
 def _primitive_negate(observation: np.ndarray, working_memory: list,
                       mind_neuromods: dict, last_result: Optional[dict] = None) -> dict:
-    """NEGATE: Invert the last hypothesis.
-
-    Pure GABA-driven: "NOT this path — try the opposite."
-    """
+    """NEGATE: Invert the last hypothesis."""
     gaba = mind_neuromods.get("GABA", 0.5)
 
     inverted = {}
@@ -1201,32 +1027,12 @@ PRIMITIVE_FUNCTIONS = {
 # ── Main Reasoning Engine ─────────────────────────────────────────
 
 
-# PERSISTENCE_BY_DESIGN: ReasoningEngine._rr_* fields (rFP α residual-reasoning
-# state: _rr_enabled / _rr_phase1_end / _rr_phase2_end / _rr_step_snapshots /
-# _last_result) are re-read from the [reasoning] config section on every
-# __init__; the JSON save in _save_rr_activation_state exists for stats/
-# telemetry observability, not reconstruction. Step snapshots are cleared
-# per-chain on commit (line 1825) — per-chain transient.
 class ReasoningEngine:
-    """Mind's deliberate cognition through composable logic primitives.
-
-    Integrates:
-    - Policy network (selects primitives)
-    - Cognitive EMA (stabilized neuromod perception)
-    - Spirit observer (gentle nudges)
-    - Working memory (reasoning context)
-    - Transition buffer (IQL training data)
-
-    Called once per Mind-rate tick in spirit_worker.
-    """
+    """Mind's deliberate cognition through composable logic primitives."""
 
     def __init__(self, config: dict = None):
         cfg = config or {}
 
-        # BUG-I-007-REASON-COUNTER-RESET: every ReasoningEngine instantiation
-        # logs a WARN-level breadcrumb so an unexpected counter reset
-        # (4→0 with no parent restart) leaves a clear audit trail. Pair with
-        # `_load_totals` log which distinguishes fresh-boot vs restored.
         logger.warning(
             "[Reasoning] ReasoningEngine.__init__ called (PID=%d) — "
             "counters will be loaded from disk if reasoning_totals.json exists",
@@ -1276,16 +1082,8 @@ class ReasoningEngine:
         self._last_result: Optional[dict] = None
         self._loop_count: int = 0
         self._total_chains: int = 0
-        # Lifetime COMMIT count. Renamed from `_total_conclusions` (2026-06-11):
-        # it only ever incremented in the COMMIT branch, but the misleading
-        # name + a readout that never emitted total_commits/commit_rate trapped
-        # readers into "commit_rate=0 fleet-wide" when the engine commits ~86%.
         self._total_commits: int = 0
         self._total_reasoning_steps: int = 0
-        # Session-since-boot reasoning telemetry — feeds the readout fields the
-        # reasoning_state publisher + SHM-slot schema declare but get_stats()
-        # never produced (action_distribution / avg_chain_length / last_action /
-        # last_outcome / current_active), so they were hardcoded to defaults.
         self._action_counts: dict[str, int] = {"COMMIT": 0, "HOLD": 0, "ABANDON": 0}
         self._concluded_total: int = 0
         self._chain_len_sum: int = 0
@@ -1298,16 +1096,8 @@ class ReasoningEngine:
         # Load saved state
         self.policy.load(os.path.join(self.save_dir, "policy_net.json"))
         self.buffer.load(os.path.join(self.save_dir, "buffer.json"))
-        # 2026-04-13: persist lifetime totals across restarts so commit_rate,
-        # historical observability, and the "dormant reasoning" bug don't
-        # reappear after every spirit/titan_hcl restart. Previously only
-        # policy+buffer were saved, losing chain counters on every reboot.
         self._load_totals()
 
-        # ── rFP α Reasoning Rewards (Phase 1 infrastructure) ──────────
-        # Config section [reasoning_rewards] in titan_params.toml.
-        # v1 ships ALL code; phase schedule controlled by weights.
-        # Phase 1 has weights=0 → telemetry only, no behavior change.
         _rr = get_params("reasoning_rewards") or {}
         self._rr_enabled = bool(_rr.get("enabled", True))
         self._rr_publish = bool(_rr.get("publish_enabled", False))
@@ -1325,12 +1115,6 @@ class ReasoningEngine:
         self._rr_horizon_entire = float(_rr.get("mech_a_horizon_entire", 0.4))
         self._rr_horizon_last_k = float(_rr.get("mech_a_horizon_last_k", 0.6))
         self._rr_horizon_k = int(_rr.get("mech_a_horizon_k", 3))
-        # §7.D-A2: default 0.55 STARVED reasoning_strategy (live commits hover
-        # ~0.47 < 0.55 → the payload was NEVER produced → consumer formed=0). CGN
-        # is fully IQL — the value learner needs the WHOLE commit-reward
-        # distribution, not a pre-filter to high-reward strategies; COMMIT is
-        # already the success gate. Default 0.0 = ground every commit (reward is
-        # the IQL training signal, not a threshold). Still config-overridable.
         self._rr_cgn_threshold = float(_rr.get("cgn_emission_threshold", 0.0))
 
         # Mechanism A — sequence-quality EMA store
@@ -1352,44 +1136,22 @@ class ReasoningEngine:
         )
         self.step_value_net.load(os.path.join(self.save_dir, "value_head.json"))
 
-        # Per-chain rFP α state — reset by _start_chain
+        # Per-chain α state — reset by _start_chain
         self._rr_cum_bonus: float = 0.0   # Σ intermediate reward this chain (cap = _rr_cap)
         self._rr_threshold_crossed: bool = False  # one-shot per chain
         self._rr_prev_confidence: float = 0.5
-        # Chain-to-chain reasoning DEPTH tracker (Fix 2, BUG-CGN-CAUSAL-EFFECT-
-        # METADATA-DROPPED reasoning_strategy): the cgn causal extractor reads
-        # depth_delta to form chain_deeper/shallower hypotheses instead of the
-        # degenerate reward-bucket. Persists ACROSS chains (NOT per-chain reset)
-        # so the delta is a real this-chain-vs-last comparison.
         self._rr_prev_chain_length: int = 0
         # Per-chain step snapshots for Mechanism B online training at conclusion
-        # and for action_chains_step SQLite persistence (Phase 0.5).
+        # and for action_chains_step SQLite persistence.
         self._rr_step_snapshots: list[dict] = []
 
-        # rFP α: chains_at_activation — enables the phase schedule to be
-        # RELATIVE to when publish_enabled was first turned on, not absolute
-        # on the lifetime counter. Without this, a Titan with lifetime
-        # _total_chains=4881 would skip phase 1+2 on first activation and
-        # jump to phase 3 with cold Mechanism B. Persisted via reasoning_totals.json.
         self._rr_chains_at_activation: Optional[int] = None
         self._rr_load_activation_offset()
 
     def tick(self, observation: np.ndarray, gut_signals: dict,
              body_state: dict, raw_neuromods: dict,
              working_memory_items: list, dt: float = 1.0) -> dict:
-        """One reasoning step per Mind-rate tick.
-
-        Args:
-            observation: enriched observation vector (75-79D)
-            gut_signals: {program_name: last_urgency} from NS programs
-            body_state: {fatigue, chi_total, metabolic_drain, is_dreaming}
-            raw_neuromods: {DA, 5-HT, NE, ACh, Endorphin, GABA}
-            working_memory_items: list of dicts from working_memory.get_context()
-            dt: delta time (for dt-parameterized operations)
-
-        Returns:
-            dict with action ("CONTINUE", "COMMIT", "HOLD", "ABANDON") and details
-        """
+        """One reasoning step per Mind-rate tick."""
         # Don't reason during dreams
         if body_state.get("is_dreaming", False):
             if self.is_active:
@@ -1475,14 +1237,12 @@ class ReasoningEngine:
         # 10. Spirit observes
         self.spirit_nudge = self.observer.observe(self.get_reasoning_state())
 
-        # 10b. rFP α — compute intermediate reward (Phase 1 telemetry-only
-        # unless publish_enabled + past phase1 gate). See _compute_step_reward.
         next_input = self._build_policy_input(
             observation, gut_signals, working_memory_items)
         step_reward, rr_tele = self._compute_step_reward(
             policy_input=policy_input, action_name=action_name,
         )
-        # Snapshot for Mechanism B online training at conclusion + Phase 0.5
+        # Snapshot for Mechanism B online training at conclusion
         # persistence. Keeps per-step state so V_step(s_k, chain[:k]) can be
         # reconstructed accurately for TD regression.
         if self._rr_enabled and len(self._rr_step_snapshots) < 40:
@@ -1496,7 +1256,7 @@ class ReasoningEngine:
                 "intermediate_reward": step_reward,
             })
 
-        # 11. Record transition for IQL — now uses shaped reward (Phase 2+)
+        # 11. Record transition for IQL — now uses shaped reward
         self.buffer.record(
             state=policy_input, action=action_idx, reward=step_reward,
             next_state=next_input, done=False,
@@ -1516,25 +1276,14 @@ class ReasoningEngine:
         }
 
     def _rr_current_phase_weights(self) -> tuple[float, float]:
-        """Return (weight_A, weight_B) based on schedule phase.
-
-        Phase gate counts are RELATIVE to chains_at_activation, not absolute
-        on the lifetime counter. On first observation of publish_enabled=true,
-        chains_at_activation is latched to the current lifetime _total_chains,
-        so the phase schedule runs its full arc from that moment.
-
-        Phase 1 (offset < phase1_end):           (0, 0)   — telemetry only
-        Phase 2 (phase1_end ≤ offset < phase2_end):  (w_a_p2, w_b_p2)
-        Phase 3 (offset ≥ phase2_end):           (w_a_p3, w_b_p3)
-        """
+        """Return (weight_A, weight_B) based on schedule phase."""
         if not self._rr_enabled or not self._rr_publish:
             return (0.0, 0.0)
         # Latch activation baseline on first active tick after publish_enabled=true
         if self._rr_chains_at_activation is None:
             self._rr_chains_at_activation = int(self._total_chains)
             logger.info(
-                "[Reasoning/rFP-α] phase schedule anchored — "
-                "chains_at_activation=%d (phase1_end=+%d, phase2_end=+%d)",
+                "[Reasoning/plan-α] phase schedule anchored — chains_at_activation=%d (phase1_end=+%d, phase2_end=+%d)",
                 self._rr_chains_at_activation,
                 self._rr_phase1_end, self._rr_phase2_end)
             self._rr_save_activation_offset()
@@ -1564,11 +1313,12 @@ class ReasoningEngine:
                 json.dump(data, f, indent=2)
             os.replace(tmp, path)
         except Exception as e:
-            logger.warning("[Reasoning/rFP-α] save activation offset failed: %s", e)
+            logger.warning("[Reasoning/plan-α] save activation offset failed: %s", e)
 
     def _rr_load_activation_offset(self) -> None:
-        """Restore chains_at_activation from disk. Safe on first boot
-        (missing file → stays None, will be latched on first active tick)."""
+        """Restore chains_at_activation from disk. Safe on first boot (missing file → stays None, will be latched on
+        first active tick).
+        """
         try:
             path = self._rr_activation_state_path()
             if not os.path.exists(path):
@@ -1579,26 +1329,14 @@ class ReasoningEngine:
             if val is not None:
                 self._rr_chains_at_activation = int(val)
                 logger.info(
-                    "[Reasoning/rFP-α] chains_at_activation restored from disk: %d",
+                    "[Reasoning/plan-α] chains_at_activation restored from disk: %d",
                     self._rr_chains_at_activation)
         except Exception as e:
-            logger.warning("[Reasoning/rFP-α] load activation offset failed: %s", e)
+            logger.warning("[Reasoning/plan-α] load activation offset failed: %s", e)
 
     def _compute_step_reward(self, policy_input: np.ndarray,
                              action_name: str) -> tuple[float, dict]:
-        """rFP α §2a — intermediate reward at current step.
-
-        Always computes all four components for telemetry. Returns actual
-        injected reward (0.0 in Phase 1) and a telemetry dict.
-
-        Components:
-          - mech_a: blended sequence-quality lookup (0.4×entire + 0.6×last_K)
-          - mech_b: StepValueNet(state + chain_len + last_prim) denormalized
-          - bonus_growth: max(0, Δconf) × coeff, cap 0.05/step
-          - bonus_thresh: 0.1 one-shot when confidence first crosses 0.6
-
-        Cap: cumulative intermediate reward per chain bounded at _rr_cap (0.2).
-        """
+        """α — intermediate reward at current step."""
         wa, wb = self._rr_current_phase_weights()
 
         # Mechanism A — horizon-blended prefix lookup
@@ -1624,12 +1362,12 @@ class ReasoningEngine:
             logger.warning("[Reasoning/MechB] predict failed: %s", e)
             mech_b_signal = 0.0
 
-        # Companion bonus 1 — confidence growth (D12)
+        # Companion bonus 1 — confidence growth
         conf_delta = self.confidence - self._rr_prev_confidence
         bonus_growth = min(self._rr_conf_step_cap,
                            max(0.0, conf_delta) * self._rr_conf_coeff)
 
-        # Companion bonus 2 — threshold crossing (D13, one-shot per chain)
+        # Companion bonus 2 — threshold crossing (one-shot per chain)
         bonus_thresh = 0.0
         if (not self._rr_threshold_crossed
                 and self.confidence >= self._rr_thresh_point
@@ -1641,10 +1379,6 @@ class ReasoningEngine:
         gross = (wa * mech_a_signal + wb * mech_b_signal
                  + bonus_growth + bonus_thresh)
 
-        # Phase gate: if publish_enabled=false OR chain < phase1_end →
-        # weights are (0,0). Zero INJECTED reward, but all components still
-        # logged via telemetry. Bonuses also suppressed in this window so
-        # that Phase 1 is a clean "telemetry-only" validation run.
         is_active_phase = (wa > 0.0 or wb > 0.0)
         if is_active_phase:
             remaining = max(0.0, self._rr_cap - self._rr_cum_bonus)
@@ -1670,8 +1404,7 @@ class ReasoningEngine:
         }
         # Per-step log (INFO level — keep concise to avoid spam)
         logger.info(
-            "[Reasoning/rFP-α] step=%d prim=%s conf=%.3f Δconf=%+.3f "
-            "mech_a=%.3f mech_b=%.3f bonus_g=%.3f bonus_t=%.3f "
+            "[Reasoning/plan-α] step=%d prim=%s conf=%.3f Δconf=%+.3f mech_a=%.3f mech_b=%.3f bonus_g=%.3f bonus_t=%.3f "
             "w=(%.2f,%.2f) actual=%.3f cum=%.3f/%.2f",
             len(self.chain), action_name, self.confidence, conf_delta,
             mech_a_signal, mech_b_signal, bonus_growth, bonus_thresh,
@@ -1680,13 +1413,7 @@ class ReasoningEngine:
         return actual, tele
 
     def _should_start_reasoning(self, gut_signals: dict, body_state: dict) -> bool:
-        """Determine if there's enough stimulus to begin reasoning.
-
-        Reasoning starts when:
-        - Any NS program has high urgency (gut feeling says "pay attention")
-        - Or METABOLISM signals energy availability
-        - AND body is not too fatigued
-        """
+        """Determine if there's enough stimulus to begin reasoning."""
         if body_state.get("fatigue", 0) > 0.6:
             return False
         if body_state.get("chi_total", 0.5) < 0.25:
@@ -1719,7 +1446,7 @@ class ReasoningEngine:
         self._loop_count = 0
         self._chain_start_time = time.time()
         self._total_chains += 1
-        # rFP α — reset per-chain reward state
+        # α — reset per-chain reward state
         self._rr_cum_bonus = 0.0
         self._rr_threshold_crossed = False
         self._rr_prev_confidence = 0.5   # matches initial self.confidence
@@ -1731,7 +1458,7 @@ class ReasoningEngine:
         # Check Mind Willing: body ready?
         body_ready = self._body_ready(body_state)
 
-        # Compute final gut agreement against CONCLUDE primitive (Phase 3)
+        # Compute final gut agreement against CONCLUDE primitive
         self._update_gut_agreement(gut_signals, current_primitive="CONCLUDE")
 
         # Determine action
@@ -1783,10 +1510,6 @@ class ReasoningEngine:
             done=True,
         )
 
-        # ── rFP α — update Mechanism A + train Mechanism B ─────────────
-        # Mechanism A: update EMA for every prefix of the completed chain.
-        # Always runs (independent of publish_enabled) so table accumulates
-        # during Phase 1 telemetry window, ready for Phase 2 activation.
         outcome_score_for_mech_a = float(reward)
         a_updated = 0
         if self._rr_enabled and self.chain:
@@ -1798,7 +1521,7 @@ class ReasoningEngine:
                 logger.warning("[Reasoning/MechA] update failed: %s", e)
 
         # Mechanism B: TD regression on per-step snapshots toward terminal reward.
-        # Always runs so B learns continuously from Phase 1 onward.
+        # Always runs so B learns continuously from onward.
         b_trained = 0
         if self._rr_enabled and self._rr_step_snapshots:
             try:
@@ -1817,7 +1540,7 @@ class ReasoningEngine:
             except Exception as e:
                 logger.warning("[Reasoning/MechB] train failed: %s", e)
 
-        # Phase 0.5 step-snapshot persistence (D3+D18) — append to SQLite
+        # step-snapshot persistence — append to SQLite
         # `action_chains_step` table for offline Mechanism B warm-start path.
         # Table auto-created on first write; 7-day retention on engine save.
         if self._rr_enabled and self._rr_step_snapshots:
@@ -1829,16 +1552,9 @@ class ReasoningEngine:
                 if self._total_chains % 20 == 0:
                     logger.warning("[Reasoning/StepPersist] %s", e)
 
-        # rFP α §2b / §7.D-A2 — CGN reasoning_strategy emission prep.
-        # On every COMMIT (outcome_score >= cgn_emission_threshold, default 0.0),
-        # attach a payload (incl. the 30D state_embedding_tier1) to the conclusion
-        # dict. The CALLER (cognitive_worker, post-D8-3 spirit retirement — NOT
-        # spirit_worker) emits the IQL-complete CGN_TRANSITION on the bus
-        # (cognitive_worker:~4382). META-CGN observes via normal CGN→META (D16).
         if action == "COMMIT" and self._rr_enabled:
             try:
                 if reward >= self._rr_cgn_threshold:
-                    # state_embedding = tier1 30D slice (D15 lock)
                     _tier1 = observation[:30].tolist() if len(observation) >= 30 else observation.tolist()
                     # neuromod_state = current EMA'd mind-level perception
                     _nm_state = {
@@ -1851,11 +1567,6 @@ class ReasoningEngine:
                         "confidence_final": round(float(self.confidence), 4),
                         "gut_agreement_final": round(float(self.gut_agreement), 4),
                         "chain_length": len(self.chain),
-                        # Fix 2 reasoning_strategy effect-delta — REAL chain-to-chain
-                        # depth change. The cgn causal extractor reads depth_delta
-                        # (abs>=1 → chain_deeper/shallower) so reasoning_strategy forms
-                        # on reasoning-depth shifts, not the degenerate reward-bucket.
-                        # Flows via outcome_context → record_outcome:597 → t.metadata.
                         "depth_delta": len(self.chain) - self._rr_prev_chain_length,
                         "state_embedding_tier1": _tier1,
                         "neuromod_state": _nm_state,
@@ -1874,7 +1585,7 @@ class ReasoningEngine:
         self._last_result = None
         self._strategy_bias = None   # Clear meta-reasoning bias on chain end
         self._intuition_bias = None  # Clear vertical convergence bias on chain end
-        self._rr_step_snapshots = []  # rFP α — clear per-chain snapshots
+        self._rr_step_snapshots = []  # α — clear per-chain snapshots
 
         # Session-since-boot telemetry for the reasoning readout
         # (action_distribution / avg_chain_length / last_action / last_outcome).
@@ -1909,11 +1620,7 @@ class ReasoningEngine:
         return result
 
     def _body_ready(self, body_state: dict) -> bool:
-        """Check if Body can support action execution.
-
-        Uses chi_total and metabolic_drain (NOT chi_circulation which is
-        structurally near-zero at 0.29Hz tick rate until Schumann fix).
-        """
+        """Check if Body can support action execution."""
         if body_state.get("is_dreaming", False):
             return False
         if body_state.get("fatigue", 0) > 0.7:
@@ -1951,34 +1658,12 @@ class ReasoningEngine:
         self.confidence = max(0.0, min(1.0,
                               self.confidence + self.spirit_nudge))
 
-        # Update gut agreement against the just-executed primitive (Phase 3)
+        # Update gut agreement against the just-executed primitive
         self._update_gut_agreement(gut_signals, current_primitive=primitive)
 
     def _update_gut_agreement(self, gut_signals: dict,
                               current_primitive: str | None = None) -> None:
-        """rFP β Phase 3 — primitive-affinity gut formula.
-
-        Replaces the degenerate (1 - abs(conf - mean_urgency)) formula
-        which collapsed to (1 - conf) when all NS urgencies were 0.
-
-        New formula: gut measures how well firing programs align with the
-        currently-executing reasoning primitive. Each program has primitive
-        affinities (PRIMITIVE_AFFINITY table) — primary at 1.0, secondary
-        at 0.6, anti-affinity at 0.3, neutral default at 0.5.
-
-        Symmetric formula: contribution = urgency × (affinity - 0.5) × 2
-            affinity 1.0 → +urgency
-            affinity 0.6 → +0.2 × urgency
-            affinity 0.5 → 0 (neutral, no contribution)
-            affinity 0.3 → -0.4 × urgency
-            affinity 0   → -urgency
-
-        gut_agreement = 0.5 + 0.5 × (sum_contribution / total_urgency)
-            → in [0, 1], 0.5 = no information / neutral
-
-        Backward compat: if current_primitive=None (e.g. legacy callers),
-        use mean-urgency mode for graceful fallback.
-        """
+        """β — primitive-affinity gut formula."""
         if not gut_signals:
             self.gut_agreement = 0.5
             return
@@ -1996,7 +1681,7 @@ class ReasoningEngine:
             self.gut_agreement = 1.0 - abs(self.confidence - mean_urgency)
             return
 
-        # Primitive-affinity gut (Phase 3)
+        # Primitive-affinity gut
         prim = current_primitive.upper()
         total_contribution = 0.0
         total_urgency = 0.0
@@ -2014,7 +1699,7 @@ class ReasoningEngine:
         # Map to [0, 1] with 0.5 = neutral
         new_gut = 0.5 + 0.5 * max(-1.0, min(1.0, net))
 
-        # Phase 3 idea #2: time-smoothed gut via EMA. Less reactive to
+        # idea #2: time-smoothed gut via EMA. Less reactive to
         # single-tick fluctuations; closer to "felt sense" than instantaneous
         # measurement. Alpha = 0.3 → ~3-tick effective half-life.
         gut_ema_alpha = getattr(self, '_gut_ema_alpha', 0.3)
@@ -2022,10 +1707,7 @@ class ReasoningEngine:
         self.gut_agreement = (1.0 - gut_ema_alpha) * prev_gut + gut_ema_alpha * new_gut
 
     def _extract_plan(self) -> dict:
-        """Extract a reasoning plan from the chain results.
-
-        This plan feeds into L8/L9 language generation.
-        """
+        """Extract a reasoning plan from the chain results."""
         plan = {
             "intent": "reflect",
             "elements": [],
@@ -2057,14 +1739,7 @@ class ReasoningEngine:
         return plan
 
     def _compute_terminal_reward(self, conclusion: dict, gut_signals: dict) -> float:
-        """Compute reward for completed reasoning chain.
-
-        Components:
-        - Semantic fidelity (0.30) — did we address the stimulus?
-        - Gut agreement (0.20) — intuition-reasoning alignment
-        - Exploration (0.15) — reward thinking depth, penalize premature exit
-        - Neuromod satisfaction (0.10) — did it feel right?
-        """
+        """Compute reward for completed reasoning chain."""
         confidence = conclusion["confidence"]
         gut = conclusion["gut_agreement"]
         chain_len = conclusion["chain_length"]
@@ -2118,13 +1793,7 @@ class ReasoningEngine:
         self._strategy_bias = None
 
     def set_intuition_bias(self, bias: np.ndarray) -> None:
-        """Set soft intuition bias from vertical convergence (M12).
-
-        Much softer than strategy_bias (±0.3 vs ±3.0). Additive with strategy.
-        When DELEGATE is active AND intuition agrees, signals reinforce.
-        When they disagree, intuition is too soft to override DELEGATE.
-        Cleared on chain end.
-        """
+        """Set soft intuition bias from vertical convergence (M12)."""
         self._intuition_bias = np.clip(
             np.array(bias, dtype=np.float32), -0.3, 0.3
         ) if bias is not None else None
@@ -2142,11 +1811,7 @@ class ReasoningEngine:
         return self._mini_registry.query_all()
 
     def _build_mini_summary_vector(self) -> np.ndarray:
-        """Build 16D vector from 4 mini-reasoner summaries (4D each).
-
-        Each domain contributes: [relevance, confidence, primitive_idx_norm, active_flag]
-        Order: spatial, observation, language, self_exploration
-        """
+        """Build 16D vector from 4 mini-reasoner summaries (4D each)."""
         vec = np.zeros(16)
         if not self._mini_registry:
             return vec
@@ -2168,14 +1833,7 @@ class ReasoningEngine:
     def _build_policy_input(self, observation: np.ndarray,
                             gut_signals: dict,
                             working_memory_items: list) -> np.ndarray:
-        """Build input vector for policy network.
-
-        Components:
-        - observation (75-79D from enriched feature set)
-        - gut_signals summary (11D: one urgency per NS program)
-        - mind_neuromods EMA (6D)
-        - chain_state (3D: chain_length_norm, confidence, persistence_ratio)
-        """
+        """Build input vector for policy network."""
         parts = [observation]
 
         # Gut signals — fixed order for 11 programs
@@ -2213,11 +1871,7 @@ class ReasoningEngine:
         return combined
 
     def consolidate_training(self, boost_factor: float = 2.0) -> dict:
-        """Dream-time training. Called during dream cycles.
-
-        Samples from transition buffer and trains policy network
-        with boosted learning rate.
-        """
+        """Dream-time training. Called during dream cycles."""
         sample = self.buffer.sample(batch_size=32)
         if sample is None:
             return {"trained": False, "reason": "insufficient_data",
@@ -2259,12 +1913,8 @@ class ReasoningEngine:
         """Persist policy network, transition buffer, and lifetime totals."""
         self.policy.save(os.path.join(self.save_dir, "policy_net.json"))
         self.buffer.save(os.path.join(self.save_dir, "buffer.json"))
-        # 2026-04-13: persist reasoning-engine lifetime counters so they
-        # survive restarts. save_all previously dropped these — which meant
-        # commit_rate shown in social posts was session-lifetime only and
-        # often looked like "1% dormant" after a fresh boot.
         self._save_totals()
-        # rFP α: persist Mechanism A table + Mechanism B weights + activation offset
+        # α: persist Mechanism A table + Mechanism B weights + activation offset
         if self._rr_enabled:
             try:
                 self.seq_quality_store.save(
@@ -2273,17 +1923,17 @@ class ReasoningEngine:
                     os.path.join(self.save_dir, "value_head.json"))
                 self._rr_save_activation_offset()
             except Exception as e:
-                logger.warning("[Reasoning/rFP-α] save_all failed: %s", e)
-            # Phase 0.5 retention trim (on engine save, not per-chain)
+                logger.warning("[Reasoning/plan-α] save_all failed: %s", e)
+            # retention trim (on engine save, not per-chain)
             try:
                 self._rr_trim_step_snapshots_retention()
             except Exception as e:
                 logger.warning("[Reasoning/StepPersist] trim failed: %s", e)
 
     def _save_totals(self) -> None:
-        """Persist _total_chains / _total_commits / _total_reasoning_steps to
-        reasoning_totals.json (atomic replace). Called from save_all() on every
-        persist cycle."""
+        """Persist _total_chains / _total_commits / _total_reasoning_steps to reasoning_totals.json (atomic replace).
+        Called from save_all() on every persist cycle.
+        """
         try:
             path = os.path.join(self.save_dir, "reasoning_totals.json")
             data = {
@@ -2295,7 +1945,6 @@ class ReasoningEngine:
                 # code still restores the lifetime commit count from this key.
                 "total_conclusions": int(self._total_commits),
                 "total_reasoning_steps": int(self._total_reasoning_steps),
-                # v4 persistence gap fixes (2026-04-17)
                 "strategy_bias": self._strategy_bias.tolist() if getattr(self, '_strategy_bias', None) is not None else None,
                 "intuition_bias": self._intuition_bias.tolist() if getattr(self, '_intuition_bias', None) is not None else None,
             }
@@ -2307,13 +1956,13 @@ class ReasoningEngine:
             logger.warning("[Reasoning] _save_totals failed: %s", e)
 
     def _load_totals(self) -> None:
-        """Restore lifetime counters from reasoning_totals.json. Safe on
-        first boot (missing file → counters stay at 0). Logs if file was
-        written by a different schema version."""
+        """Restore lifetime counters from reasoning_totals.json. Safe on first boot (missing file → counters stay at 0).
+        Logs if file was written by a different schema version.
+        """
         try:
             path = os.path.join(self.save_dir, "reasoning_totals.json")
             if not os.path.exists(path):
-                # BUG-I-007-REASON-COUNTER-RESET: fresh-boot path produces a
+                # fresh-boot path produces a
                 # WARN so an unexpected counter reset (file gone but parent
                 # process still alive) is visible in brain logs.
                 logger.warning(
@@ -2335,7 +1984,6 @@ class ReasoningEngine:
                 data.get("total_commits", data.get("total_conclusions", 0)))
             self._total_reasoning_steps = int(
                 data.get("total_reasoning_steps", 0))
-            # v4 persistence gap fixes (2026-04-17)
             if data.get("strategy_bias") is not None and hasattr(self, '_strategy_bias'):
                 import numpy as np
                 self._strategy_bias = np.array(data["strategy_bias"], dtype=np.float32)
@@ -2352,10 +2000,6 @@ class ReasoningEngine:
         except Exception as e:
             logger.warning("[Reasoning] _load_totals failed: %s", e)
 
-    # ── rFP α Phase 0.5 — action_chains_step persistence ──────────────
-    # Stores per-step snapshots for offline Mechanism B pre-training.
-    # Schema kept minimal: chain_id + step_idx keyed, JSON blob for details.
-    # 7-day retention, trimmed on save_all().
 
     _RR_STEP_TABLE_DDL = """
         CREATE TABLE IF NOT EXISTS action_chains_step (
@@ -2383,15 +2027,8 @@ class ReasoningEngine:
     """
 
     def _rr_step_db_conn(self):
-        """Open SQLite connection to inner_memory.db, ensuring tables exist.
-
-        Uses same DB as action_chains/chain_archive (single-file convenience).
-        Caller responsible for closing; we do this inline with `with`.
-        """
+        """Open SQLite connection to inner_memory.db, ensuring tables exist."""
         import sqlite3
-        # timeout=10.0 matches Layer 2 convention for inner_memory.db writers
-        # (rFP_inner_memory_db_write_contention, 2026-04-15). Shorter timeouts
-        # fail fast under multi-writer contention even with WAL enabled.
         db_path = "data/inner_memory.db"
         conn = sqlite3.connect(db_path, timeout=10.0)
         conn.execute(self._RR_STEP_TABLE_DDL)
@@ -2400,14 +2037,7 @@ class ReasoningEngine:
         return conn
 
     def _rr_persist_step_snapshots(self, reward: float, action: str) -> None:
-        """Insert current chain's step snapshots into action_chains_step.
-
-        Only called if _rr_step_snapshots is non-empty.
-        Uses _total_chains as chain_id (lifetime counter, monotonic).
-
-        Writes through IMW client when persistence.enabled=true; falls through
-        to direct safe_connect() otherwise (behavior unchanged).
-        """
+        """Insert current chain's step snapshots into action_chains_step."""
         if not self._rr_step_snapshots:
             return
         # Ensure schema (idempotent — opens direct conn, closes immediately)
@@ -2447,10 +2077,7 @@ class ReasoningEngine:
             raise RuntimeError(f"step_snapshot insert: {e}") from e
 
     def _rr_trim_step_snapshots_retention(self, retention_days: int = 7) -> int:
-        """Delete step snapshots older than retention window. Called from save_all().
-
-        Returns count of rows deleted.
-        """
+        """Delete step snapshots older than retention window. Called from save_all()."""
         cutoff = time.time() - (retention_days * 86400)
         try:
             from titan_hcl.persistence import get_client
@@ -2495,11 +2122,6 @@ class ReasoningEngine:
         """Stats for API/monitoring."""
         return {
             "total_chains": self._total_chains,
-            # Canonical commit metrics the reasoning_state publisher + SHM-slot
-            # schema declare. get_stats historically emitted NEITHER, so the
-            # publisher's stats.get("total_commits"/"commit_rate", 0) defaulted
-            # to 0 forever — the "commit_rate=0 fleet-wide" false alarm. Real
-            # now: lifetime commit_rate (engine commits ~86%).
             "total_commits": self._total_commits,
             "commit_rate": round(
                 self._total_commits / max(1, self._total_chains), 4),
@@ -2542,11 +2164,6 @@ class ReasoningEngine:
 
     def restore_state(self, state: dict) -> None:
         """Restore from hot-reload."""
-        # I-007 fix: explicit logging when reasoning state is restored.
-        # Previously this method silently reset counters to 0 if the state
-        # dict was missing the keys, which masked the cause of the T1
-        # 4→0 chain counter incident on 2026-04-08 (Guardian sub-restart vs
-        # genuine state loss couldn't be distinguished).
         prev_chains = self._total_chains
         new_chains = state.get("total_chains", 0)
         prev_commits = self._total_commits

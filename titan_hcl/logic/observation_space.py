@@ -1,24 +1,4 @@
-"""
-titan_hcl/logic/observation_space.py — V5 Centralized Input Builder.
-
-Collects data from all available sources once per coordinator tick,
-caches the result, and builds input vectors for any requested feature set.
-
-Tier 1 (30D): Core Observables — 6 body parts × 5 metrics
-Tier 2 (25D): Temporal & Spatial — clocks, topology, resonance, spirit, consciousness
-Tier 3 (20D): Learned Attention — FilterDown multipliers, Focus nudges
-Tier 4 (13D): Meta-State — consciousness vector, distances, impulse pressure
-Tier 5 (12D): Neurochemical State — neuromod levels, chi components
-Tier 6 (12D): System Dynamics + Reasoning — metabolic drain, sleep/wake drives, experience, reasoning state
-
-Named feature sets:
-  "core"           = Tier 1              (30D)
-  "standard"       = Tier 1 + 2          (55D)
-  "extended"       = Tier 1 + 2 + 3      (75D)
-  "full"           = Tier 1-4            (88D)
-  "enriched"       = Tier 1+2 + 5+6      (79D)  — inner programs: standard + neurochemical + dynamics + reasoning
-  "full_enriched"  = Tier 1-6            (112D) — outer personality programs: all tiers
-"""
+"""titan_hcl/logic/observation_space.py — V5 Centralized Input Builder."""
 import logging
 import math
 
@@ -43,8 +23,8 @@ CLOCK_NAMES = [
 
 DIMS = {
     "core": 30, "standard": 55, "extended": 75, "full": 88,
-    "enriched": 79,        # T1+T2+T5+T6: standard + neurochemical + dynamics + reasoning (inner programs)
-    "full_enriched": 112,  # T1+T2+T3+T4+T5+T6: all tiers (outer personality programs)
+    "enriched": 79,
+    "full_enriched": 112,
 }
 
 # Canonical neuromodulator ordering for Tier 5
@@ -52,12 +32,7 @@ NEUROMOD_NAMES = ["DA", "5-HT", "NE", "ACh", "Endorphin", "GABA"]
 
 
 class ObservationSpace:
-    """
-    Centralized input builder for neural nervous system programs.
-
-    Called once per coordinator tick with all available data.
-    Programs request input vectors by feature set name.
-    """
+    """Centralized input builder for neural nervous system programs."""
 
     def __init__(self):
         self._tier1: np.ndarray = np.zeros(30, dtype=np.float64)
@@ -106,11 +81,7 @@ class ObservationSpace:
         reasoning_confidence: float = 0.0,
         reasoning_gut_agreement: float = 0.0,
     ) -> None:
-        """
-        Refresh all tiers from available data. Called once per coordinator tick.
-
-        All parameters are optional — missing data gets zero-filled.
-        """
+        """Refresh all tiers from available data. Called once per coordinator tick."""
         # Cache raw inputs for hormonal stimulus extraction
         self._observables = observables or {}
         self._topology = topology or {}

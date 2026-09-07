@@ -1,18 +1,4 @@
-"""Phase 7 — ActrBufferStore unit tests (D-SPEC-PHASE7 / INV-Syn-16/18).
-
-Covers:
-- DDL idempotent + PK-only (NO secondary ART indexes — INV-Syn-30 / D-SPEC-154)
-- persist round-trips content + concept_ids + embedding_hash
-- INSERT OR REPLACE semantics (re-persist updates same row)
-- clear deletes row; idempotent on absent row
-- read_all_for_chat returns expected shape; empty for unseen chat
-- buffer_entities precedence + dedup + cap (covered in test_phase4_spreading.py)
-- snapshot_export is atomic (tmp file disappears, target updated)
-- snapshot payload shape (version/ts/writes_seen/clears_seen/chat_count/chats)
-- embedding_hash is sha256(canonical_json({content, concept_ids}))
-- ValueError on unknown buffer_name + empty chat_id
-- writes_seen counter advances per persist; clears_seen per clear
-"""
+"""ActrBufferStore unit tests (D--PHASE7 / /18)."""
 from __future__ import annotations
 
 import hashlib
@@ -58,10 +44,10 @@ def test_schema_idempotent_on_second_construct(tmp_path):
 
 
 def test_no_secondary_indexes_pk_only(store):
-    """INV-Syn-30 / D-SPEC-154: actr_buffers is PK-ONLY — no secondary ART
-    indexes (they were the runtime-corruption source behind the FATAL
-    crash-loop). `duckdb_indexes()` lists only explicit secondary indexes;
-    the PRIMARY KEY index is implicit + not reported → expect EMPTY."""
+    """actr_buffers is PK-ONLY — no secondary ART indexes (they were the runtime-corruption source behind the FATAL
+    crash-loop). `duckdb_indexes()` lists only explicit secondary indexes; the PRIMARY KEY index is implicit + not
+    reported → expect EMPTY.
+    """
     rows = store._db.execute(
         "SELECT index_name FROM duckdb_indexes() WHERE table_name='actr_buffers'"
     ).fetchall()
@@ -78,8 +64,9 @@ def test_no_secondary_indexes_pk_only(store):
 
 
 def test_boot_self_heals_stray_secondary_indexes(tmp_path):
-    """A pre-fix fleet DB carries the two stray secondary indexes; constructing
-    the store DROPs them on boot (self-heal, no operator script — D-SPEC-154)."""
+    """A pre-fix fleet DB carries the two stray secondary indexes; constructing the store DROPs them on boot (self-
+    heal, no operator script).
+    """
     conn = duckdb.connect(":memory:")
     conn.execute(
         "CREATE TABLE actr_buffers ("
@@ -102,9 +89,9 @@ def test_boot_self_heals_stray_secondary_indexes(tmp_path):
 
 
 def test_degradation_probe_fires_on_latency_creep(tmp_path, monkeypatch):
-    """When the rolling-avg persist latency crosses PERSIST_DEGRADE_AVG_MS the
-    store fires on_degraded once (rate-limited) → the worker emits a WARN
-    MODULE_ERROR on the SPEC cascade (D-SPEC-154 early-warning, INV-SDA-12)."""
+    """When the rolling-avg persist latency crosses PERSIST_DEGRADE_AVG_MS the store fires on_degraded once (rate-
+    limited) → the worker emits a WARN MODULE_ERROR on the cascade ( early-warning).
+    """
     import titan_hcl.synthesis.buffer_store as bs
 
     conn = duckdb.connect(":memory:")

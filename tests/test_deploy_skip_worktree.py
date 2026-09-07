@@ -1,13 +1,4 @@
-"""C2-10 / BUG-DEPLOY-T3-WIPES-LOCAL-EDITS-20260428.
-
-Verifies the skip-worktree filter in deploy_t2.sh / deploy_t3.sh:
-  - Files marked `git update-index --skip-worktree` are NOT reset by
-    `git checkout -- .`-equivalent inside the deploy.
-  - `git pull` still applies upstream changes for files that don't have
-    the skip-worktree flag.
-
-Per PLAN_microkernel_phase_c_s2_kernel.md §17.2.
-"""
+""""""
 
 from __future__ import annotations
 
@@ -74,8 +65,6 @@ class TestSkipWorktreeFilter:
     def test_skip_worktree_edit_survives_reset(self, tmp_path):
         repo = _setup_repo(tmp_path)
 
-        # Edit titan_params.toml WITHOUT staging — simulates Maker's
-        # in-flight flag flip on T2/T3.
         params = repo / "titan_hcl" / "titan_params.toml"
         params.write_text("# initial\nflag = true  # MAKER EDIT\n")
 
@@ -113,9 +102,3 @@ class TestSkipWorktreeFilter:
         assert ls.startswith("S "), f"flag dropped: {ls!r}"
 
 
-# TestDeployScriptSourceContract retired 2026-05-16 — deploy_t{2,3}.sh
-# were removed (replaced by t{2,3}_manage.sh deploy) per fleet-wide Phase C
-# 2026-05-14. Equivalent skip-worktree filter contract for t{2,3}_manage.sh
-# is left to a future test if a regression appears; the underlying
-# `git update-index --skip-worktree` behavior is exercised by
-# TestSkipWorktree above.

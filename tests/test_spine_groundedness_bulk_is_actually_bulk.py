@@ -1,19 +1,4 @@
-"""`spine_update_groundedness_bulk` must issue one statement per axis-SHAPE, not one per row.
-
-🚨 **The defect.** The method was called *"Bulk variant"* by its own docstring and was a Python
-`for` loop issuing one `MATCH (c:Engram {pk:$pk}) SET …` per row. The 2026-08-23 fix removed the
-per-row EXISTENCE PROBE — 38 750 → 19 375 queries, a real halving — and left the per-row
-ROUND-TRIP, which is why `BUG-WRITER-OPS-AVERAGE-10-SECONDS` kept reporting *"it did not reduce the
-WORK"*: `[V]` ~10.4 ms per Kuzu call × 19 375 rows ≈ **201 s per pass**.
-
-`UNWIND $rows` was **measured before being designed on** (`UNWIND` appears nowhere else in this
-codebase and `kuzu.Connection` has no `execute_many`). Probed on kuzu 0.11.3, 2 000 rows:
-**per-row 10.90 s · prepared loop 6.17 s · `UNWIND $rows` 0.19 s — 57×.**
-
-⚠️ **The count is asserted, not the speed.** A timing assertion on a shared, swap-thrashing box is
-a flaky test that eventually gets deleted; the statement COUNT is the property that actually
-changed and it is deterministic.
-"""
+"""`spine_update_groundedness_bulk` must issue one statement per axis-SHAPE, not one per row."""
 from __future__ import annotations
 
 import shutil
@@ -27,9 +12,10 @@ from titan_hcl.core.direct_memory import TitanKnowledgeGraph  # noqa: E402
 
 
 class _CountingConn:
-    """Wraps a real Kuzu connection and counts `execute` calls. The count IS the assertion —
-    a test that only checked the resulting values would pass just as happily over 19 375
-    statements as over one, which is precisely the bug."""
+    """Wraps a real Kuzu connection and counts `execute` calls. The count IS the assertion — a test that only checked
+    the resulting values would pass just as happily over 19 375 statements as over one, which is precisely the
+    bug.
+    """
 
     def __init__(self, inner):
         self._inner = inner
@@ -94,9 +80,9 @@ def test_the_values_actually_land(graph):
 
 
 def test_mixed_axis_shapes_all_land_correctly(graph):
-    """🚨 The reason this is grouped rather than one query. A row carries `axes` only for the keys
-    that changed, so one statement cannot serve every row — and a naive single query would either
-    drop the axes or clobber unchanged ones back to a default."""
+    """A row carries `axes` only for the keys that changed, so one statement cannot serve every row — and a naive
+    single query would either drop the axes or clobber unchanged ones back to a default.
+    """
     g, conn, raw = graph
     _seed(raw, 4)
     g.spine_update_groundedness_bulk([
@@ -118,9 +104,9 @@ def test_mixed_axis_shapes_all_land_correctly(graph):
 
 
 def test_an_unmatched_pk_does_not_lose_the_good_rows(graph):
-    """Soft-fail parity with the loop this replaced: a row that matches nothing must not cost the
-    others. A batch that aborted wholesale would silently lose thousands of good updates to one
-    malformed pk."""
+    """Soft-fail parity with the loop this replaced: a row that matches nothing must not cost the others. A batch
+    that aborted wholesale would silently lose thousands of good updates to one malformed pk.
+    """
     g, conn, raw = graph
     _seed(raw, 3)
     written = g.spine_update_groundedness_bulk([

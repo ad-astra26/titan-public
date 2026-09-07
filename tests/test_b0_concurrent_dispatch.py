@@ -1,25 +1,4 @@
-"""RFP_load_adaptive_inference_routing §7.B0 — TRUE concurrent chat dispatch.
-
-Two coupled changes, tested here against the REAL code (no agno/TitanHCL stack):
-
-  • B0-state — the per-turn WorkerPlugin fields are backed by a ContextVar bag
-    (`agno_worker_plugin._RequestScopedAttr` + `enter_request_scope`). Concurrent
-    chats interleave across `await arun()` on ONE asyncio loop; without scoping,
-    chat B's `_current_user_id` would overwrite chat A's between A's PreHook and
-    A's PostHook → every synthesis record cross-contaminated. The load-bearing
-    test asserts NO bleed AND that the harness actually DETECTS bleed when the
-    scope is removed (so a green result is meaningful, not vacuous).
-
-  • B0-dispatch — `_ChatLoopDispatcher` runs the loop forever in a daemon thread
-    and schedules chats via `run_coroutine_threadsafe` (non-blocking) → `arun()`s
-    overlap (wall ≈ max, not sum). Exceptions in a scheduled chat task are
-    surfaced via the done-callback (INV-CC-ERRORS-SURFACE), never swallowed.
-
-Invariants: INV-CC-CONCURRENT, INV-CC-NO-BLEED, INV-CC-BOUNDED,
-INV-CC-ERRORS-SURFACE, INV-CC-ORDERING.
-
-Run: python -m pytest tests/test_b0_concurrent_dispatch.py -v -p no:anchorpy
-"""
+"""TRUE concurrent chat dispatch."""
 import asyncio
 import contextvars
 import logging
@@ -57,9 +36,9 @@ def _turn_inputs(i: int) -> dict:
 
 async def _fake_turn(plugin, i: int, scoped: bool, started: asyncio.Event,
                      barrier_n: int, arrived: list, release: asyncio.Event):
-    """Mimic one chat: (PreHook) install scope + set per-turn fields → (await
-    arun, where OTHER turns run + overwrite the shared plugin) → (PostHook) read
-    the fields back. Returns what THIS turn observed."""
+    """Mimic one chat: (PreHook) install scope + set per-turn fields → (await arun, where OTHER turns run + overwrite
+    the shared plugin) → (PostHook) read the fields back. Returns what THIS turn observed.
+    """
     if scoped:
         enter_request_scope()
     inputs = _turn_inputs(i)
@@ -91,8 +70,9 @@ async def _run_turns(plugin, n: int, scoped: bool):
 
 
 def test_no_cross_contamination_scoped():
-    """LOAD-BEARING: N concurrent distinct-user turns, each reads back ITS OWN
-    per-turn fields after a fully-interleaved await — zero bleed (INV-CC-NO-BLEED)."""
+    """LOAD-BEARING: N concurrent distinct-user turns, each reads back ITS OWN per-turn fields after a fully-
+    interleaved await — zero bleed.
+    """
     plugin = WorkerPlugin(bus_client=None, config={})
     results = asyncio.run(_run_turns(plugin, n=24, scoped=True))
     for i, inputs, observed in results:
@@ -101,8 +81,9 @@ def test_no_cross_contamination_scoped():
 
 
 def test_harness_detects_bleed_without_scope():
-    """Control: the SAME interleaving WITHOUT enter_request_scope DOES corrupt
-    the fields — proves the load-bearing test isn't vacuously green."""
+    """Control: the SAME interleaving WITHOUT enter_request_scope DOES corrupt the fields — proves the load-bearing
+    test isn't vacuously green.
+    """
     plugin = WorkerPlugin(bus_client=None, config={})
     results = asyncio.run(_run_turns(plugin, n=24, scoped=False))
     bled = [i for i, inputs, observed in results if observed != inputs]
@@ -113,9 +94,9 @@ def test_harness_detects_bleed_without_scope():
 
 
 def test_every_declared_field_is_isolated():
-    """Each of the 38 declared request-scoped fields is genuinely task-local —
-    set distinct values in two contexts, assert no leak across them (G-STUB
-    companion: the descriptor set must actually cover every declared name)."""
+    """Each of the 38 declared request-scoped fields is genuinely task-local — set distinct values in two contexts,
+    assert no leak across them (G-STUB companion: the descriptor set must actually cover every declared name).
+    """
     plugin = WorkerPlugin(bus_client=None, config={})
 
     def writer(tag):
@@ -148,8 +129,7 @@ def _fresh_dispatcher():
 
 
 def test_concurrent_overlap_wall_approx_max():
-    """INV-CC-CONCURRENT: 5 stub chats each sleeping 0.20s, scheduled (not
-    run_until_complete'd), overlap → wall ≈ 0.20s, NOT 1.0s."""
+    """5 stub chats each sleeping 0.20s, scheduled (not run_until_complete'd), overlap → wall ≈ 0.20s, NOT 1.0s."""
     loop, d = _fresh_dispatcher()
     try:
         SLEEP, N = 0.20, 5
@@ -173,8 +153,7 @@ def test_concurrent_overlap_wall_approx_max():
 
 
 def test_bounded_by_semaphore():
-    """INV-CC-BOUNDED: a Semaphore(k) around arun caps simultaneous in-flight
-    chats at k even when 4k are scheduled at once."""
+    """a Semaphore(k) around arun caps simultaneous in-flight chats at k even when 4k are scheduled at once."""
     loop, d = _fresh_dispatcher()
     try:
         K = 3
@@ -199,8 +178,7 @@ def test_bounded_by_semaphore():
 
 
 def test_chat_task_exception_is_surfaced(caplog):
-    """INV-CC-ERRORS-SURFACE: a chat task that raises is LOGGED (not swallowed)
-    and dropped from the in-flight set."""
+    """a chat task that raises is LOGGED (not swallowed) and dropped from the in-flight set."""
     loop, d = _fresh_dispatcher()
     try:
         async def boom():
@@ -224,8 +202,9 @@ def test_chat_task_exception_is_surfaced(caplog):
 
 
 def test_nonchat_blocking_result_preserves_ordering():
-    """INV-CC-ORDERING: a non-chat op the recv thread WAITS on (.result()) runs
-    to completion before the recv thread proceeds — the dream-replay pattern."""
+    """a non-chat op the recv thread WAITS on (.result()) runs to completion before the recv thread proceeds — the
+    dream-replay pattern.
+    """
     loop, d = _fresh_dispatcher()
     try:
         order = []

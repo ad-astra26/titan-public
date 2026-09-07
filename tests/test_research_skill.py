@@ -1,10 +1,6 @@
-"""DK.5 (RFP §7.D-knowledge) — research-path-as-skill + the Axis-1 volatility
-classifier. The research SKILL (which source answered a goal-class) is kept +
-reinforced (research_recipes), surviving the volatile data's decay; a matured
-recipe crystallizes the (goal_class, 'research') macro. Covers GD-DK5 + the
-discern classifier.
-
-Run: python -m pytest tests/test_research_skill.py -v -p no:anchorpy
+"""DK.5 — research-path-as-skill + the Axis-1 volatility classifier. The research SKILL (which source answered a
+goal-class) is kept + reinforced (research_recipes), surviving the volatile data's decay; a matured recipe
+crystallizes the (goal_class, 'research') macro. Covers GD-DK5 + the discern classifier.
 """
 from __future__ import annotations
 
@@ -86,8 +82,9 @@ def test_recipe_reinforces_and_matures():
 
 
 def test_recipe_reversions_on_further_growth():
-    """M5 — after the initial crystallize (count 2), a recipe RE-VERSIONS once it
-    grows another macro_compose_min (default 2) → count 4 fires 'reversion'."""
+    """M5 — after the initial crystallize (count 2), a recipe RE-VERSIONS once it grows another macro_compose_min
+    (default 2) → count 4 fires 'reversion'.
+    """
     with _store() as s:
         kw = dict(goal_class="g", source="src", )
         assert s.record_research_recipe(epoch=1.0, **kw) == (1, "")
@@ -99,8 +96,9 @@ def test_recipe_reversions_on_further_growth():
 
 
 def test_macro_lineage_versions():
-    """M5 — research_macro_lineage tracks the macro version chain so successors are
-    minted research::{gc}::v{n+1} with the prior label as composed_from."""
+    """M5 — research_macro_lineage tracks the macro version chain so successors are minted research::{gc}::v{n+1}
+    with the prior label as composed_from.
+    """
     with _store() as s:
         # No macro yet.
         assert s.research_macro_lineage("g") == ("", 1)
@@ -118,9 +116,9 @@ def test_macro_lineage_versions():
 
 
 def test_dk5_crystallize_then_reversion_endtoend():
-    """The exact synthesis daemon sequence (M5/M6): repeated confirms of one
-    (goal_class, source) → 'initial' mints research::g (carrying source), further
-    growth → 'reversion' mints research::g::v2 composed_from [research::g]."""
+    """The exact synthesis daemon sequence (M5/M6): repeated confirms of one (goal_class, source) → 'initial' mints
+    research::g (carrying source), further growth → 'reversion' mints research::g::v2 composed_from [research::g].
+    """
     with _store() as s:
         gc, src = "solana-price", "https://api.x/sol"
 
@@ -163,8 +161,9 @@ def test_dk5_crystallize_then_reversion_endtoend():
 
 
 def test_write_macro_persists_source():
-    """M6 — a crystallized research macro carries its matured source (deref-able
-    'research via <source>') in reasoning_records.source."""
+    """M6 — a crystallized research macro carries its matured source (deref-able 'research via <source>') in
+    reasoning_records.source.
+    """
     with _store() as s:
         ok = s.write_macro(reasoning_id="research::g", goal_class="g",
                            action="research", signature=[], b_i=2.0, c=1.0,
@@ -193,7 +192,7 @@ def test_empty_goal_or_source_is_noop():
         assert s.record_research_recipe(goal_class="g", source="", epoch=1.0) == (0, "")
 
 
-# ── M0/M1 — emergent-epoch volatility helpers (the E.2-shared durability core) ──
+# ── M0/M1 — emergent-epoch volatility helpers (the -shared durability core) ──
 
 def test_age_epochs_and_grandfather():
     # age = now - created
@@ -229,11 +228,6 @@ def test_last_used_epoch_updates():
         assert int(row[0]) == 2 and float(row[1]) == 99.0
 
 
-# ── P3 (BUG-RESEARCH-LANE-NOT-IN-SKILLSTORE, 2026-06-20) ─────────────────────
-# The synthesis RESEARCH_CONFIRMED handler mints a positive ProceduralSkill from a
-# user-CONFIRMED research turn, keyed on the QUERY-shape (so match_procedural_skill
-# recalls it for future like goals). EEL §1.3: "the research query-shape ... accrues
-# +1s → becomes a positive skill Titan delegates."
 
 def test_research_confirmation_keys_query_shape_and_mints_delegatable_skill(tmp_path):
     import duckdb
@@ -289,7 +283,7 @@ def test_research_confirmation_idempotent_on_node_id(tmp_path):
     assert summary["drained"] == 1   # 2 replays deduped on event_id
 
     # but a DISTINCT confirmation (different node + ts) of the same query-shape
-    # accrues a separate +1 (EEL §1.3 "accrues +1s") — not deduped away
+    # accrues a separate +1 (EEL "accrues +1s") — not deduped away
     store.enqueue_score_event(
         oracle_id="web_api_oracle", goal_class="defi-lookup",
         task_shape="informational|searxng-search|defi", success=True,

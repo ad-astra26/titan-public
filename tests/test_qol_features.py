@@ -1,6 +1,5 @@
-"""
-Tests for Phase 5 QoL Features: Info Banner + Privacy Filter.
-All tests are pure offline — no external services, no async.
+"""Tests for QoL Features: Info Banner + Privacy Filter. All tests are pure offline — no external services, no
+async.
 """
 import pytest
 
@@ -73,10 +72,6 @@ class TestBannerRendering:
         assert "\n" not in banner
 
 
-# (TestSovereigntyScore REMOVED — the SageGatekeeper sovereignty_score / shadow-
-# vs-sovereign decision ratio was retired with the offline-RL subsystem,
-# RFP_synthesis_decision_authority P1. The ONE sovereignty metric S = 0.7E+0.3V
-# is tested in tests/test_sovereignty_formula.py + test_phase10_sovereignty_meter.py.)
 
 
 # =========================================================================

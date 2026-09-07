@@ -200,7 +200,7 @@ class TestQualityMetrics:
 
 
 class TestDefensiveGuards:
-    """rFP #3 Phase 1 — defensive guards against scalar felt_tensor corruption."""
+    """#3 — defensive guards against scalar felt_tensor corruption."""
 
     def test_cosine_sim_returns_zero_on_scalar_inputs(self):
         """Non-list input → 0.0, no crash."""
@@ -263,11 +263,7 @@ class TestDefensiveGuards:
 
 
 class TestE2EDreamCycleRoundtrip:
-    """rFP #3 Phase 2 — end-to-end integration tests.
-
-    Would have caught the scalar-tensor bug class BEFORE it shipped, because
-    recall_by_state on a scalar-stored row would have crashed the round-trip.
-    """
+    """#3 — end-to-end integration tests."""
 
     def test_e2e_dream_cycle_to_recall_roundtrip_130d(self, tmp_path):
         """Full pipeline at 130D: distill → store → recall round-trip."""

@@ -1,22 +1,4 @@
-"""Guard: the boot heartbeat grace must exceed real boot time, with margin.
-
-The failure this prevents (T1, 2026-08-16) is a constant that stopped tracking
-reality. `BOOT_HEARTBEAT_GRACE_S` was set to 300 s on 2026-06-04 and never
-moved, while the datasets it must load kept growing. Boot drifted to ~300 s —
-exactly the grace — so on every restart:
-
-    16:44:14  service Started
-    16:49:14  grace expires -> not-yet-READY workers STOP heartbeating
-    16:50:23  99 shm_pid_dead in ONE minute; every module respawned
-
-i.e. every restart booted twice, and the respawn wave saturated an already
-swap-thrashing box.
-
-These tests do NOT assert a magic number. They assert the *relationship* that
-must hold: grace > observed boot, with headroom. If boot slows again, this goes
-red and forces the question "why did boot get slower?" instead of another
-silent timeout bump.
-"""
+"""Guard: the boot heartbeat grace must exceed real boot time, with margin."""
 import time
 
 from titan_hcl.modules._heartbeat_grace import (
@@ -25,16 +7,14 @@ from titan_hcl.modules._heartbeat_grace import (
     shm_heartbeat_allowed,
 )
 
-#: Slowest full boot measured on T1 (2026-08-16: 41/42 modules ready at t+300s).
 OBSERVED_BOOT_S = 300.0
 
 
 def test_grace_exceeds_observed_boot_with_headroom():
     assert BOOT_HEARTBEAT_GRACE_S >= OBSERVED_BOOT_S * 1.5, (
-        f"BOOT_HEARTBEAT_GRACE_S={BOOT_HEARTBEAT_GRACE_S}s leaves no margin over "
-        f"the {OBSERVED_BOOT_S}s observed boot. At parity the grace expires while "
-        "workers are still booting: they stop heartbeating and the guardian "
-        "false-kills the whole fleet (99 shm_pid_dead in one minute, T1 2026-08-16)."
+        f"BOOT_HEARTBEAT_GRACE_S={BOOT_HEARTBEAT_GRACE_S}s leaves no margin over the {OBSERVED_BOOT_S}s observed boot. At parity the grace expires while "
+        f"workers are still booting: they stop heartbeating and the guardian false-kills the whole fleet (99 "
+        f"shm_pid_dead in one minute)."
     )
 
 

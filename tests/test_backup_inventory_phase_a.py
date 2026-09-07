@@ -1,16 +1,4 @@
-"""`scripts/backup_inventory.py` — Phase A of `RFP_t1_local_pull_backup`.
-
-🚨 **The property that matters most: nothing can be silently MISSED.** §24.4.E is DERIVED as the
-complement of A/B/C/D/F rather than transcribed from the spec, so a `data/` subsystem nobody
-classified is **included by default** instead of invisible until someone remembers it. That is the
-inventory-level form of the mail/web puller's rule — *"treating unknown as healthy is exactly how a
-newly discovered database stays unbacked while the summary line stays green."*
-
-**And it must fail closed on the near-miss, not only on zero.** `data/` is gitignored, so a session
-worktree looks like a nearly-empty Titan: `[V]` 2026-08-26 this script run from a worktree reported
-**19/118 present** — comfortably non-zero, so a zero-only guard sails straight past it and a puller
-pointed there would faithfully back up almost nothing and report success.
-"""
+"""`scripts/backup_inventory.py` —."""
 from __future__ import annotations
 
 import json
@@ -46,7 +34,7 @@ def _run(repo_root: Path, *args):
 
 
 def test_a_checkout_with_no_birth_certificate_is_REFUSED(tmp_path):
-    """🚨 The near-miss guard. A worktree is not an empty Titan and must not be mistaken for one."""
+    """A worktree is not an empty Titan and must not be mistaken for one."""
     r = _run(_fake_titan(tmp_path, with_birth=False, extra=("data/some.db",)))
     assert r.returncode == 3, (
         f"expected exit 3, got {r.returncode}. A gitignored data/ makes a worktree look like a "
@@ -67,9 +55,7 @@ def test_an_unclassified_file_lands_in_the_COMPLEMENT_and_is_backed_up(tmp_path)
 
 
 def test_the_secret_bearing_paths_are_FLAGGED(tmp_path):
-    """🚨 `genesis_record.json` holds `shard2_hex` in PLAINTEXT, and Shard-3 is deliberately public
-    on-chain — so that one file plus the public chain is 2 of 3 shards. Storing it unencrypted turns
-    a 2-of-3 into a 1-of-1 for whoever holds the destination disk."""
+    """Storing it unencrypted turns a 2-of-3 into a 1-of-1 for whoever holds the destination disk."""
     root = _fake_titan(tmp_path, extra=("data/titan_identity_keypair.json",))
     inv = json.loads(_run(root, "--json").stdout)
     flagged = {i["path"].rstrip("/") for i in inv["items"] if i["secret_bearing"]}
@@ -80,8 +66,9 @@ def test_the_secret_bearing_paths_are_FLAGGED(tmp_path):
 
 
 def test_the_total_is_a_UNION_not_a_sum_of_tiers(tmp_path):
-    """A complement dir containing claimed children must not be counted twice — a total that is
-    wrong in the REASSURING direction is the worst kind."""
+    """A complement dir containing claimed children must not be counted twice — a total that is wrong in the
+    REASSURING direction is the worst kind.
+    """
     root = _fake_titan(tmp_path, extra=("data/timechain/chain_main.bin", "data/timechain/other.bin"))
     inv = json.loads(_run(root, "--json").stdout)
     t = inv["totals"]
@@ -92,9 +79,10 @@ def test_the_total_is_a_UNION_not_a_sum_of_tiers(tmp_path):
 
 
 def test_the_tier_lists_come_FROM_CODE_not_from_a_copy():
-    """🚨 The architectural claim. If this file ever grows its own transcription of
-    PERSONALITY_PATHS, the backup gains a second home for 'what to back up' — the exact defect that
-    hit F-218, F4 and the chained-incrementals config in one day, with the worst blast radius."""
+    """If this file ever grows its own transcription of PERSONALITY_PATHS, the backup gains a second home for 'what
+    to back up' — the exact defect that hit F-218, F4 and the chained-incrementals config in one day, with the
+    worst blast radius.
+    """
     body = SCRIPT.read_text(encoding="utf-8")
     assert "RebirthBackup.PERSONALITY_PATHS" in body
     assert "RebirthBackup.WEEKLY_EXTRA_PATHS" in body
@@ -104,7 +92,7 @@ def test_the_tier_lists_come_FROM_CODE_not_from_a_copy():
 
 
 def test_it_writes_nothing_and_touches_no_network(tmp_path):
-    """Phase A is discovery. A dry-run that mutates is not a dry-run."""
+    """is discovery. A dry-run that mutates is not a dry-run."""
     root = _fake_titan(tmp_path, extra=("data/a.db",))
     before = {p: p.stat().st_mtime_ns for p in root.rglob("*") if p.is_file()}
     assert _run(root, "--json").returncode == 0

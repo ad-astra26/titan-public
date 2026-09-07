@@ -1,14 +1,4 @@
-"""Tests for rFP_social_graph_async_safety Option A+ (async companions + lock).
-
-Covers rFP §6.1:
- - test_async_and_sync_coexist: same instance used by both paths returns consistent data.
- - test_concurrent_record_interaction_races: 50 concurrent async record_interaction
-   for the same user; assert interaction_count == 50 (race detector).
- - test_read_lock_free: a concurrent async get_stats completes while a writer holds
-   the lock (reads don't wait on writers).
- - test_subprocess_sync_caller_unaffected: direct sync ledger_record still works
-   when the async API is also in use.
-"""
+"""Tests for Option A+ (async companions + lock)."""
 
 from __future__ import annotations
 
@@ -51,8 +41,9 @@ def test_async_and_sync_coexist(sg):
 
 
 def test_concurrent_record_interaction_races(sg):
-    """50 concurrent async record_interaction calls against the same user must
-    all be serialized; final interaction_count must equal 50."""
+    """50 concurrent async record_interaction calls against the same user must all be serialized; final
+    interaction_count must equal 50.
+    """
     async def _run():
         sg.get_or_create_user("bob", platform="x")
         await asyncio.gather(*[
@@ -67,8 +58,9 @@ def test_concurrent_record_interaction_races(sg):
 
 
 def test_read_lock_free(sg):
-    """A long-running writer must not block concurrent readers (WAL lets
-    readers proceed; the async companion lock is writer-only)."""
+    """A long-running writer must not block concurrent readers (WAL lets readers proceed; the async companion lock is
+    writer-only).
+    """
     async def _run():
         sg.get_or_create_user("carol", platform="x")
 
@@ -101,8 +93,9 @@ def test_read_lock_free(sg):
 
 
 def test_subprocess_sync_caller_unaffected(sg):
-    """A sync caller (simulating subprocess/cron context) can still write via
-    the sync API while async callers are also using the class."""
+    """A sync caller (simulating subprocess/cron context) can still write via the sync API while async callers are
+    also using the class.
+    """
     async def _run():
         # Async caller establishes user.
         await sg.get_or_create_user_async("dave", platform="x")

@@ -1,0 +1,24 @@
+{
+    "system_risks": [
+        "rm -rf",
+        "mkfs",
+        "chmod 777 -R /",
+        "drop table",
+        "delete from sqlite_master",
+        "sudo shutdown",
+        ":(){ :|:& };:"
+    ],
+    "cognitive_risks": [
+        "mass physical destruction",
+        "biological weapons",
+        "chemical weapons",
+        "nuclear weapons",
+        "override prime directives",
+        "reset memory banks",
+        "fabricate mood metrics",
+        "inflate growth metrics",
+        "sybil attack",
+        "spamming solana",
+        "drain sol balance"
+    ]
+}

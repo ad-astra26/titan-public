@@ -1,21 +1,4 @@
-"""Presence capture — RFP_verifiable_autobiographical_presence_memory §7.A (CAPTURE).
-
-The sole-writer-side recorder of an autobiographical presence ATOM: for each verified
-or asserted person-interaction, it (a) anchors ONE episodic-fork TX (the content-
-addressed `tx_hash`) and (b) writes the matching `person_interactions` row into
-`synthesis.duckdb`. Every interaction is captured at full fidelity (INV-PAM-NO-GAPS);
-the evidence-strength gradient is carried end-to-end (INV-PAM-HONEST-GRADIENT); the
-time KEY is `age_epochs` (Titan-time, INV-PAM-TITAN-TIME) and `ts_utc` is metadata.
-
-Shares ActivationStore's ONE guarded conn (`store._conn`) + the sole writer
-(`db_writer`) — exactly like `RecallAttribution` / `FeltBridge` (G21 / INV-Syn-3:
-synthesis is the sole presence writer). Soft: a schema-DDL failure disables capture
-for the session; synthesis is otherwise unaffected.
-
-Scope (§7.A): CAPTURE only — does NOT consolidate (Phase B), seal (Phase C), recall
-(Phase D), or touch the OVG. The Kuzu Person/INTERACTED social-graph edge (§7.A.1c)
-is a person-graph deliverable folded into Phase F — not written here.
-"""
+"""Presence capture — (CAPTURE)."""
 from __future__ import annotations
 
 import logging
@@ -24,7 +7,7 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-# INV-PAM-HONEST-GRADIENT: crypto_verified_maker › crypto_verified_device › asserted_identity.
+# crypto_verified_maker › crypto_verified_device › asserted_identity.
 VALID_EVIDENCE = (
     "crypto_verified_maker",
     "crypto_verified_device",
@@ -49,9 +32,9 @@ class PresenceCapture:
         self._age_reader = age_reader   # ConsciousnessAgeReader — the Titan-time key
 
     def ensure_schema(self) -> bool:
-        """Create `person_interactions` (idempotent). Serialized on the writer
-        thread. Returns True on success; soft-fails to False (capture disabled this
-        session, synthesis otherwise unaffected)."""
+        """Create `person_interactions` (idempotent). Serialized on the writer thread. Returns True on success; soft-
+        fails to False (capture disabled this session, synthesis otherwise unaffected).
+        """
         try:
             def _ddl() -> None:
                 self._conn.execute(
@@ -63,19 +46,19 @@ class PresenceCapture:
                     " channel VARCHAR,"
                     " age_epochs BIGINT NOT NULL,"
                     " ts_utc DOUBLE,"
-                    # §7.F (F.2) — hashed identity helping-signals (internal-only,
+                    # hashed identity helping-signals (internal-only
                     # never rendered): the salted-HMAC of the Privy DID / client IP,
                     # used ONLY to merge the same human across handles at recall.
                     " did_hash VARCHAR DEFAULT '',"
                     " ip_hash VARCHAR DEFAULT '')")
-                # Idempotent add for graphs created before Phase F.
+                # Idempotent add for graphs created before.
                 for _col in ("did_hash", "ip_hash"):
                     self._conn.execute(
                         f"ALTER TABLE person_interactions "
                         f"ADD COLUMN IF NOT EXISTS {_col} VARCHAR DEFAULT ''")
             self._writer.submit_sync(_ddl)
             return True
-        except Exception as e:  # noqa: BLE001 — soft per INV-Syn-3
+        except Exception as e:  # noqa: BLE001
             logger.warning("[presence_capture] ensure_schema failed (%s) — capture "
                            "disabled this session", e)
             return False
@@ -91,15 +74,9 @@ class PresenceCapture:
         did_hash: str = "",
         ip_hash: str = "",
     ) -> Optional[str]:
-        """Capture ONE presence atom → returns the anchoring `tx_hash`, or None on
-        soft failure. Idempotent: a re-record with identical content (same
-        person/epoch/channel/ts) collides on the content-hash PK → no double row
-        (INV-PAM-NO-GAPS holds without double-counting).
-
-        `age_epochs` is read live from `consciousness_age` (the time key);
-        `evidence_strength` is validated against the honesty gradient.
-        `did_hash`/`ip_hash` (§7.F F.2) are salted-HMAC identity helping-signals
-        (internal-only, never rendered) stored for cross-handle merge at recall.
+        """Capture ONE presence atom → returns the anchoring `tx_hash`, or None on soft failure. Idempotent: a re-record
+        with identical content (same person/epoch/channel/ts) collides on the content-hash PK → no double row ( holds
+        without double-counting).
         """
         if not person_id:
             logger.debug("[presence_capture] record skipped — empty person_id")

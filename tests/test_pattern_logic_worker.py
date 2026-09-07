@@ -1,6 +1,6 @@
-"""Offline tests for pattern_logic_worker passes — the cross-substrate lifecycle on
-a REAL store with a deterministic embedder (no llama.cpp). INV-NO-STUBS: asserts a
-real verdict+HAOV stream produces a promoted MODEL + an OFFER event + a sig cache.
+"""Offline tests for pattern_logic_worker passes — the cross-substrate lifecycle on a REAL store with a
+deterministic embedder (no llama.cpp). asserts a real verdict+HAOV stream produces a promoted MODEL + an OFFER
+event + a sig cache.
 """
 import json
 import os
@@ -13,8 +13,9 @@ from titan_hcl.modules import pattern_logic_worker as plw
 
 
 class FakeEmbedder:
-    """Deterministic 8-d embedder: maps a context to a fixed direction by keyword so
-    same-context strings cluster and different ones don't."""
+    """Deterministic 8-d embedder: maps a context to a fixed direction by keyword so same-context strings cluster and
+    different ones don't.
+    """
     _DIRS = {
         "freshness": [1, 0, 0, 0, 0, 0, 0, 0],
         "coding": [0, 1, 0, 0, 0, 0, 0, 0],
@@ -84,8 +85,9 @@ def test_ingest_inner_snapshot_deltas():
 
 
 def test_cross_substrate_promotion_and_offer():
-    """The §1.3 shape: RESEARCH→TRUE recurs across OUTER verdicts + INNER HAOV →
-    cross-substrate PATTERN → promotes to MODEL → emits a PATTERN_MODEL_READY OFFER."""
+    """The shape: RESEARCH→TRUE recurs across OUTER verdicts + INNER HAOV → cross-substrate PATTERN → promotes to
+    MODEL → emits a PATTERN_MODEL_READY OFFER.
+    """
     with tempfile.TemporaryDirectory() as d:
         s, e = _store(d), FakeEmbedder()
         cfg = _cfg()
@@ -121,8 +123,9 @@ def test_cross_substrate_promotion_and_offer():
 
 
 def test_single_substrate_single_domain_not_proposed():
-    """INV-PL-4: a single-substrate single-domain cluster is NOT pattern_logic's job
-    (it belongs to the existing miners) — must NOT propose."""
+    """a single-substrate single-domain cluster is NOT pattern_logic's job (it belongs to the existing miners) — must
+    NOT propose.
+    """
     with tempfile.TemporaryDirectory() as d:
         s, e = _store(d), FakeEmbedder()
         cfg = _cfg()
@@ -131,7 +134,7 @@ def test_single_substrate_single_domain_not_proposed():
                 "context": f"current tvl {i}", "oracle_id": "web_search",
                 "frame": "general-lookup", "verdict": True, "source": "tool_verdict"})
         stats = plw.recognise_and_construct(s, cfg, lambda m: None)
-        assert stats["patterns"] == 0, stats  # fenced out by INV-PL-4
+        assert stats["patterns"] == 0, stats
         s.close()
 
 
@@ -162,8 +165,9 @@ def test_model_reuse_citation():
 
 
 def test_inner_offer_corroboration_events():
-    """OFFER-inner: a promoted MODEL with inner HAOV provenance emits a
-    CGN_MODEL_CORROBORATION naming the contributing rule(s) (rule-keyed, §VC-2)."""
+    """OFFER-inner: a promoted MODEL with inner HAOV provenance emits a CGN_MODEL_CORROBORATION naming the
+    contributing rule(s) (rule-keyed).
+    """
     with tempfile.TemporaryDirectory() as d:
         s, e = _store(d), FakeEmbedder()
         cfg = _cfg()
@@ -198,8 +202,9 @@ def test_inner_offer_corroboration_events():
 
 
 def test_restart_safety_inner_dedup_from_store():
-    """Kill-respawn safety: after ingesting a HAOV snapshot, a fresh worker that
-    reconstructs inner_seen from the store must NOT re-ingest the same confirmations."""
+    """Kill-respawn safety: after ingesting a HAOV snapshot, a fresh worker that reconstructs inner_seen from the
+    store must NOT re-ingest the same confirmations.
+    """
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "pattern_logic.duckdb")
         s, e = PatternParticleStore(path, c0=1.0), FakeEmbedder()
@@ -229,8 +234,9 @@ def test_restart_safety_inner_dedup_from_store():
 
 
 def test_haov_corroborate_boosts_confidence_only():
-    """The CGN side of OFFER-inner: corroborate() raises a hypothesis's confidence by
-    rule name, records it in action_context, and leaves the in-process tally honest."""
+    """The CGN side of OFFER-inner: corroborate() raises a hypothesis's confidence by rule name, records it in
+    action_context, and leaves the in-process tally honest.
+    """
     from titan_hcl.logic.cgn_types import GeneralizedHAOVTracker
     t = GeneralizedHAOVTracker("reasoning_strategy")
     h = t.hypothesize(action_context={}, observation={

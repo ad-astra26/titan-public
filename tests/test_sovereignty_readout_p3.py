@@ -1,10 +1,4 @@
-"""P3 shared rolling-sovereignty read-out (RFP_synthesis_decision_authority).
-
-The ONE place the chronicle re-source, the meditation on-chain ZK-vault anchor,
-and the backup persistence read the rolling sovereignty `S = 0.7·E + 0.3·V` from
-the synthesis metrics snapshot (G18 file read) + convert it to on-chain basis
-points. Pins the window selection, the bp conversion + clamp, and soft-fail.
-"""
+"""P3 shared rolling-sovereignty read-out."""
 import json
 
 from titan_hcl.synthesis.sovereignty_readout import (

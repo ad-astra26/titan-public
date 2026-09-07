@@ -1,22 +1,4 @@
-"""REFLECTION archetype (rFP_x_voice_enrichment §4.3.7).
-
-POV: Looking at past output. **Phase 1 own-only**; Phase 2c adds cross-Titan.
-
-Three sub-pools (multi-criteria selection):
-  A. Recent Delta    — posted 24-72h ago, highest felt-state delta
-  B. Mid Resonance   — posted 3-7d ago, highest felt-state similarity
-  C. Long-tail Hindsight — posted 7-14d ago, highest engagement × age
-
-Multi-criteria score per candidate:
-  score = 0.35*engagement + 0.30*felt_match + 0.20*reflectability + 0.15*recency
-
-Quote mechanism: X native quote-tweet via twitterapi.io's
-``create_tweet_v2`` ``quoted_tweet_id`` parameter. Lifetime dedup per
-``tweet_id``.
-
-Post-type whitelist: ``REFLECTABLE_POST_TYPES`` from
-``social_x_gateway.SocialXGateway`` (PROOF_DAY excluded).
-"""
+"""REFLECTION archetype."""
 from __future__ import annotations
 
 import json
@@ -77,9 +59,6 @@ class ReflectionArchetype(ArchetypeBase):
         whitelist = SocialXGateway.REFLECTABLE_POST_TYPES
         excluded = SocialXGateway.REFLECTION_EXCLUDED_POST_TYPES
 
-        # F-3 (2026-05-17): 30-day window per tweet_id (was lifetime).
-        # Reflection re-cites own posts after 30d once felt-state has
-        # likely shifted enough to produce a different reflection.
         cited = self.cited_set(titan_id=titan_id, window_seconds=30 * 86400)
         cur_nm = getattr(context, "neuromods", {}) or {}
         cur_vec = _vec(cur_nm)
@@ -116,8 +95,9 @@ class ReflectionArchetype(ArchetypeBase):
     # ── Pool selection ──────────────────────────────────────────────
 
     def _engagement_index(self, *, titan_id: str) -> dict[str, int]:
-        """tweet_id → engagement (likes + 2*replies + 3*quotes) from
-        events_teacher.engagement_snapshots most-recent snapshot per tweet."""
+        """tweet_id → engagement (likes + 2*replies + 3*quotes) from events_teacher.engagement_snapshots most-recent
+        snapshot per tweet.
+        """
         try:
             et = sqlite3.connect(f"file:{self._et_db}?mode=ro", uri=True, timeout=5)
             et.row_factory = sqlite3.Row

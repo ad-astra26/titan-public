@@ -1,26 +1,4 @@
-"""titan_hcl.synthesis.mastery_level — the self-emergent MasteryLevel primitive.
-
-RFP_emergent_mastery_curriculum P3 / ARCHITECTURE_mastery_leveling.md §2.2 (D-SPEC-160).
-
-`MasteryLevel = { EMA(symlog-value), fixed grade support, competence-GATED
-running-max ratchet, milestone ticks }` — an ABILITY-driven level (not age,
-INV-MC-1) derived from the IQL value function V(s):
-
-  • the level is the bin of EMA(symlog-V̄) on a FIXED grade ladder (bins-as-grades;
-    the two-hot idea applied at the LEVEL stage so IQL's scalar expectile critic
-    is untouched — INV-ML-1);
-  • the running-max ratchet only advances when a SCALE-FREE competence_rate
-    confirms it (SOAR control/competence — so reward-scale inflation can't fake a
-    level-up, INV-ML-2/3);
-  • chunk-graduation events (new macros) fire milestone ticks (SOAR ②); the
-    chunk COUNT is a SECONDARY structural signal, never the primary driver
-    (INV-ML-5).
-
-Reusable per-domain primitive (INV-ML-6): the routing instance is the first;
-social/reasoning/research level instances reuse this class over their own
-(value, competence) scalars. Pure-numpy, no torch, no SHM (the worker owns
-persistence + the SHM publish).
-"""
+"""titan_hcl.synthesis.mastery_level — the self-emergent MasteryLevel primitive."""
 from __future__ import annotations
 
 from typing import Optional
@@ -29,7 +7,7 @@ import numpy as np
 
 from titan_hcl.core.state_registry import RegistrySpec
 
-# Defaults mirror ARCHITECTURE_mastery_leveling.md §5 (the v1 design point); the
+# Defaults mirror (the v1 design point); the
 # worker overrides from config[synthesis][self_learning].
 DEFAULT_N_GRADES = 10
 DEFAULT_GRADE_LO = -5.0          # symlog-space; r∈[−1,1],γ=0.99 ⇒ symlog-V ∈ ~[−5,5]
@@ -41,10 +19,6 @@ DEFAULT_COMPETENCE_EMA_ALPHA = 0.05
 
 MASTERY_LEVEL_SCHEMA_VERSION = 1
 
-# ── SHM slot (P3) — fixed float32 readout for dashboard/Observatory/P4-P5 ─────
-# self_learning_worker is the sole writer (G21/INV-OML-8). Layout (8 floats):
-#   [level, grade, ema_v_symlog, competence, n_chunks,
-#    value_milestones, chunk_milestones, updates]
 MASTERY_LEVEL_FLAT_DIM = 8
 MASTERY_LEVEL_STATE_SLOT = "mastery_level_state"
 MASTERY_LEVEL_STATE_SPEC = RegistrySpec(
@@ -109,7 +83,7 @@ class MasteryLevel:
         # Mutable state
         self._ema_v: Optional[float] = None       # EMA of symlog-V̄
         self._competence_ema: float = 0.0
-        self._running_max_grade: int = 0          # the RATCHET (INV-ML-2)
+        self._running_max_grade: int = 0
         self._last_n_chunks: int = 0
         self._n_value_milestones: int = 0
         self._n_chunk_milestones: int = 0
@@ -117,8 +91,9 @@ class MasteryLevel:
 
     # -- core -----------------------------------------------------------
     def competence_floor(self, grade: int) -> float:
-        """The competence the pupil must PROVE to ratchet PAST `grade` — rises
-        with the grade so each level demands more genuine competence (INV-ML-2)."""
+        """The competence the pupil must PROVE to ratchet PAST `grade` — rises with the grade so each level demands more
+        genuine competence.
+        """
         return min(1.0, self.competence_floor_base
                    + self.competence_floor_slope * float(grade))
 
@@ -129,13 +104,9 @@ class MasteryLevel:
 
     def update(self, v_symlog: float, competence_rate: float,
                n_chunks: int = 0) -> dict:
-        """One level update from the current (symlog) value, an instantaneous
-        scale-free competence_rate ∈ [0,1] (already the success/adv blend), and
-        the current chunk count. Returns the level readout + any milestone ticks.
-
-        The RATCHET is GATED: the running-max grade advances only when the
-        smoothed competence clears `competence_floor(running_max_grade)` — so a
-        V̄ rise from reward-scale inflation alone never advances the level."""
+        """One level update from the current (symlog) value, an instantaneous scale-free competence_rate ∈ [0,1] (already
+        the success/adv blend), and the current chunk count. Returns the level readout + any milestone ticks.
+        """
         v = float(v_symlog)
         c = float(np.clip(competence_rate, 0.0, 1.0))
         self._ema_v = v if self._ema_v is None else (
@@ -146,14 +117,14 @@ class MasteryLevel:
         milestones = []
 
         grade = self._grade_of(self._ema_v)
-        # GATED running-max ratchet (INV-ML-2/3).
+        # GATED running-max ratchet (3).
         if grade > self._running_max_grade and \
                 self._competence_ema >= self.competence_floor(self._running_max_grade):
             self._running_max_grade = grade
             self._n_value_milestones += 1
             milestones.append("value")
 
-        # Chunk graduation (SOAR ② — milestone only, NOT the primary driver; INV-ML-5).
+        # Chunk graduation (SOAR ② — milestone only, NOT the primary driver).
         nc = int(n_chunks)
         if nc > self._last_n_chunks:
             self._n_chunk_milestones += (nc - self._last_n_chunks)
@@ -164,9 +135,9 @@ class MasteryLevel:
         return self.readout(milestones=milestones)
 
     def readout(self, milestones: Optional[list] = None) -> dict:
-        """Current level state. `level` is the ratcheted grade + a bounded,
-        competence-scaled within-grade fraction (continuous, monotone in the
-        ratchet — never drops below running_max_grade, INV-ML-2)."""
+        """Current level state. `level` is the ratcheted grade + a bounded, competence-scaled within-grade fraction
+        (continuous, monotone in the ratchet — never drops below running_max_grade).
+        """
         rmg = self._running_max_grade
         ema_v = self._ema_v if self._ema_v is not None else float(self._support[0])
         lo = float(self._support[rmg])
@@ -200,8 +171,9 @@ class MasteryLevel:
         }
 
     def load_dict(self, d: dict) -> bool:
-        """Restore mutable state. Returns False (state untouched) on schema/grade
-        mismatch → a fresh level relearns from the value function."""
+        """Restore mutable state. Returns False (state untouched) on schema/grade mismatch → a fresh level relearns from
+        the value function.
+        """
         try:
             if not isinstance(d, dict):
                 return False

@@ -1,17 +1,4 @@
-"""rFP_observatory_writer_service Phase 0 tests — config + ModuleSpec wiring.
-
-Phase 0 = plumbing only. No writes routed yet. We verify:
-  1. IMWConfig.from_titan_config_section() loads any [persistence_*] section.
-  2. The two writer instances would NOT collide on filesystem paths if both
-     enabled (per-instance defaults are unique).
-  3. The metrics-file naming uses module name so multiple instances don't
-     overwrite each other (imw_main change).
-  4. observatory_writer is registered with autostart=False by default
-     (won't accidentally activate on deploy).
-
-Phase 1+ adds the client wrapper, call-site migrations, and shadow-mode
-soak. Out of scope here.
-"""
+"""tests — config + ModuleSpec wiring."""
 
 from __future__ import annotations
 
@@ -38,8 +25,9 @@ def test_from_titan_config_section_handles_missing_section():
 
 
 def test_writer_instance_paths_unique_when_both_enabled():
-    """If both writers were enabled with the namespacing chosen in v5_core.py,
-    they MUST not collide on socket / WAL / db / shadow_db paths."""
+    """If both writers were enabled with the namespacing chosen in v5_core.py, they MUST not collide on socket / WAL
+    / db / shadow_db paths.
+    """
     imw_paths = {
         "socket_path": "data/run/imw.sock",
         "wal_path": "data/run/imw.wal",
@@ -59,9 +47,9 @@ def test_writer_instance_paths_unique_when_both_enabled():
 
 
 def test_imw_main_metrics_file_namespaced_by_module_name():
-    """imw_main uses f'{name}_metrics.json' so two instances don't fight
-    over the same JSON file. IMW (name='imw') keeps the historical
-    'imw_metrics.json' path; observatory_writer gets its own."""
+    """imw_main uses f'{name}_metrics.json' so two instances don't fight over the same JSON file. IMW (name='imw')
+    keeps the historical 'imw_metrics.json' path; observatory_writer gets its own.
+    """
     # The actual filename construction is in persistence_entry.py and
     # only happens inside the spawned subprocess. We test it indirectly by
     # confirming the source contains the f-string pattern.
@@ -83,13 +71,9 @@ def test_imw_main_metrics_file_namespaced_by_module_name():
 
 
 def test_observatory_writer_modulespec_registered_default_off(tmp_path, monkeypatch):
-    """core/plugin.py must register an `observatory_writer` ModuleSpec,
-    defaulted to autostart=False so deploys don't accidentally activate it
-    before Maker flips the toggle."""
-    # We can't safely instantiate the full TitanHCL in unit tests (it
-    # imports torch + boots Guardian etc.). Instead, scan the registration
-    # source. core/plugin.py is the sole registration site (the old
-    # v5_core.py / TitanCore filenames are retired).
+    """core/plugin.py must register an `observatory_writer` ModuleSpec, defaulted to autostart=False so deploys don't
+    accidentally activate it before Maker flips the toggle.
+    """
     plugin_py = (
         pathlib.Path(__file__).resolve().parent.parent
         / "titan_hcl" / "core" / "plugin.py"

@@ -1,10 +1,4 @@
-"""Titan liveness — the panel that must work when everything else doesn't.
-
-When the Titan is up: report active + a one-line health summary from
-api_hcl:7777/health. When it's DOWN: report down + WHY — systemctl sub-state +
-the last journal lines — so the owner isn't staring at a dead dashboard with no
-explanation. This is the whole reason the agent is decoupled (decision #13).
-"""
+"""Titan liveness — the panel that must work when everything else doesn't."""
 from __future__ import annotations
 
 import json

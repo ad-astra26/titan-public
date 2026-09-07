@@ -1,20 +1,4 @@
-"""
-Knowledge Worker — Guardian-supervised CGN consumer for knowledge acquisition.
-
-The 4th CGN consumer: detects knowledge gaps, searches internal memory first,
-then uses Stealth Sage (SearXNG → scrape → LLM distillation) for external
-research. Quality-gated results are grounded as concepts and distributed to
-other consumers via the CGN shared value landscape.
-
-Bus protocol:
-  CGN_KNOWLEDGE_REQ     (any → knowledge)  — knowledge gap request
-  CGN_KNOWLEDGE_RESP    (knowledge → any)  — grounded knowledge response
-  CGN_TRANSITION        (knowledge → cgn)  — experience transitions
-  CGN_REGISTER          (knowledge → cgn)  — consumer registration at boot
-  QUERY get_knowledge_stats                — on-demand stats
-
-See: titan-docs/rFP_cgn_cognitive_kernel_v2.md §4
-"""
+"""Knowledge Worker — Guardian-supervised CGN consumer for knowledge acquisition."""
 
 import asyncio
 import json
@@ -36,10 +20,6 @@ from titan_hcl.errors import Severity as _phase11_sev
 logger = logging.getLogger(__name__)
 
 
-# Phase 11 §11.I.5 (Chunk 11N) — module-level readiness sentinel; gates
-# SHM-slot heartbeat() (legacy bus heartbeat fires unconditionally for
-# the boot window so guardian_HCL's stale-heartbeat detector doesn't
-# kill a slow boot — Sage init + DB schema + routing learner can be 5-10s).
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -82,14 +62,7 @@ _MAX_SUMMARY_LENGTH = 3000     # Reject overly long (likely garbage)
 
 @with_error_envelope(module_name="knowledge", subsystem="entry", severity=_phase11_sev.FATAL)
 def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
-    """Main loop for the Knowledge Worker process.
-
-    Args:
-        recv_queue: receives messages from DivineBus
-        send_queue: sends messages back to DivineBus
-        name: module name ("knowledge")
-        config: dict from merged [knowledge] + [inference] + [stealth_sage]
-    """
+    """Main loop for the Knowledge Worker process."""
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -102,12 +75,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     logger.info("[KnowledgeWorker] Initializing Knowledge Gatherer...")
     init_start = time.time()
 
-    # ── Phase 11 §11.I.5 (Chunk 11N) — SHM state-slot writer ──
-    # Constructed BEFORE the slow Sage + DB + routing-learner init so the
-    # slot publishes state="starting" immediately. The heartbeat thread
-    # below sends SHM heartbeat once _WORKER_READY is True (after boot
-    # completes), but the bus heartbeat fires unconditionally for the
-    # boot window.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -174,12 +141,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         target=_async_loop.run_forever, daemon=True, name="knowledge-async")
     _async_thread.start()
 
-    # ── KP-2 persistent cache + KP-3 dispatcher ─────────────────────────
-    # Replaces Stage A in-memory cache + internal-name filter. All cache
-    # semantics (TTL, LRU, failure-caching) live in KnowledgeCache; all
-    # routing + internal-rejection + backend-chain walking live in
-    # knowledge_dispatcher. Worker's job is now: message dispatch + CGN
-    # policy + internal recall + grounding.
     from titan_hcl.logic.knowledge_cache import KnowledgeCache
     from titan_hcl.logic.knowledge_dispatcher import (
         dispatch_sync, DispatchResult)
@@ -191,10 +152,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     _cache_size_cap = int(config.get("search_cache_size_cap", 10_000))
     _knowledge_cache = KnowledgeCache(
         db_path=_cache_path, size_cap=_cache_size_cap)
-    # KP-4 — health tracker (circuit breaker + budget + decision log +
-    # near-dup). Budgets come from config's [knowledge_pipeline.budgets];
-    # see KP-7 for the alert cascade. Defaults (0 = unlimited) ship first
-    # so a misconfigured deploy doesn't hard-stop the pipeline.
     _health_path = config.get(
         "pipeline_health_path", "data/knowledge_pipeline_health.json")
     _decision_log_path = config.get(
@@ -204,19 +161,10 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     # budgets are stored as MB in config; HealthTracker wants bytes
     _budgets_bytes = {k: int(v) * 1024 * 1024 for k, v in _budgets_cfg.items()
                       if isinstance(v, (int, float))}
-    # KP-7 alert cascade: HealthTracker invokes this whenever a budget
-    # threshold (80% or 100%) is crossed, OR a backend's circuit breaker
-    # transitions to OPEN. We fire a bus event (observability) + a Telegram
-    # notification (Maker awareness). Dedup handled inside HealthTracker
-    # (once per backend per day) and maker_notify (24h cooldown per class).
     _telegram_alerts_enabled = bool(
         config.get("telegram_alerts_enabled", True))
 
     def _kp_alert_callback(_kind: str, _backend: str, _ctx: dict) -> None:
-        # Bus event — routed to "core" so logs / observatory pick it up.
-        # INTENTIONAL_BROADCAST: observability-only, no subscriber handles.
-        # Bus events ALWAYS fire (they drive arch_map + dashboard); the
-        # kill-switch below only gates the Telegram hop.
         try:
             _evt_type = {
                 "budget_warning": "SEARCH_PIPELINE_BUDGET_WARNING",
@@ -270,12 +218,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         budgets=_budgets_bytes,
         on_alert=_kp_alert_callback,
     )
-    # KP-8 routing learner — per (query_type, backend) reputation tracking
-    # with 7-day rolling window. Dispatcher consults learner.learned_chain()
-    # at every dispatch to reorder the static rFP §3.1 chain. Cold-start
-    # (any backend with < min_samples in the window) falls back to static.
-    # KP-8.1 — chain_reordered events → SEARCH_PIPELINE_CHAIN_REORDERED bus
-    # so observatory + arch_map see promotion/demotion decisions.
     def _kp_routing_event_callback(_kind: str, _ctx: dict) -> None:
         try:
             _evt_type = {
@@ -300,10 +242,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         enabled=bool(config.get("routing_learner_enabled", True)),
         on_event=_kp_routing_event_callback,
     )
-    # In-flight coalescing dict lives inside the async loop's thread;
-    # sequential message handling means it mostly stays empty but it
-    # protects against overlapping dispatch_sync calls if Sage research
-    # triggers nested dispatches in the future.
     _dispatch_inflight: dict = {}
 
     # ── Stats ──────────────────────────────────────────────────────────
@@ -321,10 +259,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     _last_heartbeat = time.time()
     _heartbeat_interval = 5.0
 
-    # ── META-CGN Producer #10 EdgeDetector: knowledge.concept_grounded ──
-    # Primed from DB at boot so already-grounded topics don't re-fire.
-    # observe_first_time(topic) ensures one emission per unique topic per
-    # Titan lifetime. No persistence file — DB knowledge_concepts IS durable.
     _p10_edge_detector = None
     try:
         from titan_hcl.logic.meta_cgn import EdgeDetector as _P10EdgeDet
@@ -347,9 +281,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             "[META-CGN] Producer #10 EdgeDetector init failed: %s — "
             "knowledge.concept_grounded will not emit", _p10_init_err)
 
-    # Stage A's in-memory cache + internal-name filter are REMOVED here —
-    # both responsibilities now live in knowledge_cache + knowledge_router.
-    # KP-3 cutover 2026-04-20. See rFP_knowledge_pipeline_v2.md §6.
 
     # ── Background heartbeat thread (keeps Guardian alive during long Sage research) ──
     _hb_stop = threading.Event()
@@ -357,7 +288,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     def _heartbeat_loop():
         while not _hb_stop.is_set():
             _send_heartbeat(send_queue, name)
-            # Phase 11 §11.I.5 — SHM heartbeat once worker is ready.
+            # SHM heartbeat once worker is ready.
             if _state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
                 try:
                     _state_writer.heartbeat()
@@ -373,8 +304,8 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     logger.info("[KnowledgeWorker] Ready in %.0fms (sage=%s, db=%s)",
                 init_ms, "OK" if sage else "DISABLED", db_path)
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ──
-    # (legacy boot-signal bus emit deleted per locked D2 / no-shim policy)
+    # ── — slot transition: starting → booted ──
+    # (legacy boot-signal bus emit deleted per / no-shim policy)
     _WORKER_READY = True
     if _state_writer is not None:
         try:
@@ -384,11 +315,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 "[KnowledgeWorker] Phase 11 write_state(booted) failed: %s",
                 _swb_err)
 
-    # ── F-phase (rFP §16.3): Meta-Reasoning Consumer Service wire ────
-    # Session 2 wire-now-gate-later: request at action-dispatch time,
-    # outcome after research concludes (neutral 0.0 reward in Session 2
-    # since advice not applied; Session 3 switches to
-    # compute_outcome_knowledge(research_result)).
     _kn_meta_pending: dict = {}  # request_id → (t_sent, topic, pre_conf)
     try:
         from titan_hcl.logic.meta_service_client import (
@@ -422,7 +348,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             _knh_err)
 
     # ── Main loop ──────────────────────────────────────────────────────
-    # ── Microkernel v2 Phase B.1 §6 — readiness/hibernate reporter ──
+    # ── Microkernel — readiness/hibernate reporter ──
     from titan_hcl.core.readiness_reporter import trivial_reporter
     def _b1_save_state():
         return []
@@ -442,7 +368,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         msg_type = msg.get("type", "")
         payload = msg.get("payload", {})
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
+        # ── — MODULE_PROBE_REQUEST handler ──
         if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -479,17 +405,13 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 requestor = payload.get("requestor", msg.get("src", "?"))
                 urgency = float(payload.get("urgency", 0.5))
                 neuromods = payload.get("neuromods", {})
-                # P8 I-P8.2: correlate responses to pending requests via request_id
+                # P8 I-: correlate responses to pending requests via request_id
                 _request_id = str(payload.get("request_id", ""))
 
                 if not topic:
                     logger.debug("[KnowledgeWorker] Empty topic, skipping")
                     continue
 
-                # Pre-classification via router — rejects Titan-internal
-                # names upfront (supersedes Stage A's inline filter) and
-                # establishes the query_type used by the dispatcher for
-                # backend selection + cache TTL.
                 _qt = classify_query(topic)
                 if _qt == QueryType.INTERNAL_REJECTED:
                     logger.warning(
@@ -505,7 +427,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                             "(urgency=%.2f, type=%s)", topic[:60], requestor,
                             urgency, _qt.value)
 
-                # Phase 1: Internal recall (always first)
+                # Internal recall (always first)
                 internal = _search_internal(db_path, topic)
 
                 if internal and internal[0]["confidence"] > 0.4:
@@ -514,13 +436,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                     _distribute(send_queue, name, requestor, topic,
                                 internal[0], source="internal_recall",
                                 request_id=_request_id)
-                    # RFP_soar_haov_chunking_loop §7.1 (Phase 1, reward
-                    # foundation): a SUCCESSFUL internal recall is a real
-                    # positive outcome — reward it by its recall confidence
-                    # (in scope here, gated >0.4 above → [0.4,1.0]) instead of
-                    # the old hardcoded 0.0 (`type="experience"` self-matched it
-                    # as the FINAL reward → knowledge looked chronically "stuck"
-                    # → 100% HAOV falsification). INV-SOAR-2.
                     _send_transition(send_queue, name, cgn_client,
                                      topic, 0, neuromods,
                                      reward=float(internal[0]["confidence"]))
@@ -529,7 +444,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                 internal[0]["confidence"])
                     continue
 
-                # Phase 2: CGN policy decides action
+                # CGN policy decides action
                 action_result = {}
                 try:
                     action_result = cgn_client.infer_action(
@@ -549,10 +464,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 action_name = action_result.get("action_name", "research_shallow")
                 action_idx = action_result.get("action_index", 1)
 
-                # ── F-phase (rFP §16.3): consult meta on action choice ──
-                # Session 2 dry-run: meta returns not_yet_implemented;
-                # knowledge falls back to CGN policy (above). Accumulates
-                # request traffic for Session 3 chain execution.
                 _kn_req_id = ""
                 try:
                     from titan_hcl.logic.meta_service_client import (
@@ -593,11 +504,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                     continue
 
                 if action_name in ("research_shallow", "research_deep"):
-                    # External research via knowledge_dispatcher — walks the
-                    # router's backend chain for _qt (cache → direct REST →
-                    # Sage delegation). Sage is still the fallback for
-                    # conceptual/technical queries; dictionary/wikipedia
-                    # queries bypass Sage entirely via direct REST backends.
                     _stats["external_researches"] += 1
                     _send_heartbeat(send_queue, name)
                     try:
@@ -640,10 +546,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                         _send_heartbeat(send_queue, name)
                         _last_heartbeat = time.time()
 
-                        # summary is what the backend gave us. For SearXNG
-                        # backends Sage already stripped the prefix in
-                        # _invoke_sage_backend; direct REST backends return
-                        # plain text.
                         summary = findings
 
                         # Quality gate
@@ -677,10 +579,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                 dispatch_res.query_type,
                                 _source_backend, quality)
 
-                        # ── META-CGN producer #10: knowledge.concept_grounded ──
-                        # v3 Phase D rollout (rFP § 12 row 10). Fires exactly
-                        # once per first grounding of a topic. MONOCULTURE-AWARE
-                        # weights deviate from rFP spec — see meta_cgn.py mapping.
                         try:
                             if _p10_edge_detector is not None and \
                                     _p10_edge_detector.observe_first_time(str(topic)):
@@ -695,14 +593,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                     reason=f"first grounding of topic '{topic}' "
                                            f"(quality={quality:.2f}, requestor={requestor})",
                                 )
-                                # ── Phase A (RFP_cgn_enhancements §9.1) ──────────
-                                # Same edge gate (first grounding of this topic):
-                                # ALSO fire a learning-event chain trigger so the
-                                # meta chain walks THIS concept (the topic) instead
-                                # of collapsing to FORMULATE.define (§5.3).
-                                # question_type=hypothesize_cause (SIGNAL_TO_PRIMITIVE
-                                # dominant for knowledge.concept_grounded → HYPOTHESIZE
-                                # 0.70). Wrapped: never break the producer loop.
                                 try:
                                     from titan_hcl.logic.meta_service_client import (
                                         send_meta_request as _kn_mrq)
@@ -719,12 +609,10 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                         payload_snippet=f"know.concept_grounded:{str(topic)[:40]}",
                                     )
                                     logger.info(
-                                        "[Phase A] knowledge.concept_grounded → "
-                                        "META_REASON_REQUEST (concept=%s)", str(topic)[:40])
+                                        "knowledge.concept_grounded → META_REASON_REQUEST (concept=%s)", str(topic)[:40])
                                 except Exception as _kn_mrq_err:
                                     logger.warning(
-                                        "[Phase A] knowledge concept_grounded "
-                                        "meta-request failed: %s", _kn_mrq_err)
+                                        "knowledge concept_grounded meta-request failed: %s", _kn_mrq_err)
                                 if _p10_sent:
                                     logger.info(
                                         "[META-CGN] knowledge.concept_grounded EMIT — "
@@ -735,9 +623,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                         "[META-CGN] Producer #10 knowledge.concept_grounded DROPPED by bus "
                                         "— topic=%s (rate-gate or queue-full; signal missed)",
                                         topic)
-                                # Record stage (rFP_experience_distillation_phase_c
-                                # §5) — a first concept grounding is a knowledge
-                                # experience. cognitive_worker enriches + records.
                                 from titan_hcl.bus import (
                                     emit_experience_record)
                                 emit_experience_record(
@@ -790,7 +675,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                             send_queue, name, topic,
                             "grounded", quality, requestor)
                         # 5. TimeChain: knowledge acquired → declarative fork
-                        # 0C: routed through the single canonical write path (INV-4).
+                        # 0C: routed through the single canonical write path.
                         OuterMemoryWriter(send_queue, name).emit(OuterMemoryEvent(
                             fork="declarative", thought_type="declarative",
                             source="knowledge_research",
@@ -837,10 +722,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                 request_id=_request_id)
 
                 else:
-                    # Fallback: try dispatcher (was direct Sage call).
-                    # Same pipeline as the research_shallow/deep path, just
-                    # entered via the CGN fallback branch (consolidate/defer
-                    # didn't apply + no internal hit with conf > 0.4).
                     _stats["external_researches"] += 1
                     _send_heartbeat(send_queue, name)
                     try:
@@ -910,7 +791,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                 send_queue, name, topic,
                                 "grounded", quality, requestor)
                             # TimeChain: fallback research → declarative
-                            # 0C: routed through the single canonical write path (INV-4).
+                            # 0C: routed through the single canonical write path.
                             OuterMemoryWriter(send_queue, name).emit(OuterMemoryEvent(
                                 fork="declarative",
                                 thought_type="declarative",
@@ -928,10 +809,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                                 i_confidence=0.5, chi_coherence=0.3,
                             ))
 
-                # ── F-phase (rFP §16.3): meta outcome after research ──
-                # Session 2: reward = 0.0 (advice not yet applied).
-                # Session 3: switch to compute_outcome_knowledge with
-                # actual pre/post confidence + bandwidth delta.
                 if _kn_req_id:
                     try:
                         from titan_hcl.logic.meta_service_client import (
@@ -952,7 +829,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             except Exception as e:
                 logger.warning("[KnowledgeWorker] Request error: %s", e)
 
-        # ── META_REASON_RESPONSE (F-phase rFP §4.3) ────────────────
+        # ── META_REASON_RESPONSE (F-phase) ────────────────
         # Routed here per [meta_service_interface.consumer_home_worker]
         # knowledge = "knowledge".
         elif msg_type == bus.META_REASON_RESPONSE:
@@ -965,10 +842,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 logger.warning(
                     "[KnMeta] response dispatch error: %s", _kn_disp_err)
 
-        # ── CGN_KNOWLEDGE_USAGE — downstream usage reward ─────────
-        # API_STUB: handler ready, awaiting CGN consumers (language/social/
-        # reasoning) to send back usage events when they reference knowledge
-        # concepts. Wired in CGN-EXTRACT (next session). Tracked as I-003.
         elif msg_type == bus.CGN_KNOWLEDGE_USAGE:
             try:
                 topic = payload.get("topic", "")
@@ -1004,10 +877,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             except Exception as e:
                 logger.debug("[KnowledgeWorker] Usage error: %s", e)
 
-        # ── CGN_HAOV_VERIFY_REQ — knowledge hypothesis verification ──
-        # CGN Worker asks knowledge_worker to verify a knowledge hypothesis.
-        # Verifier: did the knowledge concept gain downstream usage or
-        # confidence since the hypothesis was formed?
         elif msg_type == bus.CGN_HAOV_VERIFY_REQ:
             try:
                 _haov_p = msg.get("payload", {})
@@ -1049,13 +918,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                         "confirmed": _confirmed,
                         "error": _error,
                     })
-                    # 2026-05-17 — only log at INFO when we have a topic
-                    # AND the verification produced a real signal. The empty-
-                    # topic path is now prevented at the producer
-                    # (cgn_worker.py HAOV pump). Belt-and-suspenders: if a
-                    # producer somehow still emits without topic, downgrade
-                    # to DEBUG so /tmp/titan_brain.log stays quiet. See
-                    # BUG-CGN-KNOWLEDGE-HAOV-NO-TOPIC-FIELD-20260517.
                     if _topic:
                         logger.info(
                             "[HAOV] Knowledge verify: topic='%s' conf %.3f→%.3f "
@@ -1064,8 +926,7 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                             _usage_b, _usage_a, _confirmed)
                     else:
                         logger.debug(
-                            "[HAOV] Knowledge verify skipped: no topic in "
-                            "test_ctx (producer gap, rFP pending)")
+                            "[HAOV] Knowledge verify skipped: no topic in test_ctx (producer gap, plan pending)")
             except Exception as _haov_err:
                 logger.debug("[HAOV] Knowledge verification error: %s", _haov_err)
 
@@ -1102,11 +963,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             logger.debug("[KnowledgeWorker] Weights updated (v=%s)",
                          payload.get("shm_version", "?"))
 
-        # ── CGN_CROSS_INSIGHT (Plug B, rFP §20) ────────────────────
-        # Emotional cross-insights from emot_cgn_worker reach us via
-        # the bus's dst="all" broadcast. Forward to local CGN client
-        # so its EMA of emotional-outcome rewards updates → surfaces
-        # in state_vec slot 18 on next ground() call.
         elif msg_type == bus.CGN_CROSS_INSIGHT:
             try:
                 if cgn_client is not None:
@@ -1116,10 +972,6 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 logger.debug("[KnowledgeWorker] cross-insight note error: %s",
                              _ci_err)
 
-        # ── rFP_titan_meta_outer_layer — bus-RPC handlers for meta-outer ──
-        # Meta-reasoning queries knowledge_worker (which owns the Kuzu DB
-        # connection; single-process lock) via these 3 handlers. Read-only,
-        # rate-limited by existing search infra, small response payloads.
         elif msg_type == bus.KNOWLEDGE_QUERY_CONCEPT:
             try:
                 topic = payload.get("topic", "")
@@ -1191,14 +1043,14 @@ def knowledge_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                     _cfp_err)
 
         # ── MODULE_SHUTDOWN ───────────────────────────────────────
-        # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────
+        # ── Microkernel — shadow swap dispatch ────
         if _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
             if _b1_reporter.should_exit():
                 break
             continue
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
+        # ── Microkernel — supervision-transfer dispatch ──
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
@@ -1301,18 +1153,7 @@ _KC_ASSOC_STOPWORDS = frozenset({
 
 
 def _extract_concept_associations(topic: str, summary: str = "") -> list[str]:
-    """Bug C closure 2026-05-13 — populate knowledge_concepts.associations.
-
-    Decomposes the topic (and a small slice of summary) into a deduped
-    list of meaningful tokens for composed_thought pool A
-    co-occurrence matching. Pool A walks recent rows and looks for any
-    other concept whose own associations share a token with this one
-    (modulo the anchor=topic check), so we need >=1 token per row.
-
-    Filters: lowercased, alphanumerics + hyphens only, ≥3 chars, not
-    a stopword, dedup while preserving first-seen order. Caps at 12
-    tokens to keep the JSON small.
-    """
+    """"""
     import re as _re
     seen: set[str] = set()
     out: list[str] = []
@@ -1336,11 +1177,10 @@ def _extract_concept_associations(topic: str, summary: str = "") -> list[str]:
 
 def _merge_associations(db_path: str, topic: str,
                         fresh: list[str]) -> str:
-    """Return JSON-encoded union of existing-row associations + ``fresh``,
-    deduped (first-seen order preserved), capped at 12 tokens. Used by
-    the UPDATE branch of `_ground_concept` so re-encountering a known
-    topic grows its association set instead of overwriting it.
-    Tolerates legacy rows with NULL / invalid-JSON associations."""
+    """Return JSON-encoded union of existing-row associations + ``fresh``, deduped (first-seen order preserved),
+    capped at 12 tokens. Used by the UPDATE branch of `_ground_concept` so re-encountering a known topic grows its
+    association set instead of overwriting it. Tolerates legacy rows with NULL / invalid-JSON associations.
+    """
     existing: list[str] = []
     try:
         conn = sqlite3.connect(db_path, timeout=2.0)
@@ -1403,11 +1243,6 @@ def _ground_concept(db_path: str, topic: str, summary: str,
         from titan_hcl.persistence import get_client
         client = get_client(caller_name="knowledge_worker")
         if existing:
-            # Update existing — bump encounter, merge summary if better.
-            # Bug C closure: merge fresh associations into the existing
-            # JSON list (dedupe by string identity, cap at 12). Use
-            # COALESCE so legacy rows with NULL associations bootstrap
-            # to the freshly-computed list.
             new_conf = min(1.0, existing[2] + 0.05)
             client.write(
                 "UPDATE knowledge_concepts SET "
@@ -1474,10 +1309,7 @@ def _record_usage(db_path: str, topic: str) -> None:
 # ── Quality Gate (Heuristic) ──────────────────────────────────────────
 
 def _quality_score(topic: str, summary: str) -> float:
-    """Heuristic quality score for research results (0.0-1.0).
-
-    Will be replaced by IQL net once training data accumulates.
-    """
+    """Heuristic quality score for research results (0.0-1.0)."""
     if not summary or len(summary) < _MIN_SUMMARY_LENGTH:
         return 0.0
     if len(summary) > _MAX_SUMMARY_LENGTH:
@@ -1513,11 +1345,7 @@ def _quality_score(topic: str, summary: str) -> float:
 def _distribute(send_queue, name: str, requestor: str, topic: str,
                 concept: dict, source: str = "",
                 request_id: str = "") -> None:
-    """Distribute grounded knowledge to requestor and broadcast.
-
-    P8: carry request_id through for aggregation-window correlation. Empty
-    string (default) means pre-P8 legacy call — handled as non-aggregated.
-    """
+    """Distribute grounded knowledge to requestor and broadcast."""
     payload = {
         "topic": topic,
         "summary": concept.get("summary", ""),
@@ -1536,11 +1364,7 @@ def _distribute(send_queue, name: str, requestor: str, topic: str,
 def _log_concept_lifecycle(send_queue, name: str, topic: str,
                            event: str, quality: float,
                            consumer: str) -> None:
-    """Log a concept lifecycle event for observatory visualization.
-
-    Events: grounded, taught, used_in_social, used_in_reasoning,
-            used_in_chat, confidence_boost
-    """
+    """Log a concept lifecycle event for observatory visualization."""
     try:
         import json
         entry = {
@@ -1559,10 +1383,6 @@ def _log_concept_lifecycle(send_queue, name: str, topic: str,
 
 # ── CGN Transition ────────────────────────────────────────────────────
 
-# Fix 2 knowledge effect-delta (RFP_cgn_causal_effect_deltas): per-topic prior
-# concept-quality so the grounding sites emit a real quality_delta (the change in
-# researched concept quality) that _extract_knowledge reads (abs>=0.05 →
-# concept_quality_rose/dropped). First grounding of a topic → no delta (0.0).
 _KNOWLEDGE_PRIOR_QUALITY: dict = {}
 
 
@@ -1570,12 +1390,7 @@ def _send_transition(send_queue, name: str, cgn_client,
                      topic: str, action_idx: int,
                      neuromods: dict, reward: float = 0.0,
                      quality=None) -> None:
-    """Send a CGN transition for the knowledge consumer.
-
-    `quality` (the new _quality_score; pass at grounding sites only) → emit a
-    quality_delta vs this topic's prior quality so the causal extractor forms on
-    concept-quality shifts instead of the degenerate reward-bucket.
-    """
+    """Send a CGN transition for the knowledge consumer."""
     try:
         import numpy as np
         # Build minimal 30D state vector from neuromods
@@ -1594,7 +1409,7 @@ def _send_transition(send_queue, name: str, cgn_client,
             _KNOWLEDGE_PRIOR_QUALITY[topic] = float(quality)
 
         _send_msg(send_queue, "CGN_TRANSITION", name, "cgn", {
-            "type": "experience",  # (b) complete transition → record_experience → observe_for (DEFERRED G1)
+            "type": "experience",  # (b) complete transition → record_experience → observe_for (DEFERRED)
             "consumer": "knowledge",
             "concept_id": topic[:50],
             "state": state.tolist(),
@@ -1605,9 +1420,6 @@ def _send_transition(send_queue, name: str, cgn_client,
             "epoch": 0,
             "metadata": _md,
         })
-        # Upgrade III peer publishing (audit 2026-04-23 Q2) — broadcast
-        # knowledge chain-outcome so emot_cgn + other peer consumers can
-        # learn from it. Rate-gated + informative filter inside.
         try:
             from titan_hcl.logic.cgn_consumer_client import (
                 emit_chain_outcome_insight)
@@ -1673,17 +1485,6 @@ def _ensure_schema(db_path: str) -> None:
 
 def _build_sage_config(config: dict) -> dict:
     """Build config dict for StealthSageResearcher from our merged config."""
-    # Firecrawl: if API key present, used for premium scraping ONLY when the
-    # user explicitly opts in via scrape_strategy = "firecrawl". Otherwise the
-    # user's explicit choice from [stealth_sage].scrape_strategy in config.toml
-    # is respected. Default falls back to "firecrawl" if a key is present
-    # (legacy behavior), else "fast".
-    # 2026-04-09 fix: this used to hard-override scrape_strategy whenever a
-    # firecrawl_api_key was set, ignoring the user's explicit config choice.
-    # That made all 3 Titans silently switch to firecrawl, hit 402 Payment
-    # Required (credits depleted), and fall back to fast scrape via the
-    # internal chain — wasteful + noisy. Now config.get() respects the
-    # explicit setting.
     firecrawl_key = config.get("firecrawl_api_key", "").strip()
     default_strategy = "firecrawl" if firecrawl_key else "fast"
     return {
@@ -1730,7 +1531,6 @@ def _send_msg(send_queue, msg_type: str, src: str, dst: str,
     })
 
 
-# Heartbeat throttle (Phase E Fix 2): 3s min interval per process.
 _last_hb_ts: float = 0.0
 
 

@@ -1,12 +1,4 @@
-"""
-api/webhook.py
-Helius webhook receiver for on-chain transactions.
-
-Handles three transaction types:
-  1. DI: (Maker directive) — verified Ed25519 signature, triggers soul evolution
-  2. I: (Public inspiration) — anyone can inspire Titan via Memo TX, weighted by SOL
-  3. SOL transfer — donation detection, mood boost, gratitude response
-"""
+"""api/webhook.py Helius webhook receiver for on-chain transactions."""
 import logging
 import time
 
@@ -23,26 +15,7 @@ def _get_plugin(request: Request):
 
 @router.post("/helius")
 async def helius_webhook(request: Request):
-    """
-    Receive Helius Enhanced Transaction webhook.
-
-    Expected payload (Helius enhanced format):
-    [
-      {
-        "type": "MEMO",
-        "source": "SYSTEM_PROGRAM",
-        "signature": "...",
-        "accountData": [...],
-        "instructions": [
-          {"programId": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", "data": "..."}
-        ],
-        ...
-      }
-    ]
-
-    Security: Verifies the TX signer matches the configured maker_pubkey,
-    and the memo contains a valid Ed25519 signature from the Maker.
-    """
+    """Receive Helius Enhanced Transaction webhook."""
     titan_state = _get_plugin(request)
     plugin = titan_state  # backward-compat alias for Category C callsites
 
@@ -75,10 +48,7 @@ async def helius_webhook(request: Request):
 
 
 async def _process_transaction(plugin, tx: dict) -> bool:
-    """
-    Process a single Helius enhanced transaction.
-    Routes to appropriate handler based on memo prefix or TX type.
-    """
+    """Process a single Helius enhanced transaction. Routes to appropriate handler based on memo prefix or TX type."""
     titan_state = plugin  # S5 amendment alias for codemod-rewritten refs
     tx_type = tx.get("type", "")
     signature = tx.get("signature", "")
@@ -87,7 +57,6 @@ async def _process_transaction(plugin, tx: dict) -> bool:
     # Extract memo data
     memo_data = _extract_memo_data(tx)
 
-    # Route 1: DI: Maker directive (requires Ed25519 verification)
     if memo_data and memo_data.startswith("TITAN_DI:"):
         return await _handle_maker_directive(plugin, tx, memo_data, signature, fee_payer)
 
@@ -103,7 +72,7 @@ async def _process_transaction(plugin, tx: dict) -> bool:
 
 
 async def _handle_maker_directive(plugin, tx, memo_data, signature, fee_payer) -> bool:
-    """Process a Maker directive (DI:) transaction."""
+    """"""
     titan_state = plugin  # S5 amendment alias for codemod-rewritten refs
     maker_pubkey = ""
     if hasattr(plugin, "soul") and titan_state.soul:
@@ -136,17 +105,6 @@ async def _handle_maker_directive(plugin, tx, memo_data, signature, fee_payer) -
     logger.info("[Webhook] Valid on-chain directive from TX %s: %s", signature[:16], directive_text[:50])
     result = await titan_state.commands.evolve_soul(directive_text, memo_signature)
 
-    # Mainnet Lifecycle Wiring rFP (2026-04-20): any verified maker-signed
-    # directive also satisfies the Cycle 0 confirm_maker requirement for
-    # GREAT CYCLE transition. Idempotent — sovereignty_worker no-ops if
-    # _maker_confirmed already True.
-    #
-    # v1.8.3 §4.L (D-SPEC-57, 2026-05-15): switched from direct
-    # `getattr(plugin, "sovereignty").confirm_maker()` to fire-and-forget bus
-    # event. Pre-carve the direct call was silently no-opping under Phase C
-    # api_subprocess (kernel_rpc cannot serialize the GreatCycleTracker class
-    # instance across processes per api_subprocess.py:274-277 comment block).
-    # The bus path reaches the new sovereignty_worker subprocess directly.
     try:
         bus_inst = getattr(plugin, "bus", None)
         if bus_inst is not None:
@@ -182,10 +140,7 @@ async def _handle_maker_directive(plugin, tx, memo_data, signature, fee_payer) -
 
 
 async def _handle_inspiration(plugin, tx, memo_data, signature, fee_payer) -> bool:
-    """
-    Process a public inspiration (I:) transaction.
-    Anyone can send these — weighted by SOL amount attached.
-    """
+    """Process a public inspiration (I:) transaction. Anyone can send these — weighted by SOL amount attached."""
     titan_state = plugin  # S5 amendment alias for codemod-rewritten refs
     message = memo_data[2:].strip()  # Remove "I:" prefix
     if not message:
@@ -194,11 +149,6 @@ async def _handle_inspiration(plugin, tx, memo_data, signature, fee_payer) -> bo
     # Get SOL amount from the TX (if any SOL was transferred alongside the memo)
     amount_sol = _extract_sol_amount(tx, plugin)
 
-    # Record in social graph.
-    # rFP_social_graph_async_safety §5.2: async companion replaces the
-    # Phase E.2.5 caller-side to_thread wrap — the lock + to_thread now
-    # live inside social_graph.py so all callers benefit uniformly and
-    # intra-process writers are serialized (closes R2).
     social_graph = getattr(plugin, "social_graph", None)
     matched_user = None
     if social_graph:
@@ -243,17 +193,14 @@ async def _handle_inspiration(plugin, tx, memo_data, signature, fee_payer) -> bo
 
 
 async def _handle_donation(plugin, tx, signature, fee_payer, memo_data) -> bool:
-    """
-    Process a SOL donation to Titan's wallet.
-    Detects incoming transfers, matches to known users, boosts mood.
-    """
+    """Process a SOL donation to Titan's wallet. Detects incoming transfers, matches to known users, boosts mood."""
     titan_state = plugin  # S5 amendment alias for codemod-rewritten refs
     amount_sol = _extract_sol_amount(tx, plugin)
     if amount_sol <= 0:
         return False
 
-    # rFP_social_graph_async_safety §5.2: async companion replaces the
-    # Phase E.2.5 caller-side to_thread wrap. get_donation_mood_boost is
+    # async companion replaces the
+    # caller-side to_thread wrap. get_donation_mood_boost is
     # pure math — no DB, no wrap needed.
     social_graph = getattr(plugin, "social_graph", None)
     matched_user = None
@@ -309,10 +256,8 @@ def _extract_memo_data(tx: dict) -> str:
 
 
 def _extract_sol_amount(tx: dict, plugin) -> float:
-    """
-    Extract SOL transfer amount from a Helius enhanced transaction.
-    Looks for native SOL transfers to Titan's wallet address.
-    Returns amount in SOL (not lamports).
+    """Extract SOL transfer amount from a Helius enhanced transaction. Looks for native SOL transfers to Titan's
+    wallet address. Returns amount in SOL (not lamports).
     """
     titan_state = plugin  # S5 amendment alias for codemod-rewritten refs
     titan_address = ""

@@ -1,54 +1,5 @@
-"""Track 2 end-to-end chain integration tests — exercises the cross-worker
-bus event sequences end-to-end against the actual dispatcher functions.
-
-Closes E2E test artifact #2 of 2 requested by Maker post-Phase-B (E2E #1
-is `python scripts/arch_map.py track2-acceptance` for live state).
-
-# What this test covers
-
-These tests are CHAIN-LEVEL integration — they verify the dispatcher-to-
-publisher loops across multiple workers using their actual production
-handler functions + a list-backed fake bus queue. Real bus broker IPC is
-NOT exercised (that's a deploy-level gate per arch_map track2-acceptance);
-what IS exercised is the COMPLETE event-handling logic + state transitions
-end-to-end across worker boundaries.
-
-# Chains covered
-
-1. **SPEAK quality chain (Track 2 §2.A.7 main payoff):**
-   cognitive_worker SPEAK fire → SPEAK_REQUEST_PENDING precursor →
-   outer_interface_worker.dispatch → WORD_PERTURBATION_HINT publish →
-   language_worker cache → language_worker._handle_speak_request lookup →
-   compose_sentence vocabulary reorder by perturbation weight.
-
-2. **Dream-cycle chain (Track 2 §2.B.5):**
-   cognitive_worker DREAMING_STATE_UPDATED(dream_start) →
-   self_reflection_worker.dispatch → coding_explorer.on_dream_start called.
-   Then dream_end → self_reasoning.consolidate_training called +
-   _last_dream_profile attribute set.
-
-3. **Advisor refractory gate chain (Track 2 §2.A.7):**
-   outer_interface_worker emits ADVISOR_REFRACTORY_STATE →
-   cognitive_worker.dispatch caches → next SPEAK fire consults cache + gates.
-
-4. **PredictionEngine drift correction chain (Track 2 B8):**
-   self_reflection_worker emits PREDICTION_GENERATED →
-   cognitive_worker.dispatch caches in state_refs["_latest_prediction"] for
-   novelty consumer (replaces in-process predict_next call).
-
-5. **D1 chi propagation chain:**
-   cognitive_worker (mocked) emits CHI_UPDATED →
-   outer_interface_worker.dispatch caches → _tick_self_exploration uses
-   cached chi (not 0.5/0.5 placeholder).
-
-# What this test does NOT cover
-
-- Real subprocess boot (covered by deploy gates + arch_map track2-acceptance).
-- Real bus broker IPC (covered by ModuleSpec registration + broker filter).
-- Cache TTL expiry timing (handler unit tests cover this).
-- Sandbox subprocess lifecycle (B6 unit tests cover this).
-- Periodic publisher daemon cadences (handler unit tests cover the publish
-  helpers; cadence loop is tested implicitly by ModuleSpec heartbeat_timeout).
+"""end-to-end chain integration tests — exercises the cross-worker bus event sequences end-to-end against the
+actual dispatcher functions.
 """
 from __future__ import annotations
 
@@ -63,8 +14,9 @@ from titan_hcl import bus
 
 
 class FakeQueue:
-    """List-backed fake send_queue/recv_queue. Inspects via .items.
-    Tests reach into .items to verify published events."""
+    """List-backed fake send_queue/recv_queue. Inspects via .items. Tests reach into .items to verify published
+    events.
+    """
     def __init__(self):
         self.items: list = []
     def put(self, msg):
@@ -75,9 +27,9 @@ class FakeQueue:
 
 
 class TestSpeakQualityChain:
-    """End-to-end SPEAK chain: SPEAK_REQUEST_PENDING → WORD_PERTURBATION_HINT
-    → language_worker cache → vocabulary reorder. The load-bearing
-    Phase A payoff — closes the T3 SPEAK quality regression."""
+    """End-to-end SPEAK chain: SPEAK_REQUEST_PENDING → WORD_PERTURBATION_HINT → language_worker cache → vocabulary
+    reorder.
+    """
 
     def test_pending_to_hint_to_cache_to_reorder(self):
         from titan_hcl.modules import outer_interface_worker as oiw
@@ -138,8 +90,9 @@ class TestSpeakQualityChain:
             f"unperturbed words dropped: {reordered}")
 
     def test_pending_without_request_id_breaks_chain_gracefully(self):
-        """If cognitive_worker fails to set request_id, hint is silently dropped
-        — language_worker falls back to per-word narrator path (pre-v1.2.1)."""
+        """If cognitive_worker fails to set request_id, hint is silently dropped — language_worker falls back to per-word
+        narrator path (pre).
+        """
         from titan_hcl.modules import outer_interface_worker as oiw
 
         outer_send_queue = FakeQueue()
@@ -162,9 +115,9 @@ class TestSpeakQualityChain:
 
 
 class TestDreamCycleChain:
-    """End-to-end dream-cycle hook: DREAMING_STATE_UPDATED state-transition
-    → self_reflection_worker dispatches on dream_start / dream_end →
-    coding_explorer.on_dream_start + self_reasoning.consolidate_training."""
+    """End-to-end dream-cycle hook: DREAMING_STATE_UPDATED state-transition → self_reflection_worker dispatches on
+    dream_start / dream_end → coding_explorer.on_dream_start + self_reasoning.consolidate_training.
+    """
 
     def _make_state_refs(self):
         from unittest.mock import MagicMock as M
@@ -213,9 +166,9 @@ class TestDreamCycleChain:
         assert state_refs["_last_dream_state"] == "dream_end"
 
     def test_dream_cycle_full_arc_start_then_end(self):
-        """Boots the worker through awake → dream_start → dreaming → dream_end
-        → awake sequence. Verifies the engines see both transitions, NOT
-        the steady-state 'dreaming' or 'awake' middle frames."""
+        """Boots the worker through awake → dream_start → dreaming → dream_end → awake sequence. Verifies the engines see
+        both transitions, NOT the steady-state 'dreaming' or 'awake' middle frames.
+        """
         from titan_hcl.modules import self_reflection_worker as srw
 
         send_queue = FakeQueue()
@@ -248,14 +201,9 @@ class TestDreamCycleChain:
 
 
 class TestAdvisorRefractoryGateChain:
-    """cognitive_worker subscribes to ADVISOR_REFRACTORY_STATE and caches it
-    in state_refs["_advisor_state"]. The SPEAK emit block then consults
-    this cache — if SPEAK is within refractory window, skip emit.
-
-    Here we verify the cache is populated correctly by the dispatcher
-    branch. The actual gate decision lives inside _drive_one_epoch and
-    is exercised by the cognitive_worker boot-driver-parity test +
-    log-output gate in arch_map track2-acceptance."""
+    """cognitive_worker subscribes to ADVISOR_REFRACTORY_STATE and caches it in state_refs["_advisor_state"]. The
+    SPEAK emit block then consults this cache — if SPEAK is within refractory window, skip emit.
+    """
 
     def test_advisor_refractory_state_caches_in_cognitive_worker(self):
         """Simulate the inbound branch — cognitive_worker dispatcher caches."""
@@ -289,14 +237,13 @@ class TestAdvisorRefractoryGateChain:
 
 
 class TestPredictionDriftCorrectionChain:
-    """Track 2 B8 drift correction: self_reflection_worker emits
-    PREDICTION_GENERATED → cognitive_worker caches in
-    state_refs["_latest_prediction"]. This replaces the legacy in-process
-    predict_next driver call (removed in B8)."""
+    """B8 drift correction: self_reflection_worker emits PREDICTION_GENERATED → cognitive_worker caches in
+    state_refs["_latest_prediction"]. This replaces the legacy in-process predict_next driver call (removed in
+    B8).
+    """
 
     def test_prediction_generated_payload_shape(self):
-        """Verify the payload self_reflection_worker emits matches what
-        cognitive_worker's dispatcher branch expects."""
+        """Verify the payload self_reflection_worker emits matches what cognitive_worker's dispatcher branch expects."""
         from titan_hcl.modules import self_reflection_worker as srw
 
         pe = MagicMock()
@@ -319,9 +266,9 @@ class TestPredictionDriftCorrectionChain:
         assert p["last_prediction"] == [0.1, 0.2, 0.3]
 
     def test_cognitive_worker_no_longer_initializes_prediction_engine(self):
-        """Verify B8 actually removed prediction_engine init from
-        cognitive_worker._init_cognitive_engines. This is a regression
-        guard against future re-introduction of the drift."""
+        """Verify B8 actually removed prediction_engine init from cognitive_worker._init_cognitive_engines. This is a
+        regression guard against future re-introduction of the drift.
+        """
         import inspect
         from titan_hcl.modules import cognitive_worker
         src = inspect.getsource(cognitive_worker._init_cognitive_engines)
@@ -333,13 +280,13 @@ class TestPredictionDriftCorrectionChain:
         assert "from titan_hcl.logic.prediction_engine import PredictionEngine" not in src
 
 
-# ── Chain 5: D1 chi propagation ─────────────────────────────────────────────
+# ── Chain 5: chi propagation ─────────────────────────────────────────────
 
 
 class TestChiPropagationChain:
-    """D1 closure: cognitive_worker emits CHI_UPDATED → outer_interface_worker
-    caches → _tick_self_exploration uses cached values, not 0.5/0.5
-    placeholder."""
+    """closure: cognitive_worker emits CHI_UPDATED → outer_interface_worker caches → _tick_self_exploration uses
+    cached values, not 0.5/0.5 placeholder.
+    """
 
     def test_chi_updated_flows_through_to_tick_self_exploration(self):
         from titan_hcl.modules import outer_interface_worker as oiw
@@ -365,12 +312,13 @@ class TestChiPropagationChain:
         assert call_kwargs["chi"]["total"] == pytest.approx(0.61)
 
 
-# ── Cross-chain contract: every Track 2 bus event has a producer + consumer ──
+# ── Cross-chain contract: every bus event has a producer + consumer ──
 
 
 def test_track_2_bus_contract_round_trip():
-    """Sanity: for every NEW Track 2 bus constant, verify both
-    bus.<NAME> exists AND bus_specs.MSG_SPECS[<NAME>] is registered."""
+    """Sanity: for every NEW bus constant, verify both bus.<NAME> exists AND bus_specs.MSG_SPECS[<NAME>] is
+    registered.
+    """
     from titan_hcl.bus_specs import MSG_SPECS
     track_2_constants = [
         "ADVISOR_REFRACTORY_STATE", "WORD_PERTURBATION_HINT",
@@ -386,6 +334,6 @@ def test_track_2_bus_contract_round_trip():
     assert not missing_specs, f"bus_specs.py missing entries: {missing_specs}"
 
 
-# NOTE: cache_key_registry was RETIRED in Phase D D-SPEC-80. Track 2 state
+# NOTE: cache_key_registry was RETIRED. state
 # keys are preserved as SHM slots; their producer authority is enforced
-# by constants TOML + §7.1 SPEC rows + G21 single-writer.
+# by constants TOML + rows + single-writer.

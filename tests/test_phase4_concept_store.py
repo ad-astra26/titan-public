@@ -1,21 +1,4 @@
-"""Phase 4 — EngramStore tests (P4.B).
-
-Covers `titan_hcl/synthesis/engram_store.py` against PLAN §P4.B + the
-INV-3 / INV-4 / INV-10 invariants:
-
-- create_concept anchors a TX + inserts the Kuzu row + maintains composition edges
-- bump_version inserts v(n+1) without touching v(n)  (INV-3)
-- bump_version raises ParentVersionMissing for nonexistent concepts  (INV-10)
-- writer failure aborts the Kuzu insert (rollback semantics)         (INV-4)
-- recompute_groundedness updates only the derived column
-- recompute_groundedness_batch handles partial failures cleanly
-- composition edges land in BOTH directions on bump_version
-- groundedness formula behaves per §P4.E (log-norm, weighted sum, clamped)
-
-The tests use a FakeWriter that records calls + can be configured to raise;
-the real OuterMemoryWriter integration is verified in test_phase4_concept_version_tx.py
-(P4.D).
-"""
+"""EngramStore tests."""
 from __future__ import annotations
 
 import math
@@ -54,8 +37,9 @@ class _Call:
 
 
 class FakeWriter:
-    """Records every write_concept_version call. `raise_on_call` can be set
-    to an exception instance to simulate writer failure."""
+    """Records every write_concept_version call. `raise_on_call` can be set to an exception instance to simulate
+    writer failure.
+    """
 
     def __init__(self, raise_on_call: Optional[Exception] = None):
         self.calls: list[_Call] = []
@@ -137,8 +121,9 @@ def test_groundedness_procedural_links_dominate_in_p4():
 
 
 def test_groundedness_felt_coverage_inert_with_default_w_f():
-    """felt_coverage is in the formula but w_f=0.0 in P4, so it can't
-    contribute. Confirms the bridge phase only has to flip a parameter."""
+    """felt_coverage is in the formula but w_f=0.0 in P4, so it can't contribute. Confirms the bridge phase only has
+    to flip a parameter.
+    """
     base = compute_groundedness(
         episodic_encounters=10, distinct_contexts=5, procedural_links=3,
         felt_coverage=0.0,
@@ -176,7 +161,7 @@ def test_create_concept_rejects_invalid_memory_type(store):
 
 
 def test_create_concept_writer_failure_aborts_kuzu_insert(graph):
-    """INV-4: if writer raises, the Kuzu row must NOT exist."""
+    """if writer raises, the Kuzu row must NOT exist."""
     failing_writer = FakeWriter(raise_on_call=RuntimeError("chain down"))
     s = EngramStore(graph, failing_writer, clock=lambda: 1000.0)
     with pytest.raises(WriterFailure):
@@ -219,7 +204,7 @@ def test_create_concept_with_composed_from_lays_edges(graph, store):
 
 
 def test_bump_version_inserts_new_row_without_mutating_parent(graph, store):
-    """INV-3 hard test: v=1 row must be byte-identical after bump."""
+    """hard test: v=1 row must be byte-identical after bump."""
     store.create_concept(
         "metaplex_nft_minting", "Metaplex NFT minting",
         memory_type="procedural",
@@ -241,15 +226,15 @@ def test_bump_version_inserts_new_row_without_mutating_parent(graph, store):
 
 
 def test_bump_version_raises_for_missing_parent(graph, store):
-    """INV-10: bump_version on a nonexistent concept_id raises rather than
-    quietly creating a v=1 ghost."""
+    """bump_version on a nonexistent concept_id raises rather than quietly creating a v=1 ghost."""
     with pytest.raises(ParentVersionMissing):
         store.bump_version("ghost_concept")
 
 
 def test_bump_version_passes_parent_tx_to_writer(graph):
-    """The writer must receive the v(n-1) anchor_tx as parent_version_tx so
-    the chain links the version-bump TX back to its predecessor."""
+    """The writer must receive the v(n-1) anchor_tx as parent_version_tx so the chain links the version-bump TX back
+    to its predecessor.
+    """
     writer = FakeWriter()
     s = EngramStore(graph, writer, clock=lambda: 1000.0)
     s.create_concept("solana_rpc", "Solana RPC", memory_type="procedural")
@@ -263,9 +248,9 @@ def test_bump_version_passes_parent_tx_to_writer(graph):
 
 
 def test_bump_version_maintains_bidirectional_composition_edges(graph, store):
-    """Per §10, a version bump that consumes base concepts produces BOTH
-    COMPOSED_FROM and COMPOSED_INTO edges so decompile + recompile traversal
-    both work."""
+    """a version bump that consumes base concepts produces BOTH COMPOSED_FROM and COMPOSED_INTO edges so decompile +
+    recompile traversal both work.
+    """
     store.create_concept(
         "linux_terminal", "Linux terminal", memory_type="declarative",
     )
@@ -315,8 +300,7 @@ def test_recompute_groundedness_updates_persisted_value(graph, store):
 
 
 def test_recompute_groundedness_missing_row_returns_zero(graph, store):
-    """Missing row returns 0.0 without raising — used by consolidation's
-    batch path which may race against GC."""
+    """Missing row returns 0.0 without raising — used by consolidation's batch path which may race against GC."""
     assert store.recompute_groundedness("missing", 99) == 0.0
 
 
@@ -342,9 +326,9 @@ def test_recompute_groundedness_batch_handles_partial_failures(graph, store):
 
 
 def test_export_snapshot_writes_atomic_json(graph, store):
-    """FU-1: EngramStore.export_snapshot writes a valid JSON snapshot
-    with the documented schema (version + exported_at + concepts +
-    composition_edges)."""
+    """FU-1: EngramStore.export_snapshot writes a valid JSON snapshot with the documented schema (version +
+    exported_at + concepts + composition_edges).
+    """
     import json
     import os
     import tempfile
@@ -372,8 +356,6 @@ def test_export_snapshot_writes_atomic_json(graph, store):
             if c["concept_id"] == "b"
         )
         assert b_versions == [1, 2]
-        # Edges MOVED to a sibling file 2026-08-23 (23.3 MB of a 28.9 MB
-        # snapshot, one consumer). They are relocated, not lost.
         from titan_hcl.synthesis.engram_store import _EDGES_SNAPSHOT_NAME
         assert "composition_edges" not in data
         assert data["composition_edges_moved_to"] == _EDGES_SNAPSHOT_NAME
@@ -388,9 +370,9 @@ def test_export_snapshot_writes_atomic_json(graph, store):
 
 
 def test_export_snapshot_empty_spine_returns_zero(graph, store):
-    """Brand-new spine → exports 0 concepts but still writes a valid
-    JSON file (frontend can distinguish 'empty spine' from 'missing
-    snapshot')."""
+    """Brand-new spine → exports 0 concepts but still writes a valid JSON file (frontend can distinguish 'empty
+    spine' from 'missing snapshot').
+    """
     import json
     import os
     import tempfile

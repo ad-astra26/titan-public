@@ -48,10 +48,6 @@ class TestSocialPostHelper:
 
     def test_implements_protocol(self):
         from titan_hcl.logic.agency.helpers.social_post import SocialPostHelper
-        # SocialPostHelper DISABLED 2026-04-30 — all X API via
-        # SocialXGateway. Tests pass _explicit_opt_in=True to bypass
-        # the safety guard (this test only validates protocol shape,
-        # not runtime posting behavior).
         helper = SocialPostHelper(_explicit_opt_in=True)
         assert isinstance(helper, BaseHelper)
         assert helper.name == "social_post"
@@ -217,7 +213,6 @@ class TestHelperRegistration:
         helpers = [
             WebSearchHelper(),
             InfraInspectHelper(),
-            # SocialPostHelper DISABLED 2026-04-30 — opt-in for test
             SocialPostHelper(api_key="test", _explicit_opt_in=True),
             ArtGenerateHelper(),
             AudioGenerateHelper(),

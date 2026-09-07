@@ -1,51 +1,4 @@
-"""
-titan_hcl/logic/meta_teacher_peer.py — Phase D.1 + D.2 of rFP_meta_teacher_v2.
-
-Cross-Titan teaching exchange — teachers consult each other on stuck topics
-via a stats-only RPC. No stylistic prescriptions cross the wire; all data
-flows through OVG-style envelope validation outbound and Guardian-style
-inbound validation. Trust boundary is unified with the existing outbound
-X / social safety layer.
-
-Transport
----------
-DivineBus is in-process only — no built-in TCP. Cross-Titan peer queries
-ride plain HTTP via the dashboard endpoints `/v4/meta-teacher/peer/query`
-(POST). Bus messages METATEACHER_PEER_QUERY / _RESPONSE remain defined
-in `bus.py` for INTRA-Titan observability + bus-census visibility, but the
-network call is plain `httpx` (lazy import).
-
-Phase D.2 — IQL-Learned Peer-Query Policy
------------------------------------------
-A small per-domain EMA of "did peer-querying this domain → adoption?"
-shapes a soft gate on whether to issue a query. Two flags split observation
-from learning so D.1 soak collects data safely:
-
-  peer_query_feature_logging   (default true) — every issued peer query is
-      logged + a marker is stored to credit/debit the policy on the
-      subsequent same-domain critique.
-
-  peer_query_reward_learning_enabled (default false) — when ON, the
-      should_peer_query() gate consults the EMA. When OFF, the gate just
-      returns True (per D.1 still_needs_push trigger semantics).
-
-Policy state persists at data/reasoning/peer_query_policy.json — sidecar
-to chain_iql.json so it lives near other learned-policy state. It does
-NOT couple to ChainIQL's template Q-net; the policy is logically separate.
-
-Question-type whitelist (rFP §2 Phase D.1):
-    quality_trajectory
-    adoption_rate
-    still_needs_push_similar_topics
-    voice_summary
-
-Inbound responses on these question_types are guaranteed stats-only by
-the producer side: `build_response_for_query()` reads from on-disk state
-(teaching_journal.jsonl, voice_state.json) and returns numeric/structured
-fields with no free-text from the answering teacher.
-
-See rFP_meta_teacher_v2_content_awareness_memory.md §2 Phase D.1 + D.2.
-"""
+"""titan_hcl/logic/meta_teacher_peer.py — +."""
 from __future__ import annotations
 
 import json
@@ -66,7 +19,7 @@ PEER_QUERY_LOG_FILENAME = "peer_query_log.jsonl"
 PEER_POLICY_FILENAME = "peer_query_policy.json"
 RECENT_OBS_BUFFER_SIZE = 50          # in-memory cache of inbound responses
 
-# Question-type whitelist — rFP §2 Phase D.1.
+# Question-type whitelist —.
 ALLOWED_QUESTION_TYPES = (
     "quality_trajectory",
     "adoption_rate",
@@ -89,30 +42,9 @@ def _now_floor_hour(ts: float) -> int:
     return int(ts // 3600)
 
 
-# ── PeerQueryPolicy (Phase D.2) ────────────────────────────────────────────
 
 class PeerQueryPolicy:
-    """Per-domain EMA of (adoption | peer_queried).
-
-    Sidecar persistence at data/reasoning/peer_query_policy.json. Policy
-    initializes neutral (EMA=0.5 per domain) and updates ONLY when
-    feature_logging is on AND a real outcome arrives.
-
-    Two-flag gating:
-      - feature_logging_enabled: whether record_peer_query / record_outcome
-        actually mutate the policy. Default True; safe-on observation.
-      - reward_learning_enabled: whether should_peer_query consults the
-        EMA. Default False; D.1 trigger semantics are unchanged when off.
-
-    Public surface:
-      record_peer_query(domain, chain_id, question_type, ts) → marker
-      record_outcome(chain_id, domain, adopted, quality_delta) → +0.05/-0.03
-      should_peer_query(domain) → (allowed, reason, ema)
-      peek_chain_marker(chain_id) → bool (used by worker to credit reward)
-      consume_chain_marker(chain_id) → bool (one-shot credit)
-      snapshot() → telemetry dict
-      save() / load() — JSON sidecar
-    """
+    """Per-domain EMA of (adoption | peer_queried)."""
 
     DEFAULT_EMA_NEUTRAL = 0.5
     CHAIN_MARKER_TTL_S = 24 * 3600.0   # marker auto-evicts after 24h
@@ -228,9 +160,8 @@ class PeerQueryPolicy:
         question_type: str = "still_needs_push_similar_topics",
         ts: Optional[float] = None,
     ) -> bool:
-        """Mark a chain_id as 'used a peer query.' Caller must follow up
-        with record_outcome() once the next same-domain chain resolves
-        adoption. Returns True if the marker was recorded.
+        """Mark a chain_id as 'used a peer query.' Caller must follow up with record_outcome() once the next same-domain
+        chain resolves adoption. Returns True if the marker was recorded.
         """
         if not self._feature_logging:
             return False
@@ -249,11 +180,7 @@ class PeerQueryPolicy:
         return int(chain_id) in self._chain_markers
 
     def consume_chain_marker(self, chain_id: int) -> bool:
-        """One-shot consume the marker (idempotent). Returns prior True/False.
-
-        Removes the entry on success — adoption-time reward shaping should
-        only credit a chain once.
-        """
+        """One-shot consume the marker (idempotent). Returns prior True/False."""
         if not self._loaded:
             self.load()
         cid = int(chain_id)
@@ -266,23 +193,13 @@ class PeerQueryPolicy:
         self, chain_id: int, domain: str, adopted: bool,
         quality_delta: float,
     ) -> tuple[bool, float]:
-        """Apply +reward_adopted on adopted, +reward_unadopted on
-        unadopted+quality_delta≤0. Updates per-domain EMA. Returns
-        (applied, new_ema).
+        """Apply +reward_adopted on adopted, +reward_unadopted on unadopted+quality_delta≤0. Updates per-domain EMA.
+        Returns (applied, new_ema).
         """
         if not self._feature_logging:
             return False, self._domain_ema.get(str(domain), self.DEFAULT_EMA_NEUTRAL)
         if not self._loaded:
             self.load()
-        # Reward signal — three buckets per rFP §2 Phase D.2:
-        #   adopted             → target 1.0, "peer query paid off"
-        #   unadopted + qd ≤ 0  → target 0.0, "peer query did not help"
-        #   unadopted + qd > 0  → no update; quality improved despite
-        #                          unadoption, attribution unclear.
-        # The +0.05/-0.03 reward magnitudes (self._reward_adopted /
-        # _unadopted) are kept in config for downstream chain_iql buffer
-        # integration (apply_external_reward blend); EMA step is the plain
-        # ema_alpha so the gate responds at the configured rate.
         if adopted:
             target = 1.0
         elif float(quality_delta) <= 0.0:
@@ -302,11 +219,7 @@ class PeerQueryPolicy:
         return True, new_ema
 
     def should_peer_query(self, domain: str) -> tuple[bool, str, float]:
-        """Soft-gate. When reward learning is OFF: always allow.
-
-        When ON: allow iff per-domain EMA ≥ peer_query_min_ema_to_query.
-        Returns (allowed, reason, ema_value).
-        """
+        """Soft-gate. When reward learning is OFF: always allow."""
         if not self._loaded:
             self.load()
         ema = self._domain_ema.get(str(domain), self.DEFAULT_EMA_NEUTRAL)
@@ -347,16 +260,7 @@ class PeerQueryPolicy:
 # ── Envelope validation (OVG / Guardian mirrors) ───────────────────────────
 
 def validate_outbound_envelope(envelope: dict) -> tuple[bool, str]:
-    """OVG-side outbound check. Stateless.
-
-    Validates:
-      - shape: src_titan + target_titan + question_type + topic_key + rid
-      - whitelist match on question_type
-      - size cap
-      - no PII bleeding into topic_key (no raw email-like, no
-        @-handle when handle redaction is required for the question_type;
-        for now we only block obvious raw email patterns)
-    """
+    """OVG-side outbound check. Stateless."""
     if not isinstance(envelope, dict):
         return False, "envelope not a dict"
     for k in ("src_titan", "target_titan", "question_type", "rid"):
@@ -392,16 +296,7 @@ def validate_inbound_response(
     envelope: dict, expected_rid: Optional[str] = None,
     expected_question_type: Optional[str] = None,
 ) -> tuple[bool, str]:
-    """Guardian-side inbound check. Stateless.
-
-    Validates:
-      - shape: answering_titan + question_type + rid + data
-      - rid round-trip if expected_rid is given
-      - question_type whitelist + match expected
-      - size cap
-      - no unsolicited free-text — only `note` field allowed and length
-        capped at RESPONSE_FREE_TEXT_MAX_CHARS
-    """
+    """Guardian-side inbound check. Stateless."""
     if not isinstance(envelope, dict):
         return False, "envelope not a dict"
     for k in ("answering_titan", "question_type", "rid", "data"):
@@ -445,12 +340,7 @@ def validate_inbound_response(
 def build_response_for_query(
     question_type: str, topic_key: str, data_dir: str,
 ) -> tuple[bool, dict, str]:
-    """Render a stats-only response from local on-disk state.
-
-    Returns (ok, data_dict, reason). The data_dict is the response.data
-    portion — caller wraps in the full envelope. On unknown
-    question_type, returns (False, {}, reason).
-    """
+    """Render a stats-only response from local on-disk state."""
     if question_type not in ALLOWED_QUESTION_TYPES:
         return False, {}, f"unknown question_type {question_type!r}"
     journal_path = os.path.join(
@@ -544,23 +434,8 @@ def build_response_for_query(
 # ── PeerExchangeClient ─────────────────────────────────────────────────────
 
 class PeerExchangeClient:
-    """Owns outbound peer query state — rate limits, recent observations,
-    HTTP transport, peer query log, and the PeerQueryPolicy gate.
-
-    Public surface (worker):
-      - notify_critique()                  → no-op stub for symmetry
-      - maybe_issue_query(...)             → async; gate + send + record
-      - record_outcome(chain_id, domain, adopted, quality_delta) → policy update
-      - format_recent_observation_for_topic(topic_key) → str | None
-      - consume_peer_query_marker_for_chain(chain_id) → bool
-      - prune_old_logs(now)                → retention sweep
-      - snapshot()                         → telemetry dict
-
-    Stateful:
-      - per-Titan rolling deque of issued queries (rate limit window)
-      - per-topic last_query_ts (cooldown)
-      - per-topic recent_response (LRU-style; latest wins per topic)
-      - PeerQueryPolicy embedded; persists separately
+    """Owns outbound peer query state — rate limits, recent observations, HTTP transport, peer query log, and the
+    PeerQueryPolicy gate.
     """
 
     DEFAULT_RATE_LIMIT_PER_HOUR = 10
@@ -636,12 +511,7 @@ class PeerExchangeClient:
 
     # ── Worker hook ───────────────────────────────────────────────────
     def consume_peer_query_marker_for_chain(self, chain_id: int) -> bool:
-        """Idempotent one-shot read of the policy chain marker.
-
-        Returns True iff this chain_id was tagged as 'peer-query-used' by
-        a prior issue_query() call. Caller (worker) uses this to set
-        peer_query_used flag on the pending_suggestions entry.
-        """
+        """Idempotent one-shot read of the policy chain marker."""
         if not self._loaded:
             self.load()
         return self._policy.consume_chain_marker(chain_id)
@@ -656,12 +526,7 @@ class PeerExchangeClient:
     def format_recent_observation_for_topic(
         self, topic_key: str, now: Optional[float] = None,
     ) -> Optional[str]:
-        """Render a one-line peer-observation string for the prompt.
-
-        Returns None when no observation exists or the cached entry is
-        older than 7 days (peer obs go stale; a future critique on the
-        same topic should fetch fresh).
-        """
+        """Render a one-line peer-observation string for the prompt."""
         if not self._loaded:
             self.load()
         rec = self._recent_obs.get(topic_key)
@@ -740,11 +605,7 @@ class PeerExchangeClient:
         topic_key: str, domain: str, cold_entry: dict, chain_id: int,
         now: Optional[float] = None,
     ) -> Optional[dict]:
-        """Decide whether to peer-query, and if so, issue + record outcome.
-
-        Returns the response dict on success, None on suppression or error.
-        Suppression reasons are logged at DEBUG; failures at DEBUG too.
-        """
+        """Decide whether to peer-query, and if so, issue + record outcome."""
         if not self._enabled:
             return None
         if not self._loaded:
@@ -763,7 +624,6 @@ class PeerExchangeClient:
         # Gate: per-topic cooldown
         if not self._cooldown_ok(topic_key, ts_now):
             return None
-        # Gate: D.2 policy
         allowed, reason, ema = self._policy.should_peer_query(domain)
         if not allowed:
             logger.debug(
@@ -840,14 +700,7 @@ class PeerExchangeClient:
     def handle_inbound_query(
         self, envelope: dict, data_dir: str,
     ) -> tuple[bool, dict, str]:
-        """Server-side: validate envelope, render response, return tuple.
-
-        Stateless except for logging the inbound. Used by the dashboard
-        endpoint when another Titan calls /v4/meta-teacher/peer/query.
-
-        Returns (ok, response_envelope, reason). On invalid envelope,
-        response_envelope is empty and ok=False.
-        """
+        """Server-side: validate envelope, render response, return tuple."""
         if not isinstance(envelope, dict):
             return False, {}, "envelope not a dict"
         for k in ("src_titan", "target_titan", "question_type", "rid"):

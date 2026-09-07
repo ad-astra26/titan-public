@@ -1,25 +1,4 @@
-"""
-Reflex Proxy — bus-routed bridge to reflex_worker (L3 §A.8.5).
-
-Drop-in subclass of ReflexCollector. Inherits register_executor,
-_executors, _cooldowns, reset_session, and the executor-side step
-(_execute_selected). Overrides collect_and_fire so aggregation
-(group → guardian-shield → combine → threshold + cooldown filter →
-top-N) runs inside reflex_worker via bus.request(QUERY action="aggregate"),
-while executors still run locally in parent (they reference parent
-state — plugin.soul / plugin.metabolism / plugin.memory_proxy etc.
-— and cannot trivially move to a subprocess).
-
-When `microkernel.a8_reflex_subprocess_enabled=false` (default), parent
-boots the regular ReflexCollector (no proxy) and behavior is byte-
-identical to pre-A.8.5.
-
-When the flag flips, parent boots ReflexProxy(ReflexCollector). Caller
-contract is unchanged: agno_hooks._run_reflex_arc still calls
-`await collector.collect_and_fire(signals, features, focus, trinity_state)`.
-
-See: titan-docs/rFP_microkernel_phase_a8_l2_l3_residency_completion.md §A.8.5
-"""
+"""Reflex Proxy — bus-routed bridge to reflex_worker (L3)."""
 from __future__ import annotations
 
 import logging
@@ -36,10 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 class ReflexProxy(ReflexCollector):
-    """ReflexCollector subclass whose aggregation runs in reflex_worker.
-
-    Constructor mirrors ReflexCollector(config: dict). Adds bus + timeout.
-    """
+    """ReflexCollector subclass whose aggregation runs in reflex_worker."""
 
     def __init__(self, bus: DivineBus, config: dict = None,
                  request_timeout_s: float = 2.0):
@@ -73,11 +49,6 @@ class ReflexProxy(ReflexCollector):
             "cooldowns": dict(self._cooldowns),
         }
         try:
-            # Phase C Session 4 (rFP §4.C.15) — work-RPC migrated from
-            # sync bus.request to async bus.request_async per Preamble G19
-            # (≤5s timeout). reflex aggregation is true work (per-signal
-            # group-by-type + guardian-shield + combine + threshold) — NOT
-            # state lookup. Allowlist entry in phase_c_rpc_exemptions.yaml.
             reply = await self._bus.request_async(
                 "reflex_proxy", "reflex", payload,
                 self._timeout, self._reply_queue,

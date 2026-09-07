@@ -1,28 +1,4 @@
-"""Regression tests for the 2026-06-13 soul_diary X-post hourly-runaway.
-
-ROOT CAUSE (three compounding layers):
-  L1 (trigger): the twitterapi.io session died → create_tweet_v2 returned
-      HTTP 200 {"status":"error","message":"could not extract tweet_id from
-      response"} — the soft-fail signature where the tweet very often DID land
-      on the timeline but the id couldn't be parsed back.
-  L2 (the bug): post() marked that soft-fail S_FAILED. The must-post daily
-      latch (soul_diary/proof_day already_posted_today) counted only
-      ('posted','verified','pending','deleted') — never 'failed' — so the latch
-      never closed; with bypass_rate_limit=True nothing throttled it → it
-      re-fired and spammed REAL duplicate tweets.
-  L3 (cadence): the write circuit-breaker (trips at 6 soft-fails, 3600s
-      cooldown) was the ONLY accidental throttle → one duplicate/hour.
-
-THE FIX:
-  * NEW status S_UNVERIFIED = "unverified" — soft-failed-but-likely-landed.
-    post() now records it instead of S_FAILED.
-  * S_UNVERIFIED counts for every dedup / daily-latch / budget / interval
-    query exactly like a posted tweet (so a must-post slot does NOT re-fire),
-    but is distinct from 'posted'/'verified' for tweet_id-dependent reads.
-  * Defense-in-depth: MUST_POST_DAILY_HARD_CAP — even a bypass_rate_limit
-    archetype can never exceed N attempts (ANY status) per (titan, post_type)
-    per 24h.
-"""
+""""""
 import datetime as _dt
 import sqlite3
 import time
@@ -117,9 +93,7 @@ class _FakeGateway:
 
 class TestSelfHandleFloor:
     def test_floor_applies_when_config_lacks_self_handles(self, tmp_db):
-        """The exact 2026-06-13 T2/T3 drift: config has user_name but NO
-        self_handles → the owned-account FLOOR must still exclude iamtitantech
-        (previously it returned only {your_x_handle} and leaked the own account)."""
+        """"""
         gw = _FakeGateway({"user_name": "your_x_handle", "self_handles": []})
         arch = ArchetypeBase(gateway=gw, social_x_db_path=tmp_db)
         h = arch._self_handles()
@@ -155,9 +129,9 @@ def _utc_midnight_ts(now=None):
 class TestPostSoftFailRecordsUnverified:
     def test_soft_fail_unverified_when_verify_inconclusive(
             self, gateway, tmp_db, monkeypatch):
-        """create_tweet soft-fails ('could not extract tweet_id') AND the
-        recency-guard can't confirm → row is S_UNVERIFIED (was S_FAILED),
-        result.status == 'unverified', posted_at is stamped, no tweet_id."""
+        """create_tweet soft-fails ('could not extract tweet_id') AND the recency-guard can't confirm → row is
+        S_UNVERIFIED (was S_FAILED), result.status == 'unverified', posted_at is stamped, no tweet_id.
+        """
         def fake_call(endpoint, method="GET", payload=None, **kw):
             if endpoint == "twitter/create_tweet_v2":
                 return {"status": "error",
@@ -191,8 +165,9 @@ class TestPostSoftFailRecordsUnverified:
 
     def test_real_transport_failure_still_fails(self, gateway, tmp_db,
                                                 monkeypatch):
-        """A genuine transport failure (407, never reached X) must STILL be
-        S_FAILED — only the soft-fail-could-not-extract case is unverified."""
+        """A genuine transport failure (407, never reached X) must STILL be S_FAILED — only the soft-fail-could-not-
+        extract case is unverified.
+        """
         def fake_call(endpoint, method="GET", payload=None, **kw):
             if endpoint == "twitter/create_tweet_v2":
                 return {"status": "error",
@@ -255,8 +230,9 @@ class TestDailyLatchClosesOnUnverified:
 
 class TestBudgetCountsUnverified:
     def test_hourly_budget_counts_unverified(self, gateway, tmp_db):
-        """Two unverified posts hit max_posts_per_hour=2 → next post blocked.
-        Before the fix these were 'failed' and evaded the budget entirely."""
+        """Two unverified posts hit max_posts_per_hour=2 → next post blocked. Before the fix these were 'failed' and
+        evaded the budget entirely.
+        """
         now = time.time()
         for _ in range(2):
             _insert(tmp_db, post_type="reflection", status="unverified",
@@ -281,9 +257,9 @@ class TestBudgetCountsUnverified:
 
 class TestMustPostHardCap:
     def test_bypass_blocked_after_hard_cap(self, gateway, tmp_db):
-        """Even bypass_caps=True is bounded: MUST_POST_DAILY_HARD_CAP attempts
-        of ANY status (failed/unverified mix) → must_post_hard_cap. This is the
-        runaway-killer if a future bug ever re-opens a daily latch."""
+        """Even bypass_caps=True is bounded: MUST_POST_DAILY_HARD_CAP attempts of ANY status (failed/unverified mix) →
+        must_post_hard_cap. This is the runaway-killer if a future bug ever re-opens a daily latch.
+        """
         cap = gateway.MUST_POST_DAILY_HARD_CAP
         now = time.time()
         # Mix of failed + unverified — the exact runaway shape.
@@ -297,8 +273,7 @@ class TestMustPostHardCap:
         assert res is not None and res.status == "must_post_hard_cap"
 
     def test_bypass_allowed_under_hard_cap(self, gateway, tmp_db):
-        """Below the cap, a must-post archetype still bypasses the budget
-        (returns None → publishes), preserving the 2026-06-11 must-post design."""
+        """"""
         _insert(tmp_db, post_type="soul_diary", status="failed",
                 created_at=time.time() - 100)
         # Also stuff the normal budget full to prove bypass still works.
@@ -311,8 +286,7 @@ class TestMustPostHardCap:
         assert res is None, "under the hard cap, must-post still bypasses budget"
 
     def test_hard_cap_is_per_post_type(self, gateway, tmp_db):
-        """The cap is per (titan, post_type): proof_day attempts don't count
-        against soul_diary's ceiling."""
+        """The cap is per (titan, post_type): proof_day attempts don't count against soul_diary's ceiling."""
         cap = gateway.MUST_POST_DAILY_HARD_CAP
         for _ in range(cap + 2):
             _insert(tmp_db, post_type="proof_day", status="unverified",

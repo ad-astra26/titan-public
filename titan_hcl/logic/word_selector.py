@@ -1,18 +1,4 @@
-"""
-titan_hcl/logic/word_selector.py — Felt-State Word Selection.
-
-Selects words from vocabulary based on cosine similarity between
-current 132D felt-state and each word's learned felt-tensor.
-
-This is the bridge between FEELING and SPEAKING:
-  132D inner+outer state → cosine similarity → best matching word
-
-No LLM. No statistics. Pure mathematical felt-meaning matching.
-
-Uses temperature-based softmax over top candidates instead of hard
-argmax, so similar-scoring words compete with controlled randomness.
-Coverage-adaptive curiosity ramps exploration when word diversity is low.
-"""
+"""titan_hcl/logic/word_selector.py — Felt-State Word Selection."""
 import logging
 import math
 import random
@@ -48,12 +34,7 @@ def _cosine_sim(a: list, b: list) -> float:
 
 
 class WordSelector:
-    """Selects words from vocabulary using felt-state similarity.
-
-    Words are not chosen by statistical prediction.
-    They are chosen by RESONANCE with inner state, with a curiosity bonus
-    that encourages exploration of less-used words (UCB-inspired).
-    """
+    """Selects words from vocabulary using felt-state similarity."""
 
     def __init__(self):
         # Track word usage for curiosity bonus (UCB exploration)
@@ -81,22 +62,7 @@ class WordSelector:
         word_boosts: dict = None,
         context_words: set = None,
     ) -> Optional[tuple]:
-        """Select best word for a template slot.
-
-        Args:
-            slot_type: Word type to match ('adjective', 'verb', 'noun', etc.)
-            felt_state: Current 130D (or any-D) state vector
-            vocabulary: List of word dicts from inner_memory.get_vocabulary()
-            context_words: Words already selected in this composition — used for
-                          association-boosted co-selection (Phase 4c)
-            exclude: Words already used in this sentence
-            min_confidence: Minimum word confidence to consider
-            word_boosts: Optional {word: boost_value} from experience/visual context.
-                Boost values in [-0.3, +0.3], applied at 30% influence.
-
-        Returns:
-            (word, similarity, confidence) tuple, or None if no match
-        """
+        """Select best word for a template slot."""
         exclude = exclude or set()
         candidates = []
 
@@ -134,7 +100,7 @@ class WordSelector:
             return None
 
         # Score = resonance × confidence + curiosity bonus for less-used words
-        # + grounding boost for words with cross-modal grounding (Phase 4)
+        # grounding boost for words with cross-modal grounding
         # Coverage-adaptive: curiosity ramps up when word diversity is low
         self._total_selections += 1
 
@@ -144,7 +110,7 @@ class WordSelector:
         # Low coverage → boost curiosity (up to 2x), high coverage → base curiosity
         adaptive_curiosity = self.curiosity_weight * (1.0 + (1.0 - min(coverage, 1.0)))
 
-        # Build association index from context words (Phase 4c + Phase 5d)
+        # Build association index from context words
         # Typed associations get different boost values for better co-selection
         _assoc_boosts = {}  # word -> boost_value
         _TYPED_BOOST = {
@@ -231,16 +197,7 @@ class WordSelector:
         vocabulary: list,
         top_k: int = 5,
     ) -> list[tuple]:
-        """Select words associated with a dominant hormone.
-
-        Args:
-            dominant_hormone: e.g., 'CURIOSITY', 'CREATIVITY'
-            vocabulary: List of word dicts
-            top_k: Max results
-
-        Returns:
-            List of (word, affinity_score) tuples
-        """
+        """Select words associated with a dominant hormone."""
         preferred_types = HORMONE_WORD_AFFINITY.get(dominant_hormone, [])
         results = []
 
@@ -288,17 +245,7 @@ class WordSelector:
         semantic_5d: list,
         vocabulary: list,
     ) -> dict:
-        """Compute word boosts from visual semantic features.
-
-        Maps visual perception meaning to word resonance:
-          complexity (semantic[0]) boosts verbs (action-oriented images)
-          beauty     (semantic[1]) boosts adjectives (aesthetic words)
-          warmth     (semantic[2]) boosts adjectives (emotional words)
-          structural_order (semantic[3]) boosts nouns (concrete concepts)
-          narrative_weight (semantic[4]) boosts verbs (change/movement)
-
-        Returns {word: boost_value} where boost is in [-0.3, +0.3].
-        """
+        """Compute word boosts from visual semantic features."""
         if not semantic_5d or len(semantic_5d) < 5:
             return {}
 
@@ -329,19 +276,7 @@ class WordSelector:
     def compute_concept_boosts(
         self, concept_confidences: dict, vocabulary: list
     ) -> dict:
-        """Compute word boosts from MSL concept confidences.
-
-        When concepts are grounded (confidence > 0.3), bias word selection
-        toward related pronouns/words. Creates visible signal: Titan starts
-        using "I" naturally when "I" is genuinely grounded.
-
-        Args:
-            concept_confidences: {"I": 0.8, "YOU": 0.1, ...}
-            vocabulary: List of word dicts with word, word_type keys
-
-        Returns:
-            {word: boost_value} where boost is in [-0.3, +0.3].
-        """
+        """Compute word boosts from MSL concept confidences."""
         # Concept → associated words with boost strengths
         CONCEPT_WORDS = {
             "I":    {"I": 1.0, "my": 0.8, "me": 0.8, "myself": 0.7, "am": 0.5},

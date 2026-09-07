@@ -1,12 +1,4 @@
-"""
-titan_hcl/logic/arc/api_client.py — ARC-AGI-3 SDK Bridge.
-
-Thin wrapper around the official arc_agi SDK (v0.9.6).
-Converts SDK FrameDataRaw into our Frame dataclass for backward compatibility.
-Derives reward signal from levels_completed delta.
-
-SDK docs: https://docs.arcprize.org/
-"""
+"""titan_hcl/logic/arc/api_client.py — ARC-AGI-3 SDK Bridge."""
 import logging
 from dataclasses import dataclass, field
 from typing import Optional
@@ -31,12 +23,7 @@ class Frame:
 
 
 class ArcSDKBridge:
-    """
-    Bridge between the official arc_agi SDK and Titan's ARC session.
-
-    Manages Arcade instance, environment lifecycle, reward derivation,
-    and scorecard tracking. All methods are synchronous (SDK is blocking).
-    """
+    """Bridge between the official arc_agi SDK and Titan's ARC session."""
 
     def __init__(self, api_key: str = "", online: bool = False):
         self._arcade = None

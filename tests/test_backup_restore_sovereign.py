@@ -1,14 +1,4 @@
-"""5J-6 — 🜂 Sovereign Titan Resurrection Protocol v1, end-to-end (chunk 5J-3).
-
-Acceptance gate 9 (RFP §3B.3, with mocks): ship 3 events through the PRODUCTION
-upload pipeline writing Mode-A v=3 memos, then `resurrect_from_chain` walks the
-on-chain memos ALONE — sigs → decode v=3 → decrypt each URL with the
-keypair-derived key → fetch from Arweave → verify sha256/merkle → apply — and
-reconstructs the Titan's state byte-for-byte. No manifest, no local files: the
-trust root is the wallet (+ SSS). This is the sovereignty contract.
-
-Run: python -m pytest tests/test_backup_restore_sovereign.py -p no:anchorpy -q
-"""
+"""5J-6 — 🜂 Sovereign Titan Resurrection Protocol v1, end-to-end (chunk 5J-3)."""
 from __future__ import annotations
 
 import hashlib
@@ -57,8 +47,9 @@ class ModeAArweave:
 
 
 class ModeASolana:
-    """Mode-A v=3 committer (encrypts the URL with the soul-derived key) + an
-    in-memory memo store so the sovereign walk can fetch memos by signature."""
+    """Mode-A v=3 committer (encrypts the URL with the soul-derived key) + an in-memory memo store so the sovereign
+    walk can fetch memos by signature.
+    """
     def __init__(self, url_key: bytes):
         self.url_key = url_key
         self._memos: dict = {}
@@ -181,8 +172,9 @@ TEST_PUBKEY = "TestPubkey1111"
 
 
 class ModeBSolana:
-    """Mode-B v=3 committer: plaintext URL + the encrypted-tarball IV on-chain
-    (RFP G2). No url_key needed; the restore re-derives the per-backup key."""
+    """Mode-B v=3 committer: plaintext URL + the encrypted-tarball IV on-chain. No url_key needed; the restore re-
+    derives the per-backup key.
+    """
     def __init__(self):
         self._memos: dict = {}
         self.sigs: list = []
@@ -221,9 +213,9 @@ def _mode_b_encryptor():
 
 @pytest.mark.asyncio
 async def test_sovereign_resurrection_mode_b_encrypted_roundtrip(tmp_path):
-    """G2 / INV-MBR-13: an ENCRYPTED (Mode-B) user Titan resurrects from the
-    wallet ALONE — the per-backup key is re-derived from the soul keypair + the
-    arc[:16] backup_id + the on-chain iv, decrypts each tarball, byte-identical."""
+    """an ENCRYPTED (Mode-B) user Titan resurrects from the wallet ALONE — the per-backup key is re-derived from the
+    soul keypair + the arc[16] backup_id + the on-chain iv, decrypts each tarball, byte-identical.
+    """
     arweave = ModeAArweave()           # generic content store (now holds ciphertext)
     solana = ModeBSolana()
     encryptor = _mode_b_encryptor()
@@ -286,8 +278,9 @@ async def test_sovereign_resurrection_mode_b_encrypted_roundtrip(tmp_path):
 
 @pytest.mark.asyncio
 async def test_sovereign_mode_b_wrong_key_halts(tmp_path):
-    """Proves the data is REALLY encrypted: a restore with the wrong soul keypair
-    fails GCM auth → HALT_MODE_B_DECRYPT_FAILED (not a silent plaintext pass)."""
+    """Proves the data is REALLY encrypted: a restore with the wrong soul keypair fails GCM auth →
+    HALT_MODE_B_DECRYPT_FAILED (not a silent plaintext pass).
+    """
     arweave = ModeAArweave()
     solana = ModeBSolana()
     manifest = UnifiedManifest("T1", base_dir=str(tmp_path))
@@ -369,15 +362,6 @@ async def test_sovereign_halts_on_tampered_tarball(tmp_path):
     assert result.halt_reason == sov.HALT_ARC_MISMATCH
 
 
-# ── #36 regression suite — best-effort recovery, scratch→data swap, v2/v3 walk ──
-#
-# These exercise the LIVE resurrection paths that the protocol unit tests don't:
-# the damaged-chain recovery shape that actually healed T1 (a divergent increment
-# whose xdelta3 baseline was never the one on-chain, overwritten by a later
-# full-ship), the scratch-container → install_root/data swap wiring (the cc140f83
-# fix), and a mixed v=2/v=3 chain (T1's backfill scenario). The harness reuses the
-# ModeA ship→resurrect seams above so the events flow through the PRODUCTION upload
-# pipeline, not hand-rolled fixtures.
 
 
 async def _ship(solana, arweave, manifest, *, src, p_files, t_files,
@@ -399,13 +383,12 @@ async def _ship(solana, arweave, manifest, *, src, p_files, t_files,
 
 @pytest.mark.asyncio
 async def test_sovereign_best_effort_skips_divergent_increment_then_recovers(tmp_path):
-    """#36 — best-effort e2e (T1's real shape). A divergent increment (its xdelta3
-    was diffed against a baseline that was NEVER the one on-chain) fails the STRICT
-    baseline-merkle check on apply (xdelta3.apply_diff is strict regardless of the
-    arc-verified-advisory mode) → SKIPPED in best_effort. A later FULL-SHIP of the
-    same file overwrites it → the net skip count goes to 0 → status 'resurrected'
-    and the bytes equal the full-ship. Strict mode (best_effort=False) HALTS on the
-    divergent event instead — proving best-effort is what buys the recovery."""
+    """A divergent increment (its xdelta3 was diffed against a baseline that was NEVER the one on-chain) fails the
+    STRICT baseline-merkle check on apply (xdelta3.apply_diff is strict regardless of the arc-verified-advisory
+    mode) → SKIPPED in best_effort. A later FULL-SHIP of the same file overwrites it → the net skip count goes to
+    0 → status 'resurrected' and the bytes equal the full-ship. Strict mode (best_effort=False) HALTS on the
+    divergent event instead — proving best-effort is what buys the recovery.
+    """
     url_key = derive_backup_url_key(SEED)
     arweave = ModeAArweave()
     solana = ModeASolana(url_key)
@@ -426,10 +409,6 @@ async def test_sovereign_best_effort_skips_divergent_increment_then_recovers(tmp
                 t_files=t_files, event_type="baseline",
                 baseline_resolver=None, scratch=tmp_path / "s1")
 
-    # Event 2 — incremental whose state.json baseline DIVERGES from what e1 shipped.
-    # The xdelta3 diff records baseline_merkle_root = sha256(divergent), so on
-    # restore (where the real baseline is state_A) the apply baseline-merkle check
-    # mismatches and the file is unreplayable.
     state_B = b'{"epoch":1,"pad":"' + _PAD + b'","tag":"B"}'
     (src / "state.json").write_bytes(state_B)
     bdiv = tmp_path / "bdiv"
@@ -485,10 +464,10 @@ async def test_sovereign_best_effort_skips_divergent_increment_then_recovers(tmp
 
 @pytest.mark.asyncio
 async def test_sovereign_best_effort_partial_when_no_recovery(tmp_path):
-    """#36 — best-effort PARTIAL. Same divergent increment, but NO later full-ship
-    heals it → status 'resurrected_partial', skipped_files names the file, and that
-    file keeps its last-good (baseline) bytes while every other file is recovered.
-    This is exactly T1's floor when no recovering full-ship exists downstream."""
+    """#36 — best-effort PARTIAL. Same divergent increment, but NO later full-ship heals it → status
+    'resurrected_partial', skipped_files names the file, and that file keeps its last-good (baseline) bytes while
+    every other file is recovered.
+    """
     url_key = derive_backup_url_key(SEED)
     arweave = ModeAArweave()
     solana = ModeASolana(url_key)
@@ -541,11 +520,11 @@ async def test_sovereign_best_effort_partial_when_no_recovery(tmp_path):
 
 @pytest.mark.asyncio
 async def test_sovereign_scratch_container_swaps_body_into_install_root_data(tmp_path):
-    """#36 — scratch→data swap (the cc140f83 fix). Mirror restore_body_from_chain's
-    wiring with REAL arc names: build_arc_to_target(container) lands the body at
-    <container>/data/<real-path>, then _atomic_swap_into_data swaps it into
-    install_root/data — and any pre-existing data/ is moved aside to
-    data.pre_resurrect.* (NOT the reverse, which was the bug that left data/ empty)."""
+    """#36 — scratch→data swap (the cc140f83 fix). Mirror restore_body_from_chain's wiring with REAL arc names:
+    build_arc_to_target(container) lands the body at <container>/data/<real-path>, then _atomic_swap_into_data
+    swaps it into install_root/data — and any pre-existing data/ is moved aside to data.pre_resurrect.* (NOT the
+    reverse, which was the bug that left data/ empty).
+    """
     url_key = derive_backup_url_key(SEED)
     arweave = ModeAArweave()
     solana = ModeASolana(url_key)
@@ -604,11 +583,10 @@ async def test_sovereign_scratch_container_swaps_body_into_install_root_data(tmp
 
 @pytest.mark.asyncio
 async def test_sovereign_resurrects_mixed_v2_v3_chain(tmp_path):
-    """#36 — mixed v=2/v=3 walk (T1's backfill scenario). The wallet history carries
-    legacy v=2 merkle-anchor memos interleaved with the v=3 per-component chain. The
-    resurrect walk's parse_v3_memo returns None for v=2 memos → they are silently
-    skipped, and the Titan resurrects from the v=3 events alone, byte-identical — no
-    halt on the unparseable legacy memos."""
+    """The wallet history carries legacy v=2 merkle-anchor memos interleaved with the v=3 per-component chain. The
+    resurrect walk's parse_v3_memo returns None for v=2 memos → they are silently skipped, and the Titan
+    resurrects from the v=3 events alone, byte-identical — no halt on the unparseable legacy memos.
+    """
     url_key = derive_backup_url_key(SEED)
     arweave = ModeAArweave()
     solana = ModeASolana(url_key)

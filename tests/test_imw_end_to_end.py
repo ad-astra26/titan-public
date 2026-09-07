@@ -1,11 +1,4 @@
-"""End-to-end IMW tests — spawn real daemon + client, verify full stack.
-
-Covers:
-- Basic write via client → service → DB → ACK
-- Concurrent writes from multiple threads
-- Crash safety: kill daemon mid-stream, verify journal replay on restart
-- Shadow mode: writes go to shadow DB, primary DB untouched
-"""
+"""End-to-end IMW tests — spawn real daemon + client, verify full stack."""
 import os
 import sqlite3
 import threading
@@ -226,12 +219,7 @@ def test_shadow_mode_routes_to_shadow_db(tmp_cfg):
 
 
 def test_shadow_schema_auto_sync_on_boot(tmp_path):
-    """Daemon should copy primary schema to shadow DB on boot in shadow mode.
-
-    Regression test for 2026-04-20 bug where shadow DB had 0 tables and
-    every shadow INSERT failed until manual schema copy. Fixed by
-    IMWDaemon._sync_shadow_schema() in start().
-    """
+    """Daemon should copy primary schema to shadow DB on boot in shadow mode."""
     # Setup: primary DB with a table, shadow DB that does NOT exist yet
     primary_db = tmp_path / "inner_memory.db"
     shadow_db = tmp_path / "inner_memory_shadow.db"
@@ -272,9 +260,9 @@ def test_shadow_schema_auto_sync_on_boot(tmp_path):
 
 
 def test_hybrid_mode_canonical_table_routes_imw_only(tmp_cfg):
-    """In hybrid mode, a table listed in tables_canonical writes ONLY via IMW
-    (no shadow side-effect). This is the per-table cutover path that mimics
-    canonical-mode behavior for the listed table."""
+    """In hybrid mode, a table listed in tables_canonical writes ONLY via IMW (no shadow side-effect). This is the
+    per-table cutover path that mimics canonical-mode behavior for the listed table.
+    """
     tmp_cfg.mode = "hybrid"
     tmp_cfg.tables_canonical = ["t"]
     daemon, stop = _spawn_daemon(tmp_cfg)
@@ -307,9 +295,9 @@ def test_hybrid_mode_canonical_table_routes_imw_only(tmp_cfg):
 
 
 def test_hybrid_mode_non_canonical_keeps_shadow_safety_net(tmp_cfg):
-    """In hybrid mode, a table NOT in tables_canonical writes direct to primary
-    AND fires-and-forgets to shadow IMW. This preserves the Phase-1 safety
-    net during the per-table walk-through cutover."""
+    """In hybrid mode, a table NOT in tables_canonical writes direct to primary AND fires-and-forgets to shadow IMW.
+    This preserves the Phase-1 safety net during the per-table walk-through cutover.
+    """
     # Add a second table that's NOT canonical
     for p in (tmp_cfg.db_path, tmp_cfg.shadow_db_path):
         conn = sqlite3.connect(p)
@@ -390,10 +378,9 @@ def test_hybrid_mode_write_many_routes_per_table(tmp_cfg):
 
 
 def test_two_writer_instances_use_separate_journals(tmp_path):
-    """Two writer clients with different socket paths in the same process
-    must write to DIFFERENT journal files. Pre-fix bug: both used
-    `imw_<pid>.jrn` and the inner_memory daemon would replay the
-    observatory_writer client's journal → "no such table" failures.
+    """Two writer clients with different socket paths in the same process must write to DIFFERENT journal files. Pre-
+    fix bug: both used `imw_<pid>.jrn` and the inner_memory daemon would replay the observatory_writer client's
+    journal → "no such table" failures.
     """
     primary = tmp_path / "primary.db"
     sqlite3.connect(str(primary)).close()
@@ -416,11 +403,6 @@ def test_two_writer_instances_use_separate_journals(tmp_path):
         "journal_dir": str(tmp_path),
         "db_path": str(obs),
     })
-    # Force the loop thread to start so the journal file gets created.
-    # Easiest path: flip mode to shadow temporarily, but no daemon is
-    # running so the connect retry will keep looping. Instead, just hit
-    # _init_and_run via a manual journal-naming check using the same
-    # convention.
     from pathlib import Path as _P
     inner_expected = tmp_path / f"{_P(inner_cfg.socket_path).stem}_{os.getpid()}.jrn"
     obs_expected = tmp_path / f"{_P(obs_cfg.socket_path).stem}_{os.getpid()}.jrn"

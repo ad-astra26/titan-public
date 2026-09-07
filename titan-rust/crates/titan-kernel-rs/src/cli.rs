@@ -1,18 +1,4 @@
-//! cli — `clap`-derived CLI per SPEC §13 (per-binary CLI contract).
-//!
-//! Mandatory flags every Rust binary accepts (SPEC §13):
-//! - `--titan-id <id>`  (free-form, path-safe `[A-Za-z0-9_-]`; fleet uses
-//!   `T1`/`T2`/`T3`, a sovereign user's Titan picks its own, e.g. `titan`)
-//! - `--shm-dir <path>`
-//! - `--bus-socket <path>`
-//! - `--log-level <debug|info|warn|error>`
-//! - `--config <path>`
-//! - `--version`
-//! - `--help`
-//!
-//! Plus kernel-specific:
-//! - `--kernel-rpc-socket <path>` — defaults to `/tmp/titan_kernel_<id>.sock`
-//! - `--data-dir <path>` — defaults to `data/`
+//! cli — `clap`-derived CLI per (per-binary CLI contract).
 
 use std::path::PathBuf;
 
@@ -44,22 +30,16 @@ impl LogLevel {
     }
 }
 
-/// Top-level CLI per SPEC §13.
-///
-/// `--version` prints the cargo crate version. The kernel emits a richer
-/// version line at boot via [`crate::version::full_version`] (includes git
-/// SHA + SPEC version + SPEC SHA prefix) for ops/observability.
+/// Top-level CLI
 #[derive(Debug, Parser)]
 #[command(
     name = "titan-kernel-rs",
-    about = "Titan microkernel v2 Phase C — Rust L0 kernel binary",
+    about = "Titan microkernel v2 — Rust L0 kernel binary",
     long_about = None,
     version,
 )]
 pub struct Cli {
-    /// Titan ID — the fleet's `T1`/`T2`/`T3` or a sovereign user's own id
-    /// (the installer defaults to `titan`). 1–32 of `[A-Za-z0-9_-]`. Required
-    /// either via this flag OR the `TITAN_KERNEL_TITAN_ID` env.
+    /// Required either via this flag OR the `TITAN_KERNEL_TITAN_ID` env.
     #[arg(
         long,
         env = "TITAN_KERNEL_TITAN_ID",
@@ -76,13 +56,6 @@ pub struct Cli {
     pub bus_socket: Option<PathBuf>,
 
     /// Override kernel RPC socket path (default: `/tmp/titan_kernel_<id>.sock`).
-    ///
-    /// **Reserved for future use (Phase C C-S7 Gap 9):** the Rust kernel
-    /// does NOT bind a kernel_rpc listener yet. The Python plugin
-    /// (titan_HCL) keeps owning `/tmp/titan_kernel_<id>.sock` for the
-    /// API subprocess to connect to. Pass this flag for forward-compat
-    /// only; it is currently a no-op aside from path resolution. Full
-    /// Rust kernel_rpc server is scheduled for Phase C C-S8 / Phase D.
     #[arg(long)]
     pub kernel_rpc_socket: Option<PathBuf>,
 
@@ -100,24 +73,21 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Resolve `shm_dir` to its effective path: if not provided,
-    /// `/dev/shm/titan_<id>/`.
+    /// Resolve `shm_dir` to its effective path: if not provided, `/dev/shm/titan_<id>/`.
     pub fn effective_shm_dir(&self) -> PathBuf {
         self.shm_dir
             .clone()
             .unwrap_or_else(|| PathBuf::from(format!("/dev/shm/titan_{}/", self.titan_id.as_str())))
     }
 
-    /// Resolve `bus_socket` to its effective path: if not provided,
-    /// `/tmp/titan_bus_<id>.sock`.
+    /// Resolve `bus_socket` to its effective path: if not provided, `/tmp/titan_bus_<id>.sock`.
     pub fn effective_bus_socket(&self) -> PathBuf {
         self.bus_socket.clone().unwrap_or_else(|| {
             PathBuf::from(format!("/tmp/titan_bus_{}.sock", self.titan_id.as_str()))
         })
     }
 
-    /// Resolve `kernel_rpc_socket` to its effective path: if not provided,
-    /// `/tmp/titan_kernel_<id>.sock`.
+    /// Resolve `kernel_rpc_socket` to its effective path: if not provided, `/tmp/titan_kernel_<id>.sock`.
     pub fn effective_kernel_rpc_socket(&self) -> PathBuf {
         self.kernel_rpc_socket.clone().unwrap_or_else(|| {
             PathBuf::from(format!("/tmp/titan_kernel_{}.sock", self.titan_id.as_str()))
@@ -138,8 +108,6 @@ mod tests {
 
     #[test]
     fn parses_sovereign_titan_id() {
-        // A sovereign user's Titan id (the installer default) must parse —
-        // this is the case the closed T1/T2/T3 enum rejected (kernel exit 2).
         let cli = Cli::try_parse_from(["titan-kernel-rs", "--titan-id", "titan"]).unwrap();
         assert_eq!(cli.titan_id, "titan");
         assert_eq!(

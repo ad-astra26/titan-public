@@ -1,13 +1,4 @@
-"""
-test_life_force_worker — unit tests for the life_force_worker subprocess.
-
-§4.G chunk G6. Validates dispatch loop handlers + SHM publish + bus
-emit + drain handlers + SAVE_NOW persistence + FATIGUE edge-debounce.
-
-Pattern mirrors tests/test_metabolism_worker.py (does not exist as such
-in the repo today, but follows the same per-handler unit-test approach
-used in test_dream_state_worker.py + test_neuromod_worker.py).
-"""
+"""test_life_force_worker — unit tests for the life_force_worker subprocess."""
 from __future__ import annotations
 
 import json
@@ -211,7 +202,7 @@ def test_handle_epoch_tick_emits_chi_updated():
 
 
 def test_handle_epoch_tick_emits_chi_health_nudge():
-    """Per-evaluate NEUROMOD_EXTERNAL_NUDGE closes §4.Q D-SPEC-54 orphan."""
+    """Per-evaluate NEUROMOD_EXTERNAL_NUDGE closes orphan."""
     from titan_hcl.modules.life_force_worker import _handle_epoch_tick
     sq, sent = _make_send_queue()
     state = _make_cold_state()
@@ -450,13 +441,13 @@ def test_read_inputs_from_shm_corrupted_returns_none():
     assert _read_inputs_from_shm(reader) is None
 
 
-# ── SPEC-level structural assertions ──────────────────────────────────
+# ── -level structural assertions ──────────────────────────────────
 
 
 def test_subscribe_topics_match_spec():
-    """SPEC §9.B life_force_worker subscribes: KERNEL_EPOCH_TICK,
-    DREAM_STATE_CHANGED, MEDITATION_COMPLETE, EXPRESSION_FIRED,
-    NEUROMOD_STATS_UPDATED, MODULE_SHUTDOWN, SAVE_NOW + bus.QUERY."""
+    """life_force_worker subscribes: KERNEL_EPOCH_TICK, DREAM_STATE_CHANGED, MEDITATION_COMPLETE, EXPRESSION_FIRED,
+    NEUROMOD_STATS_UPDATED, MODULE_SHUTDOWN, SAVE_NOW + bus.QUERY.
+    """
     from titan_hcl.modules.life_force_worker import (
         _LIFE_FORCE_WORKER_SUBSCRIBE_TOPICS,
     )

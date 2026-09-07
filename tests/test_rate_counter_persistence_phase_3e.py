@@ -1,18 +1,4 @@
-"""
-Tests for Phase 3.E wave 3b — atomic JSON snapshot persistence of in-memory
-rate-counter deques (D-SPEC-87 follow-up).
-
-agency._history (action ledger) + output_verifier._rejection_timestamps
-both reset to empty on restart pre-fix, so actions_this_day / rejected_per_day
-took 24h to warm up after every restart → outer_mind willing[10,12,13] frozen.
-
-Wave 3b wraps each deque in a RollingStateStore (titan_hcl/core/
-rolling_state_persistence.py) — atomic tempfile+rename writes, 24h
-stale-discard on load, save_every_n batching to avoid I/O spam.
-
-Per CLAUDE.md run with:
-``python -m pytest tests/test_rate_counter_persistence_phase_3e.py -v -p no:anchorpy``
-"""
+"""Tests for wave 3b — atomic JSON snapshot persistence of in-memory rate-counter deques ( follow-up)."""
 from __future__ import annotations
 
 import time
@@ -109,8 +95,9 @@ def test_rolling_store_atomic_write_no_partial_files(isolate_data_dir):
 
 
 def test_rejection_timestamps_restored_as_floats(isolate_data_dir):
-    """The output_verifier integration packs {ts: float} entries — verify
-    that shape survives round-trip and float type is preserved."""
+    """The output_verifier integration packs {ts: float} entries — verify that shape survives round-trip and float
+    type is preserved.
+    """
     store = RollingStateStore(
         name="output_verifier_rejections",
         max_entries=1000,
@@ -132,9 +119,9 @@ def test_rejection_timestamps_restored_as_floats(isolate_data_dir):
 
 
 def test_first_append_persists_immediately_for_cold_start_durability(isolate_data_dir):
-    """First append should persist immediately (no batching) so cold-start
-    state survives an immediate crash. Subsequent appends within save_every_s
-    can batch."""
+    """First append should persist immediately (no batching) so cold-start state survives an immediate crash.
+    Subsequent appends within save_every_s can batch.
+    """
     store = RollingStateStore(
         name="cold_start_durability", max_entries=10, save_every_n=5,
         save_every_s=60.0)

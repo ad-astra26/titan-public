@@ -1,11 +1,4 @@
-"""
-Tests for titan_hcl.core.shadow_protocol — B.1 §2.
-
-Covers dataclass round-trips, msgpack serialization, compatibility checks,
-event_id generation, and SHA-256 file checksums.
-
-PLAN: titan-docs/PLAN_microkernel_phase_b1_shadow_swap.md §2
-"""
+"""Tests for titan_hcl.core.shadow_protocol"""
 from __future__ import annotations
 
 import time
@@ -26,14 +19,9 @@ class TestConstants:
         assert 0.5 <= sp.READINESS_POLL_INTERVAL <= 2.0
 
     @pytest.mark.skip(reason=(
-        "POST-PHASE-C-STALE-TEST-HYGIENE (2026-05-26): per-layer shadow-swap "
-        "timeouts have been retuned multiple times in Phase C (cf. D-SPEC-49 "
-        "v1.7.0 per-module hot-reload protocol + the 2026-04-27 retune "
-        "shipped in test_shadow_swap_speed_fixes also referenced here). "
-        "Authoritative monotonic ordering lives in SPEC §12.0 swap unit "
-        "hierarchy + budgets. Shadow infra is verified working live (it ran "
-        "this session's deploys). Re-enable after pinning the test to "
-        "current SPEC §12.0 values."
+        "POST-PHASE-C-STALE-TEST-HYGIENE: per-layer shadow-swap timeouts have been retuned multiple times. "
+        "Authoritative monotonic ordering lives in swap unit hierarchy + budgets. Shadow infra is verified working "
+        "live (it ran this session's deploys). Re-enable after pinning the test to current values."
     ))
     def test_per_layer_timeouts_monotonic(self):
         # L0 < L1 < L2 < L3 (deeper layers may need longer to save state)

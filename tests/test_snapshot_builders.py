@@ -1,18 +1,4 @@
-"""
-Tests for the background snapshot builder threads in snapshot_builders.
-
-Fix: T1-COORD-QUERYTHREAD-BACKLOG (2026-04-21). Before this refactor, the
-get_coordinator / get_trinity / get_nervous_system handlers built their
-snapshots inline in the QueryThread, blocking 460-2144ms per coord build
-on T1 under dashboard-poll + ARC load. After: dedicated daemon threads
-rebuild continuously in the background; handlers are cache reads.
-
-These tests verify:
-  - build_*_snapshot() functions work with empty / full state_refs.
-  - start_snapshot_builder_threads() launches 3 threads and populates
-    caches within a reasonable window.
-  - Build failures are caught and cache keeps serving last-good.
-"""
+"""Tests for the background snapshot builder threads in snapshot_builders."""
 
 import time
 import types
@@ -68,13 +54,12 @@ def test_build_coordinator_snapshot_subsystem_exception_surfaces_at_warn():
 
 
 # ---------------------------------------------------------------------------
-# D-SPEC-143 — trinity + NS snapshot builders REMOVED (orphaned, 4Hz CPU hog)
+# trinity + NS snapshot builders REMOVED (orphaned, 4Hz CPU hog)
 # ---------------------------------------------------------------------------
 
 def test_trinity_and_ns_builders_removed():
-    """Regression guard: the orphaned trinity/NS builders + their caches/build
-    fns are gone (D-SPEC-143 profiling — no reader: spirit_worker QueryThread
-    retired, dashboard reads SHM-direct). Only the coordinator builder remains.
+    """Regression guard: the orphaned trinity/NS builders + their caches/build fns are gone ( profiling — no reader:
+    spirit_worker QueryThread retired, dashboard reads SHM-direct). Only the coordinator builder remains.
     """
     assert not hasattr(snapshot_builders, "build_trinity_snapshot")
     assert not hasattr(snapshot_builders, "build_nervous_system_snapshot")
@@ -118,16 +103,7 @@ def test_builder_threads_populate_coord_cache_quickly():
 
 
 def test_builder_thread_survives_build_exceptions(monkeypatch):
-    """If build_fn raises, cache keeps serving last-good; thread stays alive.
-
-    NOTE: `build_coordinator_snapshot` deliberately ISOLATES per-subsystem
-    `get_stats` failures (incl. coordinator.get_stats) and returns a partial
-    dict with a `coordinator_error` marker rather than raising — so mocking
-    coordinator.get_stats to raise no longer reaches the loop's except arm.
-    To exercise the loop's genuine raise-resilience contract (the invariant
-    that actually matters: a raising build_fn must not clobber last-good and
-    must not kill the builder thread), force the build fn itself to raise.
-    """
+    """If build_fn raises, cache keeps serving last-good; thread stays alive."""
     # Prime cache with known-good data.
     snapshot_builders._COORD_SNAPSHOT_CACHE["data"] = {"last_good": True}
     snapshot_builders._COORD_SNAPSHOT_CACHE["ts"] = time.time()

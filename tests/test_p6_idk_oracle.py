@@ -1,10 +1,4 @@
-"""P6 — IDK-oracle + gap-fill (RFP_emergent_mastery_curriculum §7.P6).
-
-IDK becomes a recall-VERIFIABLE action (off the quality-judge lane, INV-MC-8/5):
-verified-empty recall ⇒ honest IDK rewarded slightly > direct; recall strong ⇒
-he KNEW & bailed ⇒ penalized. A verified-empty IDK fires a DEFERRED gap-fill
-(CGN_KNOWLEDGE_REQ → knowledge pipeline). The reward travels the v1.1 direct path.
-"""
+"""P6 — IDK-oracle + gap-fill."""
 import numpy as np
 
 from titan_hcl import bus
@@ -110,7 +104,7 @@ def test_gapfill_skips_empty_topic():
 
 
 def test_emit_never_raises_without_bus():
-    # hot path: a missing bus must never break chat (INV-OML-7)
+    # hot path: a missing bus must never break chat
     _emit_idk_oracle_reward(_Plugin(bus_obj=None), _feat(), IDK, "q", "u", _oc())
 
 

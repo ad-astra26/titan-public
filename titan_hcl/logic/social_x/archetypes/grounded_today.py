@@ -1,24 +1,4 @@
-"""GROUNDED_TODAY archetype (rFP_x_voice_enrichment §4.3.5) — the
-introspective archetype.
-
-POV: ``Today the word/concept/pattern X tipped into something I can use…``
-
-Three source pools (adaptive selection via pool_scoring §4.7):
-  A. ``vocabulary``         — lexical (word transitioned to producible)
-  B. ``knowledge_concepts`` — abstract (concept acquired from a source)
-  C. ``distilled_wisdom``   — experiential pattern (dream distillation)
-
-Each pool's row carries felt-state at the grounding moment:
-  A: ``grounded_felt_summary`` (added by §4.5 schema migration, populated
-     by language_pipeline's producible-transition backfill)
-  B: ``neuromod_at_acquisition`` (already in the schema)
-  C: ``perception_centroid``   (already in the schema)
-
-Phase 1 GROUNDED_TODAY is the only archetype that ATTACHES AN IMAGE in
-this rFP — the image is rendered procedurally from the felt-tensor at the
-grounding moment via the existing ArtGenerateHelper, then JPG'd to
-1200×675 by image_pipeline and uploaded as a media_id.
-"""
+"""GROUNDED_TODAY archetype — the introspective archetype."""
 from __future__ import annotations
 
 import json
@@ -40,28 +20,13 @@ POOL_A = "A_vocabulary"
 POOL_B = "B_knowledge_concepts"
 POOL_C = "C_distilled_wisdom"
 
-# rFP §4.3.5 Pool A filter
 POOL_A_MIN_TIMES_ENCOUNTERED = 5
 POOL_A_RECENCY_S = 24 * 3600
-# Pool B — widened 24 h → 48 h (rFP_archetype_execution_recovery F-2,
-# 2026-05-16): knowledge_concepts has 6 today / 33 in 72 h; 24 h was too
-# tight given current acquisition flux.
 POOL_B_CONFIDENCE_MIN = 0.5
 POOL_B_QUALITY_MIN = 0.5
 POOL_B_RECENCY_S = 48 * 3600
-# Pool C — widened 24 h → 72 h (rFP_archetype_execution_recovery F-2,
-# 2026-05-16): distilled_wisdom writes are dream-cycle bound (every 1-3
-# days); 24 h had 0 candidates today while 72 h has 280. The "today" feel
-# of the archetype is preserved because dream distillation is still a
-# fresh-this-cycle event, just at a slower write cadence.
 POOL_C_RECENCY_S = 72 * 3600
 
-# Lifetime dedup window — bounded at 30 days (rFP_archetype_execution_recovery
-# F-3, 2026-05-16): unbounded lifetime cited_set drained low-volume pools
-# (67 producible vocab words) to permanent silence once each was cited
-# once. 30 d aligns with how human reflection actually loops back to
-# resolved insights when felt context shifts. Adaptive scoring's 5-day
-# anti-starvation prevents same-source overuse within the window.
 CITED_SET_WINDOW_S = 30 * 86400
 
 # Cross-archetype: 4-day concept dedup with OUTER_INNER_BRIDGE.
@@ -134,9 +99,9 @@ class GroundedTodayArchetype(ArchetypeBase):
 
     def _pool_a_candidate(self, *, cited: set[str], exclude_concepts: set[str],
                            now: float) -> dict | None:
-        """Pool A — vocabulary. learning_phase='producible' AND last_encountered
-        within 24 h AND times_encountered ≥ 5 AND grounded_at > 0 (we have
-        captured felt-state-at-grounding for it)."""
+        """Pool A — vocabulary. learning_phase='producible' AND last_encountered within 24 h AND times_encountered ≥ 5
+        AND grounded_at > 0 (we have captured felt-state-at-grounding for it).
+        """
         try:
             conn = sqlite3.connect(self._im_db, timeout=5)
             conn.row_factory = sqlite3.Row
@@ -177,8 +142,7 @@ class GroundedTodayArchetype(ArchetypeBase):
 
     def _pool_b_candidate(self, *, cited: set[str], exclude_concepts: set[str],
                            now: float) -> dict | None:
-        """Pool B — knowledge_concepts. confidence>0.5 AND quality_score>0.5
-        AND created_at within 24 h."""
+        """Pool B — knowledge_concepts. confidence>0.5 AND quality_score>0.5 AND created_at within 24 h."""
         try:
             conn = sqlite3.connect(self._k_db, timeout=5)
             conn.row_factory = sqlite3.Row
@@ -260,8 +224,7 @@ class GroundedTodayArchetype(ArchetypeBase):
         return None
 
     def _recent_oinb_concepts(self, *, titan_id: str, now: float) -> set[str]:
-        """Concepts that were OUTER_INNER_BRIDGE'd in the last 4 days (rFP
-        §4.3.5 cross-archetype concept dedup)."""
+        """Concepts that were OUTER_INNER_BRIDGE'd in the last 4 days ( cross-archetype concept dedup)."""
         cutoff = now - CONCEPT_OINB_DEDUP_S
         out: set[str] = set()
         conn = self._conn()
@@ -346,9 +309,9 @@ class GroundedTodayArchetype(ArchetypeBase):
 
     def prepare_media(self, candidate: ArchetypeCandidate, *,
                        neuromods, titan_id: str = "T1") -> str:
-        """Render a felt-tensor-derived image via ArtGenerateHelper, JPG-ify
-        it, and upload to twitterapi.io. Returns the media_id (empty on
-        failure — the post can ship text-only)."""
+        """Render a felt-tensor-derived image via ArtGenerateHelper, JPG-ify it, and upload to twitterapi.io. Returns the
+        media_id (empty on failure — the post can ship text-only).
+        """
         import asyncio
         from titan_hcl.logic.agency.helpers.art_generate import ArtGenerateHelper
         from titan_hcl.logic.social_x.image_pipeline import (
@@ -388,10 +351,10 @@ class GroundedTodayArchetype(ArchetypeBase):
 
 
 def _neuromods_to_trinity(neuromods: dict) -> dict:
-    """Project a neuromod dict to a Trinity (body/mind/spirit) tensor used
-    by ArtGenerateHelper. Phase 1: simple deterministic projection — DA/NE
-    drive body, ACh/5HT drive mind, Endorphin/GABA drive spirit. Replaced
-    by full felt_tensor → trinity projector when bridge lands."""
+    """Project a neuromod dict to a Trinity (body/mind/spirit) tensor used by ArtGenerateHelper. simple deterministic
+    projection — DA/NE drive body, ACh/5HT drive mind, Endorphin/GABA drive spirit. Replaced by full felt_tensor →
+    trinity projector when bridge lands.
+    """
     def g(k: str, default: float = 0.5) -> float:
         try:
             return float(neuromods.get(k, default))

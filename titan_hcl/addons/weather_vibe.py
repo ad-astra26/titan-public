@@ -1,8 +1,5 @@
-"""
-addons/weather_vibe.py
-A reference Mood SDK Addon.
-Fetches real-time weather data for San Francisco using a public API.
-Sun = Higher Mood, Rain/Clouds = Lower Mood.
+"""addons/weather_vibe.py A reference Mood SDK Addon. Fetches real-time weather data for San Francisco using a
+public API. Sun = Higher Mood, Rain/Clouds = Lower Mood.
 """
 import urllib.request
 import json
@@ -16,9 +13,8 @@ class WeatherVibeAddon(AbstractMoodAddon):
         return "WeatherVibe"
         
     async def calculate_impact(self) -> float:
-        """
-        Calculates weather impact for San Francisco.
-        Public Open-Meteo API doesn't require an active key for basic GETs.
+        """Calculates weather impact for San Francisco. Public Open-Meteo API doesn't require an active key for basic
+        GETs.
         """
         import asyncio
         try:
@@ -26,7 +22,7 @@ class WeatherVibeAddon(AbstractMoodAddon):
             url = "https://api.open-meteo.com/v1/forecast?latitude=37.7749&longitude=-122.4194&current_weather=true"
             req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
 
-            # Phase E.2.1 fix: urllib.urlopen is sync — wrap to keep
+            # fix: urllib.urlopen is sync — wrap to keep
             # event loop responsive (was blocking up to 5s on slow API).
             def _fetch():
                 with urllib.request.urlopen(req, timeout=5) as response:

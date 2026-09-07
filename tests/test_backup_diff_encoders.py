@@ -1,16 +1,4 @@
-"""Tests for SPEC §24.5 per-format diff encoders.
-
-Per rFP_backup_diff_baseline_unified_v1 §5.2 test-coverage requirements:
-  - Round-trip property test: baseline + N incrementals → reconstructed_state
-    == direct_snapshot_state (byte-exact) for N ∈ {1, 5, 30}
-  - Merkle drift test: tamper a byte → apply halts at verify step
-  - Encoder dispatch by file extension + format_hint
-
-Three encoders tested:
-  - timechain_tail (append-only .bin chains)
-  - xdelta3 (SQLite/DuckDB/Kuzu DBs + large JSONs)
-  - full_ship (FAISS / small JSONs)
-"""
+"""Tests for per-format diff encoders."""
 
 import hashlib
 import json
@@ -94,7 +82,7 @@ def test_timechain_tail_full_event_no_baseline(tmp_path):
     diff = timechain_tail.encode_diff(str(chain), baseline_path=None,
                                       block_range=(0, 999))
     assert diff["diff_mode"] == "full"
-    # Phase 5 — bytes live on disk at patch_path (streaming refactor)
+    # bytes live on disk at patch_path (streaming refactor)
     with open(diff["patch_path"], "rb") as f:
         assert f.read() == b"abc" * 1000
     assert diff["prev_offset_bytes"] == 0
@@ -111,7 +99,7 @@ def test_timechain_tail_incremental_diff(tmp_path):
     diff = timechain_tail.encode_diff(str(current), str(baseline),
                                       block_range=(100, 149))
     assert diff["diff_mode"] == "tail"
-    # Phase 5 — tail bytes live on disk at patch_path (streamed)
+    # tail bytes live on disk at patch_path (streamed)
     with open(diff["patch_path"], "rb") as f:
         assert f.read() == b"Y" * 50
     assert diff["prev_offset_bytes"] == 100
@@ -139,7 +127,7 @@ def test_timechain_tail_truncation_falls_back_to_full(tmp_path):
     current.write_bytes(b"X" * 100)  # truncated
     diff = timechain_tail.encode_diff(str(current), str(baseline))
     assert diff["diff_mode"] == "full"
-    # Phase 5 — full-ship returns source path (patch_owned=False)
+    # full-ship returns source path (patch_owned=False)
     with open(diff["patch_path"], "rb") as f:
         assert f.read() == b"X" * 100
 
@@ -175,10 +163,10 @@ def test_timechain_tail_apply_detects_merkle_mismatch(tmp_path):
 
 
 def test_apply_diff_verify_output_false_downgrades_post_apply_to_advisory(tmp_path):
-    """verify_output=False (source tarball already on-chain-arc-verified): a stale
-    post-apply size/merkle_root mismatch is logged, NOT raised — the written bytes
-    are still the authentic (arc-committed) content. Covers full_ship + tail; the
-    incremental BASELINE check stays strict (tested separately)."""
+    """verify_output=False (source tarball already on-chain-arc-verified): a stale post-apply size/merkle_root
+    mismatch is logged, NOT raised — the written bytes are still the authentic (arc-committed) content. Covers
+    full_ship + tail; the incremental BASELINE check stays strict (tested separately).
+    """
     # full_ship: result == patch_bytes (the arc-authenticated member); stale merkle.
     out = tmp_path / "fs.bin"
     fs_diff = {"diff_mode": "full", "patch_bytes": b"AUTHENTIC", "encoder": "full_ship",
@@ -202,8 +190,7 @@ def test_apply_diff_verify_output_false_downgrades_post_apply_to_advisory(tmp_pa
 
 @pytest.mark.parametrize("n_incrementals", [1, 5, 30])
 def test_timechain_tail_n_incrementals_round_trip(tmp_path, n_incrementals):
-    """rFP §5.2 round-trip property: baseline + N incrementals →
-    reconstructed state byte-identical to direct snapshot."""
+    """round-trip property: baseline + N incrementals → reconstructed state byte-identical to direct snapshot."""
     chain = tmp_path / "chain.bin"
     snapshots = []  # path of file as it existed at each event
     # Baseline event: chain starts at 100 bytes
@@ -213,12 +200,6 @@ def test_timechain_tail_n_incrementals_round_trip(tmp_path, n_incrementals):
     snapshots.append(snap)
     events = []  # list of diff_dicts, in chronological order
 
-    # Baseline diff. Phase 5: encoder returns patch_path = source-file path
-    # (patch_owned=False), so the test must encode against the stable
-    # snapshot rather than the live `chain` file (which will be mutated
-    # below). In production this race doesn't exist because pack_event_tarball
-    # streams from patch_path immediately after encode_diff — the source
-    # file isn't mutated between encode and pack.
     events.append(timechain_tail.encode_diff(str(snap), baseline_path=None))
 
     # N incrementals — each appends a random-length chunk
@@ -263,13 +244,9 @@ def test_xdelta3_full_event_no_baseline(tmp_path):
     src.write_bytes(b"SQLITE_DATA" * 100)
     diff = xdelta3.encode_diff(str(src), baseline_path=None)
     assert diff["diff_mode"] == "full"
-    # §24.5.a fix (2026-06-11): the full-ship fallback now ships a STABLE,
-    # OWNED snapshot — NEVER the live source path — so the encode→pack size
-    # race (OSError "unexpected end of data" on a large live JSON that shrank
-    # mid-pack) is structurally impossible.
     assert diff["patch_owned"] is True
     assert diff["patch_path"] != str(src), "must be a snapshot, not the live source"
-    # Phase 5 — bytes live on disk at patch_path (streaming refactor)
+    # bytes live on disk at patch_path (streaming refactor)
     with open(diff["patch_path"], "rb") as f:
         assert f.read() == b"SQLITE_DATA" * 100
     # The snapshot is immune to a concurrent source mutation between encode + pack.
@@ -279,9 +256,10 @@ def test_xdelta3_full_event_no_baseline(tmp_path):
 
 
 def test_xdelta3_large_json_no_baseline_snapshots(tmp_path):
-    """The captured pack-OSError culprit class: a large (≥10KB) live JSON routes
-    to xdelta3; with no baseline it full-ships — and MUST snapshot (owned), not
-    read the live path, so a mid-pack rewrite can't truncate the tar source."""
+    """The captured pack-OSError culprit class: a large (≥10KB) live JSON routes to xdelta3; with no baseline it
+    full-ships — and MUST snapshot (owned), not read the live path, so a mid-pack rewrite can't truncate the tar
+    source.
+    """
     src = tmp_path / "filter_down_v5_buffer.json"
     src.write_text("[" + ",".join(str(i) for i in range(5000)) + "]")  # >10KB
     original = src.read_bytes()
@@ -304,7 +282,7 @@ def test_xdelta3_round_trip_byte_exact(tmp_path):
     current.write_bytes(b"BASELINE_DB_CONTENT" * 90 + b"MUTATED_TAIL" * 50)
     diff = xdelta3.encode_diff(str(current), str(baseline))
     assert diff["diff_mode"] == "incremental"
-    # Phase 5 — vcdiff lives on disk at patch_path; size via patch_size_bytes.
+    # vcdiff lives on disk at patch_path; size via patch_size_bytes.
     # vcdiff should be smaller than the original (compression benefit).
     assert diff["patch_size_bytes"] < diff["size_bytes"]
     xdelta3.apply_diff(str(baseline), diff, str(restored))
@@ -314,7 +292,7 @@ def test_xdelta3_round_trip_byte_exact(tmp_path):
 @pytest.mark.skipif(not xdelta3._xdelta3_available(),
                     reason="xdelta3 binary not installed")
 def test_xdelta3_apply_rejects_wrong_baseline(tmp_path):
-    """rFP §11 risk #1 — xdelta3 patch refused on source hash mismatch."""
+    """risk #1 — xdelta3 patch refused on source hash mismatch."""
     baseline = tmp_path / "baseline.db"
     current = tmp_path / "current.db"
     baseline.write_bytes(b"A" * 1000)
@@ -342,7 +320,7 @@ def test_xdelta3_apply_detects_merkle_mismatch(tmp_path):
                     reason="xdelta3 binary not installed")
 @pytest.mark.parametrize("n_incrementals", [1, 5, 30])
 def test_xdelta3_n_incrementals_round_trip(tmp_path, n_incrementals):
-    """rFP §5.2 round-trip property test for xdelta3."""
+    """round-trip property test for xdelta3."""
     state_paths = []
     # Baseline state: 10 KB random
     rng = random.Random(7)

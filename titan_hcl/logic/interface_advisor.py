@@ -1,22 +1,4 @@
-"""
-titan_hcl/logic/interface_advisor.py — InterfaceAdvisor (Step 7.2).
-
-Flow controller sitting inside the Interface layer. Manages bidirectional
-message rate limiting between Inner Self and Outer Self using per-message-type
-sliding window counters.
-
-When a message type exceeds its rate limit, the advisor:
-  1. Lets the message through (never drops data)
-  2. Sends RATE_LIMIT feedback to the source component
-
-Source components can use RATE_LIMIT feedback to self-regulate via IQL.
-This is TCP congestion control for consciousness signals.
-
-Design:
-  - O(1) per check (deque of timestamps, pop expired)
-  - Zero allocation in hot path
-  - Pure Python, no external dependencies
-"""
+"""titan_hcl/logic/interface_advisor.py — InterfaceAdvisor (Step 7.2)."""
 import logging
 import time
 from collections import deque
@@ -41,16 +23,7 @@ DEFAULT_WINDOW = 60.0
 
 
 class InterfaceAdvisor:
-    """
-    Per-message-type sliding window rate limiter.
-
-    Usage:
-        advisor = InterfaceAdvisor()
-        feedback = advisor.check("IMPULSE", "spirit")
-        if feedback:
-            # Rate limit exceeded — feedback dict for source component
-            bus.publish(make_msg("RATE_LIMIT", "interface", "spirit", feedback))
-    """
+    """Per-message-type sliding window rate limiter."""
 
     def __init__(
         self,
@@ -64,16 +37,7 @@ class InterfaceAdvisor:
         self._rate_limit_count = 0
 
     def check(self, msg_type: str, source: str = "") -> Optional[dict]:
-        """
-        Check if a message type has exceeded its rate limit.
-
-        Args:
-            msg_type: The bus message type being checked
-            source: Source module name (for feedback routing)
-
-        Returns:
-            None if within limits, or a RATE_LIMIT feedback dict if exceeded.
-        """
+        """Check if a message type has exceeded its rate limit."""
         limit = self._limits.get(msg_type)
         if limit is None:
             # Unknown message type — no limit configured, pass through

@@ -1,23 +1,4 @@
-"""Phase B of the zero-to-sovereign auto-provisioner (rFP_setup_titan_auto_provisioner.md §1.2/§7).
-
-The ACTOR that actively installs the pinned toolchain on a bare box. Runs as a
-phase BEFORE venv/binaries/genesis (INV-PROV-5), gated by mode + action
-(INV-PROV-2), idempotent per-tool (INV-PROV-1 — a component already present at a
-compatible version is never reinstalled), pins by default + override by flag
-(INV-PROV-3, via toolchain.resolve_versions upstream).
-
-Separation of concerns (scope fence §3): `toolchain.py` DECLARES + DETECTS;
-`preflight.py` DETECTS only; THIS module is the only one that INSTALLS. A failed
-install HARD-BLOCKS (returns a 'fail' Result → the walker halts) with exact
-remediation; `--resume` re-enters and skips the components that now pass.
-
-Privilege (INV-PROV-7): rust/solana/anchor install into the user's HOME (no
-sudo). Only Node uses sudo — and that sudo is an explicit, streamed command the
-user sees; we never assume passwordless root.
-
-Sovereignty (INV-PROV-6): provisioning mutates only the host toolchain + the
-user's PATH/shell-profile — never identity, keypair, shard, or config secrets.
-"""
+"""of the zero-to-sovereign auto-provisioner."""
 from __future__ import annotations
 
 import os
@@ -38,7 +19,7 @@ from .ui import cprint
 _INSTALL_ORDER = ("rust", "solana", "anchor", "node")
 
 # Where each installer drops its binaries — prepended to PATH for the rest of
-# this run AND written to the shell profile for the user's next login (§5).
+# this run AND written to the shell profile for the user's next login.
 def _toolchain_bin_dirs() -> list[Path]:
     home = Path.home()
     return [
@@ -61,16 +42,10 @@ class ProvisionError(Exception):
         self.remediation = remediation
 
 
-# ── mode / action gating (INV-PROV-2) ────────────────────────────────────────
+# ── mode / action gating ────────────────────────────────────────
 
 def required_tools(mode: Mode | str, *, resurrect: bool = False) -> list[str]:
-    """The logical tools to ensure-present for this (mode, action), in install order.
-
-    - LOCAL: none (no chain → `genesis_on_chain=false`).
-    - devnet / mainnet install: the full set (rust+solana+anchor+node).
-    - --resurrect: rust+solana+node (Arweave/Irys) but NOT anchor — resurrection
-      restores from chain; it never deploys a program.
-    """
+    """The logical tools to ensure-present for this (mode, action), in install order."""
     if resurrect:
         wanted = {"rust", "solana", "node"}
     else:
@@ -90,18 +65,19 @@ def required_tools(mode: Mode | str, *, resurrect: bool = False) -> list[str]:
 # ── low-level command runner (streamed, never capture-and-hang) ──────────────
 
 def _run(cmd, *, shell: bool = False, env: Optional[dict] = None) -> None:
-    """Run a provisioning command, STREAMING its output (the avm anchor compile
-    is ~15–30 min — capturing it would look hung). Raises CalledProcessError on a
-    non-zero exit. Factored out so tests can mock every install with one patch."""
+    """Run a provisioning command, STREAMING its output (the avm anchor compile is ~15–30 min — capturing it would
+    look hung). Raises CalledProcessError on a non-zero exit. Factored out so tests can mock every install with
+    one patch.
+    """
     subprocess.run(cmd, shell=shell, env=env, check=True)
 
 
-# ── PATH wiring (export for the run + persist for next login, §5) ─────────────
+# ── PATH wiring (export for the run + persist for next login) ─────────────
 
 def ensure_path_for_run() -> None:
-    """Prepend the toolchain bin dirs to THIS process's PATH so the re-verify +
-    later phases (and avm, which needs cargo) resolve freshly-installed tools.
-    Idempotent — a dir already on PATH is not duplicated."""
+    """Prepend the toolchain bin dirs to THIS process's PATH so the re-verify + later phases (and avm, which needs
+    cargo) resolve freshly-installed tools. Idempotent — a dir already on PATH is not duplicated.
+    """
     parts = os.environ.get("PATH", "").split(os.pathsep)
     for d in reversed(_toolchain_bin_dirs()):   # reversed → final order matches _toolchain_bin_dirs
         s = str(d)
@@ -115,9 +91,9 @@ def _profile_path() -> Path:
 
 
 def write_profile_lines(profile: Optional[Path] = None) -> bool:
-    """Append a marker-guarded PATH export to ~/.profile for the user's next
-    login. Idempotent: a no-op if the marker block already exists. Returns True
-    if it wrote the block, False if it was already present."""
+    """Append a marker-guarded PATH export to ~/.profile for the user's next login. Idempotent: a no-op if the marker
+    block already exists. Returns True if it wrote the block, False if it was already present.
+    """
     profile = profile or _profile_path()
     existing = profile.read_text() if profile.exists() else ""
     if _PROFILE_MARKER_BEGIN in existing:
@@ -140,8 +116,9 @@ NODESOURCE_URL = "https://deb.nodesource.com/setup_{major}.x"
 
 
 def _install_rust(version: str) -> None:
-    """rustup → the pinned channel (minimal profile) + the musl cross-target +
-    rustfmt/clippy. User-space (~/.cargo) — no sudo."""
+    """rustup → the pinned channel (minimal profile) + the musl cross-target + rustfmt/clippy. User-space (~/.cargo)
+    — no sudo.
+    """
     try:
         _run(f"curl --proto '=https' --tlsv1.2 -sSf {RUSTUP_URL} | "
              f"sh -s -- -y --default-toolchain {version} --profile minimal",
@@ -170,8 +147,9 @@ def _install_solana(version: str) -> None:
 
 
 def _install_anchor(version: str) -> None:
-    """avm (Anchor Version Manager) via cargo, then the pinned anchor CLI. Needs
-    cargo on PATH (rust installs first). User-space — no sudo."""
+    """avm (Anchor Version Manager) via cargo, then the pinned anchor CLI. Needs cargo on PATH (rust installs first).
+    User-space — no sudo.
+    """
     try:
         _run(["cargo", "install", "--git", ANCHOR_REPO, "avm", "--locked"])
         ensure_path_for_run()
@@ -186,8 +164,9 @@ def _install_anchor(version: str) -> None:
 
 
 def _install_node(version: str) -> None:
-    """Node.js at the pinned major via NodeSource. Needs sudo (apt) — the only
-    privileged installer; the sudo is explicit + streamed (INV-PROV-7)."""
+    """Node.js at the pinned major via NodeSource. Needs sudo (apt) — the only privileged installer; the sudo is
+    explicit + streamed.
+    """
     major = version.split(".")[0]
     url = NODESOURCE_URL.format(major=major)
     try:
@@ -214,13 +193,8 @@ def run_provision_phase(install_root: Path, mode: Mode | str, pins: dict[str, st
                         *, resurrect: bool = False,
                         prompter: Optional[Prompter] = None,
                         default: bool = False) -> list[Result]:
-    """Install the pinned toolchain for (mode, action). Returns the phase
-    Results; the FIRST 'fail' halts the walker (INV-PROV-5). Idempotent: tools
-    already present at a compatible version are skipped (INV-PROV-1).
-
-    `pins` is the resolved {tool: version} map (toolchain.resolve_versions);
-    `resurrect` drops anchor from the set; `prompter`/`default` are accepted for
-    a uniform phase signature (provisioning needs no interactive input today).
+    """Install the pinned toolchain for (mode, action). Returns the phase Results; the FIRST 'fail' halts the walker.
+    Idempotent: tools already present at a compatible version are skipped.
     """
     wanted = required_tools(mode, resurrect=resurrect)
     mode_label = mode.value if isinstance(mode, Mode) else str(mode)

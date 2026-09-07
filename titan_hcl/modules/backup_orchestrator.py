@@ -1,42 +1,4 @@
-"""
-Backup Orchestrator — Guardian-supervised process (the `backup` module).
-
-The SOURCE OF TRUTH for backup AND restore routines (RFP_backup_redesign_spine
-Phase D). Owns the RebirthBackup instance + the BackupOrchestrator brain:
-  • idle-driven per-file-batch DRIP — plan once → BackupWorker.build_slice per
-    idle tick → finalize_pack — with a 3-LAYER readiness guarantee (INV-BRS-3/5):
-      1. idle drip (primary)        — load1 < ncores·idle_load_factor AND ship-lock free
-      2. deadline force (failsafe-1) — past staged_by_utc → force-complete off-path
-      3. synchronous last-resort (failsafe-2) — meditation finds no stage → bounded
-         inline build+ship via the SAME BackupWorker primitive (run_in_executor)
-  • owns the ONE manifest-truth gate (_todays_backup_already_landed) + single-flight
-  • DISK-PERSISTED drip — the partial StagedBuild survives a restart (INV-BRS-7);
-    baseline-staleness + missing-artifact checks discard+re-plan when unsound
-  • drives the Sunday restore-test under the single-flight lock (fixes the audit
-    H-bug: the old stager restore-test was unguarded + on its own asyncio loop)
-  • owns the SPEC §11.B.2 MODULE_ERROR cascade from ONE place
-
-Replaces the old over-stuffed stager (modules/backup_worker.py → renamed here,
-no-shim INV-BRS-9). The build/ship MECHANICS live in
-backup_worker_pipeline.BackupWorker (Phase B); the crypto/manifest are KEPT
-verbatim (INV-BRS-8). Promoted from TitanCore._backup_loop per rFP_backup_worker
-Phase 1 (2026-04-20); bus-event handoff (was the trigger-file handoff).
-
-Bus consumption:
-  MEDITATION_COMPLETE   — primary ship trigger (was: data/backup_trigger.json file)
-  BACKUP_TRIGGER_MANUAL — Maker-forced backup via /v4/backup/trigger
-  MODULE_SHUTDOWN       — graceful exit (Guardian standard)
-
-Bus emission:
-  BACKUP_STARTED        — type, trigger, meditation_count, ts
-  BACKUP_SUCCEEDED      — type, arweave_tx, size_mb, hash, duration_s
-  BACKUP_FAILED         — type, step, error, duration_s
-  BACKUP_HEALTH_ALERT   — severity, issue, diagnostic
-  BACKUP_WORKER_READY   — titan_id, arweave_wired, boot_elapsed_s
-  MODULE_ERROR          — SPEC §11.B.2 cascade (orchestrator-owned, one place)
-
-See: titan-docs/RFP_backup_redesign_spine.md (§7.D) + AUDIT_backup_subsystem.md
-"""
+"""Backup Orchestrator — Guardian-supervised process (the `backup` module)."""
 
 import asyncio
 import json
@@ -62,10 +24,6 @@ logger = logging.getLogger(__name__)
 _last_hb_ts: float = 0.0
 
 
-# Phase 11 §11.I.5 (Chunk 11N) — module-level readiness sentinel; gates
-# SHM-slot heartbeat() (legacy bus heartbeat fires unconditionally for
-# the boot window so guardian_HCL's stale-heartbeat detector doesn't
-# kill a slow boot — backup_worker boot can be 10-20s on cold dry-run).
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
 )
@@ -77,19 +35,7 @@ _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 @with_error_envelope(module_name="backup", subsystem="entry", severity=_phase11_sev.FATAL)
 def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) -> None:
-    """Main loop for the Backup Orchestrator subprocess (the `backup` module).
-
-    Boots RebirthBackup + the BackupOrchestrator brain (idle-drip + 3-layer
-    readiness + the one gate + disk-persisted drip + restore-test), then runs
-    the recv loop (meditation ship / manual trigger / SAVE_NOW / shutdown / probe
-    / swap). RFP_backup_redesign_spine Phase D.
-
-    Args:
-        recv_queue: bus → worker
-        send_queue: worker → bus
-        name: Guardian module name ("backup")
-        config: full config dict (reads [backup] + [backup.orchestrator])
-    """
+    """Main loop for the Backup Orchestrator subprocess (the `backup` module)."""
     global _WORKER_READY, _BOOT_DEADLINE
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
@@ -102,10 +48,6 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
     logger.info("[BackupWorker] Initializing...")
     init_start = time.time()
 
-    # ── Phase 11 §11.I.5 (Chunk 11N) — SHM state-slot writer ──
-    # Constructed BEFORE the slow RebirthBackup init + dry-run cascade so
-    # the slot publishes state="starting" immediately. Heartbeats keep
-    # last_heartbeat fresh during the cold-boot window.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import (
@@ -125,24 +67,10 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
     # Unwrap config — arrives as the full config dict from v5_core
     full_config = config or {}
     backup_cfg = get_params("backup") or {}
-    # BUG-BACKUP-WORKER-HARDCODED-TITAN-ID-T1: previous fallback to literal
-    # "T1" caused T2/T3 to log themselves as T1 whenever info_banner.titan_id
-    # was missing/empty in their config. resolve_titan_id() walks the canonical
-    # precedence chain (explicit → data/titan_identity.json → TITAN_ID env →
-    # "T1"), matching every other per-Titan resolver in the codebase.
     from titan_hcl.core.state_registry import resolve_titan_id
     explicit_id = (get_params("info_banner") or {}).get("titan_id") or None
     titan_id = resolve_titan_id(explicit_id)
 
-    # Per-Titan mode (rFP Phase 3). Default: infer from keypair + arweave_enabled +
-    # network. 2026-05-14: added solana_network guard — devnet Titans must NEVER
-    # enter mainnet_arweave mode regardless of `backup_arweave_enabled` flag,
-    # because Arweave on devnet is just a local file:// cache (`arweave_devnet/`)
-    # NOT immutable on-chain storage. Without this guard, devnet T2/T3 with
-    # `backup_arweave_enabled=true` inherited from T1's config would attempt
-    # the Arweave cascade, fail at S4 (no funded Irys deposit on devnet wallets),
-    # and the TimeChain path exits without saving the local tarball — observed
-    # as 2-week local-TimeChain silence on T2/T3 since 2026-04-29.
     net_cfg = get_params("network") or {}
     solana_network = (net_cfg.get("solana_network") or "").strip().lower()
     is_mainnet = solana_network in ("mainnet", "mainnet-beta")
@@ -166,14 +94,6 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
             solana_network or "(unset)"
         )
         mode = "local_only"
-    # Birth-certificate HARD GUARD (Maker 2026-06-11): mainnet_arweave additionally
-    # requires the on-chain mainnet birth certificate — data/genesis_record.json,
-    # the genesis-NFT ceremony record (titan_pubkey/genesis_tx/vault_tx/nft_address/
-    # arweave_birth_certificate). A mainnet-NETWORK box that was never BORN (no
-    # genesis_record) must NEVER attempt a paid Arweave ship (wastes real SOL). A
-    # devnet/local install has no such record (and the devnet-guard above already
-    # forces local_only on devnet). This also pins the backup CADENCE: only a truly
-    # mainnet-born Titan runs incremental-forever; everything else is weekly+prune.
     if mode == "mainnet_arweave" and not os.path.exists(
             os.path.join("data", "genesis_record.json")):
         logger.warning(
@@ -184,16 +104,13 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
     logger.info("[BackupWorker] mode=%s titan_id=%s solana_network=%s",
                 mode, titan_id, solana_network or "(unset)")
 
-    # Local snapshot dir (rFP Phase 2 step 3 — always-save, even on failed upload)
     local_dir = Path(backup_cfg.get("local_dir", "data/backups"))
     local_dir.mkdir(parents=True, exist_ok=True)
     local_rolling_days = int(backup_cfg.get("local_rolling_days", 30))
     local_snapshot_always = bool(backup_cfg.get("local_snapshot_always", True))
     upload_verify = bool(backup_cfg.get("upload_verification_enabled", True))
-    # tarball_validation_enabled / dry_run_on_boot config retired 2026-06-01
-    # with the legacy boot dry-run (the stager validates the live pack).
 
-    # Build ArweaveStore once at boot (rFP BUG-5)
+    # Build ArweaveStore once at boot
     arweave_store = None
     keypair_path = net_cfg.get("wallet_keypair_path", "") or ""
     net_name = net_cfg.get("solana_network", "devnet")
@@ -217,26 +134,13 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
             logger.warning("[BackupWorker] ArweaveStore init failed: %s — local_only", e)
             mode = "local_only"
 
-    # ZK-Vault network client (SPEC §24.7 + D-SPEC-BACKUP-ZK-INPROC-CLIENT,
-    # 2026-05-29). The backup subprocess ALREADY holds the Titan identity
-    # keypair in-process (ArweaveStore signs every Irys upload with it), so an
-    # in-process HybridNetworkClient for the event_merkle_root memo adds NO new
-    # key exposure — unlike memory_worker, which keeps the *deployer* keypair in
-    # the kernel and delegates via ANCHOR_REQUEST. Without this, network_client
-    # stayed None → commit_event_merkle_to_zk_vault always returned None → the
-    # unified_v2 pipeline uploaded tarballs then FAILED at the ZK commit on
-    # EVERY event ("ZK Vault commit returned None") → no manifest ever
-    # finalized + paid-but-orphaned uploads. Wired only in mainnet_arweave mode
-    # (T1); local_only T2/T3 do not commit to mainnet. Violates no G18–G22 (a
-    # direct Solana call is neither a bus.request, SHM write, nor sync-RPC).
     backup_network = None
     if mode == "mainnet_arweave":
         try:
             from titan_hcl.core.network import HybridNetworkClient
             backup_network = HybridNetworkClient(config=net_cfg)
             logger.info(
-                "[BackupWorker] ZK-Vault network client wired (in-process, "
-                "identity keypair; SPEC §24.7)")
+                "[BackupWorker] ZK-Vault network client wired (in-process, identity keypair)")
         except Exception as e:
             logger.warning(
                 "[BackupWorker] ZK-Vault network client init failed: %s — "
@@ -244,11 +148,10 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
                 "finalize)", e)
             backup_network = None
 
-    # Build RebirthBackup (rFP BUG-2 correct signature + BUG-5 injection)
     try:
         from titan_hcl.logic.backup import RebirthBackup
         backup = RebirthBackup(
-            network_client=backup_network,  # §24.7 in-process ZK-Vault client (mainnet_arweave only)
+            network_client=backup_network,  # in-process ZK-Vault client (mainnet_arweave only)
             config=get_params("memory_and_storage"),
             titan_id=titan_id,
             arweave_store=arweave_store,
@@ -267,18 +170,10 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
-    # rFP Phase 4 — boot catch-up check (RebirthBackup.check_on_boot already exists)
+    # boot catch-up check (RebirthBackup.check_on_boot already exists)
     with suppress(Exception):
         loop.run_until_complete(backup.check_on_boot())
 
-    # 2026-05-29 — sweep leaked backup-snapshot hardlinks. Normally unlinked by
-    # pack_event_tarball; an abnormal mid-pack termination (RSS-kill, crash)
-    # leaks one into data/.bksnap_scratch. The exponential 340,445-orphan blowup
-    # is fixed at the SOURCE (snapshots live out of the backed-up tree). 2026-06-10
-    # (AUDIT_bksnap_legacy_orphans): the sweep now ALSO reaps the in-tree legacy
-    # residue (its long-promised pass that the body never ran) + aged `.snap.`
-    # SQLite images. Run OFF the boot critical path (daemon thread) — the in-tree
-    # data/ walk + a large legacy reap must never stall boot / the heartbeat-grace.
     _sweep_root = (str(local_dir.parent) if local_dir.name == "backups"
                    else "data")
 
@@ -302,8 +197,8 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
     logger.info("[BackupWorker] Ready in %.1fs (local_dir=%s, mode=%s)",
                 boot_elapsed, local_dir, mode)
 
-    # ── Phase 11 §11.I.2 — slot transition: starting → booted ──
-    # (legacy boot-signal bus emit deleted per locked D2 / no-shim policy)
+    # ── — slot transition: starting → booted ──
+    # (legacy boot-signal bus emit deleted per / no-shim policy)
     _WORKER_READY = True
     if _state_writer is not None:
         try:
@@ -313,17 +208,6 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
                 "[BackupWorker] Phase 11 write_state(booted) failed: %s",
                 _swb_err)
 
-    # 2026-06-01 — the legacy rFP-I4 boot dry-run was REMOVED. It built a FULL
-    # legacy tar.gz via create_personality_archive (gzip/zlib + Python-side tar
-    # walks MONOPOLIZE the GIL) on a daemon thread every boot → starved the
-    # heartbeat ~53s → shm_pid_dead → a wasteful transient self-restart on
-    # every boot. Worse, it validated the RETIRED legacy archive path, not the
-    # live unified_v2 pack. The Phase 2 stager (_maybe_build_stage, ~60s post-
-    # boot) already validates the LIVE pack — it builds the real unified_v2
-    # event with zstd (which RELEASES the GIL, so it does not starve the
-    # heartbeat) and now records the result to backup_dry_run_result.json for
-    # the dashboard health card. No pre-flight value lost; the every-boot waste
-    # + heartbeat starvation are gone.
     _send(send_queue, "BACKUP_WORKER_READY", name, "all", {
         "titan_id": titan_id,
         "mode": mode,
@@ -331,7 +215,7 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
         "local_dir": str(local_dir),
         "boot_elapsed_s": round(boot_elapsed, 2),
     })
-    # rFP I7 — initial telemetry anchor
+    # I7 — initial telemetry anchor
     _write_i7_telemetry(titan_id, backup, mode, "worker_ready", {
         "arweave_wired": arweave_store is not None,
         "boot_elapsed_s": round(boot_elapsed, 2),
@@ -351,17 +235,14 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
         "loop": loop,
         "send_queue": send_queue,
         "name": name,
-        "full_config": full_config,  # Phase 9 — offhost mirror reads [backup.mirror]
-        # Phase 1 (2026-05-31) single-flight guard: backup cascades run OFF the
-        # recv loop (daemon thread) so the multi-minute diff/upload never starves
-        # the bus socket → no BrokenPipe → no shm_pid_dead restart loop.
+        "full_config": full_config,  # offhost mirror reads [backup.mirror]
         "_backup_lock": threading.Lock(),
     }
 
     last_heartbeat = time.time()
 
     # ── Main loop ──────────────────────────────────────────────────────
-    # ── Microkernel v2 Phase B.1 §6 — readiness/hibernate reporter ──
+    # ── Microkernel — readiness/hibernate reporter ──
     from titan_hcl.core.readiness_reporter import trivial_reporter
     def _b1_save_state():
         return []
@@ -370,11 +251,6 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
         save_state_cb=_b1_save_state,
     )
 
-    # RFP_backup_redesign_spine Phase D: the BackupOrchestrator brain replaces
-    # the old one-shot stager — idle-driven per-file-batch drip + 3-layer
-    # readiness guarantee (INV-BRS-3/5) + the one manifest-truth gate +
-    # disk-persisted resume (INV-BRS-7) + the single-flight-guarded Sunday
-    # restore-test. The build/ship mechanics stay in BackupWorker (Phase B).
     orchestrator = BackupOrchestrator(state, full_config, send_queue, name)
     state["orchestrator"] = orchestrator
     orchestrator.start()
@@ -386,19 +262,13 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
             if time.time() - last_heartbeat > 10.0:
                 _send_heartbeat(send_queue, name, state_writer=_state_writer)
                 last_heartbeat = time.time()
-            # RFP_chain_provider Phase C tail — the recv-loop runway check is
-            # DELETED (AUDIT worker bug C1: it ran a 30s `node …balance`
-            # subprocess INSIDE `except Empty:`, the exact no-periodic-work-in-
-            # except-Empty trap → could stall the recv loop 30s → BrokenPipe →
-            # shm_pid_dead). Runway/funding now belongs to the ChainProvider
-            # (`balance`/`fund`) driven off-loop; the orchestrator owns the alert.
             continue
         except (KeyboardInterrupt, SystemExit):
             break
 
         msg_type = msg.get("type", "")
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ──
+        # ── — MODULE_PROBE_REQUEST handler ──
         if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -417,14 +287,14 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
                     _probe_err)
             continue
 
-        # ── Microkernel v2 Phase B.1 §6 — shadow swap dispatch ────
+        # ── Microkernel — shadow swap dispatch ────
         if _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
             if _b1_reporter.should_exit():
                 break
             continue
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
+        # ── Microkernel — supervision-transfer dispatch ──
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
@@ -433,10 +303,10 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
             logger.info("[BackupOrchestrator] Shutdown: %s",
                         msg.get("payload", {}).get("reason"))
             # Stop the drip tick thread (the in-progress drip is already on disk
-            # after every tick → a restart resumes it; INV-BRS-7).
+            # after every tick → a restart resumes it).
             with suppress(Exception):
                 orchestrator.stop()
-            # §11.H.9(2) flush-on-MODULE_SHUTDOWN — durably persist the in-memory
+            # (2) flush-on-MODULE_SHUTDOWN — durably persist the in-memory
             # tracking state (dedup dates + meditation counters) before exit.
             try:
                 backup._save_backup_state()
@@ -445,16 +315,6 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
                                _sd_err)
             break
 
-        # ── §11.H.9(1) SAVE_NOW → durable write + SAVE_DONE (D-SPEC-146 / INV-HRP-1) ──
-        # backup was MISSED in the 2026-06-01 persistence rollout
-        # (BUG-MODULE-PERSISTENCE-AUDIT-20260601): with no SAVE_NOW handler, the
-        # Guardian's restart-time save_first waited the FULL 30s save_timeout for a
-        # SAVE_DONE that never came — EVERY restart. Under restart-module that 30s
-        # window raced the dual-guardian shm_pid_dead detection → a 5×/600s flap →
-        # module DISABLED (the recurring backup instability, observed live 2026-06-09).
-        # Reply SAVE_DONE right after the fast atomic state write so the orchestrator
-        # proceeds immediately (no timeout) — backup's manifest/L5 are already atomic
-        # on-disk; the only in-memory critical state is the tracking dict below.
         if msg_type == bus.SAVE_NOW:
             _save_rid = (msg.get("payload") or {}).get("request_id")
             _save_t0 = time.time()
@@ -498,26 +358,9 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
         loop.close()
 
 
-# ── Off-loop dispatch (Phase 1, 2026-05-31) ───────────────────────────────
 
 def _dispatch_backup_offloop(state: dict, handler, msg: dict) -> None:
-    """Run a backup cascade handler OFF the recv-loop thread.
-
-    The unified_v2 cascade reads the big mutable DBs (inner_memory.db ~1.1GB,
-    experience DBs) to diff against the baseline — seconds-to-minutes of IO+CPU.
-    Running it inline on the recv loop (the prior `_handle_*` call here) stopped
-    the worker reading its bus socket → broker silent-hang-defense BrokenPipe →
-    Guardian shm_pid_dead → restart loop → backup never completed → proof_day
-    `post_generation_failed`. We spawn it in a daemon thread so the recv loop
-    keeps reading + heartbeating throughout.
-
-    Single-flight: a non-blocking lock; a 2nd trigger while one runs is skipped
-    (the daily CAS gate inside the cascade already enforces one ship/day). The
-    cascade reuses the worker's single asyncio loop (state['loop']) — only ever
-    driven by ONE backup thread at a time — so RebirthBackup's lazily-created
-    asyncio.Locks stay loop-coherent (a fresh loop per thread would trip the
-    cross-loop Future hazard).
-    """
+    """Run a backup cascade handler OFF the recv-loop thread."""
     lock = state["_backup_lock"]
     if not lock.acquire(blocking=False):
         logger.info(
@@ -541,9 +384,9 @@ def _dispatch_backup_offloop(state: dict, handler, msg: dict) -> None:
         target=_runner, name="backup-cascade-offloop", daemon=True).start()
 
 
-# ── BackupOrchestrator — the brain (RFP_backup_redesign_spine Phase D) ─────
+# ── BackupOrchestrator — the brain ─────
 
-# [backup.orchestrator] config defaults (UTC; §7.D / Q-BRS-2/3 / D-BRS-D).
+# [backup.orchestrator] config defaults (UTC; Q-BRS-2/3 / D-BRS-D).
 _DEF_BYTE_BUDGET_MB = 64        # per build_slice tick (per-file-batch drip)
 _DEF_IDLE_LOAD_FACTOR = 0.75    # idle ⇔ load1 < ncores·factor (meditation-CPU proxy)
 _DEF_STAGED_BY_UTC = "06:00"    # deadline-force wall-clock (before the earliest
@@ -554,11 +397,11 @@ _DEF_BOOT_SETTLE_S = 60.0       # let boot settle before the first tick
 
 
 class BackupOrchestrator:
-    """The backup-module brain: idle-driven per-file-batch drip + a 3-layer
-    readiness guarantee + the ONE manifest-truth gate + a disk-persisted drip +
-    the single-flight-guarded Sunday restore-test. Drives BackupWorker (the build
-    mechanics, Phase B) + RebirthBackup (plan/ship/restore wiring); owns NO
-    crypto/manifest (INV-BRS-8). Replaces the old one-shot stager."""
+    """The backup-module brain: idle-driven per-file-batch drip + a 3-layer readiness guarantee + the ONE manifest-
+    truth gate + a disk-persisted drip + the single-flight-guarded Sunday restore-test. Drives BackupWorker (the
+    build mechanics) + RebirthBackup (plan/ship/restore wiring); owns NO crypto/manifest. Replaces the old one-
+    shot stager.
+    """
 
     def __init__(self, state: dict, full_config: dict, send_queue,
                  name: str) -> None:
@@ -579,15 +422,11 @@ class BackupOrchestrator:
         self.poll_interval_s = float(
             oc.get("poll_interval_s", _DEF_POLL_INTERVAL_S))
         self.boot_settle_s = float(oc.get("boot_settle_s", _DEF_BOOT_SETTLE_S))
-        # Periodic side-state flush (Maker pattern: "save on timer continuously").
-        # Belt-and-suspenders — halt/force-baseline/mirror/dry-run already flush
-        # immediately on change; this catches meditation-count drift + guarantees
-        # the consolidated readout (INV-BRS-7) is fresh for consumers.
         self._state_flush_interval_s = float(
             oc.get("state_flush_interval_s", 300.0))
         # The STABLE per-Titan drip scratch dir (a dot-prefixed sibling of the
         # baseline mirror, OUTSIDE the backed-up source set). Holds the partial
-        # patch artifacts + drip_progress.json so a restart resumes (INV-BRS-7).
+        # patch artifacts + drip_progress.json so a restart resumes.
         self.drip_dir = os.path.join(
             "data", "backups", f".orch_drip_{self.titan_id}")
         # {worker, staged, resolver, known_arcs, today, weekday} | None
@@ -630,8 +469,6 @@ class BackupOrchestrator:
                     "[BackupOrchestrator] restore-test cycle failed: %s",
                     e, exc_info=True)
                 self._emit_module_error("restore_test", e)
-            # Periodic side-state flush (INV-BRS-7 readout fresh; the per-change
-            # flushes already cover halt/force-baseline/mirror/dry-run).
             now = time.monotonic()
             if now - last_flush >= self._state_flush_interval_s:
                 last_flush = now
@@ -647,9 +484,9 @@ class BackupOrchestrator:
 
     # ── idle / deadline signals (Q-BRS-3 / Q-BRS-2) ─────────────────────────
     def _is_idle(self) -> bool:
-        """Idle ⇔ load1 < ncores·idle_load_factor (the meditation-CPU proxy —
-        there is NO MEDITATION_START reaching backup, module_catalog broadcast
-        filter) AND the ship single-flight lock is free (§7.D / Q-BRS-3)."""
+        """Idle ⇔ load1 < ncores·idle_load_factor (the meditation-CPU proxy — there is NO MEDITATION_START reaching
+        backup, module_catalog broadcast filter) AND the ship single-flight lock is free (Q-BRS-3).
+        """
         try:
             load1 = os.getloadavg()[0]
             ncores = os.cpu_count() or 1
@@ -662,8 +499,9 @@ class BackupOrchestrator:
         return True
 
     def _past_staged_by_deadline(self) -> bool:
-        """True once the UTC time-of-day has passed `staged_by_utc` (failsafe-1:
-        force-complete the drip OFF the meditation path)."""
+        """True once the UTC time-of-day has passed `staged_by_utc` (failsafe-1: force-complete the drip OFF the
+        meditation path).
+        """
         try:
             hh, mm = (int(x) for x in self.staged_by_utc.split(":", 1))
         except (ValueError, AttributeError):
@@ -671,13 +509,13 @@ class BackupOrchestrator:
         now = datetime.now(timezone.utc)
         return (now.hour, now.minute) >= (hh, mm)
 
-    # ── the drip tick (the 3-layer readiness — INV-BRS-3/5) ─────────────────
+    # ── the drip tick (the 3-layer readiness — /5) ─────────────────
     def _drip_tick(self) -> None:
-        """One tick of the readiness machine. Layer-1 (idle drip) + Layer-2
-        (deadline force) live here; Layer-3 (synchronous last-resort) is in
-        RebirthBackup.on_meditation_complete (bounded inline build+ship)."""
+        """One tick of the readiness machine. Layer-1 (idle drip) + Layer-2 (deadline force) live here; Layer-3
+        (synchronous last-resort) is in RebirthBackup.on_meditation_complete (bounded inline build+ship).
+        """
         backup = self.backup
-        # §24.12 / INV-BR-4 — a failed weekly restore-test halts scheduled backups.
+        # a failed weekly restore-test halts scheduled backups.
         if backup._is_backups_halted():
             if self._drip is not None:
                 self._discard_drip("backups halted (failed restore-test)")
@@ -703,7 +541,7 @@ class BackupOrchestrator:
         staged = drip["staged"]
         # LAYER 1+2: advance ONE bounded batch if idle (primary) OR past the
         # staged-by deadline (failsafe-1: drop the idle-gate). ≤1 batch/tick →
-        # bounded RSS/CPU (INV-BRS-3).
+        # bounded RSS/CPU.
         if not staged.fully_encoded:
             past_deadline = self._past_staged_by_deadline()
             idle = self._is_idle()
@@ -730,7 +568,7 @@ class BackupOrchestrator:
         # Parked; the persisted progress self-clears when the ship rmtree's scratch.
         self._drip = None
 
-    # ── drip plan / resume / persist (INV-BRS-7 — disk-persisted drip) ──────
+    # ── drip plan / resume / persist (disk-persisted drip) ──────
     def _drip_progress_path(self) -> str:
         from titan_hcl.logic.backup_worker_pipeline import (
             DRIP_PROGRESS_FILENAME)
@@ -756,11 +594,10 @@ class BackupOrchestrator:
         return True
 
     def _try_resume_drip(self, today: str) -> bool:
-        """Reload a disk-persisted drip after a restart (INV-BRS-7). Validates
-        freshness — same day, baseline still current, all OWNED artifacts on disk
-        — and DISCARDS+re-plans on any mismatch (the 3-layer readiness still
-        guarantees the ship). A finalized-but-unshipped reload re-parks via the
-        tick's finalize branch (no rebuild)."""
+        """Reload a disk-persisted drip after a restart. Validates freshness — same day, baseline still current, all
+        OWNED artifacts on disk — and DISCARDS+re-plans on any mismatch (the 3-layer readiness still guarantees the
+        ship). A finalized-but-unshipped reload re-parks via the tick's finalize branch (no rebuild).
+        """
         p = self._drip_progress_path()
         if not os.path.exists(p):
             return False
@@ -794,18 +631,6 @@ class BackupOrchestrator:
         if staged.baseline_event_id != cur_baseline:
             self._discard_drip("baseline moved since the drip was persisted")
             return False
-        # Freshness depends on the drip's PHASE. A FINALIZED drip (finalize_pack
-        # ran → `tier_results` populated) has had its loose owned artifacts packed
-        # INTO the per-component tarballs and unlinked by pack_event_tarball — so
-        # `missing_artifacts()` (which checks those loose paths) would flag them ALL
-        # missing and DISCARD a COMPLETED baseline. That is the convergence-killer:
-        # a baseline that finishes building but is restarted before the meditation
-        # ships it gets thrown away → re-planned as a fresh baseline → re-dripped
-        # from scratch → never ships → manifest never gets a baseline → every plan
-        # is a full baseline forever (never incremental) + the multi-GB working set
-        # re-accumulates each cycle (the disk leak). For a finalized drip we must
-        # instead validate the TARBALLS survived; the loose artifacts are GONE BY
-        # DESIGN. (2026-06-10 — RFP_backup_redesign_spine convergence fix.)
         if staged.tier_results:
             missing_tar = [r.tarball_path for r in staged.tier_results.values()
                            if r.tarball_path and not os.path.exists(r.tarball_path)]
@@ -838,10 +663,10 @@ class BackupOrchestrator:
         return True
 
     def _persist_drip(self, drip: dict) -> None:
-        """Atomically write the drip progress (INV-BRS-7) — after every
-        build_slice + finalize, so a restart mid-drip resumes. Best-effort: a
-        persist failure only forfeits restart-resume (the drip still completes
-        in-process + the failsafes still guarantee the ship)."""
+        """Atomically write the drip progress — after every build_slice + finalize, so a restart mid-drip resumes. Best-
+        effort: a persist failure only forfeits restart-resume (the drip still completes in-process + the failsafes
+        still guarantee the ship).
+        """
         try:
             os.makedirs(self.drip_dir, exist_ok=True)
             payload = {
@@ -873,21 +698,19 @@ class BackupOrchestrator:
         except Exception:  # noqa: BLE001
             pass
 
-    # ── Sunday restore-test (D.5 — single-flight-guarded; fixes audit H-bug) ──
+    # ── Sunday restore-test (single-flight-guarded; fixes audit H-bug) ──
     def run_restore_test_if_due(self) -> None:
-        """§24.12 (Phase R4) — Sunday, once/day, the weekly FULL-chain
-        restore-test. Now UNDER the single-flight lock (the old stager ran it
-        UNGUARDED on its own asyncio loop — audit §1.5/H-bug) and emits its
-        PASS/FAIL events on the REAL send_queue (the old `_bus_emit` probed
-        state["bus"]/backup.bus/backup._bus — none exist → silent no-op, audit
-        H-bug). Read-only (scratch dir). Warm-unification (routing through
-        RestoreWorker.restore — a manifest→chain §24.12 behaviour change) stays a
-        Maker-gated follow-up."""
+        """(Phase R4) — Sunday, once/day, the weekly FULL-chain restore-test. Now UNDER the single-flight lock (the old
+        stager ran it UNGUARDED on its own asyncio loop — audit /H-bug) and emits its PASS/FAIL events on the REAL
+        send_queue (the old `_bus_emit` probed state["bus"]/backup.bus/backup._bus — none exist → silent no-op, audit
+        H-bug). Read-only (scratch dir). Warm-unification (routing through RestoreWorker.restore — a manifest→chain
+        behaviour change) stays a Maker-gated follow-up.
+        """
         backup = self.backup
         if backup._is_backups_halted():
             return  # halted → wait for investigation; never auto-clear
         now = datetime.now(timezone.utc)
-        if now.weekday() != 6:  # Sunday only (§24.12)
+        if now.weekday() != 6:
             return
         today = now.strftime("%Y-%m-%d")
         if getattr(backup, "_last_restore_test_date", None) == today:
@@ -908,18 +731,17 @@ class BackupOrchestrator:
             _aio.run(backup._run_weekly_restore_test(bus_emit=_bus_emit))
         except Exception as e:  # noqa: BLE001
             logger.warning(
-                "[BackupOrchestrator] §24.12 restore-test runner failed: %s",
+                "[BackupOrchestrator] restore-test runner failed: %s",
                 e, exc_info=True)
             self._emit_module_error("restore_test", e)
         finally:
             lock.release()
 
-    # ── SPEC §11.B.2 MODULE_ERROR cascade (D.4 — ONE place) ─────────────────
+    # ── MODULE_ERROR cascade (ONE place) ─────────────────
     def _emit_module_error(self, subsystem: str, exc: Exception) -> None:
-        """The orchestrator-owned MODULE_ERROR emission (SPEC §11.B.2), the ONE
-        place backup's structured errors surface (replacing the scattered
-        swallow_warn — audit §1.6). Best-effort double-fault guard — never
-        raises into the tick loop."""
+        """The orchestrator-owned MODULE_ERROR emission, the ONE place backup's structured errors surface (replacing the
+        scattered swallow_warn — audit). Best-effort double-fault guard — never raises into the tick loop.
+        """
         try:
             from titan_hcl.errors import (
                 ModuleError, ModuleErrorCode, Severity)
@@ -933,26 +755,10 @@ class BackupOrchestrator:
             pass
 
 
-# ── Meditation-triggered cascade (Phase 2 §5.3) ───────────────────────────
+# ── Meditation-triggered cascade ───────────────────────────
 
 def _handle_meditation(state: dict, msg: dict) -> None:
-    """Handle MEDITATION_COMPLETE — run personality/soul/timechain cascade.
-
-    This implements rFP §5.3 — the 10-step failsafe cascade. Delegates to
-    RebirthBackup.on_meditation_complete for the dedup + scheduling decisions
-    (daily personality / weekly soul / TimeChain) but wraps the whole call
-    with per-type cascade observability.
-
-    rFP_meditation_worker_latency Fix #B1 (2026-05-07): no longer gate on
-    `payload["success"]`. The success flag historically reflected whether
-    plugin.bus.request returned in time, NOT whether memory ops landed. With
-    Fix #A eliminating the asyncio deadlock, success is reliable — but as
-    defense in depth we run the cascade whenever promoted+pruned signal real
-    memory work happened. This closes the 26-day Arweave outage on T1
-    mainnet (last upload May 4, prior cutoff Apr 29) caused by every cycle
-    timing out at 120s/300s and emitting success=False even though the
-    worker had completed all node migrations + FAISS/Kuzu writes.
-    """
+    """Handle MEDITATION_COMPLETE — run personality/soul/timechain cascade."""
     payload = msg.get("payload", {}) or {}
     promoted = int(payload.get("promoted", 0) or 0)
     pruned = int(payload.get("pruned", 0) or 0)
@@ -979,10 +785,6 @@ def _handle_meditation(state: dict, msg: dict) -> None:
 
     t0 = time.time()
     try:
-        # RebirthBackup runs: ZK epoch snapshot, daily personality,
-        # weekly soul, TimeChain, MyDay NFT (per its own cadence logic).
-        # The Phase 2 cascade is applied INSIDE the upload paths by the
-        # RebirthBackup class — our wrapper handles errors + emission here.
         loop.run_until_complete(backup.on_meditation_complete(payload))
         dur = time.time() - t0
         _send(send_queue, "BACKUP_SUCCEEDED", name, "all", {
@@ -991,19 +793,12 @@ def _handle_meditation(state: dict, msg: dict) -> None:
             "mode": state["mode"],
         })
         logger.info("[BackupWorker] Backup pass complete in %.1fs", dur)
-        # rFP Phase 6 — Maker Telegram alert (at-most-daily via dedup)
+        # Maker Telegram alert (at-most-daily via dedup)
         _notify_maker_success(titan_id, backup, dur, state["mode"])
-        # rFP I7 — update shared telemetry
+        # I7 — update shared telemetry
         _write_i7_telemetry(titan_id, backup, state["mode"], "backup_succeeded",
                             {"meditation_count": med_count, "duration_s": round(dur, 2)})
-        # rFP Phase 9 — off-host mirror (T1 only; no-op when disabled or on T2/T3)
         _run_offhost_mirror(state, med_count)
-        # L3+L4 (2026-05-14): monthly-archive consolidation + retention cap.
-        # Replaces the T1-only cron `scripts/personality_backup_archive.sh` —
-        # now runs on all 3 Titans, after every successful backup, atomic with
-        # the backup event itself. Retires divergence between T1 (cron) and
-        # T2/T3 (no cron). Indefinite-retention bug also closed by the
-        # archive_retention_months cap (default 12 months).
         _run_monthly_archive_consolidation(state)
     except Exception as e:
         dur = time.time() - t0
@@ -1013,7 +808,7 @@ def _handle_meditation(state: dict, msg: dict) -> None:
             "error": str(e), "duration_s": round(dur, 2),
             "mode": state["mode"],
         })
-        # Phase 6 — critical failure: force-send (bypass dedup)
+        # critical failure: force-send (bypass dedup)
         with suppress(Exception):
             from titan_hcl.utils.maker_notify import (
                 notify_maker, format_backup_failure)
@@ -1025,15 +820,7 @@ def _handle_meditation(state: dict, msg: dict) -> None:
 
 
 def _run_offhost_mirror(state: dict, med_count: int) -> None:
-    """rFP_backup_worker Phase 9 — pull T2/T3 local snapshots to T1.
-
-    No-op when [backup.mirror].enabled=false or when no hosts configured
-    (which is the expected state on T2/T3 themselves). Emits OFFHOST_MIRROR_COMPLETE
-    or OFFHOST_MIRROR_FAILED bus events. Runs retention cleanup after each pull.
-
-    Fire-and-forget in spirit: failures here do NOT fail the backup — they're
-    a best-effort mirror. Logged + alerted, not raised.
-    """
+    """"""
     try:
         from titan_hcl.logic.offhost_mirror import OffhostMirror
         full_config = state.get("full_config", {}) or {}
@@ -1092,16 +879,7 @@ def _run_offhost_mirror(state: dict, med_count: int) -> None:
 
 
 def _run_monthly_archive_consolidation(state: dict) -> None:
-    """L3+L4 (2026-05-14) — Python-side monthly archive + retention cap.
-
-    Replaces the T1-only cron `scripts/personality_backup_archive.sh` with
-    in-Python logic that runs on ALL Titans after each successful backup.
-    Reads cadence + retention from [backup] config:
-      monthly_archive_loose_days        (default 7)   — files older than this get archived
-      monthly_archive_retention_months  (default 12)  — archives older than this get pruned
-
-    Fire-and-forget: failures here do NOT fail the backup pass.
-    """
+    """"""
     try:
         full_config = state.get("full_config", {}) or {}
         backup_cfg = (get_params("backup") or {})
@@ -1136,11 +914,7 @@ def _run_monthly_archive_consolidation(state: dict) -> None:
 
 def _write_i7_telemetry(titan_id: str, backup, mode: str, event: str,
                           event_payload: Optional[dict] = None) -> None:
-    """rFP I7 — shared telemetry schema at data/telemetry/sovereign_ops_{titan_id}_{date}.json.
-
-    Single source of truth that arch_map sovereign-ops + Maker dashboards read.
-    Updated on: BACKUP_WORKER_READY, BACKUP_SUCCEEDED, BACKUP_FAILED, BACKUP_HEALTH_ALERT.
-    """
+    """I7 — shared telemetry schema at data/telemetry/sovereign_ops_{titan_id}_{date}.json."""
     try:
         from datetime import datetime, timezone
         date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1190,11 +964,7 @@ def _write_i7_telemetry(titan_id: str, backup, mode: str, event: str,
 
 
 def _notify_maker_success(titan_id: str, backup, duration_s: float, mode: str) -> None:
-    """Phase 6 — emit Telegram success alert for completed cascade results.
-
-    Pulls from the backup records written during on_meditation_complete. Only
-    fires if a new upload happened (not a dedup skip). At-most-daily per type.
-    """
+    """emit Telegram success alert for completed cascade results."""
     with suppress(Exception):
         from titan_hcl.utils.maker_notify import (
             notify_maker, format_backup_success)
@@ -1219,15 +989,7 @@ def _notify_maker_success(titan_id: str, backup, duration_s: float, mode: str) -
 
 
 def _handle_clear_halt(state: dict, msg: dict, send_queue, name: str) -> None:
-    """Handle BACKUP_CLEAR_HALT (operator recovery via /v6/admin/backup/clear-halt).
-
-    Lifts the §24.12 halt + (re)arms the force-baseline token so the NEXT ship
-    rebases to a CLEAN baseline (INV-BR-4/INV-BKP-5). Runs INLINE — it is a
-    single atomic state-file write, not a backup cascade. When
-    payload.trigger_now, also dispatches a manual baseline ship OFF-loop (which
-    only actually settles when the wallet/Irys is funded — clearing the halt does
-    NOT itself spend). Emits a BACKUP_CLEAR_HALT_RESULT reply for the api.
-    """
+    """Handle BACKUP_CLEAR_HALT (operator recovery via /v6/admin/backup/clear-halt)."""
     payload = msg.get("payload", {}) or {}
     rid = msg.get("rid")
     force_baseline = bool(payload.get("force_baseline", True))
@@ -1260,10 +1022,7 @@ def _handle_clear_halt(state: dict, msg: dict, send_queue, name: str) -> None:
 
 
 def _handle_manual(state: dict, msg: dict) -> None:
-    """Handle Maker-forced backup via /v4/backup/trigger.
-
-    Payload: {type: "personality"|"soul"|"timechain", rid: <request_id>}
-    """
+    """Handle Maker-forced backup via /v4/backup/trigger."""
     payload = msg.get("payload", {}) or {}
     rid = msg.get("rid")
     src = msg.get("src", "api")
@@ -1282,18 +1041,6 @@ def _handle_manual(state: dict, msg: dict) -> None:
 
     t0 = time.time()
     try:
-        # Maker policy 2026-05-23 (D-SPEC-123 follow-up): when unified_v2 owns
-        # backups, a Maker-forced trigger ships ONE atomic unified event
-        # (personality+timechain, +soul on Sunday) — NOT the legacy per-type
-        # full-tarball upload (~50MB SOL-drain, retired). The `type` param is
-        # informational under unified_v2 (events are atomic, not per-type).
-        #
-        # 2026-06-11: routes through the SAME shared `_ship_daily_event_v2` the
-        # meditation path uses — prefers the pre-staged finalized drip
-        # (bounded ship), else a bounded inline build. The heavy whole-file
-        # `_run_unified_event_v2` is DELETED, so a Maker-forced trigger can no
-        # longer re-trip BUG-BACKUP-RSS-FLAP. The manifest-as-truth daily gate
-        # inside makes a 2nd same-day trigger a clean no-op (no duplicate ship).
         if backup._unified_v2_enabled():
             now = datetime.now(timezone.utc)
             today = now.strftime("%Y-%m-%d")
@@ -1318,15 +1065,8 @@ def _handle_manual(state: dict, msg: dict) -> None:
                                         "clean no-op: already landed today / nothing changed / arweave gate off")},
                 }, rid=rid)
             return
-        # Legacy per-type full-tarball Arweave upload (the SOL-drain) is RETIRED
-        # (RFP_backup_redesign_spine Phase B / B-1, no-shim). unified_v2 is
-        # fleet-wide (the branch above handles a Maker-forced trigger as ONE
-        # atomic unified event + returns); a non-unified_v2 install must ENABLE
-        # it, never fall back to the per-type ~50 MB drain. The except below
-        # turns this into a clean BACKUP_FAILED + RESPONSE.
         raise RuntimeError(
-            "manual backup requires [backup].unified_v2_enabled=true — the "
-            "legacy per-type Arweave upload is retired (RFP_backup_redesign_spine B-1)")
+            "manual backup requires [backup].unified_v2_enabled=true — the legacy per-type Arweave upload is retired")
     except Exception as e:
         dur = time.time() - t0
         logger.error("[BackupWorker] Manual trigger failed: %s", e, exc_info=True)
@@ -1339,17 +1079,11 @@ def _handle_manual(state: dict, msg: dict) -> None:
                   {"ok": False, "error": str(e)}, rid=rid)
 
 
-# ── Phase 2 / I4 helpers ─────────────────────────────────────────────────
 
 def _record_stage_dry_run_result(backup, staged) -> None:
-    """Record a freshly-staged unified_v2 event's per-tier pack sizes for the
-    dashboard backup-health card — the LIVE-path replacement for the retired
-    legacy boot dry-run (a real unified_v2 build: zstd, GIL-friendly).
-
-    Phase D (INV-BRS-7): writes into the CONSOLIDATED orchestrator side-state
-    (`backup._last_dry_run`, persisted in _BACKUP_STATE_PATH) instead of the
-    standalone data/backup_dry_run_result.json. Best-effort; never raises into
-    the drip loop."""
+    """Record a freshly-staged unified_v2 event's per-tier pack sizes for the dashboard backup-health card — the
+    LIVE-path replacement for the retired legacy boot dry-run (a real unified_v2 build: zstd, GIL-friendly).
+    """
     try:
         steps = {}
         total = 0
@@ -1371,12 +1105,6 @@ def _record_stage_dry_run_result(backup, staged) -> None:
             "[BackupOrchestrator] stage dry-run result record failed: %s", e)
 
 
-# ── _check_runway + _node_path DELETED (RFP_backup_redesign_spine Phase D) ──
-#    Dead since the RFP_chain_provider Phase C tail removed the recv-loop call
-#    (the `node …balance` subprocess inside `except Empty:` — audit worker bug
-#    C1). Zero callers remained (verified). Runway/funding now belongs to the
-#    ChainProvider (`balance`/`fund`, in-process) driven off-loop; the
-#    orchestrator owns the alert (no-shim, INV-BRS-9).
 
 
 # ── Bus helpers (mirror memory_worker pattern) ────────────────────────────
@@ -1400,11 +1128,7 @@ def _send(send_queue, msg_type: str, src: str, dst: str, payload: dict,
 
 def _send_heartbeat(send_queue, name: str,
                     state_writer: Optional[object] = None) -> None:
-    """Heartbeat to Guardian (≤1 per 3s, matches memory_worker).
-
-    Phase 11 §11.I.5: also publishes state_writer.heartbeat() on the SHM
-    slot once _WORKER_READY is True. SHM writes are best-effort.
-    """
+    """Heartbeat to Guardian (≤1 per 3s, matches memory_worker)."""
     global _last_hb_ts
     now = time.time()
     if now - _last_hb_ts < 3.0:

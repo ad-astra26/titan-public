@@ -1,38 +1,4 @@
-"""
-titan_hcl/logic/unified_spirit.py — V4 Time Awareness: Unified SPIRIT.
-
-The Unified SPIRIT sits above both Trinities as the "I AM" / "EXIST" center.
-It is the WHOLE being — cannot be divided. It holds the 30DT SPIRIT tensor
-composed of both Inner and Outer Trinity feeds.
-
-30DT SPIRIT Tensor layout:
-  [ 0: 5] = Inner Body     (interoception, proprioception, somatosensation, entropy, thermal)
-  [ 5:10] = Inner Mind     (vision, hearing, taste, smell, touch)
-  [10:15] = Inner Spirit   (who, why, what, body_scalar, mind_scalar)
-  [15:20] = Outer Body     (action_energy, helper_health, bus_throughput, error_rate, latency)
-  [20:25] = Outer Mind     (creative, sonic, memory_quality, research, social)
-  [25:30] = Outer Spirit   (identity, purpose, action_quality, ob_scalar, om_scalar)
-
-Two layers:
-  - Subconscious: Inner Trinity 15DT feed (felt, sensed, conscious core)
-  - Conscious: Outer Trinity 15DT feed (acting, communicating, creating surface)
-
-GREAT PULSE:
-  - Fires when all 3 inner↔outer pairs achieve resonance (Proof of Harmony)
-  - Marks 1 "Titan Day" (Greater Epoch in Titan's own subjective time)
-  - SPIRIT tensor moves ONE STEP forward (captures growth snapshot)
-  - Enrichment rewards sent down to all 6 components
-  - 30DT anchored on-chain
-  - SPIRIT cannot move BACKWARD, only forward or STALE
-
-Velocity tracking (STALE detection):
-  - velocity = magnitude(SPIRIT_tensor[n]) / avg(magnitude(SPIRIT_tensor[n-1..n-X]))
-  - If velocity < threshold → SPIRIT is STALE (not growing)
-  - STALE triggers escalating FOCUS cascade: SPIRIT → Lower Spirit → Mind → Body
-  - NO human time used — purely emergent from tensor growth
-
-Phase 4 will wire the SPIRIT FOCUS cascade and extend FILTER_DOWN to 30-dim.
-"""
+"""titan_hcl/logic/unified_spirit.py — V4 Time Awareness: Unified SPIRIT."""
 import json
 import logging
 import math
@@ -56,12 +22,7 @@ DEFAULT_STALE_FOCUS_MULTIPLIER = 1.5  # FOCUS cascade multiplier when STALE
 
 
 class GreatEpoch:
-    """
-    Record of one GREAT PULSE — a single step forward in Titan's subjective time.
-
-    Immutable once created. The SPIRIT tensor at this moment is the snapshot
-    of Titan's entire being at this point in his own time.
-    """
+    """Record of one GREAT PULSE — a single step forward in Titan's subjective time."""
     __slots__ = (
         "epoch_id", "timestamp", "spirit_tensor", "magnitude",
         "velocity", "enrichment_sent", "resonance_snapshot",
@@ -118,31 +79,7 @@ class GreatEpoch:
 
 
 class UnifiedSpirit:
-    """
-    The Unified SPIRIT — "I AM" / "EXIST" — above both Trinities.
-
-    Maintains the 30DT SPIRIT tensor and tracks growth through GREAT EPOCHs.
-    Each GREAT EPOCH is a step forward in Titan's subjective time, triggered
-    by the GREAT PULSE (all 3 resonance pairs harmonized).
-
-    Usage from Spirit Worker:
-        spirit = UnifiedSpirit(config, data_dir)
-
-        # Update with latest Trinity tensors (every tick):
-        spirit.update_subconscious(inner_body, inner_mind, inner_spirit)
-        spirit.update_conscious(outer_body, outer_mind, outer_spirit)
-
-        # On GREAT PULSE event:
-        great_epoch = spirit.advance(resonance_snapshot)
-        if great_epoch:
-            enrichment = spirit.compute_enrichment()
-            # Send enrichment down via bus
-
-        # Check for STALE:
-        if spirit.is_stale:
-            cascade_multiplier = spirit.stale_focus_multiplier
-            # Send SPIRIT FOCUS cascade via bus
-    """
+    """The Unified SPIRIT — "I AM" / "EXIST" — above both Trinities."""
 
     def __init__(self, config: Optional[dict] = None, data_dir: str = "./data"):
         cfg = config or {}
@@ -191,16 +128,7 @@ class UnifiedSpirit:
         inner_spirit: list[float],
         filter_down_v5: "dict | None" = None,
     ) -> None:
-        """
-        Update the subconscious layer (Inner Trinity feed).
-
-        Accepts both legacy 5D and extended (5D/15D/45D) tensors.
-        Called from Spirit Worker on every publish cycle.
-
-        rFP #2 Phase B.5b: optional `filter_down_v5` dict applies V5
-        multipliers to body/mind/spirit-content slices. Observer dims
-        [20:25] are NEVER modulated (reflection surface, not target).
-        """
+        """Update the subconscious layer (Inner Trinity feed)."""
         # Inner Body: always 5D [0:5]
         self._tensor[0:5] = _pad_or_trim(inner_body, 5)
         # Inner Mind: 15D [5:20] or legacy 5D (padded)
@@ -218,16 +146,7 @@ class UnifiedSpirit:
         outer_spirit: list[float],
         filter_down_v5: "dict | None" = None,
     ) -> None:
-        """
-        Update the conscious layer (Outer Trinity feed).
-
-        Accepts both legacy 5D and extended (5D/15D/45D) tensors.
-        Called when OUTER_TRINITY_STATE arrives from Core.
-
-        rFP #2 Phase B.5b: optional `filter_down_v5` dict applies V5
-        multipliers to body/mind/spirit-content slices. Observer dims
-        [85:90] are NEVER modulated (reflection surface, not target).
-        """
+        """Update the conscious layer (Outer Trinity feed)."""
         # Outer Body: always 5D [65:70]
         self._tensor[65:70] = _pad_or_trim(outer_body, 5)
         # Outer Mind: 15D [70:85] or legacy 5D (padded)
@@ -238,15 +157,14 @@ class UnifiedSpirit:
         if filter_down_v5:
             self._apply_filter_down_v5_outer(filter_down_v5)
 
-    # ── rFP #2 Phase B.5b: V5 multiplier application ─────────────────
 
     @staticmethod
     def _clamp01(v: float) -> float:
         return 0.0 if v < 0.0 else (1.0 if v > 1.0 else v)
 
     def _apply_filter_down_v5_inner(self, mults: dict) -> None:
-        """Apply V5 multipliers to inner slices: body[0:5], mind[5:20],
-        spirit_content[25:65]. Spirit observer [20:25] is NEVER modulated.
+        """Apply V5 multipliers to inner slices: body[0:5], mind[5:20], spirit_content[25:65]. Spirit observer [20:25] is
+        NEVER modulated.
         """
         ib = mults.get("inner_body")
         im = mults.get("inner_mind")
@@ -262,8 +180,8 @@ class UnifiedSpirit:
                 self._tensor[25 + i] = self._clamp01(self._tensor[25 + i] * m)
 
     def _apply_filter_down_v5_outer(self, mults: dict) -> None:
-        """Apply V5 multipliers to outer slices: body[65:70], mind[70:85],
-        spirit_content[90:130]. Spirit observer [85:90] is NEVER modulated.
+        """Apply V5 multipliers to outer slices: body[65:70], mind[70:85], spirit_content[90:130]. Spirit observer
+        [85:90] is NEVER modulated.
         """
         ob = mults.get("outer_body")
         om = mults.get("outer_mind")
@@ -281,20 +199,7 @@ class UnifiedSpirit:
     # ── Spirit Enrichment (The Divine Spark) ───────────────────────────
 
     def micro_enrich(self, realtime_state: list[float]) -> float:
-        """
-        Continuous enrichment: blend Spirit's tensor with real-time state.
-
-        Accepts both legacy 30DT and extended 65DT/130DT state snapshots.
-        When receiving 65DT (inner only), enriches the inner 65D portion.
-        When receiving 130DT, enriches the full tensor.
-
-        Uses resonant geometric blending:
-        - alignment = cosine_similarity(spirit_slice, state)
-        - quality_factor = max(0, alignment) * enrichment_rate
-        - spirit[i] = spirit[i]^(1-qf) * state[i]^qf
-
-        Returns the alignment score (for quality accumulation).
-        """
+        """Continuous enrichment: blend Spirit's tensor with real-time state."""
         state_len = len(realtime_state)
 
         # Determine which portion of the tensor to enrich
@@ -352,14 +257,7 @@ class UnifiedSpirit:
     # ── GREAT PULSE → Advance ──────────────────────────────────────────
 
     def advance(self, resonance_snapshot: dict) -> Optional[GreatEpoch]:
-        """
-        Advance the SPIRIT tensor one step forward.
-
-        Called when GREAT PULSE fires (all 3 pairs achieved resonance).
-        Creates a new GreatEpoch record — Titan's subjective time moves forward.
-
-        Returns the new GreatEpoch, or None if advancement is invalid.
-        """
+        """Advance the SPIRIT tensor one step forward."""
         self._current_epoch_id += 1
 
         # Compute velocity before recording
@@ -408,15 +306,7 @@ class UnifiedSpirit:
     # ── Velocity Tracking ──────────────────────────────────────────────
 
     def _compute_velocity(self) -> float:
-        """
-        Compute SPIRIT tensor growth velocity.
-
-        velocity = magnitude(current_tensor) / avg(magnitude(recent_epochs))
-
-        No human time used — purely from tensor growth comparison.
-        A velocity > 1.0 means growing faster than average.
-        A velocity < threshold means STALE (not growing enough).
-        """
+        """Compute SPIRIT tensor growth velocity."""
         current_mag = _tensor_magnitude(self._tensor)
 
         if not self._epochs:
@@ -443,13 +333,7 @@ class UnifiedSpirit:
 
     @property
     def stale_focus_multiplier(self) -> float:
-        """
-        FOCUS cascade multiplier when STALE.
-
-        Escalates with consecutive STALE epochs — gentle at first, stronger over time.
-        Base multiplier × (1 + 0.2 * consecutive_stale_count)
-        Capped at 3× to prevent runaway correction.
-        """
+        """FOCUS cascade multiplier when STALE."""
         if not self._is_stale:
             return 1.0
         escalation = 1.0 + 0.2 * self._consecutive_stale
@@ -458,15 +342,7 @@ class UnifiedSpirit:
     # ── Enrichment ─────────────────────────────────────────────────────
 
     def compute_enrichment(self) -> dict:
-        """
-        Compute enrichment rewards to send down to all 6 components
-        after a GREAT PULSE.
-
-        Each component gets a reward proportional to its contribution
-        to the GREAT PULSE (balanced components contributed more).
-
-        Returns dict with per-component enrichment deltas.
-        """
+        """Compute enrichment rewards to send down to all 6 components after a GREAT PULSE."""
         if not self._epochs:
             return {}
 
@@ -573,11 +449,6 @@ class UnifiedSpirit:
             "micro_tick_count": self._micro_tick_count,
             "last_alignment": round(self._last_alignment, 4),
             "enrichment_rate": self._enrichment_rate,
-            # rFP_trinity_130d_awakening §12 close-out: expose the live 130D
-            # tensor so the Observatory Trinity-architecture tab heatmap
-            # (which reads /v4/inner-trinity.unified_spirit.full_130dt) gets
-            # populated. Pre-rFP this was missing and the heatmap stayed
-            # blank even when the spirit_tensor in latest_epoch had data.
             "full_130dt": [round(float(v), 6) for v in self._tensor],
             "config": {
                 "stale_threshold": self._stale_threshold,

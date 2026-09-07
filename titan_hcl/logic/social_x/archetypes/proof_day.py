@@ -1,19 +1,4 @@
-"""PROOF_DAY archetype (rFP_x_voice_enrichment §4.3.1) — T1-only daily proof
-of substrate preservation.
-
-Triggered after a successful Arweave + Solana memo + ZK Vault snapshot
-cycle (the unified daily backup — BackupOrchestrator/RebirthBackup, fired
-on the day's first meditation; the legacy arweave_backup.py cron was
-retired in the backup write-path reconciliation). Posts ONCE
-per UTC day with two on-chain URLs in the body and a procedurally-rendered
-receipt card image:
-
-  Archive:  example.com/ar/{arweave_tx_sig}        (Arweave artifact)
-  Seal:     example.com/tx/{zk_vault_snapshot_sig} (ZK Vault commitment)
-
-PROOF_DAY bypasses both the hourly rate-limit and the felt-state pool —
-it is a must-post slot. 3× retry over 6 h on failure; never silent-skip.
-"""
+""""""
 from __future__ import annotations
 
 import datetime as _dt
@@ -43,17 +28,8 @@ def _read_json_file(path: str) -> Any:
 
 
 def _latest_unified_event(titan_id: str) -> dict:
-    """Latest event from the SPEC §24.3 unified manifest — the CANONICAL
-    backup truth (Arweave tx_ids + per-tier merkle + on-chain zk_commit_tx,
-    chained via prev_event_id).
-
-    2026-05-29: proof_day's three sources were repointed here from the
-    retired legacy files (`backup_anchor_chain_<id>.json`,
-    `timechain/arweave_manifest_<id>.json`, `zk_vault_snapshots_<id>.json`).
-    The new unified_v2 pipeline NEVER wrote those legacy files, so proof_day
-    abstained every day ("no anchor in chain file") and never posted — the
-    real reason "proof_day never went live". No legacy fallback (SPEC §24.3
-    is the source of truth; §24.7.a).
+    """Latest event from the unified manifest — the CANONICAL backup truth (Arweave tx_ids + per-tier merkle + on-
+    chain zk_commit_tx, chained via prev_event_id).
     """
     data = _read_json_file(f"data/backup_unified_manifest_{titan_id}.json")
     if not isinstance(data, dict):
@@ -63,8 +39,9 @@ def _latest_unified_event(titan_id: str) -> dict:
 
 
 def _latest_anchor(titan_id: str) -> dict:
-    """Latest unified event mapped to the anchor shape find_candidate expects
-    (Solana memo tx + archive hash + total size + chain prev)."""
+    """Latest unified event mapped to the anchor shape find_candidate expects (Solana memo tx + archive hash + total
+    size + chain prev).
+    """
     ev = _latest_unified_event(titan_id)
     if not ev:
         return {}
@@ -79,7 +56,7 @@ def _latest_anchor(titan_id: str) -> dict:
         "ts": ev.get("ts_unix"),
         "size_mb": round(size_mb, 1),
         "backup_type": tiers,
-        "tx": ev.get("zk_commit_tx", ""),          # Solana v=2 memo tx (§24.7)
+        "tx": ev.get("zk_commit_tx", ""),          # Solana v=2 memo tx
         "prev_anchor_hash": ev.get("prev_event_id") or "genesis",
     }
 
@@ -112,7 +89,7 @@ def _vault_commit_count(titan_id: str) -> int:
 
 
 class ProofDayArchetype(ArchetypeBase):
-    """T1's daily 'I exist on-chain' post."""
+    """"""
 
     name = PROOF_DAY_POST_TYPE
     metadata_key = "proof_day_source_id"
@@ -126,20 +103,7 @@ class ProofDayArchetype(ArchetypeBase):
     # ── Trigger ─────────────────────────────────────────────────────
 
     def already_posted_today(self, *, titan_id: str, now: float | None = None) -> bool:
-        """1/day idempotency aligned to UTC midnight (rFP §4.3.1).
-
-        Counts 'deleted' as already-posted (2026-05-30 fix): proof_day is a
-        once-per-UTC-day must-post slot. Pre-fix the guard only counted
-        ('posted','verified','pending'), so when Maker deleted a proof post on
-        X (status → 'deleted') the slot REOPENED and proof_day re-fired on the
-        very next dispatch (it bypasses rate-limit + spacing) — observed 6
-        re-fires on 2026-05-29. A delivered-then-deleted post still consumes
-        the day's slot. 'failed' is deliberately EXCLUDED so a post that never
-        reached X can still retry within the same day. 'unverified' IS counted
-        (2026-06-13): a soft-fail very likely landed on the timeline, so it
-        consumes the day's slot exactly like a posted proof — else this
-        bypass_rate_limit slot re-fires and spams duplicates.
-        """
+        """1/day idempotency aligned to UTC midnight."""
         n = now if now is not None else time.time()
         today = _dt.datetime.fromtimestamp(n, _dt.timezone.utc).date()
         midnight = _dt.datetime(today.year, today.month, today.day,
@@ -159,21 +123,8 @@ class ProofDayArchetype(ArchetypeBase):
 
     def archive_hash_already_posted(self, *, titan_id: str,
                                     archive_hash: str) -> bool:
-        """True if this exact on-chain anchor (archive_hash) was ALREADY
-        published by proof_day on any prior dispatch (lifetime).
-
-        Freshness/dedup guard (2026-06-01): proof_day must announce a NEW
-        proof, never recycle one already on X. Without this it re-posted the
-        identical anchor across days whenever the backup pipeline produced no
-        fresh anchor — e.g. archive `ad0300…` on 2026-05-31 AND 2026-06-01, and
-        `fce766…` 7× across 2026-05-29/30 — which reads as a broken, repeating
-        feed on the public timeline. Dedups on `archive_hash` because it is
-        reliably persisted in actions.metadata (the `proof_day_source_id` key
-        is not). 'deleted' counts as published (a deleted proof was still
-        announced — don't re-announce the same one); 'failed' is excluded so a
-        proof that never reached X can still post once a fresh anchor exists.
-        'unverified' IS counted (2026-06-13): a soft-fail likely landed, so the
-        anchor was already announced — don't re-announce it.
+        """True if this exact on-chain anchor (archive_hash) was ALREADY published by proof_day on any prior dispatch
+        (lifetime).
         """
         if not archive_hash:
             return False
@@ -193,25 +144,11 @@ class ProofDayArchetype(ArchetypeBase):
             conn.close()
 
     def find_candidate(self, context) -> ArchetypeCandidate | None:
-        """rFP §4.3.1 — fires on T1 only when a fresh anchor exists today.
-
-        `context` is a PostContext (or subset) — only `titan_id` is consulted
-        directly. The gateway dispatcher wires the BACKUP_SUCCEEDED event to
-        this method by injecting a synthetic catalyst that lets the
-        archetype run; if no fresh anchor is found in the per-Titan files,
-        the archetype abstains and the caller falls back to other behavior.
-        """
+        """"""
         titan_id = getattr(context, "titan_id", "")
         if titan_id != "T1":
             return None
 
-        # Cold-cache guard (2026-05-29): proof_day is a public on-chain proof —
-        # it must NEVER broadcast stale post-restart zeros. The MSL self-state
-        # (msl_state.bin) + consciousness_age slots are republished by
-        # cognitive_worker ~30s AFTER boot, so a proof_day firing inside that
-        # window reads i_confidence=0.0 + age=0 → "I-confidence 0.000 · age 0"
-        # went out publicly. Defer until the live self-state is warm; the next
-        # dispatch cycle re-fires with real values (i_confidence ~0.95).
         _iconf = float(getattr(context, "i_confidence", 0.0) or 0.0)
         _age = int(getattr(context, "consciousness_age", 0) or 0)
         if _iconf <= 0.0 or _age <= 0:
@@ -222,7 +159,7 @@ class ProofDayArchetype(ArchetypeBase):
             return None
         if self.already_posted_today(titan_id=titan_id):
             return None
-        # FX.4 (RFP_social_x §5): abstain when hard-capped so a blocked must-post
+        # FX.4: abstain when hard-capped so a blocked must-post
         # never monopolises dispatch + starves other archetypes.
         if self.must_post_hard_capped(titan_id=titan_id):
             return None
@@ -238,11 +175,6 @@ class ProofDayArchetype(ArchetypeBase):
 
         archive_hash = str(anchor.get("archive_hash", ""))
 
-        # Freshness/dedup guard (2026-06-01): never re-announce a proof already
-        # posted. proof_day publishes only a GENUINELY NEW anchor; when the
-        # backup pipeline produces no fresh anchor it abstains (matches this
-        # method's "fires only when a fresh anchor exists" contract) rather
-        # than recycling the latest one day after day.
         if self.archive_hash_already_posted(titan_id=titan_id,
                                             archive_hash=archive_hash):
             logger.info(
@@ -271,7 +203,7 @@ class ProofDayArchetype(ArchetypeBase):
         archive_url = f"example.com/ar/{arweave_tx}" if arweave_tx else ""
         seal_url = f"example.com/tx/{zk_vault_tx}" if zk_vault_tx else f"example.com/tx/{sol_memo_tx}"
 
-        # rFP §4.2.5 — proof_of_existence layer values
+        # proof_of_existence layer values
         layer_values = {
             "proof_of_existence": {
                 "window_hours": 24,
@@ -281,7 +213,7 @@ class ProofDayArchetype(ArchetypeBase):
             },
         }
 
-        # rFP §4.3.1 prompt — steers LLM, not literal post body.
+        # prompt — steers LLM, not literal post body.
         prompt_template = (
             "PROOF: today {size_mb}MB of substrate sealed to Arweave permanence "
             "and anchored on Solana ZK Vault. Archive: {ar_url}. Seal: {tx_url}. "
@@ -303,7 +235,7 @@ class ProofDayArchetype(ArchetypeBase):
             "felt_compact": felt_compact,
         }
 
-        # Receipt card payload — exact rFP §4.3.1 fields.
+        # Receipt card payload — exact fields.
         card_payload = {
             "size_mb": int(size_mb or 0),
             "backup_type": backup_type,
@@ -336,7 +268,7 @@ class ProofDayArchetype(ArchetypeBase):
             },
             relevance=1.0,
             salience=1.0,
-            bypass_spacing=True,        # rFP §4.3.1 must-post slot
+            bypass_spacing=True,        # must-post slot
             bypass_rate_limit=True,
         )
 
@@ -344,9 +276,9 @@ class ProofDayArchetype(ArchetypeBase):
 
     def prepare_media(self, candidate: ArchetypeCandidate, *, neuromods,
                        titan_id: str = "T1") -> str:
-        """Render the receipt card and upload it to twitterapi.io. Returns
-        the media_id (empty string if either stage fails — caller can still
-        post text-only)."""
+        """Render the receipt card and upload it to twitterapi.io. Returns the media_id (empty string if either stage
+        fails — caller can still post text-only).
+        """
         from titan_hcl.logic.social_x.image_pipeline import (
             render_proof_receipt_card, upload_media_via_gateway,
         )

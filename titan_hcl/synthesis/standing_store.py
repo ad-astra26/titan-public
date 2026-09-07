@@ -1,51 +1,4 @@
-"""StandingBundleStore — materialized state for standing contracts.
-
-Synthesis Engine Phase 2 (PLAN_synthesis_engine_Phase2.md §2B, D-P2-4
-+ D-P2-5). Owner: synthesis_worker process (sole writer G21 /
-INV-Syn-3). Storage: `data/synthesis.duckdb` / `association_bundles`
-table (lives in the synthesis-owned DB from P1, NOT memory_worker's
-titan_memory.duckdb).
-
-A *standing contract* converts the bundled-entity RECALL from a SEARCH
-(arch §12.1) into a READ (single SELECT) by maintaining an
-incrementally-updated ring-buffer of recent TX records per
-`(entity_class, entity_id, fork)` triple. Each `maintain_bundle` action
-fired by the post-seal contract hook (timechain_v2 Mempool/Builder)
-calls `.maintain(...)` here.
-
-Cross-process consumers do NOT open synthesis.duckdb (DuckDB 1.5+
-exclusive file lock; arch §0 v0.5.0 lesson 1). Instead, this writer
-exports `data/bundle_snapshot.json` after each maintain pass and
-consumers read via `BridgeRecall.read_bundle(...)` watermark-gated by
-synth_status.bin (INV-Syn-4 / G18).
-
-Schema (DuckDB):
-    CREATE TABLE association_bundles (
-        entity_class TEXT NOT NULL,
-        entity_id    TEXT NOT NULL,
-        fork         TEXT NOT NULL,
-        bundle       BLOB,         -- msgpack list[dict] tx records, LRU-ordered
-        last_updated DOUBLE,
-        version      INTEGER DEFAULT 1,
-        PRIMARY KEY (entity_class, entity_id, fork)
-    );
-
-Bundle layout (msgpack): list of TX-record dicts, newest first:
-    [{"tx_hash": "<hex>", "epoch_id": int, "ts": float,
-      "significance": float, "source": str}, ...]
-Ring-buffer eviction: when len(bundle) > ring_size, oldest entries dropped.
-
-Caps (titan_params.toml [synthesis.standing]):
-  - user_bundle_max_txs   (default 50): ring-buffer size per entity.
-  - user_bundle_max_users (default 2000): hard cap on distinct keys.
-The user_bundle_max_users cap is enforced as an LRU eviction over the
-`last_updated` column when a new key would push the table over.
-
-Phase 2 ships ONE standing contract (`actr_user_conversation_bundle`,
-per-user conversation bundle, D-P2-5). The store is entity-class-
-agnostic by design — additional standing contracts in future phases
-register new classes without schema change.
-"""
+"""StandingBundleStore — materialized state for standing contracts."""
 from __future__ import annotations
 
 import logging
@@ -64,34 +17,20 @@ logger = logging.getLogger(__name__)
 
 
 # Snapshot file name (sibling of synthesis.duckdb). Mirrors the
-# activation_snapshot.json pattern from Phase 1 (arch §3.4 BridgeRecall).
+# activation_snapshot.json pattern from (arch BridgeRecall).
 BUNDLE_SNAPSHOT_NAME = "bundle_snapshot.json"
 
 # Schema version stamped on every bundle write — bump if the msgpack
 # record shape changes incompatibly.
 BUNDLE_SCHEMA_VERSION = 1
 
-# Defaults match titan_params.toml [synthesis.standing] (PLAN §2B).
+# Defaults match titan_params.toml [synthesis.standing] (PLAN).
 DEFAULT_RING_SIZE = 50
 DEFAULT_MAX_ENTITIES = 2000
 
 
 class StandingBundleStore:
-    """Sole-writer (synthesis_worker process, G21 / INV-Syn-3) persistence
-    for association_bundles.
-
-    `.maintain(entity_class, entity_id, fork, tx_record)` is the hot-path
-    write — called from synthesis_worker's recv loop on every
-    MAINTAIN_BUNDLE bus event. The hot-path goal is <1ms per call so the
-    worker can absorb high-rate chat traffic without backpressure.
-
-    `.read(entity_class, entity_id, fork)` is the in-process read API —
-    other readers (different processes) use `BridgeRecall.read_bundle()`.
-
-    `.export_snapshot(path)` writes the full {key -> bundle} dict atomically
-    (write-tmp + os.replace) so cross-process consumers see a coherent
-    snapshot even mid-write.
-    """
+    """Sole-writer (synthesis_worker process) persistence for association_bundles."""
 
     def __init__(
         self,
@@ -105,13 +44,6 @@ class StandingBundleStore:
         self._db_path = db_path
         self._ring_size = max(1, int(ring_size))
         self._max_entities = max(1, int(max_entities))
-        # Single-writer-thread (Option C): every DuckDB op runs on the one
-        # SynthesisWriter thread (maintain() is @on_writer). CONN-2 FOLD
-        # (AUDIT §5.2): in production `conn` is ActivationStore's shared
-        # synthesis.duckdb handle — NOT a second duckdb.connect to the same
-        # file (two Connection objects mutating one file's WAL/buffer-manager
-        # was a confirmed corruption path). Tests pass no conn → own handle +
-        # InlineWriter (single-threaded). INV-Syn-3 / G21 sole writer.
         self._writer = resolve_writer(writer)
         self._owns_conn = conn is None
         # Vestigial after Option C; reentrant no-contention guard.
@@ -194,10 +126,9 @@ class StandingBundleStore:
         fork: str,
         tx_record: dict,
     ) -> None:
-        """Insert `tx_record` at the head of the (class, id, fork) bundle;
-        ring-buffer evict if over `ring_size`; LRU-evict entire bundles if
-        we'd cross `max_entities`. Idempotent on duplicate tx_hash (in-place
-        no-op — most-recent stays at head).
+        """Insert `tx_record` at the head of the (class, id, fork) bundle; ring-buffer evict if over `ring_size`; LRU-
+        evict entire bundles if we'd cross `max_entities`. Idempotent on duplicate tx_hash (in-place no-op — most-
+        recent stays at head).
         """
         key = (str(entity_class), str(entity_id), str(fork))
         now = time.time()
@@ -239,10 +170,6 @@ class StandingBundleStore:
         ec, eid, fork = key
         blob = msgpack.packb(bundle, use_bin_type=True)
         try:
-            # ON CONFLICT DO UPDATE (NOT INSERT OR REPLACE — that is
-            # DELETE+INSERT and churns the composite-PK ART index, the same
-            # crash class fixed for actr_buffers / procedural_skills on
-            # 2026-06-01; this was the un-migrated sibling per AUDIT §5.4).
             self._conn.execute(
                 "INSERT INTO association_bundles "
                 "(entity_class, entity_id, fork, bundle, last_updated, version) "
@@ -258,10 +185,9 @@ class StandingBundleStore:
                 ec, eid, fork, exc, exc_info=True)
 
     def _evict_lru_locked(self) -> None:
-        """Caller holds self._lock. Removes the single least-recently-
-        updated bundle to make room for a new entity. Conservative: only
-        one per overflow event (the next maintain triggers next eviction
-        if needed)."""
+        """Caller holds self._lock. Removes the single least-recently- updated bundle to make room for a new entity.
+        Conservative: only one per overflow event (the next maintain triggers next eviction if needed).
+        """
         if not self._last_updated:
             return
         oldest_key = min(self._last_updated.items(), key=lambda kv: kv[1])[0]
@@ -288,8 +214,9 @@ class StandingBundleStore:
     def read(
         self, entity_class: str, entity_id: str, fork: str,
     ) -> list[dict]:
-        """Return the bundle list (newest-first). Empty list if absent.
-        Safe to call across the recompute thread (lock held)."""
+        """Return the bundle list (newest-first). Empty list if absent. Safe to call across the recompute thread (lock
+        held).
+        """
         key = (str(entity_class), str(entity_id), str(fork))
         with self._lock:
             bundle = self._cache.get(key, [])
@@ -304,25 +231,7 @@ class StandingBundleStore:
     # ── snapshot export ───────────────────────────────────────────────
 
     def export_snapshot(self, snapshot_path: str) -> int:
-        """Atomic JSON export of the full {composite_key -> bundle} mapping
-        for cross-process readers.
-
-        Schema:
-            {
-              "version": 1,
-              "exported_at": <wall-clock seconds>,
-              "bundles": {
-                 "user|hash1|conversation": [<tx_record>, ...],
-                 "user|hash2|conversation": [...],
-                 ...
-              }
-            }
-        Composite key separator `|` chosen because entity_id values are
-        hashed (no `|` byte) and fork names are alphanumeric.
-
-        Atomic write via tmp + os.replace. Returns the count of bundles
-        in the snapshot.
-        """
+        """Atomic JSON export of the full {composite_key -> bundle} mapping for cross-process readers."""
         with self._lock:
             payload = {
                 "version": BUNDLE_SCHEMA_VERSION,

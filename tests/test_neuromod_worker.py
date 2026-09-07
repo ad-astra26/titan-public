@@ -1,19 +1,4 @@
-"""Tests for titan_hcl.modules.neuromod_worker (C-S5 §10 D22 + §4.Q v1.8.0 D-SPEC-54 schema v2 bump).
-
-Bus-independent tests covering:
-- Canonical neuromodulator roster matches SPEC §7.1 + neuromodulator.py
-- encode_neuromod_state shape + dtype + ordering (v2: (6,4) per-modulator level/gain/phasic/tonic)
-- Round-trip encode → decode preserves dict-per-modulator state
-- Missing-modulator / None-system handling
-- Slot byte count matches SPEC §7.1 (96 payload = 6 × 4 × 4 bytes)
-- Module name matches SPEC §9.B titan_HCL row
-- NEUROMOD_READY bus message constant exists
-- RegistrySpec byte layout matches encoded payload
-
-Updated 2026-05-16 to v2 schema (D-SPEC-54). Tests previously assumed
-v1 (6,) shape + flat-float decoded dict; v1.8.0 bumped to (6,4) for
-cognitive_worker cross-process modulation reconstruction.
-"""
+"""Tests for titan_hcl.modules.neuromod_worker (schema v2 bump)."""
 from __future__ import annotations
 
 import numpy as np
@@ -24,36 +9,35 @@ from titan_hcl.modules import neuromod_worker as nw
 
 
 def test_neuromod_names_canonical_order():
-    """SPEC §7.1 row 574 + neuromodulator.py:33-38 — order is byte-locked.
-    Drift = silent slot-layout corruption."""
+    """row 574 + neuromodulator.py:33-38 — order is byte-locked. Drift = silent slot-layout corruption."""
     assert nw.NEUROMOD_NAMES == ("DA", "5HT", "NE", "ACh", "Endorphin", "GABA")
     assert len(nw.NEUROMOD_NAMES) == 6
 
 
 def test_payload_bytes_match_spec_7_1():
-    """SPEC §7.1 row 754 (v2 schema per D-SPEC-54 v1.8.0):
-    neuromod_state.bin payload = 6 × 4 × float32 = 96B (per-modulator
-    level / gain / phasic / tonic)."""
+    """row 754 (v2 schema): neuromod_state.bin payload = 6 × 4 × float32 = 96B (per-modulator level / gain / phasic /
+    tonic).
+    """
     assert nw.NEUROMOD_COUNT == 6
     assert nw.NEUROMOD_FIELDS_PER_MOD == 4
     assert nw.NEUROMOD_STATE_PAYLOAD_BYTES == 96
 
 
 def test_module_name_matches_spec_9b():
-    """SPEC §9.B titan_HCL row line 982 lists `neuromod_module` in the
-    Guardian registry. Drift = supervisor cannot route bus traffic."""
+    """titan_HCL row line 982 lists `neuromod_module` in the Guardian registry. Drift = supervisor cannot route bus
+    traffic.
+    """
     assert nw.MODULE_NAME == "neuromod_module"
 
 
 def test_neuromod_ready_bus_constant_exists():
-    """C-S5 sibling-triad pattern with HORMONAL_READY + REFLEX_READY."""
+    """sibling-triad pattern with HORMONAL_READY + REFLEX_READY."""
     assert hasattr(bus, "NEUROMOD_READY")
     assert bus.NEUROMOD_READY == "NEUROMOD_READY"
 
 
 def test_encode_returns_correct_shape_and_dtype():
-    """Must match NEUROMOD_STATE RegistrySpec: shape (6, 4) per v2
-    schema D-SPEC-54 v1.8.0, dtype <f4."""
+    """Must match NEUROMOD_STATE RegistrySpec: shape (6, 4) per v2 schema, dtype <f4."""
     from titan_hcl.modules.neuromod_worker import _build_neuromod_system
     nm = _build_neuromod_system({})
     arr = nw.encode_neuromod_state(nm)
@@ -69,8 +53,7 @@ def test_encode_with_none_returns_zero_array():
 
 
 def test_encode_with_missing_modulator_zeroes_that_index():
-    """Missing modulator at index N → arr[N, :] all zero; OTHER indices
-    preserved with default field values."""
+    """Missing modulator at index N → arr[N, :] all zero; OTHER indices preserved with default field values."""
     class FakeMod:
         def __init__(self, level=0.42):
             self.level = level
@@ -93,8 +76,9 @@ def test_encode_with_missing_modulator_zeroes_that_index():
 
 
 def test_encode_decode_round_trip():
-    """encode → decode preserves all 6 × 4 fields byte-identically.
-    v2 decoded shape is dict-of-dicts {name: {level, gain, phasic, tonic}}."""
+    """encode → decode preserves all 6 × 4 fields byte-identically. v2 decoded shape is dict-of-dicts {name: {level,
+    gain, phasic, tonic}}.
+    """
     from titan_hcl.modules.neuromod_worker import _build_neuromod_system
     nm = _build_neuromod_system({})
     nm.modulators["DA"].level = 0.71
@@ -117,10 +101,10 @@ def test_encode_decode_round_trip():
 
 
 def test_decode_rejects_wrong_shape():
-    """decode_neuromod_state must reject arrays not (6, 4) under v2 strict mode.
-    NOTE: v2 decode_neuromod_state has a v1 (6,) backward-compat path at
-    neuromod_worker.py:163 — kept for boot transition windows. Strict
-    rejection is for genuinely-wrong shapes like (5,) or (6, 1)."""
+    """decode_neuromod_state must reject arrays not (6, 4) under v2 strict mode. NOTE: v2 decode_neuromod_state has a
+    v1 (6,) backward-compat path at neuromod_worker.py:163 — kept for boot transition windows. Strict rejection is
+    for genuinely-wrong shapes like (5,) or (6, 1).
+    """
     bad = np.zeros((5,), dtype=np.float32)
     with pytest.raises(ValueError, match="neuromod_state shape mismatch"):
         nw.decode_neuromod_state(bad)
@@ -130,8 +114,7 @@ def test_decode_rejects_wrong_shape():
 
 
 def test_registry_spec_byte_layout_matches_slot():
-    """RegistrySpec.payload_bytes must equal NEUROMOD_STATE_PAYLOAD_BYTES
-    (v2: 96 bytes = 6 × 4 × float32)."""
+    """RegistrySpec.payload_bytes must equal NEUROMOD_STATE_PAYLOAD_BYTES (v2: 96 bytes = 6 × 4 × float32)."""
     from titan_hcl.core.state_registry import NEUROMOD_STATE
     assert NEUROMOD_STATE.shape == (6, 4)
     assert NEUROMOD_STATE.dtype == np.dtype("<f4")
@@ -140,16 +123,15 @@ def test_registry_spec_byte_layout_matches_slot():
 
 
 def test_neuromod_schema_version_constant_present():
-    """The auto-generated NEUROMOD_SCHEMA_VERSION constant must equal 2
-    per SPEC v1.8.0 D-SPEC-54 (v1 → v2 bump 2026-05-15)."""
+    """"""
     from titan_hcl._phase_c_constants import NEUROMOD_SCHEMA_VERSION
     assert NEUROMOD_SCHEMA_VERSION == 2
 
 
 def test_encode_clamps_to_float32_precision():
-    """Large/small float64 levels are encoded as float32 — round-trip
-    preserves within float32 precision (≈ 1e-7). v2 decoded is dict-
-    per-modulator; check decoded[name]['level']."""
+    """Large/small float64 levels are encoded as float32 — round-trip preserves within float32 precision (≈ 1e-7). v2
+    decoded is dict- per-modulator; check decoded[name]['level'].
+    """
     class FakeMod:
         def __init__(self, level):
             self.level = level

@@ -1,27 +1,4 @@
-//! boot — Connect to bus, subscribe to required topics, wire SPHERE_PULSE
-//! → ResonanceDetector dispatch loop.
-//!
-//! Per SPEC §10.A boot ordering for unified-spirit:
-//! - T+60ms: connect to main bus + subscribe (REQUIRED:
-//!   `TRINITY_SUBSTRATE_TOPOLOGY_UPDATED`, `SPHERE_PULSE`,
-//!   `KERNEL_SHUTDOWN_ANNOUNCE`, `SUPERVISION_CHILD_DOWN`).
-//! - T+60ms onward: read shm slots in body_cycle_loop (C4-2 already
-//!   shipped); spawn 6 trinity daemons (C4-4); first SELF assembly +
-//!   write within 200ms.
-//!
-//! C-S4 chunks deliver this sequence in pieces. C4-2b1 (this file)
-//! wires bus_client connection + SPHERE_PULSE → ResonanceDetector. The
-//! body_cycle_loop already runs (per C4-2). Daemon supervision lands
-//! in C4-4; substrate handshake hardening lands in C4-5.
-//!
-//! Key dispatch logic:
-//! - Receive SPHERE_PULSE envelope → extract `clock_name` + `phase` +
-//!   `ts` from msgpack payload → call
-//!   `ResonanceDetector::record_pulse_with_phase(component, phase, ts)`.
-//! - On BIG PULSE return value: log + (when great_pulse_ready)
-//!   trigger `UnifiedSpirit::advance()` via callback (wired in C4-2b2).
-//! - Receive KERNEL_SHUTDOWN_ANNOUNCE → set shutdown flag → graceful
-//!   exit propagates per SPEC §10.A + §15.
+//! boot — Connect to bus, subscribe to required topics, wire SPHERE_PULSE → ResonanceDetector dispatch loop.
 
 use std::sync::Arc;
 
@@ -33,43 +10,23 @@ use crate::resonance::{BigPulse, ResonanceDetector};
 use crate::unified_spirit::{ResonanceSnapshot, UnifiedSpirit};
 use titan_bus::client::{extract_payload, BusClient, InboundEvent};
 
-/// Topics the unified-spirit-rs binary subscribes to per SPEC §9.A.
-///
-/// `SPHERE_PULSE` is NO LONGER a bus subscription (D-SPEC-117): the
-/// resonance detector now reads `sphere_clocks.bin` SHM-direct per
-/// Preamble G18 (state via SHM, not bus). The bus `SPHERE_PULSE` event is
-/// retained for observers (observatory_worker → dashboard WS) but the
-/// detector derives pulse + sustained-balance from the SHM slot the
-/// substrate already writes — eliminating the fragile broker-delivery path
-/// that left the detector starved fleet-wide (see
-/// `project_sphere_pulse_not_reaching_broker_freeze_20260522`).
+/// Topics the unified-spirit-rs binary subscribes to
 pub const REQUIRED_SUBSCRIPTIONS: [&str; 3] = [
     "TRINITY_SUBSTRATE_TOPOLOGY_UPDATED",
     "KERNEL_SHUTDOWN_ANNOUNCE",
     "SUPERVISION_CHILD_DOWN",
 ];
 
-/// Optional subscriptions per SPEC §9.A (don't fail boot if absent).
+/// Optional subscriptions per (don't fail boot if absent).
 pub const OPTIONAL_SUBSCRIPTIONS: [&str; 1] = ["SWAP_SUBTREE_REQUEST"];
 
 /// Decode a SPHERE_PULSE payload msgpack into `(clock_name, phase, ts)`.
-///
-/// Per SPEC §8.6 row: `{clock_name: str, pulse_count: int, phase: float, ts: float}`.
-/// We only need `clock_name`, `phase`, `ts` for ResonanceDetector.
-///
-/// Returns `None` on schema mismatch — caller logs + drops.
 pub fn decode_sphere_pulse(envelope_bytes: &[u8]) -> Option<SpherePulseFields> {
-    // SPEC §8.6 publisher emits SPHERE_PULSE as `{clock_name, phase, ts}`
-    // wrapped in the envelope's `payload` field (nested Map per SPEC §8.2 +
-    // §8.10 byte-identical wire-format guarantee). Try direct envelope decode
-    // first — if a publisher happens to flatten the fields at the outer-map
-    // level (legacy / test path), we can still extract them. Otherwise pluck
-    // them from the nested payload Map.
     let raw_map = decode_top_level_map(envelope_bytes)?;
     if let Some(fields) = pluck_pulse_fields(&raw_map) {
         return Some(fields);
     }
-    // Canonical path: payload is a nested Map per §4.C-ter wire-format closure.
+    // Canonical path: payload is a nested Map per wire-format closure.
     let payload = extract_payload(envelope_bytes)?;
     let inner_map = match payload {
         rmpv::Value::Map(entries) => entries,
@@ -81,22 +38,17 @@ pub fn decode_sphere_pulse(envelope_bytes: &[u8]) -> Option<SpherePulseFields> {
 /// Decoded SPHERE_PULSE fields handed to ResonanceDetector.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpherePulseFields {
-    /// Clock canonical name — `"inner_body"`, `"outer_mind"`, etc. Maps
-    /// to a pair via `resonance::component_to_pair`.
+    /// Clock canonical name — `"inner_body"`, `"outer_mind"`, etc. Maps to a pair via `resonance::component_to_pair`.
     pub clock_name: String,
-    /// Phase (radians). Retained for `/v4/resonance` telemetry; the §G11
-    /// gate now uses `balanced` (D-SPEC-112), not phase.
+    /// Phase (radians). Retained for `/v4/resonance` telemetry; the gate now uses `balanced`, not phase.
     pub phase: f64,
     /// Wall clock seconds (f64) of the pulse.
     pub ts: f64,
-    /// Whether this pulse fired in a balanced-coherence regime (§G11
-    /// balance-coincidence gate, D-SPEC-112).
+    /// Whether this pulse fired in a balanced-coherence regime ( balance-coincidence gate).
     pub balanced: bool,
-    /// Consecutive balanced ticks at pulse time (sphere_clock counter).
-    /// Feeds the §G11 sustained-balance harmony gate (D-SPEC-113): a side
-    /// counts as harmonious only after `HARMONY_TICKS` sustained balanced
-    /// ticks, debouncing coherence flicker around the 0.70 threshold.
-    /// Absent on the wire → 0 (safe-fail: not-yet-sustained).
+    /// Consecutive balanced ticks at pulse time (sphere_clock counter). Feeds the sustained-balance harmony gate: a
+    /// side counts as harmonious only after `HARMONY_TICKS` sustained balanced ticks, debouncing coherence flicker
+    /// around the 0.70 threshold. Absent on the wire → 0 (safe-fail: not-yet-sustained).
     pub consecutive_balanced: u32,
 }
 
@@ -113,8 +65,8 @@ fn pluck_pulse_fields(entries: &[(rmpv::Value, rmpv::Value)]) -> Option<SpherePu
     let mut clock_name: Option<String> = None;
     let mut phase: Option<f64> = None;
     let mut ts: Option<f64> = None;
-    let mut balanced: bool = false; // §G11 balance-coincidence (D-SPEC-112); absent → false (safe-fail)
-    let mut consecutive_balanced: u32 = 0; // §G11 sustained-balance (D-SPEC-113); absent → 0 (safe-fail)
+    let mut balanced: bool = false; // balance-coincidence; absent → false (safe-fail)
+    let mut consecutive_balanced: u32 = 0; // sustained-balance; absent → 0 (safe-fail)
     for (k, v) in entries {
         let key = match k {
             rmpv::Value::String(s) => s.as_str()?,
@@ -150,28 +102,8 @@ fn pluck_pulse_fields(entries: &[(rmpv::Value, rmpv::Value)]) -> Option<SpherePu
     })
 }
 
-/// Build the canonical `on_big_pulse` callback that bridges
-/// `ResonanceDetector::record_pulse_with_phase` BIG PULSE emissions to
-/// `UnifiedSpirit::advance()` per SPEC §10.F G11–G12 lifecycle.
-///
-/// When `BigPulse::great_pulse_ready == true` (all 3 pairs simultaneously
-/// resonant), invokes `UnifiedSpirit::advance(ResonanceSnapshot)` —
-/// which crystallizes a GreatEpoch + auto-persists state.
-///
-/// On a successful advance the callback also sends the `great_pulse_count`
-/// over `great_pulse_tx`. The publisher task watches this channel and
-/// computes + publishes `UNIFIED_SPIRIT_FILTER_DOWN` ONCE per GREAT pulse
-/// — the unified filter_down is a GREAT-gated EVENT, never per-tick state
-/// (SPEC §G5.1 / D-SPEC-96 D4 closure).
-///
-/// Used by main.rs to wire the dispatch loop:
-/// ```ignore
-/// let detector = Arc::new(Mutex::new(ResonanceDetector::with_defaults(&data_dir)));
-/// let spirit = Arc::new(Mutex::new(UnifiedSpirit::with_defaults(&data_dir)?));
-/// let (great_tx, great_rx) = tokio::sync::watch::channel(0u64);
-/// let on_big_pulse = build_advance_callback(spirit.clone(), detector.clone(), great_tx);
-/// run_bus_dispatch_loop(client, detector, on_big_pulse, shutdown).await;
-/// ```
+/// Build the canonical `on_big_pulse` callback that bridges `ResonanceDetector::record_pulse_with_phase` BIG
+/// PULSE emissions to `UnifiedSpirit::advance()` per lifecycle.
 pub fn build_advance_callback(
     spirit: Arc<Mutex<UnifiedSpirit>>,
     detector: Arc<Mutex<ResonanceDetector>>,
@@ -201,10 +133,6 @@ pub fn build_advance_callback(
                     great_pulse_count = big_pulse.great_pulse_count,
                     "GREAT PULSE → UnifiedSpirit advanced + persisted"
                 );
-                // §G5.1 / D4: signal the publisher to compute + publish the
-                // GREAT-gated unified filter_down for this pulse. send()
-                // only errs if every receiver dropped (publisher gone) —
-                // benign during shutdown.
                 let _ = great_pulse_tx.send(big_pulse.great_pulse_count);
             }
             Err(e) => {
@@ -237,13 +165,8 @@ fn build_resonance_snapshot(
     }
 }
 
-/// Run the bus dispatch loop. Returns when the recv loop ends (broker
-/// closed) OR `KERNEL_SHUTDOWN_ANNOUNCE` is received OR the caller's
-/// shutdown flag is set externally.
-///
-/// `on_big_pulse` is invoked synchronously when ResonanceDetector emits
-/// a BIG PULSE. Caller wires this via [`build_advance_callback`] to
-/// `UnifiedSpirit::advance()`.
+/// Run the bus dispatch loop. Returns when the recv loop ends (broker closed) OR `KERNEL_SHUTDOWN_ANNOUNCE` is
+/// received OR the caller's shutdown flag is set externally.
 pub async fn run_bus_dispatch_loop(
     client: Arc<BusClient>,
     shutdown_flag: Arc<std::sync::atomic::AtomicBool>,
@@ -320,8 +243,8 @@ pub async fn run_bus_dispatch_loop(
     }
 }
 
-/// Canonical sphere-clock order in `sphere_clocks.bin` (SPEC §7.1) — must
-/// match `titan-trinity-rs::sphere_clocks::ClockRole::all()`.
+/// Canonical sphere-clock order in `sphere_clocks.bin` — must match `titan-trinity-
+/// rs::sphere_clocks::ClockRole::all()`.
 const SPHERE_CLOCK_NAMES: [&str; 6] = [
     "inner_body",
     "inner_mind",
@@ -331,22 +254,14 @@ const SPHERE_CLOCK_NAMES: [&str; 6] = [
     "outer_spirit",
 ];
 
-/// Per-clock field count + byte layout in `sphere_clocks.bin` (SPEC §7.1):
-/// 6 clocks × 7 f32 LE. Field indices: [2]=phase, [4]=pulse_count,
-/// [5]=consecutive_balanced, [6]=last_pulse_age_s.
+/// Per-clock field count + byte layout in `sphere_clocks.bin`: 6 clocks × 7 f32 LE. Field indices: [2]=phase,
+/// [4]=pulse_count, [5]=consecutive_balanced, [6]=last_pulse_age_s.
 const SPHERE_CLOCK_FIELDS: usize = 7;
 const SPHERE_CLOCKS_MIN_BYTES: usize = 6 * SPHERE_CLOCK_FIELDS * 4;
 
-/// SHM-direct resonance feed (D-SPEC-117, Preamble G18). Polls
-/// `sphere_clocks.bin` at `cadence_ms` and feeds the `ResonanceDetector`
-/// from the substrate's canonical clock state — replacing the retired
-/// `SPHERE_PULSE` bus subscription whose broker delivery left the detector
-/// starved fleet-wide.
-///
-/// A pulse is detected when a clock's `pulse_count` increments since the
-/// last poll (monotonic counter — no missed pulses). `consecutive_balanced`
-/// feeds the §G11 sustained-balance harmony gate (D-SPEC-114). `phase` is
-/// passed through for `/v4/resonance` telemetry only.
+/// SHM-direct resonance feed (Preamble). Polls `sphere_clocks.bin` at `cadence_ms` and feeds the
+/// `ResonanceDetector` from the substrate's canonical clock state — replacing the retired `SPHERE_PULSE` bus
+/// subscription whose broker delivery left the detector starved fleet-wide.
 pub async fn run_sphere_clock_poll_loop(
     shm_dir: std::path::PathBuf,
     cadence_ms: u64,
@@ -375,7 +290,7 @@ pub async fn run_sphere_clock_poll_loop(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     info!(
         event = "SPHERE_POLL_LOOP_START",
-        cadence_ms, "SHM-direct resonance feed running (G18 / D-SPEC-117)"
+        cadence_ms, "SHM-direct resonance feed running"
     );
 
     loop {
@@ -420,10 +335,6 @@ pub async fn run_sphere_clock_poll_loop(
                 continue; // first poll (seed) or no new pulse on this clock
             }
 
-            // A pulse fired since the last poll. Per §G11 D-SPEC-122 (v1.55.0,
-            // reverts D-SPEC-114), the per-pulse balanced flag is what gates
-            // the 3-consecutive-coincidence streak; `consecutive_balanced` is
-            // no longer in the gate (preserved as a per-clock telemetry field).
             let balanced = consecutive_balanced > 0;
             let pulse_ts = now - last_pulse_age_s;
             let maybe_big = {
@@ -520,8 +431,8 @@ mod tests {
 
     #[test]
     fn required_subscriptions_excludes_sphere_pulse_d_spec_117() {
-        // D-SPEC-117: SPHERE_PULSE is NO LONGER a bus subscription — the
-        // detector reads sphere_clocks.bin SHM-direct (G18). The 3 control
+        // SPHERE_PULSE is NO LONGER a bus subscription — the
+        // detector reads sphere_clocks.bin SHM-direct. The 3 control
         // topics remain.
         assert!(!REQUIRED_SUBSCRIPTIONS.contains(&"SPHERE_PULSE"));
         assert!(REQUIRED_SUBSCRIPTIONS.contains(&"TRINITY_SUBSTRATE_TOPOLOGY_UPDATED"));
@@ -594,7 +505,7 @@ mod tests {
             1,
             "great_pulse_ready=true should invoke advance"
         );
-        // §G5.1 / D4: GREAT advance must signal the publisher with the count
+        // GREAT advance must signal the publisher with the count
         assert_eq!(
             *great_rx.borrow(),
             1,

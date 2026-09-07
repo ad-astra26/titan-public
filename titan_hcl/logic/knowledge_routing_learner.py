@@ -1,31 +1,4 @@
-"""
-knowledge_routing_learner — smart per-backend routing based on observed data.
-
-Closes rFP_knowledge_pipeline_v2.md §3.4 (Layer 4, "longer term"). Tracks,
-per (query_type, backend), a rolling 7-day window of:
-
-  * n_attempts — dispatch attempts that reached this backend
-  * n_success — attempts that came back successful
-  * avg_latency_ms — exponential moving average of latency
-  * avg_quality — EMA of quality_score from knowledge_worker's quality gate
-  * n_usage — downstream concept usage (from CGN_KNOWLEDGE_USAGE events)
-
-Reputation = 0.7 * success_rate + 0.3 * avg_quality + 0.1 * tanh(usage/10)
-(capped at 1.0). Backends with reputation < demote_threshold AND ≥ min_samples
-are dropped from the chain entirely for that query type. Remaining backends
-are reordered by reputation descending.
-
-If stats are thin for a query type (< min_samples for every backend), the
-learner returns None — dispatcher falls back to the static route() chain.
-This preserves cold-start behaviour until we have enough signal.
-
-Persistence: SQLite at data/knowledge_routing_stats.db, WAL journal, atomic
-schema init. Stats flushed on every record_outcome/record_usage. Window
-pruning happens lazily at read time (learned_chain) to avoid a background
-thread.
-
-See: rFP_knowledge_pipeline_v2.md §3.4 + KP-8.
-"""
+"""knowledge_routing_learner — smart per-backend routing based on observed data."""
 
 from __future__ import annotations
 
@@ -112,11 +85,7 @@ CREATE INDEX IF NOT EXISTS idx_routing_last ON routing_stats(last_update_ts);
 # ── Learner ──────────────────────────────────────────────────────────
 
 class RoutingLearner:
-    """Persistent per-backend reputation tracker + chain reorderer.
-
-    Thread-safe via a single lock; SQLite WAL handles reader/writer
-    concurrency between knowledge_worker + WebSearchHelper processes.
-    """
+    """Persistent per-backend reputation tracker + chain reorderer."""
 
     def __init__(self,
                  db_path: str = "data/knowledge_routing_stats.db",
@@ -166,14 +135,7 @@ class RoutingLearner:
                         success: bool,
                         latency_ms: float = 0.0,
                         quality: float = 0.0) -> None:
-        """Update stats after a dispatch attempt reaches a backend.
-
-        Called by dispatcher._run_chain() regardless of cache vs live fetch
-        (cached hits still count — they reflect that this backend WAS
-        reputable enough to ship a valid result last time). Quality is
-        forwarded by knowledge_worker after its quality_gate; 0 for raw
-        mode callers who don't run the gate.
-        """
+        """Update stats after a dispatch attempt reaches a backend."""
         if not self.enabled:
             return
         now = time.time()
@@ -223,13 +185,7 @@ class RoutingLearner:
                         query_type: QueryType,
                         backend: str,
                         quality: float) -> None:
-        """Update avg_quality EMA without touching attempt counters.
-
-        Called by knowledge_worker after its quality gate so reputation
-        reflects actual downstream-usable signal, not just HTTP success.
-        Dispatcher's record_outcome() already moved n_attempts/n_success
-        during the fetch; this is an orthogonal refinement of the row.
-        """
+        """Update avg_quality EMA without touching attempt counters."""
         if not self.enabled or quality <= 0:
             return
         qt_val = query_type.value if isinstance(query_type, QueryType) else str(query_type)
@@ -263,12 +219,7 @@ class RoutingLearner:
                     qt_val, backend, e)
 
     def record_usage(self, query_type: QueryType, backend: str) -> None:
-        """Downstream consumer used a cached concept from this backend.
-
-        Boosts reputation without changing success-rate semantics. Called
-        by knowledge_worker on CGN_KNOWLEDGE_USAGE for backends it recorded
-        during grounding.
-        """
+        """Downstream consumer used a cached concept from this backend."""
         if not self.enabled:
             return
         qt_val = query_type.value if isinstance(query_type, QueryType) else str(query_type)
@@ -304,10 +255,7 @@ class RoutingLearner:
     # ── Window prune (lazy) ────────────────────────────────────────
 
     def _prune_stale(self, conn: sqlite3.Connection) -> int:
-        """Drop rows whose last_update_ts is older than the window.
-
-        Caller holds the lock. Returns rows deleted for telemetry.
-        """
+        """Drop rows whose last_update_ts is older than the window."""
         cutoff = time.time() - self.window_seconds
         cur = conn.execute(
             "DELETE FROM routing_stats WHERE last_update_ts < ?",
@@ -319,18 +267,7 @@ class RoutingLearner:
     def learned_chain(self,
                        query_type: QueryType,
                        static_chain: List[str]) -> Optional[List[str]]:
-        """Return a reordered+filtered backend chain, or None if cold.
-
-        Cold start: if NO backend in static_chain has ≥ min_samples
-        within the window, return None so dispatcher uses static_chain.
-
-        Warm: for every backend in static_chain that DOES have ≥
-        min_samples, compute reputation. Drop those below demote_threshold.
-        Keep cold backends (those below min_samples) in their original
-        position as fallback candidates. Sort the warm-above-threshold
-        set by reputation descending, then append cold candidates in
-        original order.
-        """
+        """Return a reordered+filtered backend chain, or None if cold."""
         if not self.enabled or not static_chain:
             return None
         qt_val = query_type.value if isinstance(query_type, QueryType) else str(query_type)

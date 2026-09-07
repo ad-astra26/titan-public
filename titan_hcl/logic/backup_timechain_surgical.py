@@ -1,27 +1,4 @@
-"""SPEC §24 + rFP §3.3 — Arweave-sourced TimeChain surgical repair.
-
-Extends the existing Tier-1 `ChainIntegrity.surgical_repair` (sources from
-local backup tarball) with an Arweave-sourced variant: when local
-tarballs are missing or also corrupted, walk the unified manifest backward
-to find the most recent event whose timechain block_range covers the
-corruption height, fetch THAT specific event's timechain tarball from
-Arweave, extract the relevant fork's `.bin` file to a scratch directory,
-then delegate the splice mechanics to the existing surgical_repair (which
-needs no modification — it just needs a directory of pristine fork files).
-
-Design properties:
-  - Single fetch: we identify the ONE covering event up front (rather
-    than walking forward from baseline) so we transfer ~1 tarball, not
-    the whole chain. Matches rFP §3.3 property: "single tampered fork
-    doesn't require dropping + refetching the entire timechain".
-  - No changes to ChainIntegrity: the existing surgical_repair signature
-    accepts `backup_data_dir: str`; we hand it a scratch dir containing
-    just the one extracted fork file.
-  - Audit trail: returned RepairResult.detail is augmented with the
-    sourced Arweave tx_id + event_id; caller is responsible for emitting
-    a BACKUP_TIMECHAIN_SURGICAL_ARWEAVE bus event with that audit data
-    (we don't synthesize bus events here to keep this module pure-logic).
-"""
+"""Arweave-sourced TimeChain surgical repair."""
 
 from __future__ import annotations
 
@@ -50,11 +27,7 @@ ArweaveFetcher = Callable[[str], "Awaitable[bytes]"]
 
 @dataclass
 class SurgicalArweaveResult:
-    """Outcome of a §3.3 Arweave-sourced surgical repair.
-
-    Carries both the RepairResult (from the delegated ChainIntegrity
-    operation) and audit metadata about the Arweave source — caller
-    uses the audit data to emit the bus event."""
+    """Outcome of a Arweave-sourced surgical repair."""
     status: str  # "success" | "halted" | "no_covering_event"
     fork_id: int
     fork_name: str
@@ -73,17 +46,7 @@ class SurgicalArweaveResult:
 
 
 def fork_arc_name(fork_name: str) -> str:
-    """Map fork_name (FORK_NAMES value) to its arc_name inside the
-    timechain tarball.
-
-    TIMECHAIN_PATHS (Phase 1) uses entries like:
-        ("data/timechain/chain_main.bin", "timechain/chain_main.bin")
-    so the arc_name inside the tarball for fork "main" is
-    "timechain/chain_main.bin".
-
-    Per SPEC §24.4.D, the inventory is fixed; we encode it here so the
-    surgical repair caller doesn't have to know the mapping convention.
-    """
+    """Map fork_name (FORK_NAMES value) to its arc_name inside the timechain tarball."""
     return f"timechain/chain_{fork_name}.bin"
 
 
@@ -92,24 +55,8 @@ def find_covering_event(
     fork_name: str,
     corruption_height: int,
 ) -> Optional[dict]:
-    """Walk manifest events newest → oldest, return the most recent event
-    whose timechain tarball contains a block_range that covers
-    corruption_height for the given fork.
-
-    Lookup strategy:
-      1. Prefer the event-level fast index `event["timechain"]["block_ranges"]
-         [fork_name]` if populated (avoids fetching the tarball just to
-         read block_range from inside).
-      2. Fall back to None — caller must fetch tarballs to inspect
-         (slower; future optimization).
-
-    The fast index field `block_ranges` is a dict {fork_name: [first_block,
-    last_block]} populated at upload time. (Documented in §24.3 schema.)
-
-    Returns the event dict (with all its fields), or None if no covering
-    event was found.
-
-    Raises ValueError on empty manifest.
+    """Walk manifest events newest → oldest, return the most recent event whose timechain tarball contains a
+    block_range that covers corruption_height for the given fork.
     """
     if not manifest.events:
         raise ValueError(HALT_MANIFEST_EMPTY)
@@ -141,17 +88,8 @@ def extract_fork_file_to_scratch(
     fork_name: str,
     scratch_dir: str,
 ) -> str:
-    """Unpack the per-event timechain tarball, find the fork's .bin entry,
-    write it to scratch_dir/chain_{fork_name}.bin.
-
-    Returns the absolute path to the extracted file.
-
-    Raises ValueError if the tarball doesn't contain the expected fork file
-    OR the contained diff isn't a "full" payload (incremental restores of
-    a single block require chain-walk + apply — for surgical repair we
-    can only operate when the covering event physically uploaded the
-    fork's full bytes; tail-only diffs don't carry the bytes at
-    corruption_height in a directly-extractable form).
+    """Unpack the per-event timechain tarball, find the fork's .bin entry, write it to
+    scratch_dir/chain_{fork_name}.bin.
     """
     arc = fork_arc_name(fork_name)
     os.makedirs(scratch_dir, exist_ok=True)
@@ -182,21 +120,6 @@ def extract_fork_file_to_scratch(
             with open(output_path, "wb") as f:
                 f.write(patch_bytes)
         else:
-            # diff_mode == "tail": the payload is the bytes appended SINCE
-            # the prior baseline. For surgical repair, we need the file
-            # AT or BEFORE corruption_height to contain the original
-            # pre-tamper bytes. If corruption_height is in the tail
-            # portion (block_range first_block..last_block of THIS event),
-            # we need to know the prior baseline's bytes too — that's a
-            # multi-event walk, which we don't support in the single-fetch
-            # surgical path. The find_covering_event logic should already
-            # have selected an event where the FULL fork covers the
-            # height; if the caller selected a tail-only event by
-            # mistake, raise so they pick a different event.
-            #
-            # In the typical case (baseline events have diff_mode="full"
-            # for timechain), surgical_repair_from_arweave finds the
-            # latest baseline that covers the corruption height.
             raise ValueError(
                 f"surgical repair selected tail-mode event {unpacked.event_id!r} "
                 f"for fork {fork_name!r}; need a baseline event with full "
@@ -215,27 +138,7 @@ async def surgical_repair_from_arweave(
     *,
     scratch_dir: Optional[str] = None,
 ) -> SurgicalArweaveResult:
-    """rFP §3.3 — Arweave-sourced Tier-1 surgical repair.
-
-    Orchestration:
-      1. Resolve fork_name from fork_id (via timechain.FORK_NAMES).
-      2. Walk manifest backward for an event whose timechain.block_ranges
-         (or legacy block_range) covers corruption.corruption_height.
-      3. Fetch that event's timechain tarball from Arweave.
-      4. Verify tarball sha256 matches manifest event.timechain.merkle_root.
-      5. Extract chain_{fork_name}.bin to scratch_dir.
-      6. Delegate to chain_integrity.surgical_repair(fork_id, corruption,
-         scratch_dir).
-      7. Return SurgicalArweaveResult with delegated RepairResult + Arweave
-         audit metadata.
-
-    Caller is responsible for emitting a BACKUP_TIMECHAIN_SURGICAL_ARWEAVE
-    bus event with the audit metadata on success.
-
-    `chain_integrity` is duck-typed (no isinstance check) so tests can
-    inject a stub that records the surgical_repair call without running
-    the full TimeChain machinery.
-    """
+    """Arweave-sourced Tier-1 surgical repair."""
     from titan_hcl.logic.timechain import FORK_NAMES
     fork_name = FORK_NAMES.get(fork_id, f"sc_{fork_id}")
     corrupt_h = corruption.corruption_height

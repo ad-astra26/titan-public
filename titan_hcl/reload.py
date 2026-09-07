@@ -1,25 +1,5 @@
-"""
-titan_hcl.reload — D-SPEC-50 §8.3 per-module hot-reload (7-step sequence + pid-targeting + rollback).
-
-See SPEC §8.3 + §11.B.3 + §11.B.3.1 + D-SPEC-50 / D-SPEC-93.
-
-Mixed into class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin)
-in `titan_hcl/orchestrator/core.py` — `self` attributes (.bus, ._modules,
-._reload_lock, etc.) come from Orchestrator.__init__.
-
-Phase 11 §11.I.6 relocation (D-SPEC-141 / v1.65.0): this file moved from
-titan_hcl/guardian_hcl/reload.py → titan_hcl/reload.py per locked D6 so
-hot-reload spawn becomes owned by titan_hcl orchestrator rather than the
-guardian_hcl supervisor. Class renamed GuardianReloadMixin →
-OrchestratorReloadMixin same commit (11E.a).
-
-Phase 11 §11.I.1 follow-up (11E.b.1): the host class renamed from
-`Guardian` to `Orchestrator` and the dep-activation mixin renamed from
-`GuardianDepActivationMixin` to `OrchestratorDepActivationMixin`. The
-back-compat alias `Guardian = Orchestrator` keeps every legacy callsite
-working unchanged.
-"""
-from __future__ import annotations  # PEP-563 lazy annotations (Phase 11 §11.I.6 circular-import break)
+"""titan_hcl.reload — per-module hot-reload (7-step sequence + pid-targeting + rollback)."""
+from __future__ import annotations
 import asyncio
 import logging
 import os
@@ -81,29 +61,12 @@ RESTART_BACKOFF_BASE = 2.0      # exponential backoff base (seconds)
 MAX_RESTARTS_IN_WINDOW = 5      # max restarts allowed in the sliding window
 RESTART_WINDOW_SECONDS = 600.0  # 10-minute sliding window for restart tracking
 SUSTAINED_UPTIME_RESET = 300.0  # 5 minutes of uptime before restart count resets
-REENABLE_COOLDOWN_S = 180.0    # RFP_supervision_lifecycle §7.C — 3min (was 600) auto-re-enable cooldown
-# CPU-aware heartbeat (added 2026-04-21) — when heartbeat times out, sample
-# /proc/<pid>/stat CPU time. If CPU grew ≥ MIN_CPU_DELTA_FOR_ALIVE since last
-# sample, the module is alive-but-CPU-starved (not deadlocked). Defer restart
-# for up to MAX_STARVED_CYCLES wallclock heartbeat windows; then force-restart
-# (bounded grace prevents runaway hang on a truly stuck module).
+REENABLE_COOLDOWN_S = 180.0    # 3min (was 600) auto-re-enable cooldown
 MIN_CPU_DELTA_FOR_ALIVE = 1.0   # seconds of CPU time per heartbeat window proves liveness
 MAX_STARVED_CYCLES = 5          # how many consecutive starved-but-alive cycles to tolerate
-# Bumped 3 → 5 on 2026-04-21 after observing both T2+T3 media modules hit
-# grace-exhausted-restart once each during the same 75-min ARC iter-3 slot.
-# 5 cycles ≈ 5 minutes wallclock grace under monitor_tick=5s — should bridge
-# typical ARC tail without leaving truly-stuck modules hanging too long.
 
 
 
-# Phase 11 §11.I.6 / D-SPEC-141: this file was relocated from
-# titan_hcl/guardian_hcl/reload.py per locked D6. To break the import cycle
-# (titan_hcl.guardian_hcl/__init__.py imports core.py → core.py imports
-# OrchestratorReloadMixin from here → here imports module_registry from
-# the still-initializing guardian_hcl package), the module_registry symbols
-# (ModuleInfo, ModuleSpec, ModuleState, ReloadState) are imported via
-# TYPE_CHECKING for type hints + lazy local imports inside the methods that
-# construct or compare against them.
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from titan_hcl.orchestrator.module_registry import (
@@ -123,39 +86,13 @@ def _mr_symbols():
 
 
 class OrchestratorReloadMixin:
-    """Mixin providing D-SPEC-50 §8.3 per-module hot-reload (7-step sequence + pid-targeting + rollback) — see See SPEC §8.3 + §11.B.3 + §11.B.3.1 + D-SPEC-50 / D-SPEC-93.."""
+    """Mixin providing per-module hot-reload (7-step sequence + pid-targeting + rollback) — see See + + + /.."""
 
     async def reload_module(self, module_name: str,
                             new_module_path: Optional[str] = None,
                             timeout_s: float = MODULE_RELOAD_DEFAULT_TIMEOUT_S
                             ) -> dict:
-        """SPEC §8.3 + §11.B.3 — initiate per-module hot-reload.
-
-        Per `rFP_phase_c_bus_delivery_continuity_and_hot_reload.md` §4.4.
-        Orchestrates spawn-NEW → adopt → kill-OLD reusing §8.4 ADOPTION
-        protocol + §8.0.bis boot-buffer for delivery continuity across
-        the transfer window.
-
-        Args:
-            module_name: registered ModuleSpec.name
-            new_module_path: path to new module file (None = same-source
-                in-place reload of stuck module)
-            timeout_s: max wait for terminal status (default
-                MODULE_RELOAD_DEFAULT_TIMEOUT_S=30s)
-
-        Returns:
-            {swap_id, module_name, status, reason, total_elapsed_ms, ts}
-            where status ∈ {ready, failed, rolled_back}.
-
-        Idempotent — re-issuing during in-flight returns status="failed"
-        with reason="reload_in_flight" per §4.4.
-
-        Async coroutine wrapping a synchronous orchestrator delegated to
-        `_restart_executor` so FastAPI/dashboard callers can `await`
-        without blocking their event loop. The orchestrator itself is
-        synchronous because mp.Process spawn + queue.get + os.kill are
-        all sync I/O.
-        """
+        """initiate per-module hot-reload."""
         swap_id = str(uuid.uuid4())
         return await asyncio.to_thread(
             self._reload_module_sync,
@@ -165,15 +102,10 @@ class OrchestratorReloadMixin:
     def _reload_module_sync(self, module_name: str,
                             new_module_path: Optional[str],
                             timeout_s: float, swap_id: str) -> dict:
-        """Synchronous orchestrator for `reload_module()` + bus
-        MODULE_RELOAD_REQUEST entry point. Runs on `_restart_executor`.
-
-        Implements the §4.3 8-step sequence with rollback on adoption
-        timeout. Always clears `info.reload_in_flight` and pops the
-        `_reloads_in_flight` entry in `finally` so supervision authority
-        is always recoverable.
+        """Synchronous orchestrator for `reload_module()` + bus MODULE_RELOAD_REQUEST entry point. Runs on
+        `_restart_executor`.
         """
-        # Phase 11 §11.I.6: lazy import to break the
+        # lazy import to break the
         # titan_hcl.reload ↔ titan_hcl.guardian_hcl circular import.
         from titan_hcl.orchestrator.module_registry import (
             ModuleState, ReloadState,
@@ -198,14 +130,6 @@ class OrchestratorReloadMixin:
                     swap_id, module_name, "failed",
                     "reload_in_flight", started_ts)
             if info.state != ModuleState.RUNNING:
-                # G18: info.state is an IN-PROCESS mirror that can LAG the
-                # canonical `module_<name>_state.bin` SHM slot. On a load-volatile
-                # box (T3 = 2 Titans / 4 cores), a boot OR prior-reload readiness
-                # wait can time out → info.state stuck STARTING while the worker's
-                # OWN slot already reached running. Trust the SHM slot (the
-                # canonical state per Preamble G18): if it shows running for the
-                # registered pid and that pid is alive, sync the stale mirror and
-                # proceed; else the module is genuinely not running.
                 _orig_state = info.state
                 synced = False
                 if info.pid is not None and self._pid_alive(info.pid):
@@ -216,9 +140,8 @@ class OrchestratorReloadMixin:
                         info.state = ModuleState.RUNNING
                         synced = True
                         logger.info(
-                            "[Guardian] reload '%s': info.state was %s but its "
-                            "SHM slot shows running (pid=%s) — synced to RUNNING "
-                            "(G18) before reload",
+                            "[Guardian] reload '%s': info.state was %s but its SHM slot shows running (pid=%s) — synced to RUNNING before "
+                            "reload",
                             module_name, _orig_state.value, info.pid)
                 if not synced:
                     self._write_reload_status(
@@ -258,20 +181,6 @@ class OrchestratorReloadMixin:
                 return self._rollback_reload(
                     rs, info, old_process, "spawn", spawn_err, started_ts)
 
-            # ── Step 4: confirm NEW is alive before retiring OLD ──────
-            # Phase B (RFP_shm_native_hot_reload): the §10.C bus ADOPTION
-            # handshake is RETIRED for reload. THIS orchestrator spawned NEW
-            # (rs.new_pid), so the ADOPTION_REQUEST/ACK round-trip is redundant —
-            # and it mis-routed in the peer-spawn split anyway: NEW's
-            # dst="guardian" adopt request reaches the guardian_hcl Supervisor,
-            # whose _reloads_in_flight is empty, so it NEVER fed this
-            # Orchestrator's rs.adoption_q → guaranteed adoption_timeout (the
-            # handoff's suspect (a), live-confirmed 2026-06-08: the 7-step never
-            # reached here because the lifecycle gate dropped the request first).
-            # NEW's readiness is confirmed by its pid-validated SHM slot in
-            # Step 7. Here we only assert NEW did not die in the instant after
-            # spawn before we retire OLD. (§10.C ADOPTION stays live for B.2.1
-            # kernel-swap — INV-4.)
             if not self._pid_alive(rs.new_pid):
                 return self._rollback_reload(
                     rs, info, old_process,
@@ -288,7 +197,7 @@ class OrchestratorReloadMixin:
                     "swap_id": swap_id,
                     "target_pid": old_pid,
                 }))
-            # SUPERVISION_SHUTDOWN_GRACE_S=10s implicit per SPEC §11.A —
+            # SUPERVISION_SHUTDOWN_GRACE_S=10s implicit
             # match Guardian.stop() semantics (gentle SIGTERM → 2s grace
             # for adopted workers; we have explicit grace here).
             shutdown_grace_deadline = time.time() + 10.0
@@ -330,10 +239,6 @@ class OrchestratorReloadMixin:
                         pass
                 info.process = rs.new_process
                 info.pid = rs.new_pid
-                # Queues: in socket-broker mode, both are None (worker
-                # rebinds via setup_worker_bus). In legacy mp.Queue mode,
-                # _spawn_for_reload pre-allocated rs.new_queue/send_queue
-                # and registered with the bus.
                 info.queue = rs.new_queue
                 info.send_queue = rs.new_send_queue
                 info.start_time = time.time()
@@ -343,41 +248,9 @@ class OrchestratorReloadMixin:
                 # so NEW gets boot grace without monitor_tick heartbeat-timeout
                 # restart-cycling it. Cleared in `finally`.
 
-            # ── Step 7: probe-new — wait for NEW (pid=rs.new_pid) to reach
-            # SHM state=running ──
-            # §11.I.2/§11.I.6 (D-SPEC-141): readiness is the worker's OWN
-            # `module_<name>_state.bin` SHM slot, NOT a MODULE_READY bus event
-            # (that broadcast was DELETED in Phase 11 — locked D1). Phase B
-            # (RFP_shm_native_hot_reload): use the PID-VALIDATED variant
-            # `_wait_for_reload_running` — OLD's SIGKILLed last-write
-            # (state="running", pid=old_pid) lingers in the shared name-keyed
-            # slot, so the pid-BLIND `_wait_for_module_running` would read it and
-            # return ready immediately even though NEW is still booting (the
-            # handoff's stale-OLD-running bug). Requiring entry.pid==rs.new_pid
-            # waits for NEW's own running transition. OLD is already dead by here
-            # (Step 5), so NEW is the sole writer — the probe contract
-            # (BOOTED→PROBING→RUNNING) drives cleanly with no dual-writer masking.
-            # Phase B: use the FULL remaining budget (bounded by the 30s
-            # MODULE_RELOAD_DEFAULT_TIMEOUT_S deadline), NOT the 10s
-            # MODULE_RELOAD_HAPPY_PATH_S cap. The 10s cap was sized for the OLD
-            # flow, where the §10.C adoption handshake had already pre-confirmed
-            # NEW reached subscribe-ack (booted), so the readiness wait only
-            # awaited the probe→running transition. Phase B retired adoption, so
-            # this wait now races NEW's FULL cold-boot (fork/exec + Python init +
-            # subscribe + probe + run) — 10s is too tight, especially the spawn
-            # latency under load (live T3 2026-06-08: ~8s spawn latency alone →
-            # ready_timeout, which left NEW running but info.state orphaned at
-            # STARTING, blocking the next reload's not_running validation). There
-            # is NO post-readiness rollback to reserve budget for — OLD is
-            # already dead by Step 5.
             timeout_left = max(1.0, deadline - time.time())
             if not self._wait_for_reload_running(
                     module_name, rs.new_pid, timeout_left):
-                # NEW didn't reach state=running within budget. OLD is dead,
-                # NEW is alive — this is NOT a rollback (no recovery path).
-                # Leave NEW running as the slot's new owner; the supervisor's
-                # SHM liveness/heartbeat detector handles a truly-stuck worker
-                # post-reload. Emit failed status so the initiator knows.
                 self._write_reload_status(
                     swap_id, module_name, "failed",
                     "ready_timeout", started_ts,
@@ -386,15 +259,6 @@ class OrchestratorReloadMixin:
                     swap_id, module_name, "failed",
                     "ready_timeout", started_ts)
 
-            # NEW reached state=running (pid-validated). Phase B: unlike the old
-            # `_wait_for_module_running`, `_wait_for_reload_running` does NOT
-            # mutate `info` (OLD remained the registered owner until Step 6's
-            # swap), so THIS block is now the sole finalize of info.state=RUNNING
-            # after the swap left it STARTING. (Pre-Phase-B this was a defensive
-            # guard against the D-SPEC-93 race where the swap reset state→STARTING
-            # after the slot already read running — T3 2026-05-19,
-            # knowledge_worker pid=1090355 stuck STARTING after pid=1090080
-            # SIGKILL.)
             with self._module_lock:
                 if info.state != ModuleState.RUNNING:
                     info.state = ModuleState.RUNNING
@@ -411,27 +275,18 @@ class OrchestratorReloadMixin:
                 swap_id, module_name, "ready", None, started_ts)
         finally:
             # Always release supervision authority on this module so
-            # monitor_tick can resume per §11.B.3 contract.
+            # monitor_tick can resume per contract.
             with self._reload_lock:
                 info.reload_in_flight = False
                 self._reloads_in_flight.pop(module_name, None)
 
     def _spawn_for_reload(self, rs: "ReloadState",
                           info: ModuleInfo) -> Optional[str]:
-        """Spawn NEW subprocess alongside OLD, populating rs.new_process /
-        rs.new_pid / rs.new_queue / rs.new_send_queue. Returns None on
-        success, an error string on failure.
-
-        Mirrors `start()`'s spawn block but does NOT touch `info.process`
-        — OLD stays the registered owner until the atomic swap in step 7.
+        """Spawn NEW subprocess alongside OLD, populating rs.new_process / rs.new_pid / rs.new_queue / rs.new_send_queue.
+        Returns None on success, an error string on failure.
         """
         import copy as _copy
         import multiprocessing
-        # Lazy import: `_module_wrapper` lives in titan_hcl.orchestrator.core,
-        # which imports this module's OrchestratorReloadMixin at load time —
-        # a top-level import here would be circular. By reload-time core is
-        # fully loaded. (Latent NameError until the lifecycle-gate fix let the
-        # 7-step actually reach spawn for the first time.)
         from titan_hcl.orchestrator.core import _module_wrapper
 
         method = info.spec.start_method
@@ -439,10 +294,6 @@ class OrchestratorReloadMixin:
             method = "fork"
         ctx = multiprocessing.get_context(method)
 
-        # Mirror start() queue-allocation logic. In socket-broker mode
-        # the worker rebinds via setup_worker_bus() so both queues are
-        # None. In legacy mode we allocate ctx.Queue() for bidirectional
-        # bus routing.
         if self.bus.has_socket_broker:
             rs.new_queue = None
             rs.new_send_queue = None
@@ -450,12 +301,6 @@ class OrchestratorReloadMixin:
             rs.new_queue = ctx.Queue(maxsize=10000)
             rs.new_send_queue = ctx.Queue(maxsize=10000)
 
-        # SPEC §11.B.3 Phase B — deep-copy config + inject swap_id so the
-        # NEW worker's setup_worker_bus emits ADOPTION_REQUEST on initial
-        # subscribe-ack. deep-copy prevents OLD's spec.config from being
-        # mutated (which would race with concurrent reloads on other
-        # modules). _module_wrapper pops the key before passing config
-        # down to entry_fn so worker code sees its normal config dict.
         reload_config = _copy.deepcopy(info.spec.config) \
             if isinstance(info.spec.config, dict) else {}
         reload_config["_phase_b_reload_swap_id"] = rs.swap_id
@@ -495,13 +340,8 @@ class OrchestratorReloadMixin:
                          old_process: Optional[Process],
                          failed_step: str, reason: str,
                          started_ts: float) -> dict:
-        """Rollback path — kill NEW (still alive at this point), leave OLD
-        untouched as sole owner. Caller is responsible for clearing
-        `info.reload_in_flight` (done in `_reload_module_sync` `finally`).
-
-        Only valid for failures BEFORE step 6 (MODULE_SHUTDOWN to OLD) —
-        after that, OLD is dead and there's no recovery path. Step 8
-        ready_timeout is handled separately as a SOFT failure.
+        """Rollback path — kill NEW (still alive at this point), leave OLD untouched as sole owner. Caller is responsible
+        for clearing `info.reload_in_flight` (done in `_reload_module_sync` `finally`).
         """
         logger.warning(
             "[Guardian] Reload rollback for '%s' (swap_id=%s): step=%s "
@@ -539,19 +379,7 @@ class OrchestratorReloadMixin:
     def _write_reload_status(self, swap_id: str, module_name: str, status: str,
                              reason: Optional[str], started_ts: float,
                              *, new_pid: int = 0, old_pid: int = 0) -> None:
-        """Write one reload status transition to the orchestrator-owned
-        `reload_status.bin` SHM slot (per `RFP_shm_native_hot_reload.md` Phase A).
-
-        REPLACES the legacy `_emit_reload_ack` `dst="all"` MODULE_RELOAD_ACK
-        bus broadcast — a SPEC §8.2 / Preamble G18 violation (reload *state*
-        belongs in SHM, not a bus fan-out). The initiator
-        (`GuardianHCLClient.reload_module`) polls this slot by `swap_id`.
-        Intermediate (`spawning`/`adopted`) AND terminal
-        (`ready`/`failed`/`rolled_back`) statuses are stamped into the
-        per-module ring (Observatory progress); the initiator resolves only on
-        a terminal status. `total_elapsed_ms` is recorded on every write for
-        end-to-end timing.
-        """
+        """Write one reload status transition to the orchestrator-owned `reload_status.bin` SHM slot."""
         from titan_hcl.core.reload_status import ReloadStatusEntry
         writer = self._ensure_reload_status_writer()
         if writer is None:
@@ -579,8 +407,7 @@ class OrchestratorReloadMixin:
     @staticmethod
     def _reload_result(swap_id: str, module_name: str, status: str,
                        reason: Optional[str], started_ts: float) -> dict:
-        """Build the dict returned by `reload_module()` / `_reload_module_sync`.
-        Mirrors MODULE_RELOAD_ACK payload shape per SPEC §8.3."""
+        """Build the dict returned by `reload_module()` / `_reload_module_sync`. Mirrors MODULE_RELOAD_ACK payload shape"""
         return {
             "swap_id": swap_id,
             "module_name": module_name,
@@ -591,12 +418,7 @@ class OrchestratorReloadMixin:
         }
 
     def _reason_string_to_canonical(self, reason: str) -> SupervisionReason:
-        """Map Guardian's free-form reason strings to canonical
-        SupervisionReason enum values per SPEC §11.B step 2.
-
-        Best-effort heuristic — exit-code-based classification (used by
-        monitor_tick when an exitcode is observable) is more accurate.
-        """
+        """Map Guardian's free-form reason strings to canonical SupervisionReason enum values per step 2."""
         r = reason.lower()
         if "heartbeat" in r or "starved" in r or "stall" in r:
             return SupervisionReason.HANG
@@ -622,14 +444,7 @@ class OrchestratorReloadMixin:
         return SupervisionReason.OTHER
 
     def _dispatch_reload_request(self, msg: dict) -> None:
-        """SPEC §8.3 entry point — submit a MODULE_RELOAD_REQUEST to the
-        reload orchestrator on _restart_executor.
-
-        Validates the request shape + dispatches; emits an immediate
-        MODULE_RELOAD_ACK status="failed" for malformed/unknown-module
-        requests without spawning anything. Successful dispatch returns
-        the executor Future — caller's request-progress visibility is
-        via subsequent MODULE_RELOAD_ACK frames on the bus."""
+        """entry point — submit a MODULE_RELOAD_REQUEST to the reload orchestrator on _restart_executor."""
         payload = msg.get("payload", {}) or {}
         module_name = payload.get("module_name")
         new_module_path = payload.get("new_module_path")

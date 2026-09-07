@@ -1,35 +1,4 @@
 //! bus_client — Connect to the kernel-owned main bus broker as a client.
-//!
-//! Per SPEC §6.3 (HKDF authkey + HMAC handshake) + §8.0 priority lanes +
-//! §8.6 SPHERE_PULSE row + §9.A unified-spirit-rs row.
-//!
-//! Wire protocol (mirroring `titan-bus::server::perform_handshake` server
-//! side):
-//! 1. Connect to `/tmp/titan_bus_<id>.sock` via `tokio::net::UnixStream`.
-//! 2. Server sends a 32-byte challenge (raw, no length prefix).
-//! 3. Client computes `HMAC-SHA256(authkey, challenge)` (32 bytes raw)
-//!    and writes back to the socket.
-//! 4. Server verifies in constant time. On success, framed messages flow.
-//! 5. Client sends `BUS_SUBSCRIBE` with `src=<our_name>` + msgpack payload
-//!    `{"topics": [...]}`. Broker holds the subscription state.
-//! 6. Client receives length-prefixed msgpack frames; the recv loop
-//!    auto-responds to `BUS_PING` with `BUS_PONG` directly via the
-//!    shared write half — `BUS_PING` is never forwarded to the caller's
-//!    events stream. Per SPEC §3.1 D10 + §10.B; closes rFP chunk 9D.
-//!
-//! Designed to be reused by other Rust binaries (substrate, daemons) —
-//! kept in this crate for C-S4 since the trinity daemons get their own
-//! bus client wiring in C-S5/C-S6 (master plan §10.5–§10.6).
-//!
-//! Usage:
-//! ```ignore
-//! let client = BusClient::connect(&path, &authkey, "unified-spirit").await?;
-//! client.subscribe(&["SPHERE_PULSE", "KERNEL_SHUTDOWN_ANNOUNCE"]).await?;
-//! let mut events = client.events();
-//! while let Some(event) = events.recv().await {
-//!     match event { InboundEvent::Message { msg_type, raw_bytes, .. } => /* dispatch */ }
-//! }
-//! ```
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,16 +14,14 @@ use crate::message::{decode_header, encode_simple, MsgHeader};
 use titan_core::constants::{FRAME_AUTH_TAG_BYTES, FRAME_CHALLENGE_BYTES};
 use titan_core::frame::{compute_hmac, decode_length_prefix, encode_frame, FRAME_MAX_FRAME_BYTES};
 
-/// Shared write half so the recv loop can auto-PONG on `BUS_PING`
-/// without bouncing through the caller. Per SPEC §3.1 D10 + §10.B —
+/// Shared write half so the recv loop can auto-PONG on `BUS_PING` without bouncing through the caller. Per + —
 /// subscriber MUST pong; broker drops connection at 15s of missed pongs.
 type SharedWrite = Arc<Mutex<tokio::net::unix::OwnedWriteHalf>>;
 
 /// Errors during bus client connect / handshake / I/O.
 #[derive(Debug, thiserror::Error)]
 pub enum BusClientError {
-    /// Could not connect to the broker socket. Likely the kernel hasn't
-    /// bound yet (boot-order race) or path is wrong.
+    /// Could not connect to the broker socket. Likely the kernel hasn't bound yet (boot-order race) or path is wrong.
     #[error("connect to {path}: {source}")]
     Connect {
         /// Socket path attempted.
@@ -64,13 +31,6 @@ pub enum BusClientError {
         source: std::io::Error,
     },
     /// Any socket i/o error — handshake, publish, or subscribe.
-    ///
-    /// NOTE (BUG-KERNEL-STATE-PUBLISH-BROKEN-PIPE-HOTLOOP-20260816): this was
-    /// `HandshakeIo`, rendered as `"handshake io: {0}"`. Because it carries
-    /// `#[from] std::io::Error`, EVERY io error in this crate — including a
-    /// plain `write_all` EPIPE on the publish path — was reported as a
-    /// *handshake* failure. Four million log lines named the wrong subsystem.
-    /// A diagnostic that misdirects is a defect in its own right.
     #[error("bus io: {0}")]
     Io(#[from] std::io::Error),
     /// Frame encoding (publish) errored — payload exceeds size cap.
@@ -98,45 +58,34 @@ pub enum InboundEvent {
         /// Original msgpack bytes — caller decodes per message type.
         raw_bytes: Vec<u8>,
     },
-    /// Broker closed the connection / network error. Caller may
-    /// reconnect via `BusClient::connect`.
+    /// Broker closed the connection / network error. Caller may reconnect via `BusClient::connect`.
     Disconnected {
         /// Reason text for telemetry.
         reason: String,
     },
 }
 
-/// Connected bus client. Splits the socket into a shared write half
-/// (held by `BusClient` for publish/subscribe + by the recv task for
-/// auto-PONG) and read half (driven by an internal task that emits
-/// `InboundEvent`s on `events_rx`).
+/// Connected bus client. Splits the socket into a shared write half (held by `BusClient` for publish/subscribe +
+/// by the recv task for auto-PONG) and read half (driven by an internal task that emits `InboundEvent`s on
+/// `events_rx`).
 pub struct BusClient {
     write_half: SharedWrite,
     events_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<InboundEvent>>,
     recv_task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     name: String,
-    // ── Auto-reconnect state (BUG-KERNEL-STATE-PUBLISH-BROKEN-PIPE-HOTLOOP) ──
-    // Everything needed to rebuild the connection in place. Before this, the
-    // socket was established exactly once in `connect()` and never rebuilt:
-    // when the peer died (an OOM kill on 2026-08-15 17:53:05), `write_all`
-    // returned EPIPE on every subsequent publish FOREVER — ~105 failures/sec
-    // for days, each one `warn!`-logged, and every tick truncated at the
-    // publish step so the work after it never ran.
     socket_path: PathBuf,
     authkey: Vec<u8>,
-    /// Kept so a re-spawned recv loop feeds the SAME `events_rx` the caller
-    /// already holds — reconnect must be invisible to the consumer.
+    /// Kept so a re-spawned recv loop feeds the SAME `events_rx` the caller already holds — reconnect must be
+    /// invisible to the consumer.
     events_tx: mpsc::UnboundedSender<InboundEvent>,
-    /// Last subscription, replayed after a reconnect. A reconnected client
-    /// that forgot its topics is silently deaf, which is worse than the
-    /// disconnect it just recovered from.
+    /// Last subscription, replayed after a reconnect. A reconnected client that forgot its topics is silently deaf,
+    /// which is worse than the disconnect it just recovered from.
     subscription: Mutex<Option<(Vec<String>, bool)>>,
     reconnect: Mutex<ReconnectState>,
 }
 
-/// Backoff bookkeeping so a hot publish path (the trinity daemons publish
-/// every tick, ~100/s) cannot turn into a connect() storm against a broker
-/// that is still down.
+/// Backoff bookkeeping so a hot publish path (the trinity daemons publish every tick, ~100/s) cannot turn into a
+/// connect() storm against a broker that is still down.
 #[derive(Debug)]
 struct ReconnectState {
     consecutive_failures: u32,
@@ -149,9 +98,6 @@ const RECONNECT_BASE: Duration = Duration::from_millis(250);
 const RECONNECT_MAX: Duration = Duration::from_secs(5);
 
 /// Is this io error the socket telling us the peer is gone?
-///
-/// Only these are worth a reconnect. A framing/encoding error would recur
-/// identically on a fresh socket, so retrying it would be a spin.
 fn is_peer_gone(e: &std::io::Error) -> bool {
     use std::io::ErrorKind::*;
     matches!(
@@ -161,9 +107,8 @@ fn is_peer_gone(e: &std::io::Error) -> bool {
 }
 
 impl BusClient {
-    /// Connect, perform HMAC handshake, spawn the recv loop. Caller is
-    /// responsible for calling [`BusClient::subscribe`] before any
-    /// publishes since subscription identifies us to the broker.
+    /// Connect, perform HMAC handshake, spawn the recv loop. Caller is responsible for calling
+    /// [`BusClient::subscribe`] before any publishes since subscription identifies us to the broker.
     pub async fn connect(
         socket_path: &Path,
         authkey: &[u8],
@@ -217,14 +162,6 @@ impl BusClient {
     }
 
     /// Rebuild the connection in place, then replay the subscription.
-    ///
-    /// Called from the publish path when the socket reports the peer is gone.
-    /// The caller holds the write-half lock and passes it in, so the new write
-    /// half is installed atomically with respect to other publishers.
-    ///
-    /// Backoff is mandatory here, not a nicety: the trinity daemons publish
-    /// every tick (~100/s), so an un-throttled reconnect would hammer
-    /// `UnixStream::connect` a hundred times a second while the broker is down.
     async fn reconnect_in_place(
         &self,
         w: &mut tokio::net::unix::OwnedWriteHalf,
@@ -315,24 +252,15 @@ impl BusClient {
         Ok(())
     }
 
-    /// Send `BUS_SUBSCRIBE` to the broker with our `src` name + topic list.
-    /// `reply_only=false` is the broadcast-consumer default; pass `true` to
-    /// declare the subscriber consumes only targeted `dst=<name>` messages
-    /// (SPEC §8.2 v1.4.0 D-SPEC-42).
+    /// Send `BUS_SUBSCRIBE` to the broker with our `src` name + topic list. `reply_only=false` is the broadcast-
+    /// consumer default; pass `true` to declare the subscriber consumes only targeted `dst=<name>` messages.
     pub async fn subscribe(&self, topics: &[&str]) -> Result<(), BusClientError> {
         self.subscribe_with_intent(topics, false).await
     }
 
-    /// Send `BUS_SUBSCRIBE` with explicit `reply_only` intent (D-SPEC-42).
-    /// `reply_only=true` ↔ subscriber receives ONLY targeted `dst=<name>`
-    /// messages (never `dst="all"` broadcasts). The broker silently skips
-    /// reply_only subscribers from broadcast fan-out.
-    ///
-    /// SPEC §8.2 line 789 payload schema: `{name, topics, reply_only}` as a
-    /// nested Map. Per SPEC §8.10 the wire format is byte-identical to Python
-    /// `bus_socket.py:_send_subscribe_frame` (line 1391-1396) — payload is
-    /// embedded as `MpValue::Map`, NOT `MpValue::Binary`. Closure of the
-    /// pre-2026-05-13 parity gap: `rFP_worker_broadcast_topics_completion §4.C-ter`.
+    /// Send `BUS_SUBSCRIBE` with explicit `reply_only` intent. `reply_only=true` ↔ subscriber receives ONLY targeted
+    /// `dst=<name>` messages (never `dst="all"` broadcasts). The broker silently skips reply_only subscribers from
+    /// broadcast fan-out.
     pub async fn subscribe_with_intent(
         &self,
         topics: &[&str],
@@ -363,18 +291,13 @@ impl BusClient {
         }
     }
 
-    /// Publish a message. Caller passes the full msgpack envelope (already
-    /// includes `type`, `src`, `dst`, `payload` keys per `encode_simple`).
+    /// Publish a message. Caller passes the full msgpack envelope (already includes `type`, `src`, `dst`, `payload`
+    /// keys per `encode_simple`).
     pub async fn publish_envelope(&self, envelope_bytes: &[u8]) -> Result<(), BusClientError> {
         let frame = encode_frame(envelope_bytes)?;
         let mut w = self.write_half.lock().await;
         match w.write_all(&frame).await {
             Ok(()) => Ok(()),
-            // BUG-KERNEL-STATE-PUBLISH-BROKEN-PIPE-HOTLOOP-20260816: the peer
-            // is gone. Previously this returned EPIPE and the socket stayed
-            // dead forever — on T1 that meant ~105 failed publishes/sec for
-            // days, and every caller tick truncated at its publish step.
-            // Rebuild the connection once and retry this frame.
             Err(e) if is_peer_gone(&e) => {
                 self.reconnect_in_place(&mut w).await?;
                 w.write_all(&frame).await?;
@@ -384,16 +307,7 @@ impl BusClient {
         }
     }
 
-    /// Convenience: publish a message with type + dst + structured payload.
-    /// `src` defaults to our client name.
-    ///
-    /// `payload` is a `rmpv::Value` (typically `Value::Map(...)` per the
-    /// message-specific schema in SPEC §8.x). The envelope is encoded with
-    /// the payload embedded as a structured msgpack value per SPEC §8.2
-    /// line 789 + §8.10 line 900 — NOT wrapped as `MpValue::Binary`. Python
-    /// ground truth at `bus_socket.py:1391-1396` produces byte-identical
-    /// output. Closure of the pre-2026-05-13 parity gap:
-    /// `rFP_worker_broadcast_topics_completion §4.C-ter`.
+    /// Convenience: publish a message with type + dst + structured payload. `src` defaults to our client name.
     pub async fn publish(
         &self,
         msg_type: &str,
@@ -404,15 +318,15 @@ impl BusClient {
         self.publish_envelope(&envelope).await
     }
 
-    /// Internal: respond `BUS_PONG` to broker `BUS_PING`. Called by the
-    /// recv loop via the events channel — caller's poll loop pings us.
+    /// Internal: respond `BUS_PONG` to broker `BUS_PING`. Called by the recv loop via the events channel — caller's
+    /// poll loop pings us.
     pub async fn send_pong(&self) -> Result<(), BusClientError> {
         let envelope = encode_simple("BUS_PONG", Some(self.name.as_str()), Some("broker"), None)?;
         self.publish_envelope(&envelope).await
     }
 
-    /// Receive the next inbound event. Returns `None` when the recv task
-    /// exits (broker closed, network error). Caller filters on msg_type.
+    /// Receive the next inbound event. Returns `None` when the recv task exits (broker closed, network error). Caller
+    /// filters on msg_type.
     pub async fn recv(&self) -> Option<InboundEvent> {
         let mut rx = self.events_rx.lock().await;
         rx.recv().await
@@ -433,13 +347,8 @@ impl BusClient {
     }
 }
 
-/// Build `{name, topics, reply_only}` as a `rmpv::Value::Map` per SPEC §8.2
-/// line 789 payload schema. SPEC §8.10 byte-identical guarantee: matches
-/// Python ground truth at `bus_socket.py:1391-1396` shape.
-///
-/// SPEC §8.2 v1.4.0 (D-SPEC-42) — `reply_only` carries connection-level
-/// subscriber-intent flag. SPEC §8.2 v1.3.0 — `name` field is the canonical
-/// subscriber name used for multi-name alias semantics.
+/// Build `{name, topics, reply_only}` as a `rmpv::Value::Map` per line 789 payload schema. byte-identical
+/// guarantee: matches Python ground truth at `bus_socket.py:1391-1396` shape.
 fn build_subscribe_payload(name: &str, topics: &[&str], reply_only: bool) -> rmpv::Value {
     let topic_values: Vec<rmpv::Value> = topics
         .iter()
@@ -461,13 +370,10 @@ fn build_subscribe_payload(name: &str, topics: &[&str], reply_only: bool) -> rmp
     ])
 }
 
-/// Recv loop — reads length-prefixed frames, decodes headers, dispatches
-/// to events_tx. Auto-handles `BUS_PING` by writing `BUS_PONG` directly
-/// via the shared write half (no caller intervention required); BUS_PING
-/// is consumed and never forwarded to events_tx. Per SPEC §3.1 D10 +
-/// §10.B 3-layer heartbeat hierarchy. Closes rFP_phase_c_close_all_runtime_gaps
-/// chunk 9D — without auto-PONG every Rust subscriber missed pongs and the
-/// broker dropped the connection at 15s, cascade-killing the kernel within
+/// Recv loop — reads length-prefixed frames, decodes headers, dispatches to events_tx. Auto-handles `BUS_PING` by
+/// writing `BUS_PONG` directly via the shared write half (no caller intervention required); BUS_PING is consumed
+/// and never forwarded to events_tx. Per + 3-layer heartbeat hierarchy. Closes chunk 9D — without auto-PONG every
+/// Rust subscriber missed pongs and the broker dropped the connection at 15s, cascade-killing the kernel within
 /// 25-30s of every boot.
 async fn run_recv_loop(
     mut read_half: tokio::net::unix::OwnedReadHalf,
@@ -529,10 +435,6 @@ async fn run_recv_loop(
             }
         };
 
-        // Auto-PONG: short-circuit BUS_PING by writing a BUS_PONG envelope
-        // directly via the shared write half. Per SPEC §3.1 D10 + §10.B —
-        // subscriber MUST pong; broker drops connection at 15s of missed
-        // pongs (3-missed-pings rule). BUS_PING is NOT forwarded to caller.
         if msg_type == "BUS_PING" {
             match encode_simple("BUS_PONG", Some(name.as_str()), Some("broker"), None) {
                 Ok(envelope) => match encode_frame(&envelope) {
@@ -574,20 +476,9 @@ async fn run_recv_loop(
     }
 }
 
-/// Extract the structured payload from a msgpack envelope's `"payload"`
-/// field. Returns the payload as a `rmpv::Value` (typically `Value::Map(...)`
-/// per the message-specific schema in SPEC §8.x). Callers traverse the Value
-/// directly per message-type schema — NO additional msgpack-decode step is
-/// needed.
-///
-/// SPEC §8.2 line 789 + §8.10 line 900: the `payload` envelope field is a
-/// structured Value per the per-message schema, NOT an opaque `MpValue::Binary`
-/// blob. This function returns the Value as-is so consumers see the
-/// structure the SPEC defines.
-///
-/// Pre-2026-05-13 signature returned `Option<Vec<u8>>` matching the buggy
-/// Rust encoder that wrapped payload as Binary. Closure of the parity gap:
-/// `rFP_worker_broadcast_topics_completion §4.C-ter` (2026-05-13).
+/// Extract the structured payload from a msgpack envelope's `"payload"` field. Returns the payload as a
+/// `rmpv::Value` (typically `Value::Map(...)` per the message-specific schema). Callers traverse the Value
+/// directly per message-type schema — NO additional msgpack-decode step is needed.
 pub fn extract_payload(envelope_bytes: &[u8]) -> Option<rmpv::Value> {
     let value: rmpv::Value =
         rmpv::decode::read_value(&mut std::io::Cursor::new(envelope_bytes)).ok()?;
@@ -611,9 +502,8 @@ mod tests {
     use tempfile::tempdir;
     use titan_core::frame::compute_hmac;
 
-    /// Helper: run a fake broker server that completes one handshake
-    /// against the supplied authkey, then immediately closes the socket.
-    /// Returns the socket path.
+    /// Helper: run a fake broker server that completes one handshake against the supplied authkey, then immediately
+    /// closes the socket. Returns the socket path.
     async fn fake_broker_handshake_only(
         authkey: Vec<u8>,
     ) -> (tempfile::TempDir, std::path::PathBuf, JoinHandle<()>) {
@@ -650,16 +540,7 @@ mod tests {
         assert_eq!(&response[..], &expected[..], "handshake mismatch");
     }
 
-    /// FALSIFIER for BUG-KERNEL-STATE-PUBLISH-BROKEN-PIPE-HOTLOOP-20260816.
-    ///
-    /// The peer dies (on T1: an OOM kill at 2026-08-15 17:53:05) and a new
-    /// broker later listens on the same path. Before the fix, `BusClient`
-    /// connected exactly once, so every later publish returned EPIPE forever —
-    /// ~105 failures/second for days, each `warn!`-logged, and every caller
-    /// tick truncated at its publish step.
-    ///
-    /// Asserts the OUTCOME, not the call: the SECOND broker must actually
-    /// RECEIVE the bytes. "publish returned Ok" would not prove delivery.
+    /// FALSIFIER for.
     #[tokio::test]
     async fn publish_reconnects_and_delivers_after_peer_dies() {
         let authkey = b"shared-secret-32-bytes-exactly!!".to_vec();
@@ -763,11 +644,6 @@ mod tests {
 
     #[tokio::test]
     async fn connect_fails_with_wrong_authkey() {
-        // C4-2b1 bus_client test 2: handshake mismatch is detected
-        // server-side. The client `connect()` may still return Ok
-        // (handshake bytes flow either way), but subsequent reads
-        // surface as `Disconnected`. We verify the recv loop reports
-        // disconnection within a reasonable window.
         let server_key = b"server-side-authkey-32-bytes-xx!".to_vec();
         let client_key = b"WRONG-side-authkey-32-bytes-xxx!".to_vec();
         let (_dir, path, _server_task) = fake_broker_handshake_only(server_key.clone()).await;
@@ -787,9 +663,9 @@ mod tests {
 
     #[test]
     fn extract_payload_returns_nested_map() {
-        // SPEC §8.2 line 789 + §8.10 line 900: envelope payload is a nested
+        // line 789 + line 900: envelope payload is a nested
         // structured Value (Map per per-message schema), NOT an opaque
-        // Binary blob. Validates the §4.C-ter wire-protocol parity closure.
+        // Binary blob. Validates the wire-protocol parity closure.
         let inner = rmpv::Value::Map(vec![(
             rmpv::Value::String("phase".into()),
             rmpv::Value::F64(1.234),
@@ -814,8 +690,8 @@ mod tests {
 
     #[test]
     fn build_subscribe_payload_produces_spec_schema() {
-        // SPEC §8.2 line 789 payload schema: {name, topics, reply_only}.
-        // Verifies the §4.C-ter wire-protocol shape matches Python ground
+        // line 789 payload schema: {name, topics, reply_only}.
+        // Verifies the wire-protocol shape matches Python ground
         // truth at bus_socket.py:1391-1396 (nested Map with three keys).
         let payload = build_subscribe_payload(
             "inner-body",
@@ -850,17 +726,17 @@ mod tests {
                 }
             }
         }
-        assert!(name_found, "SPEC §8.2 v1.3.0 name field present");
-        assert!(topics_found, "SPEC §8.2 topics array present");
+        assert!(name_found, "name field present");
+        assert!(topics_found, "topics array present");
         assert!(
             reply_only_found,
-            "SPEC §8.2 v1.4.0 D-SPEC-42 reply_only present"
+            "reply_only present"
         );
     }
 
     #[test]
     fn build_subscribe_payload_reply_only_true() {
-        // SPEC §8.2 v1.4.0 D-SPEC-42: reply_only=true intent declaration.
+        // reply_only=true intent declaration.
         let payload = build_subscribe_payload("rpc_reply", &[], true);
         let entries = match payload {
             rmpv::Value::Map(e) => e,
@@ -879,11 +755,6 @@ mod tests {
 
     #[test]
     fn subscribe_payload_round_trips_through_full_envelope_per_spec_8_10() {
-        // §4.C-ter closure gate: the FULL envelope path (encode_simple →
-        // extract_payload) MUST preserve the nested Map shape per SPEC §8.10.
-        // The pre-2026-05-13 bug slipped CI because two existing unit tests
-        // exercised only the inner build_subscribe_payload helper, never the
-        // full envelope. This test fixes that gap.
         let payload = build_subscribe_payload(
             "inner-body",
             &["UNIFIED_SPIRIT_FILTER_DOWN", "INNER_SPIRIT_FILTER_DOWN"],

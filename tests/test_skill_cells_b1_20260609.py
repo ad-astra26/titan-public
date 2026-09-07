@@ -1,10 +1,6 @@
-"""EEL Pillar B1 — skill_store re-key: outcome × task-shape cells + per-use
-scoring + polarity guard + legacy migration (RFP §7.B1 / SPEC §25.1 INV-Syn-29 /
-arch §8.1 v0.29.0). Also asserts the D-SPEC-154 / INV-Syn-30 PK-only invariant
-(no secondary ART indexes on the B1 tables) + delete-on-drain queue bounding.
-
-Covers the gates: EEL-G2 (positive skill from a single oracle-verified success →
-promoted → delegatable) + EEL-G4 (a [negative] cell is never delegated).
+"""EEL Pillar B1 — skill_store re-key: outcome × task-shape cells + per-use scoring + polarity guard + legacy
+migration (arch). Also asserts the / PK-only invariant (no secondary ART indexes on the B1 tables) + delete-
+on-drain queue bounding.
 """
 import duckdb
 import pytest
@@ -25,7 +21,7 @@ def _store(tmp_path, conn=None):
     ), conn
 
 
-# ── skill_id identity (re-derived from the outcome — INV-Syn-29) ─────────────
+# ── skill_id identity (re-derived from the outcome) ─────────────
 
 def test_skill_id_stable_and_outcome_keyed():
     a = compute_skill_id("web_api_oracle", "defi-lookup")
@@ -39,7 +35,7 @@ def test_skill_id_stable_and_outcome_keyed():
 # ── reduce_time_cost (the synthesis-reduction proficiency — NOT IQL) ─────────
 
 def test_reduce_time_cost_single_success_promotable():
-    # one oracle-verified success → proficiency 1.0 (≥ promote_floor 0.7) → EEL-G2
+    # one oracle-verified success → proficiency 1.0 (≥ promote_floor 0.7) → EEL
     assert reduce_time_cost(1, 0, 1.0) == 1.0
 
 
@@ -49,7 +45,7 @@ def test_reduce_time_cost_failure_dominant_low():
     assert reduce_time_cost(0, 0, 0.0) == 0.0
 
 
-# ── EEL-G2: single oracle-verified success → promoted ────────────────────────
+# ── EEL-: single oracle-verified success → promoted ────────────────────────
 
 def test_single_success_promotes_and_is_matchable(tmp_path):
     store, _ = _store(tmp_path)
@@ -85,7 +81,7 @@ def test_entity_generalization_same_skill_reinforced(tmp_path):
     assert sk["cells"][0]["b_i"] == 3 and sk["cells"][0]["success_count"] == 3
 
 
-# ── EEL-G4: polarity guard — a [negative] cell is never delegated ────────────
+# ── EEL-: polarity guard — a [negative] cell is never delegated ────────────
 
 def test_failure_dominant_is_negative_and_excluded_from_match(tmp_path):
     store, _ = _store(tmp_path)
@@ -167,14 +163,10 @@ def test_drain_marks_processed(tmp_path):
     assert store.drain_score_events()["drained"] == 0
 
 
-# ── legacy migration (never-delete §8.4 / INV-3) ─────────────────────────────
+# ── legacy migration (never-delete) ─────────────────────────────
 
 def test_legacy_migration_preserves_pre_b1_table(tmp_path):
     conn = duckdb.connect(":memory:")
-    # Simulate a pre-B1 procedural_skills (skill_id PK, NO oracle_id column) WITH
-    # its secondary indexes — those dependents are what blocked the RENAME live
-    # on T3 (2026-06-09): DuckDB errors "Cannot alter entry … entries depend on
-    # it" unless they're dropped first. This reproduces that exact failure.
     conn.execute(
         "CREATE TABLE procedural_skills ("
         " skill_id TEXT PRIMARY KEY, name TEXT, nl_description TEXT, "
@@ -206,13 +198,13 @@ def test_fresh_install_no_legacy(tmp_path):
     assert not legacy, "fresh install must not create a legacy table"
 
 
-# ── PK-only — no secondary ART indexes (INV-Syn-30 / D-SPEC-154) ─────────────
+# ── PK-only — no secondary ART indexes ─────────────
 
 def test_b1_tables_are_pk_only(tmp_path):
-    """The three B1 tables carry ONLY their PRIMARY KEY — no secondary ART
-    indexes (the runtime-corruption source behind the actr_buffers-class FATAL
-    crash-loop). `duckdb_indexes()` lists only explicit secondary indexes; the
-    PK index is implicit + unlisted → expect EMPTY for every table."""
+    """The three B1 tables carry ONLY their PRIMARY KEY — no secondary ART indexes (the runtime-corruption source
+    behind the actr_buffers-class FATAL crash-loop). `duckdb_indexes()` lists only explicit secondary indexes; the
+    PK index is implicit + unlisted → expect EMPTY for every table.
+    """
     store, conn = _store(tmp_path)
     for table in ("procedural_skills", "skill_cells", "skill_score_events"):
         rows = conn.execute(
@@ -223,9 +215,9 @@ def test_b1_tables_are_pk_only(tmp_path):
 
 
 def test_b1_boot_self_heals_stray_secondary_indexes(tmp_path):
-    """A B1-shaped DB that picked up stray secondary indexes from the initial
-    deploy is self-healed on the next store boot (DROP IF EXISTS — no operator
-    script, D-SPEC-154)."""
+    """A B1-shaped DB that picked up stray secondary indexes from the initial deploy is self-healed on the next store
+    boot (DROP IF EXISTS — no operator script).
+    """
     conn = duckdb.connect(":memory:")
     # First boot creates the B1 tables PK-only.
     _store(tmp_path, conn=conn)
@@ -244,13 +236,13 @@ def test_b1_boot_self_heals_stray_secondary_indexes(tmp_path):
     assert after == set(), f"self-heal must drop stray B1 secondary indexes, left {after}"
 
 
-# ── delete-on-drain — bound the queue (INV-Syn-30 / D-SPEC-154) ──────────────
+# ── delete-on-drain — bound the queue ──────────────
 
 def test_drain_purges_processed_events_past_window(tmp_path):
-    """Processed score events older than PROCESSED_PURGE_WINDOW_S are DELETEd on
-    drain so the queue (which is intentionally unindexed) cannot grow unbounded
-    and re-introduce ART churn. A within-window processed row is retained for the
-    idempotent-enqueue dedup."""
+    """Processed score events older than PROCESSED_PURGE_WINDOW_S are DELETEd on drain so the queue (which is
+    intentionally unindexed) cannot grow unbounded and re-introduce ART churn. A within-window processed row is
+    retained for the idempotent-enqueue dedup.
+    """
     from titan_hcl.synthesis.skill_store import PROCESSED_PURGE_WINDOW_S
 
     now = [10_000.0]

@@ -1,34 +1,4 @@
-"""
-Memory Module Proxy — bridge to the supervised Memory process.
-
-Phase C Session 2 of rFP_phase_c_async_shm_consumer_migration §4.C.13
-(LANDED 2026-05-07).
-
-State-lookup methods migrated to non-blocking SHM read via
-``StateRegistryReader`` against ``memory_state.bin`` (published by
-``memory_worker`` @ 1 Hz). Closes the second-layer deadlock surface
-py-spy revealed post-Session-1 — outer-sensor sidecars stuck inside
-``memory_proxy.get_growth_metrics → bus.request`` once spirit_proxy
-unblocked.
-
-Migrated to SHM-direct (3 methods):
-  - ``get_persistent_count``     → memory_state.bin.persistent_count
-  - ``get_memory_status``        → memory_state.bin (cognee_ready,
-                                    persistent_count, mempool_size)
-  - ``get_growth_metrics``       → memory_state.bin (learning_velocity,
-                                    directive_alignment, plus raw
-                                    counts so non-default
-                                    node_saturation_24h still works)
-
-Methods that REMAIN bus-RPC (true work-RPCs, parameterized queries):
-``query``, ``add_memory``, ``add_to_mempool``, ``fetch_mempool``,
-``fetch_mempool_for_observatory``, ``get_top_memories``,
-``get_top_memories_for_observatory``, ``get_topology``,
-``get_knowledge_graph``, ``run_meditation``. These are NOT in sidecar /
-hot-path code (FastAPI endpoints + dashboard + explicit user actions),
-so they don't recreate the sidecar deadlock. Migration to
-``bus.request_async`` with bounded timeout is Session 3 §4.C.13bis.
-"""
+"""Memory Module Proxy — bridge to the supervised Memory process."""
 import asyncio
 import concurrent.futures
 import logging
@@ -65,23 +35,7 @@ logger = logging.getLogger(__name__)
 
 
 class _IngestCompletionRegistry:
-    """Routes MEMORY_INGEST_COMPLETED broadcasts to per-request_id Futures.
-
-    Phase B (rFP §3.4.1): `add_memory` migrated from work-RPC to one-way
-    publish on `MEMORY_INGEST_REQUEST`; the worker emits a broadcast
-    `MEMORY_INGEST_COMPLETED` carrying the original `request_id` so callers
-    that need the result (`add_memory_with_completion`, `inject_memory`)
-    can correlate.
-
-    One subscription + one daemon dispatcher thread per proxy instance,
-    spun up lazily on first wait. Bus subscriber name uses the `_proxy`
-    suffix so it satisfies `_is_kernel_internal` (no contract-violation
-    warning under socket mode).
-
-    Race-free contract: callers MUST call `register(request_id)` BEFORE
-    publishing the REQUEST. Otherwise the COMPLETED broadcast can arrive
-    before the Future is in the dict and be silently dropped.
-    """
+    """Routes MEMORY_INGEST_COMPLETED broadcasts to per-request_id Futures."""
 
     SUBSCRIBE_NAME = "memory_ingest_proxy"
 
@@ -156,17 +110,12 @@ class _IngestCompletionRegistry:
                 pass
 
 
-# Default node_saturation_24h matches the legacy growth_metrics handler
-# default (memory_worker.py:668). Most callers in _gather_outer_sources
-# pass this value; the publisher pre-computes learning_velocity +
-# directive_alignment at this saturation.
 _DEFAULT_NODE_SATURATION_24H = 30
 
 
 class MemoryProxy:
-    """
-    Drop-in replacement for TieredMemoryGraph that routes calls
-    through SHM (state lookups) and the Divine Bus (work RPCs).
+    """Drop-in replacement for TieredMemoryGraph that routes calls through SHM (state lookups) and the Divine Bus
+    (work RPCs).
     """
 
     def __init__(self, bus: DivineBus, guardian: Guardian):
@@ -175,8 +124,6 @@ class MemoryProxy:
         self._reply_queue = bus.subscribe("memory_proxy", reply_only=True)
         self._started = False
 
-        # SHM-direct reader for memory_state.bin (Session 2 §4.C.13).
-        # Lazy attach on first read.
         self._titan_id = resolve_titan_id()
         self._shm_root: Path = ensure_shm_root(self._titan_id)
         self._r_memory_state = StateRegistryReader(
@@ -185,22 +132,21 @@ class MemoryProxy:
         # Per-cause fallback counter (cold-boot diagnostics).
         self._fallback_counts: dict[str, int] = {}
 
-        # Phase B (rFP §3.4.1) — MEMORY_INGEST_REQUEST event protocol.
+        # MEMORY_INGEST_REQUEST event protocol.
         # Lazy-started on first add_memory_with_completion / inject_memory call.
         # add_memory (one-way) doesn't need the registry — it just publishes.
         self._ingest_completion = _IngestCompletionRegistry(bus)
 
         logger.info(
-            "[MemoryProxy] initialized — SHM reader for slot=%s "
-            "(state-lookup methods G18/G19 compliant; add_memory uses "
-            "MEMORY_INGEST_REQUEST one-way event — Phase B rFP §3.4.1)",
+            "[MemoryProxy] initialized — SHM reader for slot=%s",
             MEMORY_STATE_SLOT)
 
     # ── SHM read helper ─────────────────────────────────────────────
 
     def _read_memory_state(self) -> Optional[dict]:
-        """Read memory_state.bin → msgpack-decoded dict, or None on
-        cold-boot/missing/torn. First fallback per cause logs INFO."""
+        """Read memory_state.bin → msgpack-decoded dict, or None on cold-boot/missing/torn. First fallback per cause logs
+        INFO.
+        """
         try:
             raw = self._r_memory_state.read_variable()
         except Exception as e:
@@ -238,10 +184,9 @@ class MemoryProxy:
             return None
 
     def _work_rpc_sync(self, payload: dict, timeout: float) -> Optional[dict]:
-        """Sync wrapper around the async work-RPC. If we're inside a
-        running event loop (FastAPI endpoint), fall back to bounded
-        sync bus.request — allowlisted as work-RPC exemption in
-        phase_c_rpc_exemptions.yaml (explicit timeout, not state lookup).
+        """Sync wrapper around the async work-RPC. If we're inside a running event loop (FastAPI endpoint), fall back to
+        bounded sync bus.request — allowlisted as work-RPC exemption in phase_c_rpc_exemptions.yaml (explicit timeout,
+        not state lookup).
         """
         try:
             asyncio.get_running_loop()
@@ -271,8 +216,9 @@ class MemoryProxy:
                 "should clear within ~1s)", reason)
 
     def _ensure_started(self) -> None:
-        """Start the Memory module if not already running. Async-safe —
-        see _start_safe.py for rationale (do not block event loop)."""
+        """Start the Memory module if not already running. Async-safe — see _start_safe.py for rationale (do not block
+        event loop).
+        """
         from ._start_safe import ensure_started_async_safe
         if ensure_started_async_safe(
             self._guardian, "memory", id(self), proxy_label="MemoryProxy"
@@ -280,30 +226,10 @@ class MemoryProxy:
             self._started = True
 
     async def query(self, text: str, top_k: int = 5, vec=None) -> list:
-        """Query semantic + episodic memory.
-
-        Phase C Session 4 (rFP §4.C.13): true work-RPC (FAISS+Kuzu+DuckDB
-        parameterized query — runs in worker). Migrated sync→async per G19.
-
-        P4 (RFP_synthesis_decision_authority) embed-once: ``vec`` is an optional
-        precomputed prompt embedding (a plain ``list[float]`` — the shared
-        get_text_embedder() vector from the agno PreHook). When supplied it
-        rides the bus payload so the worker's FAISS + mempool cosine reuse it
-        and skip embedding entirely (1 embed/turn fleet-wide, gate G9).
-        """
+        """Query semantic + episodic memory."""
         self._ensure_started()
-        # Phase B (rFP §3.4.1) §B6 — G19 closure: 15s → 5s. The query LRU+TTL
-        # cache (memory_worker QueryCache, 256 entries × 60s TTL) absorbs
-        # repeat-query load on the chat hot path so the typical wall time is
-        # <50ms (cache hit) or 200-1500ms (cache miss FAISS+Kuzu read). 5s
-        # cap is bounded against tail latency; on persistent timeout this is
-        # a real worker problem to investigate, not to paper over.
         _q_payload = {"action": "query", "text": text, "top_k": top_k}
         if vec is not None:
-            # Embed-once: ship the shared vector (list[float]); the worker reuses
-            # it instead of re-embedding. Kept OFF the query cache key (which is
-            # (text, top_k)) — vec is a pure function of text, so the cache stays
-            # correct whether or not the vector was supplied.
             _q_payload["vec"] = vec
         try:
             reply = await self._bus.request_async(
@@ -316,24 +242,11 @@ class MemoryProxy:
             return []
         if reply:
             return reply.get("payload", {}).get("results", [])
-        logger.warning("[MemoryProxy] query timed out (5s G19 cap)")
+        logger.warning("[MemoryProxy] query timed out")
         return []
 
     async def add_memory(self, text: str, **kwargs) -> None:
-        """Add a memory node — one-way fire-and-forget publish on
-        bus.MEMORY_INGEST_REQUEST.
-
-        Phase B (rFP §3.4.1): closes G19 violation for this write path.
-        Replaces the prior 10s work-RPC (`bus.request_async("add", ...)`)
-        with a one-way event. Producer returns immediately; the writer pool
-        in memory_worker handles the FAISS+Kuzu+DuckDB write asynchronously.
-        Callers that need the resulting node_id must use
-        `add_memory_with_completion` (or `inject_memory` alias) which
-        registers a Future for the matching MEMORY_INGEST_COMPLETED
-        broadcast.
-
-        Returns None always — the write happens after this returns.
-        """
+        """Add a memory node — one-way fire-and-forget publish on bus.MEMORY_INGEST_REQUEST."""
         if not text:
             return None
         request_id = uuid.uuid4().hex
@@ -351,23 +264,7 @@ class MemoryProxy:
     async def add_memory_with_completion(
         self, text: str, timeout: float = 5.0, **kwargs,
     ) -> dict:
-        """Add a memory node and wait for the worker's completion broadcast.
-
-        Phase B (rFP §3.4.1): the consumer-side companion to `add_memory`.
-        Use only when the caller genuinely needs the resulting node metadata
-        (api/maker.py inject-memory endpoint returns node_id + weight to
-        the Maker CLI). For fire-and-forget injection (dream bridge, donation
-        webhook, profile enrichment) prefer plain `add_memory`.
-
-        Race-free: registers the request_id Future BEFORE publishing the
-        REQUEST so the COMPLETED broadcast can never arrive ahead of the
-        registration.
-
-        Returns the COMPLETED payload dict on success:
-            {request_id, success, source, node_id, weight, status, cognified}
-        On failure (timeout / handler error) raises asyncio.TimeoutError or
-        returns the dict with success=False + error.
-        """
+        """Add a memory node and wait for the worker's completion broadcast."""
         if not text:
             return {"success": False, "error": "empty text"}
         request_id = uuid.uuid4().hex
@@ -400,17 +297,9 @@ class MemoryProxy:
         self, text: str, source: str = "maker", weight: float = 5.0,
         neuromod_context: Optional[dict] = None, timeout: float = 5.0,
     ) -> dict:
-        """Backward-compat alias for `add_memory_with_completion` preserving
-        the legacy `core/memory.py:TieredMemoryGraph.inject_memory` surface
-        (returns dict with node_id + weight + status + cognified).
-
-        Used by `api/maker.py:124` (POST /maker/inject-memory), `api/webhook.py:197`
-        (donation handler), and `logic/maker_engine.py:449` (profile commit).
-        Pre-Phase-B these callers reached an in-process TieredMemoryGraph
-        directly via `titan_state.memory.inject_memory` — but `titan_state.memory`
-        is the proxy under Phase C extraction, and the proxy did not have
-        this method (latent AttributeError). Phase B fixes that bug as a
-        side-effect of shipping the event-protocol surface.
+        """Backward-compat alias for `add_memory_with_completion` preserving the legacy
+        `core/memory.py:TieredMemoryGraph.inject_memory` surface (returns dict with node_id + weight + status +
+        cognified).
         """
         return await self.add_memory_with_completion(
             text, timeout=timeout, source=source, weight=weight,
@@ -418,8 +307,7 @@ class MemoryProxy:
         )
 
     def get_persistent_count(self) -> int:
-        """Get count of persistent memory nodes. SHM-direct via
-        memory_state.bin (Session 2 §4.C.13). NEVER blocks."""
+        """Get count of persistent memory nodes. NEVER blocks."""
         decoded = self._read_memory_state()
         if decoded is None:
             return 0
@@ -428,7 +316,6 @@ class MemoryProxy:
     async def fetch_mempool(self) -> list:
         """Retrieve all mempool nodes (with decay applied). Work-RPC async."""
         self._ensure_started()
-        # Phase B (rFP §3.4.1) §B6 — G19 closure: 10s → 5s.
         try:
             reply = await self._bus.request_async(
                 "memory_proxy", "memory",
@@ -440,18 +327,12 @@ class MemoryProxy:
             return []
         if reply:
             return reply.get("payload", {}).get("mempool", [])
-        logger.warning("[MemoryProxy] fetch_mempool timed out (5s G19 cap)")
+        logger.warning("[MemoryProxy] fetch_mempool timed out")
         return []
 
     def get_top_memories(self, n: int = 5) -> list:
-        """Get top N persistent memories by weight. Work-RPC (decay+sort+
-        serialize on worker — runs in worker process). Migrated to
-        sync-or-async via _work_rpc_sync per Preamble G19.
-
-        Phase B (rFP §3.4.1) §B6 — G19 closure: 30s → 5s. Decay+sort over
-        N memories is bounded; 5s is generous for any realistic N. If the
-        worker actually needs longer, the fix is worker-side (parallelize
-        or pre-sort), not a proxy timeout bump.
+        """Get top N persistent memories by weight. Work-RPC (decay+sort+ serialize on worker — runs in worker process).
+        Migrated to sync-or-async via _work_rpc_sync per Preamble.
         """
         self._ensure_started()
         reply = self._work_rpc_sync(
@@ -461,16 +342,10 @@ class MemoryProxy:
         return []
 
     def get_top_memories_for_observatory(self, n: int = 200) -> list:
-        """Get top N persistent memories with embeddings stripped — bus-safe shape.
-        Work-RPC (parameterized N + decay/sort) — sync-or-async via
-        _work_rpc_sync per Preamble G19.
-
-        rFP_bus_payload_contracts §3.1 (2026-05-01): /status/memory endpoint
-        path. Worker handler `top_memories_observatory` returns lightweight
-        items. Tight 10s timeout: endpoint UX expects <10s.
+        """Get top N persistent memories with embeddings stripped — bus-safe shape. Work-RPC (parameterized N +
+        decay/sort) — sync-or-async via _work_rpc_sync per Preamble.
         """
         self._ensure_started()
-        # Phase B (rFP §3.4.1) §B6 — G19 closure: 10s → 5s.
         reply = self._work_rpc_sync(
             {"action": "top_memories_observatory", "n": n}, 5.0)
         if reply:
@@ -489,8 +364,9 @@ class MemoryProxy:
         return []
 
     def fetch_mempool_for_observatory(self) -> list:
-        """Get mempool with embeddings stripped — bus-safe shape. Work-RPC
-        (decay applied on worker) — sync-or-async via _work_rpc_sync."""
+        """Get mempool with embeddings stripped — bus-safe shape. Work-RPC (decay applied on worker) — sync-or-async via
+        _work_rpc_sync.
+        """
         self._ensure_started()
         reply = self._work_rpc_sync(
             {"action": "fetch_mempool_observatory"}, 3.0)
@@ -499,10 +375,9 @@ class MemoryProxy:
         return []
 
     def get_memory_status(self) -> dict:
-        """Get memory subsystem status (cognee_ready, counts).
-        SHM-direct via memory_state.bin (Session 2 §4.C.13).
-        NEVER blocks — was the deadlock-causing call from
-        _gather_outer_sources sidecar path post-Session-1."""
+        """Get memory subsystem status (cognee_ready, counts). NEVER blocks — was the deadlock-causing call from
+        _gather_outer_sources sidecar path post-Session-1.
+        """
         decoded = self._read_memory_state()
         if decoded is None:
             return {
@@ -523,36 +398,7 @@ class MemoryProxy:
                             neuromod_context: dict = None,
                             tags: Optional[list] = None,
                             source: Optional[str] = None) -> None:
-        """Add conversation to mempool — ONE-WAY fire-and-forget bus event.
-
-        `neuromod_context` (§7.C): the felt-at-lived-time snapshot, forwarded in
-        the bus payload so the promoted chat thought carries felt into the
-        synthesis felt axis (memory_worker._handle_mempool_add → core add_to_mempool).
-
-        `tags` + `source` (provenance — EEL-A1 / INV-SD-15): advisory tags +
-        origin label carried onto the mempool node. The canonical
-        `TitanMemory.add_to_mempool` (core/memory.py:959), the
-        `MEMORY_MEMPOOL_ADD` handler (memory_worker._handle_mempool_add reads
-        payload `tags`/`source`), and the PostHook caller (agno_hooks.py:3288)
-        ALL carry these — this proxy signature had drifted stale and lacked
-        them, so the agno PostHook's `add_to_mempool(..., tags=…, source=…)`
-        threw `unexpected keyword argument 'tags'` → the chat→mempool write
-        SILENTLY FAILED every turn (load-bearing for ~all outer systems +
-        the EEL self-learning confirm feed). Restored 2026-06-15.
-
-        2026-05-12 migration: was bus.request_async("add_to_mempool", ...)
-        which serialized through memory_worker's single-threaded dispatch
-        and queued 4-6s behind other actions in the worker (G19 timeout
-        cap was 10s). The post-chat mempool write doesn't need a response —
-        the success: True ack from the old RPC was never consumed by
-        callers beyond the timeout signal. Switched to one-way publish
-        on bus.MEMORY_MEMPOOL_ADD; memory_worker handles it like
-        MEMORY_ADD (no rid, no response). PostHook returns immediately
-        after publish, saving 4-6s per chat. Still async-compatible
-        signature so callers can `await` (publish returns instantly).
-
-        Closes G19 violation for this action (no work-RPC, no timeout).
-        """
+        """Add conversation to mempool — ONE-WAY fire-and-forget bus event."""
         from titan_hcl.bus import make_msg, MEMORY_MEMPOOL_ADD
         try:
             self._bus.publish(make_msg(
@@ -570,45 +416,19 @@ class MemoryProxy:
             logger.warning("[MemoryProxy] add_to_mempool publish raised: %s", e)
 
     def add_research_topic(self, topic: str) -> None:
-        """Record a research topic (synchronicity tracking). SYNC — callers
-        invoke it un-awaited, matching the canonical `TieredMemoryGraph`.
-
-        On the agno-worker MemoryProxy this is a best-effort NO-OP by design:
-        the canonical `ResearchTopicNode` store + its only reader
-        (`get_recent_research_topics` → `expressive/social.py:498`, already
-        `hasattr`-guarded) live with the real memory in memory_worker; the proxy
-        is an explicit *partial* drop-in (SHM reads + one-way write events).
-
-        WHY THIS EXISTS: the 3 agno research callers (`agno_tools.py:171` the
-        TOOL, `reflex_executors.py:477` the reflex, `agno_hooks.py:2745` the
-        PreHook) called this unconditionally → `AttributeError` → the agno
-        research TOOL reported failure → the agent RETRIED with reformulated
-        queries → multi-round → 90s CHAT_REQUEST timeout (research returned real
-        findings then crashed on the write — verified live T1 2026-06-15).
-        Defining it here (never raises) closes that breakage; it removes nothing
-        that ever worked (this call always threw from the proxy).
-
-        FOLLOW-UP (RFP_research_resilience §7.F): forward via a one-way
-        `MEMORY_RESEARCH_TOPIC_ADD` bus event + a memory_worker handler so
-        agno-path topics actually feed social synchronicity (the established
-        `add_to_mempool` MEMORY_MEMPOOL_ADD pattern)."""
+        """Record a research topic (synchronicity tracking). SYNC — callers invoke it un-awaited, matching the canonical
+        `TieredMemoryGraph`.
+        """
         return None
 
-    # ── EEL-A2 confirmation gate + recall methods (interface-drift fix, ──
-    # 2026-06-15; audit: titan-docs/audits/AUDIT_memoryproxy_interface_drift_*).
-    # The canonical TieredMemoryGraph exposes these; the agno-worker proxy
-    # lacked them → AttributeError (swallowed at debug) → the EEL confirm→seed
-    # self-learning feed was silently dead. Reads = work-RPC (G19, the `query`
-    # pattern); writes = one-way bus events (G19, the `add_to_mempool` pattern).
 
     async def find_pending_confirmation_nodes(self, user_identifier: str) -> list:
-        """READ work-RPC → memory.find_pending_confirmation_nodes (core:481).
-        ASYNC: the only caller is the agno PreHook EEL-A2 gate, which runs INSIDE
-        the worker event loop — a sync work-RPC there hits `_work_rpc_sync`'s
-        in-loop fallback `self._bus.request`, which the worker `_WorkerBusClient`
-        does NOT implement (only `request_async`). So this is async + awaited at
-        the call site (the canonical TieredMemoryGraph method is sync; the proxy
-        transport requires async, like `query`)."""
+        """READ work-RPC → memory.find_pending_confirmation_nodes (core:481). ASYNC: the only caller is the agno PreHook
+        EEL-A2 gate, which runs INSIDE the worker event loop — a sync work-RPC there hits `_work_rpc_sync`'s in-loop
+        fallback `self._bus.request`, which the worker `_WorkerBusClient` does NOT implement (only `request_async`).
+        So this is async + awaited at the call site (the canonical TieredMemoryGraph method is sync; the proxy
+        transport requires async, like `query`).
+        """
         reply = await self._work_rpc_async(
             {"action": "find_pending_confirmation_nodes",
              "user_identifier": user_identifier}, 5.0)
@@ -617,9 +437,9 @@ class MemoryProxy:
         return []
 
     def reinforce_mempool_node(self, node_id, delta=None) -> None:
-        """WRITE one-way event → memory.reinforce_mempool_node (core:446).
-        SYNC fire-and-forget (the EEL-A2 confirm/dispute path doesn't use a
-        return value); writes never block the chat hot path (G19)."""
+        """WRITE one-way event → memory.reinforce_mempool_node (core:446). SYNC fire-and-forget (the EEL-A2
+        confirm/dispute path doesn't use a return value); writes never block the chat hot path.
+        """
         from titan_hcl.bus import make_msg, MEMORY_REINFORCE_NODE
         try:
             self._bus.publish(make_msg(
@@ -630,10 +450,10 @@ class MemoryProxy:
                 "[MemoryProxy] reinforce_mempool_node publish raised: %s", e)
 
     def tick_confirmation_window(self, node_id, weak_delta) -> str:
-        """WRITE one-way event → memory.tick_confirmation_window (core:498).
-        SYNC fire-and-forget; the real status string ("expired_weak"/"pending"/
-        "gone") lives in the worker — the proxy returns "" (the EEL-A2 neutral
-        path does not consume the return)."""
+        """WRITE one-way event → memory.tick_confirmation_window (core:498). SYNC fire-and-forget; the real status string
+        ("expired_weak"/"pending"/ "gone") lives in the worker — the proxy returns "" (the EEL-A2 neutral path does
+        not consume the return).
+        """
         from titan_hcl.bus import make_msg, MEMORY_TICK_CONFIRMATION
         try:
             self._bus.publish(make_msg(
@@ -664,23 +484,7 @@ class MemoryProxy:
         return []
 
     def get_growth_metrics(self, node_saturation_24h: int = 30) -> dict:
-        """Get growth metrics (learning velocity, directive alignment).
-        SHM-direct via memory_state.bin (Session 2 §4.C.13).
-
-        **THE deadlock-causing method** that py-spy revealed wedging T3
-        outer-sensor sidecars on 2026-05-07 post-Session-1. Now SHM-direct
-        — never touches the bus.
-
-        If caller passes the publisher-default ``node_saturation_24h=30``
-        (which all _gather_outer_sources callers do), returns
-        pre-computed values from memory_state.bin directly.
-
-        If a caller passes a different saturation, recomputes
-        learning_velocity locally from the raw effective_nodes_24h /
-        total_persistent_for_growth / high_quality_count fields the
-        publisher exposes — same formula as memory_worker action handler
-        (single source of truth).
-        """
+        """Get growth metrics (learning velocity, directive alignment)."""
         import math
         decoded = self._read_memory_state()
         if decoded is None:
@@ -717,34 +521,7 @@ class MemoryProxy:
         }
 
     async def run_meditation_async(self) -> dict:
-        """Trigger a meditation cycle in the memory worker (async path).
-
-        rFP_meditation_worker_latency Fix #A (2026-05-07): plugin.
-        _meditation_loop is itself an asyncio coroutine. Calling the
-        legacy sync `run_meditation()` from there hits `_work_rpc_sync`'s
-        sync-fallback (bus.request reply_queue.get) which BLOCKS the
-        main asyncio event loop for up to 300s. While blocked, the
-        kernel's `_anchor_request_loop` coroutine cannot advance to
-        process the worker's ANCHOR_REQUEST — a self-deadlock that
-        causes worker's anchor_request_timeout (120s), MEDITATION_LOCAL
-        sig, and the cascade that gated art generation + Arweave backup
-        for 8-26 days fleet-wide. Live measurement 2026-05-07 17:41:54
-        → 17:44:30 captured `bus_dispatch=156263.1ms` between worker
-        emit and kernel handler entry — pure asyncio loop deadlock.
-
-        This async variant uses `bus.request_async` which runs the
-        blocking reply-wait in `bus_ipc_pool` (dedicated executor) so
-        the main asyncio loop stays free to drain the kernel's anchor
-        queue concurrently. Cycle completes in ~3-30s typical instead
-        of 156-280s timeout cascade.
-
-        Timeout sizing: 300s end-to-end budget covers worker handler
-        runtime: fetch_mempool (≤1s) + scoring (≤30s × promoted) +
-        anchor RPC (≤120s — kernel can advance now, so this is
-        bounded by Solana TX confirm ≈3-10s) + migration (≤30s/node ×
-        promoted) + consolidate (now no-op = 0.05s). Realistic
-        completion ≤30s; 300s is paranoid headroom.
-        """
+        """Trigger a meditation cycle in the memory worker (async path)."""
         self._ensure_started()
         try:
             reply = await self._bus.request_async(
@@ -761,31 +538,16 @@ class MemoryProxy:
         return {"success": False, "error": "timeout"}
 
     def run_meditation(self) -> dict:
-        """Sync compat shim around `run_meditation_async`.
-
-        Retained for the few non-async callers (legacy_core path + tests)
-        that still expect a synchronous return. ALL ASYNC CALLERS MUST
-        SWITCH TO `run_meditation_async()` to avoid the asyncio event
-        loop deadlock documented at the top of `run_meditation_async`.
-        """
+        """Sync compat shim around `run_meditation_async`."""
         try:
             asyncio.get_running_loop()
             in_loop = True
         except RuntimeError:
             in_loop = False
         if in_loop:
-            # Caller is on an asyncio loop but went through the sync
-            # path — log a loud warning since this re-introduces the
-            # deadlock surface. Fall back to the legacy `_work_rpc_sync`
-            # which routes the blocking wait through bus_ipc_pool when
-            # called via async context (it actually does NOT — it falls
-            # back to direct sync bus.request — so we add an explicit
-            # warning that the caller should switch).
             logger.warning(
-                "[MemoryProxy] run_meditation() called from asyncio context — "
-                "this re-introduces the 156s event-loop deadlock. Migrate "
-                "this caller to `await run_meditation_async()` (rFP_meditation_"
-                "worker_latency Fix #A 2026-05-07).")
+                "[MemoryProxy] run_meditation() called from asyncio context — this re-introduces the 156s event-loop deadlock. "
+                "Migrate this caller to `await run_meditation_async()`.")
             reply = self._work_rpc_sync(
                 {"action": "run_meditation"}, 300.0)
         else:
@@ -796,11 +558,11 @@ class MemoryProxy:
         return {"success": False, "error": "timeout"}
 
     def get_topology(self, topic_keywords: dict) -> dict:
-        """Compute cognitive heatmap topology (runs in memory worker process).
-        Work-RPC — sync-or-async via _work_rpc_sync."""
+        """Compute cognitive heatmap topology (runs in memory worker process). Work-RPC — sync-or-async via
+        _work_rpc_sync.
+        """
         self._ensure_started()
         serializable_kws = {k: list(v) for k, v in topic_keywords.items()}
-        # Phase B (rFP §3.4.1) §B6 — G19 closure: 10s → 5s.
         reply = self._work_rpc_sync(
             {"action": "topology", "topic_keywords": serializable_kws}, 5.0)
         if reply:
@@ -808,10 +570,10 @@ class MemoryProxy:
         return {"total_persistent": 0, "clusters": {}}
 
     def get_knowledge_graph(self, limit: int = 200) -> dict:
-        """Get Kuzu entity graph data for 3D visualization (runs in memory
-        worker process). Work-RPC — sync-or-async via _work_rpc_sync."""
+        """Get Kuzu entity graph data for 3D visualization (runs in memory worker process). Work-RPC — sync-or-async via
+        _work_rpc_sync.
+        """
         self._ensure_started()
-        # Phase B (rFP §3.4.1) §B6 — G19 closure: 15s → 5s.
         reply = self._work_rpc_sync(
             {"action": "knowledge_graph", "limit": limit}, 5.0)
         if reply:
@@ -821,8 +583,7 @@ class MemoryProxy:
     # ── Diagnostics ─────────────────────────────────────────────────
 
     def get_diagnostics(self) -> dict:
-        """Per-cause SHM fallback counts + migration metadata. Used by
-        health-check endpoints + arch_map verify."""
+        """Per-cause SHM fallback counts + migration metadata. Used by health-check endpoints + arch_map verify."""
         return {
             "titan_id": self._titan_id,
             "shm_root": str(self._shm_root),
@@ -844,7 +605,7 @@ class MemoryProxy:
             ],
             "phase_b_event_methods": [
                 "add_memory",                  # one-way publish on MEMORY_INGEST_REQUEST
-                "add_to_mempool",              # one-way publish on MEMORY_MEMPOOL_ADD (Phase A)
+                "add_to_mempool",              # one-way publish on MEMORY_MEMPOOL_ADD
                 "add_memory_with_completion",  # publish + Future-bound COMPLETED wait
                 "inject_memory",               # backward-compat alias for above
             ],

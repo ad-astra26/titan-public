@@ -1,34 +1,4 @@
-"""Phase 6 — `scored_by` coverage analyzer (§P6.J; INV-Syn-15).
-
-The §A.6 acceptance gate requires `scored_by` ≥ 95% on tool-call
-procedural TXs. The instrumentation is split:
-
-1. **Write-time** (P6.I `write_tool_call`): every tool invocation lands
-   a procedural-fork TX with ``content.scored_by`` initialized to None.
-2. **Companion-verdict-time** (P6.F `OracleRouter.flush_companion_batches`):
-   each OracleVerdictBatch TX carries ``parent_tool_call_tx`` per entry
-   — so the chain itself records WHICH tool calls got an oracle verdict.
-3. **Read-time** (this module): the `CoverageAnalyzer` walks the chain
-   (or its index) and computes the coverage ratio by joining tool-call
-   TX hashes against batch parent_tool_call_tx references.
-
-The model is *retrospective* — `scored_by` is computed at read time by
-joining two chain-anchored streams, not by mutating the original TX
-(which would violate the chain immutability). This is the same pattern
-P5 uses for fork-graduation status (queried via `concept:<id>:v<n>`
-tags).
-
-The analyzer takes injected readers so unit tests are deterministic:
-- ``tool_call_reader(since_ts) -> list[dict]`` — returns tool_call TXs
-  in window. Each dict carries at least ``tx_hash``, ``scored_by``
-  (write-time value; usually None).
-- ``batch_reader(since_ts) -> list[dict]`` — returns OracleVerdictBatch
-  TXs in window. Each carries ``entries: [{parent_tool_call_tx, ...}]``.
-
-Phase 8's skill miner will also consume this surface (per arch §8.4 +
-SPEC §25.1 INV-Syn-15: "Phase 8 skill miner consumes scored_by for
-skill-candidate weighting").
-"""
+"""`scored_by` coverage analyzer."""
 from __future__ import annotations
 
 import logging
@@ -39,10 +9,6 @@ from typing import Callable, Optional
 logger = logging.getLogger(__name__)
 
 
-# ``tool_call_reader(since_ts: float, limit: int) -> list[dict]``
-# Returns tool_call TXs in window. Dict shape:
-#   {"tx_hash": str, "scored_by": "oracle"|"llm"|None, "ts": float,
-#    "tool_id": str, ...}
 ToolCallReader = Callable[[float, int], list[dict]]
 
 # ``batch_reader(since_ts: float, limit: int) -> list[dict]``
@@ -61,27 +27,19 @@ def _default_batch_reader(since_ts: float, limit: int) -> list[dict]:
 
 @dataclass
 class CoverageReport:
-    """The §A.6 measurable surface — returned by analyze() and exposed
-    via Observatory ``/v6/synthesis/oracles/coverage`` (P6.K)."""
+    """The measurable surface — returned by analyze() and exposed via Observatory /v6/synthesis/oracles/coverage."""
 
     window_seconds: float
     as_of: float
     total_tool_call_txs: int
     scored_by_oracle: int          # write-time "oracle" + retrospective oracle-batch joins
-    scored_by_llm: int             # Phase 8 will populate this
+    scored_by_llm: int             # will populate this
     unscored: int
     coverage_ratio: float          # (oracle + llm) / total; 0.0 if total==0
 
 
 class CoverageAnalyzer:
-    """Computes the §A.6 coverage ratio over a sliding window.
-
-    The analyzer is **stateless** between calls; the synthesis_worker
-    constructs one at boot and calls ``analyze(window_s)`` from the
-    Observatory route handler (P6.K) on each request. Cheap enough to
-    run per-request — typically O(N) over N tool-call TXs in the
-    window (default 30 days = ~thousands of TXs).
-    """
+    """Computes the coverage ratio over a sliding window."""
 
     def __init__(
         self,
@@ -104,15 +62,7 @@ class CoverageAnalyzer:
         window_seconds: Optional[float] = None,
         limit: Optional[int] = None,
     ) -> CoverageReport:
-        """Compute the coverage report over the window.
-
-        Joins write-time ``scored_by`` (set at TX write) with
-        retrospective oracle-batch joins (any tool_call TX referenced as
-        ``parent_tool_call_tx`` in an OracleVerdictBatch TX in the same
-        window is scored "oracle"). LLM-scored will land via the Phase
-        8 skill miner's follow-up TX shape; Phase 6 only counts what's
-        already on the chain.
-        """
+        """Compute the coverage report over the window."""
         now = self._now_fn()
         window = float(window_seconds if window_seconds is not None else self._default_window_seconds)
         cap = int(limit if limit is not None else self._default_limit)
@@ -140,10 +90,6 @@ class CoverageAnalyzer:
             for entry in entries:
                 if not isinstance(entry, dict):
                     continue
-                # Only count verdicts that actually fired (verdict ∈
-                # {true, false}); "unknown" verdicts are NOT an
-                # oracle-scored signal (per arch §11.1 "verdict is true,
-                # false, OR unknown" — the latter is non-evidence).
                 verdict = str(entry.get("verdict", "unknown")).lower()
                 if verdict not in ("true", "false"):
                     continue
@@ -189,8 +135,7 @@ class CoverageAnalyzer:
         window_seconds: Optional[float] = None,
         limit: Optional[int] = None,
     ) -> dict:
-        """Convenience for the Observatory route — returns a plain
-        dict ready to serialize as JSON."""
+        """Convenience for the Observatory route — returns a plain dict ready to serialize as JSON."""
         r = self.analyze(window_seconds=window_seconds, limit=limit)
         return {
             "window_seconds": r.window_seconds,

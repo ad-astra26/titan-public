@@ -1,12 +1,4 @@
-"""SELF_WATCHING archetype (rFP_x_voice_enrichment §4.3.9).
-
-POV: Titan looking at its own *behavioral patterns*, not outer content.
-``I keep doing X. Watching myself, here's what I see.``
-
-Source: ``inner_memory.db.self_insights`` — a recent high-confidence
-insight (``confidence ≥ 0.7``, ``timestamp`` within last 24 h) that has
-not yet been cited by SELF_WATCHING (lifetime once-cited per row).
-"""
+"""SELF_WATCHING archetype."""
 from __future__ import annotations
 
 import json
@@ -21,37 +13,11 @@ logger = logging.getLogger(__name__)
 
 SELF_WATCHING_POST_TYPE = "self_watching"
 
-# CONFIDENCE_FLOOR 2026-05-12: lowered 0.7 → 0.5 to match live
-# self_insights confidence distribution. Empirical check on T1
-# inner_memory.db (2026-05-12 dry-run probe): in the last 24h the
-# 3 BEHAVIORAL_SUB_MODES yield max(state_audit.confidence)=0.6794,
-# max(prediction)=0.6, max(coherence_check)=0.6. The original 0.7
-# floor was aspirational and silently rejected ALL behavioral
-# self_insights → archetype could never fire (blocking rFP §4.8
-# gate-9 14-day acceptance). 0.5 still excludes low-quality noise
-# (most insights cluster in 0.55-0.68 band) while admitting the
-# behavioral signal the archetype was designed to surface.
 CONFIDENCE_FLOOR = 0.5
-# F-2-finish (rFP_social_x_improvements §B.3.F-2, 2026-05-17): widened
-# 24h → 72h to match F-2 Pool C convention (used by grounded_today for
-# distilled_wisdom). Behavioral self_insights write rate is bursty + slow
-# — live probe on T1 2026-05-17 found 0 candidates in 24h but 5 in 72h
-# (T1 self_watching went dark 3 days after its 3-post burst on
-# 2026-05-12..14). 72h matches the "slow source pool" Pool C semantics.
 RECENCY_S = 72 * 3600
 
-# Lifetime dedup window — bounded at 30 days (rFP_archetype_execution_recovery
-# F-3, 2026-05-16): unbounded lifetime cited_set was a safe default when
-# self_insights was a thin table, but with 8945 rows lifetime dedup adds
-# unnecessary DB scan cost on every probe. 30 d window matches the human
-# rhythm of revisiting prior self-observations after felt-context shifts.
 CITED_SET_WINDOW_S = 30 * 86400
 
-# rFP §4.3.9: "POV = Titan looking at its own *behavioral patterns*,
-# not outer content." self_reasoning.INTROSPECT_SUB_MODES has 5 modes;
-# vocabulary_probe + architecture_query are pure telemetry (vocab stats,
-# architecture snapshot — NOT behavioral). prediction, coherence_check,
-# state_audit are the behavioral subset.
 BEHAVIORAL_SUB_MODES = ("prediction", "coherence_check", "state_audit")
 
 
@@ -114,15 +80,6 @@ class SelfWatchingArchetype(ArchetypeBase):
                 {k: v for k, v in data_obj.items()
                  if k in ("pattern", "metric", "score", "n_observations")}
             )[:160] or json.dumps(data_obj)[:160]
-            # Escape literal {/} in data_excerpt before f-string inlining.
-            # Downstream `ArchetypeCandidate.render_prompt()` calls
-            # `prompt_template.format(**prompt_values)` — JSON braces would
-            # be interpreted as format placeholders ({0} → "index 0 out of
-            # range for positional args tuple"). Double them so format()
-            # restores them as literal {} during render. Same escape applied
-            # to insight_summary as a defense-in-depth measure (sub-mode
-            # summaries that include JSON-ish output would otherwise hit
-            # the same trap).
             data_excerpt = data_excerpt.replace("{", "{{").replace("}", "}}")
             insight_summary = (insight_summary
                                 .replace("{", "{{")
@@ -193,13 +150,9 @@ class SelfWatchingArchetype(ArchetypeBase):
 
 
 def _summarize_for_sub_mode(sub_mode: str, data_obj: dict) -> str:
-    """Sub_mode-aware insight extractor. Production self_insights rows lack
-    a generic ``summary`` field; each sub_mode has its own data shape, so
-    we read the field that carries behavioral content for that mode.
-
-    Falls through to the generic summary/insight/description keys, then to
-    a sub_mode-aware terse fallback (NEVER returns the unhelpful
-    ``(see insight data)`` placeholder for behavioral sub_modes)."""
+    """Sub_mode-aware insight extractor. Production self_insights rows lack a generic ``summary`` field; each
+    sub_mode has its own data shape, so we read the field that carries behavioral content for that mode.
+    """
     # First try the generic keys (in case future sub_modes adopt them).
     for k in ("summary", "insight", "description"):
         v = data_obj.get(k)

@@ -1,20 +1,4 @@
-"""
-web_search helper — thin adapter over knowledge_router + knowledge_dispatcher.
-
-Post-KP-3.5: the agno-tool that the agency layer calls no longer has its
-own SearXNG/Firecrawl client. It goes through the same pipeline as
-knowledge_worker: classify → cache → direct REST backends (Wiktionary,
-Free Dictionary, Wikipedia) for structured queries, fetch_searxng_raw
-(no Sage distillation) for conceptual / technical / news queries. Same
-persistent cache, same internal-name rejection, same error taxonomy.
-
-`raw_results=True` on the dispatch means WebSearchHelper skips Sage's
-LLM distillation — the agency tool wants raw hits for its own caller to
-interpret (typically the agno reasoning layer). knowledge_worker paths
-that want distilled output continue to invoke Sage via dispatch().
-
-Enriches: Mind Vision[0] (research freshness boost).
-"""
+"""web_search helper — thin adapter over knowledge_router + knowledge_dispatcher."""
 import logging
 from typing import Dict, Optional
 
@@ -22,22 +6,7 @@ logger = logging.getLogger(__name__)
 
 
 class WebSearchHelper:
-    """Web-search agno-tool. Agency asks, we dispatch.
-
-    Compatibility: constructor signature preserved (searxng_url +
-    firecrawl_api_key) so agency wiring doesn't change. firecrawl_api_key
-    is accepted but no longer honoured — SearXNG/direct-REST via the
-    router cover the same query space without the premium dependency. If
-    a future rFP re-adds Firecrawl it would plug in as another backend.
-
-    `budgets` (bytes/day per backend) must be forwarded by the caller so
-    this process's HealthTracker has the same per-backend defaults as
-    knowledge_worker. The two processes share
-    data/knowledge_pipeline_health.json via atomic writes; if WebSearch's
-    HealthTracker lacks defaults it can clobber knowledge_worker's correct
-    budget values on save (last-writer-wins). Fix for BUG-KP-WEBSEARCH-
-    HEALTH-DEFAULTS (2026-04-21).
-    """
+    """Web-search agno-tool. Agency asks, we dispatch."""
 
     def __init__(self,
                  searxng_url: str = "http://localhost:8080/search",
@@ -89,12 +58,7 @@ class WebSearchHelper:
     # ── Lazy cache construction ─────────────────────────────────────
 
     def _ensure_cache(self):
-        """Build KnowledgeCache on first use.
-
-        Lazy construction avoids opening the SQLite handle at import
-        time (matters because agno-tools are discovered eagerly by the
-        agency layer at titan_hcl boot).
-        """
+        """Build KnowledgeCache on first use."""
         if self._cache is not None:
             return self._cache
         try:
@@ -110,13 +74,7 @@ class WebSearchHelper:
         return self._cache
 
     def _ensure_health(self):
-        """Build HealthTracker lazily (same shared health.json file).
-
-        Passes `budgets=self._budgets` so this instance's HealthTracker
-        has the same per-backend defaults as knowledge_worker's instance
-        — prevents cross-process budget clobber in the shared health.json
-        file (BUG-KP-WEBSEARCH-HEALTH-DEFAULTS).
-        """
+        """Build HealthTracker lazily (same shared health.json file)."""
         if self._health is not None:
             return self._health
         try:
@@ -135,18 +93,7 @@ class WebSearchHelper:
     # ── Execute ─────────────────────────────────────────────────────
 
     async def execute(self, params: dict) -> dict:
-        """Run an agency web search via the knowledge pipeline.
-
-        Params:
-            query: Search query string (required)
-            max_results: Max results to surface (default 3; applied at
-                         result formatting time, not a dispatcher
-                         concern)
-
-        Returns:
-            {"success": bool, "result": str, "enrichment_data": dict,
-             "error": Optional[str]}
-        """
+        """Run an agency web search via the knowledge pipeline."""
         query = (params.get("query") or "").strip()
 
         if not query:
@@ -203,13 +150,7 @@ class WebSearchHelper:
         }
 
     def status(self) -> str:
-        """Report availability based on config presence (no network probe).
-
-        Matches post-2026-04-14 contract — /health + agency stats call
-        this synchronously, so we must NOT block. SearXNG URL presence
-        is the pragmatic proxy for "pipeline available"; real connectivity
-        is verified lazily per dispatch.
-        """
+        """Report availability based on config presence (no network probe)."""
         if self._searxng_url:
             return "available"
         return "unavailable"

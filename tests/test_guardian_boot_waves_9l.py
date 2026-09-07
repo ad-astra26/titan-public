@@ -1,15 +1,4 @@
-"""Phase 9 Chunk 9L — Guardian wave-based boot regression test.
-
-Verifies that `Guardian._compute_boot_order` produces:
-  - Dependency-correct topological ordering (a module's MODULE deps
-    always ship in an earlier wave),
-  - Layer-ascending tie-break (L1 → L2 → L3, then alphabetic) inside
-    each topo level,
-  - Wave-size capping per `boot_wave_size`.
-
-Per RFP §3F.2.6 Chunk 9L acceptance: "topological dep order honored,
-layer-ascending + alphabetic tie-break within wave, wave size respected."
-"""
+"""Guardian wave-based boot regression test."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock
@@ -50,9 +39,9 @@ def _mk_spec(name: str, *, layer: str = "L2",
 
 def _make_guardian_with_modules(specs: list[ModuleSpec],
                                 wave_size: int = 5) -> Guardian:
-    """`wave_size` kept as a param for backward-compat with test names; the
-    9L design no longer batches into waves — `_compute_boot_order` returns
-    a flat list. Param is unused now but retained so tests don't churn."""
+    """`wave_size` kept as a param for backward-compat with test names; the 9L design no longer batches into waves —
+    `_compute_boot_order` returns a flat list. Param is unused now but retained so tests don't churn.
+    """
     bus = MagicMock(spec=DivineBus)
     bus.subscribe.return_value = MagicMock()
     g = Guardian(bus, config={"boot_stagger_delay_s": 0.0})

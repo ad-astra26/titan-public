@@ -1,11 +1,5 @@
-//! transition_buffer — shared capped replay buffer for the filter_down
-//! TD(0) learners (unified `FilterDownV5Engine` + per-half
-//! `SmallFilterDownEngine`).
-//!
-//! Dim-agnostic: a `Transition` stores `state` / `next_state` as `Vec<f64>`
-//! of whatever dim the owning engine uses (162 for unified, 65 per half).
-//! Per `filter_down.py:259-303`: FIFO eviction when full; `sample` returns
-//! `n = min(batch_size, len)` transitions WITHOUT replacement.
+//! transition_buffer — shared capped replay buffer for the filter_down TD(0) learners (unified
+//! `FilterDownV5Engine` + per-half `SmallFilterDownEngine`).
 
 use std::path::Path;
 
@@ -44,13 +38,13 @@ impl TransitionBuffer {
         }
     }
 
-    /// Construct with SPEC default capacity (`FILTER_DOWN_BUFFER_MAX`).
+    /// Construct with default capacity (`FILTER_DOWN_BUFFER_MAX`).
     pub fn with_defaults() -> Self {
         Self::new(crate::constants::FILTER_DOWN_BUFFER_MAX as usize)
     }
 
-    /// Add one transition. Append until cap, then overwrite at write_idx
-    /// (FIFO eviction). Advances write_idx mod max_size.
+    /// Add one transition. Append until cap, then overwrite at write_idx (FIFO eviction). Advances write_idx mod
+    /// max_size.
     pub fn add(&mut self, state: Vec<f64>, reward: f64, next_state: Vec<f64>) {
         debug_assert_eq!(
             state.len(),
@@ -70,8 +64,7 @@ impl TransitionBuffer {
         self.write_idx = (self.write_idx + 1) % self.max_size;
     }
 
-    /// Random mini-batch sampler — `n = min(batch_size, len)` transitions
-    /// without replacement.
+    /// Random mini-batch sampler — `n = min(batch_size, len)` transitions without replacement.
     pub fn sample<R: Rng + ?Sized>(&self, batch_size: usize, rng: &mut R) -> Vec<Transition> {
         if self.buffer.is_empty() {
             return Vec::new();
@@ -120,8 +113,8 @@ impl TransitionBuffer {
         Ok(())
     }
 
-    /// Load buffer from JSON (`.bak` / `.bak.prev` fallback). Recomputes
-    /// `write_idx = len % max_size`. Returns `Ok(false)` when no file present.
+    /// Load buffer from JSON (`.bak` / `.bak.prev` fallback). Recomputes `write_idx = len % max_size`. Returns
+    /// `Ok(false)` when no file present.
     pub fn load(&mut self, path: &Path) -> Result<bool, FilterDownError> {
         let candidates = [
             path.to_path_buf(),

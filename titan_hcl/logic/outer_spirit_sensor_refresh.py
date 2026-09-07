@@ -1,65 +1,4 @@
-"""
-outer_spirit_sensor_refresh — Phase C C-S6 Python sensor sidecar (outer spirit).
-
-SPEC §9.D Sensor refresh sidecars + SPEC §18.1 stale handling +
-SPEC §7.1 sensor_cache_<level>_<sense>.bin layout.
-
-Hosted in ``titan_HCL`` as an asyncio task supervised by ``guardian_HCL``
-via in-process exception handler (SPEC §11.B line 1236). Aggregates
-the pre-aggregated outer-state ``sources`` dict that
-``titan-outer-spirit-rs`` needs to compute its 45D Sat-Chit-Ananda
-Material tensor (per ``outer_spirit_tensor.py:collect_outer_spirit_45d``),
-msgpack-encodes it, and writes the result to
-``/dev/shm/titan_<id>/sensor_cache_outer_spirit.bin`` via SeqLock.
-
-Design parallels ``outer_body_sensor_refresh.py`` and
-``outer_mind_sensor_refresh.py`` — see those modules' docstrings for
-the full Cadence / Slot byte layout / Stale handling / Failure
-semantics / Flag-gating sections. This module differs only in:
-
-  - REFRESH_PERIOD_S = OUTER_SPIRIT_TICK_BASE_S (5.0 s) — G13
-    spirit-fastest per D-SPEC-100 (strict 1:3:9: spirit 5s / mind 15s /
-    body 45s), mirroring OUTER_SPIRIT_BUS_PUBLISH_INTERVAL_S + the 45D
-    dim count. The Rust daemon ticks at full Schumann spirit (70.47 Hz);
-    this constant only sets the sidecar source-refresh cadence + 3×
-    stale threshold (15s). Load-safe: _gather_outer_sources reads
-    in-process + bus-cached stats; _heavy_stats_refresher owns DB/RPC.
-  - SLOT_NAME = "sensor_cache_outer_spirit"
-  - MAX_PAYLOAD_BYTES = OUTER_SENSOR_CACHE_SPIRIT_MAX_BYTES (65536)
-  - SOURCE_KEYS = canonical RAW upstream key set provided by
-    ``TitanHCL._gather_outer_sources``. The Rust outer-spirit daemon
-    runs the ``_collect_extended`` preprocessing internally (port at
-    ``titan-outer-spirit-rs/src/tick_loop.rs::project_outer_spirit_45d``
-    closes rFP D1 / GAP-CS6-001), so the sidecar writes raw upstream
-    stats (mirroring ``outer_mind_sensor_refresh.py`` and
-    ``outer_body_sensor_refresh.py``). Keys: agency_stats /
-    assessment_stats / memory_status / social_perception_stats /
-    art_count_500 / audio_count_500 / uptime_seconds / hormone_levels /
-    solana_stats / recovery_stats / history / soul_health.
-
-Per SPEC §9.A line 944, ``titan-outer-spirit-rs`` reads ONLY this cache
-+ ``outer_body_5d.bin`` + ``outer_mind_15d.bin`` (Observer Principle).
-It NEVER does direct DB/RPC — sidecar is the sole upstream provider.
-
-──────────────────────────────────────────────────────────────────────
-SAT-CHIT-ANANDA Material (per outer_spirit_tensor.py:9 + SPEC §7.1
-row 7 + G8 Observer Principle)
-──────────────────────────────────────────────────────────────────────
-Rust daemon decodes msgpack, runs the Sat-Chit-Ananda Material
-formula on inputs:
-
-  SAT[0:15]    Material Being   — does Titan EXIST in the world?
-  CHIT[15:30]  Material Awareness — does Titan KNOW the world?
-  ANANDA[30:45] Material Fulfillment — is engagement FRUITFUL?
-
-Observer dims `[0:5]` (TITAN_SELF absolute `[85:90]` per G8) are
-present in the slot but **MASKED at filter_down emit only** — the slot
-itself contains all 45D for downstream consumers. Observer mask
-applied by the Rust daemon when composing OUTER_SPIRIT_FILTER_DOWN
-per SPEC §10.F step 3.
-
-Per SPEC §3.0 + master plan §12.1: sidecar runs unconditionally.
-"""
+"""outer_spirit_sensor_refresh — Python sensor sidecar (outer spirit)."""
 from __future__ import annotations
 
 import asyncio
@@ -85,22 +24,14 @@ from titan_hcl.core.state_registry import (
 logger = logging.getLogger(__name__)
 
 
-# ── Constants (SPEC-bound) ──────────────────────────────────────────
 
-REFRESH_PERIOD_S: float = OUTER_SPIRIT_TICK_BASE_S  # 5.0 (D-SPEC-100)
+REFRESH_PERIOD_S: float = OUTER_SPIRIT_TICK_BASE_S
 MAX_PAYLOAD_BYTES: int = OUTER_SENSOR_CACHE_SPIRIT_MAX_BYTES  # 65536 (was
-#: annotated 8192 here and in the module docstring — both stale since the
-#: constant was raised; measured payload 2026-09-06 on T1: 10,952 bytes.)
 SLOT_NAME: str = "sensor_cache_outer_spirit"
 SCHEMA_VERSION: int = 1
 _WARN_THROTTLE_EVERY: int = 60
 _RESTART_BACKOFF_S: float = 5.0
 
-#: Canonical RAW upstream source-dict key set provided by
-#: ``TitanHCL._gather_outer_sources``. The Rust daemon
-#: (``project_outer_spirit_45d``) does the ``_collect_extended``
-#: preprocessing internally — sidecar writes RAW stats only.
-#: All keys are msgpack-friendly plain types.
 SOURCE_KEYS: tuple[str, ...] = (
     "agency_stats",            # → action_stats / guardian_stats / sovereignty_ratio
     "assessment_stats",        # → assessment_ext (mean_score / trend / score_variance)
@@ -114,8 +45,8 @@ SOURCE_KEYS: tuple[str, ...] = (
     "recovery_stats",          # → SAT[10]
     "history",                 # → CHIT[10,11,14] + ANANDA[10,11,13]
     "soul_health",             # → outer_lower_spirit 5D (sidecar pass-through)
-    # Step 3 §3.1 additions for §4.3 P3 outer_spirit redesigned dims
-    # (Phase 1/2 §23.9 ports — ~32 stale dims need new inputs).
+    # Step 3 additions for P3 outer_spirit redesigned dims
+    # (2 ports — ~32 stale dims need new inputs).
     "meta_cgn_stats",          # CHIT[0,3,5,6,7,13] + ANANDA[5,7,9]
     "cgn_stats",               # CHIT[5,6] + ANANDA[9]
     "memory_stats",            # CHIT[6] + ANANDA[5]
@@ -127,17 +58,12 @@ SOURCE_KEYS: tuple[str, ...] = (
     "bus_stats",               # ANANDA[3] system_harmony (1 - dropped/published)
     "expression_translator_stats", # SAT[2] action_sovereignty + CHIT[28] causal_understanding
     "outer_spirit_history_stats",  # SAT[11] env_adapt + CHIT[10/14] + ANANDA[10/11/13]
-    "community_engagement_stats",  # ANANDA[6] community_connection + ANANDA[8] expression_reach (Phase 2.5.E per-Titan)
+    "community_engagement_stats",
     "inner_memory_stats",      # for inner_spirit cross-block (deferred to Step 9 but kept here for symmetry)
-    # rFP §9 closure batch 2026-05-12 — outer_spirit deferred dims (SAT[1,5,7] + ANANDA[7]):
     "genesis_record_exists",   # SAT[5] origin_anchoring (boot-once filesystem check, bool)
-    "world_footprint_extra_counts",  # SAT[7] world_footprint per SPEC §23.3 (arweave_inscriptions + meditation_memos)
+    "world_footprint_extra_counts",  # SAT[7] world_footprint per (arweave_inscriptions + meditation_memos)
     "vocab_stats",             # ANANDA[7] capability_growth (producible_delta_24h)
     "reflex_stats",            # ANANDA[7] capability_growth (distinct_fired_24h)
-    # Phase C dissolution (2026-05-22) — D-SPEC-101 outer-spirit breath signals;
-    # titan-outer-spirit-rs reads expr_window (SAT[2]/ANANDA[4] cluster) +
-    # outer_spirit_self_change (SAT[0] world_recognition). Were only on the
-    # deleted OUTER_SOURCES_SNAPSHOT broadcast. Re-homed into the spirit provider.
     "expr_window",
     "outer_spirit_self_change",
 )
@@ -150,17 +76,7 @@ SourcesProvider = Callable[[], dict[str, Any]]
 
 
 class OuterSpiritSensorRefresh:
-    """
-    SPEC §9.D outer-spirit sensor refresh sidecar.
-
-    Polls the in-process ``sources_provider`` callable at
-    ``REFRESH_PERIOD_S``, msgpack-encodes the canonical pre-aggregated
-    outer-state dict projected onto ``SOURCE_KEYS``, and writes the
-    result to ``sensor_cache_outer_spirit.bin`` via SeqLock.
-
-    See ``OuterBodySensorRefresh`` docstring for the full lifecycle +
-    failure-semantics contract — this class is a structural twin.
-    """
+    """outer-spirit sensor refresh sidecar."""
 
     def __init__(
         self,
@@ -266,11 +182,6 @@ class OuterSpiritSensorRefresh:
         return StateRegistryWriter(spec, shm_root)
 
     async def _refresh_loop(self) -> None:
-        # Plain asyncio.sleep instead of wait_for(stop.wait()): self._stop
-        # is an asyncio.Event constructed in main thread context but awaited
-        # in this sidecar's dedicated daemon thread (own asyncio.run loop)
-        # — silent cross-event-loop binding hangs the await forever
-        # (verified 2026-05-10 T3 py-spy). is_set() is cross-thread-safe.
         while not self._stop.is_set():
             tick_start = time.monotonic()
             self._refresh_and_write()
@@ -353,8 +264,5 @@ class OuterSpiritSensorRefresh:
 
     @staticmethod
     def _normalize_sources(raw: dict[str, Any]) -> dict[str, Any]:
-        """
-        Project raw sources dict onto the canonical SOURCE_KEYS.
-        Missing keys → None. Extra keys dropped.
-        """
+        """Project raw sources dict onto the canonical SOURCE_KEYS. Missing keys → None. Extra keys dropped."""
         return {key: raw.get(key) for key in SOURCE_KEYS}

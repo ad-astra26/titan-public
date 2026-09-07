@@ -1,18 +1,5 @@
-"""Tests for Option A — Guardian.stop()'s SAVE_NOW wait processes
-MODULE_HEARTBEAT and MODULE_READY INLINE so other modules don't appear
-stale during the wait.
-
-See BUG-GUARDIAN-STOP-SAVE-NOW-HEARTBEAT-CASCADE-20260502 + the comment
-block in Guardian.stop() near the SAVE_NOW wait loop.
-
-Pre-fix behavior: all non-SAVE_DONE messages were stashed in
-`drained_msgs` and re-published at the end of the wait (up to 30s
-later). During that window, `info.last_heartbeat` for other modules
-was NOT updated → Guardian falsely concluded they had timed out →
-triggered MORE restarts → cascade.
-
-Post-fix: heartbeats + READYs consumed inline; only rare other types
-stashed for end-of-wait re-publish.
+"""Tests for Option A — Guardian.stop()'s SAVE_NOW wait processes MODULE_HEARTBEAT and MODULE_READY INLINE so
+other modules don't appear stale during the wait.
 """
 from __future__ import annotations
 
@@ -32,9 +19,9 @@ def _spec(name: str) -> ModuleSpec:
 
 
 def test_inline_heartbeat_updates_last_heartbeat_during_save_wait():
-    """A MODULE_HEARTBEAT arriving in _guardian_queue during stop()'s
-    SAVE_NOW wait should update info.last_heartbeat IMMEDIATELY (not
-    after the wait ends)."""
+    """A MODULE_HEARTBEAT arriving in _guardian_queue during stop()'s SAVE_NOW wait should update info.last_heartbeat
+    IMMEDIATELY (not after the wait ends).
+    """
     g = Guardian(DivineBus())
     g.register(_spec("victim"))
     g.register(_spec("other"))
@@ -44,12 +31,6 @@ def test_inline_heartbeat_updates_last_heartbeat_during_save_wait():
     other_info = g._modules["other"]
     other_info.last_heartbeat = time.time() - 100  # stale: 100s ago
 
-    # Manually invoke the inline-handler logic by simulating the wait loop.
-    # We can't easily mock g._guardian_queue.get() returning a heartbeat
-    # AND validate that stop() consumed it inline without spawning a real
-    # subprocess. Instead, test the contract: the for-msg branches are
-    # behaviorally equivalent to the main `_process_guardian_messages`
-    # handler when fed the same message.
     msg = {
         "type": bus.MODULE_HEARTBEAT, "src": "other", "dst": "guardian",
         "payload": {"rss_mb": 123.4},
@@ -72,8 +53,9 @@ def test_inline_heartbeat_updates_last_heartbeat_during_save_wait():
 
 
 def test_inline_module_ready_transitions_state_during_save_wait():
-    """A MODULE_READY arriving in _guardian_queue during stop()'s SAVE_NOW
-    wait should transition the module's state to RUNNING immediately."""
+    """A MODULE_READY arriving in _guardian_queue during stop()'s SAVE_NOW wait should transition the module's state
+    to RUNNING immediately.
+    """
     g = Guardian(DivineBus())
     g.register(_spec("worker"))
     info = g._modules["worker"]
@@ -99,9 +81,9 @@ def test_inline_module_ready_transitions_state_during_save_wait():
 
 
 def test_unknown_msg_types_still_stashed_for_republish():
-    """Messages other than SAVE_DONE / MODULE_HEARTBEAT / MODULE_READY
-    (e.g., BUS_PEER_DIED, BUS_WORKER_ADOPT_REQUEST) should still be
-    stashed in `drained_msgs` for re-publish at end of wait."""
+    """Messages other than SAVE_DONE / MODULE_HEARTBEAT / MODULE_READY (e.g., BUS_PEER_DIED,
+    BUS_WORKER_ADOPT_REQUEST) should still be stashed in `drained_msgs` for re-publish at end of wait.
+    """
     # The contract: only HEARTBEAT and READY consumed inline; other
     # types fall through to drained_msgs.append(m).
     drained = []
@@ -135,8 +117,9 @@ def test_unknown_msg_types_still_stashed_for_republish():
 
 
 def test_inline_handler_skips_messages_for_unknown_modules():
-    """Heartbeat from a module not in _modules (e.g., already-deregistered
-    or test fixture) should not crash — silently skip."""
+    """Heartbeat from a module not in _modules (e.g., already-deregistered or test fixture) should not crash —
+    silently skip.
+    """
     g = Guardian(DivineBus())
     # Don't register "phantom"
     msg = {"type": bus.MODULE_HEARTBEAT, "src": "phantom", "payload": {}}
@@ -152,9 +135,9 @@ def test_inline_handler_skips_messages_for_unknown_modules():
 
 
 def test_save_done_for_target_module_still_breaks_loop():
-    """The SAVE_DONE matching the target module + rid still terminates
-    the wait loop early (before save_deadline) — Option A doesn't break
-    the original semantics."""
+    """The SAVE_DONE matching the target module + rid still terminates the wait loop early (before save_deadline) —
+    Option A doesn't break the original semantics.
+    """
     # Verify the SAVE_DONE branch is unchanged by inspecting source.
     import inspect
     from titan_hcl import guardian_hcl as g_mod

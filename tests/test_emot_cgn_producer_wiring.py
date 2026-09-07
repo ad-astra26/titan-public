@@ -1,17 +1,4 @@
-"""Integration test for Phase A producer wiring (rFP §23.6+).
-
-Catches the "schema defined, producer forgot" class of bug that slipped
-past the original v3 session: bundle slots were allocated in the
-protocol, encoder/writer/reader/clusterer all worked, but 6 of the 9
-field groups were silently receiving zeros because no producer was
-sending them.
-
-These tests assert the full BundleWriter → BundleReader → assemble_state_vec
-→ RegionClusterer path carries data for EVERY field group when realistic
-inputs are provided. Failure = a group was dropped/truncated somewhere
-in the pipeline. Pairs with A4's runtime dead-dim detector (which
-catches the same class of bug live, at 15-min recluster cadence).
-"""
+"""Integration test for producer wiring."""
 from __future__ import annotations
 
 import os
@@ -51,18 +38,12 @@ def _realistic_inputs():
 
 
 class TestBundleWriterAllGroupsPopulated:
-    """Prove every bundle field group round-trips cleanly when the
-    producer actually sends data. Schema allocates slots → writer
-    packs → reader unpacks → downstream sees non-zero variance.
+    """Prove every bundle field group round-trips cleanly when the producer actually sends data. Schema allocates
+    slots → writer packs → reader unpacks → downstream sees non-zero variance.
     """
 
     def test_all_field_groups_roundtrip_nonzero(self, tmp_path):
-        """The wiring-gap regression guard.
-
-        Fails if any group is silently dropped between writer and
-        reader. One assert per group — failure message names the
-        offending group directly.
-        """
+        """The wiring-gap regression guard."""
         inputs = _realistic_inputs()
         path = str(tmp_path / "b.bin")
         BundleWriter(path=path, titan_id="T1").write(
@@ -102,8 +83,9 @@ class TestBundleWriterAllGroupsPopulated:
                 f"Likely a slicing/truncation bug in the writer.")
 
     def test_schema_version_advertised(self, tmp_path):
-        """Schema version surfaces through reader — required so consumers
-        know which layout they're looking at (v2 has 6D pi_phase vs v1's 4D)."""
+        """Schema version surfaces through reader — required so consumers know which layout they're looking at (v2 has 6D
+        pi_phase vs v1's 4D).
+        """
         path = str(tmp_path / "b.bin")
         BundleWriter(path=path, titan_id="T1").write(
             encoder_id=ENCODER_THIN_ASSEMBLY, **_realistic_inputs(),
@@ -119,10 +101,8 @@ class TestBundleWriterAllGroupsPopulated:
 
 
 class TestThinEncoderPassesThrough:
-    """Encoder is pure assembly — every input key must survive unchanged
-    into the output dict. Regressions here produce silent zeros
-    downstream (RegionClusterer won't see the data even if the producer
-    sent it).
+    """Encoder is pure assembly — every input key must survive unchanged into the output dict. Regressions here
+    produce silent zeros downstream (RegionClusterer won't see the data even if the producer sent it).
     """
 
     def test_encoder_preserves_all_groups(self):
@@ -146,9 +126,8 @@ class TestThinEncoderPassesThrough:
 
 
 class TestAssembleStateVecAllGroups:
-    """Regression guard for assemble_state_vec — the 210D state vector
-    HDBSCAN sees must include all 9 groups in the right order with
-    correct per-group dim counts.
+    """Regression guard for assemble_state_vec — the 210D state vector HDBSCAN sees must include all 9 groups in the
+    right order with correct per-group dim counts.
     """
 
     def test_state_vec_has_all_groups_at_correct_offsets(self):
@@ -181,10 +160,9 @@ class TestAssembleStateVecAllGroups:
 
 
 class TestDeadDimDetectorCatchesRegression:
-    """A4 dead-dim detector fires WARN + logs to recluster_telemetry.jsonl
-    when any group has zero variance across the buffer. Here we simulate
-    a regression (one group sent all zeros while others vary) and
-    assert the detector catches it.
+    """A4 dead-dim detector fires WARN + logs to recluster_telemetry.jsonl when any group has zero variance across
+    the buffer. Here we simulate a regression (one group sent all zeros while others vary) and assert the detector
+    catches it.
     """
 
     def test_detector_fires_for_zero_variance_group(self, tmp_path):

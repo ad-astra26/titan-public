@@ -1,32 +1,4 @@
-"""ProceduralSkillReader — read surface for `match_procedural_skill` (Phase 8).
-
-Per `ARCHITECTURE_synthesis_engine.md §8.5` + `PLAN_synthesis_engine_Phase8.md §P8.D`.
-
-Lives synthesis-worker-side (sole-writer process; no watermark needed). The
-agno-side `match_procedural_skill` tool consumes the matching path via
-BridgeRecall + watermark — this reader is the in-process engine-side
-implementation behind `EngineRecall.recall(granularity="procedural")`.
-
-Scoring:
-  FAISS top-K * 4 candidates from skills_vectors.faiss → DuckDB join on
-  procedural_skills filtered by `utility_score >= utility_floor` +
-  `verified_at IS NOT NULL` → composite re-rank.
-
-  composite_score(skill, query) = (1 - faiss_distance/normalizer)
-                                  * (utility_score)
-                                  * (1 + name_match_boost)
-
-  - cosine surrogate: 1 - dist/normalizer (FAISS IndexFlatL2 returns squared
-    L2 in [0..4] for unit vectors; normalizer = 4.0).
-  - utility carries through (already in [-1, 1]); soft-retired skills
-    pre-filtered.
-  - name_match_boost = 0.2 when any ≥3-char query token is a case-folded
-    substring of the skill name.
-
-`should_delegate(top)` is the gate the agno tool checks:
-  match_score >= match_floor AND skill.utility_score >= utility_floor
-  AND skill.verified_at IS NOT NULL AND skill.utility_score >= 0.0.
-"""
+"""ProceduralSkillReader — read surface for `match_procedural_skill`."""
 from __future__ import annotations
 
 import logging
@@ -67,18 +39,7 @@ class ProceduralSkillReader:
         *,
         k: int = 5,
     ) -> list[dict]:
-        """Return up to `k` ranked skill dicts.
-
-        Each result dict is the full skill row enriched with:
-          - match_score (float in [0, 1])
-          - name_match_boost (float)
-          - cosine_surrogate (float)
-
-        Empty list when:
-          - FAISS index is empty
-          - embedder failed
-          - no skills pass utility + verified gate.
-        """
+        """Return up to `k` ranked skill dicts."""
         if not query_text:
             return []
         query_vec = self._store.embed_query(query_text)
@@ -130,7 +91,7 @@ class ProceduralSkillReader:
             row = by_emb_id.get(emb_id)
             if row is None:
                 continue
-            # INV-EEL-5 polarity guard (defence-in-depth — read_for_match already
+            # polarity guard (defence-in-depth — read_for_match already
             # returns positives only): never surface a [negative] cell as a recipe.
             if row.get("polarity") == "negative":
                 continue
@@ -154,12 +115,11 @@ class ProceduralSkillReader:
         return [enriched for _, enriched in scored[:k]]
 
     def should_delegate(self, top: Optional[dict]) -> bool:
-        """Q6 delegate gate (EEL B1): match_score ≥ match_floor AND utility_score
-        (= the cell `time_cost` proficiency) ≥ utility_floor AND the outcome is
-        delegate-eligible — **promoted** (per-use oracle-verified → time_cost
-        crossed promote_floor, oracle-verified by construction — INV-EEL-2) OR
-        INV-Syn-20 first-invocation `verified_at`. **Polarity guard (INV-EEL-5):**
-        a `[negative]` cell is NEVER delegatable."""
+        """Q6 delegate gate (EEL B1): match_score ≥ match_floor AND utility_score (= the cell `time_cost` proficiency) ≥
+        utility_floor AND the outcome is delegate-eligible — **promoted** (per-use oracle-verified → time_cost crossed
+        promote_floor, oracle-verified by construction) OR first-invocation `verified_at`. **Polarity guard:** a
+        `[negative]` cell is NEVER delegatable.
+        """
         if not top:
             return False
         if top.get("polarity") == "negative":

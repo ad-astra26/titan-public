@@ -1,33 +1,4 @@
-"""
-session4_state_specs — shared RegistrySpec for the 5 Session 4 SHM slots.
-
-Phase C Session 4 of rFP_phase_c_async_shm_consumer_migration §4.B.6+B.7
-+ §4.C.1 expansion. Slots:
-
-  - mind_state.bin                — MoodEngine + reward telemetry
-                                     (publisher: MindStatePublisher in mind_worker)
-  - body_state.bin                — body_details metadata
-                                     (publisher: BodyStatePublisher in body_worker)
-  - language_state.bin            — LanguageTeacher.get_stats()
-                                     (publisher: LanguageStatePublisher in language_worker)
-  - events_teacher_state.bin      — EventsTeacher curated-signal telemetry
-                                     (publisher: EventsTeacherStatePublisher
-                                      in language_worker — co-located with
-                                      EventsTeacher instance)
-  - spirit_supplemental_state.bin — 4-section spirit state covering
-                                     filter_down_status/meditation_health/
-                                     coordinator/nervous_system
-                                     (publisher: SpiritSupplementalStatePublisher
-                                      in spirit_worker — same producer family
-                                      as Session 1's hormone_fires/
-                                      impulse_engine_state/consciousness_state/
-                                      resonance_state/unified_spirit_metadata)
-
-All 5 are variable-size msgpack per the established Session 1-3 pattern.
-
-Single-source-of-truth for both producers and consumers (proxies). Per
-G21 each slot has exactly one writer.
-"""
+""""""
 from __future__ import annotations
 
 import numpy as np
@@ -47,7 +18,7 @@ from titan_hcl._phase_c_constants import (
 from titan_hcl.core.state_registry import RegistrySpec
 
 
-# Slot basenames (canonical per SPEC §7.1)
+# Slot basenames (canonical)
 
 MIND_STATE_SLOT = "mind_state"
 BODY_STATE_SLOT = "body_state"

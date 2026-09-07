@@ -1,10 +1,4 @@
-"""Tests for QR mutual-pairing + Ed25519 request signing (RFP titan-app §7.1).
-
-Proves: (1) the vendored Ed25519 interops with STANDARD Ed25519 (what Android
-Keystore emits); (2) code6 matches the Kotlin vector; (3) the full pairing
-lifecycle + every rejection path (wrong code / expired / bad sig / unknown
-device / replay); (4) the dispatch auth gate (operator token OR device sig).
-"""
+"""Tests for QR mutual-pairing + Ed25519 request signing ( titan-app)."""
 import base64
 
 import pytest
@@ -268,7 +262,7 @@ def test_ad5_nonlocal_operator_token_strict(tmp_path):
     assert dispatch(ctx, "GET", "/console/health", {}, b"", {}, False)[0] == 401
 
 
-# ── mint modes + endpoint + tls pin (AD-8/AG-TLS) ────────────────────────────
+# ── mint modes + endpoint + tls pin (AD-8) ────────────────────────────
 def test_mint_mode_remote_normalizes_https(tmp_path):
     s, p = pairing.mint_pairing(_ctx(tmp_path), mode="remote", public_url="203.0.113.9:7799")
     assert s == 200 and p["mode"] == "remote" and p["endpoint_url"] == "https://203.0.113.9:7799"
@@ -309,7 +303,7 @@ def test_mint_omits_tls_pin_and_mode_by_default(tmp_path):
     assert "mode" not in p and "server_tls_pin" not in p and "endpoint_url" not in p
 
 
-# ── confirm_device wallet-binding (AG-MAKER-BIND/AD-10) ──────────────────────
+# ── confirm_device wallet-binding (AD-10) ──────────────────────
 def test_confirm_records_wallet_binding(tmp_path):
     ctx = _ctx(tmp_path)
     token, seed, pub, _s, _r = _mint_and_submit(ctx)
@@ -344,7 +338,7 @@ def test_confirm_default_operator_token_binding(tmp_path):
     assert pairing._find_device(ctx, "dev-1")["authorized_by"] == {"method": "operator_token"}
 
 
-# ── self-signed TLS pin (AG-TLS/AD-9) ────────────────────────────────────────
+# ── self-signed TLS pin (AD-9) ────────────────────────────────────────
 def test_tls_cert_gen_pin_and_context(tmp_path):
     import hashlib
     import shutil

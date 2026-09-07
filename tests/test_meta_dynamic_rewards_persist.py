@@ -1,20 +1,4 @@
-"""RFP_cgn_loop_closure §7.A / G10 (INV-PERSIST) — DynamicRewardAccumulator
-persistence + full-chain multi-step credit.
-
-The emergent-reward accumulator was in-memory-only: every restart reset
-`_total_outcomes` → 0 (α-ramp back to cold-start) and dropped every learned
-(consumer, primitive, sub_mode) rolling mean. These tests pin:
-  1. save_all → load roundtrip preserves total_outcomes + rolling means +
-     per-tuple counts + per-consumer pos/neg + time-escape anchors.
-  2. A reloaded accumulator resumes the α-ramp WARM (total_outcomes survives,
-     so α is not forced back to the warm-up tier) — the restart-survival check.
-  3. ingest_outcome_record with a primitive_sequence applies the outcome to
-     EVERY (consumer, primitive) tuple (record_outcome multi-step credit), the
-     ARC-4 path; without one it falls back to single-step (back-compat).
-  4. Persistence is a no-op (returns False, never raises) when no path is set.
-
-Run: python -m pytest tests/test_meta_dynamic_rewards_persist.py -v -p no:anchorpy
-"""
+"""DynamicRewardAccumulator persistence + full-chain multi-step credit."""
 from __future__ import annotations
 
 import os
@@ -35,8 +19,9 @@ def _populate(acc):
 
 
 def test_meta_dynamic_rewards_persist_roundtrip():
-    """save_all → fresh load reproduces total_outcomes, rolling means, counts,
-    and per-consumer pos/neg counters exactly."""
+    """save_all → fresh load reproduces total_outcomes, rolling means, counts, and per-consumer pos/neg counters
+    exactly.
+    """
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "reasoning", "meta_dynamic_rewards.json")
         acc = DynamicRewardAccumulator(alpha_ramp_enabled=True, save_path=path)
@@ -63,8 +48,9 @@ def test_meta_dynamic_rewards_persist_roundtrip():
 
 
 def test_load_resumes_alpha_ramp_warm():
-    """The restart-survival check: total_outcomes survives a reload so the
-    α-ramp does NOT reset to cold-start (the INV-PERSIST bug)."""
+    """The restart-survival check: total_outcomes survives a reload so the α-ramp does NOT reset to cold-start (the
+    bug).
+    """
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "meta_dynamic_rewards.json")
         acc = DynamicRewardAccumulator(alpha_ramp_enabled=True, save_path=path)
@@ -83,8 +69,9 @@ def test_load_resumes_alpha_ramp_warm():
 
 
 def test_ingest_outcome_record_multistep_credit():
-    """ARC-4 path: a record carrying primitive_sequence credits EVERY
-    (consumer, primitive) tuple (record_outcome), not just one."""
+    """ARC-4 path: a record carrying primitive_sequence credits EVERY (consumer, primitive) tuple (record_outcome),
+    not just one.
+    """
     acc = DynamicRewardAccumulator(alpha_ramp_enabled=True)
     n = acc.ingest_outcome_record({
         "consumer_id": "knowledge",
@@ -101,8 +88,9 @@ def test_ingest_outcome_record_multistep_credit():
 
 
 def test_ingest_outcome_record_single_step_backcompat():
-    """Without a primitive_sequence, ingest falls back to single-step on
-    actual_primitive_used (back-compat with the pre-ARC-4 record shape)."""
+    """Without a primitive_sequence, ingest falls back to single-step on actual_primitive_used (back-compat with the
+    pre-ARC-4 record shape).
+    """
     acc = DynamicRewardAccumulator(alpha_ramp_enabled=True)
     n = acc.ingest_outcome_record({
         "consumer_id": "social",
@@ -122,8 +110,9 @@ def test_persistence_disabled_without_path_is_safe():
 
 
 def test_load_missing_file_is_safe():
-    """load on a path that doesn't exist yet leaves a fresh accumulator
-    intact and returns False (first boot, before any save)."""
+    """load on a path that doesn't exist yet leaves a fresh accumulator intact and returns False (first boot, before
+    any save).
+    """
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "nope.json")
         acc = DynamicRewardAccumulator(alpha_ramp_enabled=True, save_path=path)

@@ -1,38 +1,4 @@
-"""
-SPEC §8.0.quat soak / load tests (D-SPEC-134, RFP_Phase_C_python_fix §6.3).
-
-These tests stress the Condition+predicate refactor of BusSocketClient
-inbound signaling under sustained throughput. The unit tests in
-`test_bus_socket_condition_pattern.py` pin the wake-up *semantics* on
-single-event paths (data wake, stop wake, timeout, spurious notify).
-This file pins the same semantics under load — what RFP §6.3 calls the
-"missed-wake or stuck-get behavior" surface.
-
-Soak invariants:
-
-  L1. **No missed-wake under sustained producer pressure.**
-      With ≥10K msgs/sec produced into the deque, the consumer's
-      `SocketQueue.get()` returns every msg in FIFO order without
-      hanging — net throughput on the consumer side equals net
-      throughput on the producer side, and no msg is lost to the
-      `_inbound_capacity` ring drop.
-
-  L2. **No stuck-get under concurrent stop().**
-      During sustained traffic, calling `stop()` on the client wakes
-      all blocked consumers within a tight bound (≤200 ms each), and
-      no consumer thread is left blocked.
-
-  L3. **No spurious-wake amplification.**
-      The predicate-based wait does not amplify a single notify into
-      multiple `get()` returns. Each msg appended yields exactly one
-      consumer return.
-
-The test runs a short, deterministic burst (sized so CI completes in
-≤10s wall-clock) but at a sustained per-second rate that exercises
-the same critical-section behavior as production. Anything below ~10K
-msgs/sec into a single client's deque exceeds T1/T2/T3's observed
-peak inbound rate by 10x+.
-"""
+"""soak / load tests."""
 from __future__ import annotations
 
 import queue
@@ -43,7 +9,7 @@ from titan_hcl.core.bus_socket import BusSocketClient, SocketQueue
 
 
 # Sized so the test runs in <5s on a loaded VPS while still hitting the
-# 10K msgs/sec rate that RFP §6.3 specifies. 20K msgs * 1 producer = 2s
+# 10K msgs/sec rate that specifies. 20K msgs * 1 producer = 2s
 # at 10K/sec; the consumer drains in parallel.
 _SOAK_MSG_COUNT = 20_000
 _PRODUCER_TARGET_RATE_HZ = 10_000.0
@@ -67,18 +33,7 @@ def _make_client(name: str) -> BusSocketClient:
 
 
 def test_soak_no_missed_wake_under_sustained_pressure():
-    """Run ≥10K msgs/sec through the deque + verify the consumer drains
-    every msg in FIFO order without hanging.
-
-    Failure modes this catches:
-      - `_wake_cond.notify_all()` not landing on the consumer's
-        `wait_for` (would manifest as consumer hanging with msgs still
-        in deque).
-      - Predicate re-evaluation race (consumer wakes, predicate flips
-        back to False before drain — would manifest as missing msgs).
-      - Lock-contention starvation between deliver + get under high
-        rate (would manifest as wall-clock blowup).
-    """
+    """Run ≥10K msgs/sec through the deque + verify the consumer drains every msg in FIFO order without hanging."""
     client = _make_client("test_soak_l1")
     q = SocketQueue(client)
 
@@ -150,13 +105,8 @@ def test_soak_no_missed_wake_under_sustained_pressure():
 
 
 def test_soak_stop_unblocks_all_consumers_under_traffic():
-    """Multiple consumer threads blocked in `get()` during sustained
-    traffic — `stop()` must wake every one of them within 200 ms.
-
-    Catches: a missed-wake on the stop path when the predicate
-    momentarily re-evaluates False between data drains. The
-    Condition+predicate pattern guarantees the level-triggered
-    _stop_event.is_set() arm wins; this test exercises that under load.
+    """Multiple consumer threads blocked in `get()` during sustained traffic — `stop()` must wake every one of them
+    within 200 ms.
     """
     client = _make_client("test_soak_l2")
 
@@ -191,7 +141,7 @@ def test_soak_stop_unblocks_all_consumers_under_traffic():
             time.sleep(0.001)  # let consumers run
 
     # Now call stop. Every consumer must wake + raise QueueEmpty within
-    # 200 ms (the per-consumer target from RFP §6 invariant 2 — even
+    # 200 ms (the per-consumer target from invariant 2 — even
     # under load).
     t_stop = time.time()
     client.stop(timeout=1.0)
@@ -214,13 +164,8 @@ def test_soak_stop_unblocks_all_consumers_under_traffic():
 
 
 def test_soak_no_spurious_wake_amplification():
-    """A burst of `_wake_cond.notify_all()` calls with no data + no stop
-    must NOT cause a single deque append to be returned multiple times.
-
-    Pre-fix Event-pattern was vulnerable: if `set()` fired between a
-    consumer's `clear()` and the next `wait()`, a phantom wake could
-    surface stale state. Condition+predicate eliminates this — each
-    `get()` returns exactly one msg per append.
+    """A burst of `_wake_cond.notify_all()` calls with no data + no stop must NOT cause a single deque append to be
+    returned multiple times.
     """
     client = _make_client("test_soak_l3")
     q = SocketQueue(client)

@@ -1,29 +1,4 @@
-"""titan_hcl/core/reload_status.py — SHM-native hot-reload result slot.
-
-Per `RFP_shm_native_hot_reload.md` (Phase A; closes D-SPEC-151 G3):
-
-  - The Orchestrator (titan_hcl) owns a single SHM slot
-    `/dev/shm/titan_<id>/reload_status.bin` (G21 single-writer = the
-    canonical orchestrator process — the only one that runs
-    `_reload_module_sync`).
-  - On every reload status transition (``spawning → adopted →
-    ready|failed|rolled_back``) the orchestrator writes a `ReloadStatusEntry`
-    here; the initiator (`GuardianHCLClient.reload_module`) polls it back by
-    `swap_id` instead of awaiting a bus `MODULE_RELOAD_ACK` — the deleted
-    `dst="all"` broadcast (SPEC §8.2 / Preamble G18 violation: *state*
-    readout over the bus).
-  - Layout: per-module RING of the last `RELOAD_STATUS_RING_N` swap_ids,
-    deduped by swap_id (a later status for the same swap_id updates that ring
-    entry in place; a new swap_id pushes and evicts the oldest). Gives the
-    Observatory live reload progress; the initiator matches only its own
-    swap_id reaching a terminal status.
-
-NO bus broadcast accompanies the write (G18). The transition IS the SHM write.
-
-Wire encoding: msgpack-serialized ``{module_name: [ReloadStatusEntry.as_wire_dict(), ...]}``
-into a variable-size `StateRegistryWriter` slot — same `variable_size=True`
-pattern as `titan_hcl_state.bin` / `module_<name>_state.bin`.
-"""
+"""titan_hcl/core/reload_status.py — SHM-native hot-reload result slot."""
 from __future__ import annotations
 
 import threading
@@ -62,8 +37,7 @@ RELOAD_STATUS_SCHEMA_VERSION: int = 1
 
 @dataclass(frozen=True)
 class ReloadStatusEntry:
-    """One reload status transition for one module (per SPEC §8.3 shape +
-    new_pid/old_pid for swap forensics)."""
+    """One reload status transition for one module (per shape + new_pid/old_pid for swap forensics)."""
     module_name: str
     swap_id: str
     status: str                       # spawning|adopted|ready|failed|rolled_back
@@ -90,9 +64,9 @@ class ReloadStatusEntry:
         }
 
     def as_result_dict(self) -> dict[str, Any]:
-        """The dict `GuardianHCLClient.reload_module` returns — mirrors the
-        legacy `_reload_result` / MODULE_RELOAD_ACK payload (SPEC §8.3), plus
-        `new_pid` for the caller's pid-swap confirmation."""
+        """The dict `GuardianHCLClient.reload_module` returns — mirrors the legacy `_reload_result` / MODULE_RELOAD_ACK
+        payload, plus `new_pid` for the caller's pid-swap confirmation.
+        """
         return {
             "swap_id": self.swap_id,
             "module_name": self.module_name,
@@ -132,14 +106,7 @@ def make_reload_status_registry_spec() -> RegistrySpec:
 
 
 class ReloadStatusWriter:
-    """Orchestrator-side single-writer for `reload_status.bin`.
-
-    Holds the per-module rings in-process; each `write()` updates one module's
-    ring (dedup by swap_id) and republishes the whole `{name: [entries]}` map.
-    The lock serializes the read-modify-write across orchestrator threads (the
-    `_restart_executor` reload thread + the lifecycle-subscriber thread that
-    dispatches malformed/dispatch-error statuses).
-    """
+    """Orchestrator-side single-writer for `reload_status.bin`."""
 
     def __init__(self, *, titan_id: Optional[str] = None,
                  ring_n: int = RELOAD_STATUS_RING_N) -> None:
@@ -181,8 +148,7 @@ class ReloadStatusWriter:
 
 
 class ReloadStatusReader:
-    """Read-only view of `reload_status.bin`. Used by the reload initiator
-    (`GuardianHCLClient`) + the Observatory."""
+    """Read-only view of `reload_status.bin`. Used by the reload initiator (`GuardianHCLClient`) + the Observatory."""
 
     def __init__(self, *, titan_id: Optional[str] = None) -> None:
         shm_root: Path = resolve_shm_root(titan_id)

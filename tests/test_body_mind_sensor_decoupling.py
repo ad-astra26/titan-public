@@ -1,19 +1,4 @@
-"""
-Integration tests for body+mind sensor decoupling — §L1 Trinity Daemon
-Internal Design pattern (S7, Microkernel v2 Phase A §A.7).
-
-These tests exercise the worker-internal helpers (_collect_body_tensor /
-_collect_mind_tensor / _start_fast_path / _read_flag) directly without
-spawning the multiprocessing subprocess. The full subprocess boot is
-covered by existing kernel+plugin integration tests; here we focus on:
-
-  1. Flag-OFF path produces byte-identical readings to pre-S7
-  2. Flag-ON path: refresh threads populate cache; tick reads cache
-     and never blocks on I/O
-  3. Latency budget: tick path under 1 ms even when sensors slow
-  4. Schumann shm writer fires at expected cadence with valid tensor
-  5. Graceful shutdown terminates all threads
-"""
+"""Integration tests for body+mind sensor decoupling — Trinity Daemon Internal Design pattern (S7, Microkernel)."""
 from __future__ import annotations
 
 import os
@@ -53,12 +38,8 @@ def _empty_thresholds() -> dict:
 
 
 def test_body_collect_tensor_no_cache_byte_identical_to_pre_s7():
-    """
-    Without a cache, _collect_body_tensor must call inline _sense_*
-    fns — exactly the pre-S7 behavior. Asserts:
-      - 5-element float tensor
-      - all values in [0, 1]
-      - details dict has all 5 sense breakdowns
+    """Without a cache, _collect_body_tensor must call inline _sense_* fns — exactly the pre-S7 behavior. Asserts: -
+    5-element float tensor - all values in [0, 1] - details dict has all 5 sense breakdowns
     """
     history = _empty_body_history()
     thresholds = _empty_thresholds()
@@ -152,9 +133,8 @@ def test_body_read_flag_dotted_path():
 
 
 def test_body_start_fast_path_warms_cache_synchronously():
-    """
-    _start_fast_path must populate the cache before returning
-    (synchronous warmup). The first tick after return reads warm data.
+    """_start_fast_path must populate the cache before returning (synchronous warmup). The first tick after return
+    reads warm data.
     """
     config = {"microkernel": {"shm_body_fast_enabled": False}}  # writer off
     thresholds = _empty_thresholds()
@@ -179,20 +159,15 @@ def test_body_start_fast_path_warms_cache_synchronously():
         for t in refresh_threads:
             assert t.is_alive()
 
-        # Phase C/D: l0_rust is permanently true, so with the Phase-A+B
-        # direct writer off (shm_body_fast_enabled=False) the Phase C
-        # sensor-cache writer (feeds Rust titan-inner-body-rs) starts.
         assert shm_writer_thread is not None
-        assert body_5d_writer is None  # Phase A+B direct writer not created
+        assert body_5d_writer is None  # B direct writer not created
     finally:
         stop_threads(stop, refresh_threads, timeout_s=2.0)
 
 
 def test_body_tick_latency_under_1ms_with_cache():
-    """
-    The §L1 architectural guarantee: tick path is under 1 ms even
-    when senses would otherwise be slow. Asserts: 100 ticks read from
-    cache complete in well under 100 ms total (avg < 1 ms / tick).
+    """The architectural guarantee: tick path is under 1 ms even when senses would otherwise be slow. Asserts: 100
+    ticks read from cache complete in well under 100 ms total (avg < 1 ms / tick).
     """
     from titan_hcl.modules.body_worker import Severity
 
@@ -319,7 +294,7 @@ def test_mind_start_fast_path_warms_cache_synchronously():
             assert "value" in reading
 
         assert len(refresh_threads) == 5
-        # Phase C/D: l0_rust permanently true → the Phase C sensor-cache
+        # D: l0_rust permanently true → the sensor-cache
         # writer (feeds Rust titan-inner-mind-rs) starts even with the
         # Phase-A+B direct writer off (shm_mind_fast_enabled=False).
         assert shm_writer_thread is not None
@@ -328,9 +303,8 @@ def test_mind_start_fast_path_warms_cache_synchronously():
 
 
 def test_mind_tick_latency_under_1ms_with_cache():
-    """
-    Mind ticks at 23.49 Hz = 42.6ms period. Tick cost must be well
-    under that. 100 ticks < 100 ms = 1 ms / tick avg.
+    """Mind ticks at 23.49 Hz = 42.6ms period. Tick cost must be well under that. 100 ticks < 100 ms = 1 ms / tick
+    avg.
     """
     cache = SensorCache(initial={
         "vision":  {"value": 0.5},
@@ -368,10 +342,8 @@ def isolated_shm_root(monkeypatch, tmp_path):
 
 
 def test_body_shm_writer_writes_5d_tensor_when_flag_on(isolated_shm_root, monkeypatch):
-    """
-    With shm_body_fast_enabled=true, the writer thread writes a
-    5×float32 tensor to /dev/shm/titan_TESTS7/inner_body_5d.bin
-    via the INNER_BODY_5D registry.
+    """With shm_body_fast_enabled=true, the writer thread writes a 5×float32 tensor to
+    /dev/shm/titan_TESTS7/inner_body_5d.bin via the INNER_BODY_5D registry.
     """
     config = {"microkernel": {"shm_body_fast_enabled": True}}
     thresholds = body_worker._load_thresholds({})
@@ -404,11 +376,9 @@ def test_body_shm_writer_writes_5d_tensor_when_flag_on(isolated_shm_root, monkey
 
 
 def test_mind_shm_writer_writes_15d_tensor_when_flag_on(isolated_shm_root, monkeypatch):
-    """
-    Mind shm registry is 15D (Thinking 5D + Feeling 5D + Willing 5D)
-    — matches the Schumann symmetry: Body 5D × 7.83 Hz, Mind 15D ×
-    23.49 Hz, Spirit 45D × 70.47 Hz. Worker tick computes the 5D base
-    via _collect_mind_tensor then extends to 15D via collect_mind_15d.
+    """Mind shm registry is 15D (Thinking 5D + Feeling 5D + Willing 5D) — matches the Schumann symmetry: Body 5D ×
+    7.83 Hz, Mind 15D × 23.49 Hz, Spirit 45D × 70.47 Hz. Worker tick computes the 5D base via _collect_mind_tensor
+    then extends to 15D via collect_mind_15d.
     """
     config = {"microkernel": {"shm_mind_fast_enabled": True}}
     stop = threading.Event()
@@ -442,9 +412,8 @@ def test_mind_shm_writer_writes_15d_tensor_when_flag_on(isolated_shm_root, monke
 
 
 def test_shm_writer_runs_at_schumann_cadence(isolated_shm_root, monkeypatch):
-    """
-    Verify the writer fires at body's 7.83 Hz nominal rate. We
-    measure seq counter increments over a 500ms window via read_meta.
+    """Verify the writer fires at body's 7.83 Hz nominal rate. We measure seq counter increments over a 500ms window
+    via read_meta.
     """
     config = {"microkernel": {"shm_body_fast_enabled": True}}
     thresholds = body_worker._load_thresholds({})
@@ -468,11 +437,6 @@ def test_shm_writer_runs_at_schumann_cadence(isolated_shm_root, monkeypatch):
         assert meta2 is not None
         seq2 = meta2["seq"]
 
-        # Content-hash gating may skip identical-payload writes (cache
-        # is steady-state during this test). The writer thread is
-        # firing tick_fn at 7.83 Hz regardless; assertion of cadence
-        # is via the writer thread's internal loop. We just verify
-        # seq is non-decreasing (no torn writes / no rollback).
         assert seq2 >= seq1
     finally:
         all_threads = list(refresh_threads) + [writer_thread]
@@ -501,11 +465,9 @@ def test_threads_terminate_on_stop_event(isolated_shm_root, monkeypatch):
 
 
 def test_body_default_flag_off_skips_fast_path():
-    """
-    With no microkernel section, the worker treats it as flag-off
-    and never calls _start_fast_path. We can't exercise the full
-    body_worker_main loop in unit tests (multiprocessing), but we
-    can assert the flag reader returns False by default.
+    """With no microkernel section, the worker treats it as flag-off and never calls _start_fast_path. We can't
+    exercise the full body_worker_main loop in unit tests (multiprocessing), but we can assert the flag reader
+    returns False by default.
     """
     assert body_worker._read_flag({}, "microkernel.shm_body_fast_enabled", False) is False
     assert body_worker._read_flag({"microkernel": {}}, "microkernel.shm_body_fast_enabled", False) is False

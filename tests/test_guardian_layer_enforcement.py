@@ -1,21 +1,4 @@
-"""
-Tests for Microkernel v2 Phase A §A.5 — layer-aware fault log levels.
-
-When a module faults (heartbeat-timeout / crash):
-  - L1 (Trinity daemon) logs at ERROR level (architecturally unexpected)
-  - L2/L3 log at WARNING level (normal operational churn)
-
-The fault-detection + layer-aware log live in `Supervisor.monitor_tick`
-(`titan_hcl/supervisor/core.py:366` — `ERROR if layer=="L1" else WARNING`).
-Per the Phase-11 split + D-SPEC-141, monitor_tick reads the AUTHORITATIVE
-per-module SHM slot (`ModuleStateReaderBank.read` → `ModuleStateEntry`), NOT the
-legacy in-memory `info.last_heartbeat`. These tests therefore inject a synthetic
-SHM entry (state="running", an ALIVE pid + a stale heartbeat → genuine
-`heartbeat_timeout` fault) via a mocked reader bank, and assert the log level.
-
-Uses caplog to inspect log records without spawning real processes.
-Reference: titan-docs/PLAN_microkernel_phase_a.md §4.1.1 (log-level policy)
-"""
+"""Tests for Microkernel — layer-aware fault log levels."""
 from __future__ import annotations
 
 import logging
@@ -27,7 +10,7 @@ import pytest
 
 from titan_hcl.bus import DivineBus
 from titan_hcl.core.module_state import BootPriority, ModuleStateEntry
-from titan_hcl.supervisor import Supervisor  # Phase 11 §11.I.1 supervisor split
+from titan_hcl.supervisor import Supervisor
 from titan_hcl.guardian_hcl import (
     Guardian, ModuleInfo, ModuleSpec, ModuleState,
 )
@@ -45,11 +28,11 @@ def guardian():
 
 
 def _seed_running_module(guardian, name, layer, hb_age_s=999):
-    """Register a module marked RUNNING + install a mocked SHM reader bank whose
-    slot reports an ALIVE pid (this test process) with a stale heartbeat — so
-    `Supervisor.monitor_tick` detects a genuine `heartbeat_timeout` fault and
-    emits the layer-aware log. `restart_on_crash=True` so monitor_tick reaches
-    the fault-log (a non-restart module is skipped before logging)."""
+    """Register a module marked RUNNING + install a mocked SHM reader bank whose slot reports an ALIVE pid (this test
+    process) with a stale heartbeat — so `Supervisor.monitor_tick` detects a genuine `heartbeat_timeout` fault and
+    emits the layer-aware log. `restart_on_crash=True` so monitor_tick reaches the fault-log (a non-restart module
+    is skipped before logging).
+    """
     guardian.register(ModuleSpec(
         name=name, entry_fn=_noop_entry, layer=layer,
         heartbeat_timeout=30.0, restart_on_crash=True,

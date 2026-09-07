@@ -1,11 +1,5 @@
-"""§24.12 Track 2 — OuterCompositeReader matches oracle-VERIFIED tool_use priors
-(not only the rare hand-distilled macro_strategy), reward-weighted, with
-macro_strategy taking precedence on a shared embedding_id.
-
-This is the emergent, oracle-scored tool-intent path: Titan's own verified
-tool-use experience (kind='tool_use', reward>0) becomes a retrieval prior matched
-by embedding similarity. Without it, the prior consulted only macro_strategy
-(typically a near-empty library) → composite_match_score pinned at 0.0 live.
+"""OuterCompositeReader matches oracle-VERIFIED tool_use priors (not only the rare hand-distilled
+macro_strategy), reward-weighted, with macro_strategy taking precedence on a shared embedding_id.
 """
 import json
 import os
@@ -41,8 +35,9 @@ def _build(tmp, vectors, snapshot):
 
 
 def test_verified_tool_use_prior_fires():
-    """A compute prompt near a verified tool_use record (reward>0) → the prior
-    returns a strong score + the tool action (was 0.0 with macro_strategy-only)."""
+    """A compute prompt near a verified tool_use record (reward>0) → the prior returns a strong score + the tool
+    action (was 0.0 with macro_strategy-only).
+    """
     with tempfile.TemporaryDirectory() as tmp:
         v_compute = _unit([1, 1, 0, 0, 0, 0, 0, 0])
         v_conv = _unit([0, 0, 0, 0, 0, 0, 1, 1])   # orthogonal to compute
@@ -63,8 +58,9 @@ def test_verified_tool_use_prior_fires():
 
 
 def test_reward_weighting_picks_best():
-    """Between a CLOSER low-reward prior and a FARTHER high-reward prior, the
-    reader picks the max of cos×reward (reward-weighted), not merely the nearest."""
+    """Between a CLOSER low-reward prior and a FARTHER high-reward prior, the reader picks the max of cos×reward
+    (reward-weighted), not merely the nearest.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         near = _unit([1, 0, 0, 0, 0, 0, 0, 0])
         far = _unit([0.6, 0.8, 0, 0, 0, 0, 0, 0])
@@ -83,8 +79,9 @@ def test_reward_weighting_picks_best():
 
 
 def test_macro_strategy_takes_precedence_on_shared_eid():
-    """A macro_strategy overlays a verified prior on the SAME embedding_id (the
-    refined distillate wins, full weight)."""
+    """A macro_strategy overlays a verified prior on the SAME embedding_id (the refined distillate wins, full
+    weight).
+    """
     with tempfile.TemporaryDirectory() as tmp:
         v = _unit([1, 1, 0, 0, 0, 0, 0, 0])
         fp, sp = _build(tmp, [v], {

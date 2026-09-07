@@ -1,8 +1,4 @@
-"""Phase 1 plug-protocol contract tests — D-SPEC-123 (SPEC v1.56.0 §25).
-
-Validates the 5 Protocol shapes via runtime_checkable isinstance + a minimal
-fake plug per protocol that satisfies the contract.
-"""
+"""plug-protocol contract tests —."""
 from __future__ import annotations
 
 import time
@@ -57,9 +53,6 @@ def test_substrate_plug_runtime_checkable():
 
 
 def test_substrate_unsupported_op_for_phase2_sc_ops():
-    # Phase 1 plugs return Record(kind="unsupported_op") for SC ops that
-    # land in Phase 2 — proves the interface accepts the op + the Phase-2
-    # gate is operative.
     plug = _FakeSubstrate()
     for op in ("search", "fork_read", "diff", "cross_ref"):
         out = plug.read(SubstrateQuery(op=op))
@@ -125,7 +118,7 @@ def test_truth_oracle_plug_runtime_checkable():
 
 
 def test_truth_oracle_x_dual_surface_supported_by_protocol():
-    # X-oracle expansion per D-SPEC-123: X serves as TruthOraclePlug for
+    # X-oracle expansion per: X serves as TruthOraclePlug for
     # current-events verification (second-source companion to web).
     plug = _FakeXOracle()
     assert plug.can_handle("x_event_real")
@@ -138,7 +131,7 @@ def test_truth_oracle_x_dual_surface_supported_by_protocol():
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Meaning oracle (CGN — sole grounding authority per INV-Syn-1)
+# Meaning oracle (CGN — sole grounding authority)
 # ─────────────────────────────────────────────────────────────────────────
 
 class _FakeCGN:
@@ -200,10 +193,6 @@ def test_proof_merkle_commit_verify_roundtrip():
     assert plug.verify(proof, b"goodbye") is False
 
 
-# ─────────────────────────────────────────────────────────────────────────
-# Tool (with dual surface — x_research as ToolPlug whose .oracle() returns
-# the x_oracle TruthOraclePlug; per D-SPEC-123 X serves both surfaces).
-# ─────────────────────────────────────────────────────────────────────────
 
 class _FakeXResearch:
     tool_id = "x_research"

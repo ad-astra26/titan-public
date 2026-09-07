@@ -1,20 +1,4 @@
-"""Phase G (RFP_cgn_enhancements §9.3 / proto-SPEC §9.5c) — meta-teacher → policy binding.
-
-The meta-teacher accumulates a curriculum of ReasoningBindings ("in inner context X,
-the proper next primitive is Y"); the meta-reasoning policy reads them READ-ONLY and
-adds a logit bias toward the taught primitive in matching contexts — the strong
-cross-process teacher→policy channel the pre-G scalar reward_bonus (≤0.05) never gave.
-
-Covers:
-  1. context_signature geometry + determinism + drift-guard vs META_PRIMITIVES.
-  2. store mint / refine-merge / distinct-primitive / eviction.
-  3. retrieve top-k + similarity floor.
-  4. recognized/produced counters + curriculum promotion.
-  5. read-only reader parity (cross-process channel).
-  6. engine: _current_context_signature + _compute_teacher_bias biases the right primitive.
-
-Run: python -m pytest tests/test_cgn_phaseG_teacher_binding.py -v -p no:anchorpy
-"""
+"""(proto) — meta-teacher → policy binding."""
 import os
 import tempfile
 import warnings
@@ -51,8 +35,7 @@ def test_signature_drift_guard():
 
 
 def test_concept_aware_signature():
-    """Concept-aware (Maker 2026-05-31): same context but different grounding_concept
-    must diverge; same concept must match; empty concept = the legacy context-only key."""
+    """"""
     base = dict(trigger_reason="concept_grounding", dominant_emotion="FLOW",
                 chain_so_far=["FORMULATE.define"], domain="language")
     a = build_context_signature(**base, grounding_concept="warmth")

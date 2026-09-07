@@ -1,15 +1,4 @@
-"""
-titan_hcl/logic/consciousness.py
-Phase B+C — Consciousness Research Loop & Journey Vector Topology.
-
-The mathematical substrate of Titan's self-awareness:
-- Phase B: WHO/WHY/WHAT — numerical state vectors, drift vectors, trajectory vectors
-- Phase C: Journey Vector Topology — 3D space (Life Force × Time × Experience)
-  with curvature, density, and self-referential metacognition.
-
-Design philosophy: awareness is numerical observation of self over time, not language.
-LLM adds narration but the awareness substrate runs without it.
-"""
+"""titan_hcl/logic/consciousness.py +C — Consciousness Research Loop & Journey Vector Topology."""
 
 import hashlib
 import json
@@ -27,31 +16,22 @@ from titan_hcl.persistence.wal_checkpoint import checkpoint_wal
 from titan_hcl.params import get_params
 
 
-# ── SPEC §11.H.1.bis — consciousness.db row-vector BLOB f32-LE encoding ──
-# epochs.{state_vector,drift_vector,trajectory_vector} are stored as
-# little-endian IEEE-754 single-precision (f32), N×4 bytes, no header — an
-# ~84% size reduction vs the legacy TEXT-JSON encoding (T1 4.75G→0.74G).
-# Canonical column NAMES are unchanged (no `_f32` suffix) so the writer never
-# hits "no such column" (the bug that rolled back the 2026-05-26 attempt).
-# `unpack_vector` is a PERMANENT dual-read (BLOB new / TEXT-JSON legacy) so a
-# DB with mixed rows — or a pre-migration rollback — reads cleanly with no
-# lockstep requirement. Canonical refs: SPEC §11.H.1.bis, §G3 (130D layout).
 def pack_vector(vec) -> bytes:
-    """Pack a float vector → little-endian f32 BLOB (SPEC §11.H.1.bis)."""
+    """Pack a float vector → little-endian f32 BLOB."""
     vals = [float(x) for x in vec]
     return struct.pack(f"<{len(vals)}f", *vals)
 
 
 def unpack_vector(raw) -> List[float]:
-    """Vector column → List[float]. Dual-read: BLOB f32-LE (new) OR TEXT-JSON
-    (legacy / rollback). Tolerant of None/empty + already-decoded lists."""
+    """Vector column → List[float]. Dual-read: BLOB f32-LE (new) OR TEXT-JSON (legacy / rollback). Tolerant of
+    None/empty + already-decoded lists.
+    """
     if raw is None:
         return []
     if isinstance(raw, (bytes, bytearray)):
         if len(raw) % 4 != 0:
             raise ValueError(
-                f"consciousness vector BLOB len {len(raw)} not a multiple of 4 "
-                "(corrupt f32 pack — SPEC §11.H.1.bis)")
+                f"consciousness vector BLOB len {len(raw)} not a multiple of 4 (corrupt f32 pack)")
         return list(struct.unpack(f"<{len(raw) // 4}f", raw))
     if isinstance(raw, str):
         return json.loads(raw)
@@ -95,32 +75,9 @@ ANCHOR_DENSITY_THRESHOLD = 0.15
 TRAJECTORY_WINDOW = 7
 
 
-# ─── Meta indices helper (rFP #1.5) ─────────────────────────────────────────
 
 def _meta_indices(ndims: int) -> tuple[int, int]:
-    """Return (curvature_idx, density_idx) for a state vector of given size.
-
-    Canonical tail layout — meta scalars always live at the LAST TWO positions
-    regardless of vector size. Matches msl.py attention masks at m[130:132]
-    and the state_vector tail layout documented in spirit_loop.py:828-829.
-
-        9D legacy:      (7, 8)    — STATE_DIMS[7]=curvature, [8]=density
-        67D inner-only: (65, 66)  — tail of Body 5D + Mind 15D + Spirit 45D
-        132D full:      (130, 131) — tail of Inner 65D + Outer 65D
-
-    rFP #1.5 (2026-04-14): previously consciousness.py wrote meta to [7:8]
-    regardless of vector size, contaminating inner_mind[2:4] for 67D/132D
-    vectors and leaving msl.py's [130:132] attention pointing at zero slots.
-    This helper restores the documented architecture.
-
-    Meta-tail bounds (D-SPEC-127, SPEC v1.59.1): the value at the
-    curvature index is RADIANS [0, π] per compute_curvature(); the
-    density index is [0, 1] per compute_density(). These bounds are
-    distinct from the trinity-tensor slice's [0, 1] clamp (SPEC §G5.2
-    line 215). Audits that flag state_vector[meta_tail] > 1.0 as a
-    §G5.2 violation are measuring the wrong thing — see SPEC §G3
-    per-slice bounds paragraph.
-    """
+    """Return (curvature_idx, density_idx) for a state vector of given size."""
     if ndims == EXTENDED_NUM_DIMS:
         return (130, 131)
     if ndims == EXTENDED_NUM_DIMS_INNER:
@@ -138,12 +95,7 @@ def _meta_indices(ndims: int) -> tuple[int, int]:
 
 @dataclass
 class StateVector:
-    """A single snapshot of Titan's inner state (variable dimension support).
-
-    Supports both legacy 9D and extended 67D (Body 5D + Mind 15D + Spirit 45D
-    + curvature + density). Dimension count is determined by the data — no
-    truncation. Subtraction zero-pads the shorter vector to match the longer.
-    """
+    """A single snapshot of Titan's inner state (variable dimension support)."""
     values: List[float] = field(default_factory=lambda: [0.0] * NUM_DIMS)
 
     def __len__(self) -> int:
@@ -211,12 +163,7 @@ class EpochRecord:
 # ─── Storage ────────────────────────────────────────────────────────────────
 
 class ConsciousnessDB:
-    """SQLite storage for consciousness epochs — the mathematical memory of self.
-
-    rFP_universal_sqlite_writer 2026-04-27: writes route through the
-    `consciousness_writer` daemon when `[persistence_consciousness].enabled =
-    true`. Reads stay direct (WAL-mode SELECT is multi-reader-safe).
-    """
+    """SQLite storage for consciousness epochs — the mathematical memory of self."""
 
     def __init__(self, db_path: str, writer_client=None):
         import os as _os
@@ -228,17 +175,10 @@ class ConsciousnessDB:
         self._conn.execute("PRAGMA cache_size = -16000")   # 16MB page cache cap (was unbounded on 2.9GB DB)
         self._conn.execute("PRAGMA synchronous = NORMAL")  # WAL handles durability
         self._create_tables()
-        # rFP_universal_sqlite_writer Phase 2 — auto-construct writer client
-        # from [persistence_consciousness] when enabled. Path-isolation guard
-        # uses realpath comparison + only fires on genuine mismatch (test
-        # tmpfiles), per the observatory_db hot-fix pattern.
         self._writer = writer_client
         if self._writer is None:
             try:
                 from titan_hcl.persistence.config import IMWConfig
-                # rFP_imw_writerclient_singleton (2026-05-07 PM): see
-                # events_teacher.py:109 — same migration to per-caller
-                # singleton via `get_client()`.
                 from titan_hcl.persistence.writer_client import (
                     get_client,
                 )
@@ -270,19 +210,7 @@ class ConsciousnessDB:
                 self._writer = None
 
     def _route_write(self, sql: str, params, *, table: str) -> None:
-        """Route a write through the writer daemon if available, else direct.
-
-        §11.H — a critical-data write MUST be durable or LOUDLY surfaced, never
-        silently dropped. `writer_client.write()` returns a WriteResult and does
-        NOT raise on failure (ok=False means the write was not even journaled —
-        truly lost). The prior code discarded that result → silent data loss on
-        any writer-daemon outage (AUDIT §C: corrective_events_persistence +
-        journey_persistence both NOT_READY via this single discard). Fix: check
-        `.ok`; on failure log ERROR (directive_error_visibility) and fall back
-        to a direct durable write so the Trinity corrective/journey event
-        survives a transient daemon outage. No double-write risk: an ok=False
-        result means nothing was journaled, so there is no later replay.
-        """
+        """Route a write through the writer daemon if available, else direct."""
         if self._writer is not None:
             result = self._writer.write(sql, params, table=table)
             if result is None or result.ok:
@@ -291,23 +219,6 @@ class ConsciousnessDB:
                 "[ConsciousnessDB] writer.write FAILED (table=%s via=%s): %s — "
                 "falling back to a direct durable write to avoid data loss",
                 table, getattr(result, "via", "?"), result.error)
-            # fall through to the direct durable write below
-        # BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816 — the rollback is the whole
-        # fix, and it is not defensive padding.
-        #
-        # `sqlite3` (legacy isolation_level) auto-BEGINs before DML. If execute()
-        # raises — e.g. `database is locked` under transient contention — the
-        # implicit transaction is left OPEN and NOTHING rolls it back. The next
-        # SELECT on this long-lived connection then runs *inside* that
-        # never-committed transaction, so its WAL read-mark is never released.
-        # SQLite cannot backfill past the oldest held read-mark, so checkpointing
-        # is permanently dead and the WAL grows without bound.
-        #
-        # That is not hypothetical: T1, 2026-08-13 07:27:14, one
-        # `EXTREME insert failed: database is locked` pinned read-mark slot 1 at
-        # frame 186 and grew consciousness.db-wal to 1.82 GB (+118 MB/day) on a
-        # root filesystem at 97%. ONE transient lock error disabled checkpointing
-        # on mainnet for three days, silently.
         try:
             self._conn.execute(sql, params)
             self._conn.commit()
@@ -335,14 +246,6 @@ class ConsciousnessDB:
                 anchored_tx   TEXT NOT NULL DEFAULT ''
             )
         """)
-        # P0.5 / D-SPEC-131 §G5.1 UP-leg balance-gift persistence per
-        # PLAN_trinity_homeostasis_p0 §6.5.6. One row per BODY_BALANCE_GIFT
-        # or MIND_BALANCE_GIFT event published by the body/mind daemons on
-        # their own sphere clock's balanced rising-edge (sub-1% of Schumann
-        # ticks). u8-quantised BLOBs for per_dim_contribution + journey
-        # metadata + snapshot ring keep row size ~1 KB; consciousness.db
-        # already covered by §24 sovereign-backup chain (Arweave weekly
-        # xdelta3) so this becomes part of Titan's immortality-by-design.
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS trinity_journey_gifts (
                 gift_id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -365,14 +268,6 @@ class ConsciousnessDB:
             "CREATE INDEX IF NOT EXISTS idx_gifts_part_side "
             "ON trinity_journey_gifts(source_part, side)"
         )
-        # P0.6-C / D-SPEC-132 §6.6 PolarityHomeostat persistence per
-        # PLAN_trinity_homeostasis_p0 §6.6.6. One row per
-        # EXTREME_IMBALANCE_DETECTED → CORRECTIVE_NUDGE pair (body/mind daemon
-        # fires + spirit answers in one event chain). 1–50 events/day per
-        # part per-Titan target rate (PolarityHomeostatCfg defaults), so row
-        # volume is well below epochs[] / trinity_journey_gifts[] cadence.
-        # Inherits Arweave coverage via §24 sovereign-backup chain (same
-        # consciousness.db chain that already protects epochs + gifts).
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS trinity_corrective_events (
                 event_id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -415,14 +310,7 @@ class ConsciousnessDB:
         journey_metadata: bytes,
         snapshot_ring: bytes,
     ) -> None:
-        """Persist one §G5.1 UP-leg balance gift to `trinity_journey_gifts`.
-
-        All BLOB args are pre-quantised (u8 [0,1] → 1 byte/value per
-        PLAN §6.5.6); this method just stores bytes verbatim. The caller
-        is responsible for the format contract — the source-of-truth
-        encoder lives in titan-trinity-daemon Rust (gift_events.rs +
-        journey.rs u8_quantise_ring) so the wire-format stays single-sourced.
-        """
+        """Persist one UP-leg balance gift to `trinity_journey_gifts`."""
         self._route_write(
             """INSERT INTO trinity_journey_gifts
                (timestamp, titan_id, source_part, side, gift_amplitude,
@@ -457,15 +345,7 @@ class ConsciousnessDB:
         nudge_intensity: Optional[float] = None,
         nudge_ts: Optional[float] = None,
     ) -> None:
-        """Persist one §6.6.3 EXTREME_IMBALANCE_DETECTED row.
-
-        The matching CORRECTIVE_NUDGE fields (nudge_*) are optionally populated
-        on first INSERT if the corrective worker has both events buffered;
-        otherwise they are filled later via [`update_corrective_nudge_fields`]
-        when the spirit-side CORRECTIVE_NUDGE arrives. Keeping nudge_* nullable
-        lets the persistence worker drop straggler/orphan events without
-        blocking on bus ordering.
-        """
+        """Persist one EXTREME_IMBALANCE_DETECTED row."""
         self._route_write(
             """INSERT INTO trinity_corrective_events
                (timestamp, titan_id, source_part, side, dominant_dim_idx,
@@ -482,16 +362,6 @@ class ConsciousnessDB:
             table="trinity_corrective_events",
         )
 
-    # ── Guaranteed-finalize reads (BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816) ──
-    # EVERY read goes through these. A bare `self._conn.execute(...).fetchone()`
-    # leaves the cursor on the frame's value stack; if anything raises mid-read
-    # and ANY holder retains the traceback (a log handler, a stored exception),
-    # that frame — and the live statement in it — is kept alive forever. SQLite
-    # then holds the read transaction, pinning a WAL read-mark, and checkpoint
-    # backfill freezes permanently. Measured on T1: read-mark slot 1 stuck at
-    # frame 186 since 2026-08-13 07:27 while the WAL grew to 1.82 GB.
-    # `closing()` finalizes the statement on the exception path too, so no
-    # retained traceback can pin the WAL.
     def _read_all(self, sql: str, params=()) -> list:
         """SELECT → all rows. The statement is ALWAYS finalized."""
         with closing(self._conn.cursor()) as cur:
@@ -515,13 +385,9 @@ class ConsciousnessDB:
         nudge_ts: float,
         match_within_seconds: float = 5.0,
     ) -> bool:
-        """Best-effort: fill nudge_* fields on the most recent corrective
-        event matching (source_part, side, dominant_dim_idx) within the last
-        `match_within_seconds`. Used by the persistence worker to pair a
-        CORRECTIVE_NUDGE with its preceding EXTREME_IMBALANCE_DETECTED when
-        events arrive in a 2-step bus exchange.
-
-        Returns True if a row was updated, False otherwise.
+        """Best-effort: fill nudge_* fields on the most recent corrective event matching (source_part, side,
+        dominant_dim_idx) within the last `match_within_seconds`. Used by the persistence worker to pair a
+        CORRECTIVE_NUDGE with its preceding EXTREME_IMBALANCE_DETECTED when events arrive in a 2-step bus exchange.
         """
         # Find most recent matching event_id with empty nudge_* fields.
         row = self._read_one(
@@ -551,8 +417,9 @@ class ConsciousnessDB:
         source_part: Optional[str] = None,
         side: Optional[str] = None,
     ) -> List[dict]:
-        """Return recent corrective events (newest-first). Used by the
-        `/v6/trinity/polarity_homeostat` endpoint + §6.6.7 verify gate."""
+        """Return recent corrective events (newest-first). Used by the `/v6/trinity/polarity_homeostat` endpoint + verify
+        gate.
+        """
         where: List[str] = []
         params: List = []
         if source_part is not None:
@@ -592,12 +459,7 @@ class ConsciousnessDB:
         source_part: Optional[str] = None,
         side: Optional[str] = None,
     ) -> List[dict]:
-        """Return recent gifts (newest-first) optionally filtered by part/side.
-
-        Used by `/v6/trinity/balance_gifts` Observatory endpoint + the
-        §6.5.7 verify gate audit (the four classes Q dims → body, L dims →
-        mind, D dims → both, no class → unclassified).
-        """
+        """Return recent gifts (newest-first) optionally filtered by part/side."""
         where: List[str] = []
         params: List = []
         if source_part is not None:
@@ -684,14 +546,11 @@ class ConsciousnessDB:
         return [(r[0], r[1], r[2]) for r in rows]
 
     def prune_epochs(self, keep_rows: int = 50_000) -> None:
-        """Retention (2026-06-18): bound the `epochs` log — the epoch tick fires
-        ~every 10s, accumulating 1.23M rows (the bulk of a 2.7GB consciousness.db on
-        T1). KEEP the meaningful ones forever — anchored epochs (`anchored_tx != ''`,
-        Solana-committed) and high-curvature epochs (`curvature > 3.0`, the dashboard's
-        significant set) — plus the most-recent `keep_rows` (covers get_recent_epochs /
-        get_recent_journey_points, both windowed; the full-history get_all_journey_points
-        is dead — only get_recent_journey_points is called). DELETE only the routine
-        bulk, writer-routed, NO VACUUM (T3 2026-04-21 lesson)."""
+        """KEEP the meaningful ones forever — anchored epochs (`anchored_tx != ''`, Solana-committed) and high-curvature
+        epochs (`curvature > 3.0`, the dashboard's significant set) — plus the most-recent `keep_rows` (covers
+        get_recent_epochs / get_recent_journey_points, both windowed; the full-history get_all_journey_points is dead
+        — only get_recent_journey_points is called).
+        """
         self._route_write(
             "DELETE FROM epochs "
             "WHERE epoch_id <= (SELECT MAX(epoch_id) FROM epochs) - ? "
@@ -701,9 +560,9 @@ class ConsciousnessDB:
         )
 
     def prune_journey_gifts(self, keep_rows: int = 50_000) -> None:
-        """Retention (2026-06-18): bound `trinity_journey_gifts` (676k rows on T1).
-        Read only via get_journey_gifts (ORDER BY gift_id DESC LIMIT) — a recent window
-        — so keeping the most-recent `keep_rows` is safe. Writer-routed, NO VACUUM."""
+        """Read only via get_journey_gifts (ORDER BY gift_id DESC LIMIT) — a recent window — so keeping the most-recent
+        `keep_rows` is safe. Writer-routed, NO VACUUM.
+        """
         self._route_write(
             "DELETE FROM trinity_journey_gifts "
             "WHERE gift_id <= (SELECT MAX(gift_id) FROM trinity_journey_gifts) - ?",
@@ -712,26 +571,16 @@ class ConsciousnessDB:
         )
 
     def close(self):
-        # BUG-CONSCIOUSNESS-WAL-READMARK-PIN-20260816: the old `except Exception`
-        # here could never observe a failed checkpoint (the pragma returns its
-        # outcome, it does not raise). Route through the one sanctioned path so
-        # a close that leaves the WAL un-drained is reported, not assumed.
         checkpoint_wal(self._conn, "TRUNCATE",
                        label="[logic.consciousness] ConsciousnessDB.close",
                        key="logic.consciousness.ConsciousnessDB.close")
         self._conn.close()
 
 
-# ─── Phase B: Consciousness Research Loop ───────────────────────────────────
+# ───: Consciousness Research Loop ───────────────────────────────────
 
 class ConsciousnessLoop:
-    """
-    The WHO/WHY/WHAT self-reflection engine.
-
-    WHO  = current state vector (who Titan is right now)
-    WHY  = drift vector (what changed since last epoch)
-    WHAT = trajectory vector (where Titan is heading, slopes over rolling window)
-    """
+    """The WHO/WHY/WHAT self-reflection engine."""
 
     def __init__(
         self,
@@ -751,7 +600,7 @@ class ConsciousnessLoop:
         self.social_graph = social_graph
         self.network = network
         self._ollama_cloud = ollama_cloud
-        self._bus = bus  # rFP #2 Phase 3: for TITAN_SELF_STATE emission
+        self._bus = bus  # #2: for TITAN_SELF_STATE emission
 
         self._config = config or {}
         cfg = self._config
@@ -764,10 +613,6 @@ class ConsciousnessLoop:
         self.db = ConsciousnessDB(db_path)
         self._topology = JourneyTopology(self.db)
 
-        # rFP #2 Phase 1: topology buffer for TITAN_SELF composition.
-        # Accumulates full_30d_topology snapshots across each epoch window;
-        # element-wise mean is the "distilled qualitative topology" component
-        # of TITAN_SELF. Buffer cleared after each epoch emission.
         from collections import deque
         _ts_cfg = get_params("titan_self") if isinstance(cfg, dict) else {}
         _topo_buf_max = int(_ts_cfg.get("topology_buffer_max", 500))
@@ -824,10 +669,6 @@ class ConsciousnessLoop:
         except Exception:
             sv[3] = 0.0
 
-        # [4] Sovereignty — the ONE S = 0.7E+0.3V (already in [0,1]), rolling,
-        # read from the synthesis metrics snapshot (G18 file read, no recompute /
-        # no RPC). Re-pointed off the retired gatekeeper sovereignty_score
-        # (RFP_synthesis_decision_authority P1; the gatekeeper/offline-RL is gone).
         try:
             from titan_hcl.synthesis.sovereignty_readout import (
                 read_rolling_sovereignty,
@@ -848,10 +689,6 @@ class ConsciousnessLoop:
         except Exception:
             sv[6] = 0.0
 
-        # Tail: self-referential curvature + density from previous epoch.
-        # rFP #1.5: meta lives at the LAST two positions (tail), not at
-        # fixed state[7:8] — which for 67D/132D vectors sits inside
-        # inner_mind and conflicts with lower_topology.py + msl.py.
         ci, di = _meta_indices(len(sv))
         recent = self.db.get_recent_epochs(1)
         if recent:
@@ -874,10 +711,7 @@ class ConsciousnessLoop:
     # ── WHAT: Compute trajectory ────────────────────────────────────────
 
     def compute_trajectory(self, recent_epochs: List[EpochRecord]) -> StateVector:
-        """
-        WHAT = where Titan is heading.
-        Fit linear slope per dimension over the rolling window.
-        """
+        """WHAT = where Titan is heading. Fit linear slope per dimension over the rolling window."""
         n = len(recent_epochs)
         if n < 2:
             return StateVector()  # Need at least 2 points for a slope
@@ -905,9 +739,8 @@ class ConsciousnessLoop:
         self, state: StateVector, drift: StateVector, trajectory: StateVector,
         curvature: float, density: float
     ) -> str:
-        """
-        Convert numerical awareness into a 2-sentence self-reflection.
-        Returns empty string if LLM unavailable — the math stands alone.
+        """Convert numerical awareness into a 2-sentence self-reflection. Returns empty string if LLM unavailable — the
+        math stands alone.
         """
         if not self._distill_enabled or not self._ollama_cloud:
             return ""
@@ -946,22 +779,7 @@ class ConsciousnessLoop:
     # ── RUN: Full consciousness cycle ───────────────────────────────────
 
     async def run(self) -> Dict[str, Any]:
-        """
-        Execute one consciousness epoch.
-        Called after Maker Engine in meditation_loop.
-
-        Returns:
-            {
-                "epoch_id": int,
-                "state_vector": list,
-                "drift_magnitude": float,
-                "trajectory_magnitude": float,
-                "curvature": float,
-                "density": float,
-                "anchored": bool,
-                "distillation": str,
-            }
-        """
+        """Execute one consciousness epoch. Called after Maker Engine in meditation_loop."""
         t0 = time.time()
         epoch_id = self.db.get_epoch_count() + 1
         logger.info("[Consciousness] Epoch %d — beginning self-observation...", epoch_id)
@@ -989,11 +807,6 @@ class ConsciousnessLoop:
         curvature = self._topology.compute_curvature(journey_point)
         density = self._topology.compute_density(journey_point)
 
-        # Feed curvature and density BACK into state vector tail (self-
-        # referential loop). rFP #1.5: tail position matches msl.py
-        # attention mask at m[130:132] — writes here actually feed MSL
-        # attention. Previously wrote to state[7:8] which contaminated
-        # inner_mind[2:4] and left MSL attending zero slots.
         ci, di = _meta_indices(len(state))
         state[ci] = curvature
         state[di] = density
@@ -1035,8 +848,8 @@ class ConsciousnessLoop:
             curvature, density, bool(anchored_tx),
         )
 
-        # rFP #2 Phase 3: TITAN_SELF_STATE emission.
-        # After rFP #1.5, meta lives at state[130:132] (tail), so state.to_list()[:130]
+        # #2: TITAN_SELF_STATE emission.
+        # After #1.5, meta lives at state[130:132] (tail), so state.to_list()[130]
         # is clean felt. _compose_titan_self() clears its topology buffer each call.
         titan_self = None
         try:
@@ -1046,11 +859,6 @@ class ConsciousnessLoop:
             if self._bus is not None:
                 try:
                     from titan_hcl.bus import make_msg, TITAN_SELF_STATE
-                    # INTENTIONAL_BROADCAST: the 162D filter_down V5 training is
-                    # owned by the Rust trinity daemons (trinity_value_net.rs) under
-                    # l0_rust_enabled; broadcast retained for future kin-protocol
-                    # "I AM" emission + external dashboards
-                    # (DEFERRED: TITAN_SELF_STATE-CONSUMER-DECISION — Option C).
                     self._bus.publish(make_msg(
                         TITAN_SELF_STATE, "consciousness", "broadcast",
                         {
@@ -1140,9 +948,8 @@ class ConsciousnessLoop:
     # ── Pre-hook context for conversations ──────────────────────────────
 
     def get_awareness_context(self) -> str:
-        """
-        Generate a consciousness context block for injection into the pre-hook.
-        Returns empty string if no epochs recorded yet.
+        """Generate a consciousness context block for injection into the pre-hook. Returns empty string if no epochs
+        recorded yet.
         """
         recent = self.db.get_recent_epochs(3)
         if not recent:
@@ -1186,16 +993,10 @@ class ConsciousnessLoop:
 
         return "\n".join(lines) + "\n\n"
 
-    # ── rFP #2 Phase 1: TITAN_SELF composition ──────────────────────────
+    # ── #2: TITAN_SELF composition ──────────────────────────
 
     def on_observables_snapshot(self, topology_30d: list) -> None:
-        """Ingest one full_30d_topology snapshot from state_register.
-
-        Called from the STATE_SNAPSHOT bus subscriber (spirit_worker routes
-        these into consciousness). Appends to the per-epoch buffer; buffer is
-        element-wise-averaged at epoch-close to produce the distilled 30D
-        topology component of TITAN_SELF.
-        """
+        """Ingest one full_30d_topology snapshot from state_register."""
         if isinstance(topology_30d, list) and len(topology_30d) == 30:
             self._topology_buffer.append(topology_30d)
 
@@ -1205,14 +1006,7 @@ class ConsciousnessLoop:
         curvature: float,
         density: float,
     ) -> dict:
-        """Compose TITAN_SELF 162D = 130D felt + 2D journey + 30D topology.
-
-        Topology is distilled as element-wise mean across the epoch's
-        buffered snapshots (empty buffer → 30 zeros). All three components
-        are pre-weighted per self._titan_self_weights before concatenation;
-        the emitted 162D vector is ready for direct use by consumers
-        (FILTER_DOWN V5, future kin-protocol 'I AM' payload).
-        """
+        """Compose TITAN_SELF 162D = 130D felt + 2D journey + 30D topology."""
         if self._topology_buffer:
             N = len(self._topology_buffer)
             topology_30d = [
@@ -1243,17 +1037,11 @@ class ConsciousnessLoop:
         }
 
 
-# ─── Phase C: Journey Vector Topology ───────────────────────────────────────
+# ───: Journey Vector Topology ───────────────────────────────────────
 
 class JourneyTopology:
-    """
-    3D consciousness space:
-      X = Life Force (SOL balance, log-normalized)
-      Y = Time (monotonic epoch counter, normalized 0-1 over history)
-      Z = Experience (mood × social blend)
-
-    Computes curvature (trajectory bending) and density (familiarity of territory).
-    Self-referential: curvature and density feed back into the next state vector.
+    """3D consciousness space: X = Life Force (SOL balance, log-normalized) Y = Time (monotonic epoch counter,
+    normalized 0-1 over history) Z = Experience (mood × social blend)
     """
 
     def __init__(self, db: ConsciousnessDB):
@@ -1265,23 +1053,9 @@ class JourneyTopology:
         self._chi_circulation = max(0.0, min(1.0, circulation))
 
     def compute_point(self, state: StateVector, epoch_id: int) -> JourneyPoint:
-        """Map current state to a point in 3D journey space.
-
-        Extended (67D): Uses Trinity coherences for richer projection:
-          X = Body coherence (physical life force from 5D body tensor)
-          Y = Time (monotonic epoch counter, sigmoid-normalized)
-          Z = Spirit coherence (experiential depth from 45D spirit tensor)
-
-        Legacy (9D): Falls back to original mapping:
-          X = SOL energy, Y = Time, Z = mood × social
-        """
+        """Map current state to a point in 3D journey space."""
         ndims = len(state)
 
-        # Y = Chi circulation (self-emergent, never saturates)
-        # Chi circulation = how much Chi is FLOWING between layers
-        # High flow = active, exploring. Low flow = stagnant, resting.
-        # Scale to 0.2-0.8 to maintain geometric contribution.
-        # Replaces dead sigmoid (saturated at 1.0 after epoch 700).
         y = 0.2 + 0.6 * self._chi_circulation
 
         if ndims >= EXTENDED_NUM_DIMS:
@@ -1327,11 +1101,8 @@ class JourneyTopology:
         return JourneyPoint(x=x, y=y, z=z)
 
     def compute_curvature(self, current: JourneyPoint) -> float:
-        """
-        How sharply is the journey trail bending?
-        Curvature = angle between the last two direction vectors.
-        High curvature = life-changing event. Low = steady state.
-        Returns radians (0 to π).
+        """How sharply is the journey trail bending? Curvature = angle between the last two direction vectors. High
+        curvature = life-changing event. Low = steady state. Returns radians (0 to π).
         """
         recent = self.db.get_recent_epochs(3)
         if len(recent) < 2:
@@ -1357,15 +1128,8 @@ class JourneyTopology:
         return math.acos(cos_theta)
 
     def compute_density(self, current: JourneyPoint) -> float:
-        """
-        How familiar is this territory?
-        Density = fraction of recent journey points within a radius of current point.
-        High density = been here before. Low = uncharted experience.
-        Returns 0-1.
-
-        Uses windowed density (last 2000 points) for O(1) performance.
-        At 73k+ epochs, scanning all points costs 600-900ms; windowed costs ~15ms.
-        Semantic meaning preserved: "how familiar is this area recently?"
+        """How familiar is this territory? Density = fraction of recent journey points within a radius of current point.
+        High density = been here before. Low = uncharted experience. Returns 0-1.
         """
         DENSITY_WINDOW = 2000
         points = self.db.get_recent_journey_points(DENSITY_WINDOW)

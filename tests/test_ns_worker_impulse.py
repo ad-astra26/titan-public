@@ -1,17 +1,4 @@
-"""Tests for ns_worker IMPULSE + INTUITION pipeline.
-
-Per rFP_phase_c_impulse_engine_d8_3_migration §3.E.1 + E.2.
-
-Tests focus on the new helper functions added to ns_worker:
-  _init_impulse_engine, _init_intuition_engine,
-  _run_impulse_tick, _handle_action_result,
-  _publish_impulse_engine_state,
-  _load_ns_state, _save_ns_state.
-
-Worker subprocess mains are tested by integration tests + T3 deploy
-gates (§3.F.1-F.4) — these unit tests verify the lifted-from-spirit_worker
-semantics without subprocess overhead.
-"""
+"""Tests for ns_worker IMPULSE + INTUITION pipeline."""
 import json
 import os
 import tempfile
@@ -46,7 +33,7 @@ def _deficit_body(dim: int, value: float):
 
 
 class TestEngineInit:
-    """B.1 + B.2 — _init_impulse_engine + _init_intuition_engine."""
+    """_init_impulse_engine + _init_intuition_engine."""
 
     def test_init_impulse_engine_default(self):
         from titan_hcl.modules.ns_worker import _init_impulse_engine
@@ -84,14 +71,10 @@ class TestEngineInit:
         assert engine is None or hasattr(engine, "observe")
 
 
-# ── State persistence (B.10) ─────────────────────────────────────────
 
 
 class TestPersistence:
-    """B.10 — _load_ns_state + _save_ns_state round-trip.
-
-    G16 critical-data invariant — adaptive threshold survives restart.
-    """
+    """_load_ns_state + _save_ns_state round-trip."""
 
     def test_save_load_roundtrip(self, tmp_path):
         from titan_hcl.modules.ns_worker import (
@@ -148,7 +131,6 @@ class TestPersistence:
         assert os.path.exists(path)
 
 
-# ── IMPULSE tick (B.3 + B.5 + B.6) ───────────────────────────────────
 
 
 class _FakeShmBank:
@@ -186,7 +168,7 @@ class _FakeShmBank:
 
 
 class TestImpulseTick:
-    """B.3 + B.5 + B.6 — _run_impulse_tick publishes IMPULSE + HORMONE_STIMULUS."""
+    """_run_impulse_tick publishes IMPULSE + HORMONE_STIMULUS."""
 
     def test_no_impulse_centered_state(self):
         """All-centered Trinity → no IMPULSE, no HORMONE_STIMULUS."""
@@ -231,7 +213,7 @@ class TestImpulseTick:
             f"expected HORMONE_STIMULUS in {types}"
 
     def test_hormone_stimulus_payload_shape(self):
-        """HORMONE_STIMULUS carries correct schema per SPEC §8 + rFP §2.D."""
+        """HORMONE_STIMULUS carries correct schema"""
         from titan_hcl.modules.ns_worker import (
             _init_impulse_engine,
             _run_impulse_tick,
@@ -261,7 +243,7 @@ class TestImpulseTick:
         assert "ts" in p
 
     def test_impulse_payload_consumed_by_handle_impulse_unchanged(self):
-        """bus.IMPULSE payload shape preserved verbatim (rFP §2.C)."""
+        """bus.IMPULSE payload shape preserved verbatim."""
         from titan_hcl.modules.ns_worker import (
             _init_impulse_engine,
             _run_impulse_tick,
@@ -286,8 +268,7 @@ class TestImpulseTick:
         assert "urgency" in p
 
     def test_intuition_suggestion_consumed_inprocess(self):
-        """IntuitionEngine.suggest() runs first; ImpulseEngine.observe()
-        reads intuition._last_suggestion in-process (rFP §2.I)."""
+        """IntuitionEngine.suggest() runs first; ImpulseEngine.observe() reads intuition._last_suggestion in-process."""
         from titan_hcl.modules.ns_worker import (
             _init_impulse_engine,
             _init_intuition_engine,
@@ -302,19 +283,13 @@ class TestImpulseTick:
         # Pre-condition: intuition has no last_suggestion
         assert intuition._last_suggestion is None
         _run_impulse_tick(send_q, "ns_module", engine, intuition, shm)
-        # After tick: intuition's _last_suggestion should be populated
-        # (assuming IntuitionEngine.suggest fires on this deficit; the
-        # specific posture mapping isn't asserted — just that it ran).
-        # If intuition can't fire (e.g., cooldown), this is None — also OK.
-        # The contract is: _run_impulse_tick doesn't raise + may set
-        # last_suggestion. No assertion required; if no exception, pass.
 
 
-# ── ACTION_RESULT handler (B.8) ──────────────────────────────────────
+# ── ACTION_RESULT handler ──────────────────────────────────────
 
 
 class TestActionResultHandler:
-    """B.8 — _handle_action_result wires record_outcome correctly."""
+    """_handle_action_result wires record_outcome correctly."""
 
     def test_records_outcome_on_valid_payload(self):
         from titan_hcl.modules.ns_worker import (
@@ -351,10 +326,6 @@ class TestActionResultHandler:
         }
         # nervous_system=None → no NS reward path; engine still records.
         _handle_action_result(msg, engine, None, None)
-        # Threshold should have moved on success (improvement).
-        # Either direction proves record_outcome ran.
-        # (We don't assert exact direction — that's covered by
-        # test_impulse_engine.py threshold tests.)
         assert engine is not None
 
     def test_handles_missing_fields(self):
@@ -376,35 +347,24 @@ class TestActionResultHandler:
         _handle_action_result(msg, None, None, None)
 
 
-# ── G21 single-writer (B.9) ──────────────────────────────────────────
 
 
 class TestG21SingleWriter:
-    """B.9 — impulse_engine_state.bin publisher contract.
-
-    G21 requires one writer per slot. ns_worker is sole writer under
-    shm_ns_enabled=true; spirit_state_publisher early-returns when
-    impulse_engine is None (rFP §3.C.8).
-    """
+    """impulse_engine_state.bin publisher contract."""
 
     def test_spirit_state_publisher_skips_when_impulse_none(self):
-        """spirit_state_publisher._publish_impulse_engine_state early-returns
-        when impulse_engine is None — honors G21 under flag-on."""
+        """spirit_state_publisher._publish_impulse_engine_state early-returns when impulse_engine is None — honors under
+        flag-on.
+        """
         from titan_hcl.logic.spirit_state_publisher import (
             SpiritStatePublisher,
         )
-        # Build a publisher with mock writers — we just need to verify
-        # the early-return path doesn't touch the slot.
-        # Simplest: call the method directly on a publisher with no shm setup.
-        # If it returns without raising, the gate works.
-        # (SpiritStatePublisher requires several constructor args; use a
-        # lightweight inspection via the source guard instead.)
         import inspect
         from titan_hcl.logic import spirit_state_publisher as ssp
         src = inspect.getsource(ssp.SpiritStatePublisher._publish_impulse_engine_state)
         # Verify the early-return gate exists.
         assert "if impulse_engine is None:" in src
         assert "return" in src
-        # Verify the rFP citation is present (intent is documented).
+        # Verify the citation is present (intent is documented).
         assert "rFP_phase_c_impulse_engine_d8_3_migration" in src \
             or "G21" in src or "ns_worker" in src

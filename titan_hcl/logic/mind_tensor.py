@@ -1,14 +1,4 @@
-"""
-titan_hcl/logic/mind_tensor.py — 15D Mind Tensor (DQ2).
-
-Expands Mind from 5D to 15D following the Rosicrucian trinity:
-  Thinking (5D) — What Mind KNOWS (cognitive, current sensors refined)
-  Feeling  (5D) — What Mind SENSES (Pancha Tanmatra — 5 subtle senses)
-  Willing  (5D) — What Mind WANTS TO DO (creative force, maps to hormones)
-
-The Willing dimensions directly map to hormonal pressure levels:
-  Mind's WILL creates the PRESSURE that the nervous system translates into ACTION.
-"""
+"""titan_hcl/logic/mind_tensor.py — 15D Mind Tensor (DQ2)."""
 import logging
 from typing import Optional
 
@@ -40,25 +30,7 @@ def collect_mind_15d(
     # Willing sources (hormone levels)
     hormone_levels: Optional[dict] = None,
 ) -> list:
-    """
-    Collect 15D Mind tensor from all sources.
-
-    Args:
-        current_5d: Existing 5D mind tensor [memory, social, media, mood, knowledge]
-        audio_state: dict with keys ``creates_recent`` (int, count of audio/music
-            creates in rolling 1h window) and ``ambient`` (float, sense_hearing_ambient
-            from mind_worker._sense_hearing_ambient). SPEC §23.5 formula.
-        interaction_quality: Quality of recent interactions [0-1]
-        visual_state: dict with keys ``creates_recent`` (int, art creates last 1h)
-            and ``ambient`` (float, sense_vision_ambient). SPEC §23.5 formula.
-        assessment_quality: Mean assessment score of recent actions [0-1]
-        ambient_change: Rolling stddev of (cpu_thermal + circadian) over 60s,
-            clipped [0,1]. Produced by ``InnerPerceptionState.ambient`` (SPEC §23.5).
-        hormone_levels: Current hormone pressure levels from HormonalSystem
-
-    Returns:
-        15D tensor [thinking(5) + feeling(5) + willing(5)]
-    """
+    """Collect 15D Mind tensor from all sources."""
     # ── THINKING (5D) — from current mind sensors ──
     # Use existing 5D as the cognitive base
     thinking = list(current_5d[:5]) if len(current_5d) >= 5 else [0.5] * 5
@@ -66,7 +38,7 @@ def collect_mind_15d(
     # ── FEELING (5D) — subtle sense dimensions ──
     feeling = [0.5] * 5
 
-    # [5] Inner hearing — SPEC §23.5: 0.5*min(1,audio_creates_recent/5) + 0.5*sense_hearing_ambient
+    # [5] Inner hearing —: 0.5*min(1,audio_creates_recent/5) + 0.5*sense_hearing_ambient
     if audio_state:
         # NB: don't use `... or 0.5` — 0.0 is falsy in Python and would
         # mask a true zero-ambient signal. Explicit None check.
@@ -82,7 +54,7 @@ def collect_mind_15d(
     # [6] Inner touch — interaction responsiveness
     feeling[1] = _clamp(interaction_quality)
 
-    # [7] Inner sight — SPEC §23.5: 0.5*min(1,art_creates_recent/5) + 0.5*sense_vision_ambient
+    # [7] Inner sight —: 0.5*min(1,art_creates_recent/5) + 0.5*sense_vision_ambient
     if visual_state:
         _creates = visual_state.get("creates_recent", 0)
         creates = float(_creates if _creates is not None else 0)
@@ -95,7 +67,7 @@ def collect_mind_15d(
     # [8] Inner taste — quality discrimination (beauty/ugliness)
     feeling[3] = _clamp(assessment_quality)
 
-    # [9] Inner smell — SPEC §23.5: rolling stddev of (cpu_thermal + circadian) over 60s, clipped [0,1].
+    # [9] Inner smell —: rolling stddev of (cpu_thermal + circadian) over 60s, clipped [0,1].
     # ``ambient_change`` is the producer's already-clipped stddev value.
     feeling[4] = _clamp(ambient_change)
 
@@ -115,7 +87,7 @@ def collect_mind_15d(
         willing[4] = _clamp(hormone_levels.get("CURIOSITY", 0.0))
 
     tensor_15d = thinking + feeling + willing
-    # Phase 2.5.A — record firing for /v4/debug/dim-sources diagnostics.
+    # record firing for /v4/debug/dim-sources diagnostics.
     try:
         from titan_hcl.api.dim_registry import get_firing_tracker
         get_firing_tracker().record_block(

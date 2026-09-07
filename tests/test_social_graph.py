@@ -1,7 +1,5 @@
-"""
-tests/test_social_graph.py
-Phase 13: Sage Socialite — social graph, donation tracking, inspiration TX,
-webhook routing, user recognition, engagement scoring.
+"""tests/test_social_graph.py: Sage Socialite — social graph, donation tracking, inspiration TX, webhook routing,
+user recognition, engagement scoring.
 """
 import os
 import shutil
@@ -434,7 +432,7 @@ class TestWebhookTransactionRouting:
         plugin = MagicMock()
         plugin.network.pubkey = "TitanWallet"
         plugin.social_graph = MagicMock()
-        # rFP_social_graph_async_safety §5.2: webhook now calls
+        # webhook now calls
         # record_inspiration_async — must be an AsyncMock to be awaitable.
         plugin.social_graph.record_inspiration_async = AsyncMock(return_value=None)
         plugin.social_graph.get_donation_mood_boost.return_value = (0.01, 1.5)
@@ -466,7 +464,7 @@ class TestWebhookTransactionRouting:
         plugin = MagicMock()
         plugin.network.pubkey = "TitanWallet"
         plugin.social_graph = MagicMock()
-        # rFP_social_graph_async_safety §5.2: webhook now calls
+        # webhook now calls
         # record_donation_async — must be an AsyncMock to be awaitable.
         plugin.social_graph.record_donation_async = AsyncMock(return_value=None)
         plugin.social_graph.get_donation_mood_boost.return_value = (0.05, 3.0)
@@ -513,10 +511,6 @@ class TestWebhookTransactionRouting:
         plugin.soul = MagicMock()
         plugin.soul._maker_pubkey = "MakerPubKey123"
         plugin.soul.current_gen = 2
-        # webhook calls `titan_state.commands.evolve_soul(...)` (microkernel
-        # s5-amendment) — soul.evolve_soul is the underlying implementation,
-        # not the awaited entry point. Mock the awaitable on the commands
-        # surface, not on soul.
         plugin.commands = MagicMock()
         plugin.commands.evolve_soul = AsyncMock(return_value={"gen": 2})
         plugin.event_bus = MagicMock()
@@ -558,7 +552,7 @@ class TestConstants:
 
 
 # ---------------------------------------------------------------------------
-# Phase 13 Integration: User Memory + Agno Hooks Wiring
+# Integration: User Memory + Agno Hooks Wiring
 # ---------------------------------------------------------------------------
 class TestUserMemoryIntegration:
     """Verify that mempool nodes are tagged with user identity for per-user recall."""

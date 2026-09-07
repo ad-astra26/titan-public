@@ -1,32 +1,4 @@
-"""
-session3_state_specs — shared RegistrySpec for the 7 Session 3 SHM slots.
-
-Phase C Session 3 of rFP_phase_c_async_shm_consumer_migration §4.B.2-B.5
-+ §4.B.9-B.11. Slots:
-
-  - assessment_state.bin       (publisher: agency_state_publisher in
-                                 agency_worker — co-located with the
-                                 SelfAssessment instance owned by
-                                 AgencyModule)
-  - agency_state.bin           (publisher: agency_state_publisher in
-                                 agency_worker)
-  - social_perception_state.bin (publisher: SpiritStatePublisher
-                                 extension in spirit_worker, since
-                                 social_perception state lives there)
-  - rl_state.bin                (publisher: rl_state_publisher in rl_worker)
-  - timechain_state.bin         (publisher: timechain_state_publisher
-                                 in timechain_worker)
-  - reflex_state.bin            (publisher: reflex_state_publisher
-                                 in reflex_worker)
-  - output_verifier_state.bin   (publisher: output_verifier_state_publisher
-                                 in output_verifier_worker)
-
-All 7 are variable-size msgpack per the established pattern (matches
-hormone_fires/impulse_engine_state/memory_state/etc. from Sessions 1+2).
-
-Single-source-of-truth for both producers and consumers (proxies). Per
-G21 each slot has exactly one writer.
-"""
+""""""
 from __future__ import annotations
 
 import numpy as np
@@ -48,7 +20,7 @@ from titan_hcl._phase_c_constants import (
 from titan_hcl.core.state_registry import RegistrySpec
 
 
-# Slot basenames (canonical per SPEC §7.1)
+# Slot basenames (canonical)
 
 ASSESSMENT_STATE_SLOT = "assessment_state"
 AGENCY_STATE_SLOT = "agency_state"

@@ -1,8 +1,4 @@
-"""BridgeRecall tests — watermark-gated cross-process activation read.
-
-D-SPEC-123 / SPEC v1.56.0 §25 INV-Syn-4 / G18. Validates the soft-fail
-discipline (NEVER raises to the caller) + the watermark freshness gate.
-"""
+"""BridgeRecall tests — watermark-gated cross-process activation read."""
 from __future__ import annotations
 
 import os
@@ -25,12 +21,7 @@ def isolated_shm(monkeypatch, tmp_path):
 
 @pytest.fixture
 def fresh_db_path(tmp_path):
-    """Create synthesis.duckdb with activation_state schema initialized.
-
-    Post-relocation 2026-05-23: activation_state lives in synthesis.duckdb
-    (synthesis_worker's R/W territory per G21 / INV-Syn-3), NOT in
-    titan_memory.duckdb. BridgeRecall opens this file R/O cross-process.
-    """
+    """Create synthesis.duckdb with activation_state schema initialized."""
     from titan_hcl.modules.synthesis_worker import ActivationStore
     db_path = tmp_path / "synthesis.duckdb"
     store = ActivationStore(str(db_path))
@@ -43,8 +34,9 @@ def fresh_db_path(tmp_path):
 # ─────────────────────────────────────────────────────────────────────────
 
 def test_read_watermark_returns_none_when_slot_missing(isolated_shm, fresh_db_path):
-    """When synthesis_worker hasn't booted, the SHM slot doesn't exist —
-    read_watermark returns None (soft-fail signal)."""
+    """When synthesis_worker hasn't booted, the SHM slot doesn't exist — read_watermark returns None (soft-fail
+    signal).
+    """
     br = BridgeRecall(titan_id="test", db_path=fresh_db_path)
     try:
         wm = br.read_watermark()
@@ -175,8 +167,9 @@ def test_activation_lookup_empty_input_returns_empty(isolated_shm, fresh_db_path
 
 
 def test_activation_lookup_returns_rows_when_present(isolated_shm, fresh_db_path):
-    """Happy path: writer published, items in snapshot → reader returns
-    base_level for those items via snapshot JSON (DuckDB lock workaround)."""
+    """Happy path: writer published, items in snapshot → reader returns base_level for those items via snapshot JSON
+    (DuckDB lock workaround).
+    """
     import json
     import os
     now = time.time()
@@ -207,8 +200,7 @@ def test_activation_lookup_returns_rows_when_present(isolated_shm, fresh_db_path
 def test_activation_lookup_returns_empty_when_watermark_stale(
     isolated_shm, fresh_db_path,
 ):
-    """Even if snapshot has rows, a stale watermark = no trust → empty
-    dict (caller degrades to cosine-only)."""
+    """Even if snapshot has rows, a stale watermark = no trust → empty dict (caller degrades to cosine-only)."""
     import json
     import os
     snapshot_path = os.path.join(
@@ -235,8 +227,9 @@ def test_activation_lookup_returns_empty_when_watermark_stale(
 
 
 def test_activation_lookup_never_raises(isolated_shm, fresh_db_path):
-    """Defensive: malformed item_ids must not raise — just return empty.
-    Pin this — the hot retrieval path depends on it."""
+    """Defensive: malformed item_ids must not raise — just return empty. Pin this — the hot retrieval path depends on
+    it.
+    """
     br = BridgeRecall(titan_id="test", db_path=fresh_db_path)
     try:
         # Empty strings, weird chars, etc.
@@ -254,8 +247,7 @@ def test_activation_lookup_never_raises(isolated_shm, fresh_db_path):
 
 def test_get_bridge_recall_returns_singleton(isolated_shm, fresh_db_path,
                                               monkeypatch):
-    """get_bridge_recall returns the same instance on repeated calls
-    within a process."""
+    """get_bridge_recall returns the same instance on repeated calls within a process."""
     # Reset the module-level singleton for this test.
     import titan_hcl.synthesis.bridge_recall as br_mod
     monkeypatch.setattr(br_mod, "_bridge_recall_singleton", None)

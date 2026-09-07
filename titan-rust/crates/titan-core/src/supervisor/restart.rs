@@ -1,25 +1,4 @@
 //! restart — `Supervisor` struct + restart logic + reason classification.
-//!
-//! Per SPEC §11.B (one_for_one restart strategy) + §11.G (dependency-aware
-//! respawn).
-//!
-//! # Restart flow (SPEC §11.B step 1-6)
-//!
-//! When a child crashes:
-//! 1. Note crash details (exit, signal, log excerpt)
-//! 2. Classify into `SupervisionReason` via [`classify_exit`]
-//! 3. Append to per-child rolling reason buffer (last 16)
-//! 4. Increment restart counter within rolling intensity window
-//! 5. If counter ≤ `SUPERVISION_MAX_RESTARTS`:
-//!    - Wait jittered backoff
-//!    - Pre-respawn dependency check (§11.G.2)
-//!    - If all critical deps OK → spawn replacement
-//!    - Else → enter `respawn_blocked` state
-//!    - Emit `SUPERVISION_CHILD_RESTARTED`
-//! 6. If counter > max → escalation handshake (§11.B.1)
-//!
-//! C-S5 ships the data structures + decision logic. C-S6 (kernel binary)
-//! wires actual `tokio::process::Command::spawn` + signal handling.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -40,8 +19,7 @@ use crate::constants::{
     SUPERVISION_SUSTAINED_UPTIME_RESET_S,
 };
 
-/// Configurable per-supervisor knobs (mostly defaults from SPEC; tests can
-/// override).
+/// Configurable per-supervisor knobs (mostly defaults; tests can override).
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
     /// Max restarts within `intensity_window` before escalation fires.
@@ -94,8 +72,7 @@ pub enum RestartDecision {
         /// Backoff duration before respawn.
         delay: Duration,
     },
-    /// Block respawn — critical dependency is down. Recheck after
-    /// `recheck_interval`.
+    /// Block respawn — critical dependency is down. Recheck after `recheck_interval`.
     RespawnBlocked {
         /// Name of the blocking dependency.
         blocked_dep: String,
@@ -111,8 +88,8 @@ pub enum RestartDecision {
     NoRestart,
 }
 
-/// Top-level supervisor. One per parent in the tree (per SPEC §4.1
-/// hierarchy: kernel + substrate + unified-spirit + 6 daemons + Python tree).
+/// Top-level supervisor. One per parent in the tree (per hierarchy: kernel + substrate + unified-spirit + 6
+/// daemons + Python tree).
 pub struct Supervisor {
     /// Supervisor name (e.g. `"kernel"`, `"trinity-substrate"`).
     pub name: String,
@@ -169,14 +146,6 @@ impl Supervisor {
     }
 
     /// `(name, pid)` for every child currently in the `Running` state.
-    ///
-    /// Used by the kernel's graceful-shutdown path (SPEC §18.4 /
-    /// RFP_supervision_lifecycle §7.D): the kernel must explicitly SIGTERM its
-    /// supervised children at SHUTDOWN_BEGIN — under `KillMode=mixed` systemd
-    /// signals only the kernel ($MAINPID), and PDEATHSIG fires only on kernel
-    /// *exit*, which is too late (the bus broker must stay alive THROUGH the
-    /// child drain). The actual `Child` handles live inside each watch task, so
-    /// the supervisor's pid bookkeeping is the source for who to signal.
     pub fn running_pids(&self) -> Vec<(String, u32)> {
         self.children
             .iter()
@@ -202,17 +171,6 @@ impl Supervisor {
     }
 
     /// Reset a child's restart-intensity counter + rolling reason buffer.
-    ///
-    /// Called when the kernel's escalation policy resolves to `Continue` —
-    /// the kernel grants the child more restart budget, so the rolling window
-    /// must be cleared or the very next exit would re-escalate immediately
-    /// (the `kernel_supervisor.rs` "counter reset not yet implemented" TODO).
-    /// Unlike [`ChildState::maybe_reset_counter`] this is unconditional (no
-    /// sustained-uptime gate) — the policy decision is the authority.
-    ///
-    /// Used by the api child's SPEC §11.B.5 D6 Continue+capped-backoff policy
-    /// so repeated rapid api crashes keep retrying the last-known-good with
-    /// backoff instead of escalating to a full-tree Terminate.
     pub fn reset_restart_counter(&mut self, child_name: &str) -> Result<(), SupervisorError> {
         let now = Instant::now();
         let state = self
@@ -225,18 +183,15 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Current restart count within the rolling intensity window (observability
-    /// + the api D6 backoff computation in `kernel_supervisor.rs`).
+    /// Current restart count within the rolling intensity window (observability + the api backoff computation in
+    /// `kernel_supervisor.rs`).
     pub fn restart_count_in_window(&self, child_name: &str) -> Option<u32> {
         self.children
             .get(child_name)
             .map(|s| s.restart_count_in_window)
     }
 
-    /// Handle a child exit event. Returns the next action the supervisor
-    /// should take.
-    ///
-    /// This is the core of SPEC §11.B steps 1-6 + §11.G.2 pre-respawn check.
+    /// Handle a child exit event. Returns the next action the supervisor should take.
     pub fn handle_child_exit(
         &mut self,
         child_name: &str,
@@ -273,7 +228,7 @@ impl Supervisor {
             )
         };
 
-        // Emit CHILD_DOWN regardless of restart decision (per SPEC §11.B step 1)
+        // Emit CHILD_DOWN regardless of restart decision (per step 1)
         let down_event = SupervisionEvent::ChildDown {
             child_name: child_name.to_string(),
             supervisor: supervisor_name.clone(),
@@ -348,7 +303,7 @@ impl Supervisor {
             return Ok(RestartDecision::Escalate { escalation_id });
         }
 
-        // Pre-respawn dependency check (SPEC §11.G.2)
+        // Pre-respawn dependency check
         for dep in &deps {
             if matches!(
                 dep.severity,
@@ -394,10 +349,9 @@ impl Supervisor {
         Ok(RestartDecision::Respawn { delay: backoff })
     }
 
-    /// Recheck a blocked child's dependencies. If all critical deps now OK,
-    /// transitions out of `RespawnBlocked` and returns `Some(decision)`
-    /// (typically `RestartDecision::Respawn`). If still blocked, returns
-    /// `None` (caller schedules another recheck).
+    /// Recheck a blocked child's dependencies. If all critical deps now OK, transitions out of `RespawnBlocked` and
+    /// returns `Some(decision)` (typically `RestartDecision::Respawn`). If still blocked, returns `None` (caller
+    /// schedules another recheck).
     pub fn recheck_blocked_child(
         &mut self,
         child_name: &str,
@@ -458,21 +412,6 @@ impl Supervisor {
 }
 
 /// Classify a process exit into a `SupervisionReason`.
-///
-/// Per SPEC §11.B step 2 + §15 exit codes:
-/// - `0` → `CleanExit`
-/// - `1` → `Panic` (generic; Rust panic / Python uncaught)
-/// - `2` → `ConfigError` (invalid TOML, missing env)
-/// - `3` → `ConfigError` (identity load failure → config-class)
-/// - `4` → `ConfigError` (bus bind failure)
-/// - `5` → `ConfigError` (shm create failure)
-/// - `6` → `ConfigError` (child process limit)
-/// - `7` → `Other` (parent died — log only)
-/// - `8` → `Other` (adoption rejected — restart fresh)
-/// - `64-127` → `Other` (escalation range)
-/// - `128 + N` (signal) → `Killed` if `N=9` (SIGKILL); `Panic` if `N=11`
-///   (SIGSEGV/SIGBUS/SIGABRT); `CleanExit` if `N=15` (SIGTERM expected);
-///   `Other` otherwise
 pub fn classify_exit(exit_code: i32) -> SupervisionReason {
     match exit_code {
         0 => SupervisionReason::CleanExit,
@@ -578,7 +517,7 @@ mod tests {
 
     #[test]
     fn running_pids_returns_only_running_children() {
-        // SPEC §18.4 / RFP_supervision_lifecycle §7.D — the shutdown path
+        // the shutdown path
         // SIGTERMs exactly the children the supervisor believes are Running.
         let (_, _, mut sup) = make_supervisor();
         sup.register_child(ChildSpec::new("running_a")).unwrap();

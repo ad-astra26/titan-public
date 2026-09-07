@@ -12,7 +12,7 @@ to do when the answer surprises you.
 
 | Tool | Use when… |
 |------|-----------|
-| `setup_titan --diagnostic` | …you want a human-readable summary | (W1; ships v3.x) |
+| `setup_titan --diagnostic` | …you want a human-readable summary | (ships v3.x) |
 | `python scripts/arch_map.py health --all` | …you want per-subsystem breakdown |
 | `curl http://localhost:7777/v6/bus-health` | …you want a quick HTTP probe (200 + JSON) |
 
@@ -172,8 +172,8 @@ Common failure modes and what they mean:
 - `arch_map verify bus-health` shows which lane
 
 ### `disk: 95% used`
-- Titan grows unbounded over time (TimeChain + consciousness.db
-  accumulate). See the open retention rFP.
+- Titan grows unbounded over time (TimeChain + consciousness.db accumulate).
+  See the open retention plan.
 - Short-term: stop, archive `data/consciousness.db` to Arweave,
   re-init the local cache.
 

@@ -1,20 +1,4 @@
 //! orphan_reaper — reaps orphaned grandchildren adopted via `PR_SET_CHILD_SUBREAPER`.
-//!
-//! The kernel sets `PR_SET_CHILD_SUBREAPER` (SPEC §11.C(1), `main.rs`) so orphaned
-//! descendants of its workers reparent to the kernel instead of pid-1/systemd.
-//! tokio's per-worker `Child::wait()` reaps only the workers *we* spawned; an
-//! adopted orphan — e.g. `offhost_mirror`'s `rsync -e ssh` grandchild, whose `ssh`
-//! can outlive `rsync` — has no `Child` handle and would **zombie forever**, a slow
-//! PID leak (measured ~60 zombie `ssh` over ~5 days on T1, 2026-07-21; ≈12/day, the
-//! offhost-mirror pull cadence). A `PR_SET_CHILD_SUBREAPER` process that does not
-//! reap its adopted orphans is broken by definition — this task closes that gap.
-//!
-//! **Race-free by construction** — it never steals a tokio-managed worker:
-//!   1. it skips any pid in the supervisor's tracked set (`running_pids`); AND
-//!   2. it only reaps a zombie that *persisted across two ticks* — a just-exited
-//!      worker whose supervisor `wait()` future has not fired yet is reaped by tokio
-//!      within milliseconds, far inside one tick, so we never race it.
-//! It reaps ONLY `/proc` entries in state `Z` (zombie) with `ppid == our pid`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -27,14 +11,12 @@ use tracing::info;
 
 use crate::kernel_supervisor::KernelChildSupervisor;
 
-/// Reaper poll cadence. Zombies hold only a PID slot (no memory/CPU), so a slow
-/// cadence bounds accumulation at negligible cost. With the two-tick grace (see
-/// module docs), an orphan is reaped within roughly `2 × REAP_INTERVAL_S`.
+/// Reaper poll cadence. With the two-tick grace (see module docs), an orphan is reaped within roughly `2 ×
+/// REAP_INTERVAL_S`.
 pub const REAP_INTERVAL_S: u64 = 15;
 
-/// Scan `/proc` for zombie children of `my_pid` whose pid is NOT in `tracked`
-/// (i.e. adopted orphans, not our tokio-managed workers). Reads `/proc` only —
-/// it does **not** reap. Returns the set of orphan-zombie pids.
+/// Scan `/proc` for zombie children of `my_pid` whose pid is NOT in `tracked` (i.e. adopted orphans, not our
+/// tokio-managed workers). Reads `/proc` only — it does **not** reap. Returns the set of orphan-zombie pids.
 pub fn scan_orphan_zombies(my_pid: i32, tracked: &HashSet<i32>) -> HashSet<i32> {
     let mut out = HashSet::new();
     let dir = match std::fs::read_dir("/proc") {
@@ -67,8 +49,7 @@ pub fn scan_orphan_zombies(my_pid: i32, tracked: &HashSet<i32>) -> HashSet<i32> 
     out
 }
 
-/// The reaper loop. Spawned once from `kernel::run` after the supervisor exists;
-/// runs until shutdown.
+/// The reaper loop. Spawned once from `kernel::run` after the supervisor exists; runs until shutdown.
 pub async fn run_orphan_reaper_loop(supervisor: Arc<KernelChildSupervisor>, shutdown: Arc<Notify>) {
     let my_pid = std::process::id() as i32;
     let mut prev: HashSet<i32> = HashSet::new();
@@ -112,8 +93,8 @@ mod tests {
     use super::*;
     use std::process::Command;
 
-    /// FALSIFIER: an orphaned grandchild that zombies under us is FOUND by the scan,
-    /// a `tracked` pid is EXCLUDED, and a `waitpid` reap removes it from `/proc`.
+    /// FALSIFIER: an orphaned grandchild that zombies under us is FOUND by the scan, a `tracked` pid is EXCLUDED, and
+    /// a `waitpid` reap removes it from `/proc`.
     #[test]
     fn reaps_orphan_zombie_but_never_a_tracked_pid() {
         // Become the reaper-of-last-resort for this test process (as the kernel does).

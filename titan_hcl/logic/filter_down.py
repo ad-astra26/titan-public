@@ -1,26 +1,4 @@
-"""
-titan_hcl/logic/filter_down.py — FILTER_DOWN: learned attention for the Trinity.
-
-A lightweight value network learns V(state) → expected future equilibrium quality
-from accumulated Trinity tensor transitions. Attention gradients ∂V/∂state reveal
-which sensors matter most, producing severity_multipliers for Body/Mind.
-
-Engineered weights become initial weights; FILTER_DOWN reshapes them from
-lived experience. This is how Titan learns what hurts.
-
-Architecture (V3 — 15-dim Inner Trinity):
-  - State: 15-dim Trinity tensor (5 Body + 5 Mind + 5 Spirit)
-  - Network: 15→32→16→1
-  - Output: body_multipliers[5] + mind_multipliers[5]
-
-Architecture (V4 — 30-dim Full Trinity):
-  - State: 30-dim SPIRIT tensor (15 Inner + 15 Outer)
-  - Network: 30→64→32→1
-  - Output: inner_body[5] + inner_mind[5] + outer_body[5] + outer_mind[5]
-  - Spirit dimensions (inner[10:15] + outer[25:30]) still not published (observes)
-
-Both architectures coexist — V4 network uses separate weight/buffer files.
-"""
+"""titan_hcl/logic/filter_down.py — FILTER_DOWN: learned attention for the Trinity."""
 import json
 import logging
 import math
@@ -54,10 +32,9 @@ SMOOTHING = 0.9           # EMA smoothing for multiplier updates
 
 
 def _resolve_filter_down_cfg(config: Optional[dict]) -> dict:
-    """Resolve [filter_down] TOML section into per-instance params with module-
-    constant fallbacks. Shared by V3/V4/V5. Keys not present fall back to the
-    module constants above (which match the toml defaults, so behavior is
-    unchanged for callers that pass config=None).
+    """Resolve [filter_down] TOML section into per-instance params with module- constant fallbacks. Shared by
+    V3/V4/V5. Keys not present fall back to the module constants above (which match the toml defaults, so behavior
+    is unchanged for callers that pass config=None).
     """
     section = get_params("filter_down") if isinstance(config, dict) else {}
     return {
@@ -88,12 +65,7 @@ def _relu_grad(x):
 
 
 class TrinityValueNet:
-    """
-    Tiny feedforward value network: 15 → 32 → 16 → 1.
-
-    Predicts expected future middle_path_loss from current Trinity state.
-    All numpy — no PyTorch dependency.
-    """
+    """Tiny feedforward value network: 15 → 32 → 16 → 1."""
 
     def __init__(self, state_dim: int = STATE_DIM):
         import numpy as np
@@ -130,10 +102,7 @@ class TrinityValueNet:
         return z3.flatten()
 
     def gradient_wrt_input(self, state) -> list[float]:
-        """
-        Compute ∂V/∂state via manual backprop through ReLU layers.
-        Returns 15-dim gradient vector (attention signal).
-        """
+        """Compute ∂V/∂state via manual backprop through ReLU layers. Returns 15-dim gradient vector (attention signal)."""
         import numpy as np
 
         s = np.asarray(state, dtype=np.float64)
@@ -155,14 +124,7 @@ class TrinityValueNet:
         return ds.tolist()
 
     def train_step(self, states, rewards, next_states, lr: float = LR) -> float:
-        """
-        One TD(0) batch update.
-
-        Target: r + γ·V(s')
-        Loss: MSE(V(s), target)
-
-        Returns mean loss.
-        """
+        """One TD(0) batch update."""
         import numpy as np
 
         S = np.asarray(states, dtype=np.float64)
@@ -307,14 +269,7 @@ class TransitionBuffer:
 # ── FilterDown Engine ──────────────────────────────────────────────────
 
 class FilterDownEngine:
-    """
-    Orchestrates transition collection, training, and gradient computation.
-
-    Lifecycle (called from Spirit worker):
-      1. record_transition() — after each consciousness epoch
-      2. maybe_train() — periodically trains value network
-      3. compute_multipliers() — gradient-based severity multipliers
-    """
+    """Orchestrates transition collection, training, and gradient computation."""
 
     def __init__(self, config: Optional[dict] = None, data_dir: str = "./data"):
         p = _resolve_filter_down_cfg(config)
@@ -399,13 +354,7 @@ class FilterDownEngine:
         mind: list[float],
         spirit: list[float],
     ) -> tuple[list[float], list[float]]:
-        """
-        Compute severity multipliers from attention gradients.
-
-        ∂V/∂state → 15-dim importance → split into body[5] + mind[5].
-        Higher gradient magnitude = more important sensor = higher multiplier.
-        Spirit multipliers are not published (Spirit is the observer, not the observed).
-        """
+        """Compute severity multipliers from attention gradients."""
         if self._total_train_steps < 1:
             # Not trained yet — return defaults
             return list(self._body_multipliers), list(self._mind_multipliers)
@@ -460,26 +409,9 @@ class FilterDownEngine:
             logger.warning("[FilterDown] Persist failed: %s", e)
 
 
-# ── V4 FilterDown Engine (30-dim) — RETIRED 2026-04-25 ─────────────────
-#
-# V4 was a 30D learner that became silently dead when unified_spirit.tensor
-# was upgraded 30D → 130D in commit 5d2774b8. record_transition + matmul
-# failed on every consciousness epoch with size 30 vs 130 mismatch, swallowed
-# at DEBUG level. Pattern C migration 2026-04-25 surfaced the swallow as a
-# WARNING, Maker greenlit retirement. V5 (FilterDownV5Engine, 162D TITAN_SELF)
-# is the sole FilterDown learner now.
-#
-# State files data/filter_down_v4_{weights,buffer}.json preserved on disk
-# per directive_memory_preservation.md but no longer read or written.
 
 
 
-# ── V5 FilterDown Engine (162-dim TITAN_SELF) ──────────────────────────
-# rFP #2: V5 consumes full 162D TITAN_SELF (130D felt + 2D journey + 30D
-# topology, all pre-weighted by consciousness) and produces 120 multipliers
-# at extended resolution. Observer dims (iS[20:25], oS[85:90]) are masked —
-# computed but never published, per doctrine "Spirit observer is a reflection
-# surface, not a target of filtering."
 
 V5_INPUT_DIM = 162       # 130D felt + 2D journey + 30D topology (pre-weighted)
 V5_HIDDEN_1 = 128
@@ -488,40 +420,7 @@ V5_OUTPUT_DIM = 120      # 5+15+40+5+15+40 — observer 10 dims MASKED
 
 
 class FilterDownV5Engine:
-    """
-    V5 extension: 162-dim FILTER_DOWN covering full TITAN_SELF.
-
-    Input:  162D TITAN_SELF = weighted(130D felt + 2D journey + 30D topology).
-    Network: 162 → 128 → 64 → 1 (larger than V4's 30→64→32→1).
-    Output: 120 multipliers at EXTENDED resolution, observer dims masked:
-      - inner_body[5], inner_mind[15], inner_spirit_content[40] = 60
-      - outer_body[5], outer_mind[15], outer_spirit_content[40] = 60
-      - 10 observer dims (iS[20:25], oS[85:90]) NEVER published.
-
-    Spirit content multipliers are scaled by spirit_filter_strength_multiplier
-    (default 0.3) toward 1.0 — spirit modulates slowly, so gentler filter.
-
-    Trained via TD(0) value network on middle_path_loss of raw felt (RAW,
-    not weighted TITAN_SELF). Uses TRUE s→s' transitions (not V4's self-
-    transition quirk).
-
-    Weight/buffer persisted to data/filter_down_v5_{weights,buffer}.json.
-
-    Training gates:
-      MIN_TRANSITIONS (32): don't train on empty buffer.
-      cold_start_floor_epochs (default 2000, configurable): don't publish
-         multipliers until net has trained enough to produce meaningful
-         gradients. Returns all-1.0 multipliers until floor cleared.
-         Separate from MIN_TRANSITIONS because buffer fills fast (~20 min at
-         1-2 Hz) but net convergence takes longer.
-
-    Reward semantics:
-      record_transition takes BOTH weighted 162D TITAN_SELF (network input/
-      target) AND raw 130D felt (reward computation). Reward is always
-      -middle_path_loss of raw felt — independent of TITAN_SELF weight changes.
-      If [titan_self] weights change later, network retrains on new input
-      distribution but reward semantics stay stable.
-    """
+    """V5 extension: 162-dim FILTER_DOWN covering full TITAN_SELF."""
 
     def __init__(self, config: Optional[dict] = None, data_dir: str = "./data"):
         import numpy as np
@@ -587,13 +486,8 @@ class FilterDownV5Engine:
         )
 
     def _load_state(self) -> None:
-        """Load train_steps / last_loss / recent_losses / phase8_snapshot_taken
-        from sidecar state file. Weights + buffer are loaded separately.
-
-        rFP #2 graduation gate (RFP2-PHASE8) requires total_train_steps to
-        cross cold_start_floor_epochs. Before 2026-04-15 this counter reset
-        to 0 on every spirit_worker restart (Guardian respawns also reset it),
-        making the gate effectively unreachable. This persists the counter.
+        """Load train_steps / last_loss / recent_losses / phase8_snapshot_taken from sidecar state file. Weights + buffer
+        are loaded separately.
         """
         try:
             if os.path.exists(self._state_path):
@@ -630,22 +524,13 @@ class FilterDownV5Engine:
         felt_prev: list,
         felt_curr: list,
     ) -> None:
-        """Record a TRUE s→s' transition of 162D TITAN_SELF.
-
-        Reward computed from RAW felt_curr (130D) via middle_path_loss —
-        independent of any future weight changes to TITAN_SELF composition.
-        """
+        """Record a TRUE s→s' transition of 162D TITAN_SELF."""
         from .middle_path import middle_path_loss
         if len(titan_self_prev) != V5_INPUT_DIM or len(titan_self_curr) != V5_INPUT_DIM:
             return
         if len(felt_curr) != 130:
             return
 
-        # Reward from raw felt (130D = iB5+iM15+iS45+oB5+oM15+oS45).
-        # middle_path_loss expects 3 sequences of 5 dims; we take the core
-        # 5-dim slices that align with the original Trinity middle-path
-        # definition: body[0:5], mind[5:10] (mind core), spirit[20:25] (iS
-        # observer/core region). Symmetrical pair for outer.
         ib   = felt_curr[0:5]
         im_5 = felt_curr[5:10]
         is_c = felt_curr[20:25]
@@ -692,16 +577,7 @@ class FilterDownV5Engine:
         return loss
 
     def compute_multipliers(self, titan_self_162d: list) -> dict:
-        """Compute severity multipliers from 162D gradient attention.
-
-        Returns a dict with slices at extended resolution. Observer dims
-        (iS[20:25] + oS[85:90]) are computed but NEVER included. Spirit
-        content multipliers are scaled toward 1.0 by the spirit filter
-        strength coefficient.
-
-        If the network hasn't been trained enough (below cold_start_floor),
-        returns all-1.0 multipliers (no modulation).
-        """
+        """Compute severity multipliers from 162D gradient attention."""
         if self._total_train_steps < self._cold_start_floor_epochs:
             return self._default_multipliers_dict()
         if len(titan_self_162d) != V5_INPUT_DIM:
@@ -816,11 +692,6 @@ class FilterDownV5Engine:
         try:
             self._net.save(self._weights_path)
             self._buffer.save(self._buffer_path)
-            # Persist graduation-critical counters alongside weights/buffer.
-            # EMA multiplier state is persisted so Gate #9 divergence progress
-            # survives restarts — without this, every restart resets the EMAs
-            # to [1.0,...] and any drift accumulated during silent-mode compute
-            # is lost.
             state = {
                 "total_train_steps": int(self._total_train_steps),
                 "last_loss": float(self._last_loss),

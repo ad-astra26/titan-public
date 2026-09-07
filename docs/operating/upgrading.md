@@ -11,7 +11,7 @@ each release provides — and what it doesn't.
 
 ## The upgrade contract
 
-A `setup_titan --upgrade` (W1; ships v3.x) guarantees:
+A `setup_titan --upgrade` (ships v3.x) guarantees:
 
 - **Idempotent.** Running twice on an already-upgraded system is a
   no-op.
@@ -30,8 +30,8 @@ A `setup_titan --upgrade` (W1; ships v3.x) guarantees:
 - **Reversible** for one release back (`setup_titan --rollback`).
   More than one release back requires manual intervention.
 
-Until W1 ships, the upgrade flow is manual — see
-[Manual upgrade](#manual-upgrade-until-w1-ships) below.
+Until the installer ships, the upgrade flow is manual — see [Manual
+upgrade](#manual-upgrade-until-the-installer-ships) below.
 
 ---
 
@@ -46,10 +46,10 @@ Until W1 ships, the upgrade flow is manual — see
 We do NOT ship MAJOR releases lightly. Each one comes with explicit
 migration prose and a tested forward+backward migration script.
 
-The first release is `v0.0.1` (pre-MAJOR — the public-release line
-restarts here). MAJOR `v1.0.0` will mark the "first stable public
-release" criterion (W1 shipped, W2/W3/W4 fully wired, all 18 docs
-content-complete, hardware profile published).
+The first release is `v0.0.1` (pre-MAJOR — the public-release line restarts
+here). MAJOR `v1.0.0` will mark the "first stable public release" criterion
+(the installer shipped, all 18 docs content-complete, hardware profile
+published).
 
 ---
 
@@ -118,7 +118,7 @@ hatch for advanced users only.
 
 ---
 
-## Manual upgrade (until W1 ships)
+## Manual upgrade (until the installer ships)
 
 Until `setup_titan --upgrade` lands, the manual flow is:
 

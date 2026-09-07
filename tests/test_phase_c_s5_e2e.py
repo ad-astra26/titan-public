@@ -1,25 +1,11 @@
-"""C5-9 e2e harness — Python cross-module integration tests.
-
-Per master plan §10.5 chunk C5-9 + my C-S5 PLAN §4.9. The Rust-side e2e
-lives at `titan-rust/crates/titan-trinity-daemon/tests/inner_trinity_e2e.rs`
-(bus round-trip + slot lifecycle + ground_up cascade). This Python file
-covers the cross-module Python pieces:
-
-- All 4 new C-S5 modules import cleanly
-- All NEW bus message constants are accessible
-- Slot byte-size invariants are consistent across module boundaries
-- SPEC v0.1.5 generated constants match the locked values
-
-Subprocess-based daemon-spawn integration (where the kernel actually
-spawns the 3 daemon binaries + a stub publisher) is deferred to C-S7
-flag-flip prep where the full Rust tree boots end-to-end.
-"""
+"""C5-9 e2e harness — Python cross-module integration tests."""
 from __future__ import annotations
 
 
 def test_all_new_python_modules_import_cleanly():
-    """C5-5 / C5-6 / C5-7 / C5-8 modules must all be importable —
-    catches accidental breakage of the spirit_worker triad split."""
+    """C5-5 / C5-6 / C5-7 / C5-8 modules must all be importable — catches accidental breakage of the spirit_worker
+    triad split.
+    """
     from titan_hcl.modules import ns_worker
     from titan_hcl.modules import neuromod_worker
     from titan_hcl.modules import hormonal_worker
@@ -28,7 +14,7 @@ def test_all_new_python_modules_import_cleanly():
     assert callable(ns_worker.ns_worker_main)
     assert callable(neuromod_worker.neuromod_worker_main)
     assert callable(hormonal_worker.hormonal_worker_main)
-    # spirit_worker fully retired (D-SPEC-116) — module no longer exists.
+    # spirit_worker fully retired — module no longer exists.
     import importlib.util
     assert importlib.util.find_spec("titan_hcl.modules.spirit_worker") is None
 
@@ -45,9 +31,9 @@ def test_all_new_bus_constants_present():
 
 
 def test_slot_byte_invariants_consistent_across_modules():
-    """Sibling-symmetry per master plan §10 D22 + SPEC §7.1 v0.1.5:
-    titanvm_registers + hormonal_state both 176B payload (11 × 4 × float32).
-    neuromod_state is the smaller sibling — 6 mods × 4 fields = 96B (v2)."""
+    """Sibling-symmetry per master plan +: titanvm_registers + hormonal_state both 176B payload (11 × 4 × float32).
+    neuromod_state is the smaller sibling — 6 mods × 4 fields = 96B (v2).
+    """
     from titan_hcl.modules import ns_worker, hormonal_worker, neuromod_worker
 
     # NS + Hormonal share identical byte layout (11 rows × 4 fields)
@@ -58,15 +44,15 @@ def test_slot_byte_invariants_consistent_across_modules():
     # Both have 4 fields per row
     assert ns_worker.NS_FIELD_COUNT == hormonal_worker.HORMONE_FIELD_COUNT == 4
 
-    # Neuromod is the smaller sibling — 6 mods × 4 fields (v2, D-SPEC-54)
+    # Neuromod is the smaller sibling — 6 mods × 4 fields (v2)
     assert neuromod_worker.NEUROMOD_COUNT == 6
     assert neuromod_worker.NEUROMOD_STATE_PAYLOAD_BYTES == 96
 
 
 def test_ns_and_hormonal_share_canonical_program_order():
-    """11 NS programs + 11 hormones MUST share the same canonical order
-    per SPEC §7.1 — drift here = silent slot-layout mismatch between
-    the sibling slots."""
+    """11 NS programs + 11 hormones MUST share the same canonical order per — drift here = silent slot-layout
+    mismatch between the sibling slots.
+    """
     from titan_hcl.modules import ns_worker, hormonal_worker
     assert ns_worker.NS_PROGRAM_NAMES == hormonal_worker.HORMONE_NAMES
     # Both must start with the 5 inner programs in canonical order
@@ -76,8 +62,7 @@ def test_ns_and_hormonal_share_canonical_program_order():
 
 
 def test_module_names_match_spec_9b_titan_hcl_row():
-    """SPEC §9.B titan_HCL line 982 lists the new modules — drift =
-    supervisor cannot route bus traffic to them."""
+    """titan_HCL line 982 lists the new modules — drift = supervisor cannot route bus traffic to them."""
     from titan_hcl.modules import ns_worker, neuromod_worker, hormonal_worker
     assert ns_worker.MODULE_NAME == "ns_module"
     assert neuromod_worker.MODULE_NAME == "neuromod_module"
@@ -85,8 +70,9 @@ def test_module_names_match_spec_9b_titan_hcl_row():
 
 
 def test_spec_v0_1_5_generated_constants_match():
-    """SPEC v0.1.5 PATCH locked HORMONAL_STATE_SCHEMA_VERSION + canonical
-    ADOPTION vectors. The auto-generated constants module must reflect this."""
+    """PATCH locked HORMONAL_STATE_SCHEMA_VERSION + canonical ADOPTION vectors. The auto-generated constants module
+    must reflect this.
+    """
     from titan_hcl._phase_c_constants import (
         HORMONAL_STATE_SCHEMA_VERSION,
         TITANVM_REGISTERS_SCHEMA_VERSION,
@@ -95,10 +81,10 @@ def test_spec_v0_1_5_generated_constants_match():
         INNER_MIND_15D_SCHEMA_VERSION,
         INNER_SPIRIT_45D_SCHEMA_VERSION,
     )
-    # All slot schema versions = 1 at SPEC v0.1.x (per SPEC §3.1 D05)
+    # All slot schema versions = 1 at x
     assert HORMONAL_STATE_SCHEMA_VERSION == 1
     assert TITANVM_REGISTERS_SCHEMA_VERSION == 1
-    # neuromod_state bumped v1→v2 at v1.8.0 D-SPEC-54 ((6,) → (6,4)).
+    # neuromod_state bumped v1→v2 at ((6) → (6,4)).
     assert NEUROMOD_SCHEMA_VERSION == 2
     assert INNER_BODY_5D_SCHEMA_VERSION == 1
     assert INNER_MIND_15D_SCHEMA_VERSION == 1
@@ -106,20 +92,16 @@ def test_spec_v0_1_5_generated_constants_match():
 
 
 def test_state_registry_specs_for_all_3_python_l2_slots():
-    """state_registry.py must expose RegistrySpec for all 3 Python-managed
-    slots in the C-S5 triad."""
+    """state_registry.py must expose RegistrySpec for all 3 Python-managed slots in the triad."""
     from titan_hcl.core.state_registry import HORMONAL_STATE, NEUROMOD_STATE
     import numpy as np
 
-    # HORMONAL_STATE is the new C-S5 v0.1.4 addition
+    # HORMONAL_STATE is the new addition
     assert HORMONAL_STATE.name == "hormonal_state"
     assert HORMONAL_STATE.shape == (11, 4)
     assert HORMONAL_STATE.dtype == np.dtype("<f4")
     assert HORMONAL_STATE.payload_bytes == 176
 
-    # NEUROMOD_STATE existed pre-C-S5 but neuromod_worker now owns it.
-    # v1.8.0 D-SPEC-54 (2026-05-15) bumped it v1 (6,)/24B → v2 (6,4)/96B
-    # (per-modulator level/gain/phasic/tonic) — SPEC §7.1 + NEUROMOD_SCHEMA_VERSION=2.
     assert NEUROMOD_STATE.name == "neuromod_state"
     assert NEUROMOD_STATE.shape == (6, 4)
     assert NEUROMOD_STATE.dtype == np.dtype("<f4")
@@ -127,10 +109,10 @@ def test_state_registry_specs_for_all_3_python_l2_slots():
 
 
 def test_sibling_workers_use_their_own_slot_feature_flags():
-    """Each Python L2 state worker has its OWN feature flag
-    (`microkernel.shm_ns_enabled`, `_neuromod_enabled`, `_hormonal_enabled`).
-    (D-SPEC-116: the spirit_worker shim-flag portion was removed with the
-    retirement of spirit_worker; the sibling-flag invariant still holds.)"""
+    """Each Python L2 state worker has its OWN feature flag (`microkernel.shm_ns_enabled`, `_neuromod_enabled`,
+    `_hormonal_enabled`). (the spirit_worker shim-flag portion was removed with the retirement of spirit_worker;
+    the sibling-flag invariant still holds.)
+    """
     from titan_hcl.modules import (
         ns_worker, neuromod_worker, hormonal_worker,
     )
@@ -149,9 +131,9 @@ def test_sibling_workers_use_their_own_slot_feature_flags():
 
 
 def test_canonical_adoption_vectors_loaded_and_locked():
-    """C-S5 SPEC v0.1.5 D-SPEC-31 locked the canonical ADOPTION_REQUEST +
-    ACK msgpack vectors. vectors.json now has them — verify they decode
-    to the canonical inputs."""
+    """locked the canonical ADOPTION_REQUEST + ACK msgpack vectors. vectors.json now has them — verify they decode to
+    the canonical inputs.
+    """
     import json
     from pathlib import Path
     import msgpack

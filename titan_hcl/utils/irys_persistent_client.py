@@ -1,24 +1,4 @@
-"""Phase 5 chunk 5E — persistent Irys SDK helper client.
-
-rFP_phase_c_enhancements.md §3B.2: keep the Node.js Irys instance loaded
-across uploads instead of cold-spawning `scripts/irys_upload.js` per call.
-
-Pre-5E pattern: one `node scripts/irys_upload.js …` subprocess per
-operation. Each spawn pays ~1.5-2 s of @irys/sdk loading + Irys client
-construction + balance handshake, even for cheap ops like `getPrice`.
-
-5E pattern: spawn ONE long-running `scripts/irys_upload_daemon.js`
-process per (keypair, rpc) pair. Reuse across calls. Send `shutdown` on
-clean exit; respawn on EOF/death. Communicates via line-delimited JSON
-over stdin/stdout. Stderr passes through to the parent log.
-
-Lifecycle is per-process: a module-level `_DAEMONS` dict keyed by
-(keypair_path, rpc_url) caches running daemons. An atexit handler sends
-`shutdown` to each on Python exit. Callers MUST treat this as an
-auxiliary helper — `arweave_store.py` falls back to one-shot
-`irys_upload.js` invocations when the daemon path is unavailable
-(missing node, missing daemon script, daemon crash exhausting retries).
-"""
+"""chunk 5E — persistent Irys SDK helper client."""
 
 from __future__ import annotations
 
@@ -67,13 +47,7 @@ class IrysDaemonError(RuntimeError):
 
 
 class IrysDaemon:
-    """Wraps one persistent Node.js daemon subprocess.
-
-    Concurrency: one in-flight request at a time per daemon (a lock
-    serializes `request`). Callers needing parallel uploads should
-    spawn multiple IrysDaemon instances via separate cache keys — but
-    in practice the backup cascade is serial.
-    """
+    """Wraps one persistent Node.js daemon subprocess."""
 
     def __init__(self, keypair_path: str, rpc_url: str,
                  *, repo_root: Optional[str] = None,
@@ -95,12 +69,7 @@ class IrysDaemon:
         return self._proc is not None and self._proc.returncode is None
 
     async def start(self) -> None:
-        """Spawn the daemon and wait for its ready handshake.
-
-        Raises IrysDaemonError if the daemon exits before becoming
-        ready or fails the handshake. Caller is responsible for retry
-        / fall-through to one-shot mode.
-        """
+        """Spawn the daemon and wait for its ready handshake."""
         if self.is_alive:
             return
         script_path = os.path.join(self._repo_root, self._script_rel)
@@ -185,11 +154,7 @@ class IrysDaemon:
     async def request(self, op: str, *,
                       timeout: float = DEFAULT_OP_TIMEOUT_S,
                       **kwargs) -> dict:
-        """Send one op and await the matching response.
-
-        Raises IrysDaemonError on status=error responses, daemon death,
-        or timeout. Caller decides whether to retry / fall through.
-        """
+        """Send one op and await the matching response."""
         if not self.is_alive:
             raise IrysDaemonError("daemon not alive")
         rid = uuid.uuid4().hex[:12]
@@ -301,12 +266,7 @@ async def get_daemon(keypair_path: str, rpc_url: str = "",
                      *, repo_root: Optional[str] = None,
                      node_binary: str = "node",
                      script_rel: str = DAEMON_SCRIPT_REL) -> IrysDaemon:
-    """Return a cached running daemon for the (keypair, rpc) pair.
-
-    Spawns one if needed. Re-spawns if the cached daemon has died.
-    Threadsafe at the cache layer; per-call serialization is the
-    daemon's own concern.
-    """
+    """Return a cached running daemon for the (keypair, rpc) pair."""
     global _ATEXIT_REGISTERED
     key = (os.path.abspath(keypair_path), rpc_url or "")
     with _DAEMONS_LOCK:
@@ -324,13 +284,7 @@ async def get_daemon(keypair_path: str, rpc_url: str = "",
 
 
 def _atexit_shutdown_all() -> None:
-    """Synchronous best-effort shutdown of every cached daemon.
-
-    Runs on interpreter exit. Sends SIGTERM via subprocess.kill() because
-    we can't safely await async coroutines from atexit (the event loop is
-    likely already gone). Loop-driven graceful shutdown should be done by
-    explicit callers prior to interpreter teardown.
-    """
+    """Synchronous best-effort shutdown of every cached daemon."""
     for key, daemon in list(_DAEMONS.items()):
         proc = daemon._proc  # noqa: SLF001 — atexit best-effort
         if proc is None or proc.returncode is not None:

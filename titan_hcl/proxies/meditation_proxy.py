@@ -1,22 +1,4 @@
-"""
-Meditation Proxy — bridge to the supervised meditation_worker subprocess.
-
-Phase C v1.8.3 (D-SPEC-57) per `rFP_titan_hcl_l2_separation_strategy.md §4.D`.
-Replaces the legacy `state_refs["meditation_tracker"]` cross-process dict
-reference + `spirit_supplemental_state.bin` `meditation_health` section
-indirection (G21 violation — meditation_worker would otherwise become 2nd
-writer to a spirit-owned slot).
-
-Classification per SPEC Preamble G18-G22:
-
-  • get_tracker / get_watchdog_health   → SHM read of meditation_state.bin
-                                          (G18 — state via SHM, never bus).
-  • force_end                           → bus publish MEDITATION_FORCE_END
-                                          (one-way, no reply expected — the
-                                          worker emits MEDITATION_INTERRUPTED
-                                          on completion which any observer
-                                          can subscribe to).
-"""
+"""Meditation Proxy — bridge to the supervised meditation_worker subprocess."""
 from __future__ import annotations
 
 import logging
@@ -45,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 # Default tracker payload returned when SHM slot is unreadable. Matches the
 # legacy `_meditation_tracker` shape from spirit_worker.py:2207-2213 + adds
-# the new `current_phase` field per D-SPEC-57 §3.1 schema.
+# the new `current_phase` field per schema.
 _DEFAULT_TRACKER = {
     "last_epoch": 0,
     "count": 0,
@@ -67,25 +49,13 @@ _DEFAULT_WATCHDOG = {
 
 
 class MeditationProxy:
-    """Drop-in proxy for the meditation_worker subprocess.
-
-    Surfaces:
-      - get_tracker():          SHM read of meditation_state.bin tracker section
-      - get_watchdog_health():  SHM read of watchdog section
-      - get_state():            SHM read of full payload (tracker + watchdog + alerts)
-      - force_end(reason):      bus publish MEDITATION_FORCE_END (fire-and-forget)
-      - is_in_meditation():     fast tracker.in_meditation read
-
-    Identical pattern to MetabolismProxy / SocialGraphProxy / DreamStateProxy
-    (D-SPEC-50 + D-SPEC-51 + D-SPEC-56 predecessors).
-    """
+    """Drop-in proxy for the meditation_worker subprocess."""
 
     def __init__(self, bus: DivineBus, guardian: Guardian):
         self._bus = bus
         self._guardian = guardian
         self._started = False
 
-        # SHM-direct reader (G18 path).
         self._titan_id = resolve_titan_id()
         self._shm_root: Path = ensure_shm_root(self._titan_id)
         self._r_state = MeditationStateReader(self._titan_id)
@@ -100,8 +70,9 @@ class MeditationProxy:
     # ── Lifecycle ────────────────────────────────────────────────────
 
     def _ensure_started(self) -> None:
-        """Lazy-spawn meditation_worker if registered as lazy=True. For the
-        default autostart=True registration this is a no-op."""
+        """Lazy-spawn meditation_worker if registered as lazy=True. For the default autostart=True registration this is a
+        no-op.
+        """
         if self._started:
             return
         try:
@@ -117,7 +88,6 @@ class MeditationProxy:
                 "[MeditationProxy] _ensure_started raised "
                 "(autostart fallback): %s", e)
 
-    # ── SHM reads (G18 path) ────────────────────────────────────────
 
     def _read_state(self) -> Optional[dict]:
         payload = self._r_state.read()
@@ -132,8 +102,8 @@ class MeditationProxy:
         return payload
 
     def get_state(self) -> dict[str, Any]:
-        """Return full meditation_state.bin payload — tracker + watchdog +
-        last_alert + last_completion. Cold defaults on read failure.
+        """Return full meditation_state.bin payload — tracker + watchdog + last_alert + last_completion. Cold defaults on
+        read failure.
         """
         decoded = self._read_state()
         if decoded is None:
@@ -148,9 +118,8 @@ class MeditationProxy:
         return decoded
 
     def get_tracker(self) -> dict[str, Any]:
-        """Return meditation tracker dict — drops in for direct dict access
-        replacing `state_refs["meditation_tracker"]` reference. Mirrors
-        spirit_worker.py:2207-2213 shape + adds `current_phase` per D-SPEC-57.
+        """Return meditation tracker dict — drops in for direct dict access replacing `state_refs["meditation_tracker"]`
+        reference. Mirrors spirit_worker.py:2207-2213 shape + adds `current_phase`.
         """
         state = self._read_state()
         if state is None:
@@ -165,8 +134,7 @@ class MeditationProxy:
         return merged
 
     def get_watchdog_health(self) -> dict[str, Any]:
-        """Return watchdog snapshot dict — mirrors
-        `MeditationWatchdog.health_snapshot()` shape so dashboard
+        """Return watchdog snapshot dict — mirrors `MeditationWatchdog.health_snapshot()` shape so dashboard
         `/v4/meditation/health` keeps the same response contract.
         """
         state = self._read_state()
@@ -191,17 +159,7 @@ class MeditationProxy:
 
     def force_end(self, reason: str = "maker_dashboard",
                   source: str = "maker_dashboard") -> bool:
-        """Publish MEDITATION_FORCE_END to the meditation worker.
-
-        Fire-and-forget: the worker will reset its in_meditation flag and
-        emit MEDITATION_INTERRUPTED on completion. The in-flight 300s
-        run_meditation work-RPC is NOT aborted (it has its own timeout);
-        the next cycle attempt waits for that to resolve.
-
-        Returns True if the publish was queued successfully, False on
-        publish failure (rare — surfacing for /v4/meditation/force-end
-        endpoint).
-        """
+        """Publish MEDITATION_FORCE_END to the meditation worker."""
         import time as _time
         try:
             msg = make_msg(

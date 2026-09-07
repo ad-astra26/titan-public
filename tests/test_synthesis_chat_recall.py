@@ -1,11 +1,4 @@
-"""Phase B — executor wired into the live path (W1/W2/B1).
-
-Covers the two seams that make chat recall actually fire:
-  * FaissReader plugged into the RuleEvaluator SEARCH op returns tx_hashes
-    (the contract the op always specified — proves the wiring end-to-end).
-  * TxContentDeref dereferences a SEARCH-returned tx_hash back into content
-    (so the operator can assemble injectable context).
-"""
+"""executor wired into the live path (B1)."""
 import sqlite3
 
 import numpy as np
@@ -28,8 +21,9 @@ def _stub_embedder():
 
 
 def test_faiss_reader_through_search_op_returns_tx_hashes(tmp_path):
-    """The RuleEvaluator SEARCH op, given the Phase-A FaissReader as its
-    faiss_reader, returns [{tx_hash, score, fork}] — the dead W2 path, live."""
+    """The RuleEvaluator SEARCH op, given the Phase-A FaissReader as its faiss_reader, returns [{tx_hash, score,
+    fork}] — the dead path, live.
+    """
     store = SynthesisVectorStore(data_dir=str(tmp_path), embedder=_stub_embedder())
     store.add_vector("conversation", "f1" * 32, _unit(1))
     store.add_vector("conversation", "f2" * 32, _unit(2))
@@ -44,7 +38,7 @@ def test_faiss_reader_through_search_op_returns_tx_hashes(tmp_path):
         "store": "$hits",
     }
     out = ev._exec_search(rule, {"event": "retrieval_request"}, {"$qe": list(_unit(1))})
-    assert out, "SEARCH must return hits now that faiss_reader is wired (W2 closed)"
+    assert out, "SEARCH must return hits now that faiss_reader is wired"
     assert out[0]["tx_hash"] == "f1" * 32
     assert out[0]["fork"] == "conversation"
     assert "score" in out[0]
@@ -91,8 +85,7 @@ def test_tx_content_deref_no_index_db_returns_none(tmp_path):
 
 
 def test_chain_file_for_resolves_under_timechain_subdir():
-    """Regression (T3 deploy 2026-05-31): chain .bin files live in the
-    `timechain/` subdir of the data root, NOT directly under it."""
+    """"""
     from titan_hcl.synthesis.chain_reader import chain_file_for
     import os
     # declarative is FORK_NAMES[1]; conversation sidechain (115) is sc_0115.bin.

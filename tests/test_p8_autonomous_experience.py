@@ -1,9 +1,4 @@
-"""P8.1+P8.2 — engagement-independent experience (RFP_emergent_mastery_curriculum §7.P8).
-
-Agency's AUTONOMOUS (no-chat) routing-helper outcomes train the OUTER routing IQL,
-correctness-grounded by the TaskCompletionJudge (NOT the quality TurnJudge — INV-MC-8)
-with solve-until-correct. The reward rides the v1.1 DIRECT path (features present).
-"""
+"""engagement-independent experience."""
 import json
 
 import numpy as np
@@ -53,8 +48,6 @@ def test_judge_tolerates_string_bool():
 
 
 def test_judge_verifiable_defaults_true_when_missing():
-    # INV-MC-8 (2026-06-22): conservative — a verdict with no `verifiable` key keeps
-    # the old behavior (treated as verifiable), so real failures are never neutralized.
     out = _judge(False, "wrong", 0.4).judge(problem="p", action="tool", evidence="e")
     assert out["verifiable"] is True
 
@@ -74,7 +67,7 @@ def test_judge_prompt_asks_for_verifiable():
 
 
 def test_judge_is_distinct_module_from_turnjudge():
-    # INV-MC-8: the autonomous correctness judge is NOT the quality TurnJudge.
+    # the autonomous correctness judge is NOT the quality TurnJudge.
     from titan_hcl.synthesis import task_completion_judge as tcj
     from titan_hcl.synthesis import turn_judge as tj
     assert tcj.JUDGE_PROMPT_TEMPLATE != tj.JUDGE_PROMPT_TEMPLATE
@@ -103,10 +96,9 @@ def test_features_non_routing_helper_is_none():
 
 
 def test_to_vector_with_ndarray_msl_context():
-    """REGRESSION (2026-06-20): to_vector did `list(self.msl_context or ())` which
-    raises 'truth value of an array is ambiguous' when msl_context is a numpy array
-    — the LIVE shape from read_msl_context. This silently broke EVERY autonomous P8
-    emit (no SELF_LEARN_REWARD / skill cell). Must accept ndarray / None / empty."""
+    """This silently broke EVERY autonomous P8 emit (no SELF_LEARN_REWARD / skill cell). Must accept ndarray / None /
+    empty.
+    """
     import numpy as np
     for ctx in (np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]), np.array([]), None):
         feats, _ = autonomous_features_for_helper("code_knowledge", msl_context=ctx)
@@ -196,10 +188,7 @@ def _by_type(sq, t):
 
 
 def test_nonverifiable_not_solved_is_NEUTRAL_not_negative():
-    """KEYSTONE FIX (INV-MC-8, 2026-06-22): an open-ended/exploratory self-intent has
-    no binary 'solved' — judging it solve/fail returns not-solved, and the old -0.5
-    POISONED the OML routing policy (research lane → action=0 collapse). A non-verifiable
-    outcome must be NEUTRAL (reward 0.0) AND must NOT feed a skill cell or a P9 revisit."""
+    """A non-verifiable outcome must be NEUTRAL (reward 0.0) AND must NOT feed a skill cell or a P9 revisit."""
     sq = _FakeSendQ()
     agency = _FakeAgency()
     # not solved, NO correction (so no retry), verifiable=False
@@ -218,8 +207,9 @@ def test_nonverifiable_not_solved_is_NEUTRAL_not_negative():
 
 
 def test_verifiable_not_solved_still_negative_and_enqueues():
-    """A genuine VERIFIABLE failure keeps the real -0.5 signal + feeds the skill cell
-    (success=False) + enqueues a P9 revisit — the fix must NOT neutralize real failures."""
+    """A genuine VERIFIABLE failure keeps the real -0.5 signal + feeds the skill cell (success=False) + enqueues a P9
+    revisit — the fix must NOT neutralize real failures.
+    """
     sq = _FakeSendQ()
     agency = _FakeAgency([{"result": "x"}, {"result": "y"}])
     judge = _FakeJudge([{"solved": False, "correction": "wrong value", "confidence": 0.2,
@@ -242,14 +232,14 @@ def test_non_routing_helper_emits_nothing():
     assert _rewards(sq) == []
 
 
-# ── P1 (BUG-AUTONOMOUS-SUCCESS-NO-SKILL-CELL, 2026-06-20) ────────────────────
 def _skill_scores(sq):
     return [m for m in sq.items if m["type"] == bus.AUTONOMOUS_SKILL_SCORE]
 
 
 def test_p1_autonomous_success_emits_skill_score():
-    """A FRESH (non-revisit) autonomous SUCCESS must emit AUTONOMOUS_SKILL_SCORE
-    so synthesis forms a skill cell — not just the routing SELF_LEARN_REWARD."""
+    """A FRESH (non-revisit) autonomous SUCCESS must emit AUTONOMOUS_SKILL_SCORE so synthesis forms a skill cell —
+    not just the routing SELF_LEARN_REWARD.
+    """
     sq = _FakeSendQ()
     _emit(sq, _FakeJudge([{"solved": True, "correction": "", "confidence": 0.9}]),
           _FakeAgency())
@@ -263,8 +253,9 @@ def test_p1_autonomous_success_emits_skill_score():
 
 
 def test_p1_autonomous_failure_emits_skill_score_false():
-    """A fresh autonomous FAILURE also records the competence signal (success=False)
-    so the cell's time_cost = (succ/(succ+fail))^2 reflects real autonomous outcomes."""
+    """A fresh autonomous FAILURE also records the competence signal (success=False) so the cell's time_cost =
+    (succ/(succ+fail))^2 reflects real autonomous outcomes.
+    """
     sq = _FakeSendQ()
     agency = _FakeAgency([{"result": "x"}, {"result": "y"}, {"result": "z"}])
     _emit(sq, _FakeJudge([{"solved": False, "correction": "wrong", "confidence": 0.2}]),
@@ -274,8 +265,9 @@ def test_p1_autonomous_failure_emits_skill_score_false():
 
 
 def test_p1_non_routing_helper_no_skill_score():
-    """Non-routing helpers (memo_inscribe, art_generate…) bail before scoring →
-    no skill score (mirrors the no-reward behavior)."""
+    """Non-routing helpers (memo_inscribe, art_generate…) bail before scoring → no skill score (mirrors the no-reward
+    behavior).
+    """
     sq = _FakeSendQ()
     _emit(sq, _FakeJudge([{"solved": True, "confidence": 1.0}]), _FakeAgency(),
           helper="memo_inscribe",
@@ -289,7 +281,7 @@ def test_judge_miss_emits_nothing():
     assert _rewards(sq) == []
 
 
-# ── Unified failure-replay (EEL-B2 / mastery §7.P9) — a REVISIT must ALWAYS emit
+# ── Unified failure-replay (EEL-B2 / mastery) — a REVISIT must ALWAYS emit
 #    exactly one terminal RESULT so the stored problem progresses, never strands.
 def _results(sq):
     return [m for m in sq.items if m["type"] == bus.FAILED_ATTEMPT_REVISIT_RESULT]

@@ -1,23 +1,4 @@
-"""
-Tests for §4.D meditation_worker (D-SPEC-57, SPEC v1.8.3).
-
-Coverage:
-  • MeditationStatePublisher: cold-boot defaults, tracker mutators, completion
-    recording, watchdog snapshot update, alert recording, msgpack round-trip,
-    encode defense
-  • MeditationStateReader: SHM round-trip, cold-boot returns None, is_in_meditation
-    + get_count shortcuts
-  • Bus event constants: MEDITATION_PHASE_CHANGED, MEDITATION_INTERRUPTED,
-    MEDITATION_FORCE_END defined; producer-column updates verified
-  • Constants TOML wiring: MEDITATION_STATE_SCHEMA_VERSION + MAX_BYTES
-  • meditation_state_specs: RegistrySpec wiring (slot name, schema, max bytes)
-  • Worker entry-point: imports, helpers present (SHM readers, persistence,
-    backup_trigger file, InFlightRegistry pattern)
-  • MeditationProxy: get_state / get_tracker / get_watchdog_health /
-    is_in_meditation / get_count cold-defaults; force_end publish
-
-Per CLAUDE.md: pytest -p no:anchorpy, separate process per file.
-"""
+"""Tests for meditation_worker."""
 from __future__ import annotations
 
 import json
@@ -81,7 +62,7 @@ def test_constants_wired_per_dspec57():
     assert MEDITATION_STATE_MAX_BYTES == 1024
 
 
-# ── Bus event constants (NEW v1.8.3) + producer-column updates ─────
+# ── Bus event constants (NEW) + producer-column updates ─────
 
 
 def test_bus_event_constants_defined():
@@ -361,7 +342,7 @@ def test_worker_module_imports():
     assert hasattr(meditation_worker, "_build_shm_readers")
     assert hasattr(meditation_worker, "_persist_tracker")
     assert hasattr(meditation_worker, "_write_backup_trigger_file")
-    # Chunk 1G — RFP §1.4 daemon-thread file-I/O executor helpers.
+    # daemon-thread file-I/O executor helpers.
     assert hasattr(meditation_worker, "_get_io_executor")
     assert hasattr(meditation_worker, "_shutdown_io_executor")
     assert hasattr(meditation_worker, "_schedule_persist_tracker")
@@ -369,8 +350,7 @@ def test_worker_module_imports():
 
 
 def test_schedule_persist_tracker_writes_via_daemon_thread(tmp_path, monkeypatch):
-    """Chunk 1G — _schedule_persist_tracker offloads to the io executor and
-    eventually produces meditation_state.json on disk."""
+    """_schedule_persist_tracker offloads to the io executor and eventually produces meditation_state.json on disk."""
     monkeypatch.chdir(tmp_path)
     from titan_hcl.modules.meditation_worker import (
         TRACKER_PERSISTENCE_PATH,
@@ -394,9 +374,9 @@ def test_schedule_persist_tracker_writes_via_daemon_thread(tmp_path, monkeypatch
 
 
 def test_schedule_backup_trigger_writes_via_daemon_thread(tmp_path, monkeypatch):
-    """Chunk 1G — _schedule_backup_trigger offloads to the io executor and
-    eventually produces backup_trigger.json on disk. send_queue receives
-    no alert when the write succeeds."""
+    """_schedule_backup_trigger offloads to the io executor and eventually produces backup_trigger.json on disk.
+    send_queue receives no alert when the write succeeds.
+    """
     import queue as _q
     monkeypatch.chdir(tmp_path)
     from titan_hcl.modules.meditation_worker import (
@@ -562,8 +542,8 @@ def test_meditation_proxy_force_end_publishes(titan_id, monkeypatch):
 
 
 def test_meditation_proxy_in_kernel_aliases():
-    """meditation_proxy must be in KERNEL_PROXY_ALIASES per SPEC v1.3.0
-    multi-name BUS_SUBSCRIBE so proxy frames share the parent's bus
-    connection."""
+    """meditation_proxy must be in KERNEL_PROXY_ALIASES per multi-name BUS_SUBSCRIBE so proxy frames share the
+    parent's bus connection.
+    """
     from titan_hcl.core.kernel import KERNEL_PROXY_ALIASES
     assert "meditation_proxy" in KERNEL_PROXY_ALIASES

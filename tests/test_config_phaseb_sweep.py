@@ -1,14 +1,4 @@
-"""Phase B sweep + heartbeat-watch + rename-map tests (RFP_config_as_shm_state §7.B).
-
-Covers the work the B-sweep session added on top of B-core:
-  - the universal heartbeat config-watch thread (params.start_config_watch)
-  - the Tier-1 persistence_* → persistence.* rename-map parity (consumer reads
-    yield the SAME value under the flat [persistence_X] and nested [persistence.X]
-    structures — key PATH change only, never a value)
-  - IMWConfig.from_titan_config_section dotted-path resolution
-
-Each test file runs in its own pytest process (TorchRL mmap isolation).
-"""
+"""sweep + heartbeat-watch + rename-map tests."""
 import time
 from pathlib import Path
 from unittest import mock
@@ -114,8 +104,9 @@ def _nested_config():
 
 
 def test_rename_map_parity_consumer_reads():
-    """The module_catalog consumer reads must yield the SAME per-writer section
-    under the flat (old) and nested (new) structures — path change, not value."""
+    """The module_catalog consumer reads must yield the SAME per-writer section under the flat (old) and nested (new)
+    structures — path change, not value.
+    """
     flat, nested = _flat_config(), _nested_config()
     for sub, flat_key in RENAMED:
         old = flat.get(flat_key, {})                              # pre-rename read
@@ -130,12 +121,9 @@ def test_rename_map_observatory_specific_read():
 
 
 def test_from_titan_config_section_dotted_path():
-    """IMWConfig.from_titan_config_section resolves a dotted path against the
-    nested config (e.g. 'persistence.observatory') and the bare base 'persistence'.
-
-    RFP_config_as_shm_state §7.C/C.3b: the loader now reads the SHM [persistence]
-    slot via params.get_params(top_section) (config-as-state) instead of re-parsing
-    config.toml — the dotted traversal of the returned section is unchanged."""
+    """IMWConfig.from_titan_config_section resolves a dotted path against the nested config (e.g.
+    'persistence.observatory') and the bare base 'persistence'.
+    """
     from titan_hcl.persistence.config import IMWConfig
     nested = _nested_config()
     # get_params(top) returns the top-level section dict (here [persistence]).

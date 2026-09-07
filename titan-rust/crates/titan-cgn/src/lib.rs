@@ -1,28 +1,4 @@
-//! titan-cgn — CGN slot lifecycle for Titan microkernel v2 Phase C.
-//!
-//! **Per SPEC §18.2 (resolved open question):** Phase C kernel creates ONLY
-//! `cgn_live_weights.bin` (variable-size, ≤ 256 KB) at boot. All other CGN
-//! slots remain Python-managed (created by `cgn_module` lazily). The kernel
-//! does NOT understand CGN semantics — it only owns slot lifecycle for the
-//! one CGN slot that's read by many consumers.
-//!
-//! Per-CGN-domain slots (alpha-beta tables, etc.) stay in Python's slot
-//! path until Phase D ports `cgn_worker` to Rust.
-//!
-//! # Lifecycle
-//!
-//! ```ignore
-//! use titan_cgn::create_cgn_live_weights;
-//! let slot = create_cgn_live_weights(shm_dir)?;
-//! // slot is now ready; cgn_module (Python) writes to it via mmap
-//! ```
-//!
-//! # SPEC discipline
-//!
-//! The single CGN slot's byte layout is variable (≤ `CGN_LIVE_WEIGHTS_MAX_BYTES`)
-//! per SPEC §7.1. Rust kernel creates the file with the maximum capacity
-//! and a SeqLock header; Python writes payload+1 ≤ max_bytes via the same
-//! 24-byte SeqLock header per SPEC §7.0.
+//! titan-cgn — CGN slot lifecycle for Titan microkernel.
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
@@ -34,8 +10,7 @@ use tracing::info;
 use titan_core::constants::CGN_LIVE_WEIGHTS_SCHEMA_VERSION;
 use titan_state::{Slot, SlotIoError};
 
-/// Maximum payload bytes for `cgn_live_weights.bin` per SPEC §7.1
-/// (variable, ≤ 256 KB; typical 40–50 KB).
+/// Maximum payload bytes for `cgn_live_weights.bin` per (variable, ≤ 256 KB; typical 40–50 KB).
 pub const CGN_LIVE_WEIGHTS_MAX_BYTES: u32 = 262144;
 
 /// Filename of the lone CGN slot kernel creates.
@@ -54,11 +29,7 @@ pub enum CgnError {
     },
 }
 
-/// Create the `cgn_live_weights.bin` slot in `shm_dir`. Idempotent: stale
-/// files are unlinked first.
-///
-/// Per SPEC §18.2 + §7.1: variable-size payload up to 256 KB,
-/// `schema_version = CGN_LIVE_WEIGHTS_SCHEMA_VERSION = 1` at v0.1.0.
+/// Create the `cgn_live_weights.bin` slot in `shm_dir`. Idempotent: stale files are unlinked first.
 pub fn create_cgn_live_weights(shm_dir: impl AsRef<Path>) -> Result<Slot, CgnError> {
     let path = shm_dir.as_ref().join(CGN_LIVE_WEIGHTS_FILENAME);
 
@@ -101,7 +72,7 @@ mod tests {
         let path = dir.path().join(CGN_LIVE_WEIGHTS_FILENAME);
         assert!(path.exists());
         let meta = std::fs::metadata(&path).unwrap();
-        // §7.0 v1.0.0: 16-byte fixed header + 3 × (16-byte buffer meta + 256 KB max payload)
+        // 16-byte fixed header + 3 × (16-byte buffer meta + 256 KB max payload)
         assert_eq!(
             meta.len(),
             16 + 3 * (16 + CGN_LIVE_WEIGHTS_MAX_BYTES as u64)

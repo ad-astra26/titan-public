@@ -1,26 +1,4 @@
 //! unified_spirit — Full Rust port of `titan_hcl/logic/unified_spirit.py`.
-//!
-//! Per SPEC §10.F G12 (SPIRIT cannot move backward) + §11.H.1 critical-data
-//! row + Decision Log D-SPEC-26 (lives inside unified-spirit-rs).
-//!
-//! 130D SPIRIT tensor layout (matches Python `_tensor`):
-//! - `[0:5]`     Inner Body
-//! - `[5:20]`    Inner Mind (15D)
-//! - `[20:65]`   Inner Spirit (45D — `[20:25]` observer dims, NEVER modulated)
-//! - `[65:70]`   Outer Body
-//! - `[70:85]`   Outer Mind (15D)
-//! - `[85:130]`  Outer Spirit (45D — `[85:90]` observer dims, NEVER modulated)
-//!
-//! Lifecycle:
-//! 1. `update_subconscious` + `update_conscious` per body cycle (130D refresh)
-//! 2. `micro_enrich(realtime_state)` accumulates `cumulative_quality`
-//! 3. On GREAT PULSE (caller — `boot::run_bus_dispatch_loop`'s on_big_pulse
-//!    callback when `great_pulse_ready=true`): `advance(resonance_snapshot)`
-//!    crystallizes a GreatEpoch + persists state via atomic_write.
-//! 4. `compute_enrichment()` returns per-component rewards (consumed by
-//!    body/mind/spirit daemons in C-S5/C-S6 — wire-published in C4-3c).
-//! 5. `is_stale` + `stale_focus_multiplier` drive FOCUS cascade
-//!    (consumed in C4-3c V5 publish).
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -37,20 +15,17 @@ pub const OUTER_DIMS: usize = 65;
 /// Default cell value at init / migration pad — matches Python `[0.5] * 130`.
 pub const TENSOR_INIT_VALUE: f64 = 0.5;
 
-/// Default base enrichment reward per GREAT PULSE — matches Python
-/// `DEFAULT_ENRICHMENT_BASE`.
+/// Default base enrichment reward per GREAT PULSE — matches Python `DEFAULT_ENRICHMENT_BASE`.
 pub const DEFAULT_ENRICHMENT_BASE: f64 = 0.02;
-/// Default enrichment rate for `micro_enrich` quality factor — matches
-/// Python default.
+/// Default enrichment rate for `micro_enrich` quality factor — matches Python default.
 pub const DEFAULT_ENRICHMENT_RATE: f64 = 0.02;
-/// Default minimum alignment for enrichment to trigger — matches Python
-/// default.
+/// Default minimum alignment for enrichment to trigger — matches Python default.
 pub const DEFAULT_MIN_ALIGNMENT_THRESHOLD: f64 = 0.1;
 /// Default cap on stale-focus escalation — Python `min(3.0, ...)`.
 pub const STALE_FOCUS_MULTIPLIER_CAP: f64 = 3.0;
 /// Per-stale-cycle escalation increment (Python `0.2 * consecutive_stale`).
 pub const STALE_FOCUS_ESCALATION_PER_CYCLE: f64 = 0.2;
-/// Schema version for `data/unified_spirit_state.json` per SPEC §11.H.4.
+/// Schema version for `data/unified_spirit_state.json`
 pub const UNIFIED_SPIRIT_STATE_SCHEMA_VERSION: u32 = 1;
 
 /// Errors during persistence + restore.
@@ -65,43 +40,41 @@ pub enum UnifiedSpiritError {
     /// io error reading state file.
     #[error("unified_spirit_state io: {0}")]
     Io(#[from] std::io::Error),
-    /// G12 monotonic guarantee violated — loaded state has lower
-    /// epoch_id than known prior in-memory state. SPEC §10.F G12: SPIRIT
-    /// cannot move backward. Caller halts module + escalates.
-    #[error("G12 monotonic violation: loaded epoch_id={loaded}, in-memory={in_memory}")]
+    /// monotonic guarantee violated — loaded state has lower epoch_id than known prior in-memory state. SPIRIT cannot
+    /// move backward. Caller halts module + escalates.
+    #[error("monotonic violation: loaded epoch_id={loaded}, in-memory={in_memory}")]
     G12Violation {
         /// epoch_id read from the state file.
         loaded: u64,
         /// epoch_id held in memory at load attempt.
         in_memory: u64,
     },
-    /// Both canonical + 2 backups failed to load. SPEC §11.H.4 → emit
-    /// `SUPERVISION_DATA_LOST` and halt module.
+    /// Both canonical + 2 backups failed to load. → emit `SUPERVISION_DATA_LOST` and halt module.
     #[error("all backups corrupt: canonical, .bak, .bak.prev")]
     AllBackupsCorrupt,
 }
 
-/// V5 multiplier dict — matches SPEC §10.F V5 cascade payload.
+/// V5 multiplier dict — matches V5 cascade payload.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct V5Multipliers {
     /// Inner body multipliers — 5 floats.
     pub inner_body: Option<Vec<f64>>,
     /// Inner mind multipliers — 15 floats.
     pub inner_mind: Option<Vec<f64>>,
-    /// Inner spirit content multipliers — 40 floats (observer dims [0:5]
-    /// of inner_spirit_45d, absolute `[20:25]` of `_tensor`, NEVER modulated).
+    /// Inner spirit content multipliers — 40 floats (observer dims [0:5] of inner_spirit_45d, absolute `[20:25]` of
+    /// `_tensor`, NEVER modulated).
     pub inner_spirit_content: Option<Vec<f64>>,
     /// Outer body multipliers — 5 floats.
     pub outer_body: Option<Vec<f64>>,
     /// Outer mind multipliers — 15 floats.
     pub outer_mind: Option<Vec<f64>>,
-    /// Outer spirit content multipliers — 40 floats (observer dims [0:5]
-    /// of outer_spirit_45d, absolute `[85:90]` of `_tensor`, NEVER modulated).
+    /// Outer spirit content multipliers — 40 floats (observer dims [0:5] of outer_spirit_45d, absolute `[85:90]` of
+    /// `_tensor`, NEVER modulated).
     pub outer_spirit_content: Option<Vec<f64>>,
 }
 
-/// Resonance snapshot passed to `advance()` per Python signature. Stored
-/// inside `GreatEpoch` for on-chain anchoring + audit.
+/// Resonance snapshot passed to `advance()` per Python signature. Stored inside `GreatEpoch` for on-chain
+/// anchoring + audit.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ResonanceSnapshot {
     /// Total GREAT PULSE counter from `ResonanceDetector` (1-indexed).
@@ -112,8 +85,7 @@ pub struct ResonanceSnapshot {
     pub ts: f64,
 }
 
-/// One GreatEpoch — immutable record of a single forward step in Titan's
-/// subjective time.
+/// One GreatEpoch — immutable record of a single forward step in Titan's subjective time.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GreatEpoch {
     /// Monotonic epoch counter (1-indexed).
@@ -238,8 +210,8 @@ impl Default for UnifiedSpiritConfig {
     }
 }
 
-/// The Unified SPIRIT — "I AM" / "EXIST". 130D tensor + GreatEpoch
-/// history + velocity tracking + enrichment lifecycle.
+/// The Unified SPIRIT — "I AM" / "EXIST". 130D tensor + GreatEpoch history + velocity tracking + enrichment
+/// lifecycle.
 pub struct UnifiedSpirit {
     config: UnifiedSpiritConfig,
     state_path: PathBuf,
@@ -255,9 +227,8 @@ pub struct UnifiedSpirit {
 }
 
 impl UnifiedSpirit {
-    /// Construct with SPEC defaults; loads state from
-    /// `<data_dir>/unified_spirit_state.json` (with `.bak` / `.bak.prev`
-    /// fallback per SPEC §11.H.4).
+    /// Construct with defaults; loads state from `<data_dir>/unified_spirit_state.json` (with `.bak` / `.bak.prev`
+    /// fallback).
     pub fn with_defaults(data_dir: &Path) -> Result<Self, UnifiedSpiritError> {
         Self::new(UnifiedSpiritConfig::default(), data_dir)
     }
@@ -295,9 +266,8 @@ impl UnifiedSpirit {
 
     // ── Tensor updates ─────────────────────────────────────────────────
 
-    /// Update Inner Trinity feed. Optional `mults` applies V5 multipliers
-    /// to body[0:5] + mind[5:20] + spirit_content[25:65]; observer
-    /// dims [20:25] are NEVER modulated.
+    /// Update Inner Trinity feed. Optional `mults` applies V5 multipliers to body[0:5] + mind[5:20] +
+    /// spirit_content[25:65]; observer dims [20:25] are NEVER modulated.
     pub fn update_subconscious(
         &mut self,
         inner_body: &[f64],
@@ -313,9 +283,8 @@ impl UnifiedSpirit {
         }
     }
 
-    /// Update Outer Trinity feed. Optional `mults` applies V5 multipliers
-    /// to body[65:70] + mind[70:85] + spirit_content[90:130]; observer
-    /// dims [85:90] are NEVER modulated.
+    /// Update Outer Trinity feed. Optional `mults` applies V5 multipliers to body[65:70] + mind[70:85] +
+    /// spirit_content[90:130]; observer dims [85:90] are NEVER modulated.
     pub fn update_conscious(
         &mut self,
         outer_body: &[f64],
@@ -383,12 +352,8 @@ impl UnifiedSpirit {
 
     // ── Enrichment ─────────────────────────────────────────────────────
 
-    /// Continuous enrichment. Returns alignment scalar. Geometric blend
-    /// of `tensor` toward `realtime_state` weighted by quality_factor =
-    /// `max(0, alignment) * enrichment_rate`.
-    ///
-    /// Accepts state widths 30 (legacy), 65 (inner-only), or 130 (full).
-    /// Anything else returns 0.0 (no-op).
+    /// Continuous enrichment. Returns alignment scalar. Geometric blend of `tensor` toward `realtime_state` weighted
+    /// by quality_factor = `max(0, alignment) * enrichment_rate`.
     pub fn micro_enrich(&mut self, realtime_state: &[f64]) -> f64 {
         let n = match realtime_state.len() {
             SPIRIT_DIMS => SPIRIT_DIMS,
@@ -434,8 +399,8 @@ impl UnifiedSpirit {
         alignment
     }
 
-    /// Reset cumulative quality (called at GREAT PULSE — also done internally
-    /// in `advance`). Returns quality before reset.
+    /// Reset cumulative quality (called at GREAT PULSE — also done internally in `advance`). Returns quality before
+    /// reset.
     pub fn reset_quality(&mut self) -> f64 {
         let q = self.cumulative_quality;
         self.cumulative_quality = 0.0;
@@ -444,11 +409,7 @@ impl UnifiedSpirit {
 
     // ── GREAT PULSE → advance ──────────────────────────────────────────
 
-    /// Crystallize a GreatEpoch. Auto-persists state to disk per SPEC
-    /// §11.H ("these are precious"). Returns the new epoch.
-    ///
-    /// Caller (the bus dispatch loop in `boot::run_bus_dispatch_loop`)
-    /// invokes this when `BigPulse::great_pulse_ready == true`.
+    /// Crystallize a GreatEpoch. Auto-persists state to disk per ("these are precious"). Returns the new epoch.
     pub fn advance(
         &mut self,
         resonance_snapshot: ResonanceSnapshot,
@@ -471,7 +432,7 @@ impl UnifiedSpirit {
         epoch.micro_tick_count = crystallized_ticks;
         self.epochs.push(epoch.clone());
 
-        // Cap history per SPEC v0.1.3 UNIFIED_SPIRIT_EPOCHS_HISTORY_CAP
+        // Cap history per UNIFIED_SPIRIT_EPOCHS_HISTORY_CAP
         if self.epochs.len() > self.config.epochs_history_cap {
             let drop_count = self.epochs.len() - self.config.epochs_history_cap;
             self.epochs.drain(0..drop_count);
@@ -533,8 +494,7 @@ impl UnifiedSpirit {
         self.is_stale
     }
 
-    /// FOCUS cascade multiplier — escalates with consecutive stale cycles,
-    /// capped at 3.0. Returns 1.0 when not stale.
+    /// FOCUS cascade multiplier — escalates with consecutive stale cycles, capped at 3.0. Returns 1.0 when not stale.
     pub fn stale_focus_multiplier(&self) -> f64 {
         if !self.is_stale {
             return 1.0;
@@ -545,9 +505,8 @@ impl UnifiedSpirit {
 
     // ── Enrichment computation ─────────────────────────────────────────
 
-    /// Compute per-component enrichment rewards from the latest GreatEpoch.
-    /// Sets `enrichment_sent = true` on the epoch. Returns empty map if
-    /// no epochs.
+    /// Compute per-component enrichment rewards from the latest GreatEpoch. Sets `enrichment_sent = true` on the
+    /// epoch. Returns empty map if no epochs.
     pub fn compute_enrichment(
         &mut self,
     ) -> std::collections::BTreeMap<&'static str, EnrichmentReward> {
@@ -642,11 +601,9 @@ impl UnifiedSpirit {
         self.last_alignment
     }
 
-    /// Phase B: msgpack-serializable snapshot for `unified_spirit_metadata.bin`
-    /// SHM slot (rFP_phase_c_state_read_unification §B / D-SPEC-72). Mirrors
-    /// Python `UnifiedSpirit.get_stats()` 1:1 — pre-Phase-B the Python wrapper
-    /// computed this against an in-Python instance of UnifiedSpirit; post
-    /// Phase B the Rust instance is the canonical source.
+    /// msgpack-serializable snapshot for `unified_spirit_metadata.bin` SHM slot. Mirrors Python
+    /// `UnifiedSpirit.get_stats()` 1:1 — pre-Phase-B the Python wrapper computed this against an in-Python instance
+    /// of UnifiedSpirit; post the Rust instance is the canonical source.
     pub fn get_stats(&self, ts: f64) -> crate::metadata_publisher::UnifiedSpiritMetadata {
         use crate::metadata_publisher::{UnifiedSpiritConfigSummary, UnifiedSpiritMetadata};
         use titan_core::constants::UNIFIED_SPIRIT_METADATA_SCHEMA_VERSION;
@@ -692,8 +649,7 @@ impl UnifiedSpirit {
 
     // ── Persistence ────────────────────────────────────────────────────
 
-    /// Persist state to `data/unified_spirit_state.json` via atomic_write
-    /// + 2-backup retention per SPEC §11.H.1.
+    /// Persist state to `data/unified_spirit_state.json` via atomic_write + 2-backup retention
     pub fn save_state(&self) -> Result<(), UnifiedSpiritError> {
         let state = UnifiedSpiritStateFile {
             schema_version: UNIFIED_SPIRIT_STATE_SCHEMA_VERSION,
@@ -716,9 +672,8 @@ impl UnifiedSpirit {
         Ok(())
     }
 
-    /// Load state, falling back to `.bak` then `.bak.prev` per SPEC §11.H.4.
-    /// G12 monotonic check: refuse-load if loaded `current_epoch_id` is less
-    /// than current in-memory state.
+    /// Load state, falling back to `.bak` then `.bak.prev` monotonic check: refuse-load if loaded `current_epoch_id`
+    /// is less than current in-memory state.
     pub fn load_state(&mut self) -> Result<(), UnifiedSpiritError> {
         let candidates = [
             self.state_path.clone(),
@@ -745,7 +700,7 @@ impl UnifiedSpirit {
                             found_io_or_decode = true;
                             continue;
                         }
-                        // G12 monotonic guard: loaded epoch_id must be ≥
+                        // monotonic guard: loaded epoch_id must be ≥
                         // any prior in-memory epoch_id (rare — only
                         // matters if load_state is called twice).
                         if state.current_epoch_id < self.current_epoch_id {
@@ -964,10 +919,6 @@ mod tests {
 
     #[test]
     fn advance_invoked_on_great_pulse_via_callback_pattern() {
-        // C4-2b2 test 7: integration pattern — when
-        // ResonanceDetector.record_pulse_with_phase returns BigPulse with
-        // great_pulse_ready=true, caller invokes spirit.advance(...).
-        // Verifies the contract: spirit's epoch_count grows accordingly.
         let dir = tempdir().unwrap();
         let mut spirit = fresh(dir.path());
         // Simulate 3 GREAT PULSEs

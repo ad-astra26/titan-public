@@ -1,21 +1,4 @@
-"""Phase 8 — synthesis_worker dream dispatcher ordering tests (D-SPEC-PHASE8).
-
-This test verifies the contract embodied in synthesis_worker's
-_handle_dream_state_changed pathway:
-  1. LLM judge dispatched BEFORE procedural miner (INV-Syn-21)
-  2. Consolidation + ForkGC also fire on the same DREAM_STATE_CHANGED
-  3. Each rate-limiter prevents double-firing on the same dream window
-  4. Component failures are isolated (one crashing doesn't block others)
-
-We exercise the wiring shape directly without spinning up the whole
-worker process — the dispatchers are module-local closures, so we
-re-implement the dispatcher pattern in a fixture and assert the
-ordering contract using mocks. This is faster than spawning a
-subprocess + cheaper to maintain.
-
-For end-to-end integration (dream tick → judge → miner → snapshot)
-see test_phase8_integration.py (P8.K).
-"""
+"""synthesis_worker dream dispatcher ordering tests (D--PHASE8)."""
 from __future__ import annotations
 
 import threading
@@ -215,11 +198,6 @@ def test_synthesis_worker_imports_p8_components():
     assert "SkillVerifier" in src
     assert "LLMJudge" in src
     assert "ProceduralMiner" in src
-    # The two separate dispatchers (_maybe_run_llm_judge_async +
-    # _maybe_run_procedural_miner_async) were consolidated into ONE dream-pass
-    # sequence. The symbols this test used to require no longer exist — but the
-    # INVARIANT they encoded does, so assert THAT instead of the old names:
-    # INV-Syn-21, the judge scores the tool-call window BEFORE the miner reads it.
     assert "_maybe_run_dream_passes_async" in src
     seq_idx = src.find("def _run_dream_sequence()")
     assert seq_idx > 0, "the dream-pass sequence is gone — the passes are unwired"
@@ -230,7 +208,7 @@ def test_synthesis_worker_imports_p8_components():
         miner_idx = seq.find("procedural_miner")
     assert judge_idx > 0, "the LLM judge is no longer dispatched in the dream sequence"
     assert miner_idx > 0, "the procedural miner is no longer dispatched in the dream sequence"
-    assert judge_idx < miner_idx, "judge must run before miner per INV-Syn-21"
+    assert judge_idx < miner_idx, "judge must run before miner"
 
 
 def test_synthesis_worker_imports_chain_content_hash_reader():

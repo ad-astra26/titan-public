@@ -1,20 +1,4 @@
-"""Phase 0 acceptance tests for the canonical config schema
-(RFP_config_as_shm_state_canonical_integrity §7.0.3 / SPEC §14.A).
-
-Durable invariants (re-checkable any session, no /tmp baseline needed):
-  - schema parses
-  - params.toml ∩ config.toml = ∅  (disjoint key-spaces, INV-CFG-6)
-  - schema covers 100% of keys in BOTH TOMLs; no schema entry without a TOML key
-  - every schema `owner` is a real registered module (or "kernel")
-  - every stanza has the full {type, constraint, reload, owner, sensitive} shape
-
-The one-time migration-parity check (post-revision merge == pre-revision 4-layer
-merge) lives in scripts/config_phase0_parity.py — it was run green at migration
-time (baseline is pre-revision and gone after the merge), so it is not a durable
-regression test.
-
-No TitanHCL instance is created, so these run fine in a shared pytest process.
-"""
+"""acceptance tests for the canonical config schema."""
 import tomllib
 from pathlib import Path
 
@@ -92,7 +76,7 @@ def test_schema_parses(schema):
 
 
 def test_disjoint_key_spaces(params_keys, config_keys):
-    """INV-CFG-6: params.toml and config.toml share NO key."""
+    """params.toml and config.toml share NO key."""
     overlap = params_keys & config_keys
     assert not overlap, f"params∩config must be empty; got {sorted(overlap)}"
 
@@ -102,13 +86,9 @@ def test_schema_covers_all_keys(schema, params_keys, config_keys):
     sch_params = set(schema["params"])
     sch_config = set(schema["config"])
 
-    # Keys declared in the schema but not present in THIS box's two TOMLs:
-    #  - secrets-only keys live in ~/.titan/secrets.toml (no params/config placeholder)
-    #  - per-box keys present on other boxes' config.toml (e.g. T2/T3's [genesis])
-    # The schema is fleet-wide, so these are legitimately "orphan" relative to one box.
     fleet_extra = {"synthesis.user_id_hash_salt", "genesis.titan_name",
                    # per-Titan synthesis canary flags — only present in canary boxes'
-                   # config.toml (folded from the retired microkernel override, §7-Phase-B(6))
+                   # config.toml (folded from the retired microkernel override, (6))
                    "synthesis.fork_gc_live", "synthesis.recall.augment_chat"}
 
     missing_p = params_keys - sch_params

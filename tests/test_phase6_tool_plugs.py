@@ -1,20 +1,4 @@
-"""Phase 6 — ToolPlug × 4 tests (§P6.I; INV-12).
-
-Covers:
-- ToolPlugBase: TX emission, router companion-verdict trigger, exception
-  defense (subclass _execute raises → ToolResult.success=False, TX still
-  anchored), oracle() default returns None
-- CodingSandboxTool: real sandbox execution, capability list, oracle()
-  returns CodingSandboxOracle sharing the same helper instance,
-  _companion_claim_for fires only when expected_stdout/assertion present
-- EventsTeacherTool: action dispatch, unsupported action, invoke_fn
-  exception defense, oracle() returns None (pure tool)
-- KnowledgeTool: mode dispatch, missing query / mode validation
-- XResearchTool: 4 capability handlers with mocked gateway, oracle()
-  returns XOracle sharing same gateway, defensive paths
-- Procedural TX shape: every invocation produces a write_tool_call TX
-  with scored_by="none" by default; tags include tool_id + scored_by
-"""
+"""ToolPlug × 4 tests."""
 from __future__ import annotations
 
 import time
@@ -153,9 +137,9 @@ def test_base_oracle_default_none(writer):
 
 
 def test_base_invoke_companion_path_fires_when_subclass_supplies_claim(writer, tmp_path):
-    """When subclass overrides _companion_claim_for, the router is called
-    with parent_tool_call_tx set so the verdict rides the tool-call TX
-    per INV-Syn-12 batched companion routing."""
+    """When subclass overrides _companion_claim_for, the router is called with parent_tool_call_tx set so the verdict
+    rides the tool-call TX per batched companion routing.
+    """
     import duckdb
 
     conn = duckdb.connect(str(tmp_path / "synthesis.duckdb"))
@@ -236,7 +220,7 @@ def test_coding_sandbox_tool_doubles_as_oracle(writer):
     oracle = t.oracle()
     assert oracle is not None
     assert oracle.oracle_id == "coding_sandbox"
-    # Shares same helper instance — arch §11.3 "two thin wrappers"
+    # Shares same helper instance — arch "two thin wrappers"
     assert oracle._helper is t._helper
 
 
@@ -465,7 +449,7 @@ def test_x_research_tool_doubles_as_oracle(writer):
     oracle = t.oracle()
     assert oracle is not None
     assert oracle.oracle_id == "x_api"
-    # Shares same gateway instance — arch §11.3 "one process, two surfaces"
+    # Shares same gateway instance — arch "one process, two surfaces"
     assert oracle._gateway is gw
 
 

@@ -1,98 +1,4 @@
-"""
-outer_body_sensor_refresh — Phase C C-S6 Python sensor sidecar (outer body).
-
-SPEC §9.D Sensor refresh sidecars + SPEC §18.1 stale handling +
-SPEC §7.1 sensor_cache_<level>_<sense>.bin layout.
-
-Hosted in ``titan_HCL`` (today's ``titan_hcl`` parent) as an asyncio
-task supervised by ``guardian_HCL`` via in-process exception handler
-(SPEC §11.B line 1236). Aggregates the ``sources`` dict that
-``titan-outer-body-rs`` needs to compute its 5DT V6 body-felt tensor
-(per ``outer_trinity.py:_collect_outer_body``), msgpack-encodes it,
-and writes the result to ``/dev/shm/titan_<id>/sensor_cache_outer_body.bin``
-via SeqLock.
-
-──────────────────────────────────────────────────────────────────────
-Cadence (SPEC §9.D line 1029)
-──────────────────────────────────────────────────────────────────────
-Refresh period = ``OUTER_BODY_TICK_BASE_S`` (45.0 s — G13 body-slowest
-per D-SPEC-100; strict 1:3:9 with mind 15s / spirit 5s, mirroring
-OUTER_BODY_BUS_PUBLISH_INTERVAL_S). The Rust daemon ticks at full
-Schumann body (7.83 Hz); this constant only sets the sidecar
-source-refresh cadence + 3× stale threshold (135s).
-
-Source proxies inside the in-process registry already poll their own
-RPC/file/db endpoints at native rates — e.g. SOL RPC at
-``SOLANA_RPC_BALANCE_POLL_INTERVAL_S``. The sidecar snapshots the
-latest-known values at every refresh tick. **Zero new RPC traffic** —
-sidecar reads from in-process registry only (per O4 lock + O6 lock
-in ``PLAN_microkernel_phase_c_s6_outer_trinity.md`` §12.1).
-
-──────────────────────────────────────────────────────────────────────
-Slot byte layout (SPEC §7.1 row "sensor_cache_<level>_<sense>.bin")
-──────────────────────────────────────────────────────────────────────
-  [0:24]      24-byte SeqLock header (HEADER_STRUCT="<IIQII":
-              seq + schema_version + wall_ns + payload_bytes + crc32)
-  [24:24+N]   msgpack-encoded source dict (N ≤
-              ``OUTER_SENSOR_CACHE_BODY_MAX_BYTES`` = 8192)
-
-──────────────────────────────────────────────────────────────────────
-Source-dict shape (msgpack-encoded)
-──────────────────────────────────────────────────────────────────────
-Mirrors today's ``sources`` dict consumed by
-``OuterTrinityCollector._collect_outer_body``:
-
-  {
-    "agency_stats":         dict | None,
-    "helper_statuses":      dict | None,
-    "bus_stats":            dict | None,
-    "system_sensor_stats":  dict | None,
-    "network_monitor_stats":dict | None,
-    "tx_latency_stats":     dict | None,
-    "block_delta_stats":    dict | None,
-    "anchor_state":         dict | None,
-    "sol_balance":          float | int | None,
-  }
-
-The Rust daemon decodes msgpack, runs the V6 body-felt formula
-(SPEC G10 ground_up applied to all 5 dims; G7 filter_down clamps
-[0.3, 3.0]; per-dim source weighting from outer_trinity.py:165-200),
-and writes 5 × float32 LE to ``outer_body_5d.bin``.
-
-──────────────────────────────────────────────────────────────────────
-Stale handling (SPEC §18.1 line 1867)
-──────────────────────────────────────────────────────────────────────
-This sidecar always bumps ``wall_ns`` on every tick (success OR
-sources-provider-raises), so consumers see cache freshness while the
-slot's payload bytes remain last-known. The Rust daemon's stale
-threshold is ``wall_ns < now − OUTER_CACHE_STALE_CADENCE_MULTIPLIER ×
-cadence`` (= 30s for outer_body); the sidecar's 10s tick keeps cache
-well within freshness even under transient source-provider failure.
-
-──────────────────────────────────────────────────────────────────────
-Failure semantics
-──────────────────────────────────────────────────────────────────────
-- ``sources_provider()`` raises → caught, WARN log throttled (first +
-  every Nth subsequent), last successfully-encoded payload retained.
-  Wall-clock advances; next tick retries.
-- msgpack encode > MAX_PAYLOAD_BYTES → CRITICAL log; skip write
-  (slot stays last-known). Indicates upstream source-shape drift —
-  investigate; never silently truncate (truncation would corrupt
-  msgpack bytes the daemon decodes).
-- shm write OSError → WARN log; retry next tick.
-- Asyncio task itself crashes → ``run()``'s outer try/except catches,
-  logs CRITICAL with traceback, sleeps ``_RESTART_BACKOFF_S``,
-  re-enters ``_refresh_loop`` (in-process exception handler per
-  SPEC §11.B line 1236).
-
-──────────────────────────────────────────────────────────────────────
-Flag-gating (SPEC §3.0 + master plan §12.1 + PLAN §1.1 item 9)
-──────────────────────────────────────────────────────────────────────
-Sidecar runs **unconditionally** (NOT flag-gated). Writing to a slot
-the Rust daemon doesn't yet read is zero-cost; this gives a 7-day
-soak window for sidecar logic before C-S7 first flag-flip activates
-``titan-outer-body-rs``.
-"""
+"""outer_body_sensor_refresh — Python sensor sidecar (outer body)."""
 from __future__ import annotations
 
 import asyncio
@@ -118,16 +24,15 @@ from titan_hcl.core.state_registry import (
 logger = logging.getLogger(__name__)
 
 
-# ── Constants (SPEC-bound) ──────────────────────────────────────────
 
 #: Refresh period (s). Sourced from generated TOML constant; matches
-#: titan-outer-body-rs daemon's natural cadence per SPEC §18.1.
-REFRESH_PERIOD_S: float = OUTER_BODY_TICK_BASE_S  # 45.0 (D-SPEC-100)
+# titan-outer-body-rs daemon's natural cadence
+REFRESH_PERIOD_S: float = OUTER_BODY_TICK_BASE_S
 
-#: Max msgpack payload size (bytes). Matches slot_specs.rs C-S2 cap.
+# Max msgpack payload size (bytes). Matches slot_specs.rs cap.
 MAX_PAYLOAD_BYTES: int = OUTER_SENSOR_CACHE_BODY_MAX_BYTES  # 8192
 
-#: Slot basename under shm root (per SPEC §7.1 + slot_specs.rs).
+# Slot basename under shm root (per + slot_specs.rs).
 SLOT_NAME: str = "sensor_cache_outer_body"
 
 #: Schema version for sensor_cache_outer_body.bin payload shape.
@@ -137,7 +42,7 @@ SCHEMA_VERSION: int = 1
 #: Throttle period for repeated WARN logs (avoid log flood).
 _WARN_THROTTLE_EVERY: int = 60  # log first + every 60th occurrence
 
-#: Backoff after run-loop crash before restart (per SPEC §11.B
+# Backoff after run-loop crash before restart (
 #: line 1236 in-process exception handler).
 _RESTART_BACKOFF_S: float = 5.0
 
@@ -153,14 +58,10 @@ SOURCE_KEYS: tuple[str, ...] = (
     "block_delta_stats",
     "anchor_state",
     "sol_balance",
-    # Step 3 §3.1 additions for §4.1 P1 outer_body thermal port:
-    # SPEC §23.7 dim 4 thermal REDESIGNED → 0.40 * hormonal_heat where
+    # Step 3 additions for P1 outer_body thermal port
+    # dim 4 thermal REDESIGNED → 0.40 * hormonal_heat where
     # hormonal_heat = mean(IMPULSE, VIGILANCE) per spirit_proxy hormones.
     "hormone_levels",
-    # Phase C dissolution (2026-05-22) — D-SPEC-101 breath signals now reach
-    # titan-outer-body-rs (it already reads these; previously they were only on
-    # the deleted OUTER_SOURCES_SNAPSHOT broadcast → absent from the slot → the
-    # daemon fell back to defaults). Re-homed into the body sidecar provider.
     "outer_body_change",   # entropy[68] + thermal[69] rate-of-change breath
     "pi_heartbeat_hrv",    # interoception[65] = π-heartbeat 24h HRV
 )
@@ -173,25 +74,7 @@ SourcesProvider = Callable[[], dict[str, Any]]
 
 
 class OuterBodySensorRefresh:
-    """
-    SPEC §9.D outer-body sensor refresh sidecar.
-
-    Polls the in-process ``sources_provider`` callable at
-    ``REFRESH_PERIOD_S``, msgpack-encodes the canonical source-dict,
-    and writes the result to ``sensor_cache_outer_body.bin`` via
-    SeqLock.
-
-    Lifecycle::
-
-        sidecar = OuterBodySensorRefresh(sources_provider, titan_id="T1")
-        task = asyncio.create_task(sidecar.run())
-        ...
-        await sidecar.stop()  # sets stop_event; awaits task drain
-
-    Single-instance assumption (SPEC §9.D + state_registry.py:199 —
-    "one writer per registry"). Booting two instances against the
-    same shm path will produce SeqLock counter conflicts on read.
-    """
+    """outer-body sensor refresh sidecar."""
 
     def __init__(
         self,
@@ -215,13 +98,7 @@ class OuterBodySensorRefresh:
     # -- public lifecycle -------------------------------------------
 
     async def run(self) -> None:
-        """
-        Top-level entry point. Wraps ``_refresh_loop`` in an
-        in-process restart loop per SPEC §11.B line 1236.
-
-        Returns when ``stop_event`` is set; never raises (unrecoverable
-        errors are logged CRITICAL and trigger backoff-then-restart).
-        """
+        """Top-level entry point. Wraps _refresh_loop in an in-process restart loop per line 1236."""
         logger.info(
             "outer_body_sensor_refresh starting "
             "(period=%.1fs, slot=%s, max_bytes=%d, schema_v=%d)",
@@ -310,19 +187,7 @@ class OuterBodySensorRefresh:
         return StateRegistryWriter(spec, shm_root)
 
     async def _refresh_loop(self) -> None:
-        """Run refresh ticks until ``stop_event`` is set.
-
-        Uses plain ``asyncio.sleep`` instead of ``wait_for(stop.wait())``
-        to avoid asyncio.Event cross-event-loop binding hazard: this
-        sidecar runs in a dedicated daemon thread with its own
-        ``asyncio.run()`` event loop, but ``self._stop`` was constructed
-        in ``__init__`` from the main thread's context. Awaiting that
-        Event from the new loop silently never wakes (verified 2026-05-10
-        T3 py-spy: each sidecar ticked exactly once then hung in select
-        forever). ``stop.is_set()`` is a cross-thread-safe atomic flag
-        read; checking it at loop top is sufficient for stop responsiveness
-        (worst case: 1 period of latency on shutdown).
-        """
+        """Run refresh ticks until ``stop_event`` is set."""
         while not self._stop.is_set():
             tick_start = time.monotonic()
 
@@ -335,11 +200,8 @@ class OuterBodySensorRefresh:
                 await asyncio.sleep(sleep_for)
 
     def _refresh_and_write(self) -> None:
-        """
-        One refresh-and-write iteration. Catches sources-provider
-        failure + oversize + write failure independently. Always
-        attempts a write (success ⇒ fresh wall_ns; failure ⇒
-        observed in counters).
+        """One refresh-and-write iteration. Catches sources-provider failure + oversize + write failure independently.
+        Always attempts a write (success ⇒ fresh wall_ns; failure ⇒ observed in counters).
         """
         # Stage 1: snapshot sources (catches provider raise)
         try:
@@ -415,9 +277,7 @@ class OuterBodySensorRefresh:
 
     @staticmethod
     def _normalize_sources(raw: dict[str, Any]) -> dict[str, Any]:
-        """
-        Project raw sources dict onto the canonical SOURCE_KEYS.
-        Missing keys → None. Extra keys dropped (keeps msgpack envelope
-        shape stable for the Rust daemon's decoder).
+        """Project raw sources dict onto the canonical SOURCE_KEYS. Missing keys → None. Extra keys dropped (keeps
+        msgpack envelope shape stable for the Rust daemon's decoder).
         """
         return {key: raw.get(key) for key in SOURCE_KEYS}

@@ -1,13 +1,4 @@
-"""
-Tests for Spirit Enrichment — The Divine Spark.
-
-Covers:
-  E1: StateRegister.get_full_30dt() + OUTER_TRINITY_STATE handler + STATE_SNAPSHOT
-  E2: UnifiedSpirit.micro_enrich() — resonant geometric blending
-  E3: Spirit worker STATE_SNAPSHOT handling (integration)
-  E4: GREAT PULSE crystallization with quality metrics
-  E5: Config loading
-"""
+"""Tests for Spirit Enrichment — The Divine Spark."""
 import math
 import time
 import pytest

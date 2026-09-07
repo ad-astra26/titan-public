@@ -1,18 +1,4 @@
-"""End-to-end HAOV loop integration test (rFP_haov_efficacy_closure).
-
-Drives the FULL loop through REAL cgn + cgn_worker objects for a consumer that
-was dead-routed to "spirit" pre-Phase-1 (`meta`, rFP §1.2 F4):
-
-    impasse → form → test → in-process verify (F4 fix) → confirm →
-    crystallize → C1 cross-insight delivery (F1 fix)
-
-This is the deterministic proof the rewire works — it does NOT depend on live
-HAOV event cadence (which is exactly why the fleet soak cannot demonstrate the
-loop within a session window: a freshly-booted Titan replays frozen disk state
-and forms new impasses only slowly).
-
-Run: python -m pytest tests/test_haov_end_to_end.py -v -p no:anchorpy --tb=short
-"""
+"""End-to-end HAOV loop integration test."""
 import numpy as np
 
 from titan_hcl.logic.cgn import ConceptGroundingNetwork, CGNConsumerConfig
@@ -31,8 +17,6 @@ def _feed(cgn, consumer, rewards, concept="c0"):
 
 def test_dead_routed_consumer_closes_loop_end_to_end(tmp_path):
     cgn = ConceptGroundingNetwork(state_dir=str(tmp_path))
-    # `meta` routed to the dead "spirit" dst pre-Phase-1 — its verify path was
-    # black-holed (rFP §1.2 F4). Post-fix it must verify IN-PROCESS.
     cgn.register_consumer(CGNConsumerConfig(name="meta"))
     tracker = cgn._haov_trackers["meta"]
     tracker._test_probability = 1.0  # deterministic select (bypass explore gate)
@@ -76,8 +60,9 @@ def test_dead_routed_consumer_closes_loop_end_to_end(tmp_path):
 
 
 def test_loop_discriminates_unresolved_impasse(tmp_path):
-    """Negative control — if the impasse NEVER resolves, the loop falsifies and
-    does NOT crystallize (it discriminates, it doesn't rubber-stamp)."""
+    """Negative control — if the impasse NEVER resolves, the loop falsifies and does NOT crystallize (it
+    discriminates, it doesn't rubber-stamp).
+    """
     cgn = ConceptGroundingNetwork(state_dir=str(tmp_path))
     cgn.register_consumer(CGNConsumerConfig(name="meta"))
     tracker = cgn._haov_trackers["meta"]

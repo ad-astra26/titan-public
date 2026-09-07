@@ -1,23 +1,4 @@
-"""
-Tests for self_reflection_worker META_INTROSPECT_REQUEST handler — Chunk B
-of rFP_meta_reasoning_self_reasoning_resolver_migration.
-
-SPEC §9.B + D-SPEC-70 v1.15.0. Closes F-8 fleet-wide.
-
-Coverage:
-  - Handler runs sr.introspect(**payload) with all expected kwargs
-  - Handler writes result to inner_self_insight.bin SHM slot
-  - select_introspection_mode override propagates to effective_sub_mode
-  - sr=None branch returns silently (engine init failed at boot)
-  - Non-dict result from introspect logged + SHM not updated
-  - Optional fields preserved in SHM payload
-  - chi_coh extracted from echoed msl_data
-  - Existing predict + meta_audit dispatch paths unchanged (regression guard)
-
-Reference:
-  - titan_hcl/modules/self_reflection_worker.py _handle_meta_introspect_request
-  - titan_hcl/api/shm_reader_bank.py read_inner_self_insight
-"""
+"""Tests for self_reflection_worker META_INTROSPECT_REQUEST handler —."""
 from __future__ import annotations
 
 import time
@@ -123,8 +104,7 @@ def test_handler_writes_shm_slot(shm_root, fake_sr):
 
 
 def test_handler_state_audit_no_override_when_select_returns_same(shm_root):
-    """If select_introspection_mode returns 'state_audit', effective_sub_mode
-    stays as state_audit (no upgrade)."""
+    """If select_introspection_mode returns 'state_audit', effective_sub_mode stays as state_audit (no upgrade)."""
     sr = MagicMock()
     sr.select_introspection_mode = MagicMock(return_value="state_audit")
     sr.introspect = MagicMock(return_value={
@@ -144,8 +124,7 @@ def test_handler_state_audit_no_override_when_select_returns_same(shm_root):
 
 
 def test_handler_non_state_audit_skips_override(shm_root, fake_sr):
-    """Non-state_audit sub_mode passes through to sr.introspect without
-    consulting select_introspection_mode."""
+    """Non-state_audit sub_mode passes through to sr.introspect without consulting select_introspection_mode."""
     state_refs = {"self_reasoning": fake_sr}
     payload = _make_trigger_payload(sub_mode="maker_alignment")
 
@@ -158,8 +137,7 @@ def test_handler_non_state_audit_skips_override(shm_root, fake_sr):
 
 
 def test_handler_silent_when_sr_is_none(shm_root):
-    """If self_reasoning is None (engine init failed at boot), handler
-    returns silently — no SHM write, no crash."""
+    """If self_reasoning is None (engine init failed at boot), handler returns silently — no SHM write, no crash."""
     state_refs = {"self_reasoning": None}
     payload = _make_trigger_payload()
     # Should not raise
@@ -215,8 +193,9 @@ def test_handler_chi_coh_null_when_msl_missing(shm_root, fake_sr):
 
 
 def test_dispatcher_routes_meta_introspect_to_handler(shm_root, fake_sr):
-    """The _dispatch_msg entry point routes META_INTROSPECT_REQUEST to the
-    new handler (closes the wiring contract — broker delivery flows here)."""
+    """The _dispatch_msg entry point routes META_INTROSPECT_REQUEST to the new handler (closes the wiring contract —
+    broker delivery flows here).
+    """
     state_refs = {"self_reasoning": fake_sr}
     payload = _make_trigger_payload()
     msg = {"type": bus.META_INTROSPECT_REQUEST, "payload": payload}
@@ -232,8 +211,9 @@ def test_dispatcher_routes_meta_introspect_to_handler(shm_root, fake_sr):
 
 
 def test_existing_cgn_knowledge_req_predict_path_unchanged(shm_root):
-    """Regression guard: the existing predict resolver path through
-    CGN_KNOWLEDGE_REQ still routes correctly (separate codepath)."""
+    """Regression guard: the existing predict resolver path through CGN_KNOWLEDGE_REQ still routes correctly
+    (separate codepath).
+    """
     pe = MagicMock()
     pe.get_stats = MagicMock(return_value={
         "predictions_made": 10, "errors_computed": 5,

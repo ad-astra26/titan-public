@@ -1,11 +1,4 @@
-"""
-Phase 11 §11.I.8 / D-SPEC-141 — §3H.10 dep matrix population (Chunk 11G).
-
-Verifies that `titan_hcl.module_catalog.build_catalog` registers each
-module with the boot_priority + MODULE-kind dependencies declared in
-RFP §3H.10. The matrix is the canonical source of truth — this test
-freezes it in code so any future drift is loud.
-"""
+"""dep matrix population."""
 from __future__ import annotations
 
 import pytest
@@ -19,20 +12,6 @@ from titan_hcl.supervision import (
 )
 
 
-# §3H.10 matrix — keep in sync with
-# scripts/_phase11_11g_apply_dep_matrix.py:MATRIX. Each value is
-# (boot_priority, [module_dep_names]).
-#
-# 🚩 SPEC DRIFT, FLAGGED NOT PAPERED OVER (2026-09-06). Three modules below were
-# demoted mandatory → post_boot by a **Maker decision dated 2026-05-28**, recorded
-# in-code at each registration site in `module_catalog.py`: memory, cognitive_worker
-# and agno_worker are HEAVY (FAISS/Kuzu/DuckDB, torch reasoning cold-load), and
-# gating `fleet_ready` on them piled cold-import CPU onto mandatory boot. The
-# decision is real and deliberate; what never happened is the SPEC amendment —
-# §3H.10's matrix still reads them as MANDATORY. That is RULE 5's exact failure
-# mode (a ratified decision with two homes and no required path between them), and
-# reconciling the SPEC is the Maker's call, not a test edit. This matrix records
-# what the product does, with the divergence named.
 EXPECTED_MATRIX: dict[str, tuple[str, list[str]]] = {
     # MANDATORY
     "imw":               ("mandatory", []),
@@ -49,11 +28,7 @@ EXPECTED_MATRIX: dict[str, tuple[str, list[str]]] = {
     "reflex":            ("post_boot", []),
     "agency_worker":     ("post_boot", []),
     "observatory_writer":("post_boot", []),
-    # `recorder` REMOVED — the RL/Sage recorder (TorchRL IQL, ~3000 MB) was
-    # retired with the offline-RL subsystem (RFP_synthesis_decision_authority P1);
-    # module_catalog.py carries the retirement note where its registration was.
     "llm":               ("post_boot", []),
-    # Demoted by the Maker 2026-05-28 (see the SPEC-drift note above).
     "memory":            ("post_boot", []),
     "agno_worker":       ("post_boot",
                           ["memory", "output_verifier", "timechain"]),
@@ -86,13 +61,7 @@ EXPECTED_MATRIX: dict[str, tuple[str, list[str]]] = {
 
 
 def _build_catalog_with_all_flags_on() -> Orchestrator:
-    """Build a catalog with every flag-gated worker enabled so the
-    matrix is exhaustively populated.
-
-    Mirrors a real Titan boot config — `_a8_*_subprocess_enabled = True`
-    + nested `outer_interface_worker_enabled` + `microkernel.*` flags
-    are turned on. Returns the orchestrator with all 42 registrations.
-    """
+    """Build a catalog with every flag-gated worker enabled so the matrix is exhaustively populated."""
     bus = DivineBus()
     orch = Orchestrator(bus)
     cfg = {
@@ -103,9 +72,6 @@ def _build_catalog_with_all_flags_on() -> Orchestrator:
             "a8_sage_scholar_gatekeeper_subprocess_enabled": True,
             "outer_interface_worker_enabled": True,
             "spawn_graduated_workers_enabled": False,
-            # Phase 11 §3H.10 — l0_rust_enabled gates cognitive/expression/
-            # outer_interface/self_reflection registration in this catalog
-            # (the l0_rust=false path was retired per `feedback_l0_rust_flag_is_authoritative`).
             "l0_rust_enabled": True,
             "social_worker_enabled": True,
         },
@@ -122,10 +88,6 @@ def _build_catalog_with_all_flags_on() -> Orchestrator:
         "action_narrator": {},
         "kin": {},
     }
-    # build_catalog is a top-level function — invoke it directly. Since C.6
-    # (RFP_config_as_shm_state §7.C) it reads each section from SHM via
-    # get_params (no boot config dict); in this no-daemon test we patch
-    # get_params to serve the all-flags-on cfg above.
     from titan_hcl.module_catalog import build_catalog
     import titan_hcl.params as _params
     _orig = _params.get_params
@@ -138,17 +100,17 @@ def _build_catalog_with_all_flags_on() -> Orchestrator:
 
 
 def test_every_matrix_entry_present_in_catalog():
-    """Every module in the §3H.10 matrix must be registered in the
-    catalog."""
+    """Every module in the matrix must be registered in the catalog."""
     orch = _build_catalog_with_all_flags_on()
     missing = [n for n in EXPECTED_MATRIX if n not in orch._modules]
     assert missing == [], (
-        f"Modules in §3H.10 matrix but not registered in catalog: {missing}")
+        f"Modules in matrix but not registered in catalog: {missing}")
 
 
 def test_every_module_has_boot_priority_set():
-    """No module should default-inherit boot_priority; every registration
-    should explicitly declare it (matrix coverage gate)."""
+    """No module should default-inherit boot_priority; every registration should explicitly declare it (matrix
+    coverage gate).
+    """
     orch = _build_catalog_with_all_flags_on()
     # Allow modules not in the matrix to still default; flag only those
     # we EXPECT to be in the matrix.
@@ -162,11 +124,8 @@ def test_every_module_has_boot_priority_set():
 
 
 def test_mandatory_module_module_deps_match_matrix():
-    """Each module's `dependencies` field must contain (at least) the
-    MODULE-kind ENSURE_RUNNING entries from the §3H.10 matrix.
-
-    Allows additional deps beyond the matrix (e.g., EXTERNAL_SVC SOFT
-    deps for Ollama/Solana) — extra deps are not regressions.
+    """Each module's `dependencies` field must contain (at least) the MODULE-kind ENSURE_RUNNING entries from the
+    matrix.
     """
     orch = _build_catalog_with_all_flags_on()
     for name, (_, expected_deps) in EXPECTED_MATRIX.items():
@@ -185,8 +144,7 @@ def test_mandatory_module_module_deps_match_matrix():
 
 
 def test_mandatory_modules_partition_correctly():
-    """Phase A bucket (MANDATORY) must include every module whose
-    matrix entry says MANDATORY."""
+    """bucket (MANDATORY) must include every module whose matrix entry says MANDATORY."""
     orch = _build_catalog_with_all_flags_on()
     expected_mandatory = {
         n for n, (bp, _) in EXPECTED_MATRIX.items() if bp == "mandatory"
@@ -203,21 +161,11 @@ def test_mandatory_modules_partition_correctly():
     }
     missing = expected_mandatory_autostart - set(mandatory_actual)
     assert not missing, (
-        f"Expected MANDATORY autostart modules missing from Phase A: "
-        f"{sorted(missing)}")
+        f"Expected MANDATORY autostart modules missing from: {sorted(missing)}")
 
 
 def test_memory_is_eager_but_no_longer_gates_fleet_ready():
-    """§3H.10 promotion held; the Maker's 2026-05-28 refinement moved the gate.
-
-    memory must still start EAGERLY (autostart=True, lazy=False) — a lazy first
-    spawn during the first /chat re-introduces the cold-boot latency Phase 11
-    exists to eliminate. What changed is only whether it BLOCKS `fleet_ready`:
-    as a heavy worker (FAISS + Kuzu + DuckDB cold-load) it runs in Phase B, so
-    boot does not wait on it and consumers read memory_state SHM (graceful-empty
-    until it boots). This test asserted boot_priority == "mandatory" and so read
-    a deliberate refinement as a regression.
-    """
+    """"""
     orch = _build_catalog_with_all_flags_on()
     assert "memory" in orch._modules
     memory_spec = orch._modules["memory"].spec
@@ -225,17 +173,16 @@ def test_memory_is_eager_but_no_longer_gates_fleet_ready():
         "memory must autostart=True — the eager-start half of the promotion "
         "is what removes first-/chat cold-boot latency")
     assert memory_spec.lazy is False, (
-        "memory must lazy=False under Phase 11 §3H.10 promotion")
+        "memory must lazy=False under promotion")
     assert memory_spec.boot_priority == "post_boot", (
-        "memory is a HEAVY worker and must not gate fleet_ready (Maker "
-        "2026-05-28) — see the SPEC-drift note on EXPECTED_MATRIX")
+        "memory is a HEAVY worker and must not gate fleet_ready — see the -drift note on EXPECTED_MATRIX")
 
 
 def test_boot_order_topological_with_matrix_deps():
-    """End-to-end: with the §3H.10 deps populated, _compute_boot_order
-    places each child AFTER its parent. Spot-checks the canonical
-    chains: timechain → output_verifier → agno_worker → api;
-    memory → agno_worker → api; memory → cognitive_worker."""
+    """End-to-end: with the deps populated, _compute_boot_order places each child AFTER its parent. Spot-checks the
+    canonical chains: timechain → output_verifier → agno_worker → api; memory → agno_worker → api; memory →
+    cognitive_worker.
+    """
     orch = _build_catalog_with_all_flags_on()
     autostart_names = [
         n for n, info in orch._modules.items() if info.spec.autostart

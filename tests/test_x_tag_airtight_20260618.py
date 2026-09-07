@@ -1,16 +1,4 @@
-"""INV-XTAG + INV-FX-1 airtight tagging guards (2026-06-18).
-
-Two compounding guarantees, both enforced at the gateway publish chokepoint so
-no archetype/composer path can bypass them:
-
-  1. INV-XTAG (`_sanitize_mentions`): a published post/reply notifies AT MOST the
-     allowed handle(s), each at most once; every other @handle (repeat,
-     LLM-invented, own account) is de-tagged.
-  2. INV-FX-1 (`_partition_owner`/`_partition_allows_tag`): on the SHARED
-     @your_x_handle account, a given person is owned by exactly ONE Titan, keyed on
-     the literal @handle that gets tagged — so two Titans can never tag the same
-     person (the cross-tag spam that automation-flagged the account).
-"""
+""""""
 import pytest
 
 import titan_hcl.logic.social_x_gateway as gw_mod
@@ -27,7 +15,7 @@ def _tags(text):
             for m in SocialXGateway._X_HANDLE_RE.finditer(text)]
 
 
-# ── INV-XTAG: per-post dedup / bystander strip ──────────────────────────────
+# ──: per-post dedup / bystander strip ──────────────────────────────
 
 def test_repeated_allowed_handle_tagged_once(gw):
     out = gw._sanitize_mentions(
@@ -82,7 +70,7 @@ def test_empty_and_none(gw):
     assert gw._sanitize_mentions("no tags here", {"x"}) == "no tags here"
 
 
-# ── INV-FX-1: cross-Titan partition on the shared account ───────────────────
+# ──: cross-Titan partition on the shared account ───────────────────
 
 ROSTER = ["T1", "T2", "T3"]
 

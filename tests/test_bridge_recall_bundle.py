@@ -1,11 +1,4 @@
-"""BridgeRecall.read_bundle — Phase 2 D-P2-4 cross-process read tests.
-
-Covers: bundle snapshot read happy path; missing snapshot → []; stale
-watermark → []; corrupt snapshot → []; mtime-cache invalidation on
-snapshot update.
-
-PLAN_synthesis_engine_Phase2.md §2B.6.
-"""
+"""BridgeRecall.read_bundle — D-P2-4 cross-process read tests."""
 from __future__ import annotations
 
 import json

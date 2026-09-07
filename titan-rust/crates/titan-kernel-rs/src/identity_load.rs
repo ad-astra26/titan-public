@@ -1,9 +1,4 @@
-//! identity_load — Wraps `titan_core::Identity::load_from_disk` + maps
-//! errors to kernel exit codes per SPEC §15.
-//!
-//! Per SPEC §11.H.4 + G16(8): identity is SACRED. Failure to load = halt
-//! boot with exit 3 (`KernelExitCode::IdentityLoadFailure`). NEVER
-//! auto-restore from `.bak` (Maker manual recovery required).
+//! identity_load — Wraps `titan_core::Identity::load_from_disk` + maps errors to kernel exit codes
 
 use std::path::Path;
 
@@ -11,21 +6,14 @@ use titan_core::identity::{Identity, IdentityError};
 
 use crate::exit::KernelExitCode;
 
-/// Load the kernel's identity from disk + map any error to a kernel exit
-/// code per SPEC §15.
-///
-/// `titan_id_hint` is forwarded to `Identity::load_from_disk_with_hint` so
-/// Solana CLI byte-array-format keypairs (which have no embedded
-/// `titan_id`) can be loaded — the hint is the value passed via
-/// `--titan-id %i` from the systemd unit. Per Phase C C-S7 Gap D
-/// (2026-05-05).
+/// Load the kernel's identity from disk + map any error to a kernel exit code
 pub fn load_identity(path: &Path, titan_id_hint: &str) -> Result<Identity, KernelExitCode> {
     Identity::load_from_disk_with_hint(path, Some(titan_id_hint)).map_err(|e| {
         tracing::error!(
             event = "IDENTITY_LOAD_FAILED",
             err = ?e,
             path = ?path,
-            "identity load failed — halting boot per SPEC G16(8)"
+            "identity load failed"
         );
         match e {
             IdentityError::FileAccess { .. }
@@ -96,8 +84,7 @@ mod tests {
         assert_eq!(identity.titan_id.as_str(), "T1");
     }
 
-    /// Phase C C-S7 Gap D — load_identity accepts Solana CLI byte-array
-    /// keypairs when titan_id is provided via the hint argument.
+    /// Gap D — load_identity accepts Solana CLI byte-array keypairs when titan_id is provided via the hint argument.
     #[test]
     fn byte_array_format_loads_via_titan_id_hint() {
         use rand::RngCore;

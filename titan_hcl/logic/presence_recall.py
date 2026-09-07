@@ -1,30 +1,4 @@
-"""Presence recall — RFP_verifiable_autobiographical_presence_memory §7.D (RECALL).
-
-Before the LLM speaks, resolve the turn's person → their last verified presence →
-the gap in Titan-time epochs → a `VerifiedRecord`-shaped fact-bundle that Phase E
-injects into the grounded context. The LLM only NARRATES this bundle (INV-PAM-
-NARRATE-ONLY); the symbolic layer is the truth.
-
-Read surface (G18/G19-clean): the agno PreHook is the `/chat` hot path and CANNOT
-open synthesis's DuckDB (exclusive lock) nor make a sync state-RPC. So synthesis
-exports `data/titan_time/presence_recall_snapshot.json` at each fold/seal
-(`AutobiographySeal.export_recall_snapshot`) and this reads that JSON — the same
-lock-free pattern as `spine_snapshot.json`. (The drafting-conversation idea of
-`EngineRecall.recall(granularity="autobiographical")` was DISPROVEN at Phase-D
-build: `recall.py` granularities are {turn, topic, session} only — no such
-granularity exists.)
-
-Titan-time: the gap is computed in epochs; human time appears ONLY in `gap_human`,
-produced by `TitanTimeTranslator` at the narration edge (INV-PAM-TITAN-TIME, G5).
-Honesty: `evidence_strength` (crypto_verified_maker › device › asserted) and
-`chain_status` (CHAINED › WIRED › UNSEALED) are carried end-to-end so Phase E
-never overstates certainty (INV-PAM-HONEST-GRADIENT). A person absent from the
-snapshot → `None` (no prior verified presence → no recognition; honest, never a
-fabricated one — INV-PAM-SOVEREIGN-BOUNDED).
-
-Scope (§7.D): produces the fact-bundle ONLY — no context injection, no OVG (Phase
-E). No Maker-readable endpoint (the snapshot is Titan-internal; INV-PAM-NO-BACKDOOR).
-"""
+"""Presence recall — (RECALL)."""
 from __future__ import annotations
 
 import json
@@ -37,7 +11,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_SAVE_DIR = "data/titan_time"
 SNAPSHOT_NAME = "presence_recall_snapshot.json"
 
-# INV-PAM-HONEST-GRADIENT ordering (strongest first).
+# ordering (strongest first).
 _EVIDENCE_RANK = {"crypto_verified_maker": 3, "crypto_verified_device": 2,
                   "asserted_identity": 1, "": 0}
 _CHAIN_RANK = {"CHAINED": 3, "WIRED": 2, "UNSEALED": 1, "": 0}
@@ -108,12 +82,12 @@ class PresenceRecall:
 
     def _did_group(self, persons: dict, person_id: str, rec: Optional[dict],
                    did_hash: str) -> list:
-        """§7.F (F.2) cross-handle identity merge. Return the records for `person_id`
-        PLUS every sibling handle that shares the SAME non-empty `did_hash` (the same
-        Privy identity under a different handle). Merge key is the cryptographic DID
-        ONLY — `ip_hash` is NEVER a merge key (many humans share an IP behind NAT/proxy
-        → merging on it would FALSELY recognize the wrong person, an anti-hallucination
-        violation). So cross-handle recognition is as strong as the DID linkage."""
+        """cross-handle identity merge. Return the records for `person_id` PLUS every sibling handle that shares the SAME
+        non-empty `did_hash` (the same Privy identity under a different handle). Merge key is the cryptographic DID
+        ONLY — `ip_hash` is NEVER a merge key (many humans share an IP behind NAT/proxy → merging on it would FALSELY
+        recognize the wrong person, an anti-hallucination violation). So cross-handle recognition is as strong as the
+        DID linkage.
+        """
         # the DID we anchor on: this person's stored did, else the current turn's.
         anchor_did = (rec or {}).get("did_hash", "") or did_hash or ""
         group = []
@@ -129,22 +103,16 @@ class PresenceRecall:
 
     def recall(self, person_id: str, now_age_epochs: Optional[int] = None,
                *, did_hash: str = "", ip_hash: str = "") -> Optional[dict]:
-        """Resolve `person_id` → a verified presence fact-bundle, or `None` if no
-        prior verified presence is anchored for them (honest non-recognition).
-
-        Cross-handle (§7.F F.2): if `did_hash` is given (the current turn's Privy DID
-        hash), recognition survives a HANDLE CHANGE — a sibling handle sharing the
-        same DID is merged (strongest evidence + most-recent last_seen across the
-        group). `ip_hash` is accepted but is NOT a merge key (shared-IP false-merge
-        guard). Returns: `{person_id, gap_epochs, gap_human, evidence_strength,
-        chain_status, anchor, last_seen_epoch, merged_handles}`."""
+        """Resolve `person_id` → a verified presence fact-bundle, or `None` if no prior verified presence is anchored for
+        them (honest non-recognition).
+        """
         if not person_id:
             return None
         persons = self._read_snapshot()
         rec = persons.get(person_id)
         group = self._did_group(persons, person_id, rec, did_hash)
         if not group:
-            return None  # no anchored prior presence → no recognition (INV-PAM-SOVEREIGN-BOUNDED)
+            return None  # no anchored prior presence → no recognition
         # most-recent presence across all the person's handles
         best = max(group, key=lambda r: int(r.get("last_seen_epoch", 0) or 0))
         try:
@@ -171,14 +139,13 @@ class PresenceRecall:
     def recall_recent(self, now_age_epochs: Optional[int] = None, *,
                       exclude_person_id: str = "", exclude_did_hash: str = "",
                       top_k: int = 3, max_gap_epochs: Optional[int] = None) -> list:
-        """§7.F (F.3) sovereign multi-person recall. Rank OTHER anchored persons by
-        recency and return up to `top_k` compact bundles `{person_id, gap_epochs,
-        gap_human, evidence_strength, chain_status}` — the grounded source for the
-        `### Recent Presence` block. Honest-by-construction: only real anchored
-        persons appear (INV-PAM-SOVEREIGN-BOUNDED). Excludes the current speaker AND
-        their DID-siblings (so the speaker isn't surfaced as a 'recent other').
-        `did:`-prefixed person_ids are skipped (a raw DID is not a nameable handle —
-        keeps recognition honest and avoids leaking opaque identifiers)."""
+        """sovereign multi-person recall. Rank OTHER anchored persons by recency and return up to `top_k` compact bundles
+        `{person_id, gap_epochs, gap_human, evidence_strength, chain_status}` — the grounded source for the `###
+        Recent Presence` block. Honest-by-construction: only real anchored persons appear. Excludes the current
+        speaker AND their DID-siblings (so the speaker isn't surfaced as a 'recent other'). `did:`-prefixed person_ids
+        are skipped (a raw DID is not a nameable handle — keeps recognition honest and avoids leaking opaque
+        identifiers).
+        """
         persons = self._read_snapshot()
         if not persons:
             return []
@@ -218,7 +185,7 @@ class PresenceRecall:
             })
         out.sort(key=lambda b: b["gap_epochs"])  # most-recent first
         out = out[:max(0, int(top_k))]
-        # translate at the narration edge only (INV-PAM-TITAN-TIME)
+        # translate at the narration edge only
         tr = self._get_translator()
         for b in out:
             b["gap_human"] = tr.to_human(b["gap_epochs"])
@@ -226,20 +193,10 @@ class PresenceRecall:
 
 
 def render_presence_context_block(bundle) -> str:
-    """RFP §7.E — render the recall bundle into a grounded-context block, placed
-    EARLY (within the OVG's first-500-char window) so an HONEST recognition claim is
-    SUPPORTED (the OVG Q2 keyword check). `output_verifier.py` is UNCHANGED — we feed
-    the gate, never weaken it.
-
-    RECOGNIZE-ON-VALIDITY: a block is produced for ANY real record (any chain_status)
-    — a captured presence is valid from the moment it happens (the seal adds
-    permanence, not validity). `bundle is None` (no record) → "" ⇒ an "I recognize
-    you" over-claim stays UNSUPPORTED ⇒ the OVG HARD-blocks it (honest non-recognition).
-
-    Two ORTHOGONAL honesty gradients (INV-PAM-HONEST-GRADIENT) shape the framing:
-      • evidence_strength (identity certainty): crypto → confident; asserted → tentative.
-      • chain_status   (memory provability): CHAINED=anchored · WIRED=sealing · UNSEALED=recent.
-    The LLM only NARRATES this bundle (INV-PAM-NARRATE-ONLY)."""
+    """render the recall bundle into a grounded-context block, placed EARLY (within the OVG's first-500-char window)
+    so an HONEST recognition claim is SUPPORTED (the OVG Q2 keyword check). `output_verifier.py` is UNCHANGED — we
+    feed the gate, never weaken it.
+    """
     if not bundle:
         return ""
     gap = bundle.get("gap_human", "recently")
@@ -273,13 +230,12 @@ def render_presence_context_block(bundle) -> str:
 
 
 def render_recent_presence_block(recent) -> str:
-    """RFP §7.F (F.3) — render the `recall_recent` list into a TERSE grounded block
-    of OTHER recently-seen, anchored persons. Sovereign-but-honest: Titan MAY mention
-    these people if relevant (INV-PAM-SOVEREIGN-BOUNDED) but can never fabricate one —
-    the block contains ONLY real anchored persons (the LLM narrates the bundle only,
-    INV-PAM-NARRATE-ONLY). Placed AFTER the speaker's `### Verified Presence` block so
-    the speaker recognition still leads the OVG first-500-char window (Phase E). Kept
-    short on purpose. Empty list → '' (no block)."""
+    """render the `recall_recent` list into a TERSE grounded block of OTHER recently-seen, anchored persons.
+    Sovereign-but-honest: Titan MAY mention these people if relevant but can never fabricate one — the block
+    contains ONLY real anchored persons (the LLM narrates the bundle only). Placed AFTER the speaker's `###
+    Verified Presence` block so the speaker recognition still leads the OVG first-500-char window. Kept short on
+    purpose. Empty list → '' (no block).
+    """
     if not recent:
         return ""
     lines = []

@@ -1,13 +1,4 @@
-//! persistence — L0 atomic-snapshot writer per SPEC §11.H.1 + §10.A B11.
-//!
-//! Every `KERNEL_SNAPSHOT_INTERVAL_S=1.0` the kernel writes
-//! `data/l0_snapshot.bin` containing:
-//! - `boot_generation` — monotonic counter across restarts
-//! - clock state (circadian phase, π-heartbeat phase, last epoch_id)
-//! - supervision-tree state summary
-//!
-//! Format: msgpack envelope. 2-generation `.bak` retention via
-//! `titan_core::atomic_write` per §11.H.2.
+//! persistence — L0 atomic-snapshot writer per + B11.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,7 +33,7 @@ pub enum PersistenceError {
 /// L0 snapshot wire format.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct L0Snapshot {
-    /// SPEC version this snapshot was written under (for forward-compat).
+    /// version this snapshot was written under (for forward-compat).
     pub spec_version: String,
     /// Monotonic boot counter (incremented on every kernel start).
     pub boot_generation: u64,
@@ -86,10 +77,7 @@ impl L0Snapshot {
     }
 }
 
-/// Try to load the L0 snapshot from disk. Falls back to `.bak` then
-/// `.bak.prev` on integrity failure (per SPEC §11.H.4).
-///
-/// Returns `Ok(None)` if no snapshot file exists yet (clean first boot).
+/// Try to load the L0 snapshot from disk. Falls back to `.bak` then `.bak.prev` on integrity failure.
 pub fn load_or_default(path: &Path) -> Result<Option<L0Snapshot>, PersistenceError> {
     for candidate in [
         path.to_path_buf(),
@@ -134,9 +122,6 @@ pub struct SnapshotState {
 }
 
 /// Run the L0 persistence loop until shutdown is signaled.
-///
-/// Cadence: `KERNEL_SNAPSHOT_INTERVAL_S` (1 Hz default per SPEC §11.H +
-/// §10.A B11).
 pub async fn run_snapshot_loop(
     path: PathBuf,
     state: Arc<Mutex<SnapshotState>>,

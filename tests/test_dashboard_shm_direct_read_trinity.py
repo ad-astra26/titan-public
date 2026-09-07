@@ -1,13 +1,4 @@
-"""
-D4 — Test dashboard /v4/inner-trinity shm-direct-read for the 6 trinity tensors.
-
-Verifies that the endpoint reads outer_body/mind/spirit + inner body/mind/spirit
-DIRECTLY from shm slots (via ShmReaderBank.read_{side}_{slice}_{dim}d) when
-available, falling back to cached snapshot only on cold boot.
-
-Closes rFP_phase_c_definitive_runtime_closure §4.4 (D4) — observatory_data_pipeline
-§3.9 incomplete (trinity tensor shm-fallback was missed).
-"""
+"""Test dashboard /v4/inner-trinity shm-direct-read for the 6 trinity tensors."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock
@@ -153,8 +144,9 @@ def test_shm_trinity_helper_returns_empty_on_exception() -> None:
 
 
 def test_d4_full_endpoint_uses_shm_when_available() -> None:
-    """End-to-end: simulating the dashboard endpoint logic, all 6 trinity
-    tensor slots are read from shm when populated."""
+    """End-to-end: simulating the dashboard endpoint logic, all 6 trinity tensor slots are read from shm when
+    populated.
+    """
     # Mock shm bank with distinct values for all 6 slots.
     distinct_5 = [0.6, 0.7, 0.8, 0.9, 0.55]
     distinct_15 = [round(0.1 + i * 0.05, 3) for i in range(15)]
@@ -206,8 +198,9 @@ def test_d4_full_endpoint_uses_shm_when_available() -> None:
 
 
 def test_d4_cold_boot_falls_back_to_cached_snapshot() -> None:
-    """When shm slots are unwritten (cold boot), endpoint falls back to
-    cached snapshot values (preserving any state_register-populated data)."""
+    """When shm slots are unwritten (cold boot), endpoint falls back to cached snapshot values (preserving any
+    state_register-populated data).
+    """
     shm = _build_mock_shm({
         # All slots return None (cold boot)
         "outer_body_5d": None, "outer_mind_15d": None, "outer_spirit_45d": None,

@@ -1,44 +1,4 @@
-"""Felt-Teaching Worker — L2 consumer (RFP_inner_outer_felt_teaching_bridge §7.4).
-
-The consumer half of the inner↔outer loop. Outer (Mind/synthesis) lived experience
-teaches inner (Spirit/CGN) felt-grounding:
-
-  consumes ENGRAM_FELT_CANDIDATE (synthesis Phase-3 producer's bus handoff — an Engram
-  Object with no CGN felt-grounding, seeded with the felt-state it was lived under)
-    → LanguageTeacher.build_felt_perturbation (prompt-build; LLM via this worker's own
-      provider — best-effort)
-    → CGNConsumerClient.send_transition({"type":"experience", …, "outcome_context":…})
-      (cgn_worker → cgn.record_experience → buffers a complete (state, action, reward)
-      transition then self-matches via record_outcome → value_net Sigma micro-update +
-      concept-journey growth + felt-centroid materialization fed from
-      outcome_context.felt_state)
-    + emit_cross_insight (peer consumers learn from it).
-
-`felt_teaching` is a FULL CGN consumer + IQL/value-net contributor — yet still
-PROPOSE-ONLY: it feeds a complete experience transition; CGN's value_net + cross-consumer
-maturity (≥2 distinct consumers) own the actual grounding. (record_outcome alone was a
-no-op — this consumer never grounds, so its match loop never found a pending transition;
-the experience path is what actually reaches IQL — fixed 2026-06-20, INV-Syn-ENG-4.) It NEVER writes a grounding
-or emits CGN_CONCEPT_GROUNDED. The reward is conservatively bounded so one humble voice
-cannot skew the shared V(s) (CGN's freq_scale de-weights any dominant consumer).
-
-The loop closes elsewhere: when a 2nd consumer also grounds the Object, CGN matures it
-→ CGN_CONCEPT_GROUNDED → synthesis's grounded-set → next dream the Object is no longer a
-gap → the source Engram's axis_felt rises (= G4 / EEL-G7).
-
-State ownership (G21): synthesis owns synthesis.duckdb exclusively, so this worker keeps
-its OWN durable store (data/felt_teaching.duckdb) for the candidate status lifecycle +
-dedup/retry. The bus event is the live handoff; the worker reconciles against ITS OWN
-store, never a cross-process read of synthesis.duckdb.
-
-frame_dependent (BRAIN-INV-18): the worker maintains its own grounded-view from
-CGN_CONCEPT_GROUNDED. If a candidate's Object is ALREADY in that view (it got grounded
-between the producer's gap-detection and now — a stale-gap/race), the lived felt is
-taught as a domain_hint-scoped frame (status="frame_dependent", outcome_context.frame)
-rather than a fresh base grounding — never an overwrite. NOTE: this is label-level
-("base already grounded → frame-scope"); a true felt-vector conflict comparison is not
-possible without CGN exposing per-concept felt-state (a future enhancement).
-"""
+"""Felt-Teaching Worker — L2 consumer."""
 from __future__ import annotations
 
 import logging
@@ -77,8 +37,9 @@ _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 # ── Reward (Q3 — felt_evidence_strength, v1 bootstrap) ──────────────────────
 def _felt_magnitude(felt: dict) -> float:
-    """Normalized felt intensity ∈ [0,1] = ‖levels − 0.5‖ / max_dev over the numeric
-    neuromod levels (metadata excluded). Empty / level-less felt → 0.0."""
+    """Normalized felt intensity ∈ [0,1] = ‖levels − 0.5‖ / max_dev over the numeric neuromod levels (metadata
+    excluded). Empty / level-less felt → 0.0.
+    """
     levels = [float(v) for k, v in (felt or {}).items()
               if k not in _FELT_META_KEYS and isinstance(v, (int, float))]
     if not levels:
@@ -89,18 +50,20 @@ def _felt_magnitude(felt: dict) -> float:
 
 
 def felt_evidence_strength(felt: dict, recurrence: int) -> float:
-    """Q3 reward ∈ [0,1] = mean lived-neuromod magnitude × recurrence confidence.
-    Strong, consistently-felt, recurring Objects are stronger teaching evidence;
-    conservatively bounded so one humble voice can't skew the shared V(s)."""
+    """Q3 reward ∈ [0,1] = mean lived-neuromod magnitude × recurrence confidence. Strong, consistently-felt,
+    recurring Objects are stronger teaching evidence; conservatively bounded so one humble voice can't skew the
+    shared V(s).
+    """
     mag = _felt_magnitude(felt)
     conf = min(1.0, max(1, int(recurrence)) / _RECURRENCE_NORM)
     return round(max(0.0, min(1.0, mag * conf)), 4)
 
 
-# ── The worker's OWN durable store (G21 — NOT synthesis.duckdb) ─────────────
+# ── The worker's OWN durable store (NOT synthesis.duckdb) ─────────────
 class _FeltTeachingStore:
-    """felt_teaching_worker's own state — status lifecycle + dedup/retry + recurrence.
-    Single-process owned (this worker only) → plain duckdb is safe. Soft-fail."""
+    """felt_teaching_worker's own state — status lifecycle + dedup/retry + recurrence. Single-process owned (this
+    worker only) → plain duckdb is safe. Soft-fail.
+    """
 
     def __init__(self, path: str = os.path.join("data", "felt_teaching.duckdb")):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -180,7 +143,7 @@ def felt_teaching_worker_main(recv_queue, send_queue, name: str,
 
     full_config = config or {}
 
-    # ── SHM state-slot writer (Phase 11 §11.I.5; G21 single-writer) ──
+    # ── SHM state-slot writer (single-writer) ──
     _state_writer = None
     try:
         from titan_hcl.core.module_state import BootPriority, ModuleStateWriter
@@ -197,7 +160,7 @@ def felt_teaching_worker_main(recv_queue, send_queue, name: str,
                 or resolve_titan_id())
     logger.info("[felt_teaching] Booting — titan_id=%s", titan_id)
 
-    # Own durable store (NOT synthesis.duckdb — G21).
+    # Own durable store (NOT synthesis.duckdb).
     try:
         store = _FeltTeachingStore()
     except Exception as e:
@@ -335,8 +298,9 @@ def felt_teaching_worker_main(recv_queue, send_queue, name: str,
 
 def _process_candidate(payload, store, client, teacher, provider,
                        grounded_view) -> None:
-    """Process one ENGRAM_FELT_CANDIDATE → drive CGN via a complete "experience"
-    transition (propose-only value-net contributor; INV-Syn-ENG-4)."""
+    """Process one ENGRAM_FELT_CANDIDATE → drive CGN via a complete "experience" transition (propose-only value-net
+    contributor).
+    """
     label = normalize_label(payload.get("object_label"))
     if not label:
         return
@@ -352,7 +316,7 @@ def _process_candidate(payload, store, client, teacher, provider,
                                                     "matured"):
         return
 
-    # frame_dependent (BRAIN-INV-18): the base is already grounded (in our event-sourced
+    # frame_dependent (BRAIN): the base is already grounded (in our event-sourced
     # view) → teach the lived felt as a domain-scoped frame, never a base overwrite.
     is_frame = label in grounded_view
     status = "frame_dependent" if is_frame else "grounding"
@@ -385,14 +349,6 @@ def _process_candidate(payload, store, client, teacher, provider,
     if perturbation:
         outcome_context["perturbation"] = perturbation[:240]
 
-    # PROPOSE-ONLY value-net contributor (INV-Syn-ENG-4). record_outcome alone is
-    # a NO-OP here — this consumer never ground()s, so cgn.record_outcome's match
-    # loop (cgn.py:594) finds no pending transition → the reward AND the per-concept
-    # felt centroid (cgn.py:620) were both silently dropped. record_felt_experience
-    # sends a COMPLETE "experience" transition (felt_state → 30D state) carrying
-    # outcome_context → cgn.record_experience buffers (s,a,r) + self-matches via
-    # record_outcome → Sigma V(s) update + concept-journey + felt-centroid. Still
-    # propose-only: action 0 is the single "teach" gesture; no CGN_CONCEPT_GROUNDED.
     client.record_felt_experience(
         concept_id=label, neuromods=normalize_neuromods(felt_state),
         reward=reward, outcome_context=outcome_context,

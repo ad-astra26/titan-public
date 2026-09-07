@@ -1,12 +1,4 @@
-"""Phase 6 — `coding_sandbox` ToolPlug (§P6.I).
-
-Wraps the same `CodingSandboxHelper` instance the P6.B oracle uses
-(SPEC §25.3 "same instance as the truth-oracle, two thin wrappers").
-Pre-P6 the sandbox existed but was unused by the outer self
-(arch §11.3 gap); this ToolPlug + the agno_tools wiring closes that.
-
-Capabilities: ``["code_execution", "computation", "data_analysis"]``.
-"""
+"""`coding_sandbox` ToolPlug."""
 from __future__ import annotations
 
 import logging
@@ -43,13 +35,13 @@ class CodingSandboxTool(ToolPlugBase):
                          skill_outcome_sink=skill_outcome_sink,
                          companion_verdict_sink=companion_verdict_sink)
         self._helper = helper or CodingSandboxHelper()
-        # If an oracle wrapper was supplied (P6.B), share its helper so
+        # If an oracle wrapper was supplied, share its helper so
         # both surfaces hit the same subprocess pool. Else build one over
         # the same helper instance.
         self._oracle = oracle if oracle is not None else CodingSandboxOracle(helper=self._helper)
 
     def oracle(self) -> Optional[TruthOraclePlug]:
-        """Doubling-as-oracle surface (arch §11.1)."""
+        """Doubling-as-oracle surface (arch)."""
         return self._oracle
 
     def _execute(self, call: ToolCall) -> dict:
@@ -68,9 +60,8 @@ class CodingSandboxTool(ToolPlugBase):
         }
 
     def _companion_claim_for(self, call: ToolCall, raw: dict) -> Optional[OracleClaim]:
-        """If the caller asked the tool to also verify (expected_stdout
-        or assertion present in args), emit a companion code_correctness
-        claim so the verdict rides the tool-call TX per INV-Syn-12.
+        """If the caller asked the tool to also verify (expected_stdout or assertion present in args), emit a companion
+        code_correctness claim so the verdict rides the tool-call TX.
         """
         expected = call.args.get("expected_stdout")
         assertion = call.args.get("assertion")

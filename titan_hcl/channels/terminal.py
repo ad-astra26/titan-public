@@ -1,17 +1,4 @@
-"""
-channels/terminal.py — Terminal chat adapter for Titan.
-
-Bridges stdin/stdout to Titan's /chat API using the unified command
-registry.  Allows makers to chat with Titan directly from SSH sessions
-without needing Telegram or any external client.
-
-Features:
-  - Unified command registry (shared with all channels)
-  - "Thinking..." indicator while waiting for response
-  - Colored ANSI output (gold Titan name, cyan banner)
-  - Graceful Ctrl+C / /quit / /exit handling
-  - Configurable user ID via --user-id flag
-"""
+"""channels/terminal.py — Terminal chat adapter for Titan."""
 import argparse
 import asyncio
 import logging

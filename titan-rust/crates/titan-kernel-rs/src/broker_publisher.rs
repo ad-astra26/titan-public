@@ -1,9 +1,5 @@
-//! broker_publisher — `BrokerEpochPublisher` impl that publishes
-//! `KERNEL_EPOCH_TICK` via the in-process `BusBroker::publish_local` path.
-//!
-//! Per SPEC §8.1 (`KERNEL_EPOCH_TICK` is P0, never drop) + §10.A B6 step
-//! (kernel publishes ~3 Hz). Used by `titan-clocks::run_pi_heartbeat_loop`
-//! via the `EpochTickPublisher` trait.
+//! broker_publisher — `BrokerEpochPublisher` impl that publishes `KERNEL_EPOCH_TICK` via the in-process
+//! `BusBroker::publish_local` path.
 
 use std::sync::Arc;
 
@@ -18,9 +14,8 @@ pub struct BrokerEpochPublisher {
 }
 
 impl BrokerEpochPublisher {
-    /// Construct against a shared broker handle. `runtime` is the tokio
-    /// `Handle` used to bridge the sync `EpochTickPublisher::publish()` call
-    /// to the broker's async `publish_local()`.
+    /// Construct against a shared broker handle. `runtime` is the tokio `Handle` used to bridge the sync
+    /// `EpochTickPublisher::publish()` call to the broker's async `publish_local()`.
     pub fn new(broker: Arc<BusBroker>, runtime: Handle) -> Self {
         Self { broker, runtime }
     }
@@ -28,10 +23,6 @@ impl BrokerEpochPublisher {
 
 impl EpochTickPublisher for BrokerEpochPublisher {
     fn publish(&self, event: &PiTickEvent) -> Result<(), String> {
-        // KERNEL_EPOCH_TICK payload per SPEC §8.1:
-        // `{epoch_id: u64, ts: f64, dt_s: f64}`.
-        // We additionally include phase + pulse_count for observability;
-        // older subscribers ignore the extra fields (msgpack is forward-compat).
         let payload = encode_epoch_tick_payload(event).map_err(|e| format!("encode: {e}"))?;
         let broker = self.broker.clone();
 
@@ -49,30 +40,7 @@ impl EpochTickPublisher for BrokerEpochPublisher {
     }
 }
 
-/// Build the KERNEL_EPOCH_TICK msgpack envelope per SPEC §8.1 + §8.10.
-///
-/// Envelope structure (SPEC §8.10 line 900): `{type, src?, dst?, payload?}`
-/// where `payload` is a nested msgpack Map per the per-message schema.
-/// For KERNEL_EPOCH_TICK (SPEC §8.1 line 1057) the payload schema is
-/// `{epoch_id: int, ts: float, dt_s: float}` plus the extra observability
-/// fields `pulse_count` + `phase` (forward-compatible; subscribers that
-/// don't know these fields ignore them).
-///
-/// Pre-2026-05-18 the publisher placed all event fields at the top level
-/// alongside `type`/`src`/`dst` (no nested `payload` map). Python
-/// subscribers reading `msg.get("payload", {}).get("epoch_id", 0)` saw
-/// `0` on every tick because the `payload` key was absent. Closes
-/// BUG-MEDITATION-NEVER-TRIGGERS-SINCE-PHASE-C-MIGRATION-20260518:
-/// `meditation_worker._emergent_check` computed `epoch_gap = 0`, so the
-/// first-boot fallback `count == 0 and epoch_gap > _med_min_epochs`
-/// never fired → fleet-wide ZERO MEDITATION_REQUEST emissions since
-/// 2026-05-14 Phase C migration. Same envelope bug also affected
-/// timechain_worker / language_worker / cognitive_worker `payload.phase`
-/// reads. Aligns publisher with the canonical `encode_simple` encoder
-/// that already produces SPEC-correct envelopes for every other Rust
-/// bus emit site (fixed for `BUS_SUBSCRIBE` in 2026-05-13 per
-/// `rFP_worker_broadcast_topics_completion §4.C-ter`; this is the
-/// parallel fix for KERNEL_EPOCH_TICK).
+/// Build the KERNEL_EPOCH_TICK msgpack envelope
 fn encode_epoch_tick_payload(event: &PiTickEvent) -> Result<Vec<u8>, String> {
     use rmpv::Value as MpValue;
 
@@ -119,10 +87,8 @@ mod tests {
         assert_eq!(hdr.dst.as_deref(), Some("all"));
     }
 
-    /// Regression for BUG-MEDITATION-NEVER-TRIGGERS-SINCE-PHASE-C-MIGRATION-20260518.
-    /// Envelope MUST nest `epoch_id` / `pulse_count` / `phase` / `ts` / `dt_s` inside
-    /// `payload` per SPEC §8.1 + §8.10. Python subscribers read these via
-    /// `msg.get("payload", {}).get("epoch_id", 0)`; a top-level placement returns 0.
+    /// Envelope MUST nest `epoch_id` / `pulse_count` / `phase` / `ts` / `dt_s` inside `payload` Python subscribers
+    /// read these via `msg.get("payload", {}).get("epoch_id", 0)`; a top-level placement returns 0.
     #[test]
     fn envelope_nests_event_fields_inside_payload_map_per_spec_8_1() {
         let event = PiTickEvent {
@@ -159,10 +125,7 @@ mod tests {
         for event_field in ["epoch_id", "pulse_count", "phase", "ts", "dt_s"] {
             assert!(
                 !top_keys.contains(&event_field),
-                "event field `{event_field}` must NOT be at envelope top level — \
-                 belongs inside `payload` per SPEC §8.1 + §8.10. Top-level placement \
-                 reintroduces the BUG-MEDITATION-NEVER-TRIGGERS-SINCE-PHASE-C-MIGRATION \
-                 envelope-shape regression."
+                "event field `{event_field}` must NOT be at envelope top level — belongs inside `payload`. Top-level placement reintroduces the envelope-shape regression."
             );
         }
 
@@ -178,7 +141,7 @@ mod tests {
             .expect("payload key checked above");
         let payload_entries = match payload_map {
             MpValue::Map(m) => m,
-            other => panic!("payload must be a Map per §8.10, got {other:?}"),
+            other => panic!("payload must be a Map, got {other:?}"),
         };
 
         let mut got_epoch_id: Option<u64> = None;

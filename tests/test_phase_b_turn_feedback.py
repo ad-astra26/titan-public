@@ -1,6 +1,6 @@
-"""Phase B (§7.B B.3) — the turn_feedback endpoint: per-lane reward mapping +
-Maker-vs-user (bigger delta routes via source weight + a graphed MakerAssessment
-bond; ordinary user is reward-only) + ReasoningStore.record_maker_assessment."""
+"""the turn_feedback endpoint: per-lane reward mapping + Maker-vs-user (bigger delta routes via source weight + a
+graphed MakerAssessment bond; ordinary user is reward-only) + ReasoningStore.record_maker_assessment.
+"""
 import asyncio
 import hashlib
 

@@ -1,26 +1,4 @@
-"""
-Output Verifier Worker — L2 Subprocess (rFP_microkernel_phase_a8 §A.8.3).
-
-Owns the OutputVerifier instance + responds to verify_and_sign queries
-over the bus. Removes the ~5-15ms Ed25519 sign + regex-pattern blocking
-work from the parent event loop, so the parent stays responsive during
-shadow-swap adoption + general bus-traffic spikes.
-
-Bus protocol:
-  CONSUMES: QUERY(dst="output_verifier", payload.action="verify_and_sign"|"build_timechain_payload"|"stats")
-  EMITS:    RESPONSE(dst=requester, payload=dataclass_dict)
-            OUTPUT_VERIFIER_READY (titan_id, ts) — once on boot
-            OUTPUT_VERIFIER_STATS (verified_count, rejected_count, sovereignty_score) — every 60s
-
-When `microkernel.a8_output_verifier_subprocess_enabled=false` (default),
-this worker is NOT autostarted by Guardian — the parent's local
-OutputVerifier instance handles all calls (legacy behavior, byte-identical).
-
-When the flag flips, parent's _output_verifier becomes an OutputVerifierProxy
-that uses bus.request(...) to reach this worker.
-
-See: titan-docs/rFP_microkernel_phase_a8_l2_l3_residency_completion.md §A.8.3
-"""
+"""Output Verifier Worker — L2 Subprocess."""
 from __future__ import annotations
 
 import dataclasses
@@ -39,7 +17,7 @@ logger = logging.getLogger("output_verifier")
 _HEARTBEAT_INTERVAL_S = 30.0
 _STATS_PUBLISH_INTERVAL_S = 60.0
 
-# Phase 11 §11.I.3/§11.I.5 — module-level readiness sentinel; SHM heartbeat
+# module-level readiness sentinel; SHM heartbeat
 # is suppressed until the worker has finished in-process scaffolding.
 from titan_hcl.modules._heartbeat_grace import (
     boot_deadline_from_now, shm_heartbeat_allowed,
@@ -52,15 +30,7 @@ _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 @with_error_envelope(module_name="output_verifier", subsystem="entry", severity=_phase11_sev.FATAL)
 def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
-    """Main loop for the OutputVerifier worker subprocess.
-
-    Args:
-        recv_queue: bus → worker
-        send_queue: worker → bus
-        name: Guardian module name (must equal "output_verifier")
-        config: full config dict — reads info_banner.titan_id +
-                memory_and_storage.data_dir + network.wallet_keypair_path
-    """
+    """Main loop for the OutputVerifier worker subprocess."""
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     if project_root not in sys.path:
@@ -84,10 +54,6 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
     _WORKER_READY = False
     _BOOT_DEADLINE = boot_deadline_from_now()
 
-    # ── Phase 11 §11.I.5 — SHM state-slot writer (G21 per worker) ──
-    # Created BEFORE the slow OutputVerifier init so the slot publishes
-    # state="starting" immediately and the periodic heartbeat below keeps
-    # last_heartbeat fresh during boot.
     _state_writer = None
     try:
         from titan_hcl.core.module_state import BootPriority, ModuleStateWriter
@@ -110,22 +76,21 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
         logger.error("[OutputVerifierWorker] OutputVerifier init failed: %s — exiting", e)
         return
 
-    # Phase 11 §11.I.2 — slot transition: starting → booted.
-    # MODULE_READY bus-emit deleted per locked D2 (no shim).
+    # slot transition: starting → booted.
+    # MODULE_READY bus-emit deleted per (no shim).
     _WORKER_READY = True
     if _state_writer is not None:
         try:
             _state_writer.write_state("booted")
             logger.info(
-                "[OutputVerifierWorker] Phase 11 §11.I.2 — SHM slot state=booted "
-                "(awaiting MODULE_PROBE_REQUEST from titan_hcl)")
+                "[OutputVerifierWorker] SHM slot state=booted (awaiting MODULE_PROBE_REQUEST from titan_hcl)")
         except Exception as _swb_err:  # noqa: BLE001
             logger.warning(
                 "[OutputVerifierWorker] Phase 11 write_state(booted) failed: %s",
                 _swb_err)
 
     # OUTPUT_VERIFIER_READY remains — separate broadcast for parent-side proxy
-    # to mark itself bus-routed (distinct from Phase 11 MODULE_READY contract).
+    # to mark itself bus-routed (distinct from MODULE_READY contract).
     try:
         send_queue.put({
             "type": bus.OUTPUT_VERIFIER_READY, "src": name, "dst": "all",
@@ -139,9 +104,6 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
     last_stats_publish = 0.0
     poll_interval_s = 0.2
 
-    # Phase C Session 3 (rFP §4.B.11) — SHM-direct output_verifier_state.bin
-    # publisher. Replaces the deadlock-prone sync bus.request path for
-    # verifier stats. Cadence: 1 Hz.
     try:
         from titan_hcl.core.state_registry import resolve_titan_id
         from titan_hcl.logic.output_verifier_state_publisher import (
@@ -163,7 +125,7 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
             _pub_init_err, exc_info=True)
 
     while True:
-        # Periodic heartbeat (Guardian liveness + Phase 11 SHM heartbeat)
+        # Periodic heartbeat (Guardian liveness + SHM heartbeat)
         now = time.time()
         if now - last_heartbeat >= _HEARTBEAT_INTERVAL_S:
             try:
@@ -187,14 +149,11 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
                 send_queue.put({
                     "type": bus.OUTPUT_VERIFIER_STATS, "src": name, "dst": "all",
                     "payload": {
-                        # P3 (RFP_synthesis_decision_authority): the vestigial OVG
+                        # P3: the vestigial OVG
                         # `sovereignty_score` (always 0.0, no real consumer) is
                         # removed — sovereignty is the ONE metric S, in synthesis.
                         "verified_count": int(getattr(verifier, "verified_count", 0) or 0),
                         "rejected_count": int(getattr(verifier, "rejected_count", 0) or 0),
-                        # SPEC §23.8 D-SPEC-87 Phase 3.F wave 3a — feeds
-                        # outer_mind willing[13] protective_response. Rolling
-                        # window rates from _rejection_timestamps deque.
                         "rejected_per_hour": float(getattr(verifier, "rejected_per_hour", 0.0) or 0.0),
                         "rejected_per_day": float(getattr(verifier, "rejected_per_day", 0.0) or 0.0),
                         "ts": now,
@@ -203,10 +162,6 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
                 })
             except Exception:
                 pass
-            # AUDIT §C fix (rFP §P2): also flush cumulative counters to disk on
-            # the 60s cadence so an ungraceful kill loses ≤60s, not everything.
-            # (output_verifier is reply_only, so SAVE_NOW broadcasts never reach
-            # it — periodic + MODULE_SHUTDOWN flush is the durable path.)
             try:
                 verifier.save_counters()
             except Exception:  # noqa: BLE001
@@ -223,15 +178,11 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
 
         msg_type = msg.get("type")
 
-        # ── Microkernel v2 Phase B.2.1 — supervision-transfer dispatch ──
-        # Spawn-mode workers outlive kernel swap via BUS_HANDOFF adoption.
-        # Added 2026-04-28 PM during shadow swap E2E test (newer worker
-        # missing original 15-worker wiring).
         from titan_hcl.core import worker_swap_handler as _swap
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
 
-        # ── Phase 11 §11.I.3 — MODULE_PROBE_REQUEST handler ─────────
+        # ── — MODULE_PROBE_REQUEST handler ─────────
         if msg_type == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
             try:
                 from titan_hcl.core.probe_dispatcher import (
@@ -239,7 +190,7 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
                 )
                 handle_module_probe_request(
                     msg,
-                    probe_fn=None,  # trivial pass-through per §11.I.2
+                    probe_fn=None,  # trivial pass-through
                     send_queue=send_queue,
                     module_name=name,
                     state_writer=_state_writer,
@@ -253,7 +204,7 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[OutputVerifierWorker] Shutdown received — "
                         "persisting counters + exiting")
-            # AUDIT §C fix (rFP §P2): flush cumulative verified/rejected counters
+            # AUDIT fix: flush cumulative verified/rejected counters
             # so they survive hot-reload / kill-respawn (were lost → reset to 0).
             try:
                 verifier.save_counters()
@@ -270,7 +221,7 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
 
         try:
             if action == "verify_and_sign":
-                # D-SPEC-74 (SPEC v1.18.0) — legacy combined entry; kept for
+                # legacy combined entry; kept for
                 # back-compat during migration. New callers use verify_safety
                 # + sign_and_commit explicitly per the split below.
                 result = verifier.verify_and_sign(
@@ -282,7 +233,7 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
                 )
                 response_payload = dataclasses.asdict(result)
             elif action == "verify_safety":
-                # D-SPEC-74 Phase 1 — deterministic truth-gate, no signing.
+                # deterministic truth-gate, no signing.
                 # Returns SafetyResult including safety_verdict_token (HMAC)
                 # for the paired sign_and_commit call.
                 result = verifier.verify_safety(
@@ -294,7 +245,7 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
                 )
                 response_payload = dataclasses.asdict(result)
             elif action == "sign_and_commit":
-                # D-SPEC-74 Phase 2 — Ed25519 sign + TimeChain commit.
+                # Ed25519 sign + TimeChain commit.
                 # Validates safety_verdict_token HMAC + TTL before signing.
                 result = verifier.sign_and_commit(
                     output_text=payload.get("output_text", ""),
@@ -315,9 +266,6 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
                     _result, **payload.get("kwargs", {}),
                 )
                 response_payload = {"timechain_payload": tc_payload}
-            # Phase C Session 5 (rFP §4.D.4): "stats" handler RETIRED —
-            # output_verifier_proxy.get_stats now SHM-direct via
-            # output_verifier_state.bin (Session 3 §4.B.11 publisher).
             else:
                 response_payload = {"error": f"unknown action: {action}"}
         except Exception as e:
