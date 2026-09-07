@@ -231,6 +231,11 @@ async def verify_event_zk_commit(
         raise RuntimeError(
             f"{HALT_ZK_DISCONNECT}: failed to fetch ZK memo for sig={sig!r}: {e}"
         ) from e
+    if memo_text is None or not str(memo_text).strip():
+        raise RuntimeError(
+            f"{HALT_ZK_DISCONNECT}: ZK memo for sig={sig!r} came back empty "
+            f"({memo_text!r}) — the memo was NOT read, so its content is "
+            f"unknown. This is not a mismatch.")
     parsed_v3 = parse_v3_memo(memo_text)
     if parsed_v3 is not None:
         if parsed_v3["event_id"] != event.get("event_id"):

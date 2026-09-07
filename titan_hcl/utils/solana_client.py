@@ -1437,7 +1437,9 @@ async def get_memo_for_tx(
         [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0,
                "commitment": "confirmed"}],
     )
-    tx = body.get("result")
-    if not tx:
-        return None
-    return _extract_memo_from_tx(tx)
+    if "result" not in body or body.get("result") is None:
+        raise RuntimeError(
+            f"getTransaction returned no result for sig={sig!r} — the "
+            f"transaction is not available from this RPC node. This is a "
+            f"transport failure, NOT a transaction without a memo.")
+    return _extract_memo_from_tx(body["result"])

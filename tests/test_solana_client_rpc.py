@@ -133,12 +133,14 @@ def test_get_memo_for_tx_returns_memo(monkeypatch):
     assert _run(sc.get_memo_for_tx("SIG", rpc_url="http://x")) == "v=3;evt=z"
 
 
-def test_get_memo_for_tx_missing_tx_returns_none(monkeypatch):
+def test_get_memo_for_tx_missing_tx_RAISES(monkeypatch):
+    """"""
     async def fake_post(url, method, params):
         return {"result": None}
 
     monkeypatch.setattr(sc, "_rpc_post", fake_post)
-    assert _run(sc.get_memo_for_tx("SIG", rpc_url="http://x")) is None
+    with pytest.raises(RuntimeError, match="not available"):
+        _run(sc.get_memo_for_tx("SIG", rpc_url="http://x"))
 
 
 
