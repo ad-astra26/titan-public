@@ -787,7 +787,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                         _kin_da = float(_kin_neuromods.get("DA", 0.5))
                         if _kin_da > 0.5:
                             _send_msg(send_queue, bus.SOCIAL_CATALYST, name,
-                                      "social", {
+                                      "social_worker", {
                                           "type": "kin_resonance",
                                           "significance":
                                               min(1.0, _kin_resonance),
@@ -1039,7 +1039,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                             _tdev = float(getattr(_tpi, "developmental_age", 1.0) or 1.0)
                             send_queue.put({
                                 "type": bus.NEUROMOD_EXTERNAL_NUDGE,
-                                "src": name, "dst": "neuromod",
+                                "src": name, "dst": "neuromod_module",
                                 "payload": {
                                     "nudge_map": _ttargets,
                                     "max_delta": 0.05,
@@ -2303,7 +2303,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
             send_queue.put({
                 "type": bus.NEUROMOD_EXTERNAL_NUDGE,
                 "src": name,
-                "dst": "neuromod",
+                "dst": "neuromod_module",
                 "payload": {
                     "nudge_map": nudge_map,
                     "max_delta": float(max_delta),
@@ -3512,7 +3512,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         _has_ss = "SPIRIT_SELF" in str(
                             _meta_result.get("chain_primitives", []))
                         _send_msg(send_queue, bus.SOCIAL_CATALYST, name,
-                                  "social", {
+                                  "social_worker", {
                                       "type": "eureka_spirit"
                                               if _has_ss else "eureka",
                                       "significance": 0.95 if _has_ss
@@ -3543,7 +3543,7 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         )
                     if _meta_result.get("primitive") == "BREAK":
                         _send_msg(send_queue, bus.SOCIAL_CATALYST, name,
-                                  "social", {
+                                  "social_worker", {
                                       "type": "vulnerability",
                                       "significance": 0.4,
                                       "content": (

@@ -643,7 +643,7 @@ def _orchestrator_loop(
 
         # SOCIAL_CATALYST(dream_summary) — -3 catalyst-producer site #5 close
         # (moved from spirit_worker.py:8110-8120).
-        _send(send_queue, SOCIAL_CATALYST, name, "social", {
+        _send(send_queue, SOCIAL_CATALYST, name, "social_worker", {
             "type": "dream_summary",
             "significance": 0.7,
             "content": "Meditation #%d: %d memories crystallized, %d pruned" % (

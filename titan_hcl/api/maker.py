@@ -147,7 +147,7 @@ async def x_force_post(request: Request):
     try:
         from titan_hcl.bus import make_msg, X_FORCE_POST
         bus.publish(make_msg(
-            X_FORCE_POST, "maker_api", "social", {
+            X_FORCE_POST, "maker_api", "social_worker", {
                 "topic": topic,
                 "text_hint": text_hint,
                 "catalyst_type": catalyst_type,

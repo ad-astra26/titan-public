@@ -1581,7 +1581,7 @@ def create_pre_hook(plugin):
                                      "(nudge skipped): %s", _nm_err)
                     if _nm_targets:
                         bus.publish(make_msg(
-                            bus.NEUROMOD_EXTERNAL_NUDGE, "interface", "neuromod", {
+                            bus.NEUROMOD_EXTERNAL_NUDGE, "interface", "neuromod_module", {
                                 "nudge_map": _nm_targets,
                                 "max_delta": 0.02,
                                 "developmental_age": 1.0,

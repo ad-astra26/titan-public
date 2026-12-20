@@ -562,7 +562,7 @@ def _publish_affective_nudge(send_queue: Any, name: str, shm_bank: Any,
             dev_age = float(pi.get("developmental_age", 0.0) or 0.0)
         except Exception:
             dev_age = 0.0
-    _send(send_queue, bus.NEUROMOD_EXTERNAL_NUDGE, name, "neuromod", {
+    _send(send_queue, bus.NEUROMOD_EXTERNAL_NUDGE, name, "neuromod_module", {
         "nudge_map": {modulator: nudge.target},
         "max_delta": nudge.magnitude,
         "developmental_age": dev_age,

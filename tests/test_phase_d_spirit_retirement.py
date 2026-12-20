@@ -69,7 +69,9 @@ def test_agno_hooks_emitters_repointed():
     from titan_hcl.modules import agno_hooks
     src = inspect.getsource(agno_hooks)
     # Recall bridge: nudge → neuromod (target-shaped), legs → cognitive_worker
-    assert 'bus.NEUROMOD_EXTERNAL_NUDGE, "interface", "neuromod"' in src
+    # The 2026-05 retirement repointed this at "neuromod" — a name nothing registers (the worker is `neuromod_module`),
+    # and this line pinned it. The route is checked against the registry in tests/test_targeted_sends_reach_a_handler.py.
+    assert 'bus.NEUROMOD_EXTERNAL_NUDGE, "interface", "neuromod_module"' in src
     assert 'bus.MEMORY_RECALL_PERTURBATION, "interface", "cognitive_worker"' in src
     # Reflex reward → NS_REWARD (no dst="spirit", no REFLEX_REWARD emit)
     assert 'NS_REWARD, "titan_vm", "all"' in src

@@ -248,7 +248,7 @@ def _maybe_emit_onchain_anchor_catalyst(
         send_queue.put({
             "type": bus.SOCIAL_CATALYST,
             "src": name,
-            "dst": "social",
+            "dst": "social_worker",
             "payload": {
                 "type": "onchain_anchor",
                 "significance": 0.4,
