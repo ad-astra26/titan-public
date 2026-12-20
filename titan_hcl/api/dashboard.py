@@ -6705,7 +6705,7 @@ async def post_v4_meta_event_reward(request: Request):
 
         from titan_hcl.bus import make_msg
         titan_state.bus.publish(make_msg(
-            bus.META_EVENT_REWARD, "events_teacher", "spirit", {
+            bus.META_EVENT_REWARD, "events_teacher", "cognitive_worker", {
                 "quality": quality,
                 "window_number": window_number,
                 "titan_id": titan_id,
@@ -9298,7 +9298,7 @@ async def post_v4_social_perception(request: Request):
                                     _p11p12_sid, _p11p12_quality)
                         try:
                             titan_state.bus.publish(make_msg(
-                                bus.META_PERSONA_REWARD, "persona", "spirit", {
+                                bus.META_PERSONA_REWARD, "persona", "cognitive_worker", {
                                     "quality": float(_p11p12_quality),
                                     "session_id": _p11p12_sid,
                                 }))

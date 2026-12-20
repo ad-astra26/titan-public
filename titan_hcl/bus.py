@@ -967,7 +967,7 @@ def emit_meta_cgn_signal(
     msg = {
         "type": META_CGN_SIGNAL,
         "src": src,
-        "dst": "spirit",
+        "dst": "cognitive_worker",
         "ts": now,
         "rid": None,
         "payload": payload,

@@ -1020,7 +1020,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                 _vdelta, _gdelta,
                                 _pending.get("primitives", []))
                             _send_msg(send_queue, bus.META_LANGUAGE_REWARD,
-                                      name, "spirit", {
+                                      name, "cognitive_worker", {
                                           "chain_id": _cid,
                                           "reward": _ext,
                                           "vocab_delta": _vdelta,

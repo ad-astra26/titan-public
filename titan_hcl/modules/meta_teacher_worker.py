@@ -1004,13 +1004,13 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
 
         # Publish META_TEACHER_FEEDBACK (dst="spirit" — routed to chain_iql)
         _send_msg(
-            send_queue, bus.META_TEACHER_FEEDBACK, name, "spirit", fb_payload)
+            send_queue, bus.META_TEACHER_FEEDBACK, name, "cognitive_worker", fb_payload)
 
         # Publish per-primitive META_TEACHER_GROUNDING (dst="spirit" —
         # spirit_worker routes to meta_cgn.handle_teacher_grounding)
         for gp in gr_payloads:
             _send_msg(
-                send_queue, bus.META_TEACHER_GROUNDING, name, "spirit", gp)
+                send_queue, bus.META_TEACHER_GROUNDING, name, "cognitive_worker", gp)
 
         if fb_payload.get("suggested_primitives"):
             try:

@@ -1165,6 +1165,10 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                             "[MetaService] outcome handler error: %s",
                             _mso_err)
 
+            elif msg_type in META_INPUT_TYPES:
+                # The meta-reasoning inputs the spirit_worker used to receive.
+                _dispatch_meta_input(state_refs, msg)
+
             elif msg_type == bus.CGN_CONCEPT_GROUNDED:
                 _me = state_refs.get("meta_engine")
                 if _me is not None:
@@ -2092,6 +2096,72 @@ def _dispatch_episode_record(state_refs: dict, payload: dict) -> None:
     except Exception as _ep_err:
         logger.debug(
             "[CognitiveWorker] EPISODE_RECORD record raised: %s", _ep_err)
+
+
+META_INPUT_TYPES = frozenset({
+    bus.META_CGN_SIGNAL, bus.META_TEACHER_FEEDBACK, bus.META_TEACHER_GROUNDING, bus.META_LANGUAGE_REWARD,
+    bus.META_EVENT_REWARD, bus.META_PERSONA_REWARD, bus.CGN_STATE_SNAPSHOT,
+})
+
+
+def _dispatch_meta_input(state_refs: dict, msg: dict) -> None:
+    """Apply one targeted meta-reasoning input to the engine it is for."""
+    msg_type = msg.get("type")
+    payload = msg.get("payload", {}) or {}
+    meta_engine = state_refs.get("meta_engine")
+    try:
+        if msg_type == bus.CGN_STATE_SNAPSHOT:
+            coordinator = state_refs.get("coordinator")
+            if coordinator is not None and isinstance(payload, dict):
+                coordinator.update_cgn_snapshot(payload)
+            return
+        if meta_engine is None:
+            logger.debug("[MetaInput] %s received before the meta engine exists — dropped", msg_type)
+            return
+        meta_cgn = getattr(meta_engine, "_meta_cgn", None)
+
+        if msg_type == bus.META_CGN_SIGNAL:
+            event_type = str(payload.get("event_type", ""))
+            if meta_cgn is not None and event_type:
+                meta_cgn.handle_cross_consumer_signal(
+                    consumer=str(payload.get("consumer", msg.get("src", "unknown"))),
+                    event_type=event_type,
+                    intensity=float(payload.get("intensity", 1.0)),
+                    domain=payload.get("domain"),
+                    narrative_context=payload.get("narrative_context"),
+                )
+
+        elif msg_type == bus.META_TEACHER_GROUNDING:
+            if meta_cgn is not None:
+                meta_cgn.handle_teacher_grounding(payload)
+
+        elif msg_type == bus.META_TEACHER_FEEDBACK:
+            chain_iql = getattr(meta_engine, "_chain_iql", None)
+            chain_id = int(payload.get("chain_id", -1))
+            alpha = float(payload.get("reward_bonus", 0.0))
+            if payload.get("llm_ok", False) and chain_iql is not None and chain_id >= 0 and alpha > 0.0:
+                applied = chain_iql.apply_external_reward(
+                    chain_id=chain_id, external_reward=float(payload.get("quality_score", 0.5)), alpha=alpha)
+                logger.info("[MetaTeacher] chain=%d q=%.2f α=%.3f applied=%s",
+                            chain_id, float(payload.get("quality_score", 0.5)), alpha, applied)
+
+        elif msg_type == bus.META_LANGUAGE_REWARD:
+            chain_id = int(payload.get("chain_id", -1))
+            if chain_id >= 0 and meta_engine.add_external_reward(chain_id, float(payload.get("reward", 0.0))):
+                logger.info("[META_LANGUAGE] Reward applied chain_id=%d reward=%.3f vocab_delta=%d grounded_delta=%d",
+                            chain_id, float(payload.get("reward", 0.0)),
+                            payload.get("vocab_delta", 0), payload.get("grounded_delta", 0))
+
+        elif msg_type in (bus.META_EVENT_REWARD, bus.META_PERSONA_REWARD):
+            # These carry no chain_id: the reward is for whatever chain concluded last (a persona session or an events
+            # window scores AFTER the chain). No chain concluded yet → nothing to reward, and nothing is misapplied.
+            chain_id = meta_engine.get_last_chain_id()
+            quality = float(payload.get("quality", 0.0))
+            if chain_id >= 0 and meta_engine.add_external_reward(chain_id, quality):
+                logger.info("[%s] Reward applied chain_id=%d quality=%.3f",
+                            "META_EVENTS" if msg_type == bus.META_EVENT_REWARD else "META_PERSONA", chain_id, quality)
+    except Exception as _mi_err:  # noqa: BLE001 — one bad payload must not kill the dispatch loop; it is said, loudly
+        logger.warning("[MetaInput] %s handler error: %s", msg_type, _mi_err)
 
 
 def _dispatch_stimulus(state_refs: dict, msg_type: str, payload: dict) -> None:

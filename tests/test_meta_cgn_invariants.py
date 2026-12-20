@@ -212,10 +212,8 @@ def test_emit_helper_accepts_mapped_tuple():
     assert msg["payload"]["event_type"] == event_type
 
 
-def test_meta_cgn_signal_routes_to_spirit():
-    """Regression: META_CGN_SIGNAL must route to a registered DivineBus subscriber. The consumer
-    (handle_cross_consumer_signal) lives in the 'spirit' subprocess, so dst must be 'spirit'.
-    """
+def test_meta_cgn_signal_routes_to_a_REGISTERED_subscriber():
+    """Regression: META_CGN_SIGNAL must route to a registered bus subscriber."""
     from titan_hcl.bus import emit_meta_cgn_signal, _emit_gate_last_ts
     from titan_hcl.logic.meta_cgn import SIGNAL_TO_PRIMITIVE
 
@@ -237,11 +235,16 @@ def test_meta_cgn_signal_routes_to_spirit():
     )
     assert len(q.items) == 1
     msg = q.items[0]
-    assert msg["dst"] == "spirit", (
-        f"META_CGN_SIGNAL dst must be 'spirit' (consumer lives in spirit "
-        f"worker), got {msg['dst']!r}. No module is registered as 'meta' "
-        f"so routing to dst='meta' silently drops at DivineBus.publish."
-    )
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    if (root / "scripts" / "check_bus_destinations.py").is_file():      # our gate script is not part of the published tree
+        sys.path.insert(0, str(root / "scripts"))
+        import check_bus_destinations as gate
+        assert msg["dst"] in gate.registry(root), (
+            f"META_CGN_SIGNAL is sent to {msg['dst']!r}, a name nothing registers — the broker drops it without an error.")
+    assert msg["dst"] == "cognitive_worker", (
+        f"META_CGN_SIGNAL goes to {msg['dst']!r}; MetaCGN lives in cognitive_worker.")
 
 
 # ======================================================================

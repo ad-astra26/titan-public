@@ -772,7 +772,7 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
                     try:
                         _snap = cgn.get_vm_snapshot()
                         _send_msg(send_queue, bus.CGN_STATE_SNAPSHOT,
-                                  name, "spirit", _snap)
+                                  name, "cognitive_worker", _snap)
                     except Exception as _e:
                         swallow_warn('[CGNWorker] snapshot emit failed', _e,
                                      key="modules.cgn_worker.snapshot_emit_failed", throttle=100)
