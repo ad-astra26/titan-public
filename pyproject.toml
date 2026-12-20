@@ -126,4 +126,8 @@ include = ["titan_hcl*", "scripts*"]
 # ── Pytest Configuration ───────────────────────────────────────────────────────
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# An undeclared marker is an ERROR, never a silent no-op (tests/test_marker_registry.py, shared from _template). Every
+# marker Titan uses today is registered by pytest or a plugin (asyncio, anyio); a project marker is declared under
+# `markers` below, once. Never `-n` here: falsify.py would inherit the workers.
+addopts = "--strict-markers"
 testpaths = ["tests"]
