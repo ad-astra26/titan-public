@@ -2,15 +2,14 @@
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import time
 from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_TOKEN = "8531091229:AAElGsqbsLDvDfxaCwMwG1qGdBzyVlksI0c"
-_DEFAULT_CHAT_ID = "0"
+# No token or chat id lives here: which bot carries an alert is resolved, per call, by
+# titan_hcl/utils/maker_telegram.py (config + ~/.titan/secrets.toml, env-overridable).
 _DEFAULT_RATE_LIMIT_SECONDS = 3600.0  # 1 alert per (key) per hour
 
 _last_alert_ts: dict[str, float] = {}
@@ -36,8 +35,8 @@ def send_maker_alert(
             return False
         _last_alert_ts[alert_key] = now
 
-    bot_token = token or os.environ.get("TITAN_TELEGRAM_BOT_TOKEN") or _DEFAULT_TOKEN
-    bot_chat = chat_id or os.environ.get("TITAN_TELEGRAM_CHAT_ID") or _DEFAULT_CHAT_ID
+    from titan_hcl.utils.maker_telegram import resolve_maker_telegram_creds
+    bot_token, bot_chat = resolve_maker_telegram_creds(token, chat_id)
     if not bot_token or not bot_chat:
         logger.warning("[MakerAlert] No Telegram credentials — dropping alert %s", alert_key)
         return False

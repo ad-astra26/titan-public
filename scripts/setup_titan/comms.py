@@ -8,7 +8,7 @@ from .preflight import Result
 from .prompts import Prompter, StdinPrompter
 from .ui import cprint
 
-# BotFather emits tokens shaped like `8531091229:AAElGsqbsLDvDfxaCwMwG1qGdBzyVlksI0c`
+# BotFather emits tokens shaped like `<8-10 digit bot id>:<35-character secret>`
 # (numeric chat id : alphanumeric secret). Strict enough to catch fat-fingered keys.
 TELEGRAM_TOKEN_RE = re.compile(r"^\d{8,}:[A-Za-z0-9_-]{30,}$")
 

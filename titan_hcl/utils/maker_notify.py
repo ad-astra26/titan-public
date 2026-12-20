@@ -7,29 +7,11 @@ import time
 from pathlib import Path
 from typing import Optional
 from titan_hcl.utils.silent_swallow import swallow_warn
-from titan_hcl.params import load_titan_params
 
 logger = logging.getLogger(__name__)
 
 _DEDUP_STATE_PATH = "data/backup_telegram_dedup.json"
 _DEFAULT_COOLDOWN_S = 86400  # 1 day
-
-
-def _get_telegram_creds() -> tuple[Optional[str], Optional[str]]:
-    """Resolve (bot_token, maker_chat_id) from config."""
-    try:
-        cfg = load_titan_params()
-        ch = cfg.get("channels", {}).get("telegram", {}) or {}
-        mr = cfg.get("maker_relationship", {}) or {}
-        # Try both common keys
-        token = (ch.get("telegram_bot_token")
-                 or ch.get("bot_token")
-                 or cfg.get("telegram_bot_token"))
-        chat_id = mr.get("maker_telegram_id")
-        return token, chat_id
-    except Exception as e:
-        logger.debug("[MakerNotify] Creds lookup failed: %s", e)
-        return None, None
 
 
 def _load_dedup() -> dict:
@@ -121,7 +103,8 @@ def notify_maker(alert_class: str, titan_id: str, text: str,
     # Channel-2 app sink — additive, best-effort, independent of Telegram.
     _enqueue_app_sink(alert_class, titan_id, text)
 
-    token, chat_id = _get_telegram_creds()
+    from titan_hcl.utils.maker_telegram import resolve_maker_telegram_creds
+    token, chat_id = resolve_maker_telegram_creds()
     if not token or not chat_id:
         # App-sink-only delivery — still mark the cooldown so the app isn't re-notified.
         logger.debug("[MakerNotify] No Telegram creds — app-sink only")
