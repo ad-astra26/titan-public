@@ -92,6 +92,10 @@ sovereign = [
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
+    # anchorpy registers a pytest plugin (entry point) that imports `pytest_xprocess.getrootdir`; 0.19+ removed it, and
+    # then EVERY pytest run — in any directory, the shared gates' temp-dir runs included — dies at startup. anchorpy
+    # declares exactly this range for its plugin. Guarded by tests/test_pytest_starts_with_no_flags.py.
+    "pytest-xprocess>=0.18.1,<0.19",
     "reportlab>=4.0.0",              # PDF generation (test fixtures)
     "python-docx>=1.1.0",           # DOCX generation (test fixtures)
     "python-pptx>=0.6.23",          # PPTX generation (test fixtures)
