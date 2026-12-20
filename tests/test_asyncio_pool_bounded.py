@@ -1,13 +1,14 @@
 """Tests for the bounded asyncio default-executor pool sizing."""
-import os
+import importlib.util
+import pathlib
 import sys
 
-# Make scripts/ importable so we can pull `_resolve_asyncio_pool_size` from titan_hcl.py
-_SCRIPTS = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "scripts"))
-if _SCRIPTS not in sys.path:
-    sys.path.insert(0, _SCRIPTS)
-
-from titan_hcl import _resolve_asyncio_pool_size  # noqa: E402
+_SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "titan_hcl.py"
+_spec = importlib.util.spec_from_file_location("titan_hcl_entry_script", _SCRIPT)
+_entry = importlib.util.module_from_spec(_spec)
+sys.modules["titan_hcl_entry_script"] = _entry
+_spec.loader.exec_module(_entry)
+_resolve_asyncio_pool_size = _entry._resolve_asyncio_pool_size
 
 
 def test_default_returns_bounded_16_when_no_config():
