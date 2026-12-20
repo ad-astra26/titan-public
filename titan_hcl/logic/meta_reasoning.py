@@ -1668,7 +1668,8 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
             self.max_chain_length = int(mcl)
             self._auto_max_parallel = 2
         self.min_chain_length = cfg.get("min_chain_length", 3)
-        self.save_dir = cfg.get("save_dir", "./data/reasoning")
+        from titan_hcl.core.shadow_data_dir import resolve_data_path
+        self.save_dir = cfg.get("save_dir", resolve_data_path("data/reasoning"))
         self._delegate_bias_strength = cfg.get("delegate_bias_strength", 0.5)
         self._delegate_max_bias = cfg.get("delegate_max_bias", 3.0)
         self._delegate_max_wait_ticks = cfg.get("delegate_max_wait_ticks", 12)
@@ -1768,7 +1769,7 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
                 self._meta_cgn = MetaCGNConsumer(
                     send_queue=self._send_queue,
                     titan_id=self._titan_id,
-                    save_dir=cfg.get("meta_cgn_save_dir", "data/meta_cgn"),
+                    save_dir=cfg.get("meta_cgn_save_dir", resolve_data_path("data/meta_cgn")),
                     module_name="spirit",
                     # Microkernel v2 part 2 (S4): pass cgn_config so
                     # CGNConsumerClient.ShmWeightReader picks correct mode.

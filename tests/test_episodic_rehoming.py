@@ -4,6 +4,11 @@ import tempfile
 
 from titan_hcl.logic.episodic_memory import (
     EpisodicMemory, compute_significance, SIGNIFICANCE_THRESHOLD)
+import pytest
+
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
 
 
 # ── 1. Emergent significance = surprise, and it HABITUATES (no constants) ──────

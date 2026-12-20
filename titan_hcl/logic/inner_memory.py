@@ -20,7 +20,13 @@ DEFAULT_TIME_SINCE = 3600.0
 class InnerMemoryStore:
     """Titan's inner experience memory — mirrors Inner/Outer Trinity structure."""
 
-    def __init__(self, db_path: str = "./data/inner_memory.db"):
+    def __init__(self, db_path: Optional[str] = None):
+        # Default through TITAN_DATA_DIR (the kernel's per-worker data dir; shadow kernels and tests
+        # redirect it): the bare "./data/inner_memory.db" default made every internal `InnerMemoryStore()`
+        # (gateway, life-force builder, warmers, …) write the repo's data/ from tests.
+        if db_path is None:
+            from titan_hcl.core.shadow_data_dir import resolve_data_path
+            db_path = resolve_data_path("data/inner_memory.db")
         self._db_path = db_path
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()

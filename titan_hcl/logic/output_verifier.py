@@ -104,7 +104,10 @@ def quarantine_blocked_draft(draft: str, violations: list, channel: str,
         import os as _os
         import time as _time
 
-        d = out_dir or DEFAULT_QUARANTINE_DIR
+        # Through TITAN_DATA_DIR like every persistence path (the kernel sets it per worker; shadow kernels
+        # and tests redirect it) — a bare relative default wrote the repo's data/ from any test.
+        from titan_hcl.core.shadow_data_dir import resolve_data_path
+        d = out_dir or resolve_data_path(DEFAULT_QUARANTINE_DIR)
         _os.makedirs(d, mode=0o700, exist_ok=True)
         path = _os.path.join(d, f"block_{_time.time():.6f}.json")
         payload = {

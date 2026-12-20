@@ -13,6 +13,10 @@ from titan_hcl.logic.meta_reasoning import (
     MetaReasoningEngine,
 )
 
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # contracts live INSIDE the package (titan_hcl/contracts/...) so

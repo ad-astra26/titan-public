@@ -20,9 +20,9 @@ HELIUS_RPC_URL = os.environ.get(
 
 
 @pytest.fixture
-def test_env(tmp_path):
+def test_env(titan_data_dir):
     """Provide an isolated temp directory for ZK queue persistence tests."""
-    return tmp_path
+    return titan_data_dir
 
 
 # ---------------------------------------------------------------------------

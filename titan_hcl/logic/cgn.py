@@ -169,14 +169,17 @@ class ConceptGroundingNetwork:
     ASSOC_DELTA_RANGE = (-0.1, 0.2)
     CTX_WEIGHT_RANGE = (0.0, 1.0)
 
-    def __init__(self, db_path: str = "./data/inner_memory.db",
-                 state_dir: str = "./data/cgn",
+    def __init__(self, db_path: "str | None" = None,
+                 state_dir: "str | None" = None,
                  value_lr: float = 1e-4,
                  policy_lr: float = 3e-4,
                  gamma: float = 0.99,
                  haov_config: dict = None,
                  causal_generator_config: dict = None,
                  iql_config: dict = None):
+        from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+        db_path = db_path or _rdp("data/inner_memory.db")
+        state_dir = state_dir or _rdp("data/cgn")
         self._db_path = db_path
         self._state_dir = state_dir
         self._gamma = gamma

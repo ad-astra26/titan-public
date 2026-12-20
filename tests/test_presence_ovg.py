@@ -7,6 +7,10 @@ import pytest
 from titan_hcl.logic.output_verifier import OutputVerifier
 from titan_hcl.logic.presence_recall import render_presence_context_block
 
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 def _hard_memory_violation(violations):
     return any(v.startswith("HARD") and "memory claim" in v for v in violations)

@@ -444,11 +444,14 @@ class MetaCGNConsumer:
     """META-CGN consumer client — registers primitives as CGN concepts."""
 
     def __init__(self, send_queue=None, titan_id: str = "T1",
-                 save_dir: str = "data/meta_cgn",
+                 save_dir: "str | None" = None,
                  module_name: str = "spirit",
                  shm_path: str = "/dev/shm/cgn_live_weights.bin",
                  cgn_config: dict | None = None,
                  ema_decay_gamma: float | None = None):
+        if save_dir is None:
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            save_dir = _rdp("data/meta_cgn")
         self._send_queue = send_queue
         self._titan_id = titan_id
         self._save_dir = save_dir

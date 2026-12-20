@@ -15,11 +15,9 @@ logger = logging.getLogger(__name__)
 
 def _titan_data_dir(titan_id: Optional[str] = None) -> Path:
     """Resolve the per-Titan persistence directory."""
-    try:
-        from titan_hcl.core.state_registry import resolve_titan_id
-        tid = resolve_titan_id(titan_id) if titan_id is None else titan_id
-    except Exception:
-        tid = titan_id or "T1"
+    env = os.environ.get("TITAN_DATA_DIR")
+    if env:
+        return Path(env)
     # Project root = three levels up from this file
     root = Path(__file__).resolve().parent.parent.parent
     return root / "data"

@@ -97,8 +97,11 @@ class EmotionCluster:
 class EmotionClusterer:
     """K-means clusterer over 150D emotion feature vectors."""
 
-    def __init__(self, save_dir: str = "data/emot_cgn",
+    def __init__(self, save_dir: "str | None" = None,
                  recenter_interval_s: float = 7 * 86400):
+        if save_dir is None:
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            save_dir = _rdp("data/emot_cgn")
         self._save_dir = save_dir
         self._recenter_interval_s = float(recenter_interval_s)
 

@@ -7,6 +7,10 @@ import pytest
 from titan_hcl import bus
 from titan_hcl.modules import neuromod_worker as nw
 
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 def test_neuromod_names_canonical_order():
     """row 574 + neuromodulator.py:33-38 — order is byte-locked. Drift = silent slot-layout corruption."""

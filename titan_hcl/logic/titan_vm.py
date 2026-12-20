@@ -80,7 +80,10 @@ class VMRuntimeState:
 
     SCHEMA_VERSION = 1
 
-    def __init__(self, data_dir: str = "data/neural_nervous_system", load: bool = True):
+    def __init__(self, data_dir: "str | None" = None, load: bool = True):
+        if data_dir is None:
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            data_dir = _rdp("data/neural_nervous_system")
         self._data_dir = data_dir
         self._state_path = os.path.join(data_dir, "titan_vm_runtime.json")
         self.ema_state: dict[str, dict[str, float]] = {}
@@ -178,7 +181,7 @@ class TitanVM:
 
     def __init__(self, state_register=None, bus=None, config: dict | None = None,
                  runtime_state: Optional[VMRuntimeState] = None,
-                 runtime_data_dir: str = "data/neural_nervous_system"):
+                 runtime_data_dir: "str | None" = None):  # None → VMRuntimeState's TITAN_DATA_DIR default
         self._state_register = state_register
         self._bus = bus
         cfg = config or {}

@@ -2,6 +2,10 @@
 import pytest
 from titan_hcl.logic.agency.assessment import SelfAssessment, ENRICHMENT_MAP
 
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 def _make_action_result(
     success=True, posture="research", helper="web_search",

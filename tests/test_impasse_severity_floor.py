@@ -6,6 +6,10 @@ import numpy as np
 from titan_hcl.logic.cgn import ConceptGroundingNetwork
 from titan_hcl.logic.cgn_types import CGNConsumerConfig, CGNTransition
 
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 def _cgn_with_window(rewards, consumer="language"):
     """A CGN whose recent window for `consumer` carries exactly `rewards`."""

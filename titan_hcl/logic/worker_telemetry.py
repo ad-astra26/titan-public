@@ -96,8 +96,14 @@ class Telemetry:
         self._cfg = _resolve_config(config)
         self._enabled = bool(self._cfg["enabled"])
         self._ring: "deque[tuple]" = deque(maxlen=int(self._cfg["ring_cap"]))
-        self._db_path = os.path.join(
-            str(self._cfg["db_dir"]), f"telemetry_{worker_name}.db")
+        # The default (data-relative) dir resolves through TITAN_DATA_DIR — the kernel's per-worker data
+        # dir; shadow kernels and tests redirect it. A cwd-relative "data" wrote the repo's data/ from tests.
+        _db_dir = str(self._cfg["db_dir"])
+        if _db_dir in ("data", "./data") or _db_dir.startswith(("data/", "./data/")):
+            from titan_hcl.core.shadow_data_dir import resolve_data_path
+            _db_dir = resolve_data_path(_db_dir)
+        self._db_dir = _db_dir
+        self._db_path = os.path.join(_db_dir, f"telemetry_{worker_name}.db")
         self._stop = threading.Event()
         self._flusher: Optional[threading.Thread] = None
         self._started_monotonic = time.monotonic()
@@ -262,8 +268,7 @@ class Telemetry:
             return None
         try:
             if self._freeze_dump_fp is None:
-                path = os.path.join(
-                    str(self._cfg["db_dir"]), f"freeze_{self.worker}.txt")
+                path = os.path.join(self._db_dir, f"freeze_{self.worker}.txt")
                 # Capture any dump left by the PRIOR run (incl. the freeze that
                 # killed it — the signal we most want) into a one-shot buffer,
                 # then truncate so subsequent boots never re-ingest it.

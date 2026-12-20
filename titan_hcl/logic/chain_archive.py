@@ -16,7 +16,10 @@ logger = logging.getLogger("titan.chain_archive")
 class ChainArchive:
     """Persistent archive of reasoning chains for meta-reasoning recall."""
 
-    def __init__(self, db_path: str = "./data/inner_memory.db"):
+    def __init__(self, db_path: "str | None" = None):
+        if db_path is None:  # through TITAN_DATA_DIR (kernel's per-worker data dir; tests redirect it)
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            db_path = _rdp("data/inner_memory.db")
         self._db_path = db_path
         self._client = get_client(caller_name="chain_archive")
         self._init_tables()

@@ -7,6 +7,7 @@ import time
 import logging
 from dataclasses import dataclass, field
 from typing import Optional
+from titan_hcl.core.shadow_data_dir import resolve_data_path
 from titan_hcl.params import get_params
 from titan_hcl.params import load_titan_params
 
@@ -371,7 +372,7 @@ class SocialPressureMeter:
         """Rolling post counts from SQLite ledger (survives restarts)."""
         try:
             import sqlite3
-            db = sqlite3.connect("./data/social_graph.db", timeout=2)
+            db = sqlite3.connect(resolve_data_path("data/social_graph.db"), timeout=2)
             now = time.time()
             hourly = db.execute(
                 "SELECT COUNT(*) FROM engagement_ledger WHERE action='post' AND timestamp > ?",
@@ -435,7 +436,7 @@ class SocialPressureMeter:
         # Record in SQLite ledger for rolling window (survives restarts)
         try:
             import sqlite3
-            db = sqlite3.connect("./data/social_graph.db", timeout=2)
+            db = sqlite3.connect(resolve_data_path("data/social_graph.db"), timeout=2)
             db.execute(
                 "INSERT INTO engagement_ledger (tweet_id, user_name, action, timestamp) VALUES (?,?,?,?)",
                 (post_id or f"post_{int(time.time())}", "self", "post", time.time()))
@@ -450,7 +451,7 @@ class SocialPressureMeter:
     def _load_last_post_time(self) -> float:
         """Load last post timestamp from disk (survives restarts)."""
         try:
-            with open(self._LAST_POST_FILE, "r") as f:
+            with open(resolve_data_path(self._LAST_POST_FILE), "r") as f:
                 ts = float(f.read().strip())
                 age = time.time() - ts
                 logger.info("[SocialPressure] Restored last post time (%.0fs ago)", age)
@@ -461,8 +462,9 @@ class SocialPressureMeter:
     def _save_last_post_time(self):
         """Persist last post timestamp to disk."""
         try:
-            os.makedirs(os.path.dirname(self._LAST_POST_FILE) or ".", exist_ok=True)
-            with open(self._LAST_POST_FILE, "w") as f:
+            last_post_file = resolve_data_path(self._LAST_POST_FILE)
+            os.makedirs(os.path.dirname(last_post_file) or ".", exist_ok=True)
+            with open(last_post_file, "w") as f:
                 f.write(str(self._last_post_time))
         except Exception as e:
             logger.warning("[SocialPressure] Failed to save last post time: %s", e)

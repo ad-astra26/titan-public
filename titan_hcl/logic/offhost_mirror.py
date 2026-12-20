@@ -21,7 +21,14 @@ class OffhostMirror:
         self.enabled: bool = bool(mirror_cfg.get("enabled", False))
         self.ssh_user: str = mirror_cfg.get("ssh_user", "youruser")
         self.retention_days: int = int(mirror_cfg.get("retention_days", 7))
-        self.local_base: str = mirror_cfg.get("local_base", "data/backups/mirror")
+        # A data-relative base resolves through TITAN_DATA_DIR (the kernel's per-worker data dir; shadow
+        # kernels and tests redirect it). NOTE: `config` is unused since 2c43f78db (get_params sweep), so
+        # a caller cannot inject local_base through it — TITAN_DATA_DIR is the only redirect that works.
+        _lb = mirror_cfg.get("local_base", "data/backups/mirror")
+        if isinstance(_lb, str) and _lb.startswith(("data/", "./data/")):
+            from titan_hcl.core.shadow_data_dir import resolve_data_path
+            _lb = resolve_data_path(_lb)
+        self.local_base: str = _lb
         self.hosts = []
         t2_host = mirror_cfg.get("t2_host", "")
         t2_path = mirror_cfg.get("t2_backup_path", "")

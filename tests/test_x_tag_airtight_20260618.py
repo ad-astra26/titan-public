@@ -6,8 +6,10 @@ from titan_hcl.logic.social_x_gateway import SocialXGateway
 
 
 @pytest.fixture(scope="module")
-def gw():
-    return SocialXGateway()
+def gw(tmp_path_factory):
+    # Injected paths: the bare defaults are the repo's data/ (the LIVE Titan's state in the shared checkout).
+    d = tmp_path_factory.mktemp("social_x")
+    return SocialXGateway(db_path=str(d / "social_x.db"), telemetry_path=str(d / "social_x_telemetry.jsonl"))
 
 
 def _tags(text):

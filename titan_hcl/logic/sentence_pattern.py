@@ -4,7 +4,6 @@ import json
 import logging
 import sqlite3
 from collections import Counter, defaultdict
-from pathlib import Path
 
 logger = logging.getLogger("titan.sentence_pattern")
 
@@ -25,8 +24,9 @@ class SentencePatternExtractor:
     }
 
     def __init__(self, db_path: str = None):
-        if db_path is None:
-            db_path = str(Path("data") / "inner_memory.db")
+        if db_path is None:  # through TITAN_DATA_DIR (kernel's per-worker data dir; tests redirect it)
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            db_path = _rdp("data/inner_memory.db")
         self._db_path = db_path
 
     def _connect(self):

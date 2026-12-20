@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Optional
 
 from .archetypes import (
     ArchetypeCandidate,
@@ -47,16 +47,25 @@ class ArchetypeDispatcher:
     """
 
     def __init__(self, *, gateway, social_x_db_path: str,
-                 events_teacher_db: str = "./data/events_teacher.db",
-                 social_graph_db: str = "./data/social_graph.db",
-                 inner_memory_db: str = "./data/inner_memory.db",
-                 knowledge_db: str = "./data/inner_memory.db",
-                 experience_db: str = "./data/experience_orchestrator.db",
-                 meta_wisdom_db: str = "./data/inner_memory.db",
+                 events_teacher_db: Optional[str] = None,
+                 social_graph_db: Optional[str] = None,
+                 inner_memory_db: Optional[str] = None,
+                 knowledge_db: Optional[str] = None,
+                 experience_db: Optional[str] = None,
+                 meta_wisdom_db: Optional[str] = None,
                  kuzu_graph=None,
                  recency_boost_per_day: float = 0.1,
                  recency_boost_threshold: float = 0.5,
                  recency_boost_max: float = 1.0):
+        # Unset DB paths resolve through TITAN_DATA_DIR (the kernel's per-worker data dir; shadow kernels
+        # and tests redirect it) — bare "./data/..." defaults wrote the repo's data/ from tests.
+        from titan_hcl.core.shadow_data_dir import resolve_data_path
+        events_teacher_db = events_teacher_db or resolve_data_path("data/events_teacher.db")
+        social_graph_db = social_graph_db or resolve_data_path("data/social_graph.db")
+        inner_memory_db = inner_memory_db or resolve_data_path("data/inner_memory.db")
+        knowledge_db = knowledge_db or resolve_data_path("data/inner_memory.db")
+        experience_db = experience_db or resolve_data_path("data/experience_orchestrator.db")
+        meta_wisdom_db = meta_wisdom_db or resolve_data_path("data/inner_memory.db")
         self.gateway = gateway
         self.social_x_db = social_x_db_path
         self.events_teacher_db = events_teacher_db

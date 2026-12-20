@@ -31,7 +31,7 @@ class NeuralNervousSystem:
     def __init__(
         self,
         config: dict,
-        data_dir: str = "./data/neural_nervous_system",
+        data_dir: "str | None" = None,
         vm_nervous_system=None,
     ):
         """Args: config: [neural_nervous_system] section from titan_params.toml data_dir: persistence directory for
@@ -39,6 +39,9 @@ class NeuralNervousSystem:
         """
         self.observation_space = ObservationSpace()
         self.vm_fallback = vm_nervous_system
+        if data_dir is None:
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            data_dir = _rdp("data/neural_nervous_system")
         self.data_dir = data_dir
         os.makedirs(data_dir, exist_ok=True)
 

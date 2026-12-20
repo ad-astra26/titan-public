@@ -97,8 +97,8 @@ class HealthTracker:
     """Thread-safe health tracker + decision logger + near-dup detector."""
 
     def __init__(self,
-                 health_path: str = "data/knowledge_pipeline_health.json",
-                 decision_log_path: str = "data/logs/knowledge_router_decisions.jsonl",
+                 health_path: Optional[str] = None,
+                 decision_log_path: Optional[str] = None,
                  budgets: Optional[Dict[str, int]] = None,
                  cb_fail_threshold: int = DEFAULT_CB_FAIL_THRESHOLD,
                  cb_cooldown_seconds: int = DEFAULT_CB_COOLDOWN_SECONDS,
@@ -106,6 +106,9 @@ class HealthTracker:
                  near_dup_window: int = DEFAULT_NEAR_DUP_WINDOW,
                  near_dup_jaccard: float = DEFAULT_NEAR_DUP_JACCARD,
                  on_alert: Optional[AlertCallback] = None):
+        from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+        health_path = health_path or _rdp("data/knowledge_pipeline_health.json")
+        decision_log_path = decision_log_path or _rdp("data/logs/knowledge_router_decisions.jsonl")
         self.health_path = health_path
         self.decision_log_path = decision_log_path
         self.cb_fail_threshold = int(cb_fail_threshold)

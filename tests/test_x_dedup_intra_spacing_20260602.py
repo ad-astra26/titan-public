@@ -9,6 +9,11 @@ from titan_hcl.logic.output_verifier import (
 from titan_hcl.logic.social_x.archetypes.base import (
     ArchetypeBase, DEFAULT_SAME_ARCHETYPE_SPACING_S,
 )
+import pytest
+
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────

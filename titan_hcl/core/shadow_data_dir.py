@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 def resolve_data_path(rel: str) -> str:
     """Resolve a 'data/...' relative path through TITAN_DATA_DIR env var."""
     base = os.environ.get("TITAN_DATA_DIR", "data")
+    if rel.startswith("./"):  # "./data/foo.db" is the same path as "data/foo.db"
+        rel = rel[2:]
     if rel.startswith("data/"):
         rel = rel[len("data/"):]
     elif rel == "data":

@@ -310,7 +310,10 @@ class CodingExplorer:
     """Orchestrates self-directed coding exercises."""
 
     def __init__(self, send_queue=None, config: dict = None,
-                 db_path: str = "data/inner_memory.db"):
+                 db_path: "str | None" = None):
+        if db_path is None:  # through TITAN_DATA_DIR (kernel's per-worker data dir; tests redirect it)
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            db_path = _rdp("data/inner_memory.db")
         self._send_queue = send_queue
         self._config = config or {}
         self._db_path = db_path

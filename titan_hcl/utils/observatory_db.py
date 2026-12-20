@@ -182,7 +182,10 @@ class ObservatoryDB:
     def __init__(self, db_path: str = None, writer_client=None):
         explicit_db_path = db_path is not None
         if db_path is None:
-            base = os.path.join(os.path.dirname(__file__), "..", "..", "data")
+            # TITAN_DATA_DIR first (the kernel's per-worker data dir; shadow kernels and tests redirect
+            # it), like every other persistence path; unset → <project root>/data as before.
+            base = os.environ.get("TITAN_DATA_DIR") or os.path.join(
+                os.path.dirname(__file__), "..", "..", "data")
             os.makedirs(base, exist_ok=True)
             db_path = os.path.join(base, "observatory.db")
         self._db_path = os.path.normpath(db_path)

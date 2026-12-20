@@ -16,8 +16,11 @@ _LIVE_8 = "#AI,#consciousness,#spiritual,#blockchain,#solana,#emergence,#cogniti
 
 
 @pytest.fixture()
-def teacher():
-    return EventsTeacher.from_state()
+def teacher(tmp_path):
+    # from_state's injected paths: its defaults are the repo's data/ (the LIVE Titan's state in the
+    # shared checkout) — the DB is created on construction.
+    return EventsTeacher.from_state(state_path=str(tmp_path / "events_teacher_state.json"),
+                                    db_path=str(tmp_path / "events_teacher.db"))
 
 
 def _cfg(value):

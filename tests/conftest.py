@@ -75,7 +75,7 @@ def _disable_imw_for_tests(monkeypatch):
     from titan_hcl.persistence import writer_client as _wc
 
     def _disabled(cls):
-        return cls(enabled=False, mode="disabled")
+        return cls.from_dict({"enabled": False, "mode": "disabled"})
 
     monkeypatch.setattr(
         IMWConfig, "from_titan_config", classmethod(_disabled)
@@ -83,3 +83,124 @@ def _disable_imw_for_tests(monkeypatch):
     _wc.reset_client()
     yield
     _wc.reset_client()
+
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_DATA_DIR = os.path.join(_REPO_ROOT, "data")
+
+
+def _data_is_repo_local() -> bool:
+    real = os.path.realpath(_DATA_DIR)
+    return os.path.isdir(real) and (real + os.sep).startswith(os.path.realpath(_REPO_ROOT) + os.sep)
+
+
+# Bound at import: the detector runs in teardown while a test's monkeypatches can still be active (the shared
+# `monkeypatch` fixture is torn down after this one), and tests DO patch `os.path.abspath` & co. globally.
+_scandir = os.scandir
+
+
+def _snapshot_data() -> dict:
+    """{relpath: (mtime_ns, size)} for files, {relpath/: None} for dirs — symlinks inside not followed. Pure string
+    paths (no os.path.* calls), so a test's patched os.path cannot break the snapshot.
+    """
+    snap: dict = {}
+    stack = [_DATA_DIR]
+    while stack:
+        d = stack.pop()
+        try:
+            entries = list(_scandir(d))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        for e in entries:
+            rel = "data" + e.path[len(_DATA_DIR):]
+            if "__pycache__" in rel:
+                continue
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    snap[rel + "/"] = None
+                    stack.append(e.path)
+                else:
+                    st = e.stat(follow_symlinks=False)
+                    snap[rel] = (st.st_mtime_ns, st.st_size)
+            except FileNotFoundError:
+                continue
+    return snap
+
+
+def _diff_data(before: dict, after: dict) -> list:
+    out = [f"created  {p}" for p in sorted(after.keys() - before.keys())]
+    out += [f"deleted  {p}" for p in sorted(before.keys() - after.keys())]
+    out += [f"modified {p}" for p in sorted(before.keys() & after.keys()) if before[p] != after[p]]
+    return out
+
+
+_DATA_GUARD = {"on": None, "last": None}
+
+
+def _data_guard_on() -> bool:
+    if _DATA_GUARD["on"] is None:
+        _DATA_GUARD["on"] = _data_is_repo_local()
+        if not _DATA_GUARD["on"]:
+            sys.stderr.write(
+                "\n\u26a0\ufe0f  data/ resolves OUTSIDE this checkout (%s) — the LIVE runtime state.\n"
+                "   Tests that write under data/ would corrupt it, and the per-test data/ write detector\n"
+                "   cannot tell their writes from the running Titan's. Run the suite in a worktree.\n\n"
+                % os.path.realpath(_DATA_DIR))
+    return _DATA_GUARD["on"]
+
+
+def pytest_sessionstart(session):
+    if _data_guard_on():
+        _DATA_GUARD["last"] = _snapshot_data()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if _DATA_GUARD["on"] and _DATA_GUARD["last"] is not None:
+        changed = _diff_data(_DATA_GUARD["last"], _snapshot_data())
+        if changed:
+            sys.stderr.write("\n\U0001F534 data/ changed AFTER the last test (a session-scoped fixture's teardown?):\n   "
+                             + "\n   ".join(changed[:50]) + "\n")
+            session.exitstatus = 1
+
+
+@pytest.fixture(autouse=True)
+def _no_writes_under_repo_data():
+    if not _data_guard_on():
+        yield
+        return
+    before = _snapshot_data()
+    last = _DATA_GUARD["last"]
+    _DATA_GUARD["last"] = before
+    early = _diff_data(last, before) if last is not None else []
+    yield
+    after = _snapshot_data()
+    _DATA_GUARD["last"] = after
+    changed = _diff_data(before, after)
+    msg = []
+    if early:
+        msg.append("data/ was changed BEFORE this test's function scope — by collection (a module-level write) or a "
+                   "module/class/session fixture (under xdist possibly a concurrent worker):\n   " + "\n   ".join(early[:50]))
+    if changed:
+        msg.append("this test wrote under the repo's data/ (in the shared checkout that is the LIVE Titan's state) — "
+                   "inject a tmp_path into the product object's persistence path:\n   " + "\n   ".join(changed[:50]))
+    if msg:
+        pytest.fail("\n".join(msg), pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_titan_data_dir():
+    """Every test starts with TITAN_DATA_DIR UNSET (production's default `data`), and whatever it leaves is
+    discarded.
+    """
+    os.environ.pop("TITAN_DATA_DIR", None)
+    yield
+    os.environ.pop("TITAN_DATA_DIR", None)
+
+
+@pytest.fixture
+def titan_data_dir(tmp_path, monkeypatch):
+    """This test's own TITAN_DATA_DIR — the data dir the kernel hands every worker in production."""
+    d = tmp_path / "titan_data"
+    d.mkdir()
+    monkeypatch.setenv("TITAN_DATA_DIR", str(d))
+    return d

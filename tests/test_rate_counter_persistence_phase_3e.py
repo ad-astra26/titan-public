@@ -9,21 +9,9 @@ from titan_hcl.core.rolling_state_persistence import RollingStateStore
 
 
 @pytest.fixture()
-def isolate_data_dir(tmp_path, monkeypatch):
-    """Force RollingStateStore to write under tmp_path/data/dim_history."""
-    # Patch the resolution helper so the store writes under tmp_path.
-    import titan_hcl.core.rolling_state_persistence as rsp
-
-    real = rsp._titan_data_dir
-
-    def fake(titan_id=None):
-        d = tmp_path / "data"
-        d.mkdir(parents=True, exist_ok=True)
-        return d
-
-    monkeypatch.setattr(rsp, "_titan_data_dir", fake)
-    yield tmp_path
-    monkeypatch.setattr(rsp, "_titan_data_dir", real)
+def isolate_data_dir(titan_data_dir):
+    """RollingStateStore writes under this test's TITAN_DATA_DIR (<tmp>/titan_data/dim_history)."""
+    yield titan_data_dir.parent
 
 
 def test_rolling_store_round_trip_actions(isolate_data_dir):

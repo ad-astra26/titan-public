@@ -4,7 +4,6 @@ import logging
 import re
 import sqlite3
 import time
-from pathlib import Path
 from typing import Optional
 from titan_hcl.utils.silent_swallow import swallow_warn
 
@@ -39,7 +38,10 @@ class GrammarPatternLibrary:
     """Stores and retrieves learned grammar patterns for L8 composition."""
 
     def __init__(self, db_path: str = None):
-        self._db_path = db_path or str(Path("data") / "inner_memory.db")
+        if db_path is None:  # through TITAN_DATA_DIR (kernel's per-worker data dir; tests redirect it)
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            db_path = _rdp("data/inner_memory.db")
+        self._db_path = db_path
         self._ensure_table()
         self._cache: list[dict] = []
         self._cache_ts: float = 0

@@ -376,7 +376,12 @@ class EngramStore:
         self._clock = clock
         # the learned grounding combiner. Loaded once; inactive (→
         # blend) until a train-step beats the blend on held-out citation AUC.
-        self._combiner_path = combiner_path or _DEFAULT_COMBINER_PATH
+        if combiner_path is None:
+            # Through TITAN_DATA_DIR (the kernel's per-worker data dir; shadow kernels and tests redirect
+            # it) — the cwd-relative default wrote the repo's data/ from every in-process worker test.
+            from titan_hcl.core.shadow_data_dir import resolve_data_path
+            combiner_path = resolve_data_path(_DEFAULT_COMBINER_PATH)
+        self._combiner_path = combiner_path
         self._combiner = GroundingCombiner.load(self._combiner_path)
 
     # ── Public surface ────────────────────────────────────────

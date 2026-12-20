@@ -61,12 +61,15 @@ def classify_word_type(word: str) -> str:
 # ── Vocabulary Loading ───────────────────────────────────────────────
 
 def load_vocabulary(
-    db_path: str = "./data/inner_memory.db",
+    db_path: "str | None" = None,  # None → data/inner_memory.db through TITAN_DATA_DIR
     top_k: int = 100,
     explore_k: int = 28,
 ) -> list[dict]:
     """Load vocabulary from DB: top_k by confidence + explore_k random exploration words."""
     vocab = []
+    if db_path is None:
+        from titan_hcl.core.shadow_data_dir import resolve_data_path
+        db_path = resolve_data_path("data/inner_memory.db")
     try:
         conn = sqlite3.connect(db_path, timeout=5.0)
         conn.execute("PRAGMA journal_mode=WAL")
@@ -596,7 +599,7 @@ def apply_grounding_action_to_db(db_path: str, word: str, action,
 # ── Language Stats ───────────────────────────────────────────────────
 
 def update_language_stats(
-    db_path: str = "./data/inner_memory.db",
+    db_path: "str | None" = None,  # None → data/inner_memory.db through TITAN_DATA_DIR
     cached_vocab: list | None = None,
 ) -> dict:
     """Query DB for language proficiency statistics."""
@@ -614,6 +617,9 @@ def update_language_stats(
         "_last_update": now,
     }
 
+    if db_path is None:
+        from titan_hcl.core.shadow_data_dir import resolve_data_path
+        db_path = resolve_data_path("data/inner_memory.db")
     try:
         conn = sqlite3.connect(db_path, timeout=2.0)
         conn.execute("PRAGMA journal_mode=WAL")

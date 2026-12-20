@@ -89,8 +89,10 @@ def _build_neuromod_system(full_config: dict):
     project_root = os.path.normpath(
         os.path.join(os.path.dirname(__file__), "..", ".."))
     nm_cfg = (full_config.get("neuromodulator", {}) or {})
+    # TITAN_DATA_DIR first — the data dir the kernel hands this worker (spawn.rs); shadow kernels and tests
+    # redirect it. Unset → <project root>/data as before.
     data_dir = nm_cfg.get("data_dir") or os.path.join(
-        project_root, "data", "neuromodulator")
+        os.environ.get("TITAN_DATA_DIR") or os.path.join(project_root, "data"), "neuromodulator")
     return NeuromodulatorSystem(data_dir=data_dir)
 
 

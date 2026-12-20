@@ -48,7 +48,7 @@ SHIFT_THRESHOLDS = {
 class DialogueComposer:
     """Composes dialogue responses from felt-state."""
 
-    def __init__(self, grammar_db_path: str = "./data/grammar_rules.db"):
+    def __init__(self, grammar_db_path: "str | None" = None):  # None → GrammarValidator's TITAN_DATA_DIR default
         self.engine = CompositionEngine()
         self.grammar = GrammarValidator(db_path=grammar_db_path)
         self._total_responses = 0

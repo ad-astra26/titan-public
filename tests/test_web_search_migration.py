@@ -16,6 +16,10 @@ from titan_hcl.logic.knowledge_cache import KnowledgeCache
 from titan_hcl.logic.knowledge_dispatcher import dispatch
 from titan_hcl.logic.knowledge_router import QueryType
 
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 def _patch_httpx_get(response_or_exc):
     """Patch httpx.AsyncClient.get. Same helper shape as other test files."""

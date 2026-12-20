@@ -183,10 +183,13 @@ class CGNConsumerClient:
 
     def __init__(self, consumer_name: str,
                  send_queue=None, module_name: str = "",
-                 state_dir: str = "data/cgn",
+                 state_dir: "str | None" = None,
                  shm_path: str = "/dev/shm/cgn_live_weights.bin",
                  titan_id: str | None = None,
                  config: dict | None = None):
+        if state_dir is None:
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            state_dir = _rdp("data/cgn")
         self._name = consumer_name
         self._send_queue = send_queue
         self._module_name = module_name or consumer_name

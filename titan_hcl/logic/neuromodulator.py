@@ -207,7 +207,10 @@ class Neuromodulator:
 class NeuromodulatorSystem:
     """Manages all 6 neuromodulators with cross-coupling and emotion detection."""
 
-    def __init__(self, data_dir: str = "./data/neuromodulator"):
+    def __init__(self, data_dir: "str | None" = None):
+        if data_dir is None:
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            data_dir = _rdp("data/neuromodulator")
         self.data_dir = data_dir
         os.makedirs(data_dir, exist_ok=True)
 

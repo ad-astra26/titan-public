@@ -22,6 +22,10 @@ from titan_hcl.modules.synthesis_worker import (
     synthesis_worker_main,
 )
 
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 # ─────────────────────────────────────────────────────────────────────────
 # PlugRegistry
@@ -302,7 +306,14 @@ def test_synthesis_worker_ignores_malformed_retrieval_events(fresh_db_path, isol
         args=(recv_q, send_q, "synthesis_test", config),
         daemon=True, name="synthesis_test_main")
     t.start()
-    time.sleep(0.5)
+    deadline = time.time() + 25.0
+    booted = False
+    while time.time() < deadline and not booted:
+        try:
+            booted = send_q.get(timeout=0.1).get("type") == bus.SYNTHESIS_RECOMPUTE_DONE
+        except queue.Empty:
+            pass
+    assert booted, "synthesis_worker never completed a recompute pass (boot failed?)"
 
     # Malformed events — should all be no-ops.
     for bad_payload in (
@@ -316,7 +327,7 @@ def test_synthesis_worker_ignores_malformed_retrieval_events(fresh_db_path, isol
 
     time.sleep(0.5)
     recv_q.put({"type": bus.MODULE_SHUTDOWN, "payload": {}})
-    t.join(timeout=5.0)
+    t.join(timeout=25.0)
     assert not t.is_alive()
 
     # No items should have been recorded.

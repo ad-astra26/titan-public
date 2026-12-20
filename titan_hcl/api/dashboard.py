@@ -3528,8 +3528,11 @@ def _build_vocabulary_snapshot_sync() -> dict:
     """
     import sqlite3
     import json as _json
+    from titan_hcl.core.shadow_data_dir import resolve_data_path
 
-    db_path = "./data/inner_memory.db"
+    # Through TITAN_DATA_DIR like every persistence path (a bare "./data/..." here created an empty
+    # inner_memory.db in the repo's data/ from tests — sqlite3.connect creates a missing file).
+    db_path = resolve_data_path("data/inner_memory.db")
     conn = sqlite3.connect(db_path, timeout=5.0)
     try:
         conn.execute("PRAGMA journal_mode=WAL")

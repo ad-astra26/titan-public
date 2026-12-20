@@ -1,6 +1,10 @@
 """Tests for Step 7.4 — AgencyModule orchestrator."""
 import pytest
 
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 class MockHelper:
     """Helper that succeeds."""

@@ -62,6 +62,14 @@ _DISTILL_SUFFICIENCY_SUFFIX = (
 _RESEARCH_LOG_PATH = Path("data/logs/sage_research.log")
 
 
+def _research_log_path() -> Path:
+    """The audit log under TITAN_DATA_DIR (the kernel's per-worker data dir; shadow kernels and tests redirect it) —
+    resolved per use, never frozen at import into the repo's data/.
+    """
+    from titan_hcl.core.shadow_data_dir import resolve_data_path
+    return Path(resolve_data_path(str(_RESEARCH_LOG_PATH)))
+
+
 class StealthSageResearcher:
     """Orchestrates the full Titan Stealth-Sage research pipeline."""
 
@@ -111,7 +119,7 @@ class StealthSageResearcher:
         self._cloud_model = ""
 
         # Ensure research audit log directory exists
-        _RESEARCH_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _research_log_path().parent.mkdir(parents=True, exist_ok=True)
 
         log.info(
             "[StealthSage] Initialized — scrape_strategy=%s, firecrawl=%s",
@@ -537,7 +545,7 @@ class StealthSageResearcher:
             "distilled_summary": distilled_summary,
         }
         try:
-            with open(_RESEARCH_LOG_PATH, "a", encoding="utf-8") as f:
+            with open(_research_log_path(), "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         except OSError as e:
             log.warning(f"[StealthSage] Failed to write to research audit log: {e}")

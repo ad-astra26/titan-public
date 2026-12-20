@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 from titan_hcl import bus
+from titan_hcl.core.shadow_data_dir import resolve_data_path as _resolve_data_path
 from titan_hcl.params import get_params
 from titan_hcl.params import load_titan_params
 from titan_hcl.utils.silent_swallow import swallow_warn
@@ -174,12 +175,14 @@ class SocialXGateway:
 
     BOOT_GRACE_SECONDS = 60.0
 
-    def __init__(self, db_path: str = "./data/social_x.db",
+    def __init__(self, db_path: Optional[str] = None,
                  config_path: str = "./titan_hcl/config.toml",
-                 telemetry_path: str = "./data/social_x_telemetry.jsonl"):
-        self._db_path = db_path
+                 telemetry_path: Optional[str] = None):
+        # Defaults resolve through TITAN_DATA_DIR (the kernel's per-worker data dir; shadow kernels and
+        # tests redirect it) — a bare "./data/..." default wrote the repo's data/ from every bare build.
+        self._db_path = db_path or _resolve_data_path("data/social_x.db")
         self._config_path = config_path
-        self._telemetry_path = telemetry_path
+        self._telemetry_path = telemetry_path or _resolve_data_path("data/social_x_telemetry.jsonl")
         # Circuit breaker state (in-memory, resets on restart). Two domains:
         # read (GET) and write (POST) — see CB_* constants for the rationale.
         self._cb_failures = 0          # read domain (GET endpoints)
@@ -1858,7 +1861,7 @@ class SocialXGateway:
         _eng_bias = {}
         try:
             import sqlite3 as _eng_sql
-            _eng_db = _eng_sql.connect("data/events_teacher.db", timeout=3)
+            _eng_db = _eng_sql.connect(_resolve_data_path("data/events_teacher.db"), timeout=3)
             # Get total engagement per post type from last 7 days
             _7d_ago = time.time() - 604800
             _eng_rows = _eng_db.execute(
@@ -4385,7 +4388,7 @@ class SocialXGateway:
         # filtered by which Titan authored the post.
         try:
             import sqlite3 as _sql
-            _eng_db = _sql.connect("data/events_teacher.db", timeout=3)
+            _eng_db = _sql.connect(_resolve_data_path("data/events_teacher.db"), timeout=3)
             try:
                 cutoff = time.time() - 604800.0
                 row = _eng_db.execute(

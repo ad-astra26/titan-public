@@ -9,6 +9,10 @@ import titan_hcl.api.shm_reader_bank as _srb
 from titan_hcl.modules import self_learning_worker as slw
 from titan_hcl.synthesis.inner_introspection import NEUROMOD_ORDER
 
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 class _FakeBank:
     def __init__(self, **_kw):

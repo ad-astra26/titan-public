@@ -3,6 +3,7 @@ import json
 import logging
 import math
 import os
+from titan_hcl.core.shadow_data_dir import resolve_data_path as _resolve_data_path
 import random
 import time
 from abc import ABC, abstractmethod
@@ -128,7 +129,7 @@ class DomainInterpreter(ABC):
 
     def __init__(self, config: dict = None):
         cfg = config or {}
-        self._save_dir = cfg.get("save_dir", "./data/interpreter")
+        self._save_dir = cfg.get("save_dir", _resolve_data_path("data/interpreter"))
         os.makedirs(self._save_dir, exist_ok=True)
 
         input_dim = self._get_input_dim()
@@ -438,7 +439,7 @@ class ReasoningInterpreter:
     def __init__(self, config: dict = None):
         cfg = config or {}
         self.registry = InterpreterRegistry()
-        self._save_dir = cfg.get("save_dir", "./data/interpreter")
+        self._save_dir = cfg.get("save_dir", _resolve_data_path("data/interpreter"))
 
         # Register built-in domain interpreters
         self.registry.register(ArcInterpreter(cfg))

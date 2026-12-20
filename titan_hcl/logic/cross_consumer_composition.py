@@ -37,7 +37,10 @@ def _binding_id(member_concepts: list) -> str:
 class CrossConsumerCompositionStore:
     """Bounded, persisted store of cross-consumer compositions."""
 
-    def __init__(self, save_path: str = DEFAULT_SAVE_PATH, max_size: int = 2000):
+    def __init__(self, save_path: "str | None" = None, max_size: int = 2000):
+        if save_path is None:
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            save_path = _rdp(DEFAULT_SAVE_PATH)
         self._by_id: dict = {}            # binding_id → CrossConsumerComposition
         self._save_path = save_path
         self._max_size = int(max_size)

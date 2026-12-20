@@ -1839,7 +1839,8 @@ class MultisensorySynthesisLayer:
     def __init__(self, config: dict | None = None):
         cfg = config or {}
         self._enabled = cfg.get("enabled", True)
-        self._save_dir = cfg.get("save_dir", "./data/msl")
+        from titan_hcl.core.shadow_data_dir import resolve_data_path
+        self._save_dir = cfg.get("save_dir", resolve_data_path("data/msl"))
         os.makedirs(self._save_dir, exist_ok=True)
 
         n_frames = cfg.get("buffer_frames", DEFAULT_FRAMES)

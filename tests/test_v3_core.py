@@ -464,7 +464,7 @@ def test_mind_proxy_routes_to_worker():
     guardian.stop("mind", reason="test")
 
 
-def test_body_proxy_routes_to_worker():
+def test_body_proxy_routes_to_worker(tmp_path):
     """BodyProxy sends QUERY via bus, worker returns tensor."""
     from titan_hcl.bus import DivineBus
     from titan_hcl.guardian_hcl import Guardian, ModuleSpec
@@ -476,7 +476,8 @@ def test_body_proxy_routes_to_worker():
     guardian.register(ModuleSpec(
         name="body",
         entry_fn=body_worker_main,
-        config={"api_port": 7777},
+        # data_dir = the worker's injected state dir (body_state.json); omitted, it saved to the repo's data/.
+        config={"api_port": 7777, "data_dir": str(tmp_path)},
         autostart=False,
     ))
     guardian.start("body")

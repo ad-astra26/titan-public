@@ -11,11 +11,15 @@ class WebSearchHelper:
     def __init__(self,
                  searxng_url: str = "http://localhost:8080/search",
                  firecrawl_api_key: str = "",
-                 cache_db_path: str = "data/search_cache.db",
+                 cache_db_path: Optional[str] = None,
                  cache_size_cap: int = 10_000,
-                 health_path: str = "data/knowledge_pipeline_health.json",
-                 decision_log_path: str = "data/logs/knowledge_router_decisions.jsonl",
+                 health_path: Optional[str] = None,
+                 decision_log_path: Optional[str] = None,
                  budgets: Optional[Dict[str, int]] = None):
+        from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+        cache_db_path = cache_db_path or _rdp("data/search_cache.db")
+        health_path = health_path or _rdp("data/knowledge_pipeline_health.json")
+        decision_log_path = decision_log_path or _rdp("data/logs/knowledge_router_decisions.jsonl")
         self._searxng_url = searxng_url
         self._firecrawl_key = firecrawl_api_key  # preserved for introspection
         self._cache_db_path = cache_db_path

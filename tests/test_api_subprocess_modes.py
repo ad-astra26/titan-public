@@ -115,7 +115,7 @@ def test_adopt_listen_fd_ipv6_family():
         kernel_sock.close()
 
 
-def test_create_app_accepts_proxy_or_plugin():
+def test_create_app_accepts_proxy_or_plugin(tmp_path):
     """create_app docstring states it accepts either real plugin or _RPCRemoteRef proxy. Behavior identical because
     app.state.titan_hcl is opaque to FastAPI — endpoint code does request.app.state.titan_hcl.X and the proxy
     intercepts.
@@ -128,6 +128,7 @@ def test_create_app_accepts_proxy_or_plugin():
     proxy = _RPCRemoteRef(fake_client, ())
 
     event_bus = EventBus()
-    app = create_app(proxy, event_bus, config={"cors_origins": []})
+    # data_dir = the injected home of maker_proposals.db; omitted, create_app opened the repo's data/.
+    app = create_app(proxy, event_bus, config={"cors_origins": [], "data_dir": str(tmp_path)})
     assert app.state.titan_hcl is proxy
     assert app.state.event_bus is event_bus

@@ -5,6 +5,10 @@ import inspect
 
 import pytest
 
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 def test_titan_hcl_init_binds_social_x_gateway_reader_attribute():
     """__init__ must set _social_x_gateway_reader to SOMETHING (even None) so that getattr returns None instead of

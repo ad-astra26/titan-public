@@ -8,6 +8,10 @@ from titan_hcl.logic.output_verifier import (
     _compile_qualia_patterns,
 )
 
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 class TestDirectiveGate:
     """Test prime directive violation detection in output."""
@@ -515,7 +519,8 @@ from titan_hcl.logic.output_verifier import (  # noqa: E402
 class TestVerifySafetyMethod:
     """deterministic truth gate; no signing."""
 
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def _ov(self, titan_data_dir):  # a fixture, not setup_method: xunit setup runs BEFORE the env redirect
         self.ov = OutputVerifier(titan_id="T1")
 
     def test_clean_text_passes_and_mints_token(self):
@@ -550,7 +555,8 @@ class TestVerifySafetyMethod:
 class TestSignAndCommitMethod:
     """signing with HMAC-token defense-in-depth."""
 
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def _ov(self, titan_data_dir):  # a fixture, not setup_method: xunit setup runs BEFORE the env redirect
         self.ov = OutputVerifier(titan_id="T1")
 
     def test_sign_with_valid_token_succeeds(self):
@@ -641,7 +647,8 @@ class TestSplitMatchesLegacy:
     pass-path checks.
     """
 
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def _ov(self, titan_data_dir):  # a fixture, not setup_method: xunit setup runs BEFORE the env redirect
         self.ov = OutputVerifier(titan_id="T1")
 
     def test_pass_path_equivalence_clean(self):

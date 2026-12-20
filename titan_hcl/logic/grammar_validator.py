@@ -55,7 +55,12 @@ BOOTSTRAP_RULES = [
 class GrammarValidator:
     """Learns and applies grammar correction rules."""
 
-    def __init__(self, db_path: str = "./data/grammar_rules.db"):
+    def __init__(self, db_path: "str | None" = None):
+        # Default through TITAN_DATA_DIR (the kernel's per-worker data dir; shadow kernels and tests
+        # redirect it) — the bare "./data/..." default wrote the repo's data/ from every composer test.
+        if db_path is None:
+            from titan_hcl.core.shadow_data_dir import resolve_data_path
+            db_path = resolve_data_path("data/grammar_rules.db")
         self._db_path = db_path
         self._rules: list[GrammarRule] = []
         self._total_corrections = 0

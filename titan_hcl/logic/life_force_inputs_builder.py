@@ -76,7 +76,7 @@ def compute_life_force_inputs(
     consciousness: Optional[dict[str, Any]] = None,
     topology_snap: Optional[dict[str, Any]] = None,
     expression_state_reader: Any = None,
-    vocab_db_path: str = "data/inner_memory.db",
+    vocab_db_path: "str | None" = None,  # None → data/inner_memory.db through TITAN_DATA_DIR
     sol_balance: Optional[float] = None,
     anchor_freshness: Optional[float] = None,
     sovereignty_index: Optional[int] = None,
@@ -111,6 +111,9 @@ def compute_life_force_inputs(
     vocabulary_size = 0
     try:
         from titan_hcl.utils.db import safe_connect as _safe_connect
+        if vocab_db_path is None:
+            from titan_hcl.core.shadow_data_dir import resolve_data_path
+            vocab_db_path = resolve_data_path("data/inner_memory.db")
         _vdb = _safe_connect(vocab_db_path)
         vocabulary_size = _vdb.execute(
             "SELECT COUNT(*) FROM vocabulary WHERE confidence > 0.3"

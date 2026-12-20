@@ -14,11 +14,14 @@ logger = logging.getLogger("titan.meta_wisdom")
 class MetaWisdomStore:
     """Distilled reasoning strategies with decay/crystallization lifecycle."""
 
-    def __init__(self, db_path: str = "./data/inner_memory.db",
+    def __init__(self, db_path: "str | None" = None,
                  decay_rate: float = 0.95,
                  crystallize_reuses: int = 10,
                  crystallize_success: float = 0.60,
                  prune_threshold: float = 0.10):
+        if db_path is None:  # through TITAN_DATA_DIR (kernel's per-worker data dir; tests redirect it)
+            from titan_hcl.core.shadow_data_dir import resolve_data_path as _rdp  # TITAN_DATA_DIR-aware default
+            db_path = _rdp("data/inner_memory.db")
         self._db_path = db_path
         self._decay_rate = decay_rate
         self._crystallize_reuses = crystallize_reuses

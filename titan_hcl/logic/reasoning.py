@@ -1048,7 +1048,8 @@ class ReasoningEngine:
         self.learning_rate = cfg.get("learning_rate", 0.001)
 
         # Save path
-        self.save_dir = cfg.get("save_dir", "data/reasoning")
+        from titan_hcl.core.shadow_data_dir import resolve_data_path
+        self.save_dir = cfg.get("save_dir", resolve_data_path("data/reasoning"))
         os.makedirs(self.save_dir, exist_ok=True)
 
         # Components
@@ -2029,7 +2030,8 @@ class ReasoningEngine:
     def _rr_step_db_conn(self):
         """Open SQLite connection to inner_memory.db, ensuring tables exist."""
         import sqlite3
-        db_path = "data/inner_memory.db"
+        from titan_hcl.core.shadow_data_dir import resolve_data_path
+        db_path = resolve_data_path("data/inner_memory.db")
         conn = sqlite3.connect(db_path, timeout=10.0)
         conn.execute(self._RR_STEP_TABLE_DDL)
         conn.execute(self._RR_STEP_INDEX_DDL)

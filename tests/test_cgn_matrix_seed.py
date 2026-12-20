@@ -3,6 +3,11 @@ import warnings
 warnings.filterwarnings("ignore")
 
 from titan_hcl.logic.meta_reasoning import MetaReasoningEngine, META_PRIMITIVES
+import pytest
+
+# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
+# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
 
 
 def _make_engine(**cfg):
