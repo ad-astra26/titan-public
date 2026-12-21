@@ -16,19 +16,6 @@ OCR_APT_DEPS = ("libmagic1", "poppler-utils", "tesseract-ocr")
 # docker.io = the container runtime for SearXNG.
 RUNTIME_APT_DEPS = ("docker.io",)
 
-_SEARXNG_SETTINGS_TMPL = """\
-use_default_settings: true
-server:
-  secret_key: "{secret}"
-  base_url: http://localhost:{port}/
-search:
-  safe_search: 0
-  default_lang: en
-  formats:
-    - html
-    - json
-"""
-
 
 def _run(cmd, *, shell: bool = False) -> None:
     """Streamed (never capture-and-hang); raises CalledProcessError on failure."""
@@ -61,8 +48,12 @@ def _ensure_searxng_settings(install_root: Path) -> Path:
     cfg_dir.mkdir(parents=True, exist_ok=True)
     settings = cfg_dir / "settings.yml"
     if not settings.exists():
-        settings.write_text(_SEARXNG_SETTINGS_TMPL.format(
-            secret=secrets.token_hex(32), port=SEARXNG_PORT))
+        # The ONE generator (scripts/render_searxng_settings.py). A fresh install has no proxy credential, so the
+        # route is `reference`: the engines that answer a server address directly. World-readable on purpose: the
+        # container reads it as its own user, and without a credential it holds nothing but the service's own key.
+        from scripts import render_searxng_settings as _render
+        _render.write(settings, _render.settings(secret_key=secrets.token_hex(32), credential=None,
+                                                 port=SEARXNG_PORT), mode=0o644)
     return cfg_dir
 
 
