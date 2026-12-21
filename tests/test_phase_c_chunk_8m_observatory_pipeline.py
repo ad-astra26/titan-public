@@ -71,17 +71,15 @@ class TestChunk8M1ModuleRegistration(unittest.TestCase):
     """Closes + — 3 missing modules now register under l0_rust_enabled=true."""
 
     def test_plugin_register_modules_text_contains_expected_names(self):
-        # Static AST-style check: confirm the plugin source declares all 3
-        # ModuleSpec names. Avoids constructing a full TitanHCL (which
-        # depends on kernel + bus + heavy state).
-        from titan_hcl.core import plugin as plugin_mod
+        from titan_hcl import module_catalog as plugin_mod
         src = open(plugin_mod.__file__).read()
         for name in ('"ns_module"', '"neuromod_module"', '"hormonal_module"'):
             self.assertIn(name, src,
                           f"chunk 8M.1: {name} not registered in plugin.py")
 
     def test_plugin_imports_three_worker_main_functions(self):
-        from titan_hcl.core import plugin as plugin_mod
+        # Registration moved core/plugin.py -> module_catalog.py in b0f2f55b7.
+        from titan_hcl import module_catalog as plugin_mod
         src = open(plugin_mod.__file__).read()
         for sym in ("ns_worker_main", "neuromod_worker_main",
                     "hormonal_worker_main"):
@@ -115,10 +113,7 @@ class TestChunk8M3BroadcastTopics(unittest.TestCase):
         self.assertGreaterEqual(len(topics), 10)
 
     def test_plugin_imports_subscribe_constant_for_broadcast_filter(self):
-        # Static check: plugin.py imports _COGNITIVE_WORKER_SUBSCRIBE_TOPICS
-        # alongside cognitive_worker_main, and uses it as broadcast_topics=
-        # arg to ModuleSpec — ensures broker filter matches worker subscribe.
-        from titan_hcl.core import plugin as plugin_mod
+        from titan_hcl import module_catalog as plugin_mod
         src = open(plugin_mod.__file__).read()
         self.assertIn("_COGNITIVE_WORKER_SUBSCRIBE_TOPICS", src)
         self.assertIn("broadcast_topics=_COGNITIVE_WORKER_SUBSCRIBE_TOPICS", src)
