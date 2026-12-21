@@ -149,14 +149,15 @@ def test_all_emot_worker_inputs_route_to_emot_cgn():
     assert all(m["dst"] == "emot_cgn" for m in q.sent)
 
 
-def test_emot_cgn_signal_still_routes_to_spirit_pre_migration():
-    """During transition, EMOT_CGN_SIGNAL continues to route dst='spirit' (consumed by meta_reasoning._emot_cgn).
-    will flip the routing to dst='emot_cgn' alongside the consumer migration. This test PINS the pre-migration
-    behavior to catch premature flips.
+def test_emot_cgn_signal_is_a_BROADCAST_of_emot_cgns_own_state_changes():
+    """EMOT_CGN_SIGNAL is emot-CGN's self-publication on state change ( "Bus messages"): a region assigned, a region
+    emerged, a graduation step, a rollback, a verified Maker presence. `emot_cgn_worker` documents it as (emot_cgn
+    → all).
     """
     q = _Q()
     ok = emit_emot_cgn_signal(
-        q, src="spirit", consumer="emot_cgn",
-        event_type="cluster_assignment", intensity=0.5)
-    assert ok is True  # orphan check passes (cluster_assignment mapped)
-    assert q.sent[0]["dst"] == "spirit"   # NOT yet emot_cgn
+        q, src="emot_cgn", consumer="emot_cgn",
+        event_type="graduation_transition", intensity=1.0)
+    assert ok is True  # orphan check passes (graduation_transition mapped)
+    assert q.sent[0]["dst"] == "all"
+    assert q.sent[0]["payload"]["event_type"] == "graduation_transition"

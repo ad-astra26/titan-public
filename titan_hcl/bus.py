@@ -1077,7 +1077,7 @@ def emit_emot_cgn_signal(
     msg = {
         "type": EMOT_CGN_SIGNAL,
         "src": src,
-        "dst": "spirit",
+        "dst": "all",
         "ts": now,
         "rid": None,
         "payload": payload,
