@@ -108,7 +108,11 @@ EXPECTED_WORKERS = {
     "body_worker.py", "mind_worker.py", "llm_worker.py", "cgn_worker.py",
     "meta_teacher_worker.py", "media_worker.py", "language_worker.py",
     "timechain_worker.py", "rl_worker.py", "memory_worker.py",
-    "emot_cgn_worker.py", "backup_worker.py", "knowledge_worker.py",
+    "emot_cgn_worker.py",
+    # renamed from backup_worker.py (entry fn backup_worker_main ->
+    # backup_orchestrator_main, same ModuleSpec name="backup") in d792b0e1d
+    "backup_orchestrator.py",
+    "knowledge_worker.py",
     "spirit_worker.py", "warning_monitor_worker.py",
 }
 
