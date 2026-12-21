@@ -51,6 +51,7 @@ def tmp_state_file(tmp_path, monkeypatch):
     """Redirect GreatCycleTracker PERSISTENCE_FILE to a per-test tmp path."""
     tmp_file = tmp_path / "sovereignty_state.json"
     monkeypatch.setattr(sov_module, "PERSISTENCE_FILE", str(tmp_file))
+    monkeypatch.setenv("TITAN_SHM_ROOT", str(tmp_path / "shm"))
     return tmp_file
 
 
@@ -101,41 +102,44 @@ class _WorkerHarness:
             out.append(msg)
         return out
 
-    def wait_for_ready(self, timeout: float = 5.0) -> dict:
-        """Block until MODULE_READY is observed in send_queue. Returns the READY message."""
+    def wait_for_ready(self, timeout: float = 5.0) -> str:
+        """Block until the worker's SHM module-state slot reads `booted`."""
+        from titan_hcl.core.module_state import ModuleStateReader
+        reader = ModuleStateReader(module_name="sovereignty")
         deadline = time.time() + timeout
-        captured: list[dict] = []
-        while time.time() < deadline:
-            try:
-                msg = self.send.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            captured.append(msg)
-            if msg.get("type") == MODULE_READY:
-                # Put captured non-READY messages back? No — tests can
-                # assert on later state directly. Just return.
-                return msg
-        pytest.fail(f"MODULE_READY not observed in {timeout}s; got: "
-                    f"{[m.get('type') for m in captured]}")
+        last = None
+        try:
+            while time.time() < deadline:
+                entry = reader.read()
+                last = getattr(entry, "state", None)
+                if last == "booted":
+                    return last
+                if self.exc is not None:
+                    pytest.fail(f"worker raised during boot: {self.exc!r}")
+                time.sleep(0.02)
+        finally:
+            reader.close()
+        pytest.fail(f"the module-state slot never read 'booted' in {timeout}s (last read: {last!r})")
 
 
 # ── Boot lifecycle ─────────────────────────────────────────────────
 
 
-def test_worker_boots_and_emits_module_ready(tmp_state_file):
+def test_worker_boots_to_the_booted_slot_with_a_fresh_tracker(tmp_state_file):
+    """Cold boot: the slot reads `booted`, no MODULE_READY is sent (retired), and the tracker the worker holds is a
+    fresh one — ENFORCING, great cycle 0 — as its shutdown checkpoint shows.
+    """
     h = _WorkerHarness()
     h.start()
     try:
-        ready = h.wait_for_ready(timeout=5.0)
-        payload = ready.get("payload", {})
-        assert payload.get("module") == "sovereignty_worker"
-        assert payload.get("version") == "1.8.3"
-        assert payload.get("spec_ref") == "D-SPEC-57"
-        # Cold boot — fresh tracker has ENFORCING mode + great_cycle=0.
-        assert payload.get("sovereignty_mode") == "ENFORCING"
-        assert payload.get("great_cycle") == 0
+        assert h.wait_for_ready(timeout=5.0) == "booted"
+        assert MODULE_READY not in {m.get("type") for m in h.drain_send(max_wait=0.3)}
     finally:
         h.shutdown()
+
+    data = json.loads(tmp_state_file.read_text())
+    assert data.get("sovereignty_mode") == "ENFORCING"
+    assert data.get("great_cycle") == 0
 
 
 def test_worker_emits_heartbeat(tmp_state_file, monkeypatch):
@@ -324,13 +328,18 @@ def test_worker_loads_existing_state_on_boot(tmp_state_file):
     h = _WorkerHarness()
     h.start()
     try:
-        ready = h.wait_for_ready(timeout=5.0)
-        payload = ready.get("payload", {})
-        # Worker boots with persisted state.
-        assert payload.get("sovereignty_mode") == "ADVISORY"
-        assert payload.get("great_cycle") == 2
+        h.wait_for_ready(timeout=5.0)
+        # One increment ON TOP of what was loaded: 3 proves the 2 was read (a worker that ignored the file would
+        # checkpoint 1, and the mode would be back to ENFORCING).
+        h.send_event(SOVEREIGNTY_INCREMENT_GREAT_CYCLE, {"ts": time.time(), "source": "test_resume"})
+        time.sleep(0.3)
     finally:
         h.shutdown()
+
+    data = json.loads(tmp_state_file.read_text())
+    assert data.get("sovereignty_mode") == "ADVISORY"
+    assert data.get("great_cycle") == 3
+    assert data.get("total_great_pulses") == 1234
 
 
 def test_worker_shutdown_persists_state(tmp_state_file):
