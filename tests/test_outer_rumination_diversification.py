@@ -20,6 +20,7 @@ if _REPO_ROOT not in sys.path:
 from titan_hcl.logic.social_x.archetypes.outer_rumination import (  # noqa: E402
     OuterRuminationArchetype,
     POOL_A_GROUNDED_BOOST_PER_MATCH,
+    POOL_A_PER_AUTHOR_PENALTY,
     POOL_A_RELEVANCE_FLOOR,
     POOL_A_AGE_MAX_S,
     POOL_A_AGE_MIN_S,
@@ -185,15 +186,16 @@ def test_pool_a_per_author_monopoly_penalty(tmp_path):
     _insert_or_post(sx, titan_id="T1", handle="jkacrpto", age_hours=72)
 
     arc = _make_archetype(et, sx)
-    wins = {"jkacrpto": 0, "lopp": 0}
+    adjusted = {}
     for _ in range(200):
         out = arc._pool_a(titan_id="T1", now=time.time(), cited=set(),
                           context=_make_context())
-        if out is None:
-            continue
-        wins[out["handle"]] = wins.get(out["handle"], 0) + 1
-    assert wins["lopp"] > wins["jkacrpto"], (
-        f"author monopoly penalty failed to bias away from jkacrpto: {wins}")
+        if out is not None:
+            adjusted[out["handle"]] = out["adjusted_relevance"]
+    assert set(adjusted) == {"jkacrpto", "lopp"}, adjusted
+    assert adjusted["jkacrpto"] == pytest.approx(0.8 - 2 * POOL_A_PER_AUTHOR_PENALTY, abs=0.001)
+    assert adjusted["lopp"] == pytest.approx(0.6, abs=0.001)
+    assert adjusted["lopp"] > adjusted["jkacrpto"]            # the higher base no longer leads
 
 
 def test_pool_a_grounded_words_boost(tmp_path):
