@@ -132,13 +132,38 @@ def test_research_pyproject_pins_match_t1_set():
 
     assert "html2text==2025.4.15" in base
     assert not any("html2text" in r for r in research)   # moved out of the extra
+    assert "trafilatura==2.1.0" in base
+    everything = base + [r for extra in cfg["project"]["optional-dependencies"].values() for r in extra]
+    assert not [r for r in everything if "crawl4ai" in r or "playwright" in r]
     assert set(research) == {
-        "crawl4ai==0.8.0",
-        "playwright==1.58.0",
-        "tf-playwright-stealth==1.2.0",
         "unstructured[pdf,docx,pptx,xlsx]==0.21.5",
         "unstructured-inference==1.5.2",
         "onnxruntime==1.22.1",
         "nltk==3.9.3",
         "ollama==0.6.1",
     }
+
+
+def test_research_pins_are_what_this_venv_actually_runs():
+    """"""
+    import importlib.metadata as md
+    import re
+    import tomllib
+    from pathlib import Path
+    with open(Path(__file__).resolve().parents[1] / "pyproject.toml", "rb") as fh:
+        cfg = tomllib.load(fh)
+    pins = list(cfg["project"]["optional-dependencies"]["research"])
+    pins += [d for d in cfg["project"]["dependencies"] if d.startswith(("trafilatura==", "html2text=="))]
+    assert len(pins) == 7
+    installed = {}
+    for spec in pins:
+        name = re.split(r"[=\[]", spec)[0]
+        try:
+            installed[name] = md.version(name)
+        except md.PackageNotFoundError:
+            installed[name] = None
+    if not any(installed.values()):
+        pytest.skip("none of the [research] stack is installed in this environment (a --minimal install)")
+    drift = {re.split(r"[=\[]", spec)[0]: (spec.split("==")[1], installed[re.split(r"[=\[]", spec)[0]])
+             for spec in pins if installed[re.split(r"[=\[]", spec)[0]] != spec.split("==")[1]}
+    assert not drift, f"pinned vs installed (None = missing): {drift}"
