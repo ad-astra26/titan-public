@@ -24,7 +24,10 @@ class TestBlockchainSonification:
             assert wf.getnchannels() == 1
             assert wf.getsampwidth() == 2
             assert wf.getframerate() == 44100
-            assert wf.getnframes() == 44100 * 3  # 3 seconds
+            # 5 seconds — the product lengthened the chime from 3 ("5 seconds (was 3)" in the generator).
+            assert wf.getnframes() == 44100 * 5
+            # ...and the header is honest: that many frames are really in the file.
+            assert len(wf.readframes(wf.getnframes())) == 44100 * 5 * 2
 
     def test_low_energy_drone(self, tmp_path):
         from titan_hcl.expressive.audio import ProceduralAudioGen
