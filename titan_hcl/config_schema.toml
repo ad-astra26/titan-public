@@ -68,6 +68,7 @@
 "channels.slack_enabled" = {type="bool", constraint="", reload="hot", owner=["agency_worker"], sensitive=false}
 "channels.telegram_bot_token" = {type="str", constraint="", reload="hot", owner=["agency_worker"], sensitive=true}
 "channels.telegram_enabled" = {type="bool", constraint="", reload="hot", owner=["agency_worker"], sensitive=false}
+"console.telegram_bot_token" = {type="str", constraint="", reload="hot", owner=["synthesis"], sensitive=true}
 "channels.whatsapp_enabled" = {type="bool", constraint="", reload="hot", owner=["agency_worker"], sensitive=false}
 "channels.whatsapp_phone_id" = {type="str", constraint="", reload="hot", owner=["agency_worker"], sensitive=false}
 "channels.whatsapp_token" = {type="str", constraint="", reload="hot", owner=["agency_worker"], sensitive=true}
@@ -138,6 +139,9 @@
 "inference.ollama_cloud_fast_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
 "inference.ollama_cloud_heavy_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
 "inference.ollama_cloud_light_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
+"inference.ollama_cloud_fast_models" = {type="list", constraint="", reload="hot", owner=["agno_worker", "llm", "synthesis"], sensitive=false}
+"inference.ollama_cloud_heavy_models" = {type="list", constraint="", reload="hot", owner=["agno_worker", "llm", "synthesis"], sensitive=false}
+"inference.ollama_cloud_light_models" = {type="list", constraint="", reload="hot", owner=["agno_worker", "llm", "synthesis"], sensitive=false}
 "inference.openrouter_api_key" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=true}
 "inference.openrouter_fast_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
 "inference.openrouter_heavy_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
@@ -384,6 +388,7 @@
 "social_x.consumers.social_worker" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
 "social_x.consumers.spirit_worker" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
 "social_x.enabled" = {type="bool", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
+"social_x.x_premium_enabled" = {type="bool", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
 "social_x.genesis_identity_url" = {type="str", constraint="", reload="restart_required", owner=["social_worker"], sensitive=false}
 "social_x.max_likes_per_day" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
 "social_x.max_likes_per_hour" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}

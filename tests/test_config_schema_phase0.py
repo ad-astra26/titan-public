@@ -87,6 +87,8 @@ def test_schema_covers_all_keys(schema, params_keys, config_keys):
     sch_config = set(schema["config"])
 
     fleet_extra = {"synthesis.user_id_hash_salt", "genesis.titan_name",
+                   # secrets-only (the Maker alert token; ~/.titan/secrets.toml)
+                   "console.telegram_bot_token",
                    # per-Titan synthesis canary flags — only present in canary boxes'
                    # config.toml (folded from the retired microkernel override, (6))
                    "synthesis.fork_gc_live", "synthesis.recall.augment_chat"}
