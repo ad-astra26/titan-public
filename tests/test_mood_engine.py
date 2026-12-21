@@ -16,14 +16,6 @@ except ModuleNotFoundError:
 import sys
 from unittest.mock import MagicMock
 
-_MOCKED_MODULES = ['solana.rpc.async_api', 'solana.rpc.commitment', 'solders.pubkey', 'cognee']
-_saved_modules = {}
-for mod in _MOCKED_MODULES:
-    _saved_modules[mod] = sys.modules.get(mod)
-    sys.modules[mod] = MagicMock()
-
-# httpx is a real installed package — do NOT mock it. Only mock modules that
-# are truly absent and not needed by downstream imports (huggingface_hub, etc).
 
 from titan_hcl.logic.mood.engine import MoodEngine, MoodRegistry
 from titan_hcl.logic.mood.base import AbstractMoodAddon

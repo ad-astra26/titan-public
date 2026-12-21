@@ -6,11 +6,8 @@ import os
 # Ensure Titan plugin is in the path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-# Mock only the truly missing heavy dependencies — NOT httpx (it's installed
-# and required by huggingface_hub/sentence_transformers downstream).
-import unittest.mock
-for _mod in ["solana.rpc.async_api", "solana.rpc.commitment", "solders.pubkey", "cognee"]:
-    sys.modules.setdefault(_mod, unittest.mock.MagicMock())
+# No module is mocked here: `solana.rpc.*`, `solders.pubkey` and `cognee` are installed, and a mock planted in
+# `sys.modules` at import time stays for every later test in the process (see tests/test_mood_engine.py).
 
 from titan_hcl.core.memory import TieredMemoryGraph
 
