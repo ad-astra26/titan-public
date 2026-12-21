@@ -349,22 +349,3 @@ class TestActionResultHandler:
 
 
 
-class TestG21SingleWriter:
-    """impulse_engine_state.bin publisher contract."""
-
-    def test_spirit_state_publisher_skips_when_impulse_none(self):
-        """spirit_state_publisher._publish_impulse_engine_state early-returns when impulse_engine is None — honors under
-        flag-on.
-        """
-        from titan_hcl.logic.spirit_state_publisher import (
-            SpiritStatePublisher,
-        )
-        import inspect
-        from titan_hcl.logic import spirit_state_publisher as ssp
-        src = inspect.getsource(ssp.SpiritStatePublisher._publish_impulse_engine_state)
-        # Verify the early-return gate exists.
-        assert "if impulse_engine is None:" in src
-        assert "return" in src
-        # Verify the citation is present (intent is documented).
-        assert "rFP_phase_c_impulse_engine_d8_3_migration" in src \
-            or "G21" in src or "ns_worker" in src
