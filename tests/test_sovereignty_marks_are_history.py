@@ -169,7 +169,7 @@ def test_a_table_that_cannot_be_migrated_is_kept_aside_not_dropped(db_path):
     assert cols == {"ts", "s", "e", "v"}
 
 
-def test_a_reply_is_appended_to_the_history(db_path):
+def test_a_reply_is_appended_to_the_history(db_path, titan_root):
     """A reply's score reaches the table through the worker's own message loop."""
     now = time.time()
     _seed(db_path,
@@ -180,7 +180,10 @@ def test_a_reply_is_appended_to_the_history(db_path):
     def one_reply(inbox):
         inbox.put({"type": bus.KNOWLEDGE_MOMENT, "payload": {
             "ts": now, "s_reply": 0.5, "e_reply": 0.4, "v_reply": 0.7}})
-        time.sleep(1.0)
+        # The snapshot showing the reply means the worker handled the message;
+        # the row itself is flushed by the clean shutdown that follows.
+        assert _wait_for(lambda: ((_snapshot(titan_root).get("windows") or {})
+                                  .get("24h") or {}).get("replies") == 1, timeout=45.0)
 
     _boot_and_stop(db_path, during=one_reply)
 
@@ -254,15 +257,19 @@ def _twenty_day_silence(db_path):
     return now, last_week
 
 
-def _boot_and_read(db_path, titan_root, during=None) -> dict:
+def _boot_and_read(db_path, titan_root, during=None, until=None) -> dict:
+    """Boot, optionally act, then read the snapshot once `until(sovereignty)` holds — a condition, never a sleep:
+    under a loaded box the export pass that carries a reply can be seconds away (it failed twice in the parallel
+    suite with a fixed 1.5 s wait).
+    """
     seen = {}
+    until = until or (lambda sov: "windows" in sov)
 
     def read(inbox):
         if during is not None:
             during(inbox)
-            time.sleep(1.5)        # one export pass after the reply
-        assert _wait_for(lambda: "windows" in _snapshot(titan_root)), (
-            "the worker wrote no metrics snapshot")
+        assert _wait_for(lambda: until(_snapshot(titan_root)), timeout=45.0), (
+            f"the snapshot never reached the expected state: {_snapshot(titan_root)}")
         seen.update(_snapshot(titan_root))
 
     _boot_and_stop(db_path, during=read)
@@ -322,7 +329,9 @@ def test_a_fresh_reply_is_the_score_again(db_path, titan_root):
         inbox.put({"type": bus.KNOWLEDGE_MOMENT, "payload": {
             "ts": now, "s_reply": 0.5, "e_reply": 0.4, "v_reply": 0.7}})
 
-    sov = _boot_and_read(db_path, titan_root, during=one_reply)
+    sov = _boot_and_read(
+        db_path, titan_root, during=one_reply,
+        until=lambda s: ((s.get("windows") or {}).get("7d") or {}).get("replies") == 1)
     got = read_rolling_sovereignty(str(titan_root))
 
     assert sov["windows"]["7d"]["replies"] == 1
