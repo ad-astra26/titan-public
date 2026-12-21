@@ -301,29 +301,60 @@ def _live_shm_roots() -> set:
     return {os.path.realpath(ambient), os.path.realpath("/dev/shm/titan_T1")}
 
 
-_LIVE_SHM_ROOTS = _live_shm_roots()
+_LIVE_SHM_ROOTS = tuple(sorted(_live_shm_roots()))
+_SHM_PATH_EVENTS = frozenset({"os.rename", "os.mkdir", "os.remove", "os.rmdir", "os.truncate", "os.symlink", "os.link",
+                              "os.chmod", "os.utime", "os.listdir", "os.scandir",
+                              "shutil.rmtree", "shutil.copyfile", "shutil.move"})
+_SHM_WHOLE_DIRECTORY = frozenset({"os.mkdir", "os.rmdir", "os.listdir", "os.scandir", "shutil.rmtree"})
+_shm_refusals = None            # the running test's refusals; None between tests
+_isdir, _dirname, _fsdecode = os.path.isdir, os.path.dirname, os.fsdecode      # bound now: tests patch `os` globally
+
+
+def _not_this_tests_to_touch(event: str, path: str):
+    for root in _LIVE_SHM_ROOTS:
+        if path == root or path.startswith(root + "/"):
+            return "the LIVE Titan's shared memory"
+    if _dirname(path) == "/dev/shm" and event not in _SHM_WHOLE_DIRECTORY and not _isdir(path):
+        return "a /dev/shm file outside every Titan's root (every process on this box shares it)"
+    return None
+
+
+def _shm_audit(event, args):
+    if event == "open":
+        paths = args[:1]
+    elif event in _SHM_PATH_EVENTS:
+        paths = args
+    else:
+        return
+    for path in paths:
+        if not isinstance(path, (str, bytes)):
+            continue
+        path = _fsdecode(path)
+        if not path.startswith("/dev/shm"):
+            continue
+        why = _not_this_tests_to_touch(event, path)
+        if why:
+            if _shm_refusals is not None:
+                _shm_refusals.append(f"{event} {path} — {why}")
+            raise RuntimeError(f"a test process touched {why}: {event} {path} (refused, nothing was read or written)")
+
+
+sys.addaudithook(_shm_audit)
 
 
 @pytest.fixture(autouse=True)
 def _each_test_has_shared_memory_of_its_own(monkeypatch):
+    global _shm_refusals
     own = os.path.join(_OWN_SHM_DIR, f"{os.getpid()}-{next(_own_shm_counter)}")
     monkeypatch.setenv("TITAN_SHM_ROOT", own)
-    refused = []
-    real_init = _state_registry.StateRegistryWriter.__init__
-
-    def init(self, spec, shm_root, *args, **kwargs):
-        if os.path.realpath(str(shm_root)) in _LIVE_SHM_ROOTS:
-            refused.append(f"{spec.name} in {shm_root}")
-            raise RuntimeError(f"a test opened a shared-memory WRITER on the LIVE Titan's root: {spec.name} in {shm_root}")
-        real_init(self, spec, shm_root, *args, **kwargs)
-
-    monkeypatch.setattr(_state_registry.StateRegistryWriter, "__init__", init)
+    _shm_refusals = refused = []
     yield
+    _shm_refusals = None
     _shutil.rmtree(own, True)
     if refused:
-        pytest.fail("this test opened a writer on the LIVE Titan's shared memory (refused, nothing was written): "
-                    + "; ".join(refused) + ". Leave TITAN_SHM_ROOT as conftest set it, or use a titan_id of your own.",
-                    pytrace=False)
+        pytest.fail("this test touched shared memory that is not its own (refused, nothing was read or written): "
+                    + "; ".join(sorted(set(refused))[:6]) + ". Leave TITAN_SHM_ROOT as conftest set it, or use a "
+                    "titan_id of your own.", pytrace=False)
 
 
 _CONFIG_FILE = os.path.join(_REPO_ROOT, "titan_hcl", "config.toml")

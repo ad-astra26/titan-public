@@ -20,6 +20,15 @@ from titan_hcl.logic.meta_outer_context import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _a_switch_of_this_tests_own(tmp_path, monkeypatch):
+    """They exercise the same lifecycle on a file of their own."""
+    from titan_hcl.logic import meta_outer_context
+    monkeypatch.setattr(meta_outer_context, "_FLAG_PATH", str(tmp_path / "meta_outer_enabled.flag"))
+    monkeypatch.setitem(meta_outer_context._FLAG_CACHE, "ts", 0.0)
+    monkeypatch.setitem(meta_outer_context._FLAG_CACHE, "value", False)
+
+
 # ── _LRUTTLCache ──────────────────────────────────────────────────────────
 
 def test_cache_basic_hit_miss():
