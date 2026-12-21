@@ -9,11 +9,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-# The vendored GGUF lives in the worktree's data/.gguf_cache (runtime artifact).
-# Ensure TITAN_DATA_DIR resolves to a dir that holds it before importing the module.
-os.environ.setdefault("TITAN_DATA_DIR", "data")
-
-from titan_hcl.utils import text_embedder as te  # noqa: E402
+# The vendored GGUF is a runtime artifact the installer downloads into `$TITAN_DATA_DIR/.gguf_cache` (default
+# `data/`). A worktree or the suite's frozen copy has none, so the model-dependent tests below skip there.
+from titan_hcl.utils import text_embedder as te
 
 FIXTURE = Path(__file__).parent / "fixtures" / "fastembed_parity_bge_small.json"
 
@@ -55,8 +53,23 @@ def test_semantic_ordering(encoder):
     assert _cos(a, b) > _cos(a, c)
 
 
-def test_self_test_passes():
+def test_self_test_passes(encoder):
+    """With the model in place. (Without the `encoder` fixture this test ran where no model exists and failed — which
+    is the self-test being RIGHT; see the next test.)
+    """
     assert te.self_test() is True
+
+
+def test_without_the_model_the_embedder_is_loud_never_a_zero_vector(titan_data_dir, monkeypatch):
+    """The reason this module exists: a missing model used to become silent zero vectors. Now construction raises and
+    the boot self-test answers False. Needs no model, so it runs everywhere.
+    """
+    monkeypatch.setattr(te, "_singleton", None)              # a process that has not built the encoder yet
+    assert not os.path.exists(te._gguf_path())
+    with pytest.raises(FileNotFoundError):
+        te.get_text_embedder()
+    assert te.self_test() is False
+    assert te._singleton is None                              # nothing half-built is left behind to hand out
 
 
 def test_parity_vs_fastembed(encoder):
