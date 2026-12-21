@@ -238,3 +238,113 @@ def test_the_all_window_counts_every_stored_mark(db_path, titan_root):
     assert all_time["sovereignty"] == pytest.approx(sum(scores) / 8, abs=1e-4)
     assert all_time["e"] == pytest.approx((5 * 0.05 + 0.10 + 0.20 + 0.4) / 8, abs=1e-4)
     assert seen["windows"]["24h"]["sovereignty"] == pytest.approx(0.5, abs=1e-4)
+
+
+# ── "no recent reply" is not zero ────────────────────────────────────────────
+
+def _twenty_day_silence(db_path):
+    """"""
+    now = time.time()
+    last_week = [(now - 20 * DAY - 3600.0 * i, 0.10 + 0.02 * i, 0.05, 0.40)
+                 for i in range(5)]                       # newest first
+    older = [(now - 30 * DAY, 0.90, 0.90, 0.90)]          # outside that week
+    _seed(db_path,
+          "CREATE TABLE sovereignty_marks (ts DOUBLE, s DOUBLE, e DOUBLE, v DOUBLE)",
+          "INSERT INTO sovereignty_marks VALUES (?, ?, ?, ?)", last_week + older)
+    return now, last_week
+
+
+def _boot_and_read(db_path, titan_root, during=None) -> dict:
+    seen = {}
+
+    def read(inbox):
+        if during is not None:
+            during(inbox)
+            time.sleep(1.5)        # one export pass after the reply
+        assert _wait_for(lambda: "windows" in _snapshot(titan_root)), (
+            "the worker wrote no metrics snapshot")
+        seen.update(_snapshot(titan_root))
+
+    _boot_and_stop(db_path, during=read)
+    return seen
+
+
+def test_after_a_long_silence_the_snapshot_says_no_value_and_the_last_known(
+        db_path, titan_root):
+    """7d holds no reply → null, never 0.0; `last_known` = the week that ended at the last reply (5 marks, mean
+    0.14), with that reply's timestamp.
+    """
+    now, last_week = _twenty_day_silence(db_path)
+
+    sov = _boot_and_read(db_path, titan_root)
+
+    for w in ("24h", "7d"):
+        win = sov["windows"][w]
+        assert win["replies"] == 0
+        assert win["sovereignty"] is None and win["e"] is None and win["v"] is None, (
+            f"the empty {w} window reports {win['sovereignty']!r} — an absent value "
+            "must not read as a score of zero")
+        assert win["trend"] is None
+    last = sov["last_known"]
+    assert last is not None, "the snapshot carries no last known score"
+    assert last["replies"] == 5
+    assert last["sovereignty"] == pytest.approx(0.14, abs=1e-4)
+    assert last["e"] == pytest.approx(0.05, abs=1e-4)
+    assert last["as_of"] == pytest.approx(last_week[0][0], abs=1e-3)
+    assert sov["windows"]["all"]["replies"] == 6
+
+
+def test_every_reader_gets_the_last_known_score_with_its_age(db_path, titan_root):
+    """The one read function: s = 0.14 (1400 bp on-chain), stale, ~20 days old."""
+    from titan_hcl.synthesis.sovereignty_readout import (
+        read_rolling_sovereignty, rolling_sovereignty_bp)
+    now, last_week = _twenty_day_silence(db_path)
+
+    _boot_and_read(db_path, titan_root)
+    got = read_rolling_sovereignty(str(titan_root))
+
+    assert got["s"] == pytest.approx(0.14, abs=1e-4), (
+        f"after a 20-day silence every reader gets s={got['s']} — the on-chain "
+        "commit, the inner state and the page would all say Titan has no sovereignty")
+    assert got["stale"] is True
+    assert got["as_of"] == pytest.approx(last_week[0][0], abs=1e-3)
+    assert got["age_s"] == pytest.approx(20 * DAY, abs=120.0)
+    assert got["replies"] == 5
+    assert rolling_sovereignty_bp(str(titan_root)) == 1400
+
+
+def test_a_fresh_reply_is_the_score_again(db_path, titan_root):
+    """One reply after the silence: readers get the live 7d window, not the old one."""
+    from titan_hcl.synthesis.sovereignty_readout import read_rolling_sovereignty
+    now, _ = _twenty_day_silence(db_path)
+
+    def one_reply(inbox):
+        inbox.put({"type": bus.KNOWLEDGE_MOMENT, "payload": {
+            "ts": now, "s_reply": 0.5, "e_reply": 0.4, "v_reply": 0.7}})
+
+    sov = _boot_and_read(db_path, titan_root, during=one_reply)
+    got = read_rolling_sovereignty(str(titan_root))
+
+    assert sov["windows"]["7d"]["replies"] == 1
+    assert sov["windows"]["7d"]["trend"] is None, (
+        "the week before held no reply: there is nothing to compare with, "
+        "so the trend is absent — not +the whole score")
+    assert got["s"] == pytest.approx(0.5, abs=1e-4)
+    assert got["stale"] is False and got["window"] == "7d"
+    assert got["age_s"] == pytest.approx(0.0, abs=120.0)
+
+
+def test_a_titan_that_never_replied_reads_zero_because_then_zero_is_true(
+        db_path, titan_root):
+    from titan_hcl.synthesis.sovereignty_readout import (
+        read_rolling_sovereignty, rolling_sovereignty_bp)
+
+    sov = _boot_and_read(db_path, titan_root)
+    got = read_rolling_sovereignty(str(titan_root))
+
+    assert sov["last_known"] is None
+    assert sov["windows"]["all"] == {
+        "replies": 0, "sovereignty": None, "e": None, "v": None, "trend": None}
+    assert got["s"] == 0.0 and got["replies"] == 0
+    assert got["stale"] is False and got["as_of"] is None
+    assert rolling_sovereignty_bp(str(titan_root)) == 0

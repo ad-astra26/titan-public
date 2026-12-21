@@ -133,7 +133,10 @@ class MetricsAggregator:
             return {"available": False, "error": str(exc)[:120]}
 
     def _sovereignty(self, now) -> dict:
-        return {"available": True, "windows": self._meter.compute(now)}
+        # `last_known` — the 7-day mean as of the last reply, with its timestamp
+        # what a reader takes when the rolling windows are empty.
+        return {"available": True, "windows": self._meter.compute(now),
+                "last_known": self._meter.last_known()}
 
     def _read_json(self, path: str) -> Optional[Any]:
         if not os.path.exists(path):

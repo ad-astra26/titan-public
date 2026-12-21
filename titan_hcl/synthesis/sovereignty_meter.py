@@ -92,10 +92,25 @@ class SovereigntyRatioMeter:
         n, ss, se, sv = all_time
         return {
             "replies": n,
-            "sovereignty": round(ss / n, 4) if n else 0.0,
-            "e": round(se / n, 4) if n else 0.0,
-            "v": round(sv / n, 4) if n else 0.0,
+            "sovereignty": round(ss / n, 4) if n else None,
+            "e": round(se / n, 4) if n else None,
+            "v": round(sv / n, 4) if n else None,
             "trend": None,
+        }
+
+    def last_known(self, window: str = "7d") -> Optional[dict]:
+        """The last headline that was true: the `window` mean AS OF THE LAST REPLY, with that reply's timestamp —
+        `{as_of, window, replies, sovereignty, e, v}`. None when no mark is held (Titan never replied).
+        """
+        with self._lock:
+            marks = list(self._marks)
+        if not marks:
+            return None
+        as_of = max(self._mark_fields(m)[0] for m in marks)
+        stats = self._window_stats(marks, as_of, WINDOW_SECONDS[window])
+        return {
+            "as_of": as_of, "window": window, "replies": stats["replies"],
+            "sovereignty": stats["sovereignty"], "e": stats["e"], "v": stats["v"],
         }
 
     @staticmethod
@@ -115,18 +130,22 @@ class SovereigntyRatioMeter:
             prev_lo = now - 2 * span
         cur = [self._mark_fields(m) for m in marks if self._mark_fields(m)[0] >= lo]
         replies = len(cur)
-        if replies:
-            mean_s = sum(f[1] for f in cur) / replies
-            mean_e = sum(f[2] for f in cur) / replies
-            mean_v = sum(f[3] for f in cur) / replies
-        else:
-            mean_s = mean_e = mean_v = 0.0
+        if not replies:
+            # No reply in the window is NO VALUE — never a score of zero
+            # A reader that needs a number takes `last_known`.
+            return {"replies": 0, "sovereignty": None, "e": None, "v": None,
+                    "trend": None}
+        mean_s = sum(f[1] for f in cur) / replies
+        mean_e = sum(f[2] for f in cur) / replies
+        mean_v = sum(f[3] for f in cur) / replies
         trend = None
         if span is not None:
             prev = [self._mark_fields(m)[1] for m in marks
                     if prev_lo <= self._mark_fields(m)[0] < lo]
-            prev_mean = (sum(prev) / len(prev)) if prev else 0.0
-            trend = round(mean_s - prev_mean, 4)
+            # A trend compares two windows that both hold replies; against an
+            # empty one there is nothing to compare with.
+            if prev:
+                trend = round(mean_s - sum(prev) / len(prev), 4)
         return {
             "replies": replies,
             "sovereignty": round(mean_s, 4),

@@ -3111,9 +3111,13 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                     except Exception:
                         return []
                 try:
+                    _last_mark_ts = db_writer.submit_sync(
+                        lambda: _marks.last_ts(store._conn))
+                    _seed_end = min(time.time(), _last_mark_ts) \
+                        if _last_mark_ts is not None else time.time()
                     _seed = boot_seed_from_marks(
                         sovereignty_meter, _marks_query_fn,
-                        since_ts=time.time() - _seed_window_s,
+                        since_ts=_seed_end - _seed_window_s,
                         cap=int(metrics_cfg.get("sovereignty_boot_seed_cap", 50000)),
                         totals_fn=lambda: db_writer.submit_sync(
                             lambda: _marks.totals(store._conn)))

@@ -18,12 +18,17 @@ def test_mean_basic():
     assert out["sovereignty"] == 0.5  # mean of 0.2,0.4,0.6,0.8
 
 
-def test_zero_replies_no_nan():
+def test_zero_replies_report_no_value():
+    """a window with no reply reports NO value — never a score of 0.0, which every reader took for "Titan has no
+    sovereignty".
+    """
     m, _ = _meter()
     out = m.compute(now_ts=10_000.0)
-    assert out["all"]["sovereignty"] == 0.0
+    assert out["all"]["sovereignty"] is None
     assert out["all"]["replies"] == 0
-    assert out["24h"]["sovereignty"] == 0.0
+    assert out["24h"]["sovereignty"] is None
+    assert out["24h"]["trend"] is None
+    assert m.last_known() is None
 
 
 def test_record_clamps_out_of_range():
