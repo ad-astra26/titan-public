@@ -145,3 +145,26 @@ def test_the_two_modules_that_reached_T1_are_live_checks():
         assert re.search(r"^pytestmark = .*pytest\.mark\.live_titan", src, re.M), (
             f"{name} would run against whatever Titan answers")
     assert '"data", "endurance_reports"' not in (ROOT / "tests" / "test_sovereignty.py").read_text(encoding="utf-8")
+
+
+# ── a child process the guard cannot see: a REAL kernel booted under a live Titan's id ───────────────────────
+
+_BOOTS_UNDER_A_LIVE_ID = re.compile(
+    r"""titan_id\s*=\s*["']T1["']|["']--titan-id["']\s*,\s*["']T1["']""")
+
+
+def test_no_test_boots_a_real_binary_under_a_live_titans_id():
+    """The audit-hook guard cannot see a child process, so the rule is the shared-memory one: a test that starts a
+    real process uses an id of ITS OWN.
+    """
+    offenders = []
+    for path in sorted((ROOT / "tests").glob("test_*.py")):
+        if path.name == Path(__file__).name:
+            continue
+        src = path.read_text(encoding="utf-8")
+        if "Popen(" not in src or ('"--titan-id"' not in src and "'--titan-id'" not in src):
+            continue                  # does not START a process that takes an id (parsing the flag is not starting)
+        for m in _BOOTS_UNDER_A_LIVE_ID.finditer(src):
+            offenders.append(f"{path.name}:{src.count(chr(10), 0, m.start()) + 1}: {m.group(0)}")
+    assert not offenders, ("a test starts a real Titan binary under the LIVE Titan's id — its children dial the "
+                           "live sockets: " + "; ".join(offenders))

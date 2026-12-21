@@ -55,7 +55,7 @@ def _generate_solana_byte_array_identity(path: Path) -> bytes:
 
 @pytest.fixture
 def kernel_subprocess(tmp_path: Path) -> Generator[dict, None, None]:
-    titan_id = "T1"
+    titan_id = "kernelprobe"
     data_dir = tmp_path / "data"
     shm_dir = tmp_path / "shm"
     data_dir.mkdir()

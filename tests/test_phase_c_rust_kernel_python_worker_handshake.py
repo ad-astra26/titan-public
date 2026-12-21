@@ -55,7 +55,7 @@ def _generate_solana_byte_array_identity(path: Path, titan_id: str) -> bytes:
 @pytest.fixture
 def kernel_subprocess(tmp_path: Path) -> Generator[dict, None, None]:
     """Boot a real titan-kernel-rs subprocess in an isolated tmp directory."""
-    titan_id = "T1"
+    titan_id = "kernelprobe"
     data_dir = tmp_path / "data"
     shm_dir = tmp_path / "shm"
     data_dir.mkdir()
@@ -139,7 +139,7 @@ def test_python_worker_handshake_with_rust_kernel(kernel_subprocess: dict) -> No
     # (titan-rust/crates/titan-kernel-rs/src/spawn.rs:build_child_env).
     env = {
         ENV_BUS_SOCKET_PATH: str(kernel_subprocess["bus_socket"]),
-        ENV_BUS_TITAN_ID: kernel_subprocess["titan_id"],
+        ENV_BUS_TITAN_ID: kernel_subprocess["titan_id"],  # the bare id — no prefix
         ENV_BUS_KEYPAIR_PATH: str(kernel_subprocess["keypair_path"]),
     }
 
