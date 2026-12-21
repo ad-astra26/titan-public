@@ -149,7 +149,24 @@ def _data_guard_on() -> bool:
     return _DATA_GUARD["on"]
 
 
+def _data_is_live_runtime_state() -> bool:
+    """`data/` exists and resolves OUTSIDE this checkout — the shared checkout's symlink to the running Titan's
+    state.
+    """
+    real = os.path.realpath(_DATA_DIR)
+    return os.path.exists(real) and not (real + os.sep).startswith(os.path.realpath(_REPO_ROOT) + os.sep)
+
+
 def pytest_sessionstart(session):
+    if _data_is_live_runtime_state():
+        import pytest as _pytest
+        _pytest.exit(
+            "REFUSED — this checkout's data/ resolves to %s, the LIVE Titan runtime state.\n"
+            "Tests write under data/, and here that is the running Titan's memory. Nothing was run.\n"
+            "Run the suite in a session worktree instead:\n"
+            "    git -C %s worktree add ../titan-<slug> -b session/<date>_<slug> origin/titan-v6"
+            % (os.path.realpath(_DATA_DIR), _REPO_ROOT),
+            returncode=4)
     if _data_guard_on():
         _DATA_GUARD["last"] = _snapshot_data()
 
