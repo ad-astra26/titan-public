@@ -153,6 +153,12 @@ def _make_index_db(rows: list[tuple]) -> sqlite3.Connection:
     conn.executemany(
         "INSERT INTO block_index VALUES "
         "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    # Fork ids are chain-local: FORK_READ resolves a fork NAME through this chain's own
+    # `fork_registry`. Without the table every FORK_READ here answered [] ("unknown fork") — which is how
+    # `test_silent_below_threshold` stayed green for any number of traces.
+    conn.execute("CREATE TABLE fork_registry (fork_id INTEGER PRIMARY KEY, fork_name TEXT NOT NULL)")
+    conn.executemany("INSERT INTO fork_registry (fork_id, fork_name) VALUES (?, ?)",
+                     [(fid, name) for name, fid in FORK_IDS.items()])
     conn.commit()
     return conn
 
@@ -169,7 +175,7 @@ def _proc_block_row(idx: int) -> tuple:
     return (
         b"P" + bytes([idx]) + b"\x00" * 30, FORK_IDS["procedural"], idx,
         0.0, 100 + idx, "tool_call", "events_teacher", 0.7, 0.01,
-        0, 0, 0, "skill,success", "", "", 0, idx * 100,
+        0, 0, 0, "tool_call,tool:coding_sandbox,scored_by:oracle", "", "", 0, idx * 100,
     )
 
 
@@ -269,8 +275,21 @@ class TestSkillProposerFires(unittest.TestCase):
     def setUp(self) -> None:
         self.contract = _load_contract("actr_procedural_skill_proposer.json")
 
+    def test_the_threshold_is_the_one_the_contract_states(self) -> None:
+        """One trace under the contract's own number is silent, the number itself fires — read from the contract, so the
+        pair cannot both pass over a FORK_READ that returns nothing.
+        """
+        threshold = next(r for r in self.contract["rules"] if r["op"] == "IF")["value"]
+        outcomes = {}
+        for n in (threshold - 1, threshold):
+            conn = _make_index_db([_proc_block_row(i) for i in range(n)])
+            outcomes[n] = RuleEvaluator(index_db=conn).evaluate(self.contract["rules"], context={})
+            conn.close()
+        assert outcomes[threshold - 1] is None
+        assert outcomes[threshold]["event"] == "META_SKILL_COMPILATION_CANDIDATE"
+
     def test_fires_when_traces_above_threshold(self) -> None:
-        # 12 procedural-fork rows → above the 10-trace threshold.
+        # 12 procedural-fork rows → above the contract's trace threshold (6 since contract v2).
         conn = _make_index_db([_proc_block_row(i) for i in range(12)])
         ev = RuleEvaluator(index_db=conn)
         result = ev.evaluate(self.contract["rules"], context={})
