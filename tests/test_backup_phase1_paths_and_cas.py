@@ -162,6 +162,7 @@ def test_timechain_paths_count_matches_spec():
 
 
 
+@pytest.mark.usefixtures("unified_backup_enabled")
 def test_cas_locks_are_lazy_constructed():
     """Locks must be created lazily on first async use (not in sync __init__) so RebirthBackup can be instantiated at
     plugin boot before the event loop exists.
@@ -179,6 +180,12 @@ def test_cas_locks_are_lazy_constructed():
     assert rb._get_personality_cas_lock() is lock
 
 
+
+
+@pytest.fixture
+def unified_backup_enabled(config_served_from_file):
+    """The same dict is served through the path the product reads."""
+    config_served_from_file({"backup": {"unified_v2_enabled": True}})
 
 
 def _unified_v2_rb(monkeypatch, ship_counter, tmp_path, *, shipped=True, raises=False):
@@ -223,6 +230,7 @@ def _unified_v2_rb(monkeypatch, ship_counter, tmp_path, *, shipped=True, raises=
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("unified_backup_enabled")
 async def test_unified_v2_ships_once_per_day_across_concurrent_meditations(monkeypatch, tmp_path):
     """10 concurrent MEDITATION_COMPLETE in one UTC day → exactly 1 ship."""
     counter = {"n": 0}
@@ -237,6 +245,7 @@ async def test_unified_v2_ships_once_per_day_across_concurrent_meditations(monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("unified_backup_enabled")
 async def test_unified_v2_second_meditation_same_day_is_skipped(monkeypatch, tmp_path):
     """Sequential meditations the same day → only the 1st ships."""
     counter = {"n": 0}
@@ -254,6 +263,7 @@ def _today_utc():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("unified_backup_enabled")
 async def test_unified_v2_releases_day_on_failure_so_next_retries(monkeypatch, tmp_path):
     """A raising pipeline must RELEASE the claimed day (date != today) so the next meditation retries today's backup."""
     counter = {"n": 0}
@@ -268,6 +278,7 @@ async def test_unified_v2_releases_day_on_failure_so_next_retries(monkeypatch, t
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("unified_backup_enabled")
 async def test_unified_v2_releases_day_on_no_ship_so_next_retries(monkeypatch, tmp_path):
     """shipped=False (no-change OR non-raising failure) must also release the day — today's backup wasn't produced,
     so a later meditation can still land exactly one backup.
