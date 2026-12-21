@@ -293,7 +293,7 @@ def _request():
 
 
 def _run(coro):
-    return asyncio.get_event_loop().run_until_complete(coro)
+    return asyncio.run(coro)
 
 
 def test_handlers_missing_snapshot_return_soft_fail(isolate_snapshot):

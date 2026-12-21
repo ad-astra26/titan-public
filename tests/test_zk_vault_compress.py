@@ -146,7 +146,7 @@ def test_emit_epoch_snapshot_builds_sends_and_writes_state(tmp_path, monkeypatch
     net = _FakeNetwork(AUTH)
     state_root_hex = bytes(range(32)).hex()
 
-    res = asyncio.get_event_loop().run_until_complete(
+    res = asyncio.run(
         zk.emit_epoch_snapshot(
             net, state_root_hex=state_root_hex, sovereignty_bp=2823,
             archive_hash="abc123", arweave_url="https://arweave.net/TX",
@@ -169,7 +169,7 @@ def test_emit_epoch_snapshot_builds_sends_and_writes_state(tmp_path, monkeypatch
 
 def test_emit_epoch_snapshot_no_network_is_graceful():
     from titan_hcl.logic import zk_vault_state as zk
-    res = asyncio.get_event_loop().run_until_complete(
+    res = asyncio.run(
         zk.emit_epoch_snapshot(
             None, state_root_hex="00" * 32, sovereignty_bp=0,
             archive_hash="x", arweave_url="", titan_id="T2", memory_count=1,

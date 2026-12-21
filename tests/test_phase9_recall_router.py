@@ -144,7 +144,7 @@ def test_resolver_routes_through_engine_on_hit():
     r = _make_engine_recall_resolver(
         category="chain_archive", granularity="archive",
         engine_recall=eng, legacy_resolver=_legacy, soft_fallback=True)
-    out = asyncio.get_event_loop().run_until_complete(
+    out = asyncio.run(
         r("query", {"query_text": "metaplex bug"}))
     assert out["success"] is True
     assert out["reason"] == "engine_recall:archive"
@@ -156,7 +156,7 @@ def test_resolver_soft_fallback_on_none():
     r = _make_engine_recall_resolver(
         category="chain_archive", granularity="archive",
         engine_recall=eng, legacy_resolver=_legacy, soft_fallback=True)
-    out = asyncio.get_event_loop().run_until_complete(
+    out = asyncio.run(
         r("query", {"query_text": "x"}))
     assert out["output"] == "LEGACY"
 
@@ -166,7 +166,7 @@ def test_resolver_no_fallback_returns_empty_when_disabled():
     r = _make_engine_recall_resolver(
         category="semantic_graph", granularity="concept",
         engine_recall=eng, legacy_resolver=_legacy, soft_fallback=False)
-    out = asyncio.get_event_loop().run_until_complete(
+    out = asyncio.run(
         r("query", {"query_text": "x"}))
     assert out["success"] is False
     assert out["reason"] == "engine_recall_empty:concept"
@@ -177,7 +177,7 @@ def test_resolver_empty_query_falls_back():
     r = _make_engine_recall_resolver(
         category="episodic_memory", granularity="turn",
         engine_recall=eng, legacy_resolver=_legacy, soft_fallback=True)
-    out = asyncio.get_event_loop().run_until_complete(r("query", {}))
+    out = asyncio.run(r("query", {}))
     # no query text → engine not called → legacy fallback
     assert out["output"] == "LEGACY"
     assert eng.calls == []

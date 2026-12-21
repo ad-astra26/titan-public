@@ -10,7 +10,7 @@ MEMO_PID = sc.MEMO_PROGRAM_ID
 
 
 def _run(coro):
-    return asyncio.get_event_loop().run_until_complete(coro)
+    return asyncio.run(coro)
 
 
 # ── _extract_memo_from_tx (pure) ────────────────────────────────────────────

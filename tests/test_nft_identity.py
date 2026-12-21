@@ -333,7 +333,7 @@ class TestSoulNFTMinting:
         return soul
 
     def test_mint_genesis_nft(self, mock_soul):
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             mock_soul.mint_genesis_nft(
                 name="Titan Soul Gen 1",
                 uri="https://example.com/gen1.json",
@@ -360,7 +360,7 @@ class TestSoulNFTMinting:
         mock_soul._nft_address = "FakeGenesisAddr123"
         mock_soul.current_gen = 1
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             mock_soul.mint_nextgen_nft("New directive for evolution")
         )
 
@@ -372,14 +372,14 @@ class TestSoulNFTMinting:
     def test_mint_genesis_no_keypair(self, mock_soul):
         mock_soul.network.keypair = None
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             mock_soul.mint_genesis_nft()
         )
         assert result is None
 
     def test_verify_nft_ownership_no_address(self, mock_soul):
         mock_soul._nft_address = None
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             mock_soul.verify_nft_ownership()
         )
         assert result is False
@@ -447,7 +447,7 @@ class TestEvolveSoulWithNFT:
 
         # Mock maker signature verification to pass
         with patch.object(soul, "verify_maker_signature", new_callable=AsyncMock, return_value=True):
-            result = asyncio.get_event_loop().run_until_complete(
+            result = asyncio.run(
                 soul.evolve_soul("New directive", "fake_sig", current_balance=5.0)
             )
 
@@ -481,7 +481,7 @@ class TestEpochNFTMinting:
         network.pubkey = kp.pubkey()
         network.send_sovereign_transaction = AsyncMock(return_value="5epochTx123")
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             daily_nft.mint_epoch_nft(
                 network,
                 epoch=1710000000,
@@ -504,7 +504,7 @@ class TestEpochNFTMinting:
         network = MagicMock()
         network.keypair = None
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             daily_nft.mint_epoch_nft(
                 network,
                 epoch=1710000000,
