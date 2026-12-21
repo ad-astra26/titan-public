@@ -14,6 +14,11 @@ from titan_hcl.logic.emot_shm_protocol import (
 )
 from titan_hcl.logic.emotion_cluster import EMOT_PRIMITIVES
 
+# Persistence resolves through TITAN_DATA_DIR — except the worker's read of the inner-memory database, whose default is
+# the checkout's data/ (emot_cgn_worker.py:310-312): each worker test gives it `inner_memory_db_path` in tmp. Without
+# that the four worker tests touched data/inner_memory.db-shm (the LIVE Titan's state in the shared checkout).
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
+
 
 # ── ShmEmotWriter + ShmEmotReader roundtrip ─────────────────────────
 
@@ -107,7 +112,7 @@ class _BusQueueMock:
     def empty(self): return self.q.empty()
 
 
-def test_worker_main_emits_module_ready_then_exits_on_shutdown(tmp_path):
+def test_worker_main_boots_to_the_booted_slot_then_exits_on_shutdown(tmp_path):
     """Smoke: run emot_cgn_worker_main in a thread with mock queues, send MODULE_SHUTDOWN, verify it boots + exits
     cleanly.
     """
@@ -117,6 +122,7 @@ def test_worker_main_emits_module_ready_then_exits_on_shutdown(tmp_path):
     config = {
         "titan_id": "T_TEST",
         "emot_cgn_save_dir": str(tmp_path / "emot_cgn"),
+        "inner_memory_db_path": str(tmp_path / "inner_memory.db"),   # its default is the CHECKOUT's data/, not TITAN_DATA_DIR
     }
     t = threading.Thread(
         target=emot_cgn_worker_main,
@@ -124,19 +130,18 @@ def test_worker_main_emits_module_ready_then_exits_on_shutdown(tmp_path):
         daemon=True,
     )
     t.start()
-    # Give worker time to boot + send MODULE_READY
-    time.sleep(1.5)
+    from titan_hcl.core.module_state import ModuleStateReader
+    reader = ModuleStateReader(module_name="emot_cgn")
+    seen, deadline = None, time.time() + 10.0
+    while time.time() < deadline and seen != "booted":
+        seen = getattr(reader.read(), "state", None)
+        time.sleep(0.05)
+    reader.close()
     recv.put({"type": "MODULE_SHUTDOWN", "src": "guardian", "dst": "emot_cgn",
               "ts": time.time(), "payload": {}})
     t.join(timeout=10.0)
+    assert seen == "booted", f"the worker's module-state slot never read 'booted' (last read: {seen!r})"
     assert not t.is_alive(), "worker did not exit on MODULE_SHUTDOWN"
-    # Drain send queue + check for MODULE_READY
-    saw_ready = False
-    while not send.empty():
-        msg = send.q.get_nowait()
-        if msg.get("type") == "MODULE_READY":
-            saw_ready = True
-    assert saw_ready, "worker did not emit MODULE_READY"
 
 
 def test_worker_handles_emot_chain_evidence(tmp_path):
@@ -151,6 +156,7 @@ def test_worker_handles_emot_chain_evidence(tmp_path):
     send = _BusQueueMock()
     config = {"titan_id": "T_TEST",
               "emot_cgn_save_dir": str(tmp_path / "emot_cgn"),
+        "inner_memory_db_path": str(tmp_path / "inner_memory.db"),   # its default is the CHECKOUT's data/, not TITAN_DATA_DIR
               "shm_state_path": state_path,
               "shm_grounding_path": grounding_path}
     t = threading.Thread(target=emot_cgn_worker_main,
@@ -190,6 +196,7 @@ def test_worker_handles_felt_cluster_update_with_130d(tmp_path):
     send = _BusQueueMock()
     config = {"titan_id": "T_TEST",
               "emot_cgn_save_dir": str(tmp_path / "emot_cgn"),
+        "inner_memory_db_path": str(tmp_path / "inner_memory.db"),   # its default is the CHECKOUT's data/, not TITAN_DATA_DIR
               "shm_state_path": state_path,
               "shm_grounding_path": grounding_path}
     t = threading.Thread(target=emot_cgn_worker_main,
@@ -223,6 +230,7 @@ def test_worker_ignores_own_cross_insight_origin(tmp_path):
     send = _BusQueueMock()
     config = {"titan_id": "T_TEST",
               "emot_cgn_save_dir": str(tmp_path / "emot_cgn"),
+        "inner_memory_db_path": str(tmp_path / "inner_memory.db"),   # its default is the CHECKOUT's data/, not TITAN_DATA_DIR
               "shm_state_path": state_path,
               "shm_grounding_path": grounding_path}
     t = threading.Thread(target=emot_cgn_worker_main,
