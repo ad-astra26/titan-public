@@ -215,6 +215,37 @@ def _each_test_starts_without_secrets():
             pass
 
 
+@pytest.fixture
+def gateway_configured_by_its_own_file(monkeypatch):
+    """OPT-IN, for test files that build a `SocialXGateway`. Such a test hands its gateway a config FILE
+    (`config_path`).
+    """
+    import inspect
+    import tomllib
+
+    from titan_hcl import params
+    from titan_hcl.logic.social_x_gateway import SocialXGateway
+    given = {"path": None}
+    real_init = SocialXGateway.__init__
+    signature = inspect.signature(real_init)
+
+    def init(self, *args, **kwargs):
+        bound = signature.bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        given["path"] = bound.arguments["config_path"]
+        real_init(self, *args, **kwargs)
+
+    def the_given_file_only(base_dir=None):
+        path = given["path"]
+        if not path or not os.path.isfile(path):
+            return {}
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+
+    monkeypatch.setattr(SocialXGateway, "__init__", init)
+    monkeypatch.setattr(params, "_bootstrap_merge", the_given_file_only)
+
+
 _CONFIG_FILE = os.path.join(_REPO_ROOT, "titan_hcl", "config.toml")
 _stat = os.stat          # bound at import, like `_scandir`: tests patch `os` functions globally
 

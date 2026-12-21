@@ -14,9 +14,7 @@ from titan_hcl.logic.social_x_gateway import (
     ActionResult, SearchResult,
 )
 
-# Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
-# data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
-pytestmark = pytest.mark.usefixtures("titan_data_dir")
+pytestmark = pytest.mark.usefixtures("titan_data_dir", "gateway_configured_by_its_own_file")
 
 
 @pytest.fixture

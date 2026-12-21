@@ -7,6 +7,10 @@ import types
 
 import pytest
 
+# The gateway reads config through `get_params`, not from the `config_path` `_gateway()` hands it (2c43f78db): the fixture
+# serves exactly that file through the product's own read path. Without it these tests ran on the checkout's config.
+pytestmark = pytest.mark.usefixtures("gateway_configured_by_its_own_file")
+
 
 def _ctx(titan_id="T1"):
     return types.SimpleNamespace(session="s", proxy="p", api_key="k", titan_id=titan_id)
