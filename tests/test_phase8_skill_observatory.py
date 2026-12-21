@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -22,38 +21,6 @@ def isolated_data_dir(tmp_path, monkeypatch):
 def _write_snapshot(data_dir: Path, payload: dict) -> Path:
     p = data_dir / "skills_snapshot.json"
     p.write_text(json.dumps(payload), encoding="utf-8")
-    return p
-
-
-def _seed_chain_index(data_dir: Path, rows: list[dict]) -> Path:
-    """Create a minimal index.db with block_index rows for testing recent + coverage."""
-    tc_dir = data_dir / "timechain"
-    tc_dir.mkdir(parents=True, exist_ok=True)
-    p = tc_dir / "index.db"
-    conn = sqlite3.connect(str(p))
-    conn.execute(
-        "CREATE TABLE block_index ("
-        "  block_hash BLOB PRIMARY KEY, fork_id INTEGER, block_height INTEGER,"
-        "  timestamp REAL, thought_type TEXT, tags TEXT, file_offset INTEGER"
-        ")"
-    )
-    for r in rows:
-        conn.execute(
-            "INSERT INTO block_index "
-            "(block_hash, fork_id, block_height, timestamp, thought_type, tags, file_offset) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            [
-                r["block_hash"].encode() if isinstance(r["block_hash"], str) else r["block_hash"],
-                int(r.get("fork_id", 1)),
-                int(r.get("block_height", 0)),
-                float(r["timestamp"]),
-                r["thought_type"],
-                r.get("tags", ""),
-                int(r.get("file_offset", 0)),
-            ],
-        )
-    conn.commit()
-    conn.close()
     return p
 
 
@@ -177,75 +144,123 @@ async def test_recent_no_index_db_returns_empty(isolated_data_dir):
     assert resp["passes"] == []
 
 
+def _chain_with_meta_batches(data_dir: Path, batches: list[tuple[float, list[dict]]]):
+    """A REAL chain under `<data_dir>/timechain` — genesis, then one meta-fork batch block per entry (`(timestamp,
+    tx_summaries)`), written by the product's own `TimeChain.commit_block`.
+    """
+    from titan_hcl.logic.timechain import FORK_META, BlockPayload, TimeChain
+    tc = TimeChain(data_dir=str(data_dir / "timechain"), titan_id="TZ")
+    tc.create_genesis({"maker_pubkey": "test", "soul_hash": "0" * 64})
+    for ts, summaries in batches:
+        block = tc.commit_block(
+            fork_id=FORK_META, epoch_id=1,
+            payload=BlockPayload(thought_type="meta", source="dream",
+                                 content={"tx_summaries": summaries}, tags=["v2_batch"]),
+            pot_nonce=0, chi_spent=0.0, neuromod_state={}, timestamp=ts)
+        assert block is not None
+    return tc
+
+
 @pytest.mark.anyio
-async def test_recent_reads_mining_passes_from_chain_index(isolated_data_dir):
+async def test_recent_reads_mining_passes_from_the_meta_forks_batch_blocks(isolated_data_dir):
+    """A mining pass is sealed INSIDE a meta-fork batch block (the block's own row says `v2_batch`, never
+    `skill_mining_pass`), so the route walks the fork's blocks and reads each block's summaries from the chain
+    file.
+    """
     _flush_snapshot_cache()
-    _seed_chain_index(isolated_data_dir, [
-        {"block_hash": "h_pass_1", "fork_id": 4, "block_height": 100,
-         "timestamp": time.time() - 100, "thought_type": "skill_mining_pass", "tags": "[]"},
-        {"block_hash": "h_pass_2", "fork_id": 4, "block_height": 101,
-         "timestamp": time.time() - 50, "thought_type": "skill_mining_pass", "tags": "[]"},
-        {"block_hash": "h_other", "fork_id": 4, "block_height": 102,
-         "timestamp": time.time() - 25, "thought_type": "tool_call", "tags": "[]"},
+    now = time.time()
+    _chain_with_meta_batches(isolated_data_dir, [
+        (now - 100, [{"type": "skill_mining_pass", "hash": "h_pass_1", "tags": ["skill_mining_pass"]},
+                     {"type": "tool_call", "hash": "h_other"}]),
+        (now - 50, [{"type": "skill_mining_pass", "hash": "h_pass_2", "tags": ["skill_mining_pass"]}]),
+        (now - 25, [{"type": "tool_call", "hash": "h_other_2"}]),
     ])
     from titan_hcl.api.synthesis_skill_handlers import get_v6_synthesis_skills_recent
     resp = await get_v6_synthesis_skills_recent(MagicMock())
-    assert resp["ok"] is True
-    assert len(resp["passes"]) == 2  # excludes tool_call row
-    # Most-recent-first
-    assert resp["passes"][0]["block_height"] == 101
+    assert resp["ok"] is True and resp["source"] == "chain_v2"
+    # the two passes, most recent first; the tool_call summaries are not passes
+    assert [p["tx_hash"] for p in resp["passes"]] == ["h_pass_2", "h_pass_1"]
+    assert resp["passes"][0]["ts"] == pytest.approx(now - 50, abs=1.0)
 
 
 # ── coverage ───────────────────────────────────────────────────────────
 
 
+def _worker_exports_coverage(data_dir: Path, tool_calls: list[dict], tmp_path: Path, *, now: float) -> None:
+    """The coverage block is COMPUTED by the synthesis worker (`CoverageAnalyzer` over the v2-aware reader) and
+    written to `oracles_snapshot.json` by `OracleSnapshotExporter`; the route only reads that file. So the test
+    runs the real producer over these tool-call TXs and lets the route read what it wrote — a key renamed on
+    either side fails here.
+    """
+    from queue import Queue
+
+    import duckdb
+    from titan_hcl.synthesis.oracle_coverage import CoverageAnalyzer
+    from titan_hcl.synthesis.oracle_gate import OracleGate, OracleGateConfig
+    from titan_hcl.synthesis.oracle_router import OracleRouter, OracleSpendStore
+    from titan_hcl.synthesis.oracle_snapshot import OracleSnapshotExporter
+    from titan_hcl.synthesis.outer_memory_writer import OuterMemoryWriter
+
+    gate_config = OracleGateConfig(balance_sol_baseline=1.0, admit_threshold=0.15,
+                                   default_daily_sol_budget=0.1, daily_sol_budget={})
+    spend = OracleSpendStore(duckdb.connect(str(tmp_path / "synthesis.duckdb")))
+    router = OracleRouter(gate=OracleGate(gate_config), spend_store=spend,
+                          outer_memory_writer=OuterMemoryWriter(Queue(), src="test_p8"),
+                          balance_provider=lambda: 1.0)
+    analyzer = CoverageAnalyzer(
+        tool_call_reader=lambda since_ts, cap: [t for t in tool_calls if t["ts"] >= since_ts],
+        batch_reader=lambda since_ts, cap: [],
+        now_fn=lambda: now, default_window_seconds=24 * 3600.0)
+    exported = OracleSnapshotExporter(
+        router=router, spend_store=spend, gate_config=gate_config, coverage_analyzer=analyzer,
+        snapshot_path=str(data_dir / "oracles_snapshot.json")).export(now=now)
+    assert exported is True
+
+
 @pytest.mark.anyio
-async def test_coverage_no_index_db(isolated_data_dir):
+async def test_coverage_without_a_snapshot_says_so_and_reports_zero(isolated_data_dir):
     _flush_snapshot_cache()
     from titan_hcl.api.synthesis_skill_handlers import get_v6_synthesis_skills_coverage
     resp = await get_v6_synthesis_skills_coverage(MagicMock())
     assert resp["ok"] is True
-    assert resp["source"] == "no_index_db"
-    assert resp["coverage_ratio"] == 0.0
+    assert (resp["source"], resp["snapshot"]) == ("oracles_snapshot", "missing")
+    assert resp["coverage_ratio"] == 0.0 and resp["denominator"] == 0
 
 
 @pytest.mark.anyio
-async def test_coverage_computes_ratio(isolated_data_dir):
+async def test_coverage_computes_ratio(isolated_data_dir, tmp_path):
     _flush_snapshot_cache()
     now = time.time()
-    _seed_chain_index(isolated_data_dir, [
-        {"block_hash": "h1", "timestamp": now - 100, "thought_type": "tool_call",
-         "tags": "tool_call|scored_by:oracle"},
-        {"block_hash": "h2", "timestamp": now - 50, "thought_type": "tool_call",
-         "tags": "tool_call|scored_by:llm"},
-        {"block_hash": "h3", "timestamp": now - 30, "thought_type": "tool_call",
-         "tags": "tool_call|scored_by:none"},
-    ])
+    _worker_exports_coverage(isolated_data_dir, [
+        {"tx_hash": "h1", "ts": now - 100, "scored_by": "oracle"},
+        {"tx_hash": "h2", "ts": now - 50, "scored_by": "llm"},
+        {"tx_hash": "h3", "ts": now - 30, "scored_by": None},
+    ], tmp_path, now=now)
     from titan_hcl.api.synthesis_skill_handlers import get_v6_synthesis_skills_coverage
     resp = await get_v6_synthesis_skills_coverage(MagicMock())
+    assert resp["snapshot"] != "missing"
     assert resp["denominator"] == 3
     assert resp["numerator"] == 2
     assert resp["coverage_ratio"] == pytest.approx(2 / 3)
-    assert resp["scored_by_breakdown"]["oracle"] == 1
-    assert resp["scored_by_breakdown"]["llm"] == 1
-    assert resp["scored_by_breakdown"]["null"] == 1
+    assert resp["scored_by_breakdown"] == {"oracle": 1, "llm": 1, "null": 1}
+    assert resp["window_hours"] == 24.0
+    assert resp["a6_gate_passes"] is False          # 67% is below the 95% gate
 
 
 @pytest.mark.anyio
-async def test_coverage_excludes_outside_window(isolated_data_dir):
-    """Only TXs within COVERAGE_WINDOW_HOURS (default 24) count."""
+async def test_coverage_excludes_outside_window(isolated_data_dir, tmp_path):
+    """Only TXs within the analyzer's window count."""
     _flush_snapshot_cache()
     now = time.time()
-    _seed_chain_index(isolated_data_dir, [
-        {"block_hash": "in_window", "timestamp": now - 3600, "thought_type": "tool_call",
-         "tags": "scored_by:oracle"},
-        {"block_hash": "out_of_window", "timestamp": now - 48 * 3600,
-         "thought_type": "tool_call", "tags": "scored_by:oracle"},
-    ])
+    _worker_exports_coverage(isolated_data_dir, [
+        {"tx_hash": "in_window", "ts": now - 3600, "scored_by": "oracle"},
+        {"tx_hash": "out_of_window", "ts": now - 48 * 3600, "scored_by": "oracle"},
+    ], tmp_path, now=now)
     from titan_hcl.api.synthesis_skill_handlers import get_v6_synthesis_skills_coverage
     resp = await get_v6_synthesis_skills_coverage(MagicMock())
     assert resp["denominator"] == 1
     assert resp["numerator"] == 1
+    assert resp["a6_gate_passes"] is True
 
 
 # ── Route table + dashboard registration ───────────────────────────────
