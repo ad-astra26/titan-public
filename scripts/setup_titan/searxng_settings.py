@@ -16,6 +16,7 @@ REFERENCE = ("wikipedia", "wiktionary", "arxiv")
 PROXIED, REFERENCE_ONLY = "proxied", "reference"
 CREDENTIAL_ENV = "TITAN_SEARCH_PROXY_CREDENTIAL"
 _CREDENTIAL_ENVS = (CREDENTIAL_ENV, "PROXY_CREDENTIAL")
+#: the rotating exit takes the account only as `<name>-rotate` (the bare name is refused)
 _EXIT = "http://{user}-rotate:{password}@p.webshare.io:80/"
 _PART = re.compile(r"^[A-Za-z0-9._~-]+$")          # nothing that would need escaping inside a URL's userinfo
 DEFAULT_PORT = 8080
