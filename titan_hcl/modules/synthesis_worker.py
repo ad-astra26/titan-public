@@ -3066,45 +3066,34 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                 LatencyRing, MetricsAggregator,
             )
 
+            from titan_hcl.synthesis import sovereignty_marks as _marks
             _seed_window_s = float(metrics_cfg.get(
                 "sovereignty_boot_seed_window_s", 7 * 24 * 3600))
-            _prune_margin_s = 86400.0  # keep 1 day past the longest window
-            _prune_every = int(metrics_cfg.get("sovereignty_marks_prune_every", 2000))
-            _prune_state = {"n": 0}
             _persist_mark = None
             try:
-                def _ensure_marks_schema():
-                    cols = {r[0] for r in store._conn.execute(
-                        "SELECT column_name FROM information_schema.columns "
-                        "WHERE table_name = 'sovereignty_marks'").fetchall()}
-                    if cols and not {"s", "e", "v"} <= cols:
-                        store._conn.execute("DROP TABLE sovereignty_marks")
-                    store._conn.execute(
-                        "CREATE TABLE IF NOT EXISTS sovereignty_marks "
-                        "(ts DOUBLE, s DOUBLE, e DOUBLE, v DOUBLE)")
-                db_writer.submit_sync(_ensure_marks_schema)
+                _schema = db_writer.submit_sync(
+                    lambda: _marks.ensure_schema(store._conn))
+                if _schema.get("action") not in ("current", "created"):
+                    logger.warning(
+                        "[synthesis_worker] sovereignty_marks schema: %s "
+                        "(no row was removed)", _schema)
 
                 def _persist_mark(ts, s, e=0.0, v=0.0):
-                    # Fired by the meter OUTSIDE its lock; the actual write is
-                    # serialized on the SynthesisWriter. Soft-fail.
+                    # Fired by the meter OUTSIDE its lock; the write itself is
+                    # serialized on the SynthesisWriter. A mark that cannot be
+                    # queued is history lost — say so, never swallow it.
                     try:
-                        db_writer.submit(lambda: store._conn.execute(
-                            "INSERT INTO sovereignty_marks (ts, s, e, v) "
-                            "VALUES (?, ?, ?, ?)",
-                            [float(ts), float(s), float(e), float(v)]))
-                        _prune_state["n"] += 1
-                        if _prune_state["n"] % _prune_every == 0:
-                            _cut = time.time() - _seed_window_s - _prune_margin_s
-                            db_writer.submit(lambda: store._conn.execute(
-                                "DELETE FROM sovereignty_marks WHERE ts < ?",
-                                [_cut]))
-                    except Exception:
-                        pass
+                        db_writer.submit(lambda: _marks.append(
+                            store._conn, ts, s, e, v))
+                    except Exception as _append_err:
+                        logger.warning(
+                            "[synthesis_worker] a sovereignty mark was NOT "
+                            "persisted (ts=%.0f s=%.4f): %s", ts, s, _append_err)
             except Exception as _ddl_err:
                 logger.warning(
-                    "[synthesis_worker] sovereignty_marks DDL failed — durable reseed disabled this session (live meter still "
-                    "works): %s",
-                    _ddl_err)
+                    "[synthesis_worker] sovereignty_marks schema check failed — "
+                    "marks are NOT persisted this session (live meter still "
+                    "works): %s", _ddl_err)
                 _persist_mark = None
 
             sovereignty_meter = SovereigntyRatioMeter(
@@ -3117,10 +3106,8 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
             if _persist_mark is not None:
                 def _marks_query_fn(since_ts, limit):
                     try:
-                        return db_writer.submit_sync(lambda: store._conn.execute(
-                            "SELECT ts, s, e, v FROM sovereignty_marks "
-                            "WHERE ts > ? ORDER BY ts ASC LIMIT ?",
-                            [float(since_ts), int(limit)]).fetchall())
+                        return db_writer.submit_sync(lambda: _marks.rows_since(
+                            store._conn, since_ts, limit))
                     except Exception:
                         return []
                 try:
@@ -3132,11 +3119,6 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                         "[synthesis_worker] sovereignty boot-seed (durable marks): scanned=%d replies=%d capped=%s",
                         _seed.get("scanned", 0), _seed.get("replies", 0),
                         _seed.get("capped", False))
-                    # One-shot boot prune so a long-idle table is trimmed even if
-                    # live inserts are sparse.
-                    _cut0 = time.time() - _seed_window_s - _prune_margin_s
-                    db_writer.submit(lambda: store._conn.execute(
-                        "DELETE FROM sovereignty_marks WHERE ts < ?", [_cut0]))
                 except Exception as _seed_err:
                     logger.warning(
                         "[synthesis_worker] sovereignty boot-seed skipped (non-blocking): %s", _seed_err)
