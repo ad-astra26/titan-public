@@ -11,6 +11,9 @@ from titan_hcl.proxies.memory_proxy import MemoryProxy
 from tests.test_memory_state_publisher import _StubMemory  # noqa: E402
 
 
+STORE_PERSISTENT_NODES = 8      # what `_StubMemory`'s default node store holds
+
+
 # ── Stubs ─────────────────────────────────────────────────────────────
 
 
@@ -80,7 +83,7 @@ def test_init_logs(shm_root, caplog):
 def test_get_persistent_count_after_publish(proxy_with_data):
     proxy, bus = proxy_with_data
     n = proxy.get_persistent_count()
-    assert n == 42
+    assert n == STORE_PERSISTENT_NODES
     assert bus.request_call_count == 0
 
 
@@ -97,7 +100,7 @@ def test_get_persistent_count_cold_boot_returns_zero(proxy_cold):
 def test_get_memory_status_after_publish(proxy_with_data):
     proxy, bus = proxy_with_data
     status = proxy.get_memory_status()
-    assert status["persistent_count"] == 42
+    assert status["persistent_count"] == STORE_PERSISTENT_NODES
     assert status["cognee_ready"] is True
     assert status["mempool_size"] == 3
     assert "backend_ready" in status  # API-compat field

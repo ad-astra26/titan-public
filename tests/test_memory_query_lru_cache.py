@@ -132,11 +132,17 @@ def test_handle_query_uses_cache_on_repeat_call():
     from titan_hcl import bus
 
     call_count = {"n": 0}
+    seen: list = []
+    LEAN = [{"id": "1", "user_prompt": "hello", "agent_response": "hi", "effective_weight": 1.3,
+             "emotional_intensity": 0, "reinforcement_count": 0, "created_at": 0.0, "status": "persistent"}]
 
     class _StubMemory:
-        async def query(self, text, top_k=5):
+        async def query(self, prompt, top_k=10, vec=None):     # the real TieredMemoryGraph.query signature
             call_count["n"] += 1
-            return [{"id": 1, "text": text, "top_k": top_k}]
+            seen.append((prompt, top_k, vec))
+            # a raw node as the store holds it: wire fields + internals that must NOT go on the bus
+            return [{"id": 1, "user_prompt": prompt, "agent_response": "hi", "effective_weight": 1.3,
+                     "status": "persistent", "embedding": [0.1] * 8, "neuromod_context": {"DA": 0.5}}]
 
     send_queue: Queue = Queue()
     cache = QueryCache(maxsize=8, ttl_s=10.0)
@@ -153,22 +159,21 @@ def test_handle_query_uses_cache_on_repeat_call():
         "type": bus.QUERY,
         "src": "memory_proxy", "dst": "memory",
         "ts": 0, "rid": "rid-1",
-        "payload": {"action": "query", "text": "hello", "top_k": 3},
+        "payload": {"action": "query", "text": "hello", "top_k": 3, "vec": [0.25, 0.5]},
     }
-    # First call — cache miss, memory.query invoked.
+    # First call — cache miss, memory.query invoked — with the caller's precomputed vector (embed-once).
     _handle_query(msg, ctx)
     assert call_count["n"] == 1
+    assert seen == [("hello", 3, [0.25, 0.5])]
     out1 = send_queue.get_nowait()
-    assert out1["payload"]["results"] == [
-        {"id": 1, "text": "hello", "top_k": 3}]
+    assert out1["payload"]["results"] == LEAN            # the whitelisted wire shape: no embedding, no internals
 
     # Second identical call — cache hit, memory.query NOT invoked again.
     msg2 = dict(msg, rid="rid-2")
     _handle_query(msg2, ctx)
     assert call_count["n"] == 1
     out2 = send_queue.get_nowait()
-    assert out2["payload"]["results"] == [
-        {"id": 1, "text": "hello", "top_k": 3}]
+    assert out2["payload"]["results"] == LEAN
     assert out2["rid"] == "rid-2"  # response uses NEW rid
 
     # Cache stats reflect 1 miss + 1 hit.
@@ -189,7 +194,7 @@ def test_handle_query_cache_disabled_when_query_cache_none():
     call_count = {"n": 0}
 
     class _StubMemory:
-        async def query(self, text, top_k=5):
+        async def query(self, prompt, top_k=10, vec=None):     # the real TieredMemoryGraph.query signature
             call_count["n"] += 1
             return []
 
@@ -211,3 +216,13 @@ def test_handle_query_cache_disabled_when_query_cache_none():
     _handle_query(msg, ctx)
     _handle_query(msg, ctx)
     assert call_count["n"] == 2  # no cache → backend called twice
+
+
+def test_the_stubs_here_have_the_REAL_query_signature():
+    """Both tests above went red when `vec` was added to the worker's call (`memory.query(text, top_k=…, vec=…)`):
+    their stubs had drifted from the method they stand in for. This pins the parameter names the stubs copy.
+    """
+    import inspect
+
+    from titan_hcl.core.memory import TieredMemoryGraph
+    assert list(inspect.signature(TieredMemoryGraph.query).parameters) == ["self", "prompt", "top_k", "vec"]
