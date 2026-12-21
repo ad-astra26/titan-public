@@ -39,25 +39,18 @@ class TestSpec85WireContract:
     types and dispatches by src. NOT 6 separate event names.
     """
 
-    def test_subscribe_topics_use_canonical_3_event_types(self):
-        """Per: BODY_STATE, MIND_STATE, SPIRIT_STATE — not the legacy A.S8 names OUTER_BODY_STATE / OUTER_MIND_STATE /
-        OUTER_SPIRIT_STATE (those are l0_rust=false rollback path). See PLAN driver table.
+    def test_trinity_state_is_NOT_subscribed_on_the_bus_it_is_read_from_shared_memory(self):
+        """Before that decision this test asserted the opposite — that BODY/MIND/SPIRIT_STATE were subscribed — and it
+        stayed red for six months. Neither the canonical names nor the legacy A.S8 names may be subscribed.
         """
         from titan_hcl.modules.cognitive_worker import _COGNITIVE_WORKER_SUBSCRIBE_TOPICS
         from titan_hcl import bus
 
         topics = set(_COGNITIVE_WORKER_SUBSCRIBE_TOPICS)
-        assert bus.BODY_STATE in topics
-        assert bus.MIND_STATE in topics
-        assert bus.SPIRIT_STATE in topics
-        # Negative: legacy A.S8 wire NOT subscribed (Maker b → only
-        # the canonical wire under l0_rust=true).
-        assert bus.OUTER_BODY_STATE not in topics, (
-            "cognitive_worker subscribed to OUTER_BODY_STATE — that's the legacy l0_rust=false A.S8 wire. uses BODY_STATE "
-            "src=outer."
-        )
-        assert bus.OUTER_MIND_STATE not in topics
-        assert bus.OUTER_SPIRIT_STATE not in topics
+        for state_topic in (bus.BODY_STATE, bus.MIND_STATE, bus.SPIRIT_STATE,
+                            bus.OUTER_BODY_STATE, bus.OUTER_MIND_STATE, bus.OUTER_SPIRIT_STATE):
+            assert state_topic not in topics, (
+                f"cognitive_worker subscribes to {state_topic} — trinity STATE travels by SHM, not by a high-rate bus broadcast.")
 
     def test_six_internal_cache_slots_per_g1_symmetry(self):
         """doctrinal symmetry: Trinity = Inner 65D + Outer 65D = 130D. cognitive_worker's dispatcher fans BODY_STATE /
@@ -119,7 +112,7 @@ class TestPlanAcceptanceStatic:
     def test_criterion_3_subscribe_topics_count(self):
         """PLAN (3): journalctl `subscribed to N bus topics`."""
         from titan_hcl.modules.cognitive_worker import _COGNITIVE_WORKER_SUBSCRIBE_TOPICS
-        assert len(_COGNITIVE_WORKER_SUBSCRIBE_TOPICS) == 31
+        assert len(_COGNITIVE_WORKER_SUBSCRIBE_TOPICS) == len(set(_COGNITIVE_WORKER_SUBSCRIBE_TOPICS)) == 33
 
     def test_criterion_10_spirit_worker_fully_retired(self):
         """PLAN (10) superseded by: spirit_worker.py is fully DELETED (was a heartbeat stub). The strongest no-
