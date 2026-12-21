@@ -156,10 +156,14 @@ class TestAgencyWorkerStatsBroadcast(unittest.TestCase):
     for unit tests, so we verify the broadcast structure is right when triggered).
     """
 
-    def test_module_ready_payload_has_helper_count(self):
+    def test_boot_is_the_booted_slot_and_agency_ready_carries_the_helpers(self):
+        """AGENCY_READY stays — the domain event the parent seeds its proxy cache from — and carries the helper list with
+        a count that matches it.
+        """
+        import threading
+        from titan_hcl.core.module_state import ModuleStateReader
         from titan_hcl.modules.agency_worker import agency_worker_main
         recv, send = Queue(), Queue()
-        recv.put({"type": "MODULE_SHUTDOWN", "src": "guardian", "dst": "agency_worker"})
         with tempfile.TemporaryDirectory() as td:
             cfg = {
                 "info_banner": {"titan_id": "T-X"},
@@ -171,23 +175,34 @@ class TestAgencyWorkerStatsBroadcast(unittest.TestCase):
                 "knowledge_pipeline": {"budgets": {}},
                 "network": {"wallet_keypair_path": "data/titan_identity_keypair.json"},
             }
-            agency_worker_main(recv, send, "agency_worker", cfg)
+            worker = threading.Thread(
+                target=agency_worker_main, args=(recv, send, "agency_worker", cfg), daemon=True)
+            worker.start()
+            try:
+                reader = ModuleStateReader(module_name="agency_worker")
+                seen, deadline = None, time.time() + 20.0
+                while time.time() < deadline and seen != "booted":
+                    seen = getattr(reader.read(), "state", None)
+                    time.sleep(0.02)
+                reader.close()
+            finally:
+                recv.put({"type": "MODULE_SHUTDOWN", "src": "guardian", "dst": "agency_worker"})
+                worker.join(timeout=20.0)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(seen, "booted")
         sent = []
         while not send.empty():
             try:
                 sent.append(send.get_nowait())
             except Exception:
                 break
-        ready = [m for m in sent if m.get("type") == "MODULE_READY"]
+        self.assertEqual([m for m in sent if m.get("type") == "MODULE_READY"], [])
         agency_ready = [m for m in sent if m.get("type") == "AGENCY_READY"]
-        self.assertEqual(len(ready), 1)
         self.assertEqual(len(agency_ready), 1)
-        # Both carry helper_count in payload
-        self.assertIn("helper_count", ready[0]["payload"])
-        self.assertIn("helper_count", agency_ready[0]["payload"])
-        # AGENCY_READY exposes helpers list (used by parent to seed proxy cache)
-        self.assertIn("helpers", agency_ready[0]["payload"])
-        self.assertIsInstance(agency_ready[0]["payload"]["helpers"], list)
+        payload = agency_ready[0]["payload"]
+        self.assertIsInstance(payload["helpers"], list)
+        self.assertGreater(len(payload["helpers"]), 0)
+        self.assertEqual(payload["helper_count"], len(payload["helpers"]))
 
 
 if __name__ == "__main__":
