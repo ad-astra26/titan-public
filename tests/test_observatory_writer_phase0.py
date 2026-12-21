@@ -76,12 +76,12 @@ def test_observatory_writer_modulespec_registered_default_off(tmp_path, monkeypa
     """
     plugin_py = (
         pathlib.Path(__file__).resolve().parent.parent
-        / "titan_hcl" / "core" / "plugin.py"
+        / "titan_hcl" / "module_catalog.py"
     )
     src = plugin_py.read_text(encoding="utf-8")
 
     assert 'name="observatory_writer"' in src, "ModuleSpec name must be exactly 'observatory_writer'"
-    assert "persistence_observatory" in src, "Config section name must be `persistence_observatory`"
+    assert 'get_params("persistence").get("observatory"' in src, "Config section must be `[persistence.observatory]`"
 
     # Verify the spec uses `imw_main` (no code duplication) + autostart from a
     # gating variable, not a hardcoded True.
