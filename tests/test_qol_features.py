@@ -14,26 +14,26 @@ class TestBannerRendering:
     def test_render_bar_0_percent(self):
         from titan_hcl.utils.banner import render_bar
         bar = render_bar(0)
-        assert bar == "\u2591" * 10
+        assert bar == "." * 10
         assert len(bar) == 10
 
     def test_render_bar_100_percent(self):
         from titan_hcl.utils.banner import render_bar
         bar = render_bar(100)
-        assert bar == "\u2588" * 10
+        assert bar == "|" * 10
         assert len(bar) == 10
 
     def test_render_bar_50_percent(self):
         from titan_hcl.utils.banner import render_bar
         bar = render_bar(50)
-        assert bar == "\u2588" * 5 + "\u2591" * 5
+        assert bar == "|" * 5 + "." * 5
 
     def test_render_bar_clamps(self):
         from titan_hcl.utils.banner import render_bar
         bar_over = render_bar(150)
-        assert bar_over == "\u2588" * 10
+        assert bar_over == "|" * 10
         bar_under = render_bar(-10)
-        assert bar_under == "\u2591" * 10
+        assert bar_under == "." * 10
 
     def test_build_banner_compact(self):
         from titan_hcl.utils.banner import build_banner
@@ -56,15 +56,15 @@ class TestBannerRendering:
         assert "Mem 31%" in banner
         assert "Contemplative" in banner
         assert "E3" in banner
-        # Minimal should NOT contain block characters
-        assert "\u2588" not in banner
+        # Minimal carries no bar at all, and every banner is plain ASCII
+        assert "||" not in banner and banner.isascii()
 
     def test_build_banner_unavailable_life(self):
         from titan_hcl.utils.banner import build_banner
         banner = build_banner(-1, 50.0, 10.0, "Unknown", 0, style="compact")
         assert "--%" in banner
-        # Should show empty bars (all light shade)
-        assert "\u2591" * 10 in banner
+        # Should show an empty bar
+        assert "." * 10 in banner
 
     def test_banner_single_line(self):
         from titan_hcl.utils.banner import build_banner
