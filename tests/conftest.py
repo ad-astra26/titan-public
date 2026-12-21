@@ -2,27 +2,11 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 
 import pytest
 
 import titan_hcl as _titan_hcl_pkg  # noqa: F401  (import for its side effect on sys.modules)
-
-
-def _main_checkout() -> str:
-    """The shared checkout this worktree belongs to (where gitignored runtime files live)."""
-    try:
-        common = subprocess.run(
-            ["git", "rev-parse", "--git-common-dir"],
-            capture_output=True, text=True, timeout=5,
-            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        ).stdout.strip()
-        if common:
-            return os.path.dirname(os.path.abspath(common))
-    except Exception:  # noqa: BLE001 — a diagnostic may never break collection
-        pass
-    return ""
 
 
 def _missing_config_banner():
@@ -31,9 +15,7 @@ def _missing_config_banner():
     cfg = os.path.join(root, "titan_hcl", "config.toml")
     if os.path.exists(cfg):
         return []
-    main = _main_checkout()
-    src = os.path.join(main, "titan_hcl", "config.toml") if main else \
-        "<shared-checkout>/titan_hcl/config.toml"
+    src = os.path.join(root, "titan_hcl", "config.toml.example")
     have_src = os.path.exists(src)
     return [
         "",
