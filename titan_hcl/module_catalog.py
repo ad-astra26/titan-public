@@ -1283,15 +1283,6 @@ def build_catalog(bus, guardian, *, titan_id: str, kernel=None) -> None:
         ],
     ))
 
-    _emot_titan_id = "T1"
-    try:
-        import json as _json_id
-        _id_path = "data/titan_identity.json"
-        if os.path.exists(_id_path):
-            with open(_id_path) as _idf:
-                _emot_titan_id = _json_id.load(_idf).get("titan_id", "T1")
-    except Exception:
-        pass
     from titan_hcl.logic.emot_kin_protocol import (
         KIN_EMOT_STATE_MSG_TYPE)
     guardian.register(ModuleSpec(
@@ -1300,11 +1291,7 @@ def build_catalog(bus, guardian, *, titan_id: str, kernel=None) -> None:
         entry_fn=emot_cgn_worker_main,
         config={
             **get_params("emot_cgn"),
-            "titan_id": _emot_titan_id,
-            "shm_state_path":
-                f"/dev/shm/titan_{_emot_titan_id}/emot_state.bin",
-            "shm_grounding_path":
-                f"/dev/shm/titan_{_emot_titan_id}/emot_grounding.bin",
+            "titan_id": titan_id,
         },
         rss_limit_mb=700,
         autostart=True,       # Must be up before meta_reasoning emits EMOT_CHAIN_EVIDENCE

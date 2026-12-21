@@ -67,10 +67,7 @@ class RegistrySpec:
 
 
 def resolve_titan_id(explicit: str | None = None) -> str:
-    """Resolve the Titan ID using the canonical precedence chain. Matches
-    `titan_hcl.logic.emot_shm_protocol._resolve_titan_id` so all per-Titan shm paths share a single source of
-    truth.
-    """
+    """Resolve the Titan ID using the canonical precedence chain."""
     if explicit:
         return str(explicit)
     try:

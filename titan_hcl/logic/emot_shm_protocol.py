@@ -8,40 +8,15 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-def _resolve_titan_id(explicit: Optional[str] = None) -> str:
-    if explicit:
-        return str(explicit)
-    # Project root from this module's location: titan_hcl/logic/<file>
-    try:
-        import json
-        proj_root = os.path.dirname(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))))
-        identity_path = os.path.join(proj_root, "data", "titan_identity.json")
-        if os.path.exists(identity_path):
-            with open(identity_path) as f:
-                tid = json.load(f).get("titan_id")
-            if tid:
-                return str(tid)
-    except Exception:
-        pass
-    env_id = os.environ.get("TITAN_ID")
-    if env_id:
-        return str(env_id)
-    return "T1"
-
-
 def _default_state_path(titan_id: Optional[str] = None) -> str:
-    return f"/dev/shm/titan_{_resolve_titan_id(titan_id)}/emot_state.bin"
+    from titan_hcl.core.state_registry import resolve_shm_root
+    return str(resolve_shm_root(titan_id) / "emot_state.bin")
 
 
 def _default_grounding_path(titan_id: Optional[str] = None) -> str:
-    return f"/dev/shm/titan_{_resolve_titan_id(titan_id)}/emot_grounding.bin"
+    from titan_hcl.core.state_registry import resolve_shm_root
+    return str(resolve_shm_root(titan_id) / "emot_grounding.bin")
 
-
-# Module-level constants kept for back-compat (existing tests + tools).
-# Computed once at import using best-available titan_id.
-DEFAULT_STATE_PATH = _default_state_path()
-DEFAULT_GROUNDING_PATH = _default_grounding_path()
 
 STATE_STRUCT = struct.Struct("<IQBBBBffffQIIQII")
 STATE_SIZE = STATE_STRUCT.size  # 64 bytes
@@ -67,8 +42,10 @@ def _ensure_shm_dir(path: str) -> None:
 class ShmEmotWriter:
     """Write EMOT-CGN state + per-primitive grounding to /dev/shm/titan/."""
 
-    def __init__(self, state_path: str = DEFAULT_STATE_PATH,
-                 grounding_path: str = DEFAULT_GROUNDING_PATH):
+    def __init__(self, state_path: Optional[str] = None,
+                 grounding_path: Optional[str] = None):
+        state_path = state_path or _default_state_path()
+        grounding_path = grounding_path or _default_grounding_path()
         self._state_path = state_path
         self._grounding_path = grounding_path
         self._state_version = 0
@@ -147,8 +124,10 @@ class ShmEmotWriter:
 class ShmEmotReader:
     """Zero-copy mmap reader for EMOT-CGN state. Multi-reader safe."""
 
-    def __init__(self, state_path: str = DEFAULT_STATE_PATH,
-                 grounding_path: str = DEFAULT_GROUNDING_PATH):
+    def __init__(self, state_path: Optional[str] = None,
+                 grounding_path: Optional[str] = None):
+        state_path = state_path or _default_state_path()
+        grounding_path = grounding_path or _default_grounding_path()
         self._state_path = state_path
         self._grounding_path = grounding_path
         self._last_state_version = 0

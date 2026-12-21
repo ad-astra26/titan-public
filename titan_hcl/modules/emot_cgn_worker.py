@@ -65,7 +65,7 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
     from titan_hcl.logic.emot_cgn import EmotCGNConsumer
     from titan_hcl.logic.emotion_cluster import EMOT_PRIMITIVE_INDEX, EMOT_PRIMITIVES
     from titan_hcl.logic.emot_shm_protocol import (
-        ShmEmotWriter, DEFAULT_STATE_PATH, DEFAULT_GROUNDING_PATH)
+        ShmEmotWriter, _default_state_path, _default_grounding_path)
     # v3 bundle — Titan's whole being, lossless.
     from titan_hcl.logic.emot_bundle_protocol import (
         BundleWriter, default_bundle_path, REGION_UNCLUSTERED, GRAD_SHADOW)
@@ -77,17 +77,16 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
         save_dir=save_dir,
         module_name=name,  # "emot_cgn" — dst for bus routing
     )
-    # Shm paths config-driven so tests can redirect to tmp dirs without
-    # touching /dev/shm/titan/ (which is shared with real running Titans).
-    shm_state_path = cfg.get("shm_state_path", DEFAULT_STATE_PATH)
-    shm_grounding_path = cfg.get("shm_grounding_path", DEFAULT_GROUNDING_PATH)
+    # Under the Titan's one shared-memory root unless the caller names a file (the product never does).
+    shm_state_path = cfg.get("shm_state_path") or _default_state_path(titan_id)
+    shm_grounding_path = cfg.get("shm_grounding_path") or _default_grounding_path(titan_id)
     shm_writer = ShmEmotWriter(state_path=shm_state_path,
                                grounding_path=shm_grounding_path)
 
     # v3 bundle writer (native-first 168D + side channels + reserved L5 slots).
     # Runs alongside shm_writer — legacy consumers keep reading emot_state.bin
     # via dominant_idx; v3-aware consumers read bundle via region_id.
-    shm_bundle_path = cfg.get("shm_bundle_path", default_bundle_path(titan_id))
+    shm_bundle_path = cfg.get("shm_bundle_path") or default_bundle_path(titan_id)
     bundle_writer = BundleWriter(path=shm_bundle_path, titan_id=titan_id)
     thin_encoder = ThinEmotEncoder(titan_id=titan_id)
 

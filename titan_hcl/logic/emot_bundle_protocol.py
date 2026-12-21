@@ -109,31 +109,10 @@ def _fnv1a_32(s: str) -> int:
     return h
 
 
-def _resolve_titan_id(explicit: Optional[str] = None) -> str:
-    """"""
-    if explicit:
-        return str(explicit)
-    try:
-        import json
-        proj_root = os.path.dirname(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))))
-        identity_path = os.path.join(proj_root, "data", "titan_identity.json")
-        if os.path.exists(identity_path):
-            with open(identity_path) as f:
-                tid = json.load(f).get("titan_id")
-            if tid:
-                return str(tid)
-    except Exception:
-        pass
-    env_id = os.environ.get("TITAN_ID")
-    return str(env_id) if env_id else "T1"
-
-
 def default_bundle_path(titan_id: Optional[str] = None) -> str:
-    return f"/dev/shm/titan_{_resolve_titan_id(titan_id)}/emot_latent_bundle.bin"
-
-
-DEFAULT_BUNDLE_PATH = default_bundle_path()
+    """Under the Titan's ONE shared-memory root (`state_registry.resolve_shm_root`), resolved when it is used."""
+    from titan_hcl.core.state_registry import resolve_shm_root
+    return str(resolve_shm_root(titan_id) / "emot_latent_bundle.bin")
 
 
 def _ensure_shm_dir(path: str) -> None:
@@ -148,10 +127,12 @@ def _ensure_shm_dir(path: str) -> None:
 class BundleWriter:
     """Writes emot_latent_bundle.bin. Single-writer (emot_cgn_worker)."""
 
-    def __init__(self, path: str = DEFAULT_BUNDLE_PATH,
+    def __init__(self, path: Optional[str] = None,
                  titan_id: Optional[str] = None):
+        from titan_hcl.core.state_registry import resolve_titan_id
+        path = path or default_bundle_path(titan_id)
         self._path = path
-        self._titan_id = _resolve_titan_id(titan_id)
+        self._titan_id = resolve_titan_id(titan_id)
         self._titan_id_hash = _fnv1a_32(self._titan_id)
         self._version = 0
         _ensure_shm_dir(path)
@@ -255,9 +236,9 @@ class BundleWriter:
 class BundleReader:
     """Zero-copy mmap reader for the latent bundle. Multi-reader safe."""
 
-    def __init__(self, path: str = DEFAULT_BUNDLE_PATH,
+    def __init__(self, path: Optional[str] = None,
                  expected_titan_id: Optional[str] = None):
-        self._path = path
+        self._path = path or default_bundle_path()
         self._last_version = 0
         self._expected_hash = (
             _fnv1a_32(expected_titan_id) if expected_titan_id else None
