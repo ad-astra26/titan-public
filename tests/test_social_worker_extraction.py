@@ -227,9 +227,12 @@ class TestRecencyBoost:
     def test_never_fired_archetypes_get_max_boost(self):
         d, path = self._make_dispatcher_with_db([])  # empty DB
         ordered = d._boosted_priority_order(self._ctx("T1"))
-        # All 9 archetypes should be in boosted (all never-fired) — sorted DESC
-        # by boost. Tied at max, stable sort preserves PRIORITY_ORDER tie-break.
-        assert len(ordered) == 9
+        # EVERY archetype is in the boosted tier (all never-fired), tied at max — and the stable sort keeps the
+        # PRIORITY_ORDER tie-break. Compared with the product's own list: the count typed here said 9 while two
+        # archetypes (outer_rumination, amplify) had been added.
+        from titan_hcl.logic.social_x.dispatcher import PRIORITY_ORDER
+        assert ordered == PRIORITY_ORDER
+        assert len(set(ordered)) == len(PRIORITY_ORDER) >= 11
         os.unlink(path)
 
     def test_recently_fired_archetypes_drop_to_baseline(self):

@@ -101,9 +101,13 @@ def test_reasoning_extractor_depth_delta():
     assert extract_effect("reasoning", t, reward=0.10) == "chain_deeper"
 
 
-def test_self_model_extractor_introspection_delta():
-    t = _t(0, metadata={"introspection_depth_delta": -1})
-    assert extract_effect("self_model", t, reward=-0.10) == "introspection_shallower"
+def test_self_model_effect_is_the_prediction_verdict_not_the_introspection_depth():
+    """"""
+    both = _t(0, metadata={"confirmed": False, "introspection_depth_delta": 1})
+    assert extract_effect("self_model", both, reward=0.30) == "prediction_falsified"
+    assert extract_effect("self_model", _t(0, metadata={"confirmed": True}), reward=-0.30) == "prediction_confirmed"
+    depth_only = _t(0, metadata={"introspection_depth_delta": -1})
+    assert extract_effect("self_model", depth_only, reward=-0.10) == "moderate_negative"      # the reward bucket
 
 
 def test_meta_extractor_chain_success_bool():
