@@ -495,6 +495,10 @@ def test_health_monitor_edge_triggers_on_down_then_recovery(tmp_path):
 
     assert mon.check_once()["transition"] is None  # steady up → no alert
     state["up"] = False
+    assert mon.down_after == 3
+    for nth in (1, 2):
+        quiet = mon.check_once()
+        assert quiet["transition"] is None and quiet["pending_fail"] == nth and not pushes
     r = mon.check_once()
     assert r["transition"] == "down" and r["alert_sent"] is True
     assert "DOWN" in pushes[-1] and "OOM" in pushes[-1]
@@ -510,5 +514,7 @@ def test_health_monitor_no_creds_no_crash(tmp_path):
     # flip down: should report transition but creds False, no exception
     ctx2 = _alert_ctx(tmp_path, up=False)
     mon.ctx = ctx2
+    for _ in range(mon.down_after - 1):                    # the debounced polls (09e1a085d)
+        assert mon.check_once()["transition"] is None
     r = mon.check_once()
     assert r["transition"] == "down" and r["creds"] is False
