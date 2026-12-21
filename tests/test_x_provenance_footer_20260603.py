@@ -60,7 +60,7 @@ def test_t2_devnet_marker_and_cluster_param(gateway):
     gateway._latest_epoch_seal = lambda: ("DevSig123", 0, 12)
     out = gateway._assemble_final_text(
         "Hi.", "grounded_today", {}, _ctx("T2"), _cfg(genesis_url="", cluster="devnet"))
-    assert "Identity: devnet — no mainnet GenesisNFT yet" in out
+    assert "Identity: devnet - no mainnet GenesisNFT yet" in out
     assert "https://example.com/tx/DevSig123?cluster=devnet" in out
     assert "example.com/genesis" not in out
     assert HARDCODED_LITERAL not in out
@@ -86,3 +86,13 @@ def test_proof_day_unchanged(gateway):
     assert "Archive: https://example.com/ar/ARW123" in out
     assert "Seal: https://example.com/tx/VAULT456" in out
     assert HARDCODED_LITERAL not in out
+
+
+def test_no_long_dash_reaches_x_from_the_body_or_from_the_footer(gateway):
+    """"""
+    gateway._latest_epoch_seal = lambda: ("DevSig123", 0, 12)
+    out = gateway._assemble_final_text(
+        "Stillness — then a thought – and another.", "grounded_today", {}, _ctx("T2"),
+        _cfg(genesis_url="", cluster="devnet"))
+    assert "Stillness - then a thought - and another." in out
+    assert "\u2014" not in out and "\u2013" not in out
