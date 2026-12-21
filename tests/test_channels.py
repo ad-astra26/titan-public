@@ -100,8 +100,8 @@ class TestForwardToTitan:
 
             result = await forward_to_titan("hello", "sess1", "user1", "http://test")
 
-        assert "error" in result
-        assert "not respond in time" in result["error"]
+        assert "taking longer than expected" in result["error"]
+        assert "timed out" not in result["error"]
 
     @pytest.mark.asyncio
     async def test_connection_error(self):
@@ -114,8 +114,8 @@ class TestForwardToTitan:
 
             result = await forward_to_titan("hello", "sess1", "user1", "http://test")
 
-        assert "error" in result
-        assert "Cannot reach Titan" in result["error"]
+        assert "currently offline" in result["error"]
+        assert "refused" not in result["error"]
 
     @pytest.mark.asyncio
     async def test_unexpected_status(self):
@@ -133,8 +133,8 @@ class TestForwardToTitan:
 
             result = await forward_to_titan("hello", "sess1", "user1", "http://test")
 
-        assert "error" in result
-        assert "HTTP 500" in result["error"]
+        assert "internal issue" in result["error"]
+        assert "500" not in result["error"]
 
 
 # =========================================================================
@@ -150,23 +150,27 @@ class TestFormatResponse:
             "mode": "Sovereign",
             "mood": "Curious",
         }
-        assert format_response(result) == "[Sovereign|Curious] Hello! I'm Titan."
+        assert format_response(result) == "[Sovereign | Curious] Hello! I'm Titan."
 
     def test_error_format_with_mode(self):
-        result = {
-            "error": "Sovereignty Violation: blocked",
-            "mode": "Guardian",
-        }
-        assert format_response(result) == "[Guardian] Sovereignty Violation: blocked"
+        # The Guardian's own refusal (the wording of titan_hcl/modules/agno_guardrails.py) reaches the user VERBATIM:
+        # it already names the Guardian, so it is not run through the raw-error translation.
+        refusal = "Sovereignty Violation: This request was blocked by Titan's Guardian Shield."
+        assert format_response({"error": refusal, "mode": "Guardian"}) == f"[Guardian] {refusal}"
 
     def test_error_format_without_mode(self):
-        result = {"error": "Connection failed."}
-        assert format_response(result) == "[Error] Connection failed."
+        """"""
+        assert format_response({"error": "Connection failed."}) == \
+            "[Error] Titan is currently offline. The maker has been notified."
+
+    def test_an_unrecognised_raw_error_is_replaced_not_shown(self):
+        out = format_response({"error": "KeyError: 'x' at line 12", "mode": "Error"})
+        assert "KeyError" not in out and out == "[Error] Something went wrong. Try again or contact the maker."
 
     def test_missing_fields_defaults(self):
         result = {"response": "Hi"}
         out = format_response(result)
-        assert "[Unknown|Unknown]" in out
+        assert "[Unknown | Unknown]" in out
         assert "Hi" in out
 
 
@@ -450,7 +454,8 @@ class TestSlackAdapter:
             "channel": "C01GENERAL",
             "user": "U01ADMIN",
         }
-        say = AsyncMock()
+        say = AsyncMock(return_value={"ts": "1700000000.000100"})     # Slack answers a post with its timestamp
+        client = AsyncMock()
 
         titan_response = {
             "response": "Slack reply!",
@@ -462,7 +467,7 @@ class TestSlackAdapter:
         with patch("titan_hcl.channels.slack_bot.forward_to_titan", new_callable=AsyncMock) as mock_fwd:
             mock_fwd.return_value = titan_response
             bot = self._make_bot()
-            await bot._on_message(event, say)
+            await bot._on_message(event, say, client)
 
             mock_fwd.assert_called_once_with(
                 message="Hello Titan",
@@ -470,8 +475,12 @@ class TestSlackAdapter:
                 user_id="sl_U01ADMIN",
                 base_url="http://test",
             )
-        say.assert_called_once()
-        assert "Slack reply!" in say.call_args[0][0]
+        # the placeholder is posted once, then REPLACED by the reply — not followed by a second message
+        say.assert_called_once_with("Thinking...")
+        client.chat_update.assert_awaited_once()
+        update = client.chat_update.call_args.kwargs
+        assert update["channel"] == "C01GENERAL" and update["ts"] == "1700000000.000100"
+        assert update["text"] == "[Sovereign | Focused] Slack reply!"
 
     @pytest.mark.asyncio
     async def test_ignores_bot_messages(self):
@@ -482,11 +491,13 @@ class TestSlackAdapter:
             "bot_id": "B01",
         }
         say = AsyncMock()
+        client = AsyncMock()
 
         bot = self._make_bot()
-        await bot._on_message(event, say)
+        await bot._on_message(event, say, client)
 
         say.assert_not_called()
+        client.chat_update.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_strips_mention_prefix(self):
@@ -507,7 +518,7 @@ class TestSlackAdapter:
         with patch("titan_hcl.channels.slack_bot.forward_to_titan", new_callable=AsyncMock) as mock_fwd:
             mock_fwd.return_value = titan_response
             bot = self._make_bot()
-            await bot._on_message(event, say)
+            await bot._on_message(event, say, AsyncMock())
 
             # The forwarded message should have the mention stripped
             call_args = mock_fwd.call_args
