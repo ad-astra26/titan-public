@@ -9,6 +9,18 @@ import pytest
 import titan_hcl as _titan_hcl_pkg  # noqa: F401  (import for its side effect on sys.modules)
 
 
+import atexit as _atexit  # noqa: E402
+import shutil as _shutil  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+
+import titan_hcl.params as _titan_params  # noqa: E402
+
+_NO_OPERATOR_SECRETS_DIR = _tempfile.mkdtemp(prefix="titan-tests-own-secrets-")
+_atexit.register(_shutil.rmtree, _NO_OPERATOR_SECRETS_DIR, True)
+_titan_params._SECRETS_PATH = os.path.join(_NO_OPERATOR_SECRETS_DIR, "secrets.toml")
+_remove = os.remove          # bound at import: tests patch `os` functions globally
+
+
 def _missing_config_banner():
     """"""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -186,6 +198,21 @@ def _no_writes_under_repo_data():
                    "inject a tmp_path into the product object's persistence path:\n   " + "\n   ".join(changed[:50]))
     if msg:
         pytest.fail("\n".join(msg), pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _each_test_starts_without_secrets():
+    """Whatever a test wrote through `params.update_secret` into the run's own secrets file is gone before the next.
+    🔒 Only the two fixed names inside THIS process's own temp directory are ever removed — never
+    `params._SECRETS_PATH` as it stands at teardown: a test may have pointed that anywhere, the operator's real
+    file included.
+    """
+    yield
+    for leftover in (os.path.join(_NO_OPERATOR_SECRETS_DIR, "secrets.toml"), os.path.join(_NO_OPERATOR_SECRETS_DIR, "secrets.toml.tmp")):
+        try:
+            _remove(leftover)
+        except OSError:
+            pass
 
 
 _CONFIG_FILE = os.path.join(_REPO_ROOT, "titan_hcl", "config.toml")
