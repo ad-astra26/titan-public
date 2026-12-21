@@ -83,17 +83,24 @@ def test_tx_latency_buffer_bounded():
 
 # ── Block delta ─────────────────────────────────────────────────
 
-def _make_index_db(path: str, block_count: int) -> None:
-    """Create a minimal block_index table with N rows on the main fork."""
+def _make_index_db(path: str, block_count: int, *, main_fork_id: int = 0, other_fork_blocks: int = 0) -> None:
+    """Create a minimal index with N blocks on the main fork — and the chain's `fork_registry` naming it."""
     conn = sqlite3.connect(path)
     conn.execute(
         "CREATE TABLE block_index (fork_id INTEGER, block_hash BLOB, block_height INTEGER)"
     )
-    # Seed main fork (fork_id=0 per FORK_IDS['main'])
+    conn.execute("CREATE TABLE fork_registry (fork_id INTEGER PRIMARY KEY, fork_name TEXT NOT NULL)")
+    conn.execute("INSERT INTO fork_registry (fork_id, fork_name) VALUES (?, 'main')", (main_fork_id,))
+    conn.execute("INSERT INTO fork_registry (fork_id, fork_name) VALUES (?, 'other')", (main_fork_id + 1,))
     for i in range(block_count):
         conn.execute(
             "INSERT INTO block_index (fork_id, block_hash, block_height) VALUES (?, ?, ?)",
-            (0, b"x" * 32, i),
+            (main_fork_id, b"x" * 32, i),
+        )
+    for i in range(other_fork_blocks):
+        conn.execute(
+            "INSERT INTO block_index (fork_id, block_hash, block_height) VALUES (?, ?, ?)",
+            (main_fork_id + 1, b"y" * 32, i),
         )
     conn.commit()
     conn.close()
@@ -113,6 +120,14 @@ def test_block_delta_single_sample_neutral(tmp_path):
     assert stats["samples"] == 1
     assert stats["latest_height"] == 100
     assert stats["normalized"] == 0.5  # Can't compute rate from 1 sample
+
+
+def test_block_delta_counts_the_fork_THIS_chain_calls_main(tmp_path):
+    """A chain where 'main' is fork 7: its 30 blocks are the height — not fork 0's (none), not the other fork's 12."""
+    db = str(tmp_path / "index.db")
+    _make_index_db(db, 30, main_fork_id=7, other_fork_blocks=12)
+    stats = tcv2.get_block_delta_stats(db)
+    assert (stats["samples"], stats["latest_height"]) == (1, 30)
 
 
 def test_block_delta_two_samples_compute_rate(tmp_path, monkeypatch):
