@@ -47,18 +47,24 @@ def test_a_test_that_only_reads_the_config_passes(tmp_path):
     assert r.returncode == 0, (r.stdout + r.stderr)[-1500:]
 
 
-def test_social_manager_persists_its_session_to_the_path_it_was_given(tmp_path):
+def test_social_manager_persists_its_session_to_the_path_it_was_given(tmp_path, monkeypatch):
     """The product side of the same fact: the file `SocialManager` rewrites is an ATTRIBUTE, so nothing has to patch
     `open` to keep a test out of the operator's config — and by default it is still the package's own config.toml.
+    The class default is swapped for a DECOY first, so a product that ignores the instance's path writes the decoy
+    and fails here — it never reaches the checkout's file, not even when this proof is being sabotaged.
     """
     from unittest.mock import AsyncMock
 
     from titan_hcl.expressive import social
+    assert os.path.realpath(social.SocialManager._config_path) == os.path.realpath(ROOT / "titan_hcl" / "config.toml")
+    decoy = tmp_path / "class_default.toml"
+    decoy.write_text('auth_session = "DECOY"\n')
+    monkeypatch.setattr(social.SocialManager, "_config_path", str(decoy))
     manager = social.SocialManager(AsyncMock(), memory=AsyncMock())
-    assert os.path.realpath(manager._config_path) == os.path.realpath(ROOT / "titan_hcl" / "config.toml")
     mine = tmp_path / "config.toml"
     mine.write_text('[twitter_social]\nuser_name = "t"\nauth_session = "OLD"\n')
     manager._config_path = str(mine)
     manager._update_config_session("FRESH")
+    assert decoy.read_text() == 'auth_session = "DECOY"\n', "the session went to the class default, not to the path this instance was given"
     assert mine.read_text() == '[twitter_social]\nuser_name = "t"\nauth_session = "FRESH"\n'
     assert manager.config["auth_session"] == "FRESH"

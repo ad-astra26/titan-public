@@ -17,7 +17,7 @@ import titan_hcl.params as _titan_params  # noqa: E402
 
 _NO_OPERATOR_SECRETS_DIR = _tempfile.mkdtemp(prefix="titan-tests-own-secrets-")
 _atexit.register(_shutil.rmtree, _NO_OPERATOR_SECRETS_DIR, True)
-_titan_params._SECRETS_PATH = os.path.join(_NO_OPERATOR_SECRETS_DIR, "secrets.toml")
+_titan_params._SECRETS_PATH = os.path.join(_NO_OPERATOR_SECRETS_DIR, "secrets.toml")  # isolation-ok: the WHOLE run is cut off from the operator's secrets, on purpose
 _remove = os.remove          # bound at import: tests patch `os` functions globally
 
 
