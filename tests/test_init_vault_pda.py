@@ -26,12 +26,15 @@ def fresh_keypair_file(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def script_module():
+def script_module(monkeypatch):
     """Load the init_vault_pda module fresh per test (avoids state bleed)."""
-    import importlib
-    if "init_vault_pda" in sys.modules:
-        del sys.modules["init_vault_pda"]
-    return importlib.import_module("init_vault_pda")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "init_vault_pda", _PROJECT_ROOT / "scripts" / "init_vault_pda.py")
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "init_vault_pda", module)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _patch_client(monkeypatch, *, balance: int = 5_000_000_000,

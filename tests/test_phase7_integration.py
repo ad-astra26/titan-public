@@ -123,9 +123,10 @@ def test_agno_tools_register_4_buffer_tools(chain):
 
 
 
-def test_buffer_stub_module_is_gone():
+def test_buffer_stub_module_is_gone(monkeypatch):
     """enforcement: importing the old module path must fail."""
-    # Drop any cached partial import from earlier tests.
-    sys.modules.pop("titan_hcl.synthesis.buffer_stub", None)
+    # Drop any cached partial import from earlier tests (monkeypatch puts it back afterwards:
+    # this test may not rewrite the process's import state for the tests that follow).
+    monkeypatch.delitem(sys.modules, "titan_hcl.synthesis.buffer_stub", raising=False)
     with pytest.raises(ImportError):
         import titan_hcl.synthesis.buffer_stub  # noqa: F401
