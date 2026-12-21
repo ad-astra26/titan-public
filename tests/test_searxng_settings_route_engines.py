@@ -9,7 +9,7 @@ import stat
 import pytest
 import yaml
 
-from scripts import render_searxng_settings as r
+from scripts.setup_titan import searxng_settings as r
 
 CRED = "someuser:s3cretpw"
 

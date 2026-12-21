@@ -48,10 +48,10 @@ def _ensure_searxng_settings(install_root: Path) -> Path:
     cfg_dir.mkdir(parents=True, exist_ok=True)
     settings = cfg_dir / "settings.yml"
     if not settings.exists():
-        # The ONE generator (scripts/render_searxng_settings.py). A fresh install has no proxy credential, so the
+        # The ONE generator (scripts/setup_titan/searxng_settings.py). A fresh install has no proxy credential, so the
         # route is `reference`: the engines that answer a server address directly. World-readable on purpose: the
         # container reads it as its own user, and without a credential it holds nothing but the service's own key.
-        from scripts import render_searxng_settings as _render
+        from scripts.setup_titan import searxng_settings as _render
         _render.write(settings, _render.settings(secret_key=secrets.token_hex(32), credential=None,
                                                  port=SEARXNG_PORT), mode=0o644)
     return cfg_dir
