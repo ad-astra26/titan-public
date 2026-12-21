@@ -218,9 +218,11 @@ def _each_test_starts_without_secrets():
 @pytest.fixture
 def config_served_from_file(monkeypatch):
     """OPT-IN. Returns `use(path)`: from then on, in this test, the product's config (`titan_hcl.params.get_params`,
-    on the bootstrap path every test runs on) is EXACTLY the TOML file at `path` — nothing from the checkout's
-    `titan_params.toml` / `config.toml`, nothing from any secrets file. A missing file is an empty config.
+    on the bootstrap path every test runs on) is EXACTLY the TOML file at `path` (or the dict given) — nothing
+    from the checkout's `titan_params.toml` / `config.toml`, nothing from any secrets file. A missing file is an
+    empty config.
     """
+    import copy
     import tomllib
 
     from titan_hcl import params
@@ -228,6 +230,8 @@ def config_served_from_file(monkeypatch):
 
     def the_given_file_only(base_dir=None):
         path = served["path"]
+        if isinstance(path, dict):          # a test that hands its object a config DICT is served a copy of that dict
+            return copy.deepcopy(path)
         if not path or not os.path.isfile(path):
             return {}
         with open(path, "rb") as f:
@@ -236,7 +240,7 @@ def config_served_from_file(monkeypatch):
     monkeypatch.setattr(params, "_bootstrap_merge", the_given_file_only)
 
     def use(path):
-        served["path"] = str(path) if path is not None else None
+        served["path"] = path if isinstance(path, dict) or path is None else str(path)
 
     return use
 

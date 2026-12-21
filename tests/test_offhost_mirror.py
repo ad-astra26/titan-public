@@ -14,6 +14,20 @@ from titan_hcl.logic.offhost_mirror import OffhostMirror
 pytestmark = pytest.mark.usefixtures("titan_data_dir")
 
 
+@pytest.fixture(autouse=True)
+def _each_mirror_is_configured_by_the_dict_it_was_given(monkeypatch, config_served_from_file):
+    """These tests hand it a dict, so for six months they ran on the checkout's config — 9 of 17 red with one
+    present. The dict each mirror is given is served through the path the product reads now.
+    """
+    real_init = OffhostMirror.__init__
+
+    def init(self, config):
+        config_served_from_file(config)
+        real_init(self, config)
+
+    monkeypatch.setattr(OffhostMirror, "__init__", init)
+
+
 def _cfg(enabled=True, **overrides):
     base = {
         "backup": {
