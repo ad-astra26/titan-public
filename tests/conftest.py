@@ -265,6 +265,23 @@ def gateway_configured_by_its_own_file(monkeypatch, config_served_from_file):
     monkeypatch.setattr(SocialXGateway, "__init__", init)
 
 
+@pytest.fixture
+def mirror_configured_by_its_own_dict(monkeypatch, config_served_from_file):
+    """OPT-IN, for test files that build an `OffhostMirror` (directly or through the backup worker):
+    `OffhostMirror(config)` has not read its `config` argument since `2c43f78db` — it reads
+    `get_params("backup")["mirror"]`. The dict the most recently constructed mirror was given is served through
+    that path (see `config_served_from_file`).
+    """
+    from titan_hcl.logic.offhost_mirror import OffhostMirror
+    real_init = OffhostMirror.__init__
+
+    def init(self, config):
+        config_served_from_file(config)
+        real_init(self, config)
+
+    monkeypatch.setattr(OffhostMirror, "__init__", init)
+
+
 import itertools as _itertools  # noqa: E402
 
 from titan_hcl.core import state_registry as _state_registry  # noqa: E402

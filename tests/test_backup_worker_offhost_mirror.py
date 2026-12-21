@@ -11,6 +11,11 @@ sys.path.insert(0, REPO_ROOT)
 
 from titan_hcl.modules.backup_orchestrator import _run_offhost_mirror
 
+# The backup worker hands its `full_config` to `OffhostMirror(config)`, which has not read that argument since
+# 2c43f78db — it reads `get_params("backup")["mirror"]`. The fixture serves each test's dict through that path;
+# without it the mirror was configured by the checkout's config, was disabled, and the step sent nothing (4 red).
+pytestmark = pytest.mark.usefixtures("mirror_configured_by_its_own_dict")
+
 
 def _state(full_config, send_queue=None):
     return {
