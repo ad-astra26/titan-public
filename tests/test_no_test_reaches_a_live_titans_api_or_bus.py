@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,16 @@ DIALS_THE_API = ("import socket\n\n"
                  "        pass\n\n"
                  "def test_an_innocent_test_after_it():\n    assert True\n")
 
-DIALS_THE_API_BY_NAME = DIALS_THE_API.replace("'127.0.0.1'", "'localhost'")
+DIALS_THE_API_BY_NAME = ("import socket\n\n"
+                         "def test_asks_the_titan_on_this_box():\n"
+                         "    s = socket.socket()\n"
+                         "    s.settimeout(2)\n"
+                         "    try:\n"
+                         "        s.connect(('localhost', 7777))\n"
+                         "    except Exception:\n"
+                         "        pass\n"
+                         "    finally:\n"
+                         "        s.close()\n")
 
 DIALS_THE_BUS = ("import socket\n\n"
                  "def test_joins_the_live_bus():\n"
@@ -76,7 +86,7 @@ def test_the_port_is_refused_under_the_name_localhost_too(tmp_path):
     out = _run_probe(tmp_path, DIALS_THE_API_BY_NAME)
     blamed = _blamed(out)
     assert len(blamed) == 1 and "::test_asks_the_titan_on_this_box" in blamed[0], out[-2500:]
-    assert "a LIVE Titan's API port" in out, out[-2500:]
+    assert "a LIVE Titan's API port (localhost:7777)" in out, out[-2500:]
 
 
 def test_a_test_that_dials_the_live_bus_socket_FAILS_and_is_named(tmp_path):
@@ -131,5 +141,7 @@ def test_the_two_modules_that_reached_T1_are_live_checks():
     """Both carry the marker; neither writes under data/."""
     for name in ("test_sovereignty.py", "test_dashboard_concurrency.py"):
         src = (ROOT / "tests" / name).read_text(encoding="utf-8")
-        assert "pytest.mark.live_titan" in src, f"{name} would run against whatever Titan answers"
+        # the module-level ASSIGNMENT, not a mention in the docstring (the sabotage gate caught that reading)
+        assert re.search(r"^pytestmark = .*pytest\.mark\.live_titan", src, re.M), (
+            f"{name} would run against whatever Titan answers")
     assert '"data", "endurance_reports"' not in (ROOT / "tests" / "test_sovereignty.py").read_text(encoding="utf-8")
