@@ -167,12 +167,8 @@ def test_e2e_companion_tool_call_path_buffers_then_flushes_merkle_batch(stack):
     )
     stack["router"].register(sandbox_tool.oracle())
 
-    # Invoke the tool with an expectation → companion claim fires
     result = sandbox_tool.invoke(
-        ToolCall(
-            tool_id="coding_sandbox",
-            args={"code": "print(2 + 2)", "expected_stdout": "4"},
-        )
+        ToolCall(tool_id="coding_sandbox", args={"code": "print(2 + 2)"})
     )
     assert result.success is True
 
@@ -180,7 +176,8 @@ def test_e2e_companion_tool_call_path_buffers_then_flushes_merkle_batch(stack):
     msg = stack["writer"]._test_queue.get_nowait()
     assert msg["payload"]["thought_type"] == "tool_call"
     assert msg["payload"]["fork"] == "procedural"
-    assert "scored_by:none" in msg["payload"]["tags"]
+    assert "scored_by:oracle" in msg["payload"]["tags"]
+    assert msg["payload"]["content"]["scored_by"] == "oracle"
 
     # Companion verdict buffered on router (not yet flushed)
     assert stack["router"].companion_buffer_size() == 1
