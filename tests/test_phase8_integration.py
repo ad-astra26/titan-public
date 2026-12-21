@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from unittest.mock import MagicMock
 
 import duckdb
@@ -13,6 +14,33 @@ from titan_hcl.synthesis.procedural_miner import ProceduralMiner
 from titan_hcl.synthesis.procedural_reader import ProceduralSkillReader
 from titan_hcl.synthesis.skill_store import EMBEDDING_DIM, ProceduralSkillStore
 from titan_hcl.synthesis.skill_verifier import SkillVerifier
+
+
+
+
+class _OneTick(threading.Event):
+    """A stop event that lets the daemon loop run ONE drain: its start-up wait returns at once, its end-of-tick wait
+    stops it.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._waits = 0
+
+    def wait(self, timeout=None):
+        self._waits += 1
+        if self._waits >= 2:
+            self.set()
+        return self.is_set()
+
+
+def _polarities(skill_row: dict) -> set:
+    return {cell["polarity"] for cell in skill_row["cells"]}
+
+
+def _drain_abstraction_queue_once(store, llm_propose) -> None:
+    from titan_hcl.modules.synthesis_worker import _skill_abstraction_loop
+    _skill_abstraction_loop(store, llm_propose, _OneTick(), 0.0, "test")
 
 
 # ── Fixtures ───────────────────────────────────────────────────────────
@@ -156,12 +184,16 @@ def test_phase8_full_dream_pass_end_to_end(tmp_path):
         max_skills_per_pass=10,
     )
     miner_summary = miner.mine_pass(dream_pass_id="dp_test_1")
-    assert miner_summary["negative_skills_compiled"] >= 1
-    assert miner_summary["positive_skills_compiled"] == 0  # miner negative-only (B1)
-    assert len(miner_summary["compiled_ids"]) >= 1
+    assert miner_summary["clusters_enqueued"] == 1        # the miner only enqueues; nothing is compiled yet
+    assert store.list_all() == []
+
+    # 4b. The worker's daemon drains the queue: the LLM abstraction, then the skill row.
+    _drain_abstraction_queue_once(store, lambda meta, kind: miner_response if kind == "negative" else None)
 
     # 5. ProceduralSkillStore should have the skill
-    skill_id = miner_summary["compiled_ids"][0]
+    compiled = store.list_all()
+    assert len(compiled) == 1 and _polarities(compiled[0]) == {"negative"}, compiled   # miner negative-only (B1)
+    skill_id = compiled[0]["skill_id"]
     skill_row = store.read_skill(skill_id)
     assert skill_row is not None
     assert skill_row["nl_description"].startswith("Read goal")
@@ -198,7 +230,9 @@ def test_phase8_pipeline_idempotent_across_two_passes(tmp_path):
             scored_by="oracle", parent_chat_tx=f"c_{i}", ts=ts_base,
         ))
         seed_txs.append(_make_tx(
-            tx_hash=f"b_{i}", tool="b", args={}, success=True,
+            # terminal FAILURE: the miner is negative-only since EEL B1, so an all-success window enqueues nothing
+            # and "idempotent" would be true of an empty set.
+            tx_hash=f"b_{i}", tool="b", args={}, success=False,
             scored_by="oracle", parent_chat_tx=f"c_{i}", ts=ts_base + 1,
         ))
 
@@ -220,13 +254,19 @@ def test_phase8_pipeline_idempotent_across_two_passes(tmp_path):
         outer_memory_writer=writer,
         min_occurrences=3, min_seq_len=2, max_seq_len=2,
     )
+    propose = lambda meta, kind: {  # noqa: E731
+        "nl_description": "test", "executable_spec": {},
+        "preconditions": [], "postconditions": [],
+    }
     s1 = miner.mine_pass()
-    pass1_count = len(store.list_all())
+    _drain_abstraction_queue_once(store, propose)
+    pass1 = sorted(row["skill_id"] for row in store.list_all())
     s2 = miner.mine_pass()
-    pass2_count = len(store.list_all())
-    # Same skill_ids on pass 2; row count unchanged
-    assert sorted(s1["compiled_ids"]) == sorted(s2["compiled_ids"])
-    assert pass1_count == pass2_count
+    _drain_abstraction_queue_once(store, propose)
+    pass2 = sorted(row["skill_id"] for row in store.list_all())
+    # The same window again: nothing new is enqueued, and the same skill ids remain
+    assert (s1["clusters_enqueued"], s2["clusters_enqueued"]) == (1, 0)
+    assert pass1 == pass2 and len(pass1) == 1
 
 
 def test_phase8_failure_skill_compiled_distinct_from_success(tmp_path):
@@ -275,9 +315,12 @@ def test_phase8_failure_skill_compiled_distinct_from_success(tmp_path):
     summary = miner.mine_pass()
     # EEL B1: miner is negative-only — the good (terminal-success) members are
     # skipped (positives form per-use); only the bad (terminal-failure) shape
-    # compiles → 1 negative skill.
-    assert summary["positive_skills_compiled"] == 0
-    assert summary["negative_skills_compiled"] == 1
+    # is enqueued, and the drain compiles it → 1 negative skill.
+    assert summary["clusters_enqueued"] == 1
+    _drain_abstraction_queue_once(store, lambda meta, kind: {
+        "nl_description": f"{kind} skill",
+        "executable_spec": {}, "preconditions": [], "postconditions": [],
+    })
     all_skills = store.list_all()
-    ids = {s["skill_id"] for s in all_skills}
-    assert len(ids) == 1  # one negative outcome
+    assert len(all_skills) == 1 and _polarities(all_skills[0]) == {"negative"}, all_skills  # one negative outcome
+    assert all_skills[0]["nl_description"] == "negative skill"
