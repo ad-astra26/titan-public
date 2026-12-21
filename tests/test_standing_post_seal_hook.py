@@ -29,6 +29,16 @@ class _MockContractStore:
         return list(self._contracts)
 
 
+class _MockTimechain:
+    """The product never builds a `BlockBuilder` without one (`timechain_v2.py`: `BlockBuilder(timechain, config)`);
+    these tests passed `timechain=None` and were red from that commit on.
+    """
+    FORK_IDS = {"conversation": 7}
+
+    def resolve_fork_id(self, name: str):
+        return self.FORK_IDS.get(name)
+
+
 class _MockBlock:
     """Stand-in for a sealed Block — only `block_hash` + `header.block_height` are read by the hook."""
 
@@ -95,10 +105,10 @@ class TestPostSealHook(unittest.TestCase):
     def _make_builder_with_contract(
         self, contract: Contract,
     ) -> tuple[BlockBuilder, queue.Queue]:
-        """Construct a BlockBuilder with only the post-seal hook wired (no timechain — we exercise
-        _emit_maintain_bundle_events directly, sidestepping the seal/commit path).
+        """Construct a BlockBuilder with only the post-seal hook wired (a timechain that only resolves fork ids — we
+        exercise _emit_maintain_bundle_events directly, sidestepping the seal/commit path).
         """
-        builder = BlockBuilder(timechain=None, config={})
+        builder = BlockBuilder(timechain=_MockTimechain(), config={})
         store = _MockContractStore([contract])
         evaluator = RuleEvaluator()
         builder.set_post_seal_hook(store, evaluator)
