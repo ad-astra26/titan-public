@@ -174,19 +174,12 @@ class TestPhase25ATracker:
 class TestPhase25AEndpoint:
     """Smoke-test the /v4/debug/dim-sources endpoint via the dashboard router."""
 
-    def setup_method(self):
+    @pytest.fixture(autouse=True)
+    def _isolate_shm_read(self, monkeypatch):
         reset_firing_tracker()
         from titan_hcl.api import dim_registry as _dr
         _dr._SHM_READERS.clear()
-        self._orig_read_shm = _dr.read_all_blocks_from_shm
-        _dr.read_all_blocks_from_shm = lambda: {}
-
-    def teardown_method(self):
-        try:
-            from titan_hcl.api import dim_registry as _dr
-            _dr.read_all_blocks_from_shm = self._orig_read_shm
-        except Exception:
-            pass
+        monkeypatch.setattr(_dr, "read_all_blocks_from_shm", lambda: {})
 
     def test_endpoint_route_registered(self):
         # Verify the route is registered on the dashboard router. Avoids

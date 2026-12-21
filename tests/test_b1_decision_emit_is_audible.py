@@ -24,10 +24,11 @@ class _Plugin:
 
 
 @pytest.fixture(autouse=True)
-def _reset_latch():
-    agno_hooks._B1_BUS_NONE_WARNED = False
+def _reset_latch(monkeypatch):
+    # Every test starts with the once-per-process latch open; monkeypatch puts back whatever the
+    # process held before, so the latch this test trips never reaches a later test.
+    monkeypatch.setattr(agno_hooks, "_B1_BUS_NONE_WARNED", False)
     yield
-    agno_hooks._B1_BUS_NONE_WARNED = False
 
 
 def test_a_missing_bus_announces_itself(caplog):

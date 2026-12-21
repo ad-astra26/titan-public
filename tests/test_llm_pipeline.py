@@ -228,8 +228,8 @@ class TestComposePre:
         }
         mock_extractor = MagicMock()
         mock_extractor.extract.return_value = {"valence": 0.7, "engagement": 0.5}
-        _cmp._composer_singleton = mock_composer
-        _cmp._input_extractor_singleton = mock_extractor
+        monkeypatch.setattr(_cmp, "_composer_singleton", mock_composer)
+        monkeypatch.setattr(_cmp, "_input_extractor_singleton", mock_extractor)
 
         result = asyncio.run(compose_pre("what is your favorite color?",
                                           user_id="alice", channel="chat"))
@@ -256,8 +256,8 @@ class TestComposePre:
         }
         mock_extractor = MagicMock()
         mock_extractor.extract.return_value = {"valence": 0.0, "engagement": 0.0}
-        _cmp._composer_singleton = mock_composer
-        _cmp._input_extractor_singleton = mock_extractor
+        monkeypatch.setattr(_cmp, "_composer_singleton", mock_composer)
+        monkeypatch.setattr(_cmp, "_input_extractor_singleton", mock_extractor)
 
         result = asyncio.run(compose_pre("test", user_id="bob"))
         assert result.composed is False
@@ -280,8 +280,8 @@ class TestComposePre:
         }
         mock_extractor = MagicMock()
         mock_extractor.extract.return_value = {"valence": 0.0, "engagement": 0.0}
-        _cmp._composer_singleton = mock_composer
-        _cmp._input_extractor_singleton = mock_extractor
+        monkeypatch.setattr(_cmp, "_composer_singleton", mock_composer)
+        monkeypatch.setattr(_cmp, "_input_extractor_singleton", mock_extractor)
 
         # Lower threshold to 0.1 — should now accept the 0.15-confidence result
         result = asyncio.run(compose_pre("test", min_confidence=0.1))
@@ -555,8 +555,8 @@ class TestWrapLLMCall:
         }
         mock_extractor = MagicMock()
         mock_extractor.extract.return_value = {"valence": 0.7, "engagement": 0.5}
-        _cmp._composer_singleton = mock_composer
-        _cmp._input_extractor_singleton = mock_extractor
+        monkeypatch.setattr(_cmp, "_composer_singleton", mock_composer)
+        monkeypatch.setattr(_cmp, "_input_extractor_singleton", mock_extractor)
 
         mock_provider = MagicMock()
         mock_provider.chat = AsyncMock(return_value="LLM completed answer")

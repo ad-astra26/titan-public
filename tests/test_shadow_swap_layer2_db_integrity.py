@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from titan_hcl.core import shadow_orchestrator as so
@@ -37,17 +39,15 @@ class TestShadowDBIntegrityGate(unittest.TestCase):
         # Mimic the shadow_data_dir layout: <root>/data_shadow_<port>/
         self.port = 7779
         self.shadow_dir = self.root / f"data_shadow_{self.port}"
-        # Shim: monkey-patch shadow_data_dir.shadow_data_dir_for_port to
-        # our tmpdir-relative location for this test.
         from titan_hcl.core import shadow_data_dir as sdd
-        self._orig_sdd_for_port = sdd.shadow_data_dir_for_port
-        sdd.shadow_data_dir_for_port = lambda port, root=".": (
-            self.root / f"data_shadow_{port}"
+        self._monkeypatch = pytest.MonkeyPatch()
+        self.addCleanup(self._monkeypatch.undo)
+        self._monkeypatch.setattr(
+            sdd, "shadow_data_dir_for_port",
+            lambda port, root=".": self.root / f"data_shadow_{port}",
         )
 
     def tearDown(self):
-        from titan_hcl.core import shadow_data_dir as sdd
-        sdd.shadow_data_dir_for_port = self._orig_sdd_for_port
         self._tmp.cleanup()
 
     def test_disabled_returns_none(self):

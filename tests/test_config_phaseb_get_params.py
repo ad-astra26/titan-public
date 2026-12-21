@@ -12,12 +12,10 @@ from titan_hcl.core.state_registry import RegistrySpec, StateRegistryWriter
 SLOT_BYTES = params._CONFIG_SLOT_BYTES
 
 
-def _reset_params_state():
+def _clear_params_caches():
     params._shm_readers.clear()
     params._reload_callbacks.clear()
     params._last_versions.clear()
-    params._shm_root = None
-    params._shm_unavailable = False
 
 
 @pytest.fixture
@@ -25,11 +23,14 @@ def shm(tmp_path, monkeypatch):
     """A temp shm root with a config/ subdir; params resolves to it."""
     root = tmp_path / "titan_T1"
     (root / "config").mkdir(parents=True)
-    _reset_params_state()
-    params._shm_root = root  # bypass resolve_shm_root → our temp
+    _clear_params_caches()
+    # monkeypatch (not bare assignment): the temp root and anything `params` caches into
+    # `_shm_unavailable` during the test are undone at teardown, never left for the next test.
+    monkeypatch.setattr(params, "_shm_root", root)  # bypass resolve_shm_root → our temp
+    monkeypatch.setattr(params, "_shm_unavailable", False)
     monkeypatch.setenv("TITAN_CONFIG_SHM_READ", "1")
     yield root
-    _reset_params_state()
+    _clear_params_caches()
 
 
 def _write_slot(root: Path, section: str, value: dict) -> StateRegistryWriter:

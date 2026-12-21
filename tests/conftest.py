@@ -62,10 +62,12 @@ def _disable_live_shm_config_reads(monkeypatch):
     """Force tests onto the config bootstrap path."""
     monkeypatch.setenv("TITAN_CONFIG_SHM_READ", "0")
     import titan_hcl.params as _params
-    # Drop any SHM reader/root state a prior test may have cached.
+    # Drop any SHM reader/root state a prior test may have cached. `monkeypatch.setattr` (not a bare
+    # assignment) so whatever the test — or the product code it drives — caches into these two
+    # module globals is undone at teardown instead of leaking into the next test's process state.
     _params._shm_readers.clear()
-    _params._shm_root = None
-    _params._shm_unavailable = False
+    monkeypatch.setattr(_params, "_shm_root", None)
+    monkeypatch.setattr(_params, "_shm_unavailable", False)
     yield
 
 

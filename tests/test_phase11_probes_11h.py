@@ -169,13 +169,13 @@ def test_probe_through_worker_side_handler(
         _set_worker_sentinels(name, False)
 
 
-def test_agno_probe_fails_when_sentinels_cold():
+def test_agno_probe_fails_when_sentinels_cold(monkeypatch):
     """agno probe with cold sentinels returns ok=False + a ModuleError envelope explaining which sentinel is still
     False, so /v6/errors makes the cause obvious.
     """
     from titan_hcl.modules import agno_worker as _a
-    _a._AGENT_READY = False
-    _a._OVG_READY = False
+    monkeypatch.setattr(_a, "_AGENT_READY", False)
+    monkeypatch.setattr(_a, "_OVG_READY", False)
     result = agno_worker_probe(None)
     assert result.ok is False
     assert result.error_envelope is not None

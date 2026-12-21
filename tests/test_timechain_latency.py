@@ -115,7 +115,7 @@ def test_block_delta_single_sample_neutral(tmp_path):
     assert stats["normalized"] == 0.5  # Can't compute rate from 1 sample
 
 
-def test_block_delta_two_samples_compute_rate(tmp_path):
+def test_block_delta_two_samples_compute_rate(tmp_path, monkeypatch):
     db = str(tmp_path / "index.db")
     _make_index_db(db, 100)
 
@@ -123,7 +123,7 @@ def test_block_delta_two_samples_compute_rate(tmp_path):
     tcv2.get_block_delta_stats(db)
 
     # Simulate 60s passing — bump ttl timer and add 14 blocks
-    tcv2._last_block_sample_ts = time.time() - 100.0
+    monkeypatch.setattr(tcv2, "_last_block_sample_ts", time.time() - 100.0)
     conn = sqlite3.connect(db)
     for i in range(100, 114):
         conn.execute(
@@ -160,7 +160,7 @@ def test_block_delta_ttl_gates_repeated_sampling(tmp_path):
     assert count == 1, f"Expected 1 buffered sample (TTL-gated), got {count}"
 
 
-def test_block_delta_handles_negative_rate_gracefully(tmp_path):
+def test_block_delta_handles_negative_rate_gracefully(tmp_path, monkeypatch):
     """If DB shrinks (corruption/rebuild), treat as stalled."""
     db = str(tmp_path / "index.db")
     _make_index_db(db, 200)
@@ -174,7 +174,7 @@ def test_block_delta_handles_negative_rate_gracefully(tmp_path):
 
     stats = tcv2.get_block_delta_stats(db)
     # Force TTL to prevent re-sampling
-    tcv2._last_block_sample_ts = time.time()
+    monkeypatch.setattr(tcv2, "_last_block_sample_ts", time.time())
     assert stats["blocks_per_min"] >= 0.0  # Clamped non-negative
 
 
