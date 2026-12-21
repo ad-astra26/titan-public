@@ -358,9 +358,14 @@ class TestDualModeFallback:
 # TestPhotonClient (live devnet — skips if RPC unavailable)
 # ---------------------------------------------------------------------------
 
-class TestPhotonClient:
-    """Test Photon JSON-RPC client against live devnet."""
+_live_devnet = pytest.mark.skipif("HELIUS_RPC_URL" not in os.environ,
+                                  reason="live devnet test: export HELIUS_RPC_URL (with a real key) to run it")
 
+
+class TestPhotonClient:
+    """Test Photon JSON-RPC client — two tests against live devnet, the rest offline."""
+
+    @_live_devnet
     @pytest.mark.asyncio
     async def test_health_check(self):
         """Photon responds to getIndexerHealth."""
@@ -373,6 +378,7 @@ class TestPhotonClient:
             pytest.skip("Helius RPC not reachable")
         assert result is True
 
+    @_live_devnet
     @pytest.mark.asyncio
     async def test_fetch_nonexistent_account(self):
         """Fetching a non-existent compressed account returns None gracefully."""
@@ -400,6 +406,7 @@ class TestPhotonClient:
         result = await client.health_check()
         assert result is False
 
+    @_live_devnet
     @pytest.mark.asyncio
     async def test_fetch_accounts_by_owner(self):
         """Fetch compressed accounts by owner returns list (possibly empty)."""
@@ -458,18 +465,20 @@ class TestConfigIntegration:
         except ModuleNotFoundError:
             import toml as tomllib  # type: ignore
 
+        # The TRACKED seed (`config.toml.example`), not `config.toml`: that one is the operator's live file, which
+        # holds whatever key the operator put there and is not this test's to judge.
         config_path = os.path.join(
             os.path.dirname(__file__),
             "..",
             "titan_hcl",
-            "config.toml",
+            "config.toml.example",
         )
         with open(config_path, "rb") as f:
             config = tomllib.load(f)
 
         helius_rpc = config.get("network", {}).get("helius_rpc_url", "")
-        # Default should be empty string
-        assert helius_rpc == ""
+        # The shipped default carries no real key: empty, or the placeholder.
+        assert helius_rpc == "" or helius_rpc.endswith("api-key=YOUR_HELIUS_KEY"), "a real key in the tracked example?"
 
     def test_light_protocol_constants(self):
         """Light Protocol program IDs are defined."""
