@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import compileall
 import importlib
+from pathlib import Path
 import os
 
 import pytest
@@ -40,13 +41,18 @@ _CRITICAL_MODULES = [
     "titan_hcl.api.maker",
     "titan_hcl.api.shm_reader_bank",
     "titan_hcl.api.state_accessor",
-    "titan_hcl.modules.observatory_worker",
-    "titan_hcl.modules.agno_worker",
-    "titan_hcl.modules.dream_state_worker",
-    "titan_hcl.modules.cognitive_worker",
-    "titan_hcl.modules.recorder_worker",
-    "titan_hcl.modules.meditation_worker",
 ]
+
+_WORKER_MODULES = sorted(
+    "titan_hcl.modules." + path.stem
+    for path in (Path(__file__).resolve().parents[1] / "titan_hcl" / "modules").glob("*_worker.py"))
+_CRITICAL_MODULES += _WORKER_MODULES
+
+
+def test_the_worker_list_is_read_from_disk_and_is_not_empty():
+    """A glob that matches nothing would make the import test pass over zero workers."""
+    assert len(_WORKER_MODULES) >= 40
+    assert "titan_hcl.modules.cognitive_worker" in _WORKER_MODULES
 
 
 @pytest.mark.parametrize("modname", _CRITICAL_MODULES)
