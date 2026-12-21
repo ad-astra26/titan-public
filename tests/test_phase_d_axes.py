@@ -145,7 +145,7 @@ def test_reduce_used_drives_blend_verified_cannot_perturb():
 # ── population pass: pre-D backfill + whole-population discrimination (option-1) ──
 
 class _StubGraph:
-    """Minimal graph exposing the two methods the population pass calls."""
+    """Minimal graph exposing the two methods the population pass calls: the read, and the BULK write."""
 
     def __init__(self, rows):
         self._rows = rows
@@ -155,8 +155,14 @@ class _StubGraph:
         return [dict(r) for r in self._rows]
 
     def spine_update_groundedness(self, cid, ver, g, *, axes=None):
-        self.writes[(cid, int(ver))] = {"g": g, "axes": axes}
-        return True
+        raise AssertionError("the per-row write is back in the population pass")
+
+    def spine_update_groundedness_bulk(self, updates):
+        n = 0
+        for cid, ver, g, axes in updates:
+            self.writes[(cid, int(ver))] = {"g": g, "axes": axes}
+            n += 1
+        return n
 
 
 def test_population_backfills_pre_d_engrams_and_discriminates():
@@ -174,6 +180,11 @@ def test_population_backfills_pre_d_engrams_and_discriminates():
     assert n == 4
     # axis_used backfilled from the provisional (same scale, no magic constant)
     assert graph.writes[("c0", 1)]["axes"] == {"used": 0.12}
+    # ...and the population SPREADS: four distinct scalars, in the order of the provisionals, no longer all
+    # inside the compressed [0.1, 0.3] band the docstring above names.
+    spread = [graph.writes[(f"c{i}", 1)]["g"] for i in range(4)]
+    assert spread == sorted(spread) and len(set(spread)) == 4
+    assert max(spread) > 0.30
     # new scalars discriminate: ordered by grounding + spread well out of [0.1,0.3]
     scalars = [graph.writes[(f"c{i}", 1)]["g"] for i in range(4)]
     assert scalars == sorted(scalars)

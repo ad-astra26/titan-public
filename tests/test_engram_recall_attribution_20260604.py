@@ -5,28 +5,18 @@ import duckdb
 import pytest
 
 from titan_hcl.synthesis.recall_attribution import RecallAttribution
+from titan_hcl.synthesis.writer import InlineWriter
 from titan_hcl.synthesis.engram_store import (
     compute_axes,
     reduce_population_to_scalars,
 )
 
 
-class _DirectWriter:
-    """Test double for `SynthesisWriter` — runs each unit synchronously on the caller (production serializes the SAME
-    closures on the writer thread, so correctness is identical; only the thread differs).
-    """
-
-    def submit(self, fn):
-        return fn()
-
-    def submit_sync(self, fn):
-        return fn()
-
 
 @pytest.fixture()
 def attribution():
     conn = duckdb.connect(":memory:")
-    attr = RecallAttribution(conn, _DirectWriter())
+    attr = RecallAttribution(conn, InlineWriter())
     assert attr.ensure_schema() is True
     return attr, conn
 
