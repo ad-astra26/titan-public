@@ -19,6 +19,7 @@ if _REPO_ROOT not in sys.path:
 
 from titan_hcl.logic.social_x.archetypes.outer_rumination import (  # noqa: E402
     OuterRuminationArchetype,
+    POOL_A_GROUNDED_BOOST_PER_MATCH,
     POOL_A_RELEVANCE_FLOOR,
     POOL_A_AGE_MAX_S,
     POOL_A_AGE_MIN_S,
@@ -110,8 +111,10 @@ def _insert_or_post(sx_path: str, *, titan_id: str, handle: str,
 
 
 def _make_archetype(et_path: str, sx_path: str) -> OuterRuminationArchetype:
+    gateway = MagicMock()
+    gateway._load_config.return_value = {"engagement_partition_enabled": False}
     return OuterRuminationArchetype(
-        gateway=MagicMock(),
+        gateway=gateway,
         social_x_db_path=sx_path,
         events_teacher_db=et_path,
         social_graph_db="/tmp/nonexistent_sg.db",
@@ -217,12 +220,16 @@ def test_pool_a_grounded_words_boost(tmp_path):
     # generic is still higher overall, but the boost narrows the gap.
     # Use a separate test with the boost-only condition to be unambiguous:
     wins = {"generic": 0, "sovereign_thinker": 0}
+    adjusted = {}
     for _ in range(200):
         out = arc._pool_a(titan_id="T1", now=time.time(), cited=set(),
                           context=ctx)
         if out is None:
             continue
         wins[out["handle"]] = wins.get(out["handle"], 0) + 1
+        adjusted[out["handle"]] = out["adjusted_relevance"]
+    assert adjusted["sovereign_thinker"] == pytest.approx(0.55 + 2 * POOL_A_GROUNDED_BOOST_PER_MATCH, abs=0.001)
+    assert adjusted["generic"] == pytest.approx(0.70, abs=0.001)
     # sovereign_thinker should appear at least sometimes — the boost
     # closes the gap from 0.55→0.65 vs generic's 0.70.
     assert wins["sovereign_thinker"] >= 30, (
