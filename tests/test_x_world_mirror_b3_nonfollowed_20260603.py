@@ -7,7 +7,15 @@ import time
 import pytest
 
 
-def _build(tmp_path, *, author, relevance, is_following):
+def _gateway(fleet=("T1",)):
+    """The gateway as the archetypes use it here: the source of `[social_x]` config."""
+    from unittest.mock import MagicMock
+    gateway = MagicMock()
+    gateway._load_config.return_value = {"engagement_fleet": list(fleet)}
+    return gateway
+
+
+def _build(tmp_path, *, author, relevance, is_following, fleet=("T1",)):
     sx = str(tmp_path / "sx.db")
     et = str(tmp_path / "et.db")
     sg = str(tmp_path / "sg.db")
@@ -36,7 +44,7 @@ def _build(tmp_path, *, author, relevance, is_following):
                    "'their actual tweet', 'TW999')", (author,))
     cg.commit(); cg.close()
     from titan_hcl.logic.social_x.archetypes.world_mirror import WorldMirrorArchetype
-    return WorldMirrorArchetype(gateway=None, social_x_db_path=sx,
+    return WorldMirrorArchetype(gateway=_gateway(fleet), social_x_db_path=sx,
                                 events_teacher_db=et, social_graph_db=sg)
 
 
@@ -68,9 +76,15 @@ def test_b3_followed_author_still_quote_tweets(tmp_path):
     assert cand["content_excerpt"] == "their actual tweet"
 
 
+def test_an_author_owned_by_ANOTHER_titan_is_left_alone(tmp_path):
+    """"""
+    wm = _build(tmp_path, author="lopp", relevance=0.7, is_following=1, fleet=("T2",))
+    assert wm._fetch_candidate(titan_id="T1", now=time.time()) is None
+
+
 # ── B3 sibling: outer_inner_bridge ───────────────────────────────────────
 
-def _build_oinb(tmp_path, *, author, relevance, is_following):
+def _build_oinb(tmp_path, *, author, relevance, is_following, fleet=("T1",)):
     sx = str(tmp_path / "sx.db"); et = str(tmp_path / "et.db"); sg = str(tmp_path / "sg.db")
     now = time.time()
     c = sqlite3.connect(sx)
@@ -97,7 +111,7 @@ def _build_oinb(tmp_path, *, author, relevance, is_following):
                    (author,))
     cg.commit(); cg.close()
     from titan_hcl.logic.social_x.archetypes.outer_inner_bridge import OuterInnerBridgeArchetype
-    return OuterInnerBridgeArchetype(gateway=None, social_x_db_path=sx,
+    return OuterInnerBridgeArchetype(gateway=_gateway(fleet), social_x_db_path=sx,
                                      events_teacher_db=et, social_graph_db=sg,
                                      inner_memory_db=str(tmp_path / "im.db"))
 
@@ -119,3 +133,9 @@ def test_b3_oinb_followed_quote_tweets(tmp_path):
     rows = oinb._fetch_fresh_outer(titan_id="T1", now=time.time(), cited=set())
     match = [r for r in rows if r["author"] == "lopp"]
     assert match and match[0]["tweet_id"] == "TW42"
+
+
+def test_oinb_an_author_owned_by_ANOTHER_titan_is_left_alone(tmp_path):
+    oinb = _build_oinb(tmp_path, author="lopp", relevance=0.6, is_following=1, fleet=("T2",))
+    rows = oinb._fetch_fresh_outer(titan_id="T1", now=time.time(), cited=set())
+    assert not any(r["author"] == "lopp" for r in rows)

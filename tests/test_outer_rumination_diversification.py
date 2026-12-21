@@ -111,9 +111,9 @@ def _insert_or_post(sx_path: str, *, titan_id: str, handle: str,
     conn.commit(); conn.close()
 
 
-def _make_archetype(et_path: str, sx_path: str) -> OuterRuminationArchetype:
+def _make_archetype(et_path: str, sx_path: str, *, config: dict | None = None) -> OuterRuminationArchetype:
     gateway = MagicMock()
-    gateway._load_config.return_value = {"engagement_partition_enabled": False}
+    gateway._load_config.return_value = {"engagement_partition_enabled": False} if config is None else config
     return OuterRuminationArchetype(
         gateway=gateway,
         social_x_db_path=sx_path,
@@ -258,6 +258,20 @@ def test_pool_a_weighted_random_diversifies(tmp_path):
             seen.add(out["handle"])
     assert len(seen) >= 3, (
         f"weighted-random failed to diversify across 100 trials: {seen}")
+
+
+def test_pool_a_leaves_an_author_owned_by_another_titan(tmp_path):
+    """"""
+    et = str(tmp_path / "et.db"); _make_events_teacher_db(et)
+    sx = str(tmp_path / "sx.db"); _make_social_x_db(sx)
+    _insert_fe(et, titan_id="T1", author="alice", topic="ai", relevance=0.9, age_days=3)
+
+    mine = _make_archetype(et, sx, config={"engagement_fleet": ["T1"]})
+    out = mine._pool_a(titan_id="T1", now=time.time(), cited=set(), context=_make_context())
+    assert out is not None and out["handle"] == "alice"
+
+    theirs = _make_archetype(et, sx, config={"engagement_fleet": ["T2"]})
+    assert theirs._pool_a(titan_id="T1", now=time.time(), cited=set(), context=_make_context()) is None
 
 
 def test_pool_a_respects_cited_set(tmp_path):
