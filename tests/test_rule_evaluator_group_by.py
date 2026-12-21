@@ -7,6 +7,19 @@ import unittest
 from titan_hcl.logic.timechain_v2 import RuleEvaluator, FORK_IDS
 
 
+def _register_forks(conn: sqlite3.Connection, forks: dict) -> None:
+    """Seed this chain's `fork_registry` (schema of titan_hcl/logic/timechain.py)."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS fork_registry ("
+        "fork_id INTEGER PRIMARY KEY, fork_name TEXT NOT NULL, fork_type TEXT NOT NULL, parent_fork INTEGER, "
+        "parent_block INTEGER, created_at REAL NOT NULL, tip_height INTEGER DEFAULT 0, tip_hash BLOB, topic TEXT, "
+        "compacted INTEGER DEFAULT 0, cached_file_mtime REAL DEFAULT 0, cached_file_size INTEGER DEFAULT 0)")
+    conn.executemany(
+        "INSERT INTO fork_registry (fork_id, fork_name, fork_type, created_at) VALUES (?, ?, 'primary', 0.0)",
+        [(fid, name) for name, fid in forks.items()])
+    conn.commit()
+
+
 def _index_db_with_traces() -> sqlite3.Connection:
     """Procedural-fork stub: 5 successful + 2 failed events_teacher traces + 3 successful coding_sandbox traces. Used
     by GROUP_BY recurrence tests.
@@ -43,6 +56,7 @@ def _index_db_with_traces() -> sqlite3.Connection:
         rows,
     )
     conn.commit()
+    _register_forks(conn, FORK_IDS)
     return conn
 
 

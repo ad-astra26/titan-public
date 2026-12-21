@@ -31,7 +31,20 @@ class MockFaissReader:
         return list(self._results)
 
 
-def _make_index_db_with_rows(rows: list[dict]) -> sqlite3.Connection:
+def _register_forks(conn: sqlite3.Connection, forks: dict) -> None:
+    """Seed this chain's `fork_registry` (schema of titan_hcl/logic/timechain.py)."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS fork_registry ("
+        "fork_id INTEGER PRIMARY KEY, fork_name TEXT NOT NULL, fork_type TEXT NOT NULL, parent_fork INTEGER, "
+        "parent_block INTEGER, created_at REAL NOT NULL, tip_height INTEGER DEFAULT 0, tip_hash BLOB, topic TEXT, "
+        "compacted INTEGER DEFAULT 0, cached_file_mtime REAL DEFAULT 0, cached_file_size INTEGER DEFAULT 0)")
+    conn.executemany(
+        "INSERT INTO fork_registry (fork_id, fork_name, fork_type, created_at) VALUES (?, ?, 'primary', 0.0)",
+        [(fid, name) for name, fid in forks.items()])
+    conn.commit()
+
+
+def _make_index_db_with_rows(rows: list[dict], forks: dict | None = None) -> sqlite3.Connection:
     """Build an in-memory sqlite with the production block_index schema + seeded fixture rows. Mirrors
     titan_hcl/logic/timechain.py:364 exactly.
     """
@@ -76,6 +89,7 @@ def _make_index_db_with_rows(rows: list[dict]) -> sqlite3.Connection:
             ),
         )
     conn.commit()
+    _register_forks(conn, FORK_IDS if forks is None else forks)
     return conn
 
 
@@ -164,6 +178,28 @@ class TestForkReadOp(unittest.TestCase):
              "then": {"action": "ok"}},
         ]
         assert self.ev.evaluate(rules, {}) == {"action": "ok"}
+
+    def test_a_fork_name_resolves_through_THIS_chains_registry_not_the_static_map(self) -> None:
+        """Fork ids are chain-local: on a chain whose registry calls id 77 "conversation", a read of "conversation"
+        returns the rows with fork_id 77 — and none of the rows under the static map's id.
+        """
+        static_id = FORK_IDS["conversation"]
+        assert static_id != 77
+        rows = [
+            {"block_hash": b"\x0a" * 32, "fork_id": 77, "block_height": 1, "epoch_id": 1, "source": "local"},
+            {"block_hash": b"\x0b" * 32, "fork_id": 77, "block_height": 2, "epoch_id": 2, "source": "local"},
+            {"block_hash": b"\x0c" * 32, "fork_id": 77, "block_height": 3, "epoch_id": 3, "source": "local"},
+            {"block_hash": b"\x0d" * 32, "fork_id": static_id, "block_height": 1, "epoch_id": 4, "source": "static"},
+        ]
+        conn = _make_index_db_with_rows(rows, forks={"conversation": 77, "other": static_id})
+        try:
+            rules = [
+                {"op": "FORK_READ", "fork": "conversation", "limit": 10, "store": "$rows"},
+                {"op": "IF", "field": "$rows.length", "cmp": "EQ", "value": 3, "then": {"action": "chain_local"}},
+            ]
+            assert RuleEvaluator(index_db=conn).evaluate(rules, {}) == {"action": "chain_local"}
+        finally:
+            conn.close()
 
     def test_fork_read_filter_thought_type(self) -> None:
         rules = [
