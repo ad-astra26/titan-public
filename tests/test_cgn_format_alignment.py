@@ -45,25 +45,28 @@ def _consumer_nets():
 # ── Resolver ───────────────────────────────────────────────────────
 
 
-def test_resolve_cgn_mode_flag_off_default():
+
+
+def test_resolve_cgn_mode_shipped_default_is_the_per_titan_stateregistry_path(shm_root):
+    """What every install runs: the flag is on by default, and the weights live under the Titan's own SHM root."""
+    p, sr = _resolve_cgn_mode(None, "TEST", None)
+    assert sr is True
+    assert p == str(shm_root / "cgn_live_weights.bin")
+
+
+def test_resolve_cgn_mode_flag_off_is_the_legacy_shared_path(config_served_from_file):
+    """The kill-switch: with the flag off, the one machine-wide legacy file."""
+    config_served_from_file({"microkernel": {"shm_cgn_format_alignment_enabled": False}})
     p, sr = _resolve_cgn_mode(None, "T1", None)
     assert p == DEFAULT_SHM_PATH
     assert sr is False
 
 
-def test_resolve_cgn_mode_flag_off_explicit_false():
-    p, sr = _resolve_cgn_mode(None, "T1",
-                              {"microkernel": {"shm_cgn_format_alignment_enabled": False}})
-    assert p == DEFAULT_SHM_PATH
-    assert sr is False
-
-
-def test_resolve_cgn_mode_flag_on(shm_root):
-    p, sr = _resolve_cgn_mode(None, "TEST",
-                              {"microkernel": {"shm_cgn_format_alignment_enabled": True}})
+def test_resolve_cgn_mode_flag_on(shm_root, config_served_from_file):
+    config_served_from_file({"microkernel": {"shm_cgn_format_alignment_enabled": True}})
+    p, sr = _resolve_cgn_mode(None, "TEST", None)
     assert sr is True
-    assert "titan_TEST" in p or str(shm_root) in p
-    assert p.endswith("cgn_live_weights.bin")
+    assert p == str(shm_root / "cgn_live_weights.bin")
 
 
 def test_resolve_cgn_mode_explicit_literal_escape_hatch(tmp_path):
