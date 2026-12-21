@@ -265,6 +265,50 @@ def gateway_configured_by_its_own_file(monkeypatch, config_served_from_file):
     monkeypatch.setattr(SocialXGateway, "__init__", init)
 
 
+import itertools as _itertools  # noqa: E402
+
+from titan_hcl.core import state_registry as _state_registry  # noqa: E402
+
+_OWN_SHM_DIR = _tempfile.mkdtemp(prefix="titan-tests-own-shm-")
+_atexit.register(_shutil.rmtree, _OWN_SHM_DIR, True)
+_own_shm_counter = _itertools.count()
+
+
+def _live_shm_roots() -> set:
+    """"""
+    env = {k: os.environ.pop(k) for k in ("TITAN_SHM_ROOT", "TITAN_ID") if k in os.environ}
+    try:
+        ambient = str(_state_registry.resolve_shm_root())
+    finally:
+        os.environ.update(env)
+    return {os.path.realpath(ambient), os.path.realpath("/dev/shm/titan_T1")}
+
+
+_LIVE_SHM_ROOTS = _live_shm_roots()
+
+
+@pytest.fixture(autouse=True)
+def _each_test_has_shared_memory_of_its_own(monkeypatch):
+    own = os.path.join(_OWN_SHM_DIR, f"{os.getpid()}-{next(_own_shm_counter)}")
+    monkeypatch.setenv("TITAN_SHM_ROOT", own)
+    refused = []
+    real_init = _state_registry.StateRegistryWriter.__init__
+
+    def init(self, spec, shm_root, *args, **kwargs):
+        if os.path.realpath(str(shm_root)) in _LIVE_SHM_ROOTS:
+            refused.append(f"{spec.name} in {shm_root}")
+            raise RuntimeError(f"a test opened a shared-memory WRITER on the LIVE Titan's root: {spec.name} in {shm_root}")
+        real_init(self, spec, shm_root, *args, **kwargs)
+
+    monkeypatch.setattr(_state_registry.StateRegistryWriter, "__init__", init)
+    yield
+    _shutil.rmtree(own, True)
+    if refused:
+        pytest.fail("this test opened a writer on the LIVE Titan's shared memory (refused, nothing was written): "
+                    + "; ".join(refused) + ". Leave TITAN_SHM_ROOT as conftest set it, or use a titan_id of your own.",
+                    pytrace=False)
+
+
 _CONFIG_FILE = os.path.join(_REPO_ROOT, "titan_hcl", "config.toml")
 _stat = os.stat          # bound at import, like `_scandir`: tests patch `os` functions globally
 
