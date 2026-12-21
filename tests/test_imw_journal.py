@@ -3,6 +3,15 @@ import os
 from pathlib import Path
 
 import pytest
+import subprocess
+import sys
+
+
+def _a_pid_that_is_dead() -> int:
+    """The pid of a child that has exited and been reaped — dead for certain, on any box."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
 
 from titan_hcl.persistence.journal import (
     HEADER_SIZE,
@@ -92,10 +101,8 @@ def test_scan_orphan_journals_skips_live_pid(tmp_path):
 def test_scan_orphan_journals_filters_by_instance_prefix(tmp_path):
     """Per-instance journal naming: each daemon's scan only picks up journals belonging to its own writer instance."""
     own_pid = os.getpid()
-    # Create journals from BOTH writer instances for a guaranteed-dead pid.
-    # 999999 is well above the pid_max on Linux (typically 32768 or 4194304)
-    # but `os.kill(pid, 0)` will reliably raise ProcessLookupError for it.
-    DEAD_PID = 999999
+    # Create journals from BOTH writer instances for a pid that is dead for certain.
+    DEAD_PID = _a_pid_that_is_dead()
     inner_journal = tmp_path / f"imw_{DEAD_PID}.jrn"
     obs_journal = tmp_path / f"observatory_writer_{DEAD_PID}.jrn"
     CallerJournal(str(inner_journal), pid=DEAD_PID).close()
@@ -124,7 +131,7 @@ def test_scan_orphan_journals_default_prefix_is_backward_compat(tmp_path):
     default — same behavior as before the multi-instance fix.
     """
     own_pid = os.getpid()
-    DEAD_PID = 999998
+    DEAD_PID = _a_pid_that_is_dead()
     p = tmp_path / f"imw_{DEAD_PID}.jrn"
     CallerJournal(str(p), pid=DEAD_PID).close()
     orphans = scan_orphan_journals(str(tmp_path), exclude_pid=own_pid)
@@ -136,12 +143,23 @@ def test_scan_orphan_journals_parses_pid_from_multiword_prefix(tmp_path):
     — uses rsplit(_,1).
     """
     own_pid = os.getpid()
-    p = tmp_path / "observatory_writer_42.jrn"
-    CallerJournal(str(p), pid=42).close()
+    dead = _a_pid_that_is_dead()
+    p = tmp_path / f"observatory_writer_{dead}.jrn"
+    CallerJournal(str(p), pid=dead).close()
     orphans = scan_orphan_journals(
         str(tmp_path), instance_prefix="observatory_writer", exclude_pid=own_pid)
     assert len(orphans) == 1
-    assert orphans[0][1] == 42, f"expected pid=42, got {orphans[0][1]}"
+    assert orphans[0][1] == dead, f"expected pid={dead}, got {orphans[0][1]}"
+
+
+def test_a_journal_whose_owner_is_alive_is_never_an_orphan(tmp_path):
+    """Replaying a live writer's journal would apply its writes twice. Two live owners: a process of ours (the parent
+    of this test run) and one that is not ours (pid 1 — the signal probe is refused, which still means "it
+    exists").
+    """
+    for alive in (os.getppid(), 1):
+        CallerJournal(str(tmp_path / f"imw_{alive}.jrn"), pid=alive).close()
+    assert scan_orphan_journals(str(tmp_path), exclude_pid=os.getpid()) == []
 
 
 def test_rotate_on_size_cap(tmp_path):
