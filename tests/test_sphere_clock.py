@@ -27,31 +27,32 @@ class TestSphereClock:
         clock = SphereClock("test", base_speed=0.1)
         initial_pos = clock.scalar_position
 
-        # delta=0.1 (fairly balanced) → velocity = 0.1 * (1.0 - 0.1) = 0.09
-        clock.tick(delta_from_center=0.1)
+        # coherence=0.9 (fairly balanced) → velocity = 0.1 * 0.9 = 0.09
+        clock.tick(coherence=0.9)
         assert clock.scalar_position < initial_pos
         assert clock.scalar_position == pytest.approx(1.0 - 0.09, abs=0.001)
 
     def test_balanced_tensor_faster_contraction(self):
-        """Lower delta (more balanced) produces faster contraction."""
+        """Higher coherence (more balanced) produces faster contraction."""
         from titan_hcl.logic.sphere_clock import SphereClock
         clock_balanced = SphereClock("balanced", base_speed=0.1)
         clock_imbalanced = SphereClock("imbalanced", base_speed=0.1)
 
-        clock_balanced.tick(delta_from_center=0.1)   # velocity = 0.09
-        clock_imbalanced.tick(delta_from_center=0.8) # velocity = 0.02
+        clock_balanced.tick(coherence=0.9)   # velocity = 0.09
+        clock_imbalanced.tick(coherence=0.2) # velocity = 0.02
 
         assert clock_balanced.contraction_velocity > clock_imbalanced.contraction_velocity
         assert clock_balanced.scalar_position < clock_imbalanced.scalar_position
 
     def test_imbalanced_tensor_slow_contraction(self):
-        """High delta (imbalanced) produces near-zero contraction."""
-        from titan_hcl.logic.sphere_clock import SphereClock
+        """This test used to expect the un-floored 0.0025 and was red from that commit on."""
+        from titan_hcl.logic.sphere_clock import DEFAULT_MIN_VELOCITY_FACTOR, SphereClock
         clock = SphereClock("test", base_speed=0.05)
 
-        clock.tick(delta_from_center=0.95)
-        # velocity = 0.05 * (1.0 - 0.95) = 0.0025
-        assert clock.contraction_velocity == pytest.approx(0.0025, abs=0.001)
+        clock.tick(coherence=0.05)
+        # coherence 0.05 is below the floor → velocity = 0.05 × DEFAULT_MIN_VELOCITY_FACTOR (0.15) = 0.0075
+        assert DEFAULT_MIN_VELOCITY_FACTOR > 0.05
+        assert clock.contraction_velocity == pytest.approx(0.05 * DEFAULT_MIN_VELOCITY_FACTOR, abs=1e-9)
         # Almost no movement
         assert clock.scalar_position > 0.99
 
@@ -62,7 +63,7 @@ class TestSphereClock:
         clock = SphereClock("test", base_speed=1.0)
         clock.scalar_position = 0.05  # Very close to center
 
-        pulse = clock.tick(delta_from_center=0.0)  # velocity = 1.0 * 1.0 = 1.0
+        pulse = clock.tick(coherence=1)  # velocity = 1.0 * 1.0 = 1.0
         assert pulse is not None
         assert pulse["component"] == "test"
         assert pulse["pulse_count"] == 1
@@ -74,7 +75,7 @@ class TestSphereClock:
         clock = SphereClock("test", base_speed=1.0, pulse_shrink_rate=0.02)
         clock.scalar_position = 0.01
 
-        pulse = clock.tick(delta_from_center=0.1)  # Balanced → radius shrinks
+        pulse = clock.tick(coherence=0.9)  # Balanced → radius shrinks
         assert pulse is not None
         assert clock.scalar_position == clock.radius
         assert clock.scalar_position > 0  # Not stuck at center
@@ -86,7 +87,7 @@ class TestSphereClock:
 
         # Tick many times to accumulate phase
         for _ in range(100):
-            clock.tick(delta_from_center=0.1)
+            clock.tick(coherence=0.9)
             assert 0.0 <= clock.phase < 2.0 * math.pi
 
     def test_pulse_count_increments(self):
@@ -96,7 +97,7 @@ class TestSphereClock:
 
         pulse_events = []
         for _ in range(50):
-            pulse = clock.tick(delta_from_center=0.0)
+            pulse = clock.tick(coherence=1)
             if pulse:
                 pulse_events.append(pulse)
 
@@ -111,7 +112,7 @@ class TestSphereClock:
         initial_radius = clock.radius
         # Force several balanced pulses
         for _ in range(100):
-            clock.tick(delta_from_center=0.1)
+            clock.tick(coherence=0.9)
 
         # After multiple balanced pulses, radius should be smaller
         assert clock.radius < initial_radius
@@ -125,8 +126,8 @@ class TestSphereClock:
         clock.radius = 0.5
         clock.scalar_position = 0.01
 
-        # Imbalanced pulse (delta > threshold)
-        pulse = clock.tick(delta_from_center=0.9)
+        # Imbalanced pulse (coherence < 1 - threshold)
+        pulse = clock.tick(coherence=0.1)
         assert pulse is not None
         assert pulse["radius_after"] > 0.5  # Grew
 
@@ -136,7 +137,7 @@ class TestSphereClock:
         clock = SphereClock("test", balance_threshold=0.20)
         clock.scalar_position = 0.005  # Near center
 
-        score = clock.get_iql_score(delta_from_center=0.1)
+        score = clock.get_iql_score(coherence=0.9)
         assert score == 1
 
     def test_iql_scoring_imbalanced(self):
@@ -144,7 +145,7 @@ class TestSphereClock:
         from titan_hcl.logic.sphere_clock import SphereClock
         clock = SphereClock("test", balance_threshold=0.20)
 
-        score = clock.get_iql_score(delta_from_center=0.5)
+        score = clock.get_iql_score(coherence=0.5)
         assert score == -1
 
     def test_iql_scoring_neutral(self):
@@ -153,23 +154,23 @@ class TestSphereClock:
         clock = SphereClock("test", balance_threshold=0.20)
         clock.scalar_position = 0.5  # Not at center
 
-        score = clock.get_iql_score(delta_from_center=0.1)
+        score = clock.get_iql_score(coherence=0.9)
         assert score == 0
 
     def test_balance_threshold_check(self):
-        """20% delta threshold correctly classifies balanced/imbalanced."""
+        """The 20% threshold (coherence >= 0.80) correctly classifies balanced/imbalanced."""
         from titan_hcl.logic.sphere_clock import SphereClock
         clock = SphereClock("test", base_speed=10.0, balance_threshold=0.20)
 
-        # Balanced (delta=0.15 < threshold=0.20)
+        # Balanced (coherence=0.85 >= 1 - threshold = 0.80)
         clock.scalar_position = 0.01
-        pulse = clock.tick(delta_from_center=0.15)
+        pulse = clock.tick(coherence=0.85)
         assert pulse is not None
         assert pulse["balanced"] is True
 
-        # Imbalanced (delta=0.25 > threshold=0.20)
+        # Imbalanced (coherence=0.75 < 1 - threshold = 0.80)
         clock.scalar_position = 0.01
-        pulse = clock.tick(delta_from_center=0.25)
+        pulse = clock.tick(coherence=0.75)
         assert pulse is not None
         assert pulse["balanced"] is False
 
@@ -180,7 +181,7 @@ class TestSphereClock:
 
         # Advance state
         for _ in range(5):
-            clock.tick(delta_from_center=0.2)
+            clock.tick(coherence=0.8)
         clock.pulse_count = 42
 
         # Serialize
@@ -243,7 +244,7 @@ class TestSphereClockEngine:
         spirit = [0.5] * 5
 
         pulses = engine.tick_inner(body, mind, spirit)
-        # With speed=10 and perfect center (delta≈0), should pulse immediately
+        # With speed=10 and perfect center (coherence≈1), should pulse immediately
         assert isinstance(pulses, list)
         assert len(pulses) == 3  # All 3 should pulse on first tick (speed=10)
         for p in pulses:
