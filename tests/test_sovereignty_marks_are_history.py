@@ -1,6 +1,7 @@
 """the per-reply sovereignty scores are Titan's history."""
 from __future__ import annotations
 
+import json
 import pathlib
 import queue
 import re
@@ -14,7 +15,6 @@ from titan_hcl import bus
 from titan_hcl.core.direct_memory import TitanDuckDB
 from titan_hcl.modules.synthesis_worker import synthesis_worker_main
 
-pytestmark = pytest.mark.usefixtures("titan_data_dir")
 
 DAY = 86400.0
 REPO = pathlib.Path(__file__).resolve().parents[1]
@@ -32,6 +32,34 @@ def db_path(tmp_path):
 @pytest.fixture(autouse=True)
 def _own_shm(monkeypatch, tmp_path):
     monkeypatch.setenv("TITAN_SHM_ROOT", str(tmp_path / "shm"))
+
+
+@pytest.fixture(autouse=True)
+def titan_root(monkeypatch, tmp_path):
+    """A checkout-shaped root of this test's own: the worker writes its metrics snapshot to `<root>/data`
+    (TITAN_DATA_DIR), where the readers look for it.
+    """
+    root = tmp_path / "root"
+    (root / "data").mkdir(parents=True)
+    monkeypatch.setenv("TITAN_DATA_DIR", str(root / "data"))
+    return root
+
+
+def _snapshot(root) -> dict:
+    path = root / "data" / "synthesis_metrics_snapshot.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("sovereignty") or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _wait_for(pred, timeout: float = 20.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if pred():
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def _seed(db_path: str, ddl: str, insert: str, rows: list) -> None:
@@ -177,3 +205,36 @@ def test_no_product_statement_deletes_or_drops_the_marks():
                 found.append(f"{path.relative_to(REPO)}:{n}: {line.strip()}")
     assert not found, (
         "the per-reply sovereignty scores are history \u2014 these statements remove them:\n  " + "\n  ".join(found))
+
+
+# ── the `all` window is the whole history ────────────────────────────────────
+
+def test_the_all_window_counts_every_stored_mark(db_path, titan_root):
+    """7 stored marks aged 20-400 days + 1 new reply: `all` reports 8, and their mean."""
+    now = time.time()
+    old = [(now - 20 * DAY - i, 0.10 + 0.01 * i, 0.05, 0.40) for i in range(5)]
+    old += [(now - 30 * DAY, 0.20, 0.10, 0.50), (now - 400 * DAY, 0.30, 0.20, 0.60)]
+    _seed(db_path,
+          "CREATE TABLE sovereignty_marks (ts DOUBLE, s DOUBLE, e DOUBLE, v DOUBLE)",
+          "INSERT INTO sovereignty_marks VALUES (?, ?, ?, ?)", old)
+    seen = {}
+
+    def one_reply(inbox):
+        inbox.put({"type": bus.KNOWLEDGE_MOMENT, "payload": {
+            "ts": now, "s_reply": 0.5, "e_reply": 0.4, "v_reply": 0.7}})
+
+        def counted():
+            seen.update(_snapshot(titan_root))
+            return ((seen.get("windows") or {}).get("24h") or {}).get("replies") == 1
+        assert _wait_for(counted), f"the reply never reached the snapshot: {seen}"
+
+    _boot_and_stop(db_path, during=one_reply)
+
+    all_time = seen["windows"]["all"]
+    scores = [r[1] for r in old] + [0.5]
+    assert all_time["replies"] == 8, (
+        f"`all` reports {all_time['replies']} replies; the table holds 8 — "
+        "it is the last week held in memory, not all time")
+    assert all_time["sovereignty"] == pytest.approx(sum(scores) / 8, abs=1e-4)
+    assert all_time["e"] == pytest.approx((5 * 0.05 + 0.10 + 0.20 + 0.4) / 8, abs=1e-4)
+    assert seen["windows"]["24h"]["sovereignty"] == pytest.approx(0.5, abs=1e-4)

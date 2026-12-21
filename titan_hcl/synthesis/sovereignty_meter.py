@@ -35,6 +35,7 @@ class SovereigntyRatioMeter:
         self._clock = clock or _time.time
         self._marks: deque = deque(maxlen=max_marks)
         self._lock = threading.Lock()
+        self._all_time = [0, 0.0, 0.0, 0.0]
         self._on_record = on_record
 
     # ── recording ─────────────────────────────────────────────────────
@@ -52,11 +53,22 @@ class SovereigntyRatioMeter:
         vv = _clamp01(v)
         with self._lock:
             self._marks.append((t, sv, ev, vv))
+            self._all_time[0] += 1
+            self._all_time[1] += sv
+            self._all_time[2] += ev
+            self._all_time[3] += vv
         if _persist and self._on_record is not None:
             try:
                 self._on_record(t, sv, ev, vv)
             except Exception:
                 pass
+
+    def set_all_time(self, replies: int, sum_s: float, sum_e: float = 0.0,
+                     sum_v: float = 0.0) -> None:
+        """Set the `all` window to the totals of the durable history."""
+        with self._lock:
+            self._all_time = [max(0, int(replies)), float(sum_s),
+                              float(sum_e), float(sum_v)]
 
     # ── compute ───────────────────────────────────────────────────────
 
@@ -65,11 +77,26 @@ class SovereigntyRatioMeter:
         now = float(now_ts if now_ts is not None else self._clock())
         with self._lock:
             marks = list(self._marks)
+            all_time = tuple(self._all_time)
         out: dict = {}
         for w in self._windows:
             span = WINDOW_SECONDS.get(w)
-            out[w] = self._window_stats(marks, now, span)
+            if span is None:
+                out[w] = self._all_time_stats(all_time)
+            else:
+                out[w] = self._window_stats(marks, now, span)
         return out
+
+    @staticmethod
+    def _all_time_stats(all_time) -> dict:
+        n, ss, se, sv = all_time
+        return {
+            "replies": n,
+            "sovereignty": round(ss / n, 4) if n else 0.0,
+            "e": round(se / n, 4) if n else 0.0,
+            "v": round(sv / n, 4) if n else 0.0,
+            "trend": None,
+        }
 
     @staticmethod
     def _mark_fields(m):
@@ -123,6 +150,7 @@ def boot_seed_from_marks(
     *,
     since_ts: float,
     cap: int = 50000,
+    totals_fn: Optional[Callable[[], dict]] = None,
 ) -> dict:
     """Reseed `meter` from the durable `sovereignty_marks` store."""
     out = {
@@ -154,4 +182,16 @@ def boot_seed_from_marks(
             out["replies"] += 1
         except Exception:
             continue
+    if totals_fn is not None:
+        # The whole history, not the replayed window. A failed read leaves the
+        # replay's own count in place and SAYS so — `all` is then only the
+        # window, and the caller logs it.
+        try:
+            tot = totals_fn() or {}
+            meter.set_all_time(
+                int(tot["replies"]), float(tot["sum_s"]),
+                float(tot.get("sum_e", 0.0)), float(tot.get("sum_v", 0.0)))
+            out["all_time_replies"] = int(tot["replies"])
+        except Exception as exc:
+            out["all_time_error"] = str(exc)[:160]
     return out

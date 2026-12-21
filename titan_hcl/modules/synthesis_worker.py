@@ -3114,11 +3114,20 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                     _seed = boot_seed_from_marks(
                         sovereignty_meter, _marks_query_fn,
                         since_ts=time.time() - _seed_window_s,
-                        cap=int(metrics_cfg.get("sovereignty_boot_seed_cap", 50000)))
+                        cap=int(metrics_cfg.get("sovereignty_boot_seed_cap", 50000)),
+                        totals_fn=lambda: db_writer.submit_sync(
+                            lambda: _marks.totals(store._conn)))
                     logger.info(
-                        "[synthesis_worker] sovereignty boot-seed (durable marks): scanned=%d replies=%d capped=%s",
+                        "[synthesis_worker] sovereignty boot-seed (durable marks): scanned=%d replies=%d capped=%s all_time=%s",
                         _seed.get("scanned", 0), _seed.get("replies", 0),
-                        _seed.get("capped", False))
+                        _seed.get("capped", False),
+                        _seed.get("all_time_replies", "UNREAD"))
+                    if "all_time_error" in _seed:
+                        logger.warning(
+                            "[synthesis_worker] the all-time sovereignty totals "
+                            "could not be read — the `all` window holds only the "
+                            "replayed marks this session: %s",
+                            _seed["all_time_error"])
                 except Exception as _seed_err:
                     logger.warning(
                         "[synthesis_worker] sovereignty boot-seed skipped (non-blocking): %s", _seed_err)
