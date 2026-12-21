@@ -154,21 +154,24 @@ class TestVerifiedContextBuilder:
 
 
 class TestVerifiedContextWithRealData:
-    """Tests that run against the actual Titan data directory."""
+    """The builder over stores that HOLD something — written by the product's own writers."""
 
     @pytest.fixture
-    def vcb(self):
-        """Create VCB with real data directory (skips if not available)."""
-        from pathlib import Path
-        data_dir = Path("./data")
-        if not data_dir.exists():
-            pytest.skip("Titan data directory not available")
-        return VerifiedContextBuilder(data_dir=str(data_dir))
+    def vcb(self, titan_data_dir):
+        from titan_hcl.logic.episodic_memory import EpisodicMemory
+        from titan_hcl.logic.inner_memory import InnerMemoryStore
+        words = InnerMemoryStore(db_path=str(titan_data_dir / "inner_memory.db"))
+        for word in ("river", "lantern", "quiet"):
+            words.store_word(word, "noun", stage=1)
+        episodes = EpisodicMemory(str(titan_data_dir / "episodic_memory.db"))
+        assert episodes.record_episode("conversation", description="talked about the river at dusk",
+                                       significance=0.8) is not None
+        return VerifiedContextBuilder(data_dir=str(titan_data_dir))
 
     def test_vocabulary_query(self, vcb):
         result = vcb.build("What words have you learned?")
-        assert result.total_records > 0
-        assert any("vocabulary" in r.source for r in result.records)
+        words = [r for r in result.records if r.source == "inner_memory.db:vocabulary"]
+        assert {r.db_ref for r in words} == {"vocabulary:river", "vocabulary:lantern", "vocabulary:quiet"}, result.records
 
     def test_social_posts_query(self, vcb):
         result = vcb.build("When did you last post on X?")
@@ -177,12 +180,14 @@ class TestVerifiedContextWithRealData:
 
     def test_episodic_query(self, vcb):
         result = vcb.build("What happened recently?")
-        assert result.total_records > 0
+        episodes = [r for r in result.records if r.source == "episodic_memory.db:episodic_memory"]
+        assert len(episodes) == 1 and "talked about the river at dusk" in episodes[0].content, result.records
 
     def test_general_query_gets_fallback(self, vcb):
         result = vcb.build("Hello!")
-        # Should get fallback stores (episodic, social, vocab, reasoning)
-        assert result.total_records > 0
+        # Should get fallback stores (episodic, social, vocab, reasoning) — the two that hold something answer
+        assert {r.source for r in result.records} == {"inner_memory.db:vocabulary", "episodic_memory.db:episodic_memory"}
+        assert result.total_records == 4
 
     def test_performance_under_200ms(self, vcb):
         result = vcb.build("What did you dream about last night?")
