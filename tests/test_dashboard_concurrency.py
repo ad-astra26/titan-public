@@ -6,7 +6,7 @@ import time
 import pytest
 
 pytest_plugins = ["pytest_asyncio"]
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.live_titan]
 
 T1_BASE = os.environ.get("TITAN_T1_URL", "http://localhost:7777")
 CONCURRENT = 20

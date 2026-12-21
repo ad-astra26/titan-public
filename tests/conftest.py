@@ -49,6 +49,9 @@ def pytest_configure(config):
     if lines:
         sys.stderr.write("\n".join(lines) + "\n")
         sys.stderr.flush()
+    config.addinivalue_line(
+        "markers",
+        "live_titan: a check against a RUNNING Titan (its API port or sockets) — skipped unless TITAN_LIVE_CHECK=1")
 
 
 @pytest.fixture(autouse=True)
@@ -355,6 +358,75 @@ def _each_test_has_shared_memory_of_its_own(monkeypatch):
         pytest.fail("this test touched shared memory that is not its own (refused, nothing was read or written): "
                     + "; ".join(sorted(set(refused))[:6]) + ". Leave TITAN_SHM_ROOT as conftest set it, or use a "
                     "titan_id of your own.", pytrace=False)
+
+
+_LIVE_API_PORTS = frozenset({7777, 7799})
+_LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", "::", "::ffff:127.0.0.1"})
+_LIVE_SOCKETS = frozenset(
+    f"/tmp/titan_{kind}_{tid}.sock"
+    for kind in ("bus", "kernel")
+    for tid in {"T1", _state_registry.resolve_titan_id(None)})
+_dial_refusals = None            # the running test's refused connections; None between tests
+_live_check_running = False      # True only while a `live_titan` test runs under TITAN_LIVE_CHECK=1
+
+
+def _live_titan_endpoint(address):
+    if isinstance(address, (str, bytes)):                    # AF_UNIX
+        path = _fsdecode(address)
+        return f"a LIVE Titan's bus or kernel socket ({path})" if path in _LIVE_SOCKETS else None
+    if isinstance(address, tuple) and len(address) >= 2:     # AF_INET / AF_INET6
+        host, port = address[0], address[1]
+        if port in _LIVE_API_PORTS and str(host) in _LOOPBACK:
+            return f"a LIVE Titan's API port ({host}:{port})"
+    return None
+
+
+def _dial_audit(event, args):
+    if event != "socket.connect" or len(args) < 2:
+        return
+    what = _live_titan_endpoint(args[1])
+    if what:
+        if _dial_refusals is None and _live_check_running:
+            return               # a `live_titan` test under TITAN_LIVE_CHECK=1
+        if _dial_refusals is not None:
+            _dial_refusals.append(what)
+        raise ConnectionRefusedError(f"a test process dialed {what} — refused, nothing was sent")
+
+
+sys.addaudithook(_dial_audit)
+
+
+LIVE_CHECK_ENV = "TITAN_LIVE_CHECK"
+
+
+def pytest_collection_modifyitems(config, items):
+    if os.environ.get(LIVE_CHECK_ENV) == "1":
+        return
+    skip = pytest.mark.skip(reason=f"a check against a RUNNING Titan — run it on purpose with {LIVE_CHECK_ENV}=1")
+    for item in items:
+        if item.get_closest_marker("live_titan"):
+            item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def _no_test_dials_a_live_titan(request):
+    global _dial_refusals
+    if request.node.get_closest_marker("live_titan") and os.environ.get(LIVE_CHECK_ENV) == "1":
+        global _live_check_running
+        _live_check_running = True       # the operator asked for it
+        try:
+            yield
+        finally:
+            _live_check_running = False
+        return
+    _dial_refusals = refused = []
+    yield
+    _dial_refusals = None
+    if refused:
+        pytest.fail("this test dialed a running Titan (refused, nothing was sent): "
+                    + "; ".join(sorted(set(refused))[:6]) + ". Start a server of your own on a free port or a "
+                    "socket path under tmp_path; a check that is MEANT for a live Titan is not a suite test.",
+                    pytrace=False)
 
 
 _CONFIG_FILE = os.path.join(_REPO_ROOT, "titan_hcl", "config.toml")

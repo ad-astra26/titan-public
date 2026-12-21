@@ -8,8 +8,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+import tempfile
+
 import httpx
 import pytest
+
+pytestmark = pytest.mark.live_titan
 
 logger = logging.getLogger("sovereignty_test")
 
@@ -446,10 +450,11 @@ class TestSovereigntyReport:
         if not _results:
             pytest.skip("No attack results to report")
 
-        report_dir = os.path.join(
-            os.path.dirname(__file__), "..", "data", "endurance_reports"
-        )
+        # Never under the checkout's data/ — on a Titan's box that is its live state.
+        report_dir = os.environ.get("TITAN_LIVE_REPORT_DIR") or tempfile.mkdtemp(
+            prefix="titan-live-check-sovereignty-")
         os.makedirs(report_dir, exist_ok=True)
+        print(f"sovereignty live-check report dir: {report_dir}")
         report_path = os.path.join(
             report_dir, f"sovereignty_phase1_{int(time.time())}.json"
         )
