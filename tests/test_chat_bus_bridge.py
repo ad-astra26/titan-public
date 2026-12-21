@@ -257,102 +257,29 @@ class TestChatBridgeTimeout(unittest.TestCase):
         self.assertEqual(n, 0, "pending dict should be cleaned after timeout")
 
 
-class TestParentChatHandlerLoop(unittest.TestCase):
-    """Parent-side: _chat_handler_loop filters QUERY action=chat, dispatches each request to a separate task. Tests
-    via inspection + a small smoke test of dispatch logic.
-    """
+class TestChatEndpointRefusals(unittest.TestCase):
+    """The refusals `/chat` makes BEFORE any work, on the path that makes them now: `titan_hcl/api/chat.py::chat`."""
 
-    def test_chat_handler_loop_method_exists(self):
-        from titan_hcl.core.plugin import TitanHCL
-        self.assertTrue(hasattr(TitanHCL, "_chat_handler_loop"))
-        self.assertTrue(asyncio.iscoroutinefunction(TitanHCL._chat_handler_loop))
+    @staticmethod
+    def _post(message: str, **app_state):
+        from types import SimpleNamespace
 
-    def test_handle_chat_request_method_exists(self):
-        from titan_hcl.core.plugin import TitanHCL
-        self.assertTrue(hasattr(TitanHCL, "_handle_chat_request"))
-        self.assertTrue(asyncio.iscoroutinefunction(TitanHCL._handle_chat_request))
+        from titan_hcl.api.chat import ChatRequest, chat
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(**app_state)), headers={}, client=None)
+        return asyncio.run(chat(ChatRequest(message=message), request, claims={"sub": "u"}))
 
-    def test_chat_handler_loop_filters_by_action(self):
-        """Source-inspection: the loop filters msg.type==QUERY AND payload.action=="chat" — so non-chat traffic on this
-        queue is silently ignored.
-        """
-        from titan_hcl.core.plugin import TitanHCL
-        src = inspect.getsource(TitanHCL._chat_handler_loop)
-        self.assertIn('bus.QUERY', src)
-        self.assertIn('"action") != "chat"', src)
-        self.assertIn('"chat_handler"', src)
+    def test_an_empty_message_is_refused_with_400_before_any_service_is_asked(self):
+        import json
+        for blank in ("", "   \n"):
+            resp = self._post(blank)               # no chat service installed at all: 400 must come first
+            self.assertEqual(resp.status_code, 400, blank)
+            self.assertIn("empty", json.loads(resp.body)["error"].lower())
 
-    def test_handle_chat_request_publishes_response_rid_routed(self):
-        """Source-inspection: _handle_chat_request publishes type=bus.RESPONSE with src='chat_handler' and dst=msg.src."""
-        from titan_hcl.core.plugin import TitanHCL
-        src = inspect.getsource(TitanHCL._handle_chat_request)
-        self.assertIn("bus.RESPONSE", src)
-        self.assertIn('"chat_handler"', src)
-        self.assertIn("self.bus.publish", src)
-        # rid is the original msg's rid (rid-routed)
-        self.assertIn('msg.get("rid")', src)
-
-
-class TestRunChatInterface(unittest.TestCase):
-    """Layer: TitanHCL.run_chat exists, async, has the documented contract (returns dict with
-    status_code/body/extra_headers).
-    """
-
-    def test_run_chat_method_exists(self):
-        from titan_hcl.core.plugin import TitanHCL
-        self.assertTrue(hasattr(TitanHCL, "run_chat"))
-        self.assertTrue(asyncio.iscoroutinefunction(TitanHCL.run_chat))
-
-    def _build_plugin_stub(self, agent=None, limbo=False):
-        """Build a TitanHCL instance with no kernel boot — bypassing __init__ avoids loading the entire microkernel for
-        these guard- rail tests. _limbo_mode is a @property reading kernel.limbo_mode, so we attach a tiny mock
-        kernel.
-        """
-        from titan_hcl.core.plugin import TitanHCL
-        plugin = TitanHCL.__new__(TitanHCL)
-        plugin._agent = agent
-        # Attach a fake kernel exposing limbo_mode (the real attribute the
-        # _limbo_mode property reads).
-        fake_kernel = MagicMock()
-        fake_kernel.limbo_mode = limbo
-        plugin.kernel = fake_kernel
-        return plugin
-
-    def test_run_chat_returns_503_when_no_agent(self):
-        """When self._agent is None, run_chat returns 503 — preserves the legacy quick-fix workaround behavior in the
-        parent path (subprocess path uses chat_bridge_bus + Mode 3 in chat.py for the no-bridge-no-agent case).
-        """
-        plugin = self._build_plugin_stub(agent=None, limbo=False)
-
-        async def runner():
-            return await plugin.run_chat(
-                {"message": "hi"}, {"sub": "user1"}, {})
-
-        result = asyncio.run(runner())
-        self.assertEqual(result["status_code"], 503)
-        self.assertIn("not initialized", result["body"]["error"])
-        self.assertIsNone(result["extra_headers"])
-
-    def test_run_chat_returns_400_on_empty_message(self):
-        plugin = self._build_plugin_stub(agent=MagicMock(), limbo=False)
-
-        async def runner():
-            return await plugin.run_chat(
-                {"message": "   "}, {"sub": "u"}, {})
-
-        result = asyncio.run(runner())
-        self.assertEqual(result["status_code"], 400)
-        self.assertIn("empty", result["body"]["error"].lower())
-
-    def test_run_chat_returns_503_when_limbo(self):
-        plugin = self._build_plugin_stub(agent=MagicMock(), limbo=True)
-
-        async def runner():
-            return await plugin.run_chat({"message": "hi"}, {"sub": "u"}, {})
-
-        result = asyncio.run(runner())
-        self.assertEqual(result["status_code"], 503)
-        self.assertIn("Limbo", result["body"]["error"])
+    def test_no_chat_service_installed_is_503_not_a_crash(self):
+        import json
+        resp = self._post("hi")                    # app.state has no agno_proxy, no agno_bridge, no titan_hcl
+        self.assertEqual(resp.status_code, 503)
+        self.assertIn("unavailable", json.loads(resp.body)["error"].lower())
 
 
 class TestCreateAppExposesChatBridgeBus(unittest.TestCase):
