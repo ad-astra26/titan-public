@@ -103,10 +103,11 @@ class SocialManager:
             logging.error(f"[SocialManager] Failed to load config: {e}")
             return {}
 
+    _config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config.toml")
+
     def _update_config_session(self, new_session: str):
-        """Atomically updates the auth_session in config.toml."""
-        import os
-        config_path = os.path.join(os.path.dirname(__file__), "..", "config.toml")
+        """Rewrites the `auth_session` line of `self._config_path` in place (read, then rewrite — not atomic)."""
+        config_path = self._config_path
         try:
             with open(config_path, "r") as f:
                 lines = f.readlines()

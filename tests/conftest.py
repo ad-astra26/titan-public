@@ -188,6 +188,28 @@ def _no_writes_under_repo_data():
         pytest.fail("\n".join(msg), pytrace=False)
 
 
+_CONFIG_FILE = os.path.join(_REPO_ROOT, "titan_hcl", "config.toml")
+_stat = os.stat          # bound at import, like `_scandir`: tests patch `os` functions globally
+
+
+def _config_fingerprint():
+    try:
+        st = _stat(_CONFIG_FILE)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+@pytest.fixture(autouse=True)
+def _no_writes_to_the_checkouts_config():
+    before = _config_fingerprint()
+    yield
+    if _config_fingerprint() != before:
+        pytest.fail("this test changed titan_hcl/config.toml — the OPERATOR's settings file (in the shared checkout, the "
+                    "live Titan's). Give the product object a config path of its own (an attribute a test can point at "
+                    "tmp_path); never let it write the checkout's file.", pytrace=False)
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_titan_data_dir():
     """Every test starts with TITAN_DATA_DIR UNSET (production's default `data`), and whatever it leaves is

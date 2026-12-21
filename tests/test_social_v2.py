@@ -46,10 +46,15 @@ async def test_smart_login_success(mock_metabolism, mock_memory):
             mock_update.assert_called_once_with("MOCK_SESSION_123")
 
 @pytest.mark.asyncio
-async def test_reactive_session_recovery(mock_metabolism, mock_memory):
-    """Verify Option B: Retry on Expired session."""
+async def test_reactive_session_recovery(mock_metabolism, mock_memory, tmp_path):
+    """Verify Option B: Retry on Expired session — and that the new session is PERSISTED, to the config file this
+    manager was given.
+    """
     manager = SocialManager(mock_metabolism, memory=mock_memory)
     manager.config = {"auth_session": "EXPIRED_SESSION"}
+    config_file = tmp_path / "config.toml"
+    config_file.write_text('[twitter_social]\nauth_session = "EXPIRED_SESSION"\n')
+    manager._config_path = str(config_file)
     
     # First response: Expired
     resp1 = MagicMock()
@@ -67,6 +72,7 @@ async def test_reactive_session_recovery(mock_metabolism, mock_memory):
         success = await manager.create_tweet("Testing recovery")
         assert success is True
         assert manager.config["auth_session"] == "NEW_SESSION"
+        assert config_file.read_text() == '[twitter_social]\nauth_session = "NEW_SESSION"\n'
 
 @pytest.mark.asyncio
 async def test_engagement_limits_enforced(mock_metabolism, mock_memory):
