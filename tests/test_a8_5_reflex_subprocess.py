@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 from queue import Empty, Queue
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 _HERE = os.path.dirname(__file__)
 _ROOT = os.path.normpath(os.path.join(_HERE, ".."))
@@ -185,14 +185,22 @@ class TestReflexWorkerLifecycle(unittest.TestCase):
                     break
         return msgs
 
-    def test_worker_emits_module_ready_and_reflex_ready(self):
+    def test_worker_boots_to_the_booted_slot_and_emits_reflex_ready(self):
+        """"""
+        from titan_hcl.core.module_state import ModuleStateReader
         recv, send = Queue(), Queue()
         t = self._run_worker(recv, send)
         try:
-            time.sleep(0.5)
+            reader = ModuleStateReader(module_name="reflex")
+            seen, deadline = None, time.time() + 5.0
+            while time.time() < deadline and seen != "booted":
+                seen = getattr(reader.read(), "state", None)
+                time.sleep(0.02)
+            reader.close()
+            self.assertEqual(seen, "booted")
             msgs = self._drain(send, timeout=1.0)
             types = [m["type"] for m in msgs]
-            self.assertIn("MODULE_READY", types)
+            self.assertNotIn("MODULE_READY", types)
             self.assertIn("REFLEX_READY", types)
         finally:
             recv.put({"type": "MODULE_SHUTDOWN"})
@@ -293,16 +301,26 @@ class TestReflexProxyCore(unittest.IsolatedAsyncioTestCase):
     def _make_bus_mock(self, response_payload=None, return_none=False):
         bus = MagicMock()
         bus.subscribe.return_value = Queue()
-        if return_none:
-            bus.request.return_value = None
-        else:
-            bus.request.return_value = {
-                "type": "RESPONSE", "src": "reflex", "dst": "reflex_proxy",
-                "rid": "test-rid",
-                "payload": response_payload or {"selected_serial": []},
-                "ts": time.time(),
-            }
+        # The proxy awaits `bus.request_async` — the aggregate call left the synchronous `bus.request` with the
+        # move of work-RPCs off the blocking path. These tests mocked the synchronous one and so the
+        # proxy got a bare MagicMock back: 3 red.
+        bus.request_async = AsyncMock(return_value=None if return_none else {
+            "type": "RESPONSE", "src": "reflex", "dst": "reflex_proxy",
+            "rid": "test-rid",
+            "payload": response_payload or {"selected_serial": []},
+            "ts": time.time(),
+        })
         return bus
+
+    @staticmethod
+    def _the_one_request(bus) -> dict:
+        """What the proxy asked the bus: one awaited `request_async(src, dst, payload, timeout, reply_queue)`, and never
+        the synchronous `request`.
+        """
+        bus.request.assert_not_called()
+        bus.request_async.assert_awaited_once()
+        src, dst, payload = bus.request_async.call_args.args[:3]
+        return {"src": src, "dst": dst, "payload": payload}
 
     def _build_proxy(self, bus):
         from titan_hcl.proxies.reflex_proxy import ReflexProxy
@@ -352,8 +370,8 @@ class TestReflexProxyCore(unittest.IsolatedAsyncioTestCase):
             stimulus_features={"threat_level": 0.0},
             focus_magnitude=0.0, trinity_state=None,
         )
-        # bus.request was called with action="aggregate"
-        call_kwargs = bus.request.call_args.kwargs
+        # the bus was asked, asynchronously, with action="aggregate"
+        call_kwargs = self._the_one_request(bus)
         self.assertEqual(call_kwargs["dst"], "reflex")
         self.assertEqual(call_kwargs["payload"]["action"], "aggregate")
         # Executor ran locally → fired_reflexes populated
@@ -381,7 +399,7 @@ class TestReflexProxyCore(unittest.IsolatedAsyncioTestCase):
             signals=[_signal("identity_check", "body", 0.7)],
             stimulus_features={"threat_level": 0.0},
         )
-        call_kwargs = bus.request.call_args.kwargs
+        call_kwargs = self._the_one_request(bus)
         self.assertEqual(
             call_kwargs["payload"]["cooldowns"]["identity_check"], 12345.0)
 
