@@ -2,7 +2,6 @@
 endpoints and verifies session recovery + media flow.
 """
 import pytest
-import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 from titan_hcl.expressive.social import SocialManager
 
@@ -74,22 +73,22 @@ async def test_reactive_session_recovery(mock_metabolism, mock_memory, tmp_path)
         assert manager.config["auth_session"] == "NEW_SESSION"
         assert config_file.read_text() == '[twitter_social]\nauth_session = "NEW_SESSION"\n'
 
-@pytest.mark.asyncio
-async def test_engagement_limits_enforced(mock_metabolism, mock_memory):
-    """Verify Cognee-based limit policing: when both reply and like limits are hit, skip engagement."""
-    mock_memory.fetch_social_metrics.return_value = {
-        "daily_replies": 10, "daily_likes": 15,
-        "mentions_received": 0, "reply_likes": 0,
-    }
-    mock_metabolism.get_current_state.return_value = "HIGH_ENERGY"
-    manager = SocialManager(mock_metabolism, memory=mock_memory)
-    manager.config = {"max_replies_per_day": 5, "max_likes_per_day": 10}
+def test_the_old_engagement_poll_has_no_caller_in_the_product():
+    """The test that stood here drove that method through mocks and looked for a log line it no longer prints — a
+    test of code the product does not run. The daily reply/like limits it was about are enforced by the X gateway
+    and tested there (`tests/test_social_x_gateway.py`). What is worth holding is the decision: nothing calls the
+    old poll.
+    """
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "titan_hcl"
+    callers = [f"{path.relative_to(root)}:{n}"
+               for path in sorted(root.rglob("*.py"))
+               for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1)
+               if re.search(r"\.monitor_and_engage\(", line) and not line.lstrip().startswith("#")]
+    assert callers == []
+    assert sum(1 for _ in root.rglob("*.py")) > 300          # the scan looked at the product, not at nothing
 
-    with patch("logging.info") as mock_log:
-        await manager.monitor_and_engage()
-        # Should log that daily limits reached and skip
-        log_messages = [call[0][0] for call in mock_log.call_args_list]
-        assert any("Daily engagement limits reached" in msg for msg in log_messages)
 
 if __name__ == "__main__":
     pytest.main([__file__])
