@@ -216,34 +216,49 @@ def _each_test_starts_without_secrets():
 
 
 @pytest.fixture
-def gateway_configured_by_its_own_file(monkeypatch):
-    """OPT-IN, for test files that build a `SocialXGateway`. Such a test hands its gateway a config FILE
-    (`config_path`).
+def config_served_from_file(monkeypatch):
+    """OPT-IN. Returns `use(path)`: from then on, in this test, the product's config (`titan_hcl.params.get_params`,
+    on the bootstrap path every test runs on) is EXACTLY the TOML file at `path` — nothing from the checkout's
+    `titan_params.toml` / `config.toml`, nothing from any secrets file. A missing file is an empty config.
     """
-    import inspect
     import tomllib
 
     from titan_hcl import params
+    served = {"path": None}
+
+    def the_given_file_only(base_dir=None):
+        path = served["path"]
+        if not path or not os.path.isfile(path):
+            return {}
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+
+    monkeypatch.setattr(params, "_bootstrap_merge", the_given_file_only)
+
+    def use(path):
+        served["path"] = str(path) if path is not None else None
+
+    return use
+
+
+@pytest.fixture
+def gateway_configured_by_its_own_file(monkeypatch, config_served_from_file):
+    """OPT-IN, for test files that build a `SocialXGateway`: the config served is the `config_path` the most recently
+    constructed gateway was given (see `config_served_from_file`).
+    """
+    import inspect
+
     from titan_hcl.logic.social_x_gateway import SocialXGateway
-    given = {"path": None}
     real_init = SocialXGateway.__init__
     signature = inspect.signature(real_init)
 
     def init(self, *args, **kwargs):
         bound = signature.bind(self, *args, **kwargs)
         bound.apply_defaults()
-        given["path"] = bound.arguments["config_path"]
+        config_served_from_file(bound.arguments["config_path"])
         real_init(self, *args, **kwargs)
 
-    def the_given_file_only(base_dir=None):
-        path = given["path"]
-        if not path or not os.path.isfile(path):
-            return {}
-        with open(path, "rb") as f:
-            return tomllib.load(f)
-
     monkeypatch.setattr(SocialXGateway, "__init__", init)
-    monkeypatch.setattr(params, "_bootstrap_merge", the_given_file_only)
 
 
 _CONFIG_FILE = os.path.join(_REPO_ROOT, "titan_hcl", "config.toml")

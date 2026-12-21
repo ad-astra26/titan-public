@@ -3,7 +3,8 @@ the user-requested "Ghost-Addon Test".
 """
 import unittest
 import asyncio
-import os
+
+import pytest
 from unittest.mock import AsyncMock, MagicMock
 
 try:
@@ -58,7 +59,10 @@ class TestMoodEngine(unittest.TestCase):
         # (0.5 * 0.3) + (0.5 * 0.3) + (1.0 * 0.2) + (0.8 * 0.2) = 0.15 + 0.15 + 0.20 + 0.16 = 0.66
 
         # 2. Setup a temporary test config.toml (hardcoded string since tomllib can't dump)
-        self.test_config_path = "tests/test_config.toml"
+        # In the test's OWN tmp dir (it used to be written into the checkout's tests/), and SERVED to the engine through
+        # get_params — MoodEngine reads its config there since 2c43f78db; its `config_path` argument is no longer read.
+        self.test_config_path = str(self._tmp_path / "test_config.toml")
+        self._config_served_from_file(self.test_config_path)
         config_data = """
 [mood_engine]
 base_weight = 1.0
@@ -69,9 +73,9 @@ active = []
         with open(self.test_config_path, "w") as f:
             f.write(config_data)
             
-    def tearDown(self):
-        if os.path.exists(self.test_config_path):
-            os.remove(self.test_config_path)
+    @pytest.fixture(autouse=True)
+    def _own_config(self, config_served_from_file, tmp_path):
+        self._config_served_from_file, self._tmp_path = config_served_from_file, tmp_path
 
     def test_base_growth_average(self):
         """Test calculation of internal metrics without any active addons."""
