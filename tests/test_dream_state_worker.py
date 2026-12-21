@@ -396,7 +396,8 @@ def test_module_spec_registered_in_plugin():
     """Verify the dream_state ModuleSpec is registered in plugin._register_modules (text-presence check, since
     instantiating TitanHCL requires full boot).
     """
-    plugin_path = Path(__file__).resolve().parents[1] / "titan_hcl" / "core" / "plugin.py"
+    # Registration moved core/plugin.py -> module_catalog.py in b0f2f55b7.
+    plugin_path = Path(__file__).resolve().parents[1] / "titan_hcl" / "module_catalog.py"
     source = plugin_path.read_text()
     assert 'name="dream_state"' in source
     assert "dream_state_worker_main" in source
