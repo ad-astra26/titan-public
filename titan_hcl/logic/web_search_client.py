@@ -24,11 +24,13 @@ PAGE_TIMEOUT_S = 5.0
 # config schema it booted with, so a new key would make it refuse every configuration change until its next restart.
 SEARCHES_PER_DAY = 40
 
-_SUBJECT_INSTRUCTION = (
-    "Name the ONE thing this text asks a factual question about, as the title of its encyclopedia article (a place, "
-    "person, organisation, product, substance, work, event or established concept). Answer with the title only, no other "
-    "word. If the text is conversation, a feeling, an opinion, or a question addressed to you about yourself, answer "
-    "exactly: NONE")
+_READING_INSTRUCTION = (
+    "Decide what this text needs and answer with one line, no other word.\n"
+    "If it asks a factual question about ONE thing (a place, person, organisation, product, substance, work, event or "
+    "established concept): answer the title of that thing's encyclopedia article.\n"
+    "If it asks for facts that a web search could find, but not about one such thing: answer exactly WEB\n"
+    "If it is conversation, a feeling, a memory, an opinion, or a question addressed to you about yourself or about the "
+    "two of you: answer exactly NONE")
 
 
 class CouldNotLook(Exception):
@@ -79,25 +81,44 @@ def _api() -> tuple[str, str]:
     return f"http://127.0.0.1:{int(cfg.get('port', 7777))}", cfg.get("internal_key", "") or ""
 
 
-async def name_subject(question: str) -> str:
-    """The one thing the question is about, or "" when there is none (or the model did not answer in time)."""
+@dataclass(frozen=True)
+class Reading:
+    """What a text needs. `kind`: subject (about one thing, named) · web (a question for the web, no single subject)
+    · conversation (nothing for the web) · unknown (the model did not answer).
+    """
+    kind: str
+    subject: str = ""
+
+    @property
+    def is_for_the_web(self) -> bool:
+        return self.kind in ("subject", "web")
+
+
+async def read_question(text: str) -> Reading:
+    """Read what `text` needs. Whoever passes on a PERSON's words asks this first and sends nothing unless
+    `is_for_the_web`.
+    """
     from titan_hcl.inference import get_model_for_task
     from titan_hcl.logic.llm_distill_client import distill_via_http_async
     api_base, key = _api()
     said = await distill_via_http_async(
-        text=question[:1500], instruction=_SUBJECT_INSTRUCTION, api_base=api_base, internal_key=key,
+        text=text[:1500], instruction=_READING_INSTRUCTION, api_base=api_base, internal_key=key,
         model=get_model_for_task("research_distill"), max_tokens=400, temperature=0.0,
         consumer="web_search_subject", timeout_s=SUBJECT_TIMEOUT_S)
     name = (said or "").strip().strip("\"'`*.: ")
-    if not name or name.upper() == "NONE" or "\n" in name or len(name) > 120:
-        return ""
-    return name
+    if name.upper() == "NONE":
+        return Reading("conversation")
+    if name.upper() == "WEB":
+        return Reading("web")
+    if not name or "\n" in name or len(name) > 120:
+        return Reading("unknown")
+    return Reading("subject", name)
 
 
-async def _subject_page(question: str) -> tuple[str, Optional[dict]]:
+async def _subject_page(question: str, reading: Optional[Reading]) -> tuple[str, Optional[dict]]:
     """(subject, its page as a row). Any failure costs only this row — the search goes on without it."""
     try:
-        subject = await name_subject(question)
+        subject = (reading or await read_question(question)).subject
         if not subject:
             return "", None
         page = await fetch_wikipedia_summary(subject, timeout=PAGE_TIMEOUT_S)
@@ -147,11 +168,11 @@ async def _ask_service(question: str, searxng_url: str) -> tuple[list[dict], lis
     return rows, down, len(resp.content)
 
 
-async def search(question: str, *, searxng_url: str, limit: int = 5) -> SearchAnswer:
+async def search(question: str, *, searxng_url: str, limit: int = 5, reading: Optional[Reading] = None) -> SearchAnswer:
     """Search the web for `question`. The subject's own page, when there is one, is the first row."""
     t0 = time.monotonic()
     (subject, page), service = await asyncio.gather(
-        _subject_page(question), _ask_service(question, searxng_url), return_exceptions=True)
+        _subject_page(question, reading), _ask_service(question, searxng_url), return_exceptions=True)
     if isinstance(service, BaseException) and not isinstance(service, CouldNotLook):
         raise service
     failure = service if isinstance(service, CouldNotLook) else None

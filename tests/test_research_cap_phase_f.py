@@ -8,6 +8,16 @@ from titan_hcl.modules.agno_hooks import (
     _RESEARCH_TURN_CAP, _research_cap_allow, _research_cap_reset)
 
 
+@pytest.fixture(autouse=True)
+def _every_text_is_a_web_question(monkeypatch):
+    """These tests are about the cap; what a text needs is `test_a_persons_conversation_never_reaches_the_web`'s."""
+    from titan_hcl.logic import web_search_client
+
+    async def read(text):
+        return web_search_client.Reading("web")
+    monkeypatch.setattr(web_search_client, "read_question", read)
+
+
 class _StubMemory:
     def __init__(self):
         self.topics = []
@@ -69,7 +79,7 @@ def _build_research_reflex(plugin):
 def test_reflex_routes_through_dispatch_and_caps(monkeypatch):
     calls = {"n": 0}
 
-    async def _fake_dispatch(plugin, gap):
+    async def _fake_dispatch(plugin, gap, reading):
         calls["n"] += 1
         return "[SAGE_RESEARCH_FINDINGS]: %s answer" % gap
 
@@ -112,7 +122,7 @@ def _get_research_tool(plugin):
 def test_tool_routes_through_dispatch_and_caps(monkeypatch):
     calls = {"n": 0}
 
-    async def _fake_dispatch(plugin, gap):
+    async def _fake_dispatch(plugin, gap, reading):
         calls["n"] += 1
         return "[SAGE_RESEARCH_FINDINGS]: %s answer" % gap
 
@@ -136,7 +146,7 @@ def test_tool_routes_through_dispatch_and_caps(monkeypatch):
 
 def test_tool_and_reflex_share_one_turn_budget(monkeypatch):
     """The cap is COMBINED: a tool call + a reflex call exhaust the same budget."""
-    async def _fake_dispatch(plugin, gap):
+    async def _fake_dispatch(plugin, gap, reading):
         return "[SAGE_RESEARCH_FINDINGS]: ok"
 
     monkeypatch.setattr(agno_hooks, "_dispatch_knowledge_research", _fake_dispatch)

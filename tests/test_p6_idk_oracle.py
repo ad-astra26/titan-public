@@ -1,7 +1,10 @@
 """P6 — IDK-oracle + gap-fill."""
+import asyncio
 import numpy as np
 
 from titan_hcl import bus
+from titan_hcl.logic import web_search_client
+from titan_hcl.modules import agno_hooks
 from titan_hcl.synthesis.idk_oracle import idk_verdict
 from titan_hcl.modules.agno_hooks import (
     _idk_oracle_cfg, _emit_idk_oracle_reward, _fire_idk_gap_fill)
@@ -70,11 +73,19 @@ def _oc():
     return {"know_threshold": 0.65, "verified_reward": 0.15, "unverified_penalty": -0.5}
 
 
-def test_emit_verified_idk_rewards_and_fires_gapfill():
+def test_emit_verified_idk_rewards_and_fires_gapfill(monkeypatch):
     fb = _FakeBus()
     plugin = _Plugin(bus_obj=fb)
     feats = _feat(recall_top_cosine=0.10)   # empty recall → verified
-    _emit_idk_oracle_reward(plugin, feats, IDK, "GDP of Tuvalu 1997", "maker", _oc())
+
+    async def read_as_a_web_question(text):
+        return web_search_client.Reading("web")
+    monkeypatch.setattr(web_search_client, "read_question", read_as_a_web_question)
+
+    async def turn():       # the chat worker calls this inside its running loop
+        _emit_idk_oracle_reward(plugin, feats, IDK, "GDP of Tuvalu 1997", "maker", _oc())
+        await asyncio.gather(*agno_hooks._background_readings)
+    asyncio.run(turn())
     rewards = [m for m in fb.msgs if m["type"] == bus.SELF_LEARN_REWARD]
     gapfills = [m for m in fb.msgs if m["type"] == bus.CGN_KNOWLEDGE_REQ]
     assert len(rewards) == 1

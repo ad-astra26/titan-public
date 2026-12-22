@@ -169,7 +169,7 @@ def test_the_chat_lane_tells_the_reason_and_marks_nothing_as_learned(world):
     from types import SimpleNamespace
 
     from titan_hcl.modules import agno_hooks
-    world.subject, world.search = "NONE", {"results": [], "unresponsive_engines": ALL_DOWN}
+    world.subject, world.search = "WEB", {"results": [], "unresponsive_engines": ALL_DOWN}
     plugin = SimpleNamespace(sage_researcher=_researcher(), _full_config={"knowledge": {"agno_shared_cache_enabled": False}})
     findings, reason = asyncio.run(agno_hooks._research_or_reason(plugin, "how do people learn to trust each other"))
     assert findings == "" and "could not look" in reason and "bing" in reason

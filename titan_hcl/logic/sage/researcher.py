@@ -134,11 +134,12 @@ class StealthSageResearcher:
     async def research(
         self,
         knowledge_gap: str,
+        reading=None,
     ) -> str:
         """Executes the full Stealth-Sage research pipeline for the given knowledge gap."""
         try:
             return await asyncio.wait_for(
-                self._research_pipeline(knowledge_gap),
+                self._research_pipeline(knowledge_gap, reading),
                 timeout=self._timeout,
             )
         except asyncio.TimeoutError:
@@ -157,7 +158,7 @@ class StealthSageResearcher:
     # Internal Pipeline Steps
     # ------------------------------------------------------------------
 
-    async def _research_pipeline(self, knowledge_gap: str) -> str:
+    async def _research_pipeline(self, knowledge_gap: str, reading=None) -> str:
         """Internal pipeline execution (called within the timeout wrapper)."""
         raw_chunks: list[str] = []
         sources_used: list[str] = []
@@ -172,7 +173,7 @@ class StealthSageResearcher:
             urls = await self._firecrawl_search(knowledge_gap)
             results = [{"url": u, "title": "", "content": ""} for u in urls]
         else:
-            results = await self._searxng_search(knowledge_gap)
+            results = await self._searxng_search(knowledge_gap, reading)
             urls = [r["url"] for r in results]
         log.info("[PERF] search phase: %d ms (%d urls)",
                  _ms(_t_search), len(urls))
@@ -269,13 +270,14 @@ class StealthSageResearcher:
         )
         return findings
 
-    async def _searxng_search(self, query: str) -> list[dict]:
+    async def _searxng_search(self, query: str, reading=None) -> list[dict]:
         """The top N rows of the one web search client, as `{url, title, content, engine}`. `content` is the per-result
         snippet — the answer is frequently in it directly, so Tier-1 (snippet-first) distills from these without
         scraping. Raises `CouldNotLook` when nobody could answer; [] means they found nothing.
         """
         answer = await web_search(
-            query, searxng_url=self._searxng_host, limit=self._top_num_urls)
+            query, searxng_url=self._searxng_host, limit=self._top_num_urls,
+            reading=reading)
         return answer.rows
 
     async def _searxng_discover(self, query: str) -> list[str]:

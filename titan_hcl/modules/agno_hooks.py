@@ -482,6 +482,38 @@ def _idk_oracle_cfg(plugin):
         return None
 
 
+_background_readings: set = set()   # keeps the running tasks alive; each removes itself
+
+
+def _request_background_knowledge(plugin, prompt_text: str, payload: dict) -> None:
+    """Ask knowledge_worker to research what a person's message is about — the ONLY way the chat worker sends that
+    request. The message is read first, off the hot path: conversation (or a text nobody could read) sends
+    nothing. A question about one thing sends that thing's name instead of `payload["topic"]`. Never raises.
+    """
+    async def _read_then_ask():
+        from titan_hcl import bus as _bus_mod
+        from titan_hcl.bus import make_msg as _mk
+        from titan_hcl.logic.web_search_client import read_question
+        try:
+            reading = await read_question(prompt_text)
+            if not reading.is_for_the_web:
+                logger.info("[PreHook] background research (%s): %s — nothing sent",
+                            payload.get("requestor"), reading.kind)
+                return
+            _bus.publish(_mk(
+                _bus_mod.CGN_KNOWLEDGE_REQ, "pre_hook", "knowledge",
+                {**payload, "topic": reading.subject or payload["topic"]}))
+        except Exception:  # noqa: BLE001 — a background task: logged, never lost
+            logger.warning("[PreHook] background research request failed", exc_info=True)
+
+    _bus = getattr(plugin, "bus", None)
+    if _bus is None or not (prompt_text or "").strip():
+        return
+    task = asyncio.get_running_loop().create_task(_read_then_ask())
+    _background_readings.add(task)
+    task.add_done_callback(_background_readings.discard)
+
+
 def _fire_idk_gap_fill(plugin, topic: str) -> None:
     """P6 — a verified-empty IDK fires a DEFERRED gap-fill: research the topic in the background via the canonical
     knowledge pipeline (`CGN_KNOWLEDGE_REQ` → knowledge_worker → knowledge_dispatcher → wiki/engram seed →
@@ -490,20 +522,14 @@ def _fire_idk_gap_fill(plugin, topic: str) -> None:
     """
     try:
         import uuid
-        from titan_hcl import bus as _bus_mod
-        from titan_hcl.bus import make_msg as _mk
-        _bus = getattr(plugin, "bus", None)
-        if _bus is None or not (topic or "").strip():
-            return
-        _bus.publish(_mk(
-            _bus_mod.CGN_KNOWLEDGE_REQ, "pre_hook", "knowledge", {
-                "topic": str(topic)[:500],
-                "requestor": "idk_oracle.gap_fill",
-                "urgency": 0.5,
-                "request_id": uuid.uuid4().hex,
-            }))
+        _request_background_knowledge(plugin, str(topic or ""), {
+            "topic": str(topic or "")[:500],
+            "requestor": "idk_oracle.gap_fill",
+            "urgency": 0.5,
+            "request_id": uuid.uuid4().hex,
+        })
     except Exception as e:  # noqa: BLE001 — never break chat
-        logger.debug("[PreHook] P6 idk gap-fill skipped: %s", e)
+        logger.warning("[PreHook] P6 idk gap-fill skipped: %s", e)
 
 
 def _emit_idk_oracle_reward(plugin, features, action, prompt_text, user_id, oc) -> None:
@@ -735,30 +761,42 @@ def _cache_phase2_research(cache, learner, gap, dr, raw_text) -> None:
         logger.warning("[PreHook] phase-2 cache.put failed", exc_info=True)
 
 
+NOT_FOR_THE_WEB = ("This is not a question for the web, so nothing was searched or sent — "
+                   "answer it from yourself")
+
+
 async def _research_or_reason(plugin, gap: str) -> tuple[str, str]:
     """(findings, why Titan could not look) — what every chat caller of research uses."""
-    from titan_hcl.logic.web_search_client import CouldNotLook
+    from titan_hcl.logic.web_search_client import CouldNotLook, read_question
+    if getattr(plugin, "sage_researcher", None) is None:
+        return "", ""
     try:
-        return await _dispatch_knowledge_research(plugin, gap), ""
+        reading = await read_question(gap)
+        if reading.kind == "conversation":
+            logger.info("[PreHook] research: not a question for the web — nothing sent")
+            return "", NOT_FOR_THE_WEB
+        if not reading.is_for_the_web:
+            raise CouldNotLook("I could not tell whether this is a question for the web, so I did not search")
+        return await _dispatch_knowledge_research(plugin, gap, reading), ""
     except CouldNotLook as e:
         logger.warning("[PreHook] research: %s", e)
         return "", str(e)
 
 
-async def _dispatch_knowledge_research(plugin, gap: str) -> str:
+async def _dispatch_knowledge_research(plugin, gap: str, reading) -> str:
     """time the WHOLE research operation under feature='research' (the canonical entry for all 3 research paths:
     PreHook, agno tool, reflex) so the load-test analysis can attribute synthesis/agno strain to research vs other
     features. Null-safe; never breaks the chat.
     """
     _tel = _agno_tel()
     if _tel is None:
-        return await _dispatch_knowledge_research_impl(plugin, gap)
+        return await _dispatch_knowledge_research_impl(plugin, gap, reading)
     with _tel.timed("research_dispatch", feature="research",
                     trigger_id=getattr(plugin, "_telemetry_trigger_id", None)):
-        return await _dispatch_knowledge_research_impl(plugin, gap)
+        return await _dispatch_knowledge_research_impl(plugin, gap, reading)
 
 
-async def _dispatch_knowledge_research_impl(plugin, gap: str) -> str:
+async def _dispatch_knowledge_research_impl(plugin, gap: str, reading) -> str:
     """Route a chat research gap through the unified knowledge_dispatcher IN-PROCESS, with the agno worker's in-
     process StealthSage as the web-research fallback backend.
     """
@@ -795,7 +833,7 @@ async def _dispatch_knowledge_research_impl(plugin, gap: str) -> str:
         logger.info(
             "[PreHook] knowledge_dispatch no direct hit (qt=%s) → single sage run",
             getattr(dr.query_type, "value", "?"))
-        _sage_out = await sage.research(knowledge_gap=gap) or ""
+        _sage_out = await sage.research(knowledge_gap=gap, reading=reading) or ""
         if _sage_out:
             _mark_acquired_research(plugin, "research")  # EEL-A1 (sage findings)
             _cache_phase2_research(cache, learner, gap, dr, _sage_out)
@@ -806,7 +844,7 @@ async def _dispatch_knowledge_research_impl(plugin, gap: str) -> str:
         logger.warning(
             "[PreHook] knowledge_dispatch error → bare-sage fallback", exc_info=True)
         try:
-            _sage_out = await sage.research(knowledge_gap=gap) or ""
+            _sage_out = await sage.research(knowledge_gap=gap, reading=reading) or ""
             if _sage_out:
                 _mark_acquired_research(plugin, "research")  # EEL-A1
             return _sage_out
@@ -2597,16 +2635,12 @@ def create_pre_hook(plugin):
                             f"I should admit this honestly rather than speculate.\n\n"
                         )
                         # Fire async CGN_KNOWLEDGE_REQ for future acquisition
-                        _kg_bus = getattr(plugin, 'bus', None)
-                        if _kg_bus:
-                            from titan_hcl.bus import make_msg
-                            _kg_bus.publish(make_msg(
-                                bus.CGN_KNOWLEDGE_REQ, "pre_hook", "knowledge", {
-                                    "topic": _kg_topic,
-                                    "requestor": "knowledge_enforcement",
-                                    "urgency": 0.3,
-                                    "neuromods": {},
-                                }))
+                        _request_background_knowledge(plugin, prompt_text, {
+                            "topic": _kg_topic,
+                            "requestor": "knowledge_enforcement",
+                            "urgency": 0.3,
+                            "neuromods": {},
+                        })
                     elif _kg_matched:
                         _kg_bus = getattr(plugin, 'bus', None)
                         if _kg_bus:
@@ -2845,7 +2879,7 @@ def create_pre_hook(plugin):
                     # first, full Sage (SearXNG+scrape) as the conceptual fallback.
                     sage_findings, could_not_look = await _research_or_reason(
                         plugin, _research_gap)
-            if could_not_look:
+            if could_not_look and could_not_look != NOT_FOR_THE_WEB:
                 injected += (f"### Web Research\n{could_not_look}. This is not a sign that the "
                              "web has nothing on it.\n\n")
             if sage_findings:

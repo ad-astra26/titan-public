@@ -52,7 +52,7 @@ def test_tier1_snippet_first_no_scrape(monkeypatch):
     ]
     scraped = {"called": False}
 
-    async def fake_search(q):
+    async def fake_search(q, reading=None):
         return results
 
     async def fake_distill(gap, data, *, sufficiency_check=False):
@@ -81,7 +81,7 @@ def test_tier1_insufficient_falls_through_to_scrape(monkeypatch):
     ]
     scraped = {"called": False}
 
-    async def fake_search(q):
+    async def fake_search(q, reading=None):
         return results
 
     async def fake_distill(gap, data, *, sufficiency_check=False):
@@ -109,7 +109,7 @@ def test_thin_snippets_skip_tier1(monkeypatch):
     sufficiency_calls = {"n": 0}
     scraped = {"called": False}
 
-    async def fake_search(q):
+    async def fake_search(q, reading=None):
         return results
 
     async def fake_distill(gap, data, *, sufficiency_check=False):
