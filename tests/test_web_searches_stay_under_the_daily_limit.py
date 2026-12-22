@@ -44,6 +44,7 @@ def test_the_41st_search_in_24_hours_is_not_sent_and_the_subjects_page_still_ans
     answer = _search()
     assert world.searches() == [], "a search past the limit reached the search service"
     assert [r["title"] for r in answer.rows] == ["Charles Bridge"]
+    assert "40 web searches" in answer.not_searched, "the answer hides that the web was not searched"
     assert _count() == wsc.SEARCHES_PER_DAY == 40
 
 

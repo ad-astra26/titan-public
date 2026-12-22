@@ -50,6 +50,7 @@ class SearchAnswer:
     subject: str = ""
     engines_answered: list[str] = field(default_factory=list)
     engines_down: list[str] = field(default_factory=list)
+    not_searched: str = ""    # why only the subject's page is here: the search service gave nothing
     bytes_received: int = 0
 
 
@@ -161,7 +162,7 @@ async def search(question: str, *, searxng_url: str, limit: int = 5) -> SearchAn
     seen: set[str] = set()
     merged = [r for r in ([page] if page else []) + rows if not (r["url"] in seen or seen.add(r["url"]))][:limit]
     answer = SearchAnswer(rows=merged, subject=subject, engines_answered=sorted({r["engine"] for r in merged if r["engine"]}),
-                          engines_down=down, bytes_received=size)
-    log.info("[WebSearch] %r subject=%r page=%s rows=%d answered=%s down=%s %d ms", question[:80], subject,
-             bool(page), len(merged), answer.engines_answered, down, round((time.monotonic() - t0) * 1000))
+                          engines_down=down, not_searched=str(failure or ""), bytes_received=size)
+    log.info("[WebSearch] %r subject=%r page=%s rows=%d answered=%s down=%s%s %d ms", question[:80], subject,
+             bool(page), len(merged), answer.engines_answered, down, f" NOT SEARCHED: {failure}" if failure else "", round((time.monotonic() - t0) * 1000))
     return answer
