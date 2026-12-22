@@ -37,7 +37,7 @@ pub enum EnqueueOutcome {
 
 /// One generic message envelope stored in the ring. The broker treats it as opaque bytes once enqueued — wire
 /// framing already happened.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Envelope {
     /// Canonical message type (e.g. `"BODY_STATE"`).
     pub msg_type: String,
@@ -46,6 +46,7 @@ pub struct Envelope {
     /// Priority lane (cached from spec lookup at enqueue time).
     pub priority: Priority,
     /// Msgpack-encoded payload (or other opaque wire bytes).
+    #[serde(with = "serde_bytes")]
     pub payload: Vec<u8>,
 }
 

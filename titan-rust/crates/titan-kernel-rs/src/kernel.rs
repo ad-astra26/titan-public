@@ -768,7 +768,7 @@ pub enum Ended {
 
 /// How long the kernel's own loops may take to see that it renews itself. They look at once.
 const RENEWAL_LOOPS_LIMIT: Duration = Duration::from_secs(2);
-/// How long the bus may take to deliver what is under way.
+/// How long the bus may take to receive what is under way.
 const RENEWAL_BUS_LIMIT: Duration = Duration::from_secs(1);
 
 /// Everything a renewal needs that can fail, before anything has changed: the new program (it has passed its

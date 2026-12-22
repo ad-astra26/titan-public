@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::net::Shutdown;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,14 +47,15 @@ pub enum BrokerError {
 /// How long the messages of a client are kept that was connected to the broker before this one.
 pub const RETURN_LIMIT: Duration = Duration::from_secs(10);
 
+/// How long a hand-over waits for clients to take their messages.
+const LAST_DELIVERIES: Duration = Duration::from_millis(100);
+
 /// What a broker leaves for the next one ([`BusBroker::hand_over`]).
 #[derive(Debug)]
 pub struct HandedOver {
     /// The listening socket. Clients that connect meanwhile wait in its queue.
     pub listener: OwnedFd,
-    /// Messages that did not reach their client in time.
-    pub undelivered: usize,
-    /// The clients that were connected, for [`BusBroker::start_on`].
+    /// The clients that were connected, with what they have not taken yet, for [`BusBroker::start_on`].
     pub clients: Vec<AwaitedClient>,
 }
 
@@ -292,12 +294,15 @@ impl BusBroker {
             if let Some(h) = dispatcher {
                 let _ = h.await;
             }
+        })
+        .await;
+        // A client that reads gets the rest now; one that is busy gets it from the next broker.
+        let _ = tokio::time::timeout(LAST_DELIVERIES, async {
             while self.undelivered().await > 0 {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
         })
         .await;
-        let undelivered = self.undelivered().await;
         let mut clients = Vec::new();
         for sub in self.subs.lock().await.values_mut() {
             if sub.has_subscribed && !sub.closed {
@@ -305,12 +310,13 @@ impl BusBroker {
             }
             sub.signal_close();
         }
-        info!(titan_id = %self.titan_id, undelivered, "bus broker handed over");
-        Ok(HandedOver {
-            listener,
-            undelivered,
-            clients,
-        })
+        let waiting: Vec<(&str, usize)> = clients
+            .iter()
+            .filter(|c| !c.messages.is_empty())
+            .map(|c| (c.name.as_str(), c.messages.len()))
+            .collect();
+        info!(titan_id = %self.titan_id, ?waiting, "bus broker handed over");
+        Ok(HandedOver { listener, clients })
     }
 
     async fn undelivered(&self) -> usize {
@@ -815,7 +821,7 @@ async fn run_send_loop_via_map(
             }
         }
         loop {
-            let popped: Vec<Envelope> = {
+            let (popped, written) = {
                 let mut subs_guard = subs.lock().await;
                 let sub = match subs_guard.get_mut(&sub_name) {
                     Some(s) => s,
@@ -829,8 +835,14 @@ async fn run_send_loop_via_map(
             if popped.is_empty() {
                 break;
             }
-            for env in popped {
-                if let Err(e) = write_frame_to_half(&mut write_half, &env.payload).await {
+            for env in popped.iter() {
+                let result = tokio::select! {
+                    biased; // what can be written at once is written, also while closing
+                    result = write_frame_to_half(&mut write_half, &env.payload) => result,
+                    // A closed connection does not wait for its client to read.
+                    _ = async { let _ = close_rx.wait_for(|v| *v).await; } => return,
+                };
+                if let Err(e) = result {
                     let sub_logical_name = {
                         let subs_guard = subs.lock().await;
                         subs_guard
@@ -851,6 +863,7 @@ async fn run_send_loop_via_map(
                     }
                     return;
                 }
+                written.fetch_add(1, Ordering::Release);
             }
         }
     }

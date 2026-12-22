@@ -1,6 +1,7 @@
 //! subscriber — Per-connection state held by the broker.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use titan_core::bus_specs::Priority;
@@ -88,11 +89,15 @@ pub struct BrokerSubscriber {
     /// broadcast fired before a freshly-connected worker finished subscribing (observed at boot:
     /// SPHERE_PULSE/SPIRIT_STATE/MIND_STATE → anon-N).
     pub has_subscribed: bool,
-    /// The send loop holds messages it has taken from the ring; it asks again once they are written.
-    sending: bool,
+    /// The messages the send loop has taken from the ring, and how many of them it has written.
+    sending: Batch,
+    written: Arc<AtomicUsize>,
     /// Not connected: it was a client of the broker before this one, and its messages wait here until it is back.
     pub awaited: bool,
 }
+
+/// Messages on their way to a client, shared by its send loop and its [`BrokerSubscriber`].
+pub type Batch = Arc<Vec<Envelope>>;
 
 /// What a broker tells the next one about a client: enough to keep its messages until it is back.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -105,6 +110,8 @@ pub struct AwaitedClient {
     pub topics: HashSet<String>,
     /// It takes only what is addressed to it.
     pub reply_only: bool,
+    /// What it had not taken yet.
+    pub messages: Vec<Envelope>,
 }
 
 impl BrokerSubscriber {
@@ -116,23 +123,31 @@ impl BrokerSubscriber {
         sub.reply_only = client.reply_only;
         sub.has_subscribed = true;
         sub.awaited = true;
+        for message in client.messages {
+            let _ = sub.publish(message);
+        }
         sub
     }
 
-    /// This one, for the next broker.
-    pub fn to_await(&self) -> AwaitedClient {
+    /// This one, for the next broker, with what it has not taken. A message of which only a part is written counts:
+    /// the client drops the part when its connection ends.
+    pub fn to_await(&mut self) -> AwaitedClient {
+        let written = self.written.load(Ordering::Acquire);
+        let mut messages = self.sending[written..].to_vec();
+        messages.extend(self.ring.pop_for_send(usize::MAX));
         AwaitedClient {
             name: self.name.clone(),
             aliases: self.aliases.clone(),
             topics: self.subscribed_topics.clone(),
             reply_only: self.reply_only,
+            messages,
         }
     }
 
     /// The awaited client is this one: take over its other names and what has waited for it.
     pub fn is_back_as(&mut self, mut awaited: BrokerSubscriber) {
         self.aliases.extend(std::mem::take(&mut awaited.aliases));
-        for message in awaited.pop_for_send(usize::MAX) {
+        for message in awaited.ring.pop_for_send(usize::MAX) {
             let _ = self.publish(message);
         }
         self.notify.notify_one();
@@ -158,7 +173,8 @@ impl BrokerSubscriber {
             notify: Arc::new(Notify::new()),
             close_tx,
             has_subscribed: false,
-            sending: false,
+            sending: Batch::default(),
+            written: Arc::default(),
             awaited: false,
         }
     }
@@ -183,7 +199,8 @@ impl BrokerSubscriber {
             notify: Arc::new(Notify::new()),
             close_tx,
             has_subscribed: false,
-            sending: false,
+            sending: Batch::default(),
+            written: Arc::default(),
             awaited: false,
         }
     }
@@ -235,18 +252,19 @@ impl BrokerSubscriber {
     }
 
     /// Pop up to `max_msgs` from the ring + maintain `coalesce_index`.
-    pub fn pop_for_send(&mut self, max_msgs: usize) -> Vec<Envelope> {
-        let popped = self.ring.pop_for_send(max_msgs);
-        self.sending = !popped.is_empty();
-        for env in &popped {
+    pub fn pop_for_send(&mut self, max_msgs: usize) -> (Batch, Arc<AtomicUsize>) {
+        let popped: Batch = Arc::new(self.ring.pop_for_send(max_msgs));
+        self.sending = popped.clone();
+        self.written = Arc::default(); // a new one: the last batch may still be counting
+        for env in popped.iter() {
             self.coalesce_index.remove(&CoalesceKey::of(env));
         }
-        popped
+        (popped, self.written.clone())
     }
 
     /// Messages that are queued, or taken by the send loop and not yet known to be written.
     pub fn undelivered(&self) -> usize {
-        self.ring.len() + usize::from(self.sending)
+        self.ring.len() + self.sending.len() - self.written.load(Ordering::Acquire)
     }
 
     /// Record a `BUS_PONG` reception → reset heartbeat timer.
@@ -322,7 +340,7 @@ mod tests {
         assert_eq!(sub.ring.len(), 1);
         assert_eq!(sub.recv_count_60s, 3);
         // Latest payload is v3
-        let popped = sub.pop_for_send(10);
+        let (popped, _) = sub.pop_for_send(10);
         assert_eq!(popped[0].payload, b"v3");
     }
 

@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use titan_bus::{BusBroker, BusClient, InboundEvent};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const AUTHKEY: &[u8] = b"shared-secret-32-bytes-exactly!!";
 const LIMIT: Duration = Duration::from_secs(5);
@@ -57,7 +58,7 @@ async fn everything_sent_before_the_hand_over_arrives_and_the_next_broker_takes_
     }
     // At this moment most of them are still in the sockets and queues.
     let handed = first.hand_over(LIMIT).await.unwrap();
-    assert_eq!(handed.undelivered, 0);
+    assert!(handed.clients.iter().all(|c| c.messages.is_empty()));
     assert_eq!(
         received(&receiver).await,
         (0..MESSAGES).collect::<Vec<u64>>()
@@ -166,4 +167,95 @@ async fn messages_wait_for_a_client_that_is_not_back_yet() {
     assert_eq!(second.awaited().await, ["gone"]);
     tokio::time::sleep(titan_bus::broker::RETURN_LIMIT).await;
     assert!(second.awaited().await.is_empty());
+}
+
+/// A client too busy to read does not hold the hand-over up, and gets the rest from the next broker: every
+/// message once and in order, also the one of which only a part was written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_client_gets_the_rest_from_the_next_broker() {
+    // Other sizes stop the writing at other places in a batch of five.
+    for size in [3_000, 4_000, 5_000, 6_000] {
+        the_rest_comes_from_the_next_broker(size).await;
+    }
+}
+
+async fn the_rest_comes_from_the_next_broker(size: usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("bus.sock");
+    let mut first = BusBroker::new("TEST", AUTHKEY.to_vec());
+    first.start(&sock).await.unwrap();
+    let mut busy = raw_client(&sock, "busy").await;
+    let sender = client(&sock, "sender", &[]).await;
+    until_connected(&first, 2).await;
+    for n in 0..MESSAGES {
+        let payload = rmpv::Value::Array(vec![n.into(), "x".repeat(size).into()]);
+        sender
+            .publish("NUMBER", Some("all"), Some(payload))
+            .await
+            .unwrap();
+    }
+    let start = std::time::Instant::now();
+    let handed = first.hand_over(LIMIT).await.unwrap();
+    assert!(start.elapsed() < Duration::from_millis(500));
+    let waiting = handed.clients.iter().find(|c| c.name == "busy").unwrap();
+    assert!(waiting.messages.len() > 50, "{}", waiting.messages.len());
+    drop(first);
+    // As the letter does it.
+    let clients = serde_json::from_str(&serde_json::to_string(&handed.clients).unwrap()).unwrap();
+    let mut second = BusBroker::new("TEST", AUTHKEY.to_vec());
+    second
+        .start_on(UnixListener::from(handed.listener), &sock, clients)
+        .unwrap();
+
+    let mut got = numbers(&mut busy).await;
+    assert!(got.len() > 5 && got.len() < MESSAGES as usize);
+    let mut busy = raw_client(&sock, "busy").await;
+    got.extend(numbers(&mut busy).await);
+    assert_eq!(got, (0..MESSAGES).collect::<Vec<_>>(), "{size}");
+}
+
+/// A client that reads only when it is told to.
+async fn raw_client(sock: &Path, name: &str) -> tokio::net::UnixStream {
+    let mut stream = tokio::net::UnixStream::connect(sock).await.unwrap();
+    let mut challenge = [0u8; 32];
+    stream.read_exact(&mut challenge).await.unwrap();
+    let answer = titan_core::frame::compute_hmac(AUTHKEY, &challenge);
+    stream.write_all(&answer).await.unwrap();
+    let topics = rmpv::Value::Map(vec![
+        ("name".into(), name.into()),
+        ("topics".into(), rmpv::Value::Array(vec!["NUMBER".into()])),
+    ]);
+    let subscribe = titan_bus::message::encode_simple(
+        "BUS_SUBSCRIBE",
+        Some(name),
+        Some("broker"),
+        Some(topics),
+    );
+    let frame = titan_core::frame::encode_frame(&subscribe.unwrap()).unwrap();
+    stream.write_all(&frame).await.unwrap();
+    stream
+}
+
+/// The numbers in the whole messages that come until the connection ends or is silent.
+async fn numbers(stream: &mut tokio::net::UnixStream) -> Vec<u64> {
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0u8; 65_536];
+    while let Ok(Ok(n @ 1..)) =
+        tokio::time::timeout(Duration::from_millis(500), stream.read(&mut chunk)).await
+    {
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    let mut got = Vec::new();
+    let mut rest = &bytes[..];
+    while rest.len() > 4 {
+        let size = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
+        let Some(message) = rest.get(4..4 + size) else {
+            break; // a part of a message
+        };
+        if let Some(rmpv::Value::Array(p)) = titan_bus::client::extract_payload(message) {
+            got.push(p[0].as_u64().unwrap());
+        }
+        rest = &rest[4 + size..];
+    }
+    got
 }
