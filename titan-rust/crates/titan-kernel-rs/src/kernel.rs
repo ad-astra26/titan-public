@@ -745,18 +745,7 @@ pub async fn run(
         warn!(err = ?e, "final L0 snapshot write failed; the next boot skips a few beats");
     }
 
-    // Stop broker
-    let mut broker_owned = match Arc::try_unwrap(broker) {
-        Ok(b) => b,
-        Err(arc) => {
-            warn!(
-                refcount = Arc::strong_count(&arc),
-                "broker still referenced at shutdown; aborting handles"
-            );
-            return Ok(Ended::Stopped(KernelExitCode::Clean));
-        }
-    };
-    broker_owned.stop().await;
+    broker.stop().await;
 
     info!(event = "SHUTDOWN_COMPLETE", "kernel shutdown complete");
     // Gap B: if shutdown was triggered by supervisor escalation

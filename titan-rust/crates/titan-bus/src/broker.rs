@@ -84,6 +84,14 @@ impl Drop for Intake {
     }
 }
 
+/// What a started broker keeps running and open.
+struct Serving {
+    loops: [JoinHandle<()>; 3],
+    sock_path: PathBuf,
+    /// A second handle on the listening socket, for [`BusBroker::hand_over`].
+    listener: OwnedFd,
+}
+
 /// Top-level broker handle. One per Titan kernel.
 pub struct BusBroker {
     titan_id: String,
@@ -91,14 +99,10 @@ pub struct BusBroker {
     subs: Arc<Mutex<SubscriberMap>>,
     notify_per_sub: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
     inbound_tx: parking_lot::Mutex<Option<mpsc::UnboundedSender<(String, InboundEvent)>>>,
-    accept_handle: Option<JoinHandle<()>>,
     inbound_handle: parking_lot::Mutex<Option<JoinHandle<()>>>,
-    heartbeat_handle: Option<JoinHandle<()>>,
-    slow_consumer_handle: Option<JoinHandle<()>>,
+    /// What [`Self::stop`] ends. Behind a lock, so that whoever shares the broker can stop it.
+    serving: parking_lot::Mutex<Option<Serving>>,
     shutdown: Arc<Notify>,
-    sock_path: Option<PathBuf>,
-    /// A second handle on the listening socket, for [`Self::hand_over`].
-    listener: Option<OwnedFd>,
     /// Given once, at a hand-over: nothing more is accepted or read.
     draining: CancellationToken,
     /// How many [`Intake`]s there are.
@@ -118,13 +122,9 @@ impl BusBroker {
             subs: Arc::new(Mutex::new(HashMap::new())),
             notify_per_sub: Arc::new(Mutex::new(HashMap::new())),
             inbound_tx: parking_lot::Mutex::new(None),
-            accept_handle: None,
             inbound_handle: parking_lot::Mutex::new(None),
-            heartbeat_handle: None,
-            slow_consumer_handle: None,
+            serving: parking_lot::Mutex::new(None),
             shutdown: Arc::new(Notify::new()),
-            sock_path: None,
-            listener: None,
             draining: CancellationToken::new(),
             intakes: Arc::new(watch::Sender::new(0)),
             anon_counter: Arc::new(Mutex::new(0)),
@@ -167,7 +167,7 @@ impl BusBroker {
     }
 
     fn serve(&mut self, listener: UnixListener, sock_path: PathBuf) -> Result<(), BrokerError> {
-        self.listener = Some(listener.as_fd().try_clone_to_owned()?);
+        let second = listener.as_fd().try_clone_to_owned()?;
         info!(titan_id = %self.titan_id, path = ?sock_path, "bus broker listening");
 
         // Inbound channel: recv tasks → broker dispatcher
@@ -183,20 +183,20 @@ impl BusBroker {
         )));
 
         // Spawn heartbeat loop
-        self.heartbeat_handle = Some(tokio::spawn(run_heartbeat_loop(
+        let heartbeat = tokio::spawn(run_heartbeat_loop(
             self.subs.clone(),
             self.notify_per_sub.clone(),
             self.shutdown.clone(),
-        )));
+        ));
 
         // Spawn slow-consumer loop
-        self.slow_consumer_handle = Some(tokio::spawn(run_slow_consumer_loop(
+        let slow_consumer = tokio::spawn(run_slow_consumer_loop(
             self.subs.clone(),
             self.shutdown.clone(),
-        )));
+        ));
 
         // Spawn accept loop
-        self.accept_handle = Some(tokio::spawn(Self::run_accept_loop(
+        let accept = tokio::spawn(Self::run_accept_loop(
             listener,
             self.authkey.clone(),
             self.subs.clone(),
@@ -204,14 +204,18 @@ impl BusBroker {
             Intake::new(inbound_tx, self.draining.clone(), self.intakes.clone()),
             self.anon_counter.clone(),
             self.shutdown.clone(),
-        )));
+        ));
 
-        self.sock_path = Some(sock_path);
+        *self.serving.lock() = Some(Serving {
+            loops: [accept, heartbeat, slow_consumer],
+            sock_path,
+            listener: second,
+        });
         Ok(())
     }
 
-    /// Graceful shutdown: signal all tasks, await joins, unlink socket.
-    pub async fn stop(&mut self) {
+    /// Graceful shutdown: signal all tasks, await joins, unlink socket. A second call does nothing.
+    pub async fn stop(&self) {
         // Notify all background loops
         for _ in 0..4 {
             // Heartbeat + slow_consumer + accept loop both wait on the same
@@ -233,29 +237,19 @@ impl BusBroker {
         *self.inbound_tx.lock() = None;
 
         // Wait for tasks
-        if let Some(h) = self.accept_handle.take() {
-            h.abort();
-            let _ = h.await;
-        }
+        let serving = self.serving.lock().take();
         let inbound = self.inbound_handle.lock().take();
         if let Some(h) = inbound {
             h.abort();
             let _ = h.await;
         }
-        if let Some(h) = self.heartbeat_handle.take() {
-            h.abort();
-            let _ = h.await;
-        }
-        if let Some(h) = self.slow_consumer_handle.take() {
-            h.abort();
-            let _ = h.await;
-        }
-
-        self.listener = None;
-
-        // Unlink socket file
-        if let Some(path) = self.sock_path.take() {
-            let _ = std::fs::remove_file(path);
+        if let Some(serving) = serving {
+            for h in serving.loops {
+                h.abort();
+                let _ = h.await;
+            }
+            // Unlink socket file
+            let _ = std::fs::remove_file(serving.sock_path);
         }
 
         info!(titan_id = %self.titan_id, "bus broker stopped");
@@ -264,11 +258,10 @@ impl BusBroker {
     /// Stop for a successor: deliver what clients have already sent, then close their connections and return the
     /// listening socket, still open. Never takes longer than `limit`.
     pub async fn hand_over(&self, limit: Duration) -> Result<HandedOver, BrokerError> {
-        let listener = self
-            .listener
-            .as_ref()
-            .ok_or(BrokerError::NotRunning)?
-            .try_clone()?;
+        let listener = match self.serving.lock().as_ref() {
+            Some(serving) => serving.listener.try_clone()?,
+            None => return Err(BrokerError::NotRunning),
+        };
         self.draining.cancel();
         let _ = tokio::time::timeout(limit, async {
             let _ = self.intakes.subscribe().wait_for(|n| *n == 0).await;

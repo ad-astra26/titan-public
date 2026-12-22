@@ -8,7 +8,6 @@ use nix::unistd::Pid;
 use common::{until, Kernel};
 
 #[test]
-#[ignore = "red, and right"]
 fn a_child_that_keeps_crashing_ends_the_kernel_with_code_64() {
     let mut kernel = Kernel::boot();
     kernel.wait_for_log("BOOT_COMPLETE");
@@ -28,4 +27,5 @@ fn a_child_that_keeps_crashing_ends_the_kernel_with_code_64() {
         kernel.process.try_wait().unwrap()
     });
     assert_eq!(status.code(), Some(64), "{status:?}");
+    assert!(!kernel.path("bus.sock").exists(), "the bus was stopped too");
 }
