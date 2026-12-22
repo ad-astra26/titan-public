@@ -130,6 +130,7 @@ async fn main() -> ExitCode {
                 socket_path,
                 authkey_hex,
                 &cfg.titan_id,
+                shutdown.clone(),
             )
             .await
             {
@@ -203,8 +204,8 @@ async fn main() -> ExitCode {
             _ = sigterm.recv() => info!(reason = "SIGTERM", "shutdown signal received"),
             _ = sigint.recv() => info!(reason = "SIGINT", "shutdown signal received"),
             _ = shutdown.cancelled() => info!(
-                reason = "supervisor_escalation",
-                "supervisor signaled shutdown (escalation cascade)"
+                reason = "told_from_inside",
+                "supervisor escalation or KERNEL_SHUTDOWN_ANNOUNCE"
             ),
         }
     }

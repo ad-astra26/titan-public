@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 use titan_bus::client::{BusClient, BusClientError, InboundEvent};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
 use crate::sphere_clocks::PulseEvent;
@@ -35,11 +36,12 @@ pub enum MainBusError {
 }
 
 /// Connect substrate to the main bus broker, complete HMAC handshake, and subscribe to the required topics.
-/// Returns an `Arc<BusClient>` that callers can clone freely for publishing + receiving.
+/// Returns an `Arc<BusClient>` that callers can clone freely for publishing.
 pub async fn connect_main_bus(
     socket_path: &Path,
     authkey_hex: &str,
     titan_id: &str,
+    shutdown: CancellationToken,
 ) -> Result<Arc<BusClient>, MainBusError> {
     let authkey =
         hex::decode(authkey_hex).map_err(|e| MainBusError::Authkey(format!("hex decode: {e}")))?;
@@ -47,6 +49,7 @@ pub async fn connect_main_bus(
     let client_name = format!("trinity-substrate-{}", titan_id.to_lowercase());
     let client = BusClient::connect(socket_path, &authkey, &client_name).await?;
     let client = Arc::new(client);
+    tokio::spawn(read_messages(client.clone(), shutdown));
 
     // Subscribe to all required + optional topics. Required failures
     // bubble up; optionals are best-effort with WARN.
@@ -110,78 +113,61 @@ pub async fn publish_topology_updated(client: &BusClient, ts: f64) -> Result<(),
     Ok(())
 }
 
-/// Spawn the inbound dispatch task. Drains `client.recv()` and routes events. On `KERNEL_SHUTDOWN_ANNOUNCE` sets
-/// the shutdown flag so the substrate's main loop can exit gracefully.
-pub fn spawn_inbound_dispatch(
-    client: Arc<BusClient>,
-    shutdown_flag: Arc<std::sync::atomic::AtomicBool>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            if shutdown_flag.load(std::sync::atomic::Ordering::Relaxed) {
-                info!(
-                    event = "MAIN_BUS_DISPATCH_STOP",
-                    reason = "shutdown_flag",
-                    "substrate main-bus dispatch loop exiting"
-                );
-                return;
-            }
-            let event = match client.recv().await {
-                Some(e) => e,
-                None => {
+/// Take every message off the bus and act on it. `KERNEL_SHUTDOWN_ANNOUNCE` cancels `shutdown`, which stops the
+/// whole program the way SIGTERM does.
+async fn read_messages(client: Arc<BusClient>, shutdown: CancellationToken) {
+    loop {
+        let event = tokio::select! {
+            () = shutdown.cancelled() => return,
+            event = client.recv() => match event {
+                Some(event) => event,
+                None => return,
+            },
+        };
+        match event {
+            InboundEvent::Message {
+                msg_type,
+                raw_bytes: _,
+                ..
+            } => match msg_type.as_str() {
+                "KERNEL_SHUTDOWN_ANNOUNCE" => {
                     info!(
-                        event = "MAIN_BUS_DISPATCH_STOP",
-                        reason = "channel_closed",
-                        "main-bus client recv channel closed"
+                        event = "KERNEL_SHUTDOWN_RECEIVED",
+                        "substrate received KERNEL_SHUTDOWN_ANNOUNCE; stopping"
                     );
+                    shutdown.cancel();
                     return;
                 }
-            };
-            match event {
-                InboundEvent::Message {
-                    msg_type,
-                    raw_bytes: _,
-                    ..
-                } => match msg_type.as_str() {
-                    "KERNEL_SHUTDOWN_ANNOUNCE" => {
-                        info!(
-                            event = "KERNEL_SHUTDOWN_RECEIVED",
-                            "substrate received KERNEL_SHUTDOWN_ANNOUNCE; setting shutdown flag"
-                        );
-                        shutdown_flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                        return;
-                    }
-                    "KERNEL_EPOCH_TICK" => {
-                        // Substrate uses pi-heartbeat from fastbus for tight
-                        // timing. Main-bus KERNEL_EPOCH_TICK is informational.
-                        debug!(
-                            event = "KERNEL_EPOCH_TICK_RECEIVED",
-                            "epoch tick informational"
-                        );
-                    }
-                    "KERNEL_BOOT_GENERATION_CHANGED" => {
-                        info!(
+                "KERNEL_EPOCH_TICK" => {
+                    // Substrate uses pi-heartbeat from fastbus for tight
+                    // timing. Main-bus KERNEL_EPOCH_TICK is informational.
+                    debug!(
+                        event = "KERNEL_EPOCH_TICK_RECEIVED",
+                        "epoch tick informational"
+                    );
+                }
+                "KERNEL_BOOT_GENERATION_CHANGED" => {
+                    info!(
                             event = "BOOT_GENERATION_CHANGED",
                             "kernel rebooted — substrate continues; full re-handshake at next kernel restart cascade"
                         );
-                    }
-                    "SUPERVISION_CHILD_DOWN" => {
-                        info!(
-                            event = "SUPERVISION_CHILD_DOWN_RECEIVED",
-                            "supervisor child-down signal — full one_for_one respawn lands in C4-4"
-                        );
-                    }
-                    other => {
-                        debug!(
-                            event = "MAIN_BUS_MSG_UNHANDLED",
-                            msg_type = other,
-                            "received message — no handler in C4-2c"
-                        );
-                    }
-                },
-            }
+                }
+                "SUPERVISION_CHILD_DOWN" => {
+                    info!(
+                        event = "SUPERVISION_CHILD_DOWN_RECEIVED",
+                        "supervisor child-down signal — full one_for_one respawn lands in C4-4"
+                    );
+                }
+                other => {
+                    debug!(
+                        event = "MAIN_BUS_MSG_UNHANDLED",
+                        msg_type = other,
+                        "received message — no handler in C4-2c"
+                    );
+                }
+            },
         }
-    })
+    }
 }
 
 /// Build SPHERE_PULSE payload as `rmpv::Value::Map` per + byte-identical guarantee.
@@ -289,7 +275,9 @@ mod tests {
         let authkey = b"shared-secret-32-bytes-exactly!!".to_vec();
         let authkey_hex = hex::encode(&authkey);
         let (_dir, path, server_task) = fake_broker(authkey, 1).await;
-        let _client = connect_main_bus(&path, &authkey_hex, "T1").await.unwrap();
+        let _client = connect_main_bus(&path, &authkey_hex, "T1", CancellationToken::new())
+            .await
+            .unwrap();
         let frames = tokio::time::timeout(Duration::from_secs(2), server_task)
             .await
             .unwrap()
@@ -310,7 +298,9 @@ mod tests {
         let authkey = b"shared-secret-32-bytes-exactly!!".to_vec();
         let authkey_hex = hex::encode(&authkey);
         let (_dir, path, server_task) = fake_broker(authkey, 2).await;
-        let client = connect_main_bus(&path, &authkey_hex, "T1").await.unwrap();
+        let client = connect_main_bus(&path, &authkey_hex, "T1", CancellationToken::new())
+            .await
+            .unwrap();
 
         let pulse = PulseEvent {
             role: ClockRole::InnerBody,
@@ -372,7 +362,9 @@ mod tests {
         let authkey = b"shared-secret-32-bytes-exactly!!".to_vec();
         let authkey_hex = hex::encode(&authkey);
         let (_dir, path, server_task) = fake_broker(authkey, 2).await;
-        let client = connect_main_bus(&path, &authkey_hex, "T2").await.unwrap();
+        let client = connect_main_bus(&path, &authkey_hex, "T2", CancellationToken::new())
+            .await
+            .unwrap();
 
         publish_sphere_epoch_tick(&client, 7, 100.0).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -393,7 +385,9 @@ mod tests {
         let authkey = b"shared-secret-32-bytes-exactly!!".to_vec();
         let authkey_hex = hex::encode(&authkey);
         let (_dir, path, server_task) = fake_broker(authkey, 2).await;
-        let client = connect_main_bus(&path, &authkey_hex, "T3").await.unwrap();
+        let client = connect_main_bus(&path, &authkey_hex, "T3", CancellationToken::new())
+            .await
+            .unwrap();
 
         publish_topology_updated(&client, 200.5).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -430,7 +424,7 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_announce_flips_shutdown_flag() {
-        // C4-2c test 6: KERNEL_SHUTDOWN_ANNOUNCE → dispatch flips flag
+        // C4-2c test 6: KERNEL_SHUTDOWN_ANNOUNCE → stops the program
         let authkey = b"shared-secret-32-bytes-exactly!!".to_vec();
         let authkey_hex = hex::encode(&authkey);
         let dir = tempfile::tempdir().unwrap();
@@ -468,22 +462,13 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(300)).await;
         });
 
-        let client = connect_main_bus(&path, &authkey_hex, "T1").await.unwrap();
-        let shutdown_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let dispatch = spawn_inbound_dispatch(client.clone(), shutdown_flag.clone());
-
-        // Wait for shutdown flag to flip (max 1s)
-        for _ in 0..100 {
-            if shutdown_flag.load(std::sync::atomic::Ordering::Relaxed) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            shutdown_flag.load(std::sync::atomic::Ordering::Relaxed),
-            "shutdown flag must flip after KERNEL_SHUTDOWN_ANNOUNCE"
-        );
-        let _ = dispatch.await;
+        let shutdown = CancellationToken::new();
+        let _client = connect_main_bus(&path, &authkey_hex, "T1", shutdown.clone())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), shutdown.cancelled())
+            .await
+            .expect("KERNEL_SHUTDOWN_ANNOUNCE stops the substrate");
         let _ = server_task.await;
     }
 }
