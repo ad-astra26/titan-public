@@ -268,12 +268,7 @@ async fn returns_to_the_old_program(how: &str) {
     kernel.wait_for_log("BOOT_COMPLETE");
     let (children, old) = (pids(&kernel), program_inode(&kernel));
     let beats = Beats::watch(&kernel);
-    // Subscribed and connected, and it never comes back by itself.
-    let lost = kernel.bus("lost").await;
-    if how == "no-client-back" {
-        lost.subscribe(&["NOTHING"]).await.unwrap();
-        thread::sleep(Duration::from_millis(200));
-    }
+    let _lost = (how == "no-client-back").then(|| kernel.bare_connection("lost", "NOTHING"));
 
     install_new_kernel(&kernel);
     request(&kernel, how).await;
@@ -320,14 +315,14 @@ async fn a_new_program_that_no_client_comes_back_to_gives_way_to_the_old_one() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_sent_right_after_the_renewal_waits_for_a_client_that_is_not_back_yet() {
     let kernel = Kernel::boot();
-    let late = kernel.bus("late").await;
-    late.subscribe(&["NUMBER"]).await.unwrap();
+    kernel.wait_for_log("BOOT_COMPLETE");
+    let _late = kernel.bare_connection("late", "NUMBER");
     let sender = kernel.bus("sender").await;
     sender.subscribe_with_intent(&[], true).await.unwrap();
     install_new_kernel(&kernel);
     request(&kernel, "waits").await;
     kernel.wait_for_log("KERNEL_RENEWAL_CONTINUES");
-    // The sender connects again by itself when it sends; the other one is still away.
+    // The sender is back by itself; the other one is still away.
     sender
         .publish("NUMBER", Some("all"), Some(7.into()))
         .await

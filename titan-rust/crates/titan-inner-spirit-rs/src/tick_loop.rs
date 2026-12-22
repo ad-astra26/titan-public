@@ -173,10 +173,6 @@ async fn run_event_dispatcher(
                         break;
                     }
                 }
-                Some(InboundEvent::Disconnected { reason }) => {
-                    warn!(event = "BUS_DISCONNECTED", reason = %reason);
-                    break;
-                }
                 None => {
                     warn!(event = "BUS_EVENT_CHANNEL_CLOSED");
                     break;

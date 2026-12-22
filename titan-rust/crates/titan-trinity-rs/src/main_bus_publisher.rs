@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 use titan_bus::client::{BusClient, BusClientError, InboundEvent};
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::sphere_clocks::PulseEvent;
 
@@ -179,14 +179,6 @@ pub fn spawn_inbound_dispatch(
                         );
                     }
                 },
-                InboundEvent::Disconnected { reason } => {
-                    warn!(
-                        event = "MAIN_BUS_DISCONNECTED",
-                        reason = %reason,
-                        "substrate main-bus connection closed"
-                    );
-                    return;
-                }
             }
         }
     })

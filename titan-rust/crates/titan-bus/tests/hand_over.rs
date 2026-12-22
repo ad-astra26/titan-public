@@ -25,17 +25,14 @@ async fn until_connected(broker: &BusBroker, n: usize) {
     tokio::time::sleep(Duration::from_millis(100)).await; // their BUS_SUBSCRIBE
 }
 
-/// The numbers a client received before its connection ended.
+/// The numbers a client receives until it is silent.
 async fn received(c: &BusClient) -> Vec<u64> {
     let mut got = Vec::new();
-    while let Ok(Some(event)) = tokio::time::timeout(LIMIT, c.recv()).await {
-        match event {
-            InboundEvent::Message { raw_bytes, .. } => {
-                let payload = titan_bus::client::extract_payload(&raw_bytes).unwrap();
-                got.push(payload.as_u64().unwrap());
-            }
-            InboundEvent::Disconnected { .. } => break,
-        }
+    while let Ok(Some(InboundEvent::Message { raw_bytes, .. })) =
+        tokio::time::timeout(Duration::from_millis(150), c.recv()).await
+    {
+        let payload = titan_bus::client::extract_payload(&raw_bytes).unwrap();
+        got.push(payload.as_u64().unwrap());
     }
     got
 }
@@ -84,6 +81,7 @@ async fn everything_sent_before_the_hand_over_arrives_and_the_next_broker_takes_
     let (sender, sent) = tokio::time::timeout(LIMIT, sending).await.unwrap().unwrap();
     sent.unwrap();
     until_connected(&second, 2).await;
+    until_connected(&second, 1).await;
     sender
         .publish("NUMBER", Some("all"), Some(7.into()))
         .await
@@ -131,10 +129,11 @@ async fn messages_wait_for_a_client_that_is_not_back_yet() {
     late.publish("BUS_SUBSCRIBE", Some("broker"), Some(also))
         .await
         .unwrap();
-    let _gone = client(&sock, "gone", &["NUMBER"]).await;
+    let gone = client(&sock, "gone", &["NUMBER"]).await;
     until_connected(&first, 2).await;
     let handed = first.hand_over(LIMIT).await.unwrap();
     late.shutdown().await;
+    gone.shutdown().await;
 
     let mut second = BusBroker::new("TEST", AUTHKEY.to_vec());
     second
@@ -258,4 +257,37 @@ async fn numbers(stream: &mut tokio::net::UnixStream) -> Vec<u64> {
         rest = &rest[4 + size..];
     }
     got
+}
+
+/// A client that only listens notices by itself that its connection has ended, comes back, and goes on hearing:
+/// its caller sees nothing but messages.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_only_listens_is_back_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("bus.sock");
+    let mut broker = BusBroker::new("TEST", AUTHKEY.to_vec());
+    broker.start(&sock).await.unwrap();
+    let listener = client(&sock, "listener", &["NUMBER"]).await;
+    until_connected(&broker, 1).await;
+    for n in 0..3u64 {
+        tokio::time::sleep(Duration::from_secs(1)).await; // a connection that has worked
+        let handed = broker.hand_over(LIMIT).await.unwrap();
+        broker = BusBroker::new("TEST", AUTHKEY.to_vec());
+        broker
+            .start_on(UnixListener::from(handed.listener), &sock, Vec::new())
+            .unwrap();
+        tokio::time::timeout(Duration::from_millis(400), until_connected(&broker, 1))
+            .await
+            .expect("it is not back");
+        let sender = client(&sock, "sender", &[]).await;
+        sender
+            .publish("NUMBER", Some("all"), Some(n.into()))
+            .await
+            .unwrap();
+        let heard = tokio::time::timeout(Duration::from_secs(1), listener.recv()).await;
+        assert!(
+            matches!(&heard, Ok(Some(InboundEvent::Message { msg_type, .. })) if msg_type == "NUMBER"),
+            "{n}: {heard:?}"
+        );
+    }
 }

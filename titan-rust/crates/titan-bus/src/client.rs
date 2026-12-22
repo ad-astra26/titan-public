@@ -5,18 +5,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::UnixStream;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinHandle;
-use tracing::{debug, warn};
+use tokio_util::sync::{CancellationToken, DropGuard};
+use tracing::{debug, info, warn};
 
 use crate::message::{decode_header, encode_simple, MsgHeader};
 use titan_core::constants::{FRAME_AUTH_TAG_BYTES, FRAME_CHALLENGE_BYTES};
 use titan_core::frame::{compute_hmac, decode_length_prefix, encode_frame, FRAME_MAX_FRAME_BYTES};
-
-/// Shared write half so the recv loop can auto-PONG on `BUS_PING` without bouncing through the caller. Per + —
-/// subscriber MUST pong; broker drops connection at 15s of missed pongs.
-type SharedWrite = Arc<Mutex<tokio::net::unix::OwnedWriteHalf>>;
 
 /// Errors during bus client connect / handshake / I/O.
 #[derive(Debug, thiserror::Error)]
@@ -58,40 +56,46 @@ pub enum InboundEvent {
         /// Original msgpack bytes — caller decodes per message type.
         raw_bytes: Vec<u8>,
     },
-    /// Broker closed the connection / network error. Caller may reconnect via `BusClient::connect`.
-    Disconnected {
-        /// Reason text for telemetry.
-        reason: String,
-    },
 }
 
-/// Connected bus client. Splits the socket into a shared write half (held by `BusClient` for publish/subscribe +
-/// by the recv task for auto-PONG) and read half (driven by an internal task that emits `InboundEvent`s on
-/// `events_rx`).
+/// A client of the bus. It stays one: when its connection ends, for whatever reason, it connects again and
+/// repeats its subscription.
 pub struct BusClient {
-    write_half: SharedWrite,
-    events_rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<InboundEvent>>,
-    recv_task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
+    shared: Arc<Shared>,
+    events_rx: Mutex<mpsc::UnboundedReceiver<InboundEvent>>,
+    connection: Mutex<Option<JoinHandle<()>>>,
+    _ends_with_this: DropGuard,
+}
+
+/// What the caller's side and the connection task share.
+struct Shared {
     name: String,
     socket_path: PathBuf,
     authkey: Vec<u8>,
-    /// Kept so a re-spawned recv loop feeds the SAME `events_rx` the caller already holds — reconnect must be
-    /// invisible to the consumer.
-    events_tx: mpsc::UnboundedSender<InboundEvent>,
-    /// Last subscription, replayed after a reconnect. A reconnected client that forgot its topics is silently deaf,
-    /// which is worse than the disconnect it just recovered from.
+    write_half: Mutex<OwnedWriteHalf>,
+    link: watch::Sender<Link>,
+    /// Repeated on every new connection: the broker knows a subscription per connection.
     subscription: Mutex<Option<(Vec<String>, bool)>>,
-    reconnect: Mutex<ReconnectState>,
+    closed: CancellationToken,
 }
 
-/// Backoff bookkeeping so a hot publish path (the trinity daemons publish every tick, ~100/s) cannot turn into a
-/// connect() storm against a broker that is still down.
-#[derive(Debug)]
-struct ReconnectState {
-    consecutive_failures: u32,
-    next_attempt_at: Option<Instant>,
+/// The state of the connection.
+#[derive(Clone, Copy, Debug, Default)]
+struct Link {
+    /// Which connection this is, counted from 0.
+    number: u64,
+    /// Set while there is none.
+    lost_at: Option<Instant>,
 }
 
+/// A connection that lasted this long has worked, and is replaced at once.
+const LASTED: Duration = Duration::from_secs(1);
+/// How long the broker may take for the handshake. During a renewal of the kernel a client waits here for the
+/// next one, which may take 10 s to give way to the old one.
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(15);
+/// How long a message waits for a new connection, counted from the loss of the old one: callers publish from
+/// their tick loops, and those have to go on.
+const PUBLISH_WAIT: Duration = Duration::from_millis(500);
 /// First retry delay; doubles per consecutive failure up to `RECONNECT_MAX`.
 const RECONNECT_BASE: Duration = Duration::from_millis(250);
 /// Ceiling for the backoff.
@@ -107,149 +111,32 @@ fn is_peer_gone(e: &std::io::Error) -> bool {
 }
 
 impl BusClient {
-    /// Connect, perform HMAC handshake, spawn the recv loop. Caller is responsible for calling
-    /// [`BusClient::subscribe`] before any publishes since subscription identifies us to the broker.
+    /// Connect and authenticate. Only this first attempt can fail; later the client connects again by itself.
+    /// Subscribe next: the subscription tells the broker who we are.
     pub async fn connect(
         socket_path: &Path,
         authkey: &[u8],
         client_name: &str,
     ) -> Result<Self, BusClientError> {
-        let mut stream =
-            UnixStream::connect(socket_path)
-                .await
-                .map_err(|source| BusClientError::Connect {
-                    path: socket_path.display().to_string(),
-                    source,
-                })?;
-
-        // Handshake (mirror `titan_bus::server::perform_handshake` client side).
-        let mut challenge = [0u8; FRAME_CHALLENGE_BYTES as usize];
-        stream.read_exact(&mut challenge).await?;
-        let response = compute_hmac(authkey, &challenge);
-        debug_assert_eq!(response.len(), FRAME_AUTH_TAG_BYTES as usize);
-        stream.write_all(&response).await?;
-
-        // Split the stream so writes + reads can happen concurrently.
-        let (read_half, write_half) = stream.into_split();
-        let write_shared: SharedWrite = Arc::new(Mutex::new(write_half));
-
-        // Spawn the recv loop. Events flow into events_rx; the recv loop
-        // also auto-PONGs on BUS_PING via a clone of the shared write half.
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
-        let write_for_recv = Arc::clone(&write_shared);
-        let name_for_recv = client_name.to_string();
-        let recv_task = tokio::spawn(run_recv_loop(
-            read_half,
-            events_tx.clone(),
-            write_for_recv,
-            name_for_recv,
-        ));
-
-        Ok(BusClient {
-            write_half: write_shared,
-            events_rx: tokio::sync::Mutex::new(events_rx),
-            recv_task: tokio::sync::Mutex::new(Some(recv_task)),
+        let (read_half, write_half) = open(socket_path, authkey).await?;
+        let closed = CancellationToken::new();
+        let shared = Arc::new(Shared {
             name: client_name.to_string(),
             socket_path: socket_path.to_path_buf(),
             authkey: authkey.to_vec(),
-            events_tx,
+            write_half: Mutex::new(write_half),
+            link: watch::Sender::default(),
             subscription: Mutex::new(None),
-            reconnect: Mutex::new(ReconnectState {
-                consecutive_failures: 0,
-                next_attempt_at: None,
-            }),
+            closed: closed.clone(),
+        });
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let connection = tokio::spawn(keep_connected(shared.clone(), read_half, events_tx));
+        Ok(BusClient {
+            shared,
+            events_rx: Mutex::new(events_rx),
+            connection: Mutex::new(Some(connection)),
+            _ends_with_this: closed.drop_guard(),
         })
-    }
-
-    /// Rebuild the connection in place, then replay the subscription.
-    async fn reconnect_in_place(
-        &self,
-        w: &mut tokio::net::unix::OwnedWriteHalf,
-    ) -> Result<(), BusClientError> {
-        {
-            let st = self.reconnect.lock().await;
-            if let Some(next) = st.next_attempt_at {
-                if Instant::now() < next {
-                    // Still cooling down — fail fast, do not spin on connect().
-                    return Err(BusClientError::Io(std::io::Error::new(
-                        std::io::ErrorKind::WouldBlock,
-                        "bus reconnect backoff in effect",
-                    )));
-                }
-            }
-        }
-
-        let attempt = async {
-            let mut stream = UnixStream::connect(&self.socket_path)
-                .await
-                .map_err(|source| BusClientError::Connect {
-                    path: self.socket_path.display().to_string(),
-                    source,
-                })?;
-            let mut challenge = [0u8; FRAME_CHALLENGE_BYTES as usize];
-            stream.read_exact(&mut challenge).await?;
-            let response = compute_hmac(&self.authkey, &challenge);
-            stream.write_all(&response).await?;
-            Ok::<_, BusClientError>(stream)
-        }
-        .await;
-
-        let stream = match attempt {
-            Ok(stream) => stream,
-            Err(e) => {
-                let mut st = self.reconnect.lock().await;
-                st.consecutive_failures = st.consecutive_failures.saturating_add(1);
-                let backoff = RECONNECT_BASE
-                    .saturating_mul(1u32 << st.consecutive_failures.min(5))
-                    .min(RECONNECT_MAX);
-                st.next_attempt_at = Some(Instant::now() + backoff);
-                return Err(e);
-            }
-        };
-
-        let (read_half, new_write) = stream.into_split();
-
-        // Install the fresh write half BEFORE respawning the recv loop, so the
-        // recv loop's auto-PONG clone writes to the live socket.
-        *w = new_write;
-
-        if let Some(old) = self.recv_task.lock().await.take() {
-            old.abort();
-        }
-        let recv_task = tokio::spawn(run_recv_loop(
-            read_half,
-            self.events_tx.clone(),
-            Arc::clone(&self.write_half),
-            self.name.clone(),
-        ));
-        *self.recv_task.lock().await = Some(recv_task);
-
-        // Replay the subscription — the broker holds subscription state per
-        // connection, so a fresh socket starts with none.
-        let sub = self.subscription.lock().await.clone();
-        if let Some((topics, reply_only)) = sub {
-            let topic_refs: Vec<&str> = topics.iter().map(String::as_str).collect();
-            let payload = build_subscribe_payload(self.name.as_str(), &topic_refs, reply_only);
-            let envelope = encode_simple(
-                "BUS_SUBSCRIBE",
-                Some(self.name.as_str()),
-                Some("broker"),
-                Some(payload),
-            )?;
-            let frame = encode_frame(&envelope)?;
-            w.write_all(&frame).await?;
-        }
-
-        {
-            let mut st = self.reconnect.lock().await;
-            st.consecutive_failures = 0;
-            st.next_attempt_at = None;
-        }
-        warn!(
-            name = %self.name,
-            "bus client reconnected after peer loss (subscription replayed)"
-        );
-        Ok(())
     }
 
     /// Send `BUS_SUBSCRIBE` to the broker with our `src` name + topic list. `reply_only=false` is the broadcast-
@@ -266,45 +153,19 @@ impl BusClient {
         topics: &[&str],
         reply_only: bool,
     ) -> Result<(), BusClientError> {
-        // Remember it BEFORE sending: a reconnect triggered by this very write
-        // must be able to replay the subscription it was in the middle of.
-        *self.subscription.lock().await = Some((
+        // Remember it BEFORE sending: a new connection repeats what is remembered.
+        *self.shared.subscription.lock().await = Some((
             topics.iter().map(|t| (*t).to_string()).collect(),
             reply_only,
         ));
-        let payload = build_subscribe_payload(self.name.as_str(), topics, reply_only);
-        let envelope = encode_simple(
-            "BUS_SUBSCRIBE",
-            Some(self.name.as_str()),
-            Some("broker"),
-            Some(payload),
-        )?;
-        let frame = encode_frame(&envelope)?;
-        let mut w = self.write_half.lock().await;
-        match w.write_all(&frame).await {
-            Ok(()) => Ok(()),
-            Err(e) if is_peer_gone(&e) => {
-                self.reconnect_in_place(&mut w).await?;
-                Ok(()) // reconnect_in_place already replayed the subscription
-            }
-            Err(e) => Err(e.into()),
-        }
+        let frame = subscribe_frame(&self.shared.name, topics, reply_only)?;
+        self.shared.send(&frame).await
     }
 
     /// Publish a message. Caller passes the full msgpack envelope (already includes `type`, `src`, `dst`, `payload`
     /// keys per `encode_simple`).
     pub async fn publish_envelope(&self, envelope_bytes: &[u8]) -> Result<(), BusClientError> {
-        let frame = encode_frame(envelope_bytes)?;
-        let mut w = self.write_half.lock().await;
-        match w.write_all(&frame).await {
-            Ok(()) => Ok(()),
-            Err(e) if is_peer_gone(&e) => {
-                self.reconnect_in_place(&mut w).await?;
-                w.write_all(&frame).await?;
-                Ok(())
-            }
-            Err(e) => Err(e.into()),
-        }
+        self.shared.send(&encode_frame(envelope_bytes)?).await
     }
 
     /// Convenience: publish a message with type + dst + structured payload. `src` defaults to our client name.
@@ -314,36 +175,40 @@ impl BusClient {
         dst: Option<&str>,
         payload: Option<rmpv::Value>,
     ) -> Result<(), BusClientError> {
-        let envelope = encode_simple(msg_type, Some(self.name.as_str()), dst, payload)?;
+        let envelope = encode_simple(msg_type, Some(self.shared.name.as_str()), dst, payload)?;
         self.publish_envelope(&envelope).await
     }
 
     /// Internal: respond `BUS_PONG` to broker `BUS_PING`. Called by the recv loop via the events channel — caller's
     /// poll loop pings us.
     pub async fn send_pong(&self) -> Result<(), BusClientError> {
-        let envelope = encode_simple("BUS_PONG", Some(self.name.as_str()), Some("broker"), None)?;
+        let envelope = encode_simple(
+            "BUS_PONG",
+            Some(self.shared.name.as_str()),
+            Some("broker"),
+            None,
+        )?;
         self.publish_envelope(&envelope).await
     }
 
-    /// Receive the next inbound event. Returns `None` when the recv task exits (broker closed, network error). Caller
-    /// filters on msg_type.
+    /// The next message. `None` only after [`BusClient::shutdown`].
     pub async fn recv(&self) -> Option<InboundEvent> {
         let mut rx = self.events_rx.lock().await;
         rx.recv().await
     }
 
-    /// Shut down the recv task explicitly. Idempotent.
+    /// End the connection for good. Idempotent.
     pub async fn shutdown(&self) {
-        let mut task_lock = self.recv_task.lock().await;
-        if let Some(task) = task_lock.take() {
-            task.abort();
+        self.shared.closed.cancel();
+        if let Some(task) = self.connection.lock().await.take() {
             let _ = task.await;
         }
+        let _ = self.shared.write_half.lock().await.shutdown().await;
     }
 
     /// Client name (matches `src` on outbound envelopes).
     pub fn name(&self) -> &str {
-        &self.name
+        &self.shared.name
     }
 }
 
@@ -370,55 +235,154 @@ fn build_subscribe_payload(name: &str, topics: &[&str], reply_only: bool) -> rmp
     ])
 }
 
-/// Recv loop — reads length-prefixed frames, decodes headers, dispatches to events_tx. Auto-handles `BUS_PING` by
-/// writing `BUS_PONG` directly via the shared write half (no caller intervention required); BUS_PING is consumed
-/// and never forwarded to events_tx. Per + 3-layer heartbeat hierarchy. Closes chunk 9D — without auto-PONG every
-/// Rust subscriber missed pongs and the broker dropped the connection at 15s, cascade-killing the kernel within
-/// 25-30s of every boot.
-async fn run_recv_loop(
-    mut read_half: tokio::net::unix::OwnedReadHalf,
+/// The `BUS_SUBSCRIBE` frame.
+fn subscribe_frame(
+    name: &str,
+    topics: &[&str],
+    reply_only: bool,
+) -> Result<Vec<u8>, BusClientError> {
+    let payload = build_subscribe_payload(name, topics, reply_only);
+    let envelope = encode_simple("BUS_SUBSCRIBE", Some(name), Some("broker"), Some(payload))?;
+    Ok(encode_frame(&envelope)?)
+}
+
+/// Connect and authenticate (the other side is `titan_bus::server::perform_handshake`).
+async fn open(
+    socket_path: &Path,
+    authkey: &[u8],
+) -> Result<(OwnedReadHalf, OwnedWriteHalf), BusClientError> {
+    let connected = UnixStream::connect(socket_path).await;
+    let mut stream = connected.map_err(|source| BusClientError::Connect {
+        path: socket_path.display().to_string(),
+        source,
+    })?;
+    let handshake = async {
+        let mut challenge = [0u8; FRAME_CHALLENGE_BYTES as usize];
+        stream.read_exact(&mut challenge).await?;
+        let response = compute_hmac(authkey, &challenge);
+        debug_assert_eq!(response.len(), FRAME_AUTH_TAG_BYTES as usize);
+        stream.write_all(&response).await
+    };
+    match tokio::time::timeout(HANDSHAKE_LIMIT, handshake).await {
+        Ok(done) => done?,
+        Err(_) => return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
+    }
+    Ok(stream.into_split())
+}
+
+impl Shared {
+    /// Write a frame, once more on the next connection if this one has ended.
+    async fn send(&self, frame: &[u8]) -> Result<(), BusClientError> {
+        let (link, error) = match self.write(frame).await {
+            Ok(()) => return Ok(()),
+            Err((_, e)) if !is_peer_gone(&e) => return Err(e.into()),
+            Err(lost) => lost,
+        };
+        let deadline = link.lost_at.unwrap_or_else(Instant::now) + PUBLISH_WAIT;
+        let mut links = self.link.subscribe();
+        let next = links.wait_for(|l| l.number > link.number);
+        let connected = tokio::time::timeout_at(deadline.into(), next).await.is_ok();
+        if !connected {
+            return Err(error.into());
+        }
+        self.write(frame).await.map_err(|(_, e)| e.into())
+    }
+
+    /// Write a frame to the connection there is, or say which one has ended.
+    async fn write(&self, frame: &[u8]) -> Result<(), (Link, std::io::Error)> {
+        let mut write_half = self.write_half.lock().await;
+        let link = *self.link.borrow();
+        if link.lost_at.is_some() {
+            return Err((link, std::io::ErrorKind::NotConnected.into()));
+        }
+        write_half.write_all(frame).await.map_err(|e| (link, e))
+    }
+
+    /// Connect again and repeat the subscription.
+    async fn connect_again(&self) -> Result<OwnedReadHalf, BusClientError> {
+        let (read_half, mut new) = open(&self.socket_path, &self.authkey).await?;
+        let mut write_half = self.write_half.lock().await;
+        if let Some((topics, reply_only)) = &*self.subscription.lock().await {
+            let topics: Vec<&str> = topics.iter().map(String::as_str).collect();
+            new.write_all(&subscribe_frame(&self.name, &topics, *reply_only)?)
+                .await?;
+        }
+        *write_half = new;
+        self.link.send_modify(|link| {
+            link.number += 1;
+            link.lost_at = None;
+        });
+        Ok(read_half)
+    }
+}
+
+/// Read what comes in, on one connection after the other, until the client is closed.
+async fn keep_connected(
+    shared: Arc<Shared>,
+    mut read_half: OwnedReadHalf,
     events_tx: mpsc::UnboundedSender<InboundEvent>,
-    write_half: SharedWrite,
-    name: String,
 ) {
+    let name = &shared.name;
+    let work = async {
+        let mut failures = 0u32;
+        loop {
+            let since = Instant::now();
+            let reason = read_messages(&mut read_half, &events_tx, &shared).await;
+            shared
+                .link
+                .send_modify(|link| link.lost_at = Some(Instant::now()));
+            warn!(name = %name, reason = %reason, "bus client: connection ended; connecting again");
+            // A broker that does not accept our key closes right after the handshake.
+            failures = if since.elapsed() >= LASTED {
+                0
+            } else {
+                failures + 1
+            };
+            read_half = loop {
+                if failures > 0 {
+                    let wait = RECONNECT_BASE.saturating_mul(1 << (failures - 1).min(5));
+                    tokio::time::sleep(wait.min(RECONNECT_MAX)).await;
+                }
+                match shared.connect_again().await {
+                    Ok(read_half) => break read_half,
+                    Err(e) => debug!(name = %name, err = %e, "bus client: not connected yet"),
+                }
+                failures += 1;
+            };
+            info!(name = %name, "bus client: connected again");
+        }
+    };
+    tokio::select! {
+        () = work => {}
+        () = shared.closed.cancelled() => {}
+    }
+}
+
+/// Pass on what one connection brings, until it ends; returns why. A `BUS_PING` is answered here and not passed
+/// on (the broker drops a client that is silent for 15 s).
+async fn read_messages(
+    read_half: &mut OwnedReadHalf,
+    events_tx: &mpsc::UnboundedSender<InboundEvent>,
+    shared: &Shared,
+) -> String {
     loop {
-        // Read 4-byte length prefix
         let mut prefix = [0u8; 4];
         if let Err(e) = read_half.read_exact(&mut prefix).await {
-            let _ = events_tx.send(InboundEvent::Disconnected {
-                reason: format!("read length prefix: {e}"),
-            });
-            return;
+            return format!("read length prefix: {e}");
         }
         let n = match decode_length_prefix(&prefix) {
-            Ok(v) => v,
-            Err(e) => {
-                let _ = events_tx.send(InboundEvent::Disconnected {
-                    reason: format!("frame too large: {e}"),
-                });
-                return;
-            }
+            Ok(n) if n as u64 <= FRAME_MAX_FRAME_BYTES => n,
+            Ok(n) => return format!("frame too large: {n} bytes"),
+            Err(e) => return format!("frame too large: {e}"),
         };
-        if n as u64 > FRAME_MAX_FRAME_BYTES {
-            let _ = events_tx.send(InboundEvent::Disconnected {
-                reason: format!("frame too large: {n} bytes"),
-            });
-            return;
-        }
         if n == 0 {
             // Empty frame — broker shouldn't send these but be lenient.
             continue;
         }
-
         let mut payload = vec![0_u8; n as usize];
         if let Err(e) = read_half.read_exact(&mut payload).await {
-            let _ = events_tx.send(InboundEvent::Disconnected {
-                reason: format!("read payload: {e}"),
-            });
-            return;
+            return format!("read payload: {e}");
         }
-
-        // Decode header
         let header: MsgHeader = match decode_header(&payload) {
             Ok(h) => h,
             Err(e) => {
@@ -426,53 +390,31 @@ async fn run_recv_loop(
                 continue;
             }
         };
-
-        let msg_type = match header.msg_type {
-            Some(t) => t,
-            None => {
-                debug!("bus_client: envelope missing 'type' field; dropping");
-                continue;
-            }
+        let Some(msg_type) = header.msg_type else {
+            debug!("bus_client: envelope missing 'type' field; dropping");
+            continue;
         };
-
         if msg_type == "BUS_PING" {
-            match encode_simple("BUS_PONG", Some(name.as_str()), Some("broker"), None) {
-                Ok(envelope) => match encode_frame(&envelope) {
-                    Ok(frame) => {
-                        let mut w = write_half.lock().await;
-                        if let Err(e) = w.write_all(&frame).await {
-                            // PONG write failed — broker likely closed.
-                            // Surface as Disconnected so the caller can
-                            // reconnect; do not fight a dead socket.
-                            let _ = events_tx.send(InboundEvent::Disconnected {
-                                reason: format!("BUS_PONG write failed: {e}"),
-                            });
-                            return;
-                        }
+            let pong = encode_simple("BUS_PONG", Some(&shared.name), Some("broker"), None)
+                .map_err(BusClientError::from)
+                .and_then(|envelope| Ok(encode_frame(&envelope)?));
+            match pong {
+                Ok(frame) => {
+                    if let Err((_, e)) = shared.write(&frame).await {
+                        return format!("BUS_PONG write failed: {e}");
                     }
-                    Err(e) => {
-                        warn!(err = ?e, "bus_client: failed to frame BUS_PONG");
-                    }
-                },
-                Err(e) => {
-                    warn!(err = ?e, "bus_client: failed to encode BUS_PONG");
                 }
+                Err(e) => warn!(err = %e, "bus_client: failed to encode BUS_PONG"),
             }
             continue;
         }
-
-        if events_tx
-            .send(InboundEvent::Message {
-                msg_type,
-                src: header.src,
-                dst: header.dst,
-                raw_bytes: payload,
-            })
-            .is_err()
-        {
-            // Receiver dropped — caller exited; clean shutdown.
-            return;
-        }
+        // The other end is gone only when the client is, and then this task ends too.
+        let _ = events_tx.send(InboundEvent::Message {
+            msg_type,
+            src: header.src,
+            dst: header.dst,
+            raw_bytes: payload,
+        });
     }
 }
 
@@ -643,22 +585,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connect_fails_with_wrong_authkey() {
-        let server_key = b"server-side-authkey-32-bytes-xx!".to_vec();
-        let client_key = b"WRONG-side-authkey-32-bytes-xxx!".to_vec();
-        let (_dir, path, _server_task) = fake_broker_handshake_only(server_key.clone()).await;
-
-        let client = BusClient::connect(&path, &client_key, "test")
-            .await
-            .expect("connect succeeds even with wrong key (server detects)");
-        // Wait up to 1s for Disconnected
-        let result = tokio::time::timeout(Duration::from_secs(1), client.recv()).await;
-        assert!(result.is_ok(), "recv should produce a Disconnected event");
-        let event = result.unwrap();
-        match event {
-            Some(InboundEvent::Disconnected { .. }) => {}
-            other => panic!("expected Disconnected, got {other:?}"),
-        }
+    async fn a_wrong_key_is_tried_less_and_less_often() {
+        // The server finds out, after `connect()` has returned: the client is refused each time it
+        // tries, and tries less and less often.
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("bus.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let client = BusClient::connect(&path, b"WRONG-side-authkey-32-bytes-xxx!", "test");
+        let mut tries = 0;
+        let refuse = async {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                tries += 1;
+                stream.write_all(&[7; 32]).await.unwrap();
+                let mut response = [0u8; FRAME_AUTH_TAG_BYTES as usize];
+                stream.read_exact(&mut response).await.unwrap();
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(refuse, async { client.await.unwrap().recv().await })
+        })
+        .await;
+        assert_eq!(tries, 4, "at 0, 0.25, 0.75 and 1.75 s");
     }
 
     #[test]

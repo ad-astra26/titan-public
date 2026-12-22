@@ -209,7 +209,6 @@ async fn bus_ping_not_forwarded_to_caller_events() {
                 "caller must NOT see BUS_PING; recv loop should swallow it"
             );
         }
-        other => panic!("expected SPHERE_PULSE Message, got {other:?}"),
     }
 
     let _ = server_task.await;

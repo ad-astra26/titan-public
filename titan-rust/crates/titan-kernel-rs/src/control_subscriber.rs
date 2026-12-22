@@ -167,10 +167,6 @@ async fn run(
                         // Other topics shouldn't arrive (we only subscribed two);
                         // ignore defensively.
                         Some(InboundEvent::Message { .. }) => {}
-                        Some(InboundEvent::Disconnected { reason }) => {
-                            warn!(reason = %reason, "control subscriber disconnected; reconnecting");
-                            break;
-                        }
                         None => {
                             warn!("control subscriber: event channel closed; reconnecting");
                             break;

@@ -3,8 +3,9 @@
 #![allow(dead_code)] // each test program uses its own part
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -179,11 +180,39 @@ impl Kernel {
 
     /// A client on the kernel's bus.
     pub async fn bus(&self, name: &str) -> titan_bus::BusClient {
-        let (_, any) = self.child("titan_hcl_api", 0);
-        let authkey = hex::decode(env_of(any, "TITAN_AUTHKEY_HEX").unwrap()).unwrap();
-        titan_bus::BusClient::connect(&self.path("bus.sock"), &authkey, name)
+        titan_bus::BusClient::connect(&self.path("bus.sock"), &self.authkey(), name)
             .await
             .unwrap()
+    }
+
+    /// A subscribed connection that does not come back when it ends, as a client does.
+    pub fn bare_connection(&self, name: &str, topic: &str) -> UnixStream {
+        let mut stream = until("the bus", || {
+            UnixStream::connect(self.path("bus.sock")).ok()
+        });
+        let mut challenge = [0u8; 32];
+        stream.read_exact(&mut challenge).unwrap();
+        let answer = titan_core::frame::compute_hmac(&self.authkey(), &challenge);
+        stream.write_all(&answer).unwrap();
+        let what = rmpv::Value::Map(vec![
+            ("name".into(), name.into()),
+            ("topics".into(), rmpv::Value::Array(vec![topic.into()])),
+        ]);
+        let subscribe = titan_bus::message::encode_simple(
+            "BUS_SUBSCRIBE",
+            Some(name),
+            Some("broker"),
+            Some(what),
+        );
+        let frame = titan_core::frame::encode_frame(&subscribe.unwrap()).unwrap();
+        stream.write_all(&frame).unwrap();
+        thread::sleep(Duration::from_millis(200)); // the bus has read it
+        stream
+    }
+
+    fn authkey(&self) -> Vec<u8> {
+        let (_, any) = self.child("titan_hcl_api", 0);
+        hex::decode(env_of(any, "TITAN_AUTHKEY_HEX").unwrap()).unwrap()
     }
 
     pub fn wait_for_log(&self, event: &str) {

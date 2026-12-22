@@ -231,14 +231,6 @@ pub async fn run_bus_dispatch_loop(
                     );
                 }
             },
-            InboundEvent::Disconnected { reason } => {
-                warn!(
-                    event = "BUS_DISCONNECTED",
-                    reason = %reason,
-                    "broker connection closed; exiting dispatch loop"
-                );
-                break;
-            }
         }
     }
 }
