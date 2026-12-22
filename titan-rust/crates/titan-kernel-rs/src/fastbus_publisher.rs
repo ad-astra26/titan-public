@@ -2,13 +2,12 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 use thiserror::Error;
 use titan_fastbus::{FastbusError, Message, MsgType, Ring};
-use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 /// Cadence for circadian publication: 1 Hz
@@ -27,7 +26,7 @@ pub enum FastbusPublisherError {
 /// Spawn the kernel-side fastbus publisher task.
 pub fn spawn_kernel_fastbus_publisher(
     fastbus_path: PathBuf,
-    shutdown: Arc<Notify>,
+    shutdown: CancellationToken,
 ) -> Result<JoinHandle<()>, FastbusPublisherError> {
     // Attach happens synchronously so attach errors propagate to kernel boot
     // (substrate hasn't started yet — kernel is the first attacher).
@@ -51,7 +50,7 @@ pub fn spawn_kernel_fastbus_publisher(
         pi_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
-            let shutdown_fut = shutdown.notified();
+            let shutdown_fut = shutdown.cancelled();
             tokio::select! {
                 _ = circadian_tick.tick() => {
                     let epoch = circadian_epoch.fetch_add(1, Ordering::Release);
@@ -124,12 +123,12 @@ mod tests {
     async fn publisher_spawn_attach_succeeds_with_zeroed_file() {
         let tmp = tempdir().unwrap();
         let path = make_fastbus_file(tmp.path());
-        let shutdown = Arc::new(Notify::new());
+        let shutdown = CancellationToken::new();
         let handle =
             spawn_kernel_fastbus_publisher(path, shutdown.clone()).expect("attach + spawn");
         // Let publisher run briefly, then shutdown
         tokio::time::sleep(Duration::from_millis(50)).await;
-        shutdown.notify_waiters();
+        shutdown.cancel();
         // Bounded await — task exits within reasonable time after shutdown
         let result = tokio::time::timeout(Duration::from_secs(2), handle).await;
         assert!(result.is_ok(), "publisher should exit on shutdown");
@@ -139,7 +138,7 @@ mod tests {
     async fn publisher_emits_at_least_one_event_in_first_second() {
         let tmp = tempdir().unwrap();
         let path = make_fastbus_file(tmp.path());
-        let shutdown = Arc::new(Notify::new());
+        let shutdown = CancellationToken::new();
         // Spawn publisher; let it run for a bit; verify a consumer-side
         // ring read picks up at least one message.
         let path_clone = path.clone();
@@ -158,7 +157,7 @@ mod tests {
                 break;
             }
         }
-        shutdown.notify_waiters();
+        shutdown.cancel();
         assert!(received > 0, "expected at least one fastbus event");
     }
 
@@ -166,7 +165,7 @@ mod tests {
     async fn publisher_attach_fails_for_missing_file() {
         let tmp = tempdir().unwrap();
         let path = tmp.path().join("nonexistent.bin");
-        let shutdown = Arc::new(Notify::new());
+        let shutdown = CancellationToken::new();
         let result = spawn_kernel_fastbus_publisher(path, shutdown);
         assert!(result.is_err());
     }

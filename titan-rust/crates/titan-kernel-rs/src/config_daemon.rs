@@ -385,7 +385,7 @@ fn log_config_errors(phase: &str, errs: &[ConfigError]) {
 pub async fn run_config_watch_loop<P, Fut>(
     mut slots: ConfigSlotSet,
     schema: Arc<ConfigSchema>,
-    shutdown: Arc<tokio::sync::Notify>,
+    shutdown: tokio_util::sync::CancellationToken,
     mut publish: P,
 ) where
     P: FnMut(&'static str, Vec<u8>) -> Fut,
@@ -430,7 +430,7 @@ pub async fn run_config_watch_loop<P, Fut>(
                     Err(e) => error!(err = %e, "config_daemon: reapply hard error — keeping last-good"),
                 }
             }
-            _ = shutdown.notified() => {
+            _ = shutdown.cancelled() => {
                 info!(event = "CONFIG_WATCH_STOP", "config_daemon: watch loop shutdown");
                 break;
             }

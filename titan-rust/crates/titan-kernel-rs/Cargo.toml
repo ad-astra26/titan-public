@@ -21,6 +21,7 @@ titan-fastbus = { path = "../titan-fastbus" }
 
 # Async runtime
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "signal", "sync", "fs", "io-util", "macros", "process"] }
+tokio-util.workspace = true
 
 clap = { workspace = true, features = ["derive", "env"] }
 

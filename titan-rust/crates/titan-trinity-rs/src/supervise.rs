@@ -165,7 +165,7 @@ pub struct UnifiedSpiritSupervisor {
     /// Boot config (binaries, env, paths) — shared across respawns.
     boot_config: std::sync::Arc<BootConfig>,
     /// Notifies substrate's main loop when escalation requests shutdown.
-    shutdown: std::sync::Arc<tokio::sync::Notify>,
+    shutdown: tokio_util::sync::CancellationToken,
     /// Whether substrate shutdown is in progress.
     shutdown_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Whether escalation resolved to terminate.
@@ -176,7 +176,7 @@ impl UnifiedSpiritSupervisor {
     /// Construct + register unified-spirit ChildSpec.
     pub fn new(
         boot_config: BootConfig,
-        shutdown: std::sync::Arc<tokio::sync::Notify>,
+        shutdown: tokio_util::sync::CancellationToken,
     ) -> Result<std::sync::Arc<Self>, titan_core::supervisor::SupervisorError> {
         // RecordingPublisher captures events for tracing/tests; substrate
         // doesn't own supervision.jsonl (kernel does).
@@ -331,7 +331,7 @@ impl UnifiedSpiritSupervisor {
                             );
                             self.terminate_requested
                                 .store(true, std::sync::atomic::Ordering::Release);
-                            self.shutdown.notify_waiters();
+                            self.shutdown.cancel();
                             return;
                         }
                         EscalationDecision::Terminate => {
@@ -341,7 +341,7 @@ impl UnifiedSpiritSupervisor {
                             );
                             self.terminate_requested
                                 .store(true, std::sync::atomic::Ordering::Release);
-                            self.shutdown.notify_waiters();
+                            self.shutdown.cancel();
                             return;
                         }
                         EscalationDecision::Halt => {

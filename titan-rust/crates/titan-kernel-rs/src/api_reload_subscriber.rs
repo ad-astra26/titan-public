@@ -1,13 +1,13 @@
 //! api_reload_subscriber — the kernel's FIRST inbound bus subscriber.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::Instant;
 
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use titan_bus::{BusClient, InboundEvent};
@@ -38,7 +38,7 @@ pub fn spawn_api_reload_subscriber(
     bus_socket: PathBuf,
     authkey: Vec<u8>,
     reload_tx: mpsc::Sender<ApiReloadCommand>,
-    shutdown: Arc<Notify>,
+    shutdown: CancellationToken,
 ) -> JoinHandle<()> {
     tokio::spawn(async move { run(bus_socket, authkey, reload_tx, shutdown).await })
 }
@@ -47,7 +47,7 @@ async fn run(
     bus_socket: PathBuf,
     authkey: Vec<u8>,
     reload_tx: mpsc::Sender<ApiReloadCommand>,
-    shutdown: Arc<Notify>,
+    shutdown: CancellationToken,
 ) {
     // Last reload command forwarded to the api watch loop — used to coalesce
     // duplicate triggers within RELOAD_DEDUP_WINDOW. Held across reconnects so
@@ -88,7 +88,7 @@ async fn run(
         // ── Receive loop ──────────────────────────────────────────────────
         loop {
             tokio::select! {
-                _ = shutdown.notified() => {
+                _ = shutdown.cancelled() => {
                     info!("api reload subscriber: shutdown — closing");
                     client.shutdown().await;
                     return;
@@ -160,10 +160,10 @@ async fn run(
 }
 
 /// Sleep `RECONNECT_DELAY`, or return `true` immediately if shutdown fired.
-async fn sleep_or_shutdown(shutdown: &Arc<Notify>) -> bool {
+async fn sleep_or_shutdown(shutdown: &CancellationToken) -> bool {
     tokio::select! {
         _ = tokio::time::sleep(RECONNECT_DELAY) => false,
-        _ = shutdown.notified() => true,
+        _ = shutdown.cancelled() => true,
     }
 }
 
@@ -250,7 +250,8 @@ mod tests {
     async fn reload_request_published_reaches_reload_channel() {
         use std::time::Duration;
         use titan_bus::{BusBroker, BusClient};
-        use tokio::sync::{mpsc, Notify};
+        use tokio::sync::mpsc;
+        use tokio_util::sync::CancellationToken;
 
         const AUTHKEY: &[u8] = b"shared-secret-32-bytes-exactly!!";
 
@@ -263,7 +264,7 @@ mod tests {
 
         // Spawn the kernel subscriber against it.
         let (tx, mut rx) = mpsc::channel::<ApiReloadCommand>(8);
-        let shutdown = Arc::new(Notify::new());
+        let shutdown = CancellationToken::new();
         let handle =
             spawn_api_reload_subscriber(sock.clone(), AUTHKEY.to_vec(), tx, shutdown.clone());
 
@@ -307,7 +308,7 @@ mod tests {
 
         // Clean shutdown.
         publisher.shutdown().await;
-        shutdown.notify_waiters();
+        shutdown.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
         broker.stop().await;
     }

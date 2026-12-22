@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use nix::sys::wait::{waitpid, WaitPidFlag};
 use nix::unistd::Pid;
-use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::kernel_supervisor::KernelChildSupervisor;
@@ -50,7 +50,10 @@ pub fn scan_orphan_zombies(my_pid: i32, tracked: &HashSet<i32>) -> HashSet<i32> 
 }
 
 /// The reaper loop. Spawned once from `kernel::run` after the supervisor exists; runs until shutdown.
-pub async fn run_orphan_reaper_loop(supervisor: Arc<KernelChildSupervisor>, shutdown: Arc<Notify>) {
+pub async fn run_orphan_reaper_loop(
+    supervisor: Arc<KernelChildSupervisor>,
+    shutdown: CancellationToken,
+) {
     let my_pid = std::process::id() as i32;
     let mut prev: HashSet<i32> = HashSet::new();
     let mut interval = tokio::time::interval(Duration::from_secs(REAP_INTERVAL_S));
@@ -62,7 +65,7 @@ pub async fn run_orphan_reaper_loop(supervisor: Arc<KernelChildSupervisor>, shut
     );
     loop {
         tokio::select! {
-            _ = shutdown.notified() => {
+            _ = shutdown.cancelled() => {
                 info!(event = "ORPHAN_REAPER_STOPPED");
                 break;
             }

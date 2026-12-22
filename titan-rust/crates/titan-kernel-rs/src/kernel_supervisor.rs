@@ -17,8 +17,9 @@ use titan_core::supervisor::{
     ChildSpec, EscalationDecision, MockDepProbe, Supervisor, SupervisorError,
 };
 use tokio::process::Child;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use crate::spawn::{
@@ -116,7 +117,7 @@ pub struct KernelChildSupervisor {
     /// Spawn config (binaries, env, paths) — shared by both children.
     spawn_config: Arc<SpawnConfig>,
     /// Notifies the steady-state loop that we want to exit (e.g. on `EscalationDecision::Terminate`).
-    shutdown: Arc<Notify>,
+    shutdown: CancellationToken,
     /// Whether kernel shutdown is in progress (used to distinguish clean exits during shutdown from unexpected
     /// crashes).
     shutdown_active: Arc<std::sync::atomic::AtomicBool>,
@@ -145,7 +146,7 @@ impl KernelChildSupervisor {
         spawn_config: SpawnConfig,
         boot_generation: u64,
         broker: Option<Arc<BusBroker>>,
-        shutdown: Arc<Notify>,
+        shutdown: CancellationToken,
         runtime: tokio::runtime::Handle,
         data_dir: &std::path::Path,
     ) -> Result<Arc<Self>, KernelSupervisorError> {
@@ -614,7 +615,7 @@ impl KernelChildSupervisor {
                             );
                             self.terminate_requested
                                 .store(true, std::sync::atomic::Ordering::Release);
-                            self.shutdown.notify_waiters();
+                            self.shutdown.cancel();
                             return;
                         }
                         EscalationDecision::Terminate => {
@@ -624,7 +625,7 @@ impl KernelChildSupervisor {
                             );
                             self.terminate_requested
                                 .store(true, std::sync::atomic::Ordering::Release);
-                            self.shutdown.notify_waiters();
+                            self.shutdown.cancel();
                             return;
                         }
                         EscalationDecision::Halt => {

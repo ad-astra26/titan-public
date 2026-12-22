@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use thiserror::Error;
 use titan_fastbus::{FastbusError, Message, MsgType, Ring};
-use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 /// Substrate-side polling cadence — how often the consumer task wakes to drain the ring. Matches the spirit
@@ -65,7 +65,7 @@ pub struct ConsumerStatsSnapshot {
 /// Spawn the substrate-side fastbus consumer task.
 pub fn spawn_substrate_fastbus_consumer(
     fastbus_path: PathBuf,
-    shutdown: Arc<Notify>,
+    shutdown: CancellationToken,
     stats: Arc<ConsumerStats>,
 ) -> Result<JoinHandle<()>, FastbusConsumerError> {
     let ring = Ring::attach(&fastbus_path)?;
@@ -82,7 +82,7 @@ pub fn spawn_substrate_fastbus_consumer(
         poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
-            let shutdown_fut = shutdown.notified();
+            let shutdown_fut = shutdown.cancelled();
             tokio::select! {
                 _ = poll_interval.tick() => {
                     // Drain everything currently available — bounded by ring
@@ -240,7 +240,7 @@ mod tests {
         publish_to_ring(&path, &Message::new(MsgType::PiHeartbeat, 3, 1, 100));
         // Spawn consumer
         let stats = Arc::new(ConsumerStats::default());
-        let shutdown = Arc::new(Notify::new());
+        let shutdown = CancellationToken::new();
         let _handle =
             spawn_substrate_fastbus_consumer(path, shutdown.clone(), stats.clone()).expect("spawn");
         // Let it drain
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(snap.pi_received, 1);
         assert_eq!(snap.decoded_ok, 3);
         assert_eq!(snap.decode_errors, 0);
-        shutdown.notify_waiters();
+        shutdown.cancel();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -258,7 +258,7 @@ mod tests {
         let tmp = tempdir().unwrap();
         let path = tmp.path().join("nonexistent.bin");
         let stats = Arc::new(ConsumerStats::default());
-        let shutdown = Arc::new(Notify::new());
+        let shutdown = CancellationToken::new();
         let result = spawn_substrate_fastbus_consumer(path, shutdown, stats);
         assert!(result.is_err());
     }

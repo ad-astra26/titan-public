@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use thiserror::Error;
-use tokio::sync::Notify;
 use tokio::time::{Duration, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use titan_bus::client::BusClient;
@@ -114,12 +114,12 @@ impl BodyCycleSlots {
     }
 }
 
-/// Run the substrate body cycle loop. Per step 5 + defensive error handling. Returns when `shutdown.notified()`
+/// Run the substrate body cycle loop. Per step 5 + defensive error handling. Returns when `shutdown.cancelled()`
 /// fires.
 pub async fn run_substrate_body_cycle(
     mut slots: BodyCycleSlots,
     bus_client: Arc<BusClient>,
-    shutdown: Arc<Notify>,
+    shutdown: CancellationToken,
     data_dir: std::path::PathBuf,
 ) {
     let mut state = SubstrateState::new(data_dir);
@@ -141,7 +141,7 @@ pub async fn run_substrate_body_cycle(
                 tick_count = tick_count.wrapping_add(1);
                 run_one_tick(&mut state, &mut slots, &bus_client, tick_count).await;
             }
-            _ = shutdown.notified() => {
+            _ = shutdown.cancelled() => {
                 info!(
                     event = "BODY_CYCLE_STOPPED",
                     reason = "shutdown",
@@ -651,7 +651,7 @@ mod tests {
         // Set up a fake broker so we have a real BusClient.
         let bus_client = build_test_bus_client().await;
 
-        let shutdown = Arc::new(Notify::new());
+        let shutdown = CancellationToken::new();
         let shutdown_for_task = shutdown.clone();
         let task = tokio::spawn(async move {
             run_substrate_body_cycle(
@@ -667,7 +667,7 @@ mod tests {
         // wait to be robust to test-runner scheduling jitter.
         tokio::time::sleep(Duration::from_millis(3_700)).await;
 
-        shutdown.notify_waiters();
+        shutdown.cancel();
         // Task should exit within 1s (well below grace).
         let result = tokio::time::timeout(Duration::from_secs(2), task).await;
         assert!(

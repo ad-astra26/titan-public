@@ -6,6 +6,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::interval;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use titan_core::constants::{KERNEL_CIRCADIAN_PERIOD_S, KERNEL_CIRCADIAN_TICK_INTERVAL_S};
@@ -104,7 +105,7 @@ impl Default for CircadianClock {
 pub async fn run_circadian_loop(
     clock: Arc<Mutex<CircadianClock>>,
     slot: Arc<AsyncMutex<Slot>>,
-    shutdown: Arc<tokio::sync::Notify>,
+    shutdown: CancellationToken,
 ) {
     let start = clock.lock().state().encode();
     if let Err(e) = slot.lock().await.write(&start) {
@@ -125,7 +126,7 @@ pub async fn run_circadian_loop(
                     warn!(err = ?e, "circadian: slot write failed");
                 }
             }
-            _ = shutdown.notified() => {
+            _ = shutdown.cancelled() => {
                 debug!("circadian loop: shutdown received");
                 return;
             }

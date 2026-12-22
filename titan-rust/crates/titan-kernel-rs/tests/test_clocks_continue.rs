@@ -162,3 +162,18 @@ fn after_a_crash_no_beat_is_used_twice() {
     first_beat_after(root, last);
     stop(kernel, Signal::SIGTERM);
 }
+
+#[test]
+fn a_stop_that_lands_on_a_beat_does_not_wait_out_the_grace_period() {
+    let dir = fresh();
+    let kernel = start(dir.path());
+    // The beat has just been written: its loop is busy, not waiting for a signal.
+    first_beat_after(dir.path(), beat(dir.path()) + 2);
+    let asked = Instant::now();
+    stop(kernel, Signal::SIGTERM);
+    let took = asked.elapsed();
+    assert!(
+        took < Duration::from_secs(1),
+        "the stop took {took:?} (usually 0.05 s, grace period 10 s)"
+    );
+}

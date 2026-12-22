@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use titan_bus::BusBroker;
@@ -312,7 +312,8 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
             .map_err(|e| KernelError::SlotRegistry(format!("{e:?}")))?,
     ));
 
-    let shutdown = Arc::new(Notify::new());
+    // Stays given once given: a loop that is busy when the stop comes still sees it afterwards.
+    let shutdown = CancellationToken::new();
 
     let runtime_handle = tokio::runtime::Handle::current();
     let epoch_publisher: Arc<dyn EpochTickPublisher> = Arc::new(BrokerEpochPublisher::new(
@@ -545,7 +546,7 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
         tokio::select! {
             _ = sigterm.recv() => info!(reason = "SIGTERM", "shutdown signal received"),
             _ = sigint.recv() => info!(reason = "SIGINT", "shutdown signal received"),
-            _ = shutdown.notified() => info!(
+            _ = shutdown.cancelled() => info!(
                 reason = "supervisor_escalation",
                 terminate_requested = kernel_supervisor.terminate_requested(),
                 "supervisor signaled shutdown (escalation cascade)"
@@ -561,7 +562,7 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
         "kernel shutdown begin"
     );
     kernel_supervisor.mark_shutdown_active();
-    shutdown.notify_waiters();
+    shutdown.cancel();
 
     children.sigterm_all().await; // retained: no-op today, future-proofs the registry path
     kernel_supervisor.sigterm_children().await;
@@ -569,7 +570,7 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
     let mut clock_tasks = [circadian_handle, pi_handle, snapshot_handle];
 
     // fast L0/L1 drain: the kernel-internal loops resolve on
-    // shutdown.notify_waiters(); substrate (L1) + guardian_hcl exit quickly.
+    // shutdown.cancel(); substrate (L1) + guardian_hcl exit quickly.
     // Bounded by KERNEL_SHUTDOWN_GRACE_S.
     let _ = tokio::time::timeout(Duration::from_secs_f64(KERNEL_SHUTDOWN_GRACE_S), async {
         for task in &mut clock_tasks {
@@ -585,7 +586,7 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
         if let Some(h) = python_watch_handle {
             let _ = h.await;
         }
-        // B9.d api reload subscriber exits on shutdown.notified().
+        // B9.d api reload subscriber exits on shutdown.cancelled().
         let _ = api_reload_subscriber_handle.await;
     })
     .await;

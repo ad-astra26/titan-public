@@ -28,7 +28,7 @@ use tracing::{error, info};
 
 use std::sync::Arc;
 
-use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 use crate::boot::{install_prctl, log_boot_starting, BootConfig};
 use crate::cli::Cli;
@@ -67,7 +67,7 @@ async fn main() -> ExitCode {
 
     log_boot_starting(&cfg);
 
-    let shutdown = Arc::new(Notify::new());
+    let shutdown = CancellationToken::new();
 
     // Step S6 (PLAN): attach to kernel-pre-allocated fastbus.bin
     // spawn consumer task. Per trinity-rs row "consumes circadian
@@ -202,7 +202,7 @@ async fn main() -> ExitCode {
         tokio::select! {
             _ = sigterm.recv() => info!(reason = "SIGTERM", "shutdown signal received"),
             _ = sigint.recv() => info!(reason = "SIGINT", "shutdown signal received"),
-            _ = shutdown.notified() => info!(
+            _ = shutdown.cancelled() => info!(
                 reason = "supervisor_escalation",
                 "supervisor signaled shutdown (escalation cascade)"
             ),
@@ -223,7 +223,7 @@ async fn main() -> ExitCode {
     if let Some(sup) = unified_spirit_supervisor.as_ref() {
         sup.mark_shutdown_active();
     }
-    shutdown.notify_waiters();
+    shutdown.cancel();
 
     children.sigterm_all();
     // Take ownership of the child OUT of the mutex BEFORE the await — clippy

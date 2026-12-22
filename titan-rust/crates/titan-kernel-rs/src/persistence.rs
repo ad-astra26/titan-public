@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use titan_clocks::{CircadianClock, PiHeartbeat};
@@ -174,7 +174,7 @@ impl KernelClocks {
 
 /// Save the clocks every `KERNEL_SNAPSHOT_INTERVAL_S` (1 Hz, + B11), beats [`SNAPSHOT_BEAT_LEAD`] ahead, until
 /// shutdown. The exact last state is saved by the kernel once the clocks have stopped.
-pub async fn run_snapshot_loop(path: PathBuf, clocks: KernelClocks, shutdown: Arc<Notify>) {
+pub async fn run_snapshot_loop(path: PathBuf, clocks: KernelClocks, shutdown: CancellationToken) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs_f64(
         KERNEL_SNAPSHOT_INTERVAL_S,
     ));
@@ -186,7 +186,7 @@ pub async fn run_snapshot_loop(path: PathBuf, clocks: KernelClocks, shutdown: Ar
                     warn!(err = ?e, path = ?path, "L0 snapshot write failed");
                 }
             }
-            _ = shutdown.notified() => {
+            _ = shutdown.cancelled() => {
                 debug!("L0 snapshot loop: shutdown received");
                 return;
             }

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::interval;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use titan_core::constants::KERNEL_PI_HEARTBEAT_INTERVAL_S;
@@ -158,7 +159,7 @@ pub async fn run_pi_heartbeat_loop(
     pi_slot: Arc<AsyncMutex<Slot>>,
     epoch_slot: Arc<AsyncMutex<Slot>>,
     publisher: Arc<dyn EpochTickPublisher>,
-    shutdown: Arc<tokio::sync::Notify>,
+    shutdown: CancellationToken,
 ) {
     let start = {
         let hb = clock.lock();
@@ -183,7 +184,7 @@ pub async fn run_pi_heartbeat_loop(
                     warn!(err = %e, "pi-heartbeat: KERNEL_EPOCH_TICK publish failed");
                 }
             }
-            _ = shutdown.notified() => {
+            _ = shutdown.cancelled() => {
                 debug!("pi-heartbeat loop: shutdown received");
                 return;
             }
@@ -351,7 +352,7 @@ mod tests {
         let epoch_slot = Arc::new(AsyncMutex::new(Slot::create(&epoch_path, 1, 8).unwrap()));
         let publisher = Arc::new(RecordingPublisher::new());
         let publisher_dyn: Arc<dyn EpochTickPublisher> = publisher.clone();
-        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let shutdown = CancellationToken::new();
 
         let pi_clone = pi_slot.clone();
         let epoch_clone = epoch_slot.clone();
@@ -370,7 +371,7 @@ mod tests {
         // Real-time sleep ~1.1s — allows >2 ticks at ~3 Hz
         tokio::time::sleep(Duration::from_secs_f64(1.1)).await;
 
-        shutdown.notify_waiters();
+        shutdown.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
 
         let count = publisher.count();
@@ -403,7 +404,7 @@ mod tests {
             Slot::create(dir.path().join("epoch.bin"), 1, 8).unwrap(),
         ));
         let publisher: Arc<dyn EpochTickPublisher> = Arc::new(NoopPublisher);
-        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let shutdown = CancellationToken::new();
 
         let pi_clone = pi_slot.clone();
         let epoch_clone = epoch_slot.clone();
@@ -420,7 +421,7 @@ mod tests {
         });
 
         tokio::time::sleep(Duration::from_millis(50)).await;
-        shutdown.notify_waiters();
+        shutdown.cancel();
         let result = tokio::time::timeout(Duration::from_secs(2), task).await;
         assert!(result.is_ok(), "loop should exit within 2s after shutdown");
     }

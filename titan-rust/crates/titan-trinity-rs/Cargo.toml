@@ -24,6 +24,7 @@ titan-schumann = { path = "../titan-schumann" }
 titan-state = { path = "../titan-state" }
 nix = { workspace = true, features = ["signal", "process"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "time", "macros", "sync", "process"] }
+tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 clap.workspace = true

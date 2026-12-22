@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use tokio::process::Child;
-use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 /// Counters surfaced to telemetry + tests.
@@ -41,7 +41,7 @@ pub struct SubstrateWatchSnapshot {
 /// appropriate event + bumps stats.
 pub fn spawn_substrate_watch(
     child_slot: Arc<Mutex<Option<Child>>>,
-    shutdown: Arc<Notify>,
+    shutdown: CancellationToken,
     stats: Arc<SubstrateWatchStats>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -56,7 +56,7 @@ pub fn spawn_substrate_watch(
         let pid = child.id();
         info!(pid, "substrate_watch: supervising substrate child");
 
-        let shutdown_fut = shutdown.notified();
+        let shutdown_fut = shutdown.cancelled();
         tokio::select! {
             wait_result = child.wait() => {
                 // Substrate exited on its own — unexpected.
@@ -116,7 +116,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn watch_task_no_child_logs_warn_and_exits() {
         let slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
-        let shutdown = Arc::new(Notify::new());
+        let shutdown = CancellationToken::new();
         let stats = Arc::new(SubstrateWatchStats::default());
         let handle = spawn_substrate_watch(slot, shutdown, stats.clone());
         let result = tokio::time::timeout(Duration::from_secs(2), handle).await;
@@ -132,7 +132,7 @@ mod tests {
         // as an unexpected exit since shutdown was never signaled.
         let child = spawn_test_child("0");
         let slot = Arc::new(Mutex::new(Some(child)));
-        let shutdown = Arc::new(Notify::new());
+        let shutdown = CancellationToken::new();
         let stats = Arc::new(SubstrateWatchStats::default());
         let handle = spawn_substrate_watch(slot, shutdown, stats.clone());
         // Wait for the watch task to observe the child's quick exit
@@ -153,14 +153,14 @@ mod tests {
         let child = spawn_test_child("60");
         let pid = child.id();
         let slot = Arc::new(Mutex::new(Some(child)));
-        let shutdown = Arc::new(Notify::new());
+        let shutdown = CancellationToken::new();
         let stats = Arc::new(SubstrateWatchStats::default());
         let handle = spawn_substrate_watch(slot, shutdown.clone(), stats.clone());
 
         // Give it a moment to start watching
         tokio::time::sleep(Duration::from_millis(50)).await;
         // Signal shutdown
-        shutdown.notify_waiters();
+        shutdown.cancel();
         // Kill the child externally (simulating SpawnedChildren::sigterm_all)
         if let Some(p) = pid {
             let _ = std::process::Command::new("kill")
@@ -183,7 +183,7 @@ mod tests {
 
         // Scenario A: child dies, no shutdown signal
         let slot_a = Arc::new(Mutex::new(Some(spawn_test_child("0"))));
-        let shutdown_a = Arc::new(Notify::new());
+        let shutdown_a = CancellationToken::new();
         let h_a = spawn_substrate_watch(slot_a, shutdown_a, stats_unexpected.clone());
         let _ = tokio::time::timeout(Duration::from_secs(5), h_a).await;
 
@@ -191,10 +191,10 @@ mod tests {
         let child_b = spawn_test_child("30");
         let pid_b = child_b.id();
         let slot_b = Arc::new(Mutex::new(Some(child_b)));
-        let shutdown_b = Arc::new(Notify::new());
+        let shutdown_b = CancellationToken::new();
         let h_b = spawn_substrate_watch(slot_b, shutdown_b.clone(), stats_clean.clone());
         tokio::time::sleep(Duration::from_millis(50)).await;
-        shutdown_b.notify_waiters();
+        shutdown_b.cancel();
         if let Some(p) = pid_b {
             let _ = std::process::Command::new("kill")
                 .args(["-TERM", &p.to_string()])

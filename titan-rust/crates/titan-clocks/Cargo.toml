@@ -11,6 +11,7 @@ description = "Circadian + π-heartbeat clocks for Titan microkernel v2 Phase C 
 titan-core = { path = "../titan-core" }
 titan-state = { path = "../titan-state" }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "macros"] }
+tokio-util.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 parking_lot.workspace = true
