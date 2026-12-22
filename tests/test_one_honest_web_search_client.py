@@ -56,8 +56,8 @@ class World:
         return [r for r in self.requests if r.url.path == "/search"]
 
 
-@pytest.fixture
-def world(monkeypatch):
+def stand_in_world(monkeypatch) -> World:
+    """Put `World` on the wire for the length of one test."""
     w = World()
     real = httpx.AsyncClient
 
@@ -68,6 +68,11 @@ def world(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", client)
     monkeypatch.setattr(wsc, "_api", lambda: ("http://127.0.0.1:7777", "test-key"))
     return w
+
+
+@pytest.fixture
+def world(monkeypatch):
+    return stand_in_world(monkeypatch)
 
 
 def _search(question=QUESTION, **kw):

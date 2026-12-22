@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from typing import Optional
 
 import httpx
 
+from titan_hcl.core.shadow_data_dir import resolve_data_path
 from titan_hcl.logic.knowledge_backends import fetch_wikipedia_summary
 from titan_hcl.params import get_params
 
@@ -17,6 +20,9 @@ log = logging.getLogger(__name__)
 SEARCH_TIMEOUT_S = 20.0   # the service itself waits for slow engines (~9-12 s seen)
 SUBJECT_TIMEOUT_S = 8.0
 PAGE_TIMEOUT_S = 5.0
+# The general engines go out through a small shared proxy account. A constant, not a setting: a running kernel keeps the
+# config schema it booted with, so a new key would make it refuse every configuration change until its next restart.
+SEARCHES_PER_DAY = 40
 
 _SUBJECT_INSTRUCTION = (
     "Name the ONE thing this text asks a factual question about, as the title of its encyclopedia article (a place, "
@@ -45,6 +51,26 @@ class SearchAnswer:
     engines_answered: list[str] = field(default_factory=list)
     engines_down: list[str] = field(default_factory=list)
     bytes_received: int = 0
+
+
+def _count_db() -> str:
+    """The research cache's file — the one store every searching process already opens."""
+    return str(resolve_data_path("data/search_cache.db"))
+
+
+def _take_a_place() -> bool:
+    """Take one of the `SEARCHES_PER_DAY` places of the last 24 hours; False when none is free."""
+    now = time.time()
+    with closing(sqlite3.connect(_count_db(), timeout=5.0, isolation_level=None)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE IF NOT EXISTS web_search_log (ts REAL NOT NULL)")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM web_search_log WHERE ts <= ?", (now - 7 * 86400,))
+        used = conn.execute("SELECT COUNT(*) FROM web_search_log WHERE ts > ?", (now - 86400,)).fetchone()[0]
+        if used < SEARCHES_PER_DAY:
+            conn.execute("INSERT INTO web_search_log(ts) VALUES (?)", (now,))
+        conn.execute("COMMIT")
+    return used < SEARCHES_PER_DAY
 
 
 def _api() -> tuple[str, str]:
@@ -87,6 +113,13 @@ async def _subject_page(question: str) -> tuple[str, Optional[dict]]:
 
 async def _ask_service(question: str, searxng_url: str) -> tuple[list[dict], list[str], int]:
     """(rows, engines that did not answer, bytes) from the search service. Raises `CouldNotLook`."""
+    try:
+        free = await asyncio.to_thread(_take_a_place)
+    except sqlite3.Error as e:
+        log.error("[WebSearch] the search count cannot be kept (%s) — not searching", e)
+        raise CouldNotLook("the count of today's searches cannot be read") from e
+    if not free:
+        raise CouldNotLook(f"all {SEARCHES_PER_DAY} web searches of the last 24 hours are used")
     base = searxng_url.rstrip("/").removesuffix("/search")
     try:
         # The service is on this machine: never through a proxy.
