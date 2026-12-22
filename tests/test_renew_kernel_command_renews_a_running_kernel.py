@@ -77,6 +77,8 @@ def _renew(titan_id, folder):
     return subprocess.run(
         [sys.executable, REPO / "scripts" / "renew_kernel.py", "--titan-id", titan_id,
          "--data-dir", folder / "data", "--timeout", "20"],
+        # As in Titan's own service: `scripts/titan_hcl.py` must not hide the package `titan_hcl`.
+        env={**os.environ, "PYTHONPATH": f"{REPO}/scripts:{REPO}"},
         cwd=REPO, capture_output=True, text=True, timeout=60)
 
 
