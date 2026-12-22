@@ -45,6 +45,9 @@ pub enum KernelError {
     /// Fastbus attach failed → exit 5 (shm). chunk C3-6 addition.
     #[error("fastbus attach failed: {0}")]
     FastbusAttach(String),
+    /// The merged configuration violates the canonical schema → exit 2. The kernel never boots non-canonical.
+    #[error("configuration is not canonical: {0}")]
+    ConfigInvalid(String),
     /// Substrate placeholder spawn failed → exit 6.
     #[error("substrate spawn failed: {0}")]
     SubstrateSpawn(String),
@@ -65,6 +68,7 @@ impl KernelError {
             | KernelError::CgnSlot(_)
             | KernelError::FastbusAttach(_) => KernelExitCode::ShmCreateFailure,
             KernelError::BrokerStart(_) => KernelExitCode::BusBindFailure,
+            KernelError::ConfigInvalid(_) => KernelExitCode::ConfigError,
             KernelError::SubstrateSpawn(_) => KernelExitCode::ChildLimitReached,
             KernelError::Persistence(_) => KernelExitCode::Generic,
             KernelError::Supervisor(_) => KernelExitCode::Generic,
@@ -226,11 +230,7 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
         .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
         .unwrap_or(true);
     let config_slots = if config_daemon_enabled {
-        let schema_path = cli
-            .config
-            .parent()
-            .map(|p| p.join("config_schema.toml"))
-            .unwrap_or_else(|| PathBuf::from("config_schema.toml"));
+        let schema_path = crate::config_daemon::schema_path_for(&cli.config);
         match crate::config_schema::ConfigSchema::load(&schema_path) {
             Ok(schema) => {
                 let schema = Arc::new(schema);
@@ -238,7 +238,7 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
                     &shm_dir,
                     &cli.config,
                     &schema,
-                    false,
+                    true,
                 ) {
                     Ok(set) => {
                         info!(
@@ -251,8 +251,8 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
                     }
                     Err(e) => {
                         error!(event = "CONFIG_DAEMON_SEED_FAIL", err = %e,
-                            "config seed failed — config daemon disabled this boot");
-                        None
+                            "config seed failed — refusing to boot");
+                        return Err(KernelError::ConfigInvalid(e));
                     }
                 }
             }

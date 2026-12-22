@@ -70,6 +70,12 @@ pub struct Cli {
     /// Path to `titan_hcl/config.toml`.
     #[arg(long, default_value = "titan_hcl/config.toml")]
     pub config: PathBuf,
+
+    /// Check the configuration and exit: `0` = the kernel would boot on it, `2` = it would not (every offending key
+    /// is printed). Runs the kernel's own validation and nothing else — no shared memory, no socket, no child process
+    /// — so it is safe to run beside a live Titan, before a start or restart stops anything.
+    #[arg(long)]
+    pub check_config: bool,
 }
 
 impl Cli {

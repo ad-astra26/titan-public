@@ -34,6 +34,11 @@ use crate::kernel::{run, KernelRunOptions};
 async fn main() -> ExitCode {
     let cli = Cli::parse();
 
+    // Check-only run: before logging, before prctl, before anything a boot does.
+    if cli.check_config {
+        return check_config_and_exit(&cli);
+    }
+
     let _log_guard = logging::init(cli.log_level.to_tracing(), cli.titan_id.as_str());
 
     // (1): kernel sets PR_SET_CHILD_SUBREAPER so orphaned
@@ -94,6 +99,36 @@ async fn main() -> ExitCode {
                 "kernel boot/run failed"
             );
             exit_code.to_exit_code()
+        }
+    }
+}
+
+/// `--check-config`: plain lines on stdout (it is read by a person and by the start/restart gate), exit 0 or the
+/// kernel's own config-error code.
+fn check_config_and_exit(cli: &Cli) -> ExitCode {
+    match crate::config_daemon::check(&cli.config) {
+        Ok(report) if report.errors.is_empty() => {
+            println!(
+                "CONFIG_CHECK_OK sections={} schema_keys={} config={}",
+                report.sections,
+                report.schema_keys,
+                cli.config.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(report) => {
+            for e in &report.errors {
+                println!("CONFIG_INVALID {}={}", e.key, e.detail);
+            }
+            println!(
+                "CONFIG_CHECK_FAILED invalid={} — the kernel would refuse to boot on this configuration",
+                report.errors.len()
+            );
+            crate::exit::KernelExitCode::ConfigError.to_exit_code()
+        }
+        Err(e) => {
+            println!("CONFIG_CHECK_FAILED unreadable: {e}");
+            crate::exit::KernelExitCode::ConfigError.to_exit_code()
         }
     }
 }

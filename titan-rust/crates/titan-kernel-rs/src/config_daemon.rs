@@ -73,6 +73,50 @@ fn read_toml(path: &Path) -> Result<toml::Value, String> {
         .map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
+/// The schema that governs a `--config` path: its sibling `config_schema.toml`.
+pub fn schema_path_for(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .map(|p| p.join("config_schema.toml"))
+        .unwrap_or_else(|| PathBuf::from("config_schema.toml"))
+}
+
+/// THE definition of a valid configuration: merge the sources, validate the result against the schema. Boot seed,
+/// live re-apply and the check-only run all call this, so they cannot disagree about what is valid. `Err` = a
+/// source could not be read or parsed; `Ok((merged, errors))` with a non-empty `errors` = non-canonical.
+pub fn merge_and_validate(
+    sources: &SourcePaths,
+    schema: &ConfigSchema,
+) -> Result<(toml::Value, Vec<ConfigError>), String> {
+    let merged = merge_config(sources)?;
+    let errs = schema.validate(&merged);
+    Ok((merged, errs))
+}
+
+/// What a check-only run found.
+#[derive(Debug)]
+pub struct CheckReport {
+    /// Top-level sections the merged configuration holds.
+    pub sections: usize,
+    /// Keys the schema declares.
+    pub schema_keys: usize,
+    /// Every violation; empty ⇒ this configuration boots and re-applies.
+    pub errors: Vec<ConfigError>,
+}
+
+/// CHECK ONLY: would the kernel boot on the configuration at `config_path`? Reads the same files the boot seed
+/// reads and runs the same validation; creates no slot, binds nothing, starts nothing. `Err` = schema or a source
+/// unreadable/unparseable.
+pub fn check(config_path: &Path) -> Result<CheckReport, String> {
+    let schema = ConfigSchema::load(schema_path_for(config_path))?;
+    let (merged, errors) = merge_and_validate(&SourcePaths::resolve(config_path), &schema)?;
+    Ok(CheckReport {
+        sections: section_payloads(&merged).len(),
+        schema_keys: schema.len(),
+        errors,
+    })
+}
+
 /// Merge {params ⊎ config} + secrets overlay. params + config are disjoint, so the first merge is a union;
 /// secrets overlays named keys. A missing secrets file is non-fatal (returns the params⊎config merge).
 pub fn merge_config(sources: &SourcePaths) -> Result<toml::Value, String> {
@@ -194,9 +238,9 @@ impl ConfigSlotSet {
         &self.sources
     }
 
-    /// BOOT SEED (B3): merge → validate → create + write one slot per section. `fatal_on_invalid` ⇒ propagate a
-    /// schema failure as Err; passes `false` (log loudly, still seed — nothing reads the slots yet). Resolves sources
-    /// from the kernel `--config` path (params sibling + ~/.titan/secrets.toml).
+    /// BOOT SEED (B3): merge → validate → create + write one slot per section. `fatal_on_invalid` ⇒ a schema failure
+    /// is returned as Err — what the kernel passes at boot. `false` (log loudly, still seed) is for tests of the seed
+    /// itself. Resolves sources from the kernel `--config` path (params sibling + ~/.titan/secrets.toml).
     pub fn seed(
         shm_dir: &Path,
         config_path: &Path,
@@ -218,9 +262,7 @@ impl ConfigSlotSet {
         schema: &ConfigSchema,
         fatal_on_invalid: bool,
     ) -> Result<Self, String> {
-        let merged = merge_config(&sources)?;
-
-        let errs = schema.validate(&merged);
+        let (merged, errs) = merge_and_validate(&sources, schema)?;
         if !errs.is_empty() {
             log_config_errors("seed", &errs);
             if fatal_on_invalid {
@@ -268,8 +310,7 @@ impl ConfigSlotSet {
     /// Re-merge + validate + write changed slots. Validation errors ⇒ NO write (last-good retained) + errors
     /// returned. Hard IO/parse failure ⇒ Err.
     pub fn reapply(&mut self, schema: &ConfigSchema) -> Result<ApplyResult, String> {
-        let merged = merge_config(&self.sources)?;
-        let errs = schema.validate(&merged);
+        let (merged, errs) = merge_and_validate(&self.sources, schema)?;
         if !errs.is_empty() {
             return Ok(ApplyResult {
                 errors: errs,
