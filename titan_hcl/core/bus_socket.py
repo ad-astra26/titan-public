@@ -696,7 +696,9 @@ class BusSocketClient:
                 self._connected_event.set()
                 if not first:
                     self._reconnect_count += 1
-                self._flush_outbound_buffer()
+                # What publish() buffered while there was no connection: the writer thread sends it,
+                # and only the writer thread. When this thread emptied the buffer
+                # as well, both took the same frame and it was sent twice.
                 self._outbound_event.set()
                 # Recv loop blocks here until EOF/error
                 self._recv_loop(sock)
