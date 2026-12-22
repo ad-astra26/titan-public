@@ -329,11 +329,6 @@ webshare_static_url = ""  # http://USER:PASS@HOST:PORT
 # X Session — Saved X login session, filled in automatically.
 auth_session = ""  # populated by plugin after first login
 
-# --- Limits & Thresholds ---
-max_replies_per_day = 10
-max_likes_per_day = 15
-# Interval (seconds) to check for mentions/replies
-engagement_check_interval = 3600 # 1 hour
 
 [expressive]
 # --- Titan Studio: Centralized Expressive Engine ---

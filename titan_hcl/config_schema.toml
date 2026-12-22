@@ -21,6 +21,7 @@
 "backup.auto_fund_avg_uploads_per_day" = {type="float", constraint=">0", reload="hot", owner=["backup"], sensitive=false}
 "backup.auto_fund_daily_cap_sol" = {type="float", constraint="0..1", reload="hot", owner=["backup"], sensitive=false}
 "backup.auto_fund_enabled" = {type="bool", constraint="", reload="hot", owner=["backup"], sensitive=false}
+"backup.backup_config_toml" = {type="bool", constraint="", reload="hot", owner=["backup"], sensitive=false}
 "backup.auto_fund_meditation_reserve_sol" = {type="float", constraint="0..1", reload="hot", owner=["backup"], sensitive=false}
 "backup.auto_fund_min_runway_days" = {type="float", constraint=">0", reload="hot", owner=["backup"], sensitive=false}
 "backup.auto_fund_target_runway_days" = {type="float", constraint=">0", reload="hot", owner=["backup"], sensitive=false}
@@ -59,6 +60,7 @@
 "backup.timechain_mode" = {type="str", constraint="", reload="hot", owner=["backup"], sensitive=false}
 "backup.unified_v2_enabled" = {type="bool", constraint="", reload="hot", owner=["backup"], sensitive=false}
 "backup.upload_verification_enabled" = {type="bool", constraint="", reload="hot", owner=["backup"], sensitive=false}
+"backup.zk_compressed_audit_enabled" = {type="bool", constraint="", reload="hot", owner=["backup"], sensitive=false}
 "cgn.cgn_iql_enabled" = {type="bool", constraint="", reload="hot", owner=["cgn"], sensitive=false}
 "channels.discord_bot_token" = {type="str", constraint="", reload="hot", owner=["agency_worker"], sensitive=true}
 "channels.discord_enabled" = {type="bool", constraint="", reload="hot", owner=["agency_worker"], sensitive=false}
