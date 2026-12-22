@@ -286,6 +286,7 @@ RECONNECT_JITTER_INITIAL_MIN_S = 0.05
 RECONNECT_JITTER_INITIAL_MAX_S = 0.15
 RECONNECT_BACKOFF_BASE_S = 0.1
 RECONNECT_BACKOFF_MAX_S = 2.0
+RECONNECT_LASTED_S = 1.0  # a connection this old has worked
 
 OUTBOUND_BUFFER_HIGH_WATER = 1000
 # Rate-limit window for the high-water WARN — one log line per client per
@@ -640,24 +641,27 @@ class BusSocketClient:
     # ── Connection state machine ──────────────────────────────────────────
 
     def _connection_loop(self) -> None:
-        backoff_attempt = 0
+        failures = 0  # in a row: a connection that lasted is replaced at once, however many there were
+        first = True
         while not self._stop_event.is_set():
             sock: Optional[socket.socket] = None
+            since = None
             try:
                 # Initial connect: small jitter to avoid thundering herd
-                if backoff_attempt == 0:
+                if failures == 0:
                     delay = random.uniform(
                         RECONNECT_JITTER_INITIAL_MIN_S,
                         RECONNECT_JITTER_INITIAL_MAX_S,
                     )
                 else:
-                    base = RECONNECT_BACKOFF_BASE_S * (2 ** (backoff_attempt - 1))
+                    base = RECONNECT_BACKOFF_BASE_S * (2 ** (failures - 1))
                     capped = min(base, RECONNECT_BACKOFF_MAX_S)
                     # Jitter ±25%
                     delay = capped * random.uniform(0.75, 1.25)
                 if self._stop_event.wait(delay):
                     return
                 sock = self._open_and_handshake()
+                since = time.monotonic()
                 with self._sock_lock:
                     self._sock = sock
                 # Re-publish subscription list on every (re)connect
@@ -690,7 +694,7 @@ class BusSocketClient:
                             "(connection loop unaffected)",
                             self.name, exc_info=True)
                 self._connected_event.set()
-                if backoff_attempt > 0:
+                if not first:
                     self._reconnect_count += 1
                 self._flush_outbound_buffer()
                 self._outbound_event.set()
@@ -711,7 +715,10 @@ class BusSocketClient:
                         sock.close()
                     except OSError:
                         pass
-            backoff_attempt = min(backoff_attempt + 1, 8)
+            first = False
+            # A bus that does not accept our key closes right after the handshake: that is a failure.
+            lasted = since is not None and time.monotonic() - since >= RECONNECT_LASTED_S
+            failures = 0 if lasted else min(failures + 1, 8)
 
     def _open_and_handshake(self) -> socket.socket:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
