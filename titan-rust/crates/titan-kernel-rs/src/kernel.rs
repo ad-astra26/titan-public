@@ -10,12 +10,12 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use titan_bus::BusBroker;
-use titan_cgn::create_cgn_live_weights;
+use titan_cgn::start_cgn_live_weights;
 use titan_clocks::{run_circadian_loop, run_pi_heartbeat_loop, EpochTickPublisher};
 use titan_core::constants::{
     BUS_API_HTTP_PORT_DEFAULT, KERNEL_PYTHON_DRAIN_GRACE_S, KERNEL_SHUTDOWN_GRACE_S,
 };
-use titan_state::{Slot, SlotRegistry};
+use titan_state::{ShmStart, Slot, SlotRegistry};
 
 use crate::broker_publisher::BrokerEpochPublisher;
 use crate::child_starter::ChildStarter;
@@ -220,10 +220,10 @@ pub async fn run(
     let authkey_hex = hex::encode(authkey);
 
     info!(event = "BOOT_B3_SHM_SLOTS", dir = ?shm_dir, "B3 shm slot registry");
-    let registry = SlotRegistry::create_all(&shm_dir)
+    let registry = SlotRegistry::start(&shm_dir, ShmStart::Fresh)
         .map_err(|e| KernelError::SlotRegistry(format!("{e:?}")))?;
-    let _cgn_slot: Slot =
-        create_cgn_live_weights(&shm_dir).map_err(|e| KernelError::CgnSlot(format!("{e:?}")))?;
+    let _cgn_slot: Slot = start_cgn_live_weights(&shm_dir, ShmStart::Fresh)
+        .map_err(|e| KernelError::CgnSlot(format!("{e:?}")))?;
     info!(
         event = "BOOT_B3_SHM_SLOTS_DONE",
         kernel_slots = registry.count(),
@@ -243,6 +243,7 @@ pub async fn run(
                     &cli.config,
                     &schema,
                     true,
+                    ShmStart::Fresh,
                 ) {
                     Ok(set) => {
                         info!(

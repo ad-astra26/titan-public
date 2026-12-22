@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use titan_state::Slot;
+use titan_state::{ShmStart, Slot, SlotIoError};
 use tracing::{error, info, warn};
 
 use crate::config_schema::{ConfigError, ConfigSchema};
@@ -240,18 +240,22 @@ impl ConfigSlotSet {
 
     /// BOOT SEED (B3): merge → validate → create + write one slot per section. `fatal_on_invalid` ⇒ a schema failure
     /// is returned as Err — what the kernel passes at boot. `false` (log loudly, still seed) is for tests of the seed
-    /// itself. Resolves sources from the kernel `--config` path (params sibling + ~/.titan/secrets.toml).
+    /// itself. A renewed kernel (`ShmStart::Continue`) keeps the slots readers have open, and writes only the
+    /// sections that differ from what they hold. Resolves sources from the kernel `--config` path (params sibling +
+    /// ~/.titan/secrets.toml).
     pub fn seed(
         shm_dir: &Path,
         config_path: &Path,
         schema: &ConfigSchema,
         fatal_on_invalid: bool,
+        how: ShmStart,
     ) -> Result<Self, String> {
         Self::seed_with_sources(
             shm_dir,
             SourcePaths::resolve(config_path),
             schema,
             fatal_on_invalid,
+            how,
         )
     }
 
@@ -261,6 +265,7 @@ impl ConfigSlotSet {
         sources: SourcePaths,
         schema: &ConfigSchema,
         fatal_on_invalid: bool,
+        how: ShmStart,
     ) -> Result<Self, String> {
         let (merged, errs) = merge_and_validate(&sources, schema)?;
         if !errs.is_empty() {
@@ -278,16 +283,12 @@ impl ConfigSlotSet {
         let mut slots = HashMap::new();
         for (section, payload) in &payloads {
             let path = config_dir.join(format!("{section}.bin"));
-            // Fresh boot: /dev/shm is tmpfs, recreated each boot — create new.
-            // If a stale file exists (warm restart in tests), open + overwrite.
-            let mut slot = match Slot::create(&path, 1, CONFIG_SLOT_BYTES) {
-                Ok(s) => s,
-                Err(_) => {
-                    Slot::open(&path).map_err(|e| format!("open {}: {e:?}", path.display()))?
-                }
-            };
-            slot.write(payload)
-                .map_err(|e| format!("write {}: {e:?}", path.display()))?;
+            let mut slot = Slot::start(&path, 1, CONFIG_SLOT_BYTES, how)
+                .map_err(|e| format!("start {}: {e:?}", path.display()))?;
+            if slot.read().ok().as_ref() != Some(payload) {
+                slot.write(payload)
+                    .map_err(|e| format!("write {}: {e:?}", path.display()))?;
+            }
             slots.insert(section.clone(), slot);
         }
 
@@ -305,6 +306,16 @@ impl ConfigSlotSet {
             sources,
             last_mtimes,
         })
+    }
+
+    /// Every config slot in `shm_dir` that this program could not continue. Writes nothing.
+    pub fn misfits(shm_dir: &Path) -> Vec<SlotIoError> {
+        std::fs::read_dir(shm_dir.join("config"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|file| Slot::fits(file.path(), 1, CONFIG_SLOT_BYTES).err())
+            .collect()
     }
 
     /// Re-merge + validate + write changed slots. Validation errors ⇒ NO write (last-good retained) + errors
@@ -500,7 +511,8 @@ mod tests {
         let shm = tmp.path().join("shm");
         std::fs::create_dir_all(&shm).unwrap();
         let (sources, schema) = base_sources(tmp.path());
-        let set = ConfigSlotSet::seed_with_sources(&shm, sources, &schema, true).unwrap();
+        let set = ConfigSlotSet::seed_with_sources(&shm, sources, &schema, true, ShmStart::Fresh)
+            .unwrap();
         // sections: syn (params), api + social_x (config) = 3
         assert_eq!(set.section_count(), 3);
         assert!(shm.join("config/api.bin").exists());
@@ -515,13 +527,48 @@ mod tests {
     }
 
     #[test]
+    fn a_renewed_kernel_writes_only_the_sections_that_changed_and_open_readers_see_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shm = tmp.path().join("shm");
+        let (sources, schema) = base_sources(tmp.path());
+        let cfg = sources.config.clone();
+        drop(
+            ConfigSlotSet::seed_with_sources(&shm, sources.clone(), &schema, true, ShmStart::Fresh)
+                .unwrap(),
+        );
+        let api = Slot::open(shm.join("config/api.bin")).unwrap();
+        let social = Slot::open(shm.join("config/social_x.bin")).unwrap();
+        let social_before = social.read_with_meta().unwrap();
+        assert!(ConfigSlotSet::misfits(&shm).is_empty());
+
+        std::fs::write(
+            &cfg,
+            "[api]\nport = 7778\n[social_x]\ntick = 30.0\nname = \"t\"\n",
+        )
+        .unwrap();
+        let set =
+            ConfigSlotSet::seed_with_sources(&shm, sources, &schema, true, ShmStart::Continue)
+                .unwrap();
+        assert_eq!(set.section_count(), 3);
+        let api_now: rmpv::Value = rmp_serde::from_slice(&api.read().unwrap()).unwrap();
+        assert_eq!(api_now["port"].as_i64(), Some(7778));
+        assert_eq!(
+            social.read_with_meta().unwrap(),
+            social_before,
+            "same value, same time of writing"
+        );
+    }
+
+    #[test]
     fn valid_hot_edit_bumps_only_its_section() {
         let tmp = tempfile::tempdir().unwrap();
         let shm = tmp.path().join("shm");
         std::fs::create_dir_all(&shm).unwrap();
         let (sources, schema) = base_sources(tmp.path());
         let cfg = sources.config.clone();
-        let mut set = ConfigSlotSet::seed_with_sources(&shm, sources, &schema, true).unwrap();
+        let mut set =
+            ConfigSlotSet::seed_with_sources(&shm, sources, &schema, true, ShmStart::Fresh)
+                .unwrap();
         std::fs::write(
             &cfg,
             "[api]\nport = 7777\n[social_x]\ntick = 15.0\nname = \"t\"\n",
@@ -540,7 +587,9 @@ mod tests {
         std::fs::create_dir_all(&shm).unwrap();
         let (sources, schema) = base_sources(tmp.path());
         let cfg = sources.config.clone();
-        let mut set = ConfigSlotSet::seed_with_sources(&shm, sources, &schema, true).unwrap();
+        let mut set =
+            ConfigSlotSet::seed_with_sources(&shm, sources, &schema, true, ShmStart::Fresh)
+                .unwrap();
         std::fs::write(
             &cfg,
             "[api]\nport = 70000\n[social_x]\ntick = 30.0\nname = \"t\"\n",
@@ -558,7 +607,9 @@ mod tests {
         std::fs::create_dir_all(&shm).unwrap();
         let (sources, schema) = base_sources(tmp.path());
         let cfg = sources.config.clone();
-        let mut set = ConfigSlotSet::seed_with_sources(&shm, sources, &schema, true).unwrap();
+        let mut set =
+            ConfigSlotSet::seed_with_sources(&shm, sources, &schema, true, ShmStart::Fresh)
+                .unwrap();
         std::fs::write(
             &cfg,
             "[api]\nport = 8888\n[social_x]\ntick = 30.0\nname = \"t\"\n",

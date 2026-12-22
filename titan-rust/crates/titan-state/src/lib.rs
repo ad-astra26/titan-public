@@ -8,5 +8,5 @@ pub mod slot;
 pub mod spec;
 
 pub use crate::registry::{RegistryError, SlotRegistry};
-pub use crate::slot::{Slot, SlotIoError};
+pub use crate::slot::{ShmStart, Slot, SlotIoError};
 pub use crate::spec::{SlotCreator, SlotSpec, SLOT_SPECS};

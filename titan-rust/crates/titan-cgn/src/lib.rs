@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use tracing::info;
 
 use titan_core::constants::CGN_LIVE_WEIGHTS_SCHEMA_VERSION;
-use titan_state::{Slot, SlotIoError};
+use titan_state::{ShmStart, Slot, SlotIoError};
 
 /// Maximum payload bytes for `cgn_live_weights.bin` per (variable, ≤ 256 KB; typical 40–50 KB).
 pub const CGN_LIVE_WEIGHTS_MAX_BYTES: u32 = 262144;
@@ -29,18 +29,16 @@ pub enum CgnError {
     },
 }
 
-/// Create the `cgn_live_weights.bin` slot in `shm_dir`. Idempotent: stale files are unlinked first.
-pub fn create_cgn_live_weights(shm_dir: impl AsRef<Path>) -> Result<Slot, CgnError> {
+/// The `cgn_live_weights.bin` slot in `shm_dir`: an empty one at an ordinary boot, the existing one (with its
+/// weights) when the kernel renewed itself.
+pub fn start_cgn_live_weights(shm_dir: impl AsRef<Path>, how: ShmStart) -> Result<Slot, CgnError> {
     let path = shm_dir.as_ref().join(CGN_LIVE_WEIGHTS_FILENAME);
 
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
-
-    let slot = Slot::create(
+    let slot = Slot::start(
         &path,
         CGN_LIVE_WEIGHTS_SCHEMA_VERSION as u32,
         CGN_LIVE_WEIGHTS_MAX_BYTES,
+        how,
     )
     .map_err(|source| CgnError::SlotCreate {
         path: path.clone(),
@@ -56,6 +54,15 @@ pub fn create_cgn_live_weights(shm_dir: impl AsRef<Path>) -> Result<Slot, CgnErr
     Ok(slot)
 }
 
+/// Could this program continue the weights slot in `shm_dir`? Writes nothing.
+pub fn cgn_live_weights_fit(shm_dir: impl AsRef<Path>) -> Result<(), SlotIoError> {
+    Slot::fits(
+        shm_dir.as_ref().join(CGN_LIVE_WEIGHTS_FILENAME),
+        CGN_LIVE_WEIGHTS_SCHEMA_VERSION as u32,
+        CGN_LIVE_WEIGHTS_MAX_BYTES,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,7 +75,7 @@ mod tests {
     fn creates_cgn_live_weights_slot() {
         let dir = tempdir();
         std::fs::create_dir_all(dir.path()).unwrap();
-        let slot = create_cgn_live_weights(dir.path()).unwrap();
+        let slot = start_cgn_live_weights(dir.path(), ShmStart::Fresh).unwrap();
         let path = dir.path().join(CGN_LIVE_WEIGHTS_FILENAME);
         assert!(path.exists());
         let meta = std::fs::metadata(&path).unwrap();
@@ -83,7 +90,7 @@ mod tests {
     #[test]
     fn cgn_slot_schema_version_matches_constant() {
         let dir = tempdir();
-        let slot = create_cgn_live_weights(dir.path()).unwrap();
+        let slot = start_cgn_live_weights(dir.path(), ShmStart::Fresh).unwrap();
         let h = slot.header();
         assert_eq!(h.schema_version, CGN_LIVE_WEIGHTS_SCHEMA_VERSION as u32);
     }
@@ -95,7 +102,7 @@ mod tests {
         let path = dir.path().join(CGN_LIVE_WEIGHTS_FILENAME);
         std::fs::write(&path, b"stale").unwrap();
         // Re-create — should unlink + recreate clean
-        let slot = create_cgn_live_weights(dir.path()).unwrap();
+        let slot = start_cgn_live_weights(dir.path(), ShmStart::Fresh).unwrap();
         let meta = std::fs::metadata(&path).unwrap();
         assert_eq!(
             meta.len(),
@@ -107,7 +114,7 @@ mod tests {
     #[test]
     fn cgn_slot_writable_within_capacity() {
         let dir = tempdir();
-        let mut slot = create_cgn_live_weights(dir.path()).unwrap();
+        let mut slot = start_cgn_live_weights(dir.path(), ShmStart::Fresh).unwrap();
         let payload = vec![0xAB; 50 * 1024]; // 50 KB typical
         slot.write(&payload).unwrap();
         let read = slot.read().unwrap();
@@ -117,7 +124,7 @@ mod tests {
     #[test]
     fn cgn_slot_rejects_oversized_payload() {
         let dir = tempdir();
-        let mut slot = create_cgn_live_weights(dir.path()).unwrap();
+        let mut slot = start_cgn_live_weights(dir.path(), ShmStart::Fresh).unwrap();
         let too_big = vec![0u8; (CGN_LIVE_WEIGHTS_MAX_BYTES + 1) as usize];
         let result = slot.write(&too_big);
         assert!(matches!(result, Err(SlotIoError::PayloadTooLarge { .. })));

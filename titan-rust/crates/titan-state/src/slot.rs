@@ -79,6 +79,17 @@ pub enum SlotIoError {
         expected: u32,
     },
 
+    /// An existing slot has another capacity than the one asked for.
+    #[error("slot at {path} capacity mismatch: stored {stored}, expected {expected}")]
+    CapacityMismatch {
+        /// Slot path.
+        path: PathBuf,
+        /// Payload capacity of the file.
+        stored: u32,
+        /// Payload capacity asked for.
+        expected: u32,
+    },
+
     /// Reader was preempted long enough that writer lapped through all 3 buffers during the read — buffer the reader
     /// copied was overwritten.
     #[error("slot at {path} reader lapped — version delta {delta} > 2 (writer overwrote buffer)")]
@@ -125,6 +136,16 @@ fn store_header_seq_release(mmap: &mut [u8], value: u64) {
     unsafe { (*ptr).store(value, Ordering::Release) };
 }
 
+/// What a starting kernel does with shared memory that is already there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShmStart {
+    /// An ordinary boot: every slot is replaced by an empty one.
+    Fresh,
+    /// The kernel renewed itself: readers have the slots open, so each is kept and written further. A slot nobody has
+    /// yet is created.
+    Continue,
+}
+
 /// Ergonomic handle to one slot file. Holds the mmap'd memory + path so callers don't have to re-open for each
 /// write/read.
 pub struct Slot {
@@ -140,6 +161,55 @@ pub struct Slot {
 }
 
 impl Slot {
+    /// The slot a starting kernel writes to, made or continued as `how` says.
+    pub fn start(
+        path: impl AsRef<Path>,
+        schema_version: u32,
+        payload_bytes: u32,
+        how: ShmStart,
+    ) -> Result<Self, SlotIoError> {
+        let path = path.as_ref();
+        if how == ShmStart::Continue && path.exists() {
+            Self::fits(path, schema_version, payload_bytes)?;
+            return Self::open(path);
+        }
+        let _ = fs::remove_file(path);
+        Self::create(path, schema_version, payload_bytes)
+    }
+
+    /// Could a kernel that expects this layout continue the slot at `path`? A missing slot fits: it would be created.
+    /// Writes nothing, so it is safe on a live slot.
+    pub fn fits(
+        path: impl AsRef<Path>,
+        schema_version: u32,
+        payload_bytes: u32,
+    ) -> Result<(), SlotIoError> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Ok(());
+        }
+        let SlotHeader {
+            schema_version: stored_schema,
+            payload_capacity: stored_capacity,
+            ..
+        } = Self::open(path)?.header();
+        if stored_schema != schema_version {
+            return Err(SlotIoError::SchemaMismatch {
+                path: path.into(),
+                stored: stored_schema,
+                expected: schema_version,
+            });
+        }
+        if stored_capacity != payload_bytes {
+            return Err(SlotIoError::CapacityMismatch {
+                path: path.into(),
+                stored: stored_capacity,
+                expected: payload_bytes,
+            });
+        }
+        Ok(())
+    }
+
     /// Atomic slot creation. Uses `tmp + rename` pattern for crash safety.
     pub fn create(
         path: impl AsRef<Path>,

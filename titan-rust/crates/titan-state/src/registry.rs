@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use tracing::{debug, info, warn};
 
-use crate::slot::{Slot, SlotIoError};
+use crate::slot::{ShmStart, Slot, SlotIoError};
 use crate::spec::{kernel_slots, SlotSpec};
 
 /// Errors during registry boot.
@@ -44,9 +44,9 @@ pub struct SlotRegistry {
 }
 
 impl SlotRegistry {
-    /// Create the shm directory + every kernel-owned slot per `SLOT_SPECS`. Idempotent: stale files from previous
-    /// boots are unlinked first (per — `/dev/shm/` is tmpfs and gets re-created on every kernel boot anyway).
-    pub fn create_all(shm_dir: impl AsRef<Path>) -> Result<Self, RegistryError> {
+    /// The shm directory + every kernel-owned slot per `SLOT_SPECS`: replaced by empty ones at an ordinary boot, kept
+    /// and continued when the kernel renewed itself.
+    pub fn start(shm_dir: impl AsRef<Path>, how: ShmStart) -> Result<Self, RegistryError> {
         let shm_dir = shm_dir.as_ref().to_path_buf();
 
         // 1. Ensure shm_dir exists with mode 0700
@@ -66,12 +66,11 @@ impl SlotRegistry {
         for spec in kernel_slots() {
             let slot_path = shm_dir.join(spec.name);
 
-            // Idempotent-failsafe: unlink stale file if present
-            if slot_path.exists() {
-                let _ = std::fs::remove_file(&slot_path);
-            }
-
             if spec.name == "fastbus.bin" {
+                if how == ShmStart::Continue && slot_path.exists() {
+                    continue; // the ring checks its own layout when it is attached
+                }
+                let _ = std::fs::remove_file(&slot_path);
                 Self::create_raw_file(&slot_path, spec.fastbus_total_bytes())?;
                 debug!(
                     slot = "fastbus.bin",
@@ -80,14 +79,13 @@ impl SlotRegistry {
                 continue;
             }
 
-            let slot = Slot::create(&slot_path, spec.schema_version, spec.payload_bytes).map_err(
-                |source| RegistryError::SlotCreate {
+            let slot = Slot::start(&slot_path, spec.schema_version, spec.payload_bytes, how)
+                .map_err(|source| RegistryError::SlotCreate {
                     slot_name: spec.name,
                     source,
-                },
-            )?;
+                })?;
             slots.push((*spec, slot));
-            debug!(slot = %spec.name, "created shm slot");
+            debug!(slot = %spec.name, ?how, "shm slot ready");
         }
 
         // 3. Create symlink trinity_state.bin → self_162d.bin
@@ -99,6 +97,17 @@ impl SlotRegistry {
             "shm slot registry initialized"
         );
         Ok(Self { shm_dir, slots })
+    }
+
+    /// Every slot in `shm_dir` that this program could not continue ([`Slot::fits`]). Writes nothing.
+    pub fn misfits(shm_dir: impl AsRef<Path>) -> Vec<SlotIoError> {
+        kernel_slots()
+            .filter(|spec| spec.name != "fastbus.bin")
+            .filter_map(|spec| {
+                let path = shm_dir.as_ref().join(spec.name);
+                Slot::fits(path, spec.schema_version, spec.payload_bytes).err()
+            })
+            .collect()
     }
 
     /// Allocate a flat zero-filled file of exact size, with mode 0600. Used for slots that do NOT use the universal
@@ -207,7 +216,7 @@ mod tests {
     fn create_all_creates_shm_dir() {
         let dir = tempdir();
         let shm_dir = dir.path().join("titan_T1");
-        let _ = SlotRegistry::create_all(&shm_dir).unwrap();
+        let _ = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
         assert!(shm_dir.exists());
     }
 
@@ -215,7 +224,7 @@ mod tests {
     fn create_all_creates_16_kernel_slots() {
         let dir = tempdir();
         let shm_dir = dir.path().join("titan_T1");
-        let registry = SlotRegistry::create_all(&shm_dir).unwrap();
+        let registry = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
         // fastbus.bin is excluded from the universal-slot count (raw SPSC ring,
         // no Slot handle held in registry.slots). All other kernel-created
         // slots count = KERNEL_CREATED_COUNT - 1.
@@ -226,7 +235,7 @@ mod tests {
     fn create_all_creates_self_162d_with_correct_size() {
         let dir = tempdir();
         let shm_dir = dir.path().join("titan_T1");
-        let _ = SlotRegistry::create_all(&shm_dir).unwrap();
+        let _ = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
         let path = shm_dir.join("self_162d.bin");
         let meta = std::fs::metadata(&path).unwrap();
         assert_eq!(meta.len(), 16 + 3 * (16 + 648)); // 16-byte fixed header + 3 × (16 buffer meta + 162 × float32)
@@ -236,7 +245,7 @@ mod tests {
     fn create_all_creates_d04_symlink() {
         let dir = tempdir();
         let shm_dir = dir.path().join("titan_T1");
-        let _ = SlotRegistry::create_all(&shm_dir).unwrap();
+        let _ = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
         let symlink = shm_dir.join("trinity_state.bin");
         let canonical = shm_dir.join("self_162d.bin");
         assert!(symlink.is_symlink());
@@ -251,12 +260,12 @@ mod tests {
         let dir = tempdir();
         let shm_dir = dir.path().join("titan_T1");
         // Create once
-        let _ = SlotRegistry::create_all(&shm_dir).unwrap();
+        let _ = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
         // Tamper with one slot — write garbage
         let path = shm_dir.join("circadian.bin");
         std::fs::write(&path, b"garbage").unwrap();
         // Re-create — should unlink + recreate clean
-        let registry = SlotRegistry::create_all(&shm_dir).unwrap();
+        let registry = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
         // fastbus.bin is excluded from the universal-slot count (raw SPSC ring,
         // no Slot handle held in registry.slots). All other kernel-created
         // slots count = KERNEL_CREATED_COUNT - 1.
@@ -269,7 +278,7 @@ mod tests {
     fn shm_dir_mode_0700() {
         let dir = tempdir();
         let shm_dir = dir.path().join("titan_T1");
-        let _ = SlotRegistry::create_all(&shm_dir).unwrap();
+        let _ = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
         let mode = std::fs::metadata(&shm_dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
     }
@@ -278,7 +287,7 @@ mod tests {
     fn slot_mut_finds_kernel_slot_by_name() {
         let dir = tempdir();
         let shm_dir = dir.path().join("titan_T1");
-        let mut registry = SlotRegistry::create_all(&shm_dir).unwrap();
+        let mut registry = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
         let slot = registry.slot_mut("epoch_counter.bin");
         assert!(slot.is_some());
     }
@@ -287,7 +296,7 @@ mod tests {
     fn slot_mut_returns_none_for_python_managed() {
         let dir = tempdir();
         let shm_dir = dir.path().join("titan_T1");
-        let mut registry = SlotRegistry::create_all(&shm_dir).unwrap();
+        let mut registry = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
         // neuromod_state is Python-managed; not in registry
         let slot = registry.slot_mut("neuromod_state.bin");
         assert!(slot.is_none());
@@ -297,11 +306,66 @@ mod tests {
     fn write_to_kernel_slot_via_registry() {
         let dir = tempdir();
         let shm_dir = dir.path().join("titan_T1");
-        let mut registry = SlotRegistry::create_all(&shm_dir).unwrap();
+        let mut registry = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
         let slot = registry.slot_mut("epoch_counter.bin").unwrap();
         let payload = 42u64.to_le_bytes();
         slot.write(&payload).unwrap();
         let read = slot.read().unwrap();
         assert_eq!(read, payload);
+    }
+
+    #[test]
+    fn a_reader_opened_before_a_renewal_sees_what_is_written_after_it() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempdir();
+        let shm_dir = dir.path().join("titan_T1");
+        let mut before = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
+        for (_, slot) in &mut before.slots {
+            slot.write(&[1]).unwrap();
+        }
+        let readers: Vec<Slot> = before
+            .slots
+            .iter()
+            .map(|(spec, _)| Slot::open(shm_dir.join(spec.name)).unwrap())
+            .collect();
+        let inode = |name: &str| std::fs::metadata(shm_dir.join(name)).unwrap().ino();
+        let ring = inode("fastbus.bin");
+        drop(before);
+
+        let mut after = SlotRegistry::start(&shm_dir, ShmStart::Continue).unwrap();
+        for (_, slot) in &mut after.slots {
+            slot.write(&[2]).unwrap();
+        }
+        assert_eq!(readers.len(), crate::spec::KERNEL_CREATED_COUNT - 1);
+        for reader in &readers {
+            assert_eq!(reader.read().unwrap(), vec![2], "{:?}", reader.path());
+        }
+        assert_eq!(inode("fastbus.bin"), ring);
+    }
+
+    #[test]
+    fn a_slot_of_another_layout_is_named_and_not_touched() {
+        let dir = tempdir();
+        let shm_dir = dir.path().join("titan_T1");
+        let _ = SlotRegistry::start(&shm_dir, ShmStart::Fresh).unwrap();
+        assert!(SlotRegistry::misfits(&shm_dir).is_empty());
+
+        let path = shm_dir.join("circadian.bin");
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            SlotRegistry::misfits(&shm_dir).is_empty(),
+            "a new slot fits"
+        );
+        Slot::create(&path, 1, 999).unwrap().write(&[7]).unwrap();
+        let misfits = SlotRegistry::misfits(&shm_dir);
+        assert!(
+            matches!(
+                &misfits[..],
+                [SlotIoError::CapacityMismatch { stored: 999, .. }]
+            ),
+            "{misfits:?}"
+        );
+        assert!(SlotRegistry::start(&shm_dir, ShmStart::Continue).is_err());
+        assert_eq!(Slot::open(&path).unwrap().read().unwrap(), vec![7]);
     }
 }
