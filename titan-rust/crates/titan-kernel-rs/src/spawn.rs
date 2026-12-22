@@ -9,6 +9,8 @@ use parking_lot::Mutex;
 use tokio::process::{Child, Command};
 use tracing::{info, warn};
 
+use crate::child_starter::StarterThread;
+
 /// fixed descriptor on which the kernel's pre-bound api listening socket is handed to the `titan_hcl_api` child
 /// (systemd `SD_LISTEN_FDS_START` convention: 0/1/2 are stdio, 3 is the first inherited socket).
 /// `api_subprocess.py` reads `TITAN_API_LISTEN_FD` and wraps this fd for uvicorn.
@@ -25,6 +27,9 @@ pub enum SpawnError {
         /// Underlying I/O error.
         source: std::io::Error,
     },
+    /// The kernel is ending; the thread that starts children no longer takes orders.
+    #[error("the kernel is ending; no child is started any more")]
+    StarterGone,
 }
 
 /// Spawn-time configuration.
@@ -187,7 +192,7 @@ impl Default for SpawnedChildren {
 }
 
 /// Spawn the substrate placeholder per B8.
-pub fn spawn_substrate(config: &SpawnConfig) -> Result<Child, SpawnError> {
+pub fn spawn_substrate(_: &StarterThread, config: &SpawnConfig) -> Result<Child, SpawnError> {
     let env = config.build_child_env("trinity-substrate");
     let mut cmd = Command::new(&config.substrate_binary);
     cmd.env_clear().envs(env).kill_on_drop(false);
@@ -205,7 +210,10 @@ pub fn spawn_substrate(config: &SpawnConfig) -> Result<Child, SpawnError> {
 }
 
 /// Spawn `python -u scripts/guardian_hcl.py`. Returns `Ok(None)` if `spawn_guardian_hcl=false` (tests).
-pub fn spawn_guardian_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnError> {
+pub fn spawn_guardian_hcl(
+    _: &StarterThread,
+    config: &SpawnConfig,
+) -> Result<Option<Child>, SpawnError> {
     if !config.spawn_guardian_hcl {
         return Ok(None);
     }
@@ -257,7 +265,10 @@ pub fn spawn_guardian_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnEr
 }
 
 /// Spawn `python -u scripts/titan_hcl.py` per /. Returns Ok(None) if spawn_titan_hcl=false (tests).
-pub fn spawn_titan_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnError> {
+pub fn spawn_titan_hcl(
+    _: &StarterThread,
+    config: &SpawnConfig,
+) -> Result<Option<Child>, SpawnError> {
     if !config.spawn_titan_hcl {
         return Ok(None);
     }
@@ -311,16 +322,22 @@ pub fn spawn_titan_hcl(config: &SpawnConfig) -> Result<Option<Child>, SpawnError
 }
 
 /// Spawn `python -u scripts/titan_hcl_api.py` Returns Ok(None) if spawn_titan_hcl_api=false (tests).
-pub fn spawn_titan_hcl_api(config: &SpawnConfig) -> Result<Option<Child>, SpawnError> {
-    spawn_titan_hcl_api_inner(config, false)
+pub fn spawn_titan_hcl_api(
+    on: &StarterThread,
+    config: &SpawnConfig,
+) -> Result<Option<Child>, SpawnError> {
+    spawn_titan_hcl_api_inner(on, config, false)
 }
 
 /// spawn the NEW api process for a kernel-driven zero-downtime reload swap. Identical to [`spawn_titan_hcl_api`]
 /// but additionally flags the child as a reload child (`TITAN_API_RELOAD_CHILD=1`) so `api_main.py` writes its
 /// readiness to the dedicated `module_api_reload_state.bin` slot (the kernel health-gates on it, pid-specific)
 /// and self-promotes to the canonical slot only after OLD exits — keeping every state slot single-writer.
-pub fn spawn_titan_hcl_api_reload_child(config: &SpawnConfig) -> Result<Option<Child>, SpawnError> {
-    spawn_titan_hcl_api_inner(config, true)
+pub fn spawn_titan_hcl_api_reload_child(
+    on: &StarterThread,
+    config: &SpawnConfig,
+) -> Result<Option<Child>, SpawnError> {
+    spawn_titan_hcl_api_inner(on, config, true)
 }
 
 /// Build the full child env for a `titan_hcl_api` spawn. Pure (no spawn) so the env contract is unit-testable.
@@ -344,6 +361,7 @@ fn build_api_child_env(config: &SpawnConfig, reload_child: bool) -> HashMap<Stri
 }
 
 fn spawn_titan_hcl_api_inner(
+    _: &StarterThread,
     config: &SpawnConfig,
     reload_child: bool,
 ) -> Result<Option<Child>, SpawnError> {
@@ -404,10 +422,10 @@ fn spawn_titan_hcl_api_inner(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn test_config() -> SpawnConfig {
+    pub(crate) fn test_config() -> SpawnConfig {
         SpawnConfig {
             titan_id: "T1".into(),
             boot_generation: 1,
@@ -488,28 +506,28 @@ mod tests {
     #[test]
     fn spawn_substrate_fails_for_missing_binary() {
         let cfg = test_config();
-        let result = spawn_substrate(&cfg);
+        let result = spawn_substrate(&StarterThread::for_test(), &cfg);
         assert!(matches!(result, Err(SpawnError::SpawnFailed { .. })));
     }
 
     #[test]
     fn spawn_guardian_hcl_returns_none_when_disabled() {
         let cfg = test_config();
-        let result = spawn_guardian_hcl(&cfg).unwrap();
+        let result = spawn_guardian_hcl(&StarterThread::for_test(), &cfg).unwrap();
         assert!(result.is_none());
     }
 
     #[test]
     fn spawn_titan_hcl_returns_none_when_disabled() {
         let cfg = test_config();
-        let result = spawn_titan_hcl(&cfg).unwrap();
+        let result = spawn_titan_hcl(&StarterThread::for_test(), &cfg).unwrap();
         assert!(result.is_none());
     }
 
     #[test]
     fn spawn_titan_hcl_api_returns_none_when_disabled() {
         let cfg = test_config();
-        let result = spawn_titan_hcl_api(&cfg).unwrap();
+        let result = spawn_titan_hcl_api(&StarterThread::for_test(), &cfg).unwrap();
         assert!(result.is_none());
     }
 }

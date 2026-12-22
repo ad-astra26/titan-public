@@ -22,10 +22,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
-use crate::spawn::{
-    spawn_guardian_hcl, spawn_substrate, spawn_titan_hcl, spawn_titan_hcl_api,
-    spawn_titan_hcl_api_reload_child, SpawnConfig, SpawnError,
-};
+use crate::child_starter::{ChildKind, ChildStarter};
+use crate::spawn::{SpawnConfig, SpawnError};
 use crate::supervision_log::{JsonlSupervisionPublisher, SupervisionLogError};
 
 /// Canonical child name for the trinity-substrate (titan-trinity-rs) child. MUST match
@@ -40,28 +38,6 @@ pub const CHILD_NAME_TITAN_HCL: &str = "titan_hcl";
 
 /// the titan_hcl_api (L3) Python peer.
 pub const CHILD_NAME_TITAN_HCL_API: &str = "titan_hcl_api";
-
-/// Which spawn function respawns a given supervised child (kernel now supervises all 3 Python peers + substrate;
-/// each must respawn via its OWN spawn fn, not a single hardcoded one). Normalizes the substrate spawn
-/// (`Result<Child>`) to the python peers' `Result<Option<Child>>` shape.
-#[derive(Clone, Copy, Debug)]
-enum RespawnKind {
-    Substrate,
-    GuardianHcl,
-    TitanHcl,
-    TitanHclApi,
-}
-
-impl RespawnKind {
-    fn spawn(self, cfg: &SpawnConfig) -> Result<Option<Child>, SpawnError> {
-        match self {
-            RespawnKind::Substrate => spawn_substrate(cfg).map(Some),
-            RespawnKind::GuardianHcl => spawn_guardian_hcl(cfg),
-            RespawnKind::TitanHcl => spawn_titan_hcl(cfg),
-            RespawnKind::TitanHclApi => spawn_titan_hcl_api(cfg),
-        }
-    }
-}
 
 /// a deliberate, zero-downtime api code-reload request delivered to the api `watch_loop` from the kernel's
 /// inbound `KERNEL_API_RELOAD_REQUEST` bus subscriber. Carries the bus-payload provenance fields (`{reason,
@@ -116,6 +92,8 @@ pub struct KernelChildSupervisor {
     publisher: Arc<JsonlSupervisionPublisher>,
     /// Spawn config (binaries, env, paths) — shared by both children.
     spawn_config: Arc<SpawnConfig>,
+    /// Starts children from the main thread: first start, respawn and API swap.
+    starter: ChildStarter,
     /// Notifies the steady-state loop that we want to exit (e.g. on `EscalationDecision::Terminate`).
     shutdown: CancellationToken,
     /// Whether kernel shutdown is in progress (used to distinguish clean exits during shutdown from unexpected
@@ -144,6 +122,7 @@ impl KernelChildSupervisor {
     /// Construct a kernel-level supervisor and register substrate + python ChildSpecs.
     pub fn new(
         spawn_config: SpawnConfig,
+        starter: ChildStarter,
         boot_generation: u64,
         broker: Option<Arc<BusBroker>>,
         shutdown: CancellationToken,
@@ -190,6 +169,7 @@ impl KernelChildSupervisor {
             supervisor: Arc::new(Mutex::new(sup)),
             publisher,
             spawn_config: Arc::new(spawn_config),
+            starter,
             shutdown,
             shutdown_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             runtime,
@@ -252,14 +232,20 @@ impl KernelChildSupervisor {
     }
 
     /// Spawn substrate + start its watch task. Returns the JoinHandle for the watch task (for orderly shutdown).
-    pub fn spawn_and_watch_substrate(
+    pub async fn spawn_and_watch_substrate(
         self: &Arc<Self>,
-    ) -> Result<JoinHandle<()>, KernelSupervisorError> {
-        let child =
-            spawn_substrate(&self.spawn_config).map_err(|source| KernelSupervisorError::Spawn {
+    ) -> Result<Option<JoinHandle<()>>, KernelSupervisorError> {
+        let child = self
+            .starter
+            .start(ChildKind::Substrate, &self.spawn_config)
+            .await
+            .map_err(|source| KernelSupervisorError::Spawn {
                 child: CHILD_NAME_SUBSTRATE.to_string(),
                 source,
             })?;
+        let Some(child) = child else {
+            return Ok(None);
+        };
         let pid = child.id().unwrap_or(0);
         info!(
             event = "KERNEL_SUPERVISOR_SUBSTRATE_SPAWNED",
@@ -270,22 +256,24 @@ impl KernelChildSupervisor {
             .mark_running(CHILD_NAME_SUBSTRATE, pid)?;
         let this = Arc::clone(self);
         let handle = self.runtime.spawn(async move {
-            this.watch_loop(CHILD_NAME_SUBSTRATE, child, RespawnKind::Substrate, None)
+            this.watch_loop(CHILD_NAME_SUBSTRATE, child, ChildKind::Substrate, None)
                 .await;
         });
-        Ok(handle)
+        Ok(Some(handle))
     }
 
     /// Spawn python_main + start its watch task.
-    pub fn spawn_and_watch_python(
+    pub async fn spawn_and_watch_python(
         self: &Arc<Self>,
     ) -> Result<Option<JoinHandle<()>>, KernelSupervisorError> {
-        let child_opt = spawn_guardian_hcl(&self.spawn_config).map_err(|source| {
-            KernelSupervisorError::Spawn {
+        let child_opt = self
+            .starter
+            .start(ChildKind::GuardianHcl, &self.spawn_config)
+            .await
+            .map_err(|source| KernelSupervisorError::Spawn {
                 child: CHILD_NAME_PYTHON.to_string(),
                 source,
-            }
-        })?;
+            })?;
         let child = match child_opt {
             Some(c) => c,
             None => {
@@ -303,18 +291,21 @@ impl KernelChildSupervisor {
             .mark_running(CHILD_NAME_PYTHON, pid)?;
         let this = Arc::clone(self);
         let handle = self.runtime.spawn(async move {
-            this.watch_loop(CHILD_NAME_PYTHON, child, RespawnKind::GuardianHcl, None)
+            this.watch_loop(CHILD_NAME_PYTHON, child, ChildKind::GuardianHcl, None)
                 .await;
         });
         Ok(Some(handle))
     }
 
     /// Spawn titan_hcl (L2 orchestrator) + start its watch task.
-    pub fn spawn_and_watch_titan_hcl(
+    pub async fn spawn_and_watch_titan_hcl(
         self: &Arc<Self>,
     ) -> Result<Option<JoinHandle<()>>, KernelSupervisorError> {
-        let child_opt =
-            spawn_titan_hcl(&self.spawn_config).map_err(|source| KernelSupervisorError::Spawn {
+        let child_opt = self
+            .starter
+            .start(ChildKind::TitanHcl, &self.spawn_config)
+            .await
+            .map_err(|source| KernelSupervisorError::Spawn {
                 child: CHILD_NAME_TITAN_HCL.to_string(),
                 source,
             })?;
@@ -335,22 +326,24 @@ impl KernelChildSupervisor {
             .mark_running(CHILD_NAME_TITAN_HCL, pid)?;
         let this = Arc::clone(self);
         let handle = self.runtime.spawn(async move {
-            this.watch_loop(CHILD_NAME_TITAN_HCL, child, RespawnKind::TitanHcl, None)
+            this.watch_loop(CHILD_NAME_TITAN_HCL, child, ChildKind::TitanHcl, None)
                 .await;
         });
         Ok(Some(handle))
     }
 
     /// Spawn titan_hcl_api (L3) + start its watch task.
-    pub fn spawn_and_watch_titan_hcl_api(
+    pub async fn spawn_and_watch_titan_hcl_api(
         self: &Arc<Self>,
     ) -> Result<Option<JoinHandle<()>>, KernelSupervisorError> {
-        let child_opt = spawn_titan_hcl_api(&self.spawn_config).map_err(|source| {
-            KernelSupervisorError::Spawn {
+        let child_opt = self
+            .starter
+            .start(ChildKind::TitanHclApi, &self.spawn_config)
+            .await
+            .map_err(|source| KernelSupervisorError::Spawn {
                 child: CHILD_NAME_TITAN_HCL_API.to_string(),
                 source,
-            }
-        })?;
+            })?;
         let child = match child_opt {
             Some(c) => c,
             None => {
@@ -375,7 +368,7 @@ impl KernelChildSupervisor {
             this.watch_loop(
                 CHILD_NAME_TITAN_HCL_API,
                 child,
-                RespawnKind::TitanHclApi,
+                ChildKind::TitanHclApi,
                 reload_rx,
             )
             .await;
@@ -388,7 +381,7 @@ impl KernelChildSupervisor {
         self: Arc<Self>,
         name: &'static str,
         mut child: Child,
-        kind: RespawnKind,
+        kind: ChildKind,
         mut reload_rx: Option<mpsc::Receiver<ApiReloadCommand>>,
     ) {
         loop {
@@ -502,7 +495,7 @@ impl KernelChildSupervisor {
                         delay_ms = delay.as_millis() as u64,
                         "respawning child"
                     );
-                    let respawn = match kind.spawn(&self.spawn_config) {
+                    let respawn = match self.starter.start(kind, &self.spawn_config).await {
                         Ok(Some(c)) => Some(c),
                         Ok(None) => None,
                         Err(e) => {
@@ -530,7 +523,7 @@ impl KernelChildSupervisor {
                     }
                 }
                 RestartDecision::Escalate { escalation_id } => {
-                    if matches!(kind, RespawnKind::TitanHclApi) {
+                    if matches!(kind, ChildKind::TitanHclApi) {
                         let restart_count = self
                             .supervisor
                             .lock()
@@ -569,7 +562,7 @@ impl KernelChildSupervisor {
                         // re-escalates immediately → never spins, never gives up).
                         let _ = self.supervisor.lock().reset_restart_counter(name);
                         tokio::time::sleep(backoff).await;
-                        let respawn = match kind.spawn(&self.spawn_config) {
+                        let respawn = match self.starter.start(kind, &self.spawn_config).await {
                             Ok(Some(c)) => Some(c),
                             Ok(None) => None,
                             Err(e) => {
@@ -678,7 +671,11 @@ impl KernelChildSupervisor {
         // 1. Spawn NEW (inherits the kernel-owned listen fd; flagged
         //    reload-child so it writes the dedicated readiness slot + defers its
         //    accept loop until warm + self-promotes after OLD exits).
-        let mut new_child = match spawn_titan_hcl_api_reload_child(&self.spawn_config) {
+        let mut new_child = match self
+            .starter
+            .start(ChildKind::TitanHclApiReload, &self.spawn_config)
+            .await
+        {
             Ok(Some(c)) => c,
             Ok(None) => {
                 warn!("api swap: spawn returned None (disabled); reload is a no-op");

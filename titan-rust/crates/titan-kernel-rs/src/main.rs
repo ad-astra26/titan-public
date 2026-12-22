@@ -5,6 +5,7 @@
 
 pub mod api_reload_subscriber;
 pub mod broker_publisher;
+pub mod child_starter;
 pub mod cli;
 pub mod config_daemon;
 pub mod config_schema;
@@ -30,8 +31,8 @@ use tracing::{error, info};
 use crate::cli::Cli;
 use crate::kernel::{run, KernelRunOptions};
 
-#[tokio::main(flavor = "multi_thread")]
-async fn main() -> ExitCode {
+/// The main thread starts the children; the async kernel runs beside it (`child_starter`).
+fn main() -> ExitCode {
     let cli = Cli::parse();
 
     // Check-only run: before logging, before prctl, before anything a boot does.
@@ -79,7 +80,14 @@ async fn main() -> ExitCode {
         ..KernelRunOptions::default()
     };
 
-    match run(&cli, options).await {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(r) => r,
+        Err(e) => {
+            error!(err = ?e, "the async runtime did not start");
+            return ExitCode::FAILURE;
+        }
+    };
+    match child_starter::run_beside(&runtime, |starter| run(&cli, options, starter)) {
         Ok(exit_code) => {
             info!(
                 event = "EXIT",

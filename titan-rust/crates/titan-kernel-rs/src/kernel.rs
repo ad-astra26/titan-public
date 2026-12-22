@@ -18,6 +18,7 @@ use titan_core::constants::{
 use titan_state::{Slot, SlotRegistry};
 
 use crate::broker_publisher::BrokerEpochPublisher;
+use crate::child_starter::ChildStarter;
 use crate::cli::Cli;
 use crate::exit::KernelExitCode;
 use crate::fastbus_publisher::spawn_kernel_fastbus_publisher;
@@ -199,7 +200,11 @@ fn bind_api_listen_socket(config_path: &std::path::Path) -> Option<socket2::Sock
 }
 
 /// Run the kernel from boot to shutdown. Returns exit code.
-pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode, KernelError> {
+pub async fn run(
+    cli: &Cli,
+    options: KernelRunOptions,
+    starter: ChildStarter,
+) -> Result<KernelExitCode, KernelError> {
     let titan_id = cli.titan_id.as_str();
     let shm_dir = cli.effective_shm_dir();
     let bus_socket = cli.effective_bus_socket();
@@ -421,6 +426,7 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
 
     let kernel_supervisor = KernelChildSupervisor::new(
         spawn_config.clone(),
+        starter,
         boot_generation,
         Some(broker.clone()),
         shutdown.clone(),
@@ -449,9 +455,9 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
             event = "BOOT_B8_SPAWN_SUBSTRATE",
             "B8 spawning substrate via KernelChildSupervisor"
         );
-        match kernel_supervisor.spawn_and_watch_substrate() {
+        match kernel_supervisor.spawn_and_watch_substrate().await {
             Ok(handle) => {
-                substrate_watch_handle = Some(handle);
+                substrate_watch_handle = handle;
                 info!("B8 substrate watch task running");
             }
             Err(e) => {
@@ -468,7 +474,7 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
             event = "BOOT_B9_SPAWN_PYTHON",
             "B9 spawning python -m titan_hcl via KernelChildSupervisor"
         );
-        match kernel_supervisor.spawn_and_watch_python() {
+        match kernel_supervisor.spawn_and_watch_python().await {
             Ok(Some(handle)) => {
                 python_watch_handle = Some(handle);
                 info!("B9 python_main watch task running");
@@ -492,7 +498,7 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
             event = "BOOT_B9b_SPAWN_TITAN_HCL",
             "B9.b spawning titan_hcl (Phase 11 peer, supervised)"
         );
-        match kernel_supervisor.spawn_and_watch_titan_hcl() {
+        match kernel_supervisor.spawn_and_watch_titan_hcl().await {
             Ok(Some(handle)) => {
                 titan_hcl_watch_handle = Some(handle);
                 info!("B9.b titan_hcl watch task running");
@@ -506,7 +512,7 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
             event = "BOOT_B9c_SPAWN_TITAN_HCL_API",
             "B9.c spawning titan_hcl_api (Phase 11 peer, supervised)"
         );
-        match kernel_supervisor.spawn_and_watch_titan_hcl_api() {
+        match kernel_supervisor.spawn_and_watch_titan_hcl_api().await {
             Ok(Some(handle)) => {
                 titan_hcl_api_watch_handle = Some(handle);
                 info!("B9.c titan_hcl_api watch task running");
