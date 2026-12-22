@@ -166,7 +166,7 @@ def _make_index_db(rows: list[tuple]) -> sqlite3.Connection:
 def _conv_block_row(tx_hash_byte: int, epoch: int, tags: str = "chat,user:hash1") -> tuple:
     return (
         bytes([tx_hash_byte]) * 32, FORK_IDS["conversation"], tx_hash_byte,
-        0.0, epoch, "chat_turn", "chat", 0.5, 0.001,
+        time.time() - 60 + epoch % 60, epoch, "chat_turn", "chat", 0.5, 0.001,
         0, 0, 0, tags, "", "", 0, tx_hash_byte * 100,
     )
 
@@ -174,7 +174,7 @@ def _conv_block_row(tx_hash_byte: int, epoch: int, tags: str = "chat,user:hash1"
 def _proc_block_row(idx: int) -> tuple:
     return (
         b"P" + bytes([idx]) + b"\x00" * 30, FORK_IDS["procedural"], idx,
-        0.0, 100 + idx, "tool_call", "events_teacher", 0.7, 0.01,
+        time.time() - 60 + idx % 60, 100 + idx, "tool_call", "events_teacher", 0.7, 0.01,
         0, 0, 0, "tool_call,tool:coding_sandbox,scored_by:oracle", "", "", 0, idx * 100,
     )
 

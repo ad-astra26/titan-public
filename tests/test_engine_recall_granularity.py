@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 import unittest
 
 from titan_hcl.logic.timechain_v2 import FORK_IDS, RuleEvaluator
@@ -47,7 +48,7 @@ def _make_conv_index_db(rows):
 def _row(byte: int, *, epoch: int, tags: str):
     """Build a conversation-fork block_index row with custom tags."""
     return (
-        bytes([byte]) * 32, FORK_IDS["conversation"], byte, 0.0, epoch,
+        bytes([byte]) * 32, FORK_IDS["conversation"], byte, time.time() - 60 + byte, epoch,
         "chat_turn", "chat", 0.5, 0.001, 0, 0, 0,
         tags, "", "", 0, byte * 100,
     )

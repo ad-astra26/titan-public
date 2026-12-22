@@ -319,21 +319,31 @@ class TestOrchestrator:
         mock_tc.query_blocks.return_value = []
         assert orch.check(CheckQuery(source="nonexistent")) is False
 
+    def _index_of_one_block(self, tmp_dir):
+        """A real index: a mocked one had an attribute TimeChain never had, and aggregate() answered 0 in the product
+        while this test was green.
+        """
+        from titan_hcl.logic.timechain import TimeChain
+        tc = TimeChain(data_dir=os.path.join(tmp_dir, "real"), titan_id="T_TEST")
+        tc.create_genesis(genesis_content={"born": "test"})
+        return tc
+
     def test_aggregate_sql(self, tmp_dir):
-        orch, mock_tc = self._make_orchestrator(tmp_dir)
-        orch._current_epoch = 100000
-        result = orch.aggregate(AggregateQuery(
-            fork="episodic", op="count", since_hours=24))
-        assert result == 42.0  # Mock returns (42,)
+        orch, _ = self._make_orchestrator(tmp_dir)
+        orch._tc = self._index_of_one_block(tmp_dir)
+        assert orch.aggregate(AggregateQuery(op="count", since_hours=24)) == 1.0
+        assert orch.aggregate(AggregateQuery(
+            fork="episodic", op="count", since_hours=24)) == 0.0
 
     def test_aggregate_sql_injection_safe(self, tmp_dir):
-        orch, mock_tc = self._make_orchestrator(tmp_dir)
-        orch._current_epoch = 100000
+        orch, _ = self._make_orchestrator(tmp_dir)
+        orch._tc = self._index_of_one_block(tmp_dir)
         # Try to inject SQL via field
         result = orch.aggregate(AggregateQuery(
             field="significance; DROP TABLE block_index;--"))
         # Should fall back to safe field
         assert isinstance(result, float)
+        assert orch.aggregate(AggregateQuery(op="count")) == 1.0  # the table is still there
 
     def test_per_fork_seal_timers(self, tmp_dir):
         orch, mock_tc = self._make_orchestrator(tmp_dir)

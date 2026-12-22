@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 
 from titan_hcl.logic.timechain_v2 import FORK_IDS, RuleEvaluator
 from titan_hcl.synthesis.recall import (
@@ -41,7 +42,7 @@ def _make_index_db(rows):
 
 def _row(byte, fork, *, thought_type="thought", tags=""):
     return (
-        bytes([byte]) * 32, FORK_IDS[fork], byte, 0.0, 10,
+        bytes([byte]) * 32, FORK_IDS[fork], byte, time.time() - byte, 10,
         thought_type, "synthesis", 0.5, 0.0, 0, 0, 0, tags, "", "", 0, byte * 100,
     )
 

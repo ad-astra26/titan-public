@@ -1336,8 +1336,9 @@ class TimeChain:
                      tag: Optional[str] = None,
                      epoch_range: Optional[tuple[int, int]] = None,
                      neuromod_filter: Optional[dict] = None,
-                     limit: int = 50) -> list[dict]:
-        """Query the block index with filters."""
+                     limit: int = 50,
+                     time_range: Optional[tuple[float, float]] = None) -> list[dict]:
+        """Query the block index with filters, newest first."""
         conditions = []
         params = []
 
@@ -1356,6 +1357,9 @@ class TimeChain:
         if epoch_range:
             conditions.append("epoch_id BETWEEN ? AND ?")
             params.extend(epoch_range)
+        if time_range:
+            conditions.append("timestamp BETWEEN ? AND ?")
+            params.extend(time_range)
         if neuromod_filter:
             for key, (op, val) in neuromod_filter.items():
                 col_map = {"DA": "neuromod_da", "ACh": "neuromod_ach",

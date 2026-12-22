@@ -1338,13 +1338,15 @@ class RuleEvaluator:
         if fork_id is not None:
             conds.append("fork_id = ?")
             params.append(fork_id)
-        # Recency: since_epoch wins, else since_hours converted.
+        # Recency: since_epoch wins, else since_hours on the blocks' own timestamps
+        # (epoch_id is the kernel's beat; it starts at 0 on every boot).
         since_epoch = rule.get("since_epoch")
-        if since_epoch is None and rule.get("since_hours"):
-            since_epoch = self._estimate_since_epoch(rule.get("since_hours", 0))
         if since_epoch:
             conds.append("epoch_id >= ?")
             params.append(int(since_epoch))
+        elif since_epoch is None and rule.get("since_hours"):
+            conds.append("timestamp >= ?")
+            params.append(time.time() - float(rule["since_hours"]) * 3600)
         if resolved_filt.get("thought_type"):
             conds.append("thought_type = ?")
             params.append(str(resolved_filt["thought_type"]))
@@ -1368,7 +1370,7 @@ class RuleEvaluator:
             "SELECT block_hash, fork_id, block_height, epoch_id, thought_type, "
             "source, significance, chi_spent, tags, db_ref "
             f"FROM block_index WHERE {where} "
-            "ORDER BY epoch_id DESC LIMIT ?"
+            "ORDER BY timestamp DESC LIMIT ?"
         )
         params.append(limit)
 
@@ -1419,7 +1421,7 @@ class RuleEvaluator:
             "SELECT block_hash, fork_id, block_height, epoch_id, thought_type, "
             "source, significance, tags, cross_refs "
             f"FROM block_index WHERE {' AND '.join(conds)} "
-            "ORDER BY epoch_id DESC LIMIT ?"
+            "ORDER BY timestamp DESC LIMIT ?"
         )
         params.append(limit)
 
@@ -1536,16 +1538,6 @@ class RuleEvaluator:
         return self._simple_compare(delta, cmp_op, target)
 
     # ── Helpers ───────────────────────────────────────────────────────
-
-    def _estimate_since_epoch(self, since_hours: float) -> int:
-        """Approximate epoch-clock back-walk."""
-        if not self._orchestrator:
-            return 0
-        try:
-            current = int(getattr(self._orchestrator, "_current_epoch", 0))
-        except Exception:
-            current = 0
-        return max(0, current - int(float(since_hours) * 1600))
 
     def _eval_genesis_primitive(self, op: str, rule: dict, ctx: dict,
                                 genesis_states: list[dict] = None) -> bool:
@@ -3041,12 +3033,11 @@ class TimeChainOrchestrator:
     def recall(self, query: "RecallQuery") -> list[dict]:
         """Query blocks from TimeChain index. Returns list of block metadata."""
         fork_id = self._tc.resolve_fork_id(query.fork) if query.fork else None
-        epoch_range = None
+        epoch_range = time_range = None
         if query.since_epoch:
             epoch_range = (query.since_epoch, 999_999_999)
         elif query.since_hours and query.since_hours > 0:
-            since_epoch = max(0, self._current_epoch - int(query.since_hours * 1600))
-            epoch_range = (since_epoch, 999_999_999)
+            time_range = (time.time() - query.since_hours * 3600, float("inf"))
 
         results = self._tc.query_blocks(
             thought_type=query.thought_type or None,
@@ -3054,6 +3045,7 @@ class TimeChainOrchestrator:
             fork_id=fork_id,
             tag=query.tag_contains or None,
             epoch_range=epoch_range,
+            time_range=time_range,
             limit=query.limit * 2,  # Over-fetch for post-filter
         )
 
@@ -3066,7 +3058,7 @@ class TimeChainOrchestrator:
 
         # Sort
         results.sort(
-            key=lambda r: r.get("epoch_id", 0),
+            key=lambda r: r.get("timestamp", 0),
             reverse=(query.order == "desc"))
 
         results = results[:query.limit]
@@ -3099,24 +3091,21 @@ class TimeChainOrchestrator:
 
     def compare(self, query: "CompareQuery") -> dict:
         """Compare a state field across two time windows via genesis blocks."""
-        epochs_per_hour = 1600
-        now_epoch = self._current_epoch
+        now = time.time()
 
         # Window A: recent
-        a_start = now_epoch - int(query.window_a_hours * epochs_per_hour)
         a_results = self.recall(RecallQuery(
             fork=query.fork or "main", thought_type="genesis",
-            since_epoch=max(0, a_start),
+            since_hours=query.window_a_hours,
             include_content=True, limit=20, order="desc"))
 
         # Window B: older
-        b_start = now_epoch - int(query.window_b_hours * epochs_per_hour)
-        b_end = a_start
         b_results = []
         try:
             b_raw = self._tc.query_blocks(
                 thought_type="genesis", fork_id=0,
-                epoch_range=(max(0, b_start), b_end), limit=20)
+                time_range=(now - query.window_b_hours * 3600,
+                            now - query.window_a_hours * 3600), limit=20)
             # Load content for window B
             for r in b_raw:
                 try:
@@ -3233,9 +3222,9 @@ class TimeChainOrchestrator:
     def aggregate(self, query: "AggregateQuery") -> float:
         """Aggregate over blocks via direct SQL on index. Efficient."""
         fork_id = self._tc.resolve_fork_id(query.fork) if query.fork else None
-        epoch_start = 0
+        since_ts = 0.0
         if query.since_hours and query.since_hours > 0:
-            epoch_start = max(0, self._current_epoch - int(query.since_hours * 1600))
+            since_ts = time.time() - query.since_hours * 3600
 
         # Whitelist fields to prevent SQL injection
         safe_fields = {"significance", "chi_spent", "epoch_id", "block_height"}
@@ -3250,8 +3239,8 @@ class TimeChainOrchestrator:
         }
         sql_op = sql_ops.get(query.op, "COUNT(*)")
 
-        conditions = ["epoch_id >= ?"]
-        params: list = [epoch_start]
+        conditions = ["timestamp >= ?"]
+        params: list = [since_ts]
         if fork_id is not None:
             conditions.append("fork_id = ?")
             params.append(fork_id)
@@ -3266,7 +3255,11 @@ class TimeChainOrchestrator:
         sql = f"SELECT {sql_op} FROM block_index WHERE {where}"
 
         try:
-            row = self._tc._index_db.execute(sql, params).fetchone()
+            conn = sqlite3.connect(str(self._tc._index_db_path))
+            try:
+                row = conn.execute(sql, params).fetchone()
+            finally:
+                conn.close()
             return float(row[0]) if row and row[0] is not None else 0.0
         except Exception as e:
             logger.warning("[Orchestrator] aggregate() failed: %s", e)
