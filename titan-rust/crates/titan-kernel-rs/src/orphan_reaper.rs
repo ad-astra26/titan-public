@@ -16,7 +16,7 @@ use crate::kernel_supervisor::KernelChildSupervisor;
 pub const REAP_INTERVAL_S: u64 = 15;
 
 /// Scan `/proc` for zombie children of `my_pid` whose pid is NOT in `tracked` (i.e. adopted orphans, not our
-/// tokio-managed workers). Reads `/proc` only — it does **not** reap. Returns the set of orphan-zombie pids.
+/// supervised workers). Reads `/proc` only — it does **not** reap. Returns the set of orphan-zombie pids.
 pub fn scan_orphan_zombies(my_pid: i32, tracked: &HashSet<i32>) -> HashSet<i32> {
     let mut out = HashSet::new();
     let dir = match std::fs::read_dir("/proc") {
@@ -29,7 +29,7 @@ pub fn scan_orphan_zombies(my_pid: i32, tracked: &HashSet<i32>) -> HashSet<i32> 
             None => continue, // non-numeric /proc entry (e.g. "self", "cpuinfo")
         };
         if tracked.contains(&pid) {
-            continue; // a tokio-managed worker — tokio reaps it, never us
+            continue; // a supervised worker — its watch loop reaps it, never us
         }
         // /proc/<pid>/stat = "pid (comm) state ppid ...". `comm` may contain spaces
         // AND ')', so split on the LAST ')' and read the fixed fields after it.
@@ -75,7 +75,7 @@ pub async fn run_orphan_reaper_loop(
                 let mut reaped = 0u32;
                 for pid in &zombies {
                     // persistence guard: only reap a zombie also seen last tick, so a
-                    // just-exited tracked worker (tokio reaps in ms) is never stolen.
+                    // just-exited tracked worker (reaped in ms) is never stolen.
                     if prev.contains(pid)
                         && waitpid(Pid::from_raw(*pid), Some(WaitPidFlag::WNOHANG)).is_ok()
                     {

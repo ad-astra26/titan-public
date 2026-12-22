@@ -13,6 +13,7 @@ pub mod exit;
 pub mod fastbus_publisher;
 pub mod identity_load;
 pub mod kernel;
+pub mod kernel_child;
 pub mod kernel_supervisor;
 pub mod logging;
 pub mod orphan_reaper;

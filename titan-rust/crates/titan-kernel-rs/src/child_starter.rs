@@ -4,11 +4,11 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::{mpsc, Arc};
 
-use tokio::process::Child;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 use tracing::warn;
 
+use crate::kernel_child::KernelChild;
 use crate::spawn::{
     spawn_guardian_hcl, spawn_substrate, spawn_titan_hcl, spawn_titan_hcl_api,
     spawn_titan_hcl_api_reload_child, SpawnConfig, SpawnError,
@@ -43,7 +43,11 @@ pub enum ChildKind {
 }
 
 impl ChildKind {
-    fn spawn(self, on: &StarterThread, cfg: &SpawnConfig) -> Result<Option<Child>, SpawnError> {
+    fn spawn(
+        self,
+        on: &StarterThread,
+        cfg: &SpawnConfig,
+    ) -> Result<Option<KernelChild>, SpawnError> {
         match self {
             ChildKind::Substrate => spawn_substrate(on, cfg).map(Some),
             ChildKind::GuardianHcl => spawn_guardian_hcl(on, cfg),
@@ -54,7 +58,7 @@ impl ChildKind {
     }
 }
 
-type Started = Result<Option<Child>, SpawnError>;
+type Started = Result<Option<KernelChild>, SpawnError>;
 
 enum Order {
     Start {
@@ -118,14 +122,14 @@ where
             reply,
         }) = orders.recv()
         {
-            if let Err(Ok(Some(mut child))) = reply.send(kind.spawn(&on, &config)) {
+            if let Err(Ok(Some(child))) = reply.send(kind.spawn(&on, &config)) {
                 // Whoever ordered it is gone, so nothing would watch or stop this child.
                 warn!(
                     ?kind,
                     pid = child.id(),
                     "child started for nobody; ending it"
                 );
-                let _ = child.start_kill();
+                child.kill();
             }
         }
         running

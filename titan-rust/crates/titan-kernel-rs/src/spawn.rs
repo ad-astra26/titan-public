@@ -2,14 +2,14 @@
 
 use std::collections::HashMap;
 use std::os::fd::RawFd;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::process::Command;
 
-use parking_lot::Mutex;
-use tokio::process::{Child, Command};
 use tracing::{info, warn};
 
 use crate::child_starter::StarterThread;
+use crate::kernel_child::KernelChild;
 
 /// fixed descriptor on which the kernel's pre-bound api listening socket is handed to the `titan_hcl_api` child
 /// (systemd `SD_LISTEN_FDS_START` convention: 0/1/2 are stdio, 3 is the first inherited socket).
@@ -131,71 +131,21 @@ impl SpawnConfig {
     }
 }
 
-/// Tracks the spawned children so shutdown can SIGTERM them.
-pub struct SpawnedChildren {
-    /// Substrate (placeholder; real titan-trinity-rs).
-    pub substrate: Mutex<Option<Child>>,
-    /// Python L1 supervisor `guardian_hcl` (optional; when `spawn_guardian_hcl=true`). was `python_main` gating
-    /// `titan_hcl.py --server`. Field name retained for binary-on-disk handle compatibility.
-    pub python_main: Mutex<Option<Child>>,
-    /// Python L2 orchestrator `titan_hcl` (peer to guardian_hcl, not its child).
-    pub titan_hcl: Mutex<Option<Child>>,
-    /// Python L3 `titan_hcl_api` (peer to titan_hcl + guardian_hcl, not a Guardian-supervised module).
-    pub titan_hcl_api: Mutex<Option<Child>>,
-}
-
-impl SpawnedChildren {
-    /// New empty registry.
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self {
-            substrate: Mutex::new(None),
-            python_main: Mutex::new(None),
-            titan_hcl: Mutex::new(None),
-            titan_hcl_api: Mutex::new(None),
-        })
-    }
-
-    /// Send SIGTERM to all live children (best-effort).
-    pub async fn sigterm_all(&self) {
-        if let Some(mut child) = self.substrate.lock().take() {
-            let pid = child.id();
-            info!(pid, "kernel: sending SIGTERM to substrate");
-            let _ = child.start_kill();
-        }
-        if let Some(mut child) = self.python_main.lock().take() {
-            let pid = child.id();
-            info!(pid, "kernel: sending SIGTERM to guardian_hcl (python_main)");
-            let _ = child.start_kill();
-        }
-        if let Some(mut child) = self.titan_hcl.lock().take() {
-            let pid = child.id();
-            info!(pid, "kernel: sending SIGTERM to titan_hcl");
-            let _ = child.start_kill();
-        }
-        if let Some(mut child) = self.titan_hcl_api.lock().take() {
-            let pid = child.id();
-            info!(pid, "kernel: sending SIGTERM to titan_hcl_api");
-            let _ = child.start_kill();
-        }
-    }
-}
-
-impl Default for SpawnedChildren {
-    fn default() -> Self {
-        Self {
-            substrate: Mutex::new(None),
-            python_main: Mutex::new(None),
-            titan_hcl: Mutex::new(None),
-            titan_hcl_api: Mutex::new(None),
-        }
-    }
+/// Start `cmd` and watch it from its first moment.
+fn start(cmd: &mut Command) -> std::io::Result<KernelChild> {
+    let mut child = cmd.spawn()?;
+    KernelChild::watch(child.id()).inspect_err(|_| {
+        // Nobody would watch or stop it.
+        let _ = child.kill();
+        let _ = child.wait();
+    })
 }
 
 /// Spawn the substrate placeholder per B8.
-pub fn spawn_substrate(_: &StarterThread, config: &SpawnConfig) -> Result<Child, SpawnError> {
+pub fn spawn_substrate(_: &StarterThread, config: &SpawnConfig) -> Result<KernelChild, SpawnError> {
     let env = config.build_child_env("trinity-substrate");
     let mut cmd = Command::new(&config.substrate_binary);
-    cmd.env_clear().envs(env).kill_on_drop(false);
+    cmd.env_clear().envs(env);
 
     info!(
         binary = ?config.substrate_binary,
@@ -203,7 +153,7 @@ pub fn spawn_substrate(_: &StarterThread, config: &SpawnConfig) -> Result<Child,
         "kernel: spawning substrate placeholder"
     );
 
-    cmd.spawn().map_err(|source| SpawnError::SpawnFailed {
+    start(&mut cmd).map_err(|source| SpawnError::SpawnFailed {
         binary: config.substrate_binary.to_string_lossy().into_owned(),
         source,
     })
@@ -213,7 +163,7 @@ pub fn spawn_substrate(_: &StarterThread, config: &SpawnConfig) -> Result<Child,
 pub fn spawn_guardian_hcl(
     _: &StarterThread,
     config: &SpawnConfig,
-) -> Result<Option<Child>, SpawnError> {
+) -> Result<Option<KernelChild>, SpawnError> {
     if !config.spawn_guardian_hcl {
         return Ok(None);
     }
@@ -244,8 +194,7 @@ pub fn spawn_guardian_hcl(
         .arg("scripts/guardian_hcl.py")
         .current_dir(&cwd)
         .env_clear()
-        .envs(env)
-        .kill_on_drop(false);
+        .envs(env);
 
     info!(
         python = ?python,
@@ -254,7 +203,7 @@ pub fn spawn_guardian_hcl(
         "kernel: spawning python -u scripts/guardian_hcl.py"
     );
 
-    let child = cmd.spawn().map_err(|source| {
+    let child = start(&mut cmd).map_err(|source| {
         warn!(err = ?source, "guardian_hcl spawn failed");
         SpawnError::SpawnFailed {
             binary: python.to_string_lossy().into_owned(),
@@ -268,7 +217,7 @@ pub fn spawn_guardian_hcl(
 pub fn spawn_titan_hcl(
     _: &StarterThread,
     config: &SpawnConfig,
-) -> Result<Option<Child>, SpawnError> {
+) -> Result<Option<KernelChild>, SpawnError> {
     if !config.spawn_titan_hcl {
         return Ok(None);
     }
@@ -301,8 +250,7 @@ pub fn spawn_titan_hcl(
         .arg("scripts/titan_hcl.py")
         .current_dir(&cwd)
         .env_clear()
-        .envs(env)
-        .kill_on_drop(false);
+        .envs(env);
 
     info!(
         python = ?python,
@@ -311,7 +259,7 @@ pub fn spawn_titan_hcl(
         "kernel: spawning python -u scripts/titan_hcl.py"
     );
 
-    let child = cmd.spawn().map_err(|source| {
+    let child = start(&mut cmd).map_err(|source| {
         warn!(err = ?source, "titan_hcl spawn failed");
         SpawnError::SpawnFailed {
             binary: python.to_string_lossy().into_owned(),
@@ -325,7 +273,7 @@ pub fn spawn_titan_hcl(
 pub fn spawn_titan_hcl_api(
     on: &StarterThread,
     config: &SpawnConfig,
-) -> Result<Option<Child>, SpawnError> {
+) -> Result<Option<KernelChild>, SpawnError> {
     spawn_titan_hcl_api_inner(on, config, false)
 }
 
@@ -336,7 +284,7 @@ pub fn spawn_titan_hcl_api(
 pub fn spawn_titan_hcl_api_reload_child(
     on: &StarterThread,
     config: &SpawnConfig,
-) -> Result<Option<Child>, SpawnError> {
+) -> Result<Option<KernelChild>, SpawnError> {
     spawn_titan_hcl_api_inner(on, config, true)
 }
 
@@ -364,7 +312,7 @@ fn spawn_titan_hcl_api_inner(
     _: &StarterThread,
     config: &SpawnConfig,
     reload_child: bool,
-) -> Result<Option<Child>, SpawnError> {
+) -> Result<Option<KernelChild>, SpawnError> {
     if !config.spawn_titan_hcl_api {
         return Ok(None);
     }
@@ -390,8 +338,7 @@ fn spawn_titan_hcl_api_inner(
         .arg("scripts/titan_hcl_api.py")
         .current_dir(&cwd)
         .env_clear()
-        .envs(env)
-        .kill_on_drop(false);
+        .envs(env);
 
     if let Some(listen_fd) = config.api_listen_fd {
         unsafe {
@@ -411,7 +358,7 @@ fn spawn_titan_hcl_api_inner(
         "kernel: spawning python -u scripts/titan_hcl_api.py"
     );
 
-    let child = cmd.spawn().map_err(|source| {
+    let child = start(&mut cmd).map_err(|source| {
         warn!(err = ?source, "titan_hcl_api spawn failed");
         SpawnError::SpawnFailed {
             binary: python.to_string_lossy().into_owned(),

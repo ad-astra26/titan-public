@@ -16,13 +16,13 @@ use titan_core::supervisor::{
     classify_exit, compute_backoff, escalation::kernel_default_decision, restart::RestartDecision,
     ChildSpec, EscalationDecision, MockDepProbe, Supervisor, SupervisorError,
 };
-use tokio::process::Child;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use crate::child_starter::{ChildKind, ChildStarter};
+use crate::kernel_child::KernelChild;
 use crate::spawn::{SpawnConfig, SpawnError};
 use crate::supervision_log::{JsonlSupervisionPublisher, SupervisionLogError};
 
@@ -212,9 +212,9 @@ impl KernelChildSupervisor {
         }
     }
 
-    /// The pids of currently-tracked (tokio-managed) children. The orphan reaper (`crate::orphan_reaper`) uses this
-    /// to distinguish OUR workers — which tokio's per-worker `Child::wait()` reaps — from adopted orphans, which
-    /// nothing else reaps. It must never reap a pid in this set.
+    /// The pids of currently-tracked children. The orphan reaper (`crate::orphan_reaper`) uses this to distinguish
+    /// OUR workers — which each watch loop's `KernelChild::wait()` reaps — from adopted orphans, which nothing else
+    /// reaps. It must never reap a pid in this set.
     pub fn tracked_pids(&self) -> std::collections::HashSet<i32> {
         self.supervisor
             .lock()
@@ -246,7 +246,7 @@ impl KernelChildSupervisor {
         let Some(child) = child else {
             return Ok(None);
         };
-        let pid = child.id().unwrap_or(0);
+        let pid = child.id();
         info!(
             event = "KERNEL_SUPERVISOR_SUBSTRATE_SPAWNED",
             pid, "substrate spawned + supervision attached"
@@ -281,7 +281,7 @@ impl KernelChildSupervisor {
                 return Ok(None);
             }
         };
-        let pid = child.id().unwrap_or(0);
+        let pid = child.id();
         info!(
             event = "KERNEL_SUPERVISOR_PYTHON_SPAWNED",
             pid, "python_main spawned + supervision attached"
@@ -316,7 +316,7 @@ impl KernelChildSupervisor {
                 return Ok(None);
             }
         };
-        let pid = child.id().unwrap_or(0);
+        let pid = child.id();
         info!(
             event = "KERNEL_SUPERVISOR_TITAN_HCL_SPAWNED",
             pid, "titan_hcl spawned + supervision attached"
@@ -351,7 +351,7 @@ impl KernelChildSupervisor {
                 return Ok(None);
             }
         };
-        let pid = child.id().unwrap_or(0);
+        let pid = child.id();
         info!(
             event = "KERNEL_SUPERVISOR_TITAN_HCL_API_SPAWNED",
             pid, "titan_hcl_api spawned + supervision attached"
@@ -380,12 +380,12 @@ impl KernelChildSupervisor {
     async fn watch_loop(
         self: Arc<Self>,
         name: &'static str,
-        mut child: Child,
+        mut child: KernelChild,
         kind: ChildKind,
         mut reload_rx: Option<mpsc::Receiver<ApiReloadCommand>>,
     ) {
         loop {
-            let pid = child.id().unwrap_or(0);
+            let pid = child.id();
 
             // Wake on EITHER child exit (crash path) OR — api child only — a
             // planned reload command. `child.wait()` is cancel-safe, so when
@@ -410,7 +410,7 @@ impl KernelChildSupervisor {
                         requested_by = %cmd.requested_by,
                         "api reload command received; starting zero-downtime swap"
                     );
-                    match self.run_api_swap(&mut child).await {
+                    match self.run_api_swap(&child).await {
                         Some(new_child) => child = new_child,
                         None => {  }
                     }
@@ -505,7 +505,7 @@ impl KernelChildSupervisor {
                     };
                     match respawn {
                         Some(new_child) => {
-                            let new_pid = new_child.id().unwrap_or(0);
+                            let new_pid = new_child.id();
                             if let Err(e) = self.supervisor.lock().mark_running(name, new_pid) {
                                 error!(err = ?e, child = name, "mark_running failed after respawn");
                                 return;
@@ -572,7 +572,7 @@ impl KernelChildSupervisor {
                         };
                         match respawn {
                             Some(new_child) => {
-                                let new_pid = new_child.id().unwrap_or(0);
+                                let new_pid = new_child.id();
                                 if let Err(e) = self.supervisor.lock().mark_running(name, new_pid) {
                                     error!(err = ?e, child = name, "mark_running failed after api degraded respawn");
                                     return;
@@ -665,13 +665,13 @@ impl KernelChildSupervisor {
 
     /// the zero-downtime api swap (runs inside the api watch_loop's reload arm; `old_child` is the tracked OLD api
     /// Child).
-    async fn run_api_swap(self: &Arc<Self>, old_child: &mut Child) -> Option<Child> {
-        let old_pid = old_child.id().unwrap_or(0);
+    async fn run_api_swap(self: &Arc<Self>, old_child: &KernelChild) -> Option<KernelChild> {
+        let old_pid = old_child.id();
 
         // 1. Spawn NEW (inherits the kernel-owned listen fd; flagged
         //    reload-child so it writes the dedicated readiness slot + defers its
         //    accept loop until warm + self-promotes after OLD exits).
-        let mut new_child = match self
+        let new_child = match self
             .starter
             .start(ChildKind::TitanHclApiReload, &self.spawn_config)
             .await
@@ -708,7 +708,7 @@ impl KernelChildSupervisor {
                 return None;
             }
         };
-        let new_pid = new_child.id().unwrap_or(0);
+        let new_pid = new_child.id();
         info!(
             event = "KERNEL_API_SWAP_SPAWNED_NEW",
             old_pid, new_pid, "api swap: NEW spawned; health-gating"
@@ -729,7 +729,7 @@ impl KernelChildSupervisor {
                 health_wait_s,
                 "api swap: NEW did not reach RUNNING in budget; rolling back (OLD keeps serving)"
             );
-            let _ = new_child.start_kill();
+            new_child.kill();
             let _ = new_child.wait().await;
             self.emit_api_event(
                 "SUPERVISION_API_RELOAD_FAILED",
@@ -802,7 +802,7 @@ impl KernelChildSupervisor {
     /// Drain + retire the OLD api: SIGTERM (uvicorn graceful — finishes in-flight requests, closes WebSockets),
     /// bounded by `API_RELOAD_DRAIN_TIMEOUT_S`; SIGKILL only on drain-timeout. The OLD exit is consumed HERE (not by
     /// the watch_loop's crash arm).
-    async fn drain_old_api(self: &Arc<Self>, old_child: &mut Child, old_pid: u32) {
+    async fn drain_old_api(self: &Arc<Self>, old_child: &KernelChild, old_pid: u32) {
         // Graceful SIGTERM (tokio's start_kill sends SIGKILL — we want a clean
         // uvicorn shutdown, so signal explicitly via nix).
         if old_pid != 0 {
@@ -823,7 +823,7 @@ impl KernelChildSupervisor {
                     drain_timeout_s = API_RELOAD_DRAIN_TIMEOUT_S,
                     "api drain: OLD did not exit in budget; SIGKILL"
                 );
-                let _ = old_child.start_kill();
+                old_child.kill();
                 let _ = old_child.wait().await;
             }
         }

@@ -25,7 +25,7 @@ use crate::fastbus_publisher::spawn_kernel_fastbus_publisher;
 use crate::identity_load::load_identity;
 use crate::kernel_supervisor::KernelChildSupervisor;
 use crate::persistence::{load_or_default, run_snapshot_loop, write_snapshot, KernelClocks};
-use crate::spawn::{SpawnConfig, SpawnedChildren};
+use crate::spawn::SpawnConfig;
 
 /// Kernel boot + run errors.
 #[derive(Debug, thiserror::Error)]
@@ -436,8 +436,6 @@ pub async fn run(
     )
     .map_err(|e| KernelError::Supervisor(format!("{e:?}")))?;
 
-    let children = SpawnedChildren::new();
-
     let _orphan_reaper_handle = {
         let ks = kernel_supervisor.clone();
         let shutdown = shutdown.clone();
@@ -571,7 +569,6 @@ pub async fn run(
     kernel_supervisor.mark_shutdown_active();
     shutdown.cancel();
 
-    children.sigterm_all().await; // retained: no-op today, future-proofs the registry path
     kernel_supervisor.sigterm_children().await;
 
     let mut clock_tasks = [circadian_handle, pi_handle, snapshot_handle];
