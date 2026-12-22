@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
@@ -14,7 +13,7 @@ use titan_bus::BusBroker;
 use titan_cgn::create_cgn_live_weights;
 use titan_clocks::{run_circadian_loop, run_pi_heartbeat_loop, EpochTickPublisher};
 use titan_core::constants::{
-    BUS_API_HTTP_PORT_DEFAULT, KERNEL_PYTHON_DRAIN_GRACE_S, KERNEL_SHUTDOWN_GRACE_S, SPEC_VERSION,
+    BUS_API_HTTP_PORT_DEFAULT, KERNEL_PYTHON_DRAIN_GRACE_S, KERNEL_SHUTDOWN_GRACE_S,
 };
 use titan_state::{Slot, SlotRegistry};
 
@@ -24,7 +23,7 @@ use crate::exit::KernelExitCode;
 use crate::fastbus_publisher::spawn_kernel_fastbus_publisher;
 use crate::identity_load::load_identity;
 use crate::kernel_supervisor::KernelChildSupervisor;
-use crate::persistence::{load_or_default, run_snapshot_loop, L0Snapshot, SnapshotState};
+use crate::persistence::{load_or_default, run_snapshot_loop, write_snapshot, KernelClocks};
 use crate::spawn::{SpawnConfig, SpawnedChildren};
 
 /// Kernel boot + run errors.
@@ -287,15 +286,13 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
     let l0_snapshot_path = data_dir.join("l0_snapshot.bin");
     let prev_snapshot = load_or_default(&l0_snapshot_path)
         .map_err(|e| KernelError::Persistence(format!("{e:?}")))?;
-    let prev_boot_gen = prev_snapshot
-        .as_ref()
-        .map(|s| s.boot_generation)
-        .unwrap_or(0);
-    let boot_generation = prev_boot_gen + 1;
+    let clocks = KernelClocks::continue_from(prev_snapshot.as_ref());
+    let boot_generation = clocks.boot_generation();
     info!(
         event = "BOOT_B7_SNAPSHOT_LOAD",
         boot_generation,
         prev_existed = prev_snapshot.is_some(),
+        continues_from_beat = clocks.pi.lock().epoch_id(),
         "B7 L0 snapshot loaded"
     );
 
@@ -324,16 +321,18 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
     ));
 
     let circadian_handle = {
+        let clock = clocks.circadian.clone();
         let slot = circadian_slot.clone();
         let shutdown = shutdown.clone();
-        tokio::spawn(async move { run_circadian_loop(slot, shutdown).await })
+        tokio::spawn(async move { run_circadian_loop(clock, slot, shutdown).await })
     };
     let pi_handle = {
+        let clock = clocks.pi.clone();
         let pi = pi_slot.clone();
         let epoch = epoch_slot.clone();
         let pub_ = epoch_publisher.clone();
         let shutdown = shutdown.clone();
-        tokio::spawn(async move { run_pi_heartbeat_loop(pi, epoch, pub_, shutdown).await })
+        tokio::spawn(async move { run_pi_heartbeat_loop(clock, pi, epoch, pub_, shutdown).await })
     };
 
     // B11: L0 snapshot loop
@@ -341,18 +340,11 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
         event = "BOOT_B11_PERSISTENCE_LOOP",
         "B11 L0 snapshot loop start"
     );
-    let snapshot_state = Arc::new(Mutex::new(SnapshotState {
-        current: L0Snapshot {
-            spec_version: SPEC_VERSION.into(),
-            boot_generation,
-            ..L0Snapshot::new(SPEC_VERSION)
-        },
-    }));
     let snapshot_handle = {
         let path = l0_snapshot_path.clone();
-        let state = snapshot_state.clone();
+        let clocks = clocks.clone();
         let shutdown = shutdown.clone();
-        tokio::spawn(async move { run_snapshot_loop(path, state, shutdown).await })
+        tokio::spawn(async move { run_snapshot_loop(path, clocks, shutdown).await })
     };
 
     // B6.5: config-daemon watch loop. Spawned here
@@ -574,13 +566,15 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
     children.sigterm_all().await; // retained: no-op today, future-proofs the registry path
     kernel_supervisor.sigterm_children().await;
 
+    let mut clock_tasks = [circadian_handle, pi_handle, snapshot_handle];
+
     // fast L0/L1 drain: the kernel-internal loops resolve on
     // shutdown.notify_waiters(); substrate (L1) + guardian_hcl exit quickly.
     // Bounded by KERNEL_SHUTDOWN_GRACE_S.
     let _ = tokio::time::timeout(Duration::from_secs_f64(KERNEL_SHUTDOWN_GRACE_S), async {
-        let _ = circadian_handle.await;
-        let _ = pi_handle.await;
-        let _ = snapshot_handle.await;
+        for task in &mut clock_tasks {
+            let _ = task.await;
+        }
         let _ = fastbus_handle.await;
         if let Some(h) = config_watch_handle {
             let _ = h.await;
@@ -608,6 +602,18 @@ pub async fn run(cli: &Cli, options: KernelRunOptions) -> Result<KernelExitCode,
         },
     )
     .await;
+
+    // The clocks must stand still, and nobody else may be writing the snapshot, before the exact
+    // state is saved: end whatever outlived the grace period and wait until it has ended.
+    for task in &mut clock_tasks {
+        if !task.is_finished() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+    if let Err(e) = write_snapshot(&l0_snapshot_path, &clocks.snapshot(0)) {
+        warn!(err = ?e, "final L0 snapshot write failed; the next boot skips a few beats");
+    }
 
     // Stop broker
     let mut broker_owned = match Arc::try_unwrap(broker) {

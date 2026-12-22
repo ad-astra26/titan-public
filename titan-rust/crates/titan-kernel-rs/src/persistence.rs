@@ -2,14 +2,18 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tracing::{debug, warn};
 
+use titan_clocks::{CircadianClock, PiHeartbeat};
 use titan_core::atomic_write::atomic_write;
-use titan_core::constants::{DATA_BACKUP_RETENTION_GENERATIONS, KERNEL_SNAPSHOT_INTERVAL_S};
+use titan_core::constants::{
+    DATA_BACKUP_RETENTION_GENERATIONS, KERNEL_SNAPSHOT_INTERVAL_S, SPEC_VERSION,
+};
 
 /// Errors during persistence operations.
 #[derive(Debug, thiserror::Error)]
@@ -43,7 +47,8 @@ pub struct L0Snapshot {
     pub circadian_phase: f32,
     /// Last π-heartbeat phase (0..1).
     pub pi_heartbeat_phase: f32,
-    /// Last KERNEL_EPOCH_TICK epoch_id.
+    /// KERNEL_EPOCH_TICK epoch_id to continue from: the last one after a normal stop, ahead of it while running
+    /// ([`SNAPSHOT_BEAT_LEAD`]).
     pub last_epoch_id: u64,
     /// π-heartbeat pulse_count.
     pub pulse_count: u64,
@@ -114,39 +119,75 @@ pub fn write_snapshot(path: &Path, snapshot: &L0Snapshot) -> Result<(), Persiste
         .map_err(|e| PersistenceError::AtomicWrite(format!("{e:?}")))
 }
 
-/// Shared mutable state the snapshot loop reads on each tick.
-#[derive(Debug, Clone)]
-pub struct SnapshotState {
-    /// Latest known clock + supervision data.
-    pub current: L0Snapshot,
+/// How far ahead of the clock the beat is saved while the kernel runs: ~3 s at 3 beats a second, over a save
+/// every second. A kernel that dies between two saves then continues past every beat it used. A normal stop saves
+/// the exact beat.
+pub const SNAPSHOT_BEAT_LEAD: u64 = 10;
+
+/// The kernel's clocks: started from the last snapshot, ticked by their loops, saved from here.
+#[derive(Clone)]
+pub struct KernelClocks {
+    /// π-heartbeat (`pi_heartbeat.bin`, `epoch_counter.bin`).
+    pub pi: Arc<Mutex<PiHeartbeat>>,
+    /// Circadian (`circadian.bin`).
+    pub circadian: Arc<Mutex<CircadianClock>>,
+    boot_generation: u64,
 }
 
-/// Run the L0 persistence loop until shutdown is signaled.
-pub async fn run_snapshot_loop(
-    path: PathBuf,
-    state: Arc<Mutex<SnapshotState>>,
-    shutdown: Arc<Notify>,
-) {
+impl KernelClocks {
+    /// Continue from `prev`; a first boot starts at zero.
+    pub fn continue_from(prev: Option<&L0Snapshot>) -> Self {
+        let first = L0Snapshot::new("");
+        let p = prev.unwrap_or(&first);
+        Self {
+            pi: Arc::new(Mutex::new(PiHeartbeat::with_state(
+                p.pulse_count,
+                p.last_epoch_id,
+                p.pi_heartbeat_phase,
+            ))),
+            circadian: Arc::new(Mutex::new(CircadianClock::with_phase(p.circadian_phase))),
+            boot_generation: p.boot_generation + 1,
+        }
+    }
+
+    /// This boot's number.
+    pub fn boot_generation(&self) -> u64 {
+        self.boot_generation
+    }
+
+    /// The state to continue from, `lead` beats ahead of the clock.
+    pub fn snapshot(&self, lead: u64) -> L0Snapshot {
+        let pi = self.pi.lock();
+        L0Snapshot {
+            boot_generation: self.boot_generation,
+            snapshot_ts: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64()),
+            circadian_phase: self.circadian.lock().state().phase,
+            pi_heartbeat_phase: pi.phase(),
+            last_epoch_id: pi.epoch_id() + lead,
+            pulse_count: pi.pulse_count() + lead,
+            ..L0Snapshot::new(SPEC_VERSION)
+        }
+    }
+}
+
+/// Save the clocks every `KERNEL_SNAPSHOT_INTERVAL_S` (1 Hz, + B11), beats [`SNAPSHOT_BEAT_LEAD`] ahead, until
+/// shutdown. The exact last state is saved by the kernel once the clocks have stopped.
+pub async fn run_snapshot_loop(path: PathBuf, clocks: KernelClocks, shutdown: Arc<Notify>) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs_f64(
         KERNEL_SNAPSHOT_INTERVAL_S,
     ));
-    interval.tick().await; // consume immediate first tick
 
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                let snapshot = state.lock().current.clone();
-                if let Err(e) = write_snapshot(&path, &snapshot) {
+                if let Err(e) = write_snapshot(&path, &clocks.snapshot(SNAPSHOT_BEAT_LEAD)) {
                     warn!(err = ?e, path = ?path, "L0 snapshot write failed");
                 }
             }
             _ = shutdown.notified() => {
                 debug!("L0 snapshot loop: shutdown received");
-                // Final snapshot before exit
-                let snapshot = state.lock().current.clone();
-                if let Err(e) = write_snapshot(&path, &snapshot) {
-                    warn!(err = ?e, path = ?path, "final L0 snapshot write failed");
-                }
                 return;
             }
         }

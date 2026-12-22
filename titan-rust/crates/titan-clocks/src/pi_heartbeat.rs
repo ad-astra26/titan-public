@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::interval;
 use tracing::{debug, warn};
@@ -137,14 +138,34 @@ impl Default for PiHeartbeat {
     }
 }
 
-/// Run the π-heartbeat loop until shutdown.
+async fn write_slots(
+    pi_slot: &AsyncMutex<Slot>,
+    epoch_slot: &AsyncMutex<Slot>,
+    pi_payload: &[u8],
+    epoch_payload: &[u8],
+) {
+    if let Err(e) = pi_slot.lock().await.write(pi_payload) {
+        warn!(err = ?e, "pi-heartbeat: pi slot write failed");
+    }
+    if let Err(e) = epoch_slot.lock().await.write(epoch_payload) {
+        warn!(err = ?e, "pi-heartbeat: epoch slot write failed");
+    }
+}
+
+/// Run the π-heartbeat loop on `clock` until shutdown.
 pub async fn run_pi_heartbeat_loop(
+    clock: Arc<Mutex<PiHeartbeat>>,
     pi_slot: Arc<AsyncMutex<Slot>>,
     epoch_slot: Arc<AsyncMutex<Slot>>,
     publisher: Arc<dyn EpochTickPublisher>,
     shutdown: Arc<tokio::sync::Notify>,
 ) {
-    let mut hb = PiHeartbeat::new();
+    let start = {
+        let hb = clock.lock();
+        (hb.encode_pi_payload(), hb.encode_epoch_payload())
+    };
+    write_slots(&pi_slot, &epoch_slot, &start.0, &start.1).await;
+
     let interval_dur = Duration::from_secs_f64(KERNEL_PI_HEARTBEAT_INTERVAL_S);
     let mut tick_interval = interval(interval_dur);
     tick_interval.tick().await; // consume immediate first tick
@@ -152,22 +173,11 @@ pub async fn run_pi_heartbeat_loop(
     loop {
         tokio::select! {
             _ = tick_interval.tick() => {
-                let event = hb.tick();
-                let pi_payload = hb.encode_pi_payload();
-                let epoch_payload = hb.encode_epoch_payload();
-
-                {
-                    let mut s = pi_slot.lock().await;
-                    if let Err(e) = s.write(&pi_payload) {
-                        warn!(err = ?e, "pi-heartbeat: pi slot write failed");
-                    }
-                }
-                {
-                    let mut s = epoch_slot.lock().await;
-                    if let Err(e) = s.write(&epoch_payload) {
-                        warn!(err = ?e, "pi-heartbeat: epoch slot write failed");
-                    }
-                }
+                let (event, pi_payload, epoch_payload) = {
+                    let mut hb = clock.lock();
+                    (hb.tick(), hb.encode_pi_payload(), hb.encode_epoch_payload())
+                };
+                write_slots(&pi_slot, &epoch_slot, &pi_payload, &epoch_payload).await;
 
                 if let Err(e) = publisher.publish(&event) {
                     warn!(err = %e, "pi-heartbeat: KERNEL_EPOCH_TICK publish failed");
@@ -347,7 +357,14 @@ mod tests {
         let epoch_clone = epoch_slot.clone();
         let shutdown_clone = shutdown.clone();
         let task = tokio::spawn(async move {
-            run_pi_heartbeat_loop(pi_clone, epoch_clone, publisher_dyn, shutdown_clone).await;
+            run_pi_heartbeat_loop(
+                Arc::default(),
+                pi_clone,
+                epoch_clone,
+                publisher_dyn,
+                shutdown_clone,
+            )
+            .await;
         });
 
         // Real-time sleep ~1.1s — allows >2 ticks at ~3 Hz
@@ -392,7 +409,14 @@ mod tests {
         let epoch_clone = epoch_slot.clone();
         let shutdown_clone = shutdown.clone();
         let task = tokio::spawn(async move {
-            run_pi_heartbeat_loop(pi_clone, epoch_clone, publisher, shutdown_clone).await;
+            run_pi_heartbeat_loop(
+                Arc::default(),
+                pi_clone,
+                epoch_clone,
+                publisher,
+                shutdown_clone,
+            )
+            .await;
         });
 
         tokio::time::sleep(Duration::from_millis(50)).await;

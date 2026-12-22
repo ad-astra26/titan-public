@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::interval;
 use tracing::{debug, warn};
@@ -98,9 +99,18 @@ impl Default for CircadianClock {
     }
 }
 
-/// Run the circadian clock loop until shutdown is signaled.
-pub async fn run_circadian_loop(slot: Arc<AsyncMutex<Slot>>, shutdown: Arc<tokio::sync::Notify>) {
-    let mut clock = CircadianClock::new();
+/// Run the circadian loop on `clock` until shutdown is signaled. The clock is shared with its owner, who saves it
+/// and decides where it starts.
+pub async fn run_circadian_loop(
+    clock: Arc<Mutex<CircadianClock>>,
+    slot: Arc<AsyncMutex<Slot>>,
+    shutdown: Arc<tokio::sync::Notify>,
+) {
+    let start = clock.lock().state().encode();
+    if let Err(e) = slot.lock().await.write(&start) {
+        warn!(err = ?e, "circadian: slot write failed");
+    }
+
     let interval_dur = Duration::from_secs_f64(KERNEL_CIRCADIAN_TICK_INTERVAL_S);
     let mut tick_interval = interval(interval_dur);
     tick_interval.tick().await; // consume immediate first tick
@@ -108,7 +118,7 @@ pub async fn run_circadian_loop(slot: Arc<AsyncMutex<Slot>>, shutdown: Arc<tokio
     loop {
         tokio::select! {
             _ = tick_interval.tick() => {
-                let state = clock.tick();
+                let state = clock.lock().tick();
                 let payload = state.encode();
                 let mut s = slot.lock().await;
                 if let Err(e) = s.write(&payload) {
