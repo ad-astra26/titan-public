@@ -55,14 +55,14 @@ def test_distinct_connection_per_thread(tmp_path):
     seen = {}
 
     def grab(tid):
-        seen[tid] = id(r._conn())      # the underlying per-thread connection object
+        seen[tid] = r._conn()   # kept alive: a dead thread's connection frees its id for reuse
 
     threads = [threading.Thread(target=grab, args=(i,)) for i in range(4)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert len(set(seen.values())) == 4   # 4 threads → 4 distinct connections
+    assert len({id(c) for c in seen.values()}) == 4   # 4 threads → 4 distinct connections
 
 
 def test_heavy_concurrent_reads_never_error(tmp_path):

@@ -27,10 +27,12 @@ def test_lister_finds_the_live_titan_processes():
     if not _sh("titan_hcl_running").returncode == 0:
         pytest.skip("T1 not running locally — nothing to enumerate")
 
-    r = _sh(f"titan_pids_under_root {ROOT}")
+    pid = _sh("pgrep -x titan_hcl | head -1").stdout.strip()
+    t1_root = os.readlink(f"/proc/{pid}/cwd")
+    r = _sh(f"titan_pids_under_root {t1_root}")
     assert r.returncode == 0, r.stderr
     pids = [p for p in r.stdout.split() if p.isdigit()]
-    assert pids, (
+    assert pid in pids, (
         "titan_pids_under_root found NOTHING while T1 is running")
 
     comms = {pathlib.Path(f"/proc/{p}/comm").read_text().strip()
