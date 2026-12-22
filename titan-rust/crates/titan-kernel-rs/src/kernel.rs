@@ -295,7 +295,10 @@ pub async fn run(
     info!(event = "BOOT_B4_BUS_BIND", path = ?bus_socket, "B4 bus broker bind");
     let mut broker = BusBroker::new(titan_id, authkey.to_vec());
     match handed_bus {
-        Some(listening) => broker.start_on(listening.into(), &bus_socket),
+        Some(listening) => {
+            let clients = letter.as_ref().map(|l| l.clients.clone());
+            broker.start_on(listening.into(), &bus_socket, clients.unwrap_or_default())
+        }
         None => broker.start(&bus_socket).await,
     }
     .map_err(|e| KernelError::BrokerStart(format!("{e:?}")))?;
@@ -585,12 +588,11 @@ pub async fn run(
         // back there is nobody left to give way to, so it does not wait for them.
         let mut untold = letter;
         let next = loop {
-            let expected = match &untold {
-                Some(l) if l.failed_step.is_none() => l.clients,
-                _ => 0,
-            };
+            let wait = untold
+                .as_ref()
+                .is_some_and(|l| l.failed_step.is_none() && l.had_clients());
             tokio::select! {
-                () = a_client_is_back(&broker, expected), if untold.is_some() => {
+                () = a_client_is_back(&broker, wait), if untold.is_some() => {
                     starter.taken_over().await;
                     if let Some(l) = untold.take() {
                         let status = match l.failed_step {
@@ -622,9 +624,7 @@ pub async fn run(
                     };
                     match ready {
                         Ok((program, previous, children)) => {
-                            let clients = broker.clients().await;
                             letter.children = children;
-                            letter.clients = clients.iter().filter(|n| *n != "kernel").count();
                             break Some((letter, program, previous));
                         }
                         Err(why) => kernel_supervisor.answer_renewal(
@@ -645,7 +645,6 @@ pub async fn run(
                 event = "KERNEL_RENEWAL_BEGIN",
                 swap_id = %letter.swap_id,
                 children = ?letter.children,
-                clients = letter.clients,
                 "checks passed; this program ends its work and is replaced"
             );
             shutdown.cancel();
@@ -675,6 +674,7 @@ pub async fn run(
                 .hand_over(RENEWAL_BUS_LIMIT)
                 .await
                 .map_err(|e| KernelError::BrokerStart(format!("{e:?}")))?;
+            letter.clients = bus.clients;
             #[cfg(debug_assertions)]
             renewal::dawdle_on_purpose().await;
             return Ok(Ended::Renews(Box::new(Renewal {
@@ -784,9 +784,9 @@ async fn prepare_renewal(
     Ok((new, running.into(), supervisor.hold_for_renewal()?))
 }
 
-/// Resolves once one of the `expected` clients is on the bus (at once if there were none).
-async fn a_client_is_back(broker: &BusBroker, expected: usize) {
-    while expected > 0 && broker.clients().await.iter().all(|n| n == "kernel") {
+/// Resolves once a client is on the bus, or at once if there is none to `wait` for.
+async fn a_client_is_back(broker: &BusBroker, wait: bool) {
+    while wait && broker.clients().await.iter().all(|n| n == "kernel") {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }

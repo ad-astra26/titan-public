@@ -316,3 +316,28 @@ async fn a_new_program_that_hangs_gives_way_to_the_old_one() {
 async fn a_new_program_that_no_client_comes_back_to_gives_way_to_the_old_one() {
     returns_to_the_old_program("no-client-back").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_right_after_the_renewal_waits_for_a_client_that_is_not_back_yet() {
+    let kernel = Kernel::boot();
+    let late = kernel.bus("late").await;
+    late.subscribe(&["NUMBER"]).await.unwrap();
+    let sender = kernel.bus("sender").await;
+    sender.subscribe_with_intent(&[], true).await.unwrap();
+    install_new_kernel(&kernel);
+    request(&kernel, "waits").await;
+    kernel.wait_for_log("KERNEL_RENEWAL_CONTINUES");
+    // The sender connects again by itself when it sends; the other one is still away.
+    sender
+        .publish("NUMBER", Some("all"), Some(7.into()))
+        .await
+        .unwrap();
+    assert_eq!(answer(&kernel, "waits")["status"], "complete");
+    let late = kernel.bus("late").await;
+    late.subscribe(&["NUMBER"]).await.unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(3), late.recv()).await;
+    assert!(
+        matches!(&got, Ok(Some(titan_bus::InboundEvent::Message { msg_type, .. })) if msg_type == "NUMBER"),
+        "{got:?}"
+    );
+}

@@ -21,7 +21,7 @@ use crate::message::{rewrite_msg_type, MsgHeader};
 use crate::ring::Envelope;
 use crate::server::{perform_handshake, run_recv_loop, InboundEvent};
 use crate::slow_consumer::run_slow_consumer_loop;
-use crate::subscriber::{BrokerSubscriber, SubscriberMap};
+use crate::subscriber::{AwaitedClient, BrokerSubscriber, SubscriberMap};
 use titan_core::bus_specs::{get_spec, Priority};
 
 /// Errors during broker lifecycle.
@@ -43,6 +43,9 @@ pub enum BrokerError {
     Io(#[from] std::io::Error),
 }
 
+/// How long the messages of a client are kept that was connected to the broker before this one.
+pub const RETURN_LIMIT: Duration = Duration::from_secs(10);
+
 /// What a broker leaves for the next one ([`BusBroker::hand_over`]).
 #[derive(Debug)]
 pub struct HandedOver {
@@ -50,6 +53,8 @@ pub struct HandedOver {
     pub listener: OwnedFd,
     /// Messages that did not reach their client in time.
     pub undelivered: usize,
+    /// The clients that were connected, for [`BusBroker::start_on`].
+    pub clients: Vec<AwaitedClient>,
 }
 
 /// A way for messages to come in. The accept loop has one, and so has every connection that is read; a hand-over
@@ -86,7 +91,7 @@ impl Drop for Intake {
 
 /// What a started broker keeps running and open.
 struct Serving {
-    loops: [JoinHandle<()>; 3],
+    loops: [JoinHandle<()>; 4],
     sock_path: PathBuf,
     /// A second handle on the listening socket, for [`BusBroker::hand_over`].
     listener: OwnedFd,
@@ -153,20 +158,36 @@ impl BusBroker {
             let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
         }
 
-        self.serve(listener, sock_path)
+        self.serve(listener, sock_path, Vec::new())
     }
 
-    /// Start on a socket that is already listening: the one the broker before this one handed over.
+    /// Start on a socket that is already listening: the one the broker before this one handed over. What is sent to
+    /// its `clients` before they are back waits for them, for [`RETURN_LIMIT`].
     pub fn start_on(
         &mut self,
         listener: std::os::unix::net::UnixListener,
         sock_path: impl Into<PathBuf>,
+        clients: Vec<AwaitedClient>,
     ) -> Result<(), BrokerError> {
         listener.set_nonblocking(true)?;
-        self.serve(UnixListener::from_std(listener)?, sock_path.into())
+        self.serve(UnixListener::from_std(listener)?, sock_path.into(), clients)
     }
 
-    fn serve(&mut self, listener: UnixListener, sock_path: PathBuf) -> Result<(), BrokerError> {
+    fn serve(
+        &mut self,
+        listener: UnixListener,
+        sock_path: PathBuf,
+        clients: Vec<AwaitedClient>,
+    ) -> Result<(), BrokerError> {
+        let awaited = clients.into_iter().enumerate().map(|(i, client)| {
+            let key = format!("awaited-{i}"); // never the key of a connection
+            (key, BrokerSubscriber::awaited(client))
+        });
+        // Nobody else has this broker yet, so the lock is free.
+        if let Ok(mut subs) = self.subs.try_lock() {
+            subs.extend(awaited);
+        }
+        let forget = tokio::spawn(Self::forget_who_is_not_back(self.subs.clone()));
         let second = listener.as_fd().try_clone_to_owned()?;
         info!(titan_id = %self.titan_id, path = ?sock_path, "bus broker listening");
 
@@ -207,7 +228,7 @@ impl BusBroker {
         ));
 
         *self.serving.lock() = Some(Serving {
-            loops: [accept, heartbeat, slow_consumer],
+            loops: [accept, heartbeat, slow_consumer, forget],
             sock_path,
             listener: second,
         });
@@ -277,13 +298,18 @@ impl BusBroker {
         })
         .await;
         let undelivered = self.undelivered().await;
+        let mut clients = Vec::new();
         for sub in self.subs.lock().await.values_mut() {
+            if sub.has_subscribed && !sub.closed {
+                clients.push(sub.to_await());
+            }
             sub.signal_close();
         }
         info!(titan_id = %self.titan_id, undelivered, "bus broker handed over");
         Ok(HandedOver {
             listener,
             undelivered,
+            clients,
         })
     }
 
@@ -297,14 +323,32 @@ impl BusBroker {
 
     /// Returns the number of currently-connected subscribers (test helper).
     pub async fn subscriber_count(&self) -> usize {
-        self.subs.lock().await.len()
+        let subs = self.subs.lock().await;
+        subs.values().filter(|s| !s.awaited).count()
+    }
+
+    /// The names of the clients whose messages wait for them.
+    pub async fn awaited(&self) -> Vec<String> {
+        let subs = self.subs.lock().await;
+        let awaited = subs.values().filter(|s| s.awaited);
+        awaited.map(|s| s.name.clone()).collect()
+    }
+
+    async fn forget_who_is_not_back(subs: Arc<Mutex<SubscriberMap>>) {
+        tokio::time::sleep(RETURN_LIMIT).await;
+        subs.lock().await.retain(|_, sub| {
+            if sub.awaited {
+                warn!(name = %sub.name, messages = sub.ring.len(), "bus client did not come back");
+            }
+            !sub.awaited
+        });
     }
 
     /// The names of the connected clients that have subscribed.
     pub async fn clients(&self) -> Vec<String> {
         let subs = self.subs.lock().await;
         subs.values()
-            .filter(|s| s.has_subscribed && !s.closed)
+            .filter(|s| s.has_subscribed && !s.closed && !s.awaited)
             .map(|s| s.name.clone())
             .collect()
     }
@@ -485,6 +529,11 @@ impl BusBroker {
                     let mut drain_names: Vec<String> = Vec::new();
                     {
                         let mut subs_guard = subs.lock().await;
+                        let key = subs_guard
+                            .iter()
+                            .find(|(_, s)| s.awaited && s.name == name)
+                            .map(|(key, _)| key.clone());
+                        let awaited = key.and_then(|key| subs_guard.remove(&key));
                         if let Some(sub) = subs_guard.get_mut(&sub_name) {
                             if !name.is_empty() {
                                 let already_primary = sub.name == name;
@@ -501,6 +550,9 @@ impl BusBroker {
                             sub.subscribed_topics.extend(topics);
                             sub.reply_only = reply_only;
                             sub.has_subscribed = true;
+                            if let Some(awaited) = awaited {
+                                sub.is_back_as(awaited);
+                            }
                         }
                     }
                     // boot-buffer drain — outside subs lock.

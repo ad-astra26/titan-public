@@ -106,6 +106,9 @@ pub async fn heartbeat_tick(
                 Some(s) => s,
                 None => continue, // gone since we listed
             };
+            if sub.awaited {
+                continue; // not connected
+            }
             if sub.closed {
                 HeartbeatResult::Closed
             } else if is_pong_timeout(sub.last_pong_ts, now) && !in_boot_grace {

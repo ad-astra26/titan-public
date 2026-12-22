@@ -90,9 +90,54 @@ pub struct BrokerSubscriber {
     pub has_subscribed: bool,
     /// The send loop holds messages it has taken from the ring; it asks again once they are written.
     sending: bool,
+    /// Not connected: it was a client of the broker before this one, and its messages wait here until it is back.
+    pub awaited: bool,
+}
+
+/// What a broker tells the next one about a client: enough to keep its messages until it is back.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct AwaitedClient {
+    /// Its name.
+    pub name: String,
+    /// Its other names.
+    pub aliases: HashSet<String>,
+    /// The topics it listens to.
+    pub topics: HashSet<String>,
+    /// It takes only what is addressed to it.
+    pub reply_only: bool,
 }
 
 impl BrokerSubscriber {
+    /// A client that is expected back.
+    pub fn awaited(client: AwaitedClient) -> Self {
+        let mut sub = Self::new(client.name);
+        sub.aliases = client.aliases;
+        sub.subscribed_topics = client.topics;
+        sub.reply_only = client.reply_only;
+        sub.has_subscribed = true;
+        sub.awaited = true;
+        sub
+    }
+
+    /// This one, for the next broker.
+    pub fn to_await(&self) -> AwaitedClient {
+        AwaitedClient {
+            name: self.name.clone(),
+            aliases: self.aliases.clone(),
+            topics: self.subscribed_topics.clone(),
+            reply_only: self.reply_only,
+        }
+    }
+
+    /// The awaited client is this one: take over its other names and what has waited for it.
+    pub fn is_back_as(&mut self, mut awaited: BrokerSubscriber) {
+        self.aliases.extend(std::mem::take(&mut awaited.aliases));
+        for message in awaited.pop_for_send(usize::MAX) {
+            let _ = self.publish(message);
+        }
+        self.notify.notify_one();
+    }
+
     /// New subscriber with default ring sizes.
     pub fn new(name: impl Into<String>) -> Self {
         let now = SystemTime::now();
@@ -114,6 +159,7 @@ impl BrokerSubscriber {
             close_tx,
             has_subscribed: false,
             sending: false,
+            awaited: false,
         }
     }
 
@@ -138,6 +184,7 @@ impl BrokerSubscriber {
             close_tx,
             has_subscribed: false,
             sending: false,
+            awaited: false,
         }
     }
 

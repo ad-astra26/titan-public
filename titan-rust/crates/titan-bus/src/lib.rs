@@ -18,4 +18,4 @@ pub mod subscriber;
 pub use crate::broker::BusBroker;
 pub use crate::client::{BusClient, BusClientError, InboundEvent};
 pub use crate::ring::{BoundedRing, RingError};
-pub use crate::subscriber::{BrokerSubscriber, CoalesceKey};
+pub use crate::subscriber::{AwaitedClient, BrokerSubscriber, CoalesceKey};

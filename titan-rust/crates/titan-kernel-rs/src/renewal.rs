@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nix::fcntl::{fcntl, FcntlArg, FdFlag};
 use serde::{Deserialize, Serialize};
+use titan_bus::AwaitedClient;
 use tracing::{error, info, warn};
 
 use crate::child_starter::ChildKind;
@@ -59,8 +60,8 @@ pub struct Letter {
     pub children: Vec<HandedChild>,
     /// The clocks, exactly.
     pub clocks: L0Snapshot,
-    /// Bus clients that were connected.
-    pub clients: usize,
+    /// Bus clients that were connected; their messages wait for them.
+    pub clients: Vec<AwaitedClient>,
     /// Set when this is the way back: why the new program did not take over.
     pub failed_step: Option<String>,
     fds: Fds,
@@ -85,10 +86,15 @@ impl Letter {
             program,
             children: Vec::new(),
             clocks: L0Snapshot::new(""),
-            clients: 0,
+            clients: Vec::new(),
             failed_step: None,
             fds: Fds::default(),
         }
+    }
+
+    /// Was there a client to wait for? (The kernel's own do not count.)
+    pub fn had_clients(&self) -> bool {
+        self.clients.iter().any(|c| c.name != "kernel")
     }
 
     /// Milliseconds since the request.
