@@ -102,7 +102,7 @@ class TestFetchSearxngRaw:
         fake = _mk_response(503)
         with _patch_httpx_get(fake):
             r = await fetch_searxng_raw("q", searxng_url="http://x")
-        assert r.error_type == "http_5xx"
+        assert r.error_type == "could_not_look" and r.status_code == 503
 
     @pytest.mark.asyncio
     async def test_timeout(self):

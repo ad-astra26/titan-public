@@ -13,6 +13,7 @@ import httpx
 
 from .document_processor import DocumentProcessor
 from .x_researcher import XResearcher
+from titan_hcl.logic.web_search_client import CouldNotLook, search as web_search
 from titan_hcl.params import get_params
 
 log = logging.getLogger(__name__)
@@ -146,6 +147,8 @@ class StealthSageResearcher:
                 f"for query='{knowledge_gap}'. Proceeding without findings."
             )
             return ""
+        except CouldNotLook:
+            raise
         except Exception as e:
             log.error(f"[StealthSage] Unexpected error in research pipeline: {e}")
             return ""
@@ -267,39 +270,13 @@ class StealthSageResearcher:
         return findings
 
     async def _searxng_search(self, query: str) -> list[dict]:
-        """Queries the self-hosted SearXNG instance and returns the top N results as `{url, title, content}` dicts.
-        `content` is SearXNG's per-result snippet — the answer is frequently in it directly, so Tier-1 (snippet-first)
-        distills from these without scraping.
+        """The top N rows of the one web search client, as `{url, title, content, engine}`. `content` is the per-result
+        snippet — the answer is frequently in it directly, so Tier-1 (snippet-first) distills from these without
+        scraping. Raises `CouldNotLook` when nobody could answer; [] means they found nothing.
         """
-        try:
-            params = {"q": query, "format": "json", "language": "en"}
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                response = await client.get(
-                    f"{self._searxng_host}/search", params=params)
-                response.raise_for_status()
-            data = response.json()
-            results = data.get("results", [])
-            out: list[dict] = []
-            for r in results:
-                if r.get("url"):
-                    out.append({
-                        "url": r["url"],
-                        "title": str(r.get("title", "") or ""),
-                        "content": str(r.get("content", "") or ""),
-                    })
-                if len(out) >= self._top_num_urls:
-                    break
-            log.info("[StealthSage] SearXNG returned %d results; took top %d "
-                     "(snippets=%d chars).", len(results), len(out),
-                     sum(len(r["content"]) for r in out))
-            return out
-        except httpx.ConnectError:
-            log.warning("[StealthSage] SearXNG unreachable at %s. Is the Docker "
-                        "container running?", self._searxng_host)
-            return []
-        except Exception as e:
-            log.warning("[StealthSage] SearXNG query failed: %s", e)
-            return []
+        answer = await web_search(
+            query, searxng_url=self._searxng_host, limit=self._top_num_urls)
+        return answer.rows
 
     async def _searxng_discover(self, query: str) -> list[str]:
         """URLs-only wrapper over `_searxng_search` (used by the Firecrawl-search fallback path, which only needs URLs)."""

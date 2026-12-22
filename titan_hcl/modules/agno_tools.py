@@ -155,7 +155,7 @@ def create_tools(plugin):
             Formatted research findings block, or empty string if nothing found.
         """
         from titan_hcl.modules.agno_hooks import (
-            _research_cap_allow, _dispatch_knowledge_research)
+            _research_cap_allow, _research_or_reason)
         if not _research_cap_allow(plugin):
             return ("Research limit reached for this turn — answer from the "
                     "findings already gathered; do not call research again now.")
@@ -179,11 +179,11 @@ def create_tools(plugin):
                 _set_eel_research_provenance(plugin, _p6_findings)
                 return result.result_summary or "No findings — knowledge tool returned empty."
 
-        findings = await _dispatch_knowledge_research(plugin, query)
+        findings, could_not_look = await _research_or_reason(plugin, query)
         if findings:
             _set_eel_research_provenance(plugin, findings)
             plugin.memory.add_research_topic(query[:200])
-        return findings or "No findings — research pipeline returned empty."
+        return findings or could_not_look or "No findings — research pipeline returned empty."
 
 
     # ------------------------------------------------------------------

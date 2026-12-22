@@ -249,6 +249,11 @@ async def fetch_wikipedia_summary(topic: str, timeout: float = 10.0) -> BackendR
             result.error_msg = str(e)[:200]
             return result
 
+        if payload.get("type") == "disambiguation":
+            # "X may refer to: …" names no single thing — it is not evidence about X.
+            result.error_type = "empty"
+            return result
+
         extract = (payload.get("extract") or "").strip()
         if not extract:
             result.error_type = "empty"
@@ -288,78 +293,32 @@ async def fetch_wikipedia_summary(topic: str, timeout: float = 10.0) -> BackendR
 
 async def fetch_searxng_raw(topic: str,
                              searxng_url: str = "http://localhost:8080/search",
-                             max_results: int = 5,
-                             timeout: float = 10.0) -> BackendResult:
-    """Fetch SearXNG results directly (no Sage, no distillation)."""
+                             max_results: int = 5) -> BackendResult:
+    """The web search client's answer as a BackendResult, without distillation."""
+    from titan_hcl.logic.web_search_client import CouldNotLook, search
     result = BackendResult(backend="searxng_raw", query=topic)
     t0 = time.monotonic()
     try:
-        async with httpx.AsyncClient(
-                timeout=timeout, headers={"User-Agent": _UA},
-                follow_redirects=True) as client:
-            resp = await client.get(
-                searxng_url,
-                params={"q": topic, "format": "json", "categories": "general"})
+        answer = await search(topic, searxng_url=searxng_url, limit=max_results)
+    except CouldNotLook as e:
         result.latency_ms = round((time.monotonic() - t0) * 1000, 1)
-        result.status_code = resp.status_code
-        result.bytes_consumed = len(resp.content)
-
-        if resp.status_code == 429:
-            result.error_type = "rate_limit"
-            return result
-        if 500 <= resp.status_code < 600:
-            result.error_type = "http_5xx"
-            return result
-        if resp.status_code >= 400:
-            result.error_type = "http_4xx"
-            result.error_msg = f"HTTP {resp.status_code}"
-            return result
-
-        try:
-            payload = resp.json()
-        except Exception as e:
-            result.error_type = "parse_error"
-            result.error_msg = str(e)[:200]
-            return result
-
-        items = (payload.get("results") or [])[:max_results]
-        if not items:
-            result.error_type = "empty"
-            return result
-
-        lines = []
-        for it in items:
-            title = (it.get("title") or "").strip()
-            content = (it.get("content") or "").strip()[:200]
-            url = (it.get("url") or "").strip()
-            if title or content:
-                lines.append(f"- {title}: {content} ({url})")
-        if not lines:
-            result.error_type = "empty"
-            return result
-
-        result.structured = {"results": items}
-        result.raw_text = _truncate(
-            f"Found {len(items)} results for '{topic}':\n"
-            + "\n".join(lines))
-        result.success = True
-        return result
-
-    except httpx.TimeoutException as e:
-        result.latency_ms = round((time.monotonic() - t0) * 1000, 1)
-        result.error_type = "timeout"
+        result.status_code = e.status_code
+        result.error_type = e.kind
         result.error_msg = str(e)[:200]
         return result
-    except (httpx.ConnectError, httpx.NetworkError) as e:
-        result.latency_ms = round((time.monotonic() - t0) * 1000, 1)
-        result.error_type = "network"
-        result.error_msg = str(e)[:200]
+    result.latency_ms = round((time.monotonic() - t0) * 1000, 1)
+    result.status_code = 200
+    result.bytes_consumed = answer.bytes_received
+    lines = [f"- {r['title'].strip()}: {r['content'].strip()[:200]} ({r['url']})"
+             for r in answer.rows if r["title"].strip() or r["content"].strip()]
+    if not lines:
+        result.error_type = "empty"
         return result
-    except Exception as e:
-        result.latency_ms = round((time.monotonic() - t0) * 1000, 1)
-        result.error_type = "parse_error"
-        result.error_msg = str(e)[:200]
-        return result
+    result.structured = {"results": answer.rows}
+    result.raw_text = _truncate(
+        f"Found {len(lines)} results for '{topic}':\n" + "\n".join(lines))
+    result.success = True
+    return result
 
 
 # ── Backend registry (name → callable) ───────────────────────────────

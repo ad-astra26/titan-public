@@ -735,6 +735,16 @@ def _cache_phase2_research(cache, learner, gap, dr, raw_text) -> None:
         logger.warning("[PreHook] phase-2 cache.put failed", exc_info=True)
 
 
+async def _research_or_reason(plugin, gap: str) -> tuple[str, str]:
+    """(findings, why Titan could not look) — what every chat caller of research uses."""
+    from titan_hcl.logic.web_search_client import CouldNotLook
+    try:
+        return await _dispatch_knowledge_research(plugin, gap), ""
+    except CouldNotLook as e:
+        logger.warning("[PreHook] research: %s", e)
+        return "", str(e)
+
+
 async def _dispatch_knowledge_research(plugin, gap: str) -> str:
     """time the WHOLE research operation under feature='research' (the canonical entry for all 3 research paths:
     PreHook, agno tool, reflex) so the load-test analysis can attribute synthesis/agno strain to research vs other
@@ -752,6 +762,7 @@ async def _dispatch_knowledge_research_impl(plugin, gap: str) -> str:
     """Route a chat research gap through the unified knowledge_dispatcher IN-PROCESS, with the agno worker's in-
     process StealthSage as the web-research fallback backend.
     """
+    from titan_hcl.logic.web_search_client import CouldNotLook
     sage = getattr(plugin, "sage_researcher", None)
     if sage is None:
         return ""
@@ -789,6 +800,8 @@ async def _dispatch_knowledge_research_impl(plugin, gap: str) -> str:
             _mark_acquired_research(plugin, "research")  # EEL-A1 (sage findings)
             _cache_phase2_research(cache, learner, gap, dr, _sage_out)
         return _sage_out
+    except CouldNotLook:
+        raise  # asking again in the same turn would meet the same closed doors
     except Exception:
         logger.warning(
             "[PreHook] knowledge_dispatch error → bare-sage fallback", exc_info=True)
@@ -797,6 +810,8 @@ async def _dispatch_knowledge_research_impl(plugin, gap: str) -> str:
             if _sage_out:
                 _mark_acquired_research(plugin, "research")  # EEL-A1
             return _sage_out
+        except CouldNotLook:
+            raise
         except Exception:
             logger.warning("[PreHook] bare-sage fallback also failed", exc_info=True)
             return ""
@@ -2813,6 +2828,7 @@ def create_pre_hook(plugin):
                 "[PreHook] STATE_NEED_RESEARCH triggered for: '%s...'",
                 prompt_text[:80],
             )
+            could_not_look = ""
             if not plugin.sage_researcher:
                 sage_findings = ""
             else:
@@ -2827,8 +2843,11 @@ def create_pre_hook(plugin):
                 if not sage_findings:
                     # Unified knowledge pipeline: direct REST backends (wiki/dict)
                     # first, full Sage (SearXNG+scrape) as the conceptual fallback.
-                    sage_findings = await _dispatch_knowledge_research(
+                    sage_findings, could_not_look = await _research_or_reason(
                         plugin, _research_gap)
+            if could_not_look:
+                injected += (f"### Web Research\n{could_not_look}. This is not a sign that the "
+                             "web has nothing on it.\n\n")
             if sage_findings:
                 injected += f"### Research Findings\n{sage_findings}\n\n"
                 plugin._last_research_sources = plugin._extract_sources_from_findings(sage_findings)

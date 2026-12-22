@@ -24,6 +24,7 @@ from titan_hcl.logic.knowledge_router import (
     _strip_question_form,
 )
 from titan_hcl.logic.knowledge_routing_learner import RoutingLearner
+from titan_hcl.logic.web_search_client import CouldNotLook
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,12 @@ async def _invoke_sage_backend(sage: SageLike, topic: str,
     except asyncio.TimeoutError:
         result.latency_ms = round((time.monotonic() - t0) * 1000, 1)
         result.error_type = "timeout"
+        return result
+    except CouldNotLook as e:
+        # Not "empty": nobody answered. Its error type has no cache lifetime.
+        result.latency_ms = round((time.monotonic() - t0) * 1000, 1)
+        result.error_type = e.kind
+        result.error_msg = str(e)[:200]
         return result
     except Exception as e:
         result.latency_ms = round((time.monotonic() - t0) * 1000, 1)
@@ -196,8 +203,7 @@ async def _run_chain(topic: str,
             # return SearXNG hits as title/snippet/url blocks. Cheaper + no
             # LLM inference.
             result = await fetch_searxng_raw(
-                fetch_topic, searxng_url=searxng_url,
-                timeout=timeout_per_backend)
+                fetch_topic, searxng_url=searxng_url)
         elif backend_name.startswith("searxng") and sage is not None:
             result = await _invoke_sage_backend(
                 sage, fetch_topic, backend_name, timeout=timeout_per_backend)

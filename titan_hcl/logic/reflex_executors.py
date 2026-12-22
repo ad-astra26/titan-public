@@ -441,11 +441,11 @@ def register_reflex_executors(collector, plugin) -> int:
                 return {"findings": ""}
 
             from titan_hcl.modules.agno_hooks import (
-                _research_cap_allow, _dispatch_knowledge_research)
+                _research_cap_allow, _research_or_reason)
             if not _research_cap_allow(plugin):
                 return {"findings": "", "error": "research cap reached"}
 
-            findings = await _dispatch_knowledge_research(plugin, query)
+            findings, could_not_look = await _research_or_reason(plugin, query)
             if findings:
                 try:
                     from titan_hcl.modules.agno_tools import (
@@ -457,7 +457,7 @@ def register_reflex_executors(collector, plugin) -> int:
                 if hasattr(plugin, 'memory') and plugin.memory:
                     plugin.memory.add_research_topic(query[:200])
                 return {"findings": findings[:500], "success": True}
-            return {"findings": "", "error": "no findings"}
+            return {"findings": "", "error": could_not_look or "no findings"}
         except Exception as e:
             logger.warning("[ReflexExec] research error: %s", e, exc_info=True)
             return {"findings": "", "error": str(e)}
