@@ -63,14 +63,16 @@ def _make_trigger_payload(sub_mode: str = "state_audit",
 
 def test_handler_calls_introspect_with_expected_kwargs(shm_root, fake_sr):
     """sr.introspect receives all 8 kwargs threaded from the trigger payload."""
-    state_refs = {"self_reasoning": fake_sr}
+    own_age = MagicMock(get_age_epochs=lambda: 1_852_000)
+    state_refs = {"self_reasoning": fake_sr, "_shm_readers": {"epoch": own_age}}
     payload = _make_trigger_payload(sub_mode="state_audit")
 
     _handle_meta_introspect_request(payload, state_refs, "self_reflection_worker")
 
     fake_sr.introspect.assert_called_once()
     kwargs = fake_sr.introspect.call_args.kwargs
-    assert kwargs["epoch"] == 12345
+    # his own epoch, not the kernel beat the request carries (12345)
+    assert kwargs["epoch"] == 1_852_000
     assert kwargs["neuromods"]["DA"] == pytest.approx(0.51)
     assert kwargs["msl_data"] == {"chi_coherence": 0.61}
     assert kwargs["reasoning_stats"] == {"chains": 42}

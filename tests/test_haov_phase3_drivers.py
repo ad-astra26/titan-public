@@ -29,6 +29,16 @@ class FakeReader:
         return self._arr
 
 
+class FakeAge:
+    """Titan's own age reader (ConsciousnessAgeReader)."""
+
+    def __init__(self, age):
+        self._age = age
+
+    def get_age_epochs(self):
+        return self._age
+
+
 class FakeCodingExplorer:
     def __init__(self, *, can_explore=True, fallback=False, result=None):
         self._can_explore = can_explore
@@ -107,7 +117,7 @@ def test_read_neuromods_bad_shape_returns_empty():
 
 
 def test_read_epoch_decodes():
-    state_refs = {"_shm_readers": {"epoch": FakeReader(np.array([1234, 0, 0]))}}
+    state_refs = {"_shm_readers": {"epoch": FakeAge(1234)}}
     assert w._read_epoch(state_refs) == 1234
     assert w._read_epoch({}) == 0
 
@@ -228,7 +238,7 @@ def test_epoch_tick_fires_fallback_when_due():
     q = FakeQueue()
     state_refs = {
         "coding_explorer": ce, "self_reasoning": sr,
-        "_shm_readers": {"epoch": FakeReader(np.array([10])),
+        "_shm_readers": {"epoch": FakeAge(10),
                          "neuromod": FakeReader(np.zeros((6, 4)))},
         "_last_self_pred_check_epoch": 0,
     }
@@ -242,7 +252,7 @@ def test_epoch_tick_no_fallback_when_not_due():
     sr = FakeSelfReasoning()
     state_refs = {
         "coding_explorer": ce, "self_reasoning": sr,
-        "_shm_readers": {"epoch": FakeReader(np.array([10])),
+        "_shm_readers": {"epoch": FakeAge(10),
                          "neuromod": FakeReader(np.zeros((6, 4)))},
         "_last_self_pred_check_epoch": 0,
     }
@@ -256,7 +266,7 @@ def test_epoch_tick_self_pred_cadence_100():
     q = FakeQueue()
     state_refs = {
         "coding_explorer": ce, "self_reasoning": sr,
-        "_shm_readers": {"epoch": FakeReader(np.array([100])),
+        "_shm_readers": {"epoch": FakeAge(100),
                          "neuromod": FakeReader(np.zeros((6, 4)))},
         "_last_self_pred_check_epoch": 0,
     }

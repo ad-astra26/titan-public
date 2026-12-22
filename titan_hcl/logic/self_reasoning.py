@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+from titan_hcl._phase_c_constants import COGNITIVE_EPOCH_MIN_INTERVAL_S
 from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger("titan.self_reasoning")
@@ -504,6 +505,15 @@ class SelfReasoningEngine:
         still_active = []
 
         for pred in self._active_predictions:
+            # He cannot live more epochs than the shortest one allows: a larger gap
+            # means the prediction was dated on another clock (the kernel's beat, or
+            # 0 when his own could not be read). It is closed, not counted.
+            lived_at_most = ((time.time() - pred.created_at)
+                             / COGNITIVE_EPOCH_MIN_INTERVAL_S + 2)
+            if epoch - pred.created_epoch > lived_at_most:
+                self._close_unjudged(pred)
+                continue
+
             if epoch < pred.check_epoch:
                 still_active.append(pred)
                 continue
@@ -1339,6 +1349,23 @@ class SelfReasoningEngine:
             swallow_warn('[SelfReasoning] Persist verification failed', e,
                          key="logic.self_reasoning.persist_verification_failed", throttle=100)
 
+    def _close_unjudged(self, pred: SelfPrediction):
+        """Close a prediction that can no longer be judged. The row stays, marked with prediction_error = -1; it never
+        enters the accuracy.
+        """
+        try:
+            from titan_hcl.persistence import get_client
+            get_client(caller_name="self_reasoning").write(
+                "UPDATE self_predictions SET verified=1, "
+                "confirmed=0, prediction_error=-1.0, "
+                "verified_at=? WHERE id=?",
+                (time.time(), pred.prediction_id),
+                table="self_predictions",
+            )
+        except Exception as e:
+            swallow_warn('[SelfReasoning] Close unjudged prediction failed', e,
+                         key="logic.self_reasoning.close_unjudged_failed", throttle=100)
+
     # ── Dream Consolidation ──────────────────────────────────────────
 
     def consolidate_training(self) -> dict:
@@ -1350,18 +1377,7 @@ class SelfReasoningEngine:
             age = (time.time() - pred.created_at)
             if age > 86400 * 7:  # 7 days
                 pruned += 1
-                try:
-                    from titan_hcl.persistence import get_client
-                    client = get_client(caller_name="self_reasoning")
-                    client.write(
-                        "UPDATE self_predictions SET verified=1, "
-                        "confirmed=0, prediction_error=-1.0, "
-                        "verified_at=? WHERE id=?",
-                        (time.time(), pred.prediction_id),
-                        table="self_predictions",
-                    )
-                except Exception:
-                    pass
+                self._close_unjudged(pred)
             else:
                 still_active.append(pred)
         self._active_predictions = still_active

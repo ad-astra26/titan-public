@@ -12,6 +12,7 @@ from typing import Optional
 from titan_hcl import bus
 from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
+from titan_hcl.logic.consciousness_age_reader import ConsciousnessAgeReader
 
 logger = logging.getLogger("self_reflection_worker")
 
@@ -233,12 +234,11 @@ _NM_FIELD_LEVEL = 0
 
 
 def _init_shm_readers(titan_id: str) -> dict:
-    """Attach NEUROMOD_STATE + EPOCH_COUNTER readers ( state reads)."""
+    """Attach NEUROMOD_STATE + own-age readers ( state reads)."""
     readers: dict = {"neuromod": None, "epoch": None}
     try:
         from titan_hcl.core.state_registry import (
-            EPOCH_COUNTER, NEUROMOD_STATE, StateRegistryReader,
-            ensure_shm_root,
+            NEUROMOD_STATE, StateRegistryReader, ensure_shm_root,
         )
         shm_root = ensure_shm_root(titan_id)
         try:
@@ -247,12 +247,9 @@ def _init_shm_readers(titan_id: str) -> dict:
             logger.info(
                 "[SelfReflectionWorker] neuromod_state.bin reader unavailable "
                 "(coding/self_model drivers use neutral neuromods): %s", e)
-        try:
-            readers["epoch"] = StateRegistryReader(EPOCH_COUNTER, shm_root)
-        except Exception as e:
-            logger.info(
-                "[SelfReflectionWorker] epoch_counter.bin reader unavailable "
-                "(epoch-gated drivers will idle): %s", e)
+        # Never raises; answers 0 until his clock is up.
+        readers["epoch"] = ConsciousnessAgeReader(
+            titan_id=titan_id, shm_root=shm_root)
     except Exception as e:
         logger.warning(
             "[SelfReflectionWorker] SHM reader init failed: %s — coding/"
@@ -276,17 +273,9 @@ def _read_neuromods(state_refs: dict) -> dict:
 
 
 def _read_epoch(state_refs: dict) -> int:
-    """Read current consciousness epoch from EPOCH_COUNTER SHM. 0 on miss."""
+    """Titan's own epoch (his age in self-observations). 0 on miss."""
     reader = (state_refs.get("_shm_readers") or {}).get("epoch")
-    if reader is None:
-        return 0
-    try:
-        arr = reader.read()
-        if arr is None or len(arr) < 1:
-            return 0
-        return int(arr[0])
-    except Exception:
-        return 0
+    return reader.get_age_epochs() if reader is not None else 0
 
 
 # ARG ORDER (template-canonical): every Guardian-spawned L2 worker entry
@@ -876,7 +865,10 @@ def _handle_meta_introspect_request(payload: dict, state_refs: dict,
         return
 
     sub_mode = payload.get("sub_mode", "state_audit")
-    epoch = int(payload.get("epoch", 0))
+    # The request's epoch is the kernel's beat: only echoed back (the requester
+    # recognises a new answer by it). What he says about himself is in his own time.
+    request_epoch = int(payload.get("epoch", 0))
+    epoch = _read_epoch(state_refs)
     neuromods = payload.get("neuromods") or {}
     state_132d = payload.get("state_132d") or []
 
@@ -946,7 +938,7 @@ def _handle_meta_introspect_request(payload: dict, state_refs: dict,
         "outer_avg": float(result.get("outer_avg", 0.0)),
         "neuromods": {str(k): float(v) for k, v in neuromods.items()},
         "chi_coh": _extract_chi_coh(payload),
-        "epoch": epoch,
+        "epoch": request_epoch,
         "ts": time.time(),
         "cold_start": False,
     }
