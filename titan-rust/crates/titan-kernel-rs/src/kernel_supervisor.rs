@@ -123,6 +123,8 @@ pub struct KernelChildSupervisor {
     handing_over: AtomicBool,
     /// An API reload is running.
     api_swap: AtomicBool,
+    /// The children have been asked to stop. Set and read under the `supervisor` lock.
+    children_asked_to_stop: AtomicBool,
 }
 
 /// A running child, as one program tells the next about it.
@@ -134,6 +136,19 @@ pub struct HandedChild {
     pub pid: u32,
     /// Restarts in the current intensity window.
     pub restarts: u32,
+}
+
+fn ask_to_stop(name: &str, pid: u32) {
+    use nix::sys::signal::{kill, Signal};
+    use nix::unistd::Pid;
+    if pid == 0 {
+        return;
+    }
+    info!(child = %name, pid, "kernel shutdown: SIGTERM to supervised child");
+    if let Err(e) = kill(Pid::from_raw(pid as i32), Signal::SIGTERM) {
+        warn!(child = %name, pid, err = ?e,
+            "kernel shutdown: SIGTERM to child failed (already exited?)");
+    }
 }
 
 impl KernelChildSupervisor {
@@ -199,6 +214,7 @@ impl KernelChildSupervisor {
             handed: Mutex::new(handed),
             handing_over: AtomicBool::new(false),
             api_swap: AtomicBool::new(false),
+            children_asked_to_stop: AtomicBool::new(false),
         }))
     }
 
@@ -217,19 +233,21 @@ impl KernelChildSupervisor {
     /// explicitly SIGTERM every supervised child (substrate, guardian_hcl, titan_hcl, titan_hcl_api) at
     /// SHUTDOWN_BEGIN, while the bus broker is still alive.
     pub async fn sigterm_children(&self) {
-        use nix::sys::signal::{kill, Signal};
-        use nix::unistd::Pid;
-        let pids = self.supervisor.lock().running_pids();
-        for (name, pid) in pids {
-            if pid == 0 {
-                continue;
-            }
-            info!(child = %name, pid, "kernel shutdown: SIGTERM to supervised child");
-            if let Err(e) = kill(Pid::from_raw(pid as i32), Signal::SIGTERM) {
-                warn!(child = %name, pid, err = ?e,
-                    "kernel shutdown: SIGTERM to child failed (already exited?)");
-            }
+        let sup = self.supervisor.lock();
+        self.children_asked_to_stop.store(true, Ordering::Release);
+        for (name, pid) in sup.running_pids() {
+            ask_to_stop(&name, pid);
         }
+    }
+
+    /// A child has been started in place of an earlier one: it is on the list from now on.
+    fn now_running(&self, name: &str, pid: u32) -> Result<(), SupervisorError> {
+        let mut sup = self.supervisor.lock();
+        sup.mark_running(name, pid)?;
+        if self.children_asked_to_stop.load(Ordering::Acquire) {
+            ask_to_stop(name, pid);
+        }
+        Ok(())
     }
 
     /// The pids of currently-tracked children. The orphan reaper (`crate::orphan_reaper`) uses this to distinguish
@@ -508,7 +526,7 @@ impl KernelChildSupervisor {
                     match respawn {
                         Some(new_child) => {
                             let new_pid = new_child.id();
-                            if let Err(e) = self.supervisor.lock().mark_running(name, new_pid) {
+                            if let Err(e) = self.now_running(name, new_pid) {
                                 error!(err = ?e, child = name, "mark_running failed after respawn");
                                 return;
                             }
@@ -575,7 +593,7 @@ impl KernelChildSupervisor {
                         match respawn {
                             Some(new_child) => {
                                 let new_pid = new_child.id();
-                                if let Err(e) = self.supervisor.lock().mark_running(name, new_pid) {
+                                if let Err(e) = self.now_running(name, new_pid) {
                                     error!(err = ?e, child = name, "mark_running failed after api degraded respawn");
                                     return;
                                 }
@@ -753,13 +771,13 @@ impl KernelChildSupervisor {
 
         // 5. Adopt NEW (PID swap) + reset the api restart counter (fresh, clean
         //    process → don't carry OLD's crash history into NEW's window).
-        {
-            let mut sup = self.supervisor.lock();
-            if let Err(e) = sup.mark_running(CHILD_NAME_TITAN_HCL_API, new_pid) {
-                error!(err = ?e, "api swap: mark_running(NEW) failed");
-            }
-            let _ = sup.reset_restart_counter(CHILD_NAME_TITAN_HCL_API);
+        if let Err(e) = self.now_running(CHILD_NAME_TITAN_HCL_API, new_pid) {
+            error!(err = ?e, "api swap: mark_running(NEW) failed");
         }
+        let _ = self
+            .supervisor
+            .lock()
+            .reset_restart_counter(CHILD_NAME_TITAN_HCL_API);
         info!(
             event = "SUPERVISION_API_RELOADED",
             old_pid, new_pid, health_wait_s, drain_s, "api zero-downtime reload complete"
@@ -781,7 +799,7 @@ impl KernelChildSupervisor {
 
     /// Poll the NEW api's `module_api_reload_state.bin` readiness slot until `state=="running"` AND `pid==new_pid`
     /// (pid-specific — Preamble state via SHM), bounded by `API_RELOAD_HEALTH_TIMEOUT_S`. Returns `true` once NEW is
-    /// healthy, `false` on timeout.
+    /// healthy, `false` on timeout or when the kernel stops meanwhile.
     async fn gate_api_health(self: &Arc<Self>, new_pid: u32) -> bool {
         let slot_path = self.shm_dir.join("module_api_reload_state.bin");
         let deadline =
@@ -792,7 +810,7 @@ impl KernelChildSupervisor {
                     return true;
                 }
             }
-            if tokio::time::Instant::now() >= deadline {
+            if self.shutdown.is_cancelled() || tokio::time::Instant::now() >= deadline {
                 return false;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
