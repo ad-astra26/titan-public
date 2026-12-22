@@ -88,6 +88,8 @@ pub struct BrokerSubscriber {
     /// broadcast fired before a freshly-connected worker finished subscribing (observed at boot:
     /// SPHERE_PULSE/SPIRIT_STATE/MIND_STATE → anon-N).
     pub has_subscribed: bool,
+    /// The send loop holds messages it has taken from the ring; it asks again once they are written.
+    sending: bool,
 }
 
 impl BrokerSubscriber {
@@ -111,6 +113,7 @@ impl BrokerSubscriber {
             notify: Arc::new(Notify::new()),
             close_tx,
             has_subscribed: false,
+            sending: false,
         }
     }
 
@@ -134,6 +137,7 @@ impl BrokerSubscriber {
             notify: Arc::new(Notify::new()),
             close_tx,
             has_subscribed: false,
+            sending: false,
         }
     }
 
@@ -186,10 +190,16 @@ impl BrokerSubscriber {
     /// Pop up to `max_msgs` from the ring + maintain `coalesce_index`.
     pub fn pop_for_send(&mut self, max_msgs: usize) -> Vec<Envelope> {
         let popped = self.ring.pop_for_send(max_msgs);
+        self.sending = !popped.is_empty();
         for env in &popped {
             self.coalesce_index.remove(&CoalesceKey::of(env));
         }
         popped
+    }
+
+    /// Messages that are queued, or taken by the send loop and not yet known to be written.
+    pub fn undelivered(&self) -> usize {
+        self.ring.len() + usize::from(self.sending)
     }
 
     /// Record a `BUS_PONG` reception → reset heartbeat timer.

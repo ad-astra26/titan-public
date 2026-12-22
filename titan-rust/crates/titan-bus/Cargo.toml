@@ -13,6 +13,10 @@ titan-core = { path = "../titan-core" }
 # Async runtime — broker is async-by-default
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros", "signal"] }
 
+tokio-util.workspace = true
+# Half-closing a client's connection at a hand-over
+socket2.workspace = true
+
 # Serialization (msgpack — same wire format as)
 rmp-serde.workspace = true
 rmpv.workspace = true

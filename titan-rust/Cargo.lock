@@ -1059,10 +1059,12 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_json",
+ "socket2",
  "tempfile",
  "thiserror",
  "titan-core",
  "tokio",
+ "tokio-util",
  "tracing",
  "uuid",
 ]

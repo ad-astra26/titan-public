@@ -2,13 +2,16 @@
 //! fanout routing.
 
 use std::collections::HashMap;
+use std::net::Shutdown;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::net::UnixListener;
 use tokio::sync::{mpsc, watch, Mutex, Notify};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
 use crate::boot_buffer::{BootBuffer, BootBufferPushOutcome};
@@ -40,19 +43,66 @@ pub enum BrokerError {
     Io(#[from] std::io::Error),
 }
 
+/// What a broker leaves for the next one ([`BusBroker::hand_over`]).
+#[derive(Debug)]
+pub struct HandedOver {
+    /// The listening socket. Clients that connect meanwhile wait in its queue.
+    pub listener: OwnedFd,
+    /// Messages that did not reach their client in time.
+    pub undelivered: usize,
+}
+
+/// A way for messages to come in. The accept loop has one, and so has every connection that is read; a hand-over
+/// waits until none is left.
+struct Intake {
+    tx: mpsc::UnboundedSender<(String, InboundEvent)>,
+    /// Given once, at a hand-over: nothing more is accepted or read.
+    draining: CancellationToken,
+    open: Arc<watch::Sender<usize>>,
+}
+
+impl Intake {
+    fn new(
+        tx: mpsc::UnboundedSender<(String, InboundEvent)>,
+        draining: CancellationToken,
+        open: Arc<watch::Sender<usize>>,
+    ) -> Self {
+        open.send_modify(|n| *n += 1);
+        Self { tx, draining, open }
+    }
+}
+
+impl Clone for Intake {
+    fn clone(&self) -> Self {
+        Self::new(self.tx.clone(), self.draining.clone(), self.open.clone())
+    }
+}
+
+impl Drop for Intake {
+    fn drop(&mut self) {
+        self.open.send_modify(|n| *n -= 1);
+    }
+}
+
 /// Top-level broker handle. One per Titan kernel.
 pub struct BusBroker {
     titan_id: String,
     authkey: Arc<Vec<u8>>,
     subs: Arc<Mutex<SubscriberMap>>,
     notify_per_sub: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
-    inbound_tx: Option<mpsc::UnboundedSender<(String, InboundEvent)>>,
+    inbound_tx: parking_lot::Mutex<Option<mpsc::UnboundedSender<(String, InboundEvent)>>>,
     accept_handle: Option<JoinHandle<()>>,
-    inbound_handle: Option<JoinHandle<()>>,
+    inbound_handle: parking_lot::Mutex<Option<JoinHandle<()>>>,
     heartbeat_handle: Option<JoinHandle<()>>,
     slow_consumer_handle: Option<JoinHandle<()>>,
     shutdown: Arc<Notify>,
     sock_path: Option<PathBuf>,
+    /// A second handle on the listening socket, for [`Self::hand_over`].
+    listener: Option<OwnedFd>,
+    /// Given once, at a hand-over: nothing more is accepted or read.
+    draining: CancellationToken,
+    /// How many [`Intake`]s there are.
+    intakes: Arc<watch::Sender<usize>>,
     anon_counter: Arc<Mutex<u64>>,
     /// boot-window buffer — holds targeted P0 messages whose destination subscriber has not yet attached. Drained on
     /// BUS_SUBSCRIBE; TTL-evicted on lazy GC during fanout.
@@ -67,13 +117,16 @@ impl BusBroker {
             authkey: Arc::new(authkey),
             subs: Arc::new(Mutex::new(HashMap::new())),
             notify_per_sub: Arc::new(Mutex::new(HashMap::new())),
-            inbound_tx: None,
+            inbound_tx: parking_lot::Mutex::new(None),
             accept_handle: None,
-            inbound_handle: None,
+            inbound_handle: parking_lot::Mutex::new(None),
             heartbeat_handle: None,
             slow_consumer_handle: None,
             shutdown: Arc::new(Notify::new()),
             sock_path: None,
+            listener: None,
+            draining: CancellationToken::new(),
+            intakes: Arc::new(watch::Sender::new(0)),
             anon_counter: Arc::new(Mutex::new(0)),
             boot_buffer: Arc::new(Mutex::new(BootBuffer::new())),
         }
@@ -100,14 +153,29 @@ impl BusBroker {
             let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
         }
 
+        self.serve(listener, sock_path)
+    }
+
+    /// Start on a socket that is already listening: the one the broker before this one handed over.
+    pub fn start_on(
+        &mut self,
+        listener: std::os::unix::net::UnixListener,
+        sock_path: impl Into<PathBuf>,
+    ) -> Result<(), BrokerError> {
+        listener.set_nonblocking(true)?;
+        self.serve(UnixListener::from_std(listener)?, sock_path.into())
+    }
+
+    fn serve(&mut self, listener: UnixListener, sock_path: PathBuf) -> Result<(), BrokerError> {
+        self.listener = Some(listener.as_fd().try_clone_to_owned()?);
         info!(titan_id = %self.titan_id, path = ?sock_path, "bus broker listening");
 
         // Inbound channel: recv tasks → broker dispatcher
         let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
-        self.inbound_tx = Some(inbound_tx.clone());
+        *self.inbound_tx.lock() = Some(inbound_tx.clone());
 
         // Spawn dispatcher task
-        self.inbound_handle = Some(tokio::spawn(Self::run_inbound_dispatcher(
+        *self.inbound_handle.lock() = Some(tokio::spawn(Self::run_inbound_dispatcher(
             inbound_rx,
             self.subs.clone(),
             self.notify_per_sub.clone(),
@@ -133,7 +201,7 @@ impl BusBroker {
             self.authkey.clone(),
             self.subs.clone(),
             self.notify_per_sub.clone(),
-            inbound_tx,
+            Intake::new(inbound_tx, self.draining.clone(), self.intakes.clone()),
             self.anon_counter.clone(),
             self.shutdown.clone(),
         )));
@@ -162,14 +230,15 @@ impl BusBroker {
         }
 
         // Drop inbound channel — dispatcher exits when channel closes
-        self.inbound_tx = None;
+        *self.inbound_tx.lock() = None;
 
         // Wait for tasks
         if let Some(h) = self.accept_handle.take() {
             h.abort();
             let _ = h.await;
         }
-        if let Some(h) = self.inbound_handle.take() {
+        let inbound = self.inbound_handle.lock().take();
+        if let Some(h) = inbound {
             h.abort();
             let _ = h.await;
         }
@@ -182,12 +251,55 @@ impl BusBroker {
             let _ = h.await;
         }
 
+        self.listener = None;
+
         // Unlink socket file
         if let Some(path) = self.sock_path.take() {
             let _ = std::fs::remove_file(path);
         }
 
         info!(titan_id = %self.titan_id, "bus broker stopped");
+    }
+
+    /// Stop for a successor: deliver what clients have already sent, then close their connections and return the
+    /// listening socket, still open. Never takes longer than `limit`.
+    pub async fn hand_over(&self, limit: Duration) -> Result<HandedOver, BrokerError> {
+        let listener = self
+            .listener
+            .as_ref()
+            .ok_or(BrokerError::NotRunning)?
+            .try_clone()?;
+        self.draining.cancel();
+        let _ = tokio::time::timeout(limit, async {
+            let _ = self.intakes.subscribe().wait_for(|n| *n == 0).await;
+            // Nobody else can send in, so the dispatcher ends when it has routed the last message.
+            *self.inbound_tx.lock() = None;
+            let dispatcher = self.inbound_handle.lock().take();
+            if let Some(h) = dispatcher {
+                let _ = h.await;
+            }
+            while self.undelivered().await > 0 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await;
+        let undelivered = self.undelivered().await;
+        for sub in self.subs.lock().await.values_mut() {
+            sub.signal_close();
+        }
+        info!(titan_id = %self.titan_id, undelivered, "bus broker handed over");
+        Ok(HandedOver {
+            listener,
+            undelivered,
+        })
+    }
+
+    async fn undelivered(&self) -> usize {
+        let subs = self.subs.lock().await;
+        subs.values()
+            .filter(|s| !s.closed)
+            .map(BrokerSubscriber::undelivered)
+            .sum()
     }
 
     /// Returns the number of currently-connected subscribers (test helper).
@@ -226,7 +338,7 @@ impl BusBroker {
         authkey: Arc<Vec<u8>>,
         subs: Arc<Mutex<SubscriberMap>>,
         notify_per_sub: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
-        inbound_tx: mpsc::UnboundedSender<(String, InboundEvent)>,
+        intake: Intake,
         anon_counter: Arc<Mutex<u64>>,
         shutdown: Arc<Notify>,
     ) {
@@ -238,11 +350,11 @@ impl BusBroker {
                             let authkey = authkey.clone();
                             let subs = subs.clone();
                             let notify_per_sub = notify_per_sub.clone();
-                            let inbound_tx = inbound_tx.clone();
+                            let intake = intake.clone();
                             let name = Self::next_anon_name(&anon_counter).await;
                             tokio::spawn(async move {
                                 if let Err(e) = Self::handle_connection(
-                                    stream, name.clone(), authkey, subs, notify_per_sub, inbound_tx,
+                                    stream, name.clone(), authkey, subs, notify_per_sub, intake,
                                 ).await {
                                     debug!(name = %name, err = ?e, "connection ended");
                                 }
@@ -253,6 +365,10 @@ impl BusBroker {
                             return;
                         }
                     }
+                }
+                _ = intake.draining.cancelled() => {
+                    debug!("accept loop: handing over");
+                    return;
                 }
                 _ = shutdown.notified() => {
                     debug!("accept loop: shutdown received");
@@ -268,7 +384,7 @@ impl BusBroker {
         authkey: Arc<Vec<u8>>,
         subs: Arc<Mutex<SubscriberMap>>,
         notify_per_sub: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
-        inbound_tx: mpsc::UnboundedSender<(String, InboundEvent)>,
+        intake: Intake,
     ) -> Result<(), BrokerError> {
         // 1. Handshake — capture peer credentials BEFORE handshake for diagnostics
         // so we can identify the failing client process when HMAC mismatch occurs.
@@ -278,7 +394,11 @@ impl BusBroker {
             .and_then(|c| c.pid())
             .map(|p| p as i64)
             .unwrap_or(-1);
-        if let Err(e) = perform_handshake(&mut stream, &authkey).await {
+        let shaken = tokio::select! {
+            r = perform_handshake(&mut stream, &authkey) => r,
+            _ = intake.draining.cancelled() => return Ok(()), // it connects again, to the next broker
+        };
+        if let Err(e) = shaken {
             warn!(name = %sub_name, peer_pid = peer_pid, err = ?e, "handshake failed; closing");
             return Err(BrokerError::Io(std::io::Error::other(format!("{e:?}"))));
         }
@@ -298,20 +418,26 @@ impl BusBroker {
         };
 
         // 3. Split stream + spawn recv + send tasks concurrently
+        let socket = stream.as_fd().try_clone_to_owned()?;
         let (read_half, write_half) = stream.into_split();
         let sub_arc = {
             SubByName::new(subs.clone(), sub_name.clone())
         };
 
-        let recv_task = tokio::spawn(run_recv_loop(
+        let recv_loop = run_recv_loop(
             read_half,
             sub_name.clone(),
-            inbound_tx,
+            intake.tx.clone(),
             // Authoritative close-state receiver (
             // invariant 2). recv_loop does NOT listen to the data-wake
             // notify — that distinction is the fix.
             recv_close_rx,
-        ));
+        );
+        let draining = intake.draining.clone();
+        let recv_task = tokio::spawn(async move {
+            recv_loop.await;
+            drop(intake);
+        });
         let send_task = tokio::spawn(run_send_loop_via_map(
             write_half,
             sub_arc.subs,
@@ -323,7 +449,16 @@ impl BusBroker {
             send_close_rx,
         ));
 
-        let _ = tokio::join!(recv_task, send_task);
+        let ended = async { tokio::join!(recv_task, send_task) };
+        tokio::pin!(ended);
+        tokio::select! {
+            _ = &mut ended => {}
+            _ = draining.cancelled() => {
+                // What the client has written is still read to its end; it can write no more.
+                let _ = socket2::SockRef::from(&socket).shutdown(Shutdown::Read);
+                let _ = ended.await;
+            }
+        }
 
         // 4. Connection over: purge subscriber + notify
         let mut subs_guard = subs.lock().await;
