@@ -150,6 +150,14 @@ impl KernelClocks {
         }
     }
 
+    /// Go on from exactly `state` in the same boot (a renewal, not a start).
+    pub fn renewed(state: &L0Snapshot) -> Self {
+        Self {
+            boot_generation: state.boot_generation,
+            ..Self::continue_from(Some(state))
+        }
+    }
+
     /// This boot's number.
     pub fn boot_generation(&self) -> u64 {
         self.boot_generation

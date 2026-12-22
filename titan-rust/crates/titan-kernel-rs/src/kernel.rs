@@ -1,11 +1,11 @@
 //! kernel — Top-level `Kernel` struct + `Kernel::run()` boot orchestrator.
 
-use std::os::fd::AsRawFd;
-use std::path::PathBuf;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
@@ -15,17 +15,20 @@ use titan_clocks::{run_circadian_loop, run_pi_heartbeat_loop, EpochTickPublisher
 use titan_core::constants::{
     BUS_API_HTTP_PORT_DEFAULT, KERNEL_PYTHON_DRAIN_GRACE_S, KERNEL_SHUTDOWN_GRACE_S,
 };
+use titan_core::supervisor::event::SwapStatus;
 use titan_state::{ShmStart, Slot, SlotRegistry};
 
 use crate::broker_publisher::BrokerEpochPublisher;
-use crate::child_starter::ChildStarter;
+use crate::child_starter::{ChildKind, ChildStarter};
 use crate::cli::Cli;
 use crate::exit::KernelExitCode;
 use crate::fastbus_publisher::spawn_kernel_fastbus_publisher;
 use crate::identity_load::load_identity;
-use crate::kernel_supervisor::KernelChildSupervisor;
+use crate::kernel_supervisor::{HandedChild, KernelChildSupervisor};
 use crate::persistence::{load_or_default, run_snapshot_loop, write_snapshot, KernelClocks};
+use crate::renewal::{self, Letter, RenewRequest, Renewal, Sockets, TakenOver};
 use crate::spawn::SpawnConfig;
+use crate::stop_signals::StopSignals;
 
 /// Kernel boot + run errors.
 #[derive(Debug, thiserror::Error)]
@@ -88,8 +91,8 @@ pub struct KernelRunOptions {
     /// `false` → skip spawning `python -u scripts/titan_hcl_api.py` (tests). Production main.rs flips TRUE so api
     /// becomes a kernel-rs peer to titan_hcl + guardian_hcl.
     pub spawn_titan_hcl_api: bool,
-    /// Path to the substrate placeholder binary. None → use a default resolved relative to `target/debug/`.
-    pub substrate_binary: Option<PathBuf>,
+    /// Where this program lies. `titan-trinity-rs` lies beside it, and a renewal starts what is there by then.
+    pub program: PathBuf,
     /// Auto-shutdown after this duration (tests). `None` → run until SIGTERM.
     pub auto_shutdown_after: Option<Duration>,
 }
@@ -104,7 +107,7 @@ impl Default for KernelRunOptions {
             spawn_guardian_hcl: false,
             spawn_titan_hcl: false,
             spawn_titan_hcl_api: false,
-            substrate_binary: None,
+            program: PathBuf::from("titan-kernel-rs"),
             auto_shutdown_after: None,
         }
     }
@@ -199,12 +202,26 @@ fn bind_api_listen_socket(config_path: &std::path::Path) -> Option<socket2::Sock
     Some(sock)
 }
 
-/// Run the kernel from boot to shutdown. Returns exit code.
+/// Run the kernel from boot until it stops or renews itself.
 pub async fn run(
     cli: &Cli,
     options: KernelRunOptions,
     starter: ChildStarter,
-) -> Result<KernelExitCode, KernelError> {
+    mut stop_signals: StopSignals,
+    taken: Option<TakenOver>,
+) -> Result<Ended, KernelError> {
+    let (letter, handed_sockets) = match taken {
+        Some(t) => (Some(t.letter), Some(t.sockets)),
+        None => (None, None),
+    };
+    let how = match letter {
+        Some(_) => ShmStart::Continue,
+        None => ShmStart::Fresh,
+    };
+    let (handed_bus, handed_api) = match handed_sockets {
+        Some(s) => (Some(s.bus), s.api),
+        None => (None, None),
+    };
     let titan_id = cli.titan_id.as_str();
     let shm_dir = cli.effective_shm_dir();
     let bus_socket = cli.effective_bus_socket();
@@ -220,9 +237,9 @@ pub async fn run(
     let authkey_hex = hex::encode(authkey);
 
     info!(event = "BOOT_B3_SHM_SLOTS", dir = ?shm_dir, "B3 shm slot registry");
-    let registry = SlotRegistry::start(&shm_dir, ShmStart::Fresh)
+    let registry = SlotRegistry::start(&shm_dir, how)
         .map_err(|e| KernelError::SlotRegistry(format!("{e:?}")))?;
-    let _cgn_slot: Slot = start_cgn_live_weights(&shm_dir, ShmStart::Fresh)
+    let _cgn_slot: Slot = start_cgn_live_weights(&shm_dir, how)
         .map_err(|e| KernelError::CgnSlot(format!("{e:?}")))?;
     info!(
         event = "BOOT_B3_SHM_SLOTS_DONE",
@@ -243,7 +260,7 @@ pub async fn run(
                     &cli.config,
                     &schema,
                     true,
-                    ShmStart::Fresh,
+                    how,
                 ) {
                     Ok(set) => {
                         info!(
@@ -277,10 +294,11 @@ pub async fn run(
 
     info!(event = "BOOT_B4_BUS_BIND", path = ?bus_socket, "B4 bus broker bind");
     let mut broker = BusBroker::new(titan_id, authkey.to_vec());
-    broker
-        .start(&bus_socket)
-        .await
-        .map_err(|e| KernelError::BrokerStart(format!("{e:?}")))?;
+    match handed_bus {
+        Some(listening) => broker.start_on(listening.into(), &bus_socket),
+        None => broker.start(&bus_socket).await,
+    }
+    .map_err(|e| KernelError::BrokerStart(format!("{e:?}")))?;
     let broker = Arc::new(broker);
     info!(
         event = "BOOT_B4_BUS_BIND_DONE",
@@ -292,7 +310,10 @@ pub async fn run(
     let l0_snapshot_path = data_dir.join("l0_snapshot.bin");
     let prev_snapshot = load_or_default(&l0_snapshot_path)
         .map_err(|e| KernelError::Persistence(format!("{e:?}")))?;
-    let clocks = KernelClocks::continue_from(prev_snapshot.as_ref());
+    let clocks = match &letter {
+        Some(l) => KernelClocks::renewed(&l.clocks),
+        None => KernelClocks::continue_from(prev_snapshot.as_ref()),
+    };
     let boot_generation = clocks.boot_generation();
     info!(
         event = "BOOT_B7_SNAPSHOT_LOAD",
@@ -390,15 +411,11 @@ pub async fn run(
     );
 
     // B8: spawn substrate (real titan-trinity-rs since chunk C3-3 rename)
-    let substrate_binary = options.substrate_binary.unwrap_or_else(|| {
-        // Default location: same directory as kernel binary
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|p| p.join("titan-trinity-rs")))
-            .unwrap_or_else(|| PathBuf::from("titan-trinity-rs"))
-    });
+    let substrate_binary = options.program.with_file_name("titan-trinity-rs");
 
-    let api_listen_socket = if options.spawn_titan_hcl_api {
+    let api_listen_socket = if handed_api.is_some() {
+        handed_api.map(socket2::Socket::from)
+    } else if options.spawn_titan_hcl_api {
         bind_api_listen_socket(&cli.config)
     } else {
         None
@@ -427,12 +444,14 @@ pub async fn run(
 
     let kernel_supervisor = KernelChildSupervisor::new(
         spawn_config.clone(),
-        starter,
+        starter.clone(),
         boot_generation,
         Some(broker.clone()),
         shutdown.clone(),
         runtime_handle.clone(),
-        &data_dir,
+        letter
+            .as_ref()
+            .map_or_else(Vec::new, |l| l.children.clone()),
     )
     .map_err(|e| KernelError::Supervisor(format!("{e:?}")))?;
 
@@ -454,7 +473,10 @@ pub async fn run(
             event = "BOOT_B8_SPAWN_SUBSTRATE",
             "B8 spawning substrate via KernelChildSupervisor"
         );
-        match kernel_supervisor.spawn_and_watch_substrate().await {
+        match kernel_supervisor
+            .start_and_watch(ChildKind::Substrate)
+            .await
+        {
             Ok(handle) => {
                 substrate_watch_handle = handle;
                 info!("B8 substrate watch task running");
@@ -473,7 +495,10 @@ pub async fn run(
             event = "BOOT_B9_SPAWN_PYTHON",
             "B9 spawning python -m titan_hcl via KernelChildSupervisor"
         );
-        match kernel_supervisor.spawn_and_watch_python().await {
+        match kernel_supervisor
+            .start_and_watch(ChildKind::GuardianHcl)
+            .await
+        {
             Ok(Some(handle)) => {
                 python_watch_handle = Some(handle);
                 info!("B9 python_main watch task running");
@@ -497,7 +522,7 @@ pub async fn run(
             event = "BOOT_B9b_SPAWN_TITAN_HCL",
             "B9.b spawning titan_hcl (Phase 11 peer, supervised)"
         );
-        match kernel_supervisor.spawn_and_watch_titan_hcl().await {
+        match kernel_supervisor.start_and_watch(ChildKind::TitanHcl).await {
             Ok(Some(handle)) => {
                 titan_hcl_watch_handle = Some(handle);
                 info!("B9.b titan_hcl watch task running");
@@ -511,7 +536,10 @@ pub async fn run(
             event = "BOOT_B9c_SPAWN_TITAN_HCL_API",
             "B9.c spawning titan_hcl_api (Phase 11 peer, supervised)"
         );
-        match kernel_supervisor.spawn_and_watch_titan_hcl_api().await {
+        match kernel_supervisor
+            .start_and_watch(ChildKind::TitanHclApi)
+            .await
+        {
             Ok(Some(handle)) => {
                 titan_hcl_api_watch_handle = Some(handle);
                 info!("B9.c titan_hcl_api watch task running");
@@ -521,12 +549,22 @@ pub async fn run(
         }
     }
 
-    let api_reload_subscriber_handle = crate::api_reload_subscriber::spawn_api_reload_subscriber(
+    // B9.d: the kernel's inbound bus subscriber: zero-downtime API reload (
+    // ) and the kernel's own renewal. It idles until a command comes.
+    let (renew_tx, mut renew_rx) = mpsc::channel::<RenewRequest>(4);
+    let control_subscriber_handle = crate::control_subscriber::spawn_control_subscriber(
         bus_socket.clone(),
         authkey.to_vec(),
         kernel_supervisor.api_reload_sender(),
+        renew_tx,
+        letter.as_ref().map(|l| l.swap_id.clone()),
         shutdown.clone(),
     );
+
+    #[cfg(debug_assertions)]
+    if letter.as_ref().is_some_and(|l| l.failed_step.is_none()) {
+        renewal::fail_on_purpose().await?;
+    }
 
     info!(
         event = "BOOT_COMPLETE",
@@ -543,19 +581,111 @@ pub async fn run(
         tokio::time::sleep(d).await;
         info!("auto_shutdown_after elapsed; triggering shutdown");
     } else {
-        // Production: wait for SIGTERM/SIGINT or supervisor-driven shutdown.
-        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("install SIGTERM handler");
-        let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-            .expect("install SIGINT handler");
-        tokio::select! {
-            _ = sigterm.recv() => info!(reason = "SIGTERM", "shutdown signal received"),
-            _ = sigint.recv() => info!(reason = "SIGINT", "shutdown signal received"),
-            _ = shutdown.cancelled() => info!(
-                reason = "supervisor_escalation",
-                terminate_requested = kernel_supervisor.terminate_requested(),
-                "supervisor signaled shutdown (escalation cascade)"
-            ),
+        // A renewed kernel has taken over once the bus clients come back. On the way
+        // back there is nobody left to give way to, so it does not wait for them.
+        let mut untold = letter;
+        let next = loop {
+            let expected = match &untold {
+                Some(l) if l.failed_step.is_none() => l.clients,
+                _ => 0,
+            };
+            tokio::select! {
+                () = a_client_is_back(&broker, expected), if untold.is_some() => {
+                    starter.taken_over().await;
+                    if let Some(l) = untold.take() {
+                        let status = match l.failed_step {
+                            None => SwapStatus::Complete,
+                            Some(_) => SwapStatus::RolledBack,
+                        };
+                        kernel_supervisor.answer_renewal(&l, status, l.failed_step.clone());
+                    }
+                }
+                signal = stop_signals.recv() => {
+                    info!(reason = signal, "shutdown signal received");
+                    break None;
+                }
+                () = shutdown.cancelled() => {
+                    info!(
+                        reason = "supervisor_escalation",
+                        terminate_requested = kernel_supervisor.terminate_requested(),
+                        "supervisor signaled shutdown (escalation cascade)"
+                    );
+                    break None;
+                }
+                Some(request) = renew_rx.recv(), if untold.is_none() => {
+                    let mut letter = Letter::new(request.swap_id, options.program.clone());
+                    // A stop, or a dying tree, does not wait for the check.
+                    let ready = tokio::select! {
+                        ready = prepare_renewal(&kernel_supervisor, &options.program) => ready,
+                        _ = stop_signals.recv() => break None,
+                        () = shutdown.cancelled() => break None,
+                    };
+                    match ready {
+                        Ok((program, previous, children)) => {
+                            let clients = broker.clients().await;
+                            letter.children = children;
+                            letter.clients = clients.iter().filter(|n| *n != "kernel").count();
+                            break Some((letter, program, previous));
+                        }
+                        Err(why) => kernel_supervisor.answer_renewal(
+                            &letter,
+                            SwapStatus::PreflightFailed,
+                            Some(why),
+                        ),
+                    }
+                }
+            }
+        };
+
+        // Whatever ends the steady state: this kernel ends it, not the one before. (A stop can take
+        // longer than the way back stays open.)
+        starter.taken_over().await;
+        if let Some((mut letter, program, previous)) = next {
+            info!(
+                event = "KERNEL_RENEWAL_BEGIN",
+                swap_id = %letter.swap_id,
+                children = ?letter.children,
+                clients = letter.clients,
+                "checks passed; this program ends its work and is replaced"
+            );
+            shutdown.cancel();
+            let mut clock_tasks = [circadian_handle, pi_handle, snapshot_handle];
+            let _ = tokio::time::timeout(RENEWAL_LOOPS_LIMIT, async {
+                for task in &mut clock_tasks {
+                    let _ = task.await;
+                }
+                let _ = fastbus_handle.await;
+                if let Some(h) = config_watch_handle {
+                    let _ = h.await;
+                }
+                let _ = control_subscriber_handle.await;
+            })
+            .await;
+            end_for_good(&mut clock_tasks).await;
+            while let Ok(late) = renew_rx.try_recv() {
+                let late = Letter::new(late.swap_id, options.program.clone());
+                let why = Some("another renewal is running".to_owned());
+                kernel_supervisor.answer_renewal(&late, SwapStatus::PreflightFailed, why);
+            }
+            letter.clocks = clocks.snapshot(0);
+            if let Err(e) = write_snapshot(&l0_snapshot_path, &letter.clocks) {
+                warn!(err = ?e, "L0 snapshot write failed; the next program has the clocks anyway");
+            }
+            let bus = broker
+                .hand_over(RENEWAL_BUS_LIMIT)
+                .await
+                .map_err(|e| KernelError::BrokerStart(format!("{e:?}")))?;
+            #[cfg(debug_assertions)]
+            renewal::dawdle_on_purpose().await;
+            return Ok(Ended::Renews(Box::new(Renewal {
+                letter,
+                sockets: Sockets {
+                    bus: bus.listener,
+                    api: api_listen_socket.map(Into::into),
+                },
+                program,
+                previous: Some(previous),
+            })));
         }
     }
 
@@ -590,8 +720,8 @@ pub async fn run(
         if let Some(h) = python_watch_handle {
             let _ = h.await;
         }
-        // B9.d api reload subscriber exits on shutdown.cancelled().
-        let _ = api_reload_subscriber_handle.await;
+        // B9.d control subscriber exits on shutdown.cancelled().
+        let _ = control_subscriber_handle.await;
     })
     .await;
 
@@ -610,12 +740,7 @@ pub async fn run(
 
     // The clocks must stand still, and nobody else may be writing the snapshot, before the exact
     // state is saved: end whatever outlived the grace period and wait until it has ended.
-    for task in &mut clock_tasks {
-        if !task.is_finished() {
-            task.abort();
-            let _ = task.await;
-        }
-    }
+    end_for_good(&mut clock_tasks).await;
     if let Err(e) = write_snapshot(&l0_snapshot_path, &clocks.snapshot(0)) {
         warn!(err = ?e, "final L0 snapshot write failed; the next boot skips a few beats");
     }
@@ -628,7 +753,7 @@ pub async fn run(
                 refcount = Arc::strong_count(&arc),
                 "broker still referenced at shutdown; aborting handles"
             );
-            return Ok(KernelExitCode::Clean);
+            return Ok(Ended::Stopped(KernelExitCode::Clean));
         }
     };
     broker_owned.stop().await;
@@ -638,9 +763,52 @@ pub async fn run(
     // resolving to Terminate, exit with code 64 (escalation range per
     // step 6b) so systemd cascades a fresh tree.
     if supervisor_terminate {
-        Ok(KernelExitCode::SupervisorSelfTerminate)
+        Ok(Ended::Stopped(KernelExitCode::SupervisorSelfTerminate))
     } else {
-        Ok(KernelExitCode::Clean)
+        Ok(Ended::Stopped(KernelExitCode::Clean))
+    }
+}
+
+/// How [`run`] ended.
+pub enum Ended {
+    /// Titan has stopped.
+    Stopped(KernelExitCode),
+    /// Titan goes on; the main thread replaces this program.
+    Renews(Box<Renewal>),
+}
+
+/// How long the kernel's own loops may take to see that it renews itself. They look at once.
+const RENEWAL_LOOPS_LIMIT: Duration = Duration::from_secs(2);
+/// How long the bus may take to deliver what is under way.
+const RENEWAL_BUS_LIMIT: Duration = Duration::from_secs(1);
+
+/// Everything a renewal needs that can fail, before anything has changed: the new program (it has passed its
+/// check), the one that runs now, and the children, which are held from here on.
+async fn prepare_renewal(
+    supervisor: &KernelChildSupervisor,
+    program: &Path,
+) -> Result<(OwnedFd, OwnedFd, Vec<HandedChild>), String> {
+    supervisor.ready_for_renewal()?;
+    let new = renewal::ask(program).await?;
+    let running = std::fs::File::open("/proc/self/exe")
+        .map_err(|e| format!("this program cannot be opened for the way back: {e}"))?;
+    Ok((new, running.into(), supervisor.hold_for_renewal()?))
+}
+
+/// Resolves once one of the `expected` clients is on the bus (at once if there were none).
+async fn a_client_is_back(broker: &BusBroker, expected: usize) {
+    while expected > 0 && broker.clients().await.iter().all(|n| n == "kernel") {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// End what is still running, and wait until it has ended.
+async fn end_for_good(tasks: &mut [tokio::task::JoinHandle<()>]) {
+    for task in tasks {
+        if !task.is_finished() {
+            task.abort();
+            let _ = task.await;
+        }
     }
 }
 

@@ -307,6 +307,15 @@ impl BusBroker {
         self.subs.lock().await.len()
     }
 
+    /// The names of the connected clients that have subscribed.
+    pub async fn clients(&self) -> Vec<String> {
+        let subs = self.subs.lock().await;
+        subs.values()
+            .filter(|s| s.has_subscribed && !s.closed)
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
     /// Publish a message from in-process (no Unix socket round-trip).
     pub async fn publish_local(&self, msg_type: &str, src: &str, raw_bytes: Vec<u8>) {
         let header = crate::message::MsgHeader {

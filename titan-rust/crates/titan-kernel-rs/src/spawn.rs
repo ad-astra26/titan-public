@@ -30,6 +30,9 @@ pub enum SpawnError {
     /// The kernel is ending; the thread that starts children no longer takes orders.
     #[error("the kernel is ending; no child is started any more")]
     StarterGone,
+    /// A renewed kernel starts no second API before it has taken over.
+    #[error("the kernel is renewing itself; no API reload now")]
+    Renewing,
 }
 
 /// Spawn-time configuration.

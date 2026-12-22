@@ -76,6 +76,12 @@ pub struct Cli {
     /// — so it is safe to run beside a live Titan, before a start or restart stops anything.
     #[arg(long)]
     pub check_config: bool,
+
+    /// Could this program take over from the running kernel, which would hand over in format `VERSION`? `0` = yes,
+    /// `2` = no (each reason is printed). The running kernel asks this of the new program before it renews itself; it
+    /// writes nothing.
+    #[arg(long, value_name = "VERSION")]
+    pub check_handover: Option<u32>,
 }
 
 impl Cli {

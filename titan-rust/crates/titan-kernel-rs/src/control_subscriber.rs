@@ -1,4 +1,4 @@
-//! api_reload_subscriber — the kernel's FIRST inbound bus subscriber.
+//! control_subscriber — the commands the kernel takes from the bus.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,9 +13,13 @@ use tracing::{error, info, warn};
 use titan_bus::{BusClient, InboundEvent};
 
 use crate::kernel_supervisor::ApiReloadCommand;
+use crate::renewal::RenewRequest;
 
 /// The bus topic the kernel subscribes.
 const TOPIC: &str = "KERNEL_API_RELOAD_REQUEST";
+
+/// The other one.
+const RENEW_TOPIC: &str = "SWAP_SUBTREE_REQUEST";
 
 /// Our subscriber identity on the bus. Distinct from the kernel-internal publisher labels (`kernel:clocks`,
 /// `kernel:supervisor`) so the broker's echo-skip + audit logs disambiguate the inbound control channel.
@@ -33,20 +37,29 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// arrive after a swap is already in flight).
 const RELOAD_DEDUP_WINDOW: Duration = Duration::from_secs(3);
 
-/// Spawn the kernel's inbound api-reload bus subscriber. Returns the task handle (awaited / aborted at shutdown).
-pub fn spawn_api_reload_subscriber(
+/// Spawn the kernel's inbound bus subscriber. Returns the task handle (awaited at shutdown).
+pub fn spawn_control_subscriber(
     bus_socket: PathBuf,
     authkey: Vec<u8>,
     reload_tx: mpsc::Sender<ApiReloadCommand>,
+    renew_tx: mpsc::Sender<RenewRequest>,
+    last_swap: Option<String>,
     shutdown: CancellationToken,
 ) -> JoinHandle<()> {
-    tokio::spawn(async move { run(bus_socket, authkey, reload_tx, shutdown).await })
+    tokio::spawn(async move {
+        run(
+            bus_socket, authkey, reload_tx, renew_tx, last_swap, shutdown,
+        )
+        .await
+    })
 }
 
 async fn run(
     bus_socket: PathBuf,
     authkey: Vec<u8>,
     reload_tx: mpsc::Sender<ApiReloadCommand>,
+    renew_tx: mpsc::Sender<RenewRequest>,
+    mut last_swap: Option<String>,
     shutdown: CancellationToken,
 ) {
     // Last reload command forwarded to the api watch loop — used to coalesce
@@ -61,7 +74,7 @@ async fn run(
                 warn!(
                     err = ?e,
                     path = ?bus_socket,
-                    "api reload subscriber: connect to own broker failed; retrying"
+                    "control subscriber: connect to own broker failed; retrying"
                 );
                 if sleep_or_shutdown(&shutdown).await {
                     return;
@@ -71,8 +84,8 @@ async fn run(
         };
 
         // ── Subscribe ─────────────────────────────────────────────────────
-        if let Err(e) = client.subscribe(&[TOPIC]).await {
-            warn!(err = ?e, "api reload subscriber: subscribe failed; reconnecting");
+        if let Err(e) = client.subscribe(&[TOPIC, RENEW_TOPIC]).await {
+            warn!(err = ?e, "control subscriber: subscribe failed; reconnecting");
             client.shutdown().await;
             if sleep_or_shutdown(&shutdown).await {
                 return;
@@ -89,7 +102,7 @@ async fn run(
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => {
-                    info!("api reload subscriber: shutdown — closing");
+                    info!("control subscriber: shutdown — closing");
                     client.shutdown().await;
                     return;
                 }
@@ -130,20 +143,36 @@ async fn run(
                                 // serving the bus until shutdown fires.
                                 error!(
                                     err = ?e,
-                                    "api reload subscriber: api watch loop receiver closed; \
+                                    "control subscriber: api watch loop receiver closed; \
                                      reload not delivered"
                                 );
                             }
                         }
-                        // Other topics shouldn't arrive (we only subscribed one);
+                        Some(InboundEvent::Message { msg_type, raw_bytes, .. })
+                            if msg_type == RENEW_TOPIC =>
+                        {
+                            let Some(swap_id) = kernel_swap_id(&raw_bytes) else {
+                                warn!("swap request without a swap_id, or not for the kernel; ignored");
+                                continue;
+                            };
+                            if last_swap.as_ref() == Some(&swap_id) {
+                                continue; // the same request again
+                            }
+                            info!(event = "KERNEL_RENEWAL_REQUESTED", swap_id = %swap_id, "renewal requested");
+                            last_swap = Some(swap_id.clone());
+                            if renew_tx.try_send(RenewRequest { swap_id }).is_err() {
+                                warn!("renewal request dropped: others are waiting already");
+                            }
+                        }
+                        // Other topics shouldn't arrive (we only subscribed two);
                         // ignore defensively.
                         Some(InboundEvent::Message { .. }) => {}
                         Some(InboundEvent::Disconnected { reason }) => {
-                            warn!(reason = %reason, "api reload subscriber disconnected; reconnecting");
+                            warn!(reason = %reason, "control subscriber disconnected; reconnecting");
                             break;
                         }
                         None => {
-                            warn!("api reload subscriber: event channel closed; reconnecting");
+                            warn!("control subscriber: event channel closed; reconnecting");
                             break;
                         }
                     }
@@ -165,6 +194,21 @@ async fn sleep_or_shutdown(shutdown: &CancellationToken) -> bool {
         _ = tokio::time::sleep(RECONNECT_DELAY) => false,
         _ = shutdown.cancelled() => true,
     }
+}
+
+/// The `swap_id` of a `SWAP_SUBTREE_REQUEST` whose target is the kernel.
+fn kernel_swap_id(envelope_bytes: &[u8]) -> Option<String> {
+    let payload = titan_bus::client::extract_payload(envelope_bytes)?;
+    let field = |name| {
+        let (_, v) = payload
+            .as_map()?
+            .iter()
+            .find(|(k, _)| k.as_str() == Some(name))?;
+        v.as_str().filter(|s| !s.is_empty())
+    };
+    (field("target_root") == Some("kernel"))
+        .then(|| field("swap_id").map(str::to_owned))
+        .flatten()
 }
 
 /// Extract `{reason, requested_by}` from a `KERNEL_API_RELOAD_REQUEST` envelope ( payload `{ts, reason,
@@ -265,8 +309,14 @@ mod tests {
         // Spawn the kernel subscriber against it.
         let (tx, mut rx) = mpsc::channel::<ApiReloadCommand>(8);
         let shutdown = CancellationToken::new();
-        let handle =
-            spawn_api_reload_subscriber(sock.clone(), AUTHKEY.to_vec(), tx, shutdown.clone());
+        let handle = spawn_control_subscriber(
+            sock.clone(),
+            AUTHKEY.to_vec(),
+            tx,
+            mpsc::channel(1).0,
+            None,
+            shutdown.clone(),
+        );
 
         // Allow connect + BUS_SUBSCRIBE to land.
         tokio::time::sleep(Duration::from_millis(400)).await;

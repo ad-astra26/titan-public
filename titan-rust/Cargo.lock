@@ -1216,6 +1216,7 @@ dependencies = [
  "rmpv",
  "serde",
  "serde_json",
+ "signal-hook-registry",
  "socket2",
  "tempfile",
  "thiserror",

@@ -50,6 +50,8 @@ nix = { workspace = true, features = ["signal", "process"] }
 # pre-exec hook places it on the inherited fd (TITAN_API_LISTEN_FD).
 socket2.workspace = true
 libc.workspace = true
+# The one stop-signal flag that survives until the program is replaced (tokio uses it too)
+signal-hook-registry = "1"
 toml.workspace = true
 
 # Hex encoding for authkey

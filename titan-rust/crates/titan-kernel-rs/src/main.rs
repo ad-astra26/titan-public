@@ -3,12 +3,12 @@
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
 
-pub mod api_reload_subscriber;
 pub mod broker_publisher;
 pub mod child_starter;
 pub mod cli;
 pub mod config_daemon;
 pub mod config_schema;
+pub mod control_subscriber;
 pub mod exit;
 pub mod fastbus_publisher;
 pub mod identity_load;
@@ -18,7 +18,9 @@ pub mod kernel_supervisor;
 pub mod logging;
 pub mod orphan_reaper;
 pub mod persistence;
+pub mod renewal;
 pub mod spawn;
+pub mod stop_signals;
 pub mod substrate_watch;
 pub mod supervision_log;
 pub mod version;
@@ -30,7 +32,10 @@ use nix::sys::signal::Signal;
 use tracing::{error, info};
 
 use crate::cli::Cli;
-use crate::kernel::{run, KernelRunOptions};
+use crate::exit::KernelExitCode;
+use crate::kernel::{run, Ended, KernelRunOptions};
+use crate::renewal::WayBack;
+use crate::stop_signals::StopSignals;
 
 /// The main thread starts the children; the async kernel runs beside it (`child_starter`).
 fn main() -> ExitCode {
@@ -40,8 +45,27 @@ fn main() -> ExitCode {
     if cli.check_config {
         return check_config_and_exit(&cli);
     }
+    if let Some(version) = cli.check_handover {
+        return renewal::check(&cli, version).to_exit_code();
+    }
+
+    // Before any thread exists: does this program continue a running kernel?
+    let handover = renewal::read_handover(&cli.data_dir);
+    renewal::restore_process_name();
 
     let _log_guard = logging::init(cli.log_level.to_tracing(), cli.titan_id.as_str());
+
+    let (taken, mut way_back) = match handover {
+        Ok(Some((taken, way_back))) => {
+            renewal::announce(&taken);
+            (Some(taken), way_back)
+        }
+        Ok(None) => (None, None),
+        Err(e) => {
+            error!(event = "EXIT", err = %e, "the handover cannot be read; systemd starts anew");
+            return ExitCode::FAILURE;
+        }
+    };
 
     // (1): kernel sets PR_SET_CHILD_SUBREAPER so orphaned
     // descendants get reparented here instead of init/systemd.
@@ -78,28 +102,56 @@ fn main() -> ExitCode {
         spawn_guardian_hcl: !skip_python,
         spawn_titan_hcl: !skip_python,
         spawn_titan_hcl_api: !skip_python,
+        program: match renewal::program_path(taken.as_ref()) {
+            Ok(path) => path,
+            Err(e) => {
+                error!(event = "EXIT", err = %e, "this program does not know where it lies");
+                return ExitCode::FAILURE;
+            }
+        },
         ..KernelRunOptions::default()
     };
 
-    let runtime = match tokio::runtime::Runtime::new() {
+    let started = tokio::runtime::Runtime::new().and_then(|runtime| {
+        let _in = runtime.enter();
+        let stop_signals = StopSignals::listen()?;
+        drop(_in);
+        Ok((runtime, stop_signals))
+    });
+    let (runtime, stop_signals) = match started {
         Ok(r) => r,
         Err(e) => {
             error!(err = ?e, "the async runtime did not start");
+            if let Some(way) = way_back {
+                way.go_back("the async runtime did not start");
+            }
             return ExitCode::FAILURE;
         }
     };
-    match child_starter::run_beside(&runtime, |starter| run(&cli, options, starter)) {
-        Ok(exit_code) => {
+    let ended = child_starter::run_beside(&runtime, &mut way_back, |starter| {
+        run(&cli, options, starter, stop_signals, taken)
+    });
+    let exit_code = match ended {
+        Ok(Ended::Stopped(exit_code)) => {
             info!(
                 event = "EXIT",
                 code = exit_code as u8,
                 label = exit_code.as_str(),
                 "kernel exit"
             );
-            exit_code.to_exit_code()
+            exit_code
+        }
+        Ok(Ended::Renews(mut renewal)) => {
+            stop_signals::hold_back();
+            runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+            let e = renewal.exec();
+            WayBack::from(*renewal).go_back(&format!("the program could not be replaced: {e}"))
         }
         Err(e) => {
-            let exit_code = e.to_exit_code();
+            if let Some(way) = way_back {
+                way.go_back(&format!("the new program ended: {e}"));
+            }
+            let exit_code: KernelExitCode = e.to_exit_code();
             error!(
                 event = "EXIT",
                 code = exit_code as u8,
@@ -107,9 +159,10 @@ fn main() -> ExitCode {
                 err = ?e,
                 "kernel boot/run failed"
             );
-            exit_code.to_exit_code()
+            exit_code
         }
-    }
+    };
+    exit_code.to_exit_code()
 }
 
 /// `--check-config`: plain lines on stdout (it is read by a person and by the start/restart gate), exit 0 or the

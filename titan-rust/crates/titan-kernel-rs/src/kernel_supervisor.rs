@@ -1,9 +1,8 @@
 //! kernel_supervisor — Kernel's child supervisor wrapper.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-
-use std::path::Path;
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -13,7 +12,10 @@ use titan_core::constants::{
     API_RELOAD_DRAIN_TIMEOUT_S, API_RELOAD_HEALTH_TIMEOUT_S, SUPERVISION_LOG_PATH,
 };
 use titan_core::supervisor::{
-    classify_exit, compute_backoff, escalation::kernel_default_decision, restart::RestartDecision,
+    classify_exit, compute_backoff,
+    escalation::kernel_default_decision,
+    event::{SupervisionEvent, SupervisionPublisher, SwapStatus},
+    restart::RestartDecision,
     ChildSpec, EscalationDecision, MockDepProbe, Supervisor, SupervisorError,
 };
 use tokio::sync::mpsc;
@@ -23,6 +25,7 @@ use tracing::{error, info, warn};
 
 use crate::child_starter::{ChildKind, ChildStarter};
 use crate::kernel_child::KernelChild;
+use crate::renewal::Letter;
 use crate::spawn::{SpawnConfig, SpawnError};
 use crate::supervision_log::{JsonlSupervisionPublisher, SupervisionLogError};
 
@@ -54,8 +57,8 @@ pub struct ApiReloadCommand {
 /// (api child only). Distinguishing these is load-bearing — a planned drain must NOT be classified as a crash
 /// (the crash-vs-planned-swap trap).
 enum WatchEvent {
-    /// `child.wait()` resolved — the child process exited.
-    Exit(std::io::Result<std::process::ExitStatus>),
+    /// The child has ended; its exit status is still with Linux.
+    Exit,
     /// A reload command arrived on the api reload channel (`Some`), or the channel closed (`None` → drop reload
     /// capability, keep crash-watching).
     Reload(Option<ApiReloadCommand>),
@@ -86,9 +89,7 @@ pub struct KernelChildSupervisor {
     /// Wrapped titan-core Supervisor (bookkeeping + decision logic).
     supervisor: Arc<Mutex<Supervisor>>,
     /// supervision.jsonl publisher (writes JSONL + fans to bus broker). Held via Arc shared with the wrapped
-    /// Supervisor — the Supervisor invokes it on every state transition; we keep an explicit reference so the
-    /// lifetime is tied to the KernelChildSupervisor.
-    #[allow(dead_code)]
+    /// Supervisor — the Supervisor invokes it on every state transition; a renewal's answer goes here too.
     publisher: Arc<JsonlSupervisionPublisher>,
     /// Spawn config (binaries, env, paths) — shared by both children.
     spawn_config: Arc<SpawnConfig>,
@@ -98,11 +99,11 @@ pub struct KernelChildSupervisor {
     shutdown: CancellationToken,
     /// Whether kernel shutdown is in progress (used to distinguish clean exits during shutdown from unexpected
     /// crashes).
-    shutdown_active: Arc<std::sync::atomic::AtomicBool>,
+    shutdown_active: Arc<AtomicBool>,
     /// Tokio runtime handle (for spawning watch tasks).
     runtime: tokio::runtime::Handle,
     /// Whether the escalation policy has resolved to terminate (set by any watch task; checked by main loop).
-    terminate_requested: Arc<std::sync::atomic::AtomicBool>,
+    terminate_requested: Arc<AtomicBool>,
     /// sender half of the api-only reload channel. The kernel's `KERNEL_API_RELOAD_REQUEST` bus subscriber clones
     /// this to hand reload commands to the api `watch_loop`. `None` for every other child; one bounded channel for
     /// the api.
@@ -116,6 +117,23 @@ pub struct KernelChildSupervisor {
     /// shm dir (for reading the NEW api's `module_api_reload_state.bin` readiness slot during the health-gate).
     /// Mirrors `spawn_config.shm_dir`.
     shm_dir: PathBuf,
+    /// Children the program before this one was watching, until they are watched here.
+    handed: Mutex<Vec<HandedChild>>,
+    /// A renewal has begun. Set and read under the `supervisor` lock, as `api_swap` is.
+    handing_over: AtomicBool,
+    /// An API reload is running.
+    api_swap: AtomicBool,
+}
+
+/// A running child, as one program tells the next about it.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HandedChild {
+    /// Its canonical name.
+    pub name: String,
+    /// Its process number.
+    pub pid: u32,
+    /// Restarts in the current intensity window.
+    pub restarts: u32,
 }
 
 impl KernelChildSupervisor {
@@ -127,9 +145,9 @@ impl KernelChildSupervisor {
         broker: Option<Arc<BusBroker>>,
         shutdown: CancellationToken,
         runtime: tokio::runtime::Handle,
-        data_dir: &std::path::Path,
+        handed: Vec<HandedChild>,
     ) -> Result<Arc<Self>, KernelSupervisorError> {
-        let log_path: PathBuf = data_dir.join(
+        let log_path: PathBuf = spawn_config.data_dir.join(
             // SUPERVISION_LOG_PATH is "data/supervision.jsonl"; we already
             // joined data_dir so use just the filename.
             std::path::Path::new(SUPERVISION_LOG_PATH)
@@ -171,13 +189,16 @@ impl KernelChildSupervisor {
             spawn_config: Arc::new(spawn_config),
             starter,
             shutdown,
-            shutdown_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shutdown_active: Arc::new(AtomicBool::new(false)),
             runtime,
-            terminate_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            terminate_requested: Arc::new(AtomicBool::new(false)),
             api_reload_tx,
             api_reload_rx: Mutex::new(Some(api_reload_rx)),
             broker: broker_for_self,
             shm_dir,
+            handed: Mutex::new(handed),
+            handing_over: AtomicBool::new(false),
+            api_swap: AtomicBool::new(false),
         }))
     }
 
@@ -190,8 +211,7 @@ impl KernelChildSupervisor {
     /// Mark kernel shutdown in progress. Watch tasks observing child exit after this point treat the exit as clean
     /// (graceful cascade). Idempotent.
     pub fn mark_shutdown_active(&self) {
-        self.shutdown_active
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.shutdown_active.store(true, Ordering::Release);
     }
 
     /// explicitly SIGTERM every supervised child (substrate, guardian_hcl, titan_hcl, titan_hcl_api) at
@@ -227,153 +247,125 @@ impl KernelChildSupervisor {
     /// True iff a watch task escalated to Terminate (kernel must exit with code 64 so systemd cascades a fresh
     /// restart per step 6b + escalation range).
     pub fn terminate_requested(&self) -> bool {
-        self.terminate_requested
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.terminate_requested.load(Ordering::Acquire)
     }
 
-    /// Spawn substrate + start its watch task. Returns the JoinHandle for the watch task (for orderly shutdown).
-    pub async fn spawn_and_watch_substrate(
+    /// Watch a child from now on: the one the program before this one was watching, or a new one. `Ok(None)`: this
+    /// child is switched off.
+    pub async fn start_and_watch(
         self: &Arc<Self>,
+        kind: ChildKind,
     ) -> Result<Option<JoinHandle<()>>, KernelSupervisorError> {
-        let child = self
-            .starter
-            .start(ChildKind::Substrate, &self.spawn_config)
-            .await
-            .map_err(|source| KernelSupervisorError::Spawn {
-                child: CHILD_NAME_SUBSTRATE.to_string(),
-                source,
-            })?;
-        let Some(child) = child else {
-            return Ok(None);
-        };
-        let pid = child.id();
-        info!(
-            event = "KERNEL_SUPERVISOR_SUBSTRATE_SPAWNED",
-            pid, "substrate spawned + supervision attached"
-        );
-        self.supervisor
-            .lock()
-            .mark_running(CHILD_NAME_SUBSTRATE, pid)?;
-        let this = Arc::clone(self);
-        let handle = self.runtime.spawn(async move {
-            this.watch_loop(CHILD_NAME_SUBSTRATE, child, ChildKind::Substrate, None)
-                .await;
-        });
-        Ok(Some(handle))
-    }
-
-    /// Spawn python_main + start its watch task.
-    pub async fn spawn_and_watch_python(
-        self: &Arc<Self>,
-    ) -> Result<Option<JoinHandle<()>>, KernelSupervisorError> {
-        let child_opt = self
-            .starter
-            .start(ChildKind::GuardianHcl, &self.spawn_config)
-            .await
-            .map_err(|source| KernelSupervisorError::Spawn {
-                child: CHILD_NAME_PYTHON.to_string(),
-                source,
-            })?;
-        let child = match child_opt {
-            Some(c) => c,
+        let name = kind.name();
+        let (child, restarts) = match self.taken_over(name) {
+            Some(running) => running,
             None => {
-                info!("kernel_supervisor: python spawn disabled (test mode)");
-                return Ok(None);
+                let started =
+                    self.starter
+                        .start(kind, &self.spawn_config)
+                        .await
+                        .map_err(|source| KernelSupervisorError::Spawn {
+                            child: name.to_string(),
+                            source,
+                        })?;
+                match started {
+                    Some(child) => (child, 0),
+                    None => return Ok(None),
+                }
             }
         };
         let pid = child.id();
+        self.supervisor.lock().take_over(name, pid, restarts)?;
         info!(
-            event = "KERNEL_SUPERVISOR_PYTHON_SPAWNED",
-            pid, "python_main spawned + supervision attached"
+            event = "KERNEL_SUPERVISOR_CHILD_WATCHED",
+            child = name,
+            pid,
+            restarts,
+            "child is supervised"
         );
-        self.supervisor
-            .lock()
-            .mark_running(CHILD_NAME_PYTHON, pid)?;
+        // only the api takes the single reload receiver.
+        let reload_rx = match kind {
+            ChildKind::TitanHclApi => self.api_reload_rx.lock().take(),
+            _ => None,
+        };
         let this = Arc::clone(self);
-        let handle = self.runtime.spawn(async move {
-            this.watch_loop(CHILD_NAME_PYTHON, child, ChildKind::GuardianHcl, None)
-                .await;
-        });
+        let handle = self
+            .runtime
+            .spawn(async move { this.watch_loop(name, child, kind, reload_rx).await });
         Ok(Some(handle))
     }
 
-    /// Spawn titan_hcl (L2 orchestrator) + start its watch task.
-    pub async fn spawn_and_watch_titan_hcl(
-        self: &Arc<Self>,
-    ) -> Result<Option<JoinHandle<()>>, KernelSupervisorError> {
-        let child_opt = self
-            .starter
-            .start(ChildKind::TitanHcl, &self.spawn_config)
-            .await
-            .map_err(|source| KernelSupervisorError::Spawn {
-                child: CHILD_NAME_TITAN_HCL.to_string(),
-                source,
-            })?;
-        let child = match child_opt {
-            Some(c) => c,
-            None => {
-                info!("kernel_supervisor: titan_hcl spawn disabled (test mode)");
-                return Ok(None);
+    /// The child called `name` that was handed over, and its restart count.
+    fn taken_over(&self, name: &str) -> Option<(KernelChild, u32)> {
+        let mut handed = self.handed.lock();
+        let i = handed.iter().position(|c| c.name == name)?;
+        let HandedChild { pid, restarts, .. } = handed.swap_remove(i);
+        match KernelChild::watch(pid) {
+            Ok(child) => Some((child, restarts)),
+            Err(e) => {
+                warn!(child = name, pid, err = %e, "handed-over child is gone; starting it anew");
+                None
             }
-        };
-        let pid = child.id();
-        info!(
-            event = "KERNEL_SUPERVISOR_TITAN_HCL_SPAWNED",
-            pid, "titan_hcl spawned + supervision attached"
-        );
-        self.supervisor
-            .lock()
-            .mark_running(CHILD_NAME_TITAN_HCL, pid)?;
-        let this = Arc::clone(self);
-        let handle = self.runtime.spawn(async move {
-            this.watch_loop(CHILD_NAME_TITAN_HCL, child, ChildKind::TitanHcl, None)
-                .await;
-        });
-        Ok(Some(handle))
+        }
     }
 
-    /// Spawn titan_hcl_api (L3) + start its watch task.
-    pub async fn spawn_and_watch_titan_hcl_api(
-        self: &Arc<Self>,
-    ) -> Result<Option<JoinHandle<()>>, KernelSupervisorError> {
-        let child_opt = self
-            .starter
-            .start(ChildKind::TitanHclApi, &self.spawn_config)
-            .await
-            .map_err(|source| KernelSupervisorError::Spawn {
-                child: CHILD_NAME_TITAN_HCL_API.to_string(),
-                source,
-            })?;
-        let child = match child_opt {
-            Some(c) => c,
-            None => {
-                info!("kernel_supervisor: titan_hcl_api spawn disabled (test mode)");
-                return Ok(None);
-            }
-        };
-        let pid = child.id();
-        info!(
-            event = "KERNEL_SUPERVISOR_TITAN_HCL_API_SPAWNED",
-            pid, "titan_hcl_api spawned + supervision attached"
-        );
-        self.supervisor
-            .lock()
-            .mark_running(CHILD_NAME_TITAN_HCL_API, pid)?;
-        // take the single api reload receiver (idempotent: a
-        // second spawn after a watch-task exit reuses None → crash-watch only,
-        // matching the channel's single-consumer contract).
-        let reload_rx = self.api_reload_rx.lock().take();
-        let this = Arc::clone(self);
-        let handle = self.runtime.spawn(async move {
-            this.watch_loop(
-                CHILD_NAME_TITAN_HCL_API,
-                child,
+    /// The children a renewal would hand over, or what speaks against renewing now.
+    pub fn ready_for_renewal(&self) -> Result<Vec<HandedChild>, String> {
+        self.children_to_hand_over(&self.supervisor.lock())
+    }
+
+    /// From here on no child is collected, started or replaced: they belong to the next program. One that ends now is
+    /// found by it. An error changes nothing.
+    pub fn hold_for_renewal(&self) -> Result<Vec<HandedChild>, String> {
+        let sup = self.supervisor.lock();
+        let children = self.children_to_hand_over(&sup)?;
+        self.handing_over.store(true, Ordering::Release);
+        Ok(children)
+    }
+
+    fn children_to_hand_over(&self, sup: &Supervisor) -> Result<Vec<HandedChild>, String> {
+        if self.api_swap.load(Ordering::Acquire) {
+            return Err("an API reload is running".to_owned());
+        }
+        let expected = [
+            (ChildKind::Substrate, true),
+            (ChildKind::GuardianHcl, self.spawn_config.spawn_guardian_hcl),
+            (ChildKind::TitanHcl, self.spawn_config.spawn_titan_hcl),
+            (
                 ChildKind::TitanHclApi,
-                reload_rx,
-            )
-            .await;
-        });
-        Ok(Some(handle))
+                self.spawn_config.spawn_titan_hcl_api,
+            ),
+        ];
+        let running = sup.running_pids();
+        let mut children = Vec::new();
+        for (kind, _) in expected.into_iter().filter(|(_, on)| *on) {
+            let name = kind.name();
+            let Some((_, pid)) = running.iter().find(|(n, _)| n == name) else {
+                return Err(format!("{name} is not running"));
+            };
+            children.push(HandedChild {
+                name: name.to_owned(),
+                pid: *pid,
+                restarts: sup.restart_count_in_window(name).unwrap_or(0),
+            });
+        }
+        Ok(children)
+    }
+
+    /// Answer a renewal request: `supervision.jsonl` and the bus.
+    pub fn answer_renewal(&self, letter: &Letter, status: SwapStatus, failed_step: Option<String>) {
+        let answer = SupervisionEvent::SwapSubtreeAck {
+            target_root: "kernel".to_owned(),
+            swap_id: letter.swap_id.clone(),
+            status,
+            failed_step,
+            old_version: letter.old_version.clone(),
+            new_version: crate::version::full_version(),
+            total_elapsed_ms: letter.elapsed_ms(),
+            ts: std::time::SystemTime::now(),
+        };
+        info!(event = "KERNEL_RENEWAL_ANSWER", answer = ?answer, "renewal request answered");
+        let _ = self.publisher.publish(&answer);
     }
 
     /// Per-child watch loop: await child exit, classify, decide, respawn or escalate
@@ -388,19 +380,22 @@ impl KernelChildSupervisor {
             let pid = child.id();
 
             // Wake on EITHER child exit (crash path) OR — api child only — a
-            // planned reload command. `child.wait()` is cancel-safe, so when
+            // planned reload command. `child.ended()` is cancel-safe, so when
             // the reload arm fires we simply re-await on the next iteration.
             let event = match reload_rx.as_mut() {
                 Some(rx) => {
                     tokio::select! {
-                        wr = child.wait() => WatchEvent::Exit(wr),
+                        _ = child.ended() => WatchEvent::Exit,
                         cmd = rx.recv() => WatchEvent::Reload(cmd),
                     }
                 }
-                None => WatchEvent::Exit(child.wait().await),
+                None => {
+                    child.ended().await;
+                    WatchEvent::Exit
+                }
             };
 
-            let wait_result = match event {
+            match event {
                 WatchEvent::Reload(Some(cmd)) => {
                     info!(
                         event = "KERNEL_API_RELOAD_RECEIVED",
@@ -410,7 +405,16 @@ impl KernelChildSupervisor {
                         requested_by = %cmd.requested_by,
                         "api reload command received; starting zero-downtime swap"
                     );
-                    match self.run_api_swap(&child).await {
+                    {
+                        let _sup = self.supervisor.lock();
+                        if self.handing_over.load(Ordering::Acquire) {
+                            return; // the next program has no reload running
+                        }
+                        self.api_swap.store(true, Ordering::Release);
+                    }
+                    let swapped = self.run_api_swap(&child).await;
+                    self.api_swap.store(false, Ordering::Release);
+                    match swapped {
                         Some(new_child) => child = new_child,
                         None => {  }
                     }
@@ -446,41 +450,39 @@ impl KernelChildSupervisor {
                     reload_rx = None;
                     continue;
                 }
-                WatchEvent::Exit(wr) => wr,
-            };
-
-            // Distinguish clean shutdown cascade from unexpected crash.
-            if self
-                .shutdown_active
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
-                let exit_code = wait_result.ok().and_then(|s| s.code());
-                info!(
-                    event = "SUPERVISION_CHILD_CLEAN_EXIT",
-                    child = name,
-                    pid,
-                    exit_code,
-                    "child exited cleanly during kernel shutdown"
-                );
-                return;
+                WatchEvent::Exit => {}
             }
 
-            // Unexpected exit — classify + decide.
-            let exit_code = wait_result.ok().and_then(|s| s.code());
-            let reason = exit_code
-                .map(classify_exit)
-                .unwrap_or(titan_core::supervisor::SupervisionReason::Killed);
-            let detail = format!("child={name} pid={pid} exit_code={exit_code:?}");
+            let (reason, decision) = {
+                let mut sup = self.supervisor.lock();
+                if self.handing_over.load(Ordering::Acquire) {
+                    return; // the next program finds it ended, and collects it
+                }
+                let exit_code = child.collect().ok().and_then(|s| s.code());
 
-            let decision = match self
-                .supervisor
-                .lock()
-                .handle_child_exit(name, reason, detail, exit_code)
-            {
-                Ok(d) => d,
-                Err(e) => {
-                    error!(err = ?e, child = name, "supervisor handle_child_exit failed");
+                // Distinguish clean shutdown cascade from unexpected crash.
+                if self.shutdown_active.load(Ordering::Acquire) {
+                    info!(
+                        event = "SUPERVISION_CHILD_CLEAN_EXIT",
+                        child = name,
+                        pid,
+                        exit_code,
+                        "child exited cleanly during kernel shutdown"
+                    );
                     return;
+                }
+
+                // Unexpected exit — classify + decide.
+                let reason = exit_code
+                    .map(classify_exit)
+                    .unwrap_or(titan_core::supervisor::SupervisionReason::Killed);
+                let detail = format!("child={name} pid={pid} exit_code={exit_code:?}");
+                match sup.handle_child_exit(name, reason, detail, exit_code) {
+                    Ok(d) => (reason, d),
+                    Err(e) => {
+                        error!(err = ?e, child = name, "supervisor handle_child_exit failed");
+                        return;
+                    }
                 }
             };
 
@@ -606,8 +608,7 @@ impl KernelChildSupervisor {
                                 "Continue policy: counter reset not yet \
                                  implemented; letting systemd cascade fresh tree"
                             );
-                            self.terminate_requested
-                                .store(true, std::sync::atomic::Ordering::Release);
+                            self.terminate_requested.store(true, Ordering::Release);
                             self.shutdown.cancel();
                             return;
                         }
@@ -616,8 +617,7 @@ impl KernelChildSupervisor {
                                 child = name,
                                 "Terminate policy: kernel will exit with code 64 → systemd cascades fresh tree per step 6b"
                             );
-                            self.terminate_requested
-                                .store(true, std::sync::atomic::Ordering::Release);
+                            self.terminate_requested.store(true, Ordering::Release);
                             self.shutdown.cancel();
                             return;
                         }

@@ -146,6 +146,38 @@ pub enum SupervisionEvent {
         /// Wall-clock timestamp.
         ts: SystemTime,
     },
+
+    /// `SWAP_SUBTREE_ACK` — how a requested swap went. One per `swap_id`.
+    SwapSubtreeAck {
+        /// What was to be swapped (`"kernel"`: the kernel's own renewal).
+        target_root: String,
+        /// The request this answers.
+        swap_id: String,
+        /// How it went.
+        status: SwapStatus,
+        /// What stopped it. `None` when complete.
+        failed_step: Option<String>,
+        /// The program that received the request.
+        old_version: String,
+        /// The program that runs now.
+        new_version: String,
+        /// From the request to this answer.
+        total_elapsed_ms: u64,
+        /// Wall-clock timestamp.
+        ts: SystemTime,
+    },
+}
+
+/// Outcome of a swap (the ones the kernel uses).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwapStatus {
+    /// Refused before anything changed.
+    PreflightFailed,
+    /// The new program has taken over.
+    Complete,
+    /// The new program could not take over; the old one runs again.
+    RolledBack,
 }
 
 impl SupervisionEvent {
@@ -161,6 +193,7 @@ impl SupervisionEvent {
             SupervisionEvent::DataRestore { .. } => "SUPERVISION_DATA_RESTORE",
             SupervisionEvent::DataLost { .. } => "SUPERVISION_DATA_LOST",
             SupervisionEvent::ForcedKill { .. } => "SUPERVISION_FORCED_KILL",
+            SupervisionEvent::SwapSubtreeAck { .. } => "SWAP_SUBTREE_ACK",
         }
     }
 }

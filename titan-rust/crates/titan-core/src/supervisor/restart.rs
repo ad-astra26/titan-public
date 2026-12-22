@@ -170,6 +170,21 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Mark a child as Running that the program before this one was watching, with the restarts it had counted: a
+    /// renewal does not give a crashing child a fresh budget.
+    pub fn take_over(
+        &mut self,
+        child_name: &str,
+        pid: u32,
+        restart_count: u32,
+    ) -> Result<(), SupervisorError> {
+        self.mark_running(child_name, pid)?;
+        if let Some(state) = self.children.get_mut(child_name) {
+            state.restart_count_in_window = restart_count;
+        }
+        Ok(())
+    }
+
     /// Reset a child's restart-intensity counter + rolling reason buffer.
     pub fn reset_restart_counter(&mut self, child_name: &str) -> Result<(), SupervisorError> {
         let now = Instant::now();

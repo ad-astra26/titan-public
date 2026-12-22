@@ -18,8 +18,8 @@ pub struct KernelChild {
 }
 
 impl KernelChild {
-    /// Watch `pid`, a child of this process that nobody has collected yet (so its number cannot belong to another
-    /// process). Needs a tokio runtime.
+    /// Watch `pid`, a child of this process that nobody has collected yet; anything else is an error. Needs a tokio
+    /// runtime.
     pub fn watch(pid: u32) -> io::Result<Self> {
         let pid = pid as i32;
         // SAFETY: a plain system call; it returns a new descriptor or -1.
@@ -29,6 +29,20 @@ impl KernelChild {
         }
         // SAFETY: the descriptor is new and nobody else owns it.
         let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+        // A pid from another program's list may be gone, or a stranger's by now.
+        // SAFETY: `info` is a plain struct that outlives the call; WNOWAIT leaves the status there.
+        let ours = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if ours != 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(Self {
             pid,
             ended: AsyncFd::with_interest(fd, Interest::READABLE)?,
