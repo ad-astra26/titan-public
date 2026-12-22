@@ -15,6 +15,8 @@ use rand::RngCore;
 use serde_json::json;
 
 const KERNEL_BINARY: &str = env!("CARGO_BIN_EXE_titan-kernel-rs");
+/// Never a live Titan's id: this test starts a real kernel.
+const ID: &str = "boottest";
 
 static BUILD_SUBSTRATE_ONCE: Once = Once::new();
 
@@ -47,7 +49,7 @@ fn write_test_identity(path: &Path) -> [u8; 32] {
     let signing = SigningKey::from_bytes(&seed);
     let pk = signing.verifying_key();
     let body = json!({
-        "titan_id": "T1",
+        "titan_id": ID,
         "secret_seed_hex": hex::encode(seed),
         "public_key_hex": hex::encode(pk.as_bytes()),
     });
@@ -99,7 +101,7 @@ fn kernel_boots_end_to_end_and_shuts_down_clean() {
     let mut cmd = Command::new(KERNEL_BINARY);
     cmd.args([
         "--titan-id",
-        "T1",
+        ID,
         "--shm-dir",
         shm_dir.to_str().unwrap(),
         "--bus-socket",
@@ -109,6 +111,9 @@ fn kernel_boots_end_to_end_and_shuts_down_clean() {
         "--log-level",
         "info",
     ])
+    // No Python side, and so no API socket: with no config the kernel would
+    // take 0.0.0.0:7777, a live Titan's port.
+    .env("TITAN_KERNEL_SKIP_PYTHON", "1")
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
 
@@ -212,6 +217,10 @@ fn kernel_boots_end_to_end_and_shuts_down_clean() {
     assert!(
         code == Some(0) || signal == Some(15),
         "kernel exit was code={code:?} signal={signal:?}; logs:\n{log_capture}"
+    );
+    assert!(
+        !log_capture.contains("BOOT_B8_5_API_LISTEN_BOUND"),
+        "this test opened an API port; logs:\n{log_capture}"
     );
 }
 

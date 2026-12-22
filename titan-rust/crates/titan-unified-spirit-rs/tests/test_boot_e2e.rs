@@ -102,7 +102,7 @@ fn spawn_unified_spirit(
     std::process::Command::new(BINARY)
         .args([
             "--titan-id",
-            "T1",
+            "unifiedtest",
             "--shm-dir",
             shm_dir.to_str().unwrap(),
             "--bus-socket",
@@ -114,7 +114,7 @@ fn spawn_unified_spirit(
             "/usr/bin",
         ])
         .env_clear()
-        .env("TITAN_KERNEL_TITAN_ID", "T1")
+        .env("TITAN_KERNEL_TITAN_ID", "unifiedtest")
         .env("TITAN_KERNEL_SHM_DIR", shm_dir)
         .env("TITAN_KERNEL_BUS_SOCKET_PATH", bus_socket)
         .env("TITAN_KERNEL_DATA_DIR", data_dir)
@@ -190,7 +190,7 @@ async fn boot_fails_cleanly_on_missing_authkey() {
     let mut cmd = std::process::Command::new(BINARY);
     cmd.args([
         "--titan-id",
-        "T1",
+        "unifiedtest",
         "--shm-dir",
         shm_dir.to_str().unwrap(),
         "--bus-socket",
@@ -200,7 +200,7 @@ async fn boot_fails_cleanly_on_missing_authkey() {
         "--use-placeholder-daemons",
     ])
     .env_clear()
-    .env("TITAN_KERNEL_TITAN_ID", "T1")
+    .env("TITAN_KERNEL_TITAN_ID", "unifiedtest")
     .env("TITAN_KERNEL_LOG_LEVEL", "info")
     .stderr(Stdio::piped())
     .stdout(Stdio::piped());
@@ -233,7 +233,7 @@ async fn boot_fails_on_missing_shm_slots() {
     let output = std::process::Command::new(BINARY)
         .args([
             "--titan-id",
-            "T1",
+            "unifiedtest",
             "--shm-dir",
             shm_dir.to_str().unwrap(),
             "--bus-socket",
@@ -243,7 +243,7 @@ async fn boot_fails_on_missing_shm_slots() {
             "--use-placeholder-daemons",
         ])
         .env_clear()
-        .env("TITAN_KERNEL_TITAN_ID", "T1")
+        .env("TITAN_KERNEL_TITAN_ID", "unifiedtest")
         .env("TITAN_AUTHKEY_HEX", &authkey_hex)
         .env("TITAN_KERNEL_LOG_LEVEL", "info")
         .stderr(Stdio::piped())
