@@ -310,6 +310,16 @@ impl Slot {
         // Recover capacity from the persisted fixed header.
         let header = SlotHeader::decode(&mmap[..SHM_HEADER_BYTES as usize])
             .map_err(|e| SlotIoError::io(&path, std::io::Error::other(format!("decode: {e}"))))?;
+        let needed = total_slot_bytes(header.payload_capacity);
+        if (total as u64) < needed {
+            return Err(SlotIoError::io(
+                &path,
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("not a slot: {total} bytes, its header asks for {needed}"),
+                ),
+            ));
+        }
         let payload_capacity = header.payload_capacity as usize;
 
         // Reconstruct writer state.

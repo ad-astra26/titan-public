@@ -248,6 +248,24 @@ mod tests {
         assert_eq!(outer_body.nudge, ob);
     }
 
+    /// The publisher writes the bare 528 bytes, whose first four are the time. Read as a slot's header their lowest
+    /// byte is a buffer number, valid for 6 minutes out of every 9 hours, and the buffer lies far outside the file:
+    /// all six daemons died of it, at every start.
+    #[test]
+    fn a_file_that_is_no_slot_never_ends_the_daemon() {
+        let dir = tempdir().unwrap();
+        for step in 0..256 {
+            let ts = 1_797_980_160.0_f32 + 128.0 * step as f32; // what an f32 can tell apart
+            let payload = encode_payload(
+                ts, 1.5, [-0.5; 5], [-0.4; 15], [0.1; 45], [0.2; 5], [0.3; 15], [0.4; 45],
+            );
+            std::fs::write(dir.path().join(FOCUS_INPUT_SIDECAR), payload).unwrap();
+            let slot = open_if_present(dir.path());
+            let nudge: FocusNudge<5> = read_nudge(slot.as_ref(), FocusPart::InnerBody);
+            assert_eq!(nudge, FocusNudge::neutral(), "at {ts}");
+        }
+    }
+
     #[test]
     fn multiplier_clamped_safe() {
         let dir = tempdir().unwrap();
