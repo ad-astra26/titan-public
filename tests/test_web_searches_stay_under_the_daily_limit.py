@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -59,6 +60,25 @@ def test_a_search_older_than_24_hours_frees_its_place(world):
     _fill(wsc.SEARCHES_PER_DAY, age_s=24 * 3600 + 5)
     _search()
     assert len(world.searches()) == 1
+
+
+def test_two_searches_that_meet_at_the_last_free_place_do_not_both_take_it(monkeypatch):
+    """The collision is forced: a rival tries to take a place exactly between our look and our taking."""
+    _fill(wsc.SEARCHES_PER_DAY - 1)
+    real, rivals, took = sqlite3.connect, [], {}
+
+    class MeetsARival(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.startswith("INSERT") and not rivals:
+                rivals.append(threading.Thread(target=lambda: took.update(rival=wsc._take_a_place())))
+                rivals[0].start()
+                rivals[0].join(timeout=0.5)     # it finishes here only if nothing holds it back
+            return super().execute(sql, *args)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: real(*a, **{**kw, "factory": MeetsARival}))
+    took["ours"] = wsc._take_a_place()
+    rivals[0].join(timeout=10)
+    assert sorted(took.values()) == [False, True] and _count() == wsc.SEARCHES_PER_DAY, took
 
 
 RACER = """
