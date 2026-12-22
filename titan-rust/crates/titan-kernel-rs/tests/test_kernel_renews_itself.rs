@@ -166,17 +166,21 @@ async fn the_process_the_children_and_the_memory_stay_and_no_beat_is_lost_or_rep
         assert_eq!(pids(&kernel), children, "after {swap_id}");
     }
     request(&kernel, "third").await; // a client repeats what it could not finish sending
-    let (beats, longest) = beats.seen();
     answer(&kernel, "third"); // still one
+                              // What is written now, two beats on, read by one who opens the memory only now ...
+    let slot = Slot::open(kernel.path("shm/epoch_counter.bin")).unwrap();
+    let beat = || u64::from_le_bytes(slot.read().unwrap()[..8].try_into().unwrap());
+    let start = beat();
+    let newest = until("two beats", || Some(beat()).filter(|b| *b >= start + 2));
+    thread::sleep(Duration::from_millis(100));
+    let (beats, longest) = beats.seen();
     assert!(
         beats.windows(2).all(|w| w[1] == w[0] + 1),
         "every beat once: {beats:?}"
     );
-    let newest = Slot::open(kernel.path("shm/epoch_counter.bin")).unwrap();
-    let newest = u64::from_le_bytes(newest.read().unwrap()[..8].try_into().unwrap());
     assert!(
-        newest <= beats.last().unwrap() + 1,
-        "a reader from before the renewals sees what is written now: {beats:?}, {newest}"
+        *beats.last().unwrap() >= newest,
+        "... is seen by a reader from before the renewals: {beats:?}, {newest}"
     );
     println!("longest time between two beats over three renewals: {longest:?}");
     assert!(longest < Duration::from_secs(2), "SPEC §12.B: {longest:?}");
