@@ -109,7 +109,8 @@ class MeditationStatePublisher:
     def record_completion(self, *, epoch_id: int, completion: dict[str, Any]) -> None:
         """Apply a clean MEDITATION_COMPLETE event to the tracker."""
         self._tracker["in_meditation"] = False
-        self._tracker["last_epoch"] = int(epoch_id or 0)
+        if epoch_id:
+            self._tracker["last_epoch"] = int(epoch_id)
         self._tracker["last_ts"] = time.time()
         self._tracker["count"] = int(self._tracker.get("count", 0)) + 1
         self._tracker["count_since_nft"] = int(

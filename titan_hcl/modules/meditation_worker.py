@@ -38,6 +38,7 @@ from titan_hcl.bus import (
     STUDIO_RENDER_REQUEST,
     make_msg,
 )
+from titan_hcl.logic.consciousness_age_reader import ConsciousnessAgeReader
 from titan_hcl.logic.meditation_state_publisher import MeditationStatePublisher
 from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
@@ -496,6 +497,7 @@ def _orchestrator_loop(
     send_queue,
     name: str,
     stop_event: threading.Event,
+    own_age: ConsciousnessAgeReader,
 ) -> None:
     """Daemon thread — drives meditation cycles serially."""
     from concurrent.futures import TimeoutError as _FutureTimeoutError
@@ -513,7 +515,9 @@ def _orchestrator_loop(
             continue
 
         trigger_source = str(req_payload.get("source", "unknown"))
-        epoch_id = int(req_payload.get("epoch_id", 0) or 0)
+        # Titan's own age, read here — never taken from the request: the requesters
+        # that carry no epoch (kin_sense, the dashboard) wiped last_epoch to 0.
+        epoch_id = own_age.get_age_epochs()
 
         prev_phase = publisher.snapshot()["tracker"]["current_phase"]
         logger.info(
@@ -828,6 +832,10 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
 
     # ── SHM readers for emergent driver ──────────────────────────────
     shm_readers = _build_shm_readers(titan_id)
+    # Titan's own time: one self-observation epoch, ~10.6 s, continuing
+    # across restarts. Every *_epochs setting of [meditation] is in this unit. The
+    # kernel's ~3 Hz beat only WAKES the onset check; it is never counted.
+    own_age = ConsciousnessAgeReader(titan_id=titan_id)
 
     # ── Threading scaffolding ────────────────────────────────────────
     stop_event = threading.Event()
@@ -844,7 +852,8 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
 
     orch_thread = threading.Thread(
         target=_orchestrator_loop,
-        args=(orch_state, in_flight, publisher, send_queue, name, stop_event),
+        args=(orch_state, in_flight, publisher, send_queue, name, stop_event,
+              own_age),
         daemon=True, name=f"meditation-orch-{name}")
     orch_thread.start()
 
@@ -871,9 +880,9 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
     kernel_tick_count = 0
     last_shm_republish_ts = time.time()
 
-    _onset_state = {"balance_ema": None}
+    _onset_state = {"balance_ema": None, "ema_epoch": 0}
 
-    def _emergent_check(current_epoch_id: int) -> None:
+    def _emergent_check() -> None:
         nonlocal request_count
         if not _med_emergent:
             return
@@ -885,6 +894,7 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
         snap = publisher.snapshot()["tracker"]
         last_epoch = snap.get("last_epoch", 0)
         last_ts = float(snap.get("last_ts", 0.0) or 0.0)
+        current_epoch_id = own_age.get_age_epochs()  # 0 = his clock is not up yet
         epoch_gap = current_epoch_id - last_epoch if current_epoch_id else 0
         now = time.time()
         time_since_last = (now - last_ts) if last_ts > 0 else float("inf")
@@ -910,8 +920,10 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
             min_interval_s=_med_min_interval_s,
             min_epochs=_med_min_epochs,
         )
-        # Always advance the sustained-calm EMA (even when not firing).
-        _onset_state["balance_ema"] = decision["balance_sustain"]
+        # Advance the sustained-calm EMA once per own epoch (even when not firing).
+        if current_epoch_id != _onset_state["ema_epoch"]:
+            _onset_state["balance_ema"] = decision["balance_sustain"]
+            _onset_state["ema_epoch"] = current_epoch_id
 
         if not decision["fire"]:
             return
@@ -1152,13 +1164,12 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
 
             elif msg_type == KERNEL_EPOCH_TICK:
                 kernel_tick_count += 1
-                current_epoch = int(payload.get("epoch_id", 0) or 0)
                 now = time.time()
                 if (now - last_shm_republish_ts) >= SHM_REPUBLISH_CADENCE_S:
                     publisher.publish()
                     last_shm_republish_ts = now
                 # Emergent driver + watchdog checks.
-                _emergent_check(current_epoch)
+                _emergent_check()
                 _watchdog_check(now)
 
             elif msg_type == SAVE_NOW:
