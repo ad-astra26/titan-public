@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+import socket
 import sqlite3
 import threading
 import time
@@ -11,11 +12,21 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from titan_hcl.logic.verified_context_builder import VerifiedContextBuilder
+from titan_hcl.modules import agno_hooks  # loaded before any test replaces the settings: it keeps its own copy
 from titan_hcl.synthesis.memory_proof import MemoryProof
 from titan_hcl.synthesis.tx_index_builder import TxContentDeref
 from titan_hcl.utils import maker_alert, maker_telegram, telegram_send
 from tests.test_a_memory_is_checked_against_its_block import _edit, _in_the_file, _index, _text, lived  # noqa: F401
 from tests.test_every_memory_knows_its_block import home  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def _his_api_is_a_closed_port(monkeypatch):
+    """The pre-hook asks his own API for his words; here nobody answers."""
+    with socket.socket() as nobody:
+        nobody.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(agno_hooks, "_local_api_base", lambda: f"http://127.0.0.1:{nobody.getsockname()[1]}")
+        yield
 
 
 @pytest.fixture
@@ -53,7 +64,6 @@ class _Plugin:
 def _turn(home, keys, *, recalled=(), found=(), his_own=(), proof=True):  # noqa: F811
     """One question to Titan. Returns what the model gets to read, and what the turn counts as shown."""
     from titan_hcl.logic.inner_memory import InnerMemoryStore
-    from titan_hcl.modules.agno_hooks import create_pre_hook
     data = str(home / "data")
     InnerMemoryStore(db_path=data + "/inner_memory.db").store_word("lantern", "noun", stage=1)
     plugin = _Plugin()
@@ -71,7 +81,7 @@ def _turn(home, keys, *, recalled=(), found=(), his_own=(), proof=True):  # noqa
         types.SimpleNamespace(tx_hash=keys.get(k, k), fork="conversation", summary="", score=0.9, cosine=0.9) for k in recalled]
     plugin.memory_proof = MemoryProof(data) if proof else None
     agent = types.SimpleNamespace(additional_context="")
-    asyncio.run(create_pre_hook(plugin)(agent, "What words have you learned, and what did we talk about?"))
+    asyncio.run(agno_hooks.create_pre_hook(plugin)(agent, "What words have you learned, and what did we talk about?"))
     return agent.additional_context, plugin._last_surfaced_items["someone:s1"]
 
 
