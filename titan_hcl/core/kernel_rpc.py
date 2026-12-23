@@ -6,9 +6,11 @@ import inspect
 import logging
 import os
 import secrets
+import select
 import socket
 import stat
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -33,6 +35,7 @@ logger = logging.getLogger(__name__)
 # kernel_rpc-specific constants:
 
 CONNECT_TIMEOUT_S = 30.0    # client connect retry window
+HANDSHAKE_TIMEOUT_S = 5.0   # one attempt to connect, handshake included
 
 
 # ── Path resolution ────────────────────────────────────────────────
@@ -315,45 +318,69 @@ class KernelRPCClient:
         self._titan_id = titan_id
         self._connect_timeout_s = connect_timeout_s
         self._sock: socket.socket | None = None
+        self._was_connected = False
         self._lock = threading.Lock()
 
     def connect(self) -> None:
-        """Block until kernel socket is ready, then perform HMAC handshake."""
-        import time
-
-        sock_path = kernel_sock_path(self._titan_id)
-        authkey_path = kernel_authkey_path(self._titan_id)
-
-        deadline = time.time() + self._connect_timeout_s
-        while time.time() < deadline:
-            if sock_path.exists() and authkey_path.exists():
-                break
+        """Connect to the main program and perform the HMAC handshake, waiting up to connect_timeout_s for its boot to
+        complete.
+        """
+        deadline = time.monotonic() + self._connect_timeout_s
+        while not (kernel_sock_path(self._titan_id).exists()
+                   and kernel_authkey_path(self._titan_id).exists()):
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"Kernel RPC socket not ready after {self._connect_timeout_s}s: "
+                    f"{kernel_sock_path(self._titan_id)}")
             time.sleep(0.5)
-        else:
-            raise RuntimeError(
-                f"Kernel RPC socket not ready after {self._connect_timeout_s}s: {sock_path}"
-            )
-
-        authkey = authkey_path.read_bytes()
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.connect(str(sock_path))
-        challenge = _recv_exact(sock, CHALLENGE_SIZE)
-        response = _compute_hmac(authkey, challenge)
-        sock.sendall(response)
+        # connect() runs in a background thread while request handlers call call(): the socket is
+        # exposed only after the handshake, or a request frame could land in the challenge window
+        # and be read as the HMAC.
+        sock = self._open()
         with self._lock:
-            self._sock = sock
+            self._sock, self._was_connected = sock, True
+
+    def _open(self) -> socket.socket:
+        """One attempt, no waiting: a request handler must not hang on a main program that is away."""
+        sock_path = kernel_sock_path(self._titan_id)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(HANDSHAKE_TIMEOUT_S)
+            sock.connect(str(sock_path))
+            # Read AFTER connecting: a new main program writes a new key.
+            authkey = kernel_authkey_path(self._titan_id).read_bytes()
+            sock.sendall(_compute_hmac(authkey, _recv_exact(sock, CHALLENGE_SIZE)))
+            sock.settimeout(None)
+        except BaseException:
+            sock.close()
+            raise
         # No explicit ack — first successful request implies auth passed.
         logger.info("[KernelRPCClient] connected + handshaked at %s", sock_path)
+        return sock
+
+    def _line_is_cut(self) -> bool:
+        """Between two calls nothing is due on this connection, so anything to read is its end."""
+        line = select.poll()     # not select(): it refuses a process with more than 1,024 open files
+        line.register(self._sock, select.POLLIN)
+        return bool(line.poll(0))
 
     def call(self, method_path: str, args: list, kwargs: dict) -> Any:
         """Issue one RPC call. Raises a re-created exception on server-side error."""
-        if self._sock is None:
-            raise RuntimeError("KernelRPCClient not connected — call connect() first")
+        payload = msgpack.packb(["call", method_path, args, kwargs], use_bin_type=True)
         with self._lock:
-            request = ["call", method_path, args, kwargs]
-            payload = msgpack.packb(request, use_bin_type=True)
-            _send_frame(self._sock, payload)
-            response_frame = _recv_frame(self._sock)
+            if self._sock is None and not self._was_connected:
+                raise RuntimeError("KernelRPCClient not connected — call connect() first")
+            if self._sock is not None and self._line_is_cut():
+                self._drop()
+            if self._sock is None:
+                logger.warning("[KernelRPCClient] the main program was replaced — connecting anew")
+                self._sock = self._open()
+            try:
+                _send_frame(self._sock, payload)
+                response_frame = _recv_frame(self._sock)
+            except BaseException:
+                self._drop()     # half a frame may be under way: this line is of no use any more
+                raise
         response = msgpack.unpackb(response_frame, raw=False)
         if not isinstance(response, list) or len(response) < 2:
             raise RuntimeError(f"Malformed RPC response: {response!r}")
@@ -376,13 +403,17 @@ class KernelRPCClient:
         """
         return _RPCRemoteRef(self, ())
 
-    def close(self) -> None:
+    def _drop(self) -> None:
+        sock, self._sock = self._sock, None
         try:
-            if self._sock:
-                self._sock.close()
-                self._sock = None
-        except Exception:
+            if sock is not None:
+                sock.close()
+        except OSError:
             pass
+
+    def close(self) -> None:
+        self._was_connected = False
+        self._drop()
 
 
 class _RPCRemoteRef:
