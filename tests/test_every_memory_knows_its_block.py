@@ -1,8 +1,9 @@
 """From a memory to the block that sealed it, and one seal over the whole texts of the old memories."""
+import contextlib
+import multiprocessing
 import queue
 import socket
 import sqlite3
-import threading
 import time
 
 import pytest
@@ -51,15 +52,23 @@ def home(tmp_path, monkeypatch, titan_data_dir):
 
 
 def _run_worker(messages=()):
-    """A whole life of the worker: start, these messages, stop."""
-    inbox, sent = queue.Queue(), queue.Queue()
+    """A whole life of the worker, in a process of its own as in a Titan: start, these messages, stop. In a thread of
+    this process its heartbeat and publisher threads would live on and write into the tests that come after.
+    """
+    fork = multiprocessing.get_context("fork")
+    inbox, sent = fork.Queue(), fork.Queue()
     for payload in messages:
         inbox.put({"type": bus.TIMECHAIN_COMMIT, "src": "memory", "dst": "timechain", "payload": payload, "ts": time.time()})
     inbox.put({"type": bus.MODULE_SHUTDOWN, "src": "test", "dst": "timechain", "payload": {}, "ts": time.time()})
-    worker = threading.Thread(target=timechain_worker.timechain_worker_main, args=(inbox, sent, "timechain", {}), daemon=True)
+    sent.cancel_join_thread()
+    worker = fork.Process(target=timechain_worker.timechain_worker_main, args=(inbox, sent, "timechain", {}), daemon=True)
     worker.start()
-    worker.join(90)
-    assert not worker.is_alive()
+    until = time.monotonic() + 90
+    while worker.is_alive() and time.monotonic() < until:
+        with contextlib.suppress(queue.Empty):  # a full pipe would keep it from ending
+            sent.get(timeout=0.05)
+    worker.join(1)
+    assert worker.exitcode == 0
 
 
 def _index(home, sql, *args):
@@ -169,3 +178,13 @@ def test_lost_lines_are_not_replaced_by_a_new_seal(home):
         db.execute("DELETE FROM memory_text_seal")
     _run_worker()
     assert len(_index(home, "SELECT 1 FROM block_index WHERE source = ?", TEXT_SEAL_SOURCE)) == 1
+
+
+def test_making_the_locator_writes_nothing(tmp_path, monkeypatch):
+    """A test's stand-in for the chain must not leave a database behind, named after the stand-in."""
+    from unittest.mock import MagicMock
+
+    from titan_hcl.logic.tx_locator import TxLocator
+    monkeypatch.chdir(tmp_path)
+    TxLocator(MagicMock(_data_dir=str(tmp_path)))
+    assert list(tmp_path.iterdir()) == []

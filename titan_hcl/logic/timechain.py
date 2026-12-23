@@ -425,6 +425,22 @@ class TimeChain:
                     total_blocks   INTEGER NOT NULL,
                     fork_tips      TEXT NOT NULL
                 );
+
+                -- From a memory to its block: logic/tx_locator.py
+                CREATE TABLE IF NOT EXISTS tx_locator (
+                    tx_hash16    TEXT NOT NULL,   -- the 16 characters a block keeps of a transaction's hash
+                    content_hash TEXT,            -- whole; NULL for what was sealed before 2026-12-23
+                    ref          TEXT,
+                    block_hash   BLOB NOT NULL,   -- block_index knows its chain, height, time and place in the file
+                    PRIMARY KEY (tx_hash16, block_hash)
+                ) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS idx_tl_content ON tx_locator(content_hash) WHERE content_hash IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS tx_locator_progress (fork_id INTEGER PRIMARY KEY, file_offset INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS memory_text_seal (
+                    tx_hash    TEXT PRIMARY KEY,  -- a memory whose own hash covers only the start of its text
+                    text_hash  TEXT NOT NULL,     -- the hash over its whole text, one leaf of the sealed root
+                    block_hash BLOB NOT NULL
+                ) WITHOUT ROWID;
             """)
             # fork-state cache columns (idempotent migration
             # for pre-9K databases where CREATE TABLE IF NOT EXISTS above only

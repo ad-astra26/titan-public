@@ -9,6 +9,7 @@ import pytest
 from titan_hcl import bus, params
 from titan_hcl.logic.timechain import FORK_DECLARATIVE, FORK_MAIN, BlockPayload, TimeChain
 from titan_hcl.logic.timechain_integrity import ChainIntegrity
+from titan_hcl.logic import worker_publisher_runner
 from titan_hcl.modules import timechain_worker
 
 NEUROMODS = {"DA": 0.5, "ACh": 0.5, "NE": 0.5, "5HT": 0.5, "GABA": 0.2, "endorphin": 0.3}
@@ -101,6 +102,8 @@ def _run_the_worker_past_its_check(monkeypatch):
     monkeypatch.setattr(params, "get_params", lambda section: (
         {**settings("api"), "port": nobody.getsockname()[1]} if section == "api" else settings(section)))
     monkeypatch.setattr(timechain_worker, "time", clock)
+    # Its publisher thread has no end of its own: it would go on into the tests that come after.
+    monkeypatch.setattr(worker_publisher_runner, "run_worker_publisher", lambda **_: None)
     worker = threading.Thread(target=timechain_worker.timechain_worker_main,
                               args=(QuietBus(clock), sent, "timechain", {}), daemon=True)
     worker.start()
