@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
 EMBED_DIM = 384
+THREADS = 4  # per process; several workers embed at the same time
 
 # Vendored GGUF (f16) — same cache convention as the old `.fastembed_cache`, so
 # the model is present once per box and survives reboots. Seeded by P1 fleet-wide
@@ -46,7 +47,8 @@ class LlamaCppEncoder:
             model_path=gguf,
             embedding=True,
             n_ctx=512,
-            n_threads=4,
+            n_threads=THREADS,
+            n_threads_batch=THREADS,  # the one embeddings use; left out it is every core
             n_batch=512,
             verbose=False,
             pooling_type=2,

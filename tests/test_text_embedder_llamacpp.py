@@ -117,3 +117,19 @@ def test_concurrency_no_segfault(encoder):
         t.join()
     assert not errors, f"concurrency errors: {errors}"
     assert len(results) == n_threads * per_thread, "not all encodes completed"
+
+
+def test_an_embedding_does_not_take_every_core(tmp_path, monkeypatch):
+    """llama.cpp has two thread settings; embeddings use the batch one."""
+    import llama_cpp
+    asked = {}
+    monkeypatch.setattr(llama_cpp, "Llama", lambda **kw: asked.update(kw))
+    monkeypatch.setattr(te, "_gguf_path", lambda: str(tmp_path))
+    te.LlamaCppEncoder()
+    assert asked.get("n_threads_batch") == asked["n_threads"] == te.THREADS
+    assert te.THREADS <= 4
+
+
+def test_the_loaded_model_really_runs_on_those_threads(encoder):
+    settings = encoder._model.context_params
+    assert settings.n_threads_batch == settings.n_threads == te.THREADS
