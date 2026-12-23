@@ -453,6 +453,9 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     threading.Thread(
         target=_backfill_thought_sidecar, args=(ctx,),
         daemon=True, name=f"memory-spine-backfill-{name}").start()
+    threading.Thread(
+        target=_refill_vectors, args=(ctx,),
+        daemon=True, name=f"memory-vector-refill-{name}").start()
 
     while True:
         # Heartbeat stays on main loop (cheap; needs to fire even during
@@ -940,6 +943,20 @@ def _backfill_thought_sidecar(ctx, *, settle_s: float = 45.0,
             "next tick", linked, len(pending), batch_cap, chunk)
     except Exception as e:
         logger.warning("[MemoryWorker] spine backfill failed: %s", e)
+
+
+REFILL_AFTER_S = 120.0  # let the boot settle first
+
+
+def _refill_vectors(ctx: WorkerContext) -> None:
+    """Background thread: permanent memories without a vector get one. A failure is an error in the log and is tried
+    again at the next start; nothing else depends on it.
+    """
+    threading.Event().wait(REFILL_AFTER_S)
+    try:
+        ctx.memory.refill_vectors()
+    except Exception as e:  # noqa: BLE001
+        logger.error("[MemoryWorker] refill of the memory index stopped: %s", e, exc_info=True)
 
 
 def _handle_query(msg: dict, ctx: WorkerContext) -> None:

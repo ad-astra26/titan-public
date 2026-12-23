@@ -151,6 +151,15 @@ class TieredMemoryGraph:
                     except Exception:
                         node["tags"] = []
                 node_id = node["id"]
+                # for what was made permanent before the meditation asked: a researched
+                # answer its reader disputed is not kept. The row stays; he no longer uses it.
+                if (node.get("status") == "persistent" and "acquired:research" in (node.get("tags") or [])
+                        and float(node.get("confirmation_score") or 0.0) < 0):
+                    self._duckdb.update_node(node_id, status="pruned")
+                    logger.warning("[Memory] node %s let go: a disputed research answer was permanent", node_id)
+                    if node_id >= self._next_id:
+                        self._next_id = node_id + 1
+                    continue
                 self._node_store[node_id] = node
                 if node_id >= self._next_id:
                     self._next_id = node_id + 1
@@ -962,15 +971,47 @@ class TieredMemoryGraph:
             node["timechain_tx_hash"] = tx_hash
         self._duckdb.update_node(node_id, timechain_tx_hash=tx_hash)
 
+    @staticmethod
+    def _memory_text(node: Dict) -> str:
+        """A memory as the text that is embedded."""
+        return (
+            f"Memory #{node['id']} | "
+            f"User: {node.get('user_prompt', '')} | "
+            f"Agent: {node.get('agent_response', '')}"
+        )
+
+    def refill_vectors(self, *, rest: float = 1.0, save_every: int = 250) -> int:
+        """Embed every permanent memory that has no vector, newest first; returns how many."""
+        missing = sorted((n["id"] for n in list(self._node_store.values())
+                          if n.get("type") == "MemoryNode" and n.get("status") == "persistent"
+                          and n["id"] not in self._vectors), reverse=True)
+        if not missing:
+            return 0
+        logger.warning("[Memory] %d permanent memories have no vector and cannot be found by meaning "
+                       "(%d have one) — embedding them now", len(missing), self._vectors.count)
+        done = 0
+        for node_id in missing:
+            node = self._node_store.get(node_id)
+            if node is None or node.get("status") != "persistent" or node_id in self._vectors:
+                continue
+            begin = time.monotonic()
+            vec = self._vectors.embed(self._memory_text(node))
+            if not float(np.linalg.norm(vec)) > 0.5:
+                raise ValueError(f"the embedder gave an empty vector for node {node_id}")
+            self._vectors.add(vec, node_id)
+            done += 1
+            if done % save_every == 0:
+                self._vectors.save()
+            time.sleep(rest * (time.monotonic() - begin))
+        if done:
+            self._vectors.save()
+        logger.info("[Memory] refill done: %d embedded, %d vectors", done, self._vectors.count)
+        return done
+
     async def _cognee_ingest(self, node: Dict) -> None:
         """Ingest a persistent memory: embed into FAISS + cognify into Kuzu graph."""
         try:
-            # Format memory as structured text
-            text = (
-                f"Memory #{node['id']} | "
-                f"User: {node.get('user_prompt', '')} | "
-                f"Agent: {node.get('agent_response', '')}"
-            )
+            text = self._memory_text(node)
             # 1. Embed and add to FAISS vector index
             vec = self._vectors.embed(text)
             self._vectors.add(vec, node["id"])

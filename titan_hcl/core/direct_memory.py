@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import threading
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -199,7 +200,23 @@ class TitanVectorIndex:
         self._model = None  # Lazy-loaded
         self._index = None
         self._id_map: List[int] = []  # FAISS position → node_id
+        self._lock = threading.RLock()  # the refill adds while chats search and a meditation saves
         self._load()
+        self._pair_up()
+
+    def _pair_up(self):
+        """Keep the vectors whose memory is known, in the order both files agree on. What falls out is embedded again by
+        the refill (`TieredMemoryGraph.refill_vectors`).
+        """
+        import faiss
+        n = min(self._index.ntotal, len(self._id_map))
+        if n != self._index.ntotal:
+            kept = faiss.IndexFlatIP(self._dim)
+            if n:
+                kept.add(self._index.reconstruct_n(0, n))
+            self._index = kept
+        self._id_map = self._id_map[:n]
+        self._ids = set(self._id_map)
 
     def _load(self):
         """Load existing FAISS index and id map from disk."""
@@ -213,9 +230,8 @@ class TitanVectorIndex:
             if sz > 0:
                 try:
                     self._index = faiss.read_index(self._index_path)
-                    if os.path.exists(self._id_map_path):
-                        with open(self._id_map_path, "r") as f:
-                            self._id_map = json.load(f)
+                    with open(self._id_map_path, "r") as f:  # without its ids a vector says nothing
+                        self._id_map = json.load(f)
                     logger.info(
                         "[VectorIndex] Loaded %d vectors from %s",
                         self._index.ntotal, self._index_path,
@@ -268,23 +284,28 @@ class TitanVectorIndex:
 
     def add(self, embedding: np.ndarray, node_id: int):
         """Add a single vector to the index."""
-        vec = embedding.reshape(1, -1).astype(np.float32)
-        self._index.add(vec)
-        self._id_map.append(node_id)
+        self.add_batch(embedding.reshape(1, -1), [node_id])
 
     def add_batch(self, embeddings: np.ndarray, node_ids: List[int]):
-        """Add multiple vectors at once."""
-        vecs = embeddings.astype(np.float32)
-        self._index.add(vecs)
-        self._id_map.extend(node_ids)
+        """Add multiple vectors at once. A memory that has one already keeps it."""
+        with self._lock:
+            new = [i for i, node_id in enumerate(node_ids) if node_id not in self._ids]
+            if new:
+                self._index.add(np.ascontiguousarray(embeddings[new], dtype=np.float32))
+                self._id_map.extend(node_ids[i] for i in new)
+                self._ids.update(node_ids[i] for i in new)
+
+    def __contains__(self, node_id: int) -> bool:
+        return node_id in self._ids
 
     def search(self, query_embedding: np.ndarray, top_k: int = 10) -> List[Tuple[int, float]]:
         """Search for nearest neighbors. Returns [(node_id, score), ...]."""
         if self._index.ntotal == 0:
             return []
         vec = query_embedding.reshape(1, -1).astype(np.float32)
-        k = min(top_k, self._index.ntotal)
-        scores, indices = self._index.search(vec, k)
+        with self._lock:
+            k = min(top_k, self._index.ntotal)
+            scores, indices = self._index.search(vec, k)
         results = []
         for score, idx in zip(scores[0], indices[0]):
             if idx < 0 or idx >= len(self._id_map):
@@ -293,12 +314,22 @@ class TitanVectorIndex:
         return results
 
     def save(self):
-        """Persist index and id map to disk."""
+        """Persist index and id map to disk. Each is written beside the old one and takes its place whole; the ids go
+        first, so an end between the two leaves ids without a vector (cut off at the next start), never a vector under
+        a wrong id.
+        """
         import faiss
         os.makedirs(os.path.dirname(self._index_path) or ".", exist_ok=True)
-        faiss.write_index(self._index, self._index_path)
-        with open(self._id_map_path, "w") as f:
-            json.dump(self._id_map, f)
+        new_index, new_ids = self._index_path + ".new", self._id_map_path + ".new"
+        with self._lock:
+            faiss.write_index(self._index, new_index)
+            with open(new_ids, "w") as f:
+                json.dump(self._id_map, f)
+            for path in (new_ids, new_index):
+                with open(path, "rb") as f:
+                    os.fsync(f.fileno())
+            os.replace(new_ids, self._id_map_path)
+            os.replace(new_index, self._index_path)
         logger.info("[VectorIndex] Saved %d vectors to %s", self._index.ntotal, self._index_path)
 
     @property
