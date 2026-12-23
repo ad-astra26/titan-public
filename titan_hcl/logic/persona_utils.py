@@ -11,6 +11,8 @@ from pathlib import Path
 
 import httpx
 
+from titan_hcl.utils.titan_api_client import get_json, post_json
+
 logger = logging.getLogger(__name__)
 
 # ── Concept Detection ─────────────────────────────────────────────────────
@@ -104,7 +106,7 @@ def score_vocabulary_usage(response: str, grounded_words: set[str]) -> float:
     if not response or not grounded_words:
         return 0.0
     words = set(response.lower().split())
-    used = words & grounded_words
+    used = words.intersection(grounded_words)
     if not used:
         return 0.0
     # Logarithmic: 1 word → 0.3, 3 words → 0.6, 6+ words → 0.9
@@ -336,6 +338,29 @@ class IdentityScorer:
         return 0.8, "no_identity_signals"
 
 
+# ── Titan's own API ───────────────────────────────────────────────────────
+
+def api_get(api_base: str, path: str, internal_key: str, params: dict | None = None,
+            timeout: float = 10.0) -> dict:
+    """The `data` of an answer, or {} with a warning. A persona goes on without it, never silently."""
+    answer = get_json(f"{api_base}{path}", headers={"X-Titan-Internal-Key": internal_key},
+                      params=params, timeout=timeout)
+    if answer is None:
+        logger.warning("[persona] no answer from GET %s", path)
+        return {}
+    data = answer.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def api_post(api_base: str, path: str, internal_key: str, body: dict, timeout: float = 10.0) -> bool:
+    """True when Titan took it; else a warning."""
+    answer = post_json(f"{api_base}{path}", body, headers={"X-Titan-Internal-Key": internal_key}, timeout=timeout)
+    if answer is None or answer.get("status") == "error":
+        logger.warning("[persona] POST %s was not taken: %s", path, str(answer)[:200])
+        return False
+    return True
+
+
 # ── Persona Agent ─────────────────────────────────────────────────────────
 
 class PersonaAgent:
@@ -456,54 +481,35 @@ class PersonaAgent:
     async def _get_social_context(self) -> str:
         """Fetch Titan's current state for persona conversation enrichment."""
         context_parts = []
-        try:
-            client = await self._get_client()
-            resp = await client.get(
-                f"{self.api_base}/v4/inner-trinity",
-                headers={"X-Titan-Internal-Key": self.internal_key},
-                timeout=5.0)
-            if resp.status_code == 200:
-                data = resp.json().get("data", {})
-                nm = data.get("neuromodulators", {})
-                emotion = nm.get("current_emotion", "")
-                if emotion:
-                    context_parts.append(f"Titan is currently feeling: {emotion}")
+        data = api_get(self.api_base, "/v6/trinity/inner", self.internal_key)
+        meta = data.get("meta_reasoning") or {}
+        emotion = meta.get("current_emotion") or ""
+        if emotion:
+            context_parts.append(f"Titan is currently feeling: {emotion}")
 
-                # Self-profile: vocabulary + MSL identity + reasoning
-                msl = data.get("msl", {})
-                i_conf = msl.get("I_confidence", 0)
-                lang = data.get("language", {})
-                vocab_count = lang.get("total_words", 0)
-                prod_count = lang.get("producible_words", 0)
+        self_parts = []
+        lang = data.get("language") or {}
+        if lang.get("vocab_total"):
+            self_parts.append(f"knows {lang['vocab_total']} words ({lang.get('vocab_producible', 0)} producible)")
+        i_conf = (data.get("msl") or {}).get("i_confidence") or 0
+        if i_conf > 0:
+            level = ("strong" if i_conf > 0.8 else
+                     "developing" if i_conf > 0.5 else "emerging")
+            self_parts.append(f"self-awareness: {level} (I-confidence {i_conf:.2f})")
 
-                # Build self-knowledge context
-                self_parts = []
-                if vocab_count > 0:
-                    self_parts.append(f"knows {vocab_count} words ({prod_count} producible)")
-                if i_conf > 0:
-                    level = ("strong" if i_conf > 0.8 else
-                             "developing" if i_conf > 0.5 else "emerging")
-                    self_parts.append(f"self-awareness: {level} (I-confidence {i_conf:.2f})")
-
-                # Reasoning style from meta-reasoning
-                meta = data.get("meta_reasoning", {})
-                if meta.get("total_chains", 0) > 0:
-                    dominant = meta.get("dominant_primitive", "")
-                    if dominant:
-                        style_map = {
-                            "HYPOTHESIZE": "tends to form hypotheses and test ideas",
-                            "DECOMPOSE": "tends to break problems into parts",
-                            "EVALUATE": "tends to carefully evaluate options",
-                            "SYNTHESIZE": "tends to synthesize ideas creatively",
-                            "DELEGATE": "tends to organize and delegate tasks",
-                        }
-                        style = style_map.get(dominant, f"reasoning style: {dominant}")
-                        self_parts.append(style)
-
-                if self_parts:
-                    context_parts.append("Titan's self-knowledge: " + "; ".join(self_parts))
-        except Exception:
-            pass
+        # Reasoning style: the primitive he chooses most
+        chosen = meta.get("primitive_distribution") or {}
+        if chosen:
+            dominant = max(chosen, key=chosen.get)
+            self_parts.append({
+                "HYPOTHESIZE": "tends to form hypotheses and test ideas",
+                "DECOMPOSE": "tends to break problems into parts",
+                "EVALUATE": "tends to carefully evaluate options",
+                "SYNTHESIZE": "tends to synthesize ideas creatively",
+                "DELEGATE": "tends to organize and delegate tasks",
+            }.get(dominant, f"reasoning style: {dominant}"))
+        if self_parts:
+            context_parts.append("Titan's self-knowledge: " + "; ".join(self_parts))
 
         if context_parts:
             return "\n[" + ". ".join(context_parts) + "]"
