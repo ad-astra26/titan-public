@@ -141,6 +141,9 @@ Restart=on-failure
 # (longer than the 5s default to damp the cold-boot connect race on min-tier).
 RestartSec=10s
 RestartPreventExitStatus=2 3 4 5 6
+# When the machine runs out of memory, other programs are ended first: one of Titan's (all inherit
+# this) counts as 30 % of the machine's memory smaller than it is. Not less: a leak of his own must still end.
+OOMScoreAdjust=-300
 
 StandardOutput=journal
 StandardError=journal

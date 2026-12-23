@@ -1,6 +1,7 @@
 """Tests for the setup_titan install wizard."""
 from __future__ import annotations
 
+import re
 import sys
 import json
 from pathlib import Path
@@ -410,6 +411,12 @@ def test_run_restore_propagates_phase_failure(tmp_path, monkeypatch):
 
 
 # ── systemd_runner ───────────────────────────────────────────────────────────
+
+
+def test_when_memory_runs_out_other_programs_are_ended_before_titan():
+    unit = systemd_runner.render_unit(install_root=Path("/srv/titan"), titan_id="T1", user="bob")
+    service = unit.split("[Service]")[1].split("[Install]")[0]
+    assert re.findall(r"(?m)^OOMScoreAdjust=(-?\d+)$", service) == ["-300"]
 
 
 def test_render_unit_uses_install_root_and_id(tmp_path: Path):
