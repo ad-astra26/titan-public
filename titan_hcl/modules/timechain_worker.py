@@ -229,8 +229,6 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             for r in _real_issues:
                 logger.warning("[TimeChain]   %s: %s at height %d",
                                r.fork_name, r.corruption_type, r.corruption_height)
-            # Defer healing to periodic check (startup healing blocks main loop)
-            logger.info("[TimeChain] Deferring healing to periodic check (startup fast-path)")
         else:
             logger.info("[TimeChain] Startup integrity: all forks healthy")
         _last_integrity_ts = time.time()
@@ -299,10 +297,7 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                              if not r.valid and not (r.corruption_type == "height_gap"
                                                       and r.corruption_height == 0)]
                     if _real:
-                        logger.warning("[TimeChain] Periodic integrity: %d issue(s) — healing",
-                                       len(_real))
-                        for hr in _chain_integrity.heal():
-                            logger.info("[TimeChain] Healed: %s", hr.detail)
+                        _report_chain_findings(_real)
                 except Exception as e:
                     logger.warning("[TimeChain] Periodic integrity error: %s", e)
                 _last_integrity_ts = time.time()
@@ -1028,6 +1023,22 @@ def _do_dream_event(tc, is_dreaming, current_epoch, payload,
     if block:
         logger.info("[TimeChain] Dream %s → episodic block #%d",
                     event_type, block.header.block_height)
+
+
+# The alert's memory is the process's own, so this means: once per finding and worker life.
+_ONE_ALERT_PER_FINDING_S = 365 * 86400.0
+
+
+def _report_chain_findings(findings) -> None:
+    """Say what the check found: in the log every time, to the Maker once per finding."""
+    from titan_hcl.utils.maker_alert import send_maker_alert
+    found = [f"{r.fork_name}: {r.corruption_type} at height {r.corruption_height}" for r in findings]
+    logger.warning("[TimeChain] Periodic integrity: %d finding(s), nothing was changed: %s",
+                   len(found), "; ".join(found))
+    send_maker_alert(
+        "TimeChain check: " + str(len(found)) + " chain(s) with a finding\n" + "\n".join(found)
+        + "\nNothing was changed. A repair is started by hand, after looking.",
+        "timechain.integrity:" + "|".join(found), rate_limit_seconds=_ONE_ALERT_PER_FINDING_S)
 
 
 def _do_checkpoint(tc, current_epoch, send_queue, name):

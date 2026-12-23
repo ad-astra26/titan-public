@@ -540,8 +540,10 @@ class ChainIntegrity:
     # SELF-HEALING ORCHESTRATOR
     # ══════════════════════════════════════════════════════════════════
 
-    def heal(self, backup_data_dir: str = None) -> list[RepairResult]:
-        """Run full self-healing: scan → choose tier → repair."""
+    def heal(self, backup_data_dir: str = None, *, a_person_asked: bool = False) -> list[RepairResult]:
+        """Scan → choose tier → repair. It REWRITES chain files, and tier 2 cuts a chain at the finding."""
+        if not a_person_asked:
+            raise PermissionError("a chain is rewritten only when a person asks for it, never by itself")
         results = []
         reports = self.scan_all()
 

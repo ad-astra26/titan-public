@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -507,8 +508,11 @@ def repair_mode(titan_id: str):
             print(f"  Backup extraction error: {e}")
 
     # Step 3: Run self-healing
+    kept = f"{str(DATA_DIR).rstrip('/')}_before_repair_{time.strftime('%Y%m%d_%H%M%S', time.gmtime())}"
+    shutil.copytree(DATA_DIR, kept)
+    print(f"\n  Copy of the chain before the repair: {kept}")
     print("\n  Running self-healing protocol...\n")
-    results = integrity.heal(backup_data_dir=backup_dir)
+    results = integrity.heal(backup_data_dir=backup_dir, a_person_asked=True)
 
     for r in results:
         status = "SUCCESS" if r.success else "FAILED"
@@ -521,7 +525,6 @@ def repair_mode(titan_id: str):
 
     # Cleanup temp backup dir
     if backup_dir:
-        import shutil
         shutil.rmtree(backup_dir, ignore_errors=True)
 
     if results:
