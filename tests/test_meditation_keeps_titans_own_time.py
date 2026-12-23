@@ -14,6 +14,7 @@ from titan_hcl import bus
 from titan_hcl.core.state_registry import (
     NEUROMOD_STATE, StateRegistryWriter, ensure_shm_root)
 from titan_hcl.logic.consciousness_age_state_specs import CONSCIOUSNESS_AGE_SPEC
+from titan_hcl.logic.dream_state_specs import DREAM_STATE_SPEC
 
 HOUR = 3600.0
 AGE = 1_852_000          # his age when he last meditated
@@ -47,6 +48,7 @@ class _Titan:
         self.outbox = _Outbox(self.inbox)
         self.ages = StateRegistryWriter(CONSCIOUSNESS_AGE_SPEC, root)
         self.gains = StateRegistryWriter(NEUROMOD_STATE, root)
+        self.dreams = StateRegistryWriter(DREAM_STATE_SPEC, root)
         (home / "data").mkdir()
         (home / "data" / "meditation_state.json").write_text(json.dumps({
             "last_epoch": last_epoch, "count": 5, "successful_count": 5,
@@ -62,6 +64,10 @@ class _Titan:
         arr = np.full((6, 4), 0.5, dtype="<f4")
         arr[:, 1] = gain
         self.gains.write(arr)
+
+    def dreaming(self, yes):
+        self.dreams.write_variable(msgpack.packb(
+            {"is_dreaming": yes, "schema_version": 1, "ts": time.time()}))
 
     def start(self):
         from titan_hcl.modules.meditation_worker import meditation_worker_main
@@ -159,3 +165,24 @@ def test_without_his_clock_the_six_hour_safeguard_holds_and_nothing_is_forgotten
     t.cycle_done(); state = t.stop()
     assert t.of(bus.MEDITATION_REQUEST)[0]["reason"] == "hard_floor_max_interval"
     assert state["last_epoch"] == AGE, "a missing clock wiped the epoch of his last meditation"
+
+
+def test_a_dream_is_not_interrupted_by_a_meditation(titan):
+    """Everything says "meditate": 4.6 h, calm, 1550 of his own epochs. He dreams, so it waits."""
+    t = titan(hours_ago=4.6, last_epoch=AGE)
+    t.age(AGE + 1550); t.mood(CALM); t.dreaming(True); t.start()
+    t.beats(1, 5)
+    t.inbox.put({"type": bus.EXPRESSION_FIRED, "payload": {"composite": "KIN_SENSE"}})
+    t.settle()
+    assert t.of(bus.MEDITATION_REQUEST) == []
+    t.dreaming(False)
+    time.sleep(0.15)                   # the reader looks again after 0.1 s
+    t.beats(6, 5)
+    t.cycle_done(); t.stop()
+
+
+def test_a_dream_that_never_ends_cannot_keep_him_from_his_six_hours(titan):
+    t = titan(hours_ago=6.1, last_epoch=AGE)
+    t.age(AGE + 2000); t.mood(CALM); t.dreaming(True); t.start()
+    t.beats(1, 2)
+    t.cycle_done(); t.stop()

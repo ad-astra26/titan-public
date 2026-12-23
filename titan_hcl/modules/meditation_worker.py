@@ -39,6 +39,7 @@ from titan_hcl.bus import (
     make_msg,
 )
 from titan_hcl.logic.consciousness_age_reader import ConsciousnessAgeReader
+from titan_hcl.logic.dream_state_reader import DreamStateReader
 from titan_hcl.logic.meditation_state_publisher import MeditationStatePublisher
 from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
@@ -88,8 +89,8 @@ def _heartbeat_loop(send_queue, name: str, stop_event: threading.Event,
 # ── SHM readers for emergent driver inputs ──────────────────────────────
 
 def _build_shm_readers(titan_id: str):
-    """Build the three sub-µs SHM readers needed by the emergent driver: neuromod_state.bin (GABA, index 5 in
-    NEUROMOD_NAMES), chi_state.bin (drain proxy from body weight), dream_state.bin (is_dreaming gate).
+    """Build the two sub-µs SHM readers needed by the emergent driver: neuromod_state.bin (GABA, index 5 in
+    NEUROMOD_NAMES), chi_state.bin (drain proxy from body weight).
     """
     from titan_hcl.core.state_registry import (
         CHI_STATE,
@@ -102,7 +103,6 @@ def _build_shm_readers(titan_id: str):
     readers: dict[str, Any] = {
         "neuromod": None,
         "chi": None,
-        "dream": None,
     }
 
     # Best-effort attach — each slot is independently optional.
@@ -119,19 +119,6 @@ def _build_shm_readers(titan_id: str):
         logger.info(
             "[MeditationWorker] chi_state.bin reader unavailable "
             "(emergent driver will use defaults): %s", e)
-
-    try:
-        from titan_hcl.logic.meditation_state_specs import (
-            MEDITATION_STATE_SPEC,
-        )
-        # placeholder import - dream reader uses dream_state_specs
-        from titan_hcl.logic.dream_state_specs import DREAM_STATE_SPEC
-        readers["dream"] = StateRegistryReader(DREAM_STATE_SPEC, shm_root)
-        _ = MEDITATION_STATE_SPEC  # silence linter
-    except Exception as e:
-        logger.info(
-            "[MeditationWorker] dream_state.bin reader unavailable "
-            "(is_dreaming gate will default False): %s", e)
 
     return readers
 
@@ -276,24 +263,6 @@ def _read_drain(readers: dict[str, Any]) -> float:
         return max(0.0, min(1.0, 1.0 - body))
     except Exception:
         return 0.5
-
-
-def _read_is_dreaming(readers: dict[str, Any]) -> bool:
-    """Read is_dreaming flag from dream_state.bin SHM. Default False on failure."""
-    reader = readers.get("dream")
-    if reader is None:
-        return False
-    try:
-        raw = reader.read_variable()
-        if not raw:
-            return False
-        decoded = msgpack.unpackb(raw, raw=False)
-        if not isinstance(decoded, dict):
-            return False
-        return bool(decoded.get("is_dreaming", False))
-    except Exception:
-        pass
-    return False
 
 
 # ── Tracker persistence helpers ─────────────────────────────────────────
@@ -836,6 +805,7 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
     # across restarts. Every *_epochs setting of [meditation] is in this unit. The
     # kernel's ~3 Hz beat only WAKES the onset check; it is never counted.
     own_age = ConsciousnessAgeReader(titan_id=titan_id)
+    dream_state = DreamStateReader(titan_id=titan_id)
 
     # ── Threading scaffolding ────────────────────────────────────────
     stop_event = threading.Event()
@@ -882,15 +852,18 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
 
     _onset_state = {"balance_ema": None, "ema_epoch": 0}
 
+    def _a_dream_holds_it_back(time_since_last: float) -> bool:
+        """A dream (~half a minute) is not interrupted. Past the hard maximum it no longer counts, so a dream flag that
+        is stuck can never keep him from meditating.
+        """
+        return time_since_last < _med_max_interval_s and dream_state.is_dreaming()
+
     def _emergent_check() -> None:
         nonlocal request_count
         if not _med_emergent:
             return
         if publisher.is_in_meditation():
             return
-        if _read_is_dreaming(shm_readers):
-            return
-
         snap = publisher.snapshot()["tracker"]
         last_epoch = snap.get("last_epoch", 0)
         last_ts = float(snap.get("last_ts", 0.0) or 0.0)
@@ -901,6 +874,8 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
 
         # Meditation-inertia refractory (mirror dreaming wake-inertia).
         if time_since_last < _med_inertia_s:
+            return
+        if _a_dream_holds_it_back(time_since_last):
             return
 
         decision = evaluate_meditation_onset(
@@ -1144,10 +1119,11 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
                     _snap = publisher.snapshot()["tracker"]
                     _last_ts = float(_snap.get("last_ts", 0.0) or 0.0)
                     _since = (time.time() - _last_ts) if _last_ts > 0 else float("inf")
-                    if publisher.is_in_meditation() or _since < _med_min_interval_s:
+                    if (publisher.is_in_meditation() or _since < _med_min_interval_s
+                            or _a_dream_holds_it_back(_since)):
                         logger.debug(
                             "[MeditationWorker] EXPRESSION_FIRED(KIN_SENSE) "
-                            "suppressed — cadence floor (in_meditation=%s "
+                            "suppressed — cadence floor or dream (in_meditation=%s "
                             "since_last=%.0fs < floor=%.0fs)",
                             publisher.is_in_meditation(), _since,
                             _med_min_interval_s)
