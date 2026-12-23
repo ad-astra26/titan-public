@@ -541,6 +541,23 @@ class AgnoStatePublisher:
             return False
 
 
+class ModelDidNotAnswer(RuntimeError):
+    """The language model failed, so Titan has said nothing. Its text goes to whoever asked."""
+
+
+def _what_he_said(run_output) -> str:
+    """Titan's words from a finished run."""
+    if isinstance(run_output, str):
+        return run_output
+    status = getattr(run_output, "status", None)
+    status = getattr(status, "value", status)
+    if isinstance(status, str) and status.lower() in ("error", "cancelled"):
+        logger.error("[AgnoWorker] the model did not answer (%s): %s", status,
+                     str(getattr(run_output, "content", ""))[:500])
+        raise ModelDidNotAnswer("Titan cannot speak right now: his language model did not answer")
+    return str(run_output.content if hasattr(run_output, "content") else run_output)
+
+
 async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                                name: str, stats_ref: dict) -> None:
     """Dispatch a CHAT_REQUEST through the Agno Agent."""
@@ -733,12 +750,7 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                          stats_ref.get("in_flight", 0),
                          heaviness=getattr(worker_plugin, "_current_turn_heaviness", 0.0))
 
-        if hasattr(run_output, "content"):
-            response_text = str(run_output.content)
-        elif isinstance(run_output, str):
-            response_text = run_output
-        else:
-            response_text = str(run_output)
+        response_text = _what_he_said(run_output)
         run_agent = run_output = None
 
     except Exception as e:
@@ -973,12 +985,7 @@ async def _handle_chat_stream_request(msg: dict, agent, worker_plugin,
         finally:
             if isinstance(_sem, asyncio.Semaphore):
                 _sem.release()
-        if hasattr(run_output, "content"):
-            response_text = str(run_output.content)
-        elif isinstance(run_output, str):
-            response_text = run_output
-        else:
-            response_text = str(run_output)
+        response_text = _what_he_said(run_output)
         # Release the dead per-call agent + RunResponse before the post-LLM
         # processing below (see _handle_chat_request for rationale).
         run_agent = run_output = None
