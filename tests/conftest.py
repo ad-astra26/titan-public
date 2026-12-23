@@ -429,6 +429,69 @@ def _no_test_dials_a_live_titan(request):
                     pytrace=False)
 
 
+_SUITE_PID = os.getpid()
+_signal_refusals = None          # the running test's refused signals; None between tests
+
+
+def _stat_of(pid: int):
+    """(parent, group) of a process, or None when there is no such process."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            fields = f.read().rsplit(b")", 1)[1].split()
+    except OSError:
+        return None
+    return int(fields[1]), int(fields[2])
+
+
+def _is_ours(pid: int) -> bool:
+    while pid > 1:
+        if pid == _SUITE_PID:
+            return True
+        stat = _stat_of(pid)
+        if stat is None:
+            return False
+        pid = stat[0]
+    return False
+
+
+def _whose_process(event: str, target: int):
+    """Why this test may not signal it; None when it may (or when there is nobody to hear it)."""
+    if event == "os.kill" and target > 0:
+        return None if _stat_of(target) is None or _is_ours(target) else f"process {target}"
+    if target in (-1, 1):
+        return "every process of this user"
+    group = abs(target) or os.getpgrp()
+    members = [int(p) for p in os.listdir("/proc") if p.isdigit() and (_stat_of(int(p)) or (0, 0))[1] == group]
+    if all(_is_ours(p) and p != _SUITE_PID for p in members):
+        return None
+    return f"process group {group}"
+
+
+def _signal_audit(event, args):
+    if event not in ("os.kill", "os.killpg") or args[1] == 0:
+        return
+    whose = _whose_process(event, args[0])
+    if whose:
+        if _signal_refusals is not None:
+            _signal_refusals.append(f"{event} signal {int(args[1])} to {whose}")
+        raise PermissionError(f"a test process signalled {whose}, which it did not start (refused, nothing was sent)")
+
+
+sys.addaudithook(_signal_audit)
+
+
+@pytest.fixture(autouse=True)
+def _no_test_signals_a_stranger():
+    global _signal_refusals
+    _signal_refusals = refused = []
+    yield
+    _signal_refusals = None
+    if refused:
+        pytest.fail("this test signalled a process it did not start (refused, nothing was sent): "
+                    + "; ".join(sorted(set(refused))[:6]) + ". Give the product a process the test started, or a "
+                    "number above any pid_max.", pytrace=False)
+
+
 _CONFIG_FILE = os.path.join(_REPO_ROOT, "titan_hcl", "config.toml")
 _stat = os.stat          # bound at import, like `_scandir`: tests patch `os` functions globally
 

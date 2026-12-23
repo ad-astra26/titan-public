@@ -456,31 +456,33 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
         except ProcessLookupError:
             pass
 
+    @staticmethod
+    def _kill_group_of_a_living_worker(pid) -> None:
+        """SIGKILL the worker's process group, when it leads one of its own."""
+        if type(pid) is not int or pid <= 1:
+            return
+        try:
+            group = os.getpgid(pid)
+            if group > 1 and group != os.getpgid(0):
+                os.killpg(group, signal.SIGKILL)
+        except OSError:
+            pass
+
     def _kill_owned_process(self, info: ModuleInfo, name: str) -> None:
-        """"""
-        if info.pid is not None:
-            try:
-                worker_pgid = os.getpgid(info.pid)
-                my_pgid = os.getpgid(0)
-                if worker_pgid != my_pgid:
-                    os.killpg(worker_pgid, signal.SIGKILL)
-                    logger.info("[Guardian] Killed process group for '%s' (pid=%s, pgid=%s)",
-                                name, info.pid, worker_pgid)
-                # If same pgid: rely on info.process.kill() below to target
-                # the worker only. Orphaned grandchildren (e.g. DuckDB procs)
-                # get reparented to init and exit cleanly on their own.
-            except (ProcessLookupError, PermissionError, OSError):
-                pass
-        if info.process is not None:
-            try:
-                if info.process.is_alive():
-                    logger.warning("[Guardian] Cleanup: force-killing surviving process '%s' (pid=%s)", name, info.pid)
-                    info.process.kill()
-                    info.process.join(timeout=3.0)
-                # Reap zombie even if not alive
-                info.process.close()
-            except Exception:
-                pass
+        """Force-kill a worker that is still alive, with its process group if it has one of its own."""
+        if info.process is None:
+            return
+        try:
+            if info.process.is_alive():
+                logger.warning("[Guardian] Cleanup: force-killing surviving process '%s' (pid=%s)",
+                               name, info.pid)
+                self._kill_group_of_a_living_worker(info.pid)
+                info.process.kill()
+                info.process.join(timeout=3.0)
+            # Reap zombie even if not alive
+            info.process.close()
+        except Exception:
+            pass
 
     def _finalize_module_cleanup(self, info: ModuleInfo, name: str) -> None:
         """Queue + state cleanup — runs after both adopted-kill and owned-kill paths."""
@@ -641,19 +643,11 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
             except Exception:
                 pass
 
-            # SIGKILL if still alive. Same pgid-guard as _cleanup_module —
-            # never killpg our own process group (parent-suicide).
+            # SIGKILL if still alive.
             try:
                 if info.process.is_alive():
                     logger.warning("[Guardian] Module '%s' didn't terminate, sending SIGKILL", name)
-                    try:
-                        import signal
-                        worker_pgid = os.getpgid(info.pid)
-                        my_pgid = os.getpgid(0)
-                        if worker_pgid != my_pgid:
-                            os.killpg(worker_pgid, signal.SIGKILL)
-                    except (ProcessLookupError, PermissionError, OSError):
-                        pass
+                    self._kill_group_of_a_living_worker(info.pid)
                     info.process.kill()  # SIGKILL to worker PID only
                     info.process.join(timeout=3.0)
             except Exception:
