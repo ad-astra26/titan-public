@@ -29,6 +29,7 @@ def register_shutdown_save(name: str, fn: Callable[[], None]) -> None:
 
 def run_shutdown_saves() -> int:
     """Run every registered save callback once. Returns the count that ran."""
+    stop_is_being_obeyed()
     global _SAVES_RAN
     with _REGISTRY_LOCK:
         if _SAVES_RAN:
@@ -75,8 +76,19 @@ def _when_an_exception_is_dropped(dropped) -> None:
     sys.__unraisablehook__(dropped)
 
 
+_being_obeyed = False
+
+
+def stop_is_being_obeyed() -> None:
+    """From here on this process saves and ends; asking it again to stop changes nothing."""
+    global _being_obeyed
+    _being_obeyed = True
+
+
 def _request_stop(_signum, _frame):
     """Unwind whatever the main thread is doing, so the ``finally`` that saves runs. No I/O here."""
+    if _being_obeyed:
+        return
     raise StopRequested("SIGTERM received")
 
 

@@ -159,6 +159,8 @@ def test_the_running_worker_refills_by_itself(store, monkeypatch):
     store.ids.unlink()
     monkeypatch.setattr(memory_worker, "REFILL_AFTER_S", 0.0)
     asked, said = queue.Queue(), queue.Queue()
+    # It wakes 45 s later, long after this test, and would then write under the repo's data/.
+    monkeypatch.setattr(memory_worker, "_backfill_thought_sidecar", lambda ctx: None)
     worker = threading.Thread(target=memory_worker.memory_worker_main, daemon=True,
                               args=(asked, said, "memory", {"data_dir": str(store.index.parent)}))
     worker.start()

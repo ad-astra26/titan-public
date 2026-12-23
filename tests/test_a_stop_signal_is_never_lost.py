@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parents[1]
 # How the signal lands where an exception is dropped. "twice": so does what follows the first loss.
 LANDINGS = textwrap.dedent("""
     import os, signal, sys, time, weakref
-    out = sys.argv[1]
+    out, TWICE = sys.argv[1], sys.argv[3:] == ["and again"]
     def note(word):
         with open(out, "a") as f:
             f.write(word + "\\n")
@@ -36,6 +36,8 @@ LANDINGS = textwrap.dedent("""
             while time.monotonic() < end: pass
         t = Thing(); r = weakref.ref(t, gone); del t
         return r
+    def again():
+        if TWICE: os.kill(os.getpid(), signal.SIGTERM)
     def by_hand():
         os.kill(os.getpid(), signal.SIGTERM); time.sleep(5)
     land = {"heard": by_hand, "weakref": by_weakref, "del": by_del, "twice": by_twice}[sys.argv[2]]
@@ -52,9 +54,12 @@ MAIN = LANDINGS + textwrap.dedent("""
             for _ in range(80): await asyncio.sleep(0.05)
             note("never stopped")
         finally:
+            main.__globals__["_stop_every_module"]()
             note("modules stopped")
+    class Orchestrator:
+        def stop_all(self, reason): again(); time.sleep(0.3); note("stop_all " + reason)
     main = g["main"]
-    main.__globals__.update(run=run, _acquire_pid_lock=lambda: True, _release_pid_lock=lambda: None)
+    main.__globals__.update(run=run, _orchestrator_ref=Orchestrator(), _acquire_pid_lock=lambda: True, _release_pid_lock=lambda: None)
     main()
 """)
 
@@ -63,7 +68,8 @@ WORKER = LANDINGS + textwrap.dedent("""
     from titan_hcl.core.worker_shutdown import register_shutdown_save
     from titan_hcl.orchestrator.core import _module_wrapper
     def entry(recv_queue, send_queue, name, config):
-        register_shutdown_save(name, lambda: (time.sleep(0.4), note("saved")))
+        register_shutdown_save(name, lambda: (again(), time.sleep(0.4), note("saved")))
+        register_shutdown_save("the next", lambda: note("saved the next"))
         land()
         note("went on")
         for _ in range(80):
@@ -74,19 +80,30 @@ WORKER = LANDINGS + textwrap.dedent("""
 """)
 
 
-def _run(tmp_path, program, landing):
+def _run(tmp_path, program, landing, *more):
     out = tmp_path / "words"
     env = {k: v for k, v in os.environ.items() if not k.startswith("TITAN_BUS")}
     env["PYTHONPATH"] = str(REPO)
-    done = subprocess.run([sys.executable, "-c", program, str(out), landing], cwd=REPO, env=env,
+    done = subprocess.run([sys.executable, "-c", program, str(out), landing, *more], cwd=REPO, env=env,
                           start_new_session=True, capture_output=True, text=True, timeout=60)
-    return (out.read_text().split() if out.exists() else []), done
+    return (out.read_text().splitlines() if out.exists() else []), done
 
 
 def test_a_stop_that_was_heard_is_not_asked_again_while_he_saves(tmp_path):
     words, done = _run(tmp_path, WORKER, "heard")
-    assert words == ["saved"], (words, done.stderr[-1500:])
+    assert words == ["saved", "saved the next"], (words, done.stderr[-1500:])
     assert "asking again" not in done.stdout + done.stderr
+
+
+def test_a_second_stop_signal_does_not_end_the_saving(tmp_path):
+    words, done = _run(tmp_path, WORKER, "heard", "and again")
+    assert words == ["saved", "saved the next"], (words, done.stderr[-1500:])
+
+
+def test_a_second_stop_signal_does_not_keep_the_main_program_from_stopping_its_modules(tmp_path):
+    """Otherwise its last act kills all of them by force, unsaved."""
+    words, done = _run(tmp_path, MAIN, "heard", "and again")
+    assert words == ["stop_all shutdown", "modules stopped"], (words, done.stderr[-1500:])
 
 
 @pytest.mark.parametrize("landing", ["weakref", "del", "twice"])

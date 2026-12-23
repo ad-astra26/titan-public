@@ -464,28 +464,35 @@ async def run(health_only: bool = False, server_only: bool = False,
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
-        if _orchestrator_ref is not None:
-            try:
-                logging.info("Stopping orchestrator modules...")
-                _orchestrator_ref.stop_all(reason="shutdown")
-            except Exception as _e:  # noqa: BLE001
-                logging.warning("orchestrator stop_all error: %s", _e)
-            try:
-                _orchestrator_ref._module_ready_publisher_stop.set()
-            except Exception:
-                pass
-            try:
-                _orchestrator_ref._restart_executor.shutdown(wait=False)
-            except Exception:
-                pass
-        if _orchestrator_stop_event is not None:
-            _orchestrator_stop_event.set()
-        if _orchestrator_client is not None:
-            try:
-                _orchestrator_client.stop()
-            except Exception:
-                pass
+        _stop_every_module()
         logging.info("Titan session ended.")
+
+
+def _stop_every_module() -> None:
+    """The end of run(), on every way out."""
+    from titan_hcl.core.worker_shutdown import stop_is_being_obeyed
+    stop_is_being_obeyed()
+    if _orchestrator_ref is not None:
+        try:
+            logging.info("Stopping orchestrator modules...")
+            _orchestrator_ref.stop_all(reason="shutdown")
+        except Exception as _e:  # noqa: BLE001
+            logging.warning("orchestrator stop_all error: %s", _e)
+        try:
+            _orchestrator_ref._module_ready_publisher_stop.set()
+        except Exception:
+            pass
+        try:
+            _orchestrator_ref._restart_executor.shutdown(wait=False)
+        except Exception:
+            pass
+    if _orchestrator_stop_event is not None:
+        _orchestrator_stop_event.set()
+    if _orchestrator_client is not None:
+        try:
+            _orchestrator_client.stop()
+        except Exception:
+            pass
 
 
 _pid_lock_fd = None  # Module-level so finally block can release
