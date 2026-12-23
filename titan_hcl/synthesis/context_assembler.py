@@ -7,15 +7,16 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 
 from titan_hcl.synthesis.cited_use import SurfacedItem
+from titan_hcl.synthesis.memory_proof import NOT_CHECKED, PROVEN
 
 __all__ = [
     "AssembledItem",
     "assemble",
     "render_grounded_block",
+    "vcb_rows",
     "SOURCE_PRIORITY",
     "content_hash",
 ]
@@ -131,12 +132,24 @@ def assemble(
 # Render — the assembler DRIVES the one grounded prompt (P4 / handoff).
 # ─────────────────────────────────────────────────────────────────────────
 
-_VCB_STATUS_TAG = {
-    "CHAINED": "[CHAINED ✓]",
-    "PARTIAL": "[PARTIAL]",
-    "WIRED": "[WIRED]",
-    "NOT_COVERED": "[unverified]",
-}
+def vcb_rows(records: Sequence[Any]) -> list[dict]:
+    """The records of the context builder as rows for `memory_proof.prove` and `assemble`. The item id
+    ``vcb:<db_ref>`` is the one the cited-use attribution knows.
+    """
+    rows = []
+    for record in records or ():
+        content = getattr(record, "content", "") or ""
+        if not content.strip():
+            continue
+        ref = getattr(record, "db_ref", "") or getattr(record, "source", "") or ""
+        rows.append({"item_id": f"vcb:{ref}" if ref else "", "content": content, "title": ref,
+                     "weight": float(getattr(record, "confidence", 0.0) or 0.0), "claim": (ref, None),
+                     "meta": {"timestamp": getattr(record, "timestamp", 0.0) or 0.0}})
+    return rows
+
+
+def _label(item: "AssembledItem") -> str:
+    return ((item.meta or {}).get("proof") or NOT_CHECKED).label((item.meta or {}).get("timestamp"))
 
 
 def _vcb_store(item: "AssembledItem") -> str:
@@ -156,19 +169,21 @@ def render_grounded_block(
     if not items:
         return ""
 
-    lines: list[str] = ["### Verified Memory Recall"]
+    lines: list[str] = ["### Memory Recall"]
     token_est = 0.0
     _truncated = False
 
-    def _emit(line: str) -> bool:
-        """Append a line under the rolling token budget. Returns False once the budget is hit (caller stops)."""
+    def _emit(item: "AssembledItem", line: str) -> bool:
+        """Append a line under the rolling token budget. Returns False once the budget is hit (caller stops). The label
+        is not counted: it must not push a memory out.
+        """
         nonlocal token_est, _truncated
         token_est += len(line.split()) * 1.3
         if token_est > max_tokens:
             lines.append("- *(truncated — token budget reached)*")
             _truncated = True
             return False
-        lines.append(line)
+        lines.append(f"- {_label(item)} {line}")
         return True
 
     # ── vcb — grouped by store, chain-stamped ──────────────────────────────
@@ -181,28 +196,16 @@ def render_grounded_block(
             break
         lines.append(f"**{store}:**")
         for it in recs:
-            meta = it.meta or {}
-            status_tag = _VCB_STATUS_TAG.get(str(meta.get("chain_status") or ""), "")
-            ts_str = ""
-            _ts = meta.get("timestamp")
-            if _ts:
-                try:
-                    ts_str = datetime.fromtimestamp(
-                        float(_ts), tz=timezone.utc).strftime(" (%Y-%m-%d %H:%M)")
-                except (OSError, ValueError, TypeError):
-                    ts_str = ""
-            _bh = meta.get("block_height")
-            block_ref = f" Block #{_bh}" if _bh else ""
-            if not _emit(f"- {it.content}{ts_str} {status_tag}{block_ref}".rstrip()):
+            if not _emit(it, it.content):
                 break
         lines.append("")
 
     # ── recall — Titan's own verified experience ───────────────────────────
     recall_items = [it for it in items if it.source == "recall"]
     if recall_items and not _truncated:
-        lines.append("**Your own verified experience (tx_hash spine):**")
+        lines.append("**Your own experience:**")
         for it in recall_items:
-            if not _emit(f"- [{it.weight:.2f}] {it.content[:300]}"):
+            if not _emit(it, f"[{it.weight:.2f}] {it.content[:300]}"):
                 break
         lines.append("")
 
@@ -211,11 +214,13 @@ def render_grounded_block(
     if memory_items and not _truncated:
         lines.append("**Recalled memory:**")
         for it in memory_items:
-            if not _emit(f"- {it.content[:300]}"):
+            if not _emit(it, it.content[:300]):
                 break
         lines.append("")
 
-    lines.append("⚠ These memories are verified against your TimeChain.")
+    if any(getattr((it.meta or {}).get("proof"), "result", "") == PROVEN for it in items):
+        lines.append("⚠ proven: your TimeChain recorded it then, and it is unaltered since; that does not make it true. "
+                     "not proven: no block holds it.")
     lines.append("Only reference what is provided here. If asked about "
                  "something not in your memories, say honestly that you "
                  "don't recall.")

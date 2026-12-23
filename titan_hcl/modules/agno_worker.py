@@ -1618,6 +1618,7 @@ def agno_worker_main(recv_queue, send_queue, name: str,
 
     worker_plugin.engine_recall = None
     worker_plugin.synthesis_tx_deref = None
+    worker_plugin.memory_proof = None  # then every memory reads "not proven"
     try:
         _data_dir_ag = os.environ.get("TITAN_DATA_DIR", "data")
 
@@ -1652,6 +1653,9 @@ def agno_worker_main(recv_queue, send_queue, name: str,
             procedural_reader=_snapshot_procedural_reader,
         )
         worker_plugin.synthesis_tx_deref = TxContentDeref(data_dir=_data_dir_ag)
+        from titan_hcl.synthesis.memory_proof import MemoryProof
+        worker_plugin.memory_proof = MemoryProof(_data_dir_ag)
+        threading.Thread(target=worker_plugin.memory_proof.warm_up, name="memory-proof-warm-up", daemon=True).start()
         if not hasattr(worker_plugin, "_last_surfaced_items"):
             worker_plugin._last_surfaced_items = {}
         logger.info(
@@ -1735,7 +1739,7 @@ def agno_worker_main(recv_queue, send_queue, name: str,
         try:
             _vcb = getattr(worker_plugin, "_verified_context_builder", None)
             if _vcb is not None:                 # opens the persistent sqlite conn-pool
-                _vcb.build(query="warmup", user_id="", max_tokens=64, max_records=1)
+                _vcb.build(query="warmup", user_id="", max_records=1)
                 _warmed.append("vcb_conn_pool")
         except Exception as _we:
             logger.debug("[AgnoWorker] warm vcb: %s", _we)

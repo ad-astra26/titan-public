@@ -7,6 +7,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -25,16 +26,39 @@ PROVEN, WAITING, CHANGED, NO_RECORD = "proven", "waiting", "changed", "no record
 _SEALED_WITHIN_S = 3600.0
 _LOCKED_DATABASE_S = 0.2
 _BLOCKS_KEPT = 256
+_ONE_ALERT_PER_MEMORY_S = 365 * 86400.0
+
+
+def _day(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
 @dataclass(frozen=True)
 class Proof:
     result: str
     reason: str = ""
+    made_at: Optional[float] = None
     sealed_at: Optional[float] = None
     fork_id: Optional[int] = None
     block_height: Optional[int] = None
     text_covered_since: Optional[float] = None  # None on a proven memory: only the first 100 characters are covered
+
+    def label(self, dated: Optional[float] = None) -> str:
+        """The words that stand before this memory in what the model reads. `dated` is what its store says."""
+        try:
+            when = datetime.fromtimestamp(float(self.made_at or dated), tz=timezone.utc).strftime("%Y-%m-%d %H:%M, ")
+        except (TypeError, ValueError, OSError, OverflowError):
+            when = ""
+        if self.result != PROVEN:
+            return f"[{when}{'not sealed yet' if self.result == WAITING else 'not proven'}]"
+        since = "" if self.sealed_at - self.made_at < 86400 else f" since {_day(self.sealed_at)}"
+        whole = (" (only how it begins)" if self.text_covered_since is None else
+                 "" if self.text_covered_since - self.sealed_at < 86400 else
+                 f" (whole text since {_day(self.text_covered_since)})")
+        return f"[{when}proven{since}{whole}, block #{self.block_height}]"
+
+
+NOT_CHECKED = Proof(NO_RECORD, "not checked")
 
 
 @dataclass(frozen=True)
@@ -73,12 +97,23 @@ class MemoryProof:
             rows.setdefault(row["tx_hash"], []).append(row)
             rows.setdefault(f"memory_nodes:{row['node_id']}", []).append(row)
         blocks = self._where({row["tx_hash"][:16] for found in rows.values() for row in found})
-        return [self._one(rows.get(ref, []), text, blocks) for ref, text in claims]
+        return [self._one(rows[ref], text, blocks) if ref in rows else self._block_itself(ref) for ref, text in claims]
+
+    def _block_itself(self, ref: str) -> Proof:
+        """The older half of the recall index names whole blocks; their text is read from the block, so the block is the
+        memory.
+        """
+        if len(ref) == 64 and not set(ref) - set("0123456789abcdef"):
+            for row in self._ask("SELECT block_hash, fork_id, file_offset FROM block_index WHERE block_hash = ?",
+                                 (bytes.fromhex(ref),)):
+                block = self._block(bytes(row["block_hash"]), row["fork_id"], row["file_offset"])
+                if block:
+                    at = float(block.header.timestamp)
+                    return Proof(PROVEN, "", at, at, int(block.header.fork_id), int(block.header.block_height), at)
+        return Proof(NO_RECORD, "no sealed memory under this reference")
 
     def _one(self, rows: list, text: Optional[tuple], blocks: dict) -> Proof:
         """A node can have been sealed more than once; the proof is for the version that fits the text shown."""
-        if not rows:
-            return Proof(NO_RECORD, "no sealed memory under this reference")
         for row in rows:
             shown = row if text is None else {**row, "user_prompt": text[0] or "", "agent_response": text[1] or ""}
             payload, tx_hash = stored_thought(shown)
@@ -98,11 +133,11 @@ class MemoryProof:
                 whole, covered = self._whole_text_of(tx_hash)
                 if whole and whole != stored_thought({**row, "hash_version": HASH_VERSION})[1]:
                     return Proof(CHANGED, "its text is not the one under the sealed text root")
-            return Proof(PROVEN, "", sealed_at, int(block.header.fork_id), int(block.header.block_height), covered)
+            return Proof(PROVEN, "", float(row["ts"]), sealed_at, int(block.header.fork_id), int(block.header.block_height), covered)
         if places:
             return Proof(NO_RECORD, "the block it should be in does not hold it")
         if abs(time.time() - float(row["ts"])) < _SEALED_WITHIN_S:
-            return Proof(WAITING, "not in a block yet")
+            return Proof(WAITING, "not in a block yet", float(row["ts"]))
         return Proof(NO_RECORD, "in no block")
 
     # ── the chain ────────────────────────────────────────────────────
@@ -163,11 +198,39 @@ class MemoryProof:
                 self._whole_texts.update({r["tx_hash"]: (r["text_hash"], float(block.header.timestamp)) for r in lines})
         return self._whole_texts.get(tx_hash, (None, None))
 
+    def warm_up(self) -> None:
+        """"""
+        with self._lock:
+            try:
+                self._whole_text_of("")
+            except Exception as e:  # noqa: BLE001 — the first check tries again
+                logger.info("[MemoryProof] not warmed up: %s", e)
+
     def close(self) -> None:
         self._sidecar.close()
         if self._index is not None:
             self._index.close()
             self._index = None
+
+
+def prove(proofs: Optional[MemoryProof], *partitions: Sequence[dict]) -> list[list]:
+    """Every memory about to be shown, checked in one go. Each row brings its `claim`; it gets its `proof` in `meta`."""
+    rows = [row for partition in partitions for row in partition]
+    start = time.perf_counter()
+    found = proofs.check([row["claim"] for row in rows]) if proofs is not None and rows else [NOT_CHECKED] * len(rows)
+    for row, proof in zip(rows, found):
+        row["meta"] = {**(row.get("meta") or {}), "proof": proof}
+    if rows:
+        count = {result: sum(p.result == result for p in found) for result in (PROVEN, WAITING, CHANGED, NO_RECORD)}
+        logger.info("[MemoryProof] %d memories checked in %.0f ms: %s", len(rows), (time.perf_counter() - start) * 1000,
+                    ", ".join(f"{n} {result}" for result, n in count.items() if n))
+    changed = sorted({row["claim"][0] for row in rows if row["meta"]["proof"].result == CHANGED})
+    for ref in changed:
+        logger.error("[MemoryProof] %s is not what was sealed; it is not used", ref)
+        from titan_hcl.utils.maker_alert import send_maker_alert
+        send_maker_alert(f"A memory was changed after it was sealed: {ref} . It is not used and nothing was repaired.",
+                         f"memory_proof.changed:{ref}", rate_limit_seconds=_ONE_ALERT_PER_MEMORY_S)
+    return [[row for row in partition if row["meta"]["proof"].result != CHANGED] for partition in partitions]
 
 
 def check_stored_memories(data_dir: str, limit: int) -> dict:
@@ -190,4 +253,5 @@ def check_stored_memories(data_dir: str, limit: int) -> dict:
                            for key, p in found if p.result != PROVEN][:100]}
 
 
-__all__ = ["PROVEN", "WAITING", "CHANGED", "NO_RECORD", "Proof", "MemoryProof", "check_stored_memories"]
+__all__ = ["PROVEN", "WAITING", "CHANGED", "NO_RECORD", "NOT_CHECKED", "Proof", "MemoryProof", "prove",
+           "check_stored_memories"]

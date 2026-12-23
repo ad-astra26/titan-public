@@ -2,6 +2,7 @@
 
 import pytest
 
+from titan_hcl.synthesis.memory_proof import PROVEN, Proof
 from titan_hcl.synthesis.context_assembler import (
     AssembledItem,
     SOURCE_PRIORITY,
@@ -198,24 +199,23 @@ def test_render_empty_items_is_empty_string():
     assert render_grounded_block([]) == ""
 
 
-def test_render_groups_vcb_by_store_with_chain_stamps():
+def test_render_groups_vcb_by_store_with_what_the_check_found():
     out = assemble(
         vcb=[
             {"content": "the word 'sovereign'", "title": "vocabulary:sovereign",
-             "meta": {"chain_status": "CHAINED", "block_height": 42,
-                      "timestamp": 0.0}},
+             "meta": {"proof": Proof(PROVEN, "", 86400.0, 86500.0, 0, 42, 86500.0)}},
             {"content": "concept of metabolism", "title": "knowledge_concepts:metabolism",
-             "meta": {"chain_status": "WIRED"}},
+             "meta": {"timestamp": 86400.0}},
         ],
     )
     block = render_grounded_block(out)
-    assert "### Verified Memory Recall" in block
+    assert "### Memory Recall" in block
     assert "**vocabulary:**" in block
     assert "**knowledge_concepts:**" in block
-    assert "[CHAINED ✓]" in block      # chain stamp preserved
-    assert "Block #42" in block        # block height preserved
+    assert "- [1970-01-02 00:00, proven, block #42] the word 'sovereign'" in block
+    assert "- [1970-01-02 00:00, not proven] concept of metabolism" in block
     # anti-hallucination footer preserved
-    assert "verified against your TimeChain" in block
+    assert "does not make it true" in block and "say honestly that you don't recall" in block
 
 
 def test_render_display_equals_count_recall_wins():
@@ -224,19 +224,19 @@ def test_render_display_equals_count_recall_wins():
     # recall sub-header (recall wins), NOT duplicated under a vcb store.
     out = assemble(
         vcb=[{"content": "shared verified fact", "title": "meta_wisdom:x",
-              "meta": {"chain_status": "WIRED"}}],
+              "meta": {}}],
         recall=[{"content": "shared verified fact", "weight": 0.9}],
     )
     assert len(out) == 1 and out[0].source == "recall"
     block = render_grounded_block(out)
     assert block.count("shared verified fact") == 1
-    assert "**Your own verified experience (tx_hash spine):**" in block
+    assert "**Your own experience:**" in block
 
 
 def test_render_includes_all_three_sources():
     out = assemble(
         vcb=[{"content": "inner state fact", "title": "self_insights:a",
-              "meta": {"chain_status": "WIRED"}}],
+              "meta": {}}],
         memory=[{"content": "legacy graph recall fact"}],
         recall=[{"content": "spine experience fact", "weight": 0.7}],
     )
@@ -250,7 +250,6 @@ def test_render_includes_all_three_sources():
 def test_render_never_raises_on_bad_meta():
     # meta with a non-numeric timestamp / missing keys must not blow up render.
     out = assemble(vcb=[{"content": "x", "title": "vocabulary:y",
-                         "meta": {"chain_status": None, "timestamp": "not-a-ts",
-                                  "block_height": None}}])
+                         "meta": {"proof": None, "timestamp": "not-a-ts"}}])
     block = render_grounded_block(out)
     assert "x" in block

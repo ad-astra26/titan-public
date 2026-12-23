@@ -1,4 +1,4 @@
-"""Verified Context Builder — Multi-store retrieval with TimeChain verification stamps."""
+"""Context builder: what Titan's own stores hold on a question."""
 
 import logging
 import re
@@ -21,14 +21,12 @@ logger = logging.getLogger("VerifiedContextBuilder")
 
 @dataclass
 class VerifiedRecord:
-    """A single memory record with its TimeChain verification stamp."""
+    """A single memory record."""
     content: str
     source: str              # e.g. "inner_memory.db:vocabulary"
     timestamp: float
-    chain_status: str        # CHAINED / PARTIAL / WIRED / NOT_COVERED
-    block_height: Optional[int] = None
     db_ref: Optional[str] = None
-    confidence: float = 0.3  # CHAINED=1.0, PARTIAL=0.7, WIRED=0.5, NOT_COVERED=0.3
+    confidence: float = 0.3  # the ranking weight of its store
     relevance: float = 0.0   # Query-specific relevance score
 
 
@@ -46,44 +44,21 @@ class ParsedQuery:
 
 @dataclass
 class VerifiedContext:
-    """Assembled context ready for LLM injection."""
+    """What a question found, ranked."""
     records: list[VerifiedRecord]
-    text: str                    # Formatted markdown for injection
     total_records: int
-    chained_count: int
     parse_ms: float
     query_ms: float
     total_ms: float
 
 
-# ═════════════════════════════════════════════════════════════════════
-# CHAIN STATUS MAPPING — which stores have TimeChain coverage
-# ═════════════════════════════════════════════════════════════════════
-
-# From memory_structure_titan_v6.md
-_CHAIN_STATUS = {
-    "vocabulary": "CHAINED",
-    "knowledge_concepts": "CHAINED",
-    "chain_archive": "WIRED",
-    "meta_wisdom": "WIRED",
-    "composition_history": "PARTIAL",
-    "creative_works": "PARTIAL",
-    "kin_encounters": "CHAINED",
-    "self_insights": "WIRED",
-    "episodic_memory": "PARTIAL",
-    "distilled_wisdom": "WIRED",
-    "experience_records": "PARTIAL",
-    "social_x_actions": "WIRED",
-    "social_graph": "NOT_COVERED",
-    "events_teacher": "NOT_COVERED",
-    "memory_nodes": "WIRED",
-}
-
-_CONFIDENCE_MAP = {
-    "CHAINED": 1.0,
-    "PARTIAL": 0.7,
-    "WIRED": 0.5,
-    "NOT_COVERED": 0.3,
+# Ranking weight of each store, nothing else. Whether a memory is proven is found out by `synthesis/memory_proof.py`.
+_STORE_WEIGHT = {
+    "vocabulary": 1.0, "knowledge_concepts": 1.0, "kin_encounters": 1.0,
+    "composition_history": 0.7, "creative_works": 0.7, "episodic_memory": 0.7, "experience_records": 0.7,
+    "chain_archive": 0.5, "meta_wisdom": 0.5, "self_insights": 0.5, "distilled_wisdom": 0.5, "social_x_actions": 0.5,
+    "memory_nodes": 0.5,
+    "social_graph": 0.3, "events_teacher": 0.3,
 }
 
 # ═════════════════════════════════════════════════════════════════════
@@ -753,7 +728,6 @@ class VerifiedContextBuilder:
         self._bus_emit = bus_emit
 
     def build(self, query: str, user_id: str = "",
-              max_tokens: int = 2000,
               max_records: int = 30) -> VerifiedContext:
         """Build verified context from a user query."""
         t0 = time.time()
@@ -800,8 +774,7 @@ class VerifiedContextBuilder:
                     "[VCB] query_store(%s) raised: %s — skipping",
                     store_key, _qs_err)
                 continue
-            chain_status = _CHAIN_STATUS.get(store_key, "NOT_COVERED")
-            confidence = _CONFIDENCE_MAP.get(chain_status, 0.3)
+            confidence = _STORE_WEIGHT.get(store_key, 0.3)
 
             for raw in raw_results:
                 db_ref = raw.get("db_ref")
@@ -809,7 +782,6 @@ class VerifiedContextBuilder:
                     content=raw["content"],
                     source=raw.get("source", store_key),
                     timestamp=raw.get("timestamp", 0),
-                    chain_status=chain_status,
                     db_ref=db_ref,
                     confidence=confidence,
                 ))
@@ -836,79 +808,12 @@ class VerifiedContextBuilder:
                         "[VCB] synth bus_emit failed: %s", _emit_err)
                     break
 
-        # Step 5: Assemble text
-        text = self._assemble_text(records, parsed, max_tokens)
-
         t_end = time.time()
-        chained = sum(1 for r in records if r.chain_status == "CHAINED")
 
         return VerifiedContext(
             records=records,
-            text=text,
             total_records=len(records),
-            chained_count=chained,
             parse_ms=round((t_parse - t0) * 1000, 1),
             query_ms=round((t_query - t_parse) * 1000, 1),
             total_ms=round((t_end - t0) * 1000, 1),
         )
-
-    def _assemble_text(self, records: list[VerifiedRecord],
-                       parsed: ParsedQuery, max_tokens: int) -> str:
-        """Format records as markdown for LLM injection."""
-        if not records:
-            return ("### Verified Memory Recall\n"
-                    "No specific memories found for this query.\n"
-                    "⚠ Answer honestly from what you know. "
-                    "If you don't recall something, say so.\n")
-
-        lines = ["### Verified Memory Recall"]
-
-        if parsed.temporal_label:
-            lines.append(f"*Time reference: {parsed.temporal_label}*")
-        if parsed.entities:
-            lines.append(f"*Entities: {', '.join(parsed.entities)}*")
-        lines.append("")
-
-        # Group by source for readability
-        by_source: dict[str, list[VerifiedRecord]] = {}
-        for r in records:
-            src_short = r.source.split(":")[-1] if ":" in r.source else r.source
-            by_source.setdefault(src_short, []).append(r)
-
-        token_est = 0
-        for src, recs in by_source.items():
-            src_header = f"**{src}:**"
-            lines.append(src_header)
-            for r in recs:
-                status_tag = {
-                    "CHAINED": "[CHAINED ✓]",
-                    "PARTIAL": "[PARTIAL]",
-                    "WIRED": "[WIRED]",
-                    "NOT_COVERED": "[unverified]",
-                }.get(r.chain_status, "")
-
-                ts_str = ""
-                if r.timestamp and r.timestamp > 0:
-                    try:
-                        dt = datetime.fromtimestamp(r.timestamp, tz=timezone.utc)
-                        ts_str = dt.strftime(" (%Y-%m-%d %H:%M)")
-                    except (OSError, ValueError):
-                        pass
-
-                block_ref = f" Block #{r.block_height}" if r.block_height else ""
-                line = f"- {r.content}{ts_str} {status_tag}{block_ref}"
-                token_est += len(line.split()) * 1.3  # rough token estimate
-                if token_est > max_tokens:
-                    lines.append("- *(truncated — token budget reached)*")
-                    break
-                lines.append(line)
-            lines.append("")
-
-            if token_est > max_tokens:
-                break
-
-        lines.append("⚠ These memories are verified against your TimeChain.")
-        lines.append("Only reference what is provided here. If asked about "
-                     "something not in your memories, say honestly that you don't recall.")
-
-        return "\n".join(lines)

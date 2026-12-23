@@ -127,24 +127,16 @@ class TestVerifiedContextBuilder:
         assert isinstance(result, VerifiedContext)
         assert result.total_ms >= 0
         assert result.parse_ms >= 0
-        assert "Verified Memory Recall" in result.text
 
     def test_build_with_no_records(self, tmp_path):
         vcb = VerifiedContextBuilder(data_dir=str(tmp_path))
         result = vcb.build("Tell me about quantum physics")
         assert result.total_records == 0
-        assert "No specific memories" in result.text
-        assert "honestly" in result.text.lower()
 
     def test_build_respects_max_records(self, tmp_path):
         vcb = VerifiedContextBuilder(data_dir=str(tmp_path))
         result = vcb.build("What happened?", max_records=5)
         assert result.total_records <= 5
-
-    def test_text_contains_verification_warning(self, tmp_path):
-        vcb = VerifiedContextBuilder(data_dir=str(tmp_path))
-        result = vcb.build("hello")
-        assert "don't recall" in result.text.lower() or "don't remember" in result.text.lower()
 
     def test_timing_is_reasonable(self, tmp_path):
         vcb = VerifiedContextBuilder(data_dir=str(tmp_path))
@@ -193,13 +185,8 @@ class TestVerifiedContextWithRealData:
         result = vcb.build("What did you dream about last night?")
         assert result.total_ms < 200  # Allow slack for cold SQLite cache + swap
 
-    def test_chained_records_have_status(self, vcb):
-        result = vcb.build("Tell me about your vocabulary")
-        for r in result.records:
-            assert r.chain_status in ("CHAINED", "PARTIAL", "WIRED", "NOT_COVERED")
-
-    def test_assembled_text_has_stamps(self, vcb):
-        result = vcb.build("What words do you know?")
-        if result.total_records > 0:
-            assert any(tag in result.text for tag in
-                      ("[CHAINED ✓]", "[PARTIAL]", "[WIRED]", "[unverified]"))
+    def test_the_builder_says_nothing_about_proof(self, vcb):
+        """It finds and ranks; `memory_proof` alone says what is proven."""
+        [record, *_] = vcb.build("Tell me about your vocabulary").records
+        assert record.confidence == 1.0
+        assert not hasattr(record, "chain_status") and not hasattr(record, "block_height")

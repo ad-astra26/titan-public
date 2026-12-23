@@ -1262,6 +1262,13 @@ def _capture_pre_chat_felt(plugin) -> dict:
     return snap
 
 
+def _memory_claim(memory: dict) -> dict:
+    """What `memory_proof.prove` needs of a memory node: its reference and the whole text it is about to show."""
+    return {"claim": (f"memory_nodes:{memory.get('id')}",
+                      (str(memory.get("user_prompt") or ""), str(memory.get("agent_response") or ""))),
+            "meta": {"timestamp": memory.get("created_at")}}
+
+
 def create_pre_hook(plugin):
     """Factory: creates the Titan pre-inference hook bound to a TitanHCL instance."""
 
@@ -1537,7 +1544,6 @@ def create_pre_hook(plugin):
                     lambda: _vcb.build(
                         query=prompt_text,
                         user_id=user_id,
-                        max_tokens=2000,
                         max_records=30,
                     )
                 )
@@ -1564,9 +1570,8 @@ def create_pre_hook(plugin):
                 relevant_memories = _mem_res or []
 
             if _vcb_context is not None:
-                logger.info("[PreHook] VCB: %d records (%d CHAINED) in %.1fms",
+                logger.info("[PreHook] VCB: %d records in %.1fms",
                             _vcb_context.total_records,
-                            _vcb_context.chained_count,
                             _vcb_context.total_ms)
                 try:
                     _vcb_bus = getattr(plugin, 'bus', None)
@@ -1901,6 +1906,7 @@ def create_pre_hook(plugin):
 
         _ph_stage("after_gatekeeper")
         grounded_context = ""
+        _user_recalled = []  # his conversations with this person, each with what the check found
 
         _recall_surfaced = []  # P4: recall-partition rows fed to the context assembler
         try:
@@ -1977,6 +1983,7 @@ def create_pre_hook(plugin):
                         # P3 sovereignty V-term source tag: the synthesis tx-hash
                         # spine. VCB/memory items are tagged by the P4 assembler.
                         "source": "recall",
+                        "claim": (_txh, None),
                     })
                 if _recall_surfaced:
                     logger.info(
@@ -1992,26 +1999,11 @@ def create_pre_hook(plugin):
         try:
             from titan_hcl.synthesis.context_assembler import (
                 assemble as _assemble_ctx,
-                render_grounded_block as _render_grounded)
-            _vcb_rows = []
+                render_grounded_block as _render_grounded,
+                vcb_rows as _rows_of_vcb)
+            from titan_hcl.synthesis.memory_proof import prove as _prove
             _mem_rows = []
-            if _vcb_context is not None and getattr(_vcb_context, "records", None):
-                for _vr in _vcb_context.records:
-                    _vc = getattr(_vr, "content", "") or ""
-                    if not _vc.strip():
-                        continue
-                    _vref = getattr(_vr, "db_ref", "") or getattr(_vr, "source", "") or ""
-                    _vcb_rows.append({
-                        "item_id": f"vcb:{_vref}" if _vref else "",
-                        "content": _vc,
-                        "title": _vref,
-                        "weight": float(getattr(_vr, "confidence", 0.0) or 0.0),
-                        "meta": {
-                            "chain_status": getattr(_vr, "chain_status", "") or "",
-                            "block_height": getattr(_vr, "block_height", None),
-                            "timestamp": getattr(_vr, "timestamp", 0.0) or 0.0,
-                        },
-                    })
+            _vcb_rows = _rows_of_vcb(getattr(_vcb_context, "records", None))
             # memory partition — consolidated legacy graph recall (core.memory
             # MemoryNodes; disjoint DB from VCB per → BOTH run, no inter-dedup).
             if relevant_memories:
@@ -2027,9 +2019,15 @@ def create_pre_hook(plugin):
                     _mem_rows.append({
                         "item_id": f"mem:{_mid}" if _mid is not None else "",
                         "content": _mc,
+                        **_memory_claim(_m),
                         "weight": float(_m.get("effective_weight",
                                               _m.get("mempool_weight", 0.0)) or 0.0),
                     })
+            # Every memory the model is about to read is hashed again and compared with its block.
+            _user_rows = [{"memory": _m, **_memory_claim(_m)} for _m in user_memories if isinstance(_m, dict)]
+            _vcb_rows, _mem_rows, _recall_surfaced, _user_recalled = await asyncio.to_thread(
+                _prove, getattr(plugin, "memory_proof", None), _vcb_rows, _mem_rows, _recall_surfaced, _user_rows)
+            _ph_stage("after_memory_proof")
             _assembled = _assemble_ctx(vcb=_vcb_rows, memory=_mem_rows,
                                        recall=_recall_surfaced)
             # The assembler DRIVES the prompt: render the deduped items into the
@@ -2673,12 +2671,13 @@ def create_pre_hook(plugin):
 
         # User-specific memory context
         user_memory_context = ""
-        if user_memories:
+        if _user_recalled:
             user_memory_lines = []
-            for m in user_memories[:3]:
+            for row in _user_recalled[:3]:
+                m, meta = row["memory"], row["meta"]
                 p = m.get("user_prompt", "")[:100]
                 r = m.get("agent_response", "")[:100]
-                user_memory_lines.append(f"- Q: {p} | A: {r}")
+                user_memory_lines.append(f"- {meta['proof'].label(meta['timestamp'])} Q: {p} | A: {r}")
             user_memory_context = f"### Past Conversations with {user_id}\n" + "\n".join(user_memory_lines) + "\n\n"
 
         # Maker Relationship Engine: profile + proactive care

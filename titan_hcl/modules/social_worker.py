@@ -729,8 +729,9 @@ def _init_social_x_gateway(config: dict, name: str, send_queue) -> dict:
             sg.close()
         except Exception:
             pass
+        from titan_hcl.synthesis.memory_proof import MemoryProof
         gateway.set_context_builder(VerifiedContextBuilder(
-            data_dir=data_dir, known_users=known_users))
+            data_dir=data_dir, known_users=known_users), MemoryProof(data_dir))
         logger.info("[SocialWorker] VCB injected into SocialXGateway "
                     "(known_users=%d)", len(known_users))
     except Exception as _vcb_err:

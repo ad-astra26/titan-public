@@ -384,9 +384,24 @@ class SocialXGateway:
         """
         self._haov_apply_emitter = callback
 
-    def set_context_builder(self, vcb) -> None:
-        """Inject VerifiedContextBuilder for memory-enriched replies."""
+    def set_context_builder(self, vcb, memory_proof) -> None:
+        """What a reply remembers, and the check that says which of it is proven."""
         self._context_builder = vcb
+        self._memory_proof = memory_proof
+
+    def _recalled_for_reply(self, mention: str, user: str) -> str:
+        """What he remembers about a mention, each line with what the check against his TimeChain found."""
+        from titan_hcl.synthesis.context_assembler import assemble, render_grounded_block, vcb_rows
+        from titan_hcl.synthesis.memory_proof import prove
+        try:
+            found = self._context_builder.build(query=mention, user_id=user, max_records=15)
+            [rows] = prove(self._memory_proof, vcb_rows(found.records))
+            text = render_grounded_block(assemble(vcb=rows), max_tokens=800)
+        except Exception as e:  # noqa: BLE001 — a reply without memories is still a reply
+            logger.warning("[SocialXGateway] a reply goes out without his memories: %s", e)
+            return ""
+        logger.info("[SocialXGateway] %d memories for a reply to '%s'", len(rows), mention[:60])
+        return f"\n[MEMORY RECALL]\n{text}[END MEMORY]\n" if text else ""
 
     def set_metabolism_gate(self, gate_callable) -> None:
         """"""
@@ -3623,26 +3638,8 @@ class SocialXGateway:
                     )
 
             # Verified memory recall — parse mention for entities/topics and pull from memory stores
-            memory_ctx = ""
-            if self._context_builder and context.mention_text:
-                try:
-                    vcb_result = self._context_builder.build(
-                        query=context.mention_text,
-                        user_id=context.mention_user,
-                        max_tokens=800,
-                        max_records=15,
-                    )
-                    if vcb_result and vcb_result.formatted:
-                        memory_ctx = (
-                            "\n[VERIFIED MEMORY RECALL — from your TimeChain-verified memory stores]\n"
-                            + vcb_result.formatted
-                            + "\n[END MEMORY — only reference what is provided. Say honestly if you don't remember.]\n"
-                        )
-                        logger.info("[SocialXGateway] VCB enriched reply: %d records for '%s'",
-                                    len(vcb_result.records or []),
-                                    context.mention_text[:60])
-                except Exception as _vcb_err:
-                    logger.warning("[SocialXGateway] VCB reply enrichment failed: %s", _vcb_err)
+            memory_ctx = (self._recalled_for_reply(context.mention_text, context.mention_user)
+                          if self._context_builder and context.mention_text else "")
 
             user = (
                 f'@{context.mention_user} said: "{context.mention_text}"\n\n'
