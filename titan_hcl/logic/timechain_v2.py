@@ -31,6 +31,11 @@ FORK_IDS = {
 # Transaction — Atomic unit of cognitive memory
 # ═══════════════════════════════════════════════════════════════════════
 
+def canonical_content_hash(content: dict) -> bytes:
+    """SHA-256 of a transaction's content as canonical JSON: the same for every producer and reader."""
+    return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).digest()
+
+
 @dataclass
 class Transaction:
     """A single cognitive event submitted to the TimeChain mempool."""
@@ -62,6 +67,10 @@ class Transaction:
         }, sort_keys=True, separators=(",", ":")).encode()
         self.tx_hash = hashlib.sha256(canonical).digest()
         return self.tx_hash
+
+    def content_hash(self) -> bytes:
+        """SHA-256 of the content alone: the key a producer keeps when it cannot know this hash's timestamp."""
+        return canonical_content_hash(self.content)
 
     @classmethod
     def from_commit_payload(cls, payload: dict) -> "Transaction":
@@ -2326,14 +2335,21 @@ class BlockBuilder:
         # Individual TX data packed into content for full verifiability
         tx_summaries = []
         for tx in all_txs:
-            tx_summaries.append({
+            summary = {
                 "hash": tx.tx_hash.hex()[:16],
                 "type": tx.tx_type,
                 "source": tx.source,
                 "sig": round(tx.significance, 3),
                 "epoch": tx.epoch_id,
                 "tags": tx.tags[:3],  # Truncate to keep block size manageable
-            })
+            }
+            # A transaction with a reference is a memory someone can ask for: its block names it and holds the
+            # whole hash of its content. The stream without one (~110 bytes each) does not grow.
+            ref = (tx.original_payload or {}).get("db_ref")
+            if ref:
+                summary["ref"] = ref
+                summary["content"] = tx.content_hash().hex()
+            tx_summaries.append(summary)
 
         content = {
             "v2": True,

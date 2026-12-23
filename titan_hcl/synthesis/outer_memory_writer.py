@@ -1,8 +1,6 @@
 """OuterMemoryWriter — the single semantic write path into outer memory."""
 from __future__ import annotations
 
-import hashlib
-import json
 import time
 from dataclasses import dataclass, field
 from typing import Optional
@@ -21,18 +19,6 @@ _CONCEPT_VERSION_FORK_BY_MEMORY_TYPE = {
 
 
 _COMPOSED_FROM_CAP_ON_TX = 50
-
-
-def _canonical_concept_content_hash(content: dict) -> str:
-    """Deterministic SHA-256 over the canonical JSON of the concept-version content. Matches
-    `Transaction.compute_hash`'s canonicalization style (sort_keys, separators) so the hash is stable across
-    producers / languages. Returns hex (matches the existing chain `tx_hash` field format consumers expect — see
-    `output_verifier.build_timechain_payload` `output_hash`).
-    """
-    canonical = json.dumps(
-        content, sort_keys=True, separators=(",", ":"),
-    ).encode()
-    return hashlib.sha256(canonical).hexdigest()
 
 
 @dataclass
@@ -104,6 +90,15 @@ class OuterMemoryWriter:
             "payload": self.build_payload(e),
         })
 
+    def emit_keyed(self, e: OuterMemoryEvent) -> str:
+        """Emit, and return the key the producer keeps: the hash of the content, as its block will hold it."""
+        from titan_hcl.logic.timechain_v2 import canonical_content_hash
+        key = canonical_content_hash(e.content).hex()
+        if e.db_ref is None:
+            e.db_ref = f"{e.thought_type}:{key[:16]}"
+        self.emit(e)
+        return key
+
     # ── — concept-version write path ──────────────
 
     def write_concept_version(
@@ -166,7 +161,6 @@ class OuterMemoryWriter:
             "derivation_merkle_root": derivation_merkle_root,
             "created_at": created_at,
         }
-        anchor_tx = _canonical_concept_content_hash(content)
 
         tags = [
             "concept_version",
@@ -185,8 +179,7 @@ class OuterMemoryWriter:
             novelty=novelty,
             coherence=coherence,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)
 
     # ── — hypothesis-fork graduation + tombstone ─
 
@@ -238,7 +231,6 @@ class OuterMemoryWriter:
             "latency_ms": int(oracle_verdict.get("latency_ms", 0)),
             "ts": float(oracle_verdict.get("ts", time.time())),
         }
-        verdict_hash = _canonical_concept_content_hash(verdict_content)
         verdict_tags = [
             "oracle_verdict",
             f"concept:{concept_id}",
@@ -255,8 +247,7 @@ class OuterMemoryWriter:
             novelty=0.3,
             coherence=0.9,
         )
-        self.emit(verdict_event)
-        return anchor_tx, verdict_hash
+        return anchor_tx, self.emit_keyed(verdict_event)
 
     def write_tombstone(
         self,
@@ -288,7 +279,6 @@ class OuterMemoryWriter:
             "reference_count_pruned": int(reference_count_pruned),
             "created_at": time.time(),
         }
-        tombstone_tx = _canonical_concept_content_hash(content)
         tags = [
             "fork_tombstone",
             f"fork:{fork_id}",
@@ -306,8 +296,7 @@ class OuterMemoryWriter:
             novelty=novelty,
             coherence=coherence,
         )
-        self.emit(event)
-        return tombstone_tx
+        return self.emit_keyed(event)
 
     # ── — standalone OracleVerdict + companion batch ──
 
@@ -334,7 +323,6 @@ class OuterMemoryWriter:
             "claim_domain": claim_domain,
             "ts": float(getattr(verdict, "ts", time.time())),
         }
-        anchor_tx = _canonical_concept_content_hash(content)
         tags = [
             "oracle_verdict_standalone",
             f"oracle:{content['oracle_id']}",
@@ -351,8 +339,7 @@ class OuterMemoryWriter:
             novelty=novelty,
             coherence=coherence,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)
 
     def write_tool_call(
         self,
@@ -390,7 +377,6 @@ class OuterMemoryWriter:
         if parent_skill_id:
             content["parent_skill_id"] = parent_skill_id
 
-        anchor_tx = _canonical_concept_content_hash(content)
         tags = [
             "tool_call",
             f"tool:{tool_id}",
@@ -408,8 +394,7 @@ class OuterMemoryWriter:
             novelty=novelty,
             coherence=coherence,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)
 
     def write_presence_interaction(
         self,
@@ -437,7 +422,6 @@ class OuterMemoryWriter:
             "age_epochs": int(age_epochs),
             "ts": float(ts) if ts is not None else time.time(),
         }
-        anchor_tx = _canonical_concept_content_hash(content)
         tags = [
             "presence_interaction",
             f"person:{person_id}",
@@ -454,8 +438,7 @@ class OuterMemoryWriter:
             novelty=novelty,
             coherence=coherence,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)
 
     def write_presence_seal(
         self,
@@ -486,7 +469,6 @@ class OuterMemoryWriter:
         }
         if ts_utc_range is not None:
             content["ts_utc_range"] = [float(ts_utc_range[0]), float(ts_utc_range[1])]
-        anchor_tx = _canonical_concept_content_hash(content)
         tags = ["presence_seal", f"cycle:{int(cycle_id)}", "autobiography"]
         event = OuterMemoryEvent(
             fork="main",
@@ -498,8 +480,7 @@ class OuterMemoryWriter:
             novelty=novelty,
             coherence=coherence,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)
 
     def write_reasoning_composite(
         self,
@@ -527,7 +508,6 @@ class OuterMemoryWriter:
             "composed_from": list(composed_from or []),
             "ts": time.time(),
         }
-        anchor_tx = _canonical_concept_content_hash(content)
         tags = [
             "reasoning_composite",
             "macro_strategy",
@@ -545,8 +525,7 @@ class OuterMemoryWriter:
             novelty=novelty,
             coherence=coherence,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)
 
 
     def write_llm_judge_batch(
@@ -568,7 +547,6 @@ class OuterMemoryWriter:
             "entries": list(entries),
             "ts": time.time(),
         }
-        anchor_tx = _canonical_concept_content_hash(content)
         tags = ["llm_judge_batch", f"merkle:{merkle_root[:16]}", "dream_boundary"]
         event = OuterMemoryEvent(
             fork="meta",
@@ -580,8 +558,7 @@ class OuterMemoryWriter:
             novelty=novelty,
             coherence=coherence,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)
 
     def write_scored_by_patch(
         self,
@@ -600,7 +577,6 @@ class OuterMemoryWriter:
             "entries": list(entries),
             "ts": time.time(),
         }
-        anchor_tx = _canonical_concept_content_hash(content)
         tags = ["scored_by_patch", "llm_judge", "dream_boundary"]
         event = OuterMemoryEvent(
             fork="meta",
@@ -612,8 +588,7 @@ class OuterMemoryWriter:
             novelty=novelty,
             coherence=coherence,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)
 
     def write_tool_call_score(
         self,
@@ -630,7 +605,6 @@ class OuterMemoryWriter:
             "scored_by": scored_by,
             "ts": time.time(),
         }
-        anchor_tx = _canonical_concept_content_hash(content)
         tags = [
             "tool_call_score",
             f"scored_by:{scored_by}",
@@ -646,8 +620,7 @@ class OuterMemoryWriter:
             novelty=novelty,
             coherence=coherence,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)
 
     def write_skill_mining_pass(self, summary: dict) -> str:
         """Anchor ONE skill_mining_pass TX on the meta fork per dream window. `summary` carries the ProceduralMiner pass
@@ -656,7 +629,6 @@ class OuterMemoryWriter:
         """
         content = dict(summary or {})
         content["ts"] = float(summary.get("ts") or time.time())
-        anchor_tx = _canonical_concept_content_hash(content)
         tags = ["skill_mining_pass", "synthesis_worker", "dream_boundary"]
         event = OuterMemoryEvent(
             fork="meta",
@@ -668,8 +640,7 @@ class OuterMemoryWriter:
             novelty=0.2,
             coherence=0.75,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)
 
     def write_skill_lifecycle_tx(
         self,
@@ -689,7 +660,6 @@ class OuterMemoryWriter:
             "compiled_from": list(compiled_from or []),
             "ts": time.time(),
         }
-        anchor_tx = _canonical_concept_content_hash(content)
         tags = [f"meta_skill_{event_kind}", f"skill:{skill_id[:24]}"]
         event = OuterMemoryEvent(
             fork="meta",
@@ -701,8 +671,7 @@ class OuterMemoryWriter:
             novelty=0.15,
             coherence=0.7,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)
 
     def write_oracle_verdict_batch(
         self,
@@ -724,7 +693,6 @@ class OuterMemoryWriter:
             "entries": list(entries),
             "ts": time.time(),
         }
-        anchor_tx = _canonical_concept_content_hash(content)
         tags = [
             "oracle_verdict_batch",
             f"merkle:{merkle_root[:16]}",
@@ -739,5 +707,4 @@ class OuterMemoryWriter:
             novelty=novelty,
             coherence=coherence,
         )
-        self.emit(event)
-        return anchor_tx
+        return self.emit_keyed(event)

@@ -21,7 +21,8 @@ _SCHEMA = (
     " memory_type TEXT,"
     " fork TEXT,"
     " felt TEXT,"          # felt-at-lived-time JSON; filled in C
-    " ts DOUBLE)"
+    " ts DOUBLE,"
+    " hash_version INTEGER NOT NULL DEFAULT 1)"  # what its hash covers: promotion_anchor._text_hashes
 )
 
 
@@ -42,19 +43,16 @@ class ThoughtSidecar:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.execute(_SCHEMA)
-        # idempotent `felt` add for sidecars created before
-        # (CREATE TABLE IF NOT EXISTS will not alter an existing table).
-        # Unpopulated here; threads `neuromod_context` into it.
-        try:
-            self._conn.execute(
-                "ALTER TABLE thought_content ADD COLUMN felt TEXT")
-        except Exception:
-            pass  # already present (sqlite raises "duplicate column name")
+        # CREATE TABLE IF NOT EXISTS does not alter an existing table: the columns added later.
+        present = {row[1] for row in self._conn.execute("PRAGMA table_info(thought_content)")}
+        for column, kind in (("felt", "TEXT"), ("hash_version", "INTEGER NOT NULL DEFAULT 1")):
+            if column not in present:
+                self._conn.execute(f"ALTER TABLE thought_content ADD COLUMN {column} {kind}")
         self._conn.commit()
 
     def put(self, *, tx_hash: str, node_id, user_prompt: str,
             agent_response: str, memory_type: str, fork: str,
-            ts: Optional[float] = None, felt: Optional[str] = None) -> None:
+            hash_version: int, ts: Optional[float] = None, felt: Optional[str] = None) -> None:
         """Upsert one promoted thought's content keyed by its per-TX hash. felt = the felt-at-lived-time JSON
         (neuromod_context) the thought carried; None for thoughts with no felt snapshot. Idempotent (INSERT OR
         REPLACE) — re-promotion / re-run is safe. Never raises (a sidecar write must not break promotion).
@@ -66,10 +64,10 @@ class ThoughtSidecar:
                 self._conn.execute(
                     "INSERT OR REPLACE INTO thought_content "
                     "(tx_hash, node_id, user_prompt, agent_response, "
-                    "memory_type, fork, felt, ts) VALUES (?,?,?,?,?,?,?,?)",
+                    "memory_type, fork, felt, ts, hash_version) VALUES (?,?,?,?,?,?,?,?,?)",
                     (tx_hash, node_id, user_prompt, agent_response,
                      memory_type, fork, felt,
-                     ts if ts is not None else time.time()),
+                     ts if ts is not None else time.time(), hash_version),
                 )
                 self._conn.commit()
             except Exception as e:
@@ -107,9 +105,14 @@ class ThoughtSidecarReader:
             return None
         return self._conn
 
+    @staticmethod
+    def _as_dict(row) -> dict:
+        """A file its writer has not opened since version 2 came has no version column: those rows are version 1."""
+        return {"hash_version": 1, **dict(row)}
+
     def get(self, tx_hash: str) -> Optional[dict]:
-        """Return ``{tx_hash, node_id, user_prompt, agent_response, memory_type, fork, ts}`` for ``tx_hash`` or ``None``.
-        Soft-fail.
+        """Return ``{tx_hash, node_id, user_prompt, agent_response, memory_type, fork, felt, ts, hash_version}`` for
+        ``tx_hash`` or ``None``. Soft-fail.
         """
         if not tx_hash:
             return None
@@ -119,10 +122,9 @@ class ThoughtSidecarReader:
                 return None
             try:
                 row = conn.execute(
-                    "SELECT tx_hash, node_id, user_prompt, agent_response, "
-                    "memory_type, fork, felt, ts FROM thought_content "
+                    "SELECT * FROM thought_content "
                     "WHERE tx_hash = ? LIMIT 1", (tx_hash,)).fetchone()
-                return dict(row) if row is not None else None
+                return self._as_dict(row) if row is not None else None
             except Exception as e:
                 logger.debug("[ThoughtSidecarReader] get %s failed: %s",
                              str(tx_hash)[:12], e)
@@ -139,10 +141,9 @@ class ThoughtSidecarReader:
                 return []
             try:
                 rows = conn.execute(
-                    "SELECT tx_hash, node_id, user_prompt, agent_response, "
-                    "memory_type, fork, felt, ts FROM thought_content "
+                    "SELECT * FROM thought_content "
                     "ORDER BY ts DESC LIMIT ?", (int(limit),)).fetchall()
-                return [dict(r) for r in rows]
+                return [self._as_dict(r) for r in rows]
             except Exception as e:
                 logger.debug("[ThoughtSidecarReader] iter_all failed: %s", e)
                 return []
@@ -158,11 +159,10 @@ class ThoughtSidecarReader:
                 return []
             try:
                 rows = conn.execute(
-                    "SELECT tx_hash, node_id, user_prompt, agent_response, "
-                    "memory_type, fork, felt, ts FROM thought_content "
+                    "SELECT * FROM thought_content "
                     "WHERE ts > ? ORDER BY ts DESC LIMIT ?",
                     (float(since_ts), int(limit))).fetchall()
-                return [dict(r) for r in rows]
+                return [self._as_dict(r) for r in rows]
             except Exception as e:
                 logger.debug("[ThoughtSidecarReader] iter_since failed: %s", e)
                 return []

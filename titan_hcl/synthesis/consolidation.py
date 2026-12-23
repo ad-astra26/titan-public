@@ -654,6 +654,8 @@ class ConsolidationPass:
             "skipped": result.skipped,
             "skip_reason": result.skip_reason,
         }
+        # Use OuterMemoryEvent directly (this isn't a concept-version TX,
+        # it's a summary thought on the meta fork).
         event = OuterMemoryEvent(
             fork="meta",
             thought_type="consolidation_pass",
@@ -665,11 +667,7 @@ class ConsolidationPass:
             coherence=0.9,
         )
         try:
-            self._writer.emit(event)
-            from titan_hcl.synthesis.outer_memory_writer import (
-                _canonical_concept_content_hash,
-            )
-            result.pass_tx_hash = _canonical_concept_content_hash(content)
+            result.pass_tx_hash = self._writer.emit_keyed(event)
         except Exception as e:
             logger.warning(
                 "[ConsolidationPass] pass-summary TX emit failed: %s", e,

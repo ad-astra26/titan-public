@@ -11,12 +11,34 @@ def memory_type_for(source_id: Optional[str]) -> str:
     return "declarative" if s.startswith("identity_") else "episodic"
 
 
-def build_promotion_tx(node: dict, *, now: float) -> tuple[dict, str]:
+HASH_VERSION = 2
+
+
+def _text_hashes(prompt: str, response: str, version: int) -> dict:
+    """What a memory's hash says about its text."""
+    if version == 1:
+        return {"prompt_hash": hashlib.sha256(prompt[:100].encode()).hexdigest()[:16],
+                "response_hash": hashlib.sha256(response[:100].encode()).hexdigest()[:16]}
+    return {"v": version,
+            "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+            "response_sha256": hashlib.sha256(response.encode()).hexdigest()}
+
+
+def stored_thought_hash(row: dict) -> str:
+    """The hash a stored memory (a `thought_sidecar` row) has now. Differs from its key when it was changed."""
+    _payload, tx_hash = build_promotion_tx(
+        {"id": row["node_id"], "user_prompt": row["user_prompt"], "agent_response": row["agent_response"]},
+        now=row["ts"], version=row["hash_version"], memory_type=row["memory_type"])
+    return tx_hash
+
+
+def build_promotion_tx(node: dict, *, now: float, version: int = HASH_VERSION,
+                       memory_type: Optional[str] = None) -> tuple[dict, str]:
     """Return ``(timechain_commit_payload, tx_hash_hex)`` for a promoted node."""
     node_id = node.get("id")
     prompt = node.get("user_prompt", "") or ""
     response = node.get("agent_response", "") or ""
-    mem_type = memory_type_for(node.get("source_id"))
+    mem_type = memory_type or memory_type_for(node.get("source_id"))
     payload = {
         "fork": mem_type,
         "thought_type": mem_type,
@@ -26,8 +48,7 @@ def build_promotion_tx(node: dict, *, now: float) -> tuple[dict, str]:
         "content": {
             "event": "MEMORY_PROMOTED",
             "node_id": node_id,
-            "prompt_hash": hashlib.sha256(prompt[:100].encode()).hexdigest()[:16],
-            "response_hash": hashlib.sha256(response[:100].encode()).hexdigest()[:16],
+            **_text_hashes(prompt, response, version),
         },
         "significance": 0.5,
         "novelty": 0.6,
@@ -50,4 +71,4 @@ def build_promotion_tx(node: dict, *, now: float) -> tuple[dict, str]:
     return payload, tx_hash
 
 
-__all__ = ["memory_type_for", "build_promotion_tx"]
+__all__ = ["HASH_VERSION", "memory_type_for", "build_promotion_tx", "stored_thought_hash"]

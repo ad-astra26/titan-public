@@ -98,9 +98,9 @@ def test_promotion_neuromods_is_not_a_hash_input():
 def test_sidecar_felt_roundtrip(tmp_path):
     sc = ThoughtSidecar(str(tmp_path))
     f = json.dumps({"DA": 0.8})
-    sc.put(tx_hash="tx1", node_id=1, user_prompt="p", agent_response="r",
+    sc.put(hash_version=2, tx_hash="tx1", node_id=1, user_prompt="p", agent_response="r",
            memory_type="episodic", fork="episodic", ts=1.0, felt=f)
-    sc.put(tx_hash="tx2", node_id=2, user_prompt="p2", agent_response="r2",
+    sc.put(hash_version=2, tx_hash="tx2", node_id=2, user_prompt="p2", agent_response="r2",
            memory_type="episodic", fork="episodic", ts=2.0, felt=None)
     sc.close()
     rd = ThoughtSidecarReader(str(tmp_path))

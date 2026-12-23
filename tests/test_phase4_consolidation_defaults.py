@@ -220,7 +220,7 @@ def _seed_sidecar(data_dir: str, rows: list[dict]) -> None:
     try:
         for r in rows:
             sc.put(
-                tx_hash=r["tx_hash"], node_id=r.get("node_id", 1),
+                hash_version=2, tx_hash=r["tx_hash"], node_id=r.get("node_id", 1),
                 user_prompt=r.get("user_prompt", ""),
                 agent_response=r.get("agent_response", ""),
                 memory_type=r.get("memory_type", "episodic"),

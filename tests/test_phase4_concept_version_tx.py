@@ -6,11 +6,11 @@ import queue
 import pytest
 
 from titan_hcl import bus
+from titan_hcl.logic.timechain_v2 import canonical_content_hash
 from titan_hcl.synthesis.outer_memory_writer import (
     OuterMemoryWriter,
     _CONCEPT_VERSION_FORK_BY_MEMORY_TYPE,
     _COMPOSED_FROM_CAP_ON_TX,
-    _canonical_concept_content_hash,
 )
 
 
@@ -166,10 +166,10 @@ def test_anchor_hash_is_deterministic_for_same_content():
         "groundedness": 0.5, "derivation_merkle_root": None,
         "created_at": 1000.0,
     }
-    h1 = _canonical_concept_content_hash(content)
-    h2 = _canonical_concept_content_hash(dict(content))
+    h1 = canonical_content_hash(content)
+    h2 = canonical_content_hash(dict(content))
     assert h1 == h2
-    assert len(h1) == 64
+    assert len(h1) == 32
 
 
 def test_anchor_hash_differs_for_different_content():
@@ -180,14 +180,14 @@ def test_anchor_hash_differs_for_different_content():
         "groundedness": 0.5, "derivation_merkle_root": None,
         "created_at": 1000.0,
     }
-    h_base = _canonical_concept_content_hash(base)
+    h_base = canonical_content_hash(base)
 
     # Change groundedness → different hash.
-    h_g = _canonical_concept_content_hash({**base, "groundedness": 0.6})
+    h_g = canonical_content_hash({**base, "groundedness": 0.6})
     assert h_g != h_base
 
     # Add a composed_from entry → different hash.
-    h_c = _canonical_concept_content_hash({
+    h_c = canonical_content_hash({
         **base, "composed_from": [{"concept_id": "y", "version": 1}],
     })
     assert h_c != h_base

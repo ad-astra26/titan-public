@@ -10,7 +10,7 @@ from titan_hcl.synthesis.thought_sidecar import (
 def test_put_get_roundtrip(tmp_path):
     d = str(tmp_path)
     w = ThoughtSidecar(d)
-    w.put(tx_hash="abc123", node_id=42, user_prompt="I race karts",
+    w.put(hash_version=2, tx_hash="abc123", node_id=42, user_prompt="I race karts",
           agent_response="Cool!", memory_type="declarative", fork="declarative",
           ts=100.0)
     r = ThoughtSidecarReader(d)
@@ -45,9 +45,9 @@ def test_reader_before_any_write_is_none(tmp_path):
 def test_put_idempotent_replace(tmp_path):
     d = str(tmp_path)
     w = ThoughtSidecar(d)
-    w.put(tx_hash="h1", node_id=1, user_prompt="v1", agent_response="r1",
+    w.put(hash_version=2, tx_hash="h1", node_id=1, user_prompt="v1", agent_response="r1",
           memory_type="episodic", fork="episodic", ts=1.0)
-    w.put(tx_hash="h1", node_id=1, user_prompt="v2", agent_response="r2",
+    w.put(hash_version=2, tx_hash="h1", node_id=1, user_prompt="v2", agent_response="r2",
           memory_type="episodic", fork="episodic", ts=2.0)
     r = ThoughtSidecarReader(d)
     got = r.get("h1")
@@ -60,7 +60,7 @@ def test_put_idempotent_replace(tmp_path):
 def test_empty_tx_hash_put_is_noop(tmp_path):
     d = str(tmp_path)
     w = ThoughtSidecar(d)
-    w.put(tx_hash="", node_id=1, user_prompt="x", agent_response="y",
+    w.put(hash_version=2, tx_hash="", node_id=1, user_prompt="x", agent_response="y",
           memory_type="episodic", fork="episodic")
     r = ThoughtSidecarReader(d)
     assert r.get("") is None
@@ -71,9 +71,9 @@ def test_empty_tx_hash_put_is_noop(tmp_path):
 def test_iter_all(tmp_path):
     d = str(tmp_path)
     w = ThoughtSidecar(d)
-    w.put(tx_hash="a" * 64, node_id=1, user_prompt="p1", agent_response="r1",
+    w.put(hash_version=2, tx_hash="a" * 64, node_id=1, user_prompt="p1", agent_response="r1",
           memory_type="declarative", fork="declarative", ts=1.0)
-    w.put(tx_hash="b" * 64, node_id=2, user_prompt="p2", agent_response="r2",
+    w.put(hash_version=2, tx_hash="b" * 64, node_id=2, user_prompt="p2", agent_response="r2",
           memory_type="episodic", fork="episodic", ts=2.0)
     r = ThoughtSidecarReader(d)
     rows = r.iter_all(limit=10)
@@ -97,7 +97,7 @@ def test_tx_content_deref_reads_sidecar(tmp_path):
     from titan_hcl.synthesis.tx_index_builder import TxContentDeref
     d = str(tmp_path)
     w = ThoughtSidecar(d)
-    w.put(tx_hash="f" * 64, node_id=7,
+    w.put(hash_version=2, tx_hash="f" * 64, node_id=7,
           user_prompt="I love spaghetti carbonara",
           agent_response="Great choice!", memory_type="declarative",
           fork="declarative", ts=1.0)

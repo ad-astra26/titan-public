@@ -865,7 +865,7 @@ def _anchor_promoted_node(node: dict, *, now: float, sidecar, ctx):
     """Anchor ONE promoted memory_node to the synthesis spine — the single promotion mechanic, shared by the LIVE
     meditation loop and the Phase-D backfill (D).
     """
-    from titan_hcl.synthesis.promotion_anchor import build_promotion_tx
+    from titan_hcl.synthesis.promotion_anchor import HASH_VERSION, build_promotion_tx
     node_id = node.get("id")
     try:
         payload, tx_hash = build_promotion_tx(node, now=now)
@@ -892,7 +892,7 @@ def _anchor_promoted_node(node: dict, *, now: float, sidecar, ctx):
             user_prompt=node.get("user_prompt", "") or "",
             agent_response=node.get("agent_response", "") or "",
             memory_type=payload["thought_type"], fork=payload["fork"],
-            ts=now, felt=_felt)
+            ts=now, felt=_felt, hash_version=HASH_VERSION)
     return tx_hash
 
 
