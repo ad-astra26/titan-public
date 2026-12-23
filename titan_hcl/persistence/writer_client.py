@@ -127,16 +127,9 @@ class InnerMemoryWriterClient:
         asyncio.set_event_loop(self._loop)
         # Create asyncio primitives inside this loop
         self._connect_lock = asyncio.Lock()
+        self._end = asyncio.Event()
         try:
             self._loop.run_until_complete(self._init_and_run())
-        except RuntimeError as e:
-            _msg = str(e)
-            _shutdown_msg = "Event loop stopped before Future completed" in _msg
-            if self._closed and _shutdown_msg:
-                logger.info(
-                    "[imw.client] loop exited via shutdown signal (expected)")
-            else:
-                logger.error("[imw.client] loop crashed: %s", e, exc_info=True)
         except Exception as e:
             logger.error("[imw.client] loop crashed: %s", e, exc_info=True)
         finally:
@@ -147,16 +140,32 @@ class InnerMemoryWriterClient:
                              key='persistence.writer_client.InnerMemoryWriterClient._loop_main.line123', throttle=100)
 
     async def _init_and_run(self) -> None:
+        """The loop's whole life. It ends here and nowhere else, after `close()` has set `_end`."""
+        try:
+            await self._open_and_replay()
+            self._started.set()
+            await self._end.wait()
+        finally:
+            await self._let_go()
+
+    async def _let_go(self) -> None:
+        """Whoever still waits here is told so; an unanswered write stays in the journal."""
+        others = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in others:
+            task.cancel()
+        await asyncio.gather(*others, return_exceptions=True)
+        if self._transport is not None:
+            await self._transport.close()
+        if self._journal is not None:
+            self._journal.close()
+
+    async def _open_and_replay(self) -> None:
         instance = Path(self._cfg.socket_path).stem or "imw"
         journal_path = Path(self._cfg.journal_dir) / f"{instance}_{os.getpid()}.jrn"
         self._journal = CallerJournal(str(journal_path), pid=os.getpid())
         await self._connect_with_retry()
         # Replay unacked records from this PID's journal (if any survived from a previous crash)
         await self._replay_own_journal()
-        self._started.set()
-        # Keep loop alive
-        while not self._closed:
-            await asyncio.sleep(0.5)
 
     async def _connect_with_retry(self) -> None:
         if self._connect_lock is None:
@@ -605,19 +614,17 @@ class InnerMemoryWriterClient:
         if self._closed:
             return
         self._closed = True
-        if self._loop is not None:
-            async def _stop():
-                if self._transport is not None:
-                    await self._transport.close()
-                if self._journal is not None:
-                    self._journal.close()
-            fut = asyncio.run_coroutine_threadsafe(_stop(), self._loop)
-            try:
-                fut.result(timeout=3.0)
-            except Exception as _swallow_exc:
-                swallow_warn('[persistence.writer_client] InnerMemoryWriterClient.close: fut.result(timeout=3.0)', _swallow_exc,
-                             key='persistence.writer_client.InnerMemoryWriterClient.close.line525', throttle=100)
-            self._loop.call_soon_threadsafe(self._loop.stop)
+        if self._loop is None:
+            return
+        try:
+            self._loop.call_soon_threadsafe(self._end.set)
+        except RuntimeError:
+            return      # the loop ended before, by a crash it has logged
+        if threading.current_thread() is self._thread:
+            return      # it ends as soon as this call is over
+        self._thread.join(timeout=4.0)
+        if self._thread.is_alive():
+            logger.warning("[imw.client] %s: the connection did not close within 4 s", self._cfg.socket_path)
 
 
 
