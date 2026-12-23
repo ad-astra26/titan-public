@@ -13,6 +13,7 @@ from titan_hcl.logic.timechain import (
     HEADER_SIZE,
     BlockHeader,
     BlockPayload,
+    walk_chain_file,
 )
 
 
@@ -62,23 +63,12 @@ def read_block_content_at(
 
 def iter_block_contents(chain_path: Path) -> Iterator[Tuple[int, str, str, dict]]:
     """Yield (block_height, thought_type, source, content) for each block."""
-    with open(chain_path, "rb") as f:
-        while True:
-            header_data = f.read(HEADER_SIZE)
-            if len(header_data) < HEADER_SIZE:
-                return
-            header = BlockHeader.from_bytes(header_data)
-            f.read(header.cross_ref_count * CROSS_REF_SIZE)
-            len_data = f.read(4)
-            if len(len_data) < 4:
-                return
-            payload_len = struct.unpack(">I", len_data)[0]
-            payload_data = f.read(payload_len)
-            if len(payload_data) < payload_len:
-                return
-            try:
-                payload = BlockPayload.from_bytes(payload_data)
-            except Exception:
-                continue
-            content = payload.content if isinstance(payload.content, dict) else {}
-            yield header.block_height, payload.thought_type, payload.source, content
+    for piece in walk_chain_file(chain_path):
+        if piece.kind != "block":
+            continue
+        try:
+            payload = piece.to_block().payload
+        except Exception:
+            continue
+        content = payload.content if isinstance(payload.content, dict) else {}
+        yield piece.header.block_height, payload.thought_type, payload.source, content

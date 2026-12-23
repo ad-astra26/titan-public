@@ -8,7 +8,7 @@ import struct
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 import msgpack
 
@@ -232,6 +232,97 @@ class Block:
                 + self.header.cross_ref_count * CROSS_REF_SIZE
                 + 4  # payload length prefix
                 + len(self.payload.to_bytes()))
+
+
+# ── Walking a chain file ───────────────────────────────────────────────
+
+# Where a header holds the hash of the block before it, and how far ahead a successor is looked for.
+_PREV_HASH_AT = struct.calcsize(">BQdQ")
+_SUCCESSOR_WITHIN_BYTES = 16 * 1024 * 1024
+
+
+@dataclass
+class ChainPiece:
+    """One stretch of a chain file, in file order."""
+    kind: str
+    offset: int
+    end: int
+    header: Optional[BlockHeader] = None
+    header_bytes: bytes = b""
+    cross_ref_bytes: bytes = b""
+    payload_bytes: Optional[bytes] = None
+    follows: bool = True
+    payload_ok: bool = True
+
+    def to_block(self) -> "Block":
+        """The whole block; raises when its text cannot be read."""
+        refs = [CrossRef.from_bytes(self.cross_ref_bytes[i:i + CROSS_REF_SIZE])
+                for i in range(0, len(self.cross_ref_bytes), CROSS_REF_SIZE)]
+        if self.payload_bytes is None:
+            raise ValueError(f"the block at offset {self.offset} has no readable payload")
+        return Block(header=self.header, cross_refs=refs, payload=BlockPayload.from_bytes(self.payload_bytes))
+
+
+def _read_piece(f, offset: int) -> Optional[ChainPiece]:
+    """The bytes at `offset` read as a block, or None when they do not fit into the file."""
+    f.seek(offset)
+    header_bytes = f.read(HEADER_SIZE)
+    if len(header_bytes) < HEADER_SIZE:
+        return None
+    header = BlockHeader.from_bytes(header_bytes)
+    refs = f.read(header.cross_ref_count * CROSS_REF_SIZE)
+    length = f.read(4)
+    if len(length) < 4:
+        return None
+    size = struct.unpack(">I", length)[0]
+    payload = f.read(size)
+    if len(payload) < size:
+        return None
+    return ChainPiece("block", offset, offset + HEADER_SIZE + len(refs) + 4 + size, header, header_bytes, refs,
+                      payload, payload_ok=sha256(payload) == header.payload_hash)
+
+
+def _find_successor(f, offset: int, block_hash: bytes) -> Optional[ChainPiece]:
+    """The next whole block behind `offset` that names `block_hash` as the block before it."""
+    f.seek(offset)
+    window = f.read(_SUCCESSOR_WITHIN_BYTES)
+    at = window.find(block_hash, _PREV_HASH_AT + 1)
+    while at >= 0:
+        piece = _read_piece(f, offset + at - _PREV_HASH_AT)
+        if piece is not None and piece.payload_ok:
+            return piece
+        at = window.find(block_hash, at + 1)
+    return None
+
+
+def walk_chain_file(path, offset: int = 0, prev_hash: Optional[bytes] = None) -> Iterator[ChainPiece]:
+    """Every piece of a chain file from `offset` on. THE one way to walk a chain: read only, never raises on content."""
+    with open(path, "rb") as f:
+        size = f.seek(0, 2)
+        last = prev_hash
+        while offset < size:
+            piece = _read_piece(f, offset)
+            if piece is None or not piece.payload_ok:
+                f.seek(offset)
+                head = f.read(HEADER_SIZE)
+                named = head[_PREV_HASH_AT:_PREV_HASH_AT + 32]
+                expected = last if last is not None else named
+                successor = _find_successor(f, offset, expected) if len(expected) == 32 else None
+                if successor is not None:
+                    yield ChainPiece("interrupted_write", offset, successor.offset)
+                    piece = successor
+                elif piece is None:
+                    # Its length cannot be right. The block behind it still names its hash.
+                    successor = _find_successor(f, offset, sha256(head)) if len(head) == HEADER_SIZE else None
+                    if successor is None:
+                        stopped = len(named) < 32 or named == expected
+                        yield ChainPiece("interrupted_write" if stopped else "unreadable", offset, size)
+                        return
+                    piece = ChainPiece("block", offset, successor.offset, BlockHeader.from_bytes(head), head,
+                                       payload_ok=False)
+            piece.follows = last is None or piece.header.prev_hash == last
+            yield piece
+            last, offset = sha256(piece.header_bytes), piece.end
 
 
 # ── TimeChain Core ─────────────────────────────────────────────────────
@@ -800,51 +891,28 @@ class TimeChain:
             return self._data_dir / f"chain_{name}.bin"
         return self._sidechain_dir / f"sc_{fork_id:04d}.bin"
 
+    def _last_piece(self, path: Path) -> Optional[ChainPiece]:
+        """The last block in a chain file; None when there is none or the file's end cannot be read."""
+        last = None
+        for piece in walk_chain_file(path):
+            if piece.kind == "block":
+                last = piece
+            elif piece.kind == "unreadable":
+                logger.error("[TimeChain] %s: unreadable from byte %d to its end — its height is taken from "
+                             "the index", path.name, piece.offset)
+                return None
+        return last
+
     def _get_file_tip_height(self, path: Path) -> Optional[int]:
-        """Scan a chain file to find the last block's height."""
-        try:
-            last_height = None
-            with open(path, "rb") as f:
-                while True:
-                    header_data = f.read(HEADER_SIZE)
-                    if len(header_data) < HEADER_SIZE:
-                        break
-                    header = BlockHeader.from_bytes(header_data)
-                    last_height = header.block_height
-                    # Skip cross-refs + payload
-                    f.read(header.cross_ref_count * CROSS_REF_SIZE)
-                    len_data = f.read(4)
-                    if len(len_data) < 4:
-                        break
-                    payload_len = struct.unpack(">I", len_data)[0]
-                    f.read(payload_len)
-            return last_height
-        except Exception:
-            return None
+        """The height of the last block in a chain file."""
+        last = self._last_piece(path)
+        return last.header.block_height if last else None
 
     def _read_last_block_from_file(self, fork_id: int,
                                     path: Path) -> Optional[Block]:
         """Read the last block from a chain file."""
-        try:
-            last_offset = 0
-            with open(path, "rb") as f:
-                while True:
-                    pos = f.tell()
-                    header_data = f.read(HEADER_SIZE)
-                    if len(header_data) < HEADER_SIZE:
-                        break
-                    header = BlockHeader.from_bytes(header_data)
-                    last_offset = pos
-                    # Skip cross-refs + payload
-                    f.read(header.cross_ref_count * CROSS_REF_SIZE)
-                    len_data = f.read(4)
-                    if len(len_data) < 4:
-                        break
-                    payload_len = struct.unpack(">I", len_data)[0]
-                    f.read(payload_len)
-            return self._read_block_at_offset(fork_id, last_offset)
-        except Exception:
-            return None
+        last = self._last_piece(path)
+        return self._read_block_at_offset(fork_id, last.offset) if last else None
 
     def _append_block_to_file(self, block: Block):
         """Append a block to its fork's chain file."""
@@ -1120,68 +1188,54 @@ class TimeChain:
 
         end_offset = start_offset
         try:
-            with open(path, "rb") as f:
-                if start_offset:
-                    f.seek(start_offset)
-                while True:
-                    pos = f.tell()
-                    header_data = f.read(HEADER_SIZE)
-                    if len(header_data) == 0:
-                        break  # EOF
-                    if len(header_data) < HEADER_SIZE:
-                        return False, f"Truncated header at height {height}", None
+            for piece in walk_chain_file(path, start_offset, prev_hash if resume is not None else None):
+                if piece.kind == "interrupted_write":
+                    continue
+                if piece.kind == "unreadable":
+                    return False, f"Unreadable from height {height} on (pos {piece.offset})", None
+                header = piece.header
 
-                    header = BlockHeader.from_bytes(header_data)
+                # On first block, detect genesis-era height offset (blocks
+                # created before the tip_height=-1 fix start at 1, not 0)
+                if height == 0 and header.block_height == 1 and fork_id != FORK_MAIN:
+                    height_offset = 1
 
-                    # On first block, detect genesis-era height offset (blocks
-                    # created before the tip_height=-1 fix start at 1, not 0)
-                    if height == 0 and header.block_height == 1 and fork_id != FORK_MAIN:
-                        height_offset = 1
+                # Verify height sequence (accounting for offset)
+                if header.block_height != height + height_offset:
+                    return False, (f"Height mismatch at pos {piece.offset}: "
+                                  f"expected {height + height_offset}, "
+                                  f"got {header.block_height}"), None
 
-                    # Verify height sequence (accounting for offset)
-                    if header.block_height != height + height_offset:
-                        return False, (f"Height mismatch at pos {pos}: "
-                                      f"expected {height + height_offset}, "
-                                      f"got {header.block_height}"), None
+                # Verify prev_hash chain
+                if height == 0 and fork_id == FORK_MAIN:
+                    expected_prev = GENESIS_PREV_HASH
+                elif height == 0 and height_offset == 0:
+                    expected_prev = self.genesis_hash
+                elif height == 0 and height_offset > 0:
+                    # Genesis-era forks used GENESIS_PREV_HASH as first prev
+                    expected_prev = GENESIS_PREV_HASH
+                else:
+                    expected_prev = prev_hash
 
-                    # Verify prev_hash chain
-                    if height == 0 and fork_id == FORK_MAIN:
-                        expected_prev = GENESIS_PREV_HASH
-                    elif height == 0 and height_offset == 0:
-                        expected_prev = self.genesis_hash
-                    elif height == 0 and height_offset > 0:
-                        # Genesis-era forks used GENESIS_PREV_HASH as first prev
-                        expected_prev = GENESIS_PREV_HASH
-                    else:
-                        expected_prev = prev_hash
+                if header.prev_hash != expected_prev:
+                    return False, (f"Chain break at height {height}: "
+                                  f"prev_hash mismatch (expected "
+                                  f"{expected_prev.hex()[:12]}..., got "
+                                  f"{header.prev_hash.hex()[:12]}...)"), None
 
-                    if header.prev_hash != expected_prev:
-                        return False, (f"Chain break at height {height}: "
-                                      f"prev_hash mismatch (expected "
-                                      f"{expected_prev.hex()[:12]}..., got "
-                                      f"{header.prev_hash.hex()[:12]}...)"), None
+                if not piece.payload_ok:
+                    return False, f"Payload tampered at height {height}", None
 
-                    # Read cross-refs (skip)
-                    f.read(header.cross_ref_count * CROSS_REF_SIZE)
-
-                    # Read payload and verify hash
-                    len_data = f.read(4)
-                    if len(len_data) < 4:
-                        return False, f"Truncated payload length at height {height}", None
-                    payload_len = struct.unpack(">I", len_data)[0]
-                    payload_data = f.read(payload_len)
-                    if len(payload_data) < payload_len:
-                        return False, f"Truncated payload at height {height}", None
-
-                    if sha256(payload_data) != header.payload_hash:
-                        return False, f"Payload tampered at height {height}", None
-
-                    prev_hash = sha256(header_data)
-                    height += 1
-                    end_offset = f.tell()
+                prev_hash = sha256(piece.header_bytes)
+                height += 1
+                end_offset = piece.end
 
         except Exception as e:
             return False, f"Verification error: {e}", None
+
+        tip = self._fork_tips.get(fork_id, (-1, b""))[0]
+        if tip >= height + height_offset:
+            return False, f"Truncated at height {height}: the index knows height {tip}", None
 
         new_resume = {
             "offset": end_offset,
@@ -1617,50 +1671,41 @@ class TimeChain:
             def _scan_into_memory(fork_id: int, path: Path) -> int:
                 """Read a chain file end-to-end, append rows to block_rows, update tip_per_fork. Returns blocks scanned."""
                 count = 0
-                with open(path, "rb") as f:
-                    while True:
-                        offset = f.tell()
-                        hdr_data = f.read(HEADER_SIZE)
-                        if len(hdr_data) < HEADER_SIZE:
-                            break
-                        header = BlockHeader.from_bytes(hdr_data)
-                        # Skip cross-refs (they're recorded but rebuild
-                        # doesn't restore the cross_refs column — that's
-                        # available in the chain file if needed).
-                        f.read(header.cross_ref_count * CROSS_REF_SIZE)
-                        len_data = f.read(4)
-                        if len(len_data) < 4:
-                            break
-                        payload_len = struct.unpack(">I", len_data)[0]
-                        payload_data = f.read(payload_len)
-                        if len(payload_data) < payload_len:
-                            break
-                        payload = BlockPayload.from_bytes(payload_data)
-                        block = Block(
-                            header=header, cross_refs=[], payload=payload)
-                        bh = block.block_hash
-                        refs_str = "[]"  # cross_refs not preserved on rebuild
-                        tags_str = str(payload.tags) if payload.tags else ""
-                        block_rows.append((
-                            bh,
-                            header.fork_id,
-                            header.block_height,
-                            header.timestamp,
-                            header.epoch_id,
-                            payload.thought_type,
-                            payload.source,
-                            payload.significance,
-                            header.chi_spent,
-                            0.0, 0.0, 0.0,  # neuromods (not preserved on rebuild)
-                            tags_str,
-                            refs_str,
-                            payload.db_ref,
-                            offset,
-                        ))
-                        cur = tip_per_fork.get(fork_id)
-                        if cur is None or header.block_height > cur[0]:
-                            tip_per_fork[fork_id] = (header.block_height, bh)
-                        count += 1
+                for piece in walk_chain_file(path):
+                    if piece.kind != "block":
+                        logger.warning("[TimeChain] fork %d: %s at byte %d, %d bytes", fork_id, piece.kind,
+                                       piece.offset, piece.end - piece.offset)
+                        continue
+                    header = piece.header
+                    try:
+                        payload = piece.to_block().payload
+                    except Exception as e:
+                        logger.error("[TimeChain] fork %d height %d is not indexed, its text cannot be read: %s",
+                                     fork_id, header.block_height, e)
+                        continue
+                    bh = sha256(piece.header_bytes)
+                    refs_str = "[]"  # cross_refs not preserved on rebuild
+                    tags_str = str(payload.tags) if payload.tags else ""
+                    block_rows.append((
+                        bh,
+                        header.fork_id,
+                        header.block_height,
+                        header.timestamp,
+                        header.epoch_id,
+                        payload.thought_type,
+                        payload.source,
+                        payload.significance,
+                        header.chi_spent,
+                        0.0, 0.0, 0.0,  # neuromods (not preserved on rebuild)
+                        tags_str,
+                        refs_str,
+                        payload.db_ref,
+                        piece.offset,
+                    ))
+                    cur = tip_per_fork.get(fork_id)
+                    if cur is None or header.block_height > cur[0]:
+                        tip_per_fork[fork_id] = (header.block_height, bh)
+                    count += 1
                 return count
 
             scan_t0 = time.time()
@@ -1717,34 +1762,3 @@ class TimeChain:
                 scan_elapsed, insert_elapsed, scan_elapsed + insert_elapsed)
         finally:
             conn.close()
-
-    def _scan_chain_file(self, fork_id: int, path: Path):
-        """Scan a chain file and index all blocks."""
-        with open(path, "rb") as f:
-            while True:
-                offset = f.tell()
-                header_data = f.read(HEADER_SIZE)
-                if len(header_data) < HEADER_SIZE:
-                    break
-
-                header = BlockHeader.from_bytes(header_data)
-
-                # Skip cross-refs
-                f.read(header.cross_ref_count * CROSS_REF_SIZE)
-
-                # Read payload
-                len_data = f.read(4)
-                if len(len_data) < 4:
-                    break
-                payload_len = struct.unpack(">I", len_data)[0]
-                payload_data = f.read(payload_len)
-                if len(payload_data) < payload_len:
-                    break
-
-                payload = BlockPayload.from_bytes(payload_data)
-                block = Block(header=header, cross_refs=[], payload=payload)
-
-                self._index_block(block, offset)
-                self._update_fork_tip(fork_id, header.block_height,
-                                      block.block_hash)
-                self._total_blocks += 1

@@ -1,6 +1,7 @@
 """titan_hcl/logic/timechain_integrity.py — Self-Healing TimeChain."""
 
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -21,7 +22,7 @@ class CorruptionReport:
     fork_name: str
     valid: bool
     corruption_height: Optional[int]  # First corrupted block, None if valid
-    corruption_type: str  # "none", "hash_break", "payload_tamper", "truncated", "height_gap"
+    corruption_type: str  # "none", "interrupted_write" (no damage), "hash_break", "payload_tamper", "truncated", …
     total_blocks: int  # Blocks successfully verified before corruption
     detail: str
     salvageable_after: int  # Blocks after corruption that are still readable
@@ -82,8 +83,7 @@ class ChainIntegrity:
     def scan_fork(self, fork_id: int) -> CorruptionReport:
         """Deep scan a fork file to find the exact corruption point."""
         from titan_hcl.logic.timechain import (
-            HEADER_SIZE, CROSS_REF_SIZE, GENESIS_PREV_HASH,
-            FORK_MAIN, BlockHeader, sha256,
+            GENESIS_PREV_HASH, FORK_MAIN, sha256, walk_chain_file,
         )
 
         fork_name = self._resolve_fork_name(fork_id)
@@ -99,127 +99,85 @@ class ChainIntegrity:
         genesis_hash = self._get_genesis_hash()
 
         prev_hash = GENESIS_PREV_HASH
-        corruption_height = None
-        corruption_type = "none"
-        corruption_detail = ""
+        found = None  # the first finding: (height, type, detail)
         height = 0
         height_offset = 0  # Non-zero for forks with genesis-era off-by-one
-        salvageable_after = 0
         post_corruption_readable = 0
-
+        interrupted = []
         try:
-            with open(path, "rb") as f:
-                while True:
-                    pos = f.tell()
-                    header_data = f.read(HEADER_SIZE)
-                    if len(header_data) == 0:
-                        break  # Clean EOF
-                    if len(header_data) < HEADER_SIZE:
-                        if corruption_height is None:
-                            corruption_height = height
-                            corruption_type = "truncated"
-                            corruption_detail = f"Truncated header at height {height}"
-                        break
+            for piece in walk_chain_file(path):
+                if piece.kind == "interrupted_write":
+                    interrupted.append(piece)
+                    continue
+                if piece.kind == "unreadable":
+                    found = found or (height, "truncated", f"Unreadable from height {height} on (pos {piece.offset})")
+                    break
+                header = piece.header
 
-                    try:
-                        header = BlockHeader.from_bytes(header_data)
-                    except Exception as e:
-                        if corruption_height is None:
-                            corruption_height = height
-                            corruption_type = "parse_error"
-                            corruption_detail = f"Cannot parse header at height {height}: {e}"
-                        break
+                # On first block, detect genesis-era height offset
+                if height == 0 and header.block_height == 1 and fork_id != FORK_MAIN:
+                    height_offset = 1
 
-                    # On first block, detect genesis-era height offset
-                    if height == 0 and header.block_height == 1 and fork_id != FORK_MAIN:
-                        height_offset = 1
+                if height == 0 and fork_id == FORK_MAIN:
+                    expected = GENESIS_PREV_HASH
+                elif height == 0 and height_offset == 0:
+                    expected = genesis_hash
+                elif height == 0 and height_offset > 0:
+                    # Genesis-era forks used GENESIS_PREV_HASH as first prev
+                    expected = GENESIS_PREV_HASH
+                else:
+                    expected = prev_hash
 
-                    # Check height sequence (accounting for offset)
-                    if header.block_height != height + height_offset:
-                        if corruption_height is None:
-                            corruption_height = height
-                            corruption_type = "height_gap"
-                            corruption_detail = (f"Height gap at pos {pos}: "
-                                                f"expected {height + height_offset}, "
-                                                f"got {header.block_height}")
-
-                    # Check prev_hash chain
-                    if corruption_height is None:
-                        if height == 0 and fork_id == FORK_MAIN:
-                            expected = GENESIS_PREV_HASH
-                        elif height == 0 and height_offset == 0:
-                            expected = genesis_hash
-                        elif height == 0 and height_offset > 0:
-                            # Genesis-era forks used GENESIS_PREV_HASH as first prev
-                            expected = GENESIS_PREV_HASH
-                        else:
-                            expected = prev_hash
-
-                        if header.prev_hash != expected:
-                            corruption_height = height
-                            corruption_type = "hash_break"
-                            corruption_detail = (f"Chain break at height {height}: "
-                                                f"expected {expected.hex()[:12]}..., "
-                                                f"got {header.prev_hash.hex()[:12]}...")
-
-                    # Read cross-refs
-                    xref_data = f.read(header.cross_ref_count * CROSS_REF_SIZE)
-                    if len(xref_data) < header.cross_ref_count * CROSS_REF_SIZE:
-                        if corruption_height is None:
-                            corruption_height = height
-                            corruption_type = "truncated"
-                            corruption_detail = f"Truncated cross-refs at height {height}"
-                        break
-
-                    # Read payload
-                    len_data = f.read(4)
-                    if len(len_data) < 4:
-                        if corruption_height is None:
-                            corruption_height = height
-                            corruption_type = "truncated"
-                            corruption_detail = f"Truncated payload length at height {height}"
-                        break
-
-                    payload_len = struct.unpack(">I", len_data)[0]
-                    payload_data = f.read(payload_len)
-                    if len(payload_data) < payload_len:
-                        if corruption_height is None:
-                            corruption_height = height
-                            corruption_type = "truncated"
-                            corruption_detail = f"Truncated payload at height {height}"
-                        break
-
-                    # Verify payload hash
-                    if sha256(payload_data) != header.payload_hash:
-                        if corruption_height is None:
-                            corruption_height = height
-                            corruption_type = "payload_tamper"
-                            corruption_detail = f"Payload hash mismatch at height {height}"
-
-                    # Track salvageable blocks after corruption
-                    if corruption_height is not None and height > corruption_height:
+                if found is not None:
+                    if height > found[0] and piece.payload_ok:
                         post_corruption_readable += 1
+                elif header.block_height != height + height_offset:
+                    found = (height, "height_gap", f"Height gap at pos {piece.offset}: expected "
+                                                   f"{height + height_offset}, got {header.block_height}")
+                elif header.prev_hash != expected:
+                    found = (height, "hash_break", f"Chain break at height {height}: expected "
+                                                   f"{expected.hex()[:12]}..., got {header.prev_hash.hex()[:12]}...")
+                elif not piece.payload_ok:
+                    found = (height, "payload_tamper", f"Payload hash mismatch at height {height}")
 
-                    prev_hash = sha256(header_data)
-                    height += 1
-
+                prev_hash = sha256(piece.header_bytes)
+                height += 1
         except Exception as e:
-            if corruption_height is None:
-                corruption_height = height
-                corruption_type = "io_error"
-                corruption_detail = f"I/O error at height {height}: {e}"
+            found = found or (height, "io_error", f"I/O error at height {height}: {e}")
 
-        valid = corruption_height is None
+        # A chain that lost its end looks like an interrupted write; the index knows the blocks that were there.
+        indexed = self._highest_indexed_block(fork_id)
+        if found is None and indexed is not None and indexed >= height + height_offset:
+            found = (height, "truncated", f"The file ends before height {height}, the index knows height {indexed}")
+
+        if found is None:
+            detail = f"Valid ({height} blocks)"
+            if interrupted:
+                detail += (f", {len(interrupted)} interrupted write(s) stepped over at "
+                           + ", ".join(f"byte {p.offset} ({p.end - p.offset} bytes)" for p in interrupted))
+            found = (None, "interrupted_write" if interrupted else "none", detail)
         return CorruptionReport(
             fork_id=fork_id,
             fork_name=fork_name,
-            valid=valid,
-            corruption_height=corruption_height,
-            corruption_type=corruption_type,
+            valid=found[0] is None,
+            corruption_height=found[0],
+            corruption_type=found[1],
             total_blocks=height,
-            detail=corruption_detail if not valid else f"Valid ({height} blocks)",
+            detail=found[2],
             salvageable_after=post_corruption_readable,
         )
+
+    def _highest_indexed_block(self, fork_id: int) -> Optional[int]:
+        """The highest height the index names for this fork, None without an index."""
+        db_path = self._data_dir / "index.db"
+        if not db_path.exists():
+            return None
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
+        try:
+            return conn.execute("SELECT MAX(block_height) FROM block_index WHERE fork_id = ?",
+                                (fork_id,)).fetchone()[0]
+        finally:
+            conn.close()
 
     def scan_all(self) -> list[CorruptionReport]:
         """Scan all forks for corruption."""
@@ -345,7 +303,7 @@ class ChainIntegrity:
                     corruption: CorruptionReport) -> RepairResult:
         """Tier 2: No backup available. Truncate + re-harvest + re-commit."""
         from titan_hcl.logic.timechain import (
-            TimeChain, BlockPayload, sha256,
+            TimeChain, walk_chain_file,
         )
 
         fork_name = self._resolve_fork_name(fork_id)
@@ -393,7 +351,8 @@ class ChainIntegrity:
 
         # Step 3: Truncate chain file to last valid block
         if valid_blocks:
-            total_valid_bytes = sum(blk.total_size() for blk in valid_blocks)
+            pieces = (p for p in walk_chain_file(local_path) if p.kind == "block")
+            total_valid_bytes = next(itertools.islice(pieces, len(valid_blocks) - 1, None)).end
             with open(local_path, "r+b") as f:
                 f.truncate(total_valid_bytes)
             logger.info("[Integrity] Truncated %s to %d valid blocks (%d bytes)",
@@ -596,66 +555,34 @@ class ChainIntegrity:
         return self._data_dir / "sidechains" / f"sc_{fork_id:04d}.bin"
 
     def _get_genesis_hash(self) -> bytes:
-        from titan_hcl.logic.timechain import TimeChain, GENESIS_PREV_HASH
-        try:
-            tc = TimeChain(data_dir=str(self._data_dir), titan_id=self._titan_id)
-            return tc.genesis_hash if tc.has_genesis else GENESIS_PREV_HASH
-        except Exception:
-            return GENESIS_PREV_HASH
+        """The hash of the main chain's first block, read from its file: a check opens no TimeChain, which may write."""
+        from titan_hcl.logic.timechain import GENESIS_PREV_HASH, sha256, walk_chain_file
+        path = self._data_dir / "chain_main.bin"
+        first = next(walk_chain_file(path), None) if path.exists() else None
+        return sha256(first.header_bytes) if first is not None and first.kind == "block" else GENESIS_PREV_HASH
 
     def _read_blocks_from_file(self, path: Path,
                                 start_height: int,
                                 end_height: int) -> list:
         """Read blocks from a chain file between start_height and end_height."""
-        from titan_hcl.logic.timechain import (
-            HEADER_SIZE, CROSS_REF_SIZE, BlockHeader, BlockPayload,
-            Block, CrossRef,
-        )
+        from titan_hcl.logic.timechain import walk_chain_file
 
         blocks = []
         if not path.exists():
             return blocks
 
-        try:
-            with open(path, "rb") as f:
-                height = 0
-                while height < end_height:
-                    header_data = f.read(HEADER_SIZE)
-                    if len(header_data) < HEADER_SIZE:
-                        break
-
-                    try:
-                        header = BlockHeader.from_bytes(header_data)
-
-                        xrefs = []
-                        for _ in range(header.cross_ref_count):
-                            xr_data = f.read(CROSS_REF_SIZE)
-                            if len(xr_data) == CROSS_REF_SIZE:
-                                xrefs.append(CrossRef.from_bytes(xr_data))
-
-                        len_data = f.read(4)
-                        if len(len_data) < 4:
-                            break
-                        payload_len = struct.unpack(">I", len_data)[0]
-                        payload_data = f.read(payload_len)
-
-                        if len(payload_data) == payload_len:
-                            payload = BlockPayload.from_bytes(payload_data)
-                            block = Block(header=header, cross_refs=xrefs,
-                                         payload=payload)
-                        else:
-                            block = None
-                    except Exception:
-                        block = None
-                        # Skip to next block attempt (unreliable)
-                        break
-
-                    if height >= start_height:
-                        blocks.append(block)
-                    height += 1
-
-        except Exception as e:
-            logger.debug("[Integrity] Read error at height %d: %s", height, e)
+        height = 0
+        for piece in walk_chain_file(path):
+            if height >= end_height or piece.kind == "unreadable":
+                break
+            if piece.kind != "block":
+                continue
+            if height >= start_height:
+                try:
+                    blocks.append(piece.to_block())
+                except Exception:
+                    blocks.append(None)
+            height += 1
 
         return blocks
 
