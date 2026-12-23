@@ -75,6 +75,10 @@ class ChainArchive:
                 "CREATE INDEX IF NOT EXISTS idx_ca_unconsol_recent "
                 "ON chain_archive(dream_consolidated, created_at DESC)"
             )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ca_source_recent "
+                "ON chain_archive(source, created_at)"
+            )
             db.commit()
             db.close()
         except Exception as e:

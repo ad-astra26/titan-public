@@ -105,6 +105,10 @@ class EpisodicMemory:
             CREATE INDEX IF NOT EXISTS idx_ep_person
             ON episodic_memory(person_id)
         """)
+        self._conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_ep_created
+            ON episodic_memory(created_at)
+        """)
         self._conn.commit()
 
     def record_episode(
