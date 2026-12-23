@@ -1229,7 +1229,8 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
             _t_med_start = time.time()
             logger.info("[MemoryWorker] [LAT] meditation t+0.000s: handler entered, running cycle...")
             try:
-                from titan_hcl.logic.meditation import MeditationEpoch
+                from titan_hcl.logic.meditation import (
+                    MeditationEpoch, _eel_weak_delta, classify_research_node)
                 # Create a lightweight meditation instance
                 med = MeditationEpoch(
                     memory_graph=memory,
@@ -1269,6 +1270,21 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                 for _i, node in enumerate(candidates):
                     _send_heartbeat(send_queue, name)  # keep alive during long scoring loop
                     last_heartbeat = time.time()
+                    # the person it was given to judges a researched
+                    # answer, not the scorer. Disputed → let go (researched again
+                    # when the topic returns); confirmed or unanswered → kept.
+                    if "acquired:research" in (node.get("tags") or []):
+                        _verdict, _cs = classify_research_node(node, _eel_weak_delta())
+                        if _verdict == "promote":
+                            promoted_nodes.append((node, 5))
+                        else:
+                            with ctx.write_lock:
+                                loop.run_until_complete(memory.prune_mempool_node(node["id"]))
+                            pruned += 1
+                        logger.info(
+                            "[MemoryWorker] meditation: researched node #%d → %s "
+                            "(confirmation=%.2f)", _i, _verdict, _cs)
+                        continue
                     _t_score_one = time.time()
                     try:
                         score, intensity = loop.run_until_complete(
