@@ -48,6 +48,7 @@ class ThoughtSidecar:
         for column, kind in (("felt", "TEXT"), ("hash_version", "INTEGER NOT NULL DEFAULT 1")):
             if column not in present:
                 self._conn.execute(f"ALTER TABLE thought_content ADD COLUMN {column} {kind}")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_tc_node ON thought_content(node_id)")
         self._conn.commit()
 
     def put(self, *, tx_hash: str, node_id, user_prompt: str,
@@ -84,8 +85,9 @@ class ThoughtSidecar:
 class ThoughtSidecarReader:
     """Read-only, lock-free reader for any consumer process (recall deref)."""
 
-    def __init__(self, data_dir: str):
+    def __init__(self, data_dir: str, timeout_s: float = 2.0):
         self._path = _sidecar_path(data_dir)
+        self._timeout_s = timeout_s
         self._conn: Optional[sqlite3.Connection] = None
         self._lock = threading.Lock()
 
@@ -96,7 +98,7 @@ class ThoughtSidecarReader:
             return None
         try:
             conn = sqlite3.connect(
-                self._path, check_same_thread=False, timeout=2.0)
+                self._path, check_same_thread=False, timeout=self._timeout_s)
             conn.execute("PRAGMA query_only=1")
             conn.row_factory = sqlite3.Row
             self._conn = conn
@@ -129,6 +131,20 @@ class ThoughtSidecarReader:
                 logger.debug("[ThoughtSidecarReader] get %s failed: %s",
                              str(tx_hash)[:12], e)
                 return None
+
+    def find(self, *, tx_hashes=(), node_ids=()) -> list:
+        """The rows with one of these hashes or node ids. Raises when the store cannot be read: for a proof, "I could not
+        look" must not turn into an answer of its own.
+        """
+        tx_hashes, node_ids = list(tx_hashes), list(node_ids)
+        with self._lock:
+            conn = self._ensure()
+            if conn is None:
+                raise FileNotFoundError(f"{SIDECAR_NAME} cannot be opened")
+            rows = conn.execute(
+                f"SELECT * FROM thought_content WHERE tx_hash IN ({','.join('?' * len(tx_hashes))}) "
+                f"OR node_id IN ({','.join('?' * len(node_ids))})", tx_hashes + node_ids).fetchall()
+            return [self._as_dict(r) for r in rows]
 
     def keys(self) -> list:
         """Every stored memory's hash. Soft-fail → ``[]``."""

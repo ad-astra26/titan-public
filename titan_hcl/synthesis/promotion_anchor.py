@@ -24,12 +24,17 @@ def _text_hashes(prompt: str, response: str, version: int) -> dict:
             "response_sha256": hashlib.sha256(response.encode()).hexdigest()}
 
 
-def stored_thought_hash(row: dict) -> str:
-    """The hash a stored memory (a `thought_sidecar` row) has now. Differs from its key when it was changed."""
-    _payload, tx_hash = build_promotion_tx(
+def stored_thought(row: dict) -> tuple[dict, str]:
+    """What the chain would be told about a stored memory (a `thought_sidecar` row) as it is now, and its hash. The
+    hash differs from the row's key when the memory was changed.
+    """
+    return build_promotion_tx(
         {"id": row["node_id"], "user_prompt": row["user_prompt"], "agent_response": row["agent_response"]},
         now=row["ts"], version=row["hash_version"], memory_type=row["memory_type"])
-    return tx_hash
+
+
+def stored_thought_hash(row: dict) -> str:
+    return stored_thought(row)[1]
 
 
 def build_promotion_tx(node: dict, *, now: float, version: int = HASH_VERSION,
@@ -71,4 +76,4 @@ def build_promotion_tx(node: dict, *, now: float, version: int = HASH_VERSION,
     return payload, tx_hash
 
 
-__all__ = ["HASH_VERSION", "memory_type_for", "build_promotion_tx", "stored_thought_hash"]
+__all__ = ["HASH_VERSION", "memory_type_for", "build_promotion_tx", "stored_thought", "stored_thought_hash"]

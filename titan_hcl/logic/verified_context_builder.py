@@ -741,7 +741,6 @@ class VerifiedContextBuilder:
     """Orchestrates query parsing → store routing → verification → assembly."""
 
     def __init__(self, data_dir: str = "./data",
-                 memory_verifier=None,
                  known_users: list[str] = None,
                  bus_emit=None):
         self._data_dir = data_dir
@@ -751,7 +750,6 @@ class VerifiedContextBuilder:
         # StoreRouter's thread-local connection cache survives across turns.
         self._query_pool = ThreadPoolExecutor(
             max_workers=8, thread_name_prefix="vcb-query")
-        self._verifier = memory_verifier  # MemoryVerifier instance (optional)
         self._bus_emit = bus_emit
 
     def build(self, query: str, user_id: str = "",
@@ -807,24 +805,11 @@ class VerifiedContextBuilder:
 
             for raw in raw_results:
                 db_ref = raw.get("db_ref")
-                # Check MemoryVerifier if available
-                actual_status = chain_status
-                block_height = None
-                if self._verifier and db_ref:
-                    vr = self._verifier.verify(db_ref)
-                    if vr and vr.authentic:
-                        actual_status = "CHAINED"
-                        block_height = vr.block_height
-                        confidence = 1.0
-                    elif vr and vr.untracked:
-                        actual_status = chain_status  # Use store-level status
-
                 all_records.append(VerifiedRecord(
                     content=raw["content"],
                     source=raw.get("source", store_key),
                     timestamp=raw.get("timestamp", 0),
-                    chain_status=actual_status,
-                    block_height=block_height,
+                    chain_status=chain_status,
                     db_ref=db_ref,
                     confidence=confidence,
                 ))

@@ -10373,16 +10373,12 @@ async def get_v4_timechain_backup_status(request: Request):
         return _error(str(e))
 
 
-# GET /v4/timechain/verify-memories — Verify DB records match block payloads
-async def get_v4_timechain_verify_memories(request: Request,
-                                            fork: int = None,
-                                            limit: int = 200):
-    """Verify that memories in source DBs match their block payload hashes."""
+# GET /v4/timechain/verify-memories — his newest memories against the blocks that sealed them
+async def get_v4_timechain_verify_memories(request: Request, limit: int = 200):
+    """The same check every recalled memory goes through (`synthesis/memory_proof.py`)."""
     try:
-        from titan_hcl.logic.timechain_integrity import ChainIntegrity
-        integrity = ChainIntegrity(data_dir="data/timechain", titan_id="T1")
-        result = integrity.verify_memory_integrity(fork_id=fork, limit=limit)
-        return _ok(result)
+        from titan_hcl.synthesis.memory_proof import check_stored_memories
+        return _ok(await asyncio.to_thread(check_stored_memories, "data", limit))
     except Exception as e:
         logger.error("[Dashboard] /v4/timechain/verify-memories error: %s", e)
         return _error(str(e))
