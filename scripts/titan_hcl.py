@@ -613,13 +613,10 @@ def main():
     except OSError:
         pass  # May fail if already group leader
 
-    def _sigterm_handler(signum, frame):
-        """Convert SIGTERM into clean shutdown via KeyboardInterrupt."""
-        # Convert to KeyboardInterrupt so asyncio loop exits cleanly
-        # and the finally block in run() calls guardian.stop_all()
-        raise KeyboardInterrupt("SIGTERM received")
-
-    signal.signal(signal.SIGTERM, _sigterm_handler)
+    # SIGTERM unwinds run(), whose finally stops every module and lets it save. It is asked again
+    # when a cleanup callback drops it (core/worker_shutdown.py).
+    from titan_hcl.core.worker_shutdown import install_worker_sigterm_handler
+    install_worker_sigterm_handler()
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
     import atexit

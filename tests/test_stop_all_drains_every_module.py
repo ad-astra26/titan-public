@@ -18,7 +18,7 @@ class _FakeProc:
 
     def __init__(self, name: str, linger_s: float = 0.0):
         self.name = name
-        self.pid = 10_000 + abs(hash(name)) % 50_000
+        self.pid = 2_000_000_000 + abs(hash(name)) % 50_000
         self.terminated_at: float | None = None
         self.killed = False
         self._linger_s = linger_s

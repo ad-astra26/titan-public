@@ -1,10 +1,13 @@
 """Worker shutdown self-save — bus-INDEPENDENT graceful persistence on SIGTERM."""
 from __future__ import annotations
 
+import _thread
 import logging
 import os
 import signal
+import sys
 import threading
+import time
 from typing import Callable, List, Tuple
 
 logger = logging.getLogger(__name__)
@@ -46,18 +49,44 @@ def run_shutdown_saves() -> int:
     return ran
 
 
-def _sigterm_to_keyboardinterrupt(_signum, _frame):
-    """FLOOR SIGTERM handler: raise KeyboardInterrupt to unwind the worker loop."""
-    raise KeyboardInterrupt("SIGTERM received (worker floor handler)")
+class StopRequested(KeyboardInterrupt):
+    """Titan, or one of his workers, was asked to stop."""
+
+
+AGAIN_AFTER_S = 0.05  # long enough for the callback that dropped the request to be over
+
+
+def _ask_again() -> None:
+    """Runs in a thread of its own: Python hands the signal to the main thread."""
+    time.sleep(AGAIN_AFTER_S)
+    logger.warning("[worker_shutdown] the stop request was dropped by a cleanup callback; asking again")
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _when_an_exception_is_dropped(dropped) -> None:
+    """A signal handler runs between any two bytecodes, also inside a weakref callback or a ``__del__``, where Python
+    prints an exception and drops it. If that was the request to stop, nobody heard it, so it is made again.
+    Nothing else asks again: a stop that is under way must not be interrupted while it saves.
+    """
+    if isinstance(dropped.exc_value, StopRequested):
+        # Not threading.Thread: its own bookkeeping may be what was interrupted (WeakSet._remove).
+        _thread.start_new_thread(_ask_again, ())
+        return
+    sys.__unraisablehook__(dropped)
+
+
+def _request_stop(_signum, _frame):
+    """Unwind whatever the main thread is doing, so the ``finally`` that saves runs. No I/O here."""
+    raise StopRequested("SIGTERM received")
 
 
 def install_worker_sigterm_handler() -> bool:
-    """Install the floor SIGTERM→KeyboardInterrupt handler for this worker."""
+    """SIGTERM stops this process in an orderly way, whatever it is doing in that instant."""
     try:
-        signal.signal(signal.SIGTERM, _sigterm_to_keyboardinterrupt)
-        return True
+        signal.signal(signal.SIGTERM, _request_stop)
     except (ValueError, OSError) as e:
         # ValueError: not in main thread (shouldn't happen at worker entry).
-        logger.debug("[worker_shutdown] SIGTERM handler install skipped (pid=%d): %s",
-                     os.getpid(), e)
+        logger.warning("[worker_shutdown] SIGTERM handler not installed (pid=%d): %s", os.getpid(), e)
         return False
+    sys.unraisablehook = _when_an_exception_is_dropped
+    return True
