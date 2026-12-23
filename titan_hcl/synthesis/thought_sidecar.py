@@ -130,6 +130,18 @@ class ThoughtSidecarReader:
                              str(tx_hash)[:12], e)
                 return None
 
+    def keys(self) -> list:
+        """Every stored memory's hash. Soft-fail → ``[]``."""
+        with self._lock:
+            conn = self._ensure()
+            if conn is None:
+                return []
+            try:
+                return [r[0] for r in conn.execute("SELECT tx_hash FROM thought_content")]
+            except Exception as e:
+                logger.warning("[ThoughtSidecarReader] keys failed: %s", e)
+                return []
+
     def iter_all(self, *, limit: int = 5000) -> list:
         """Return up to limit sidecar rows (newest-first) as dicts — for the indexer (embed real thoughts into the spine,
         keyed by tx_hash). Materializes the result (not a live cursor) so the reader lock isn't held across the

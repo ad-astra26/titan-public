@@ -2127,7 +2127,8 @@ def resolve_batch_summaries(content: dict, content_store=None) -> list:
 class BlockBuilder:
     """Seals pending TXs into batched blocks via existing TimeChain.commit_block()."""
 
-    def __init__(self, timechain, config: dict, content_store=None):
+    def __init__(self, timechain, config: dict, content_store=None, locator=None):
+        self._locator = locator
         self._tc = timechain
         self._config = config
         self._total_sealed = 0
@@ -2409,6 +2410,12 @@ class BlockBuilder:
         if block:
             # Mark TXs as sealed in WAL
             mempool.mark_sealed(tx_hashes)
+            if self._locator is not None:
+                try:
+                    self._locator.record(block.block_hash, tx_summaries)
+                except Exception as e:  # the block is sealed; the next start reads it from the chain
+                    logger.error("[BlockBuilder] block #%d is sealed but not in the locator: %s",
+                                 block.header.block_height, e)
             self._total_sealed += 1
 
             logger.info(
@@ -2674,7 +2681,9 @@ class TimeChainOrchestrator:
 
         # Components
         self._mempool = Mempool(data_dir, config)
-        self._builder = BlockBuilder(timechain, config)
+        from titan_hcl.logic.tx_locator import TxLocator
+        self._locator = TxLocator(timechain)
+        self._builder = BlockBuilder(timechain, config, locator=self._locator)
         self._genesis = GenesisChain(timechain, config)
 
         # Contract store — Ed25519-signed contracts on meta fork
@@ -2880,6 +2889,14 @@ class TimeChainOrchestrator:
         }
 
     # ── Write API ──
+
+    def locate_memories(self, heartbeat) -> None:
+        """At a start: every stored memory leads to its block, and the old texts are sealed whole, once."""
+        try:
+            self._locator.catch_up(heartbeat)
+            self._locator.seal_old_texts()
+        except Exception as e:  # noqa: BLE001 — memories then stay without a proof; sealing goes on
+            logger.error("[Orchestrator] locating the memories failed: %s", e, exc_info=True)
 
     def submit(self, commit_payload: dict, src: str) -> str:
         """Process a TIMECHAIN_COMMIT payload. Returns action taken."""

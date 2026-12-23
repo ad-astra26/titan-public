@@ -236,6 +236,8 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         logger.error("[TimeChain] Startup integrity check error: %s", e, exc_info=True)
 
     _send_heartbeat()  # Re-send heartbeat after integrity check (can take 30s+)
+    if enabled and orchestrator:
+        orchestrator.locate_memories(_send_heartbeat)
 
     # ── Main loop ──
     logger.info("[TimeChain] Entering main loop...")
