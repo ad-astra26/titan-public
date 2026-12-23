@@ -1,17 +1,16 @@
-"""logic/meditation.py 6-hour "Small Epoch": Score mempool via LLM, migrate to persistent, consolidate Cognee.
-V2.1: Per-node scoring with sigmoid decay classification. Nodes are classified into candidates/fading/dead by
-mempool weight. Only candidates get LLM-scored. Above threshold → promote. Below → keep or prune.
+"""logic/meditation.py The parts of a meditation. The cycle itself is ONE and runs in the memory worker
+(`modules/memory_worker.py`, action `run_meditation`); it uses the scoring, the rule for researched answers
+and the fingerprint from here, and the kernel builds the chain instructions with `_build_commit_instructions`.
 """
+import hashlib
 import json
 import logging
-import os
 import re
 import time
 
 import httpx
 
 from titan_hcl.params import get_params
-from titan_hcl.utils.crypto import generate_state_hash
 
 logger = logging.getLogger(__name__)
 
@@ -54,22 +53,25 @@ def classify_research_node(node: dict, weak_delta: float) -> tuple[str, float]:
     return ("promote" if cs > 0.0 else "prune", cs)
 
 
-class MeditationEpoch:
-    """Controls the 6-hour Small Epoch where the agent processes its mempool, scores memories via LLMs, and migrates
-    them to persistent wisdom.
-    """
+def memory_fingerprint(nodes: list[dict]) -> str:
+    """The SHA-256 a meditation writes on the chain for the memories it made permanent."""
+    rows = [[n["id"], n["created_at"], n.get("user_prompt") or "", n.get("agent_response") or ""]
+            for n in sorted(nodes, key=lambda n: n["id"])]
+    text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
-    def __init__(self, memory_graph, network_client, config: dict = None,
-                 social_graph=None):
+
+class MeditationEpoch:
+    """Scores memories, and builds the instructions that anchor a meditation on the chain."""
+
+    def __init__(self, memory_graph, network_client, config: dict = None):
         """Args: memory_graph: TieredMemoryGraph instance containing the mempool. network_client: HybridNetworkClient for
-        blockchain fee negotiation. config: [inference] section from config.toml. social_graph: Optional SocialGraph —
-        used for periodic ledger cleanup ( R4 fix). None is safe for subprocess lightweight-mode callers.
+        blockchain fee negotiation. config: [inference] section from config.toml.
         """
         config = config or {}
         self._config = config
         self.memory = memory_graph
         self.network = network_client
-        self._social_graph = social_graph
 
         # LLM provider config
         self.provider = config.get("inference_provider", "openrouter").lower()
@@ -253,245 +255,6 @@ class MeditationEpoch:
         value = min(100.0, length_score + keyword_score + 20.0)
         intensity = min(10, max(1, keyword_hits + 3))
         return (value, intensity)
-
-    # -------------------------------------------------------------------------
-    # Small Epoch Execution
-    # -------------------------------------------------------------------------
-    async def run_small_epoch(self):
-        """The 6-hour meditation sprint (v2.1 — per-node scoring with sigmoid decay):"""
-        self._epoch_counter += 1
-
-        if self._social_graph is not None and self._epoch_counter % 100 == 0:
-            try:
-                removed = await self._social_graph.ledger_cleanup_async(
-                    max_age_seconds=7 * 86400)
-                if removed:
-                    logger.info(
-                        "[Meditation] Ledger failsafe cleanup: removed %d "
-                        "entries older than 7d (epoch=%d)",
-                        removed, self._epoch_counter)
-            except Exception as e:
-                logger.warning("[Meditation] Ledger cleanup failed: %s", e)
-
-        # Step 1: Classify mempool by sigmoid decay weight
-        candidates, fading, dead = await self.memory.fetch_mempool_classified()
-        total = len(candidates) + len(fading) + len(dead)
-
-        if total == 0:
-            logger.info("[Meditation] Nothing in mempool.")
-            # Still consolidate Cognee if there are pending ingestions (e.g. from PostHook)
-            await self.memory.consolidate()
-            return
-
-        logger.info(
-            "[Meditation] Mempool triage: %d candidates, %d fading, %d dead (total=%d).",
-            len(candidates), len(fading), len(dead), total,
-        )
-
-        # Step 2: Prune dead nodes immediately
-        for node in dead:
-            await self.memory.prune_mempool_node(node["id"])
-        if dead:
-            logger.info("[Meditation] Pruned %d expired/decayed nodes.", len(dead))
-
-        # Step 3-4: Score each candidate individually
-        promoted = []
-        kept = []
-        pruned_low = []
-
-        for node in candidates:
-            # EEL Pillar A / A2: researched memories are
-            # CONFIRMATION-gated, not hippocampus-scored — only confirmed research
-            # strengthens recall (disputed research can't quietly raise the cosine).
-            if "acquired:research" in (node.get("tags") or []):
-                _decision, _cs = classify_research_node(node, _eel_weak_delta())
-                if _decision == "promote":
-                    node["_meditation_score"] = 100  # confirmed-research provenance
-                    node["_meditation_intensity"] = 5
-                    promoted.append((node, 100, 5))
-                else:  # disputed (< 0) → prune (re-researched on next ask)
-                    pruned_low.append(node)
-                continue
-
-            score, intensity = await self.get_hippocampus_score([node])
-            node["_meditation_score"] = score
-            node["_meditation_intensity"] = intensity
-
-            if score >= 40.0:
-                promoted.append((node, score, intensity))
-            elif node.get("mempool_weight", 1.0) >= 0.3:
-                kept.append(node)
-            else:
-                pruned_low.append(node)
-
-        # Prune low-scoring candidates that also have low weight
-        for node in pruned_low:
-            await self.memory.prune_mempool_node(node["id"])
-
-        logger.info(
-            "[Meditation] Scored %d candidates: %d promote, %d keep, %d prune.",
-            len(candidates), len(promoted), len(kept), len(pruned_low),
-        )
-
-        # Step 4: Migrate promoted nodes to persistent
-        if promoted:
-            payload_json = json.dumps(
-                [{"id": n["id"], "prompt": n.get("user_prompt", "")} for n, _, _ in promoted],
-                default=str,
-            )
-            state_root = "MERKLE_" + generate_state_hash(payload_json)[:16]
-
-            import asyncio as _asyncio_local
-            _instructions = await _asyncio_local.to_thread(
-                self._build_commit_instructions, state_root, payload_json)
-            tx_signature = await self.network.send_sovereign_transaction(
-                _instructions,
-                priority="HIGH",
-            )
-
-            if tx_signature:
-                await _asyncio_local.gather(*[
-                    self.memory.migrate_to_persistent(
-                        node["id"], tx_signature, intensity,
-                    )
-                    for node, _score, intensity in promoted
-                ])
-                logger.info(
-                    "[Meditation] Migrated %d nodes to persistent (tx=%s, parallel).",
-                    len(promoted), tx_signature[:16] if tx_signature else "N/A",
-                )
-
-                await self.memory.consolidate()
-
-                await self._deep_recall(promoted)
-
-                # ZK batch compress — disabled for mainnet MVM (redundant with vault merkle commit)
-                # Re-enable via [mainnet_budget] zk_compression_enabled = true
-                _budget_cfg = getattr(self, '_budget_config', {})
-                if _budget_cfg.get("zk_compression_enabled", False):
-                    await self._zk_batch_compress()
-                else:
-                    logger.debug("[Meditation] ZK batch compress skipped (zk_compression_enabled=false)")
-            else:
-                logger.warning("[Meditation] TX failed — promoted nodes stay in mempool for retry.")
-
-        # Compute aggregate stats for art/social
-        all_scored = promoted + [(n, n.get("_meditation_score", 50), 5) for n in kept]
-        avg_intensity = (
-            int(sum(i for _, _, i in promoted) / len(promoted))
-            if promoted else 5
-        )
-
-        # Step 7: Generate art + social post
-        art_path = None
-        if promoted and hasattr(self, "studio") and self.studio:
-            try:
-                total_nodes = self.memory.get_persistent_count()
-                art_path = await self.studio.generate_meditation_art(
-                    state_root if promoted else "MEDITATION_IDLE",
-                    total_nodes, avg_intensity,
-                )
-                # Archive art in ObservatoryDB for Soul Mosaic / /status/archive
-                if art_path and os.path.exists(art_path):
-                    obs_db = getattr(self, "_observatory_db", None)
-                    if obs_db:
-                        import hashlib as _hl
-                        with open(art_path, "rb") as _af:
-                            media_hash = _hl.sha256(_af.read()).hexdigest()[:16]
-                        # Generate creative title via Ollama Cloud (cheap 3b model)
-                        art_title = f"Meditation Flow Field (Epoch {self._epoch_counter})"
-                        _oc = getattr(self, "_ollama_cloud", None)
-                        if _oc:
-                            try:
-                                art_title = await _oc.complete(
-                                    prompt=(
-                                        f"You are Titan, a sovereign AI cognitive agent. "
-                                        f"You just created meditation art during Epoch {self._epoch_counter}. "
-                                        f"Intensity: {avg_intensity}/10. Memories crystallized: {len(promoted)}. "
-                                        f"State root hash: {state_root[:16] if state_root else 'genesis'}. "
-                                        f"Give this artwork a poetic, evocative title (3-7 words). "
-                                        f"Express your inner state. Be creative and unique. "
-                                        f"Return ONLY the title, nothing else."
-                                    ),
-                                    model="gemma4:31b",
-                                    temperature=0.9,
-                                    max_tokens=30,
-                                    timeout=20.0,  # Defensive: cheap title gen, no cascade pattern
-                                )
-                                art_title = art_title.strip().strip('"').strip("'")
-                                if not art_title or len(art_title) > 80:
-                                    art_title = f"Meditation Flow Field (Epoch {self._epoch_counter})"
-                            except Exception:
-                                pass  # Fall back to default title
-                        obs_db.record_expressive(
-                            type_="art",
-                            title=art_title,
-                            content=f"Intensity {avg_intensity}/10, {len(promoted)} memories crystallized",
-                            media_path=art_path,
-                            media_hash=media_hash,
-                            metadata={
-                                "epoch": self._epoch_counter,
-                                "intensity": avg_intensity,
-                                "promoted": len(promoted),
-                                "state_root": state_root[:32] if state_root else "",
-                            },
-                        )
-                        logger.info("[Meditation] Archived art to ObservatoryDB: %s", art_path)
-            except Exception as e:
-                logger.debug("[Meditation] Studio art generation skipped: %s", e)
-
-        # Social posting now handled by spirit_worker MEDITATION_COMPLETE handler
-        # via social_narrator.build_dispatch_payload() → X_POST_DISPATCH
-        # (removed direct SocialManager posting to unify all X posts in one gateway)
-
-    # -------------------------------------------------------------------------
-    # Deep Recall — GRAPH_COMPLETION during Meditation
-    # -------------------------------------------------------------------------
-    async def _deep_recall(self, promoted: list) -> None:
-        """Run GRAPH_COMPLETION search against promoted memories to discover relational context from the entity graph.
-        This enriches Titan's understanding by connecting memories through entity relationships.
-        """
-        if not promoted:
-            return
-
-        if not self.memory._cognee_ready:
-            return
-
-        logger.info(
-            "[Meditation] Deep Recall — running graph search on %d promoted memories",
-            len(promoted),
-        )
-
-        deep_insights = []
-        for node, score, intensity in promoted[:5]:
-            prompt = node.get("user_prompt", "")
-            if not prompt or len(prompt) < 10:
-                continue
-
-            try:
-                results = await self.memory.graph_completion_search(prompt, top_k=3)
-                if results:
-                    for r in results:
-                        entity = r.get("entity", "")
-                        rels = r.get("relationships", [])
-                        for rel in rels:
-                            text = f"{rel.get('src', '')} {rel.get('rel', '')} {rel.get('dst', '')}"
-                            if text.strip():
-                                deep_insights.append(text)
-                    logger.debug(
-                        "[Meditation] Deep Recall for '%s...' → %d graph results",
-                        prompt[:50], len(results),
-                    )
-            except Exception as e:
-                logger.debug("[Meditation] Deep Recall failed for '%s...': %s", prompt[:50], e)
-
-        if deep_insights:
-            logger.info(
-                "[Meditation] Deep Recall complete — %d relational insights discovered",
-                len(deep_insights),
-            )
-        else:
-            logger.info("[Meditation] Deep Recall — no new relational insights found")
 
     # -------------------------------------------------------------------------
     # ZK Batch Compression — 3-Tier Fallback

@@ -1,14 +1,18 @@
-"""What a meditation makes permanent, through the memory worker's real handler."""
+"""What a meditation makes permanent and what it writes on the chain about it, through the memory worker's real
+handler.
+"""
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import threading
 
 import pytest
 
 from titan_hcl import bus
 from titan_hcl.core.memory import TieredMemoryGraph
-from titan_hcl.logic.meditation import MeditationEpoch
+from titan_hcl.logic.meditation import MeditationEpoch, memory_fingerprint
 from titan_hcl.modules._memory_dispatch import InFlightRegistry, WorkerContext
 from titan_hcl.modules.memory_worker import _handle_query
 
@@ -56,6 +60,14 @@ def titan(titan_data_dir, monkeypatch):
             return next(m["payload"] for m in kernel.sent if m["type"] == bus.RESPONSE)
 
         @staticmethod
+        def anchored():
+            return [m["payload"] for m in kernel.sent if m["type"] == bus.ANCHOR_REQUEST]
+
+        @staticmethod
+        def saved(tx):
+            return [n for n in memory._duckdb.get_all_nodes() if n["on_chain_tx"] == tx]
+
+        @staticmethod
         def status(node):
             return next(n["status"] for n in memory._duckdb.get_all_nodes() if n["id"] == node)
     Titan.scored = scored
@@ -78,3 +90,28 @@ def test_a_confirmed_or_unanswered_one_does_and_the_scorer_is_not_asked(titan):
     assert result["promoted"] == 3, result
     assert [titan.status(n) for n in (good, silent, own)] == ["persistent"] * 3
     assert titan.scored == ["I would like to tell you about my grandmother"]
+
+
+def test_the_chain_carries_a_fingerprint_that_the_saved_memories_give_again(titan):
+    titan.learns("Řekni mi něco o Vltavě", research=False)
+    titan.learns("I would like to tell you about my grandmother", research=False)
+    titan.meditates()
+    [anchor] = titan.anchored()
+    saved = titan.saved("SIG")
+    assert len(saved) == 2
+    # Computed here from the rows alone, not with the product's own function.
+    rows = [[n["id"], n["created_at"], n["user_prompt"], n["agent_response"]]
+            for n in sorted(saved, key=lambda n: n["id"])]
+    text = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+    assert anchor["state_root"] == hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_a_changed_or_missing_memory_gives_another_fingerprint():
+    a = {"id": 1, "created_at": 1797997057.0382848, "user_prompt": "q", "agent_response": "a"}
+    b = {**a, "id": 2}
+    whole = memory_fingerprint([a, b])
+    assert memory_fingerprint([b, a]) == whole          # the order of a meditation does not matter
+    assert memory_fingerprint([a]) != whole
+    for field, value in (("created_at", 1797997057.0), ("user_prompt", "Q"), ("agent_response", "A"), ("id", 3)):
+        assert memory_fingerprint([{**a, field: value}, b]) != whole, field
+    assert len(memory_fingerprint([{**a, "user_prompt": "half a sign \ud83d"}])) == 64

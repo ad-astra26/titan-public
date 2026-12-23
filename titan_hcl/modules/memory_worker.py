@@ -1230,7 +1230,8 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
             logger.info("[MemoryWorker] [LAT] meditation t+0.000s: handler entered, running cycle...")
             try:
                 from titan_hcl.logic.meditation import (
-                    MeditationEpoch, _eel_weak_delta, classify_research_node)
+                    MeditationEpoch, _eel_weak_delta, classify_research_node,
+                    memory_fingerprint)
                 # Create a lightweight meditation instance
                 med = MeditationEpoch(
                     memory_graph=memory,
@@ -1321,11 +1322,7 @@ def _handle_query(msg: dict, ctx: WorkerContext) -> None:
                              for n, _ in promoted_nodes],
                             default=str,
                         )
-                        try:
-                            from titan_hcl.utils.solana_client import generate_state_hash
-                            state_root = "MERKLE_" + generate_state_hash(payload_json)[:16]
-                        except Exception:
-                            state_root = f"MEDITATION_{int(time.time())}"
+                        state_root = memory_fingerprint([n for n, _ in promoted_nodes])
 
                         logger.info(
                             "[MemoryWorker] [LAT] meditation t+%.3fs: requesting on-chain anchor "
