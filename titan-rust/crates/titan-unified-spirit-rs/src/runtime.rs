@@ -202,8 +202,8 @@ impl Runtime {
             }
         });
 
-        // Step 9: spawn 6 daemon placeholders (best-effort — missing
-        // binaries log + continue, don't fail boot)
+        // Step 9: spawn the 6 daemons (one that cannot start does not fail the boot; the
+        // supervisor tries it again)
         let daemon_cfg = DaemonSupervisorConfig {
             daemon_binary_dir: cli.daemon_binary_dir.clone(),
             use_placeholder_daemons: cli.use_placeholder_daemons,
@@ -217,13 +217,7 @@ impl Runtime {
                 return Err(UnifiedSpiritExitCode::Generic);
             }
         };
-        if let Err(e) = daemon_sup.spawn_all().await {
-            warn!(
-                event = "DAEMON_SPAWN_PARTIAL",
-                err = ?e,
-                "one or more daemons failed to spawn — continuing boot, supervisor will retry"
-            );
-        }
+        daemon_sup.spawn_all().await;
 
         let reaper_handle = daemon_sup.clone().spawn_reaper();
 
@@ -292,6 +286,11 @@ impl Runtime {
                     if shutdown_flag.load(std::sync::atomic::Ordering::Relaxed) {
                         info!(event = "SHUTDOWN", reason = "KERNEL_SHUTDOWN_ANNOUNCE", "graceful shutdown");
                         exit_code = UnifiedSpiritExitCode::Clean;
+                        break;
+                    }
+                    if self.daemon_sup.terminate_requested() {
+                        warn!(event = "SHUTDOWN", reason = "SUPERVISOR_GAVE_UP", "the substrate starts this branch anew");
+                        exit_code = UnifiedSpiritExitCode::SupervisorSelfTerminate;
                         break;
                     }
                 }

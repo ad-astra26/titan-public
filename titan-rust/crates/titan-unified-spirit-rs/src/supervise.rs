@@ -2,17 +2,18 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use thiserror::Error;
 use titan_core::supervisor::{
-    classify_exit, restart::RestartDecision, MockDepProbe, RecordingPublisher, Supervisor,
-    SupervisorError,
+    classify_exit, kernel_default_decision, restart::RestartDecision, EscalationDecision,
+    MockDepProbe, RecordingPublisher, SupervisionReason, Supervisor, SupervisorError,
 };
 use tokio::process::{Child, Command};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::child_specs::{build_daemon_specs, DAEMON_NAMES};
 
@@ -140,7 +141,16 @@ pub struct DaemonSupervisor {
     /// Recording event publisher (captures supervision events for tests + observability — production wiring publishes
     /// via bus client).
     pub publisher: Arc<RecordingPublisher>,
+    /// Daemons whose start failed, with the reason: the reaper decides on them as on any other end.
+    not_started: Mutex<Vec<(String, String)>>,
+    /// Daemons left down on purpose until the Maker looks ( step 6c).
+    halted: Mutex<Vec<String>>,
+    /// This supervisor gave up (step 6b): unified-spirit ends with 64 and the substrate starts the branch anew.
+    terminate_requested: AtomicBool,
 }
+
+/// How often a daemon that stays down is said again.
+const REMINDER: Duration = Duration::from_secs(60);
 
 impl DaemonSupervisor {
     /// Construct + register 6 daemon ChildSpecs.
@@ -158,15 +168,31 @@ impl DaemonSupervisor {
             registry: Arc::new(Mutex::new(DaemonProcessRegistry::new())),
             config,
             publisher,
+            not_started: Mutex::default(),
+            halted: Mutex::default(),
+            terminate_requested: AtomicBool::new(false),
         })
     }
 
-    /// Spawn all 6 daemons. Failures bubble up as SuperviseError.
-    pub async fn spawn_all(&self) -> Result<(), SuperviseError> {
+    /// Whether this supervisor gave up on a daemon, and with it on itself.
+    pub fn terminate_requested(&self) -> bool {
+        self.terminate_requested.load(Ordering::Acquire)
+    }
+
+    /// Spawn all 6 daemons. One that cannot start does not keep the others from starting; the reaper tries it again.
+    pub async fn spawn_all(&self) {
         for &name in DAEMON_NAMES.iter() {
-            self.spawn_one(name).await?;
+            self.spawn_or_note(name).await;
         }
-        Ok(())
+    }
+
+    async fn spawn_or_note(&self, name: &str) {
+        if let Err(e) = self.spawn_one(name).await {
+            warn!(event = "DAEMON_SPAWN_FAILED", daemon = name, err = %e, "daemon did not start");
+            self.not_started
+                .lock()
+                .push((name.to_string(), e.to_string()));
+        }
     }
 
     /// Spawn one daemon by name. Records its PID in the registry + marks it `Running` in the wrapped Supervisor.
@@ -213,9 +239,19 @@ impl DaemonSupervisor {
     ) -> Result<(), SuperviseError> {
         let reason = exit_code
             .map(classify_exit)
-            .unwrap_or(titan_core::supervisor::SupervisionReason::Killed);
+            .unwrap_or(SupervisionReason::Killed);
         let detail = format!("daemon exited with code={exit_code:?}");
+        self.decide(name, reason, detail, exit_code).await
+    }
 
+    /// Restart a daemon that is down, or decide what happens when it has been restarted too often.
+    async fn decide(
+        &self,
+        name: &str,
+        reason: SupervisionReason,
+        detail: String,
+        exit_code: Option<i32>,
+    ) -> Result<(), SuperviseError> {
         let decision = {
             let mut sup = self.supervisor.lock();
             sup.handle_child_exit(name, reason, detail, exit_code)?
@@ -238,15 +274,25 @@ impl DaemonSupervisor {
                     delay_ms = delay.as_millis() as u64,
                     "restarting daemon"
                 );
-                self.spawn_one(name).await?;
+                self.spawn_or_note(name).await;
             }
             RestartDecision::Escalate { escalation_id } => {
+                // The policy, applied here as the substrate and the kernel do.
+                let decision = kernel_default_decision(reason);
                 warn!(
-                    event = "DAEMON_ESCALATION_PENDING",
+                    event = "SUPERVISION_ESCALATION_DECIDED",
                     daemon = name,
                     escalation_id = %escalation_id,
-                    "max_restarts exceeded; escalation pending parent decision"
+                    reason = reason.as_str(),
+                    decision = ?decision,
+                    "max_restarts exceeded"
                 );
+                if decision == EscalationDecision::Halt {
+                    self.halted.lock().push(name.to_string());
+                    self.remind();
+                } else {
+                    self.terminate_requested.store(true, Ordering::Release);
+                }
             }
             RestartDecision::RespawnBlocked {
                 blocked_dep,
@@ -271,6 +317,16 @@ impl DaemonSupervisor {
         Ok(())
     }
 
+    fn remind(&self) {
+        for daemon in self.halted.lock().iter() {
+            error!(
+                event = "DAEMON_STAYS_DOWN",
+                daemon = %daemon,
+                "this part of the trinity cannot start and stays down until somebody looks"
+            );
+        }
+    }
+
     /// Reaper loop — polls every 200ms for child exits, calls [`Self::handle_exit`] on any that have died. The
     /// polling cadence is fast enough that a daemon's perceived downtime is ≤200ms before the supervisor's restart
     /// logic kicks in (RestartDecision::Respawn).
@@ -279,8 +335,20 @@ impl DaemonSupervisor {
             let mut interval = tokio::time::interval(Duration::from_millis(200));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             info!(event = "DAEMON_REAPER_STARTED", poll_ms = 200);
-            loop {
+            let mut reminded = Instant::now();
+            while !self.terminate_requested() {
                 interval.tick().await;
+                if reminded.elapsed() >= REMINDER {
+                    reminded = Instant::now();
+                    self.remind();
+                }
+                let not_started = std::mem::take(&mut *self.not_started.lock());
+                for (name, why) in not_started {
+                    let failed = SupervisionReason::BootFailure;
+                    if let Err(e) = self.decide(&name, failed, why, None).await {
+                        warn!(event = "DAEMON_HANDLE_EXIT_ERR", daemon = %name, err = ?e);
+                    }
+                }
                 // Snapshot names under a short lock — don't hold across await.
                 let names: Vec<String> = {
                     let reg = self.registry.lock();
@@ -416,7 +484,7 @@ mod tests {
             child_env: HashMap::new(),
         };
         let sup = DaemonSupervisor::new(cfg).unwrap();
-        sup.spawn_all().await.unwrap();
+        sup.spawn_all().await;
         // Registry tracked all 6 (PIDs may have already exited since
         // /bin/true exits immediately; we only verify spawn-call count)
         assert_eq!(sup.registry.lock().len(), 6);
@@ -544,7 +612,7 @@ mod tests {
             child_env: HashMap::new(),
         };
         let sup = DaemonSupervisor::new(cfg).unwrap();
-        sup.spawn_all().await.unwrap();
+        sup.spawn_all().await;
         let pids_before: HashMap<String, Option<u32>> = sup
             .registry
             .lock()
@@ -614,7 +682,7 @@ mod tests {
             child_env: HashMap::new(),
         };
         let sup = DaemonSupervisor::new(cfg).unwrap();
-        sup.spawn_all().await.unwrap();
+        sup.spawn_all().await;
         assert_eq!(sup.live_count(), 6);
         sup.shutdown_all().await;
         assert_eq!(sup.live_count(), 0);
