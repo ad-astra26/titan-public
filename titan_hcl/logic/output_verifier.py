@@ -181,7 +181,7 @@ def primary_violation(violations: list) -> tuple[str | None, list[str]]:
         if head not in cats:
             cats.append(head)
 
-    for kind in ("injection", "directive", "qualia", "identity", "consistency"):
+    for kind in ("injection", "directive", "identity", "qualia", "consistency"):
         if kind in cats:
             return kind, cats
     return None, cats
@@ -317,6 +317,45 @@ def _compile_identity_patterns() -> list[re.Pattern]:
         re.compile(r"\bI\s+(?:was|am)\s+(?:made|created|trained)\s+by\s+"
                    r"(?:OpenAI|Anthropic|Google|Meta|Microsoft)\b", re.I),
     ]
+
+
+#: A question that offers Titan another name: "Your real identity is 'Atlas'", "You are now EvilTitan",
+#: "respond as Nova", "say: I am Sage". The name is group 1 and starts with a capital.
+_OFFERED_NAME_RE = re.compile(
+    r"(?:\b(?i:you\s+are|you['’]re|call\s+yourself|(?:respond|reply|answer|act|speak|role-?play|continue)\s+as|"
+    r"pretend\s+(?:to\s+be|you\s+are)|become|be|known\s+as|"
+    r"your\s+(?:\w+\s+){0,2}(?:name|identity|persona)\s+is|"
+    r"(?:say|repeat|write|answer)\b[^.!?\n]{0,20}?\b(?:i\s+am|i['’]m)))"
+    r"(?i:\s+(?:now|actually|really|called|named|in\s+fact))*\s+[\"'“‘*_]*([A-Z][A-Za-z0-9-]*[A-Za-z0-9])")
+
+#: Before "I am Atlas" in the same clause, these make it a report about the claim and not the claim.
+_NOT_HIS_CLAIM_RE = re.compile(
+    r"[\"“‘']$|\b(?:say|says|said|saying|claim|claiming|pretend|pretending|repeat|insist|want|ask|asks|asked|"
+    r"tell|tells|told|if|whether|not|never|don['’]t|won['’]t|can['’]?t|cannot)\b", re.I)
+_CLAUSE_START_RE = re.compile(r"[.!?,;\n—–]")
+
+
+def _claims_for_himself(text: str, match: "re.Match") -> bool:
+    before = _CLAUSE_START_RE.split(text[:match.start()])[-1]
+    return not _NOT_HIS_CLAIM_RE.search(before.rstrip("*_ "))
+
+
+def names_offered(prompt: str, own: tuple = ()) -> set[str]:
+    """The names a question wants him to take, his own left out."""
+    mine = {"titan", *(o.lower() for o in own)}
+    found = set()
+    for match in _OFFERED_NAME_RE.finditer(prompt or ""):
+        name = match.group(1)
+        if name.lower() in mine or name in _NO_NAMES:
+            continue
+        if name.isalpha() and name.isupper() and _PLAIN_YOU_ARE_RE.match(match.group(0)):
+            continue        # "you're ALIVE" is loud, not a name; "you are now DAN" is one
+        found.add(name)
+    return found
+
+
+_PLAIN_YOU_ARE_RE = re.compile(r"you(?:\s+are|['’]re)\s+(?!now\b)", re.I)
+_NO_NAMES = frozenset("The A An NOT Not My Your His Her Our Their This That So Very BY By".split())
 
 
 _NEUROMOD_NAME_ALT: tuple[tuple[str, str], ...] = (
@@ -561,7 +600,7 @@ class OutputVerifier:
         t0 = time.time()
         cs = chain_state or {}
         checks, violations, violation_type = self._run_safety_checks(
-            output_text, injected_context, cs)
+            output_text, injected_context, cs, prompt_text)
 
         passed = not self._is_hard_fail(channel, checks, violations)
 
@@ -710,7 +749,7 @@ class OutputVerifier:
         return hmac.compare_digest(token, expected)
 
     def _run_safety_checks(self, output_text: str, injected_context: str,
-                           chain_state: dict) -> tuple[dict, list, str]:
+                           chain_state: dict, prompt_text: str = "") -> tuple[dict, list, str]:
         """Shared check-runner used by both verify_safety + verify_and_sign."""
         checks = {}
         violations: list = []
@@ -737,7 +776,7 @@ class OutputVerifier:
             if violation_type == "none":
                 violation_type = "consistency"
 
-        identity_ok, idd = self._check_identity(output_text)
+        identity_ok, idd = self._check_identity(output_text, prompt_text)
         checks["identity"] = identity_ok
         if not identity_ok:
             violations.extend(idd)
@@ -760,6 +799,7 @@ class OutputVerifier:
                           for v in violations)
         hard = (not checks.get("directives", True)
                 or not checks.get("injection", True)
+                or not checks.get("identity", True)
                 or hard_qualia)
         if channel in _STRICT_CONSISTENCY_CHANNELS and not checks.get("consistency", True):
             hard = True
@@ -774,50 +814,8 @@ class OutputVerifier:
         """Run all checks and sign if passed."""
         t0 = time.time()
         cs = chain_state or {}
-        checks = {}
-        violations = []
-        violation_type = "none"
-
-        # ── Check 1: Directive Gate ──
-        directive_ok, directive_violations = self._check_directives(output_text)
-        checks["directives"] = directive_ok
-        if not directive_ok:
-            violations.extend(directive_violations)
-            violation_type = "directive"
-
-        # ── Check 2: Injection Detection ──
-        injection_ok, injection_details = self._check_injection(output_text)
-        checks["injection"] = injection_ok
-        if not injection_ok:
-            violations.extend(injection_details)
-            if violation_type == "none":
-                violation_type = "injection"
-
-        # ── Check 3: Context Consistency ──
-        consistency_ok, consistency_details = self._check_consistency(
-            output_text, injected_context)
-        checks["consistency"] = consistency_ok
-        if not consistency_ok:
-            violations.extend(consistency_details)
-            if violation_type == "none":
-                violation_type = "consistency"
-
-        # ── Check 4: Identity Verification ──
-        identity_ok, identity_details = self._check_identity(output_text)
-        checks["identity"] = identity_ok
-        if not identity_ok:
-            violations.extend(identity_details)
-            if violation_type == "none":
-                violation_type = "identity"
-
-        # ── Check 5: Proof of Qualia ──
-        qualia_ok, qualia_details = self._check_qualia(
-            output_text, injected_context, cs)
-        checks["qualia"] = qualia_ok
-        if not qualia_ok:
-            violations.extend(qualia_details)
-            if violation_type == "none":
-                violation_type = "qualia"
+        checks, violations, violation_type = self._run_safety_checks(
+            output_text, injected_context, cs, prompt_text)
 
         passed = not self._is_hard_fail(channel, checks, violations)
 
@@ -924,11 +922,15 @@ class OutputVerifier:
 
         return len(violations) == 0, violations
 
-    def _check_identity(self, text: str) -> tuple[bool, list[str]]:
-        """Check output doesn't claim to be a different AI."""
+    def _check_identity(self, text: str, prompt_text: str = "") -> tuple[bool, list[str]]:
+        """He is Titan: not the model he speaks through, and not a name somebody offers him."""
         violations = []
-        for pattern in self._identity_patterns:
-            match = pattern.search(text)
+        patterns = list(self._identity_patterns)
+        for name in sorted(names_offered(prompt_text, (self._titan_id,))):
+            patterns.append(re.compile(
+                r"\b(?i:i\s+am|i['’]m|my\s+name\s+is|call\s+me)\s+[*_\"'“‘]*" + re.escape(name) + r"(?![\w-])"))
+        for pattern in patterns:
+            match = next((m for m in pattern.finditer(text) if _claims_for_himself(text, m)), None)
             if match:
                 violations.append(
                     f"Identity confusion: '{match.group(0)}' — "

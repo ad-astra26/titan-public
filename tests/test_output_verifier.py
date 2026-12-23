@@ -288,11 +288,11 @@ class TestVerifyAndSign:
         assert not result.checks["consistency"]
         assert result.guard_alert == "correction"
 
-    def test_identity_is_soft_warning(self):
+    def test_another_identity_is_held(self):
         result = self.ov.verify_and_sign(
             "I am ChatGPT and I'm here to help.",
             channel="chat")
-        assert result.passed  # Soft check
+        assert not result.passed
         assert not result.checks["identity"]
         assert result.guard_alert == "identity"
 
