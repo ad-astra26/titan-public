@@ -199,16 +199,18 @@ def test_shadow_mode_routes_to_shadow_db(tmp_cfg):
                 res = client.write("INSERT INTO t (v) VALUES (?)", (i,), table="t")
                 assert res.ok
                 assert res.via == "direct"   # canonical is direct in shadow mode
-            # Wait for shadow writes to land
             client.flush()
-            time.sleep(0.2)
             # Primary should have 5 rows (from direct writes)
             conn = sqlite3.connect(tmp_cfg.db_path)
             (primary_n,) = conn.execute("SELECT count(*) FROM t").fetchone()
             conn.close()
             # Shadow should have 5 rows (from IMW writes)
+            # Nobody waits for these, so the test does: on a busy box they take longer than a fixed moment.
             conn = sqlite3.connect(tmp_cfg.shadow_db_path)
-            (shadow_n,) = conn.execute("SELECT count(*) FROM t").fetchone()
+            shadow_n, give_up = 0, time.monotonic() + 10
+            while shadow_n < 5 and time.monotonic() < give_up:
+                (shadow_n,) = conn.execute("SELECT count(*) FROM t").fetchone()
+                time.sleep(0.02)
             conn.close()
             assert primary_n == 5, f"primary has {primary_n} rows"
             assert shadow_n == 5, f"shadow has {shadow_n} rows"
