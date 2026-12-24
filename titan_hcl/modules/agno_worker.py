@@ -325,6 +325,7 @@ def _router_feedback(model_id, latency_s, in_flight, heaviness=0.0):
             router.feedback(model_id, float(latency_s),
                             in_flight=int(in_flight or 0), is_chat=True,
                             heaviness=float(heaviness or 0.0))
+            router.save()
     except Exception:
         pass
 
@@ -1281,21 +1282,10 @@ def _keepalive_loop(worker_plugin, stats_ref: dict,
     asyncio.set_event_loop(loop)
     recent_peak = 1.0
     _fired = 0
-    _ticks = 0
     interval = float(ka_cfg.get("keepalive_interval_s", 25.0) or 25.0)
     try:
         while not stop_event.is_set():
             try:
-                # periodically persist the bandit router's learned policy
-                # (save/resume). Soft + cheap; ~every 10 ticks (= ~4 min at 25s).
-                _ticks += 1
-                if _ticks % 10 == 0:
-                    try:
-                        _r = _get_adaptive_router()
-                        if _r is not None:
-                            _r.save()
-                    except Exception:
-                        pass
                 # re-read config live → tuning is a config hot-reload, not a restart
                 try:
                     ka = (_gp("inference").get("autoscale", {}) or {})

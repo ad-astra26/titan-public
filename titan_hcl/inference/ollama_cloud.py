@@ -459,9 +459,10 @@ class OllamaCloudProvider(InferenceProvider):
     # ── Agno integration ──
 
     def get_agno_model(self) -> Any:
-        """Return an Agno OpenAILike instance for the chat model."""
-        from agno.models.openai.like import OpenAILike
-        return OpenAILike(
+        """Return the Agno model for the chat (an OpenAILike that returns whole answers)."""
+        from titan_hcl.inference.whole_answer import WholeAnswerModel
+        return WholeAnswerModel(
+            main_model=self._chat_model,
             id=self._chat_model,
             name=self.name,
             api_key=self._api_key,

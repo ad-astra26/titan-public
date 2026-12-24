@@ -138,8 +138,8 @@ class VeniceProvider(InferenceProvider):
                            use_model, e)
 
     def get_agno_model(self) -> Any:
-        from agno.models.openai.like import OpenAILike
-        return OpenAILike(
+        from titan_hcl.inference.whole_answer import WholeAnswerModel
+        return WholeAnswerModel(
             id=self._model,
             name=self.name,
             api_key=self._api_key,
@@ -249,8 +249,8 @@ class VeniceSessionProvider(InferenceProvider):
         if self._agno_model is not None:
             return self._agno_model
 
-        from agno.models.openai.like import OpenAILike
-        model = OpenAILike(
+        from titan_hcl.inference.whole_answer import WholeAnswerModel
+        model = WholeAnswerModel(
             id=self._model,
             name=self.name,
             api_key=self._session_token,

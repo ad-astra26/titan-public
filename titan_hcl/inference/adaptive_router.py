@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import random
+import shutil
 import time
 from typing import Any, Optional
 from titan_hcl.utils.silent_swallow import swallow_warn
@@ -59,6 +60,9 @@ class InferenceLatencyMonitor:
 _REASONING_MODEL_PREFIXES = ("gpt-oss",)
 
 REASONING_MODEL_MIN_TOKENS = 512
+
+#: Saved with every answer, so an old file means a long pause of Titan or of the router.
+LESSONS_ARE_OLD_AFTER_S = 14 * 86400
 
 
 def is_reasoning_model(model: str) -> bool:
@@ -225,11 +229,9 @@ class AdaptiveRouter:
             return chosen
         held = (now - self._switched_at) < self._f("min_dwell_s", 20.0)
         if chosen == self.managed and self._current_arm != self.managed:
-            # (a) revert to gemma — R2.3: gate on WARMTH (ping-fed, live during
-            # offload), not the frozen chat-latency ema. warmth default is HIGH so
-            # a never-pinged gemma is treated as not-confirmed-warm.
-            if held or self.monitor.warmth(
-                    self.managed, 999.0) > self._f("exit_latency_s", 7.0):
+            cold = (bool(self.cfg.get("keepalive_enabled", True)) and
+                    self.monitor.warmth(self.managed, 999.0) > self._f("exit_latency_s", 7.0))
+            if held or cold:
                 return self._current_arm
         elif self._current_arm != self.managed and held:
             # (b) anti-flap between fallbacks — hold the current fallback
@@ -312,10 +314,24 @@ class AdaptiveRouter:
                 # its learned buckets are preserved, quality starts empty (re-learns).
                 if int(d.get("schema", 0)) in (1, _STATE_SCHEMA):
                     self._table = d.get("buckets", {}) or {}
+                    if time.time() - os.path.getmtime(self.state_path) > LESSONS_ARE_OLD_AFTER_S:
+                        self._learn_latency_again()
                     self._quality_ema = d.get("quality_ema", {}) or {}
                     self._quality_n = d.get("quality_n", {}) or {}
         except Exception as e:  # noqa: BLE001
             logger.debug("[AdaptiveRouter] state load failed (fresh start): %s", e)
+
+    def _learn_latency_again(self) -> None:
+        """The provider's speed of months ago says nothing about today: every arm starts counting anew, so the cold-start
+        prior decides until `min_samples`. What was learned about quality stays; the old file is kept beside the new
+        one.
+        """
+        day = time.strftime("%Y%m%d", time.gmtime(os.path.getmtime(self.state_path)))
+        shutil.copy2(self.state_path, f"{self.state_path}.{day}")
+        for arms in self._table.values():
+            for arm in arms.values():
+                arm["n"] = 0
+        logger.info("[AdaptiveRouter] lessons of %s are too old: learning the models' speed again", day)
 
     def save(self) -> None:
         try:

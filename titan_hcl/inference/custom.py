@@ -144,8 +144,8 @@ class CustomProvider(InferenceProvider):
             )
 
     def get_agno_model(self) -> Any:
-        from agno.models.openai.like import OpenAILike
-        return OpenAILike(
+        from titan_hcl.inference.whole_answer import WholeAnswerModel
+        return WholeAnswerModel(
             id=self._model,
             name=self._provider_name,
             api_key=self._api_key,
