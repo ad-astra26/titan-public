@@ -43,6 +43,17 @@ class QuietBus(queue.Queue):
         return {"type": bus.MODULE_SHUTDOWN, "src": "test", "dst": "timechain", "payload": {}, "ts": self.clock.time()}
 
 
+class BusyBus(QuietBus):
+    """Somebody always says something: the worker never waits a moment. Seven hours pass meanwhile."""
+
+    def get(self, block=True, timeout=None):
+        self.asked += 1
+        if self.asked == 1:
+            self.clock.ahead = 7 * 3600.0
+        kind = bus.EPOCH_TICK if self.asked < 6 else bus.MODULE_SHUTDOWN
+        return {"type": kind, "src": "test", "dst": "timechain", "payload": {"epoch_id": self.asked}, "ts": self.clock.time()}
+
+
 def _commit(chain, fork, number):
     payload = BlockPayload(thought_type="declarative", source="test", content={"word": f"word-{number}"},
                            significance=0.5, confidence=0.5, tags=[], db_ref=f"vocabulary:word-{number}")
@@ -94,7 +105,7 @@ def told(monkeypatch):
     maker_alert.reset_rate_limit()
 
 
-def _run_the_worker_past_its_check(monkeypatch):
+def _run_the_worker_past_its_check(monkeypatch, bus_of=QuietBus):
     clock, sent = Clock(), queue.Queue()
     # The whole worker, but the API it asks for his balance is a port of this test where nobody answers.
     settings, nobody = params.get_params, socket.socket()
@@ -105,12 +116,13 @@ def _run_the_worker_past_its_check(monkeypatch):
     # Its publisher thread has no end of its own: it would go on into the tests that come after.
     monkeypatch.setattr(worker_publisher_runner, "run_worker_publisher", lambda **_: None)
     worker = threading.Thread(target=timechain_worker.timechain_worker_main,
-                              args=(QuietBus(clock), sent, "timechain", {}), daemon=True)
+                              args=(bus_of(clock), sent, "timechain", {}), daemon=True)
     worker.start()
     worker.join(60)
     nobody.close()
     assert not worker.is_alive(), "the worker did not stop"
-    assert clock.ahead, "the worker never came to its quiet branch"
+    assert clock.ahead, "the worker never asked for a message"
+    return [sent.get_nowait() for _ in range(sent.qsize())]
 
 
 def test_the_six_hour_check_leaves_every_byte_and_tells_the_maker(
@@ -129,6 +141,26 @@ def test_the_six_hour_check_leaves_every_byte_and_tells_the_maker(
     assert len(told) == 1, told
     assert "main" in told[0] and "declarative" in told[0], told[0]
     assert "nothing was changed" in told[0].lower(), told[0]
+
+
+def test_the_six_hour_check_does_not_wait_for_a_quiet_moment(chain_with_an_interrupted_write, told, monkeypatch):
+    """"""
+    _alter_a_block(chain_with_an_interrupted_write, "main", 9)
+    sent = _run_the_worker_past_its_check(monkeypatch, BusyBus)
+    for _ in range(50):
+        if told:
+            break
+        real_time.sleep(0.05)
+    assert len(told) == 1 and "main" in told[0], told
+    assert len([m for m in sent if m["type"] == bus.TIMECHAIN_CHECKPOINT]) == 1, "the hourly checkpoint"
+
+
+def test_a_check_that_found_nothing_says_that_it_ran(chain_with_an_interrupted_write, told, monkeypatch, caplog):
+    with caplog.at_level("INFO", logger="TimeChainWorker"):
+        _run_the_worker_past_its_check(monkeypatch, BusyBus)
+    ran = [r.getMessage() for r in caplog.records if "six-hour check" in r.getMessage()]
+    assert len(ran) == 1 and "healthy" in ran[0], ran
+    assert told == []
 
 
 def test_rewriting_a_chain_needs_a_person_who_asks_for_it(chain_with_an_interrupted_write):

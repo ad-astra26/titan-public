@@ -273,37 +273,42 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     while True:
         _send_heartbeat()
 
+        # By the clock, before waiting for a message: work that waited for five seconds of silence never ran
+        # on a busy bus (the six-hour check, the hourly checkpoint).
+        now = time.time()
+        if orchestrator and now - _v2_last_tick >= 5.0:  # sealing + genesis conditions
+            _v2_last_tick = now
+            try:
+                orchestrator.tick(_current_epoch, _last_neuromods, _is_dreaming)
+            except Exception as e:
+                logger.error("[TimeChain] v2 tick error: %s", e, exc_info=True)
+
+        if enabled and now - _last_checkpoint_ts > checkpoint_time_interval:
+            _last_checkpoint_ts, _blocks_since_checkpoint = now, 0
+            try:
+                _do_checkpoint(tc, _current_epoch, send_queue, name)
+            except Exception as e:
+                logger.error("[TimeChain] checkpoint error: %s", e, exc_info=True)
+
+        if enabled and now - _last_integrity_ts > _integrity_interval:
+            _last_integrity_ts = now
+            try:
+                reports = _chain_integrity.scan_all()
+                _real = [r for r in reports
+                         if not r.valid and not (r.corruption_type == "height_gap"
+                                                  and r.corruption_height == 0)]
+                logger.info("[TimeChain] six-hour check: %d blocks in %d forks read in %.1f s, %s",
+                            sum(r.total_blocks for r in reports), len(reports), time.time() - now,
+                            f"{len(_real)} fork(s) with issues" if _real else "all healthy")
+                if _real:
+                    _report_chain_findings(_real)
+            except Exception as e:
+                logger.error("[TimeChain] Periodic integrity error: %s", e, exc_info=True)
+            _send_heartbeat()
+
         try:
             msg = recv_queue.get(timeout=5.0)
         except Empty:
-            _send_heartbeat()
-
-            # v2 orchestrator tick — checks sealing + genesis conditions
-            if orchestrator:
-                try:
-                    orchestrator.tick(_current_epoch, _last_neuromods, _is_dreaming)
-                except Exception as e:
-                    logger.error("[TimeChain] v2 tick error: %s", e)
-
-            # Check if it's time for a Merkle checkpoint
-            if enabled and (time.time() - _last_checkpoint_ts) > checkpoint_time_interval:
-                _do_checkpoint(tc, _current_epoch, send_queue, name)
-                _last_checkpoint_ts = time.time()
-                _blocks_since_checkpoint = 0
-
-            # Periodic integrity check (every 6 hours)
-            if enabled and (time.time() - _last_integrity_ts) > _integrity_interval:
-                try:
-                    reports = _chain_integrity.scan_all()
-                    _real = [r for r in reports
-                             if not r.valid and not (r.corruption_type == "height_gap"
-                                                      and r.corruption_height == 0)]
-                    if _real:
-                        _report_chain_findings(_real)
-                except Exception as e:
-                    logger.warning("[TimeChain] Periodic integrity error: %s", e)
-                _last_integrity_ts = time.time()
-
             continue
 
         msg_type = msg.get("type", "")
@@ -425,14 +430,6 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             continue
 
         _send_heartbeat()
-
-        # v2 orchestrator tick — time-based, every 5s
-        if orchestrator and (time.time() - _v2_last_tick) >= 5.0:
-            try:
-                orchestrator.tick(_current_epoch, _last_neuromods, _is_dreaming)
-                _v2_last_tick = time.time()
-            except Exception as e:
-                logger.error("[TimeChain] v2 tick error: %s", e, exc_info=True)
 
         if config.get("anchor_enabled", False) and (time.time() - _anchor_last_check) >= 30.0:
             _anchor_last_check = time.time()
