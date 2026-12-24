@@ -8,6 +8,7 @@ import random
 import shutil
 import time
 from typing import Any, Optional
+from titan_hcl.core.shadow_data_dir import resolve_data_path
 from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
@@ -102,8 +103,6 @@ class AdaptiveRouter:
         # `min_quality_samples` observations; prior is the fallback until then.
         self._quality_ema: dict[str, float] = {}
         self._quality_n: dict[str, int] = {}
-        self.state_path = str(self.cfg.get(
-            "router_state_path", "data/inference_router_state.json"))
         # reward tables: {bucket: {arm: {"r": ema_reward, "n": count}}}
         self._table: dict[str, dict[str, dict]] = {}
         # flap guardrail state
@@ -113,6 +112,11 @@ class AdaptiveRouter:
         # quality / cost priors (B; will LEARN quality from the turn-judge).
         self._rebuild_priors()
         self._load()
+
+    @property
+    def state_path(self) -> str:
+        """In Titan's data folder of now (TITAN_DATA_DIR)."""
+        return resolve_data_path(str(self.cfg.get("router_state_path", "data/inference_router_state.json")))
 
     # ── config knobs (re-read live so config hot-reload tunes the router) ──
     def _f(self, k: str, d: float) -> float:
