@@ -90,7 +90,7 @@ def test_seal_folds_merkles_emits(setup):
     assert pids == {"maker", "alice"}
     # ledger: WIRED, anchored content-hash recorded
     assert entry["chain_status"] == "WIRED"
-    assert seal.chain_status(7) == "WIRED"
+    assert seal._load_ledger()["cycles"]["7"]["chain_status"] == "WIRED"
 
 
 def test_empty_cycle_still_seals(setup):
@@ -105,7 +105,7 @@ def test_empty_cycle_still_seals(setup):
     assert content["interaction_count"] == 0
     # empty set → deterministic SHA-256(b"") root (proves "the set was empty")
     assert content["merkle_root"] == hashlib.sha256(b"").hexdigest()
-    assert seal.chain_status(3) == "WIRED"
+    assert seal._load_ledger()["cycles"]["3"]["chain_status"] == "WIRED"
 
 
 def test_idempotent_reseal_is_noop(setup):
@@ -143,9 +143,9 @@ def test_chained_on_fork_main_seal(setup):
     emit_ts = entry["emit_ts"]
     # a fork-main block sealed BEFORE our emit → does NOT chain us
     assert seal.note_fork_main_sealed(41, "blockA", emit_ts - 10.0) == 0
-    assert seal.chain_status(2) == "WIRED"
+    assert seal._load_ledger()["cycles"]["2"]["chain_status"] == "WIRED"
     # a fork-main block sealed AT/AFTER our emit → chains us (+ records the block)
     assert seal.note_fork_main_sealed(42, "blockB", emit_ts + 5.0) == 1
-    assert seal.chain_status(2) == "CHAINED"
+    assert seal._load_ledger()["cycles"]["2"]["chain_status"] == "CHAINED"
     # idempotent: a later seal does not re-upgrade an already-CHAINED entry
     assert seal.note_fork_main_sealed(43, "blockC", emit_ts + 50.0) == 0

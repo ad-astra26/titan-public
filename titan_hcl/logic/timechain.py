@@ -226,13 +226,6 @@ class Block:
 
         return cls(header=header, cross_refs=cross_refs, payload=payload)
 
-    def total_size(self) -> int:
-        """Total serialized size of this block."""
-        return (HEADER_SIZE
-                + self.header.cross_ref_count * CROSS_REF_SIZE
-                + 4  # payload length prefix
-                + len(self.payload.to_bytes()))
-
 
 # ── Walking a chain file ───────────────────────────────────────────────
 

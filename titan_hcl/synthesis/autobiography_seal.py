@@ -59,11 +59,6 @@ class AutobiographySeal:
             os.fsync(f.fileno())
         os.replace(tmp, self._ledger_path)
 
-    def chain_status(self, cycle_id: int) -> Optional[str]:
-        """`CHAINED` | `WIRED` for a sealed cycle, else `None` (never sealed)."""
-        entry = self._load_ledger()["cycles"].get(str(int(cycle_id)))
-        return entry.get("chain_status") if entry else None
-
     # ── step 1-4: seal the closed cycle ─────────────────────────────────────
     def seal_closed_cycle(
         self,
