@@ -496,6 +496,10 @@ def _main_loop(recv_queue, send_queue, name: str, state_refs: dict,
             _handle_catalyst_event(meter, msg.get("payload") or {})
             continue
 
+        if msg_type == bus.QUERY:
+            _answer_query(meter, msg, send_queue, name)
+            continue
+
         if msg_type == bus.X_FORCE_POST and meter is not None:
             _fp = msg.get("payload") or {}
             _fp_topic = str(_fp.get("topic", "")).strip()
@@ -821,6 +825,28 @@ def _init_pressure_meter(config: dict):
 
 # === BOILERPLATE: helpers (extract to shared _worker_skeleton.py when 4th
 # L2 worker lands per cognitive_worker note line 117) ===
+
+def _answer_query(meter, msg: dict, send_queue, name: str) -> None:
+    """Do what the API asks and answer. Without the answer the asker reports a loss."""
+    payload = msg.get("payload") or {}
+    action = payload.get("action")
+    try:
+        if action != "social_relief":
+            logger.warning("[SocialWorker] QUERY from %s: unknown action %r", msg.get("src"), action)
+            answer = {"error": f"unknown action {action!r}"}
+        elif meter is None:
+            answer = {"error": "social pressure meter not available"}
+        else:
+            relief = float(payload["payload"]["relief"])
+            meter.on_social_relief(relief)
+            answer = {"applied": True, "relief": relief, "urge_after": round(meter.urge_accumulator, 2)}
+    except Exception as _q_err:  # noqa: BLE001 — one bad request must not end the worker's loop; the asker is told
+        logger.warning("[SocialWorker] QUERY %s failed: %s", action, _q_err, exc_info=True)
+        answer = {"error": f"{action} failed: {_q_err}"}
+    if msg.get("rid") is not None:
+        send_queue.put({"type": bus.RESPONSE, "src": name, "dst": msg.get("src", "api"), "rid": msg["rid"],
+                        "payload": answer, "ts": time.time()})
+
 
 def _send_msg(send_queue, msg_type: str, src: str, dst: str,
               payload: dict) -> None:

@@ -329,20 +329,23 @@ def _error(msg: str, code: int = 500) -> JSONResponse:
     return JSONResponse({"status": "error", "detail": msg}, status_code=code)
 
 
-async def _spirit_query_async(request: Request, payload: dict, timeout: float = 5.0):
-    """Send a QUERY to the spirit worker over the chat-bridge bus."""
+async def _ask_worker_async(request: Request, dst: str, payload: dict, timeout: float = 5.0):
+    """Ask a worker to do something, over the API's own bus client (`app.state.chat_bridge_bus`)."""
     chat_bridge_bus = getattr(request.app.state, "chat_bridge_bus", None)
     if chat_bridge_bus is None:
         return None, "chat_bridge_bus not bound (api_subprocess required)"
     try:
-        reply = await chat_bridge_bus.request_async(
-            "api", "spirit", payload, timeout=timeout,
-        )
+        reply = await chat_bridge_bus.request_async("api", dst, payload, timeout=timeout)
     except Exception as e:
-        return None, f"spirit RPC failed: {e}"
+        return None, f"{dst} request failed: {e}"
     if reply is None:
-        return None, f"spirit RPC timeout ({timeout:.1f}s)"
-    return reply, None
+        return None, f"{dst} did not answer within {timeout:.1f}s"
+    answer = reply.get("payload") if isinstance(reply, dict) else None
+    if not isinstance(answer, dict):
+        return None, f"{dst} answered without a payload"
+    if answer.get("error"):
+        return None, f"{dst}: {answer['error']}"
+    return answer, None
 
 
 async def _fetch_vault_info(plugin) -> dict | None:
@@ -4176,9 +4179,7 @@ async def post_v4_msl_reset_homeostasis(request: Request):
         if guardian is None:
             return _error("Guardian not available")
 
-        # Send a bus request to the spirit module to reset MSL state and
-        # save. Spirit is the process holding msl in memory.
-        from ..bus import make_msg
+        # cognitive_worker holds the MSL in memory: it resets and saves.
         import datetime as _dt
         ts_utc = _dt.datetime.now(_dt.timezone.utc).strftime(
             "%Y-%m-%d %H:%M:%S UTC")
@@ -4193,15 +4194,12 @@ async def post_v4_msl_reset_homeostasis(request: Request):
             logger.warning("[Dashboard] MSL reset audit write failed: %s",
                            _audit_err)
 
-        reply, err = await _spirit_query_async(
-            request, {"action": "reset_msl_homeostasis", "reason": reason},
+        result_data, err = await _ask_worker_async(
+            request, "cognitive_worker", {"action": "reset_msl_homeostasis", "reason": reason},
             timeout=15.0,
         )
         if err is not None:
             return _error(err)
-        result_data = reply.get("payload", {}) if isinstance(reply, dict) else {}
-        if not result_data.get("ok", False):
-            return _error(result_data.get("error", "unknown reset failure"))
 
         # Append result to audit log
         try:
@@ -9140,15 +9138,12 @@ async def post_v4_social_relief(request: Request):
         if relief <= 0:
             return _error("relief must be positive")
 
-        result, err = await _spirit_query_async(
-            request,
-            {"action": "social_relief", "payload": {"relief": relief}},
-            timeout=5.0,
-        )
+        # social_worker holds the pressure meter that decides about posts.
+        result, err = await _ask_worker_async(
+            request, "social_worker", {"action": "social_relief", "payload": {"relief": relief}})
         if err is not None:
             return _error(err)
-        payload = result.get("payload", {}) if isinstance(result, dict) else {}
-        return _ok({"relief_applied": relief, "result": payload})
+        return _ok({"relief_applied": relief, "result": result})
     except Exception as e:
         logger.error("[Dashboard] /v4/social-relief error: %s", e)
         return _error(str(e))
@@ -9173,16 +9168,13 @@ async def post_v4_signal_concept(request: Request):
         if not (0.0 <= quality <= 1.0):
             return _error("quality must be 0.0-1.0", code=400)
 
-        result, err = await _spirit_query_async(
-            request,
+        result, err = await _ask_worker_async(
+            request, "cognitive_worker",
             {"action": "signal_concept", "payload": {
-                "concept": concept, "quality": quality, "extra": extra}},
-            timeout=5.0,
-        )
+                "concept": concept, "quality": quality, "extra": extra}})
         if err is not None:
             return _error(err)
-        payload = result.get("payload", {}) if isinstance(result, dict) else {}
-        return _ok({"concept": concept, "quality": quality, "event": payload})
+        return _ok({"concept": concept, "quality": quality, "event": result})
     except Exception as e:
         logger.error("[Dashboard] /v4/signal-concept error: %s", e)
         return _error(str(e))
@@ -9201,15 +9193,12 @@ async def post_v4_signal_co_occurrence(request: Request):
         if not concepts or len(concepts) < 2:
             return _error("need at least 2 concepts")
 
-        result, err = await _spirit_query_async(
-            request,
-            {"action": "signal_co_occurrence", "payload": {
-                "concepts": concepts}},
-            timeout=5.0,
-        )
+        result, err = await _ask_worker_async(
+            request, "cognitive_worker",
+            {"action": "signal_co_occurrence", "payload": {"concepts": concepts}})
         if err is not None:
             return _error(err)
-        return _ok(result.get("payload", {}) if isinstance(result, dict) else {})
+        return _ok(result)
     except Exception as e:
         logger.error("[Dashboard] /v4/signal-co-occurrence error: %s", e)
         return _error(str(e))

@@ -81,8 +81,8 @@ def create_app(plugin, event_bus: EventBus, config: dict | None = None,
             return await call_next(request)
         if path.startswith("/v6/pitch/") or path.startswith("/v4/pitch-chat"):
             return await call_next(request)
-        if path in ("/v4/signal-concept", "/v4/signal-co-occurrence",
-                    "/v4/social-relief"):
+        # These ask a worker to do something and wait for its answer: `_ask_worker_async` has its own limit of 5 s.
+        if path in ("/v6/social/signal-concept", "/v6/social/signal-co-occurrence", "/v6/social/relief"):
             return await call_next(request)
         if path in ("/v4/llm-distill", "/v4/llm-score"):
             return await call_next(request)

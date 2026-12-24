@@ -1165,6 +1165,9 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                             "[MetaService] outcome handler error: %s",
                             _mso_err)
 
+            elif msg_type == bus.QUERY:
+                _answer_query(state_refs, msg, send_queue, name)
+
             elif msg_type in META_INPUT_TYPES:
                 # The meta-reasoning inputs the spirit_worker used to receive.
                 _dispatch_meta_input(state_refs, msg)
@@ -2162,6 +2165,74 @@ def _dispatch_meta_input(state_refs: dict, msg: dict) -> None:
                             "META_EVENTS" if msg_type == bus.META_EVENT_REWARD else "META_PERSONA", chain_id, quality)
     except Exception as _mi_err:  # noqa: BLE001 — one bad payload must not kill the dispatch loop; it is said, loudly
         logger.warning("[MetaInput] %s handler error: %s", msg_type, _mi_err)
+
+
+def _answer_query(state_refs: dict, msg: dict, send_queue, name: str) -> None:
+    """Do what the API asks of the MSL and answer. Without the answer the asker reports a loss."""
+    payload = msg.get("payload") or {}
+    action, asked = payload.get("action"), payload.get("payload") or {}
+    msl = state_refs.get("msl")
+    try:
+        if action == "signal_concept":
+            answer = _signal_concept(msl, asked)
+        elif action == "signal_co_occurrence":
+            if getattr(msl, "concept_grounder", None) is None:
+                answer = {"error": "MSL concept grounder not available"}
+            else:
+                msl.concept_grounder.signal_co_occurrence(asked["concepts"], msl.get_i_confidence())
+                answer = {"reinforced": True, "concepts": asked["concepts"]}
+        elif action == "reset_msl_homeostasis":
+            answer = _reset_msl_homeostasis(msl, payload.get("reason", "unknown"))
+        else:
+            logger.warning("[CognitiveWorker] QUERY from %s: unknown action %r", msg.get("src"), action)
+            answer = {"error": f"unknown action {action!r}"}
+    except Exception as _q_err:  # noqa: BLE001 — one bad request must not end the worker's loop; the asker is told
+        logger.warning("[CognitiveWorker] QUERY %s failed: %s", action, _q_err, exc_info=True)
+        answer = {"error": f"{action} failed: {_q_err}"}
+    if msg.get("rid") is not None:
+        _send_msg(send_queue, bus.RESPONSE, name, msg.get("src", "api"), answer, rid=msg["rid"])
+
+
+def _signal_concept(msl, asked: dict) -> dict:
+    """A concept came up in a conversation: its grounding converges once more."""
+    grounder = getattr(msl, "concept_grounder", None)
+    if grounder is None:
+        return {"error": "MSL concept grounder not available"}
+    concept, quality = str(asked.get("concept", "")).upper(), float(asked.get("quality", 0.5))
+    extra, epoch, event = asked.get("extra") or {}, getattr(msl, "_tick_count", 0), None
+    if concept == "I":
+        event = {"type": "I_SOCIAL_REINFORCEMENT", "quality": quality, "confidence_before": msl.get_i_confidence()}
+        msl.confidence._convergence_count += 1
+    elif concept == "YES":
+        event = grounder.signal_yes(quality, epoch, None)
+    elif concept == "NO":
+        event = grounder.signal_no(quality, epoch, None)
+    elif concept == "YOU":
+        event = grounder.signal_you(extra.get("kin_pubkey", "persona"), quality, epoch, None)
+    elif concept == "WE":
+        event = grounder.signal_we(quality, epoch, None)
+    elif concept == "THEY":
+        event = grounder.signal_they(extra.get("engagement_type", "conversation"), extra.get("author", "persona"),
+                                     quality, epoch, None)
+    else:
+        return {"error": f"unknown concept {concept!r}"}
+    # No event: the same concept converged less than `min_epoch_gap` epochs ago.
+    return {"signaled": True, "concept": concept, "quality": quality, "event": event or {}}
+
+
+def _reset_msl_homeostasis(msl, reason: str) -> dict:
+    """The attention's set points back to even; the counters that only observe stay."""
+    homeo = getattr(getattr(msl, "policy", None), "homeostatic", None)
+    if homeo is None:
+        return {"error": "MSL not available"}
+    before, even = homeo.get_state(), 1.0 / homeo.n
+    homeo.from_dict({"setpoints": [even] * homeo.n, "sensitivity": [1.0] * homeo.n, "tonic": [even] * homeo.n,
+                     "recent_entropy": float(homeo._max_entropy), "update_count": int(homeo._update_count)})
+    homeo._drift_guard_active_count = 0
+    msl.save_all()
+    logger.warning("[CognitiveWorker] MSL homeostasis set back to even. Reason: %s. Set point entropy was %.3f",
+                   reason, before.get("setpoint_entropy", 0.0))
+    return {"ok": True, "prev_state": before, "prev_setpoint_entropy": before.get("setpoint_entropy", 0.0)}
 
 
 def _dispatch_stimulus(state_refs: dict, msg_type: str, payload: dict) -> None:
