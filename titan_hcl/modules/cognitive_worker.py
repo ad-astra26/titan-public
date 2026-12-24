@@ -549,7 +549,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         logger.info(
             "[CognitiveWorker] snapshot builder threads launched — "
             "*_UPDATED publishers active (reasoning=%s meta=%s dreaming=%s "
-            "pi_monitor=%s NS=%s coord=%s expr=%s)",
+            "pi_monitor=%s NS=%s coord=%s)",
             state_refs.get("reasoning_engine") is not None,
             state_refs.get("meta_engine") is not None,
             (state_refs.get("coordinator") is not None
@@ -557,7 +557,6 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             state_refs.get("pi_monitor") is not None,
             state_refs.get("neural_nervous_system") is not None,
             state_refs.get("coordinator") is not None,
-            state_refs.get("expression_manager") is not None,
         )
     except Exception as _err:
         logger.error(
@@ -869,13 +868,11 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 }
 
             elif msg_type == bus.SPEAK_REQUEST_PENDING:
+                # SPEAK has fired in expression_worker; the next epoch
+                # uses this urge once (_ask_for_a_sentence).
                 state_refs["_speak_pending_from_bus"] = {
                     "urge": payload.get("urge", 0.0),
                     "hormones": payload.get("hormones", {}) or {},
-                    "developmental_age": payload.get(
-                        "developmental_age", 0),
-                    "tier2_fired_composites": payload.get(
-                        "tier2_fired_composites", []) or [],
                     "ts": payload.get("ts", time.time()),
                 }
 
@@ -1537,7 +1534,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
     except Exception as _err:
         logger.warning("[CognitiveWorker] MetaReasoningEngine init failed: %s", _err)
 
-    expression_manager = None  # retained as None for state_refs symmetry
 
     life_force_engine = None  # retained as None for state_refs symmetry
     life_force_shm_reader = None
@@ -1740,10 +1736,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
         "reasoning_engine": reasoning_engine,
         "meta_engine": meta_engine,
         "observable_engine": observable_engine,
-        # expression_manager — kept as None for symmetry; real owner is
-        # expression_worker. Reads via /v4/expression
-        # composites route now go to expression_state.bin SHM slot.
-        "expression_manager": expression_manager,
         "inner_state": inner_state,
         "spirit_state": spirit_state,
         "life_force_engine": life_force_engine,
@@ -2354,6 +2346,172 @@ def _cognitive_epoch_loop(state_refs: dict, config: dict, send_queue,
         epochs_observed)
 
 
+_SPEAK_URGE_LIVES_S = 45.0
+
+
+def _ask_for_a_sentence(state_refs: dict, *, consciousness, coordinator, msl, neuromod_reader, send_queue, name, log_err) -> None:
+    """The urge to speak has fired in expression_worker: ask language_worker for one sentence made from the felt
+    state of now.
+    """
+    urge = state_refs.pop("_speak_pending_from_bus", None)
+    if not urge or time.time() - float(urge.get("ts", 0.0) or 0.0) > _SPEAK_URGE_LIVES_S:
+        return
+    hormones = urge.get("hormones") or {}
+    exp_orchestrator = state_refs.get("exp_orchestrator")
+
+    _adv_state = state_refs.get("_advisor_state") or {}
+    _adv_refrac = (_adv_state.get("action_refractory") or {})
+    _adv_speak = _adv_refrac.get("SPEAK") or _adv_refrac.get("speak")
+    if isinstance(_adv_speak, dict):
+        _next_allowed = float(_adv_speak.get("next_allowed_ts", 0.0))
+        if _next_allowed > time.time():
+            logger.info(
+                "[SPEAK] gated by advisor refractory — next_allowed_ts=%.1f "
+                "(in %.1fs)", _next_allowed,
+                _next_allowed - time.time())
+            return  # the advisor will reopen on cooldown
+
+    _speak_sv = (consciousness or {}).get(
+        "latest_epoch", {}).get("state_vector", []) if consciousness else []
+    if hasattr(_speak_sv, "to_list"):
+        _speak_sv = _speak_sv.to_list()
+    _speak_sv = list(_speak_sv) if _speak_sv else []
+    if len(_speak_sv) < 65:
+        return
+
+    # Build experience bias via ExperienceOrchestrator.
+    _speak_bias_data = None
+    if exp_orchestrator is not None:
+        try:
+            _sb_plugin = exp_orchestrator._plugins.get("language")
+            if _sb_plugin:
+                _sb_perc = _sb_plugin.extract_perception_key({
+                    "inner_state": _speak_sv,
+                    "felt_tensor": _speak_sv[:65],
+                    "inner_body": _speak_sv[:5],
+                    "inner_mind": _speak_sv[5:20]
+                                  if len(_speak_sv) >= 20 else [],
+                    "inner_spirit": _speak_sv[20:65]
+                                     if len(_speak_sv) >= 65 else [],
+                    "hormonal_snapshot": hormones,
+                    "intent_hormones": hormones,
+                    "spatial_features": [],
+                })
+                _sb_bias = exp_orchestrator.get_experience_bias(
+                    domain="language",
+                    current_perception=_sb_perc,
+                    current_inner_state=_speak_sv,
+                    candidate_actions=["self_express"],
+                )
+                if _sb_bias and _sb_bias.confidence >= 0.2:
+                    _speak_bias_data = {
+                        "optimal_inner_state": (
+                            list(_sb_bias.optimal_inner_state)
+                            if _sb_bias.optimal_inner_state is not None
+                            else None),
+                        "confidence": _sb_bias.confidence,
+                        "domain": "language",
+                    }
+        except Exception as _bias_err:
+            log_err(
+                "experience_orchestrator.get_experience_bias",
+                _bias_err)
+
+    # Concept confidences (MSL-based).
+    _speak_concept_conf = None
+    if msl is not None:
+        try:
+            _msl_out = getattr(coordinator,
+                               "_msl_latest_output", None) or {}
+            _msl_concepts = (_msl_out.get(
+                "concept_confidences") if isinstance(
+                    _msl_out, dict) else None) or {}
+            _speak_concept_conf = dict(_msl_concepts)
+            _speak_concept_conf["I"] = msl.get_i_confidence()
+        except Exception:
+            _speak_concept_conf = None
+
+    # DA info — under l0_rust=true neuromodulator_system lives
+    # in neuromod_worker. Use SHM-read level + setpoint=0.5
+    # default (graceful degradation per chi block pattern).
+    _nm_levels = neuromod_reader() if neuromod_reader else {}
+    _da_level = (_nm_levels or {}).get("DA", 0.5)
+    _da_setpoint = 0.5
+
+    # MSL attention for KIN sensory context.
+    _speak_msl_attn = None
+    if msl is not None:
+        try:
+            _attn_fn = getattr(
+                msl, "get_attention_weights_for_kin", None)
+            if callable(_attn_fn):
+                _speak_msl_attn = _attn_fn()
+        except Exception:
+            pass
+
+    # Social contagion context (coordinator-attached buffer).
+    _speak_social_ctx = None
+    _sc_buf = getattr(
+        coordinator, "_social_contagion_buffer", []) if coordinator else []
+    if _sc_buf:
+        _sc_latest = _sc_buf[-1]
+        _speak_social_ctx = {
+            "contagion_type": _sc_latest.get("contagion_type"),
+            "author": _sc_latest.get("author", ""),
+            "topic": _sc_latest.get("topic", ""),
+            "felt_summary": _sc_latest.get("felt_summary", ""),
+        }
+
+    # Reasoning plan threading (from step 6.5 stash).
+    _r_result = state_refs.get("_last_reasoning_result")
+    _speak_reasoning = None
+    if (_r_result
+            and isinstance(_r_result, dict)
+            and _r_result.get("action") == "COMMIT"
+            and _r_result.get("confidence", 0) >= 0.5):
+        _speak_reasoning = _r_result
+
+    _ch_epoch = (consciousness or {}).get(
+        "latest_epoch", {}).get("epoch_id", 0) if consciousness else 0
+
+    import uuid as _uuid  # local import — keep hot path uncluttered
+    _speak_request_id = _uuid.uuid4().hex
+    _candidate_words: list[str] = []
+    if isinstance(_speak_concept_conf, dict):
+        # Top-K concepts by confidence as candidate words; cap
+        # to avoid pathological inputs.
+        _sorted = sorted(
+            _speak_concept_conf.items(),
+            key=lambda kv: float(kv[1] or 0.0),
+            reverse=True)
+        _candidate_words = [k for k, _ in _sorted[:16]]
+    _send_msg(send_queue, bus.SPEAK_REQUEST_PENDING, name, "all", {
+        "request_id": _speak_request_id,
+        "candidate_words": _candidate_words,
+        "epoch_id": _ch_epoch,
+        "ts": time.time(),
+    })
+
+    _send_msg(send_queue, bus.SPEAK_REQUEST, name, "language", {
+        "request_id": _speak_request_id,
+        "state_132d": _speak_sv,
+        "neuromods": {
+            "DA": {"level": _da_level, "setpoint": _da_setpoint},
+        },
+        "concept_confidences": _speak_concept_conf,
+        "visual_context": None,  # outer_state not in cognitive_worker scope
+        "experience_bias": _speak_bias_data,
+        "epoch_id": _ch_epoch,
+        "msl_attention": _speak_msl_attn,
+        "social_contagion": _speak_social_ctx,
+        "reasoning_result": _speak_reasoning,
+    })
+    logger.info(
+        "[SPEAK] SPEAK_REQUEST sent to language_worker "
+        "(epoch=%d, request_id=%s, candidate_words=%d)",
+        _ch_epoch, _speak_request_id[:8], len(_candidate_words))
+
+
 def _drive_one_epoch(state_refs: dict, config: dict, *,
                      consciousness, coordinator, pi_monitor,
                      reasoning_engine, meta_engine, neuromod_reader,
@@ -2815,7 +2973,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
     epoch_id = latest.get("epoch_id", 0)
     curvature = latest.get("curvature", 0.0)
 
-    expression_manager = state_refs.get("expression_manager")  # always None
     neural_nervous_system = state_refs.get("neural_nervous_system")
     _lf_inputs_publisher = state_refs.get("_life_force_inputs_publisher")
     if _lf_inputs_publisher is not None and consciousness is not None:
@@ -3801,211 +3958,12 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
         except Exception as _err:
             _log_driver_err("msl.tick", _err)
 
-    expression_manager = None  # vestigial reference for Block 8.5 SPEAK
-    # injection — replaced by bus-fed _speak_pending_from_bus cache below.
-    _bus_speak_pending = state_refs.get("_speak_pending_from_bus") or {}
-    _spp_ts = float(_bus_speak_pending.get("ts", 0.0) or 0.0)
-    # TTL gate — only honor SPEAK_REQUEST_PENDING bus events within last
-    # 5s. Stale events (worker restarted, msg outdated) ignored.
-    _t2_speak_pending = bool(_bus_speak_pending) and (
-        time.time() - _spp_ts <= 5.0)
-    _t2_fired: list = []
-    _t2_hormones: dict = (
-        _bus_speak_pending.get("hormones") or {}) if _t2_speak_pending else {}
-    state_refs["_last_t2_speak_pending"] = _t2_speak_pending
-    state_refs["_last_t2_hormones"] = _t2_hormones
-    state_refs["_last_t2_fired"] = _t2_fired
-
-    if (expression_manager is not None
-            and neural_nervous_system is not None
-            and getattr(neural_nervous_system, "_hormonal_enabled", False)):
-        try:
-            social_pressure_meter = state_refs.get("social_pressure_meter")
-            exp_orchestrator = state_refs.get("exp_orchestrator")
-
-            if _t2_speak_pending:
-                _speak_in_fired = any(
-                    f.get("composite") == "SPEAK" for f in _t2_fired)
-                if not _speak_in_fired:
-                    _bus_speak_urge = float(
-                        (_bus_speak_pending or {}).get("urge", 0.5) or 0.5)
-                    _t2_fired.append({
-                        "composite": "SPEAK",
-                        "urge": _bus_speak_urge,
-                        "intensity": 1.0,
-                        "dominant_hormone": "CREATIVITY",
-                        "action_helper": "speak",
-                        "total_consumption": 0,
-                    })
-
-            if social_pressure_meter is not None:
-                for _spf in _t2_fired:
-                    if _spf.get("composite") == "SOCIAL":
-                        try:
-                            social_pressure_meter.on_social_fire(
-                                _spf.get("urge", 1.0))
-                        except Exception as _sp_err:
-                            _log_driver_err(
-                                "social_pressure.on_social_fire", _sp_err)
-
-            # SPEAK_REQUEST emission for SPEAK fires.
-            for _ef in _t2_fired:
-                if _ef.get("composite") != "SPEAK":
-                    continue
-
-                _adv_state = state_refs.get("_advisor_state") or {}
-                _adv_refrac = (_adv_state.get("action_refractory") or {})
-                _adv_speak = _adv_refrac.get("SPEAK") or _adv_refrac.get("speak")
-                if isinstance(_adv_speak, dict):
-                    _next_allowed = float(_adv_speak.get("next_allowed_ts", 0.0))
-                    if _next_allowed > time.time():
-                        logger.info(
-                            "[SPEAK] gated by advisor refractory — next_allowed_ts=%.1f "
-                            "(in %.1fs)", _next_allowed,
-                            _next_allowed - time.time())
-                        continue  # skip this SPEAK emit; advisor will reopen on cooldown
-
-                _speak_sv = (consciousness or {}).get(
-                    "latest_epoch", {}).get("state_vector", []) if consciousness else []
-                if hasattr(_speak_sv, "to_list"):
-                    _speak_sv = _speak_sv.to_list()
-                _speak_sv = list(_speak_sv) if _speak_sv else []
-                if len(_speak_sv) < 65:
-                    continue
-
-                # Build experience bias via ExperienceOrchestrator.
-                _speak_bias_data = None
-                if exp_orchestrator is not None:
-                    try:
-                        _sb_plugin = exp_orchestrator._plugins.get("language")
-                        if _sb_plugin:
-                            _sb_perc = _sb_plugin.extract_perception_key({
-                                "inner_state": _speak_sv,
-                                "felt_tensor": _speak_sv[:65],
-                                "inner_body": _speak_sv[:5],
-                                "inner_mind": _speak_sv[5:20]
-                                              if len(_speak_sv) >= 20 else [],
-                                "inner_spirit": _speak_sv[20:65]
-                                                 if len(_speak_sv) >= 65 else [],
-                                "hormonal_snapshot": _t2_hormones,
-                                "intent_hormones": _t2_hormones,
-                                "spatial_features": [],
-                            })
-                            _sb_bias = exp_orchestrator.get_experience_bias(
-                                domain="language",
-                                current_perception=_sb_perc,
-                                current_inner_state=_speak_sv,
-                                candidate_actions=["self_express"],
-                            )
-                            if _sb_bias and _sb_bias.confidence >= 0.2:
-                                _speak_bias_data = {
-                                    "optimal_inner_state": (
-                                        list(_sb_bias.optimal_inner_state)
-                                        if _sb_bias.optimal_inner_state is not None
-                                        else None),
-                                    "confidence": _sb_bias.confidence,
-                                    "domain": "language",
-                                }
-                    except Exception as _bias_err:
-                        _log_driver_err(
-                            "experience_orchestrator.get_experience_bias",
-                            _bias_err)
-
-                # Concept confidences (MSL-based).
-                _speak_concept_conf = None
-                if msl is not None:
-                    try:
-                        _msl_out = getattr(coordinator,
-                                           "_msl_latest_output", None) or {}
-                        _msl_concepts = (_msl_out.get(
-                            "concept_confidences") if isinstance(
-                                _msl_out, dict) else None) or {}
-                        _speak_concept_conf = dict(_msl_concepts)
-                        _speak_concept_conf["I"] = msl.get_i_confidence()
-                    except Exception:
-                        _speak_concept_conf = None
-
-                # DA info — under l0_rust=true neuromodulator_system lives
-                # in neuromod_worker. Use SHM-read level + setpoint=0.5
-                # default (graceful degradation per chi block pattern).
-                _nm_levels = neuromod_reader() if neuromod_reader else {}
-                _da_level = (_nm_levels or {}).get("DA", 0.5)
-                _da_setpoint = 0.5
-
-                # MSL attention for KIN sensory context.
-                _speak_msl_attn = None
-                if msl is not None:
-                    try:
-                        _attn_fn = getattr(
-                            msl, "get_attention_weights_for_kin", None)
-                        if callable(_attn_fn):
-                            _speak_msl_attn = _attn_fn()
-                    except Exception:
-                        pass
-
-                # Social contagion context (coordinator-attached buffer).
-                _speak_social_ctx = None
-                _sc_buf = getattr(
-                    coordinator, "_social_contagion_buffer", []) if coordinator else []
-                if _sc_buf:
-                    _sc_latest = _sc_buf[-1]
-                    _speak_social_ctx = {
-                        "contagion_type": _sc_latest.get("contagion_type"),
-                        "author": _sc_latest.get("author", ""),
-                        "topic": _sc_latest.get("topic", ""),
-                        "felt_summary": _sc_latest.get("felt_summary", ""),
-                    }
-
-                # Reasoning plan threading (from step 6.5 stash).
-                _r_result = state_refs.get("_last_reasoning_result")
-                _speak_reasoning = None
-                if (_r_result
-                        and isinstance(_r_result, dict)
-                        and _r_result.get("action") == "COMMIT"
-                        and _r_result.get("confidence", 0) >= 0.5):
-                    _speak_reasoning = _r_result
-
-                _ch_epoch = (consciousness or {}).get(
-                    "latest_epoch", {}).get("epoch_id", 0) if consciousness else 0
-
-                import uuid as _uuid  # local import — keep hot path uncluttered
-                _speak_request_id = _uuid.uuid4().hex
-                _candidate_words: list[str] = []
-                if isinstance(_speak_concept_conf, dict):
-                    # Top-K concepts by confidence as candidate words; cap
-                    # to avoid pathological inputs.
-                    _sorted = sorted(
-                        _speak_concept_conf.items(),
-                        key=lambda kv: float(kv[1] or 0.0),
-                        reverse=True)
-                    _candidate_words = [k for k, _ in _sorted[:16]]
-                _send_msg(send_queue, bus.SPEAK_REQUEST_PENDING, name, "all", {
-                    "request_id": _speak_request_id,
-                    "candidate_words": _candidate_words,
-                    "epoch_id": _ch_epoch,
-                    "ts": time.time(),
-                })
-
-                _send_msg(send_queue, bus.SPEAK_REQUEST, name, "language", {
-                    "request_id": _speak_request_id,
-                    "state_132d": _speak_sv,
-                    "neuromods": {
-                        "DA": {"level": _da_level, "setpoint": _da_setpoint},
-                    },
-                    "concept_confidences": _speak_concept_conf,
-                    "visual_context": None,  # outer_state not in cognitive_worker scope
-                    "experience_bias": _speak_bias_data,
-                    "epoch_id": _ch_epoch,
-                    "msl_attention": _speak_msl_attn,
-                    "social_contagion": _speak_social_ctx,
-                    "reasoning_result": _speak_reasoning,
-                })
-                logger.info(
-                    "[SPEAK] SPEAK_REQUEST sent to language_worker "
-                    "(epoch=%d, request_id=%s, candidate_words=%d)",
-                    _ch_epoch, _speak_request_id[:8], len(_candidate_words))
-        except Exception as _t1_err:
-            _log_driver_err("expression_manager.tier1_speak", _t1_err)
+    try:
+        _ask_for_a_sentence(
+            state_refs, consciousness=consciousness, coordinator=coordinator, msl=msl, neuromod_reader=neuromod_reader,
+            send_queue=send_queue, name=name, log_err=_log_driver_err)
+    except Exception as _speak_err:
+        _log_driver_err("ask_for_a_sentence", _speak_err)
 
 
     # working_mem.decay — per-epoch attention decay (spirit_worker:6012).

@@ -2292,12 +2292,13 @@ def create_pre_hook(plugin):
                     import sqlite3 as _sl
                     import asyncio as _ol_asyncio
                     def _read_own_lang():
+                        from titan_hcl.logic.language_config import sentences_for_others
                         from titan_hcl.utils.db import safe_connect as _sc
                         db = _sc("data/inner_memory.db")
                         try:
                             comp = db.execute(
                                 "SELECT sentence, level, confidence FROM composition_history "
-                                "WHERE confidence > 0.4 AND sentence NOT LIKE '%___%' "
+                                f"WHERE {sentences_for_others()} AND confidence > 0.4 AND sentence NOT LIKE '%___%' "
                                 "ORDER BY id DESC LIMIT 3"
                             ).fetchall()
                             vocab = db.execute("SELECT COUNT(*) FROM vocabulary").fetchone()[0]

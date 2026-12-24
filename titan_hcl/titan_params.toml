@@ -1543,6 +1543,8 @@ composition_max_level = 9            # Max composition level (8 = learned patter
 teaching_timeout_s = 90              # LLM teacher response timeout
 conversation_timeout_s = 600         # Conversation question response window
 teacher_queue_max = 10               # Max compositions queued for teacher
+teacher_min_interval_s = 1200        # No two lessons closer than this, however much he speaks (150 model calls a day for all teachers)
+share_new_sentences = false
 bootstrap_cooldown_s = 60            # Min time between bootstrap triggers
 bootstrap_retry_threshold = 3        # SPEAK failures before bootstrap triggers
 

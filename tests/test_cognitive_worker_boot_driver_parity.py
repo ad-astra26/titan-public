@@ -23,12 +23,11 @@ BOOT_DRIVER_PARITY: list[tuple[str, str]] = [
     ("pi_monitor", "pi_monitor"),
     ("meta_engine", "meta_engine"),
     ("reasoning_engine", "reasoning_engine"),
-    ("expression_manager", "expression_manager"),
     ("msl", "msl"),
     ("neuromod_reward_observer", "neuromod_reward_observer"),
     # ── Block D — Tier 1 SPEAK deps ────────────────────────────────
     ("exp_orchestrator", "exp_orchestrator"),
-    ("social_pressure_meter", "social_pressure_meter"),
+    ("social_pressure_meter", DRIVER_PASSIVE),
     # ── Meta-reasoning foundation (M1-M3) ──────────────────────────
     ("chain_archive", "chain_archive"),
     ("meta_wisdom", "meta_wisdom"),

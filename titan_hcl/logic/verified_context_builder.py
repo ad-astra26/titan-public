@@ -617,6 +617,7 @@ class StoreRouter:
             conn.close()
 
     def _query_composition_history(self, parsed: ParsedQuery, limit: int) -> list[dict]:
+        from titan_hcl.logic.language_config import sentences_for_others
         conn = self._connect("inner_memory.db")
         if not conn:
             return []
@@ -625,7 +626,7 @@ class StoreRouter:
             rows = conn.execute(
                 f"SELECT sentence, confidence, level, intent, timestamp "
                 f"FROM composition_history "
-                f"WHERE confidence > 0.3 AND level >= 3 {time_sql} "
+                f"WHERE {sentences_for_others()} AND confidence > 0.3 AND level >= 3 {time_sql} "
                 f"ORDER BY confidence DESC, timestamp DESC LIMIT ?",
                 time_params + [limit]
             ).fetchall()

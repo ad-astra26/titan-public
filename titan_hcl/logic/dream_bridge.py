@@ -107,10 +107,11 @@ def harvest_dream_memories(
 
     # 4. High-quality compositions (max 1)
     try:
+        from titan_hcl.logic.language_config import sentences_for_others
         conn = sqlite3.connect(cgn_db_path, timeout=5)
         row = conn.execute(
             "SELECT id, sentence, level, confidence FROM composition_history "
-            "WHERE level >= 7 AND confidence > 0.8 "
+            f"WHERE {sentences_for_others()} AND level >= 7 AND confidence > 0.8 "
             "ORDER BY id DESC LIMIT 1"
         ).fetchone()
         conn.close()

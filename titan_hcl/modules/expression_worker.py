@@ -172,7 +172,7 @@ class _CompositeMetaCgnEdgeHolder:
             self._initialized = True
 
 
-# ── Tier-2 evaluate_all + Tier-1 SPEAK detection + per-fire processing ──
+# ── evaluate_all + per-fire processing ─────────────────────────────────
 
 
 def _drive_evaluate_all(
@@ -187,19 +187,18 @@ def _drive_evaluate_all(
     dream_state_gates_fire: bool = False,
     consume_overlay: dict | None = None,
 ) -> dict:
-    """Drive ExpressionManager.evaluate_all + Tier-1 SPEAK detection + per-fire bus emissions (EXPRESSION_FIRED +
-    NS_REWARD + META_CGN_SIGNAL + SOCIAL_CATALYST(strong_composition)).
+    """Drive ExpressionManager.evaluate_all + per-fire bus emissions (EXPRESSION_FIRED + NS_REWARD + META_CGN_SIGNAL
+    + SOCIAL_CATALYST(strong_composition)).
     """
     tier2_fired: list = []
-    speak_pending = False
 
     if expression_manager is None:
-        return {"tier2_fired": tier2_fired, "speak_pending": speak_pending}
+        return {"tier2_fired": tier2_fired}
 
     if not hormone_levels:
         # No hormone state yet — nothing to evaluate. evaluate_all would
         # short-circuit on zero hormones anyway; skip cleanly.
-        return {"tier2_fired": tier2_fired, "speak_pending": speak_pending}
+        return {"tier2_fired": tier2_fired}
 
     if consume_overlay is not None:
         _consumed = consume_overlay.setdefault("consumed", {})
@@ -215,9 +214,12 @@ def _drive_evaluate_all(
         }
 
     if dream_state_gates_fire:
+        # Dream state suppresses Tier-2 fires (matches the legacy gate
+        # in spirit_worker — composites accumulate urge but don't fire
+        # while consciousness is in non-awake state).
         logger.debug(
             "[ExpressionWorker] dream_state active — Tier-2 fires gated")
-        return {"tier2_fired": tier2_fired, "speak_pending": speak_pending}
+        return {"tier2_fired": tier2_fired}
 
     try:
         tier2_fired = expression_manager.evaluate_all(
@@ -225,20 +227,7 @@ def _drive_evaluate_all(
             vocabulary_confidence=vocabulary_confidence,
             developmental_age=developmental_age,
             hormonal_system=None,  # cross-process; no in-proc consumption
-            exclude={"SPEAK"},  # SPEAK fires via Tier-1 path (below)
         )
-
-        # Tier-1 SPEAK trigger detection — evaluate without firing.
-        speak_comp = expression_manager.composites.get("SPEAK")
-        if speak_comp:
-            try:
-                speak_eval = speak_comp.evaluate(
-                    hormone_levels, vocabulary_confidence, developmental_age)
-                if speak_eval.get("should_fire"):
-                    speak_pending = True
-            except Exception as _sper:
-                logger.debug(
-                    "[ExpressionWorker] SPEAK Tier-1 eval raised: %s", _sper)
 
         # Per-fire bus emissions (one bus event per fire).
         for tf in tier2_fired:
@@ -277,6 +266,16 @@ def _drive_evaluate_all(
                         _raw = float(_raw_shm.get(_h, 0.0))
                         _frac = min(1.0, float(_amt) / max(0.01, _raw + 0.1))
                         _ov[_h] = _ov.get(_h, 0.0) + _raw * _frac
+
+            # 1c) SPEAK — cognitive_worker's next epoch asks language_worker for the sentence.
+            if composite_name == "SPEAK":
+                _send_msg(send_queue, bus.SPEAK_REQUEST_PENDING, name, "cognitive_worker", {
+                    "urge": urge,
+                    "hormones": hormone_levels,
+                    "developmental_age": developmental_age,
+                    "ts": time.time(),
+                })
+                logger.info("[EXPRESSION.SPEAK] FIRED — urge=%.3f", urge)
 
             # 2) NS_REWARD — cognitive_worker subscribes and calls
             #    record_outcome on its NeuralNervousSystem instance.
@@ -365,7 +364,7 @@ def _drive_evaluate_all(
         logger.warning(
             "[ExpressionWorker] evaluate_all raised: %s", e, exc_info=True)
 
-    return {"tier2_fired": tier2_fired, "speak_pending": speak_pending}
+    return {"tier2_fired": tier2_fired}
 
 
 # ── Main entry ────────────────────────────────────────────────────────
@@ -538,7 +537,7 @@ def expression_worker_main(recv_queue, send_queue, name: str,
                             logger.debug(
                                 "[ExpressionWorker] hormonal_reader.get "
                                 "raised (periodic): %s", _hrerr)
-                    result_p = _drive_evaluate_all(
+                    _drive_evaluate_all(
                         expression_manager,
                         hormone_levels_p,
                         edge_holder,
@@ -549,28 +548,6 @@ def expression_worker_main(recv_queue, send_queue, name: str,
                         dream_state_gates_fire=_dream_active,
                         consume_overlay=_consume_overlay,
                     )
-                    if result_p["speak_pending"]:
-                        speak_comp_p = expression_manager.composites.get(
-                            "SPEAK")
-                        speak_urge_p = (
-                            float(getattr(speak_comp_p, "_last_urge", 0.0)
-                                  or 0.0)
-                            if speak_comp_p else 0.0)
-                        spk_topic_p = (
-                            bus.SPEAK_REQUEST_PENDING
-                            if hasattr(bus, "SPEAK_REQUEST_PENDING")
-                            else "SPEAK_REQUEST_PENDING")
-                        _send_msg(
-                            send_queue, spk_topic_p, name, "cognitive_worker",
-                            {
-                                "urge": speak_urge_p,
-                                "hormones": hormone_levels_p,
-                                "developmental_age": _developmental_age,
-                                "tier2_fired_composites": [
-                                    f["composite"]
-                                    for f in result_p["tier2_fired"]],
-                                "ts": time.time(),
-                            })
                     last_evaluate = now
                 # 2) 1Hz SHM publish — composite-ledger snapshot.
                 if state_publisher is not None and \
@@ -730,7 +707,7 @@ def expression_worker_main(recv_queue, send_queue, name: str,
                         "[ExpressionWorker] hormonal_reader.get raised: %s",
                         _hrerr)
 
-            result = _drive_evaluate_all(
+            _drive_evaluate_all(
                 expression_manager,
                 hormone_levels,
                 edge_holder,
@@ -741,26 +718,6 @@ def expression_worker_main(recv_queue, send_queue, name: str,
                 dream_state_gates_fire=_dream_active,
                 consume_overlay=_consume_overlay,
             )
-
-            # SPEAK_REQUEST_PENDING — cognitive_worker subscribes and
-            # constructs the language-pipeline SPEAK_REQUEST using its
-            # in-proc consciousness / msl / exp_orchestrator state.
-            if result["speak_pending"]:
-                speak_comp = expression_manager.composites.get("SPEAK")
-                speak_urge = (
-                    float(getattr(speak_comp, "_last_urge", 0.0) or 0.0)
-                    if speak_comp else 0.0)
-                spk_topic = (bus.SPEAK_REQUEST_PENDING
-                             if hasattr(bus, "SPEAK_REQUEST_PENDING")
-                             else "SPEAK_REQUEST_PENDING")
-                _send_msg(send_queue, spk_topic, name, "cognitive_worker", {
-                    "urge": speak_urge,
-                    "hormones": hormone_levels,
-                    "developmental_age": _developmental_age,
-                    "tier2_fired_composites": [
-                        f["composite"] for f in result["tier2_fired"]],
-                    "ts": time.time(),
-                })
 
             continue
 

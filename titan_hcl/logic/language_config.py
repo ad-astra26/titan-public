@@ -19,9 +19,21 @@ DEFAULTS = {
     "teaching_timeout_s": 90,
     "conversation_timeout_s": 600,
     "teacher_queue_max": 10,
+    "teacher_min_interval_s": 1200,
     "bootstrap_cooldown_s": 60,
     "bootstrap_retry_threshold": 3,
 }
+
+
+_LAST_OLD_SENTENCE = 1778835646.0
+
+
+def sentences_for_others() -> str:
+    """The SQL condition on `composition_history` for every reader that carries his sentences out of him: chat,
+    posts, dreams.
+    """
+    from titan_hcl.params import get_params
+    return "1" if get_params("language").get("share_new_sentences") else f"timestamp < {_LAST_OLD_SENTENCE}"
 
 
 def _get_titan_id() -> str:

@@ -356,6 +356,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     teacher_interval = lang_config.get("teacher_interval_compositions", 5)
     teacher_fallback_timeout = lang_config.get("teacher_fallback_timeout_s", 1800)  # 30 min
     teacher_silence_alert_threshold = lang_config.get("teacher_silence_alert_s", 7200)  # 2h
+    teacher_min_interval = lang_config.get("teacher_min_interval_s", 1200)
     teacher_starvation_ceiling = lang_config.get("teacher_starvation_ceiling_s", 14400)  # 4h
     teacher_silence_alerted = False  # rate-limited alert flag
     if teacher_compositions_since > 0 or teacher_last_fire_time > 0:
@@ -368,7 +369,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     bootstrap_last_trigger = 0.0
 
     # Conversation state
-    conversation_pending = None
+    conversation_pending = {}        # {"question", "timestamp"} while the teacher waits for his next sentence
     conversation_timeout = lang_config.get("conversation_timeout_s", 600)
     conversation_stats = {"asked": 0, "answered": 0, "timed_out": 0, "avg_score": 0}
     recent_teacher_questions = []
@@ -417,7 +418,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     _word_assoc_gate = PeriodicGate(600.0)
     _consolidation_interval = 600.0  # Check every 10 minutes
     _recently_consolidated = set()  # Avoid re-queuing same words
-    _cached_concept_confs = {}  # MSL concept confidences (updated via SPEAK_RESULT)
+    _cached_concept_confs = {}  # MSL concept confidences (updated via SPEAK_REQUEST)
 
     meta_lang_pending: dict = {}
     META_LANG_MEASURE_DELAY_S = 60.0
@@ -582,6 +583,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     time_since_last_teach=_t_since,
                     fallback_timeout=teacher_fallback_timeout,
                     starvation_ceiling=teacher_starvation_ceiling,
+                    min_interval=teacher_min_interval,
                 )
                 logger.info(
                     "[LanguageWorker] trigger_eval queue=%d pending_since=%.0fs "
@@ -602,6 +604,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 time_since_last_teach=time_since_last_teach,
                 fallback_timeout=teacher_fallback_timeout,
                 starvation_ceiling=teacher_starvation_ceiling,
+                min_interval=teacher_min_interval,
             )
             # Starving with an empty queue is the state that produced 54 h of silence: every exit
             # was gated on the queue, so nothing could refill it and nothing could teach. Refill
@@ -681,7 +684,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     conversation_stats["timed_out"] += 1
                     logger.info("[CONVERSATION] Timeout for: '%s'",
                                 conversation_pending["question"][:60])
-                    conversation_pending = None
+                    conversation_pending.clear()
 
             if (now - _consolidation_last_check >= _consolidation_interval
                     and teacher_pending_since == 0
@@ -1110,13 +1113,13 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         elif msg_type == bus.SPEAK_REQUEST:
             _send_heartbeat(send_queue, name)
             _sr_payload = msg.get("payload", {})
-            _sr_src = msg.get("src", "spirit")
             try:
                 _handle_speak_request(
-                    _sr_payload, send_queue, name, _sr_src,
+                    _sr_payload, send_queue, name,
                     composition_engine, grammar_validator, pattern_library,
                     lang_config, db_path, cached_vocab, teacher_queue,
-                    narrator=narrator)
+                    conversation_pending=conversation_pending,
+                    conversation_stats=conversation_stats)
                 # Refresh vocab cache after speak
                 cached_vocab = load_vocabulary(db_path)
                 # Track compositions for teacher trigger — I-010 fix: persist
@@ -1219,25 +1222,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                             _cgn_local_groundings += _cgn_grounded
                     except Exception as _cgn_err:
                         logger.warning("[CGN] SPEAK grounding error: %s", _cgn_err)
-                # Teacher trigger after composition (inline check)
-                # The Empty-timeout path may not fire if bus traffic is high,
-                # so also check here after each composition.
-                if (teacher_queue and teacher_compositions_since >= teacher_interval
-                        and teacher_pending_since == 0):
-                    try:
-                        _check_teacher_trigger(
-                            send_queue, name, persistent_teacher,
-                            teacher_queue, cached_vocab,
-                            lang_config, recent_teacher_questions,
-                            _sr_payload.get("neuromod_state"),
-                            cgn_instance=cgn)
-                        teacher_pending_since = time.time()
-                        logger.info("[TEACHER] Triggered after composition "
-                                    "(comp_since=%d, queue=%d)",
-                                    teacher_compositions_since,
-                                    len(teacher_queue))
-                    except Exception as _tt_err:
-                        logger.debug("[TEACHER] Trigger error: %s", _tt_err)
                 if teacher_queue and len(teacher_queue) >= 5:
                     _recent_templates = [q.get("template", "") for q in teacher_queue[-5:]]
                     _unique_templates = len(set(_recent_templates))
@@ -1257,8 +1241,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                                     _unique_templates)
             except Exception as _sr_err:
                 logger.error("[LanguageWorker] SPEAK_REQUEST error: %s", _sr_err, exc_info=True)
-                _send_msg(send_queue, bus.SPEAK_RESULT, name, _sr_src, {
-                    "sentence": "", "error": str(_sr_err)})
 
         # ── LLM_TEACHER_RESPONSE (full teacher pipeline) ────
         elif msg_type == bus.LLM_TEACHER_RESPONSE:
@@ -1297,10 +1279,11 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     teacher_queue, conversation_pending, conversation_stats,
                     recent_teacher_questions,
                     narrator=narrator)
-                # Clear state after teaching session
-                teacher_pending_since = 0.0
-                teacher_no_response_count = 0
-                teacher_compositions_since = 0
+                # Clear state after teaching session (a judged answer is no lesson)
+                if _tr_mode != "conversation_eval":
+                    teacher_pending_since = 0.0
+                    teacher_no_response_count = 0
+                    teacher_compositions_since = 0
                 # Refresh vocab (new words may have been acquired)
                 _prev_vocab_size = len(cached_vocab)
                 cached_vocab = load_vocabulary(db_path)
@@ -2279,6 +2262,7 @@ def _handle_teacher_response(
         recent_questions.append(conversation_question)
         if len(recent_questions) > 10:
             recent_questions[:] = recent_questions[-10:]
+        conversation_pending.update(question=conversation_question, timestamp=time.time())
         conversation_stats["asked"] = conversation_stats.get("asked", 0) + 1
         neuromod_nudge["Endorphin"] = 0.15  # Response instinct
         logger.info("[CONVERSATION] Question: '%s'", conversation_question[:80])
@@ -2784,17 +2768,20 @@ def _handle_teacher_response(
 # ── SPEAK_REQUEST Handler ────────────────────────────────────────────
 
 def _handle_speak_request(
-    payload: dict, send_queue, name: str, dst: str,
+    payload: dict, send_queue, name: str,
     composition_engine, grammar_validator, pattern_library,
     lang_config: dict, db_path: str, cached_vocab: list,
     teacher_queue: list | None = None,
-    narrator=None,
+    conversation_pending: dict | None = None,
+    conversation_stats: dict | None = None,
 ) -> None:
     """Handle SPEAK_REQUEST: compose sentence from felt-state."""
     from titan_hcl.logic.language_pipeline import (
-        load_vocabulary, compose_sentence, compute_perturbation_deltas,
+        load_vocabulary, compose_sentence,
         update_vocabulary_after_speak, persist_composition,
     )
+    from titan_hcl.logic.language_teacher import LanguageTeacher
+    conversation_stats = conversation_stats if conversation_stats is not None else {}
 
     state_132d = payload.get("state_132d", [])
     neuromods = payload.get("neuromods", {})
@@ -2818,15 +2805,12 @@ def _handle_speak_request(
 
     if len(state_132d) < 65:
         logger.warning("[LanguageWorker] SPEAK_REQUEST: state_vector too short (%d)", len(state_132d))
-        _send_msg(send_queue, bus.SPEAK_RESULT, name, dst, {"sentence": ""})
         return
 
     # 1. Load vocabulary from DB (fresh each time)
     vocab = load_vocabulary(db_path)
     if not vocab:
         logger.info("[LanguageWorker] SPEAK: no vocabulary — returning empty")
-        _send_msg(send_queue, bus.SPEAK_RESULT, name, dst, {
-            "sentence": "", "bootstrap_needed": True})
         return
 
     # 2. Experience bias (passed as serializable dict or None)
@@ -2884,7 +2868,6 @@ def _handle_speak_request(
 
     if not result.get("sentence"):
         logger.debug("[LanguageWorker] SPEAK: compose returned empty")
-        _send_msg(send_queue, bus.SPEAK_RESULT, name, dst, {"sentence": ""})
         return
 
     sentence = result["sentence"]
@@ -2893,15 +2876,6 @@ def _handle_speak_request(
 
     logger.info('[LanguageWorker] SPEAK: "%s" (L%d, conf=%.2f)',
                 sentence, level, confidence)
-
-    perturbation_deltas = []
-    try:
-        if narrator is None:
-            from titan_hcl.logic.action_narrator import ActionNarrator
-            narrator = ActionNarrator()
-        perturbation_deltas = compute_perturbation_deltas(narrator, sentence)
-    except Exception as e:
-        logger.debug("[LanguageWorker] Perturbation delta error: %s", e)
 
     # 5. Persist composition to DB
     persist_composition(
@@ -2940,25 +2914,17 @@ def _handle_speak_request(
             "epoch": epoch_id,
         })
 
-    # 10. Send SPEAK_RESULT back to spirit_worker
-    # Include social contagion context if present (for post annotation)
-    _social_ctx = payload.get("social_contagion")
-    _speak_result = {
-        "sentence": sentence,
-        "level": level,
-        "confidence": confidence,
-        "words_used": result.get("words_used", []),
-        "template": result.get("template", ""),
-        "resonance": result.get("resonance", 0.0),
-        "slots_filled": result.get("slots_filled", 0),
-        "slots_total": result.get("slots_total", 0),
-        "perturbation_deltas": perturbation_deltas,
-        "epoch_id": epoch_id,
-        "vocab_updated": vocab_updated,
-    }
-    if _social_ctx:
-        _speak_result["social_contagion"] = _social_ctx
-    _send_msg(send_queue, bus.SPEAK_RESULT, name, dst, _speak_result)
+    # 10. If the teacher has asked something, this sentence is his answer. One answer per question.
+    if conversation_pending:
+        question = conversation_pending["question"]
+        conversation_pending.clear()
+        conversation_stats["answered"] = conversation_stats.get("answered", 0) + 1
+        ask = LanguageTeacher.build_conversation_eval_prompt(question, sentence)
+        _send_msg(send_queue, bus.LLM_TEACHER_REQUEST, name, "llm", {
+            **ask, "mode": "conversation_eval", "original": question, "sentences": [], "neuromod_gate": "",
+            "conversation_response": sentence,
+        })
+        logger.info("[CONVERSATION] Asked: '%s' He said: '%s'", question[:60], sentence[:60])
 
     try:
         bus.emit_experience_record(

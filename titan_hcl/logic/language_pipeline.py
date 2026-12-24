@@ -713,13 +713,14 @@ def should_teach(
     time_since_last_teach: float,
     fallback_timeout: float,
     starvation_ceiling: float,
+    min_interval: float = 0.0,
 ) -> tuple[bool, str]:
     """Decide whether to fire a teaching session, and say WHY (the reason goes in the log)."""
     if pending:
         return False, "pending"
     if time_since_last_teach >= starvation_ceiling:
         return True, f"starvation({time_since_last_teach:.0f}s>={starvation_ceiling:.0f}s)"
-    if queue_len and compositions_since >= interval:
+    if queue_len and compositions_since >= interval and time_since_last_teach >= min_interval:
         return True, f"compositions({compositions_since}>={interval})"
     if time_since_last_teach >= fallback_timeout:
         return True, f"fallback({time_since_last_teach:.0f}s>={fallback_timeout:.0f}s)"

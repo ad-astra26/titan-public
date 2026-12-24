@@ -390,6 +390,7 @@ def _handle_teacher(msg: dict, ollama_cloud, send_queue, name: str, loop) -> Non
             "original": payload.get("original", ""),
             "sentences": payload.get("sentences", []),
             "neuromod_gate": payload.get("neuromod_gate", ""),
+            "conversation_response": payload.get("conversation_response", ""),
         })
         logger.info("[LLMWorker] Teacher %s completed (%d chars)", mode, len(response))
 

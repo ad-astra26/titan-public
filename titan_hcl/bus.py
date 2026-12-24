@@ -368,13 +368,12 @@ HORMONE_STIMULUS = "HORMONE_STIMULUS"    # ns_worker → hormonal_worker (per-ho
 HORMONE_CONSUME = "HORMONE_CONSUME"      # expression_worker → hormonal_worker (per-hormone depletion on composite fire)
 
 SPEAK_REQUEST = "SPEAK_REQUEST"          # spirit → language (compose from felt-state)
-SPEAK_RESULT = "SPEAK_RESULT"            # language → spirit (sentence + perturbation deltas)
 TEACHER_SIGNALS = "TEACHER_SIGNALS"      # language → spirit (MSL signals + vocab updates)
 LANGUAGE_STATS_UPDATE = "LANGUAGE_STATS_UPDATE"  # language → spirit (periodic stats broadcast)
 
 ADVISOR_REFRACTORY_STATE = "ADVISOR_REFRACTORY_STATE"  # outer_interface_worker → cognitive_worker (on change; coalesce=("titan_id",))
 WORD_PERTURBATION_HINT = "WORD_PERTURBATION_HINT"      # outer_interface_worker → language_worker (per pending; TTL≤200ms consumer-side)
-SPEAK_REQUEST_PENDING = "SPEAK_REQUEST_PENDING"        # expression_worker → cognitive_worker + outer_interface_worker (Tier-1 SPEAK detection; consumer assembles full SPEAK_REQUEST)
+SPEAK_REQUEST_PENDING = "SPEAK_REQUEST_PENDING"        # expression_worker → cognitive_worker + outer_interface_worker (SPEAK has fired; consumer assembles full SPEAK_REQUEST)
 
 
 EXPRESSION_WORKER_READY = "EXPRESSION_WORKER_READY"    # expression_worker → all (informational, on boot)

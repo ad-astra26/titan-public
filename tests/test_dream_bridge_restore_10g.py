@@ -38,9 +38,9 @@ def _seed_inner_memory_db(path):
     conn.execute("INSERT INTO vocabulary VALUES ('resonance', 0.42, 0.8, 30, 12)")
     conn.execute(
         "CREATE TABLE composition_history (id INTEGER PRIMARY KEY, sentence TEXT, "
-        "level INTEGER, confidence REAL)")
+        "level INTEGER, confidence REAL, timestamp REAL)")
     conn.execute(
-        "INSERT INTO composition_history VALUES (1, 'the spheres breathe as one', 8, 0.9)")
+        "INSERT INTO composition_history VALUES (1, 'the spheres breathe as one', 8, 0.9, 1778000000.0)")
     conn.commit()
     conn.close()
 

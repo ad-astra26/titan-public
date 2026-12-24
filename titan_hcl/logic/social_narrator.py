@@ -347,12 +347,13 @@ def build_own_language_context(db_path: str = "./data/inner_memory.db") -> str:
     from inner_memory.db.
     """
     try:
+        from titan_hcl.logic.language_config import sentences_for_others
         db = sqlite3.connect(db_path, timeout=3.0)
         db.execute("PRAGMA journal_mode=WAL")
 
         rows = db.execute(
             "SELECT sentence, level, confidence FROM composition_history "
-            "WHERE confidence > 0.5 AND length(sentence) > 3 "
+            f"WHERE {sentences_for_others()} AND confidence > 0.5 AND length(sentence) > 3 "
             "ORDER BY rowid DESC LIMIT 5"
         ).fetchall()
 

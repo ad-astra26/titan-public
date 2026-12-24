@@ -831,6 +831,8 @@
 "language.exploration_da_threshold" = {type="str", constraint="", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
 "language.max_acquisition_per_session" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
 "language.teacher_interval_compositions" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
+"language.share_new_sentences" = {type="bool", constraint="", reload="hot", owner=["language", "agno_worker", "social_worker"], sensitive=false}
+"language.teacher_min_interval_s" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
 "language.teacher_queue_max" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
 "language.teaching_timeout_s" = {type="int", constraint=">=0", reload="hot", owner=["language", "cognitive_worker"], sensitive=false}
 "meditation.agitation_norm" = {type="float", constraint="0..1", reload="hot", owner=["meditation"], sensitive=false}
