@@ -2255,8 +2255,9 @@ def _handle_teacher_response(
     import json as _json
     import numpy as np
     from titan_hcl.logic.language_pipeline import (
-        classify_word_type, persist_teacher_session, normalize_word,
+        persist_teacher_session, normalize_word,
     )
+    from titan_hcl.logic import lexicon
 
     response = payload.get("response", "")
     mode = payload.get("mode", "unknown")
@@ -2572,7 +2573,7 @@ def _handle_teacher_response(
 
                 for raw_w in parsed["text"].split():
                     w = normalize_word(raw_w)
-                    if w is None or len(w) < 2:
+                    if w is None or len(w) < 2 or not lexicon.is_word(w):
                         continue
                     all_words.append(w)
 
@@ -2661,7 +2662,7 @@ def _handle_teacher_response(
                         exists = conn.execute(
                             "SELECT 1 FROM vocabulary WHERE word=?", (acq_w,)).fetchone()
                         if not exists:
-                            acq_type = classify_word_type(acq_w)
+                            acq_type = lexicon.kind_of(acq_w)
                             word_tensor = list(contextual_tensor)
                             for wti in range(min(20, len(word_tensor))):
                                 noise = (hash((acq_w, wti)) % 100 - 50) / 500.0
@@ -2715,9 +2716,7 @@ def _handle_teacher_response(
                                 rule.pattern, rule.replacement)
 
             if parsed.get("text") and pattern_library:
-                l8 = pattern_library.add_pattern(
-                    parsed["text"], cached_vocab, source="teacher")
-                if l8:
+                for l8 in pattern_library.add_patterns(parsed["text"], source="teacher"):
                     logger.info("[L8] Pattern from teacher: '%s'", l8)
 
             # 4. MSL concept signals from teaching

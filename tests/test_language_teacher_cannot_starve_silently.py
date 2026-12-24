@@ -156,14 +156,10 @@ def test_real_words_survive_the_filter(ok):
     assert is_teachable_word(ok), f"{ok!r} was rejected"
 
 
-def test_the_filter_does_NOT_claim_to_catch_semantic_corruption():
-    """Honest scope. `feeldeas` and `feelt` are character-legal and only a lexicon could reject them; they come from
-    a broken word-CREATION path, which is a separate claim. Asserting the limit here stops a future reader
-    trusting this filter to do a job it cannot do.
-    """
-    assert is_teachable_word("feeldeas"), (
-        "this filter has started guessing at semantics. If that is now wanted it needs a lexicon "
-        "and its own tests — not a character check quietly widened.")
+@pytest.mark.parametrize("bad", ["feeldeas", "feelt", "let'sing"])
+def test_a_word_no_lexicon_knows_is_not_drilled(bad):
+    """The right letters are not enough."""
+    assert not is_teachable_word(bad)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

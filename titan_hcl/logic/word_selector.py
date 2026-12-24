@@ -4,6 +4,8 @@ import math
 import random
 from typing import Optional
 
+from titan_hcl.logic import lexicon
+
 logger = logging.getLogger(__name__)
 
 # Hormone → word type affinity (which types of words fit which hormones)
@@ -61,6 +63,7 @@ class WordSelector:
         min_confidence: float = 0.1,
         word_boosts: dict = None,
         context_words: set = None,
+        before_a_noun: bool = False,
     ) -> Optional[tuple]:
         """Select best word for a template slot."""
         exclude = exclude or set()
@@ -78,6 +81,10 @@ class WordSelector:
 
             # Skip excluded words
             if word in exclude:
+                continue
+
+            # The sentence must stay whole: "I want to glow", never "I want to find".
+            if slot_type and not lexicon.fits(word, slot_type, before_a_noun):
                 continue
 
             # Skip low confidence (neuromod override allows exploration)

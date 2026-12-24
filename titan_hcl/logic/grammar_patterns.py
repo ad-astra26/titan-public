@@ -5,25 +5,22 @@ import re
 import sqlite3
 import time
 from typing import Optional
+from titan_hcl.logic import lexicon
 from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
-# Content word types that become fillable slots
-CONTENT_TYPES = {"adjective", "verb", "noun", "adverb"}
-
-# Function words preserved as literals in templates
+# Words that carry the sentence and never become a slot (the closed classes are known to the lexicon).
 FUNCTION_WORDS = {
-    "i", "me", "my", "myself",
-    "feel", "am", "is", "are", "was", "have", "has", "do", "does", "make", "makes",
-    "want", "need", "like", "know", "think", "see", "hear",
-    "to", "and", "but", "or", "so", "yet", "nor",
-    "when", "because", "if", "while", "although", "since", "until", "after", "before",
-    "the", "a", "an", "this", "that", "these", "those",
-    "not", "also", "then", "still", "just", "even", "very", "too",
-    "in", "on", "at", "for", "with", "from", "by", "of", "about",
-    "it", "something", "everything", "nothing",
+    "feel", "want", "need", "like", "know", "think", "see", "hear", "make", "makes", "try", "let",
 }
+MIN_WORDS, MAX_WORDS = 3, 12
+# A sentence that speaks TO him is the teacher's own voice, not one for him to say.
+TO_SOMEONE = {"you", "your", "you're", "yours", "yourself", "let's", "okay"}
+FEELING_VERBS = {"feel", "am", "is", "are", "be"}
+BEFORE_A_NOUN = {"a", "an", "the", "my", "this"}
+# After one of these a new thought begins, so the word before it ends its own.
+CLAUSE_GOES_ON = {"and", "but", "because", "so", "when", "if", "while"}
 
 # Slot type tags
 SLOT_TAG = {
@@ -75,112 +72,67 @@ class GrammarPatternLibrary:
         except Exception as e:
             logger.debug("[GrammarPatterns] Table init error: %s", e)
 
-    def extract_template(
-        self, sentence: str, vocabulary: list
-    ) -> Optional[dict]:
-        """Extract a fillable template from a sentence."""
-        vocab_map = {}
-        for v in vocabulary:
-            w = v.get("word", "").lower()
-            wt = v.get("word_type", "").lower()
-            if w and wt:
-                vocab_map[w] = wt
+    def read_patterns(self, text: str) -> list[dict]:
+        """One pattern per sentence of the teacher's text: words that may be swapped become slots, all others stay."""
+        found = []
+        for sentence in re.split(r"[.!?;\n]+", text.replace("\u2019", "'").replace("*", "")):
+            words = [w.strip(",:\"'()[]{}-\u2026\u201c\u201d").lower() for w in sentence.split()]
+            words = [w for w in words if w]
+            if not MIN_WORDS <= len(words) <= MAX_WORDS or not set(words).isdisjoint(TO_SOMEONE):
+                continue
+            if words[0] != "i" and self._get_non_i_ratio() >= 0.4:
+                continue  # his own voice stays the main one
+            if not all(lexicon.is_word(w) for w in words):
+                continue
+            parts, kinds, count = [], [], {}
+            for at, word in enumerate(words):
+                kind = self._slot_here(words, at)
+                if kind and count.get(kind, 0) < 3:
+                    count[kind] = count.get(kind, 0) + 1
+                    parts.append("{" + SLOT_TAG[kind] + (str(count[kind]) if count[kind] > 1 else "") + "}")
+                    kinds.append(kind)
+                else:
+                    parts.append("I" if word == "i" else word)
+            if kinds:
+                template = " ".join(parts)
+                found.append({"template": template, "abstract": re.sub(r"[{}\d]", "", template).upper().replace(" ", "_"),
+                              "slots": kinds, "slot_count": len(kinds), "word_count": len(words), "sentence": " ".join(words)})
+        return found
 
-        clean = sentence.strip()
-
-        # Reject any sentence with teacher/second-person markers anywhere
-        _lower = clean.lower()
-        _reject_markers = [
-            "let's", "that's good", "that's nice", "okay", "you feel",
-            "you know", "you want", "you are", "you can", "we can",
-            "try this", "your words", "shows you", "i see you",
-            "good job", "well done", "nice work", "let me",
-        ]
-        if any(p in _lower for p in _reject_markers):
-            # Try to salvage a clean first-person clause after the preamble
-            _clauses = re.split(r'[.!?\n]+', clean)
-            _first_person = [c.strip() for c in _clauses
-                             if c.strip().lower().startswith("i ")
-                             and not any(m in c.strip().lower()
-                                         for m in _reject_markers)]
-            if _first_person and len(_first_person[0].split()) >= 3:
-                clean = _first_person[0]
-            else:
-                return None
-
-        # For non-teacher input: prefer first-person clauses but allow non-I
-        # patterns up to 40% of the library (diversity)
-        if not clean.lower().startswith("i "):
-            _clauses = re.split(r'[.!?\n]+', clean)
-            _first_person = [c.strip() for c in _clauses
-                             if c.strip().lower().startswith("i ")]
-            if _first_person:
-                clean = _first_person[0]
-            else:
-                # Allow non-I patterns if under 40% quota
-                non_i_ratio = self._get_non_i_ratio()
-                if non_i_ratio >= 0.4:
-                    return None  # Enough non-I patterns already
-                # Accept the non-I sentence (question, observation, conditional)
-
-        tokens = clean.lower().split()
-        tokens = [t.strip(".,!?\"'()[]{}:;-") for t in tokens]
-        tokens = [t for t in tokens if t]
-
-        if len(tokens) < 3:
+    @staticmethod
+    def _slot_here(words: list, at: int) -> Optional[str]:
+        """The kind that may stand here instead, or None when this word belongs to the sentence."""
+        word = words[at]
+        before = words[at - 1] if at else ""
+        after = words[at + 1] if at + 1 < len(words) else ""
+        if word in FUNCTION_WORDS or lexicon.is_closed(word):
             return None
+        # "bright and warm": the second word has the place of the first.
+        if before == "and" and at >= 2:
+            before = words[at - 3] if at >= 3 and not lexicon.is_closed(words[at - 2]) else before
+        clause_ends = after == "" or after in CLAUSE_GOES_ON
+        if before in FEELING_VERBS and clause_ends and lexicon.can_be(word, "adjective"):
+            return "adjective"
+        if before in BEFORE_A_NOUN and after and not lexicon.is_closed(after) and lexicon.can_be(word, "adjective") \
+                and lexicon.can_be(after, "noun"):
+            return "adjective"
+        if clause_ends and lexicon.can_be(word, "noun") and (
+                before in ("the", "my", "this", "own") or (at >= 2 and words[at - 2] in ("the", "my", "this")
+                                                    and lexicon.can_be(before, "adjective"))):
+            return "noun"
+        if clause_ends and before == "to" and lexicon.can_be(word, "verb") and lexicon.fits(word, "verb"):
+            return "verb"
+        return None
 
-        template_parts = []
-        abstract_parts = []
-        slot_types = []
-        slot_counters = {"ADJ": 0, "VERB": 0, "NOUN": 0, "ADV": 0}
-        content_word_count = 0
-
-        for token in tokens:
-            word_type = vocab_map.get(token, "")
-
-            # Content word with known type → becomes a slot
-            if word_type in CONTENT_TYPES and token not in FUNCTION_WORDS:
-                tag = SLOT_TAG.get(word_type, "ANY")
-                slot_counters[tag] += 1
-                # First slot of type: {ADJ}, second: {ADJ2}, etc.
-                suffix = "" if slot_counters[tag] == 1 else str(slot_counters[tag])
-                slot_name = "{" + tag + suffix + "}"
-                template_parts.append(slot_name)
-                abstract_parts.append(tag)
-                slot_types.append(word_type)
-                content_word_count += 1
-            else:
-                # Function word or unknown → literal
-                template_parts.append(token)
-                abstract_parts.append(token.upper())
-
-        # Need at least 1 content slot to be useful
-        if content_word_count < 1:
-            return None
-
-        template = " ".join(template_parts)
-        abstract = "_".join(abstract_parts)
-
-        return {
-            "template": template,
-            "abstract": abstract,
-            "slots": slot_types,
-            "slot_count": content_word_count,
-            "word_count": len(tokens),
-        }
-
-    def add_pattern(
+    def add_patterns(
         self,
         sentence: str,
-        vocabulary: list,
         source: str = "teacher",
-    ) -> Optional[str]:
-        """Extract and store a grammar pattern from a sentence."""
-        extracted = self.extract_template(sentence, vocabulary)
-        if not extracted:
-            return None
+    ) -> list[str]:
+        """Read the patterns out of a text and store the new ones. Returns the templates that were stored."""
+        return [t for t in (self._store(p, source) for p in self.read_patterns(sentence)) if t]
 
+    def _store(self, extracted: dict, source: str) -> Optional[str]:
         template = extracted["template"]
 
         # Skip patterns that match existing hardcoded L1-L7 templates
@@ -205,7 +157,7 @@ class GrammarPatternLibrary:
                 extracted["abstract"],
                 json.dumps(extracted["slots"]),
                 source,
-                sentence[:200],
+                extracted["sentence"][:200],
                 time.time(),
                 extracted["slot_count"],
                 extracted["word_count"],

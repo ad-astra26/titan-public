@@ -3826,7 +3826,8 @@ async def post_v4_vocabulary_update_learning(request: Request):
         if not word:
             return _error("word is required")
 
-        word_type = body.get("word_type", "unknown")
+        from titan_hcl.logic import lexicon
+        word_type = lexicon.kind_for(word, body.get("word_type"))
         pass_type = body.get("pass_type", "feel")
         score = float(body.get("score", 0.5))
         stage = int(body.get("stage", 1))
@@ -3886,6 +3887,8 @@ async def post_v4_vocabulary_update_learning(request: Request):
                 f"UPDATE vocabulary SET {', '.join(updates)} WHERE word = ?",
                 params, table="vocabulary")
             new_conf = min(1.0, max(0.0, cur_conf + conf_delta))
+        elif word_type is None:
+            return _error(f"'{word}' is not a word")
         else:
             await _imw_dash.awrite(
                 "INSERT INTO vocabulary "

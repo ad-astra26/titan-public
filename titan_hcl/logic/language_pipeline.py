@@ -6,56 +6,10 @@ import re
 import sqlite3
 import time
 from typing import Optional
+from titan_hcl.logic import lexicon
 from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
-
-
-# ── Word Type Classification ─────────────────────────────────────────
-# Moved from spirit_worker.py lines 59-81. Checked BEFORE suffix heuristics.
-
-KNOWN_ADJECTIVES = {
-    "good", "bad", "big", "small", "happy", "sad", "warm", "cold", "fast",
-    "slow", "strong", "weak", "bright", "dark", "soft", "hard", "new", "old",
-    "wise", "clear", "dear", "full", "strange", "peaceful", "important",
-    "joyful", "thankful", "beautiful", "alive", "safe", "sure", "free",
-    "gentle", "quiet", "deep", "high", "low", "sharp", "sweet", "wild",
-}
-KNOWN_INTERJECTIONS = {
-    "hello", "yes", "no", "okay", "oh", "wow", "hey", "please", "thanks",
-    "sorry", "hmm", "ah", "well",
-}
-KNOWN_ADVERBS = {
-    "here", "there", "now", "then", "very", "always", "never", "often",
-    "still", "also", "maybe", "perhaps", "together", "inside", "outside",
-    "forward", "gently", "slowly", "quickly", "deeply",
-}
-KNOWN_PRONOUNS = {
-    "i", "you", "we", "they", "he", "she", "it", "me", "us", "them",
-    "my", "your", "our", "their", "this", "that", "something", "nothing",
-    "everything", "myself", "yourself",
-}
-
-
-def classify_word_type(word: str) -> str:
-    """Classify a word into its type using known-word sets + suffix heuristics."""
-    w_lower = word.lower().strip()
-    if w_lower in KNOWN_ADJECTIVES:
-        return "adjective"
-    if w_lower in KNOWN_INTERJECTIONS:
-        return "interjection"
-    if w_lower in KNOWN_ADVERBS:
-        return "adverb"
-    if w_lower in KNOWN_PRONOUNS:
-        return "pronoun"
-    # Suffix heuristics (fallback)
-    if w_lower.endswith(("ful", "ous", "ive", "ish", "ent", "ant", "tic", "al", "ic")):
-        return "adjective"
-    if w_lower.endswith(("ness", "ment", "tion", "sion", "ity", "ance", "ence")):
-        return "noun"
-    if w_lower.endswith("ly") and len(w_lower) > 3:
-        return "adverb"
-    return "verb"  # Default fallback
 
 
 # ── Vocabulary Loading ───────────────────────────────────────────────
@@ -418,7 +372,10 @@ def update_vocabulary_after_speak(
                 words_reinforced.append(word)
             else:
                 # Auto-create word not in vocabulary
-                w_type = classify_word_type(word)
+                w_type = lexicon.kind_of(word)
+                if w_type is None:
+                    logger.info("[LanguagePipeline] '%s' is no word — not kept", word)
+                    continue
                 now_ts = time.time()
                 if seed_felt_tensor_json is not None:
                     # L6 housekeeping closure: seed felt_tensor from current
@@ -742,10 +699,10 @@ _TEACHABLE_RE = re.compile(r"^[A-Za-z]+(?:['-][A-Za-z]+)*$")
 
 
 def is_teachable_word(word: str) -> bool:
-    """Is this a word we should drill, or vocabulary corruption?"""
+    """Is this a word we should drill? It has the shape of one and the lexicon knows it."""
     if not word or not word.strip():
         return False
-    return bool(_TEACHABLE_RE.match(word.strip()))
+    return bool(_TEACHABLE_RE.match(word.strip())) and lexicon.is_word(word)
 
 
 def should_teach(

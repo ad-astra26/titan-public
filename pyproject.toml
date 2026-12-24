@@ -123,6 +123,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["titan_hcl*", "scripts*"]
 
+[tool.setuptools.package-data]
+titan_hcl = ["logic/lexicon_en.*"]
+
 # ── Pytest Configuration ───────────────────────────────────────────────────────
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

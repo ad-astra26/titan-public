@@ -4,10 +4,12 @@ import logging
 import math
 import os
 import random
+import re
 from typing import Optional
 
 import numpy as np
 
+from titan_hcl.logic import lexicon
 from titan_hcl.logic.word_selector import WordSelector
 
 logger = logging.getLogger(__name__)
@@ -74,6 +76,22 @@ INTENT_TEMPLATES = {
     "share_creation": [4, 5],
     "default": [3, 4, 5],
 }
+
+
+def _before_a_noun(sentence: str, slot: str) -> bool:
+    """Does the word after this slot belong to it ("a {ADJ} sky"), or is the thought finished here ("I feel {ADJ}, so
+    …")?
+    """
+    rest = sentence[sentence.index(slot) + len(slot):]
+    after = rest.split()[0] if rest[:1] == " " and rest.split() else ""
+    return bool(after) and not lexicon.is_closed(after.strip(",.;!?"))
+
+
+def _article(m: re.Match) -> str:
+    """"a infinite sky" → "an infinite sky"."""
+    word = m.group(2)
+    vowel = word[0] in "aeiou" and not word.startswith(("uni", "use", "usu", "eu", "one"))
+    return ("an " if vowel or word.startswith(("hour", "honest", "honor")) else "a ") + word
 
 
 class L9PolicyNet:
@@ -531,6 +549,7 @@ class CompositionEngine:
             if word_type:
                 result = self.selector.select(
                     slot_type=word_type,
+                    before_a_noun=_before_a_noun(sentence, slot),
                     felt_state=felt_state,
                     vocabulary=vocabulary,
                     exclude=exclude,
@@ -556,6 +575,7 @@ class CompositionEngine:
                 # Couldn't fill slot — leave placeholder
                 sentence = sentence.replace(slot, "___", 1)
 
+        sentence = re.sub(r"\b(an?) (\w+)", _article, sentence)
         return sentence, words_used, confidences, slots_filled, slots_total
 
     def _empty_result(self, intent: str = None) -> dict:

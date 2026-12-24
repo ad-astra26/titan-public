@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
+from titan_hcl.logic import lexicon
 from titan_hcl.persistence import get_client
 from titan_hcl.persistence.wal_checkpoint import checkpoint_wal
 
@@ -548,7 +549,7 @@ class InnerMemoryStore:
         felt_tensor: Optional[list] = None,
         hormone_pattern: Optional[dict] = None,
     ) -> None:
-        """Store or update a word in vocabulary with its felt association."""
+        """Store or update a word in vocabulary with its felt association. What is no word is not stored."""
         now = time.time()
         with self._lock:
             # READ via persistent connection (WAL concurrent-reader safe)
@@ -565,6 +566,8 @@ class InnerMemoryStore:
                  now, word),
                 table="vocabulary",
             )
+        elif (kind := lexicon.kind_for(word, word_type)) is None:
+            logger.info("[InnerMemory] '%s' is no word — not stored", word)
         else:
             self._client.write(
                 "INSERT INTO vocabulary "
@@ -572,7 +575,7 @@ class InnerMemoryStore:
                 "confidence, times_encountered, times_produced, "
                 "learning_phase, created_at) "
                 "VALUES (?, ?, ?, ?, ?, 0.0, 0, 0, 'unlearned', ?)",
-                (word, word_type, stage,
+                (word, kind, stage,
                  json.dumps(felt_tensor) if felt_tensor else None,
                  json.dumps(hormone_pattern) if hormone_pattern else None,
                  now),
