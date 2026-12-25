@@ -211,7 +211,7 @@ class GrammarPatternLibrary:
         except Exception as e:
             logger.debug("[GrammarPatterns] Usage update error: %s", e)
 
-    def get_patterns(self, min_slots: int = 1, limit: int = 50) -> list[dict]:
+    def get_patterns(self, min_slots: int = 1) -> list[dict]:
         """Get all stored patterns, sorted by success rate then recency."""
         # Use cache if fresh (< 60s)
         if self._cache and (time.time() - self._cache_ts) < 60:
@@ -230,8 +230,7 @@ class GrammarPatternLibrary:
                          THEN CAST(success_count AS REAL) / usage_count
                          ELSE 0.5 END DESC,
                     first_seen DESC
-                LIMIT ?
-            """, (min_slots, limit))
+            """, (min_slots,))
             rows = cur.fetchall()
             conn.close()
         except Exception as e:
@@ -262,7 +261,7 @@ class GrammarPatternLibrary:
 
     def select_template(self, vocabulary: list) -> Optional[str]:
         """Select a pattern template for L8 composition."""
-        patterns = self.get_patterns(min_slots=1, limit=200)
+        patterns = self.get_patterns(min_slots=1)
         if not patterns:
             return None
 

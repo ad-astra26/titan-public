@@ -2520,6 +2520,18 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
     """One pass of the adaptive consciousness epoch (extracted for testability)."""
     from titan_hcl.logic.consciousness_epoch import _run_consciousness_epoch
 
+    def _log_driver_err(driver_name: str, err: Exception) -> None:
+        if "_engine_drv_err_counts" not in state_refs:
+            state_refs["_engine_drv_err_counts"] = {}
+        _err_key = f"{driver_name}:{type(err).__name__}:{str(err)[:80]}"
+        _ec = state_refs["_engine_drv_err_counts"]
+        _count = _ec.get(_err_key, 0) + 1
+        _ec[_err_key] = _count
+        if _count == 1 or _count % 100 == 0:
+            logger.error(
+                "[CognitiveWorker] %s driver failed (count=%d): %s",
+                driver_name, _count, err, exc_info=True)
+
     def _emit_neuromod_nudge(
         nudge_map: dict[str, float],
         max_delta: float,
@@ -3335,6 +3347,8 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                     _msg_bytes = _msgpack_neuromod.packb(_payload, use_bin_type=True)
                     state_refs["_neuromod_inputs_writer"].write_variable(_msg_bytes)
                 except Exception as _ni_err:
+                    # Visibility: log first occurrence + every 100th of each
+                    # error class. Mirrors the _ns_eval_err_counts pattern.
                     if "_neuromod_inputs_err_counts" not in state_refs:
                         state_refs["_neuromod_inputs_err_counts"] = {}
                     _nik = f"{type(_ni_err).__name__}:{str(_ni_err)[:80]}"
@@ -3436,18 +3450,6 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                 logger.error(
                     "[CognitiveWorker] NS evaluation loop failed (count=%d): %s",
                     _count, _ns_err, exc_info=True)
-
-    def _log_driver_err(driver_name: str, err: Exception) -> None:
-        if "_engine_drv_err_counts" not in state_refs:
-            state_refs["_engine_drv_err_counts"] = {}
-        _err_key = f"{driver_name}:{type(err).__name__}:{str(err)[:80]}"
-        _ec = state_refs["_engine_drv_err_counts"]
-        _count = _ec.get(_err_key, 0) + 1
-        _ec[_err_key] = _count
-        if _count == 1 or _count % 100 == 0:
-            logger.error(
-                "[CognitiveWorker] %s driver failed (count=%d): %s",
-                driver_name, _count, err, exc_info=True)
 
     # 5. Drive PiHeartbeatMonitor.observe(curvature, epoch_id).
     if pi_monitor is not None and epoch_id > 0:

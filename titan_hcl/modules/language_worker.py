@@ -1693,16 +1693,20 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         # words for priority teaching (doesn't wait for dream cycle).
         elif msg_type == bus.CGN_KNOWLEDGE_RESP:
             try:
-                _kr_topic = payload.get("topic", "")
-                _kr_source = payload.get("source", "")
-                _kr_conf = payload.get("confidence", 0)
+                _kr_p = msg.get("payload") or {}
+                _kr_topic = _kr_p.get("topic", "")
+                _kr_source = _kr_p.get("source", "")
+                _kr_conf = _kr_p.get("confidence", 0)
                 if _kr_topic and persistent_teacher:
                     # Extract words from topic for teaching priority
                     _kr_words = _kr_topic.lower().split()
                     _vocab_set = {v.get("word", "").lower()
                                   for v in (cached_vocab or [])}
+                    # "meaning" and "definition" are added to a short word so the search finds something.
                     _kr_new = [w for w in _kr_words
-                               if w not in _vocab_set and len(w) > 2]
+                               if w not in _vocab_set and len(w) > 2
+                               and w not in ("meaning", "definition")
+                               and is_teachable_word(w)]
                     if _kr_new:
                         _kr_priority = [{
                             "word": w,
@@ -1737,12 +1741,13 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     except Exception:
                         pass
             except Exception as _kr_err:
-                logger.debug("[KNOWLEDGE→LANG] Error: %s", _kr_err)
+                logger.warning("[KNOWLEDGE→LANG] Error: %s", _kr_err)
 
         elif msg_type == bus.QUERY_RESPONSE:
             try:
-                _qr_data = payload.get("result", payload)
-                _qr_action = payload.get("action", "")
+                _qr_p = msg.get("payload") or {}
+                _qr_data = _qr_p.get("result", _qr_p)
+                _qr_action = _qr_p.get("action", "")
                 if _qr_action == "get_cross_insights" and persistent_teacher:
                     from titan_hcl.logic.language_teacher import ARC_VOCABULARY_MAP
                     _dream_priority = []
@@ -1800,7 +1805,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                             "(sources: %s)", len(_dream_priority),
                             {p["source"] for p in _dream_priority})
             except Exception as _qr_err:
-                logger.debug("[QUERY_RESPONSE] Error: %s", _qr_err)
+                logger.warning("[QUERY_RESPONSE] Error: %s", _qr_err)
 
         elif msg_type == bus.SOCIAL_PERCEPTION:
             if cgn:
@@ -2680,7 +2685,7 @@ def _handle_teacher_response(
                                 "significance": 0.4, "novelty": 0.8, "coherence": 0.5,
                                 "tags": [acq_w, "word_acquired", acq_type],
                                 "db_ref": f"vocabulary:{acq_w}",
-                                "neuromods": dict(_cached_neuromods) if '_cached_neuromods' in dir() else {},
+                                "neuromods": payload.get("neuromod_state", {}),
                                 "chi_available": 0.5, "attention": 0.5,
                                 "i_confidence": 0.5, "chi_coherence": 0.3,
                             }})
