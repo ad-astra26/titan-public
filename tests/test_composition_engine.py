@@ -123,10 +123,15 @@ class TestCompositionEngine:
         stats = ce.get_stats()
         assert stats["total_compositions"] == 2
 
-    def test_words_match_felt_state(self):
-        ce = CompositionEngine()
-        # State that strongly resembles "curious"
-        curious_state = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        result = ce.compose(curious_state, SAMPLE_VOCAB, max_level=1)
-        # At level 1, should pick word most similar to state
-        assert result["words_used"][0] in ("curious", "explore")
+    def test_words_match_felt_state(self, monkeypatch):
+        """What he feels now decides, also through the whole sentence maker. A choice has some chance in it, so it is
+        counted.
+        """
+        import numpy as np
+        from titan_hcl.logic import felt_words
+        monkeypatch.setattr(felt_words, "usual", lambda: felt_words.Usual(np.full(130, 0.5), np.full(130, 0.1)))
+        words = [{**w, "feeling": 3.0 * np.eye(130)[i]} for i, w in enumerate(SAMPLE_VOCAB)]
+        state = [0.5] * 130
+        state[2] = 0.9                                          # the value that "curious" is about
+        said = [CompositionEngine().compose(state, words, max_level=1)["words_used"][0] for _ in range(60)]
+        assert said.count("curious") > 50
