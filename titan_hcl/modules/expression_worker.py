@@ -200,6 +200,7 @@ def _drive_evaluate_all(
         # short-circuit on zero hormones anyway; skip cleanly.
         return {"tier2_fired": tier2_fired}
 
+    levels_as_they_are = hormone_levels
     if consume_overlay is not None:
         _consumed = consume_overlay.setdefault("consumed", {})
         _prev_shm = consume_overlay.setdefault("prev_shm", {})
@@ -222,11 +223,16 @@ def _drive_evaluate_all(
         return {"tier2_fired": tier2_fired}
 
     try:
+        # The tally above clears only when some program empties a hormone, so it let sentences out in runs. SPEAK rests by itself.
+        speak = expression_manager.composites.get("SPEAK")
+        if speak is not None:
+            speak.rest_fade_per_s = float(get_params("expression_composites").get("speak_rest_fade_per_s", 0.0014))
         tier2_fired = expression_manager.evaluate_all(
             hormone_levels,
             vocabulary_confidence=vocabulary_confidence,
             developmental_age=developmental_age,
             hormonal_system=None,  # cross-process; no in-proc consumption
+            untallied_levels=levels_as_they_are,
         )
 
         # Per-fire bus emissions (one bus event per fire).
@@ -259,7 +265,7 @@ def _drive_evaluate_all(
                     "src": name,
                     "ts": time.time(),
                 })
-                if consume_overlay is not None:
+                if consume_overlay is not None and composite_name != "SPEAK":
                     _ov = consume_overlay.setdefault("consumed", {})
                     _raw_shm = consume_overlay.get("prev_shm", {})
                     for _h, _amt in _consumption.items():
@@ -271,7 +277,7 @@ def _drive_evaluate_all(
             if composite_name == "SPEAK":
                 _send_msg(send_queue, bus.SPEAK_REQUEST_PENDING, name, "cognitive_worker", {
                     "urge": urge,
-                    "hormones": hormone_levels,
+                    "hormones": levels_as_they_are,
                     "developmental_age": developmental_age,
                     "ts": time.time(),
                 })

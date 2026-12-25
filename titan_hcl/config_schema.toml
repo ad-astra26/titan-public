@@ -718,6 +718,7 @@
 "expression_composites.consumption_music" = {type="float", constraint="0..1", reload="hot", owner=["expression_worker"], sensitive=false}
 "expression_composites.consumption_social" = {type="float", constraint="0..1", reload="hot", owner=["expression_worker"], sensitive=false}
 "expression_composites.consumption_speak" = {type="float", constraint="0..1", reload="hot", owner=["expression_worker"], sensitive=false}
+"expression_composites.speak_rest_fade_per_s" = {type="float", constraint="0..0.0029", reload="hot", owner=["expression_worker"], sensitive=false}
 "expression_dispatch_cooldowns.art_generate" = {type="int", constraint=">=0", reload="hot", owner=["expression_worker"], sensitive=false}
 "expression_dispatch_cooldowns.audio_generate" = {type="int", constraint=">=0", reload="hot", owner=["expression_worker"], sensitive=false}
 "expression_dispatch_cooldowns.code_knowledge" = {type="int", constraint=">=0", reload="hot", owner=["expression_worker"], sensitive=false}

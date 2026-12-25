@@ -1313,6 +1313,7 @@ consumption_art = 0.65      # ART is costly (creative energy depletes)
 consumption_music = 0.65    # MUSIC same as art
 consumption_social = 0.55   # SOCIAL between speak and art
 consumption_kin_sense = 0.65  # KIN_SENSE: longer refractory (20-30min)
+speak_rest_fade_per_s = 0.0014
 
 
 [kin]
