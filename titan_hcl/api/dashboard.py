@@ -8908,45 +8908,6 @@ async def kin_society(request: Request):
 # DIALOGUE COMPOSITION — Titan speaks in his own words
 # ═══════════════════════════════════════════════════════════════════
 
-async def _get_dialogue_state() -> tuple:
-    """Get felt_state + vocabulary for DialogueComposer."""
-    # 1. Get 132D felt-state from consciousness DB
-    felt_state = []
-    try:
-        _dc_row = await sqlite_async.query(
-            "./data/consciousness.db",
-            "SELECT state_vector FROM epochs ORDER BY epoch_id DESC LIMIT 1",
-            fetch="one")
-        if _dc_row and _dc_row[0]:
-            from titan_hcl.logic.consciousness import unpack_vector
-            felt_state = unpack_vector(_dc_row[0])
-    except Exception:
-        pass
-
-    # 2. Get vocabulary with felt_tensors from inner_memory DB
-    vocabulary = []
-    try:
-        rows = await sqlite_async.query(
-            "./data/inner_memory.db",
-            "SELECT word, word_type, confidence, felt_tensor FROM vocabulary "
-            "WHERE confidence > 0.1 ORDER BY confidence DESC LIMIT 128")
-        for _vr in rows:
-            _ft = None
-            if _vr[3]:
-                try:
-                    _ft = json.loads(_vr[3]) if isinstance(_vr[3], str) else _vr[3]
-                except Exception:
-                    pass
-            vocabulary.append({
-                "word": _vr[0], "word_type": _vr[1],
-                "confidence": _vr[2], "felt_tensor": _ft,
-            })
-    except Exception:
-        pass
-
-    return felt_state, vocabulary
-
-
 async def compose_reply(request: Request):
     """Test endpoint: Titan composes a reply from felt-state."""
     try:

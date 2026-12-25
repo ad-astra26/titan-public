@@ -1,7 +1,7 @@
 """Tests for Word Selector and Composition Engine — felt-state language."""
 import pytest
 
-from titan_hcl.logic.word_selector import WordSelector, _cosine_sim
+from titan_hcl.logic.word_selector import WordSelector
 from titan_hcl.logic.composition_engine import CompositionEngine
 
 
@@ -40,14 +40,6 @@ class TestWordSelector:
         assert result is not None
         word, sim, conf = result
         assert word in ("warm", "cold", "curious", "alive")
-
-    def test_select_cosine_similarity(self):
-        ws = WordSelector()
-        # State similar to "curious" tensor: [0, 0, 1, 0, ...]
-        state = [0.0, 0.0, 0.9, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        result = ws.select("adjective", state, SAMPLE_VOCAB)
-        assert result is not None
-        assert result[0] == "curious"
 
     def test_select_excludes_used(self):
         ws = WordSelector()

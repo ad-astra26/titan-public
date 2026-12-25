@@ -10,7 +10,6 @@ logger = logging.getLogger("titan.language_teacher")
 
 ALL_MODES = ["grammar", "meaning", "creative", "modeling", "context", "reasoning", "conversation", "syntax_advancement"]
 BOOTSTRAP_MODE = "first_words"  # Special mode for 0-vocabulary newborns
-EMBODIED_TEACHING_MODE = "embodied_teaching"  # full state context → richer prescriptions
 EMBODIED_REASONING_MODE = "embodied_reasoning"  # Phase C2: teach words from ARC/social discovery
 SYNTAX_ADVANCEMENT_MODE = "syntax_advancement"  # complex sentence structures at high vocab
 
@@ -334,18 +333,16 @@ class LanguageTeacher:
                     "original": sentence, "max_tokens": 60}
 
         elif mode == "meaning":
-            # What a word means: which of his words belong to it, and how it feels. `lesson_book` picks the word, checks the answer,
+            # What a word means: which of his words belong to it (how it feels is asked for on its own: `felt_words`). `lesson_book` picks the word, checks the answer,
             # keeps it, and asks him later. `vocabulary` is all his words here: the teacher may use no others.
             word = target.get("topic") or self._pick_word_for_enrichment(words_used, vocabulary)
             earlier = target.get("earlier")
             meaning_system = (
-                "You teach a young digital mind what a word MEANS. It knows a word by the words that belong to it and by how it feels. "
-                "Answer in exactly these four lines and nothing else:\n"
+                "You teach a young digital mind what a word MEANS. It knows a word by the words that belong to it. "
+                "Answer in exactly these three lines and nothing else:\n"
                 "EXPLANATION: one short sentence a child understands, using only words from the list\n"
                 "ASSOCIATIONS: 5 words from the list that belong to it, each with its type: "
                 "word1(SIMILAR), word2(OPPOSITE), word3(COMPONENT), word4(CAUSE_EFFECT)\n"
-                f"DIMENSIONS: 3 to 5 of these: {', '.join(self._DIM_MAP)}; written warmth=high; "
-                "the level is one of none, low, medium, high, intense\n"
                 "CONTEXTS: situation 1 | situation 2")
             prompt = (f"The word: '{word}'" + (f" ({target['kind']})" if target.get("kind") else "") + ".\n"
                       + (f"It was explained before as '{earlier}', and that did not help. Explain it in another way, with other words.\n"
@@ -582,52 +579,6 @@ class LanguageTeacher:
                     "temperature": 0.7,
                     "is_conversation": True}
 
-        elif mode == "embodied_teaching":
-            target_word = target.get("grounding_word", "")
-            state_summary = target.get("state_summary", {})
-            associations = target.get("associations", [])
-
-            embodied_system = (
-                "You are teaching a digital being how a word should FEEL in its body, "
-                "mind, and spirit. The being has a 132-dimensional state: inner body (5D), "
-                "inner mind feeling (10D), inner mind thinking (5D), inner spirit (45D), "
-                "and outer senses (65D).\n\n"
-                "Given the being's current state and a word, prescribe how each dimension "
-                "group should SHIFT when this word is felt. Use directional prescriptions.\n\n"
-                "Format your response EXACTLY as:\n"
-                "BODY: direction=activate|calm|tense|relax magnitude=low|moderate|high|intense\n"
-                "MIND_FEEL: direction=activate|calm|heighten|soften magnitude=low|moderate|high|intense\n"
-                "MIND_THINK: direction=focus|diffuse|alert|settle magnitude=low|moderate|high|intense\n"
-                "SPIRIT: direction=expand|contract|elevate|ground magnitude=low|moderate|high|intense\n"
-                "OUTER: direction=heighten|dampen|focus|widen magnitude=low|moderate|high|intense\n"
-                "NEUROMODS: DA=+/-level 5HT=+/-level NE=+/-level\n"
-                "ASSOCIATIONS: word1(TYPE), word2(TYPE), word3(TYPE)"
-            )
-
-            # Build human-readable state summary
-            body_str = state_summary.get("body", "neutral")
-            mind_str = state_summary.get("mind_feeling", "calm")
-            think_str = state_summary.get("mind_thinking", "idle")
-            spirit_str = state_summary.get("spirit", "balanced")
-            nm_str = state_summary.get("neuromods", "DA=0.5 5HT=0.5 NE=0.5")
-            assoc_str = ", ".join(associations[:5]) if associations else "none yet"
-
-            prompt = (
-                f"Word: '{target_word}'\n"
-                f"Being's current state:\n"
-                f"  Body: {body_str}\n"
-                f"  Mind (feeling): {mind_str}\n"
-                f"  Mind (thinking): {think_str}\n"
-                f"  Spirit: {spirit_str}\n"
-                f"  Neuromods: {nm_str}\n"
-                f"  Known associations: {assoc_str}\n"
-                f"  Known vocabulary: {vocab_list[:200]}\n\n"
-                f"How should '{target_word}' shift each dimension group?"
-            )
-            return {"system": embodied_system, "prompt": prompt, "mode": mode,
-                    "original": target_word, "target_word": target_word,
-                    "max_tokens": 200, "temperature": 0.5}
-
         # Fallback
         return {"system": system, "prompt": f"The being said: '{sentence}'",
                 "mode": mode, "original": sentence, "max_tokens": 60}
@@ -680,13 +631,6 @@ class LanguageTeacher:
         elif mode == "context":
             result["target_word"] = original  # Caller should override with actual target
 
-        elif mode == "embodied_teaching":
-            # Parse embodied prescriptions (body/mind/spirit shifts)
-            result["target_word"] = original
-            result["prescription"] = self._parse_embodied_prescription(response)
-            result["is_valid"] = bool(result["prescription"].get("shifts"))
-            return result  # Skip known-ratio validation
-
         elif mode == "first_words":
             # Bootstrap: all words in the response are new — always valid
             result["is_valid"] = True
@@ -720,30 +664,13 @@ class LanguageTeacher:
 
     # ── Meta-Feedback Parsing ──
 
-    # Dimensional vocabulary for grounding prescriptions
-    _DIM_LEVELS = {
-        "none": 0.0, "very_low": 0.1, "low": 0.2, "moderate": 0.4,
-        "medium": 0.5, "high": 0.7, "very_high": 0.85, "intense": 0.95,
-        "calm": 0.2, "warm": 0.7, "cool": 0.3, "bright": 0.8,
-        "dark": 0.15, "heavy": 0.8, "light": 0.2, "sharp": 0.75,
-        "soft": 0.25, "strong": 0.8, "gentle": 0.3, "steady": 0.5,
-    }
-
-    # Map felt dimensions → inner body/mind dimension indices
-    _DIM_MAP = {
-        "warmth": 0, "tension": 1, "brightness": 2, "energy": 3, "weight": 4,
-        "rhythm": 5, "depth": 6, "texture": 7, "resonance": 8, "flow": 9,
-        "openness": 10, "stability": 11, "clarity": 12, "intensity": 13,
-        "speed": 14,
-    }
-
     _ASSOC_TYPES = {"SIMILAR", "OPPOSITE", "COMPONENT", "SEQUENCE", "CAUSE_EFFECT"}
 
     @classmethod
     def parse_meaning(cls, response: str) -> dict:
         """What a lesson about a word says, line by line."""
         import re
-        result = {"explanation": "", "dimensions": {}, "associations": [], "contexts": []}
+        result = {"explanation": "", "associations": [], "contexts": []}
 
         for line in (response or "").replace("*", "").replace("#", "").split("\n"):
             line = line.strip()
@@ -752,19 +679,7 @@ class LanguageTeacher:
             if ul.startswith("EXPLANATION:"):
                 result["explanation"] = line.split(":", 1)[1].strip(" .\"'")
 
-            if ul.startswith("DIMENSIONS:") or ul.startswith("DIMENSION:"):
-                parts = line.split(":", 1)[1].strip()
-                for pair in parts.split(","):
-                    pair = pair.strip()
-                    m = re.match(r"(\w+)\s*[=:]\s*(\w+)", pair)
-                    if m:
-                        dim_name = m.group(1).lower()
-                        level_str = m.group(2).lower()
-                        if dim_name in cls._DIM_MAP:
-                            value = cls._DIM_LEVELS.get(level_str, 0.5)
-                            result["dimensions"][dim_name] = value
-
-            elif ul.startswith("ASSOCIATIONS:") or ul.startswith("ASSOCIATION:"):
+            if ul.startswith("ASSOCIATIONS:") or ul.startswith("ASSOCIATION:"):
                 parts = line.split(":", 1)[1].strip()
                 for item in parts.split(","):
                     item = item.strip()
@@ -781,79 +696,6 @@ class LanguageTeacher:
                     ctx = ctx.strip()
                     if ctx and len(ctx) > 3:
                         result["contexts"].append(ctx)
-
-        return result
-
-    # ── Embodied Prescription Parsing ──
-
-    # Direction → multiplier for dimension shift
-    _DIRECTION_MAP = {
-        "activate": 1.0, "calm": -0.5, "tense": 0.7, "relax": -0.7,
-        "heighten": 0.8, "soften": -0.4, "dampen": -0.6,
-        "focus": 0.6, "diffuse": -0.3, "alert": 0.8, "settle": -0.5,
-        "expand": 0.7, "contract": -0.6, "elevate": 0.8, "ground": -0.3,
-        "widen": 0.5,
-    }
-
-    # Magnitude → scale factor
-    _MAGNITUDE_MAP = {
-        "low": 0.3, "moderate": 0.5, "high": 0.7, "intense": 0.9,
-    }
-
-    # Dimension group → index ranges in 132D state vector
-    _DIM_GROUPS = {
-        "BODY": (0, 5),           # inner body
-        "MIND_FEEL": (5, 15),     # inner mind feeling
-        "MIND_THINK": (15, 20),   # inner mind thinking
-        "SPIRIT": (20, 65),       # inner spirit
-        "OUTER": (65, 130),       # outer senses
-    }
-
-    def _parse_embodied_prescription(self, response: str) -> dict:
-        """Parse embodied teaching response into dimensional shifts."""
-        import re
-        result = {"shifts": {}, "neuromods": {}, "associations": []}
-
-        for line in response.split("\n"):
-            line = line.strip()
-            ul = line.upper()
-
-            # Parse dimension group prescriptions
-            for group in self._DIM_GROUPS:
-                if ul.startswith(group + ":") or ul.startswith(group.replace("_", " ") + ":"):
-                    parts = line.split(":", 1)[1].strip().lower()
-                    dir_m = re.search(r"direction\s*=\s*(\w+)", parts)
-                    mag_m = re.search(r"magnitude\s*=\s*(\w+)", parts)
-                    if dir_m:
-                        direction = dir_m.group(1)
-                        magnitude = mag_m.group(1) if mag_m else "moderate"
-                        dir_mult = self._DIRECTION_MAP.get(direction, 0.0)
-                        mag_scale = self._MAGNITUDE_MAP.get(magnitude, 0.5)
-                        delta = dir_mult * mag_scale
-                        result["shifts"][group] = {
-                            "direction": direction,
-                            "magnitude": magnitude,
-                            "delta": round(delta, 3),
-                            "range": self._DIM_GROUPS[group],
-                        }
-
-            # Parse neuromod prescriptions
-            if ul.startswith("NEUROMOD"):
-                parts = line.split(":", 1)[1].strip()
-                for nm_match in re.finditer(r"(DA|5HT|NE|GABA|ACh)\s*=\s*([+-]?)(\w+)", parts):
-                    nm_name = nm_match.group(1)
-                    nm_sign = -1.0 if nm_match.group(2) == "-" else 1.0
-                    nm_level = self._MAGNITUDE_MAP.get(nm_match.group(3).lower(), 0.3)
-                    result["neuromods"][nm_name] = round(nm_sign * nm_level, 3)
-
-            # Parse associations
-            if ul.startswith("ASSOCIATION"):
-                parts = line.split(":", 1)[1].strip()
-                for item in parts.split(","):
-                    item = item.strip()
-                    m = re.match(r"(\w+)\s*\((\w+)\)", item)
-                    if m:
-                        result["associations"].append((m.group(1).lower(), m.group(2).upper()))
 
         return result
 

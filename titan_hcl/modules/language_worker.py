@@ -26,6 +26,7 @@ _CGN_REWARD_SOCIAL_SLOPE: float = 0.05    # was 0.03 → best case 0.05, exactly
 _WORKER_READY: bool = False
 CHECK_EVERY_S = 60.0     # how often the lesson book looks whether a question is due; one question at a time
 WEEK_LOOKED_AT_EVERY_S = 3600.0
+FELT_WORD_WAITS_S = 120.0      # an answer about a word's feeling that has not come by then is asked for again
 AGAIN_EVERY_S = 300.0          # a word he missed gets its next lesson soon, one after the other
 TEACHER_CALLS_A_DAY = 150
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
@@ -209,7 +210,8 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         _mig_cols = {r[1] for r in _mig_db.execute("PRAGMA table_info(vocabulary)")}
         for _mc, _mt, _md in [("sensory_context", "TEXT", "'[]'"),
                               ("meaning_contexts", "TEXT", "'[]'"),
-                              ("cross_modal_conf", "REAL", "0.0")]:
+                              ("cross_modal_conf", "REAL", "0.0"),
+                              ("feeling", "TEXT", "NULL")]:
             if _mc not in _mig_cols:
                 _mig_db.execute(f"ALTER TABLE vocabulary ADD COLUMN {_mc} {_mt} DEFAULT {_md}")
                 logger.info("[LanguageWorker] Migrated: added %s column", _mc)
@@ -412,16 +414,14 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             _lmh_err)
 
     from titan_hcl.logic.dream_state_reader import DreamStateReader
+    from titan_hcl.logic.felt_words import MODE as FELT_WORD_MODE, FeltWords
     from titan_hcl.logic.lesson_book import LessonBook
     lesson_book = LessonBook(db_path)
+    felt_words = FeltWords(db_path)
+    _felt_next = 0.0            # when the teacher may be asked what the next word feels like
     _dream_reader = DreamStateReader()
     _lesson_check_last = _week_check_last = 0.0
     _again_last = 0.0
-
-    # Word grounding state
-    _grounding_last_check = 0.0
-    _grounding_interval = 300.0  # Check every 5 minutes
-    _grounded_words = set()  # Words already grounded (avoid re-triggering)
 
     # Word consolidation state — discovers words needing teaching
     _consolidation_last_check = 0.0
@@ -785,71 +785,9 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 except Exception as _lc_err:
                     logger.error("[LESSON_CHECK] failed: %s", _lc_err, exc_info=True)
 
-            # Embodied teaching: words that have a meaning (cross_modal_conf >= 0.1) get a deeper, state-aware lesson.
-            if (now - _grounding_last_check >= _grounding_interval
-                    and teacher_pending_since == 0):
-                _grounding_last_check = now
-                try:
-                    import sqlite3 as _gnd_sql
-                    _et_db = _gnd_sql.connect(db_path, timeout=5.0)
-                    _et_db.row_factory = _gnd_sql.Row
-                    _et_candidates = _et_db.execute(
-                        "SELECT word, times_encountered, confidence, "
-                        "cross_modal_conf, meaning_contexts "
-                        "FROM vocabulary "
-                        "WHERE cross_modal_conf >= 0.1 AND cross_modal_conf < 0.4 "
-                        "AND times_encountered >= 20 "
-                        "ORDER BY cross_modal_conf ASC LIMIT 3"
-                    ).fetchall()
-                    _et_db.close()
-
-                    for _et_w in _et_candidates:
-                        _et_word = _et_w["word"]
-                        if _et_word in _grounded_words:
-                            continue
-                        import json as _et_json2
-                        _et_meanings = _et_json2.loads(_et_w["meaning_contexts"] or "[]")
-                        # Skip if already has embodied_teaching entry
-                        if any(m.get("type") == "embodied_teaching" for m in _et_meanings):
-                            continue
-                        _et_assocs = []
-                        for _m in _et_meanings:
-                            for _a in _m.get("associations", []):
-                                if isinstance(_a, (list, tuple)) and len(_a) >= 1:
-                                    _et_assocs.append(f"{_a[0]}→{_a[1]}" if len(_a) > 1 else _a[0])
-
-                        _et_target = {
-                            "grounding_word": _et_word,
-                            "state_summary": {},  # Will be enriched when state available
-                            "associations": _et_assocs,
-                            "sentence": "",
-                            "confidence": _et_w["confidence"],
-                        }
-                        from titan_hcl.logic.language_teacher import EMBODIED_TEACHING_MODE
-                        _et_prompt = persistent_teacher.build_prompt(
-                            EMBODIED_TEACHING_MODE, [_et_target], cached_vocab)
-                        _send_msg(send_queue, bus.LLM_TEACHER_REQUEST, name, "llm", {
-                            "prompt": _et_prompt["prompt"],
-                            "system": _et_prompt["system"],
-                            "mode": EMBODIED_TEACHING_MODE,
-                            "original": _et_word,
-                            "max_tokens": _et_prompt.get("max_tokens", 200),
-                            "temperature": _et_prompt.get("temperature", 0.5),
-                            "sentences": [],
-                            "neuromod_gate": "",
-                        })
-                        teacher_pending_since = now
-                        teacher_last_fire_time = now  # I-010 fix: update on embodied fire
-                        teacher_silence_alerted = False
-                        _save_teacher_state(teacher_compositions_since, teacher_last_fire_time, teacher_queue)
-                        _grounded_words.add(_et_word)
-                        logger.info("[EMBODIED_TEACHING] Triggered for '%s' "
-                                    "(enc=%d, conf=%.2f, xm=%.2f)",
-                                    _et_word, _et_w["times_encountered"],
-                                    _et_w["confidence"], _et_w["cross_modal_conf"])
-                        break
-                except Exception as _gnd_err:
-                    logger.debug("[WORD_GROUNDING] Check error: %s", _gnd_err)
+            # No word without a feeling: the next one as soon as the teacher has answered.
+            if now >= _felt_next:
+                _felt_next = _ask_for_a_feeling(felt_words, send_queue, name)
 
             if (_word_assoc_gate.due(now) and cgn and teacher_pending_since == 0):
                 try:
@@ -1231,6 +1169,16 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     logger.warning(
                         "[MAKER] Narration response error: %s", _mn_resp_err)
                 continue  # skip normal teacher pipeline
+            if _tr_mode == FELT_WORD_MODE:                  # beside the lessons: it neither ends one nor waits for one
+                try:
+                    if felt_words.accept(_tr_payload.get("original", ""), _tr_payload.get("response", "")):
+                        _felt_next = _ask_for_a_feeling(felt_words, send_queue, name)
+                    else:
+                        _felt_next = time.time() + CHECK_EVERY_S
+                except Exception as _fw_err:
+                    _felt_next = time.time() + CHECK_EVERY_S
+                    logger.error("[FELT_WORD] '%s' was not kept: %s", _tr_payload.get("original"), _fw_err, exc_info=True)
+                continue
             try:
                 _handle_teacher_response(
                     _tr_payload, send_queue, name,
@@ -2201,6 +2149,18 @@ def _tell_the_chain(send_queue, name: str, word: str, kind: str, phase: str, neu
         "chi_available": 0.5, "attention": 0.5, "i_confidence": 0.5, "chi_coherence": 0.3}})
 
 
+def _ask_for_a_feeling(felt_words, send_queue, name: str) -> float:
+    """Ask the teacher what the next word without a feeling feels like. Returns when to look again."""
+    try:
+        request = felt_words.request()
+    except Exception as e:
+        logger.error("[FELT_WORD] no word could be asked about: %s", e, exc_info=True)
+        request = None
+    if request:
+        _send_msg(send_queue, bus.LLM_TEACHER_REQUEST, name, "llm", request)
+    return time.time() + (FELT_WORD_WAITS_S if request else CHECK_EVERY_S)
+
+
 def _ask_what_he_learned(book, dream: dict, send_queue, name: str) -> None:
     """The questions that are due after this dream. Only a right answer is a success, and only here."""
     if dream.get("is_dreaming"):
@@ -2324,8 +2284,6 @@ def _handle_teacher_response(
             if learned:
                 logger.info("[LESSON] '%s' (%s%s): %s", original, learned["kind"], ", new to him" if learned["new"] else "",
                             ", ".join(f"{w}({how})" for w, how in learned["links"].items()))
-                perturbation_deltas = [{"dimension": teacher._DIM_MAP[d], "delta": (level - learned["felt"][teacher._DIM_MAP[d]]) * 0.3}
-                                       for d, level in learned["dimensions"].items()]
                 msl_signals.append({"concept": "I", "quality": 0.2})
                 if learned["new"]:
                     words_acquired = 1
@@ -2341,95 +2299,6 @@ def _handle_teacher_response(
             "dynamic_recipes": dynamic_recipes,
             "neuromod_nudge": {},                       # the reward comes with a right answer, not with the lesson
             "words_acquired": words_acquired,
-            "words_recognized": 1,
-            "conversation_question": None,
-            "conversation_eval": None,
-            "mode": mode,
-        })
-        return
-
-    # ── EMBODIED_TEACHING MODE: full state-aware dimensional shifts ──
-    if mode == "embodied_teaching" and response:
-        try:
-            parsed = teacher.parse_response(mode, response, original, cached_vocab)
-            prescription = parsed.get("prescription", {})
-            target_word = parsed.get("target_word", original)
-
-            if prescription.get("shifts"):
-                import sqlite3
-                import json as _et_json
-
-                conn = sqlite3.connect(db_path, timeout=5.0)
-                conn.execute("PRAGMA journal_mode=WAL")
-                row = conn.execute(
-                    "SELECT felt_tensor, sensory_context, meaning_contexts, "
-                    "cross_modal_conf, confidence FROM vocabulary WHERE word=?",
-                    (target_word,)).fetchone()
-
-                if row:
-                    ft = _et_json.loads(row[0]) if row[0] else [0.5] * 130
-                    old_xm = row[3] or 0.0
-                    existing_meanings = _et_json.loads(row[2]) if row[2] else []
-
-                    # Apply dimensional shifts to felt_tensor
-                    plasticity = 0.25  # Embodied teaching: moderate plasticity
-                    dims_applied = 0
-                    for group, shift in prescription["shifts"].items():
-                        start, end = shift["range"]
-                        delta = shift["delta"]
-                        for i in range(start, min(end, len(ft))):
-                            ft[i] = max(0.0, min(1.0, ft[i] + delta * plasticity))
-                            dims_applied += 1
-                        perturbation_deltas.append({
-                            "group": group,
-                            "direction": shift["direction"],
-                            "magnitude": shift["magnitude"],
-                            "delta": delta,
-                        })
-
-                    # Neuromod nudges from prescription
-                    for nm_name, nm_delta in prescription.get("neuromods", {}).items():
-                        neuromod_nudge[nm_name] = nm_delta * 0.1  # Gentle nudge
-
-                    # Store associations + prescription
-                    meaning_entry = {
-                        "type": "embodied_teaching",
-                        "shifts": {k: {"dir": v["direction"], "mag": v["magnitude"]}
-                                   for k, v in prescription["shifts"].items()},
-                        "associations": prescription.get("associations", []),
-                        "timestamp": time.time(),
-                    }
-                    existing_meanings.append(meaning_entry)
-                    existing_meanings = existing_meanings[-5:]
-
-                    new_xm = min(1.0, old_xm + 0.03)
-
-                    conn.close()
-                    from titan_hcl.persistence import get_client as _et_gc
-                    _et_gc(caller_name="language_worker.embodied_teach").write(
-                        "UPDATE vocabulary SET felt_tensor=?, meaning_contexts=?, "
-                        "cross_modal_conf=? WHERE word=?",
-                        (_et_json.dumps(ft), _et_json.dumps(existing_meanings),
-                         new_xm, target_word),
-                        table="vocabulary")
-
-                    logger.info("[EMBODIED_TEACHING] Grounded '%s': %d dims shifted, "
-                                "%d groups, xm %.2f→%.2f",
-                                target_word, dims_applied,
-                                len(prescription["shifts"]),
-                                old_xm, new_xm)
-
-                    msl_signals.append({"concept": "I", "quality": 0.3})
-
-        except Exception as e:
-            logger.warning("[EMBODIED_TEACHING] Processing error: %s", e)
-
-        _send_msg(send_queue, bus.TEACHER_SIGNALS, name, "cognitive_worker", {
-            "perturbation_deltas": perturbation_deltas,
-            "msl_signals": msl_signals,
-            "dynamic_recipes": [],
-            "neuromod_nudge": neuromod_nudge,
-            "words_acquired": 0,
             "words_recognized": 1,
             "conversation_question": None,
             "conversation_eval": None,

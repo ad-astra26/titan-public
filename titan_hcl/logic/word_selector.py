@@ -4,7 +4,7 @@ import math
 import random
 from typing import Optional
 
-from titan_hcl.logic import lexicon
+from titan_hcl.logic import felt_words, lexicon
 
 logger = logging.getLogger(__name__)
 
@@ -23,29 +23,19 @@ HORMONE_WORD_AFFINITY = {
 }
 
 
-def _cosine_sim(a: list, b: list) -> float:
-    """Cosine similarity between two vectors."""
-    if not a or not b or len(a) != len(b):
-        return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
-    mag_a = math.sqrt(sum(x * x for x in a))
-    mag_b = math.sqrt(sum(x * x for x in b))
-    if mag_a < 1e-12 or mag_b < 1e-12:
-        return 0.0
-    return dot / (mag_a * mag_b)
-
-
 class WordSelector:
-    """Selects words from vocabulary using felt-state similarity."""
+    """Selects words by how near their feeling is to what he feels now, both as distance from his usual level
+    (`felt_words`).
+    """
 
     def __init__(self):
         # Track word usage for curiosity bonus (UCB exploration)
         self._word_usage: dict[str, int] = {}
         self._total_selections: int = 0
         # Curiosity weight: 0.0 = pure resonance, higher = more exploration
-        self.curiosity_weight: float = 0.40
+        self.curiosity_weight: float = 0.20
         # Temperature for softmax selection (lower = more deterministic, higher = more random)
-        self.temperature: float = 0.3
+        self.temperature: float = 0.1
         # Top-K candidates for softmax sampling (prevents picking truly bad words)
         self.top_k: int = 5
         # Recent words for coverage tracking (sliding window)
@@ -68,12 +58,12 @@ class WordSelector:
         """Select best word for a template slot."""
         exclude = exclude or set()
         candidates = []
+        now = felt_words.now(felt_state)
 
         for word_entry in vocabulary:
             word = word_entry.get("word", "")
             w_type = word_entry.get("word_type", "")
             confidence = word_entry.get("confidence", 0.0)
-            felt_tensor = word_entry.get("felt_tensor")
 
             # Filter by type
             if slot_type and w_type != slot_type:
@@ -92,14 +82,7 @@ class WordSelector:
             if confidence < _effective_min:
                 continue
 
-            # Compute similarity if felt_tensor available
-            if felt_tensor and felt_state:
-                # Handle dimension mismatch gracefully
-                min_len = min(len(felt_state), len(felt_tensor))
-                sim = _cosine_sim(felt_state[:min_len], felt_tensor[:min_len])
-            else:
-                sim = confidence * 0.5  # Fallback: use confidence as weak signal
-
+            sim = felt_words.likeness(word_entry.get("feeling"), now)       # 0 when one of them is unknown
             xm_conf = word_entry.get("cross_modal_conf", 0.0)
             candidates.append((word, sim, confidence, xm_conf))
 

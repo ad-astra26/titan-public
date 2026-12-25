@@ -28,7 +28,7 @@ WORDS = {
     "sleep": ("noun", []), "loud": ("adjective", []), "when": ("adverb", []), "there": ("adverb", []), "is": ("auxiliary", []),
 }
 LESSON = ("EXPLANATION: when there is calm sleep\nASSOCIATIONS: calm(SIMILAR), soft(SIMILAR), sleep(CAUSE_EFFECT), loud(OPPOSITE)\n"
-          "DIMENSIONS: energy=low, tension=low, depth=high\nCONTEXTS: a deep sleep | a calm river")
+          "CONTEXTS: a deep sleep | a calm river")
 
 
 def _memory(folder, words=WORDS, confidence=0.4, but=()):
@@ -133,7 +133,7 @@ def running(tmp_path, monkeypatch):
 
 def test_a_lesson_leaves_a_meaning_and_only_a_dream_and_a_right_answer_make_it_learned(running):
     tell, wait, sent, db, dream = running
-    request = wait(lambda: next((m["payload"] for m in list(sent.queue) if m["type"] == bus.LLM_TEACHER_REQUEST), None))
+    request = wait(lambda: next((m["payload"] for m in list(sent.queue) if m["type"] == bus.LLM_TEACHER_REQUEST and m["payload"]["mode"] != "felt_word"), None))
     assert request["mode"] == "meaning"
     word = request["original"]
     assert word == "quiet" and "calm" in request["prompt"]          # used most, and a relative of words that have a meaning
@@ -194,7 +194,7 @@ def test_the_worker_sends_the_weekly_report_once_the_first_week_is_over(running,
 
 def test_what_the_lesson_said_directly_does_not_answer_the_question(book):
     """Else the check would only ask whether the lesson was written down."""
-    assert _teach(book, answer="EXPLANATION: x\nASSOCIATIONS: still(SIMILAR), wet(COMPONENT), happy(COMPONENT)\nDIMENSIONS: energy=low")
+    assert _teach(book, answer="EXPLANATION: x\nASSOCIATIONS: still(SIMILAR), wet(COMPONENT), happy(COMPONENT)")
     assert book.choose("quiet", RELATIVE)[1] == "feeling"
     assert book.choose("silent", RELATIVE) == ("still", "meaning")      # these two share calm and deep
 
@@ -364,7 +364,7 @@ def test_a_right_answer_forgets_the_misses_before_it(book, monkeypatch):
 
 def test_a_teachers_explanation_is_checked_before_it_is_stored(book):
     _teach(book, answer="EXPLANATION: a hush without xylophones\nASSOCIATIONS: calm(SIMILAR), soft(SIMILAR), hush(SIMILAR), quiet(SIMILAR), "
-                        "still(OPPOSITE), noisy(SIMILAR)\nDIMENSIONS: energy=low")
+                        "still(OPPOSITE), noisy(SIMILAR)")
     meaning = json.loads(_row(book.db_path, "SELECT meaning_contexts FROM vocabulary WHERE word='quiet'")[0])[-1]
     assert meaning["associations"] == [["calm", "SIMILAR"], ["soft", "SIMILAR"]] and meaning["explanation"] == ""
     assert _teach(book, "sweet", "ASSOCIATIONS: xylophone(SIMILAR), calm(SIMILAR)") is None          # too little is left: no lesson

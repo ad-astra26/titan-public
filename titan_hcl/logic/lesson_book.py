@@ -11,7 +11,7 @@ import re
 import sqlite3
 import time
 
-from titan_hcl.logic import lexicon
+from titan_hcl.logic import felt_words, lexicon
 
 logger = logging.getLogger("titan.lesson_book")
 
@@ -26,7 +26,6 @@ OPEN_KINDS = ("noun", "verb", "adjective", "adverb")
 BY_EXPLANATION, ONE_STEP_FURTHER = 0.5, 0.3
 UP, DOWN = 0.3, 0.7                         # a right answer closes this share of the gap to 1; a wrong one leaves this share
 LEAST_LINKS = 2
-PLASTICITY = 0.3
 KNOWN_IN_AN_EXPLANATION = 2                 # with fewer words of his own in it, it tells him nothing
 
 _TABLES = """
@@ -185,7 +184,7 @@ class LessonBook:
         explanation = said["explanation"]
         if any(w not in words and not lexicon.is_closed(w) for w in re.findall(r"[a-z']+", explanation.lower())):
             explanation = ""
-        entry = {"type": "lesson", "associations": [list(x) for x in links.items()], "dimensions": said["dimensions"],
+        entry = {"type": "lesson", "associations": [list(x) for x in links.items()],
                  "explanation": explanation, "timestamp": now}
         new = word not in words
         felt = self._store(word, lesson["kind"], entry, said["contexts"], new, now)
@@ -193,31 +192,31 @@ class LessonBook:
                     "INSERT INTO lessons (teacher, topic, why, taught_at, explanation) VALUES (?, ?, ?, ?, ?) ON CONFLICT (teacher, topic) "
                     "DO UPDATE SET taught_at=excluded.taught_at, explanation=excluded.explanation, tries=tries+1, state='taught', due_dream=NULL",
                     (self.teacher, word, lesson["why"], now, explanation))
-        return {"word": word, "kind": lesson["kind"], "new": new, "links": links, "felt": felt, "dimensions": said["dimensions"]}
+        return {"word": word, "kind": lesson["kind"], "new": new, "links": links, "felt": felt}
 
     def _store(self, word: str, kind: str, entry: dict, contexts: list, new: bool, now: float) -> list:
-        from titan_hcl.logic.language_teacher import LanguageTeacher
         if new:
-            near = [f for f in self._felt([w for w, _ in entry["associations"]]).values()]
+            near = self._points([w for w, _ in entry["associations"]])
             felt = [sum(v) / len(near) for v in zip(*near)] if near else [0.5] * 130
             self._write("vocabulary", "INSERT INTO vocabulary (word, word_type, stage, felt_tensor, confidence, times_encountered, "
                         "times_produced, learning_phase, created_at) VALUES (?, ?, 1, ?, 0.15, 1, 0, 'contextual', ?)",
                         (word, kind, json.dumps(felt), now))
         row = self._read("SELECT felt_tensor, sensory_context, meaning_contexts, cross_modal_conf FROM vocabulary WHERE word=?", (word,))[0]
-        felt = _list(row[0]) or [0.5] * 130
-        for name, level in entry["dimensions"].items():
-            at = LanguageTeacher._DIM_MAP[name]
-            felt[at] = felt[at] * (1 - PLASTICITY) + level * PLASTICITY
         where = _list(row[1])
         where += [c for c in contexts if c not in where]
-        self._write("vocabulary", "UPDATE vocabulary SET felt_tensor=?, sensory_context=?, meaning_contexts=?, cross_modal_conf=? WHERE word=?",
-                    (json.dumps(felt), json.dumps(where[-10:]), json.dumps((_list(row[2]) + [entry])[-5:]),
-                     min(1.0, (row[3] or 0.0) + min(0.1, 0.02 * len(entry["dimensions"]))), word))
-        return felt
+        self._write("vocabulary", "UPDATE vocabulary SET sensory_context=?, meaning_contexts=?, cross_modal_conf=? WHERE word=?",
+                    (json.dumps(where[-10:]), json.dumps((_list(row[2]) + [entry])[-5:]),
+                     min(1.0, (row[3] or 0.0) + min(0.1, 0.02 * len(entry["associations"]))), word))
+        return _list(row[0]) or [0.5] * 130
 
-    def _felt(self, words: list) -> dict:
-        rows = self._read(f"SELECT word, felt_tensor FROM vocabulary WHERE word IN ({','.join('?' * len(words))})", list(words))
-        return {w: f for w, text in rows if len(f := _list(text)) >= 65}
+    def _points(self, words: list) -> list:
+        """Where these words lie in his state space (`felt_tensor`, read by CGN). What a word feels like is `feeling`."""
+        rows = self._read(f"SELECT felt_tensor FROM vocabulary WHERE word IN ({','.join('?' * len(words))})", list(words))
+        return [f for text, in rows if len(f := _list(text)) >= 65]
+
+    def _feelings(self, words: list) -> dict:
+        rows = self._read(f"SELECT word, feeling FROM vocabulary WHERE word IN ({','.join('?' * len(words))})", list(words))
+        return {w: f for w, text in rows if (f := felt_words.feeling(text)) is not None}
 
     # ── asking ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -282,7 +281,6 @@ class LessonBook:
 
     def choose(self, word: str, asked: dict) -> tuple[str, str]:
         """His own answer, from what is stored in him, and what it came from. He is not told which answer is expected."""
-        from titan_hcl.logic.word_selector import _cosine_sim
         words, among, kind = self._words(), asked["candidates"], asked["kind"]
         linked = collections.Counter(x for v in words.values() for x in v["links"])
 
@@ -320,11 +318,11 @@ class LessonBook:
         best = max(common.values())
         if best > 0 and sum(v == best for v in common.values()) == 1:
             return max(common, key=common.get), "meaning"
-        felt = self._felt(sorted({w for pair in felt_as.values() for side in pair for w in side}))
+        felt = self._feelings(sorted({w for pair in felt_as.values() for side in pair for w in side}))
 
         def alike(c):
             sides = [[felt[w] for w in side if w in felt] for side in felt_as[c]]
-            return _cosine_sim(*([sum(v) / len(side) for v in zip(*side)] for side in sides)) if all(sides) else -1.0
+            return felt_words.likeness(*(sum(side) for side in sides)) if all(sides) else -1.0
         left = [c for c in among if common[c] == best]
         random.shuffle(left)
         return max(left, key=alike), "feeling"

@@ -390,7 +390,9 @@ class CompositionEngine:
         n_words = len(vocabulary)
         n_adj = sum(1 for w in vocabulary if w.get("word_type") == "adjective")
         n_verb = sum(1 for w in vocabulary if w.get("word_type") == "verb")
-        avg_conf = sum(w.get("confidence", 0) for w in vocabulary) / max(1, n_words)
+        # His surest words say how mature he is: many new ones must not throw him back to simple sentences.
+        surest = sorted((w.get("confidence", 0) for w in vocabulary), reverse=True)[:128]
+        avg_conf = sum(surest) / max(1, len(surest))
 
         if n_words < 5:
             return min(1, max_level)

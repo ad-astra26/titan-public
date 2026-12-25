@@ -3,7 +3,7 @@ verify_post().
 """
 from __future__ import annotations
 
-import json
+import asyncio
 import logging
 from typing import Any, Optional
 from titan_hcl.utils.silent_swallow import swallow_warn
@@ -26,10 +26,8 @@ _DEFAULT_I_CONFIDENCE = 0.9
 async def gather_felt_state_and_vocab(
     consciousness_db_path: str = "./data/consciousness.db",
     inner_memory_db_path: str = "./data/inner_memory.db",
-    vocab_limit: int = 128,
-    min_confidence: float = 0.1,
 ) -> tuple[list, list]:
-    """Read latest 130D-132D felt_state + top-N vocabulary rows."""
+    """His latest state and all his words. Both are files, readable from any process; no plugin instance needed."""
     felt_state: list = []
     vocabulary: list[dict] = []
 
@@ -56,31 +54,9 @@ async def gather_felt_state_and_vocab(
             "[llm_pipeline.state_gather] felt_state read failed: %s", e
         )
 
-    # 2. vocabulary from inner_memory DB
-    try:
-        rows = await sqlite_async.query(
-            inner_memory_db_path,
-            "SELECT word, word_type, confidence, felt_tensor FROM vocabulary "
-            "WHERE confidence > ? ORDER BY confidence DESC LIMIT ?",
-            (min_confidence, vocab_limit),
-        )
-        for vr in rows or []:
-            ft = None
-            if vr[3]:
-                try:
-                    ft = json.loads(vr[3]) if isinstance(vr[3], str) else vr[3]
-                except Exception:
-                    pass
-            vocabulary.append({
-                "word": vr[0],
-                "word_type": vr[1],
-                "confidence": vr[2],
-                "felt_tensor": ft,
-            })
-    except Exception as e:
-        logger.debug(
-            "[llm_pipeline.state_gather] vocabulary read failed: %s", e
-        )
+    # 2. all his words, the same ones he speaks with
+    from titan_hcl.logic.language_pipeline import load_vocabulary
+    vocabulary = await asyncio.to_thread(load_vocabulary, inner_memory_db_path)
 
     return felt_state, vocabulary
 

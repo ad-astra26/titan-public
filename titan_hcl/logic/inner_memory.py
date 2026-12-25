@@ -151,7 +151,8 @@ class InnerMemoryStore:
                     times_produced INTEGER NOT NULL DEFAULT 0,
                     last_encountered REAL,
                     learning_phase TEXT NOT NULL DEFAULT 'unlearned',
-                    created_at REAL NOT NULL
+                    created_at REAL NOT NULL,
+                    feeling TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_vocab_word
                     ON vocabulary(word);

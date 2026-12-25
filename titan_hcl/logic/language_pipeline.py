@@ -7,7 +7,7 @@ import re
 import sqlite3
 import time
 from typing import Optional
-from titan_hcl.logic import lexicon
+from titan_hcl.logic import felt_words, lexicon
 from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
@@ -27,62 +27,35 @@ def _by_use(delta: str) -> str:
 
 # ── Vocabulary Loading ───────────────────────────────────────────────
 
-def load_vocabulary(
-    db_path: "str | None" = None,  # None → data/inner_memory.db through TITAN_DATA_DIR
-    top_k: int = 100,
-    explore_k: int = 28,
-) -> list[dict]:
-    """Load vocabulary from DB: top_k by confidence + explore_k random exploration words."""
-    vocab = []
+def load_vocabulary(db_path: "str | None" = None) -> list[dict]:
+    """All his words, the surest first. `feeling` is what a word feels like to him (`felt_words`), None until it was
+    described.
+    """
     if db_path is None:
         from titan_hcl.core.shadow_data_dir import resolve_data_path
         db_path = resolve_data_path("data/inner_memory.db")
     try:
         conn = sqlite3.connect(db_path, timeout=5.0)
-        conn.execute("PRAGMA journal_mode=WAL")
-
-        # Top words by confidence
-        rows_top = conn.execute(
-            "SELECT word, word_type, confidence, felt_tensor, "
-            "COALESCE(cross_modal_conf, 0.0), "
-            "COALESCE(meaning_contexts, '[]') FROM vocabulary "
-            "WHERE confidence >= 0.0 ORDER BY confidence DESC LIMIT ?",
-            (top_k,)
-        ).fetchall()
-
-        # Exploration pool — random low-confidence words
-        rows_explore = conn.execute(
-            "SELECT word, word_type, confidence, felt_tensor, "
-            "COALESCE(cross_modal_conf, 0.0), "
-            "COALESCE(meaning_contexts, '[]') FROM vocabulary "
-            "WHERE confidence > 0.0 AND confidence < 0.2 "
-            "ORDER BY RANDOM() LIMIT ?",
-            (explore_k,)
-        ).fetchall()
-
-        conn.close()
-
-        seen = set()
-        for row in list(rows_top) + list(rows_explore):
-            if row[0] in seen:
-                continue
-            seen.add(row[0])
-            ft = None
-            if row[3]:
-                try:
-                    ft = json.loads(row[3]) if isinstance(row[3], str) else row[3]
-                except Exception:
-                    pass
-            mc = row[5] if len(row) > 5 else "[]"
-            vocab.append({
-                "word": row[0], "word_type": row[1],
-                "confidence": row[2], "felt_tensor": ft,
-                "cross_modal_conf": row[4],
-                "meaning_contexts": mc,
-            })
-    except Exception as e:
-        logger.debug("[LanguagePipeline] load_vocabulary error: %s", e)
-
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            has = {r[1] for r in conn.execute("PRAGMA table_info(vocabulary)")}         # the language worker adds the later columns
+            rows = conn.execute(
+                "SELECT word, word_type, confidence, felt_tensor, "
+                + ", ".join(c if c in has else "NULL" for c in ("cross_modal_conf", "meaning_contexts", "feeling"))
+                + " FROM vocabulary ORDER BY confidence DESC").fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        logger.warning("[LanguagePipeline] his words cannot be read: %s", e)
+        return []
+    vocab = []
+    for word, kind, confidence, tensor, grounded, meaning, feeling in rows:
+        try:
+            tensor = json.loads(tensor) if isinstance(tensor, str) else tensor
+        except ValueError:
+            tensor = None
+        vocab.append({"word": word, "word_type": kind, "confidence": confidence, "felt_tensor": tensor or None,
+                      "cross_modal_conf": grounded or 0.0, "meaning_contexts": meaning or "[]", "feeling": felt_words.feeling(feeling)})
     return vocab
 
 
