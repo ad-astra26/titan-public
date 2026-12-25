@@ -2594,14 +2594,19 @@ async def get_guardian_log(
 # ---------------------------------------------------------------------------
 # GET /media/{path} — Serve studio art files
 # ---------------------------------------------------------------------------
+_WORKS = "data/studio_exports/"
+_WORK_KINDS = {".jpg", ".jpeg", ".png", ".webp", ".wav"}
+
+
 @router.get("/media/{path:path}")
 async def serve_media(path: str):
-    """Serve generated art/audio files from the studio output directory."""
+    """One of his pictures or songs. This address is open to everybody, so it knows his works and no other file."""
     from fastapi.responses import FileResponse
-    # Art files stored under project root (media_path starts with "data/...")
-    base = Path(__file__).resolve().parent.parent.parent
-    target = (base / path).resolve()
-    if not str(target).startswith(str(base)) or not target.is_file():
+
+    from titan_hcl.core.shadow_data_dir import resolve_data_path
+    works = Path(resolve_data_path(_WORKS)).resolve()        # `data` may be a link to another disk
+    target = (works / path.removeprefix(_WORKS)).resolve()
+    if not target.is_relative_to(works) or target.suffix not in _WORK_KINDS or not target.is_file():
         return _error("Not found", 404)
     return FileResponse(target)
 
