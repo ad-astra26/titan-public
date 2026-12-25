@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from unittest import mock
 
+import pytest
+
 
 def _write_toml(path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -74,3 +76,39 @@ def test_bootstrap_merge_overlays_config_over_params(tmp_path):
     section = merged["reflexes"]
     assert section["fire_threshold"] == 0.20    # Layer 2 overrides Layer 1
     assert section["cooldown_ms"] == 250        # Layer 1 key still visible
+
+
+
+@pytest.fixture
+def his_secrets(tmp_path, monkeypatch):
+    from titan_hcl import params
+    path = tmp_path / ".titan" / "secrets.toml"
+    path.parent.mkdir(mode=0o700)
+    monkeypatch.setattr(params, "_SECRETS_PATH", str(path))
+    return path
+
+
+def test_an_unreadable_secrets_file_is_left_as_it_is(his_secrets):
+    from titan_hcl.params import update_secret
+    his_secrets.write_text('[api]\ninternal_key = "old"\n[inference\nollama = "half a line')
+    before = his_secrets.read_bytes()
+    assert update_secret("api", "internal_key", "new") is False
+    assert his_secrets.read_bytes() == before
+
+
+def test_a_new_value_is_never_readable_by_others_not_even_while_it_is_written(his_secrets, monkeypatch):
+    import os
+    import tomllib
+    from titan_hcl.params import update_secret
+    his_secrets.write_text('[api]\ninternal_key = "old"\nother = "stays"\n')
+    seen = []
+    real = os.replace
+    monkeypatch.setattr(os, "chmod", lambda *a, **k: None)          # the mode must come from how the file is made
+    monkeypatch.setattr(os, "replace", lambda a, b: (seen.append(os.stat(a).st_mode & 0o777), real(a, b)))
+    old_umask = os.umask(0)
+    try:
+        assert update_secret("api", "internal_key", "new") is True
+    finally:
+        os.umask(old_umask)
+    assert seen == [0o600]
+    assert tomllib.loads(his_secrets.read_text()) == {"api": {"internal_key": "new", "other": "stays"}}

@@ -133,24 +133,23 @@ def update_secret(section: str, key: str, value) -> bool:
 
         existing: dict = {}
         if os.path.exists(_SECRETS_PATH):
-            try:
-                with open(_SECRETS_PATH, "rb") as f:
-                    existing = tomllib.load(f)
-            except Exception as e:
-                _LOG.warning("params: update_secret can't parse existing %s: %s", _SECRETS_PATH, e)
-                existing = {}
+            # Unreadable: the outer except refuses. Writing here would cost every other secret of the file.
+            with open(_SECRETS_PATH, "rb") as f:
+                existing = tomllib.load(f)
 
         if section not in existing or not isinstance(existing.get(section), dict):
             existing[section] = {}
         existing[section][key] = value
 
         tmp_path = _SECRETS_PATH + ".tmp"
-        with open(tmp_path, "wb") as f:
-            tomli_w.dump(existing, f)
         try:
-            os.chmod(tmp_path, 0o600)
-        except Exception:
+            os.unlink(tmp_path)          # a leftover would keep its own mode
+        except FileNotFoundError:
             pass
+        with os.fdopen(os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            tomli_w.dump(existing, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp_path, _SECRETS_PATH)
         return True
     except Exception as e:
