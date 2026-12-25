@@ -28,6 +28,7 @@ class _Req:
     def __init__(self, body, headers=None, bus=None):
         self._body = body
         self.headers = headers or {}
+        self.state = _NS()
         ts = _NS(); ts.bus = bus
         st = _NS(); st.titan_state = ts
         self.app = _NS(); self.app.state = st

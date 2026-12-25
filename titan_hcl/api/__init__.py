@@ -4,11 +4,12 @@ import logging
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .events import EventBus
+from .outside_door import closed_from_outside
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ def create_app(plugin, event_bus: EventBus, config: dict | None = None,
         description="Real-time window into the Titan's sovereign cognitive state.",
         version="2.0.0",
         lifespan=lifespan,
+        dependencies=[Depends(closed_from_outside)],    # for every route, whoever adds it
     )
 
     # CORS — configurable origins, default to localhost for dev

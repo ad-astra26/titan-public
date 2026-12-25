@@ -56,7 +56,7 @@ def titan(tmp_path):
     core = SimpleNamespace(guardian=object())
     app = create_app(SimpleNamespace(v3_core=core), EventBus(), chat_bridge_bus=line,
                      config={"cors_origins": [], "data_dir": str(tmp_path), "request_timeout_s": 0.3})
-    return SimpleNamespace(web=TestClient(app), msl=msl, meter=meter, bus=line, refs=refs)
+    return SimpleNamespace(web=TestClient(app, client=("127.0.0.1", 40000)), msl=msl, meter=meter, bus=line, refs=refs)
 
 
 def _post(titan, path, body):

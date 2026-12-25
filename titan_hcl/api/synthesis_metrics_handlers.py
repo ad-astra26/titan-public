@@ -198,8 +198,8 @@ async def post_v6_synthesis_turn_feedback(request: Request):
         return {"ok": False, "error": err}
     score = float(score)  # validated by turn_feedback_reward above
 
-    user_id = (request.headers.get("X-Titan-User-Id")
-               or body.get("user_id") or "anonymous")
+    user_id = (getattr(request.state, "logged_in_as", None)       # from outside (`outside_door`)
+               or request.headers.get("X-Titan-User-Id") or body.get("user_id") or "anonymous")
     is_maker = (user_id == "maker")
     source = "maker" if is_maker else "user"
     rid = reasoning_id.strip()
