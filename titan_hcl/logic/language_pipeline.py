@@ -776,15 +776,16 @@ def build_teacher_request(
     recent_questions: list | None = None,
     patterns_to_avoid: list | None = None,
     book=None,
+    again: bool = False,
 ) -> dict | None:
     """Build a teacher request payload (mode selection + prompt). `book`: the LessonBook that knows which word needs
-    a meaning.
+    a meaning. `again`: he missed a word and gets its lesson once more, whatever else is waiting.
     """
-    if not teacher_queue:
+    if not teacher_queue and not again:
         return None
 
     # Select teaching mode
-    mode = ("meaning" if book and random.random() < MEANING_SHARE
+    mode = ("meaning" if book and (again or random.random() < MEANING_SHARE)
             else teacher.select_mode(teacher_queue, cached_vocab, neuromod_state))
     if mode == "meaning":
         lesson = book.next_lesson() if book else None

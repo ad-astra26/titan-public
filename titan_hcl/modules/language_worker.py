@@ -26,6 +26,8 @@ _CGN_REWARD_SOCIAL_SLOPE: float = 0.05    # was 0.03 → best case 0.05, exactly
 _WORKER_READY: bool = False
 CHECK_EVERY_S = 60.0     # how often the lesson book looks whether a question is due; one question at a time
 WEEK_LOOKED_AT_EVERY_S = 3600.0
+AGAIN_EVERY_S = 300.0          # a word he missed gets its next lesson soon, one after the other
+TEACHER_CALLS_A_DAY = 150
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 
@@ -414,6 +416,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     lesson_book = LessonBook(db_path)
     _dream_reader = DreamStateReader()
     _lesson_check_last = _week_check_last = 0.0
+    _again_last = 0.0
 
     # Word grounding state
     _grounding_last_check = 0.0
@@ -766,11 +769,16 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 except Exception as _cons_err:
                     logger.debug("[WORD_CONSOLIDATION] Error: %s", _cons_err)
 
-            # What did he really learn? Asked when he has slept, three days later, and after two weeks.
+            # What did he really learn? Asked in the rhythm of his dreams. A word he missed is taught again at once.
             if now - _lesson_check_last >= CHECK_EVERY_S:
                 _lesson_check_last = now
                 try:
                     _ask_what_he_learned(lesson_book, _dream_reader.read(), send_queue, name)
+                    if (teacher_pending_since == 0 and now - _again_last >= AGAIN_EVERY_S and lesson_book.repeat()
+                            and lesson_book.calls(now - 86400.0) < TEACHER_CALLS_A_DAY):
+                        _again_last = teacher_pending_since = now
+                        _check_teacher_trigger(send_queue, name, persistent_teacher, teacher_queue, cached_vocab, lang_config,
+                                               recent_teacher_questions, None, book=lesson_book, again=True)
                     if now - _week_check_last >= WEEK_LOOKED_AT_EVERY_S:
                         _week_check_last = now
                         _report_the_week(lesson_book, _dream_reader._titan_id)
@@ -2164,7 +2172,7 @@ def _check_teacher_trigger(
     send_queue, name: str, teacher, teacher_queue: list,
     cached_vocab: list, lang_config: dict,
     recent_questions: list, neuromod_state: dict | None,
-    cgn_instance=None, book=None,
+    cgn_instance=None, book=None, again: bool = False,
 ) -> None:
     """Fire a teacher request when enough compositions accumulated."""
     from titan_hcl.logic.language_pipeline import build_teacher_request
@@ -2176,6 +2184,7 @@ def _check_teacher_trigger(
         concept_confidences=None,
         recent_questions=recent_questions,
         book=book,
+        again=again,
     )
     if req:
         _send_msg(send_queue, bus.LLM_TEACHER_REQUEST, name, "llm", req)
@@ -2193,12 +2202,10 @@ def _tell_the_chain(send_queue, name: str, word: str, kind: str, phase: str, neu
 
 
 def _ask_what_he_learned(book, dream: dict, send_queue, name: str) -> None:
-    """The check after a dream, after three days and after two weeks. Only a right answer is a success, and only
-    here.
-    """
+    """The questions that are due after this dream. Only a right answer is a success, and only here."""
     if dream.get("is_dreaming"):
         return
-    for asked in book.ask_due(time.time(), float(dream.get("last_transition_ts") or 0.0)):
+    for asked in book.ask_due(time.time(), int(dream.get("cycle_count") or 0)):
         if asked["taught"]:
             _send_msg(send_queue, bus.TEACHER_SIGNALS, name, "cognitive_worker", {
                 "perturbation_deltas": [], "dynamic_recipes": [], "words_acquired": 0, "words_recognized": 1,

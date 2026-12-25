@@ -68,6 +68,24 @@ def opposite(word: str) -> frozenset:
     return frozenset(_relatives().get(_clean(word), "").partition("\t")[2].split())
 
 
+@lru_cache(maxsize=1)
+def _explained() -> dict:
+    with gzip.open(os.path.join(os.path.dirname(_FILE), "explanations_en.txt.gz"), "rt", encoding="utf-8") as f:
+        return {tuple(line.split("\t", 2)[:2]): line.rstrip("\n").split("\t", 2)[2] for line in f}
+
+
+def explanations(word: str, kind: str) -> tuple:
+    """What the dictionary says this word means as this kind, the most used meaning first."""
+    text = _explained().get((_clean(word), _LETTER.get(kind)))
+    return tuple(text.split("|")) if text else ()
+
+
+def forms_of(word: str) -> tuple:
+    """The word as it stands, and the words it may be a form of: "makes" → makes, make."""
+    word = _clean(word)
+    return (word, *(b for b in (_base(word, letter) for letter in "nva") if b))
+
+
 @lru_cache(maxsize=4096)
 def _entry(word: str) -> tuple:
     """({kind letter: (count, mark)}, {kind letter: base}) as the list has it."""

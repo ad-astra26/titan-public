@@ -68,6 +68,28 @@ def _teach(book, word="quiet", answer=LESSON, now=1000.0):
     return book.accept(word, answer, now=now)
 
 
+RELATIVE = {"kind": "relative", "candidates": ["still", "sharp", "sweet", "heavy"], "expected": "still", "text": None}
+# What the dictionary says about these words, in words he has.
+SAYS = {"quiet": "free of noise when calm and in deep sleep", "sharp": "big and loud", "wet": "large and deep", "sweet": "happy and soft",
+        "heavy": "big and large", "big": "calm sleep", "large": "a sweet sleep", "deep": "wet and heavy", "soft": "sweet and happy",
+        "loud": "sharp and heavy"}
+
+
+@pytest.fixture
+def dictionary(monkeypatch):
+    monkeypatch.setattr(lexicon, "explanations", lambda word, kind: (SAYS[word],) if word in SAYS else ())
+
+
+def _after_a_dream(book, dream=100):
+    """The minute look before the dream, and the one after it."""
+    con = sqlite3.connect(book.db_path)
+    con.execute("UPDATE lessons SET due_dream=NULL")
+    con.commit()
+    con.close()
+    assert book.ask_due(now=5000.0, dream=dream) == []
+    return book.ask_due(now=5000.0, dream=dream + 1)
+
+
 # ── through his language worker's own loop ──────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -78,11 +100,13 @@ def running(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TITAN_DATA_DIR", str(tmp_path / "data"))
     db = _memory(tmp_path, but=("quiet",))
-    dream = {"is_dreaming": False, "last_transition_ts": 0.0}
+    dream = {"is_dreaming": False, "cycle_count": 7, "last_transition_ts": 0.0}
     monkeypatch.setattr(dream_state_reader.DreamStateReader, "read", lambda self: dict(dream))
     monkeypatch.setattr(language_teacher.LanguageTeacher, "select_mode", lambda self, *a, **k: "meaning")
+    monkeypatch.setattr(language_pipeline, "should_bootstrap", lambda *a, **k: False)       # he is past his first words
     monkeypatch.setattr(language_worker, "CHECK_EVERY_S", 0.5)
     monkeypatch.setattr(language_worker, "WEEK_LOOKED_AT_EVERY_S", 0.5)
+    monkeypatch.setattr(language_worker, "AGAIN_EVERY_S", 0.5)
     (tmp_path / "data" / "teacher_state.json").write_text(json.dumps({
         "compositions_since": 9, "last_fire_time": time.time() - 90000, "queue": [{"sentence": "I am quiet", "words_used": ["quiet"]}]}))
     inbox, sent = queue.Queue(), queue.Queue()
@@ -118,17 +142,37 @@ def test_a_lesson_leaves_a_meaning_and_only_a_dream_and_a_right_answer_make_it_l
     meaning = json.loads(_row(db, "SELECT meaning_contexts FROM vocabulary WHERE word='quiet'")[0])[-1]
     assert ["calm", "SIMILAR"] in meaning["associations"] and meaning["explanation"] == "when there is calm sleep"
 
-    time.sleep(2.5)                                                 # awake all the time: nobody asks
+    dream["last_transition_ts"] = time.time() + 1                   # the dream worker started again: that is no dream
+    assert wait(lambda: _row(db, "SELECT due_dream FROM lessons")[0] == 8)
+    tell(bus.EPOCH_TICK, {})
+    time.sleep(1.5)                                                 # awake all the time: nobody asks
     assert _row(db, "SELECT count(*) FROM lesson_checks")[0] == 0
     assert _row(db, "SELECT passed FROM lessons")[0] == 0
     before = _row(db, "SELECT confidence FROM vocabulary WHERE word='quiet'")[0]
-    dream["last_transition_ts"] = time.time()                       # he has slept and is awake again
+    dream["cycle_count"] += 1                                       # he has slept and is awake again
     assert wait(lambda: _row(db, "SELECT count(*) FROM lesson_checks WHERE lesson_id IS NULL")[0])
     expected, answer, right, how = _row(db, "SELECT expected, answer, is_right, answered_by FROM lesson_checks WHERE topic='quiet'")
     assert (expected in ("still", "silent"), answer, right, how) == (True, expected, 1, "meaning")
     assert _row(db, "SELECT passed, state FROM lessons") == (1, "taught")
     assert _row(db, "SELECT confidence FROM vocabulary WHERE word='quiet'")[0] == pytest.approx(before + 0.3 * (1 - before))
     assert any("YES" in str(m["payload"]["msl_signals"]) for m in list(sent.queue) if m["type"] == bus.TEACHER_SIGNALS)
+
+
+def test_a_wrong_answer_brings_a_new_lesson_at_once_unless_the_days_calls_are_used_up(running, monkeypatch):
+    tell, wait, sent, db, dream = running
+    asked = lambda: [m["payload"] for m in list(sent.queue) if m["type"] == bus.LLM_TEACHER_REQUEST and m["payload"]["mode"] == "meaning"]
+    assert wait(asked)
+    monkeypatch.setattr(LessonBook, "choose", lambda self, word, asked: ("a wrong one", "meaning"))
+    monkeypatch.setattr(language_worker, "TEACHER_CALLS_A_DAY", 1)
+    tell(bus.LLM_TEACHER_RESPONSE, {"mode": "meaning", "original": "quiet", "response": LESSON})
+    assert wait(lambda: _row(db, "SELECT due_dream FROM lessons WHERE due_dream=8"))
+    dream["cycle_count"] += 1
+    assert wait(lambda: _row(db, "SELECT 1 FROM lessons WHERE state='again'"))
+    time.sleep(2.5)
+    assert len(asked()) == 1                                        # this lesson was the one call of the day
+    monkeypatch.setattr(language_worker, "TEACHER_CALLS_A_DAY", 150)
+    assert wait(lambda: len(asked()) == 2, 5.0)                     # the next ordinary lesson would come in 20 minutes
+    assert asked()[1]["original"] == "quiet" and "when there is calm sleep" in asked()[1]["prompt"]
 
 
 def test_the_worker_sends_the_weekly_report_once_the_first_week_is_over(running, monkeypatch):
@@ -151,13 +195,13 @@ def test_the_worker_sends_the_weekly_report_once_the_first_week_is_over(running,
 def test_what_the_lesson_said_directly_does_not_answer_the_question(book):
     """Else the check would only ask whether the lesson was written down."""
     assert _teach(book, answer="EXPLANATION: x\nASSOCIATIONS: still(SIMILAR), wet(COMPONENT), happy(COMPONENT)\nDIMENSIONS: energy=low")
-    assert book.choose("quiet", ["still", "sharp", "sweet", "heavy"])[1] == "feeling"
-    assert book.choose("silent", ["still", "sharp", "sweet", "heavy"]) == ("still", "meaning")      # these two share calm and deep
+    assert book.choose("quiet", RELATIVE)[1] == "feeling"
+    assert book.choose("silent", RELATIVE) == ("still", "meaning")      # these two share calm and deep
 
 
 def test_a_word_nobody_taught_is_asked_beside_each_taught_one_and_is_not_changed_by_it(book):
     _teach(book)
-    done = book.ask_due(now=5000.0, woke_at=2000.0)
+    done = _after_a_dream(book)
     assert [d["taught"] for d in done] == [True, False]
     other = done[1]["topic"]
     assert other in ("big", "large")
@@ -172,28 +216,143 @@ def test_every_question_has_four_words_of_one_kind_and_one_relative(book):
         assert [c for c in q["candidates"] if c in lexicon.close("quiet") | lexicon.opposite("quiet")] == [q["expected"]]
 
 
-def test_he_is_asked_after_a_dream_after_three_days_and_after_two_weeks(book):
-    _teach(book, now=0.0)
-    assert book.ask_due(now=100.0, woke_at=-5.0) == []
-    assert book.ask_due(now=200.0, woke_at=150.0)
-    for too_early, due in ((3 * DAY - 1, 3 * DAY), (14 * DAY - 1, 14 * DAY)):
-        assert book.ask_due(now=too_early, woke_at=too_early) == []
-        assert book.ask_due(now=due, woke_at=due)
-    assert _row(book.db_path, "SELECT passed, state FROM lessons") == (3, "kept")
-    assert book.ask_due(now=99 * DAY, woke_at=99 * DAY) == []
+def test_he_is_asked_after_his_first_second_fourth_eighth_and_thirtieth_dream(book, dictionary):
+    _teach(book)
+    assert book.ask_due(now=1100.0, dream=100) == []                 # he has not slept yet
+    asked = [n for n in range(1, 40) for again in (1, 2) if book.ask_due(now=1100.0 + n, dream=100 + n)]
+    assert asked == [1, 2, 4, 8, 30]                                 # and never twice after one dream
+    assert _row(book.db_path, "SELECT passed, state FROM lessons") == (5, "kept")
 
 
-def test_a_wrong_answer_brings_the_word_back_in_other_words_and_three_leave_it_stuck(book, monkeypatch):
-    monkeypatch.setattr(book, "choose", lambda word, among: ("sharp", "meaning"))
+def test_each_question_about_a_word_is_of_another_kind_and_the_untaught_word_gets_the_same(book, dictionary):
+    _teach(book)
+    book.ask_due(now=1100.0, dream=100)
+    con = sqlite3.connect(book.db_path)
+    for n in (1, 2, 4, 8):
+        assert len(book.ask_due(now=1100.0 + n, dream=100 + n)) == 2
+    rows = con.execute("SELECT kind, expected, text, candidates, answered_by, is_right FROM lesson_checks WHERE lesson_id IS NOT NULL ORDER BY id").fetchall()
+    assert [r[0] for r in rows] == ["relative", "opposite", "word", "explanation"]
+    assert {rows[0][1], rows[1][1]} == {"still", "silent"}           # no opposite of it was taught: the other close word, not the same one
+    assert rows[2][1:3] == ("quiet", SAYS["quiet"]) and rows[3][1] == SAYS["quiet"] and len(set(json.loads(rows[3][3]))) == 4
+    assert all(r[4:] == ("meaning", 1) for r in rows)
+    assert [k for k, in con.execute("SELECT kind FROM lesson_checks WHERE lesson_id IS NULL ORDER BY id")] == [r[0] for r in rows]
+    con.close()
+
+
+def test_the_second_question_is_its_opposite_when_he_was_taught_that_word(book, dictionary):
+    _teach(book, "loud", LESSON)
+    _teach(book, "soft", LESSON.replace("soft(SIMILAR)", "deep(COMPONENT)"))
+    q = book.question("loud", True, kinds=("opposite",))
+    assert q["expected"] == "soft"                                   # though the lesson called it something else
+
+
+def test_a_close_word_he_already_found_is_not_asked_again_and_an_opposite_comes_before_a_close_word(book, dictionary, monkeypatch):
+    _teach(book)
+    found = frozenset({("relative", "still")})
+    assert {book.question("quiet", True, kinds=("opposite",), had=found)["expected"] for _ in range(30)} == {"silent"}
+    _teach(book, "loud", LESSON.replace("loud(OPPOSITE)", "deep(COMPONENT)"))
+    monkeypatch.setattr(lexicon, "opposite", lambda word: frozenset({"loud"}) if word == "quiet" else frozenset())
+    assert {book.question("quiet", True, kinds=("opposite",))["expected"] for _ in range(30)} == {"loud"}
+
+
+def test_no_wrong_answer_stands_in_the_explanation_he_is_read(book, monkeypatch):
+    says = {"quiet": ("calm sleep",)}
+    monkeypatch.setattr(lexicon, "explanations", lambda word, kind: says.get(word, ()))
+    _teach(book)
+    ask = lambda: {c for _ in range(40) for c in LessonBook(book.db_path).question("quiet", True, kinds=("word",))["candidates"]}
+    assert "sharp" in ask()
+    says["quiet"] = ("not sharp in calm sleep",)
+    assert "sharp" not in ask()
+
+
+def test_a_repeat_whose_lesson_could_not_be_used_does_not_hold_up_the_next_one(book, monkeypatch):
+    _teach(book)
+    _teach(book, "loud", LESSON.replace("loud(OPPOSITE)", "deep(COMPONENT)"), now=2000.0)
+    con = sqlite3.connect(book.db_path)
+    con.execute("UPDATE lessons SET state='again'")
+    con.commit()
+    con.close()
+    assert book.repeat()["topic"] == "quiet"
+    assert not _teach(book, "quiet", "I do not know.")
+    assert book.repeat()["topic"] == "loud"
+
+
+def test_an_explanation_that_names_the_word_or_has_too_few_of_his_words_is_not_read_to_him(book, monkeypatch):
+    says = {"quiet": ("quietly calm in deep sleep", "of a calm xylophone")}
+    monkeypatch.setattr(lexicon, "explanations", lambda word, kind: says.get(word, (SAYS[word],) if word in SAYS else ()))
+    _teach(book)
+    assert book.question("quiet", True, kinds=("word", "explanation")) is None
+    says["quiet"] += ("calm and deep",)
+    book = LessonBook(book.db_path)
+    assert book.question("quiet", True, kinds=("word",))["text"] == "calm and deep"
+
+
+def test_a_word_without_a_close_relative_is_taught_and_asked_through_its_explanation(book, monkeypatch):
+    says = SAYS
+    monkeypatch.setattr(lexicon, "explanations", lambda word, kind: (says[word],) if word in says else ())
+    monkeypatch.setattr(lexicon, "close", lambda word: frozenset())
+    assert book.next_lesson()["topic"] == "quiet"
+    _teach(book)
+    assert _after_a_dream(book)[0]["kind"] == "word"
+
+
+def test_the_dictionary_explains_his_words():
+    assert "noise" in " ".join(lexicon.explanations("quiet", "adjective"))
+    assert lexicon.explanations("sky", "adverb") == () and lexicon.explanations("xylophonish", "noun") == ()
+
+
+def test_a_book_from_before_the_dreams_were_counted_goes_on(tmp_path, monkeypatch, book):
+    con = sqlite3.connect(book.db_path)
+    con.executescript("DROP TABLE lessons; DROP TABLE lesson_checks;"
+                      "CREATE TABLE lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, teacher TEXT NOT NULL, topic TEXT NOT NULL, why TEXT NOT NULL,"
+                      " taught_at REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 1, passed INTEGER NOT NULL DEFAULT 0,"
+                      " state TEXT NOT NULL DEFAULT 'taught', explanation TEXT, UNIQUE (teacher, topic));"
+                      "CREATE TABLE lesson_checks (id INTEGER PRIMARY KEY AUTOINCREMENT, lesson_id INTEGER, topic TEXT NOT NULL, round INTEGER NOT NULL,"
+                      " asked_at REAL NOT NULL, candidates TEXT NOT NULL, expected TEXT NOT NULL, answer TEXT NOT NULL, is_right INTEGER NOT NULL,"
+                      " answered_by TEXT NOT NULL);")
+    con.close()
+    again = LessonBook(book.db_path)
+    _teach(again)
+    assert _after_a_dream(again)[0]["right"]
+
+
+def test_an_unknown_or_lost_number_of_dreams_stops_nothing_for_good(book):
+    _teach(book)
+    assert book.ask_due(now=1.0, dream=0) == [] and _row(book.db_path, "SELECT due_dream FROM lessons") == (None,)
+    book.ask_due(now=1.0, dream=5000)
+    assert book.ask_due(now=2.0, dream=3) == []                      # his state was lost and he counts from the start again
+    assert book.ask_due(now=3.0, dream=4)
+
+
+def test_a_miss_brings_the_word_back_keeps_what_was_passed_and_three_in_a_row_leave_it_stuck(book, monkeypatch):
+    _teach(book)
+    assert _after_a_dream(book)[0]["right"]
+    monkeypatch.setattr(book, "choose", lambda word, asked: ("a wrong one", "meaning"))
+    before = _row(book.db_path, "SELECT confidence FROM vocabulary WHERE word='quiet'")[0]
     for n in (1, 2, 3):
-        _teach(book, now=1000.0 * n)
-        assert book.ask_due(now=1000.0 * n + 500, woke_at=1000.0 * n + 100)[0]["right"] is False
-        lesson = book.next_lesson()
+        done = _after_a_dream(book, 200 + 10 * n)
+        assert (done[0]["right"], done[0]["round"]) == (False, 2)    # the round he missed, not the first one again
+        assert _row(book.db_path, "SELECT passed FROM lessons") == (1,)
         if n < 3:
-            assert lesson["topic"] == "quiet" and lesson["earlier"] == "when there is calm sleep"
-    assert lesson["topic"] != "quiet"
+            assert book.repeat()["topic"] == book.next_lesson()["topic"] == "quiet"
+            assert book.open["earlier"] == "when there is calm sleep"
+            _teach(book, now=1000.0 * n)
+    assert book.repeat() is None and book.next_lesson()["topic"] != "quiet"
     assert _row(book.db_path, "SELECT tries, state FROM lessons WHERE topic='quiet'") == (3, "stuck")
-    assert _row(book.db_path, "SELECT confidence FROM vocabulary WHERE word='quiet'")[0] == pytest.approx(0.4 * 0.7 ** 3)
+    assert _row(book.db_path, "SELECT confidence FROM vocabulary WHERE word='quiet'")[0] == pytest.approx(before * 0.7 ** 3)
+
+
+def test_a_right_answer_forgets_the_misses_before_it(book, monkeypatch):
+    _teach(book)
+    right = book.choose
+    for n in range(3):
+        monkeypatch.setattr(book, "choose", lambda word, asked: ("a wrong one", "meaning"))
+        assert _after_a_dream(book, 100 + 20 * n)[0]["right"] is False
+        assert book.repeat()
+        _teach(book)
+        monkeypatch.setattr(book, "choose", right)
+        assert _after_a_dream(book, 110 + 20 * n)[0]["right"]
+    assert _row(book.db_path, "SELECT passed, state FROM lessons") == (3, "taught")
 
 
 def test_a_teachers_explanation_is_checked_before_it_is_stored(book):
@@ -232,7 +391,7 @@ def test_a_question_that_cannot_be_asked_fairly_waits(tmp_path, monkeypatch):
     few = {w: v for w, v in WORDS.items() if w not in ("sharp", "wet", "sweet")}
     book = LessonBook(str(_memory(tmp_path, few, but=("quiet",))))
     _teach(book)
-    assert book.ask_due(now=5000.0, woke_at=2000.0) == []
+    assert _after_a_dream(book) == []
     assert _row(book.db_path, "SELECT passed, tries, state FROM lessons") == (0, 1, "taught")
     assert "wait" in book.week(now=5000.0)
 
@@ -262,7 +421,7 @@ def test_the_concept_network_moves_a_words_confidence_only_below_half(tmp_path, 
 
 def test_the_weekly_report_shows_the_untaught_words_beside_the_taught_ones(book):
     _teach(book, now=1000.0)
-    book.ask_due(now=5000.0, woke_at=2000.0)
+    _after_a_dream(book)
     text = book.week(now=6000.0)
     assert "1 word" in text and "1 of 1" in text and "nobody taught" in text and "luck" in text and "quiet" in text
     assert book.week_is_over(now=6000.0) is False and book.week_is_over(now=1000.0 + 7 * DAY) is True

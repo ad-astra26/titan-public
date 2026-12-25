@@ -150,7 +150,9 @@ def test_speaking_more_does_not_mean_a_lesson_every_minute():
     assert not should_teach(time_since_last_teach=300, **now)[0]
     assert should_teach(time_since_last_teach=1200, **now)[0]
     import inspect
-    assert inspect.getsource(language_worker).count("_check_teacher_trigger(") == 2    # one place decides (and one definition)
+    source = inspect.getsource(language_worker)
+    assert source.count("_check_teacher_trigger(") == 3              # the definition, the one place that decides, and a missed word
+    assert source.count("book=lesson_book, again=True)") == 1        # which has its own pace and the day's ceiling
 
 
 def test_the_question_is_json_the_model_worker_can_read(his_db):

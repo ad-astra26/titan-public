@@ -16,7 +16,9 @@ from titan_hcl.logic import lexicon
 logger = logging.getLogger("titan.lesson_book")
 
 DAY = 86400.0
-ASK_AFTER = (None, 3 * DAY, 14 * DAY)       # the first check comes after a dream; the others count from the lesson
+KINDS = ("relative", "opposite", "word", "explanation")     # one for each round; the last round takes any
+DREAMS_BETWEEN = (1, 1, 2, 4, 22)           # so he is asked after his 1st, 2nd, 4th, 8th and 30th dream
+SETTLED = 4                                 # right in each kind
 TRIES = 3
 WISH_EVERY = 3
 TAUGHT = frozenset({"SIMILAR", "OPPOSITE", "COMPONENT", "SEQUENCE", "CAUSE_EFFECT"})      # what a teacher says; not "used together"
@@ -25,16 +27,19 @@ BY_EXPLANATION, ONE_STEP_FURTHER = 0.5, 0.3
 UP, DOWN = 0.3, 0.7                         # a right answer closes this share of the gap to 1; a wrong one leaves this share
 LEAST_LINKS = 2
 PLASTICITY = 0.3
+KNOWN_IN_AN_EXPLANATION = 2                 # with fewer words of his own in it, it tells him nothing
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS lessons (
     id INTEGER PRIMARY KEY AUTOINCREMENT, teacher TEXT NOT NULL, topic TEXT NOT NULL, why TEXT NOT NULL, taught_at REAL NOT NULL,
     tries INTEGER NOT NULL DEFAULT 1, passed INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'taught', explanation TEXT,
-    UNIQUE (teacher, topic));
+    due_dream INTEGER, UNIQUE (teacher, topic));
 CREATE TABLE IF NOT EXISTS lesson_checks (
     id INTEGER PRIMARY KEY AUTOINCREMENT, lesson_id INTEGER, topic TEXT NOT NULL, round INTEGER NOT NULL, asked_at REAL NOT NULL,
-    candidates TEXT NOT NULL, expected TEXT NOT NULL, answer TEXT NOT NULL, is_right INTEGER NOT NULL, answered_by TEXT NOT NULL);
+    candidates TEXT NOT NULL, expected TEXT NOT NULL, answer TEXT NOT NULL, is_right INTEGER NOT NULL, answered_by TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'relative', text TEXT);
 """
+_CAME_LATER = (("lessons", "due_dream INTEGER"), ("lesson_checks", "kind TEXT NOT NULL DEFAULT 'relative'"), ("lesson_checks", "text TEXT"))
 
 
 def _list(text) -> list:
@@ -51,9 +56,13 @@ class LessonBook:
         self.teacher = teacher
         self.open: dict | None = None       # the lesson the teacher is giving right now
         self._refused: set = set()          # words whose lesson could not be used; not tried again before a restart
+        self._read_to_him: tuple = (None, {})
         con = sqlite3.connect(db_path, timeout=5.0)
         try:
             con.executescript(_TABLES)
+            for table, column in _CAME_LATER:
+                if column.split()[0] not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         finally:
             con.close()
 
@@ -91,12 +100,25 @@ class LessonBook:
 
     # ── which lesson next ───────────────────────────────────────────────────────────────────────────
 
+    def repeat(self) -> dict | None:
+        """The word he missed that has waited longest for another lesson."""
+        for topic, said in self._read("SELECT topic, explanation FROM lessons WHERE teacher=? AND state='again' ORDER BY taught_at", (self.teacher,)):
+            if topic not in self._refused:
+                return {"topic": topic, "why": "again", "earlier": said}
+        return None
+
+    def calls(self, since: float) -> int:
+        """How often a teacher has spoken with him since then."""
+        if not self._read("SELECT 1 FROM sqlite_master WHERE name='teacher_sessions'"):
+            return 0
+        return self._read("SELECT count(*) FROM teacher_sessions WHERE timestamp >= ?", (since,))[0][0]
+
     def next_lesson(self) -> dict | None:
         """What did not stick comes first, every third lesson is his own wish, else the word he needs most."""
         words = self._words()
-        given = self._read("SELECT topic, state, explanation FROM lessons WHERE teacher=? ORDER BY taught_at", (self.teacher,))
-        lesson = next(({"topic": t, "why": "again", "earlier": said} for t, state, said in given if state == "again" and t in words and t not in self._refused), None)
-        done = {t for t, _, _ in given} | self._refused
+        given = [t for t, in self._read("SELECT topic FROM lessons WHERE teacher=?", (self.teacher,))]
+        lesson = self.repeat()
+        done = {*given} | self._refused
         if lesson is None and len(given) % WISH_EVERY == WISH_EVERY - 1:
             lesson = self._wish(words)
         if lesson is None:
@@ -110,10 +132,12 @@ class LessonBook:
         self.open = lesson
         return lesson
 
-    @staticmethod
-    def _untaught(words: dict) -> list[str]:
-        """Only a word with a close relative among his words can ever be asked about."""
-        return [w for w, v in words.items() if v["kind"] in OPEN_KINDS and not v["links"] and lexicon.close(w) & words.keys()]
+    def _untaught(self, words: dict) -> list[str]:
+        """Words without a meaning that he could be asked about: they have a close relative among his words, or an
+        explanation he can follow.
+        """
+        return [w for w, v in words.items() if v["kind"] in OPEN_KINDS and not v["links"]
+                and (lexicon.close(w) & words.keys() or self._explained(w, words))]
 
     def _wish(self, words: dict) -> dict | None:
         """The word he met most often, reading or being talked to, and does not know. Only single words leave those
@@ -167,7 +191,7 @@ class LessonBook:
         felt = self._store(word, lesson["kind"], entry, said["contexts"], new, now)
         self._write("lessons",
                     "INSERT INTO lessons (teacher, topic, why, taught_at, explanation) VALUES (?, ?, ?, ?, ?) ON CONFLICT (teacher, topic) "
-                    "DO UPDATE SET taught_at=excluded.taught_at, explanation=excluded.explanation, tries=tries+1, passed=0, state='taught'",
+                    "DO UPDATE SET taught_at=excluded.taught_at, explanation=excluded.explanation, tries=tries+1, state='taught', due_dream=NULL",
                     (self.teacher, word, lesson["why"], now, explanation))
         return {"word": word, "kind": lesson["kind"], "new": new, "links": links, "felt": felt, "dimensions": said["dimensions"]}
 
@@ -197,30 +221,66 @@ class LessonBook:
 
     # ── asking ──────────────────────────────────────────────────────────────────────────────────────
 
-    def question(self, word: str, taught: bool, words: dict | None = None) -> dict | None:
-        """Four words of one kind, one of them a close relative. All four taught or all four not, so that gives nothing
-        away.
+    def _his_words_in(self, text: str, words: dict) -> set:
+        """What he can follow of a text: his own words in it, also where they stand in another form."""
+        found = (next((f for f in lexicon.forms_of(w) if f in words), None) for w in re.findall(r"[a-z]+", text.lower()) if not lexicon.is_closed(w))
+        return {w for w in found if w}
+
+    def _explained(self, word: str, words: dict) -> list:
+        """The dictionary's explanations he can be asked with, each with the words of it he knows."""
+        if self._read_to_him[0] != words.keys():
+            self._read_to_him = (set(words), {})
+        kept = self._read_to_him[1]
+        if word not in kept:
+            names_it = re.compile(r"\b" + re.escape(word[:max(4, len(word) - 2)]))
+            kept[word] = [(text, knows) for text in lexicon.explanations(word, words[word]["kind"]) if not names_it.search(text.lower())
+                          and len(knows := self._his_words_in(text, words)) >= KNOWN_IN_AN_EXPLANATION]
+        return kept[word]
+
+    def question(self, word: str, taught: bool, words: dict | None = None, kinds: tuple = KINDS, had: frozenset = frozenset()) -> dict | None:
+        """The first of these kinds that can be asked fairly, one he has not had for this word if there is one. `had`:
+        (kind, expected).
         """
         words = words or self._words()
-        near, against = lexicon.close(word), lexicon.opposite(word)
-        relatives = [w for w in near & words.keys() if words[w]["kind"] in OPEN_KINDS and (words[w]["links"] or not taught)]
-        random.shuffle(relatives)
-        for right in relatives:
-            others = [w for w, v in words.items() if w not in near and w not in against and w not in (word, right)
-                      and v["kind"] == words[right]["kind"] and bool(v["links"]) == bool(words[right]["links"])
-                      and w not in words[word]["links"] and word not in v["links"]]
-            if len(others) >= 3:
-                candidates = random.sample(sorted(others), 3) + [right]
-                random.shuffle(candidates)
-                return {"candidates": candidates, "expected": right}
-        return None
+        possible = [q for kind in kinds if word in words for q in self._questions(kind, word, taught, words, had)]
+        return next((q for q in possible if (q["kind"], q["expected"]) not in had and ("relative", q["expected"]) not in had), possible[0] if possible else None)
 
-    def choose(self, word: str, among: list) -> tuple[str, str]:
-        """His own answer, from what is stored in him, and what it came from."""
-        words = self._words()
+    def _questions(self, kind: str, word: str, taught: bool, words: dict, had: frozenset):
+        """Four candidates of one kind, one of them right. All four taught or all four not, so that gives nothing away."""
+        near, against = lexicon.close(word), lexicon.opposite(word)
+
+        def others(like: str, but=()) -> list:
+            return sorted(w for w, v in words.items() if w not in near and w not in against and w not in (word, like) and w not in but
+                          and v["kind"] == words[like]["kind"] and bool(v["links"]) == bool(words[like]["links"]))
+
+        def mixed(right, wrong: list) -> list:
+            return random.sample([right, *random.sample(wrong, 3)], 4)
+
+        if kind in ("relative", "opposite"):
+            for family in ((against, near) if kind == "opposite" else (near,)):
+                for right in random.sample(sorted(family & words.keys()), len(family & words.keys())):
+                    if words[right]["kind"] not in OPEN_KINDS or taught and not words[right]["links"]:
+                        continue
+                    wrong = [w for w in others(right) if w not in words[word]["links"] and word not in words[w]["links"]]
+                    if len(wrong) >= 3:
+                        yield {"kind": kind, "text": None, "candidates": mixed(right, wrong), "expected": right}
+            return
+        for text, knows in random.sample(self._explained(word, words), len(self._explained(word, words))):
+            if kind == "word":
+                wrong, right = others(word, knows), word
+            else:
+                right = text
+                wrong = [t for w in others(word) for t, theirs in self._explained(w, words)[:1] if word not in theirs and t != text]
+            if len(wrong) >= 3:
+                yield {"kind": kind, "text": text if kind == "word" else None, "candidates": mixed(right, wrong), "expected": right}
+
+    def choose(self, word: str, asked: dict) -> tuple[str, str]:
+        """His own answer, from what is stored in him, and what it came from. He is not told which answer is expected."""
+        from titan_hcl.logic.word_selector import _cosine_sim
+        words, among, kind = self._words(), asked["candidates"], asked["kind"]
         linked = collections.Counter(x for v in words.values() for x in v["links"])
 
-        def around(w, without):
+        def around(w, without=()):
             bag = {x: 1.0 for x in words[w]["links"]}
             for x in words[w]["said"]:
                 bag.setdefault(x, BY_EXPLANATION)
@@ -230,59 +290,88 @@ class LessonBook:
                         bag.setdefault(y, ONE_STEP_FURTHER)
             return {x: v for x, v in bag.items() if x not in without and x != w}
 
-        mine = around(word, set(among))
-        common = {}
-        for c in among:
-            theirs = around(c, {word})
-            common[c] = sum(mine[x] * theirs[x] / math.log(2 + linked[x]) for x in mine if x in theirs)
+        def shared(mine, theirs):
+            return sum(mine[x] * theirs[x] / math.log(2 + linked[x]) for x in mine if x in theirs)
+
+        def follows(w, knows):
+            """How much of an explanation belongs to what this word means to him."""
+            mine = around(w)
+            return (sum(mine.get(x, 0.0) / math.log(2 + linked[x]) for x in knows)
+                    + 0.5 * sum(shared(mine, around(x)) for x in knows) / math.sqrt(max(1, len(knows))))
+
+        if kind == "word":
+            knows = self._his_words_in(asked["text"], words)
+            common = {c: follows(c, knows) for c in among}
+            felt_as = {c: ([c], knows) for c in among}
+        elif kind == "explanation":
+            read = {c: self._his_words_in(c, words) for c in among}
+            common = {c: follows(word, read[c]) / math.sqrt(max(1, len(read[c]))) for c in among}
+            felt_as = {c: ([word], read[c]) for c in among}
+        else:
+            mine = around(word, set(among))
+            common = {c: shared(mine, around(c, {word})) for c in among}
+            felt_as = {c: ([word], [c]) for c in among}
         best = max(common.values())
         if best > 0 and sum(v == best for v in common.values()) == 1:
             return max(common, key=common.get), "meaning"
-        from titan_hcl.logic.word_selector import _cosine_sim
-        felt = self._felt([word, *among])
+        felt = self._felt(sorted({w for pair in felt_as.values() for side in pair for w in side}))
+
+        def alike(c):
+            sides = [[felt[w] for w in side if w in felt] for side in felt_as[c]]
+            return _cosine_sim(*([sum(v) / len(side) for v in zip(*side)] for side in sides)) if all(sides) else -1.0
         left = [c for c in among if common[c] == best]
         random.shuffle(left)
-        return max(left, key=lambda c: _cosine_sim(felt[word], felt[c]) if word in felt and c in felt else -1.0), "feeling"
+        return max(left, key=alike), "feeling"
 
-    def ask_due(self, now: float, woke_at: float) -> list[dict]:
-        """At most one question about a lesson, and with it one about a word nobody taught. The caller asks only when he
-        is awake.
+    def ask_due(self, now: float, dream: int) -> list[dict]:
+        """At most one question about a lesson, and with it one of the same kind about a word nobody taught. `dream`: how
+        many dreams he has had; 0 = not known yet. The caller asks only when he is awake.
         """
-        due = self._read("SELECT id, topic, taught_at, passed, tries FROM lessons WHERE teacher=? AND state='taught' ORDER BY taught_at",
-                         (self.teacher,))
-        due = [d for d in due if (woke_at > d[2] if d[3] == 0 else now >= d[2] + ASK_AFTER[d[3]])]
-        if not due:
+        if dream <= 0:
             return []
-        words = self._words()
-        for lesson_id, word, _, passed, tries in due:
-            asked = self.question(word, True, words) if word in words else None
+        furthest = dream + max(DREAMS_BETWEEN)              # further away than that: his count was lost and began again
+        if self._read("SELECT 1 FROM lessons WHERE state='taught' AND (due_dream IS NULL OR due_dream > ?)", (furthest,)):
+            self._write("lessons", "UPDATE lessons SET due_dream=? WHERE state='taught' AND (due_dream IS NULL OR due_dream > ?)", (dream + 1, furthest))
+        due = self._read("SELECT id, topic, passed, tries FROM lessons WHERE teacher=? AND state='taught' AND due_dream <= ? ORDER BY due_dream, taught_at",
+                         (self.teacher, dream))
+        words = self._words() if due else {}
+        for lesson_id, word, passed, tries in due:
+            kinds = KINDS[passed:] + KINDS[:passed] if passed < len(KINDS) else tuple(random.sample(KINDS, len(KINDS)))
+            had = frozenset(self._read("SELECT CASE kind WHEN 'opposite' THEN 'relative' ELSE kind END, expected FROM lesson_checks WHERE lesson_id=? AND is_right", (lesson_id,)))
+            asked = self.question(word, True, words, kinds, had)
             if asked is None:
                 continue                                    # no fair question yet: it waits
             done = [self._ask(word, asked, passed + 1, lesson_id, now)]
-            passed, state = ((passed + 1, "kept" if passed + 1 == len(ASK_AFTER) else "taught") if done[0]["right"]
-                             else (passed, "again" if tries < TRIES else "stuck"))
-            self._write("lessons", "UPDATE lessons SET passed=?, state=? WHERE id=?", (passed, state, lesson_id))
+            if done[0]["right"]:
+                passed += 1
+                kept = passed == len(DREAMS_BETWEEN)
+                self._write("lessons", "UPDATE lessons SET passed=?, tries=1, state=?, due_dream=? WHERE id=?",
+                            (passed, "kept" if kept else "taught", None if kept else dream + DREAMS_BETWEEN[passed], lesson_id))
+            else:
+                self._write("lessons", "UPDATE lessons SET state=? WHERE id=?", ("again" if tries < TRIES else "stuck", lesson_id))
             self._write("vocabulary", "UPDATE vocabulary SET confidence = CASE WHEN ? THEN confidence + ? * (1.0 - confidence) "
                         "ELSE confidence * ? END WHERE word=?", (done[0]["right"], UP, DOWN, word))
             given = {t for t, in self._read("SELECT topic FROM lessons")}
             others = [w for w in self._untaught(words) if w not in given]
             random.shuffle(others)
             for other in others:
-                if (asked := self.question(other, False, words)):
-                    done.append(self._ask(other, asked, done[0]["round"], None, now))
+                if (beside := self.question(other, False, words, (asked["kind"],))):
+                    done.append(self._ask(other, beside, done[0]["round"], None, now))
                     break
             return done
         return []
 
     def _ask(self, word: str, asked: dict, round_: int, lesson_id: int | None, now: float) -> dict:
-        answer, how = self.choose(word, asked["candidates"])
+        answer, how = self.choose(word, asked)
         right = answer == asked["expected"]
         self._write("lesson_checks", "INSERT INTO lesson_checks (lesson_id, topic, round, asked_at, candidates, expected, answer, is_right, "
-                    "answered_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (lesson_id, word, round_, now, json.dumps(asked["candidates"]), asked["expected"], answer, int(right), how))
-        logger.info("[LESSON_CHECK] %s '%s' (round %d): %s → '%s', %s, from his %s", "taught" if lesson_id else "untaught", word, round_,
-                    "/".join(asked["candidates"]), answer, "right" if right else f"wrong, it was '{asked['expected']}'", how)
-        return {"topic": word, "taught": lesson_id is not None, "round": round_, "right": right, "answer": answer}
+                    "answered_by, kind, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (lesson_id, word, round_, now, json.dumps(asked["candidates"]), asked["expected"], answer, int(right), how, asked["kind"],
+                     asked["text"]))
+        logger.info("[LESSON_CHECK] %s '%s' (round %d, %s%s): %s → '%s', %s, from his %s", "taught" if lesson_id else "untaught", word, round_,
+                    asked["kind"], f" for \"{asked['text']}\"" if asked["text"] else "", " / ".join(asked["candidates"]), answer,
+                    "right" if right else f"wrong, it was '{asked['expected']}'", how)
+        return {"topic": word, "taught": lesson_id is not None, "round": round_, "kind": asked["kind"], "right": right, "answer": answer}
 
     # ── the week ────────────────────────────────────────────────────────────────────────────────────
 
@@ -294,23 +383,29 @@ class LessonBook:
         """What the Maker reads once a week, in plain words."""
         since = now - 7 * DAY
         lessons = self._read("SELECT topic, why, state, passed FROM lessons WHERE taught_at >= ?", (since,))
-        checks = self._read("SELECT lesson_id IS NOT NULL, round, is_right, topic FROM lesson_checks WHERE asked_at >= ? ORDER BY asked_at",
+        checks = self._read("SELECT lesson_id IS NOT NULL, round, is_right, topic, kind FROM lesson_checks WHERE asked_at >= ? ORDER BY asked_at",
                             (since,))
+        late = len(DREAMS_BETWEEN)
 
-        def score(taught, rounds=(1, 2, 3)):
-            marks = [r for t, n, r, _ in checks if t == taught and n in rounds]
+        def score(taught, fits=lambda round_, kind: True):
+            marks = [r for t, n, r, _, k in checks if t == taught and fits(n, k)]
             return f"{sum(marks)} of {len(marks)}" + (f" ({100 * sum(marks) // len(marks)} %)" if marks else "")
 
-        learned = [w for t, n, r, w in checks if t and n == 1 and r]
+        def of(kind):
+            return score(True, lambda _, k: k == kind)
+
+        learned = [w for t, n, r, w, _ in checks if t and n == 1 and r]
         wishes = sum(why == "wish" for _, why, _, _ in lessons)
         waiting = sum(state == "taught" and passed == 0 for _, _, state, passed in lessons)
-        stuck = self._read("SELECT count(*) FROM lessons WHERE state='stuck'")[0][0]
+        settled, stuck = self._read("SELECT coalesce(sum(passed >= ?), 0), coalesce(sum(state = 'stuck'), 0) FROM lessons", (SETTLED,))[0]
         lines = [
             "📖 What I learned this week",
             f"Taught: {len(lessons)} word{'s' * (len(lessons) != 1)}, {wishes} of them my own wish.",
             f"Asked what they mean: {score(True)} right. Words nobody taught me: {score(False)}. Pure luck gives 25 %.",
-            f"After a dream {score(True, (1,))}, after three days {score(True, (2,))}, after two weeks {score(True, (3,))}.",
-            f"Forgotten: {sum(t and n > 1 and not r for t, n, r, _ in checks)}. Still waiting for a question: {waiting}. Stuck: {stuck}.",
+            f"A close word {of('relative')}, its opposite or another close one {of('opposite')}, the word for an explanation {of('word')}, "
+            f"the explanation of a word {of('explanation')}.",
+            f"Settled so far, right four times: {settled}. Asked again after 30 dreams: {score(True, lambda n, _: n == late)}.",
+            f"Still waiting for a question: {waiting}. Stuck: {stuck}.",
         ]
         if learned:
             lines.append("New in me: " + ", ".join(dict.fromkeys(learned[-12:])) + ".")
