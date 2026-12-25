@@ -164,6 +164,36 @@ def test_inner_voice_prompts_grounded_and_pure():
     assert "first person" in p["system_prompt"].lower()
 
 
+def test_the_inner_voice_names_what_really_differs_from_usual(monkeypatch):
+    """The voice speaks of his values by their one true name, and of those that differ from his usual level: a value
+    that is always high says nothing about now.
+    """
+    from titan_hcl.logic import felt_words
+    monkeypatch.setattr(felt_words, "usual", lambda: felt_words.Usual(np.full(130, 0.5), np.full(130, 0.1)))
+    s_raw = np.full(ii.INNER_STATE_DIM, 0.5, dtype="float32")
+    s_raw[felt_words.NAMES.index("inner_body.thermal")] = 0.8
+    s_raw[felt_words.NAMES.index("inner_spirit.connection_fulfillment")] = 0.2
+    said = ii.build_inner_voice_prompts(s_raw, None, stance=0)["user_prompt"]
+    assert "body: thermal +2.5" in said and "spirit: connection fulfillment -2.5" in said
+    assert "fatigue" not in said and "interoception" not in said
+
+    usually_high = felt_words.Usual(np.full(130, 0.5), np.full(130, 0.1))
+    usually_high.mean[0] = 0.95
+    monkeypatch.setattr(felt_words, "usual", lambda: usually_high)
+    s_raw[0] = 0.95
+    assert "interoception" not in ii.build_inner_voice_prompts(s_raw, None, stance=0)["user_prompt"]
+
+
+def test_the_inner_voice_claims_nothing_where_nothing_differs(monkeypatch):
+    from titan_hcl.logic import felt_words
+    monkeypatch.setattr(felt_words, "usual", lambda: felt_words.Usual(np.full(130, 0.5), np.full(130, 0.1)))
+    said = ii.build_inner_voice_prompts(np.full(ii.INNER_STATE_DIM, 0.5), None, stance=0)["user_prompt"]
+    assert "all my inner values are at their usual level" in said
+    monkeypatch.setattr(felt_words, "usual", lambda: None)              # too young to have a usual level
+    said = ii.build_inner_voice_prompts(np.full(ii.INNER_STATE_DIM, 0.9), None, stance=0)["user_prompt"]
+    assert "usual" not in said and "+" not in said
+
+
 def test_inv_it2_reward_kernel_has_no_narration_input():
     """(hard guard) — the reward kernel's signature accepts ONLY numeric telemetry; there is structurally no way for
     the LLM voice text to influence r_inner.

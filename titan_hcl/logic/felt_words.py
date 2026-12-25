@@ -95,6 +95,19 @@ def now(state) -> np.ndarray | None:
     return np.clip((np.asarray(state[:130], dtype=float) - level.mean) / (level.spread + STILL), -FAR, FAR)
 
 
+def strongest(values, count: int = 3) -> list[tuple[str, float]] | None:
+    """The first of his 130 values that differ most from their usual level, by name. Less than one spread away is
+    usual. None: he has no usual level yet.
+    """
+    level = usual()
+    if level is None:
+        return None
+    values = np.asarray(values, dtype=float)
+    k = len(values)
+    away = np.clip((values - level.mean[:k]) / (level.spread[:k] + STILL), -FAR, FAR)
+    return [(NAMES[i], float(away[i])) for i in np.argsort(-np.abs(away))[:count] if abs(away[i]) >= 1.0]
+
+
 def feeling(text) -> np.ndarray | None:
     """A stored feeling as a vector. None: the word has none yet."""
     try:

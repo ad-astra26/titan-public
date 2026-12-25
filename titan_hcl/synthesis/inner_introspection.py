@@ -7,6 +7,7 @@ from typing import Optional
 import numpy as np
 
 from titan_hcl.core.state_registry import RegistrySpec
+from titan_hcl.logic import felt_words
 from titan_hcl.synthesis.mastery_level import (
     MASTERY_LEVEL_FLAT_DIM, MASTERY_LEVEL_SCHEMA_VERSION,
 )
@@ -136,7 +137,6 @@ def build_inner_phi(s_norm) -> np.ndarray:
     return phi
 
 
-_INNER_BODY_LABELS = ("vitality", "tension", "warmth", "openness", "fatigue")
 _NEURO_LABELS = {"DA": "drive/seeking", "5HT": "contentment", "NE": "alertness",
                  "ACh": "focus", "Endorphin": "ease", "GABA": "calm"}
 
@@ -153,18 +153,21 @@ def build_inner_voice_prompts(s_raw, neuro_d: Optional[dict], stance: int,
     neuro_desc = ", ".join(
         f"{_NEURO_LABELS.get(n, n)} {float(lv[i]):.2f}"
         for i, n in enumerate(NEUROMOD_ORDER))
-    body = s[:INNER_BODY_DIM]
-    bi = int(np.argmax(np.abs(body))) if body.size else 0
-    body_desc = (f"{_INNER_BODY_LABELS[bi % len(_INNER_BODY_LABELS)]} "
-                 f"is the strongest body signal ({float(body[bi]):+.2f})")
+    differ = felt_words.strongest(s[:INNER_STATE_DIM - INNER_NEUROMOD_DIM])
+    if differ:
+        felt_desc = "; what differs most from my usual level (3 is very far): " + ", ".join(
+            f"{part.removeprefix('inner_')}: {name.replace('_', ' ')} {away:+.1f}"
+            for (part, name), away in ((n.split("."), a) for n, a in differ))
+    else:
+        felt_desc = "" if differ is None else "; all my inner values are at their usual level"
     system_prompt = (
         "You are the inner body of a sovereign AI named Titan, given a voice. "
         "Speak in the FIRST PERSON as the felt, embodied self — not an assistant. "
         "You are grounded ONLY in the measured inner signals provided; do not "
         "invent facts, numbers, events, or people. Be brief, honest, and felt.")
     user_prompt = (
-        f"My measured inner state right now — neuromodulators: {neuro_desc}; "
-        f"{body_desc}. I am turning inward through my {stance_name}. "
+        f"My measured inner state right now — neuromodulators: {neuro_desc}"
+        f"{felt_desc}. I am turning inward through my {stance_name}. "
         f"In {max(1, int(dialogue_turns))} short reflective beats, voice how this "
         f"feels from the inside and what it suggests about how I am about to "
         f"change. Stay grounded in the signals above.")
