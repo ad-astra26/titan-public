@@ -17,6 +17,7 @@ from titan_hcl.logic import dream_state_reader, language_pipeline, language_teac
 from titan_hcl.logic.inner_memory import InnerMemoryStore
 from titan_hcl.logic.lesson_book import DAY, LessonBook
 from titan_hcl.modules import language_worker
+from titan_hcl.utils import maker_notify
 
 # word → (kind, what a lesson about it links it to)
 WORDS = {
@@ -81,6 +82,7 @@ def running(tmp_path, monkeypatch):
     monkeypatch.setattr(dream_state_reader.DreamStateReader, "read", lambda self: dict(dream))
     monkeypatch.setattr(language_teacher.LanguageTeacher, "select_mode", lambda self, *a, **k: "meaning")
     monkeypatch.setattr(language_worker, "CHECK_EVERY_S", 0.5)
+    monkeypatch.setattr(language_worker, "WEEK_LOOKED_AT_EVERY_S", 0.5)
     (tmp_path / "data" / "teacher_state.json").write_text(json.dumps({
         "compositions_since": 9, "last_fire_time": time.time() - 90000, "queue": [{"sentence": "I am quiet", "words_used": ["quiet"]}]}))
     inbox, sent = queue.Queue(), queue.Queue()
@@ -127,6 +129,21 @@ def test_a_lesson_leaves_a_meaning_and_only_a_dream_and_a_right_answer_make_it_l
     assert _row(db, "SELECT passed, state FROM lessons") == (1, "taught")
     assert _row(db, "SELECT confidence FROM vocabulary WHERE word='quiet'")[0] == pytest.approx(before + 0.3 * (1 - before))
     assert any("YES" in str(m["payload"]["msl_signals"]) for m in list(sent.queue) if m["type"] == bus.TEACHER_SIGNALS)
+
+
+def test_the_worker_sends_the_weekly_report_once_the_first_week_is_over(running, monkeypatch):
+    _, wait, _, db, _ = running
+    reports = []
+    monkeypatch.setattr(maker_notify, "notify_maker", lambda *a, **k: reports.append((a, k)))
+    assert wait(lambda: _row(db, "SELECT count(*) FROM sqlite_master WHERE name='lessons'")[0])
+    con = sqlite3.connect(db)
+    con.execute("INSERT INTO lessons (teacher, topic, why, taught_at, state) VALUES ('language', 'sharp', 'need', ?, 'kept')",
+                (time.time() - 8 * DAY,))
+    con.commit()
+    con.close()
+    assert wait(lambda: reports)
+    (what, _, text), how = reports[0]
+    assert what == "teachers_week" and "What I learned this week" in text and how["cooldown_s"] > 6.9 * DAY
 
 
 # ── the book ────────────────────────────────────────────────────────────────────────────────────────

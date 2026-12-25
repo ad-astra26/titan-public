@@ -25,6 +25,7 @@ _CGN_REWARD_SOCIAL_SLOPE: float = 0.05    # was 0.03 → best case 0.05, exactly
 
 _WORKER_READY: bool = False
 CHECK_EVERY_S = 60.0     # how often the lesson book looks whether a question is due; one question at a time
+WEEK_LOOKED_AT_EVERY_S = 3600.0
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
 
 
@@ -770,7 +771,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                 _lesson_check_last = now
                 try:
                     _ask_what_he_learned(lesson_book, _dream_reader.read(), send_queue, name)
-                    if now - _week_check_last >= 3600.0:
+                    if now - _week_check_last >= WEEK_LOOKED_AT_EVERY_S:
                         _week_check_last = now
                         _report_the_week(lesson_book, _dream_reader._titan_id)
                 except Exception as _lc_err:
