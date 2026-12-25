@@ -171,6 +171,11 @@ def test_all_his_words_are_in_reach_and_an_old_memory_can_still_be_read(here):
     assert len(words) == 400 and words[0]["feeling"] is None
 
 
+def test_reading_his_words_makes_no_memory_where_there_is_none(here):
+    assert language_pipeline.load_vocabulary(str(here / "inner_memory.db")) == [] and felt_words.usual() is None
+    assert list(here.iterdir()) == []
+
+
 def test_many_new_words_do_not_throw_him_back_to_simple_sentences(here):
     from titan_hcl.logic.composition_engine import CompositionEngine
 

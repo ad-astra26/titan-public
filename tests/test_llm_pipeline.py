@@ -160,7 +160,7 @@ class TestGatherFeltStateAndVocab:
         assert felt == []
         assert vocab == []
 
-    def test_returns_felt_state_from_db(self, monkeypatch):
+    def test_returns_felt_state_from_db(self, monkeypatch, tmp_path):
         # sqlite_async lives at titan_hcl.core.sqlite_async; state_gather
         # lazy-imports it so we pre-import here for monkeypatch.setattr.
         from titan_hcl.core import sqlite_async as _sqlite_async
@@ -168,16 +168,18 @@ class TestGatherFeltStateAndVocab:
         async def fake_query(db_path, sql, params=None, fetch=None):
             if "epochs" in sql:
                 return ("[0.1, 0.2, 0.3]",)  # one row, state_vector column
-            if "vocabulary" in sql:
-                return [
-                    ("hello", "interjection", 0.9, None),
-                    ("world", "noun", 0.7, "[0.5, 0.5]"),
-                ]
             return None
 
+        import sqlite3
+        words = sqlite3.connect(tmp_path / "words.db")
+        words.execute("CREATE TABLE vocabulary (word, word_type, confidence, felt_tensor)")
+        words.executemany("INSERT INTO vocabulary VALUES (?, ?, ?, ?)",
+                          [("world", "noun", 0.7, "[0.5, 0.5]"), ("hello", "interjection", 0.9, None)])
+        words.commit()
+        words.close()
         monkeypatch.setattr(_sqlite_async, "query", fake_query)
         felt, vocab = asyncio.run(
-            state_gather.gather_felt_state_and_vocab()
+            state_gather.gather_felt_state_and_vocab(inner_memory_db_path=str(tmp_path / "words.db"))
         )
 
         assert felt == [0.1, 0.2, 0.3]

@@ -35,9 +35,8 @@ def load_vocabulary(db_path: "str | None" = None) -> list[dict]:
         from titan_hcl.core.shadow_data_dir import resolve_data_path
         db_path = resolve_data_path("data/inner_memory.db")
     try:
-        conn = sqlite3.connect(db_path, timeout=5.0)
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)        # reading never makes a file
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
             has = {r[1] for r in conn.execute("PRAGMA table_info(vocabulary)")}         # the language worker adds the later columns
             rows = conn.execute(
                 "SELECT word, word_type, confidence, felt_tensor, "
