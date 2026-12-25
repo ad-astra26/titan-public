@@ -124,7 +124,7 @@ build-backend = "setuptools.build_meta"
 include = ["titan_hcl*", "scripts*"]
 
 [tool.setuptools.package-data]
-titan_hcl = ["logic/lexicon_en.*"]
+titan_hcl = ["logic/lexicon_en.*", "logic/relatives_en.*"]
 
 # ── Pytest Configuration ───────────────────────────────────────────────────────
 [tool.pytest.ini_options]

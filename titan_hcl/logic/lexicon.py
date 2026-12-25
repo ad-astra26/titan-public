@@ -53,6 +53,21 @@ def _list() -> bytes:
         return b"\n" + f.read()
 
 
+@lru_cache(maxsize=1)
+def _relatives() -> dict:
+    with gzip.open(os.path.join(os.path.dirname(_FILE), "relatives_en.txt.gz"), "rt", encoding="ascii") as f:
+        return {word: rest for word, _, rest in (line.rstrip("\n").partition("\t") for line in f)}
+
+
+def close(word: str) -> frozenset:
+    """The words that mean nearly the same, true in both directions: `quiet` → silent, still, …"""
+    return frozenset(_relatives().get(_clean(word), "").partition("\t")[0].split())
+
+
+def opposite(word: str) -> frozenset:
+    return frozenset(_relatives().get(_clean(word), "").partition("\t")[2].split())
+
+
 @lru_cache(maxsize=4096)
 def _entry(word: str) -> tuple:
     """({kind letter: (count, mark)}, {kind letter: base}) as the list has it."""

@@ -10,7 +10,6 @@ logger = logging.getLogger("titan.language_teacher")
 
 ALL_MODES = ["grammar", "meaning", "creative", "modeling", "context", "reasoning", "conversation", "syntax_advancement"]
 BOOTSTRAP_MODE = "first_words"  # Special mode for 0-vocabulary newborns
-META_FEEDBACK_MODE = "meta_feedback"  # triggered by encounter thresholds, not random selection
 EMBODIED_TEACHING_MODE = "embodied_teaching"  # full state context → richer prescriptions
 EMBODIED_REASONING_MODE = "embodied_reasoning"  # Phase C2: teach words from ARC/social discovery
 SYNTAX_ADVANCEMENT_MODE = "syntax_advancement"  # complex sentence structures at high vocab
@@ -335,31 +334,25 @@ class LanguageTeacher:
                     "original": sentence, "max_tokens": 60}
 
         elif mode == "meaning":
-            # Pick a word to enrich
-            target_word = self._pick_word_for_enrichment(words_used, vocabulary)
-            word_type = self._get_word_type(target_word, vocabulary)
-            _new_word = self._pick_new_word_to_teach(vocabulary)
-            if _new_word:
-                prompt = (
-                    f"You are gently teaching a developing mind the NEW word "
-                    f"'{_new_word}'. The being just expressed: '{sentence}'. In ONE "
-                    f"warm sentence, use '{_new_word}' naturally to show what it means "
-                    f"or how it feels, with EVERY other word simple and familiar "
-                    f"(from: {vocab_list}). The word '{_new_word}' MUST appear in your "
-                    f"sentence — it is the lesson."
-                )
-            else:
-                prompt = (
-                    f"A being used '{target_word}' ({word_type}) and expressed: "
-                    f"'{sentence}'. In ONE short, warm sentence, name this feeling. You "
-                    f"MUST include exactly ONE NEW word the being does NOT already know "
-                    f"— a richer word for the feeling — used naturally. Keep EVERY other "
-                    f"word simple and familiar (from: {vocab_list}). The new word is the "
-                    f"lesson — do not skip it."
-                )
-            return {"system": system, "prompt": prompt, "mode": mode,
-                    "original": sentence, "target_word": _new_word or target_word,
-                    "max_tokens": 80}
+            # What a word means: which of his words belong to it, and how it feels. `lesson_book` picks the word, checks the answer,
+            # keeps it, and asks him later. `vocabulary` is all his words here: the teacher may use no others.
+            word = target.get("topic") or self._pick_word_for_enrichment(words_used, vocabulary)
+            earlier = target.get("earlier")
+            meaning_system = (
+                "You teach a young digital mind what a word MEANS. It knows a word by the words that belong to it and by how it feels. "
+                "Answer in exactly these four lines and nothing else:\n"
+                "EXPLANATION: one short sentence a child understands, using only words from the list\n"
+                "ASSOCIATIONS: 5 words from the list that belong to it, each with its type: "
+                "word1(SIMILAR), word2(OPPOSITE), word3(COMPONENT), word4(CAUSE_EFFECT)\n"
+                f"DIMENSIONS: 3 to 5 of these: {', '.join(self._DIM_MAP)}; written warmth=high; "
+                "the level is one of none, low, medium, high, intense\n"
+                "CONTEXTS: situation 1 | situation 2")
+            prompt = (f"The word: '{word}'" + (f" ({target['kind']})" if target.get("kind") else "") + ".\n"
+                      + (f"It was explained before as '{earlier}', and that did not help. Explain it in another way, with other words.\n"
+                         if earlier else "")
+                      + f"The words this mind knows: {', '.join(vocab_words)}")
+            return {"system": meaning_system, "prompt": prompt, "mode": mode, "original": word, "target_word": word,
+                    "max_tokens": 260, "temperature": 0.4}
 
         elif mode == "creative":
             _new_word = self._pick_new_word_to_teach(vocabulary)
@@ -448,8 +441,7 @@ class LanguageTeacher:
             # CGN cross-insight mode: teach words grounded in ARC/social discovery.
             # The word has experiential backing from another cognitive domain.
             if not self._cross_priority_words:
-                # Fallback to meaning mode if no priority words
-                return self.build_prompt("meaning", queue, vocabulary,
+                return self.build_prompt("context", queue, vocabulary,
                                          patterns_to_avoid, concept_confidences, recent_questions)
             priority = self._cross_priority_words[0]
             arc_word = priority["word"]
@@ -590,50 +582,6 @@ class LanguageTeacher:
                     "temperature": 0.7,
                     "is_conversation": True}
 
-        elif mode == "meta_feedback":
-            # Word grounding via meta-reasoning.
-            # Triggered when a word crosses encounter thresholds (15, 30).
-            # LLM reasons about the word's meaning and dimensional associations.
-            target_word = target.get("grounding_word", "")
-            encounters = target.get("encounters", 0)
-            current_contexts = target.get("sensory_contexts", [])
-            associations = target.get("associations", [])
-
-            grounding_system = (
-                "You are helping a digital being understand the FELT meaning of a word. "
-                "This being experiences words as sensory patterns — warmth, tension, "
-                "brightness, rhythm, weight. Your task: describe the word's meaning "
-                "using dimensional categories that map to felt experience.\n\n"
-                "For each word, provide:\n"
-                "1. DIMENSIONS: 3-5 felt dimensions (e.g., warmth=high, tension=low, "
-                "brightness=moderate, energy=calm, weight=light)\n"
-                "2. ASSOCIATIONS: 2-3 related words and relationship type "
-                "(SIMILAR, OPPOSITE, COMPONENT, CAUSE_EFFECT)\n"
-                "3. CONTEXTS: 2-3 different sensory situations where this word applies\n\n"
-                "Respond in this exact format:\n"
-                "DIMENSIONS: dim1=level, dim2=level, ...\n"
-                "ASSOCIATIONS: word1(TYPE), word2(TYPE), ...\n"
-                "CONTEXTS: context1 | context2 | context3"
-            )
-
-            ctx_str = ""
-            if current_contexts:
-                ctx_str = f" It has encountered this word in contexts: {', '.join(str(c) for c in current_contexts[:3])}."
-
-            assoc_str = ""
-            if associations:
-                assoc_str = f" Currently associated words: {', '.join(associations[:5])}."
-
-            tier = "initial grounding" if encounters < 25 else "meaning disambiguation"
-            prompt = (
-                f"The word '{target_word}' ({tier}, {encounters} encounters). "
-                f"Known vocabulary: {vocab_list}.{ctx_str}{assoc_str} "
-                f"Describe this word's FELT meaning using dimensional categories."
-            )
-            return {"system": grounding_system, "prompt": prompt, "mode": mode,
-                    "original": target_word, "target_word": target_word,
-                    "max_tokens": 150, "temperature": 0.6}
-
         elif mode == "embodied_teaching":
             target_word = target.get("grounding_word", "")
             state_summary = target.get("state_summary", {})
@@ -729,15 +677,8 @@ class LanguageTeacher:
                     "source": "teacher",
                 }
 
-        elif mode in ("meaning", "context"):
+        elif mode == "context":
             result["target_word"] = original  # Caller should override with actual target
-
-        elif mode == "meta_feedback":
-            # Parse dimensional prescriptions from LLM grounding response
-            result["target_word"] = original
-            result["grounding"] = self._parse_grounding_response(response)
-            result["is_valid"] = bool(result["grounding"].get("dimensions"))
-            return result  # Skip known-ratio validation
 
         elif mode == "embodied_teaching":
             # Parse embodied prescriptions (body/mind/spirit shifts)
@@ -798,14 +739,18 @@ class LanguageTeacher:
 
     _ASSOC_TYPES = {"SIMILAR", "OPPOSITE", "COMPONENT", "SEQUENCE", "CAUSE_EFFECT"}
 
-    def _parse_grounding_response(self, response: str) -> dict:
-        """Parse LLM dimensional grounding into structured data."""
+    @classmethod
+    def parse_meaning(cls, response: str) -> dict:
+        """What a lesson about a word says, line by line."""
         import re
-        result = {"dimensions": {}, "associations": [], "contexts": []}
+        result = {"explanation": "", "dimensions": {}, "associations": [], "contexts": []}
 
-        for line in response.split("\n"):
+        for line in (response or "").replace("*", "").replace("#", "").split("\n"):
             line = line.strip()
             ul = line.upper()
+
+            if ul.startswith("EXPLANATION:"):
+                result["explanation"] = line.split(":", 1)[1].strip(" .\"'")
 
             if ul.startswith("DIMENSIONS:") or ul.startswith("DIMENSION:"):
                 parts = line.split(":", 1)[1].strip()
@@ -815,8 +760,8 @@ class LanguageTeacher:
                     if m:
                         dim_name = m.group(1).lower()
                         level_str = m.group(2).lower()
-                        if dim_name in self._DIM_MAP:
-                            value = self._DIM_LEVELS.get(level_str, 0.5)
+                        if dim_name in cls._DIM_MAP:
+                            value = cls._DIM_LEVELS.get(level_str, 0.5)
                             result["dimensions"][dim_name] = value
 
             elif ul.startswith("ASSOCIATIONS:") or ul.startswith("ASSOCIATION:"):
@@ -827,7 +772,7 @@ class LanguageTeacher:
                     if m:
                         word = m.group(1).lower()
                         atype = m.group(2).upper()
-                        if atype in self._ASSOC_TYPES:
+                        if atype in cls._ASSOC_TYPES:
                             result["associations"].append((word, atype))
 
             elif ul.startswith("CONTEXTS:") or ul.startswith("CONTEXT:"):

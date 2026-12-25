@@ -2,6 +2,7 @@
 import json
 import logging
 import math
+import random
 import re
 import sqlite3
 import time
@@ -10,6 +11,18 @@ from titan_hcl.logic import lexicon
 from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
+
+
+# Using a word shows that he can say it, not that he knows what it means: use moves its confidence only below this. Above it only the
+# checks of the lesson book do.
+BY_USE_AT_MOST = 0.5
+MEANING_SHARE = 0.45        # of all lessons, how many are about what a word means
+
+
+def _by_use(delta: str) -> str:
+    """The SQL for a word's confidence after it was used."""
+    return (f"CASE WHEN confidence >= {BY_USE_AT_MOST} THEN confidence "
+            f"ELSE MAX(0.0, MIN({BY_USE_AT_MOST}, confidence + {delta})) END")
 
 
 # ── Vocabulary Loading ───────────────────────────────────────────────
@@ -349,7 +362,7 @@ def update_vocabulary_after_speak(
                     get_client(caller_name="language_pipeline").write(
                         "UPDATE vocabulary SET learning_phase='producible', "
                         "times_produced = times_produced + 1, "
-                        "confidence = MIN(1.0, confidence + 0.02), "
+                        f"confidence = {_by_use('0.02')}, "
                         "last_encountered = ?, "
                         "grounded_at = COALESCE(NULLIF(grounded_at, 0), ?), "
                         "grounded_felt_summary = "
@@ -362,7 +375,7 @@ def update_vocabulary_after_speak(
                     get_client(caller_name="language_pipeline").write(
                         "UPDATE vocabulary SET learning_phase='producible', "
                         "times_produced = times_produced + 1, "
-                        "confidence = MIN(1.0, confidence + 0.02), "
+                        f"confidence = {_by_use('0.02')}, "
                         "last_encountered = ? "
                         "WHERE word=?",
                         (now_ts, word),
@@ -513,15 +526,12 @@ def apply_grounding_action_to_db(db_path: str, word: str, action,
             try: return float(v) if v is not None else default
             except (TypeError, ValueError): return default
 
-        old_conf = _db_float(row[0])
         try:
             ft = json.loads(row[1]) if row[1] and isinstance(row[1], str) else [0.5] * 130
         except (json.JSONDecodeError, TypeError):
             ft = [0.5] * 130
         old_xm = _db_float(row[2])
 
-        # Apply confidence delta
-        new_conf = max(0.0, min(1.0, old_conf + float(action.confidence_delta)))
 
         # Apply tensor plasticity
         if action.tensor_plasticity > 0.01 and state_132d is not None:
@@ -541,9 +551,9 @@ def apply_grounding_action_to_db(db_path: str, word: str, action,
         conn.close()
         from titan_hcl.persistence import get_client
         get_client(caller_name="language_pipeline").write(
-            "UPDATE vocabulary SET confidence=?, felt_tensor=?, "
+            f"UPDATE vocabulary SET confidence={_by_use('?')}, felt_tensor=?, "
             "cross_modal_conf=?, last_encountered=? WHERE word=?",
-            (new_conf, json.dumps(ft), new_xm, time.time(), word),
+            (float(action.confidence_delta), json.dumps(ft), new_xm, time.time(), word),
             table="vocabulary",
         )
         return True
@@ -764,15 +774,24 @@ def build_teacher_request(
     concept_confidences: dict | None = None,
     recent_questions: list | None = None,
     patterns_to_avoid: list | None = None,
+    book=None,
 ) -> dict | None:
-    """Build a teacher request payload (mode selection + prompt)."""
+    """Build a teacher request payload (mode selection + prompt). `book`: the LessonBook that knows which word needs
+    a meaning.
+    """
     if not teacher_queue:
         return None
 
     # Select teaching mode
-    mode = teacher.select_mode(teacher_queue, cached_vocab, neuromod_state)
-    if not mode:
-        return None
+    mode = ("meaning" if book and random.random() < MEANING_SHARE
+            else teacher.select_mode(teacher_queue, cached_vocab, neuromod_state))
+    if mode == "meaning":
+        lesson = book.next_lesson() if book else None
+        if lesson:
+            asked = teacher.build_prompt(mode, [lesson], [{"word": w} for w in book.known_words()])
+            return {**{k: asked[k] for k in ("prompt", "system", "mode", "max_tokens", "temperature", "original")},
+                    "sentences": [], "neuromod_gate": ""}
+        mode = "context"            # every word that can be asked about has its meaning
 
     # Build prompt with concept confidences
     prompt_data = teacher.build_prompt(
