@@ -60,6 +60,8 @@ def setup_logging():
     )
     from titan_hcl.utils.blank_exception_filter import install as _install_blank_exc
     _install_blank_exc()
+    from titan_hcl.utils.log_secrets import install as _keep_secrets_out
+    _keep_secrets_out()
 
 
 def print_banner():

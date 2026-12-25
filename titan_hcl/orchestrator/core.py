@@ -2188,6 +2188,8 @@ def _module_wrapper(entry_fn: Callable, name: str, recv_queue, send_queue,
         _install_blank_exc()
     except Exception:  # noqa: BLE001 — logging hygiene must never break boot
         pass
+    from titan_hcl.utils.log_secrets import install as _keep_secrets_out
+    _keep_secrets_out()
     logger = logging.getLogger(name)
     logger.info("Module '%s' process started (pid=%d)", name, os.getpid())
 
