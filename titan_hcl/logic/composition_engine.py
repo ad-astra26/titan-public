@@ -94,6 +94,14 @@ def _article(m: re.Match) -> str:
     return ("an " if vowel or word.startswith(("hour", "honest", "honor")) else "a ") + word
 
 
+def tidy(sentence: str) -> str:
+    """Only what is right in every sentence: "I" is large, one space between words, "an" before a vowel. Nothing else
+    rewrites what he says.
+    """
+    sentence = re.sub(r"\bi(?=[\s']|$)", "I", re.sub(r"\s+", " ", sentence).strip())
+    return re.sub(r"\b(an?) (\w+)", _article, sentence)
+
+
 class L9PolicyNet:
     """Tiny NN mapping reasoning plan + felt-state → word class + template preferences."""
 
@@ -577,8 +585,7 @@ class CompositionEngine:
                 # Couldn't fill slot — leave placeholder
                 sentence = sentence.replace(slot, "___", 1)
 
-        sentence = re.sub(r"\b(an?) (\w+)", _article, sentence)
-        return sentence, words_used, confidences, slots_filled, slots_total
+        return tidy(sentence), words_used, confidences, slots_filled, slots_total
 
     def _empty_result(self, intent: str = None) -> dict:
         return {

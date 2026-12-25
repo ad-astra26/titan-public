@@ -1,17 +1,11 @@
 """Tests for NarrativeComposer — multi-sentence narratives."""
-import os
 import pytest
-import tempfile
 from titan_hcl.logic.narrative_composer import NarrativeComposer
 
 
 @pytest.fixture
 def narrator():
-    tmp = tempfile.mktemp(suffix=".db")
-    n = NarrativeComposer(grammar_db_path=tmp)
-    yield n
-    if os.path.exists(tmp):
-        os.unlink(tmp)
+    return NarrativeComposer()
 
 
 SAMPLE_VOCAB = [

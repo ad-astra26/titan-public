@@ -92,7 +92,7 @@ def his_db(titan_data_dir):
 def _speak(his_db, q, waiting, stats):
     from titan_hcl.logic.composition_engine import CompositionEngine
     language_worker._handle_speak_request(
-        {"state_132d": list(FELT), "epoch_id": 7}, q, "language", CompositionEngine(), None, None, {"composition_max_level": 8},
+        {"state_132d": list(FELT), "epoch_id": 7}, q, "language", CompositionEngine(), None, {"composition_max_level": 8},
         his_db, [], [], conversation_pending=waiting, conversation_stats=stats)
     with sqlite3.connect(his_db) as c:
         return [s for s, in c.execute("SELECT sentence FROM composition_history ORDER BY id")]

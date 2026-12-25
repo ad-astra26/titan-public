@@ -153,7 +153,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     # ── Initialize language engines ──────────────────────────────────
     composition_engine = None
     persistent_teacher = None
-    grammar_validator = None
     pattern_library = None
 
     try:
@@ -176,15 +175,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     except Exception as e:
         logger.warning("[LanguageWorker] LanguageTeacher init failed: %s", e)
 
-    try:
-        from titan_hcl.logic.grammar_validator import GrammarValidator
-        data_dir = config.get("data_dir", "./data")
-        grammar_validator = GrammarValidator(
-            db_path=os.path.join(data_dir, "grammar_rules.db"))
-        logger.info("[LanguageWorker] GrammarValidator ready")
-    except Exception as e:
-        logger.warning("[LanguageWorker] GrammarValidator init failed: %s", e)
-
+    data_dir = config.get("data_dir", "./data")
     narrator = None
     try:
         from titan_hcl.logic.action_narrator import ActionNarrator
@@ -201,7 +192,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         should_alert_teacher_silence, should_teach, update_language_stats,
     )
     from titan_hcl.utils.periodic_gate import PeriodicGate
-    data_dir = config.get("data_dir", "./data")
     db_path = os.path.join(data_dir, "inner_memory.db")
 
     # ── Auto-migrate vocabulary schema ────────────────────
@@ -492,11 +482,10 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
 
     init_ms = (time.time() - init_start) * 1000
     logger.info("[LanguageWorker] Language subsystem ready in %.0fms "
-                "(vocab=%d, engines=%s/%s/%s, cgn=%s)",
+                "(vocab=%d, engines=%s/%s, cgn=%s)",
                 init_ms, len(cached_vocab),
                 "CE" if composition_engine else "-",
                 "LT" if persistent_teacher else "-",
-                "GV" if grammar_validator else "-",
                 "ON" if cgn else "OFF")
 
     # ── — slot transition: starting → booted ──
@@ -1025,7 +1014,7 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             try:
                 _handle_speak_request(
                     _sr_payload, send_queue, name,
-                    composition_engine, grammar_validator, pattern_library,
+                    composition_engine, pattern_library,
                     lang_config, db_path, cached_vocab, teacher_queue,
                     conversation_pending=conversation_pending,
                     conversation_stats=conversation_stats)
@@ -2583,7 +2572,7 @@ def _handle_teacher_response(
 
 def _handle_speak_request(
     payload: dict, send_queue, name: str,
-    composition_engine, grammar_validator, pattern_library,
+    composition_engine, pattern_library,
     lang_config: dict, db_path: str, cached_vocab: list,
     teacher_queue: list | None = None,
     conversation_pending: dict | None = None,
@@ -2642,7 +2631,7 @@ def _handle_speak_request(
         except Exception:
             pass  # ExperienceBias not available, skip
 
-    # 3. DA-gated exploration + compose + grammar validation
+    # 3. DA-gated exploration + compose
     da_info = neuromods.get("DA", {})
     da_level = da_info.get("level", 0.5)
     da_setpoint = da_info.get("setpoint", 0.5)
@@ -2672,7 +2661,6 @@ def _handle_speak_request(
         result = compose_sentence(
             composition_engine, state_132d, vocab,
             da_level=da_level, da_setpoint=da_setpoint,
-            grammar_validator=grammar_validator,
             experience_bias=experience_bias,
             visual_context=visual_context,
             concept_confidences=concept_confidences,
@@ -2875,7 +2863,6 @@ def _handle_query(msg, send_queue, name, language_stats, lang_config,
                 "engines": {
                     "composition": True,
                     "teacher": True,
-                    "grammar": True,
                 },
             }, rid)
 

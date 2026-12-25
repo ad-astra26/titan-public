@@ -256,6 +256,13 @@ def test_what_he_says_after_a_silence_is_judged_soon(running, monkeypatch):
     assert len(got(bus.LLM_TEACHER_REQUEST, "sentence")) == 1
 
 
+def test_every_part_of_the_worker_starts(running, caplog):
+    """A part that does not start is only a warning in the log, and the worker goes on a slower way."""
+    _, got, _ = running()
+    assert got(bus.LLM_TEACHER_REQUEST, "sentence")
+    assert [r.getMessage() for r in caplog.records if "init failed" in r.getMessage()] == []
+
+
 def test_whole_but_not_what_he_felt_is_neither_yes_nor_no(running):
     tell, got, db = running()
     original = got(bus.LLM_TEACHER_REQUEST, "sentence")[0]["payload"]["original"]

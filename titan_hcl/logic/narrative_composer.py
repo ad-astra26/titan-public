@@ -4,7 +4,6 @@ import random
 from typing import Optional
 
 from titan_hcl.logic.composition_engine import CompositionEngine
-from titan_hcl.logic.grammar_validator import GrammarValidator
 
 logger = logging.getLogger(__name__)
 
@@ -55,9 +54,8 @@ NARRATIVE_STRUCTURES = {
 class NarrativeComposer:
     """Composes multi-sentence narratives from felt-state."""
 
-    def __init__(self, grammar_db_path: "str | None" = None):  # None → GrammarValidator's TITAN_DATA_DIR default
+    def __init__(self):
         self.engine = CompositionEngine()
-        self.grammar = GrammarValidator(db_path=grammar_db_path)
         self._total_narratives = 0
         self._total_sentences = 0
 
@@ -87,9 +85,6 @@ class NarrativeComposer:
             sentence = result.get("sentence", "")
             if not sentence:
                 continue
-
-            # Grammar validate
-            sentence = self.grammar.validate(sentence)
 
             # Capitalize first letter
             if sentence and sentence[0].islower():

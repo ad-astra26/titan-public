@@ -400,7 +400,7 @@ class RebirthBackup:
         ("data/phase_status.json", "phase_status.json"),                                # ~116B: phase gate pointer
         ("data/social_delegate_queue.json", "social_delegate_queue.json"),              # ~723KB: pending social delegations
         ("data/events_teacher.db", "events_teacher.db"),                                # ~232KB: events teacher memory
-        ("data/grammar_rules.db", "grammar_rules.db"),                                  # ~20KB: learned grammar
+        ("data/grammar_rules.db", "grammar_rules.db"),                                  # ~20KB: rules of spring 2026, kept, no longer read
         ("data/word_recipes.json", "word_recipes.json"),                                # critical — outer_interface_worker
         ("data/outer_interface_state.json", "outer_interface_state.json"),              # critical — outer_interface_worker
         ("data/prediction/novelty_state.json", "prediction/novelty_state.json"),        # critical — self_reflection_worker

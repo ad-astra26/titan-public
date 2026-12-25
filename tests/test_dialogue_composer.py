@@ -1,17 +1,11 @@
 """Tests for DialogueComposer — composed responses."""
-import os
 import pytest
-import tempfile
 from titan_hcl.logic.dialogue_composer import DialogueComposer
 
 
 @pytest.fixture
 def composer():
-    tmp = tempfile.mktemp(suffix=".db")
-    c = DialogueComposer(grammar_db_path=tmp)
-    yield c
-    if os.path.exists(tmp):
-        os.unlink(tmp)
+    return DialogueComposer()
 
 
 SAMPLE_VOCAB = [

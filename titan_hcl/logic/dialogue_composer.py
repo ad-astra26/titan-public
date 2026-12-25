@@ -3,7 +3,6 @@ import logging
 from typing import Optional
 
 from titan_hcl.logic.composition_engine import CompositionEngine
-from titan_hcl.logic.grammar_validator import GrammarValidator
 
 logger = logging.getLogger(__name__)
 
@@ -48,9 +47,8 @@ SHIFT_THRESHOLDS = {
 class DialogueComposer:
     """Composes dialogue responses from felt-state."""
 
-    def __init__(self, grammar_db_path: "str | None" = None):  # None → GrammarValidator's TITAN_DATA_DIR default
+    def __init__(self):
         self.engine = CompositionEngine()
-        self.grammar = GrammarValidator(db_path=grammar_db_path)
         self._total_responses = 0
         self._composed_responses = 0
         self._fallback_responses = 0
@@ -75,7 +73,7 @@ class DialogueComposer:
             felt_state, vocabulary, intent, max_level)
 
         if response and response.get("sentence"):
-            sentence = self.grammar.validate(response["sentence"])
+            sentence = response["sentence"]
             confidence = response.get("confidence", 0.0)
 
             if confidence >= self._confidence_threshold:
@@ -93,7 +91,7 @@ class DialogueComposer:
         general = self.engine.compose(
             felt_state, vocabulary, intent=intent, max_level=max_level)
         if general.get("sentence"):
-            sentence = self.grammar.validate(general["sentence"])
+            sentence = general["sentence"]
             confidence = general.get("confidence", 0.0)
 
             if confidence >= self._confidence_threshold:
@@ -175,5 +173,4 @@ class DialogueComposer:
             "composition_rate": round(
                 self._composed_responses / max(1, self._total_responses), 3),
             "confidence_threshold": self._confidence_threshold,
-            "grammar_stats": self.grammar.get_stats(),
         }

@@ -125,14 +125,13 @@ def compose_sentence(
     vocabulary: list,
     da_level: float = 0.5,
     da_setpoint: float = 0.5,
-    grammar_validator=None,
     experience_bias=None,
     visual_context: list | None = None,
     concept_confidences: dict | None = None,
     max_level: int = 8,
     word_perturbations: dict | None = None,
 ) -> dict:
-    """Compose a sentence from felt-state with DA-gated exploration + grammar."""
+    """Compose a sentence from felt-state with DA-gated exploration."""
     # DA-gated exploration
     apply_da_exploration(composition_engine.selector, da_level, da_setpoint)
 
@@ -151,14 +150,6 @@ def compose_sentence(
     except Exception as e:
         logger.warning("[LanguagePipeline] Composition error: %s", e)
         return {}
-
-    # Grammar validation (Broca's area)
-    if grammar_validator and result.get("sentence"):
-        corrected = grammar_validator.validate(result["sentence"])
-        if corrected != result["sentence"]:
-            logger.info("[GRAMMAR] Corrected: '%s' -> '%s'",
-                        result["sentence"], corrected)
-            result["sentence"] = corrected
 
     return result
 
