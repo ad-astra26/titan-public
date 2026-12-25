@@ -255,6 +255,13 @@ def test_a_close_word_he_already_found_is_not_asked_again_and_an_opposite_comes_
     assert {book.question("quiet", True, kinds=("opposite",))["expected"] for _ in range(30)} == {"loud"}
 
 
+def test_a_close_word_that_has_to_be_asked_again_is_not_counted_as_an_opposite(book):
+    _teach(book)
+    found = frozenset({("relative", "still"), ("relative", "silent")})
+    q = book.question("quiet", True, kinds=("opposite", "relative"), had=found)
+    assert q["kind"] == "relative" and q["expected"] in ("still", "silent")
+
+
 def test_no_wrong_answer_stands_in_the_explanation_he_is_read(book, monkeypatch):
     says = {"quiet": ("calm sleep",)}
     monkeypatch.setattr(lexicon, "explanations", lambda word, kind: says.get(word, ()))

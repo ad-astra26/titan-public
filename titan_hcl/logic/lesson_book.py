@@ -243,7 +243,13 @@ class LessonBook:
         """
         words = words or self._words()
         possible = [q for kind in kinds if word in words for q in self._questions(kind, word, taught, words, had)]
-        return next((q for q in possible if (q["kind"], q["expected"]) not in had and ("relative", q["expected"]) not in had), possible[0] if possible else None)
+        for q in possible:
+            if (q["kind"], q["expected"]) not in had and ("relative", q["expected"]) not in had:
+                return q
+        if not possible:
+            return None
+        once_more = possible[0]
+        return {**once_more, "kind": "relative"} if once_more["expected"] in lexicon.close(word) else once_more
 
     def _questions(self, kind: str, word: str, taught: bool, words: dict, had: frozenset):
         """Four candidates of one kind, one of them right. All four taught or all four not, so that gives nothing away."""
