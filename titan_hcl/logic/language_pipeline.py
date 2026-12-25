@@ -327,9 +327,10 @@ def update_vocabulary_after_speak(
             logger.debug("[LanguagePipeline] MSL seed failed: %s", e)
             seed_felt_tensor_json = None
 
+    from titan_hcl.persistence import get_client
     try:
+        # This connection only reads: a transaction of its own would lock out the writer it waits for.
         conn = sqlite3.connect(db_path, timeout=5.0)
-        conn.execute("PRAGMA journal_mode=WAL")
 
         for raw_word in sentence.split():
             # normalize_word replaces the strip()-based guard: strip() could not reach INTERNAL
@@ -356,7 +357,6 @@ def update_vocabulary_after_speak(
                 # Capture felt-state at the producible-transition moment if
                 # this is the first time crossing into 'producible'.
                 first_producible = (row[2] != "producible")
-                from titan_hcl.persistence import get_client
                 now_ts = time.time()
                 if grounded_summary:
                     get_client(caller_name="language_pipeline").write(
@@ -393,7 +393,7 @@ def update_vocabulary_after_speak(
                 if seed_felt_tensor_json is not None:
                     # L6 housekeeping closure: seed felt_tensor from current
                     # MSL state at acquisition time (instead of NULL).
-                    conn.execute(
+                    get_client(caller_name="language_pipeline").write(
                         "INSERT OR IGNORE INTO vocabulary "
                         "(word, word_type, confidence, learning_phase, "
                         "times_encountered, times_produced, created_at, "
@@ -402,10 +402,11 @@ def update_vocabulary_after_speak(
                         "VALUES (?, ?, 0.05, 'producible', 1, 1, ?, ?, ?, ?, ?)",
                         (word, w_type, now_ts, now_ts,
                          now_ts if grounded_summary else 0,
-                         grounded_summary, seed_felt_tensor_json)
+                         grounded_summary, seed_felt_tensor_json),
+                        table="vocabulary",
                     )
                 else:
-                    conn.execute(
+                    get_client(caller_name="language_pipeline").write(
                         "INSERT OR IGNORE INTO vocabulary "
                         "(word, word_type, confidence, learning_phase, "
                         "times_encountered, times_produced, created_at, "
@@ -414,7 +415,8 @@ def update_vocabulary_after_speak(
                         "VALUES (?, ?, 0.05, 'producible', 1, 1, ?, ?, ?, ?)",
                         (word, w_type, now_ts, now_ts,
                          now_ts if grounded_summary else 0,
-                         grounded_summary)
+                         grounded_summary),
+                        table="vocabulary",
                     )
                 updated += 1
                 words_reinforced.append(word)
@@ -422,7 +424,6 @@ def update_vocabulary_after_speak(
                 if narrator and hasattr(narrator, "register_dynamic_recipe"):
                     narrator.register_dynamic_recipe(word, None, word_type=w_type)
 
-        conn.commit()
         conn.close()
     except Exception as e:
         logger.debug("[LanguagePipeline] update_vocabulary error: %s", e)
