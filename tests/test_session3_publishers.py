@@ -449,10 +449,12 @@ def test_worker_publisher_runner_thread_starts(shm_root):
     t = run_worker_publisher(
         publisher=pub, state_fetcher=_fetcher,
         worker_name="test_worker", cadence_s=0.05)
-    time.sleep(0.3)  # ~6 ticks expected
+    end = time.time() + 20
+    while fetch_count["n"] < 7 and time.time() < end:      # the sixth round is over when the seventh begins
+        time.sleep(0.01)
     assert t.is_alive()
     stats = pub.get_stats()
     # Some ticks should have published (fetch did succeed for non-3rd)
     assert stats["publish_success"] >= 2
     # Some ticks should have failed (fetch raised every 3rd)
-    assert stats["encode_fails"] >= 1 or fetch_count["n"] >= 6
+    assert fetch_count["n"] >= 7 and stats["publish_success"] >= 4       # two of the first six raised, and it went on
