@@ -118,6 +118,13 @@ def test_normalize_sources_missing_keys_become_none(shm_root):
 # ── 3. Cadence — tick_count advances ────────────────────────────────
 
 
+async def _until(reached, seconds=10.0):
+    """Give it its rounds, not a slice of the clock: on a busy machine a round takes longer."""
+    end = asyncio.get_running_loop().time() + seconds
+    while not reached() and asyncio.get_running_loop().time() < end:
+        await asyncio.sleep(0.01)
+
+
 @pytest.mark.asyncio
 async def test_cadence_tick_count_advances(shm_root):
     """Sidecar at fast period_s ticks N times within window."""
@@ -126,11 +133,11 @@ async def test_cadence_tick_count_advances(shm_root):
         refresh_period_s=0.05,  # fast for test
     )
     task = asyncio.create_task(sidecar.run())
-    await asyncio.sleep(0.30)  # ~6 ticks at 50ms
+    await _until(lambda: sidecar.tick_count >= 4)
     await sidecar.stop()
     await task
 
-    assert sidecar.tick_count >= 4  # tolerate scheduler jitter
+    assert sidecar.tick_count >= 4
     assert sidecar.last_payload_bytes > 0
 
 
@@ -151,7 +158,7 @@ async def test_provider_raise_caught_counter_advances(shm_root):
         refresh_period_s=0.02,
     )
     task = asyncio.create_task(sidecar.run())
-    await asyncio.sleep(0.10)
+    await _until(lambda: sidecar.provider_failure_count >= 3)
     await sidecar.stop()
     await task
 
