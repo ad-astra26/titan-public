@@ -102,7 +102,7 @@ def test_the_teachers_question_gets_his_next_sentence(his_db):
     from titan_hcl.logic.language_teacher import LanguageTeacher
     q, waiting, stats = queue.Queue(), {}, {"asked": 0, "answered": 0}
     language_worker._handle_teacher_response(
-        {"response": "Do you feel warm?", "mode": "conversation", "original": ""}, q, "language", LanguageTeacher(), None, None,
+        {"response": "Do you feel warm?", "mode": "conversation", "original": ""}, q, "language", LanguageTeacher(), None,
         {}, his_db, [], [], waiting, stats, [], narrator=object())
     assert waiting["question"] == "Do you feel warm?"
     said = _speak(his_db, q, waiting, stats) and _speak(his_db, q, waiting, stats)

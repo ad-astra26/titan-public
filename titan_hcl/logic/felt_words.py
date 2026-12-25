@@ -95,6 +95,25 @@ def now(state) -> np.ndarray | None:
     return np.clip((np.asarray(state[:130], dtype=float) - level.mean) / (level.spread + STILL), -FAR, FAR)
 
 
+def at(moment: float) -> list | None:
+    """His 130 values at that moment, as they were written down. None: nobody wrote them down within two minutes
+    before it.
+    """
+    from titan_hcl.core.shadow_data_dir import resolve_data_path
+    from titan_hcl.logic.consciousness import unpack_vector
+    path = os.path.abspath(resolve_data_path("data/consciousness.db"))
+    if not os.path.exists(path):
+        return None
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+    try:
+        row = con.execute("SELECT state_vector FROM epochs WHERE timestamp <= ? AND timestamp >= ? ORDER BY timestamp DESC LIMIT 1",
+                          (moment, moment - 120.0)).fetchone()
+    finally:
+        con.close()
+    state = unpack_vector(row[0]) if row else []
+    return list(state[:130]) if len(state) >= 130 else None
+
+
 def strongest(values, count: int = 3) -> list[tuple[str, float]] | None:
     """The first of his 130 values that differ most from their usual level, by name. Less than one spread away is
     usual. None: he has no usual level yet.

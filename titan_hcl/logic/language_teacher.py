@@ -8,7 +8,7 @@ from typing import Optional
 
 logger = logging.getLogger("titan.language_teacher")
 
-ALL_MODES = ["grammar", "meaning", "creative", "modeling", "context", "reasoning", "conversation", "syntax_advancement"]
+ALL_MODES = ["meaning", "creative", "modeling", "context", "reasoning", "conversation", "syntax_advancement"]
 BOOTSTRAP_MODE = "first_words"  # Special mode for 0-vocabulary newborns
 EMBODIED_REASONING_MODE = "embodied_reasoning"  # Phase C2: teach words from ARC/social discovery
 SYNTAX_ADVANCEMENT_MODE = "syntax_advancement"  # complex sentence structures at high vocab
@@ -188,7 +188,6 @@ class LanguageTeacher:
             # Rebalance: reduce basic modes at high vocab
             weights["modeling"] = max(0.05, weights["modeling"] - 0.1)
 
-        avg_conf = sum(q.get("confidence", 0) for q in queue) / len(queue) if queue else 0.5
 
         # ── Neuromod signals add weight ──
         da_dev = self._neuromod_deviation(neuromod_state, "DA")
@@ -208,9 +207,6 @@ class LanguageTeacher:
 
         # ── Queue analysis adds weight ──
         if queue:
-            if avg_conf < 0.5:
-                weights["grammar"] += 0.3  # Low confidence → grammar help
-
             # Word underuse → context mode
             word_counts = Counter()
             for q in queue:
@@ -322,17 +318,7 @@ class LanguageTeacher:
         confidence = target.get("confidence", 0.0)
         words_used = target.get("words_used", [])
 
-        if mode == "grammar":
-            prompt = (
-                f"A being composed: '{sentence}'. "
-                f"Focus ONLY on grammar errors (word order, missing words, verb form). "
-                f"Do NOT correct creative word choices. "
-                f"If correct, say CORRECT. If wrong, provide ONLY the corrected sentence."
-            )
-            return {"system": system, "prompt": prompt, "mode": mode,
-                    "original": sentence, "max_tokens": 60}
-
-        elif mode == "meaning":
+        if mode == "meaning":
             # What a word means: which of his words belong to it (how it feels is asked for on its own: `felt_words`). `lesson_book` picks the word, checks the answer,
             # keeps it, and asks him later. `vocabulary` is all his words here: the teacher may use no others.
             word = target.get("topic") or self._pick_word_for_enrichment(words_used, vocabulary)
@@ -602,17 +588,7 @@ class LanguageTeacher:
             "is_valid": True,
         }
 
-        if mode == "grammar":
-            upper = response.upper().strip()
-            if upper == "CORRECT" or upper.startswith("CORRECT"):
-                result["correction"] = None  # No error found
-            else:
-                # The response IS the corrected sentence
-                corrected = response.strip("\"'").strip()
-                if corrected and corrected.lower() != original.lower():
-                    result["correction"] = corrected
-
-        elif mode == "modeling":
+        if mode == "modeling":
             # Extract the modeled sentence and compute its pattern
             # The response should be a single sentence
             modeled = response.split(".")[0].strip() + "." if response else ""
@@ -807,10 +783,7 @@ class LanguageTeacher:
         if not queue:
             return {"sentence": "", "confidence": 0.0, "words_used": []}
 
-        if mode == "grammar":
-            # Pick lowest confidence (most likely to have errors)
-            return min(queue, key=lambda q: q.get("confidence", 0))
-        elif mode == "creative":
+        if mode == "creative":
             # Pick highest confidence (best creative output)
             return max(queue, key=lambda q: q.get("confidence", 0))
         elif mode == "modeling":

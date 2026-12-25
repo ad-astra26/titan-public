@@ -58,7 +58,7 @@ def _teacher_says(his_db, text, mode="context"):
     from titan_hcl.modules import language_worker
     library, told = GrammarPatternLibrary(db_path=his_db), queue.Queue()
     language_worker._handle_teacher_response(
-        {"response": text, "mode": mode, "original": "I feel warm"}, told, "language", LanguageTeacher(), None, library,
+        {"response": text, "mode": mode, "original": "I feel warm"}, told, "language", LanguageTeacher(), library,
         {"max_acquisition_per_session": 8}, his_db, [], [], None, {}, [], narrator=object())
     return list(told.queue)
 

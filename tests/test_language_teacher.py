@@ -91,28 +91,6 @@ class TestLanguageTeacher:
                                  {"DA": 0.3, "NE": 0.3, "5-HT": 0.1, "GABA": 0.1})
         assert mode == "meaning"
 
-    def test_select_mode_low_confidence_grammar(self, teacher_factory, sample_vocab):
-        """Low avg confidence → grammar correction (statistical: most-frequent over N trials)."""
-        low_conf_queue = [
-            {"sentence": "I want explore curious", "confidence": 0.2,
-             "words_used": ["explore", "curious"], "template": "L4", "level": 4, "epoch": 1},
-            {"sentence": "I am explore curious", "confidence": 0.3,
-             "words_used": ["explore", "curious"], "template": "L5", "level": 5, "epoch": 2},
-            {"sentence": "feel explore curious", "confidence": 0.1,
-             "words_used": ["explore", "curious"], "template": "L6", "level": 6, "epoch": 3},
-        ]
-        mode = _most_common_mode(teacher_factory, low_conf_queue, sample_vocab,
-                                 {"DA": 0.4, "NE": 0.4, "5-HT": 0.5, "GABA": 0.1})
-        assert mode == "grammar"
-
-    def test_build_prompt_grammar(self, teacher, sample_queue, sample_vocab):
-        """Grammar prompt targets lowest confidence sentence."""
-        result = teacher.build_prompt("grammar", sample_queue, sample_vocab)
-        assert result["mode"] == "grammar"
-        assert "grammar" in result["prompt"].lower() or "error" in result["prompt"].lower()
-        assert result["original"]  # Has a sentence
-        assert result["max_tokens"] > 0
-
     def test_build_prompt_modeling_avoids_patterns(self, teacher, sample_queue, sample_vocab):
         """Modeling prompt includes patterns to avoid."""
         result = teacher.build_prompt("modeling", sample_queue, sample_vocab,
@@ -124,19 +102,6 @@ class TestLanguageTeacher:
         """Meaning prompt includes vocabulary list."""
         result = teacher.build_prompt("meaning", sample_queue, sample_vocab)
         assert "curious" in result["prompt"] or "alive" in result["prompt"]  # vocab words present
-
-    def test_parse_response_grammar_correct(self, teacher, sample_vocab):
-        """CORRECT response means no error found."""
-        result = teacher.parse_response("grammar", "CORRECT", "I feel alive", sample_vocab)
-        assert result["correction"] is None
-        assert result["mode"] == "grammar"
-
-    def test_parse_response_grammar_correction(self, teacher, sample_vocab):
-        """Correction response extracts the corrected sentence."""
-        result = teacher.parse_response(
-            "grammar", "I want to explore",
-            "I want explore", sample_vocab)
-        assert result["correction"] == "I want to explore"
 
     def test_parse_response_modeling_pattern(self, teacher, sample_vocab):
         """Modeling response extracts pattern hash."""

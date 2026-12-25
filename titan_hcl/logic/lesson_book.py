@@ -12,6 +12,7 @@ import sqlite3
 import time
 
 from titan_hcl.logic import felt_words, lexicon
+from titan_hcl.logic.sentence_judge import missed_words
 
 logger = logging.getLogger("titan.lesson_book")
 
@@ -139,9 +140,15 @@ class LessonBook:
                 and (lexicon.close(w) & words.keys() or self._explained(w, words))]
 
     def _wish(self, words: dict) -> dict | None:
-        """The word he met most often, reading or being talked to, and does not know. Only single words leave those
-        texts.
+        """A word that would have said what he felt, twice at least; else the one he met most often, reading or being
+        talked to. Only single words leave those texts.
         """
+        def can_learn(word):
+            return (word not in words and word not in self._refused and not lexicon.is_closed(word) and lexicon.kind_of(word) in OPEN_KINDS
+                    and lexicon.close(word) & words.keys())
+        for word in missed_words(self.db_path):
+            if can_learn(word):
+                return {"topic": word, "why": "wish"}
         met = collections.Counter()
         nodes = os.path.join(os.path.dirname(self.db_path), "memory_nodes.db")
         for path, sql in ((self.db_path, "SELECT summary FROM knowledge_concepts"), (nodes, "SELECT user_prompt FROM memory_nodes")):
@@ -155,8 +162,7 @@ class LessonBook:
         for word, times in met.most_common():
             if times < 2:
                 break
-            if (word not in words and word not in self._refused and not lexicon.is_closed(word) and lexicon.kind_of(word) in OPEN_KINDS
-                    and lexicon.close(word) & words.keys()):
+            if can_learn(word):
                 return {"topic": word, "why": "wish"}
         return None
 

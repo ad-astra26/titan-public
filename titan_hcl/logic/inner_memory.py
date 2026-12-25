@@ -176,7 +176,8 @@ class InnerMemoryStore:
                     stage TEXT,
                     state_resonance REAL,
                     pre_state TEXT,
-                    post_state TEXT
+                    post_state TEXT,
+                    verdict TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_comp_timestamp
                     ON composition_history(timestamp);

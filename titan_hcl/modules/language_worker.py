@@ -27,6 +27,7 @@ _WORKER_READY: bool = False
 CHECK_EVERY_S = 60.0     # how often the lesson book looks whether a question is due; one question at a time
 WEEK_LOOKED_AT_EVERY_S = 3600.0
 FELT_WORD_WAITS_S = 120.0      # an answer about a word's feeling that has not come by then is asked for again
+JUDGE_EVERY_S = 1440.0         # one of his sentences is judged, 60 a day
 AGAIN_EVERY_S = 300.0          # a word he missed gets its next lesson soon, one after the other
 TEACHER_CALLS_A_DAY = 150
 _BOOT_DEADLINE = None  # boot-grace deadline (monotonic); None=no grace
@@ -215,6 +216,9 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             if _mc not in _mig_cols:
                 _mig_db.execute(f"ALTER TABLE vocabulary ADD COLUMN {_mc} {_mt} DEFAULT {_md}")
                 logger.info("[LanguageWorker] Migrated: added %s column", _mc)
+        if "verdict" not in {r[1] for r in _mig_db.execute("PRAGMA table_info(composition_history)")}:
+            _mig_db.execute("ALTER TABLE composition_history ADD COLUMN verdict TEXT")
+            logger.info("[LanguageWorker] Migrated: his sentences can carry a verdict")
         _mig_db.commit()
         _mig_db.close()
     except Exception as _mig_err:
@@ -416,8 +420,11 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
     from titan_hcl.logic.dream_state_reader import DreamStateReader
     from titan_hcl.logic.felt_words import MODE as FELT_WORD_MODE, FeltWords
     from titan_hcl.logic.lesson_book import LessonBook
+    from titan_hcl.logic.sentence_judge import MODE as SENTENCE_MODE, SentenceJudge
     lesson_book = LessonBook(db_path)
     felt_words = FeltWords(db_path)
+    sentence_judge = SentenceJudge(db_path)
+    _judge_next = 0.0           # when the next of his sentences is judged
     _felt_next = 0.0            # when the teacher may be asked what the next word feels like
     _dream_reader = DreamStateReader()
     _lesson_check_last = _week_check_last = 0.0
@@ -788,6 +795,10 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
             # No word without a feeling: the next one as soon as the teacher has answered.
             if now >= _felt_next:
                 _felt_next = _ask_for_a_feeling(felt_words, send_queue, name)
+
+            # An honest teacher for his sentences, beside the lessons.
+            if now >= _judge_next:
+                _judge_next = now + _ask_for_a_verdict(sentence_judge, lesson_book, send_queue, name)
 
             if (_word_assoc_gate.due(now) and cgn and teacher_pending_since == 0):
                 try:
@@ -1179,10 +1190,16 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
                     _felt_next = time.time() + CHECK_EVERY_S
                     logger.error("[FELT_WORD] '%s' was not kept: %s", _tr_payload.get("original"), _fw_err, exc_info=True)
                 continue
+            if _tr_mode == SENTENCE_MODE:                   # beside the lessons too
+                try:
+                    _keep_the_verdict(sentence_judge, _tr_payload, send_queue, name, db_path)
+                except Exception as _sv_err:
+                    logger.error("[SENTENCE] the verdict about '%s' was not kept: %s", _tr_payload.get("original"), _sv_err, exc_info=True)
+                continue
             try:
                 _handle_teacher_response(
                     _tr_payload, send_queue, name,
-                    persistent_teacher, grammar_validator, pattern_library,
+                    persistent_teacher, pattern_library,
                     lang_config, db_path, cached_vocab,
                     teacher_queue, conversation_pending, conversation_stats,
                     recent_teacher_questions,
@@ -2161,6 +2178,37 @@ def _ask_for_a_feeling(felt_words, send_queue, name: str) -> float:
     return time.time() + (FELT_WORD_WAITS_S if request else CHECK_EVERY_S)
 
 
+def _ask_for_a_verdict(judge, book, send_queue, name: str) -> float:
+    """One of his sentences goes to the teacher. In how many seconds to look again: soon, when there was nothing to
+    ask about.
+    """
+    now = time.time()
+    try:
+        request = judge.request(now) if book.calls(now - 86400.0) < TEACHER_CALLS_A_DAY else None
+    except Exception as err:
+        logger.error("[SENTENCE] none of his sentences could be judged: %s", err, exc_info=True)
+        return JUDGE_EVERY_S
+    if request:
+        _send_msg(send_queue, bus.LLM_TEACHER_REQUEST, name, "llm", request)
+    return JUDGE_EVERY_S if request else CHECK_EVERY_S
+
+
+def _keep_the_verdict(judge, payload: dict, send_queue, name: str, db_path: str) -> None:
+    """The verdict goes beside his sentence. He hears YES for a whole one that says what he felt, NO for a broken
+    one, and nothing in between.
+    """
+    from titan_hcl.logic.language_pipeline import persist_teacher_session
+    sentence, response = payload.get("original", ""), payload.get("response", "")
+    verdict = judge.accept(sentence, response)
+    persist_teacher_session(db_path, payload["mode"], sentence, response[:500], 0, correction=(verdict or {}).get("right") or None)
+    if verdict is None or verdict["whole"] and (verdict["fits"] or 0) < 2:
+        return
+    _send_msg(send_queue, bus.TEACHER_SIGNALS, name, "cognitive_worker", {
+        "perturbation_deltas": [], "dynamic_recipes": [], "words_acquired": 0, "words_recognized": 0,
+        "msl_signals": [{"concept": "YES" if verdict["whole"] else "NO", "quality": 0.7}], "neuromod_nudge": {},
+        "conversation_question": None, "conversation_eval": None, "mode": payload["mode"]})
+
+
 def _ask_what_he_learned(book, dream: dict, send_queue, name: str) -> None:
     """The questions that are due after this dream. Only a right answer is a success, and only here."""
     if dream.get("is_dreaming"):
@@ -2185,7 +2233,7 @@ def _report_the_week(book, titan_id: str) -> None:
 
 def _handle_teacher_response(
     payload: dict, send_queue, name: str,
-    teacher, grammar_validator, pattern_library,
+    teacher, pattern_library,
     lang_config: dict, db_path: str, cached_vocab: list,
     teacher_queue: list, conversation_pending, conversation_stats: dict,
     recent_questions: list,
@@ -2465,13 +2513,6 @@ def _handle_teacher_response(
                                 mode, words_recognized, words_acquired)
 
             # 3. Mode-specific learning
-            if mode == "grammar" and parsed.get("correction") and grammar_validator:
-                rule = grammar_validator.learn_from_correction(
-                    original, parsed["correction"], source="language_teacher")
-                if rule:
-                    logger.info("[TEACHER] Grammar rule: '%s' -> '%s'",
-                                rule.pattern, rule.replacement)
-
             if parsed.get("text") and pattern_library:
                 for l8 in pattern_library.add_patterns(parsed["text"], source="teacher"):
                     logger.info("[L8] Pattern from teacher: '%s'", l8)
