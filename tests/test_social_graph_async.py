@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
-import time
 
 import pytest
 
@@ -77,14 +76,13 @@ def test_read_lock_free(sg):
         writer_task = asyncio.create_task(slow_writer())
         await writer_entered.wait()
 
-        t0 = time.monotonic()
-        stats = await sg.get_stats_async()
-        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        # The writer lets go only after the read: a reader that needs its lock never comes back, however fast the machine is.
+        try:
+            stats = await asyncio.wait_for(sg.get_stats_async(), timeout=20.0)
+        except asyncio.TimeoutError:
+            writer_release.set()
+            pytest.fail("the reader waits for the writer's lock: the read path is not lock-free")
         assert stats["users"] == 1
-        # Reader should not be blocked by writer; allow 100ms slack for to_thread.
-        assert elapsed_ms < 100.0, (
-            f"Reader waited {elapsed_ms:.1f} ms while writer held lock — "
-            "read path is not lock-free")
 
         writer_release.set()
         await writer_task
