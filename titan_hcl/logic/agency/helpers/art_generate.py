@@ -4,39 +4,13 @@ import os
 
 logger = logging.getLogger(__name__)
 
-EXPRESSION_RETENTION = 150
-
 
 class ArtGenerateHelper:
     """Art generation helper wrapping the expressive/art module."""
 
     def __init__(self, output_dir: str = "./data/art"):
-        # Dedicated subdir so we don't collide with StudioCoordinator's
-        # retention-managed meditation/epoch/eureka dirs.
+        # A folder of its own: StudioCoordinator prunes meditation/epoch/eureka, and what he made himself is kept for good.
         self._output_dir = os.path.join(output_dir, "expression_art")
-
-    def _prune_retention(self) -> None:
-        """Keep only the most recent EXPRESSION_RETENTION files in output_dir. Non-fatal on error — art generation must
-        not fail because pruning did.
-        """
-        try:
-            entries = [
-                e for e in os.scandir(self._output_dir)
-                if e.is_file() and not e.name.endswith(".json")
-            ]
-            entries.sort(key=lambda e: e.stat().st_mtime, reverse=True)
-            for stale in entries[EXPRESSION_RETENTION:]:
-                try:
-                    os.unlink(stale.path)
-                    sidecar = stale.path + ".json"
-                    if os.path.exists(sidecar):
-                        os.unlink(sidecar)
-                except OSError:
-                    pass
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            logger.debug("[ArtGenerate] prune_retention non-fatal error: %s", e)
 
     @property
     def name(self) -> str:
@@ -147,9 +121,6 @@ class ArtGenerateHelper:
                     import shutil
                     dest = os.path.join(media_queue, os.path.basename(result_path))
                     shutil.copy2(result_path, dest)
-
-            # Bound disk use; non-fatal.
-            self._prune_retention()
 
             result_text = (f"Created {style} artwork: {result_path} "
                           f"(nodes={age_nodes}, intensity={avg_intensity})")

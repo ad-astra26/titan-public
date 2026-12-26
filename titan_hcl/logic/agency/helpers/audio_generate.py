@@ -1,11 +1,12 @@
 """audio_generate helper — Sonic expression of Titan's inner state."""
+import asyncio
 import logging
 import os
 import shutil
 
-logger = logging.getLogger(__name__)
+from titan_hcl.logic.agency.helpers import keep_works
 
-EXPRESSION_RETENTION = 150
+logger = logging.getLogger(__name__)
 
 
 class AudioGenerateHelper:
@@ -22,31 +23,8 @@ class AudioGenerateHelper:
         # domains (meditation/, epoch/, eureka/) and ours don't collide.
         self._output_dir = os.path.join(output_dir, "expression_audio")
         self._media_queue_dir = media_queue_dir
-        self._max_duration = min(max_duration, 180)     # three minutes are 15 MB; the last 150 works are kept
+        self._max_duration = min(max_duration, 180)     # three minutes are 15 MB
         self._sample_rate = sample_rate
-
-    def _prune_retention(self) -> None:
-        """Keep only the most recent EXPRESSION_RETENTION files (+ their .json sidecars) in the output directory. Called
-        after each write to bound disk use. Errors are non-fatal — audio generation must not fail because pruning did.
-        """
-        try:
-            entries = [
-                e for e in os.scandir(self._output_dir)
-                if e.is_file() and not e.name.endswith(".json")
-            ]
-            entries.sort(key=lambda e: e.stat().st_mtime, reverse=True)
-            for stale in entries[EXPRESSION_RETENTION:]:
-                try:
-                    os.unlink(stale.path)
-                    sidecar = stale.path + ".json"
-                    if os.path.exists(sidecar):
-                        os.unlink(sidecar)
-                except OSError:
-                    pass
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            logger.debug("[AudioGenerate] prune_retention non-fatal error: %s", e)
 
     @property
     def name(self) -> str:
@@ -131,7 +109,7 @@ class AudioGenerateHelper:
 
         # Close the enrichment loop: copy to media_queue for MediaWorker digest
         self._enqueue_for_perception(filepath)
-        self._prune_retention()
+        await asyncio.to_thread(keep_works.pack_older_sounds, self._output_dir)
 
         return {
             "success": True,
@@ -156,7 +134,7 @@ class AudioGenerateHelper:
         )
 
         self._enqueue_for_perception(filepath)
-        self._prune_retention()
+        await asyncio.to_thread(keep_works.pack_older_sounds, self._output_dir)
 
         return {
             "success": True,

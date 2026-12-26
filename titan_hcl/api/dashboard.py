@@ -2603,7 +2603,8 @@ async def get_guardian_log(
 # GET /media/{path} — Serve studio art files
 # ---------------------------------------------------------------------------
 _WORKS = "data/studio_exports/"
-_WORK_KINDS = {".jpg", ".jpeg", ".png", ".webp", ".wav"}
+_SOUND_KINDS = (".wav", ".mp3")      # his older music is kept as .mp3 (agency/helpers/keep_works.py)
+_WORK_KINDS = {".jpg", ".jpeg", ".png", ".webp", *_SOUND_KINDS}
 
 
 @router.get("/media/{path:path}")
@@ -6258,16 +6259,21 @@ async def creative_works(
 ):
     """Creative works — scans studio_exports directory for actual media files."""
     try:
-        import glob as _glob
         studio_dir = Path("./data/studio_exports")
+
+        def _newest_first():
+            """He keeps all his works: thousands of files, so not on the API's own loop."""
+            found = {"audio": [], "art": []}
+            for f in studio_dir.glob("**/*"):
+                kind = "audio" if f.suffix in _SOUND_KINDS else "art" if f.suffix == ".jpg" else None
+                if kind:
+                    found[kind].append((f.stat().st_mtime, f))
+            return {kind: [f for _, f in sorted(works, reverse=True)] for kind, works in found.items()}
+        newest = await asyncio.to_thread(_newest_first)
         items = []
 
         if work_type == "audio" or work_type is None:
-            wav_files = sorted(
-                studio_dir.glob("**/*.wav"),
-                key=lambda p: p.stat().st_mtime, reverse=True,
-            )[:limit]
-            for f in wav_files:
+            for f in newest["audio"][:limit]:
                 rel = str(f.relative_to("."))
                 items.append({
                     "id": hash(str(f)) & 0x7FFFFFFF,
@@ -6281,11 +6287,7 @@ async def creative_works(
                 })
 
         if work_type == "art" or work_type is None:
-            jpg_files = sorted(
-                studio_dir.glob("**/*.jpg"),
-                key=lambda p: p.stat().st_mtime, reverse=True,
-            )[:limit]
-            for f in jpg_files:
+            for f in newest["art"][:limit]:
                 rel = str(f.relative_to("."))
                 # Derive style from filename prefix
                 name = f.stem
@@ -6317,14 +6319,11 @@ async def creative_works(
             item["felt"] = words
 
         # Counts
-        art_total = sum(1 for _ in studio_dir.glob("**/*.jpg")) if studio_dir.exists() else 0
-        audio_total = sum(1 for _ in studio_dir.glob("**/*.wav")) if studio_dir.exists() else 0
-
         return _ok({
             "items": items,
             "count": len(items),
-            "art_total": art_total,
-            "audio_total": audio_total,
+            "art_total": len(newest["art"]),
+            "audio_total": len(newest["audio"]),
         })
     except Exception as e:
         logger.error("[Dashboard] /v4/creative-works: %s", e)
