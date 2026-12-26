@@ -59,6 +59,16 @@ def refs(home):
     return {"outer_interface": OuterInterface(word_recipe_dir=str(home)), "_last_neuromod_gaba": 0.3, "_chi_state": {"circulation": 0.5, "total": 0.5}}
 
 
+def _reaches_the_main_process(message) -> bool:
+    """The broker's own rule (`titan-bus/src/broker.rs`): "all" by the opted-in types, a name only when the
+    connection carries it.
+    """
+    from titan_hcl.core import kernel
+    if message["dst"] == "all":
+        return message["type"] in kernel.TITAN_HCL_BROADCAST_TOPICS
+    return message["dst"] in kernel.IN_PROCESS_SUBSCRIBER_NAMES + kernel.KERNEL_PROXY_ALIASES
+
+
 def _plays(home, message) -> list:
     """What the main process and the agency make of the message."""
     from titan_hcl.api.shm_reader_bank import ShmReaderBank
@@ -77,7 +87,7 @@ def _plays(home, message) -> list:
 def test_a_fire_of_music_becomes_a_sound_he_can_hear(home, refs):
     _feels(home, 0.2, 0.3, 0.4)
     asked = _asked(refs, _fire("MUSIC"))
-    assert len(asked) == 1 and asked[0]["dst"] == "agency", asked
+    assert len(asked) == 1 and _reaches_the_main_process(asked[0]), f"his wish is dropped on the way: {asked}"
     works = _plays(home, asked[0])
     assert len(works) == 1, "no sound lies where he listens"
     with wave.open(str(works[0])) as sound:
