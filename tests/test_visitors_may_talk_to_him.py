@@ -183,8 +183,10 @@ def test_the_public_feed_says_that_he_talked_not_what():
 
 
 PAGE = Path(__file__).resolve().parents[1] / "titan-observatory"
+website = pytest.mark.skipif(not PAGE.exists(), reason="the public repository has no website")
 
 
+@website
 @pytest.mark.skipif(shutil.which("node") is None, reason="the site's own rules need node")
 def test_every_address_of_the_chat_page_leads_to_a_door_he_has(his):
     """August to December 2026 the page asked for /api/chat and was passed on to an address he never had."""
@@ -207,11 +209,13 @@ def test_every_address_of_the_chat_page_leads_to_a_door_he_has(his):
     assert not re.search(r"['\"`]/chat/", panel.replace("chatPath(titanId, '/chat/", "")), "the panel goes the same way"
 
 
+@website
 def test_the_site_waits_as_long_as_he_thinks_and_lets_the_stream_through(his):
     assert int(re.search(r"proxyTimeout: ([\d_]+)", (PAGE / "next.config.mjs").read_text())[1]) >= 180_000
     assert "no-transform" in his.say("ann", path="/chat/stream").headers["cache-control"]
 
 
+@website
 def test_the_page_has_no_numbers_of_its_own():
     window = (PAGE / "components/chat/ChatWindow.tsx").read_text()
     assert window.count('data-testid="chat-limit"') == 2 and "limit.per_day" in window and "limit.left" in window
