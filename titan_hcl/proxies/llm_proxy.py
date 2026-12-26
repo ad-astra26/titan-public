@@ -1,6 +1,9 @@
 """LLM/Inference Module Proxy — lazy bridge to the supervised LLM process."""
+import asyncio
 import logging
+import threading
 import uuid
+from queue import Empty
 from typing import Optional
 
 from ..bus import (
@@ -26,6 +29,9 @@ class LLMProxy:
         self._guardian = guardian
         self._reply_queue = bus.subscribe("llm_proxy", reply_only=True)
         self._started = False
+        self._waiting: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}     # rid → who waits for it
+        self._reader: Optional[threading.Thread] = None
+        self._reader_lock = threading.Lock()
 
     def _ensure_started(self) -> None:
         # Async-safe Guardian.start() — see _start_safe.py for rationale.
@@ -60,20 +66,8 @@ class LLMProxy:
             payload["max_tokens"] = int(max_tokens)
         if temperature is not None:
             payload["temperature"] = float(temperature)
-        rid = uuid.uuid4().hex
-        try:
-            self._bus.publish(make_msg(
-                LLM_DISTILL_REQUEST,
-                "llm_proxy", "llm",
-                payload,
-                rid=rid,
-            ))
-        except Exception as e:
-            logger.warning("[LLMProxy] distill publish raised: %s", e)
-            return ""
-        return await self._await_response(
-            LLM_DISTILL_RESPONSE, timeout, result_key="result",
-            expected_rid=rid)
+        payload["timeout"] = float(timeout)     # the worker stops when nobody waits any more
+        return await self._ask(LLM_DISTILL_REQUEST, LLM_DISTILL_RESPONSE, payload, timeout, "result") or ""
 
     async def score(self, prompt: str,
                     *,
@@ -84,72 +78,56 @@ class LLMProxy:
         payload = {"prompt": prompt, "timeout": timeout}
         if model:
             payload["model"] = model
-        rid = uuid.uuid4().hex
+        result = await self._ask(LLM_SCORE_REQUEST, LLM_SCORE_RESPONSE, payload, timeout, "score")
         try:
-            self._bus.publish(make_msg(
-                LLM_SCORE_REQUEST,
-                "llm_proxy", "llm",
-                payload,
-                rid=rid,
-            ))
-        except Exception as e:
-            logger.warning("[LLMProxy] score publish raised: %s", e)
-            return 0.0
-        result = await self._await_response(
-            LLM_SCORE_RESPONSE, timeout, result_key="score",
-            expected_rid=rid)
-        try:
-            return float(result) if result != "" else 0.0
+            return float(result or 0.0)
         except (TypeError, ValueError):
             return 0.0
 
-    async def _await_response(self, expected_type: str, timeout: float,
-                              *, result_key: str,
-                              expected_rid: Optional[str] = None):
-        """Drain reply_queue for a message matching expected_type AND expected_rid. Returns the value at
-        payload[result_key] or "" / 0.0 on timeout.
-        """
-        import asyncio
-        import time
-        deadline = time.time() + float(timeout)
-        loop = asyncio.get_event_loop()
-        while time.time() < deadline:
+    async def _ask(self, request_type: str, answer_type: str, payload: dict, timeout: float, key: str):
+        """The answer to this very request, whoever else asks at the same time. None: there was none in time."""
+        self._read_answers()
+        rid, loop = uuid.uuid4().hex, asyncio.get_running_loop()
+        answer = loop.create_future()
+        self._waiting[rid] = (loop, answer)     # before the question goes out
+        try:
+            self._bus.publish(make_msg(request_type, "llm_proxy", "llm", payload, rid=rid))
+            body = await asyncio.wait_for(answer, timeout)
+        except asyncio.TimeoutError:
+            logger.warning("[LLMProxy] %s timed out (%.0fs, rid=%s)", answer_type, timeout, rid[:8])
+            return None
+        except Exception as e:
+            logger.warning("[LLMProxy] %s could not be asked: %s", request_type, e)
+            return None
+        finally:
+            self._waiting.pop(rid, None)
+        if "error" in body:
+            logger.warning("[LLMProxy] %s returned error: %s", answer_type, body["error"])
+        return body.get(key)
+
+    def _read_answers(self) -> None:
+        with self._reader_lock:
+            if self._reader is None or not self._reader.is_alive():
+                self._reader = threading.Thread(target=self._hand_out, daemon=True, name="llm-answers")
+                self._reader.start()
+
+    def _hand_out(self) -> None:
+        while True:
             try:
-                reply = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        None, lambda: self._reply_queue.get(True, 0.1)),
-                    timeout=0.5,
-                )
-            except (asyncio.TimeoutError, Exception):
+                msg = self._reply_queue.get(True, 5.0)
+            except Empty:
                 continue
-            if not reply:
+            waiting = self._waiting.get((msg or {}).get("rid"))
+            if waiting is None:
+                logger.debug("[LLMProxy] %s for nobody (its asker has gone)", (msg or {}).get("type"))
                 continue
-            if reply.get("type") != expected_type:
-                # Wrong message type entirely (e.g. a stray broadcast that
-                # leaked past reply_only filtering) — drop, do NOT put back.
-                continue
-            if expected_rid is not None and reply.get("rid") != expected_rid:
-                # Right type, wrong rid — another caller's response. Put
-                # back so that caller's _await_response can claim it.
-                # Mirrors DivineBus.request at bus.py:1467-1468.
-                try:
-                    self._reply_queue.put_nowait(reply)
-                except Exception as _putback_err:
-                    logger.warning(
-                        "[LLMProxy] put-back failed for rid=%s "
-                        "(queue full?): %s — response lost",
-                        reply.get("rid"), _putback_err)
-                # Tiny yield so other waiters' executor tasks can run and
-                # claim the put-back reply before we re-grab it ourselves.
-                await asyncio.sleep(0.01)
-                continue
-            body = reply.get("payload") or {}
-            if "error" in body:
-                logger.warning(
-                    "[LLMProxy] %s returned error: %s",
-                    expected_type, body["error"])
-            return body.get(result_key, "")
-        logger.warning("[LLMProxy] %s timed out (%.0fs, rid=%s)",
-                       expected_type, timeout,
-                       (expected_rid or "")[:8])
-        return ""
+            loop, answer = waiting
+            try:
+                loop.call_soon_threadsafe(_give, answer, msg.get("payload") or {})
+            except RuntimeError:     # the asker's loop has ended
+                pass
+
+
+def _give(answer: asyncio.Future, body: dict) -> None:
+    if not answer.done():
+        answer.set_result(body)

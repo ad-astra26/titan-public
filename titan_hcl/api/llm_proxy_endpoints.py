@@ -15,8 +15,7 @@ from titan_hcl.api.auth import verify_maker_auth
 from titan_hcl.core.kernel_rpc import _RPCRemoteRef, on_second_line
 
 
-# One model call at a time, away from the API's own loop: the main program drops an answer of the other kind when a distill and a
-# score wait at once (LLMProxy._await_response).
+# Away from the API's own loop, and one at a time: the model worker makes one call after the other, more would only wait there.
 _MODEL_CALLS = ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-call")
 
 

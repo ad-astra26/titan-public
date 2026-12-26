@@ -216,6 +216,21 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     loop.close()
 
 
+_TOO_LATE_S = 1.0     # no answer comes faster: such a call would fail, be paid for, and make the provider pause for the next one
+
+
+def _time_left(msg: dict) -> float:
+    """Seconds its asker still waits. This worker makes one call after the other: without it a slow one holds up
+    everybody behind it for somebody who has gone.
+    """
+    waits = float((msg.get("payload") or {}).get("timeout", 30.0))
+    left = waits - (time.time() - float(msg.get("ts") or time.time()))
+    if left < _TOO_LATE_S:
+        logger.info("[LLMWorker] %s skipped: its asker waits %.0f s, %.1f s of them are left", msg.get("type"), waits, left)
+        return 0.0
+    return left
+
+
 def _handle_distill(msg: dict, ollama_cloud, send_queue, name: str,
                     loop) -> None:
     """Handle LLM_DISTILL_REQUEST."""
@@ -232,6 +247,8 @@ def _handle_distill(msg: dict, ollama_cloud, send_queue, name: str,
     channel = payload.get("channel", "agent")
     t0 = time.time()
     ovg_dict = None
+    if (left := _time_left(msg)) <= 0:
+        return
 
     try:
         if not ollama_cloud:
@@ -263,7 +280,7 @@ def _handle_distill(msg: dict, ollama_cloud, send_queue, name: str,
                     "[LLMWorker] pre_hook compose_pre failed: %s — "
                     "continuing without it", e)
 
-        kwargs = {"text": text, "instruction": instruction}
+        kwargs = {"text": text, "instruction": instruction, "timeout": left}
         if model_override:
             kwargs["model"] = model_override
         if max_tokens_override is not None:
@@ -319,8 +336,9 @@ def _handle_score(msg: dict, ollama_cloud, send_queue, name: str,
     src = msg.get("src", "")
     prompt = payload.get("prompt", "")
     model_override = payload.get("model")
-    request_timeout = float(payload.get("timeout", 30.0))
     t0 = time.time()
+    if (left := _time_left(msg)) <= 0:
+        return
 
     try:
         if not ollama_cloud:
@@ -332,7 +350,7 @@ def _handle_score(msg: dict, ollama_cloud, send_queue, name: str,
             }, rid=rid)
             return
 
-        score_kwargs = {"prompt": prompt, "timeout": request_timeout}
+        score_kwargs = {"prompt": prompt, "timeout": left}
         if model_override:
             score_kwargs["model"] = model_override
         # OllamaCloudProvider.score is positional (prompt, model, timeout)

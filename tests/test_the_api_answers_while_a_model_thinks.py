@@ -85,7 +85,9 @@ def test_everything_else_answers_at_once(titan, door, body):
 
 
 def test_the_main_program_still_gets_one_model_call_at_a_time(titan):
-    """It drops an answer of the other kind when two wait at once, so this door must not start two."""
+    """The model worker makes one after the other; more would only wait there, and nobody could tell them that their
+    time is over.
+    """
     answers = _run(titan, (0, "POST", "/v4/llm-distill", {"text": "a"}), (0.1, "POST", "/v4/llm-distill", {"text": "b"}))
     assert [a[0]["text"] for a in answers] == ["thought about a", "thought about b"]
     assert titan.llm.most_at_once == 1
