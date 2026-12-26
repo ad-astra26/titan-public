@@ -88,6 +88,10 @@ def media_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             "(continuing — SHM slot disabled): %s", _sw_err)
 
     queue_dir = config.get("queue_dir", os.path.join(project_root, "data", "media_queue"))
+    # Only the queue itself may be made. A data folder that is not there means a wrong path: from May to December 2026 he looked into an empty
+    # folder beside his project, made here, while his works waited in the right one.
+    if not os.path.isdir(os.path.dirname(os.path.abspath(queue_dir))):
+        raise FileNotFoundError(f"media queue {os.path.abspath(queue_dir)}: there is no data folder")
     os.makedirs(queue_dir, exist_ok=True)
 
     logger.info("[MediaWorker] Pure math perception engine online, queue: %s", queue_dir)

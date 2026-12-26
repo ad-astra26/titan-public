@@ -1075,7 +1075,7 @@ def build_catalog(bus, guardian, *, titan_id: str, kernel=None) -> None:
     # Media module (image/audio perception — lazy, starts on first media)
     media_config = {
         "queue_dir": os.path.join(
-            os.path.dirname(__file__), "..", "..", "data", "media_queue"
+            os.path.dirname(__file__), "..", "data", "media_queue"
         ),
     }
     guardian.register(ModuleSpec(
