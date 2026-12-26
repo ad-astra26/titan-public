@@ -622,9 +622,18 @@ async def get_mood_detail(request: Request):
 # ---------------------------------------------------------------------------
 # GET /status/memory — Memory Topology
 # ---------------------------------------------------------------------------
+def _theme_of(words: str) -> str:
+    """What a memory is about, in our words. What a person said to him is never part of a public answer, not even its
+    beginning.
+    """
+    said = set(re.findall(r"[a-z]+", words.lower()))
+    theme, hits = max(((name, len(said & keys)) for name, keys in _TOPIC_KEYWORDS.items()), key=lambda pair: pair[1])
+    return theme if hits else "Conversation"
+
+
 @router.get("/status/memory")
 async def get_memory_status(request: Request):
-    """Memory overview: counts, top memories (redacted), decay stats."""
+    """Memory overview: counts, themes and weights of his memories, decay stats."""
     titan_state = _get_plugin(request)
     plugin_proxy = request.app.state.titan_hcl  # real plugin (or kernel_rpc proxy)
     try:
@@ -662,12 +671,11 @@ async def get_memory_status(request: Request):
                     "[Dashboard] memory.get_top_memories_for_observatory failed: %s",
                     _tm_err)
 
-        # Redacted summaries — never expose raw prompts
         top_summaries = []
         for m in top_mems:
             prompt = m.get("user_prompt", "")
             top_summaries.append({
-                "hint": prompt[:40] + ("..." if len(prompt) > 40 else ""),
+                "hint": _theme_of(prompt),
                 "weight": round(m.get("effective_weight", 1.0), 3),
                 "intensity": m.get("emotional_intensity", 0),
                 "reinforcements": m.get("reinforcement_count", 0),
@@ -679,7 +687,7 @@ async def get_memory_status(request: Request):
             prompt = m.get("user_prompt", "")
             nodes.append({
                 "id": str(m.get("id", "")),
-                "text": prompt[:60] + ("..." if len(prompt) > 60 else ""),
+                "text": _theme_of(prompt),
                 "hash": _content_hash(prompt, m.get("agent_response", "")),
                 "timestamp": time.strftime(
                     "%Y-%m-%dT%H:%M:%SZ", time.gmtime(m.get("created_at", 0))
@@ -696,7 +704,7 @@ async def get_memory_status(request: Request):
                 continue
             nodes.append({
                 "id": str(m.get("id", "")),
-                "text": prompt[:60] + ("..." if len(prompt) > 60 else ""),
+                "text": _theme_of(prompt),
                 "hash": _content_hash(prompt, m.get("agent_response", "")),
                 "timestamp": time.strftime(
                     "%Y-%m-%dT%H:%M:%SZ", time.gmtime(m.get("created_at", 0))
