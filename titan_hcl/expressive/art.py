@@ -310,10 +310,13 @@ class ProceduralArtGen:
         grid_size = 128
         grid = np.zeros((grid_size, grid_size), dtype=np.int8)
 
-        # Seed: scattered random cells
-        n_seeds = 10 + age_nodes
-        for _ in range(n_seeds):
-            grid[random.randint(0, grid_size - 1), random.randint(0, grid_size - 1)] = 1
+        # Seed: scattered colonies. A cell needs neighbours: single cells far apart are all dead after one generation
+        side = 8
+        for _ in range(10 + age_nodes // 2):
+            row, col = random.randint(0, grid_size - 1), random.randint(0, grid_size - 1)
+            for i in range(side * side):
+                if random.random() < 0.4:
+                    grid[(row + i // side) % grid_size, (col + i % side) % grid_size] = 1
 
         # Conway-like rules with mood-based threshold
         birth = {3}
@@ -344,9 +347,8 @@ class ProceduralArtGen:
             life_count += new_grid.astype(np.float32)
             grid = new_grid
 
-        # Render: color by life_count, upscale to resolution
-        max_life = life_count.max() or 1.0
-        t = life_count / max_life
+        # Render: color by life_count, upscale to resolution. The root, so that where life only passed through can be seen too
+        t = np.sqrt(life_count / (life_count.max() or 1.0))
 
         rgb = np.zeros((grid_size, grid_size, 3), dtype=np.uint8)
         if avg_intensity >= 7:
