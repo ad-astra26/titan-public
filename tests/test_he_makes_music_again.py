@@ -2,6 +2,7 @@
 import asyncio
 import time
 import types
+import wave
 
 import numpy as np
 import pytest
@@ -66,7 +67,7 @@ def _plays(home, message) -> list:
     from titan_hcl.logic.agency.module import AgencyModule
     from titan_hcl.logic.agency.registry import HelperRegistry
     registry, told = HelperRegistry(), _Bus()
-    registry.register(AudioGenerateHelper(output_dir=str(home / "data/studio_exports"), max_duration=1, sample_rate=8000,
+    registry.register(AudioGenerateHelper(output_dir=str(home / "data/studio_exports"), max_duration=60, sample_rate=2000,
                                           media_queue_dir=str(home / "data/media_queue")))
     he = types.SimpleNamespace(_shm_reader_bank=ShmReaderBank(), _agency=AgencyModule(registry=registry), _agency_assessment=None, bus=told, _proxies={})
     asyncio.run(TitanHCL._handle_outer_dispatch(he, message))
@@ -77,7 +78,10 @@ def test_a_fire_of_music_becomes_a_sound_he_can_hear(home, refs):
     _feels(home, 0.2, 0.3, 0.4)
     asked = _asked(refs, _fire("MUSIC"))
     assert len(asked) == 1 and asked[0]["dst"] == "agency", asked
-    assert len(_plays(home, asked[0])) == 1, "no sound lies where he listens"
+    works = _plays(home, asked[0])
+    assert len(works) == 1, "no sound lies where he listens"
+    with wave.open(str(works[0])) as sound:
+        assert sound.getnframes() / sound.getframerate() == 42, "half a minute, and longer the fuller his spirit is"
 
 
 def test_the_sound_is_made_from_what_he_feels(home, refs):

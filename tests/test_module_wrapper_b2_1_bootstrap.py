@@ -152,7 +152,7 @@ def test_supervision_thread_exits_on_adopted():
         time.sleep(0.05)
         # Simulate ADOPT_ACK — daemon should exit on next tick
         state._adopted = True
-        time.sleep(0.1)
+        t.join(timeout=5.0)          # its next round, however busy the machine is; not a slice of the clock
         assert not t.is_alive(), "Daemon should exit when _adopted=True"
     finally:
         stop.set()

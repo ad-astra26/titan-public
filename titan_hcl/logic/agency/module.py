@@ -537,8 +537,7 @@ class AgencyModule:
                     params["seed_text"] = f"autonomous_{system}_{_time.time()}"
                     params["mode"] = "flow_field"
                 elif helper_name == "audio_generate":
-                    params["mode"] = "trinity"
-                    params["duration"] = 15
+                    params["mode"] = "trinity"      # how long he plays comes from what he feels
                 elif helper_name == "web_search":
                     # CURIOSITY needs a query — derive from recent state
                     params["query"] = "latest developments autonomous AI agents"

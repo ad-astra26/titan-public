@@ -354,7 +354,7 @@ nft_composite_enabled = true
 [audio]
 # --- Titan Audio Generation ---
 # Max Audio Length — Longest generated audio clip, in seconds.
-max_duration_seconds = 30
+max_duration_seconds = 120
 # Audio Quality — Sound quality of generated audio.
 # Tip: 44100 is CD quality; lower is faster.
 sample_rate = 44100

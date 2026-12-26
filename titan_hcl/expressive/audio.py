@@ -7,6 +7,8 @@ import struct
 import time as _time
 import wave
 
+import numpy as np
+
 logger = logging.getLogger(__name__)
 
 # --- Musical Constants ---
@@ -97,183 +99,94 @@ class ProceduralAudioGen:
         middle_path_loss: float = 0.5,
         duration_seconds: int = 15,
     ) -> str:
-        """Translate Inner Trinity tensor state into a layered musical composition."""
-        # Pad tensors to 5 dims if short
-        body = (list(body) + [0.5] * 5)[:5]
-        mind = (list(mind) + [0.5] * 5)[:5]
-        spirit = (list(spirit) + [0.5] * 5)[:5]
+        """Turn what he feels at this moment into a piece of music. -> path of the .wav file"""
+        singing = [_clamp(float(v)) for v in (*mind, *spirit)] or [0.5]
+        body, mind, spirit = ((list(part) + [0.5] * 5)[:5] for part in (body, mind, spirit))
         loss = _clamp(middle_path_loss)
+        rate, num_samples = self.sample_rate, int(self.sample_rate * duration_seconds)
+        tensor_hash = hash((tuple(body), tuple(singing))) & 0xFFFF
+        filepath = os.path.join(self.output_dir, f"trinity_{int(_time.time() * 1000)}_{tensor_hash:04x}.wav")
 
-        # Unique filename: timestamp + hash of tensor state
-        ts = int(_time.time() * 1000)  # millisecond precision
-        tensor_hash = hash((tuple(body), tuple(mind), tuple(spirit))) & 0xFFFF
-        filepath = os.path.join(self.output_dir, f"trinity_{ts}_{tensor_hash:04x}.wav")
-        num_samples = self.sample_rate * duration_seconds
+        # BODY: rhythm
+        beat = int(rate * 60 / (60 + _clamp(body[0]) * 120))        # 60 to 180 beats a minute
+        complexity, density = _clamp(body[1]), _clamp(body[4])
+        noise_amount = _clamp(body[3]) * 0.15
+        # MIND: how the melody sounds
+        register_shift = int(_clamp(mind[0]) * 12)
+        overtones = 1 + int(_clamp(mind[1]) * 4)
+        scale_name = list(_SCALES)[int(_clamp(mind[2]) * 6.99)]
+        vibrato_hz = _clamp(mind[3]) * 8.0
+        dynamics = 0.3 + _clamp(mind[4]) * 0.7
+        # SPIRIT: harmony
+        root = int(_clamp(spirit[0]) * 11)
+        tension, resolution = _clamp(spirit[1]), _clamp(spirit[2])
+        bass, treble = 0.2 + _clamp(spirit[3]) * 0.6, 0.2 + _clamp(spirit[4]) * 0.6
+        chord = _chord_ratios(1.0 - loss)
 
-        # --- Derive musical parameters from tensors ---
+        notes = _melody(singing, root + register_shift, _SCALES[scale_name], max(1, -(-num_samples // beat)), tension, resolution)
+        fade = max(1, min(int(rate * 0.5), num_samples // 2))
 
-        # BODY → Rhythm
-        tempo_bpm = 60 + _clamp(body[0]) * 120  # 60-180 BPM
-        beat_samples = int(self.sample_rate * 60 / max(tempo_bpm, 30))
-        rhythm_complexity = _clamp(body[1])  # 0=simple kick, 1=complex polyrhythm
-        noise_amount = _clamp(body[3]) * 0.15  # entropy → noise floor
-        rhythm_density = _clamp(body[4])  # thermal → how many beats active
+        def _sine(cycles):
+            return np.sin(2 * np.pi * cycles)
 
-        # MIND → Melody
-        register_shift = int(_clamp(mind[0]) * 12)  # vision → octave region (0-12 semitones up)
-        harmonic_richness = 1 + _clamp(mind[1]) * 4  # hearing → overtone count (1-5)
-        scale_name = list(_SCALES.keys())[int(_clamp(mind[2]) * 6.99)]  # taste → scale choice
-        vibrato_depth = _clamp(mind[3]) * 8.0  # smell → vibrato Hz range
-        dynamics = 0.3 + _clamp(mind[4]) * 0.7  # touch → volume (0.3-1.0)
-
-        # SPIRIT → Harmony
-        root_note_idx = int(_clamp(spirit[0]) * 11)  # who → root note (C-B)
-        tension = _clamp(spirit[1])  # why → harmonic tension
-        resolution = _clamp(spirit[2])  # what → tendency to resolve
-        bass_weight = 0.2 + _clamp(spirit[3]) * 0.6  # body_scalar → bass presence
-        treble_weight = 0.2 + _clamp(spirit[4]) * 0.6  # mind_scalar → treble presence
-
-        # LOSS → Consonance
-        # Low loss = consonant intervals (octave, fifth, fourth)
-        # High loss = dissonant intervals (tritone, minor second)
-        consonance = 1.0 - loss  # 1=pure consonance, 0=maximum dissonance
-
-        # Build scale frequencies
-        scale_intervals = _SCALES[scale_name]
-        scale_freqs = []
-        for octave_offset in range(3):
-            base_idx = root_note_idx + octave_offset * 12
-            for interval in scale_intervals:
-                idx = base_idx + interval + register_shift
-                if 0 <= idx < len(_CHROMATIC):
-                    scale_freqs.append(_CHROMATIC[idx])
-        if not scale_freqs:
-            scale_freqs = _PENTATONIC_A  # fallback
-
-        # Melody note sequence: one note per beat, selected by cycling through scale
-        beats_total = max(1, num_samples // beat_samples)
-        melody_notes = []
-        for b in range(beats_total):
-            # Walk through scale with occasional jumps based on tension
-            step = 1 if tension < 0.5 else int(1 + tension * 3)
-            idx = (b * step) % len(scale_freqs)
-            # Resolution: tendency to return to root
-            if resolution > 0.6 and b % 4 == 3:
-                idx = 0  # resolve to root every 4th beat
-            melody_notes.append(scale_freqs[idx])
-
-        # Harmony: chord intervals based on consonance
-        def _chord_ratios(cons: float) -> list[float]:
-            """Return frequency ratios for chord tones based on consonance level."""
-            if cons > 0.8:
-                return [1.0, 1.5, 2.0]  # root + fifth + octave (pure)
-            elif cons > 0.6:
-                return [1.0, 1.25, 1.5]  # root + major third + fifth
-            elif cons > 0.4:
-                return [1.0, 1.2, 1.5]  # root + minor third + fifth
-            elif cons > 0.2:
-                return [1.0, 1.26, 1.414]  # root + ~tritone region (tense)
-            else:
-                return [1.0, 1.06, 1.414]  # minor second + tritone (max dissonance)
-
-        chord_ratios = _chord_ratios(consonance)
-
-        # --- Generate samples ---
         with wave.open(filepath, "w") as wf:
-            wf.setparams((1, 2, self.sample_rate, num_samples, "NONE", "not compressed"))
-
-            for i in range(num_samples):
-                t = i / self.sample_rate
-                beat_idx = min(i // beat_samples, len(melody_notes) - 1)
-                beat_phase = (i % beat_samples) / beat_samples
-
-                val = 0.0
-
-                # --- Layer 1: RHYTHM (Body) ---
-                # Kick pulse on downbeat
-                if beat_phase < 0.1:
-                    kick_env = 1.0 - (beat_phase / 0.1)
-                    kick = math.sin(2 * math.pi * 55 * t * (1 - beat_phase * 2)) * kick_env
-                    val += kick * bass_weight * 0.4
-
-                # Hi-hat on upbeats (complexity controls presence)
-                if rhythm_complexity > 0.3:
-                    hh_phase = (beat_phase * 2) % 1.0
-                    if hh_phase < 0.05 and beat_phase > 0.4:
-                        hh_env = 1.0 - (hh_phase / 0.05)
-                        # Noise-like hi-hat via high-freq sine cluster
-                        hh = sum(
-                            math.sin(2 * math.pi * f * t)
-                            for f in [5000, 7000, 9000, 11000]
-                        ) * 0.25
-                        val += hh * hh_env * rhythm_complexity * treble_weight * 0.15
-
-                # Sub-rhythm for density > 0.5 (16th-note ghost pattern)
-                if rhythm_density > 0.5:
-                    sub_phase = (beat_phase * 4) % 1.0
-                    if sub_phase < 0.03:
-                        ghost = math.sin(2 * math.pi * 110 * t) * (1.0 - sub_phase / 0.03) * 0.1
-                        val += ghost * (rhythm_density - 0.5) * 2
-
-                # Noise floor from entropy
+            wf.setparams((1, 2, rate, num_samples, "NONE", "not compressed"))
+            for n, (freq, chord_root, light) in enumerate(notes):              # one beat at a time: little memory, however long he plays
+                i = np.arange(n * beat, min((n + 1) * beat, num_samples))
+                if not len(i):
+                    break
+                t, phase = i / rate, (i - n * beat) / beat
+                # rhythm: a kick on the beat, a hi-hat after it, ghost notes when the body is dense
+                val = _sine(55 * phase * beat / rate * (1 - phase)) * np.clip(1 - phase / 0.1, 0, 1) * bass * 0.4 * light
+                if complexity > 0.3:
+                    half = (phase * 2) % 1.0
+                    hat = sum(_sine(f * t) for f in (5000, 7000, 9000, 11000)) * 0.25
+                    val += hat * np.clip(1 - half / 0.05, 0, 1) * (phase > 0.4) * complexity * treble * 0.15
+                if density > 0.5:
+                    val += _sine(110 * t) * np.clip(1 - ((phase * 4) % 1.0) / 0.03, 0, 1) * 0.1 * (density - 0.5) * 2 * light
                 if noise_amount > 0.01:
-                    # Deterministic "noise" via high-freq sine beating
-                    noise = math.sin(2 * math.pi * 3141.59 * t) * math.sin(2 * math.pi * 2718.28 * t)
-                    val += noise * noise_amount
+                    val += _sine(3141.59 * t) * _sine(2718.28 * t) * noise_amount * light
+                # melody: the vibrato is part of the PHASE. Multiplied with the time it grows until the note is only noise.
+                cycles = freq * t + (vibrato_hz / (2 * np.pi * 5.5) * (1 - np.cos(2 * np.pi * 5.5 * t)) if vibrato_hz > 0.5 else 0.0)
+                tone = sum(_sine(cycles * h) / h for h in range(1, overtones + 1)) / overtones
+                val += tone * np.minimum(np.clip(phase / 0.05, 0, 1), np.clip((1 - phase) / 0.15, 0, 1)) * dynamics * 0.35
+                # harmony: one chord breathes over four beats and is silent where it changes
+                pad = sum(_sine(chord_root * ratio * 0.5 * t) for ratio in chord) / len(chord)
+                val += pad * np.sin(np.pi * ((n % 4) + phase) / 4) * bass * 0.3
+                val *= np.clip(np.minimum(i, num_samples - i) / fade, 0, 1) * 0.6
+                wf.writeframesraw((np.clip(val, -1.0, 1.0) * 32767).astype("<i2").tobytes())
 
-                # --- Layer 2: MELODY (Mind) ---
-                base_freq = melody_notes[beat_idx]
-
-                # Vibrato
-                vib = vibrato_depth * math.sin(2 * math.pi * 5.5 * t) if vibrato_depth > 0.5 else 0.0
-                mel_freq = base_freq + vib
-
-                # Fundamental + overtones (harmonic richness)
-                mel = 0.0
-                for h in range(1, int(harmonic_richness) + 1):
-                    amplitude = 1.0 / h  # natural harmonic decay
-                    mel += amplitude * math.sin(2 * math.pi * mel_freq * h * t)
-                mel /= harmonic_richness  # normalize
-
-                # Envelope: smooth attack-sustain-release per beat
-                if beat_phase < 0.05:
-                    mel_env = beat_phase / 0.05  # attack
-                elif beat_phase > 0.85:
-                    mel_env = (1.0 - beat_phase) / 0.15  # release
-                else:
-                    mel_env = 1.0  # sustain
-                val += mel * mel_env * dynamics * 0.35
-
-                # --- Layer 3: HARMONY (Spirit) ---
-                harm = 0.0
-                for ratio in chord_ratios:
-                    chord_freq = base_freq * ratio * 0.5  # one octave below melody
-                    harm += math.sin(2 * math.pi * chord_freq * t)
-                harm /= len(chord_ratios)
-
-                # Pad-like slow envelope for harmony (breathes over 4 beats)
-                four_beat_phase = (i % (beat_samples * 4)) / (beat_samples * 4) if beat_samples > 0 else 0
-                harm_env = 0.5 + 0.5 * math.sin(2 * math.pi * four_beat_phase)
-                val += harm * harm_env * bass_weight * 0.25
-
-                # --- Master mix ---
-                # Gentle overall envelope (fade in first 0.5s, fade out last 0.5s)
-                fade_samples = int(self.sample_rate * 0.5)
-                if i < fade_samples:
-                    master_env = i / fade_samples
-                elif i > num_samples - fade_samples:
-                    master_env = (num_samples - i) / fade_samples
-                else:
-                    master_env = 1.0
-
-                val *= master_env * 0.6  # headroom
-                sample_int = int(_clamp(val, -1.0, 1.0) * 32767)
-                wf.writeframesraw(struct.pack("<h", sample_int))
-
-        logger.info(
-            "Generated trinity sonification: %s (%.1fs, %s scale, root=%s, loss=%.2f)",
-            filepath, duration_seconds, scale_name,
-            ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"][root_note_idx],
-            loss,
-        )
+        logger.info("Generated trinity sonification: %s (%.0fs, %d beats, %s scale, loss=%.2f)",
+                    filepath, duration_seconds, len(notes), scale_name, loss)
         return filepath
+
+
+def _chord_ratios(consonance: float) -> list[float]:
+    """The tones of the chord as frequency ratios, from pure to as dissonant as it gets."""
+    for above, ratios in ((0.8, [1.0, 1.5, 2.0]), (0.6, [1.0, 1.25, 1.5]), (0.4, [1.0, 1.2, 1.5]), (0.2, [1.0, 1.26, 1.414])):
+        if consonance > above:
+            return ratios
+    return [1.0, 1.06, 1.414]
+
+
+def _melody(singing: list[float], home: int, scale: list[int], beats: int, tension: float, resolution: float) -> list[tuple]:
+    """-> for each beat (note in Hz, root of its chord in Hz, how strong the rhythm is)."""
+    order = sorted(range(len(singing)), key=lambda k: singing[k])
+    rank = {k: n / max(1, len(singing) - 1) for n, k in enumerate(order)}
+    span = int(len(scale) * (1 + tension))
+
+    def tone(degree: int, shift: int) -> float:
+        semitone = home + shift + scale[degree % len(scale)] + 12 * (degree // len(scale))
+        while semitone >= len(_CHROMATIC):
+            semitone -= 12
+        return _CHROMATIC[semitone]
+
+    out = []
+    for n in range(beats):
+        away = beats >= 24 and beats // 3 <= n < beats - beats // 3
+        shift = 7 if away else 0
+        degree = round(rank[n % len(singing)] * span)
+        if n >= beats - 4 or (resolution > 0.6 and n % 4 == 3):
+            degree = 0                                                      # the way home
+        out.append((tone(degree, shift), tone(0, shift), 0.4 if away else 1.0))
+    return out

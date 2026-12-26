@@ -15,14 +15,14 @@ class AudioGenerateHelper:
         self,
         output_dir: str = "./data/studio_exports",
         media_queue_dir: str = "./data/media_queue",
-        max_duration: int = 30,
+        max_duration: int = 120,
         sample_rate: int = 44100,
     ):
         # Write into a dedicated subdir so StudioCoordinator's retention
         # domains (meditation/, epoch/, eureka/) and ours don't collide.
         self._output_dir = os.path.join(output_dir, "expression_audio")
         self._media_queue_dir = media_queue_dir
-        self._max_duration = min(max_duration, 60)  # hard cap at 60s
+        self._max_duration = min(max_duration, 180)     # three minutes are 15 MB; the last 150 works are kept
         self._sample_rate = sample_rate
 
     def _prune_retention(self) -> None:
@@ -106,6 +106,11 @@ class AudioGenerateHelper:
                 "error": str(e),
             }
 
+    def _how_long(self, spirit: list) -> int:
+        """The fuller his spirit, the longer he plays: from half a minute to the longest piece allowed."""
+        fullness = max(0.0, min(1.0, sum(spirit) / len(spirit))) if spirit else 0.5
+        return int(30 + max(0, self._max_duration - 30) * fullness)
+
     async def _trinity_mode(self, gen, params: dict) -> dict:
         """Generate Trinity sonification from tensor state."""
         # Extract tensors from trinity_snapshot (injected by Agency) or direct params
@@ -114,7 +119,7 @@ class AudioGenerateHelper:
         mind = params.get("mind", trinity.get("mind", [0.5] * 5))
         spirit = params.get("spirit", trinity.get("spirit", [0.5] * 5))
         loss = params.get("middle_path_loss", trinity.get("loss", 0.5))
-        duration = min(params.get("duration", 15), self._max_duration)
+        duration = min(params.get("duration") or self._how_long(spirit), self._max_duration)
 
         filepath = gen.generate_trinity_sonification(
             body=body,

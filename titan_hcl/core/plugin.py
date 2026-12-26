@@ -551,7 +551,7 @@ class TitanHCL:
             exp_cfg = self._full_config.get("expressive", {})
             audio_cfg = self._full_config.get("audio", {})
             output_dir = exp_cfg.get("output_path", "./data/studio_exports")
-            max_duration = int(audio_cfg.get("max_duration_seconds", 30))
+            max_duration = int(audio_cfg.get("max_duration_seconds", 120))
             sample_rate = int(audio_cfg.get("sample_rate", 44100))
             registry.register(AudioGenerateHelper(
                 output_dir=output_dir,

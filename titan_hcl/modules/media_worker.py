@@ -448,8 +448,8 @@ def _digest_audio(fpath: Path) -> list[float] | None:
         if samples is None or len(samples) < sr:
             return None
 
-        # Use at most 30 seconds
-        max_samples = sr * 30
+        # The longest piece he may play is three minutes; he hears all of it (0.2 s of work for two minutes)
+        max_samples = sr * 180
         if len(samples) > max_samples:
             samples = samples[:max_samples]
 

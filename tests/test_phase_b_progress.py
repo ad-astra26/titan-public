@@ -49,7 +49,13 @@ def test_emit_progress_noop_without_ctx():
 
 import asyncio
 
+import pytest
+
 from titan_hcl.api.chat import ChatRequest, chat_stream
+
+
+# The relay counts a visitor's messages under the data folder.
+pytestmark = pytest.mark.usefixtures("titan_data_dir")
 
 
 class _FakeProxy:
