@@ -156,12 +156,12 @@ def test_dispatcher_expression_fired_filters_composite(state_refs, send_queue):
                      "outer_interface_worker")
     state_refs["outer_interface"].on_external_interaction.assert_not_called()
 
-    # Matching composite — on_external_interaction + process_action_result called.
+    # Matching composite: its outcome is observed. His own expression is NOT an interaction from outside (it paused him by himself, 2026-05 to 12).
     msg_speak = {"type": bus.EXPRESSION_FIRED, "payload": {
-        "composite": "SPEAK", "action_helper": "speak", "outcome": "ok"}}
+        "composite": "SPEAK", "helper": "speak", "outcome": "ok"}}
     oiw._dispatch_msg(msg_speak, msg_speak["type"], state_refs, send_queue,
                      "outer_interface_worker")
-    state_refs["outer_interface"].on_external_interaction.assert_called_once()
+    state_refs["outer_interface"].on_external_interaction.assert_not_called()
     state_refs["outer_interface"].process_action_result.assert_called_once()
 
 

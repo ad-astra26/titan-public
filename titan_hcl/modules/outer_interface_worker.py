@@ -466,7 +466,7 @@ def _dispatch_msg(msg: dict, msg_type: str, state_refs: dict,
         return
 
     if msg_type == bus.EXPRESSION_FIRED:
-        _handle_expression_fired(payload, state_refs, outer_interface)
+        _handle_expression_fired(payload, state_refs, outer_interface, send_queue, name)
         return
 
     if msg_type == bus.CONVERSATION_STIMULUS:
@@ -566,24 +566,36 @@ def _handle_epoch_tick(payload: dict, state_refs: dict,
         state_refs["_circadian_phase"] = float(phase)
 
 
+# The drives whose act is asked for here. SPEAK has its own way (SPEAK_REQUEST), SOCIAL acts through the social worker, and KIN_SENSE waits until
+# there are kin to sense.
+_ACTS_BY_DRIVE = frozenset({"ART", "MUSIC"})
+
+
 def _handle_expression_fired(payload: dict, state_refs: dict,
-                              outer_interface) -> None:
-    """A composite fired from cognitive_worker's expression_manager."""
+                              outer_interface, send_queue, name: str) -> None:
+    """One of his drives fired (expression_worker): let the advisor decide whether he acts on it now, and ask for the
+    act.
+    """
     composite = payload.get("composite") or payload.get("type") or ""
     if composite not in {"SPEAK", "SOCIAL", "ART", "MUSIC", "KIN"}:
         return  # silently skip non-matching composites
 
-    try:
-        outer_interface.on_external_interaction()
-    except Exception as e:
-        logger.debug("[OuterInterfaceWorker] on_external_interaction failed: %s", e)
+    if composite in _ACTS_BY_DRIVE:
+        for act in _tick_self_exploration(outer_interface, state_refs, [{
+                "composite": composite, "urge": payload.get("urge", 0.5), "action_helper": payload.get("helper", "")}]):
+            _send_msg(send_queue, bus.OUTER_DISPATCH, name, "agency", {
+                "signals": [{"system": act["composite"], "urgency": float(act["urge"]), "helpers": [act["action_helper"]]}],
+                "ts": time.time(),
+                "source": "self_exploration",
+            })
+            logger.info("[OuterInterfaceWorker] his drive %s asks for %s (urge %.3f)", composite, act["action_helper"], float(act["urge"]))
 
     # process_action_result: feed the fire payload back so narrator can
     # learn the action↔word coupling.
     try:
         result = {
             "composite": composite,
-            "action_helper": payload.get("action_helper", ""),
+            "action_helper": payload.get("helper", ""),
             "outcome": payload.get("outcome", "unknown"),
             "ts": payload.get("ts", time.time()),
         }
@@ -844,24 +856,38 @@ def _publish_advisor_refractory_state(outer_interface, send_queue, name: str,
     })
 
 
-def _tick_self_exploration(outer_interface, state_refs: dict) -> None:
-    """Fire outer_interface.tick_self_exploration with the latest cached neuromod GABA + cached chi state + an empty
-    expression_fires list (the worker doesn't aggregate composite fires here — EXPRESSION_FIRED handler already
-    drives on_external_interaction; tick_self_exploration is the periodic advisor poll, not the composite-fire
-    path).
+def _curiosity(state_refs: dict) -> Optional[dict]:
+    """His CURIOSITY as it is now, from shared memory; None when it cannot be read (the advisor then takes its middle
+    value).
+    """
+    try:
+        if state_refs.get("_hormones") is None:
+            from titan_hcl.logic.hormonal_shm_reader import HormonalShmReader
+            state_refs["_hormones"] = HormonalShmReader()          # the levels his drives are weighed with
+        level = state_refs["_hormones"].get_hormone_levels().get("CURIOSITY")
+        return None if level is None else {"CURIOSITY": {"level": float(level)}}
+    except Exception as e:
+        logger.warning("[OuterInterfaceWorker] his curiosity could not be read: %s", e)
+        return None
+
+
+def _tick_self_exploration(outer_interface, state_refs: dict, fires: Optional[list] = None) -> list:
+    """Ask the advisor which of his fired drives he acts on now, with his GABA, CURIOSITY and chi of this moment. ->
+    the acts to ask for. Without fires it is the periodic poll that keeps the statistics alive.
     """
     try:
         gaba = float(state_refs.get("_last_neuromod_gaba", 0.5))
         neuromods = {"GABA": {"level": gaba}}
         chi_state = state_refs.get("_chi_state") or {"circulation": 0.5, "total": 0.5}
-        outer_interface.tick_self_exploration(
-            expression_fires=[],
+        return outer_interface.tick_self_exploration(
+            expression_fires=fires or [],
             neuromodulators=neuromods,
             chi=chi_state,
-            hormonal_system=None,
+            hormonal_system=_curiosity(state_refs) if fires else None,
         )
     except Exception as e:
-        logger.debug("[OuterInterfaceWorker] tick_self_exploration failed: %s", e)
+        logger.warning("[OuterInterfaceWorker] tick_self_exploration failed: %s", e)
+        return []
 
 
 def _save_dynamic_recipes_safely(outer_interface) -> None:

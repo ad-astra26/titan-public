@@ -1048,15 +1048,14 @@ class TitanHCL:
         logger.info("[TitanHCL] OUTER_DISPATCH: %d signals from %s",
                     len(signals), _dispatch_source)
 
-        # Get Trinity snapshot for context
-        trinity_snapshot = {}
-        try:
-            body_proxy = self._proxies.get("body")
-            if body_proxy:
-                snap = body_proxy.get_tensor_snapshot()
-                trinity_snapshot = snap if isinstance(snap, dict) else {}
-        except Exception:
-            pass
+        # What he feels now: a work made from his own drive is made from it. The same three parts an IMPULSE carries (`impulse_engine`).
+        bank = self._shm_reader_bank
+        parts = {"body": bank.read_inner_body_5d(), "mind": bank.read_inner_mind_15d(), "spirit": bank.read_inner_spirit_45d()}
+        if None in parts.values():
+            logger.warning("[TitanHCL] OUTER_DISPATCH: his state cannot be read (%s); the act is left out rather than made from nothing",
+                           ", ".join(p for p, v in parts.items() if v is None))
+            return
+        trinity_snapshot = {part: value["values"] for part, value in parts.items()}
 
         # Dispatch via Agency (autonomy-first — no LLM calls, no budget consumed)
         results = await self._agency.dispatch_from_nervous_signals(
