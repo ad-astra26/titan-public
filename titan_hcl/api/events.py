@@ -70,7 +70,7 @@ class EventBus:
                 d = data or {}
                 if event_type == "chat_message":
                     mode = d.get("mode", "Shadow")
-                    summary = f"\U0001f4ac [{mode}] {str(d.get('user_prompt', ''))[:80]}"
+                    summary = f"\U0001f4ac [{mode}] a conversation"
                 elif event_type == "mood_update":
                     label = d.get("label", "")
                     mood_emoji = _MOOD_EMOJI.get(label.lower(), "\U0001f3ad")

@@ -3511,12 +3511,10 @@ def create_post_hook(plugin):
         # subsystem is gone, P1. Execution-mode
         # routing is now the grounded router alone; nothing trains an IQL policy.)
 
-        # Emit event for Observatory WebSocket
+        # Emit event for Observatory WebSocket: everybody can watch it, so it says that he talked, never what was said
         try:
             if hasattr(plugin, 'event_bus') and plugin.event_bus:
                 await plugin.event_bus.emit("chat_message", {
-                    "user_prompt": user_prompt[:200],
-                    "response": response_text[:200],
                     "mode": plugin._last_execution_mode,
                     "mood": plugin.mood_engine.get_mood_label() if plugin.mood_engine else "Unknown",
                 })

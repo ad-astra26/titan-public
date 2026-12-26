@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from titan_hcl.api import visitors
 from titan_hcl.api.auth import verify_privy_token, resolve_maker_pubkey
 from titan_hcl.api.maker_presence_session import (
     session_key_from_claims, emit_maker_presence)
@@ -188,25 +189,35 @@ async def chat(req: ChatRequest, request: Request,
     channel = request.headers.get("X-Titan-Channel", "web")
     presence = _resolve_chat_presence(request, claims, user_id, channel)
     is_maker = presence.is_maker
+    visitor = visitors.is_visitor(claims, is_maker)
+    if visitor and (refusal := visitors.admit(claims, req.message)):
+        return JSONResponse(status_code=refusal[0], content={"error": refusal[1]})
     _emit_maker_presence(request, presence)   # verified turn → maker_bond
 
+    answered = False
     try:
         result = await agno_proxy.chat(
             message=req.message,
             user_id=user_id,
-            session_id=req.session_id or "default",
+            session_id=visitors.conversation_of(claims, req.session_id or "default"),
             channel=channel,
             is_maker=is_maker,
             claims_sub=privy_user_id,
             ip_hash=_compute_ip_hash(request),
         )
+        answered = int(result.get("status_code", 500)) == 200
     except Exception as e:
         logger.error("[Chat] agno_proxy.chat raised: %s", e, exc_info=True)
         return JSONResponse(
             status_code=500,
             content={"error": f"Chat pipeline error: {e}"},
         )
+    finally:
+        if visitor:
+            visitors.done(claims, answered)
 
+    if isinstance(result.get("body"), dict) and "session_id" in result["body"]:
+        result["body"]["session_id"] = req.session_id or "default"      # the caller's own number, not the one it stands for
     return _result_to_response(result)
 
 
@@ -227,16 +238,20 @@ async def chat_stream(req: ChatRequest, request: Request,
 
     privy_user_id = claims.get("sub", "") if claims else ""
     user_id = _resolve_chat_user_id(privy_user_id, req)
-    session_id = req.session_id or "default"
+    session_id = visitors.conversation_of(claims, req.session_id or "default")
     channel = request.headers.get("X-Titan-Channel", "web")
     # verified-Maker presence (see /chat).
     presence = _resolve_chat_presence(request, claims, user_id, channel)
     is_maker = presence.is_maker
+    visitor = visitors.is_visitor(claims, is_maker)
+    if visitor and (refusal := visitors.admit(claims, req.message)):
+        return JSONResponse(status_code=refusal[0], content={"error": refusal[1]})
     _emit_maker_presence(request, presence)
 
     async def _sse_relay():
         """SSE relay over CHAT_STREAM_CHUNK payloads."""
         import json as _json
+        answered = False
         try:
             async for payload in agno_proxy.chat_stream(
                 message=req.message,
@@ -260,6 +275,7 @@ async def chat_stream(req: ChatRequest, request: Request,
                     continue
                 chunk_text = payload.get("chunk", "")
                 if chunk_text:
+                    answered = True
                     yield f"data: {_json.dumps({'chunk': chunk_text})}\n\n"
                 ovg_headers = payload.get("ovg_headers") or {}
                 if ovg_headers:
@@ -279,12 +295,25 @@ async def chat_stream(req: ChatRequest, request: Request,
         except Exception as e:
             logger.error("[ChatStream] relay error: %s", e, exc_info=True)
             yield f"event: error\ndata: {{\"error\": \"relay\", \"detail\": {repr(str(e))}}}\n\n"
+        finally:
+            if visitor:
+                visitors.done(claims, answered)
 
     return StreamingResponse(
         _sse_relay(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}      # no-transform: the site would compress, and hold back, the stream,
     )
+
+
+@router.get("/limit")
+async def chat_limit(request: Request):
+    """How many messages a visitor has a day, and how many this one has left. Without a login: only the rule."""
+    claims, is_maker = None, False
+    if request.headers.get("Authorization"):
+        claims = await verify_privy_token(request)
+        is_maker = _resolve_chat_presence(request, claims, claims.get("sub", ""), "web").is_maker
+    return visitors.limit(claims, is_maker)
 
 
 
