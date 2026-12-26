@@ -1,22 +1,64 @@
 """titan_hcl.api.llm_proxy_endpoints — HTTP proxy for the LLM_DISTILL_REQUEST + LLM_SCORE_REQUEST bus topics."""
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request, Depends
 from pydantic import BaseModel, Field
 
 from titan_hcl.api.auth import verify_maker_auth
+from titan_hcl.core.kernel_rpc import _RPCRemoteRef, on_second_line
 
 
-async def _await_if_coroutine(result):
-    """Return `result` unwrapped if it's a coroutine, else as-is."""
-    if inspect.iscoroutine(result):
-        return await result
-    return result
+# One model call at a time, away from the API's own loop: the main program drops an answer of the other kind when a distill and a
+# score wait at once (LLMProxy._await_response).
+_MODEL_CALLS = ThreadPoolExecutor(max_workers=1, thread_name_prefix="model-call")
+
+
+class _NoModel(Exception):
+    """The main program has no language model proxy."""
+
+
+def _llm_proxy(plugin):
+    """`_proxies["llm"]` first: only that path is open over the line to the main program; the attribute serves a
+    plugin in this process.
+    """
+    proxies = getattr(plugin, "_proxies", None)
+    found = None
+    if proxies is not None:
+        try:
+            found = proxies.get("llm")
+        except Exception as e:
+            logger.warning("[llm-proxy] the main program did not name its model proxy: %s", e)
+    if found is None:
+        found = getattr(plugin, "llm_proxy", None)
+    if found is None:
+        raise _NoModel
+    return found
+
+
+async def _ask_the_model(request: Request, method: str, wait_s: float, **asked):
+    """The model's answer. The API goes on answering everybody else meanwhile, however long the model takes."""
+    plugin = getattr(request.app.state, "titan_hcl", None)
+    if not isinstance(plugin, _RPCRemoteRef):     # the plugin lives in this process
+        if plugin is None:
+            raise _NoModel
+        answer = getattr(_llm_proxy(plugin), method)(**asked)
+        return await answer if inspect.iscoroutine(answer) else answer
+    deadline = time.monotonic() + wait_s
+
+    def call():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return ""     # its turn came too late, the caller has gone
+        return getattr(_llm_proxy(on_second_line(plugin)), method)(**{**asked, "timeout": left})
+    return await asyncio.get_running_loop().run_in_executor(_MODEL_CALLS, call)
+
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["LLM Proxy"])
@@ -104,42 +146,19 @@ class ScoreResponse(BaseModel):
              dependencies=[Depends(verify_maker_auth)])
 async def llm_distill_endpoint(req: DistillRequest, request: Request) -> DistillResponse:
     """Proxy external HTTP request to the in-kernel `LLM_DISTILL_REQUEST` bus topic."""
-    plugin = getattr(request.app.state, "titan_hcl", None)
-    llm_proxy = None
-    if plugin is not None:
-        # Prefer dict-style access on _proxies (works in both in-process
-        # and api_subprocess RPC modes).
-        proxies = getattr(plugin, "_proxies", None)
-        if proxies is not None:
-            try:
-                llm_proxy = proxies.get("llm")
-            except Exception:
-                llm_proxy = None
-        # Fallback to attribute access (in-process tests, future direct attr)
-        if llm_proxy is None:
-            llm_proxy = getattr(plugin, "llm_proxy", None)
-    if llm_proxy is None:
+    t0 = time.perf_counter()
+    try:
+        result = await _ask_the_model(
+            request, "distill", req.timeout_s,
+            text=req.text, instruction=req.instruction, model=req.model, max_tokens=req.max_tokens, temperature=req.temperature,
+            pre_hook=req.pre_hook, post_hook=req.post_hook, channel=req.channel, timeout=req.timeout_s)
+    except _NoModel:
         return DistillResponse(
             status="no_proxy",
             error="plugin._proxies['llm'] / plugin.llm_proxy not available — "
                   "kernel may be booting",
             consumer=req.consumer,
         )
-
-    t0 = time.perf_counter()
-    try:
-        raw = llm_proxy.distill(
-            text=req.text,
-            instruction=req.instruction,
-            model=req.model,
-            max_tokens=req.max_tokens,
-            temperature=req.temperature,
-            pre_hook=req.pre_hook,
-            post_hook=req.post_hook,
-            channel=req.channel,
-            timeout=req.timeout_s,
-        )
-        result = await _await_if_coroutine(raw)
     except Exception as e:
         logger.warning("[llm-distill] proxy raised: %s", e)
         return DistillResponse(
@@ -174,34 +193,15 @@ async def llm_distill_endpoint(req: DistillRequest, request: Request) -> Distill
              dependencies=[Depends(verify_maker_auth)])
 async def llm_score_endpoint(req: ScoreRequest, request: Request) -> ScoreResponse:
     """Proxy external HTTP request to the in-kernel `LLM_SCORE_REQUEST` bus topic."""
-    plugin = getattr(request.app.state, "titan_hcl", None)
-    # Same _proxies["llm"] preference as /v4/llm-distill — see comment there.
-    llm_proxy = None
-    if plugin is not None:
-        proxies = getattr(plugin, "_proxies", None)
-        if proxies is not None:
-            try:
-                llm_proxy = proxies.get("llm")
-            except Exception:
-                llm_proxy = None
-        if llm_proxy is None:
-            llm_proxy = getattr(plugin, "llm_proxy", None)
-    if llm_proxy is None:
+    t0 = time.perf_counter()
+    try:
+        result = await _ask_the_model(request, "score", req.timeout_s, prompt=req.prompt, model=req.model, timeout=req.timeout_s)
+    except _NoModel:
         return ScoreResponse(
             status="no_proxy",
             error="plugin._proxies['llm'] / plugin.llm_proxy not available",
             consumer=req.consumer,
         )
-
-    t0 = time.perf_counter()
-    try:
-        # Same dual-context handling as /v4/llm-distill.
-        raw = llm_proxy.score(
-            prompt=req.prompt,
-            model=req.model,
-            timeout=req.timeout_s,
-        )
-        result = await _await_if_coroutine(raw)
     except Exception as e:
         logger.warning("[llm-score] proxy raised: %s", e)
         return ScoreResponse(

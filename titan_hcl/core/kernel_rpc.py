@@ -320,6 +320,18 @@ class KernelRPCClient:
         self._sock: socket.socket | None = None
         self._was_connected = False
         self._lock = threading.Lock()
+        self._second: KernelRPCClient | None = None
+
+    def second_line(self) -> "KernelRPCClient":
+        """A line of its own to the same main program, for calls that take long: this one stays free meanwhile."""
+        with self._lock:
+            if not self._was_connected:
+                raise RuntimeError("KernelRPCClient not connected — call connect() first")
+            if self._second is None:
+                second = KernelRPCClient(self._titan_id, self._connect_timeout_s)
+                second._sock, second._was_connected = second._open(), True
+                self._second = second
+            return self._second
 
     def connect(self) -> None:
         """Connect to the main program and perform the HMAC handshake, waiting up to connect_timeout_s for its boot to
@@ -413,7 +425,20 @@ class KernelRPCClient:
 
     def close(self) -> None:
         self._was_connected = False
+        second, self._second = self._second, None
+        if second is not None:
+            second._was_connected = False
+            try:
+                second._sock.shutdown(socket.SHUT_RDWR)     # a thread may be waiting on it: closing alone does not wake it
+            except (AttributeError, OSError):
+                pass
+            second._drop()
         self._drop()
+
+
+def on_second_line(plugin: "_RPCRemoteRef") -> "_RPCRemoteRef":
+    """The same place in the main program, reached over the line for long calls."""
+    return _RPCRemoteRef(plugin._client.second_line(), plugin._path)
 
 
 class _RPCRemoteRef:
