@@ -114,8 +114,9 @@ class AudioPerception:
     @staticmethod
     def _harmonic_ratio(samples: np.ndarray, sr: int) -> float:
         window = samples[:min(len(samples), sr)]
-        corr = np.correlate(window, window, mode="full")
-        corr = corr[len(corr) // 2:]
+        size = 1 << (2 * len(window) - 1).bit_length()
+        power = np.abs(np.fft.rfft(window, size)) ** 2
+        corr = np.fft.irfft(power, size)[:len(window)]
         min_lag = max(1, sr // 2000)
         max_lag = min(len(corr) - 1, sr // 50)
         if max_lag <= min_lag:

@@ -457,7 +457,7 @@ def _digest_audio(fpath: Path) -> list[float] | None:
         centroid = _audio_spectral_centroid(samples, sr)
 
         # [1] Harmonic ratio
-        harmonic = _audio_harmonic_ratio(samples, sr)
+        harmonic = _get_audio_perception()._harmonic_ratio(samples, sr)
 
         # [2] Rhythmic entropy
         rhythm = _audio_rhythmic_entropy(samples, sr)
@@ -506,30 +506,6 @@ def _audio_spectral_centroid(samples: "np.ndarray", sr: int) -> float:
 
     # Normalize: 0Hz=0.0, 8000Hz(Nyquist)=1.0
     return min(1.0, max(0.0, centroid_hz / (sr / 2)))
-
-
-def _audio_harmonic_ratio(samples: "np.ndarray", sr: int) -> float:
-    """Consonance measure via autocorrelation peak strength, 0-1."""
-    import numpy as np
-
-    # Autocorrelation of a 1-second window
-    window = samples[:min(len(samples), sr)]
-    corr = np.correlate(window, window, mode="full")
-    corr = corr[len(corr) // 2:]  # Keep positive lags
-
-    # Skip lag 0 (always 1.0), find strongest peak in musical range (50-2000Hz)
-    min_lag = max(1, sr // 2000)  # 2000 Hz
-    max_lag = min(len(corr) - 1, sr // 50)  # 50 Hz
-
-    if max_lag <= min_lag:
-        return 0.5
-
-    segment = corr[min_lag:max_lag + 1]
-    peak = np.max(segment)
-    base = corr[0] + 1e-10
-
-    ratio = peak / base
-    return min(1.0, max(0.0, ratio))
 
 
 def _audio_rhythmic_entropy(samples: "np.ndarray", sr: int) -> float:
