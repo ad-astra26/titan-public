@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from titan_hcl.bus import CHAT_MODE_OWN_WORDS
 from titan_hcl.api import auth, create_app, visitors
 
 KEY = "a-key-only-this-test-knows"
@@ -23,7 +24,7 @@ NOON = datetime(2026, 12, 26, 12, tzinfo=timezone.utc).timestamp()
 class Agno:
     """Stands where his chat worker answers; keeps what it was asked."""
     def __init__(self):
-        self.asked, self.fails, self.during = [], False, None
+        self.asked, self.fails, self.during, self.mode = [], False, None, "Shadow"
 
     async def chat(self, **turn):
         self.asked.append(turn)
@@ -31,7 +32,7 @@ class Agno:
             await self.during()
         if self.fails:
             return {"status_code": 500, "body": {"error": "the model is away"}}
-        return {"status_code": 200, "body": {"response": "hello", "session_id": turn["session_id"], "mode": "Shadow", "mood": "calm"}}
+        return {"status_code": 200, "body": {"response": "hello", "session_id": turn["session_id"], "mode": self.mode, "mood": "calm"}}
 
     async def chat_stream(self, **turn):
         self.asked.append(turn)
@@ -39,7 +40,7 @@ class Agno:
             yield {"error": "the model is away"}
             return
         yield {"chunk": "hello"}
-        yield {"done": True, "mode": "Shadow"}
+        yield {"done": True, "mode": self.mode}
 
 
 @pytest.fixture
@@ -106,6 +107,13 @@ def test_a_reload_of_the_api_does_not_give_the_day_back(his):
 def test_a_message_he_could_not_answer_does_not_count(his, path):
     his.agno.fails = True
     his.say("ann", path=path)
+    assert his.left("ann")["left"] == visitors.PER_DAY
+
+
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+def test_what_he_says_without_his_language_model_does_not_count(his, path):
+    his.agno.mode = CHAT_MODE_OWN_WORDS
+    assert "hello" in his.say("ann", path=path).text
     assert his.left("ann")["left"] == visitors.PER_DAY
 
 

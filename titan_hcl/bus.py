@@ -236,6 +236,7 @@ OBSERVATORY_EVENT = "OBSERVATORY_EVENT"  # kernel/spirit → api (WebSocket emit
 
 CHAT_REQUEST = "CHAT_REQUEST"      # api_subproc → agno_worker (was chat_handler pre-; dst rerouted, semantics preserved)
 CHAT_RESPONSE = "CHAT_RESPONSE"    # agno_worker → api_subproc (was chat_handler pre)
+CHAT_MODE_OWN_WORDS = "own_words"  # `mode` of an answer he gave without his language model: nobody scores it or learns from it
 CHAT_STREAM_REQUEST = "CHAT_STREAM_REQUEST"   # api_subproc → agno_worker (SSE path; NEW)
 CHAT_STREAM_CHUNK = "CHAT_STREAM_CHUNK"       # agno_worker → api_subproc (per-token; correlation_id; NEW)
 AGNO_WORKER_READY = "AGNO_WORKER_READY"       # agno_worker → guardian_HCL (once on boot; NEW)

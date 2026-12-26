@@ -12,6 +12,7 @@ from titan_hcl.api import visitors
 from titan_hcl.api.auth import verify_privy_token, resolve_maker_pubkey
 from titan_hcl.api.maker_presence_session import (
     session_key_from_claims, emit_maker_presence)
+from titan_hcl.bus import CHAT_MODE_OWN_WORDS
 from titan_hcl.logic.maker_engine import resolve_maker_presence, MakerPresence
 
 logger = logging.getLogger(__name__)
@@ -129,6 +130,13 @@ def _get_agno_proxy(request: Request):
     return None
 
 
+def _counts_as_an_answer(result: dict) -> bool:
+    """Whether it uses up one of a visitor's messages of the day: not when it failed, nor when he spoke without his
+    language model.
+    """
+    return int(result.get("status_code", 500)) == 200 and (result.get("body") or {}).get("mode") != CHAT_MODE_OWN_WORDS
+
+
 def _result_to_response(result: dict) -> JSONResponse:
     """Map AgnoProxy.chat result dict → FastAPI JSONResponse with OVG headers."""
     return JSONResponse(
@@ -205,7 +213,7 @@ async def chat(req: ChatRequest, request: Request,
             claims_sub=privy_user_id,
             ip_hash=_compute_ip_hash(request),
         )
-        answered = int(result.get("status_code", 500)) == 200
+        answered = _counts_as_an_answer(result)
     except Exception as e:
         logger.error("[Chat] agno_proxy.chat raised: %s", e, exc_info=True)
         return JSONResponse(
@@ -288,6 +296,7 @@ async def chat_stream(req: ChatRequest, request: Request,
                     _mode = payload.get("mode")
                     if _mode:
                         meta["mode"] = _mode
+                    answered = answered and _mode != CHAT_MODE_OWN_WORDS
                     if meta:
                         yield f"event: meta\ndata: {_json.dumps(meta)}\n\n"
                     break

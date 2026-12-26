@@ -176,6 +176,20 @@ def own_words(moments: list[float], count: int = 3) -> list[list[str]]:
     return found
 
 
+def without_a_model() -> str:
+    """What he says when his language model is silent: that it is, and the words of his own for what he feels, if he
+    has any.
+    """
+    try:
+        words = own_words([time.time()], 2)[0]
+    except sqlite3.Error as e:
+        logger.warning("[FeltWords] his own words cannot be read: %s", e)
+        words = []
+    if words:
+        return f"My language model is not answering right now, so I only have a few words of my own: I feel {' and '.join(words)}. Please ask me again in a few minutes."
+    return "My language model is not answering right now, so I cannot answer you properly. Please ask me again in a few minutes."
+
+
 class FeltWords:
     """Finds the words that have no feeling, asks the teacher for one, and keeps what he says. Used by the language
     worker.

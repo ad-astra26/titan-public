@@ -559,6 +559,13 @@ def _what_he_said(run_output) -> str:
     return str(run_output.content if hasattr(run_output, "content") else run_output)
 
 
+async def _in_his_own_words() -> str:
+    def say():
+        from titan_hcl.logic.felt_words import without_a_model     # only now: it brings 23 MB, and most days it is not needed
+        return without_a_model()
+    return await asyncio.to_thread(say)
+
+
 async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                                name: str, stats_ref: dict) -> None:
     """Dispatch a CHAT_REQUEST through the Agno Agent."""
@@ -595,6 +602,7 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
 
     response_text = ""
     error_str: Optional[str] = None
+    by_himself = False     # his language model was silent and he said it in words of his own
     try:
         try:
             _dream_reader = getattr(worker_plugin, '_dream_reader', None)
@@ -751,7 +759,10 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
                          stats_ref.get("in_flight", 0),
                          heaviness=getattr(worker_plugin, "_current_turn_heaviness", 0.0))
 
-        response_text = _what_he_said(run_output)
+        try:
+            response_text = _what_he_said(run_output)
+        except ModelDidNotAnswer:
+            response_text, by_himself = await _in_his_own_words(), True
         run_agent = run_output = None
 
     except Exception as e:
@@ -766,7 +777,7 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
         _reg = getattr(worker_plugin, "_last_surfaced_items", None)
         _chat_id = f"{user_id}:{session_id}"
         _surfaced = _reg.pop(_chat_id, []) if isinstance(_reg, dict) else []
-        if _surfaced and response_text:
+        if _surfaced and response_text and not by_himself:
             from titan_hcl.synthesis.cited_use import (
                 CitedUseDetector, SurfacedItem,
             )
@@ -871,7 +882,7 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
         "request_id": request_id,
         "response": response_text,
         "session_id": session_id,
-        "mode": getattr(worker_plugin, "_last_execution_mode", "") or "",
+        "mode": bus.CHAT_MODE_OWN_WORDS if by_himself else getattr(worker_plugin, "_last_execution_mode", "") or "",
         "mood": "Unknown",  # populated post-Chunk-K when mood SHM read wires in
         "state_narration": None,
         "state_snapshot": None,
@@ -883,7 +894,7 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
     }
     _send(send_queue, CHAT_RESPONSE, name, src, response_payload, rid=rid)
 
-    if error_str is None:
+    if error_str is None and not by_himself:
         stats_ref["total_chats_24h"] = stats_ref.get("total_chats_24h", 0) + 1
         stats_ref["last_chat_ts"] = time.time()
 
@@ -986,7 +997,11 @@ async def _handle_chat_stream_request(msg: dict, agent, worker_plugin,
         finally:
             if isinstance(_sem, asyncio.Semaphore):
                 _sem.release()
-        response_text = _what_he_said(run_output)
+        by_himself = False
+        try:
+            response_text = _what_he_said(run_output)
+        except ModelDidNotAnswer:
+            response_text, by_himself = await _in_his_own_words(), True
         # Release the dead per-call agent + RunResponse before the post-LLM
         # processing below (see _handle_chat_request for rationale).
         run_agent = run_output = None
@@ -1015,7 +1030,7 @@ async def _handle_chat_stream_request(msg: dict, agent, worker_plugin,
 
         reasoning_id = getattr(worker_plugin, "_last_reasoning_id", None)
         worker_plugin._last_reasoning_id = None
-        exec_mode = getattr(worker_plugin, "_last_execution_mode", "") or ""
+        exec_mode = bus.CHAT_MODE_OWN_WORDS if by_himself else getattr(worker_plugin, "_last_execution_mode", "") or ""
 
         # ── 4. Final done frame with ovg_headers + reasoning_id + mode ──
         _send(send_queue, CHAT_STREAM_CHUNK, name, src, {
@@ -1028,8 +1043,9 @@ async def _handle_chat_stream_request(msg: dict, agent, worker_plugin,
             "ts": time.time(),
         }, rid=rid)
 
-        stats_ref["total_chats_24h"] = stats_ref.get("total_chats_24h", 0) + 1
-        stats_ref["last_chat_ts"] = time.time()
+        if not by_himself:
+            stats_ref["total_chats_24h"] = stats_ref.get("total_chats_24h", 0) + 1
+            stats_ref["last_chat_ts"] = time.time()
     except Exception as e:
         logger.exception("[AgnoWorker] chat_stream failed: %s", e)
         _send(send_queue, CHAT_STREAM_CHUNK, name, src, {

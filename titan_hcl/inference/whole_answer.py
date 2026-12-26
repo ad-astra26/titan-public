@@ -1,7 +1,9 @@
 """The model behind Titan's voice: what it returns is a whole answer, or it says that there is none."""
+import asyncio
 import copy
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -31,6 +33,7 @@ class WholeAnswerModel(OpenAILike):
     """`main_model` is asked once more, with twice the room, when an answer is empty or was cut."""
 
     main_model: Optional[str] = None
+    answer_within_s: float = 15.0
 
     def get_request_params(self, *args, **kwargs):
         params = super().get_request_params(*args, **kwargs)
@@ -44,7 +47,8 @@ class WholeAnswerModel(OpenAILike):
         return parsed
 
     async def ainvoke(self, *args, **kwargs):
-        first = await super().ainvoke(*args, **kwargs)
+        deadline = time.monotonic() + self.answer_within_s
+        first = await self._in_time(deadline, *args, **kwargs)
         if _is_whole(first):
             return first
         self._say(first, "asking once more")
@@ -53,7 +57,7 @@ class WholeAnswerModel(OpenAILike):
         again.max_tokens = self.max_tokens and 2 * self.max_tokens
         second = None
         try:
-            second = await OpenAILike.ainvoke(again, *args, **kwargs)
+            second = await again._in_time(deadline, *args, **kwargs)
             if _is_whole(second):
                 return second
             again._say(second, "keeping its whole sentences")
@@ -64,6 +68,12 @@ class WholeAnswerModel(OpenAILike):
                 response.content = text
                 return response
         raise ModelProviderError(message="no answer: empty or without one whole sentence, twice", model_name=self.name, model_id=again.id)
+
+    async def _in_time(self, deadline: float, *args, **kwargs):
+        try:
+            return await asyncio.wait_for(super().ainvoke(*args, **kwargs), max(0.0, deadline - time.monotonic()))
+        except asyncio.TimeoutError:
+            raise ModelProviderError(message=f"no answer within {self.answer_within_s:.0f} s", model_name=self.name, model_id=self.id) from None
 
     def _say(self, response, what_now: str) -> None:
         logger.warning("[WholeAnswer] %s gave %d characters after %d of thinking (finish_reason=%s, max_tokens=%s): %s", self.id,

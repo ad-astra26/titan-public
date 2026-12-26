@@ -121,9 +121,9 @@ def test_the_second_try_failing_keeps_the_whole_part_of_the_first(talk):
     assert answer["response"] == "The river is the Vltava."
 
 
-def test_empty_twice_is_said_openly(talk):
+def test_empty_twice_is_said_openly(talk, titan_data_dir):
     answer, guard, asked = talk([("", "length"), ("", "stop")])
-    assert answer["response"] == "" and "did not answer" in answer["error"]
+    assert "language model is not answering" in answer["response"] and answer["mode"] == "own_words"
     assert guard == [] and len(asked) == 2
 
 

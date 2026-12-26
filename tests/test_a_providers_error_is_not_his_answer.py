@@ -60,11 +60,10 @@ def _ask(provider, handler_name, kind):
     return [m for m in list(sent.queue) if m["type"] in (bus.CHAT_RESPONSE, bus.CHAT_STREAM_CHUNK)], stats
 
 
-def test_a_failed_model_is_an_error_and_not_an_answer(provider, caplog):
+def test_a_failed_model_is_said_in_his_own_words(provider, caplog):
     (reply,), stats = _ask(provider, "_handle_chat_request", bus.CHAT_REQUEST)
-    assert not reply["payload"]["response"], reply["payload"]["response"]
     http = _translate_reply(reply, "s1")
-    assert http["status_code"] >= 500
+    assert "language model is not answering" in http["body"]["response"] and http["body"]["mode"] == bus.CHAT_MODE_OWN_WORDS
     assert "past due" not in json.dumps(http), "the visitor reads the provider's bill"
     assert BILL in caplog.text, "the operator must be able to read why"
     assert stats["total_chats_24h"] == 0
@@ -73,8 +72,8 @@ def test_a_failed_model_is_an_error_and_not_an_answer(provider, caplog):
 def test_the_same_for_the_streamed_chat(provider):
     parts, stats = _ask(provider, "_handle_chat_stream_request", bus.CHAT_STREAM_REQUEST)
     assert "past due" not in json.dumps([p["payload"] for p in parts])
-    assert not "".join(p["payload"]["chunk"] for p in parts)
-    assert parts[-1]["payload"]["done"] and parts[-1]["payload"]["error"]
+    assert "language model is not answering" in "".join(p["payload"]["chunk"] for p in parts)
+    assert parts[-1]["payload"]["done"] and parts[-1]["payload"]["mode"] == bus.CHAT_MODE_OWN_WORDS
     assert stats["total_chats_24h"] == 0
 
 

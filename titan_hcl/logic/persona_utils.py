@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 
+from titan_hcl.bus import CHAT_MODE_OWN_WORDS
 from titan_hcl.utils.titan_api_client import get_json, post_json
 
 logger = logging.getLogger(__name__)
@@ -426,7 +427,8 @@ class PersonaAgent:
             elapsed = time.time() - start
             self.total_latency += elapsed
 
-            if resp.status_code == 200:
+            silent = resp.status_code == 200 and resp.json().get("mode") == CHAT_MODE_OWN_WORDS      # his language model did not answer: nothing to score
+            if resp.status_code == 200 and not silent:
                 data = resp.json()
                 self.successes += 1
                 return {
@@ -456,7 +458,7 @@ class PersonaAgent:
                     "response": "",
                     "mode": "Error",
                     "mood": "N/A",
-                    "status_code": resp.status_code,
+                    "status_code": 503 if silent else resp.status_code,
                 }
         except Exception as e:
             elapsed = time.time() - start
