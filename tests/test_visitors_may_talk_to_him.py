@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from titan_hcl.api import auth, create_app, visitors
 
 KEY = "a-key-only-this-test-knows"
-OUTSIDE, HERE = ("203.0.113.10", 40000), ("127.0.0.1", 40000)
+OUTSIDE, HERE = ("192.0.2.7", 40000), ("127.0.0.1", 40000)
 NOON = datetime(2026, 12, 26, 12, tzinfo=timezone.utc).timestamp()
 
 
