@@ -435,6 +435,7 @@ class AgencyModule:
             "action_type": _derive_action_type(helper_name, posture),
             "success": success,
             "result": result_text[:500],  # Truncate for bus
+            "work": (result or {}).get("file_path") or "",      # the picture or sound he made, if he made one
             "enrichment_data": enrichment,
             "error": error,
             "reasoning": reasoning,
@@ -562,6 +563,7 @@ class AgencyModule:
                         trinity_snapshot=trinity_snapshot,
                         helper_params=params,  # P0/fix#2: carry query/target so a revisit faithfully re-poses this no-prompt attempt
                     )
+                    action_result.update(drive=system, urge=urgency)
                     results.append(action_result)
                     dispatched = True
                     self._last_dispatch_ts[helper_name] = time.time()

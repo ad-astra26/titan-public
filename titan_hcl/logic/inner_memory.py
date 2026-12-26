@@ -355,11 +355,11 @@ class InnerMemoryStore:
         file_path: str = "",
         triggering_program: str = "",
         posture: str = "",
-        assessment_score: float = 0.0,
+        assessment_score: Optional[float] = None,
         hormone_level: float = 0.0,
         trinity_snapshot: Optional[dict] = None,
     ) -> None:
-        """Record a creative work with its generative context."""
+        """Record a creative work with its generative context. No mark is not a bad mark: None."""
         now = time.time()
         self._client.write(
             "INSERT INTO creative_works "

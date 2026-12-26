@@ -2031,10 +2031,11 @@ class SocialXGateway:
                         _cw_when = f"{int(_cw_age_s / 86400)}d ago"
                     else:
                         _cw_when = "earlier this week+"
-                    _cw_score = float(_cw.get("assessment_score", 0.0))
+                    _cw_score = _cw.get("assessment_score")
                     _cw_trig = str(_cw.get("triggering_program", "")).strip()
-                    _cw_line = (f"Recent specific work: {_cw_type} ({_cw_when}, "
-                                f"self-assessed quality={_cw_score:.2f}")
+                    _cw_line = f"Recent specific work: {_cw_type} ({_cw_when}"
+                    if _cw_score is not None:       # what he made from his own drive has no mark
+                        _cw_line += f", self-assessed quality={float(_cw_score):.2f}"
                     if _cw_trig:
                         _cw_line += f", driven by {_cw_trig}"
                     _cw_line += ")"

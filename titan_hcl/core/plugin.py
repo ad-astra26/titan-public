@@ -989,15 +989,7 @@ class TitanHCL:
                     mem.record_event("create", program="CREATIVITY")
                     _work_type = "art" if helper_name == "art_generate" else "audio"
                     _file_path = result.get("file_path", "")
-                    mem.record_creative_work(
-                        work_type=_work_type,
-                        file_path=_file_path,
-                        triggering_program=result.get("triggering_program", ""),
-                        posture=result.get("posture", ""),
-                        # Same fix as action_chains above — assessment
-                        # score lives at result["assessment"]["score"].
-                        assessment_score=_assessment_score,
-                    )
+                    self._write_down_work(result)
                     # Archive to ObservatoryDB for gallery/feed (in thread — non-blocking)
                     obs_db = getattr(self, "_observatory_db", None)
                     if obs_db and _file_path:
@@ -1034,6 +1026,24 @@ class TitanHCL:
                     "./data/neural_nervous_system/expression_state.json")
         except Exception as e:
             logger.warning("[TitanHCL] Expression feedback error: %s", e)
+
+    def _write_down_work(self, result: dict) -> None:
+        """A picture or a sound he made, into his memory: the file, the drive, how strong the wish was, and what he felt
+        when he made it. Without this he cannot learn what an act does to him.
+        """
+        kind = {"art_generate": "art", "audio_generate": "audio"}.get(result.get("helper"))
+        if not kind or not result.get("success"):
+            return
+        try:
+            if not hasattr(self, "_inner_memory"):
+                from titan_hcl.logic.inner_memory import InnerMemoryStore
+                self._inner_memory = InnerMemoryStore("./data/inner_memory.db")
+            self._inner_memory.record_creative_work(
+                work_type=kind, file_path=result.get("work", ""), triggering_program=result.get("drive", ""), posture=result.get("posture", ""),
+                assessment_score=(result.get("assessment") or {}).get("score"),       # None: nobody gave it a mark
+                hormone_level=result.get("urge", 0.0), trinity_snapshot=result.get("trinity_before"))
+        except Exception as e:
+            logger.warning("[TitanHCL] a work of his could not be written down (%s): %s", result.get("work"), e)
 
     async def _handle_outer_dispatch(self, msg: dict) -> None:
         """Handle OUTER_DISPATCH from two sources: 1. Neural NS program fires (system=CREATIVITY/IMPULSE/etc.) 2. Self-
@@ -1078,6 +1088,8 @@ class TitanHCL:
                     }
                 except Exception:
                     pass
+
+            self._write_down_work(result)
 
             # Same empty-payload guard as the normal-path publisher above
             _auto_helper = str(result.get("helper") or "").strip()

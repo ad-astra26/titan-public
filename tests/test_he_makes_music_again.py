@@ -79,7 +79,8 @@ def _plays(home, message) -> list:
     registry, told = HelperRegistry(), _Bus()
     registry.register(AudioGenerateHelper(output_dir=str(home / "data/studio_exports"), max_duration=60, sample_rate=2000,
                                           media_queue_dir=str(home / "data/media_queue")))
-    he = types.SimpleNamespace(_shm_reader_bank=ShmReaderBank(), _agency=AgencyModule(registry=registry), _agency_assessment=None, bus=told, _proxies={})
+    he = types.SimpleNamespace(_shm_reader_bank=ShmReaderBank(), _agency=AgencyModule(registry=registry), _agency_assessment=None, bus=told, _proxies={},
+                               _write_down_work=lambda work: None)      # his memory has a test of its own: test_he_remembers_what_he_made.py
     asyncio.run(TitanHCL._handle_outer_dispatch(he, message))
     return sorted((home / "data/media_queue").glob("*.wav"))
 

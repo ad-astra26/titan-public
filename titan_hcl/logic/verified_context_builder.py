@@ -608,8 +608,8 @@ class StoreRouter:
                 time_params + [limit]
             ).fetchall()
             return [{"content": f"Created {r['work_type']}: {r['file_path'] or 'untitled'} "
-                                f"(score={r['assessment_score']:.2f}, "
-                                f"trigger={r['triggering_program']})",
+                                + ("(" if r["assessment_score"] is None else f"(score={r['assessment_score']:.2f}, ")
+                                + f"trigger={r['triggering_program']})",
                      "source": "inner_memory.db:creative_works",
                      "timestamp": r["timestamp"]}
                     for r in rows]
