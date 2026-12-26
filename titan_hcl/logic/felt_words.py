@@ -29,6 +29,7 @@ LOOKED_AT_EVERY_S = 3600.0
 STILL = 0.02                # a value that moves less than this says nothing about him, and is damped by it
 FAR = 3.0
 LEAST_NAMES = 5
+NEAR = 0.3                  # a word less like a moment than this does not describe it
 TRIES = 3
 
 
@@ -148,6 +149,31 @@ def likeness(one, other) -> float:
         return 0.0
     size = float(np.linalg.norm(one) * np.linalg.norm(other))
     return float(one @ other) / size if size > 1e-9 else 0.0
+
+
+def own_words(moments: list[float], count: int = 3) -> list[list[str]]:
+    """For each moment the words of his own nearest to what he felt then, the nearest first; words that pull apart do
+    not stand together. An empty list: it is longer ago than his usual level reaches, nobody wrote his state down,
+    or it was an ordinary moment.
+    """
+    from titan_hcl.core.shadow_data_dir import resolve_data_path
+    con = sqlite3.connect(f"file:{os.path.abspath(resolve_data_path('data/inner_memory.db'))}?mode=ro", uri=True, timeout=5.0)
+    try:
+        words = [(w, feeling(f)) for w, f in con.execute("SELECT word, feeling FROM vocabulary WHERE word_type = 'adjective' AND feeling IS NOT NULL")]
+    finally:
+        con.close()
+    found = []
+    for moment in moments:
+        felt = now(at(moment)) if time.time() - moment < DAYS * 86400 else None
+        chosen: list[tuple[str, np.ndarray]] = []
+        if felt is not None and np.abs(felt).max() >= 1.0:
+            for near, word, meaning in sorted(((likeness(felt, m), w, m) for w, m in words), key=lambda x: (-x[0], x[1])):
+                if near < NEAR or len(chosen) == count:
+                    break
+                if all(likeness(meaning, other) >= NEAR for _, other in chosen):
+                    chosen.append((word, meaning))
+        found.append([word for word, _ in chosen])
+    return found
 
 
 class FeltWords:

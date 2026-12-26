@@ -6306,6 +6306,16 @@ async def creative_works(
         items.sort(key=lambda x: x["timestamp"], reverse=True)
         items = items[:limit]
 
+        # What he felt when he made it, in words of his own
+        from titan_hcl.logic import felt_words
+        try:
+            felt = await asyncio.to_thread(felt_words.own_words, [item["timestamp"] for item in items])
+        except sqlite3.Error as e:
+            logger.warning("[Dashboard] creative-works: his words for them cannot be read: %s", e)
+            felt = [[] for _ in items]
+        for item, words in zip(items, felt):
+            item["felt"] = words
+
         # Counts
         art_total = sum(1 for _ in studio_dir.glob("**/*.jpg")) if studio_dir.exists() else 0
         audio_total = sum(1 for _ in studio_dir.glob("**/*.wav")) if studio_dir.exists() else 0
