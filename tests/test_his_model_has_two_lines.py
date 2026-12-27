@@ -174,6 +174,17 @@ def test_each_call_says_what_it_cost(two, caplog):
     assert "for=person" in said[0] and "for=background" in said[1]
 
 
+def test_a_conversation_is_kept_and_goes_on(two, tmp_path):
+    from agno.db.sqlite import AsyncSqliteDb
+
+    async def turns():
+        for text in ("My cat is called Mia.", "What is my cat called?"):        # a new agent each time, as in his chat: only the store connects them
+            await Agent(model=_he(two).get_agno_model(), db=AsyncSqliteDb(db_file=str(tmp_path / "s.db")), add_history_to_context=True,
+                        telemetry=False).arun(text, session_id="one", user_id="p")
+    asyncio.run(turns())
+    assert "My cat is called Mia." in str(two[0].asked[-1]["messages"])
+
+
 @pytest.mark.parametrize("name", ["openrouter", "ollama_cloud", "custom", "venice"])
 def test_no_chat_model_is_without_an_upper_length(name):
     model = get_provider(name, {f"{name}_api_key": "k", "custom_llm_api_key": "k"}).get_agno_model()

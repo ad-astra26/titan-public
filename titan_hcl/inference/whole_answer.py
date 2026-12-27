@@ -51,7 +51,8 @@ class WholeAnswerModel(OpenAILike):
 
     def _parse_provider_response(self, response, *args, **kwargs):
         parsed = super()._parse_provider_response(response, *args, **kwargs)
-        parsed.provider_data = {**(parsed.provider_data or {}), "finish_reason": response.choices[0].finish_reason, "usage": response.usage}
+        parsed.provider_data = {**(parsed.provider_data or {}), "finish_reason": response.choices[0].finish_reason}
+        parsed.used = response.usage           # not in provider_data: agno stores that with the conversation, and cannot store this
         return parsed
 
     async def ainvoke(self, *args, **kwargs):
@@ -111,7 +112,7 @@ class WholeAnswerModel(OpenAILike):
             words = sum(len(str(getattr(m, "content", ""))) for m in (kwargs.get("messages") or (args[0] if args else [])))
             with _lines.counted(self.line, self.id, words // 3, self.max_tokens or 1300, True) as used:
                 response = await asyncio.wait_for(super().ainvoke(*args, **kwargs), within)
-                usage = (response.provider_data or {}).get("usage")
+                usage = getattr(response, "used", None)
                 used(getattr(usage, "prompt_tokens", 0) or 0, getattr(usage, "completion_tokens", 0) or 0)
             self.line.answered()
             _lines.say(self.line, self.id, usage, time.monotonic() - start, True)
