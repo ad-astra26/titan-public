@@ -188,7 +188,7 @@ daily_nft_enabled = false
 # ZK Compression — Uses compressed on-chain storage to save costs.
 zk_compression_enabled = false
 # Permanent Backups — Stores Titan's backups permanently on Arweave.
-# Tip: Not ready for a new Titan in this version, leave it off and make copies of his data yourself. It would cost real SOL as long as he lives.
+# Tip: Costs real SOL as long as he lives, so it is off until his maker says yes. Switch [backup.fund] on with it.
 backup_arweave_enabled = false        # Uploads happen only on mainnet and need a funded deposit
 # Transaction Fees — How Titan sets blockchain fees: economy, market, or fixed.
 # Tip: "economy" is cheapest but may confirm slower.

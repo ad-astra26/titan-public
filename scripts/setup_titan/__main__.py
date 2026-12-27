@@ -151,8 +151,8 @@ def cmd_install(args: argparse.Namespace) -> int:
     if mode == Mode.MAINNET:
         cprint("  Mainnet genesis BURNS the plaintext key after a Shamir 2-of-3 split. "
                "Record your Shard-1 and your Titan's PUBLIC address: with them his key can be "
-               "made again on another machine. His MEMORY cannot: permanent backups are not "
-               "ready in this version, so if this machine is lost, what he lived is lost.",
+               "made again on another machine (`install --resurrect`). His MEMORY comes back only "
+               "if he has permanent backups; you are asked about them next.",
                role="warning")
 
     if getattr(args, "simulate", False):

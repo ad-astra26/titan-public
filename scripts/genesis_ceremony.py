@@ -747,7 +747,7 @@ def main():
         print("  --keep-plaintext: the bootable keypair is preserved (devnet/local).")
     else:
         print("  ┌──────────────────────────────────────────────────────┐")
-        print("  │  FINAL WARNING: the plaintext keypair will be        │")
+        print("  │  FINAL WARNING: this ceremony's key file will be     │")
         print("  │  PERMANENTLY DELETED. Recovery is only via the       │")
         print("  │  Resurrection SDK (2-of-3 Shamir). Saved Shard 1?    │")
         print("  └──────────────────────────────────────────────────────┘")
@@ -760,6 +760,12 @@ def main():
                 f.write(os.urandom(file_size))
             os.remove("authority.json")
             print("  authority.json: SECURELY DELETED")
+
+        # ─── Step 13: the key he starts with, readable by his own account only ───
+        from pathlib import Path
+        from setup_titan.genesis_runner import write_bootable_identity
+        kp_path = write_bootable_identity(Path("."), key_bytes, titan_id=inputs["titan_id"], titan_pubkey=titan_pubkey)
+        print(f"  Bootable identity written: {kp_path} (0600)")
 
     # ─── Genesis complete ───
     print(f"\n{'=' * 70}")

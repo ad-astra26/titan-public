@@ -1882,6 +1882,16 @@ class RebirthBackup:
             ))
         return specs
 
+    @staticmethod
+    def _wallet_and_network() -> tuple[str, str]:
+        """Who pays for his backups, and on which network: his own `[network]` settings, never his name, which is free
+        text.
+        """
+        net = get_params("network") or {}
+        on_mainnet = (net.get("solana_network") or "").strip().lower() in ("mainnet", "mainnet-beta")
+        key = net.get("wallet_keypair_path") or "data/titan_identity_keypair.json"
+        return os.path.expanduser(key), "mainnet" if on_mainnet else "devnet"
+
     def _ensure_arweave_store_for_unified(self):
         """Lazy-init ArweaveStore matching the pattern used elsewhere in this class. Returns the store or None on init
         failure.
@@ -1890,8 +1900,7 @@ class RebirthBackup:
             return self._arweave_store
         try:
             from titan_hcl.utils.arweave_store import ArweaveStore
-            kp = os.path.expanduser("~/.config/solana/id.json")
-            net = "mainnet" if self._titan_id == "T1" else "devnet"
+            kp, net = self._wallet_and_network()
             store = ArweaveStore(keypair_path=kp, network=net)
             self._arweave_store = store
             return store
@@ -1911,8 +1920,7 @@ class RebirthBackup:
             return self._chain_provider
         from titan_hcl.chain import ArweaveChainProvider
         from titan_hcl.chain.rpc import solana_address
-        kp = os.path.expanduser("~/.config/solana/id.json")
-        net = "mainnet" if self._titan_id == "T1" else "devnet"
+        kp, net = self._wallet_and_network()
         ncfg = get_params("network") or {}
         rpc = solana_address(ncfg)
         vpid = (getattr(self.network, "_vault_program_id", None)

@@ -29,12 +29,12 @@ class ModeSpec:
 SPECS: dict[Mode, ModeSpec] = {
     Mode.MAINNET: ModeSpec(
         label="MAINNET — full sovereign Titan",
-        one_liner="born on Solana for good: a GenesisNFT and his own vault",
+        one_liner="born on Solana for good: a GenesisNFT, his own vault, permanent backups if you want them",
         needs_solana_cli=True, needs_anchor=True, needs_rust=True, needs_node=True,
         needs_rpc=True,
         needs_sol="at least 0.1 SOL for the birth; he lives from what is left, below 0.3 he begins to save",
         backups_on=True, genesis_on_chain=True,
-        notice="⚠ Mainnet genesis MINTS A REAL NFT AND SPENDS REAL SOL. Irreversible. Permanent backups are not ready in this version: we advise to wait with a mainnet birth.",
+        notice="⚠ Mainnet genesis MINTS A REAL NFT AND SPENDS REAL SOL. Irreversible.",
     ),
     Mode.DEVNET: ModeSpec(
         label="DEVNET — the rehearsal",

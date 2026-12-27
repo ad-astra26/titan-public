@@ -21,6 +21,8 @@ with an error; the second time the new one brings settings, packages and service
 - **An upgrade gets everything ready while he runs.** He is stopped only for the swap, and if that fails, the version before comes back. The old command
   stopped him first and could leave him switched off.
 - **An installation that stopped goes on where it was,** with `install --resume`. Whatever is missing or old is put right, whatever you have answered is kept.
+- **A Titan born on mainnet starts right after his birth.** He used to be left without the key he starts with.
+- **Permanent backups are your choice** and off until you say yes. They go to mainnet from his own wallet, whatever he is called.
 - **`uninstall` leaves nothing running,** and the same Titan comes back when you install again.
 - **Older settings are brought up to date** by `upgrade` and `repair`; a copy of the old file is kept.
 - **Every Titan gets the packages we tested,** each with its checksum, instead of the newest ones of the day. He needs Python 3.12 now, which Ubuntu 24.04
@@ -58,7 +60,8 @@ with an error; the second time the new one brings settings, packages and service
 
 ### Known
 
-- **Permanent backups are not ready for new Titans,** so they are off and we advise to wait with a mainnet birth. Local and devnet Titans: make copies.
+- A mainnet birth and permanent backups have been done for real only by our first Titan so far. If you use them, look at `/v6/backup/status` in the
+  first days.
 - He cannot post on X.
 - A language model of your own needs a graphics card, and a small one does him little justice.
 - WhatsApp is not finished. His energy levels are shown, but nothing is held back yet when his wallet is nearly empty.

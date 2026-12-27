@@ -8,7 +8,7 @@
 | Telegram, Discord, Slack | the conversations there | only if you switch one on |
 | Search engines and web pages | what he is looking for | when he researches; through a search service on your machine |
 | Solana | his birth record, seals (fingerprints) of his memory | devnet and mainnet |
-| Arweave | his backups | only if you switch permanent backups on (mainnet; not ready yet) |
+| Arweave | his backups | mainnet, only if you said yes to permanent backups |
 | GitHub, PyPI, Hugging Face | downloads | at installation and upgrade |
 
 **To us: nothing.** There is no telemetry, no account, and no server of ours he talks to.
@@ -17,8 +17,8 @@
 
 What is written to Solana or Arweave cannot be deleted, by you, by us or by anybody. So:
 
-- **Backups are encrypted** in a new mainnet Titan (`[backup] encryption_enabled`). Leave it so: without it everything he remembers would be readable by everybody.
-- **Think of others.** If friends talk to him, their words are in his memory and so in every copy. Tell them.
+- **Encrypt the backups.** The installer asks, and suggests yes. Without it everything he remembers is readable by everybody.
+- **Think of others.** If friends talk to him, their words are in his memory and so in the backup. Tell them.
 
 ## Who can reach him
 

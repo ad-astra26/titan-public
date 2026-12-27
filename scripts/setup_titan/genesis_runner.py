@@ -168,9 +168,10 @@ def run_genesis_phase(install_root: Path, mode: Mode, *, venv_python: Path,
     if keep_plaintext:
         # Bridge the ceremony output to the kernel's bootable-identity contract.
         results += _materialize_bootable_identity(install_root)
+    elif kp.exists():
+        results.append(Result("identity", "ok", f"he can start: {kp}"))
     else:
-        results.append(Result("identity", "warn",
-                              "mainnet burn complete — plaintext keypair deleted.",
-                              "This Titan boots only after Resurrection (2-of-3 Shamir) via "
-                              "`setup_titan restore`."))
+        results.append(Result("identity", "fail", f"the ceremony left no key to start with ({kp})",
+                              "Do not repeat the birth: his identity is on-chain already. Your part of the key brings it back: "
+                              "python3 -m scripts.setup_titan restore"))
     return results
