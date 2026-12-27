@@ -32,7 +32,8 @@ class _Service:
 
             def do_POST(self):
                 asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                me.asked.append({**asked, "key": self.headers["Authorization"]})
+                me.asked.append({**asked, "key": self.headers["Authorization"],
+                                 "called": [self.headers[h] for h in ("HTTP-Referer", "X-OpenRouter-Title", "X-OpenRouter-App-Visibility")]})
                 if me.way == "hangs":
                     me.over.wait(8)
                     return
@@ -90,6 +91,7 @@ def test_the_first_line_answers_and_the_second_is_left_alone(two, ask):
     asked, = first.asked
     assert (asked["model"], asked["key"]) == ("google/gemma-4-31b-it", "Bearer one") and not second.asked
     assert asked["reasoning"] == {"enabled": False} and asked["provider"]["data_collection"] == "deny"
+    assert asked["called"] == ["http://titan.localhost", "titan", "hidden"], "never without the last: it would make a public page"
     assert 0 < asked["provider"]["max_price"]["prompt"] <= 0.2, "no house that asks three times as much for the same"
     assert asked["max_tokens"] > 0
 
@@ -103,7 +105,7 @@ def test_a_person_is_answered_on_the_second_line(two, ask, way):
     assert ask(he) == "I am here." and time.monotonic() - start < 2.6
     asked, = second.asked
     assert (asked["model"], asked["key"]) == ("gemma4:31b", "Bearer two"), "the same model by its name there"
-    assert "provider" not in asked and "reasoning" not in asked
+    assert "provider" not in asked and "reasoning" not in asked and asked["called"] == [None] * 3
     assert len(first.asked) == 1
     assert ask(he) == "I am here." and len(first.asked) == 1, "a line that has just failed is left alone for a moment"
 

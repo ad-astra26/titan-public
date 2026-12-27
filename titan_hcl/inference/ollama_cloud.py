@@ -134,7 +134,7 @@ class OllamaCloudProvider(InferenceProvider):
         """GET {base_url}/models — the provider's own list of what exists TODAY."""
         for line in self._lines:
             try:
-                r = httpx.get(f"{line.url}/models", headers={"Authorization": f"Bearer {line.key}"}, timeout=5.0)
+                r = httpx.get(f"{line.url}/models", headers=line.headers, timeout=5.0)
                 r.raise_for_status()
                 live = [m["id"] for m in (r.json().get("data") or []) if m.get("id")]
                 return live + [ours for ours, theirs in (line.names or {}).items() if theirs in live]
@@ -252,7 +252,7 @@ class OllamaCloudProvider(InferenceProvider):
                     client = self._shared_client or await own.enter_async_context(httpx.AsyncClient(timeout=timeout))
                     resp = await client.post(
                         f"{line.url}/chat/completions",
-                        headers={"Authorization": f"Bearer {line.key}", "Content-Type": "application/json"},
+                        headers={**line.headers, "Content-Type": "application/json"},
                         json=payload,
                         timeout=timeout,
                     )
@@ -337,7 +337,7 @@ class OllamaCloudProvider(InferenceProvider):
                     "POST",
                     f"{line.url}/chat/completions",
                     headers={
-                        "Authorization": f"Bearer {line.key}",
+                        **line.headers,
                         "Content-Type": "application/json",
                     },
                     json=payload,

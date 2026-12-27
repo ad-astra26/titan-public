@@ -77,6 +77,7 @@ class WholeAnswerModel(OpenAILike):
         there = copy.copy(self)
         there.line, there.id, there.main_model = line, line.model(self.id), line.model(self.main_model or self.id)
         there.api_key, there.base_url, there.async_client = line.key, line.url, None
+        there.default_headers = {**(self.default_headers or {}), **line.called}
         if not last:
             there.max_retries = 0           # the other line is the second try
         return there

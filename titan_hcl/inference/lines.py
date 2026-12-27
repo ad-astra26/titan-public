@@ -34,6 +34,8 @@ FIRST_SHARE = 0.6
 #: this many times a day in one process and no more: a chat turn costs about 0.001 USD there, so about 0.10 USD of a credit others need too.
 ANSWERS_WHEN_SPENT = 100
 
+_CALLED = {"HTTP-Referer": "http://titan.localhost", "X-OpenRouter-Title": "titan", "X-OpenRouter-App-Visibility": "hidden"}
+
 _REST_BASE_S, _REST_MAX_S = 2.0, 30.0
 
 
@@ -47,6 +49,7 @@ class Line:
     failures: int = 0
     rests_until: float = 0.0
     extra: dict[str, Any] = field(default_factory=dict)
+    called: dict[str, str] = field(default_factory=dict)
     spent: bool = False                               # its last word was that the limit or the credit is used up
     stood_in: tuple[int, int] = (0, 0)                # day, how often it answered for a line that is spent
 
@@ -59,6 +62,10 @@ class Line:
         if ours not in self.names:
             logger.warning("[Lines] %s has no name for %r, %r answers. Its name belongs into `_AT_OPENROUTER`", self.name, ours, self.main_model)
         return self.names.get(ours) or self.names.get(self.main_model) or self.main_model
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.key}", **self.called}
 
     def body(self, model: str) -> dict[str, Any]:
         """What this line wants beside the common fields. `model` is its own name for it."""
@@ -94,7 +101,7 @@ def lines(cfg: dict[str, Any], first: str, main_model: str) -> list[Line]:
         "ollama_cloud": lambda: Line("ollama_cloud", ollama, cfg.get("ollama_cloud_api_key") or "", main_model),
         "openrouter": lambda: Line("openrouter", str(cfg.get("openrouter_base_url") or "https://openrouter.ai/api/v1").rstrip("/"),
                                    cfg.get("openrouter_api_key") or "", main_model, _AT_OPENROUTER,
-                                   extra={"provider": _ROUTING, "usage": {"include": True}}),
+                                   extra={"provider": _ROUTING, "usage": {"include": True}}, called=_CALLED),
     }
     front = known[first]()
     front.key = front.key or cfg.get("api_key", "")
