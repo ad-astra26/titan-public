@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import contextlib
 import re
 import time
 from typing import AsyncIterator, Any, Optional
@@ -15,6 +16,7 @@ from titan_hcl.inference.model_resolver import (  # noqa: E402
     ModelUnavailable,
 )
 
+from . import lines as _lines
 from .base import InferenceProvider
 from titan_hcl.params import get_params
 
@@ -74,26 +76,17 @@ def get_model_for_task(task_name: str) -> str:
 class OllamaCloudProvider(InferenceProvider):
     """Ollama Cloud inference provider — OpenAI-compatible chat/completions API."""
 
-    # Exponential backoff: 2→4→8→16→30s max, reset on success
-    _BACKOFF_BASE = 2.0
-    _BACKOFF_MAX = 30.0
-    _BACKOFF_MAX_FAILURES = 8  # cap at 8 consecutive failures
+    #: Which line comes first; `[inference] inference_backup` names the one behind it (`lines.py`).
+    first_line = "ollama_cloud"
 
     def __init__(self, cfg: dict[str, Any]):
         """Build provider from [inference] config section."""
-        self._api_key = cfg.get("ollama_cloud_api_key", cfg.get("api_key", ""))
-        base_url = cfg.get(
-            "ollama_cloud_base_url", "https://ollama.com/v1"
-        )
-        # Normalize: api.ollama.com redirects to ollama.com (301)
-        self._base_url = base_url.rstrip("/").replace(
-            "://api.ollama.com", "://ollama.com"
-        )
         # Agno chat path uses gemma4:31b (highest quality available);
         # internal RPC callers pass model= explicitly via get_model_for_task.
         self._chat_model = cfg.get(
             "ollama_cloud_chat_model", _HEAVY_MODEL
         )
+        self._lines = _lines.lines(cfg, self.first_line, self._chat_model)
         self._model_class_map = {
             "fast":  cfg.get("ollama_cloud_fast_model",  _LIGHT_MODEL),
             "light": cfg.get("ollama_cloud_light_model", _LIGHT_MODEL),
@@ -110,9 +103,6 @@ class OllamaCloudProvider(InferenceProvider):
         self._cfg = cfg  # retained for get_agno_model()
         self._request_counts: dict[str, int] = {}
         self._total_tokens: dict[str, int] = {}
-        # Backoff state
-        self._consecutive_failures = 0
-        self._backoff_until = 0.0
         self._shared_client: Optional["httpx.AsyncClient"] = None
         self._shared_client_loop: Optional[Any] = None
         self._admit_sem: Optional["asyncio.Semaphore"] = None
@@ -142,13 +132,16 @@ class OllamaCloudProvider(InferenceProvider):
     # ── live model catalogue ────────────────────────────────────────────────
     def _fetch_live_models(self) -> list[str]:
         """GET {base_url}/models — the provider's own list of what exists TODAY."""
-        r = httpx.get(
-            f"{self._base_url}/models",
-            headers={"Authorization": f"Bearer {self._api_key}"},
-            timeout=20.0,
-        )
-        r.raise_for_status()
-        return [m["id"] for m in (r.json().get("data") or []) if m.get("id")]
+        for line in self._lines:
+            try:
+                r = httpx.get(f"{line.url}/models", headers={"Authorization": f"Bearer {line.key}"}, timeout=5.0)
+                r.raise_for_status()
+                live = [m["id"] for m in (r.json().get("data") or []) if m.get("id")]
+                return live + [ours for ours, theirs in (line.names or {}).items() if theirs in live]
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[Lines] %s does not say what it serves: %s", line.name, e)
+                refused = e
+        raise refused
 
     def resolve_model_class(self, model_class: str) -> str:
         """Tier → a model the provider ACTUALLY offers today."""
@@ -172,7 +165,7 @@ class OllamaCloudProvider(InferenceProvider):
 
     @property
     def base_url(self) -> str:
-        return self._base_url
+        return self._lines[0].url
 
     # ── Internal: track stats ──
 
@@ -180,28 +173,6 @@ class OllamaCloudProvider(InferenceProvider):
         self._request_counts[model] = self._request_counts.get(model, 0) + 1
         if tokens > 0:
             self._total_tokens[model] = self._total_tokens.get(model, 0) + tokens
-
-    def _in_backoff(self) -> bool:
-        return time.time() < self._backoff_until
-
-    def _record_failure(self, model: str) -> None:
-        self._consecutive_failures += 1
-        delay = min(
-            self._BACKOFF_BASE ** min(self._consecutive_failures,
-                                      self._BACKOFF_MAX_FAILURES),
-            self._BACKOFF_MAX,
-        )
-        self._backoff_until = time.time() + delay
-        self._track(model, 0)
-
-    def _record_success(self) -> None:
-        if self._consecutive_failures > 0:
-            logger.info(
-                "[OllamaCloud] Recovered after %d failures",
-                self._consecutive_failures,
-            )
-        self._consecutive_failures = 0
-        self._backoff_until = 0.0
 
     # ── Core surface ──
 
@@ -215,20 +186,28 @@ class OllamaCloudProvider(InferenceProvider):
         timeout: float = 60.0,
     ) -> str:
         """OpenAI-style chat completion. Returns content string or "" on failure."""
-        if self._in_backoff():
-            remaining = self._backoff_until - time.time()
-            logger.debug(
-                "[OllamaCloud] Backoff active — %.1fs remaining (%d failures)",
-                remaining, self._consecutive_failures,
-            )
-            return ""
+        waits = _lines.A_PERSON_WAITS.get()
+        deadline = time.monotonic() + timeout
+        asked = _lines.in_order(self._lines, waits)
+        for line in asked:
+            left = deadline - time.monotonic()
+            _lines.asks(self._lines, line)
+            said = await self._ask(line, model or self._chat_model, messages, temperature, max_tokens,
+                                   left if line is asked[-1] else left * _lines.FIRST_SHARE, waits)
+            if said is not None:
+                return said
+        return ""
 
-        use_model = model or self._chat_model
+    async def _ask(self, line: _lines.Line, ours: str, messages: list[dict[str, str]], temperature: float, max_tokens: int,
+                   timeout: float, waits: bool) -> Optional[str]:
+        """One line asked once. None: it did not answer."""
+        use_model = line.model(ours)
         payload = {
             "model": use_model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
+            **line.body(use_model),
         }
 
         _t0 = time.perf_counter()
@@ -266,47 +245,32 @@ class OllamaCloudProvider(InferenceProvider):
         _sem = self._get_admit_sem(_cur_loop)
         await _sem.acquire()
         try:
-            client = self._shared_client
-            if client is None:
-                # Fallback to per-call client (cold path / shared not init)
-                async with httpx.AsyncClient(timeout=timeout) as fallback_client:
-                    _t_pool = time.perf_counter()
-                    resp = await fallback_client.post(
-                        f"{self._base_url}/chat/completions",
-                        headers={
-                            "Authorization": f"Bearer {self._api_key}",
-                            "Content-Type": "application/json",
-                        },
+            # The shared client keeps its connection: a new one costs 200 to 500 ms of handshake for each call.
+            with _lines.counted(line, use_model, sum(len(str(m.get("content"))) for m in messages) // 3, max_tokens, waits) as used:
+                _t_pool = time.perf_counter()
+                async with contextlib.AsyncExitStack() as own:
+                    client = self._shared_client or await own.enter_async_context(httpx.AsyncClient(timeout=timeout))
+                    resp = await client.post(
+                        f"{line.url}/chat/completions",
+                        headers={"Authorization": f"Bearer {line.key}", "Content-Type": "application/json"},
                         json=payload,
+                        timeout=timeout,
                     )
                     _t_net = time.perf_counter()
                     resp.raise_for_status()
                     data = resp.json()
                     _t_parse = time.perf_counter()
-            else:
-                _t_pool = time.perf_counter()
-                resp = await client.post(
-                    f"{self._base_url}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {self._api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                    timeout=timeout,
-                )
-                _t_net = time.perf_counter()
-                resp.raise_for_status()
-                data = resp.json()
-                _t_parse = time.perf_counter()
+                used((data.get("usage") or {}).get("prompt_tokens") or 0, (data.get("usage") or {}).get("completion_tokens") or 0)
 
-            content = data["choices"][0]["message"]["content"].strip()
+            content = (data["choices"][0]["message"].get("content") or "").strip()
             # finish_reason="length" ⇒ the model hit max_tokens and was HARD-CUT
             # mid-reply (the silent truncation behind "Titan got cut off"). Surface
             # it loudly so it's never invisible again (directive_error_visibility).
             _finish = (data["choices"][0].get("finish_reason") or "").strip()
-            usage = data.get("usage", {})
+            usage = data.get("usage") or {}
             self._track(use_model, usage.get("total_tokens", 0))
-            self._record_success()
+            line.answered()
+            _lines.say(line, use_model, usage, time.perf_counter() - _t0, waits)
             _t_done = time.perf_counter()
             if _finish == "length":
                 logger.warning(
@@ -333,15 +297,14 @@ class OllamaCloudProvider(InferenceProvider):
             )
             return content
         except Exception as e:
-            self._record_failure(use_model)
+            line.failed(e)
+            self._track(use_model, 0)
             logger.warning(
-                "[OllamaCloud] chat() failed (model=%s, attempt=%d, "
-                "backoff=%.0fs, elapsed=%.0fms): %s",
-                use_model, self._consecutive_failures,
-                self._backoff_until - time.time(),
-                (time.perf_counter() - _t0) * 1000, e,
+                "[Lines] %s did not answer (model=%s, attempt=%d, rests %.0f s, after %.0f ms): %s: %s",
+                line.name, use_model, line.failures, line.rests_until - time.time(),
+                (time.perf_counter() - _t0) * 1000, type(e).__name__, e,
             )
-            return ""
+            return None
         finally:
             _sem.release()   # R2.5 — always free the admission slot
 
@@ -355,25 +318,26 @@ class OllamaCloudProvider(InferenceProvider):
         timeout: float = 60.0,
     ) -> AsyncIterator[str]:
         """Server-sent-events streaming chat. Yields content chunks as they arrive."""
-        if self._in_backoff():
+        line = next(iter(_lines.in_order(self._lines, _lines.A_PERSON_WAITS.get())), None)
+        if line is None:
             return
-
-        use_model = model or self._chat_model
+        use_model = line.model(model or self._chat_model)
         payload = {
             "model": use_model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,
+            **line.body(use_model),
         }
 
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 async with client.stream(
                     "POST",
-                    f"{self._base_url}/chat/completions",
+                    f"{line.url}/chat/completions",
                     headers={
-                        "Authorization": f"Bearer {self._api_key}",
+                        "Authorization": f"Bearer {line.key}",
                         "Content-Type": "application/json",
                     },
                     json=payload,
@@ -396,12 +360,12 @@ class OllamaCloudProvider(InferenceProvider):
                         except (json.JSONDecodeError, KeyError, IndexError):
                             continue
             self._track(use_model, 0)
-            self._record_success()
+            line.answered()
         except Exception as e:
-            self._record_failure(use_model)
+            line.failed(e)
             logger.warning(
                 "[OllamaCloud] stream_chat() failed (model=%s, attempt=%d): %s",
-                use_model, self._consecutive_failures, e,
+                use_model, line.failures, e,
             )
 
     async def complete(
@@ -465,8 +429,9 @@ class OllamaCloudProvider(InferenceProvider):
             main_model=self._chat_model,
             id=self._chat_model,
             name=self.name,
-            api_key=self._api_key,
-            base_url=self._base_url,
+            api_key=self._lines[0].key,
+            base_url=self._lines[0].url,
+            lines=self._lines,
         )
 
     # ── Legacy back-compat properties (absorbed from deleted utils/ollama_cloud.py shim) ──
@@ -486,12 +451,13 @@ class OllamaCloudProvider(InferenceProvider):
     def get_stats(self) -> dict[str, Any]:
         return {
             "provider": self.name,
-            "base_url": self._base_url,
+            "base_url": self._lines[0].url,
             "chat_model": self._chat_model,
             "request_counts": dict(self._request_counts),
             "total_tokens": dict(self._total_tokens),
             "total_requests": sum(self._request_counts.values()),
-            "consecutive_failures": self._consecutive_failures,
-            "in_backoff": self._in_backoff(),
-            "backoff_remaining_s": max(0.0, self._backoff_until - time.time()),
+            "consecutive_failures": self._lines[0].failures,
+            "in_backoff": self._lines[0].resting,
+            "backoff_remaining_s": max(0.0, self._lines[0].rests_until - time.time()),
+            "lines": [{"name": ln.name, "failures": ln.failures, "resting": ln.resting} for ln in self._lines],
         }

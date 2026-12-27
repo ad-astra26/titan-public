@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+
+os.environ["INFRA_SHARED_SOCKET"] = "/nonexistent/no-counting-in-tests"      # no test's call is booked on our projects' shared credit (scripts/shared_call.py)
 import sys
 
 import pytest

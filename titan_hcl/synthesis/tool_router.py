@@ -6,6 +6,8 @@ import logging
 import re
 from dataclasses import dataclass
 
+from titan_hcl.inference.lines import A_PERSON_WAITS
+
 logger = logging.getLogger(__name__)
 
 # Lean system prompt — NO persona, NO inner state. Just the routing job.
@@ -80,6 +82,7 @@ class ToolRouter:
                 model = self._provider.resolve_model_class(self._model_class)
             except Exception:
                 model = None
+            A_PERSON_WAITS.set(True)       # part of answering somebody
             text = await self._provider.chat(
                 [
                     {"role": "system", "content": _ROUTER_SYSTEM},

@@ -168,14 +168,14 @@ class TestGetAgnoModel:
         assert isinstance(m, OpenAILike)
         assert m.name == "VeniceAI"
 
-    def test_openrouter_returns_native_openrouter(self):
-        from agno.models.openrouter import OpenRouter
+    def test_openrouter_returns_the_chat_model_that_answers_whole(self):
+        from titan_hcl.inference.whole_answer import WholeAnswerModel
         p = get_provider(
             "openrouter",
             {"openrouter_api_key": "k", "max_tokens": 2048},
         )
         m = p.get_agno_model()
-        assert isinstance(m, OpenRouter)
+        assert isinstance(m, WholeAnswerModel) and m.name == "OpenRouter"
 
     def test_ollama_cloud_returns_openai_like(self):
         from agno.models.openai.like import OpenAILike
@@ -365,7 +365,7 @@ class TestStats:
         p = get_provider("openrouter", {"openrouter_api_key": "k"})
         s = p.get_stats()
         assert s["provider"] == "OpenRouter"
-        assert s["requests"] == 0
+        assert s["total_requests"] == 0
 
     def test_custom_stats_initial(self):
         p = get_provider(

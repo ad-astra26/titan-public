@@ -8,7 +8,6 @@ import logging
 import re
 import time
 
-import httpx
 
 from titan_hcl.params import get_params
 
@@ -73,22 +72,6 @@ class MeditationEpoch:
         self.memory = memory_graph
         self.network = network_client
 
-        # LLM provider config
-        self.provider = config.get("inference_provider", "openrouter").lower()
-
-        if self.provider == "venice":
-            self.api_key = config.get("venice_api_key", "")
-            self.base_url = "https://api.venice.ai/api/v1"
-            self.model = "llama-3.3-70b"
-        elif self.provider == "openrouter":
-            self.api_key = config.get("openrouter_api_key", "")
-            self.base_url = "https://openrouter.ai/api/v1"
-            self.model = "meta-llama/llama-3.3-70b-instruct:free"
-        else:
-            self.api_key = config.get("custom_llm_api_key", "")
-            self.base_url = "https://api.openai.com/v1"
-            self.model = "gpt-4o-mini"
-
         self._llm_distill_api_base: str = (
             f"http://127.0.0.1:{int(get_params("api").get('port', 7777))}"
         )
@@ -126,7 +109,7 @@ class MeditationEpoch:
     async def get_hippocampus_score(
         self, memory_batch: list
     ) -> tuple[float, int]:
-        """Score memories via Cloud API (OpenRouter/Venice) or Local Ollama fallback."""
+        """Score memories by a language model, through /v4/llm-distill."""
         scrubbed_data = [
             self._scrub_privacy(m.get("user_prompt", "")) for m in memory_batch
         ]
@@ -136,17 +119,7 @@ class MeditationEpoch:
         privacy_cfg = get_params("privacy")
         combined_text = self._apply_privacy_filter(combined_text, privacy_cfg)
 
-        if self.api_key:
-            try:
-                return await self._cloud_score(combined_text)
-            except Exception as e:
-                logger.warning(
-                    "[Meditation] Cloud scoring failed: %s. Falling back to /v4/llm-distill.", e
-                )
-                return await self._ollama_cloud_score(combined_text)
-        elif self._llm_distill_internal_key:
-            logger.info(
-                "[Meditation] No primary API key — using /v4/llm-distill.")
+        if self._llm_distill_internal_key:
             return await self._ollama_cloud_score(combined_text)
         else:
             logger.info("[Meditation] No API keys available — using heuristic scoring.")
@@ -162,35 +135,6 @@ class MeditationEpoch:
         if redacted > 0:
             self._pii_redaction_total += redacted
         return sanitized
-
-    async def _cloud_score(self, text: str) -> tuple[float, int]:
-        """Score via cloud LLM (OpenRouter/Venice/OpenAI-compatible)."""
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(
-                f"{self.base_url}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "X-No-Log": "true",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": self.model,
-                    "messages": [
-                        {"role": "system", "content": SCORING_PROMPT},
-                        {
-                            "role": "user",
-                            "content": f"Memory to evaluate:\n{text}",
-                        },
-                    ],
-                    "temperature": 0.1,
-                    "max_tokens": 100,
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
-
-        content = data["choices"][0]["message"]["content"].strip()
-        return self._parse_score_response(content)
 
     async def _ollama_cloud_score(self, text: str) -> tuple[float, int]:
         """Score via Ollama Cloud through /v4/llm-distill ( Chunk χ)."""

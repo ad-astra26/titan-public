@@ -363,7 +363,6 @@ class PersonaAgent:
 
     def __init__(self, persona_key: str, persona_profile: dict,
                  api_base: str, internal_key: str,
-                 llm_api_key: str, llm_base_url: str,
                  llm_model: str = "gemma4:31b"):
         self.key = persona_key
         self.name = persona_profile.get("name", persona_key)
@@ -378,8 +377,6 @@ class PersonaAgent:
 
         self.api_base = api_base
         self.internal_key = internal_key
-        self.llm_api_key = llm_api_key
-        self.llm_base_url = llm_base_url
         self.llm_model = llm_model
 
         # Stable session ID (carries forward conversation history)
@@ -512,7 +509,7 @@ class PersonaAgent:
         return ""
 
     async def generate_persona_response(self, titan_reply: str) -> str:
-        """Generate the persona's next message using Ollama Cloud."""
+        """Generate the persona's next message, by the same provider as his own."""
         # Enrich system prompt with Titan's current emotional state
         social_ctx = await self._get_social_context()
         system_content = self.soul_md + social_ctx
@@ -529,27 +526,12 @@ class PersonaAgent:
         })
 
         try:
-            client = await self._get_client()
-            resp = await client.post(
-                f"{self.llm_base_url}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {self.llm_api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": self.llm_model,
-                    "messages": messages,
-                    "temperature": 0.8,
-                    "max_tokens": 300,
-                },
-                timeout=60.0,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                content = data["choices"][0]["message"]["content"]
-                return content.strip()
-            else:
-                logger.warning("[PersonaAgent:%s] LLM error %d", self.key, resp.status_code)
+            from titan_hcl.inference import get_provider
+            from titan_hcl.params import get_params
+            cfg = get_params("inference")
+            said = await get_provider(cfg["inference_provider"], cfg).chat(messages, model=self.llm_model, temperature=0.8, max_tokens=300, timeout=60.0)
+            if said:
+                return said
         except Exception as e:
             logger.warning("[PersonaAgent:%s] LLM error: %s", self.key, e)
 

@@ -265,11 +265,12 @@ class TestProviderResolveModelClass:
         from titan_hcl.inference.openrouter import OpenRouterProvider
         cfg = {
             "openrouter_api_key": "test",
-            "openrouter_fast_model": "google/gemma-2-9b-it:free",
-            "openrouter_heavy_model": "deepseek/deepseek-r1",
+            "ollama_cloud_fast_models": ["gemma4:31b"],
+            "ollama_cloud_heavy_models": ["deepseek/deepseek-r1"],
         }
         p = OpenRouterProvider(cfg)
-        assert p.resolve_model_class("fast") == "google/gemma-2-9b-it:free"
+        p._resolver._cache = ["gemma4:31b", "deepseek/deepseek-r1"]
+        assert p.resolve_model_class("fast") == "gemma4:31b"
         assert p.resolve_model_class("heavy") == "deepseek/deepseek-r1"
 
     def test_custom_resolves_classes(self):

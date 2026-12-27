@@ -5,6 +5,7 @@ from typing import Any, Callable
 
 from .base import InferenceProvider
 from .venice import VeniceProvider, VeniceSessionProvider
+from .lines import any_key
 from .openrouter import OpenRouterProvider
 from .ollama_cloud import OllamaCloudProvider, TASK_MODEL_MAP, get_model_for_task
 from .custom import CustomProvider
@@ -14,6 +15,7 @@ __all__ = [
     "VeniceProvider",
     "VeniceSessionProvider",
     "OpenRouterProvider",
+    "any_key",
     "OllamaCloudProvider",
     "CustomProvider",
     "get_provider",

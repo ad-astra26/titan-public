@@ -198,9 +198,8 @@ def felt_teaching_worker_main(recv_queue, send_queue, name: str,
     provider = None
     try:
         inference_cfg = (get_params("inference") or {})
-        if inference_cfg.get("ollama_cloud_api_key"):
-            from titan_hcl.inference import (
-                get_provider as _get_provider, resolve_internal_provider_name)
+        from titan_hcl.inference import any_key, get_provider as _get_provider, resolve_internal_provider_name
+        if any_key(inference_cfg):
             provider = _get_provider(
                 resolve_internal_provider_name(inference_cfg), inference_cfg)
     except Exception as e:  # noqa: BLE001

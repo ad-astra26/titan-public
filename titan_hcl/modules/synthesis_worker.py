@@ -1930,10 +1930,8 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
         decompose_fn = None  # Bridge — Engram→Object decompose (same provider)
         inference_cfg = get_params("inference") or {}
         try:
-            from titan_hcl.inference import (
-                get_provider as _get_provider, resolve_internal_provider_name)
-            api_key = inference_cfg.get("ollama_cloud_api_key", "") or ""
-            if api_key:
+            from titan_hcl.inference import any_key, get_provider as _get_provider, resolve_internal_provider_name
+            if any_key(inference_cfg):
                 provider = _get_provider(
                     resolve_internal_provider_name(inference_cfg), inference_cfg)
                 propose_fn = make_default_llm_propose(provider)
@@ -1948,7 +1946,7 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                 )
             else:
                 logger.info(
-                    "[synthesis_worker] [inference] ollama_cloud_api_key "
+                    "[synthesis_worker] [inference] no key of a model provider: "
                     "missing — ConsolidationPass falls back to all-reject "
                     "proposer (pass summary TXs still anchored)",
                 )
