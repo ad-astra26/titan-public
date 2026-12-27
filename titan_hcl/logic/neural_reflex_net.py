@@ -111,7 +111,7 @@ class NeuralReflexNet:
         z = h2 @ self.w3 + self.b3                             # (B, 1)
         return _sigmoid_vec(z)                                  # (B, 1)
 
-    def train_step(self, inputs: np.ndarray, targets: np.ndarray) -> float:
+    def train_step(self, inputs: np.ndarray, targets: np.ndarray, rate: float | None = None) -> float:
         """Single training step with MSE loss + backprop."""
         inputs = np.asarray(inputs, dtype=np.float64)
         targets = np.asarray(targets, dtype=np.float64).reshape(-1, 1)
@@ -161,12 +161,13 @@ class NeuralReflexNet:
             np.clip(grad, -GRAD_CLIP, GRAD_CLIP, out=grad)
 
         # ── Weight update ──
-        self.w1 -= self.lr * d_w1
-        self.b1 -= self.lr * d_b1
-        self.w2 -= self.lr * d_w2
-        self.b2 -= self.lr * d_b2
-        self.w3 -= self.lr * d_w3
-        self.b3 -= self.lr * d_b3
+        rate = self.lr if rate is None else rate
+        self.w1 -= rate * d_w1
+        self.b1 -= rate * d_b1
+        self.w2 -= rate * d_w2
+        self.b2 -= rate * d_b2
+        self.w3 -= rate * d_w3
+        self.b3 -= rate * d_b3
 
         self.total_updates += 1
         self.last_loss = loss

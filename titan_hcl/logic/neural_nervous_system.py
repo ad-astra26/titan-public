@@ -857,35 +857,29 @@ class NeuralNervousSystem:
                         _buf._vm_baselines[-1]
                     )
 
-        for name, net in self.programs.items():
-            buf = self.buffers[name]
-            if len(buf) < self._batch_size:
-                continue
-
-            # β Stage 2 Option 3: stratified sampling combats
-            # class imbalance (97-99% not-fired). Falls back to uniform
-            # if one class is empty (early training).
-            if self._stratified_sampling_enabled:
-                obs, urgencies, vm_baselines, rewards, fired = buf.sample_stratified(self._batch_size)
-            else:
-                obs, urgencies, vm_baselines, rewards, fired = buf.sample(self._batch_size)
-
-            # Compute blended targets
-            targets = self._compute_targets(
-                vm_baselines, rewards, fired, urgencies, sup_weight)
-
-            coupling_bonus = self._compute_coupling_bonus(name, sup_weight)
-            if coupling_bonus > 0:
-                targets = np.clip(targets + coupling_bonus, 0.0, 1.0)
-
-            # Apply neuromodulator learning rate modulation (DA)
-            original_lr = net.lr
-            net.lr = original_lr * max(0.3, min(3.0, _lr_gain))
-            loss = net.train_step(obs, targets.reshape(-1, 1))
-            net.lr = original_lr  # Restore
-            self._total_train_steps += 1
+        gain = max(0.3, min(3.0, _lr_gain))     # his dopamine
+        for name in self.programs:
+            if len(self.buffers[name]) >= self._batch_size:
+                self._train_one(name, self._batch_size, sup_weight, gain)
 
         self._last_train_ts = time.time()
+
+    def _train_one(self, name: str, batch_size: int, sup_weight: float, gain: float) -> float:
+        """One round of learning of one program, awake or in a dream: the same targets, `gain` times the net's own rate.
+        Returns the loss.
+        """
+        net, buf = self.programs[name], self.buffers[name]
+        # Stratified sampling combats class imbalance (97-99% not-fired). Falls back to uniform if one class is empty (early training).
+        sample = buf.sample_stratified if self._stratified_sampling_enabled else buf.sample
+        obs, urgencies, vm_baselines, rewards, fired = sample(batch_size)
+        targets = self._compute_targets(vm_baselines, rewards, fired, urgencies, sup_weight)
+        # Coupling bonus (0 when disabled), added pre-clip; it is scaled by sup_weight inside the helper, so it decays with warmup exit.
+        coupling_bonus = self._compute_coupling_bonus(name, sup_weight)
+        if coupling_bonus > 0:
+            targets = np.clip(targets + coupling_bonus, 0.0, 1.0)
+        loss = net.train_step(obs, targets.reshape(-1, 1), rate=net.lr * gain)
+        self._total_train_steps += 1
+        return loss
 
     def _compute_coupling_bonus(
         self, program: str, supervision_weight: float,
@@ -999,30 +993,15 @@ class NeuralNervousSystem:
         """Run extra training pass during dreaming with boosted learning rate."""
         boost_factor = min(boost_factor, 3.0)
         results = {}
-        for name, net in self.programs.items():
-            buf = self.buffers.get(name)
-            if not buf or len(buf) < 10:
+        sup_weight = self._get_supervision_weight()
+        for name, buf in self.buffers.items():
+            if len(buf) < 10:
                 continue
             try:
-                # Temporarily boost learning rate
-                original_lr = net.lr
-                net.lr = original_lr * boost_factor
-
-                # Train on recent transitions
-                batch = buf.sample(min(100, len(buf)))
-                if batch:
-                    loss = net.train_batch(batch)
-                    results[name] = {
-                        "loss": round(float(loss), 6) if loss is not None else None,
-                        "transitions": len(buf),
-                    }
-
-                # Restore original learning rate
-                net.lr = original_lr
-            except Exception as e:
-                # Always restore learning rate even on error
-                net.lr = getattr(net, '_original_lr_backup', net.lr)
-                logger.debug("[NeuralNS] Consolidation error for %s: %s", name, e)
+                loss = self._train_one(name, min(100, len(buf)), sup_weight, boost_factor)
+                results[name] = {"loss": round(float(loss), 6), "transitions": len(buf)}
+            except Exception:
+                logger.exception("[NeuralNS] %s could not learn in this dream", name)
 
         logger.info("[NeuralNS] Dream consolidation: %d programs trained (boost=%.1f×)",
                     len(results), boost_factor)

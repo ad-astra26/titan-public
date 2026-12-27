@@ -54,7 +54,7 @@ class MiniPolicyNet:
         probs = exp_s / (np.sum(exp_s) + 1e-10)
         return int(np.random.choice(len(probs), p=probs))
 
-    def train_step(self, x: np.ndarray, action: int, advantage: float) -> float:
+    def train_step(self, x: np.ndarray, action: int, advantage: float, rate: float | None = None) -> float:
         """REINFORCE policy gradient step."""
         scores = self.forward(x)
         # Softmax probabilities
@@ -82,12 +82,13 @@ class MiniPolicyNet:
         for g in [d_w1, d_b1, d_w2, d_b2, d_w3, d_b3]:
             np.clip(g, -5.0, 5.0, out=g)
 
-        self.w1 -= self.lr * d_w1
-        self.b1 -= self.lr * d_b1
-        self.w2 -= self.lr * d_w2
-        self.b2 -= self.lr * d_b2
-        self.w3 -= self.lr * d_w3
-        self.b3 -= self.lr * d_b3
+        rate = self.lr if rate is None else rate
+        self.w1 -= rate * d_w1
+        self.b1 -= rate * d_b1
+        self.w2 -= rate * d_w2
+        self.b2 -= rate * d_b2
+        self.w3 -= rate * d_w3
+        self.b3 -= rate * d_b3
         self.total_updates += 1
         return float(np.mean(d_z3 ** 2))
 
@@ -325,17 +326,14 @@ class MiniReasoner(ABC):
 
         total_loss = 0.0
         trained = 0
-        # Boost learning rate during dreams
-        original_lr = self._policy.lr
-        self._policy.lr = min(original_lr * boost_factor, 0.01)
+        rate = min(self._policy.lr * boost_factor, 0.01)     # a dream learns more strongly than waking
 
         for i in range(len(obs)):
             advantage = outcomes[i] - 0.3
-            loss = self._policy.train_step(obs[i], int(actions[i]), advantage)
+            loss = self._policy.train_step(obs[i], int(actions[i]), advantage, rate=rate)
             total_loss += loss
             trained += 1
 
-        self._policy.lr = original_lr
         avg_loss = total_loss / max(1, trained)
         return {
             "domain": self.domain,

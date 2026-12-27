@@ -232,7 +232,7 @@ class MetaPolicy:
         probs = exp_s / (exp_s.sum() + 1e-8)
         return int(np.random.choice(NUM_META_ACTIONS, p=probs))
 
-    def train_step(self, x, action, advantage):
+    def train_step(self, x, action, advantage, rate=None):
         scores = self.forward(np.array(x, dtype=np.float32))
         exp_s = np.exp(scores - scores.max())
         probs = exp_s / (exp_s.sum() + 1e-8)
@@ -250,12 +250,13 @@ class MetaPolicy:
         d_w1 = self._cache["x"].reshape(-1, 1) @ d_z1.reshape(1, -1)
         for g in [d_w1, d_w2, d_w3]:
             np.clip(g, -5.0, 5.0, out=g)
-        self.w1 -= self.lr * d_w1
-        self.b1 -= self.lr * d_z1
-        self.w2 -= self.lr * d_w2
-        self.b2 -= self.lr * d_z2
-        self.w3 -= self.lr * d_w3
-        self.b3 -= self.lr * d_z3
+        rate = self.lr if rate is None else rate
+        self.w1 -= rate * d_w1
+        self.b1 -= rate * d_z1
+        self.w2 -= rate * d_w2
+        self.b2 -= rate * d_z2
+        self.w3 -= rate * d_w3
+        self.b3 -= rate * d_z3
         self.total_updates += 1
         return float(-np.log(probs[action] + 1e-8) * abs(advantage))
 
@@ -2294,18 +2295,16 @@ class MetaReasoningEngine(PrimitiveHandlersMixin):
         if not batch:
             return {"trained": False}
         states, actions, sub_actions, rewards, dones = batch
-        original_lr = self.meta_policy.lr
-        self.meta_policy.lr = min(original_lr * boost_factor, original_lr * 5.0)
+        rate = self.meta_policy.lr * min(boost_factor, 5.0)
         total_loss = 0.0
         for s, a, sa, r, d in zip(states, actions, sub_actions, rewards, dones):
             advantage = r - 0.05  # baseline
-            loss = self.meta_policy.train_step(np.array(s), a, advantage)
+            loss = self.meta_policy.train_step(np.array(s), a, advantage, rate=rate)
             total_loss += loss
             # Train sub-mode policy too
             prim_name = META_PRIMITIVES[min(a, len(META_PRIMITIVES) - 1)]
             sub_input = s[:SUB_MODE_INPUT_DIM]
             self.sub_mode_policies[prim_name].train_step(sub_input, sa, advantage)
-        self.meta_policy.lr = original_lr
         n = len(states)
 
         chain_iql_stats = {"trained": False}

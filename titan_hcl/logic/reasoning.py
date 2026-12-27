@@ -114,7 +114,7 @@ class ReasoningPolicyNet:
         return int(np.random.choice(NUM_ACTIONS, p=probs))
 
     def train_step(self, x: np.ndarray, target_action: int,
-                   advantage: float) -> float:
+                   advantage: float, rate: float | None = None) -> float:
         """Train via policy gradient (REINFORCE-style)."""
         scores = self.forward(x)
 
@@ -150,12 +150,13 @@ class ReasoningPolicyNet:
             np.clip(g, -5.0, 5.0, out=g)
 
         # SGD update
-        self.w1 -= self.lr * d_w1
-        self.b1 -= self.lr * d_b1
-        self.w2 -= self.lr * d_w2
-        self.b2 -= self.lr * d_b2
-        self.w3 -= self.lr * d_w3
-        self.b3 -= self.lr * d_b3
+        rate = self.lr if rate is None else rate
+        self.w1 -= rate * d_w1
+        self.b1 -= rate * d_b1
+        self.w2 -= rate * d_w2
+        self.b2 -= rate * d_b2
+        self.w3 -= rate * d_w3
+        self.b3 -= rate * d_b3
 
         self.total_updates += 1
         loss = -np.log(probs[target_action] + 1e-8) * abs(advantage)
@@ -1880,9 +1881,7 @@ class ReasoningEngine:
 
         states, actions, rewards, next_states, dones = sample
 
-        # Boost LR temporarily
-        original_lr = self.policy.lr
-        self.policy.lr = min(original_lr * boost_factor, original_lr * 3.0)
+        rate = self.policy.lr * min(boost_factor, 3.0)     # a dream learns more strongly than waking
 
         total_loss = 0.0
         for i in range(len(states)):
@@ -1892,11 +1891,8 @@ class ReasoningEngine:
 
             # Advantage: reward - baseline (0.3 as typical reward)
             advantage = reward - 0.3
-            loss = self.policy.train_step(state, action, advantage)
+            loss = self.policy.train_step(state, action, advantage, rate=rate)
             total_loss += loss
-
-        # Restore LR
-        self.policy.lr = original_lr
 
         avg_loss = total_loss / len(states)
         logger.info("[Reasoning] Dream training: %d samples, avg_loss=%.4f, buffer=%d",

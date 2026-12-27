@@ -552,7 +552,7 @@ class MSLPolicyNet:
 
     def train_step(self, x: np.ndarray, reward: float,
                    actuals: np.ndarray | None = None,
-                   concept_targets: np.ndarray | None = None) -> float:
+                   concept_targets: np.ndarray | None = None, rate: float | None = None) -> float:
         """Per-head gradient step: entropy-regularized attention + supervised predictions."""
         raw = self.forward(np.asarray(x, dtype=np.float32))
         advantage = reward - 0.5  # baseline at 0.5 (center of typical reward range)
@@ -614,12 +614,13 @@ class MSLPolicyNet:
             np.clip(g, -5.0, 5.0, out=g)
 
         # Update weights
-        self.w1 -= self.lr * d_w1
-        self.b1 -= self.lr * d_b1
-        self.w2 -= self.lr * d_w2
-        self.b2 -= self.lr * d_b2
-        self.w3 -= self.lr * d_w3
-        self.b3 -= self.lr * d_b3
+        rate = self.lr if rate is None else rate
+        self.w1 -= rate * d_w1
+        self.b1 -= rate * d_b1
+        self.w2 -= rate * d_w2
+        self.b2 -= rate * d_b2
+        self.w3 -= rate * d_w3
+        self.b3 -= rate * d_b3
         self.total_updates += 1
         return float(np.mean(d_z3 ** 2))
 
@@ -2072,12 +2073,10 @@ class MultisensorySynthesisLayer:
             return {"trained": False, "reason": "insufficient_transitions",
                     "buffer_size": self.transitions.size()}
 
-        original_lr = self.policy.lr
-        self.policy.lr = min(original_lr * boost_factor, original_lr * 3.0)
+        rate = self.policy.lr * min(boost_factor, 3.0)     # a dream learns more strongly than waking
 
         batch = self.transitions.sample(min(32, self.transitions.size()))
         if not batch:
-            self.policy.lr = original_lr
             return {"trained": False}
 
         states, _preds, actuals, rewards = batch
@@ -2087,10 +2086,9 @@ class MultisensorySynthesisLayer:
             loss = self.policy.train_step(
                 np.array(s, dtype=np.float32), r,
                 actuals=np.array(a, dtype=np.float32),
-                concept_targets=_ct)
+                concept_targets=_ct, rate=rate)
             total_loss += loss
 
-        self.policy.lr = original_lr
         n = len(states)
         return {
             "trained": True,
