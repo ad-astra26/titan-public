@@ -126,10 +126,8 @@ jobs:
           tag_name: ${{ steps.tag.outputs.name }}
           name: ${{ steps.tag.outputs.name }}
           body_path: ${{ steps.notes.outputs.notes }}
-          # The public line is a pre-release alpha (v0.0.x) — mark every cut a
-          # pre-release so GitHub doesn't surface it as "Latest stable". (Was
-          # defaulting to a full release; v0.0.6 had to be PATCHed by hand.)
-          prerelease: true
+          # v0.0.x and every tag with a suffix (v0.2.0-rc1) are pre-releases; all others are full releases and appear as "Latest".
+          prerelease: ${{ startsWith(github.ref_name, 'v0.0.') || contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
           files: |
             release-staging/titan-inner-body-rs
