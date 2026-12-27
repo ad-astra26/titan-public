@@ -84,3 +84,16 @@ def test_without_questions_he_is_born_at_home(tmp_path):
     r = subprocess.run([sys.executable, "-m", "scripts.setup_titan", "install", "--default", "--dry-run"], cwd=ROOT, capture_output=True, text=True, timeout=120,
                        env={**os.environ, "HOME": str(tmp_path)})
     assert "LOCAL" in r.stdout and "DEVNET" not in r.stdout, r.stdout[-600:] + r.stderr[-300:]
+
+
+def test_his_service_may_use_what_he_needs():
+    """He runs about 1,800 threads and hundreds of open files. A machine's own default was 614 threads on the trial
+    machine: parts of him ended with a KeyboardInterrupt in numpy and nothing said why.
+    """
+    from setup_titan.systemd_runner import render_unit
+    unit = render_unit(install_root=Path("/home/somebody/titan"), titan_id="Nova", user="somebody")
+    service = unit.split("[Service]")[1]
+    assert int(re.search(r"^TasksMax=(\d+)$", service, re.M)[1]) >= 4096
+    assert int(re.search(r"^LimitNOFILE=(\d+)$", service, re.M)[1]) >= 65536
+    assert re.search(r"^Delegate=yes$", service, re.M), "the guardian brakes one part's memory in its own group"
+    assert not re.search(r"\bSPEC\b|\bRFP|rFP|§|\bPhase [A-Z]\b|\bT[123]\b|titan-tN|\(W1", unit), "this file stands on a stranger's machine"
