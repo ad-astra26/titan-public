@@ -545,6 +545,14 @@ def setting(monkeypatch):
 
 
 @pytest.fixture
+def a_cloud_on_this_machine(monkeypatch):
+    """The test's own server stands in for a language model in a cloud: a model at home gets 80 s and answers to one
+    name (`lines.py`).
+    """
+    monkeypatch.setattr("titan_hcl.inference.lines.Line.at_home", False)
+
+
+@pytest.fixture
 def x_is_on(setting):
     """X is off in a new Titan; these tests are about what happens when it is on."""
     import titan_hcl.logic.social_x_gateway  # noqa: F401  (its name for `get_params` must exist before it is changed)

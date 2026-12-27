@@ -135,9 +135,8 @@ def maybe_anchor_trinity(consciousness, config: dict,
                     from solders.message import Message as SolMessage
                     from solana.rpc.api import Client as SolanaClient
 
-                    rpc_url = config.get("premium_rpc_url",
-                              config.get("solana_rpc_url", "https://api.mainnet-beta.solana.com"))
-                    sol_client = SolanaClient(rpc_url)
+                    from titan_hcl.chain.rpc import solana_address
+                    sol_client = SolanaClient(solana_address(config))
 
                     # Get recent blockhash
                     bh_resp = sol_client.get_latest_blockhash()

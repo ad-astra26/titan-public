@@ -50,6 +50,9 @@ class _Provider:
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
 
 
+pytestmark = pytest.mark.usefixtures("a_cloud_on_this_machine")
+
+
 class _Plugin(SimpleNamespace):
     def __getattr__(self, name):
         return None

@@ -15,7 +15,7 @@ from titan_hcl.inference.whole_answer import WholeAnswerModel
 HOME = {"ollama_cloud_base_url": "http://localhost:11434/v1", "ollama_cloud_light_model": "qwen3:1.7b", "ollama_cloud_heavy_model": "qwen3:8b"}
 
 
-@pytest.mark.parametrize("url, at_home", [("http://localhost:11434/v1", True), ("http://127.0.0.1:11434/v1", True), ("http://203.0.113.10:11434/v1", True),
+@pytest.mark.parametrize("url, at_home", [("http://localhost:11434/v1", True), ("http://127.0.0.1:11434/v1", True), ("http://192.0.2.20:11434/v1", True),
                                           ("http://[::1]:11434/v1", True), ("https://ollama.com/v1", False), ("https://openrouter.ai/api/v1", False)])
 def test_a_line_knows_whether_its_model_is_at_home(url, at_home):
     assert L.Line("ollama_cloud", url, "k", "m").at_home is at_home

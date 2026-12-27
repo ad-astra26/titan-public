@@ -1094,12 +1094,8 @@ class TitanKernel:
                     "[BalancePublisher] solana SDK unavailable: %s", e)
                 return
             net_cfg = self._config.get("network", {})
-            rpc_url = (
-                net_cfg.get("premium_rpc_url")
-                or (net_cfg.get("public_rpc_urls") or [
-                    "https://api.mainnet-beta.solana.com"])[0]
-            )
-            client = SolanaClient(rpc_url)
+            from titan_hcl.chain.rpc import solana_address
+            client = SolanaClient(solana_address(net_cfg))
             pubkey = None
             try:
                 pubkey = self.network.pubkey()

@@ -44,7 +44,7 @@ twitterapi_search_depth = 20
 # Tip: "fast" is quickest; others handle complex pages.
 scrape_strategy = "fast"
 # Firecrawl API key — leave empty to use local scraping (SearXNG + fast/crawl4ai)
-firecrawl_api_key = "YOUR_FIRECRAWL_KEY"
+firecrawl_api_key = ""
 
 # --- Proxy (Webshare.io Rotating Residential) ---
 # Research Proxy — Optional proxy for anonymous research; empty uses your server.
@@ -68,21 +68,20 @@ public_rpc_urls = [
     "https://api.mainnet-beta.solana.com"
 ]
 # Premium Gateway — Optional faster blockchain gateway; empty uses public ones.
-premium_rpc_url = "https://devnet.helius-rpc.com/?api-key=YOUR_HELIUS_KEY"
+premium_rpc_url = ""
 # Titan's identity keypair. The kernel and all workers use this one file. The installer writes it; on mainnet you may
 # bring your own. A path beginning with ~ is expanded; a relative path starts at the repository.
 wallet_keypair_path = "data/titan_identity_keypair.json"
 # Maker Wallet — Your Solana wallet address that Titan recognizes as its Maker.
-maker_pubkey = "YOUR_MAKER_PUBKEY"
+maker_pubkey = ""
 # Vault Program — On-chain ID of Titan's secure storage vault.
 vault_program_id = "52an8WjtfxpkCqZZ1AYFkaDTGb4RyNFFD9VQRVdxcpJw"
 # Helius Gateway — Optional Helius gateway for advanced on-chain features.
-helius_rpc_url = "https://devnet.helius-rpc.com/?api-key=YOUR_HELIUS_KEY"
+helius_rpc_url = ""
 
 [genesis]
-# The Titan's name — anchored in the GenesisNFT at birth (≤32 chars). The install
-# wizard's identity phase collects this; the genesis ceremony reads it.
-titan_name = "YOUR_TITAN_NAME"
+# The Titan's name — anchored in the GenesisNFT at birth (≤32 chars). The installer asks for it.
+titan_name = ""
 
 [inference]
 # Hybrid AI — Lets Titan mix local and cloud models for thinking.
@@ -98,7 +97,7 @@ internal_inference_provider = ""
 openrouter_api_key = ""
 openrouter_base_url = "https://openrouter.ai/api/v1"
 # Venice AI API key (paid API credits — alternative to session auth)
-venice_api_key = "YOUR_VENICE_KEY"
+venice_api_key = ""
 # Venice session auth (Pro plan — no API credits needed)
 # Get from browser: DevTools → Application → Cookies → venice.ai
 # __session cookie (short-lived JWT, auto-refreshed by adapter)
@@ -108,7 +107,7 @@ venice_client_cookie = ""
 # Custom/fallback LLM API key (OpenAI-compatible)
 custom_llm_api_key = ""
 # Ollama Cloud API key
-ollama_cloud_api_key = "YOUR_OLLAMA_CLOUD_KEY"
+ollama_cloud_api_key = ""
 # Cloud AI Address — Web address of Titan's cloud AI service.
 ollama_cloud_base_url = "https://ollama.com/v1"
 # Light Model — Lightweight model for short, casual answers.
@@ -319,7 +318,7 @@ standalone_mode = false
 [twitter_social]
 # --- Credentials ---
 # X Username — The X/Twitter account Titan posts from.
-user_name = "YOUR_X_HANDLE"
+user_name = ""
 # X Account Email — Email tied to Titan's X account.
 email = "you@example.com"
 password = ""  # belongs into ~/.titan/secrets.toml
@@ -415,12 +414,12 @@ max_retention_days = 90
 
 [frontend]
 # Login App ID — Public ID for the dashboard's wallet login.
-privy_app_id = "YOUR_PRIVY_APP_ID"
+privy_app_id = ""
 # Chart Snapshot Rate — How often dashboard chart data is recorded, in seconds.
 trinity_snapshot_interval = 60
 # Art Gallery Size — How many art images the dashboard keeps in the archive.
 art_rolling_limit = 100
-privy_api_key = "YOUR_PRIVY_KEY"
+privy_api_key = ""
 # Public Domain — Domain for the public dashboard; empty for local only.
 public_domain = ""
 

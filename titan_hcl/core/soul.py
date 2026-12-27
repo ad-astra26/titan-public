@@ -273,12 +273,8 @@ class SovereignSoul:
             if not is_available():
                 return
 
-            # Read merged config for RPC
-            try:
-                rpc_url = get_params("network").get("premium_rpc_url",
-                          "https://api.mainnet-beta.solana.com")
-            except Exception:
-                rpc_url = "https://api.mainnet-beta.solana.com"
+            from titan_hcl.chain.rpc import solana_address
+            rpc_url = solana_address(get_params("network"))
 
             # Fetch GenesisNFT account to get metadata URI
             resp = httpx.post(rpc_url, json={

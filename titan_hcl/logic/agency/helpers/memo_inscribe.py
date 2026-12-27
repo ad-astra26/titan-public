@@ -17,10 +17,10 @@ class MemoInscribeHelper:
         # Read from merged config (config.toml + ~/.titan/secrets.toml) if not explicitly provided
         if rpc_url is None or keypair_path is None:
             try:
+                from titan_hcl.chain.rpc import solana_address
                 net_cfg = get_params("network")
                 if rpc_url is None:
-                    rpc_url = net_cfg.get("premium_rpc_url",
-                                net_cfg.get("public_rpc_urls", ["https://api.mainnet-beta.solana.com"])[0])
+                    rpc_url = solana_address(net_cfg)
                 if keypair_path is None:
                     keypair_path = net_cfg.get("wallet_keypair_path", "data/titan_identity_keypair.json")
             except Exception:

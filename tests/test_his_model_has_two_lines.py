@@ -52,8 +52,7 @@ class _Service:
 
 
 @pytest.fixture
-def two(monkeypatch):
-    monkeypatch.setattr("titan_hcl.inference.lines.Line.at_home", False)      # they stand in for two clouds
+def two(a_cloud_on_this_machine):
     first, second = _Service(), _Service()
     yield first, second
     for s in (first, second):
@@ -79,16 +78,16 @@ def _asks_for_a_person(he):
     return asyncio.run(ask())
 
 
-def _chats(he):
+def _chats(he, within=2.0):
     model = he.get_agno_model()
-    model.answer_within_s = 2.0
+    model.answer_within_s = within
     return asyncio.run(Agent(model=model, telemetry=False).arun("How are you?")).content
 
 
 @pytest.mark.parametrize("ask", [_asks_in_the_background, _asks_for_a_person, _chats])
 def test_the_first_line_answers_and_the_second_is_left_alone(two, ask):
     first, second = two
-    assert ask(_he(two)) == "I am here."
+    assert (ask(_he(two), within=15.0) if ask is _chats else ask(_he(two))) == "I am here."      # not about time: the first call of a process loads a lot
     asked, = first.asked
     assert (asked["model"], asked["key"]) == ("google/gemma-4-31b-it", "Bearer one") and not second.asked
     assert asked["reasoning"] == {"enabled": False} and asked["provider"]["data_collection"] == "deny"

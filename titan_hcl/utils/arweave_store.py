@@ -294,11 +294,8 @@ class ArweaveStore:
             return None
 
     def _get_rpc_url(self) -> str:
-        """Get the RPC URL from merged config or default."""
-        try:
-            return get_params("network").get("premium_rpc_url", "https://api.mainnet-beta.solana.com")
-        except Exception:
-            return "https://api.mainnet-beta.solana.com"
+        from titan_hcl.chain.rpc import solana_address
+        return solana_address(get_params("network"))
 
     async def fetch(self, tx_id: str) -> Optional[bytes]:
         """Fetch data from Arweave by TX ID."""

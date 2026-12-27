@@ -396,10 +396,11 @@ def _build_chain_provider(config: dict):
     """
     net = get_params("network") or {}
     from titan_hcl.chain.provider import ArweaveChainProvider
+    from titan_hcl.chain.rpc import solana_address
     return ArweaveChainProvider(
         keypair_path=net.get("wallet_keypair_path", "") or "",
         network=net.get("solana_network", "devnet"),
-        rpc_url=net.get("premium_rpc_url") or "")
+        rpc_url=solana_address(net))
 
 
 def _build_network_client(config: dict):

@@ -2262,8 +2262,9 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
 
             # Concrete truth oracles
             sandbox_oracle = CodingSandboxOracle()
+            from titan_hcl.chain.rpc import solana_address
             solana_oracle = SolanaRpcOracle(
-                rpc_url=get_params("network").get("premium_rpc_url"),
+                rpc_url=solana_address(get_params("network")),
                 fallback_urls=list(get_params("network").get("public_rpc_urls", [])),
             )
             web_api_oracle = WebApiOracle()  # default search_fn + judge_fn

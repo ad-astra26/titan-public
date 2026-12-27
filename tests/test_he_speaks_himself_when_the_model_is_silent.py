@@ -21,7 +21,7 @@ WAYS = pytest.mark.parametrize("way", ["hangs", "refuses"])
 
 
 @pytest.fixture
-def provider():
+def provider(a_cloud_on_this_machine):
     class Provider(BaseHTTPRequestHandler):
         way, over = "hangs", threading.Event()
 

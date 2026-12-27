@@ -1910,10 +1910,11 @@ class RebirthBackup:
         if self._chain_provider is not None:
             return self._chain_provider
         from titan_hcl.chain import ArweaveChainProvider
+        from titan_hcl.chain.rpc import solana_address
         kp = os.path.expanduser("~/.config/solana/id.json")
         net = "mainnet" if self._titan_id == "T1" else "devnet"
         ncfg = get_params("network") or {}
-        rpc = ncfg.get("premium_rpc_url", "") or ""
+        rpc = solana_address(ncfg)
         vpid = (getattr(self.network, "_vault_program_id", None)
                 or ncfg.get("vault_program_id"))
         self._chain_provider = ArweaveChainProvider(
