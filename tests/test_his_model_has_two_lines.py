@@ -52,7 +52,8 @@ class _Service:
 
 
 @pytest.fixture
-def two():
+def two(monkeypatch):
+    monkeypatch.setattr("titan_hcl.inference.lines.Line.at_home", False)      # they stand in for two clouds
     first, second = _Service(), _Service()
     yield first, second
     for s in (first, second):

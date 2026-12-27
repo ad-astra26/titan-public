@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import logging
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +32,10 @@ _AT_MOST = {"google/gemma-4-31b-it": {"prompt": 0.20, "completion": 0.60}}
 #: How much of the time somebody waits belongs to the first line when there is one behind it: of 15 s, 9 and 6.
 FIRST_SHARE = 0.6
 
+#: How long a model on the user's own machine may take for one answer, whoever asks. An ordinary processor reads some 50 to 100 tokens a second, and what
+#: he brings to a conversation is a few thousand. Below the 90 s after which the API gives up (`AgnoBridgeClient`).
+AT_HOME_S = 80.0
+
 #: When the first line says that its key's limit or its credit is used up (402, 403), something may be running away. The second line then answers
 #: this many times a day in one process and no more: a chat turn costs about 0.001 USD there, so about 0.10 USD of a credit others need too.
 ANSWERS_WHEN_SPENT = 100
@@ -52,9 +58,27 @@ class Line:
     called: dict[str, str] = field(default_factory=dict)
     spent: bool = False                               # its last word was that the limit or the credit is used up
     stood_in: tuple[int, int] = (0, 0)                # day, how often it answered for a line that is spent
+    has: frozenset[str] = frozenset()                 # at home: the models his settings name; no other is there
+
+    @property
+    def at_home(self) -> bool:
+        """Its model runs on this machine or in the house."""
+        if self.names is not None:
+            return False
+        host = urlsplit(self.url).hostname or ""
+        try:
+            return host == "localhost" or ipaddress.ip_address(host).is_private
+        except ValueError:
+            return False
+
+    def patience(self, seconds: float) -> float:
+        """How long to wait for it, where a cloud would get `seconds`."""
+        return max(seconds, AT_HOME_S) if self.at_home else seconds
 
     def model(self, ours: str) -> str:
         """Its name for one of our models."""
+        if self.at_home:
+            return ours if ours in self.has else self.main_model
         if self.names is None:
             return ours if "/" not in ours else self.main_model
         if "/" in ours:
@@ -97,8 +121,9 @@ class Line:
 def lines(cfg: dict[str, Any], first: str, main_model: str) -> list[Line]:
     """The first line, whatever its state, and the one behind it when it has a key."""
     ollama = str(cfg.get("ollama_cloud_base_url") or "https://ollama.com/v1").rstrip("/").replace("://api.ollama.com", "://ollama.com")
+    named = frozenset(filter(None, (cfg.get("ollama_cloud_light_model"), cfg.get("ollama_cloud_heavy_model"))))
     known = {
-        "ollama_cloud": lambda: Line("ollama_cloud", ollama, cfg.get("ollama_cloud_api_key") or "", main_model),
+        "ollama_cloud": lambda: Line("ollama_cloud", ollama, cfg.get("ollama_cloud_api_key") or "", main_model, has=named),
         "openrouter": lambda: Line("openrouter", str(cfg.get("openrouter_base_url") or "https://openrouter.ai/api/v1").rstrip("/"),
                                    cfg.get("openrouter_api_key") or "", main_model, _AT_OPENROUTER,
                                    extra={"provider": _ROUTING, "usage": {"include": True}}, called=_CALLED),

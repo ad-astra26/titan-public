@@ -187,8 +187,8 @@ class OllamaCloudProvider(InferenceProvider):
     ) -> str:
         """OpenAI-style chat completion. Returns content string or "" on failure."""
         waits = _lines.A_PERSON_WAITS.get()
-        deadline = time.monotonic() + timeout
         asked = _lines.in_order(self._lines, waits)
+        deadline = time.monotonic() + (asked[0].patience(timeout) if asked else timeout)
         for line in asked:
             left = deadline - time.monotonic()
             _lines.asks(self._lines, line)
