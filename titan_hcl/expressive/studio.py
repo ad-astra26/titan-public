@@ -34,11 +34,6 @@ class StudioCoordinator:
         self._highres_res = int(config.get("highres_resolution", 2048))
         self._max_particles = int(config.get("max_particles", 20000))
 
-        # Retention limits
-        self._meditation_retention = int(config.get("meditation_retention", 40))
-        self._epoch_retention = int(config.get("epoch_retention", 30))
-        self._eureka_retention = int(config.get("eureka_retention", 20))
-
         # NFT composite toggle
         self._nft_composite_enabled = config.get("nft_composite_enabled", True)
 
@@ -163,7 +158,6 @@ class StudioCoordinator:
                 "particles": num_particles,
                 "felt_driven": felt is not None,
             })
-            self._prune_dir(self._meditation_dir, self._meditation_retention)
             logger.info("[Studio] Meditation art: %s", filepath)
             return filepath
         except Exception as e:
@@ -237,7 +231,6 @@ class StudioCoordinator:
                     "resolution": resolution,
                 })
 
-        self._prune_dir(self._epoch_dir, self._epoch_retention)
         return result
 
     async def _render_nft_composite(
@@ -318,7 +311,6 @@ class StudioCoordinator:
                     "discovery_hash": discovery_hash[:16],
                 })
 
-        self._prune_dir(self._eureka_dir, self._eureka_retention)
         return result
 
     # -------------------------------------------------------------------------
@@ -364,31 +356,6 @@ class StudioCoordinator:
         return templates[idx]
 
     # -------------------------------------------------------------------------
-    # GFS Retention Pruning
-    # -------------------------------------------------------------------------
-    def _prune_dir(self, directory: Path, max_items: int):
-        """Keep only the most recent max_items artifacts (by mtime). Each artifact = the file + its .json sidecar."""
-        if max_items <= 0:
-            return
-
-        # Collect non-sidecar files
-        artifacts = sorted(
-            [f for f in directory.iterdir() if f.is_file() and not f.name.endswith(".json")],
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-
-        for old_file in artifacts[max_items:]:
-            try:
-                old_file.unlink()
-                sidecar = old_file.with_suffix(old_file.suffix + ".json")
-                if sidecar.exists():
-                    sidecar.unlink()
-                logger.debug("[Studio] Pruned old artifact: %s", old_file.name)
-            except Exception as e:
-                logger.debug("[Studio] Prune failed for %s: %s", old_file.name, e)
-
-    # -------------------------------------------------------------------------
     # Gallery Index (for Observatory API)
     # -------------------------------------------------------------------------
     def get_gallery(self, category: str = "all", limit: int = 20) -> list[dict]:
@@ -401,31 +368,25 @@ class StudioCoordinator:
         }
         search_dirs = dirs.get(category, dirs["all"])
 
+        works = [(f.stat().st_mtime, f) for d in search_dirs if d.exists() for f in d.iterdir() if f.is_file() and not f.name.endswith(".json")]
         items = []
-        for d in search_dirs:
-            if not d.exists():
-                continue
-            for f in d.iterdir():
-                if f.is_file() and not f.name.endswith(".json"):
-                    entry = {
-                        "filename": f.name,
-                        "category": d.name,
-                        "path": str(f),
-                        "size_bytes": f.stat().st_size,
-                        "created": datetime.fromtimestamp(f.stat().st_mtime).isoformat(),
-                    }
-                    # Load sidecar metadata if available
-                    sidecar = f.with_suffix(f.suffix + ".json")
-                    if sidecar.exists():
-                        try:
-                            with open(sidecar) as sf:
-                                entry["metadata"] = json.load(sf)
-                        except Exception:
-                            pass
-                    items.append(entry)
-
-        items.sort(key=lambda x: x.get("created", ""), reverse=True)
-        return items[:limit]
+        for made, f in sorted(works, reverse=True)[:limit]:      # only the ones shown are opened: all of them stay, so there are ever more
+            entry = {
+                "filename": f.name,
+                "category": f.parent.name,
+                "path": str(f),
+                "size_bytes": f.stat().st_size,
+                "created": datetime.fromtimestamp(made).isoformat(),
+            }
+            sidecar = f.with_suffix(f.suffix + ".json")
+            if sidecar.exists():
+                try:
+                    with open(sidecar) as sf:
+                        entry["metadata"] = json.load(sf)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("[Studio] what is written beside %s cannot be read: %s", f.name, e)
+            items.append(entry)
+        return items
 
     def get_stats(self) -> dict:
         """Return studio statistics for the Observatory heartbeat."""

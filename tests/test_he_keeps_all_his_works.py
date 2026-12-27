@@ -99,3 +99,39 @@ def test_his_small_files_are_shown_and_served(tmp_path, monkeypatch):
         got = web.get("/works", params={"work_type": "audio", "limit": 10}).json()["data"]
         assert [i["file_path"].rsplit("/", 1)[1] for i in got["items"]] == ["new.wav", "old.mp3"] and got["audio_total"] == 2
         assert all(web.get(i["media_url"]).status_code == 200 for i in got["items"])
+
+
+def _studio(tmp_path):
+    from titan_hcl.expressive.studio import StudioCoordinator
+    # a settings file from before still names the old limits
+    studio = StudioCoordinator({"output_path": str(tmp_path), "default_resolution": 64, "highres_resolution": 64, "max_particles": 50, "nft_composite_enabled": False,
+                                "meditation_retention": 1, "epoch_retention": 1, "eureka_retention": 1})
+    for d in ("meditation", "epoch", "eureka"):
+        (tmp_path / d).mkdir(exist_ok=True)
+        for i in range(60):
+            work = tmp_path / d / f"older_{i:02}.jpg"
+            work.write_bytes(b"a picture")
+            (tmp_path / d / f"older_{i:02}.jpg.json").write_text(f'{{"n": {i}}}')
+            for f in (work, tmp_path / d / f"older_{i:02}.jpg.json"):
+                os.utime(f, (20000 * 86400.0 + i, 20000 * 86400.0 + i))
+    return studio
+
+
+@pytest.mark.parametrize("folder, make", [
+    ("meditation", lambda s: s.generate_meditation_art("ab" * 32, 10, 5)),
+    ("epoch", lambda s: s.generate_epoch_bundle("ab" * 32, 10, 5, 1.0)),
+    ("eureka", lambda s: s.express_eureka("water remembers", "water", [], "ab" * 32, 10)),
+])
+def test_his_studio_keeps_everything_too(tmp_path, folder, make):
+    studio = _studio(tmp_path)
+    asyncio.run(make(studio))
+    now = {f.name for f in (tmp_path / folder).iterdir()}
+    assert {f"older_{i:02}.jpg{end}" for i in range(60) for end in ("", ".json")} <= now and len(now) > 120, "a new one, and every older one with what is written beside it"
+
+
+def test_the_gallery_opens_only_what_it_shows(tmp_path):
+    studio = _studio(tmp_path)
+    (tmp_path / "epoch" / "older_10.jpg.json").write_text("{broken")
+    shown = studio.get_gallery("meditation", limit=3)
+    assert [(w["filename"], w["metadata"]["n"]) for w in shown] == [("older_59.jpg", 59), ("older_58.jpg", 58), ("older_57.jpg", 57)]
+    assert len(studio.get_gallery("all", limit=500)) == 180

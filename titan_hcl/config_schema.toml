@@ -116,11 +116,8 @@
 "events_teacher.topic_search_count" = {type="int", constraint=">=0", reload="hot", owner=["timechain"], sensitive=false}
 "events_teacher.wide_topic_keywords" = {type="str", constraint="", reload="hot", owner=["timechain"], sensitive=false}
 "expressive.default_resolution" = {type="int", constraint=">=0", reload="hot", owner=["expression_worker", "studio"], sensitive=false}
-"expressive.epoch_retention" = {type="int", constraint=">=0", reload="hot", owner=["expression_worker", "studio"], sensitive=false}
-"expressive.eureka_retention" = {type="int", constraint=">=0", reload="hot", owner=["expression_worker", "studio"], sensitive=false}
 "expressive.highres_resolution" = {type="int", constraint=">=0", reload="hot", owner=["expression_worker", "studio"], sensitive=false}
 "expressive.max_particles" = {type="int", constraint=">=0", reload="hot", owner=["expression_worker", "studio"], sensitive=false}
-"expressive.meditation_retention" = {type="int", constraint=">=0", reload="hot", owner=["expression_worker", "studio"], sensitive=false}
 "expressive.nft_composite_enabled" = {type="bool", constraint="", reload="hot", owner=["expression_worker", "studio"], sensitive=false}
 "expressive.ollama_model" = {type="str", constraint="", reload="hot", owner=["expression_worker", "studio"], sensitive=false}
 "expressive.output_path" = {type="str", constraint="", reload="restart_required", owner=["expression_worker", "studio"], sensitive=false}

@@ -340,12 +340,6 @@ default_resolution = 1024
 highres_resolution = 2048
 # Art Detail — Max particles in flow-field art; higher is more detailed.
 max_particles = 20000
-# Keep Meditation Art — How many meditation artworks to keep.
-meditation_retention = 40
-# Keep Epoch Art — How many milestone artworks to keep.
-epoch_retention = 30
-# Keep Eureka Art — How many discovery artworks to keep.
-eureka_retention = 20
 # NFT Art — Builds high-res composite art for NFT minting.
 nft_composite_enabled = true
 # Haiku/reflections resolve their model through [inference] ollama_cloud_* like
