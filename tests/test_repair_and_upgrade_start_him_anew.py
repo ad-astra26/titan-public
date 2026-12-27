@@ -37,6 +37,7 @@ def machine(tmp_path, monkeypatch):
         monkeypatch.setattr(console, name, lambda: ok)
     monkeypatch.setattr(console, "ensure_bundle", lambda _r: ok)
     monkeypatch.setattr(console, "wait_for_console", lambda _p: True)
+    monkeypatch.setattr(console, "_titan_api_ok", lambda _a: True)
     monkeypatch.setattr(systemd_runner, "bring_up_to_date", lambda _r: ok)
     monkeypatch.setattr(systemd_runner, "first_start_result", lambda _p: ok)
     monkeypatch.setattr(manage, "resolve_install_root", lambda: root)

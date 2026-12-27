@@ -107,6 +107,7 @@ def test_upgrade_and_repair_keep_it_running(monkeypatch, tmp_path, command):
     for name in ("fetch_release_binaries", "run_binaries_phase", "run_systemd_phase"):
         monkeypatch.setattr(manage, name, lambda *a, **k: [])
     monkeypatch.setattr(manage, "run_channels_phase", lambda root, *, user: seen.append(root) or [])
+    monkeypatch.setattr(manage.console, "UNIT_DEST", tmp_path / "none.service")      # not the console of this machine
     getattr(manage, command)(**({"tag": None, "build_rust": False} if command == "run_upgrade" else {}))
     assert seen == [tmp_path]
 

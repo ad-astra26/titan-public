@@ -2672,7 +2672,7 @@ async def get_v6_polarity_homeostat(
         def _read_events_blocking():
             import sqlite3 as _sqlite3
             cutoff = time.time() - (hours * 3600)
-            conn = _sqlite3.connect(consciousness_db_path, timeout=5)  # noqa: async-block — already offloaded via asyncio.to_thread at the in-loop callsite (L3126); this is the no-loop sync fallback
+            conn = _sqlite3.connect(f"file:{consciousness_db_path}?mode=ro", uri=True, timeout=5)  # noqa: async-block — already offloaded via asyncio.to_thread at the in-loop callsite (L3126); this is the no-loop sync fallback
             try:
                 conn.execute("PRAGMA query_only=1")
                 conn.row_factory = _sqlite3.Row
@@ -3547,12 +3547,12 @@ def _build_vocabulary_snapshot_sync() -> dict:
     import json as _json
     from titan_hcl.core.shadow_data_dir import resolve_data_path
 
-    # Through TITAN_DATA_DIR like every persistence path (a bare "./data/..." here created an empty
-    # inner_memory.db in the repo's data/ from tests — sqlite3.connect creates a missing file).
-    db_path = resolve_data_path("data/inner_memory.db")
-    conn = sqlite3.connect(db_path, timeout=5.0)
+    # Read only: a plain connect makes an empty file where there is none, and his memory would begin with it.
+    db_path = os.path.abspath(resolve_data_path("data/inner_memory.db"))
+    if not os.path.exists(db_path):
+        return {"words": [], "total": 0, "grounded": 0}
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
         rows = conn.execute(
             "SELECT word, word_type, confidence, felt_tensor, hormone_pattern, "
             "times_encountered, times_produced, learning_phase, "
