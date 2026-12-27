@@ -1302,24 +1302,6 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
             "OK" if _ms is not None else "None",
             "OK" if _mr is not None else "None")
 
-    if coordinator is not None:
-        try:
-            from titan_hcl.logic.neuromodulator import NeuromodulatorSystem
-            _nm_data_dir = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(
-                    os.path.abspath(__file__)))),
-                "data", "neuromodulator")
-            _coord_nm_sys = NeuromodulatorSystem(data_dir=_nm_data_dir)
-            coordinator.set_dream_subsystems(neuromod_system=_coord_nm_sys)
-            coordinator.neuromodulator_system = _coord_nm_sys
-            logger.info(
-                "[CognitiveWorker] NeuromodulatorSystem wired to coordinator "
-                "(_neuromod_system + .neuromodulator_system alias)")
-        except Exception as _nm_err:
-            logger.warning(
-                "[CognitiveWorker] NeuromodulatorSystem wire failed: %s — "
-                "/v4/neuromodulators will return empty payload on T3", _nm_err)
-
     try:
         from titan_hcl.logic.pi_heartbeat import PiHeartbeatMonitor
         pi_monitor = PiHeartbeatMonitor(
@@ -2263,6 +2245,28 @@ def _init_shm_reader_bank(titan_id: str):
         return None
 
 
+def _messengers_now(state_refs: dict) -> dict[str, dict]:
+    """{name: {level, gain, phasic, tonic, setpoint}} of his six messengers: neuromod_state.bin, and the set points
+    from the last NEUROMOD_STATS_UPDATED. {} before neuromod_worker has written; without "setpoint" before its
+    first statistics.
+    """
+    if "_neuromod_state_reader" not in state_refs:
+        from titan_hcl.core.state_registry import NEUROMOD_STATE, RegistryBank
+        bank = RegistryBank(config=load_titan_params())
+        state_refs["_neuromod_state_reader"] = bank.reader(NEUROMOD_STATE) if bank.is_enabled(NEUROMOD_STATE) else None
+    reader = state_refs["_neuromod_state_reader"]
+    arr = reader.read() if reader is not None else None
+    if arr is None:
+        return {}
+    from titan_hcl.modules.neuromod_worker import decode_neuromod_state
+    messengers = decode_neuromod_state(arr)
+    told = (state_refs.get("_last_neuromod_stats") or {}).get("modulators") or {}
+    for name, m in messengers.items():
+        if "setpoint" in told.get(name, {}):
+            m["setpoint"] = float(told[name]["setpoint"])
+    return messengers
+
+
 def _make_neuromod_reader():
     """Return a callable that reads neuromod_state.bin shm slot, or None."""
     try:
@@ -2744,52 +2748,37 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                            _db_err, exc_info=True)
     state_refs["_dream_bridge_was_dreaming"] = _epoch_is_dreaming
 
-    # 3. Read NEUROMOD_STATE shm slot + drive coordinator.update_neuromodulators.
-    if neuromod_reader is not None and coordinator is not None:
-        try:
-            neuromods = neuromod_reader()
-            if neuromods is not None:
-                update_nm = getattr(coordinator, "update_neuromodulators", None)
-                if callable(update_nm):
-                    update_nm(neuromods)
-        except Exception as _err:
-            logger.debug("[CognitiveWorker] neuromod read/apply failed: %s", _err)
+    # 3. His six messengers of this moment, for everybody in this process.
+    try:
+        messengers = _messengers_now(state_refs)
+        if messengers and coordinator is not None:
+            coordinator.update_neuromodulators(messengers)
+    except Exception as _err:
+        messengers = {}
+        _n = state_refs["_messenger_errors"] = state_refs.get("_messenger_errors", 0) + 1
+        if _n == 1 or _n % 100 == 0:
+            logger.warning("[CognitiveWorker] his messengers could not be read (%d times): %s", _n, _err)
 
+    # 3.5 The gains they give (learning, senses, training frequency …) → NNS._modulation, before each NS evaluate.
     _nns_for_mod = state_refs.get("neural_nervous_system")
     if _nns_for_mod is not None:
         try:
-            from titan_hcl.core.state_registry import (
-                NEUROMOD_STATE, RegistryBank)
-            from titan_hcl.logic.neuromodulator import (
-                compute_modulation_from_state)
-            from titan_hcl.modules.neuromod_worker import (
-                decode_neuromod_state)
-            if "_neuromod_state_reader" not in state_refs:
-                _bank_q10 = RegistryBank(config=load_titan_params())
-                if _bank_q10.is_enabled(NEUROMOD_STATE):
-                    state_refs["_neuromod_state_reader"] = _bank_q10.reader(
-                        NEUROMOD_STATE)
-                else:
-                    state_refs["_neuromod_state_reader"] = None
-            _reader_q10 = state_refs.get("_neuromod_state_reader")
-            if _reader_q10 is not None:
-                _arr_q10 = _reader_q10.read()
-                if _arr_q10 is not None and _arr_q10.shape == (6, 4):
-                    _state_q10 = decode_neuromod_state(_arr_q10)
-                    _modulation = compute_modulation_from_state(_state_q10)
-                    _nns_for_mod._modulation = _modulation
-                    # Self-emergent hormonal governors injection (preserves
-                    # spirit_worker.py:4347-4350 math).
-                    _gaba_q10 = _state_q10.get("GABA", {}).get("level", 0.5)
-                    # chi read via SHM (was: life_force_engine._latest_chi)
-                    _lf_reader_q10 = state_refs.get("_life_force_shm_reader")
-                    _chi_total_q10 = (
-                        float(_lf_reader_q10.get_chi_total())
-                        if _lf_reader_q10 is not None else 0.6
-                    )
-                    _nns_for_mod._modulation["gaba_level"] = float(_gaba_q10)
-                    _nns_for_mod._modulation["chi_total"] = _chi_total_q10
-                    state_refs["_last_neuromod_modulation_ts"] = time.time()
+            from titan_hcl.logic.neuromodulator import compute_modulation_from_state
+            if messengers:
+                _modulation = compute_modulation_from_state(messengers)
+                _nns_for_mod._modulation = _modulation
+                # Self-emergent hormonal governors injection (preserves
+                # spirit_worker.py:4347-4350 math).
+                _gaba_q10 = messengers["GABA"]["level"]
+                # chi read via SHM (was: life_force_engine._latest_chi)
+                _lf_reader_q10 = state_refs.get("_life_force_shm_reader")
+                _chi_total_q10 = (
+                    float(_lf_reader_q10.get_chi_total())
+                    if _lf_reader_q10 is not None else 0.6
+                )
+                _nns_for_mod._modulation["gaba_level"] = float(_gaba_q10)
+                _nns_for_mod._modulation["chi_total"] = _chi_total_q10
+                state_refs["_last_neuromod_modulation_ts"] = time.time()
         except Exception as _mod_err:
             # First occurrence + every 100th — flood-safe.
             if "_neuromod_mod_err_counts" not in state_refs:
@@ -3110,17 +3099,9 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
                         "fatigue": float(getattr(_dr, "last_fatigue", 0.0) or 0.0),
                         "readiness": float(getattr(_dr, "last_readiness", 0.0) or 0.0),
                     }
-            _nn_neuromod_levels: dict = {}
-            _nn_neuromod_setpoints: dict = {}
-            _nm_sys = getattr(coordinator, "neuromodulator_system", None) if (
-                coordinator is not None) else None
-            if _nm_sys is not None:
-                try:
-                    for _nm_n, _nm_m in _nm_sys.modulators.items():
-                        _nn_neuromod_levels[_nm_n] = float(getattr(_nm_m, "level", 0.0) or 0.0)
-                        _nn_neuromod_setpoints[_nm_n] = float(getattr(_nm_m, "setpoint", 0.0) or 0.0)
-                except Exception:
-                    pass
+            _nn_messengers = coordinator.messengers if coordinator is not None else {}
+            _nn_neuromod_levels = {n: m["level"] for n, m in _nn_messengers.items()}
+            _nn_neuromod_setpoints = {n: m["setpoint"] for n, m in _nn_messengers.items() if "setpoint" in m}
             # chi state read via SHM (was: life_force_engine._latest_chi)
             _nn_chi: dict = {}
             _nn_drain = 0.0

@@ -45,18 +45,14 @@ def warm_pi_monitor():
 
 
 @pytest.fixture
-def warm_nm_sys():
-    """Healthy neuromodulator system."""
-    nm = MagicMock()
-    nm.get_modulation.return_value = {"learning_rate_gain": 1.3}
-    nm._emotion_confidence = 0.78
-    nm.modulators = {}  # compute_neuromodulator_homeostasis with empty returns 0.5
-    return nm
+def warm_messengers():
+    """His six messengers as the coordinator is given them each epoch."""
+    return {n: {"level": 0.6, "gain": 1.3, "phasic": 0.0, "tonic": 0.6} for n in ("DA", "5HT", "NE", "ACh", "Endorphin", "GABA")}
 
 
 @pytest.fixture
-def warm_coordinator(warm_nm_sys):
-    return SimpleNamespace(neuromodulator_system=warm_nm_sys)
+def warm_coordinator(warm_messengers):
+    return SimpleNamespace(messengers=warm_messengers)
 
 
 @pytest.fixture
@@ -131,7 +127,7 @@ def test_vocabulary_size_db_missing_fallback(cold_inputs):
     assert out["vocabulary_size"] == 0
 
 
-def test_learning_rate_gain_from_nm_sys(cold_inputs, warm_coordinator):
+def test_learning_rate_gain_from_his_messengers(cold_inputs, warm_coordinator):
     out = compute_life_force_inputs(**{**cold_inputs, "coordinator": warm_coordinator})
     assert out["learning_rate_gain"] == pytest.approx(1.3)
 
@@ -141,14 +137,16 @@ def test_learning_rate_gain_cold_fallback(cold_inputs):
     assert out["learning_rate_gain"] == 1.0
 
 
-def test_emotional_coherence_from_nm_sys(cold_inputs, warm_coordinator):
+def test_emotional_coherence_from_his_messengers(cold_inputs, warm_coordinator):
     out = compute_life_force_inputs(**{**cold_inputs, "coordinator": warm_coordinator})
-    assert out["emotional_coherence"] == pytest.approx(0.78)
+    from titan_hcl.logic.neuromodulator import detect_emotion_from_levels
+    known = detect_emotion_from_levels({n: 0.6 for n in ("DA", "5HT", "NE", "ACh", "Endorphin", "GABA")})[1]
+    assert out["emotional_coherence"] == known != 0.5
 
 
 def test_neuromodulator_homeostasis_cold_fallback(cold_inputs):
     out = compute_life_force_inputs(**cold_inputs)
-    # No nm_sys → 0.5 fallback path
+    # before the first reading → 0.5
     assert out["neuromodulator_homeostasis"] == 0.5
 
 

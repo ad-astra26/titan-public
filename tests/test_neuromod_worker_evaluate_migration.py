@@ -42,6 +42,11 @@ def synthetic_system(tmp_path) -> NeuromodulatorSystem:
     return nm
 
 
+class _AWAKE:
+    """dream_state.bin says he is awake."""
+    is_dreaming = staticmethod(lambda: False)
+
+
 def test_compute_modulation_from_state_parity_with_get_modulation(synthetic_system):
     """Pure helper output MUST be byte-identical to NeuromodulatorSystem.get_modulation()."""
     nm = synthetic_system
@@ -366,7 +371,7 @@ def test_drive_evaluate_no_op_when_no_inputs_reader():
     """Cold-start safety: missing inputs_reader returns (False, 0)."""
     from titan_hcl.modules.neuromod_worker import _drive_evaluate
 
-    ran, kin_n = _drive_evaluate(NeuromodulatorSystem(data_dir="/tmp/nm_test_q6"), None)
+    ran, kin_n = _drive_evaluate(NeuromodulatorSystem(data_dir="/tmp/nm_test_q6"), None, _AWAKE)
     assert ran is False
     assert kin_n == 0
 
@@ -405,7 +410,7 @@ def test_drive_evaluate_advances_levels_with_fresh_inputs(tmp_path):
     encoded = msgpack.packb(inputs_payload, use_bin_type=True)
     reader = _StubReader(encoded)
 
-    ran, kin_n = _drive_evaluate(nm, reader)
+    ran, kin_n = _drive_evaluate(nm, reader, _AWAKE)
     assert ran is True
     assert kin_n == 0
     assert nm._total_evaluations == initial_total_evals + 1
@@ -433,7 +438,7 @@ def test_drive_evaluate_applies_chi_health_setter(tmp_path):
     }
     reader = _StubReader(msgpack.packb(inputs_payload, use_bin_type=True))
 
-    _drive_evaluate(nm, reader)
+    _drive_evaluate(nm, reader, _AWAKE)
     assert nm._chi_health == pytest.approx(0.35)
     assert nm._topology_velocity == pytest.approx(0.5)
 
@@ -448,7 +453,7 @@ def test_drive_evaluate_handles_msgpack_decode_failure(tmp_path):
         def read_variable(self):
             return b"\xff\xff\x00not-msgpack"
 
-    ran, _ = _drive_evaluate(nm, _StubReader())
+    ran, _ = _drive_evaluate(nm, _StubReader(), _AWAKE)
     assert ran is False
 
 
@@ -565,7 +570,7 @@ def test_build_stats_payload_schema(tmp_path):
     assert set(payload["modulators"].keys()) == set(NEUROMOD_NAMES)
     for name in NEUROMOD_NAMES:
         d = payload["modulators"][name]
-        assert set(d.keys()) == {"level", "gain", "phasic", "tonic"}
+        assert set(d.keys()) == {"level", "gain", "phasic", "tonic", "setpoint"}
     # modulation dict — 14 keys (full get_modulation contract)
     expected_modulation_keys = {
         "learning_rate_gain", "fire_threshold_gain", "working_memory_retention",

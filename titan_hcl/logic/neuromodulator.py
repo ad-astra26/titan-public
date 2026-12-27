@@ -82,6 +82,7 @@ class Neuromodulator:
         self.level: float = initial_level
         self.tonic_level: float = initial_level  # EMA baseline
         self.phasic_level: float = 0.0  # Event-driven spike
+        self._dream_clearance_boost: float = 1.0  # set by NeuromodulatorSystem.sleeps
 
         # Self-regulation
         self.sensitivity: float = initial_sensitivity  # receptor density analogue
@@ -123,9 +124,7 @@ class Neuromodulator:
         self._last_production = production
 
         # Clearance proportional to current level
-        # During dreaming: boost governed by GABA (set by spirit_worker)
-        _dream_boost = getattr(self, '_dream_clearance_boost', 1.0)
-        clearance = self.clearance_rate * self.level * _dream_boost
+        clearance = self.clearance_rate * self.level * self._dream_clearance_boost
 
         delta = production * self.sensitivity * dt - clearance * dt
         self.level += delta
@@ -231,6 +230,7 @@ class NeuromodulatorSystem:
         self._emotion_confidence: float = 0.0
         self._chi_health: float = 1.0
         self._neuromod_pressure: float = 0.0
+        self._asleep = False
 
         # Load persisted state
         self._load_state()
@@ -238,6 +238,18 @@ class NeuromodulatorSystem:
         logger.info(
             "[NeuromodulatorSystem] Initialized: %d modulators (%s)",
             len(self.modulators), ", ".join(self.modulators.keys()))
+
+    def sleeps(self, asleep: bool) -> None:
+        """While he sleeps his messengers are cleared faster, the more so the calmer he fell asleep (GABA); GABA itself
+        is cleared as always.
+        """
+        if asleep == self._asleep:
+            return
+        self._asleep = asleep
+        boost = 1.0 + self.modulators["GABA"].level * 3.0 if asleep else 1.0
+        for name, mod in self.modulators.items():
+            mod._dream_clearance_boost = 1.0 if name == "GABA" else boost
+        logger.info("[NeuromodulatorSystem] He %s: clearing x%.2f", "sleeps" if asleep else "is awake", boost)
 
     def evaluate(self, inputs: dict[str, float], dt: float = 1.0) -> dict:
         """Evaluate all neuromodulators with cross-coupling."""
@@ -386,6 +398,7 @@ class NeuromodulatorSystem:
                 if "activation_history" in mod_state:
                     mod._activation_history = list(mod_state["activation_history"])
 
+        obj._asleep = False
         obj._total_evaluations = state.get("total_evaluations", 0)
         obj._current_emotion = state.get("current_emotion", "neutral")
         obj._emotion_confidence = state.get("emotion_confidence", 0.0)

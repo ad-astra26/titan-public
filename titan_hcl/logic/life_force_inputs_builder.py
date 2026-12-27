@@ -11,6 +11,7 @@ from titan_hcl.logic.life_force import (
     compute_hormonal_vitality,
     compute_neuromodulator_homeostasis,
 )
+from titan_hcl.logic.neuromodulator import compute_modulation_from_state, detect_emotion_from_levels
 
 logger = logging.getLogger(__name__)
 
@@ -122,38 +123,13 @@ def compute_life_force_inputs(
     except Exception:
         vocabulary_size = 0
 
-    _nm_sys = (
-        getattr(coordinator, "neuromodulator_system", None)
-        if coordinator is not None
-        else None
-    )
-
-    learning_rate_gain = 1.0
-    if _nm_sys is not None:
-        try:
-            learning_rate_gain = float(
-                _nm_sys.get_modulation().get("learning_rate_gain", 1.0)
-            )
-        except Exception:
-            learning_rate_gain = 1.0
-
-    emotional_coherence = 0.5
-    if _nm_sys is not None:
-        try:
-            emotional_coherence = float(
-                getattr(_nm_sys, "_emotion_confidence", 0.5)
-            )
-        except Exception:
-            emotional_coherence = 0.5
-
-    neuromodulator_homeostasis = 0.5
-    if _nm_sys is not None:
-        try:
-            neuromodulator_homeostasis = compute_neuromodulator_homeostasis(
-                getattr(_nm_sys, "modulators", {})
-            )
-        except Exception:
-            neuromodulator_homeostasis = 0.5
+    # His six messengers of this moment (InnerTrinityCoordinator.update_neuromodulators); neutral before the first reading.
+    learning_rate_gain, emotional_coherence, neuromodulator_homeostasis = 1.0, 0.5, 0.5
+    messengers = coordinator.messengers if coordinator is not None else {}
+    if messengers:
+        learning_rate_gain = compute_modulation_from_state(messengers)["learning_rate_gain"]
+        emotional_coherence = detect_emotion_from_levels({n: m["level"] for n, m in messengers.items()})[1]
+        neuromodulator_homeostasis = compute_neuromodulator_homeostasis(messengers)
 
     mind_coherence = 0.5
     if len(_sv) >= 85:

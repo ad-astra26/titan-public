@@ -74,7 +74,6 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
     inner_lower_topo = state_refs.get("inner_lower_topo")
     outer_lower_topo = state_refs.get("outer_lower_topo")
     ground_up_enricher = state_refs.get("ground_up_enricher")
-    neuromodulator_system = state_refs.get("neuromodulator_system")
     expression_manager = state_refs.get("expression_manager")
     life_force_engine = state_refs.get("life_force_engine")
     # meditation_tracker REMOVED — owned by meditation_worker
@@ -122,6 +121,7 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
         _safe_set(stats, "outer_lower_topology", outer_lower_topo.get_stats)
     if ground_up_enricher:
         _safe_set(stats, "ground_up", ground_up_enricher.get_stats)
+    # neuromod_worker's last statistics (NEUROMOD_STATS_UPDATED, every 2.5 s); empty before the first.
     _cached_neuromod_stats = state_refs.get("_last_neuromod_stats")
     if isinstance(_cached_neuromod_stats, dict) and _cached_neuromod_stats.get(
             "modulators"):
@@ -136,15 +136,7 @@ def build_coordinator_snapshot(state_refs: dict) -> dict | None:
                 "total_evaluations", 0)),
         }
     else:
-        # Pre-cache fallback to the legacy paths.
-        if neuromodulator_system is None:
-            _coord_nm_sys = getattr(coordinator, "neuromodulator_system", None)
-            if _coord_nm_sys is not None:
-                neuromodulator_system = _coord_nm_sys
-        if neuromodulator_system:
-            _safe_set(stats, "neuromodulators", neuromodulator_system.get_stats)
-        elif getattr(coordinator, "_shm_neuromod_snapshot", None) is None:
-            stats.setdefault("neuromodulators", {})
+        stats.setdefault("neuromodulators", {})
     if expression_manager:
         _safe_set(stats, "expression_composites", expression_manager.get_stats)
     _chi_shm = getattr(coordinator, "_chi_snapshot", None)

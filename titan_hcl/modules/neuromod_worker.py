@@ -129,9 +129,16 @@ def _maybe_get_inputs_reader(titan_id: str):
         return None
 
 
+def _dream_reader(titan_id: str):
+    """Whether he sleeps, from dream_state.bin."""
+    from titan_hcl.logic.dream_state_reader import DreamStateReader
+    return DreamStateReader(titan_id=titan_id)
+
+
 def _drive_evaluate(
     neuromod_system,
     inputs_reader,
+    dream_reader,
 ) -> tuple[bool, int]:
     """Per-tick evaluate driver ( chunk Q6)."""
     if inputs_reader is None or neuromod_system is None:
@@ -175,6 +182,8 @@ def _drive_evaluate(
     for k, v in kin_overrides.items():
         inputs[k] = float(v)
 
+    neuromod_system.sleeps(dream_reader.is_dreaming())
+
     try:
         neuromod_system.evaluate(inputs, dt=dt)
     except Exception as e:
@@ -208,6 +217,7 @@ def _build_stats_payload(neuromod_system, titan_id: str) -> dict:
             "gain": float(mod.get_gain()),
             "phasic": float(mod.phasic_level),
             "tonic": float(mod.tonic_level),
+            "setpoint": float(mod.setpoint),
         }
     return {
         "titan_id": titan_id,
@@ -334,6 +344,7 @@ def neuromod_worker_main(
         # chunk Q6 — pair the inputs_reader with the writer so evaluate
         # always has cognitive_worker's latest state aggregate.
         inputs_reader = _maybe_get_inputs_reader(titan_id)
+    dream_reader = _dream_reader(titan_id)
 
     try:
         neuromod_system._dna_cache = get_params("neuromodulator_dna")
@@ -530,7 +541,7 @@ def neuromod_worker_main(
             or msg_type == getattr(bus, "EPOCH_TICK", "EPOCH_TICK")
         if is_epoch_tick:
             epoch_count += 1
-            ran, _kin_overrides_n = _drive_evaluate(neuromod_system, inputs_reader)
+            ran, _kin_overrides_n = _drive_evaluate(neuromod_system, inputs_reader, dream_reader)
             if ran:
                 evaluate_count += 1
 

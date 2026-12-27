@@ -28,7 +28,7 @@ DIMS = {
 }
 
 # Canonical neuromodulator ordering for Tier 5
-NEUROMOD_NAMES = ["DA", "5-HT", "NE", "ACh", "Endorphin", "GABA"]
+NEUROMOD_NAMES = ["DA", "5HT", "NE", "ACh", "Endorphin", "GABA"]
 
 
 class ObservationSpace:

@@ -492,12 +492,8 @@ def compute_neuromodulator_homeostasis(modulators: dict) -> float:
         return 0.5
     deviations = []
     for name, mod in modulators.items():
-        if hasattr(mod, 'level') and hasattr(mod, 'setpoint'):
-            dev = abs(mod.level - mod.setpoint)
-            deviations.append(dev)
-        elif isinstance(mod, (int, float)):
-            # Just a level value, assume setpoint 0.5
-            deviations.append(abs(mod - 0.5))
+        if "setpoint" in mod:
+            deviations.append(abs(mod["level"] - mod["setpoint"]))
     if not deviations:
         return 0.5
     mean_dev = sum(deviations) / len(deviations)

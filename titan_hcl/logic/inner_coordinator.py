@@ -42,7 +42,7 @@ class InnerTrinityCoordinator:
 
         self._exp_orchestrator = None
         self._e_mem = None
-        self._neuromod_system = None
+        self.messengers: dict[str, dict] = {}  # the six of this moment, see update_neuromodulators
 
         self._consolidation_lock = threading.Lock()
         self._consolidation_thread: Optional[threading.Thread] = None
@@ -50,15 +50,19 @@ class InnerTrinityCoordinator:
         self._cgn_snapshot: dict = {}
 
     def set_dream_subsystems(self, exp_orchestrator=_UNSET, life_force=None,
-                             e_mem=_UNSET, neuromod_system=_UNSET):
+                             e_mem=_UNSET):
         """Wire subsystems needed for dream side-effects."""
         if exp_orchestrator is not _UNSET:
             self._exp_orchestrator = exp_orchestrator
         if e_mem is not _UNSET:
             self._e_mem = e_mem
-        if neuromod_system is not _UNSET:
-            self._neuromod_system = neuromod_system
         # life_force intentionally not stored (extracted to L2 worker)
+
+    def update_neuromodulators(self, messengers: dict[str, dict]) -> None:
+        """His six messengers as they are now: {name: {level, gain, phasic, tonic[, setpoint]}}. The system itself lives
+        in neuromod_worker, nowhere else.
+        """
+        self.messengers = messengers
 
     def update_cgn_snapshot(self, snapshot: dict) -> None:
         """Receive a CGN_STATE_SNAPSHOT payload from the bus handler."""
@@ -96,16 +100,9 @@ class InnerTrinityCoordinator:
         # 4. Run nervous system micro-programs (T4)
         if self.nervous_system:
             try:
-                _nm_state: dict = {}
-                if self._neuromod_system is not None:
-                    try:
-                        for _name, _mod in self._neuromod_system.modulators.items():
-                            _nm_state[_name] = float(_mod.level)
-                    except Exception:
-                        _nm_state = {}
                 self._last_nervous_signals = self.nervous_system.evaluate(
                     all_obs,
-                    neuromod_state=_nm_state,
+                    neuromod_state={n: m["level"] for n, m in self.messengers.items()},
                     cgn_state=self._cgn_snapshot,
                 )
             except Exception as e:
@@ -307,18 +304,6 @@ class InnerTrinityCoordinator:
 
     # ── Dream side-effects (moved from spirit_worker π-handler) ─────
 
-    def _consume_dream_gaba(self, amount: float, source: str) -> None:
-        """Consume GABA during dream consolidation — biological sleep pressure clearance."""
-        if not self._neuromod_system:
-            return
-        _gaba = self._neuromod_system.modulators.get("GABA")
-        if _gaba:
-            _before = _gaba.level
-            _gaba.level = max(0.05, _gaba.level - amount)
-            if _before - _gaba.level > 0.001:
-                logger.debug("[DreamGABA] Consumed %.3f from %s (%.3f→%.3f)",
-                             amount, source, _before, _gaba.level)
-
     def _spawn_dream_consolidation(self) -> None:
         """Spawn the off-tick dream-consolidation thread on BEGIN_DREAMING."""
         with self._consolidation_lock:
@@ -394,9 +379,6 @@ class InnerTrinityCoordinator:
                 current_epoch_id=self._last_epoch_id)
             logger.info("[Coordinator] Dream distillation: %d insights",
                         len(insights))
-            if insights:
-                self._consume_dream_gaba(0.01 * min(len(insights), 5),
-                                         "experience_distillation")
         except Exception as e:
             logger.warning("[Coordinator] Dream distillation error: %s", e)
 
@@ -417,8 +399,6 @@ class InnerTrinityCoordinator:
                             {k: v.get("loss", "?")
                              for k, v in consolidation.items()}
                             if consolidation else "empty")
-                if consolidation:
-                    self._consume_dream_gaba(0.01, "ns_consolidation")
             except Exception as e:
                 logger.warning("[Coordinator] Dream consolidation error: %s", e)
         _phase_times["ns"] = time.perf_counter() - _t
@@ -432,7 +412,6 @@ class InnerTrinityCoordinator:
                     logger.info("[Coordinator] Reasoning dream training: %d samples, loss=%.4f",
                                 r_cons["samples"], r_cons["avg_loss"])
                     self._reasoning_engine.save_all()
-                    self._consume_dream_gaba(0.01, "reasoning_consolidation")
             except Exception as e:
                 logger.warning("[Coordinator] Reasoning consolidation error: %s", e)
         _phase_times["reasoning"] = time.perf_counter() - _t
@@ -478,7 +457,6 @@ class InnerTrinityCoordinator:
                                 meta_cons["samples"], meta_cons["avg_loss"],
                                 meta_cons.get("total_updates", 0))
                     self._meta_engine.save_all()
-                    self._consume_dream_gaba(0.015, "meta_reasoning_consolidation")
             except Exception as e:
                 logger.warning("[Coordinator] Meta-reasoning consolidation error: %s", e)
         _phase_times["meta_reasoning"] = time.perf_counter() - _t
@@ -500,25 +478,6 @@ class InnerTrinityCoordinator:
         self._run_dream_distillation()
         _phase_times["experience"] = time.perf_counter() - _t
         _t = time.perf_counter()
-
-        # 4. Neuromod clearance boost (GABA=1.0 normal, others=1+GABA×3)
-        # Uses neuromodulator_system (neurotransmitter layer), not neural_ns._hormonal (program hormones)
-        if self._neuromod_system:
-            try:
-                _gaba = self._neuromod_system.modulators.get("GABA")
-                _gaba_val = _gaba.level if _gaba else 0.3
-                for _mn, _mm in self._neuromod_system.modulators.items():
-                    if _mn == "GABA":
-                        # GABA: normal clearance during dreams. Production-side
-                        # coupling to metabolic_drain handles natural decline.
-                        _mm._dream_clearance_boost = 1.0
-                    else:
-                        _mm._dream_clearance_boost = 1.0 + _gaba_val * 3.0
-                logger.info("[Coordinator] Neuromod dream boost: GABA=1.0x(normal), "
-                            "others=%.2f", 1.0 + _gaba_val * 3.0)
-            except Exception as e:
-                logger.warning("[Coordinator] Neuromod boost error: %s", e)
-        _phase_times["neuromod_boost"] = time.perf_counter() - _t
 
         # ── Per-phase timing summary ───────────────────────────────
         # Always log (even fast cases) so we build a baseline; ms resolution.
@@ -559,16 +518,6 @@ class InnerTrinityCoordinator:
                     self._e_mem.prune_stale()
                 except Exception:
                     pass
-
-        # 7. Neuromod restoration (reset clearance boost, resensitize)
-        if self._neuromod_system:
-            try:
-                for _mm in self._neuromod_system.modulators.values():
-                    _mm._dream_clearance_boost = 1.0
-                    _mm.sensitivity = max(0.5, min(2.0,
-                        (_mm.sensitivity + 1.0) / 2.0))
-            except Exception as e:
-                logger.warning("[Coordinator] Neuromod restore error: %s", e)
 
     def get_stats(self) -> dict:
         """Coordinator statistics."""

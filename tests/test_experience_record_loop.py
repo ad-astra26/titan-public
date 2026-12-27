@@ -146,19 +146,15 @@ def test_dispatch_no_orchestrator_is_safe():
 
 
 def test_set_dream_subsystems_is_additive_no_clobber():
-    """Distill-stage wiring: set_dream_subsystems must be additive so the coordinator-init neuromod call + the later
-    exp_orchestrator call coexist. The clobber bug left coordinator._exp_orchestrator=None → distill_cycle never
-    ran on dream.
+    """Distill-stage wiring: set_dream_subsystems must be additive, a later call keeps what an earlier one set. The
+    clobber bug left coordinator._exp_orchestrator=None → distill_cycle never ran on dream.
     """
     from titan_hcl.logic.inner_coordinator import InnerTrinityCoordinator
     c = InnerTrinityCoordinator.__new__(InnerTrinityCoordinator)
     c._exp_orchestrator = None
     c._e_mem = None
-    c._neuromod_system = None
-    c.set_dream_subsystems(neuromod_system="NM")  # init-time (neuromod only)
-    assert c._neuromod_system == "NM"
+    c.set_dream_subsystems(e_mem="EM")
     assert c._exp_orchestrator is None
-    c.set_dream_subsystems(exp_orchestrator="EO", e_mem="EM")  # later wire
-    assert c._neuromod_system == "NM", "clobber regression: neuromod lost"
+    c.set_dream_subsystems(exp_orchestrator="EO")
     assert c._exp_orchestrator == "EO"
     assert c._e_mem == "EM"
