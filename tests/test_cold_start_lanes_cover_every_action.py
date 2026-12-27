@@ -27,7 +27,7 @@ def test_every_outer_action_has_a_cold_start_lane():
         f"{missing} have no cold-start lane. For any action with no live reward "
         "stream this is fatal — the structural bootstrap is the ONLY place it "
         "can be learned, so it can never win a routing decision. This is exactly "
-        "why src=idk_oracle fired 0x fleet-wide for two months.")
+        "why src=idk_oracle never fired for two months.")
 
 
 @pytest.mark.parametrize("label", [l for l, _, _ in _COLD_START_LANES])

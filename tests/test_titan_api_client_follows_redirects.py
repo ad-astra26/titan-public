@@ -35,7 +35,7 @@ def _t1_up() -> bool:
         return False
 
 
-live = pytest.mark.skipif(not _t1_up(), reason="T1 not reachable on :7777")
+live = pytest.mark.skipif(not _t1_up(), reason="no living Titan on :7777")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

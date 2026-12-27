@@ -90,7 +90,7 @@ def test_passive_checkpoint_partial_backfill_is_not_complete(tmp_path):
 
         # The precise live shape: NOT busy, yet backfill is pinned short.
         assert res.busy is False, (
-            f"expected the T1 shape (busy=0 with partial backfill), got {res}"
+            f"expected the shape (busy=0 with partial backfill), got {res}"
         )
         assert res.checkpointed < res.wal_pages, (
             f"reader did not pin the WAL — test cannot prove anything: {res}"
@@ -122,7 +122,7 @@ def test_blocked_checkpoint_is_surfaced_to_the_warning_monitor(tmp_path):
 
         assert key in SILENT_SWALLOW_COUNTERS, (
             "blocked checkpoint was not recorded — it would be invisible on the "
-            "warning monitor, exactly as it was on T1"
+            "warning monitor, exactly as it once was"
         )
         entry = SILENT_SWALLOW_COUNTERS[key]
         assert entry["count"] >= 1

@@ -97,9 +97,9 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--i-know-this-is-mainnet", action="store_true",
-        help="Required only when --rpc-url contains 'mainnet-beta'. T1 vault "
-             "was initialized 2026-04-06; this flag exists to make any "
-             "second mainnet init explicit.",
+        help="Required only when --rpc-url contains 'mainnet-beta'. A vault "
+             "is made once, at his birth; this flag makes a second one on mainnet "
+             "explicit.",
     )
     parser.add_argument(
         "--timeout-s", type=float, default=120.0,
@@ -111,8 +111,8 @@ def main(argv=None) -> int:
     if "mainnet" in args.rpc_url and not args.i_know_this_is_mainnet:
         log.error(
             "[init_vault_pda] Refusing mainnet RPC without "
-            "--i-know-this-is-mainnet. T1 vault was initialized 2026-04-06; "
-            "re-running on mainnet is almost always a mistake."
+            "--i-know-this-is-mainnet. A vault is made once, at his birth; "
+            "making one again on mainnet is almost always a mistake."
         )
         return 2
 

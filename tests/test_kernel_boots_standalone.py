@@ -85,10 +85,9 @@ def test_kernel_registry_bank_has_per_titan_shm_root(kernel, tmp_path):
 
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE: `_sovereignty_queue` moved out of TitanKernel into the dedicated "
-    "`sovereignty_worker` L2 module. Eager subscribe still occurs but on a different object. Live behavior "
-    "verified via /v6/sovereignty + arch_map services (sovereignty_worker MODULE_READY < 60s on all 3 Titans, "
-    "fleet-wide). Re-enable with a sovereignty_worker-shape fixture (test rewrite only)."
+    "`_sovereignty_queue` moved out of TitanKernel into the dedicated `sovereignty_worker` L2 module. Eager "
+    "subscribe still occurs but on a different object. See /v6/sovereignty of a living Titan. Re-enable with a "
+    "sovereignty_worker-shape fixture (test rewrite only)."
 ))
 def test_kernel_sovereignty_queue_subscribed_eagerly(kernel):
     """_sovereignty_queue created in __init__ per Mainnet Lifecycle (eager subscribe before module boot)."""
@@ -96,10 +95,9 @@ def test_kernel_sovereignty_queue_subscribed_eagerly(kernel):
 
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE: `_meditation_queue` moved out of TitanKernel into the dedicated "
-    "`meditation_worker` L2 module per (meditation emergent-onset redesign, sleep-symmetric). MEDITATION_REQUEST "
-    "routing is now bus-direct to the worker, no parent queue. Live behavior verified via /v6/meditation + "
-    "MEDITATION_PHASE_CHANGED ≥4×/cycle gate."
+    "`_meditation_queue` moved out of TitanKernel into the dedicated `meditation_worker` L2 module per (meditation "
+    "emergent-onset redesign, sleep-symmetric). MEDITATION_REQUEST routing is now bus-direct to the worker, no "
+    "parent queue. Live behavior verified via /v6/meditation + MEDITATION_PHASE_CHANGED ≥4×/cycle gate."
 ))
 def test_kernel_meditation_queue_subscribed_eagerly(kernel):
     """_meditation_queue created in __init__ before Guardian modules boot so spirit_worker's MEDITATION_REQUEST never
@@ -109,10 +107,10 @@ def test_kernel_meditation_queue_subscribed_eagerly(kernel):
 
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE: the 'Spirit-fast' boot log was emitted by `_start_spirit_shm_writer`, which "
-    "targeted the now-deleted `spirit_worker.py` SHM-writer surface (sole writer is `cognitive_worker` under "
-    "l0_rust_enabled=true). The log-string contract is gone with the writer. Live behavior verified via "
-    "`/v6/trinity/state` + ShmReaderBank reads — re-enable with a current-architecture fixture."
+    "the 'Spirit-fast' boot log was emitted by `_start_spirit_shm_writer`, which targeted the now-deleted "
+    "`spirit_worker.py` SHM-writer surface (sole writer is `cognitive_worker` under l0_rust_enabled=true). The "
+    "log-string contract is gone with the writer. Live behavior verified via `/v6/trinity/state` + ShmReaderBank "
+    "reads — re-enable with a current-architecture fixture."
 ))
 def test_kernel_start_spirit_shm_writer_emits_log(kernel, caplog):
     """_start_spirit_shm_writer logs the flag state without raising."""

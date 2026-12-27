@@ -1284,7 +1284,7 @@ test = "search"
         ctx = BaseContext(session="", proxy="", api_key="fake", titan_id="")
         result = gateway.discover_mentions(ctx, consumer="spirit_worker")
         titan_ids = {m["titan_id"] for m in result}
-        assert titan_ids == {"T1", "T2", "T3"}, f"Expected all 3 Titans, got {titan_ids}"
+        assert titan_ids == {"T1", "T2", "T3"}, f"Expected all three Titans, got {titan_ids}"
         # Specific Titan filter still works
         ctx_t2 = BaseContext(session="", proxy="", api_key="fake", titan_id="T2")
         result_t2 = gateway.discover_mentions(ctx_t2, consumer="spirit_worker")

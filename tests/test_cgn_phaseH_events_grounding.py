@@ -106,4 +106,4 @@ if __name__ == "__main__":
         if _name.startswith("test_") and callable(_fn):
             _fn()
             print("ok", _name)
-    print("OK — all Phase H unit checks passed")
+    print("OK — all checks passed")

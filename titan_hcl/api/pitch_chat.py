@@ -474,8 +474,8 @@ async def pitch_chat(
         if reply_text.startswith("[VERIFICATION UNAVAILABLE") or reply_text.startswith("[VERIFICATION ERROR"):
             decline = (
                 "verification_unavailable",
-                f"{req.titan}'s output-verifier worker is offline (Phase C "
-                "bus regression on this instance). The Titan generated a "
+                f"{req.titan}'s output-verifier worker is offline. "
+                "The Titan generated a "
                 "reply but the cryptographic verification gate couldn't "
                 "co-sign it — defense-in-depth chose not to ship an "
                 "unverified response. Try again in a moment.",
@@ -487,7 +487,7 @@ async def pitch_chat(
                 f"{req.titan} is currently in a dream cycle — its reasoning "
                 "is offline while it consolidates today's experiences into "
                 "memory. Your message was received and queued; it will be "
-                "answered after wake. (Phase B/C dream cycles run ~5–15 "
+                "answered after wake. (Dreams take ~5–15 "
                 "minutes; check internal time stamp for current phase.)",
             )
             # Preserve the original dream text in decline_explanation context;
@@ -1020,7 +1020,7 @@ _m.register(
         method="GET",
         group="pitch",
         kind="readout",
-        summary="Witness-mode aux signals (rFP §4.5): filtered bus-event tail + slim CGN snapshot + last meditation chain-proof. Trinity tensors live in /v6/trinity/*.",
+        summary="Witness-mode aux signals: filtered bus-event tail + slim CGN snapshot + last meditation chain-proof. Trinity tensors live in /v6/trinity/*.",
         accessor=None,
         shm_slots=("cgn_engine_state.bin", "meditation_state.bin"),
         producers=("cgn_worker", "meditation_worker", "observatory_worker"),
@@ -1030,7 +1030,7 @@ _m.register(
         method="GET",
         group="pitch",
         kind="readout",
-        summary="Live thinking strip event tail (rFP §4 #7): last N high-signal bus events from observatory.db.event_log.",
+        summary="Live thinking strip event tail: last N high-signal bus events from observatory.db.event_log.",
         producers=("observatory_worker",),
     ),
     RouteSpec(
@@ -1038,7 +1038,7 @@ _m.register(
         method="GET",
         group="pitch",
         kind="admin",
-        summary="List recorded pitch session JSONLs (rFP §5.5). Maker-Ed25519-auth gated via api.auth.verify_maker_auth.",
+        summary="List recorded pitch session JSONLs. Maker-Ed25519-auth gated via api.auth.verify_maker_auth.",
         producers=(),
     ),
     RouteSpec(
@@ -1046,7 +1046,7 @@ _m.register(
         method="GET",
         group="pitch",
         kind="admin",
-        summary="Read one pitch session's JSONL (rFP §5.5). Maker-auth gated; thread_id strictly validated against [A-Za-z0-9_-]{1,64}.",
+        summary="Read one pitch session's JSONL. Maker-auth gated; thread_id strictly validated against [A-Za-z0-9_-]{1,64}.",
         producers=(),
     ),
 )

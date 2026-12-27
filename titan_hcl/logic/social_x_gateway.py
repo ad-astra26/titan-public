@@ -3118,7 +3118,8 @@ class SocialXGateway:
                 _allowed_tags.add(_author)
             elif _author:
                 logger.info(
-                    "[SocialXGateway] tag of @%s suppressed — not this Titan's (%s) engagement partition",
+                    "[SocialXGateway] tag of @%s suppressed — not this Titan's "
+                    "(%s) engagement partition",
                     _author.lstrip("@"), context.titan_id)
         final_text = self._sanitize_mentions(final_text, _allowed_tags)
 
@@ -3477,7 +3478,7 @@ class SocialXGateway:
             return ActionResult(
                 status="partition_skip",
                 reason=f"@{context.mention_user} not in {context.titan_id} "
-                       f"engagement partition (INV-FX-1)")
+                       f"engagement partition")
         # @username MUST be first for X to thread the reply properly
         mention_prefix = f"@{context.mention_user} " if context.mention_user else ""
         _name = "Titan" if context.titan_id == "T1" else context.titan_id

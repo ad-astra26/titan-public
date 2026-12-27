@@ -267,8 +267,7 @@ def test_broadcast_publish_routes_to_broker_too():
     assert fake_broker.received[0]["type"] == "BCAST"
 
 
-@pytest.mark.skip(reason="D8-1 retirement — Python BusSocketServer deleted; titan-kernel-rs (Rust) owns the bus broker under fleet-wide "
-                         "since 2026-05-14.")
+@pytest.mark.skip(reason="D8-1 retirement — Python BusSocketServer deleted; titan-kernel-rs (Rust) owns the bus broker now.")
 def test_dual_mode_with_real_broker_e2e(tmp_path):
     """Real socket-mode test: in-process subscriber receives via ThreadQueue, cross-process-style BusSocketClient
     receives via socket. Both off the same DivineBus.publish() call.

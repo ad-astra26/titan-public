@@ -196,10 +196,9 @@ class _RecordingEntry:
 
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE: module-wrapper / swap-state contract evolved per (per-module hot-reload "
-    "protocol — Guardian).32.0 (MODULE_SHUTDOWN pid-targeting under reload). The legacy "
-    "`start_method`/`swap_state` keyword threading was superseded by the Guardian shadow-swap orchestration. "
-    "Shadow infra verified working live (ran this session's deploys). Re-enable with a current / fixture."
+    "module-wrapper / swap-state contract evolved per (per-module hot-reload protocol — Guardian).32.0 "
+    "(MODULE_SHUTDOWN pid-targeting under reload). The legacy `start_method`/`swap_state` keyword threading was "
+    "superseded by the Guardian shadow-swap orchestration. Re-enable with a current / fixture."
 ))
 def test_module_wrapper_passes_start_method_to_swap_state():
     entry = _RecordingEntry()
@@ -254,8 +253,8 @@ def test_module_wrapper_legacy_mode_no_swap_state():
 
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE: same / contract evolution as "
-    "test_module_wrapper_passes_start_method_to_swap_state. Live behavior verified via reload-module integration."
+    "same / contract evolution as test_module_wrapper_passes_start_method_to_swap_state. Live behavior verified "
+    "via reload-module integration."
 ))
 def test_module_wrapper_clears_active_state_on_exit():
     entry = _RecordingEntry()
@@ -317,8 +316,8 @@ def test_module_wrapper_default_start_method_is_fork():
 
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE: Guardian spawn site args list evolved. The static drift guard regex no "
-    "longer matches current spawn call shape. Live behavior verified: all 45/45 modules ACTIVE across fleet."
+    "Guardian spawn site args list evolved. The static drift guard regex no longer matches current spawn call "
+    "shape. Live behavior verified: all 45/45 modules ACTIVE across fleet."
 ))
 def test_guardian_spawn_site_passes_start_method():
     """Drift guard: Guardian's ctx.Process(args=...) must include start_method."""

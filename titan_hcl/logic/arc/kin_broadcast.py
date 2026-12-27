@@ -8,13 +8,9 @@ from typing import Optional
 import numpy as np
 import requests
 
-logger = logging.getLogger(__name__)
+from titan_hcl.params import get_params
 
-KIN_URLS = [
-    "http://203.0.113.10:7777",
-    "http://203.0.113.10:7777",
-    "http://203.0.113.10:7778",
-]
+logger = logging.getLogger(__name__)
 
 BROADCAST_TIMEOUT_SECONDS = 5.0
 
@@ -25,8 +21,8 @@ def broadcast_goal(
     source_titan_id: str,
     captured_at_utc: Optional[str] = None,
 ) -> dict:
-    """POST goal grid to all kin Titans. Self-receive is filtered on the receiver side (by source_titan_id match).
-    Returns a per-URL result dict.
+    """POST goal grid to the Titans he knows. Self-receive is filtered on the receiver side (by source_titan_id
+    match). Returns a per-URL result dict.
     """
     payload = {
         "game_id": game_id,
@@ -37,7 +33,8 @@ def broadcast_goal(
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     results = {}
-    for url in KIN_URLS:
+    kin = [str(a).rstrip("/") for a in (get_params("kin") or {}).get("addresses") or [] if a]
+    for url in kin:
         try:
             r = requests.post(
                 f"{url}/v4/arc/goal-ingest",
@@ -50,6 +47,6 @@ def broadcast_goal(
     accepted = sum(1 for r in results.values() if r.get("ok"))
     logger.info(
         "[KinBroadcast] goal(%s) broadcast from %s: %d/%d kin accepted",
-        game_id, source_titan_id, accepted, len(KIN_URLS),
+        game_id, source_titan_id, accepted, len(kin),
     )
     return results

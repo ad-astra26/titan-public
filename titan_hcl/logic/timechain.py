@@ -758,7 +758,7 @@ class TimeChain:
             source=self._CONVERSATION_ANCHOR_SOURCE,
             content={
                 "kind": "conversation_legacy_anchor",
-                "spec": "Phase 14 §3K.3.C / INV-Syn-26",
+                "spec": "conversation fork",
                 "legacy_fork_id": FORK_CONVERSATION,
                 "legacy_fork_name": self.resolve_fork_name(FORK_CONVERSATION),
                 "new_conversation_fork_id": conv_id,
@@ -768,7 +768,7 @@ class TimeChain:
                 "chat_block_hashes": [h.hex() for h in hashes],
                 "tag_markers": list(self._CONVERSATION_CHAT_MARKERS),
                 "note": ("Historical chat misrouted into the legacy fork before "
-                         "INV-Syn-26. Additive provenance — never deleted/moved."),
+                         "the conversation fork was used. Additive provenance — never deleted/moved."),
             },
             significance=1.0,
             confidence=1.0,

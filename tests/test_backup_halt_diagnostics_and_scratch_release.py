@@ -60,8 +60,7 @@ def test_the_ship_runs_inside_the_try_that_releases_the_staging_dir():
         f"{len(all_ships) - len(ships_inside)} of {len(all_ships)} ship_event "
         "call(s) sit OUTSIDE the try whose finally releases staged.scratch_dir. "
         "An exception from the ship then escapes before the cleanup and the "
-        "staging tarballs are never removed — the /tmp leak that filled T1's "
-        "disk while backups were halted.")
+        "staging tarballs are never removed — the /tmp leak that filled the disk while backups were halted.")
 
 
 # ─────────────────────────────────────────── (1) a halt must name its cause ──
@@ -111,5 +110,5 @@ def test_restore_test_and_reconstruct_agree_on_patch_hash_verification():
             kw = {k.arg for k in c.keywords}
             assert "verify_patch_hash" in kw, (
                 f"{name} calls restore_full without an explicit verify_patch_hash. It then inherits the default (True) — which is "
-                f"exactly how the restore-test came to verify the known-stale per-file hashes of baseline 560d and halt T1's "
+                f"exactly how the restore-test came to verify the known-stale per-file hashes of baseline 560d and halt his "
                 f"backups for 68 days. Make the choice explicit.")

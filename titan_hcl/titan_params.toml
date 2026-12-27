@@ -1316,7 +1316,7 @@ speak_rest_fade_per_s = 0.0014
 
 [kin]
 enabled = true
-addresses = ["http://203.0.113.10:7777"]
+addresses = []                             # Titans he knows, e.g. ["http://192.0.2.7:7777"]; one list for sensing, goals and events
 exchange_strength = 0.03                   # How much kin tensors affect Outer Trinity
 resonance_threshold = 0.30                 # L2-based resonance score threshold
 great_kin_pulse_threshold = 0.80           # Resonance score above which = deep connection
@@ -1904,9 +1904,9 @@ peer_query_ema_alpha = 0.2                # EMA smoothing on per-domain payoff
 peer_query_min_ema_to_query = 0.3         # below this, gate suppresses; above, allows
 
 [meta_teacher.peers]
-t1 = "http://203.0.113.10:7777"
-t2 = "http://203.0.113.10:7777"
-t3 = "http://203.0.113.10:7778"
+t1 = ""
+t2 = ""
+t3 = ""
 
 [meta_outer]
 enabled = false                       # default OFF; activation via flag file

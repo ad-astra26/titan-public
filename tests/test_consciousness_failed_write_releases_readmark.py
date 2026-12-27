@@ -48,7 +48,7 @@ def _blocked_write(db, path):
                 polarity_at_fire=0.5, polarity_sign=1, duration_ticks=3,
                 sigma_multiplier=2.0, lifetime_event_count=1)
         assert "locked" in str(exc.value).lower(), (
-            f"did not reproduce the T1 condition, got: {exc.value}")
+            f"did not reproduce the condition, got: {exc.value}")
     finally:
         blocker.rollback()
         blocker.close()
@@ -71,8 +71,7 @@ def test_failed_write_then_read_does_not_pin_a_read_mark(tmp_path):
         assert _held_read_marks(path) == [], (
             "a WAL read-mark is pinned after (failed write -> read). Checkpoint "
             "backfill is now frozen forever and the WAL grows without bound — "
-            "exactly what happened to consciousness.db on T1 at 2026-08-13 "
-            "07:27:14, reaching 1.82 GB with nBackfill welded at 186/463907."
+            "exactly what happened to a consciousness.db once, reaching 1.82 GB with nBackfill welded at 186/463907."
         )
     finally:
         db.close()
@@ -93,7 +92,7 @@ def test_checkpoint_still_works_after_a_failed_write(tmp_path):
                              key="test.wal.after_failed_write")
         assert res.complete, (
             "checkpoint could NOT drain the WAL after a failed write — backfill "
-            f"is pinned exactly as on T1 (nBackfill stuck at 186/463907): {res}"
+            f"is pinned exactly as it once was (nBackfill stuck at 186/463907): {res}"
         )
     finally:
         db.close()

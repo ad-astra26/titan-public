@@ -193,4 +193,4 @@ if __name__ == "__main__":
     test_start_chain_without_grounding_is_unchanged()
     test_send_meta_outcome_carries_primitive_sequence()
     test_handle_outcome_feeds_accumulator_multistep()
-    print("OK — all unit checks passed")
+    print("OK — unit checks passed")

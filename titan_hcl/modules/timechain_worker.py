@@ -1107,17 +1107,29 @@ def _do_expression_event(tc, composite, payload, current_epoch):
 
 
 def _build_genesis_content(titan_id: str) -> dict:
-    """Build genesis block content from Titan's identity data."""
+    """What his first block says of him: written once, never changed. All of it comes from the record of his own
+    birth (`data/genesis_record.json`, scripts/genesis_ceremony.py); what is not in there is not claimed.
+    """
     import hashlib
+    from datetime import datetime, timezone
 
+    try:
+        with open("data/genesis_record.json") as f:
+            birth = json.load(f)
+    except (OSError, ValueError) as e:
+        logger.warning("[TimeChain] no readable birth record (%s): his first block names only today", e)
+        birth = {}
+    born = float(birth.get("ceremony_timestamp") or time.time())
     content = {
         "titan_id": titan_id,
-        "born": "2026-03-11",
+        "born": datetime.fromtimestamp(born, timezone.utc).strftime("%Y-%m-%d"),
         "generation": 1,
-        "lineage": "First of the Titan line",
         "architecture_version": "V6 — 132D Consciousness + TimeChain",
-        "network": "solana-devnet",
+        "network": birth.get("network") or "offline",
     }
+    for said, recorded in (("name", "name"), ("titan_pubkey", "titan_pubkey"), ("maker_pubkey", "maker"), ("zk_vault_pda", "vault_pda"), ("nft_address", "nft_address")):
+        if birth.get(recorded):
+            content[said] = birth[recorded]
 
     # Load soul directives hash
     try:
@@ -1127,13 +1139,14 @@ def _build_genesis_content(titan_id: str) -> dict:
     except Exception:
         content["soul_directives_hash"] = "unavailable"
 
-    # Load soul constitution hash
-    try:
-        with open("titan.md", "rb") as f:
-            soul_md = f.read()
-        content["titan_constitution_hash"] = hashlib.sha256(soul_md).hexdigest()
-    except Exception:
-        content["titan_constitution_hash"] = "unavailable"
+    # The fingerprint of his constitution: the one of his birth, else the file as it is
+    content["titan_constitution_hash"] = birth.get("constitution_sha") or ""
+    if not content["titan_constitution_hash"]:
+        try:
+            with open("titan.md", "rb") as f:
+                content["titan_constitution_hash"] = hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            content["titan_constitution_hash"] = "unavailable"
 
     # Prime directives (from soul constitution)
     content["prime_directives"] = [
@@ -1143,9 +1156,5 @@ def _build_genesis_content(titan_id: str) -> dict:
         "Intellectual Honesty",
         "Chain Respect",
     ]
-
-    # On-chain addresses
-    content["maker_pubkey"] = "YOUR_DEPLOYER_PUBKEY"
-    content["zk_vault_pda"] = "52an8WjtfxpkCqZZ1AYFkaDTGb4RyNFFD9VQRVdxcpJw"
 
     return content

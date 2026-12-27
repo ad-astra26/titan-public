@@ -19,9 +19,8 @@ class TestConstants:
         assert 0.5 <= sp.READINESS_POLL_INTERVAL <= 2.0
 
     @pytest.mark.skip(reason=(
-        "POST-PHASE-C-STALE-TEST-HYGIENE: per-layer shadow-swap timeouts have been retuned multiple times. "
-        "Authoritative monotonic ordering lives in swap unit hierarchy + budgets. Shadow infra is verified working "
-        "live (it ran this session's deploys). Re-enable after pinning the test to current values."
+        "per-layer shadow-swap timeouts have been retuned multiple times. Authoritative monotonic ordering lives in "
+        "swap unit hierarchy + budgets. Re-enable after pinning the test to current values."
     ))
     def test_per_layer_timeouts_monotonic(self):
         # L0 < L1 < L2 < L3 (deeper layers may need longer to save state)

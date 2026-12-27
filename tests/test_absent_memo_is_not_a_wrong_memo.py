@@ -88,7 +88,7 @@ def test_an_absent_memo_halts_as_DISCONNECT_never_as_MISMATCH(absent):
     assert HALT_ZK_DISCONNECT in str(ei.value)
     assert HALT_ZK_MEMO_MISMATCH not in str(ei.value), (
         "an unread memo was reported as a CORRUPT one — this is the defect "
-        "that halted T1's backups for 79 days")
+        "that halted his backups for 79 days")
 
 
 def test_a_memo_that_was_read_and_disagrees_is_STILL_a_mismatch():

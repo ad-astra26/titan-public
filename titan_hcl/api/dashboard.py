@@ -3257,7 +3257,7 @@ async def get_v4_state_snapshot(request: Request):
             "state_register": snap,
             "age_seconds": 0.0,
             "snapshot_age_seconds": 0.0,
-            "note": "SHM-direct composite (CachedState retired — D-SPEC-82)",
+            "note": "read from shared memory",
         })
     except Exception as e:
         logger.error("[Dashboard] /v4/state-snapshot error: %s", e)
@@ -3309,7 +3309,7 @@ async def get_v4_cache_staleness(request: Request):
             "absent_count": len(absent),
             "present": present[:80],
             "absent": absent[:40],
-            "note": "SHM slot availability (CachedState retired — D-SPEC-82); "
+            "note": "availability of the shared-memory slots; "
                     "per-slot live freshness at GET /v6/manifest",
         })
     except Exception as e:
@@ -4260,7 +4260,6 @@ async def get_v4_community_engagement_stats(request: Request,
         return _error(str(e))
 
 
-_T1_INTERNAL_URL = "http://203.0.113.10:7777"
 _ET_DB_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "data", "events_teacher.db")
@@ -4271,15 +4270,19 @@ def _events_teacher_has_local_db() -> bool:
 
 
 def _events_teacher_proxy(path_qs: str) -> JSONResponse:
-    """"""
+    """Without a database of his own he asks the first Titan he knows (`[kin] addresses`)."""
     import urllib.request
     import json as _json
+    from titan_hcl.params import get_params
+    kin = [str(a).rstrip("/") for a in (get_params("kin") or {}).get("addresses") or [] if a]
+    if not kin:
+        return _error("there is no events teacher here, and no other Titan is named in [kin] addresses", code=404)
     try:
-        with urllib.request.urlopen(_T1_INTERNAL_URL + path_qs, timeout=8.0) as resp:
+        with urllib.request.urlopen(kin[0] + path_qs, timeout=8.0) as resp:
             return JSONResponse(_json.loads(resp.read()))
     except Exception as e:
-        logger.error("[Dashboard] events-teacher T1 proxy %s error: %s", path_qs, e)
-        return _error(f"events_teacher T1 proxy failed: {e}", code=502)
+        logger.error("[Dashboard] events-teacher proxy %s error: %s", path_qs, e)
+        return _error(f"events_teacher proxy failed: {e}", code=502)
 
 
 async def get_v6_events_teacher_feed(request: Request, titan_id: str | None = None,

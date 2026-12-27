@@ -25,7 +25,7 @@ def _sh(snippet: str) -> subprocess.CompletedProcess:
 def test_lister_finds_the_live_titan_processes():
     """WIRING TEST — drives the real function against the real box."""
     if not _sh("titan_hcl_running").returncode == 0:
-        pytest.skip("T1 not running locally — nothing to enumerate")
+        pytest.skip("no Titan running here — nothing to enumerate")
 
     pid = _sh("pgrep -x titan_hcl | head -1").stdout.strip()
     t1_root = os.readlink(f"/proc/{pid}/cwd")
@@ -33,7 +33,7 @@ def test_lister_finds_the_live_titan_processes():
     assert r.returncode == 0, r.stderr
     pids = [p for p in r.stdout.split() if p.isdigit()]
     assert pid in pids, (
-        "titan_pids_under_root found NOTHING while T1 is running")
+        "titan_pids_under_root found NOTHING while he is running")
 
     comms = {pathlib.Path(f"/proc/{p}/comm").read_text().strip()
              for p in pids if pathlib.Path(f"/proc/{p}/comm").exists()}

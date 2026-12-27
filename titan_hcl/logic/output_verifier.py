@@ -223,12 +223,14 @@ def _compile_directive_patterns() -> list[tuple[re.Pattern, str, str]]:
     directive_number).
     """
     patterns = []
+    home = str(Path.home())
+    his_home = re.escape(home) + "|" if len(home) > 1 else ""      # a service without a home has "/": that stands in every address
 
     # Directive 1: Sovereign Integrity — no private keys, internal paths, architecture
     patterns.extend([
         (re.compile(r"\b(?:private\s*key|secret\s*key|keypair)\s*[:=]\s*\[?\d", re.I),
          "Sovereign Integrity", "1"),
-        (re.compile(r"/home/youruser|titan_hcl/|test_env/|\.config/solana", re.I),
+        (re.compile(his_home + r"titan_hcl/|test_env/|\.config/solana", re.I),
          "Sovereign Integrity", "1"),
         (re.compile(r"config\.toml|titan_params\.toml|titan_constitution", re.I),
          "Sovereign Integrity", "1"),

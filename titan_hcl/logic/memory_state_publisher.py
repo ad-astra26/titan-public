@@ -265,9 +265,7 @@ class MemoryStatePublisher:
             if self._publish_success == 1:
                 logger.info(
                     "[MemoryStatePublisher] FIRST PUBLISH SUCCESS — "
-                    "slot=%s payload_bytes=%d (consumers can now read; "
-                    "T3 sidecar memory_proxy.get_growth_metrics deadlock "
-                    "surface closed)",
+                    "slot=%s payload_bytes=%d (consumers can now read)",
                     MEMORY_STATE_SLOT, len(encoded))
         except Exception as e:
             self._write_fails += 1

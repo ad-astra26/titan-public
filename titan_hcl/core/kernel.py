@@ -286,7 +286,7 @@ class TitanKernel:
             if not _disk_reserve.arm():
                 logger.warning(
                     "[TitanKernel] disk reserve NOT armed — this box has no capacity held "
-                    "back for T1; a full disk will stop mainnet as it did 2026-09-05"
+                    "back for him; a full disk will stop him"
                 )
         except Exception as e:
             logger.warning("[TitanKernel] disk reserve arm error: %s", e)

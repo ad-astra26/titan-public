@@ -52,7 +52,7 @@ def test_adopt_request_payload_msgpack_parity():
         f"BUS_WORKER_ADOPT_REQUEST payload msgpack drift!\n"
         f"  packed: {packed.hex()}\n"
         f"  expect: {expected_bytes.hex()}\n"
-        f"Phase C Rust port (rmp-serde) must produce these exact bytes."
+        f"The Rust port (rmp-serde) must produce these exact bytes."
     )
 
 

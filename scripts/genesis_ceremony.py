@@ -677,7 +677,7 @@ def main():
     # ───: Funding Pause + Shard-3 + ZK-Vault (on-chain) ───
     shard3_tx = vault_pda = vault_tx = ""
     if not skip_onchain:
-        print_phase(4, "Funding Pause + On-Chain Anchors (INV-GEN-FUND)")
+        print_phase(4, "Funding Pause + On-Chain Anchors")
         if simulate:
             print("  [SIMULATE] Funding pause SKIPPED — the wallet is never funded "
                   "(0 SOL); on-chain steps below are prepared, not submitted.")

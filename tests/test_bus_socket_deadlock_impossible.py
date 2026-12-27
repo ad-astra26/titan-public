@@ -84,8 +84,8 @@ async def test_main_thread_publish_during_broker_stall():
 
     assert sibling_completed.is_set(), (
         "VIOLATION: asyncio MainThread was wedged by publish() during broker stall. Sibling task never completed. This "
-        "is the exact failure mode py-spy diagnosed on T3 PID 3827138 at 2026-05-14 05:48 UTC (13.5h hang). The fix "
-        "MUST ensure publish() returns after enqueue, NEVER blocks on socket I/O from the caller's thread."
+        "is the exact failure mode a stack trace showed once (13 hours of standstill). The fix MUST ensure publish() "
+        "returns after enqueue, NEVER blocks on socket I/O from the caller's thread."
     )
 
 

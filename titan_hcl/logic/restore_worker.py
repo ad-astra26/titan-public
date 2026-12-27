@@ -457,7 +457,7 @@ class RestoreWorker:
             out.status = "halted"
             out.halt_reason = "restore_already_in_flight"
             out.errors.append(
-                "another restore is in flight (single-flight, INV-BRS-6)")
+                "another restore is in flight (one at a time)")
             return out
         try:
             return restore_body_from_chain(

@@ -39,8 +39,7 @@ def test_one_slow_probe_does_not_alert(mon, monkeypatch):
     r = mon.check_once()                  # one blip
     assert r["transition"] is None, r
     assert mon.sent == [], (
-        f"a single slow probe produced an alert: {mon.sent} — this is the false "
-        "'T1 is DOWN' that fired twice while Titan was up for 4.5 days")
+        f"a single slow probe produced an alert: {mon.sent} — this is the false 'he is DOWN' that fired twice while Titan was up for 4.5 days")
 
 
 def test_a_blip_then_recovery_never_alerts(mon, monkeypatch):

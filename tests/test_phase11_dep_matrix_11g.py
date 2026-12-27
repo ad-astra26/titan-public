@@ -175,7 +175,7 @@ def test_memory_is_eager_but_no_longer_gates_fleet_ready():
     assert memory_spec.lazy is False, (
         "memory must lazy=False under promotion")
     assert memory_spec.boot_priority == "post_boot", (
-        "memory is a HEAVY worker and must not gate fleet_ready — see the -drift note on EXPECTED_MATRIX")
+        "memory is a HEAVY worker and must not gate fleet_ready — see EXPECTED_MATRIX")
 
 
 def test_boot_order_topological_with_matrix_deps():

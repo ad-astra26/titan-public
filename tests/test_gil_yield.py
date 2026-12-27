@@ -94,6 +94,6 @@ def test_synthesis_heartbeat_timeout_exceeds_its_worst_observed_pass():
     timeout = float(m.group(2))
     assert timeout >= 180.0, (
         f"synthesis heartbeat_timeout={timeout}s — below the heavy tier (180s). "
-        "Its dream sequence measured 177.8s on T1; at 60s the guardian killed a "
+        "Its dream sequence measured 177.8s; at 60s the guardian killed a "
         "healthy module 100 times in 110 minutes."
     )

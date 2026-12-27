@@ -124,11 +124,10 @@ def kernel_subprocess(tmp_path: Path) -> Generator[dict, None, None]:
 
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE: integration test — requires a live Rust kernel-rs subprocess to exercise the "
-    "heartbeat auto-PONG broker fanout path. Under pytest the Rust kernel is not started so the subprocess emits "
-    "Broken-pipe WARNs (handshake io: Broken pipe os error 32). Per sign-off, this gate belongs in the integration "
-    "suite (`tests/integration/` once that lane is stood up). Live behavior verified via / broker fanout fix "
-    "shipped fleet-wide this session (e1fd606e)."
+    "integration test — requires a live Rust kernel-rs subprocess to exercise the heartbeat auto-PONG broker "
+    "fanout path. Under pytest the Rust kernel is not started so the subprocess emits Broken-pipe WARNs (handshake "
+    "io: Broken pipe os error 32). Per sign-off, this gate belongs in the integration suite (`tests/integration/` "
+    "once that lane is stood up). Live behavior verified via / broker fanout fix.."
 ))
 def test_kernel_survives_past_heartbeat_timeout_window(
     kernel_subprocess: dict,

@@ -63,7 +63,7 @@ async def _timed_get(client, path):
 async def test_endpoint_concurrent_latency(endpoint: str):
     """Endpoint must respond <2s under 20 concurrent requests."""
     if not await _titan_reachable():
-        pytest.skip(f"T1 at {T1_BASE} unreachable — skipping live integration test")
+        pytest.skip(f"no living Titan at {T1_BASE} unreachable — skipping live integration test")
     if not _system_quiet_enough():
         load1, _, _ = os.getloadavg()
         pytest.skip(f"System load too high (load1={load1:.1f}) — concurrent latency thresholds assume a quiet system; skipping to avoid false-fail")
@@ -96,7 +96,7 @@ async def test_slow_endpoint_concurrent_latency(endpoint: str):
     doesn't serialize further.
     """
     if not await _titan_reachable():
-        pytest.skip(f"T1 at {T1_BASE} unreachable — skipping live integration test")
+        pytest.skip(f"no living Titan at {T1_BASE} unreachable — skipping live integration test")
     if not _system_quiet_enough():
         load1, _, _ = os.getloadavg()
         pytest.skip(f"System load too high (load1={load1:.1f}) — concurrent latency thresholds assume a quiet system; skipping to avoid false-fail")
@@ -121,7 +121,7 @@ async def test_all_endpoints_parallel_no_stall():
     once. Tests the event loop doesn't serialize across endpoints.
     """
     if not await _titan_reachable():
-        pytest.skip(f"T1 at {T1_BASE} unreachable — skipping live integration test")
+        pytest.skip(f"no living Titan at {T1_BASE} unreachable — skipping live integration test")
     if not _system_quiet_enough():
         load1, _, _ = os.getloadavg()
         pytest.skip(f"System load too high (load1={load1:.1f}) — concurrent latency thresholds assume a quiet system; skipping to avoid false-fail")

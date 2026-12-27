@@ -75,4 +75,4 @@ if __name__ == "__main__":
                test_persistence_roundtrip, test_eviction_bounded):
         with tempfile.TemporaryDirectory() as td:
             fn(pathlib.Path(td))
-    print("OK — Phase B B-2 store checks passed")
+    print("OK — store checks passed")

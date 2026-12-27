@@ -80,4 +80,4 @@ if __name__ == "__main__":
                test_matured_emitted_persists_across_restart):
         with tempfile.TemporaryDirectory() as td:
             fn(pathlib.Path(td))
-    print("OK — Phase B B-1 maturity checks passed")
+    print("OK — maturity checks passed")

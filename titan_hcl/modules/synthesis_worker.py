@@ -2394,7 +2394,7 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                         message="actr_buffers persist latency degraded — possible DuckDB ART-index churn re-accruing",
                         detail=(f"rolling persist avg={avg_ms:.1f}ms max={max_ms:.1f}ms over {samples} samples "
                                 f"(healthy is sub-ms). A full Titan restart self-heals any stray secondary "
-                                f"index (INV-Syn-30); if it persists, inspect synthesis.duckdb::actr_buffers."),
+                                f"index; if it persists, inspect synthesis.duckdb::actr_buffers."),
                         suggested_remediation="full Titan restart (self-heals secondary ART indexes)"))
                 except Exception:
                     pass

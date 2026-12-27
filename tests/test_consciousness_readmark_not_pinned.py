@@ -88,7 +88,7 @@ def test_no_read_mark_held_while_idle(tmp_path):
         assert _held_read_marks(path) == [], (
             "ConsciousnessDB holds a WAL read-mark while idle — checkpoint "
             "backfill will freeze at that frame and the WAL will grow without "
-            "bound (T1: 1.82 GB, +118 MB/day, nBackfill stuck at 186)"
+            "bound (seen: 1.82 GB, +118 MB/day, nBackfill stuck at 186)"
         )
     finally:
         db.close()

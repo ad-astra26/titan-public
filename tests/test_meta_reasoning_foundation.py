@@ -10,10 +10,10 @@ import numpy as np
 import pytest
 
 pytestmark = pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE: ChainArchive/MetaWisdomStore tests predate IMW writer-client architecture. "
-    "Fixture passes db_path that the constructor stores but writes route via get_client() singleton — 21 tests "
-    "fail with 'no such table'. Re-enable via IMWConfig-aware fixture rewrite (test scope only). Production "
-    "behavior verified live via arch_map health --all."
+    "ChainArchive/MetaWisdomStore tests predate IMW writer-client architecture. Fixture passes db_path that the "
+    "constructor stores but writes route via get_client() singleton — 21 tests fail with 'no such table'. "
+    "Re-enable via IMWConfig-aware fixture rewrite (test scope only). Production behavior verified live via "
+    "arch_map health --all."
 ))
 
 

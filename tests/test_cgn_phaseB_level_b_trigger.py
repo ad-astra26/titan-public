@@ -80,4 +80,4 @@ if __name__ == "__main__":
                test_synthesize_needs_two_distinct_concepts):
         with tempfile.TemporaryDirectory() as td:
             fn(pathlib.Path(td))
-    print("OK — Phase B B-3 trigger checks passed")
+    print("OK — trigger checks passed")

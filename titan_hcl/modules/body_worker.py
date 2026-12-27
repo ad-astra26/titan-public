@@ -604,8 +604,6 @@ def _sense_entropy(thresholds: dict) -> dict:
         latencies = []
         endpoints = [
             ("127.0.0.1", 7777),      # Self (local API)
-            ("203.0.113.10", 7777),
-            ("203.0.113.10", 443),     # Solana RPC (api.devnet.solana.com)
             ("1.1.1.1", 443),          # Cloudflare DNS — global internet health
         ]
         for host, port in endpoints:

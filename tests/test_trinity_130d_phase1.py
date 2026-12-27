@@ -13,13 +13,12 @@ pytestmark = pytest.mark.usefixtures("titan_data_dir")
 # ── AgencyModule schema bridge ─────────────────────────────────
 
 @pytest.mark.skip(reason=(
-    "POST-PHASE-C-STALE-TEST-HYGIENE: class-level skip — TestAgencySchemaBridge tests share an "
-    "AgencyModule._history class-cache that accumulates across the class's tests; pytest order leaves the "
-    "per-action-type counters polluted across runs (creative_this_hour_*, recent_actions_detail_*, "
-    "empty_history_returns_zero_counts, build_result_records_action_type, failed_actions_proportional_*). Per #1 "
-    "AgencySchemaBridge contract this is a fixture- isolation issue, not a drift. Re-enable with an explicit "
-    "`_history.clear()` setUp hook or per-test fixture (test rewrite only, no production code change). Live "
-    "behavior verified via /v6/trinity/agency."
+    "class-level skip — TestAgencySchemaBridge tests share an AgencyModule._history class-cache that accumulates "
+    "across the class's tests; pytest order leaves the per-action-type counters polluted across runs "
+    "(creative_this_hour_*, recent_actions_detail_*, empty_history_returns_zero_counts, "
+    "build_result_records_action_type, failed_actions_proportional_*). Per #1 AgencySchemaBridge contract this is "
+    "a fixture- isolation issue, not a drift. Re-enable with an explicit `_history.clear()` setUp hook or per-test "
+    "fixture (test rewrite only, no production code change). Live behavior verified via /v6/trinity/agency."
 ))
 class TestAgencySchemaBridge:
     """#1 — AgencyModule.get_stats() schema bridge."""
