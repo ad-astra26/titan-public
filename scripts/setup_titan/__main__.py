@@ -88,9 +88,17 @@ def _cmd_resurrect(args: argparse.Namespace, repo_root: Path) -> int:
                       toolchain_pins=toolchain.resolve_versions(args))
 
 
+#: What an installation was begun with; `--resume` goes on with it. A key given on the command line is not kept.
+BEGUN_WITH = ("mode", "default", "minimal", "skip_genesis", "build_rust", "tag", "directives_file", "simulate")
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     banner()
     repo_root = Path(__file__).resolve().parents[2]
+    if args.resume:
+        for word, value in (install_state.load().get("begun_with") or {}).items():
+            if word in BEGUN_WITH and not getattr(args, word):
+                setattr(args, word, value)
     if getattr(args, "resurrect", False):
         return _cmd_resurrect(args, repo_root)
     mode = Mode(args.mode) if args.mode else None
@@ -177,6 +185,9 @@ def cmd_install(args: argparse.Namespace) -> int:
     state.update(state_seed)
     state["setup_titan_version"] = __version__
     state["install_root"] = str(repo_root)
+    state["begun_with"] = {word: getattr(args, word, None) for word in BEGUN_WITH} | {"mode": mode.value}
+    if args.tag:
+        state["tag"] = args.tag          # `repair` fetches a missing program from this version
     install_state.save(state)
     return run_phases(state=state, mode=mode, install_root=repo_root,
                       default=args.default, minimal=args.minimal, skip_genesis=args.skip_genesis,
@@ -277,7 +288,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Compile the 9 Rust daemons from titan-rust/ source instead of "
                          "downloading them (the fully-sovereign path; needs cargo + musl).")
     pi.add_argument("--resume", action="store_true",
-                    help="Resume from the last completed phase (per ~/.titan/install_state.json).")
+                    help="Go on where an installation stopped, the way it was begun: nothing you have answered is asked again.")
     pi.add_argument("--no-tui", action="store_true",
                     help="Skip the Textual wizard; use the plain CLI prompts "
                          "(implied automatically when stdin/stdout is not a terminal).")

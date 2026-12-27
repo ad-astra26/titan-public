@@ -94,10 +94,13 @@ def fetch_release_binaries(install_root: Path, tag: str) -> list[Result]:
                        f"{SHA256SUMS} is missing entries: {', '.join(missing)}",
                        "The release is incomplete — re-cut it, or use --build-rust.")]
 
-    # 2. download + verify each daemon, install only on a checksum match
-    cprint(f"  Fetching {len(DAEMONS)} Rust daemons for {tag} (verified against {SHA256SUMS})…",
+    # 2. download + verify each daemon that is not there yet, install only on a checksum match
+    wanted = [d for d in DAEMONS if not (bd / d).exists() or _sha256(bd / d) != sums[d]]
+    if not wanted:
+        return [Result("binaries", "ok", f"all {len(DAEMONS)} programs of {tag} are in {bd}")]
+    cprint(f"  Fetching {len(wanted)} Rust daemons for {tag} (verified against {SHA256SUMS})…",
            role="text_strong")
-    for name in DAEMONS:
+    for name in wanted:
         tmp = bd / f".{name}.partial"
         try:
             _download(f"{base}/{name}", tmp)
@@ -116,7 +119,7 @@ def fetch_release_binaries(install_root: Path, tag: str) -> list[Result]:
         final.chmod(0o755)
         cprint(f"    ✓ {name}", role="success")
 
-    return [Result("binaries", "ok", f"{len(DAEMONS)} daemons fetched + verified into {bd}")]
+    return [Result("binaries", "ok", f"{len(wanted)} daemons fetched + verified into {bd}")]
 
 
 # ── build path (sovereign) ───────────────────────────────────────────────────
@@ -164,8 +167,16 @@ def build_release_binaries(install_root: Path) -> list[Result]:
 # ── install-phase entry point ────────────────────────────────────────────────
 
 
-def run_binaries_phase(install_root: Path, *, tag: str, build_rust: bool) -> list[Result]:
-    """Phase body — acquire the 9 daemons unless already present."""
+def run_binaries_phase(install_root: Path, *, tag: str, build_rust: bool, renew: bool = False) -> list[Result]:
+    """Acquire the 9 daemons unless already present. `renew` (an installation): present is not enough, they must be
+    those of `tag`.
+    """
+    release = tag not in ("", "main", "HEAD")
+    if _have_all(install_root) and not build_rust and renew and release:
+        got = fetch_release_binaries(install_root, tag)
+        if got[-1].severity == "fail" and SHA256SUMS in got[-1].detail:
+            return [Result("binaries", "warn", f"the programs that are here stay; whether they belong to {tag} could not be checked ({got[-1].detail})", got[-1].remediation)]
+        return got
     if _have_all(install_root) and not build_rust:
         return [Result("binaries", "ok", f"all {len(DAEMONS)} daemons already present in "
                                           f"{bin_dir(install_root)}")]

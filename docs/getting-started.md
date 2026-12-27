@@ -49,7 +49,7 @@ bash setup_titan.sh --default --mode local --inference-provider openrouter --inf
 
 ### If it stops
 
-Fix what it names and run the same command again, or go on where it stopped, from `~/titan`:
+Fix what it names and go on where it stopped, from `~/titan`; nothing you have answered is asked again:
 
 ```bash
 python3 -m scripts.setup_titan install --resume

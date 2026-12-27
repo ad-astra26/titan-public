@@ -91,7 +91,7 @@ def test_a_channel_switched_off_later_stops_listening(box):
 @pytest.mark.parametrize("resurrect", [False, True])
 def test_the_installer_runs_it_after_he_is_started(monkeypatch, tmp_path, resurrect):
     walked = []
-    monkeypatch.setattr(phases, "_walk", lambda ps, state: walked.extend(p.id for p, _ in ps) or 0)
+    monkeypatch.setattr(phases, "_walk", lambda ps, *_a, **_k: walked.extend(p.id for p, _ in ps) or 0)
     phases.run_phases(state={}, mode=Mode.MAINNET, install_root=tmp_path, default=True, minimal=True, skip_genesis=False,
                       prompter=ScriptedPrompter({}), resurrect=resurrect)
     assert walked.index("phase_channels") > walked.index("phase_7")

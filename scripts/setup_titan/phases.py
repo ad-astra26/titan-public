@@ -315,7 +315,7 @@ def run_phases(*, state: dict, mode: Mode, install_root: Path, default: bool,
             (PhaseDef("phase_services", "Search service and reading of documents", None),
              lambda: run_services_phase(install_root, minimal=minimal)),
             (PhaseDef("phase_bin", "His Rust programs", None),
-             lambda: run_binaries_phase(install_root, tag=tag or "main", build_rust=build_rust)),
+             lambda: run_binaries_phase(install_root, tag=tag or "main", build_rust=build_rust, renew=True)),
             (PhaseDef("phase_resurrect", "Bringing him back", None),
              lambda: run_resurrect_phase(install_root, venv_python=venv_python(install_root),
                                          titan_id=state.get("titan_id"), rpc_url=rpc_url,
@@ -329,7 +329,7 @@ def run_phases(*, state: dict, mode: Mode, install_root: Path, default: bool,
             (PhaseDef("phase_channels", "Channels (Telegram and others)", None),
              lambda: run_channels_phase(install_root, user=getpass.getuser())),
         ]
-        return _walk(phases, state)
+        return _walk(phases, state, install_root, rehearsal=verify_only)
 
     phases: list[tuple[PhaseDef, Callable[[], list[Result]]]] = [
         (PhaseDef("phase_2", "Way of birth and your wallet", None),
@@ -345,7 +345,7 @@ def run_phases(*, state: dict, mode: Mode, install_root: Path, default: bool,
         (PhaseDef("phase_services", "Search service and reading of documents", None),
          lambda: run_services_phase(install_root, minimal=minimal)),
         (PhaseDef("phase_bin", "His Rust programs", None),
-         lambda: run_binaries_phase(install_root, tag=tag or "main", build_rust=build_rust)),
+         lambda: run_binaries_phase(install_root, tag=tag or "main", build_rust=build_rust, renew=True)),
         (PhaseDef("phase_cfg", "His settings", None),
          lambda: run_config_seed_phase(install_root, mode, state)),
         (PhaseDef("phase_backup", "Permanent backups and their encryption", None),
@@ -378,14 +378,32 @@ def run_phases(*, state: dict, mode: Mode, install_root: Path, default: bool,
                              "Mainnet-readiness SIMULATION complete — toolchain, venv, binaries, "
                              "config + the full genesis ceremony all exercised; 0 SOL spent, "
                              "nothing minted. Re-run without --simulate to perform the real birth.")]))
-    return _walk(phases, state)
+    return _walk(phases, state, install_root, rehearsal=simulate)
 
 
-def _walk(phases: list[tuple[PhaseDef, Callable[[], list[Result]]]], state: dict) -> int:
+def _still_there(install_root: Path) -> dict[str, bool]:
+    """The steps that are done once, because they ask the owner or bring him to life, and whether what they left is
+    still there. All other steps look for themselves what is missing, so they run every time: packages, programs
+    and services can be gone, or belong to an older version.
+    """
+    settings = (install_root / "titan_hcl" / "config.toml").exists()
+    alive = (install_root / "data" / "titan_identity_keypair.json").exists()
+    return {"phase_2": settings, "phase_cfg": settings, "phase_backup": settings, "phase_4": settings, "phase_5": settings, "phase_identity": settings,
+            "phase_6": alive, "phase_resurrect": alive}
+
+
+def _walk(phases: list[tuple[PhaseDef, Callable[[], list[Result]]]], state: dict, install_root: Path, *, rehearsal: bool = False) -> int:
     """Render + persist each phase in order; halt on the first 'fail'. Returns exit code."""
+    there = _still_there(install_root)
+    a_birth = any(phase.id == "phase_6" for phase, _ in phases)
+    if a_birth and any(install_state.phase_done(state, p) and not there[p] for p in ("phase_6", "phase_resurrect")):
+        cprint(f"A Titan was born on this machine, but his data is not in {install_root}. Nothing was changed.", role="error", bold=True)
+        cprint("  You have a copy of it: put it back, or use `restore` (docs/operating/backup-recovery.md).\n"
+               f"  You want a new Titan instead: rm {install_state.STATE_PATH}, then run this again.", role="text_strong")
+        return 1
     for phase, run in phases:
-        if install_state.phase_done(state, phase.id):
-            cprint(f"  ✓ {phase.title} (already complete — resume)", role="success")
+        if there.get(phase.id) and install_state.phase_done(state, phase.id):
+            cprint(f"  ✓ {phase.title} (done before)", role="success")
             continue
         section(phase.title)
         results = run()
@@ -395,7 +413,7 @@ def _walk(phases: list[tuple[PhaseDef, Callable[[], list[Result]]]], state: dict
             cprint(f"\nPhase '{phase.title}' FAILED — fix the issues above and re-run.",
                    role="error", bold=True)
             return 1
-        install_state.mark_phase(state, phase.id, "done", action=phase.title)
+        install_state.mark_phase(state, phase.id, "rehearsed" if rehearsal and phase.id in ("phase_6", "phase_resurrect") else "done", action=phase.title)
         cprint(f"  ✓ {phase.title} complete.", role="success")
 
     cprint("\nAll phases complete. Titan is installed, enabled, and (if genesis ran) running.",
