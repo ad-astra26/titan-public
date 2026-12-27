@@ -662,10 +662,11 @@ def titan_data_dir(tmp_path, monkeypatch):
     return d
 
 
-def pytest_collection_finish(session):
-    """Many test files put `scripts/` first in the search path while they are read. There `scripts/titan_hcl.py`
-    hides the package `titan_hcl` from every child process a test starts, so the repository itself comes first
-    again before the first test runs.
+def pytest_runtest_setup(item):
+    """Many test files and some tests put `scripts/` first in the search path. There `scripts/titan_hcl.py` hides the
+    package `titan_hcl` from every child process a later test starts, so the repository itself comes first again
+    before each test.
     """
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    sys.path[:] = [root] + [p for p in sys.path if os.path.abspath(p or ".") != root]
+    if sys.path[0] != root:
+        sys.path[:] = [root] + [p for p in sys.path if os.path.abspath(p or ".") != root]
