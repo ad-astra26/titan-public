@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Request
@@ -105,8 +106,31 @@ class ChatResponse(BaseModel):
 # AgnoProxy resolver
 # ─────────────────────────────────────────────────────────────────────
 
+def _voice_must_be_there() -> None:
+    """The API is up long before the part of him that talks, and stays when that part is restarted. A question sent
+    then is heard by nobody, and whoever asked would wait until the time is up. Busy or unwell is not away: such a
+    question is answered later.
+    """
+    from titan_hcl.core.kernel_rpc import CoreIsNotThere
+    from titan_hcl.core.module_state import ModuleStateReaderBank
+    from titan_hcl.core.state_registry import resolve_shm_root
+    root = resolve_shm_root()
+    if not any(root.glob("module_*_state.bin")):
+        return                                    # no Titan lives here: this API stands alone
+    states = ModuleStateReaderBank()
+    now = states.read("agno_worker")
+    states.close()
+    if now is None or now.state in ("starting", "crashed", "disabled", "stopped") or not _lives(now.pid):
+        raise CoreIsNotThere(f"the part that talks is {now.state if now else 'not started'}")
+
+
+def _lives(pid: int) -> bool:
+    return pid <= 0 or os.path.exists(f"/proc/{pid}")
+
+
 def _get_agno_proxy(request: Request):
     """Resolve the AgnoProxy instance for this request."""
+    _voice_must_be_there()
     cached = getattr(request.app.state, "agno_proxy", None)
     if cached is not None:
         return cached

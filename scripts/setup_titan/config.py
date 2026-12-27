@@ -1,6 +1,7 @@
 """`setup_titan config` — browse + edit config.toml + titan_params.toml."""
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 
 from .config_model import Entry, coerce_like, find_entry, parse_toml_with_comments, set_value
@@ -56,6 +57,17 @@ def cmd_get(install_root: Path, dotted: str) -> int:
     return 0
 
 
+def _say_when(install_root: Path, dotted: str) -> None:
+    """Some settings are read once, at his start (`reload` in `config_schema.toml`)."""
+    try:
+        about = tomllib.loads((install_root / "titan_hcl" / "config_schema.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    about = next((part[dotted] for part in about.values() if dotted in part), {})
+    if about.get("reload") == "restart_required":
+        cprint("    He reads this at his start. To use it now: sudo systemctl restart titan.service", role="warning")
+
+
 def cmd_set(install_root: Path, assignment: str) -> int:
     if "=" not in assignment:
         cprint("  --set expects section.key=value", role="error")
@@ -83,6 +95,7 @@ def cmd_set(install_root: Path, assignment: str) -> int:
         return 2
     set_value(e.file, e.lineno, new_raw)
     cprint(f"  ✓ {e.dotted}: {e.raw_value} → {new_raw}  ({e.file.name})", role="success")
+    _say_when(install_root, e.dotted)
     return 0
 
 
@@ -145,6 +158,7 @@ def cmd_interactive(install_root: Path) -> int:
             cprint(f"  edit failed: {exc}", role="error")
             continue
         cprint(f"  ✓ saved: {e.raw_value} → {new_raw}", role="success")
+        _say_when(install_root, e.dotted)
         entries = _load_all(install_root)       # reload to reflect the edit
 
 

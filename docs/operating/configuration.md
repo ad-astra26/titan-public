@@ -21,8 +21,8 @@ python3 -m scripts.setup_titan config --get agency.llm_budget_per_hour
 python3 -m scripts.setup_titan config --set agency.llm_budget_per_hour=10
 ```
 
-**Most changes work at once,** without a restart. The few that need one say so in `titan_hcl/config_schema.toml` (`restart_required`), for
-example his API's port.
+**Many changes work at once.** Others he reads only at his start: everything about his language model, for example, and his API's port. The command says so
+when you change one. If you do not see the effect of a change, restart him: `sudo systemctl restart titan.service`.
 
 **He refuses a setting he does not know.** A misspelt name would otherwise be ignored in silence. If he does not start after a change, ask:
 

@@ -28,4 +28,4 @@ def test_the_key_is_declared_with_its_type(declared, key):
     assert key in declared, f"{key} is read by the product and unknown to the schema: the config service refuses every change"
     ty, sensitive = LIVE_KEYS[key]
     assert declared[key]["type"] == ty and declared[key]["sensitive"] is sensitive
-    assert declared[key]["reload"] == "hot" and declared[key]["owner"]
+    assert declared[key]["reload"] == ("restart_required" if key.startswith("inference.ollama") else "hot") and declared[key]["owner"]

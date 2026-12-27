@@ -129,27 +129,27 @@
 "frontend.trinity_snapshot_interval" = {type="int", constraint=">=0", reload="hot", owner=["observatory"], sensitive=false}
 "growth_metrics.engagement_saturation_24h" = {type="int", constraint=">=0", reload="hot", owner=["metabolism"], sensitive=false}
 "growth_metrics.node_saturation_24h" = {type="int", constraint=">=0", reload="hot", owner=["metabolism"], sensitive=false}
-"inference.custom_llm_api_key" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=true}
-"inference.hybrid_inference" = {type="bool", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
-"inference.inference_provider" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
+"inference.custom_llm_api_key" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=true}
+"inference.hybrid_inference" = {type="bool", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
+"inference.inference_provider" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
 "inference.inference_backup" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
-"inference.internal_inference_provider" = {type="str", constraint="", reload="hot", owner=["synthesis", "felt_teaching", "llm"], sensitive=false}
-"inference.ollama_cloud_api_key" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=true}
+"inference.internal_inference_provider" = {type="str", constraint="", reload="restart_required", owner=["synthesis", "felt_teaching", "llm"], sensitive=false}
+"inference.ollama_cloud_api_key" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=true}
 "inference.ollama_cloud_base_url" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
-"inference.ollama_cloud_fast_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
-"inference.ollama_cloud_heavy_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
-"inference.ollama_cloud_light_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
-"inference.ollama_cloud_fast_models" = {type="list", constraint="", reload="hot", owner=["agno_worker", "llm", "synthesis"], sensitive=false}
-"inference.ollama_cloud_heavy_models" = {type="list", constraint="", reload="hot", owner=["agno_worker", "llm", "synthesis"], sensitive=false}
-"inference.ollama_cloud_light_models" = {type="list", constraint="", reload="hot", owner=["agno_worker", "llm", "synthesis"], sensitive=false}
-"inference.openrouter_api_key" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=true}
+"inference.ollama_cloud_fast_model" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
+"inference.ollama_cloud_heavy_model" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
+"inference.ollama_cloud_light_model" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
+"inference.ollama_cloud_fast_models" = {type="list", constraint="", reload="restart_required", owner=["agno_worker", "llm", "synthesis"], sensitive=false}
+"inference.ollama_cloud_heavy_models" = {type="list", constraint="", reload="restart_required", owner=["agno_worker", "llm", "synthesis"], sensitive=false}
+"inference.ollama_cloud_light_models" = {type="list", constraint="", reload="restart_required", owner=["agno_worker", "llm", "synthesis"], sensitive=false}
+"inference.openrouter_api_key" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=true}
 "inference.openrouter_base_url" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
-"inference.venice_api_key" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=true}
-"inference.venice_client_cookie" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=true}
-"inference.venice_fast_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
-"inference.venice_heavy_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
-"inference.venice_light_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}
-"inference.venice_session_token" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=true}
+"inference.venice_api_key" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=true}
+"inference.venice_client_cookie" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=true}
+"inference.venice_fast_model" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
+"inference.venice_heavy_model" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
+"inference.venice_light_model" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
+"inference.venice_session_token" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=true}
 # [inference.autoscale] — Load-adaptive inference routing.
 # All hot-reloadable (router/keepalive re-read live); owner agno_worker (router+keepalive live there).
 "inference.autoscale.router_enabled" = {type="bool", constraint="", reload="hot", owner=["agno_worker"], sensitive=false}

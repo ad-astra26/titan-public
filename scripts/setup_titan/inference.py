@@ -36,7 +36,7 @@ def ollama_alive(host: str = OLLAMA_DEFAULT_HOST, timeout_s: float = 2.0) -> boo
 
 def ollama_models(host: str = OLLAMA_DEFAULT_HOST, timeout_s: float = 2.0) -> list[str]:
     """Model names a local Ollama has pulled (GET /api/tags → models[].name)."""
-    return [m["name"] for m in _ollama_tags(host, timeout_s)]
+    return [m["name"] for m in _ollama_tags(host, timeout_s) if "tools" in m.get("capabilities", ["tools"])]
 
 
 def _ollama_tags(host: str = OLLAMA_DEFAULT_HOST, timeout_s: float = 2.0) -> list[dict]:
@@ -201,8 +201,8 @@ def _wire_local_ollama(install_root: Path) -> list[Result]:
     res = [Result("inference", "ok", detail)]
     if not models:
         res.append(Result("ollama_model", "warn",
-                          "no local Ollama models found (GET /api/tags empty)",
-                          "Pull one first, e.g. `ollama pull llama3.1`, then re-run "
+                          "Ollama has no model that he can talk with: it must be able to use tools.",
+                          "Pull one first, e.g. `ollama pull qwen3:8b`, then re-run "
                           "`setup_titan config --set inference.ollama_cloud_light_model=<model>`."))
     else:
         res += _room_for_both(models[0])

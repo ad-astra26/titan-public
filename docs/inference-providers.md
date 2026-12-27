@@ -43,7 +43,8 @@ Both names are used with every provider. With OpenRouter you can also write a mo
 
 ## Ollama on your own machine
 
-The installer finds it at `http://localhost:11434` and takes the first model it has. By hand:
+The model must be able to use **tools** (`ollama show <model>` lists what it can); any other refuses every question he asks. The installer finds Ollama at
+`http://localhost:11434` and takes the first model that can. By hand:
 
 ```toml
 [inference]

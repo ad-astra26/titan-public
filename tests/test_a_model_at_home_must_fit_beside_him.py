@@ -1,4 +1,6 @@
-"""In 20 minutes the machine read 333 GB from its disk and answered nobody."""
+"""In 20 minutes the machine read 333 GB from its disk and answered nobody. And a model that cannot use tools
+refused every question of his: "does not support tools".
+"""
 import json
 import sys
 import threading
@@ -19,7 +21,8 @@ GB = 1024 ** 3
 def test_the_installer_says_when_they_do_not_fit(monkeypatch, tmp_path, memory_gb, card, warns):
     class Ollama(BaseHTTPRequestHandler):
         def do_GET(self):
-            body = json.dumps({"models": [{"name": "small", "size": int(1.4 * GB)}]}).encode()
+            body = json.dumps({"models": [
+                {"name": "cannot", "size": 1, "capabilities": ["completion"]}, {"name": "small", "size": int(1.4 * GB), "capabilities": ["completion", "tools"]}]}).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
