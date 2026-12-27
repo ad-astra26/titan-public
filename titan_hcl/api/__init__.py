@@ -49,6 +49,14 @@ def create_app(plugin, event_bus: EventBus, config: dict | None = None,
         dependencies=[Depends(closed_from_outside)],    # for every route, whoever adds it
     )
 
+    from titan_hcl.core.kernel_rpc import CoreIsNotThere
+
+    @app.exception_handler(CoreIsNotThere)
+    async def _he_is_waking(request: Request, exc: CoreIsNotThere):
+        """Every door that needs his core, while it starts or is away."""
+        logger.warning("[Observatory] %s: his core is not there (%s)", request.url.path, exc)
+        return JSONResponse(status_code=503, headers={"Retry-After": "20"}, content={"error": "He is waking up. Please ask again in a moment."})
+
     # CORS — configurable origins, default to localhost for dev
     cors_origins = config.get("cors_origins", ["http://localhost:3000", "http://localhost:5173"])
     if isinstance(cors_origins, str):

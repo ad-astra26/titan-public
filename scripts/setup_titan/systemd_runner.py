@@ -17,7 +17,8 @@ from .ui import cprint
 UNIT_NAME = "titan.service"
 UNIT_DEST = Path("/etc/systemd/system") / UNIT_NAME
 DEFAULT_API_PORT = 7777
-HEALTH_TIMEOUT_S = 300      # 5-minute first-start health gate
+VOICE = "agno_worker"       # the module that answers people
+HEALTH_TIMEOUT_S = 300
 HEALTH_INTERVAL_S = 5
 
 
@@ -147,16 +148,43 @@ def _health_ok(port: int, timeout_s: float = 3.0) -> bool:
         return False
 
 
-def wait_for_health(port: int, *, deadline_s: int = HEALTH_TIMEOUT_S) -> bool:
-    """Poll /health until 200 or deadline. Returns True on first 200."""
-    waited = 0
-    while waited < deadline_s:
-        if _health_ok(port):
-            return True
+def why_he_cannot_talk(port: int) -> str:
+    """What is missing until he can answer somebody; empty when nothing is. His web page alone proves little: it runs
+    by itself.
+    """
+    if not _health_ok(port):
+        return f"he does not answer at :{port}"
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v6/readiness", timeout=5) as r:
+            modules = json.load(r).get("modules") or []
+    except (OSError, ValueError) as e:
+        return f"he does not say how far he is ({e})"
+    voice = next((m for m in modules if m.get("name") == VOICE), None)
+    if voice is None:
+        return "the part that talks has not started"
+    if voice.get("state") != "running":
+        return f"the part that talks is {voice.get('state')}" + (f": {voice['last_error']}" if voice.get("last_error") else "")
+    if time.time() - float(voice.get("last_heartbeat") or 0) > 60:
+        return "the part that talks gives no sign of life"
+    return ""
+
+
+def wait_until_he_can_talk(port: int, *, deadline_s: float = HEALTH_TIMEOUT_S) -> str:
+    """Empty when he can, otherwise what was still missing at the end."""
+    start = said = time.monotonic()
+    while (why := why_he_cannot_talk(port)) and time.monotonic() - start < deadline_s:
+        if time.monotonic() - said >= 10:
+            said = time.monotonic()
+            cprint(f"  …he is waking up ({said - start:.0f} s): {why}", role="text_muted")
         time.sleep(HEALTH_INTERVAL_S)
-        waited += HEALTH_INTERVAL_S
-        cprint(f"  …waiting for Titan to come up ({waited}/{deadline_s}s)", role="text_muted")
-    return _health_ok(port)
+    return why
+
+
+def first_start_result(port: int) -> Result:
+    if why := wait_until_he_can_talk(port):
+        return Result("health", "fail", f"after {HEALTH_TIMEOUT_S // 60} minutes {why}",
+                      "Look into his log: `journalctl -u titan.service -n 100 --no-pager`. Then `python3 -m scripts.setup_titan repair`.")
+    return Result("health", "ok", f"he is awake and can talk (:{port})")
 
 
 
@@ -250,12 +278,6 @@ def run_systemd_phase(state: dict, install_root: Path, mode: Mode, *,
         return results
 
     results.append(Result("systemd", "ok", f"{UNIT_NAME} installed + enabled + started"))
-    cprint(f"  First-start health gate — polling http://127.0.0.1:{api_port}/health "
-           f"(up to {HEALTH_TIMEOUT_S}s)…", role="text_strong")
-    if wait_for_health(api_port):
-        results.append(Result("health", "ok", f"Titan healthy at :{api_port}/health (HTTP 200)"))
-    else:
-        results.append(Result("health", "fail",
-                              f"no HTTP 200 from :{api_port}/health within {HEALTH_TIMEOUT_S}s",
-                              "Check logs: `journalctl -u titan.service -n 100 --no-pager`."))
+    cprint(f"  Waiting until he is awake and can talk (one or two minutes, at most {HEALTH_TIMEOUT_S // 60})…", role="text_strong")
+    results.append(first_start_result(api_port))
     return results

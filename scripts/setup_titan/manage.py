@@ -16,7 +16,7 @@ from .systemd_runner import (
     UNIT_DEST,
     UNIT_NAME,
     DEFAULT_API_PORT,
-    _health_ok,
+    why_he_cannot_talk,
     _sudo,
     cleanup_script,
     resolve_install_titan_id,
@@ -70,10 +70,10 @@ def run_diagnostic(*, api_port: int = DEFAULT_API_PORT) -> int:
                role="warning")
 
     # 2. liveness (friendly)
-    if _health_ok(api_port):
-        cprint(f"  ● Titan is awake and responding at :{api_port}/health", role="success")
+    if not (why := why_he_cannot_talk(api_port)):
+        cprint(f"  ● Titan is awake and can talk (:{api_port})", role="success")
     else:
-        cprint(f"  ○ Titan is not responding at :{api_port}/health", role="warning")
+        cprint(f"  ○ Titan cannot talk now: {why}", role="warning")
         cprint("    Recent logs:", role="text_muted")
         logs = subprocess.run(["journalctl", "-u", UNIT_NAME, "-n", "15", "--no-pager"],
                               capture_output=True, text=True)

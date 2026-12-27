@@ -311,6 +311,10 @@ class KernelRPCServer:
 # ── Client ──────────────────────────────────────────────────────────
 
 
+class CoreIsNotThere(ConnectionRefusedError, RuntimeError):
+    """His core is starting, or away. Nothing was asked of it, so asking again later is safe."""
+
+
 class KernelRPCClient:
     """Connects to KernelRPCServer; performs HMAC handshake; serves proxy."""
 
@@ -326,7 +330,7 @@ class KernelRPCClient:
         """A line of its own to the same main program, for calls that take long: this one stays free meanwhile."""
         with self._lock:
             if not self._was_connected:
-                raise RuntimeError("KernelRPCClient not connected — call connect() first")
+                raise CoreIsNotThere("KernelRPCClient not connected — call connect() first")
             if self._second is None:
                 second = KernelRPCClient(self._titan_id, self._connect_timeout_s)
                 second._sock, second._was_connected = second._open(), True
@@ -363,6 +367,9 @@ class KernelRPCClient:
             authkey = kernel_authkey_path(self._titan_id).read_bytes()
             sock.sendall(_compute_hmac(authkey, _recv_exact(sock, CHALLENGE_SIZE)))
             sock.settimeout(None)
+        except OSError as e:
+            sock.close()
+            raise CoreIsNotThere(f"{sock_path}: {e}") from e
         except BaseException:
             sock.close()
             raise
@@ -381,7 +388,7 @@ class KernelRPCClient:
         payload = msgpack.packb(["call", method_path, args, kwargs], use_bin_type=True)
         with self._lock:
             if self._sock is None and not self._was_connected:
-                raise RuntimeError("KernelRPCClient not connected — call connect() first")
+                raise CoreIsNotThere("KernelRPCClient not connected — call connect() first")
             if self._sock is not None and self._line_is_cut():
                 self._drop()
             if self._sock is None:

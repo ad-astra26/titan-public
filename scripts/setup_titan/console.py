@@ -5,6 +5,7 @@ import os
 import secrets
 import shutil
 import subprocess
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -17,6 +18,7 @@ UNIT_DEST = Path("/etc/systemd/system") / UNIT_NAME
 TEMPLATE = Path(__file__).resolve().parents[2] / "titan_console" / "titan-console.service.template"
 SPA_DIR = "titan-console"
 DEFAULT_PORT = 7799
+CONSOLE_WAIT_S = 30          # it answers a few seconds after its start
 TOKEN_PATH = Path(os.path.expanduser("~/.titan/console_token"))
 
 
@@ -137,6 +139,13 @@ def _health_ok(port: int) -> bool:
     return False
 
 
+def wait_for_console(port: int) -> bool:
+    start = time.monotonic()
+    while not (up := _health_ok(port)) and time.monotonic() - start < CONSOLE_WAIT_S:
+        time.sleep(0.5)
+    return up
+
+
 def run_console_phase(state: dict, install_root: Path, *, user: str,
                       port: int = DEFAULT_PORT, api_base: str = "http://127.0.0.1:7777",
                       bind_host: str = "0.0.0.0") -> list[Result]:
@@ -168,7 +177,7 @@ def run_console_phase(state: dict, install_root: Path, *, user: str,
     exposed = bind_host in ("0.0.0.0", "::", "")
     display_host = "127.0.0.1" if exposed else bind_host
 
-    if _health_ok(port):
+    if wait_for_console(port):
         results.append(Result("console", "ok",
                               f"Console Agent live at https://{display_host}:{port} "
                               f"(pinned TLS; stays up even if the Titan is down)"))
