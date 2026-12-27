@@ -55,7 +55,7 @@ him away.
 |---|---|---|
 | **local** | everything on your disk, no blockchain | none |
 | **devnet** | also the on-chain birth, on Solana's test network | none |
-| **mainnet** | a permanent identity, and backups he can be brought back from | real SOL, cannot be undone |
+| **mainnet** | a permanent identity on Solana. Better wait: his permanent backups are not ready yet | real SOL, cannot be undone |
 
 More: [the three ways](docs/setup-modes.md).
 
@@ -93,7 +93,7 @@ A program that fails is started again by itself; the others go on.
 ## Privacy
 
 There is no telemetry and no account with us. What leaves the machine is what you switch on: messages to your language model, to Telegram if
-you use it, searches he makes, and on mainnet what he writes to Solana and Arweave, which is **public and stays for ever**. The whole list:
+you use it, searches he makes, and on mainnet what he writes to Solana, which is **public and stays for ever**. The whole list:
 [Safety and privacy](docs/reference/safety-privacy.md).
 
 ## Read more

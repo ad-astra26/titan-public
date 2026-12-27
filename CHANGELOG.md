@@ -3,7 +3,7 @@
 What has changed in each release. The numbers follow [Semantic Versioning](https://semver.org): as long as the first one is 0, anything may
 still change, so read the notes before you upgrade. Until `v0.0.9` these were trial releases.
 
-## v0.1.0 — UNRELEASED
+## v0.1.0 — 2026-12-27
 
 _The first release meant for other people. Everything a stranger meets has been tried on an empty machine: the installation, the first
 conversation, the settings, an upgrade, taking him off and bringing him back. And half a year of Titan's own life has gone into it: we watched one of them live, found what
@@ -58,6 +58,7 @@ with an error; the second time the new one brings settings, packages and service
 
 ### Known
 
+- **Permanent backups are not ready for new Titans,** so they are off and we advise to wait with a mainnet birth. Local and devnet Titans: make copies.
 - He cannot post on X.
 - A language model of your own needs a graphics card, and a small one does him little justice.
 - WhatsApp is not finished. His energy levels are shown, but nothing is held back yet when his wallet is nearly empty.

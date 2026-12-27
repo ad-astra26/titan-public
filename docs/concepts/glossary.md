@@ -3,7 +3,7 @@
 | Word | Meaning |
 |---|---|
 | **ACT-R** | A model of human memory: what is used often or lately comes to mind first. [Memory](memory-timechain.md#how-he-remembers) |
-| **Arweave** | A network that stores data permanently. A mainnet Titan keeps his backups there. |
+| **Arweave** | A network that stores data permanently. Our first Titan keeps his backups there; for new ones it is not ready yet. |
 | **Body, mind, spirit** | The three layers of his state, each with an inner and an outer half. [More](the-trinity.md) |
 | **CGN** | Concept Grounding Network: what each concept is worth to him. [Learning](learning-and-synthesis.md#concepts-have-value) |
 | **Console** | The web page for his owner, on port 7799. |

@@ -188,8 +188,8 @@ daily_nft_enabled = false
 # ZK Compression — Uses compressed on-chain storage to save costs.
 zk_compression_enabled = false
 # Permanent Backups — Stores Titan's backups permanently on Arweave.
-# Tip: Adds ongoing storage costs.
-backup_arweave_enabled = true         # Uploads happen only on mainnet and need a funded deposit
+# Tip: Not ready for a new Titan in this version, leave it off and make copies of his data yourself. It would cost real SOL as long as he lives.
+backup_arweave_enabled = false        # Uploads happen only on mainnet and need a funded deposit
 # Transaction Fees — How Titan sets blockchain fees: economy, market, or fixed.
 # Tip: "economy" is cheapest but may confirm slower.
 priority_fee_strategy = "economy"
@@ -245,9 +245,9 @@ encryption_tier = "private"
 backup_config_toml = false
 
 # Keeps the deposit for permanent backups filled. Does nothing on devnet.
-# On mainnet it spends real SOL from Titan's wallet, never more than daily_cap_sol a day; false = you fill it yourself.
+# On mainnet it spends real SOL from Titan's wallet, never more than daily_cap_sol a day. Off until his maker says yes; then false = you fill it yourself.
 [backup.fund]
-enabled = true
+enabled = false
 # Top up when the estimated Irys runway falls below this many days.
 min_runway_days = 3.0
 # When topping up, buy this many days of runway.

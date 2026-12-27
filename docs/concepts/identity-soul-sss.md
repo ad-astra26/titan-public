@@ -18,7 +18,7 @@ On **devnet and mainnet** the secret half is split into three parts with Shamir'
 | 3 | encrypted, in a note on Solana | everybody can read it; alone it is of no use |
 
 On **mainnet** the readable key is destroyed after the birth. What stays on the machine is a copy that only this machine can open. If the machine is
-lost, part 1 and part 3 bring him back.
+lost, part 1 and part 3 give his key again. His memory comes back only from a backup ([how it stands](../operating/backup-recovery.md)).
 
 **If you lose part 1 and the machine, he is gone.** We cannot help then; nobody has a second key.
 

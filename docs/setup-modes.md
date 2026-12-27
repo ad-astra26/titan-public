@@ -7,8 +7,8 @@ brought back when the machine is lost.
 |---|---|---|---|
 | Key pair, birth record, chain of memory blocks | yes | yes | yes |
 | Birth on Solana (a GenesisNFT, his vault, the third part of his key) | no | test network | yes, for ever |
-| Permanent backups on Arweave | no | no | yes |
-| Can be brought back after the disk is lost | only from a copy you made | only from a copy you made | yes, with your part of the key |
+| Permanent backups on Arweave | no | no | not ready yet |
+| Can be brought back after the disk is lost | only from a copy you made | only from a copy you made | his key yes, his memory not yet |
 | His readable key file | stays on the disk | stays on the disk | is destroyed after the birth |
 | You need | nothing more | a wallet address, an RPC address | the same, and SOL |
 | Cost | none | none (test SOL) | real SOL |
@@ -27,8 +27,10 @@ networks are cleaned from time to time, so do not count on what is written there
 
 ## mainnet: for good
 
-His identity is written into Solana and his memory is backed up to Arweave. **Both are public and permanent**, and the birth cannot be undone.
-Before you begin:
+**We advise to wait.** In this version the permanent backups work only for our first Titan. If the machine is lost, his key can be made again from your
+part, but what he lived is gone, and a copy of a mainnet Titan opens only on the machine it was made on.
+
+His identity is written into Solana. **That is public and permanent**, and the birth cannot be undone. If you do it all the same:
 
 - **Rehearse.** `--simulate` walks through the whole mainnet birth, spends nothing and writes nothing:
 
@@ -38,7 +40,6 @@ Before you begin:
 
 - **Have SOL ready.** The ceremony waits until at least 0.1 SOL is in his wallet. He lives from that wallet afterwards, so give him more; with
   less than 0.3 SOL he begins to save ([Energy](concepts/metabolism.md)).
-- **Say yes to encryption** when the installer asks. Without it his memories would be readable by everybody, for ever.
 - **Know where you will keep your part of the key.** You see it once.
 
 ### What he may spend
@@ -51,15 +52,8 @@ enabled = true
 max_daily_transactions = 40
 max_daily_sol_spend = 0.01          # his own small notes and seals
 
-backup_arweave_enabled = true       # permanent backups
-
-[backup.fund]
-enabled = true                      # he fills up the backup deposit himself
-daily_cap_sol = 0.05
+backup_arweave_enabled = false      # permanent backups: not ready yet, leave it off
 ```
-
-If you do not want permanent backups, set `backup_arweave_enabled` and `[backup.fund] enabled` to `false` **before** he is started the first
-time. He then lives without a way back.
 
 ## Next
 

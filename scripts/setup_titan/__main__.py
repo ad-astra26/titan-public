@@ -150,11 +150,9 @@ def cmd_install(args: argparse.Namespace) -> int:
         cprint(f"  {spec.notice}", role="warning" if "⚠" in spec.notice else "text_muted")
     if mode == Mode.MAINNET:
         cprint("  Mainnet genesis BURNS the plaintext key after a Shamir 2-of-3 split. "
-               "Your only recovery from a lost box is `setup_titan restore` (resurrection "
-               "from your offline Shard-1 + the on-chain shard). Record your Shard-1 and "
-               "your Titan's PUBLIC address — that is ALL you need: the wallet + chain + "
-               "Arweave supply everything else (NO off-site manifest, NO backup files). "
-               "Resurrection is MAINNET-ONLY.",
+               "Record your Shard-1 and your Titan's PUBLIC address: with them his key can be "
+               "made again on another machine. His MEMORY cannot: permanent backups are not "
+               "ready in this version, so if this machine is lost, what he lived is lost.",
                role="warning")
 
     if getattr(args, "simulate", False):

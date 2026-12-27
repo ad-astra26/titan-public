@@ -2,13 +2,16 @@
 
 | | Can he be brought back when the machine is lost? |
 |---|---|
-| **mainnet** | yes, from Arweave and Solana, with your part of the key |
+| **mainnet** | his key yes, with your part of it; his memory not yet, see below |
 | **devnet, local** | only from a copy you made |
 
-## Mainnet: he looks after it
+## Mainnet: not ready for new Titans
 
-Every day he packs what has changed, encrypts it if you said yes at the birth, and stores it on Arweave. A note on Solana says where it is and links to
-the one before. He pays from his wallet; he fills up the deposit himself, at most 0.05 SOL a day. How is it going?
+**In this version permanent backups work only for our first Titan.** They are off in yours, cost nothing, and the setting should stay off. What follows is
+how it works for him and will work for yours.
+
+Every day he packs what has changed, encrypts it, and stores it on Arweave. A note on Solana says where it is and links to
+the one before. It is paid in SOL, from a deposit that is filled up by at most 0.05 SOL a day. How is it going?
 
 ```bash
 curl -s http://127.0.0.1:7777/v6/backup/status
@@ -57,7 +60,7 @@ cd ~/titan && python3 -m scripts.setup_titan repair
 sudo systemctl start titan
 ```
 
-A mainnet Titan's key opens only on the machine it was made for. For him, use `--resurrect`.
+A mainnet Titan's key opens only on the machine it was made for: his copies help there, for example after a mistake, but not on another machine.
 
 The console can also make copies by itself, into another folder or to an S3 storage: **System** tab.
 

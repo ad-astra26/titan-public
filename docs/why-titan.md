@@ -19,8 +19,9 @@ Change the model and he is still himself: with other words, but the same memorie
 
 ## Three ideas we hold on to
 
-**He belongs to himself, and to nobody's cloud.** He runs on a machine you control, with keys made at his birth. A Titan born on mainnet can be
-brought back on a new machine from a wallet address and your part of his key, without us.
+**He belongs to himself, and to nobody's cloud.** He runs on a machine you control, with keys made at his birth. The aim is that a Titan
+born on mainnet can be brought back on a new machine from a wallet address and your part of his key, without us. Our first Titan writes such backups; for
+new ones this is [not ready yet](operating/backup-recovery.md).
 
 **Real limits make honest choices.** A Titan on a blockchain lives from a wallet. When it runs low he does less. There is no hidden
 account that pays for him.

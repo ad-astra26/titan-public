@@ -541,37 +541,26 @@ def _seed_backup_config(tmp_path):
     d = tmp_path / "titan_hcl"
     d.mkdir(parents=True, exist_ok=True)
     (d / "config.toml").write_text(
-        "[backup]\nencryption_enabled = false\nbackup_config_toml = false\n")
+        "[mainnet_budget]\nbackup_arweave_enabled = true\n[backup]\nencryption_enabled = false\nbackup_config_toml = false\n[backup.fund]\nenabled = true\n")
     return tmp_path
 
 
-def test_backup_config_mainnet_opt_in(tmp_path):
-    root = _seed_backup_config(tmp_path)
-    pr = ScriptedPrompter({"encrypt_backups": True, "backup_config_toml": True})
-    res = run_backup_config_phase(root, Mode.MAINNET, prompter=pr, default=False)
-    assert all(r.severity != "fail" for r in res)
-    txt = (root / "titan_hcl" / "config.toml").read_text()
-    assert "encryption_enabled = true" in txt
-    assert "backup_config_toml = true" in txt
+def test_a_mainnet_titan_gets_no_permanent_backups_and_is_told(tmp_path):
+    """They work for our first Titan only: nobody is asked about them (an empty prompter fails on any question),
+    nothing costs SOL, and the words are plain.
+    """
+    for default in (True, False):
+        root = _seed_backup_config(tmp_path)
+        res = run_backup_config_phase(root, Mode.MAINNET, prompter=ScriptedPrompter({}), default=default)
+        cfg = tomllib.loads((root / "titan_hcl" / "config.toml").read_text())
+        assert cfg["mainnet_budget"]["backup_arweave_enabled"] is False and cfg["backup"]["fund"]["enabled"] is False
+        assert cfg["backup"]["encryption_enabled"] is True, "whatever is ever sent is encrypted"
+        assert [r.severity for r in res] == ["warn"] and "not ready" in res[0].detail and "copies" in res[0].remediation
 
 
-def test_backup_config_mainnet_opt_out_warns(tmp_path):
-    root = _seed_backup_config(tmp_path)
-    pr = ScriptedPrompter({"encrypt_backups": False, "backup_config_toml": False})
-    res = run_backup_config_phase(root, Mode.MAINNET, prompter=pr, default=False)
-    txt = (root / "titan_hcl" / "config.toml").read_text()
-    assert "encryption_enabled = false" in txt
-    assert "backup_config_toml = false" in txt
-    assert any(r.severity == "warn" for r in res)  # encryption-off surfaces a warn
-
-
-def test_backup_config_default_does_not_prompt(tmp_path):
-    # --default curates (encrypt + include) WITHOUT prompting — an empty
-    # ScriptedPrompter raises KeyError if any prompt is reached.
-    root = _seed_backup_config(tmp_path)
-    run_backup_config_phase(root, Mode.MAINNET, prompter=ScriptedPrompter({}), default=True)
-    txt = (root / "titan_hcl" / "config.toml").read_text()
-    assert "encryption_enabled = true" in txt and "backup_config_toml = true" in txt
+def test_a_new_titan_spends_nothing_on_backups_until_his_maker_says_so():
+    cfg = tomllib.loads((Path(__file__).resolve().parents[1] / "titan_hcl/config.toml.example").read_text())
+    assert cfg["mainnet_budget"]["backup_arweave_enabled"] is False and cfg["backup"]["fund"]["enabled"] is False
 
 
 def test_backup_config_skipped_off_mainnet(tmp_path):
