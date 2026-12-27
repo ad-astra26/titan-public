@@ -119,10 +119,10 @@ ollama_cloud_heavy_model = "gemma4:31b"
 
 # --- Under load ---
 # Many people at once: keeps the chat model warm and can move work to a faster model.
-# Alone with your Titan you do not need it; keepalive_enabled = false then saves some calls.
+# Alone with your Titan you need none of it.
 [inference.autoscale]
 # Keep Warm — Small calls that keep the chat model loaded while somebody talks.
-keepalive_enabled       = true
+keepalive_enabled       = false          # every call costs; switch it on when many people talk to him
 keepalive_model         = "gemma4:31b"   # the chat model to keep warm
 keepalive_interval_s    = 25.0           # ping cadence while chat-active
 keepalive_idle_after_s  = 120.0          # only keepalive within this window of last chat
