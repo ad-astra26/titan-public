@@ -97,7 +97,7 @@ class DistillRequest(BaseModel):
     channel: str = Field("agent", max_length=64,
                          description="OVG channel when post_hook=True.")
     timeout_s: float = Field(30.0, ge=1.0, le=120.0,
-                             description="Bus-RPC timeout. exemption: 30s > 5s default (allowlisted as LLM work-RPC).")
+                             description="How long to wait for the model's answer.")
     consumer: str = Field("external", max_length=64,
                           description="Caller identifier for telemetry / "
                                       "llm_state.bin counters (e.g. "

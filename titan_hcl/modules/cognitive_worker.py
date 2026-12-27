@@ -177,7 +177,7 @@ def _build_language_transitional_response(name: str, payload: dict) -> dict:
         "topic": payload.get("topic", ""),
         "note": ("language_reasoner currently inline in spirit_worker; "
                  "resolver retargets to language_worker when that "
-                 "extraction ships per rFP_titan_hcl_l2_separation_strategy"),
+                 "exists"),
         "suggested_action": "expand_vocab_via_grounding",
     }
 
@@ -1270,7 +1270,7 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
     try:
         inner_state, spirit_state = _init_t2_state_registries()
     except Exception as _err:
-        logger.warning("[CognitiveWorker] T2 state registries init failed: %s", _err)
+        logger.warning("[CognitiveWorker] state registries init failed: %s", _err)
 
     try:
         observable_engine = _init_observable_engine()

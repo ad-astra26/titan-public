@@ -144,7 +144,7 @@ class DiskReserve:
         if not quiet:
             logger.error(
                 "[DiskReserve] RELEASED — %.2f GB handed back to the filesystem from %s. "
-                "This is an emergency measure: the disk is full and T1 is now running on "
+                "This is an emergency measure: the disk is full and he is now running on "
                 "borrowed space that will NOT be re-armed until it is healthy again.",
                 freed / _GB, self._path,
             )

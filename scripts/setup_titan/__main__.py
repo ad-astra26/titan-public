@@ -131,10 +131,9 @@ def cmd_install(args: argparse.Namespace) -> int:
         banner()  # the TUI took over the screen; re-print the banner for the install log
 
     if args.default and mode is None:
-        # locked --default path routes to devnet (the realistic tester path).
-        cprint("--default selected — using DEVNET (the realistic tester path).",
-               role="text_strong")
-        mode = Mode.DEVNET
+        # The only birth that needs no answer: on devnet and mainnet the maker's wallet is asked for.
+        cprint("--default without --mode: a Titan at home, without a chain.", role="text_strong")
+        mode = Mode.LOCAL
 
     spec = spec_for(mode)
     section(f"Mode: {spec.label}")
@@ -245,7 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pi = sub.add_parser("install", help="Run the install wizard")
     pi.add_argument("--default", action="store_true",
-                    help="Locked happy-path: only the 6 essential prompts.")
+                    help="Ask nothing. Without --mode: a Titan at home (local).")
     pi.add_argument("--mode", choices=[m.value for m in Mode], default=None,
                     help="Setup mode (defaults to interactive selection).")
     pi.add_argument("--minimal", action="store_true",

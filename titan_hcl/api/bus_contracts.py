@@ -51,7 +51,7 @@ REGISTRY: tuple[BusContract, ...] = (
         max_payload_bytes=10_000,
         summary="Notification that top-memories list changed. Bulk data "
                 "via memory_proxy.get_top_memories_for_observatory(). "
-                "Pre-rFP carried 2.1 MB embedding vectors → broker rejected.",
+                "Never the embeddings themselves: 2.1 MB is more than the broker takes.",
     ),
     BusContract(
         msg_type="MEMORY_MEMPOOL_UPDATED",

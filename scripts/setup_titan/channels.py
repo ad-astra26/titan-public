@@ -1,4 +1,4 @@
-"""Channels phase — the program that listens where people write to him (Telegram, Discord, Slack, WhatsApp)."""
+"""Channels phase — the program that listens where people write to him (Telegram, Discord, Slack)."""
 from __future__ import annotations
 
 import subprocess
@@ -26,7 +26,7 @@ def render_unit(*, install_root: Path, user: str) -> str:
     return f"""# Written by setup_titan. Carries messages between the channels in [channels] and Titan's /chat.
 # Change titan_hcl/config.toml, then: sudo systemctl restart {UNIT_NAME}
 [Unit]
-Description=Titan — messages from Telegram, Discord, Slack and WhatsApp
+Description=Titan — messages from Telegram, Discord and Slack
 After=network-online.target titan.service
 Wants=network-online.target
 

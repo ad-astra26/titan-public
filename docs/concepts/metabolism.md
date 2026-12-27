@@ -49,7 +49,7 @@ A Titan with a wallet lives from it. How much SOL is there is meant to decide ho
 | 0.01 to 0.02 | surviving | memory and state go on; no research, art or on-chain writing |
 | below 0.01 | hibernating | he rests until somebody helps |
 
-**Not switched on yet.** The levels are written and can be read, but today nothing is held back: he lives on with an empty wallet too. A Titan without
+**Not switched on yet.** The levels are written, but today nothing is held back, and the level he names is the one he started with: he lives on with an empty wallet too. A Titan without
 a wallet has no such worry; he is always well.
 
 ## See it
@@ -57,7 +57,6 @@ a wallet has no such worry; he is always well.
 ```bash
 curl -s http://127.0.0.1:7777/v6/dreaming                      # is he asleep? how tired?
 curl -s http://127.0.0.1:7777/v6/dreaming/meditation-health    # when did he last meditate?
-curl -s http://127.0.0.1:7777/v6/metabolism/metabolic-state    # how is his energy?
 ```
 
 [Body, mind, spirit](the-trinity.md) · [Pictures, music, words](expression.md) · [Memory](memory-timechain.md)

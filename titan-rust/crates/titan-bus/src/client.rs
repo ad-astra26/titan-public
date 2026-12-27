@@ -554,7 +554,7 @@ mod tests {
         assert!(
             published_ok,
             "publish never succeeded after the peer died — the client did not \
-             reconnect (this is the T1 hot loop: EPIPE forever)"
+             reconnect (it would try for ever: EPIPE)"
         );
 
         let delivered = tokio::time::timeout(Duration::from_secs(5), got_rx)

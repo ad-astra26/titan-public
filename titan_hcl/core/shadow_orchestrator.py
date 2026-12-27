@@ -590,8 +590,7 @@ def preflight_disk_check(data_dir: Path) -> Optional[dict[str, Any]]:
             f"({gb(real_copy_bytes)} GB real-copy + "
             f"{gb(SHADOW_SWAP_DISK_SAFETY_MARGIN_BYTES)} GB safety margin); "
             f"only {gb(free_bytes)} GB available on {data_dir}. "
-            f"Free disk and retry. See "
-            f"BUG-SHADOW-SWAP-NO-PRE-FLIGHT-DISK-CHECK-20260504."
+            f"Free disk and retry."
         ),
         "real_copy_bytes": real_copy_bytes,
         "required_bytes": required_bytes,

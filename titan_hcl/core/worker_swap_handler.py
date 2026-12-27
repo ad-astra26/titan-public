@@ -144,8 +144,9 @@ def on_bus_adopt_ack(state: SwapHandlerState, msg: dict) -> None:
     incoming_rid = msg.get("rid")
     if state._adopt_rid is None:
         logger.debug(
-            "[%s] BUS_WORKER_ADOPT_ACK ignored — this worker never requested adoption (incoming rid=%s); name-aliased "
-            "fanout from a sibling worker is expected behavior under reload",
+            "[%s] BUS_WORKER_ADOPT_ACK ignored — this worker never requested "
+            "adoption (incoming rid=%s); name-aliased fanout from a sibling "
+            "worker is expected during a reload",
             state.name, (incoming_rid or "")[:8],
         )
         return

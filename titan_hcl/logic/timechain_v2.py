@@ -846,8 +846,8 @@ class ContractStore:
                     "[ContractStore] Bundle signature read failed: %s", bs_err)
         else:
             logger.info(
-                "[ContractStore] No bundle signature yet (hash=%s...) — contracts loading as system-signed (Maker ceremony "
-                "pending)",
+                "[ContractStore] No bundle signature yet (hash=%s...) — "
+                "contracts loading as system-signed (his maker has not approved them yet)",
                 bundle_hash[:16],
             )
 

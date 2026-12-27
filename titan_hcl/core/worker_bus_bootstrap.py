@@ -57,8 +57,9 @@ def setup_worker_bus(name: str, recv_q, send_q,
             ] if not present
         ]
         raise RuntimeError(
-            f"setup_worker_bus for '{name}' requires bus-socket env vars (missing: {','.join(missing)}). Under fleet-wide the kernel-rs broker "
-            f"is the only supported transport; mp.Queue legacy-fallback was retired in D8-2 2026-05-16."
+            f"setup_worker_bus for '{name}' requires bus-socket env vars "
+            f"(missing: {','.join(missing)}). The kernel's "
+            f"broker is the only transport."
         )
     secret = _try_load_identity_secret(keypair_path)
     if secret is None:

@@ -251,7 +251,7 @@ class TitanMaker:
         )
         return self.propose(
             proposal_type=ProposalType.CONTRACT_BUNDLE,
-            title="Phase C Cognitive Contract Bundle",
+            title="The contracts of his memory",
             description=description,
             payload={"bundle_hash": bundle_hash, "contracts": contract_names},
             requires_signature=True,

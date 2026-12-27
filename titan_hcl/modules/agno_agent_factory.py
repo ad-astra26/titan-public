@@ -11,8 +11,7 @@ logger = logging.getLogger(__name__)
 _AGNO_TODICT_PATCHED = False
 
 _ELIDED_SYSTEM_MARKER = (
-    "[system prompt elided from session persistence — INV-SAVE-LEAN "
-    "(RFP_chat_concurrency_serialization_gil_storm §7.A)]"
+    "[system prompt left out of the stored session]"
 )
 
 

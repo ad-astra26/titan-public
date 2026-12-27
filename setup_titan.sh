@@ -39,8 +39,8 @@ setup_titan.sh — bootstrap a sovereign Titan.
   --help        this message
 
 Any other flags are passed to the wizard, e.g.:
-  setup_titan.sh --default
-  setup_titan.sh --tag v0.0.1 --dir ~/mytitan --mode local
+  setup_titan.sh --default                   # ask nothing: a Titan at home, without a chain
+  setup_titan.sh --tag v0.1.0 --dir ~/mytitan --mode local
   setup_titan.sh --resurrect                 # 🜂 recover a mainnet Titan from its
                                              #    on-chain sovereign backup (needs Shard-1)
   setup_titan.sh --resurrect --verify-only   #    recovery observation mode (live restore-test)

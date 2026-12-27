@@ -4,17 +4,8 @@ Agno Tool wrappers for Titan subsystems.
 Each function is a plain async callable that Agno can register as a tool.
 They delegate to the bound TitanHCL instance — no subsystem logic lives here.
 
-**Phase 6 (D-SPEC-PHASE6, 2026-05-27)** — INV-12 single action surface:
-the outer-self LLM invokes tools through this layer, every invocation
-routes through a `ToolPlug` (titan_hcl/synthesis/tools/) which emits a
-procedural-fork TX (arch §8.2) for audit + skill-compilation. The
-``coding_sandbox`` agno tool is wired in here for the first time —
-closes the arch §11.3 "currently unused by the outer self" gap.
-
-Tools that double as oracles (sandbox, X) expose both surfaces via the
-shared underlying helper instance; the procedural TX carries
-``scored_by="oracle"`` once the companion verdict (OracleRouter)
-returns a non-`unknown` verdict for the call.
+Every call goes through a `ToolPlug` (titan_hcl/synthesis/tools/), which writes it into his procedural memory: what he did can be checked
+later, and a skill can grow from it. A tool that can also judge (sandbox, X) gives its verdict there.
 """
 import asyncio
 import logging
@@ -24,15 +15,11 @@ logger = logging.getLogger(__name__)
 
 
 def _set_eel_research_provenance(plugin, findings: str) -> None:
-    """EEL-A1 (INV-EEL-6): mark this turn's research provenance so the PostHook
+    """Mark this turn's research provenance so the PostHook
     persist tags the node `acquired:research` → opens the confirm/dispute window
     → feeds the self-learning confirm→seed loop.
 
-    The PreHook STATE_NEED_RESEARCH path already sets this; the agno TOOL research
-    path (this file) + the reflex path did NOT — so research-via-tool produced no
-    pending-confirmation node and the self-learning seed never fired even after a
-    solid research turn (root-caused 2026-06-15). Per-research-event (no
-    staleness); the PostHook read-and-clears `_acquired_research_source` per turn.
+    Once per piece of research; the PostHook read-and-clears `_acquired_research_source` per turn.
     Soft — never break the turn."""
     if not findings:
         return
@@ -55,10 +42,9 @@ def create_tools(plugin):
     Each tool is an async function with a descriptive docstring (Agno uses these
     as the tool's schema description for the LLM).
 
-    Phase 6 (+ amendment, arch §11.3 / SPEC §25.5): if
-    ``plugin.synthesis_tool_plugs`` is set, the tools below route invocations
-    through ``ToolPlug.invoke()`` so every call lands a procedural-fork TX
-    (INV-12). The registry is built in the process that INVOKES the plug —
+    If ``plugin.synthesis_tool_plugs`` is set, the tools below route invocations
+    through ``ToolPlug.invoke()`` so every call is
+    written into his procedural memory. The registry is built in the process that INVOKES the plug —
     chat-time tools (coding_sandbox) are constructed in agno_worker
     (``_build_local_tool_plugs``); dream/autonomous tools in synthesis_worker.
     Falls back to the legacy direct-subsystem-call path when the ToolPlug
@@ -319,7 +305,7 @@ def create_tools(plugin):
     _VALID_BUFFERS = ("goal", "retrieval", "imaginal", "perception")
 
     def _resolve_chat_id() -> str:
-        """f'{user_id}:{session_id}' per SPEC §25.6 chat_id convention.
+        """f'{user_id}:{session_id}'
 
         Reads worker_plugin's per-request caches populated by
         agno_worker._handle_chat_request before agent.arun fires."""
@@ -523,7 +509,7 @@ def create_tools(plugin):
         The skill is ONLY returned when it passes the delegate gate:
         utility_score above the soft-retire floor, match_score above the
         composite threshold, and verified_at IS NOT NULL (skill has
-        passed first-invocation lineage re-verification — INV-Syn-20).
+        passed first-invocation lineage re-verification).
 
         Args:
             goal_text: Natural-language description of what you're trying

@@ -3,7 +3,9 @@ the machine has.
 """
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -73,3 +75,12 @@ def test_nobody_calls_these_two_in_the_installers_own_process():
             if hit in WITH_TITANS_PYTHON:
                 callers.setdefault(hit, []).append(path.name)
     assert callers == {"tui": ["__main__.py"]}, callers
+
+
+def test_without_questions_he_is_born_at_home(tmp_path):
+    """`--default` chose the test network, where the maker's wallet is asked for: with nobody to answer, it could
+    never succeed.
+    """
+    r = subprocess.run([sys.executable, "-m", "scripts.setup_titan", "install", "--default", "--dry-run"], cwd=ROOT, capture_output=True, text=True, timeout=120,
+                       env={**os.environ, "HOME": str(tmp_path)})
+    assert "LOCAL" in r.stdout and "DEVNET" not in r.stdout, r.stdout[-600:] + r.stderr[-300:]

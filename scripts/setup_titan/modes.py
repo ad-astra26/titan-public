@@ -37,7 +37,7 @@ SPECS: dict[Mode, ModeSpec] = {
         notice="⚠ Mainnet genesis MINTS A REAL NFT AND SPENDS REAL SOL. Irreversible.",
     ),
     Mode.DEVNET: ModeSpec(
-        label="DEVNET — realistic tester path",
+        label="DEVNET — the rehearsal",
         one_liner="the same birth on Solana's test network, with test SOL that costs nothing",
         needs_solana_cli=True, needs_anchor=True, needs_rust=True, needs_node=True,
         needs_rpc=True,

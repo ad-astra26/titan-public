@@ -149,7 +149,7 @@ class DiskHealthMonitor:
             new_state = self._compute_state(free)
             logger.error(
                 "[DiskHealth] EMERGENCY absorbed — released %.2f GB of reserve, free is now "
-                "%.2f GB, state resolves to %s. T1 is running on borrowed space: reclaim disk "
+                "%.2f GB, state resolves to %s. He is running on borrowed space: reclaim disk "
                 "NOW, the reserve will not re-arm until the filesystem is healthy again.",
                 freed / _GB, free / _GB, new_state.value,
             )

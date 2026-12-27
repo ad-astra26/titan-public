@@ -428,8 +428,8 @@ async def trigger_shadow_swap(request: Request):
             "outcome": "refused",
             "phase": "preflight",
             "detail": (
-                "shadow_swap is currently disabled by Maker directive "
-                "(maker_full_stop=true). The 2026-04-28 swap on T1 corrupted "
+                "shadow_swap is currently disabled "
+                "(maker_full_stop=true). An early swap corrupted "
                 "inner_memory.db + observatory.db; the defense-in-depth fix "
                 "for hardlink-break has shipped but full-stop remains until "
                 "Maker explicitly re-enables. Edit "

@@ -91,8 +91,8 @@ def run_mode_phase(state: dict, mode: Mode, *, default: bool,
         if not wallet:
             if default:
                 results.append(Result("wallet", "fail",
-                                      "--default cannot proceed for mainnet/devnet without a Maker wallet",
-                                      "Re-run interactively or set state['maker_wallet'] manually."))
+                                      "he needs your wallet's address for this birth, and --default asks nothing",
+                                      "Leave out --default, or take --mode local: that needs no wallet."))
                 return results
             wallet = prompter.until(
                 "maker_wallet", "Maker wallet (Solana pubkey, base58)",

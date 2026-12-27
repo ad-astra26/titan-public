@@ -813,13 +813,10 @@ class DivineBus:
                 if site not in DivineBus._DEPRECATION_WARNED:
                     DivineBus._DEPRECATION_WARNED.add(site)
                     _warnings.warn(
-                        f"DivineBus.request() is deprecated (Phase C Session 5 "
-                        f"rFP §4.D.7). Caller: {site[0]}:{site[1]}. Use SHM "
-                        f"via StateRegistryReader for state lookup (G18) or "
+                        f"DivineBus.request() is deprecated. Caller: {site[0]}:{site[1]}. Use SHM "
+                        f"via StateRegistryReader for state lookup or "
                         f"bus.request_async with explicit timeout for "
-                        f"work-RPC (G19). See "
-                        f"titan-docs/specs/phase_c_rpc_exemptions.yaml for the "
-                        f"allowlist of legitimate sync sites.",
+                        f"work.",
                         DeprecationWarning, stacklevel=2,
                     )
         except Exception:

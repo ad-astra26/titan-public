@@ -204,6 +204,8 @@ fn decoder_round_trip_reply_only_titan_hcl() {
         Vec::<String>::new(),
         "decoder extracted topics where there should be none (empty)"
     );
-    assert_eq!(got_reply_only, expected_reply_only,
-        "decoder DROPPED reply_only=true — this is the production T3 bug — broker enqueues broadcasts to reply-only subscribers");
+    assert_eq!(
+        got_reply_only, expected_reply_only,
+        "decoder DROPPED reply_only=true — broker enqueues broadcasts to reply-only subscribers"
+    );
 }
