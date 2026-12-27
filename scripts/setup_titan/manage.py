@@ -15,6 +15,7 @@ from . import channels, console
 from .channels import run_channels_phase
 from .modes import Mode
 from .preflight import PYTHON, Result
+from .services import remove_search
 from .systemd_runner import (
     UNIT_DEST,
     UNIT_NAME,
@@ -100,13 +101,9 @@ def run_diagnostic(*, api_port: int = DEFAULT_API_PORT) -> int:
 
 
 def _start_anew(st: dict, root: Path, mode: Mode, api_port: int) -> int:
-    """His services as this version writes them, each started again: Titan, his console if there is one, his
-    channels.
-    """
+    """His services as this version writes them, each started again: Titan, his console, his channels."""
     user = getpass.getuser()
-    done = run_systemd_phase(st, root, mode, default=False, api_port=api_port)
-    if console.UNIT_DEST.exists():
-        done += console.run_console_phase(st, root, user=user)
+    done = run_systemd_phase(st, root, mode, default=False, api_port=api_port) + console.run_console_phase(st, root, user=user)
     return 1 if _render(done + run_channels_phase(root, user=user)) else 0
 
 
@@ -262,14 +259,20 @@ def run_uninstall(*, purge: bool, assume_yes: bool = False) -> int:
         subprocess.run(["bash", str(cs)],
                        env={"TITAN_ID": titan_id, "TITAN_ROOT": str(root), "PATH": "/usr/bin:/bin"})
 
+    try:
+        if remove_search(root):
+            cprint("  ✓ his search service is gone too", role="success")
+    except (OSError, subprocess.CalledProcessError) as e:
+        cprint(f"  ⚠ his search service still runs ({e}). Remove it: sudo docker rm -f searxng", role="warning")
+
     # 3. data
     if purge:
         for victim in (root / "data", Path.home() / ".titan"):
             if victim.exists():
                 shutil.rmtree(victim, ignore_errors=True)
                 cprint(f"  ✗ removed {victim}", role="warning")
-        cprint("  Purge complete. The repo checkout itself was left in place.", role="text_strong")
+        cprint(f"  Purge complete. The program itself is still in {root}; delete the folder if you do not want it.", role="text_strong")
     else:
-        cprint(f"  Service removed. Your data/ + ~/.titan/ were KEPT (use --purge to delete).",
+        cprint(f"  Service removed. Your data/ + ~/.titan/ were KEPT (use --purge to delete). He comes back with: bash {root}/setup_titan.sh",
                role="success")
     return 0

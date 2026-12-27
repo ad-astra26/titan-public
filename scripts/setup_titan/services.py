@@ -1,6 +1,7 @@
 """research runtime services: OCR system deps + the SearXNG search service (9)."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -31,6 +32,20 @@ def _capture(cmd) -> str:
     except (OSError, subprocess.SubprocessError):
         return ""
     return out.stdout if out.returncode == 0 else ""
+
+
+def remove_search(install_root: Path) -> bool:
+    """Take away his search service. Only his own: another program on this machine may have a container of the same
+    name.
+    """
+    try:
+        mounts = json.loads(_capture([*DOCKER, "inspect", "--format", "{{json .Mounts}}", SEARXNG_CONTAINER]) or "[]")
+    except ValueError:
+        return False
+    if str(install_root / "searxng") not in [m.get("Source") for m in mounts]:
+        return False
+    _run([*DOCKER, "rm", "-f", SEARXNG_CONTAINER])
+    return True
 
 
 def _container_state(name: str) -> str:

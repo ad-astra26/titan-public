@@ -380,6 +380,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    sys.stdout.reconfigure(line_buffering=True)     # into a file or pipe too: in one order with the programs it calls
     return args.func(args)
 
 

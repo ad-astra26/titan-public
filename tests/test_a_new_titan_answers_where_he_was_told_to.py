@@ -107,7 +107,7 @@ def test_repair_keeps_it_running(monkeypatch, tmp_path):
     for name in ("run_binaries_phase", "run_systemd_phase"):
         monkeypatch.setattr(manage, name, lambda *a, **k: [])
     monkeypatch.setattr(manage, "run_channels_phase", lambda root, *, user: seen.append(root) or [])
-    monkeypatch.setattr(manage.console, "UNIT_DEST", tmp_path / "none.service")      # not the console of this machine
+    monkeypatch.setattr(manage.console, "run_console_phase", lambda *a, **k: [])      # not the console of this machine
     manage.run_repair()
     assert seen == [tmp_path]
 
@@ -116,6 +116,7 @@ def test_uninstall_takes_it_away_too(monkeypatch, tmp_path):
     ran = []
     monkeypatch.setattr(manage, "resolve_install_root", lambda: tmp_path)
     monkeypatch.setattr(manage, "_sudo", lambda cmd, **k: ran.append(cmd) or _Done())
+    monkeypatch.setattr(manage, "remove_search", lambda _root: False)                # nor its docker
     manage.run_uninstall(purge=False)
     for unit in (channels.UNIT_NAME, "titan-console.service", "titan.service"):
         assert ["systemctl", "disable", "--now", unit] in ran, unit

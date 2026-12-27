@@ -57,7 +57,8 @@ def test_he_and_his_console_run_what_was_just_installed(machine):
         assert asked.index("systemctl daemon-reload") < asked.index(f"systemctl restart {unit}")
 
 
-def test_a_console_that_was_not_wanted_is_not_installed_by_a_repair(machine):
-    _tmp, asked = machine
+def test_after_an_uninstall_a_repair_brings_back_his_console_too(machine):
+    """Every installation has one. In the trial the repair said "all well", and his console was gone."""
+    _tmp, asked = machine                         # an uninstall removed the unit file
     assert manage.run_repair() == 0
-    assert not [a for a in asked if console.UNIT_NAME in a]
+    assert f"systemctl restart {console.UNIT_NAME}" in asked
