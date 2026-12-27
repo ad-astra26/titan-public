@@ -146,6 +146,19 @@ fn read_api_bind_from_config(config_path: &std::path::Path) -> (Option<String>, 
     (host, port)
 }
 
+/// The address the api listens on. Open to everybody only when the settings say so: a missing host, a name or a
+/// typing error means this machine.
+fn api_listen_ip(host: &str) -> std::net::IpAddr {
+    let here = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    if host == "localhost" {
+        return here;
+    }
+    host.parse().unwrap_or_else(|e| {
+        warn!(host = %host, err = %e, "api socket: the host is no address; listening on this machine only");
+        here
+    })
+}
+
 /// bind the kernel-owned api listening socket (socket activation). The kernel binds ONCE and holds the socket for
 /// its whole lifetime; every api child (boot + every zero-downtime reload) inherits this exact fd (dup'd to
 /// `TITAN_API_LISTEN_FD` in its pre-exec hook) and serves uvicorn on it — so OLD + NEW share ONE never-destroyed
@@ -157,16 +170,13 @@ fn bind_api_listen_socket(config_path: &std::path::Path) -> Option<socket2::Sock
     let host = std::env::var("TITAN_API_HOST")
         .ok()
         .or(cfg_host)
-        .unwrap_or_else(|| "0.0.0.0".to_string());
+        .unwrap_or_else(|| "localhost".to_string());
     let port: u16 = std::env::var("TITAN_API_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
         .or(cfg_port)
         .unwrap_or(BUS_API_HTTP_PORT_DEFAULT as u16);
-    let ip: std::net::IpAddr = host.parse().unwrap_or_else(|e| {
-        warn!(host = %host, err = %e, "api socket: invalid TITAN_API_HOST; using 0.0.0.0");
-        std::net::IpAddr::from([0u8, 0, 0, 0])
-    });
+    let ip = api_listen_ip(&host);
     let domain = if ip.is_ipv6() {
         Domain::IPV6
     } else {
@@ -523,21 +533,21 @@ pub async fn run(
     if options.spawn_titan_hcl {
         info!(
             event = "BOOT_B9b_SPAWN_TITAN_HCL",
-            "B9.b spawning titan_hcl (Phase 11 peer, supervised)"
+            "spawning titan_hcl (supervised)"
         );
         match kernel_supervisor.start_and_watch(ChildKind::TitanHcl).await {
             Ok(Some(handle)) => {
                 titan_hcl_watch_handle = Some(handle);
-                info!("B9.b titan_hcl watch task running");
+                info!("titan_hcl watch task running");
             }
-            Ok(None) => info!("B9.b titan_hcl spawn returned None (disabled)"),
-            Err(e) => warn!(err = ?e, "B9.b titan_hcl spawn failed; continuing"),
+            Ok(None) => info!("titan_hcl spawn returned None (disabled)"),
+            Err(e) => warn!(err = ?e, "titan_hcl spawn failed; continuing"),
         }
     }
     if options.spawn_titan_hcl_api {
         info!(
             event = "BOOT_B9c_SPAWN_TITAN_HCL_API",
-            "B9.c spawning titan_hcl_api (Phase 11 peer, supervised)"
+            "spawning titan_hcl_api (supervised)"
         );
         match kernel_supervisor
             .start_and_watch(ChildKind::TitanHclApi)
@@ -545,10 +555,10 @@ pub async fn run(
         {
             Ok(Some(handle)) => {
                 titan_hcl_api_watch_handle = Some(handle);
-                info!("B9.c titan_hcl_api watch task running");
+                info!("titan_hcl_api watch task running");
             }
-            Ok(None) => info!("B9.c titan_hcl_api spawn returned None (disabled)"),
-            Err(e) => warn!(err = ?e, "B9.c titan_hcl_api spawn failed; continuing"),
+            Ok(None) => info!("titan_hcl_api spawn returned None (disabled)"),
+            Err(e) => warn!(err = ?e, "titan_hcl_api spawn failed; continuing"),
         }
     }
 
@@ -813,6 +823,15 @@ mod tests {
         assert_eq!(host.as_deref(), Some("127.0.0.1"));
         assert_eq!(port, Some(7778));
         f.close();
+    }
+
+    #[test]
+    fn the_api_is_open_to_everybody_only_when_the_settings_say_so() {
+        assert_eq!(api_listen_ip("0.0.0.0").to_string(), "0.0.0.0");
+        assert_eq!(api_listen_ip("192.0.2.7").to_string(), "192.0.2.7");
+        for host in ["localhost", "", "127.0.0.l", "my-server"] {
+            assert_eq!(api_listen_ip(host).to_string(), "127.0.0.1", "{host:?}");
+        }
     }
 
     #[test]

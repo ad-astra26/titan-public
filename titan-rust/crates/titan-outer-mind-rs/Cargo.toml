@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Outer-mind trinity daemon — jittered ~5s ±20% tick, reads sensor_cache_outer_mind (msgpack) + topology_outer_lower, applies filter_down + ground_up to willing[10:15] only (G10), writes outer_mind_15d.bin, publishes MIND_STATE (src=outer). C-S6 §10.6 chunk C6-4 + SPEC §9.A + §18.1."
+description = "His outer mind: fifteen values, about every five seconds"
 
 [lib]
 name = "titan_outer_mind_rs"

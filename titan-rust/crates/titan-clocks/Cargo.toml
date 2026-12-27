@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Circadian + π-heartbeat clocks for Titan microkernel v2 Phase C — kernel-owned timekeeping per SPEC §10.H + §8.1"
+description = "His circadian clock and his π heartbeat"
 
 [dependencies]
 titan-core = { path = "../titan-core" }

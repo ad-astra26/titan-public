@@ -103,7 +103,7 @@ pub fn spawn_unified_spirit(cfg: &BootConfig) -> Result<Child, SuperviseError> {
     info!(
         binary = ?binary,
         titan_id = %cfg.titan_id,
-        "substrate: spawning unified-spirit-placeholder per PLAN S10"
+        "substrate: spawning unified-spirit-placeholder"
     );
 
     cmd.spawn().map_err(|source| SuperviseError::SpawnFailed {

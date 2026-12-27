@@ -417,7 +417,9 @@ mod tests {
         let mind_clk = &s.sphere_clocks.inner_mind;
         assert_ne!(
             body_clk.consecutive_balanced, mind_clk.consecutive_balanced,
-            "inner_body and inner_mind clocks must diverge given different tensor variances; pre- they shared inner.observables.coherence and traced identically. body cons_bal={} mind cons_bal={}",
+            "inner_body and inner_mind clocks must diverge given different tensor variances; \
+             when they shared inner.observables.coherence they went the same way. \
+             body cons_bal={} mind cons_bal={}",
             body_clk.consecutive_balanced, mind_clk.consecutive_balanced
         );
         // Mind should be more balanced than body

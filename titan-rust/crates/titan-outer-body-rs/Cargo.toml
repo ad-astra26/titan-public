@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Outer-body trinity daemon — jittered ~10s ±20% tick, reads sensor_cache_outer_body (msgpack) + topology_outer_lower, applies filter_down + ground_up, writes outer_body_5d.bin, publishes BODY_STATE (src=outer). C-S6 §10.6 chunk C6-3 + SPEC §9.A + §18.1."
+description = "His outer body: five values, about every ten seconds"
 
 [[bin]]
 name = "titan-outer-body-rs"

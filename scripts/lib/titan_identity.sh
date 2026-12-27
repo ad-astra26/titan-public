@@ -1,28 +1,12 @@
 #!/bin/bash
-# Canonical "is this Titan process alive?" predicates. Source, don't reinvent.
+# Is this Titan's process alive? The one answer for every script: source it, don't write your own.
 #
-# WHY THIS FILE EXISTS
-# --------------------
-# Every Titan process rewrites its own identity at startup.
+# Every Titan process gives itself a new name when it starts (setproctitle), and that REPLACES the command line. A
+# `pgrep -f` for the interpreter, the venv path or a flag finds nothing, although the process runs: a watchdog
+# reported "crashed" for a Titan who answered within 9 ms.
 #
-# That rewrite REPLACES the original argv. So a `pgrep -f` pattern written
-# against the launch command line — the interpreter path, the venv path, a CLI
-# flag like `--server`. The flag still exists (`scripts/titan_hcl.py:769`); it
-# just is not on the live cmdline any more.
-#
-# That is exactly how `observatory_watchdog.sh` came to send
-#   "Backend (7777): HTTP 000 (process: no) — likely crashed"
-# for a T1 whose API was answering /health in 9 ms. The predicate `pgrep -f
-# "titan_hcl.*--server"` had become a constant `no`, which ALSO made the
-# accurate "event loop overloaded" branch dead code and disabled the script's
-# own boot grace period. One stale pattern, three broken behaviours.
-#
-# THE RULE: match on `comm` with `pgrep -x`, never on argv with `pgrep -f`.
-#   * `-x` compares the process NAME, so it cannot self-match the shell running
-#     the check — a `pgrep -f` for a pattern that appears in your own command
-#     line always finds itself, which has produced two false readings in this
-#     codebase already.
-# `comm` is capped at 15 bytes by the kernel; every name below is within it.
+# THE RULE: match the process NAME with `pgrep -x`, never the command line with `pgrep -f`. `-x` cannot find the shell
+# that runs the check either. The kernel cuts a name at 15 bytes; every name below is shorter.
 
 titan_hcl_running()      { pgrep -x titan_hcl      >/dev/null 2>&1; }
 titan_api_running()      { pgrep -x titan_hcl_api  >/dev/null 2>&1; }
@@ -38,15 +22,9 @@ titan_backend_pid()      { pgrep -x titan_hcl_api | head -1; }
 #
 # Print the pids of Titan processes whose CWD is under $1.
 #
-# WHY CWD. The cleanup scripts used to match argv (`pkill -9 -f
-# "/projects/titan/.*python.*titan_hcl"`).
-#
-# `comm` alone is NOT a substitute: T2 and T3 share a host, so a bare
-# `pkill -x titan_hcl` there kills the other Titan. cwd both survives
-# setproctitle AND preserves per-instance scoping — and it is what the scripts'
-# own log line always claimed to use ("killing T1 Python orphans
-# (cwd=/projects/titan/)"). argv was only ever a proxy for cwd that stopped
-# being true.
+# WHY THE FOLDER. The command line is replaced at startup (see above), so a clean-up that looked for it killed nothing
+# and ended with 0. The name alone does not do either: two Titans may share a machine, and `pkill -x titan_hcl` would
+# stop both. The folder a process runs in stays, and tells whose it is.
 #
 # Listing is deliberately SEPARATE from killing: the caller decides, and this
 # stays testable without a test ever sending a signal.

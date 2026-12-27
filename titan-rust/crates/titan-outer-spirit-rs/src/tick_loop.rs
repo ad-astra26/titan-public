@@ -1711,13 +1711,13 @@ mod tests {
         assert!(spirit[4] < 0.05, "SAT[4] = {} (expected ≈0)", spirit[4]);
         assert!(
             (spirit[5] - 0.0).abs() < 1e-3,
-            "SAT[5] = {} (plan closure: no genesis→0)",
+            "SAT[5] = {} (no genesis→0)",
             spirit[5]
         );
         assert!((spirit[6] - 0.5).abs() < 1e-3);
         assert!(
             (spirit[7] - 0.0).abs() < 1e-3,
-            "SAT[7] = {} (plan closure: empty footprint→0)",
+            "SAT[7] = {} (empty footprint→0)",
             spirit[7]
         );
         assert!((spirit[8] - 0.7).abs() < 1e-3);
@@ -1949,7 +1949,7 @@ mod tests {
         assert!((spirit[0] - 0.0).abs() < 1e-3, "SAT[0] = {}", spirit[0]);
         assert!(
             (spirit[5] - 0.0).abs() < 1e-3,
-            "SAT[5] (plan closure: top-level key absent) = {}",
+            "SAT[5] (top-level key absent) = {}",
             spirit[5]
         );
         // SAT[13] RE-GROUNDED: no solana_tx_stats → 0 confirmed → 0.0.

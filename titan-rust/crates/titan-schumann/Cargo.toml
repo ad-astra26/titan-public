@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Schumann frequency generators (7.83 / 23.49 / 70.47 Hz) per Preamble G13 LOCKED. Substrate-side."
+description = "The three Schumann rhythms he lives on: 7.83, 23.49 and 70.47 Hz"
 
 [dependencies]
 titan-core = { path = "../titan-core" }

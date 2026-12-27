@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Lock-free SPSC shm ring for kernel ↔ trinity-substrate IPC. Sub-100µs latency."
+description = "Lock-free ring in shared memory between the kernel and the trinity. Under 100 µs."
 
 [dependencies]
 titan-core = { path = "../titan-core" }

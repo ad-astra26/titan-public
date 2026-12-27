@@ -323,7 +323,7 @@ async def start_server(plugin, event_bus: EventBus, config: dict | None = None, 
     import uvicorn
 
     config = config or {}
-    host = config.get("host", "0.0.0.0")
+    host = config.get("host", "127.0.0.1")
     port = int(config.get("port", 7777))
 
     app = create_app(plugin, event_bus, config, agent=agent)

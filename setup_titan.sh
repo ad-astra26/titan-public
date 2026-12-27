@@ -112,7 +112,7 @@ if [[ -n "$IS_APT" ]]; then
         _die "Need root or sudo to install prerequisites (git, python3-venv, build tools)."
     fi
     # Base deps the wizard + provisioner need: git/python to run the wizard;
-    # build-essential/pkg-config/libssl-dev for the rust+avm compiles (Phase B);
+    # build-essential/pkg-config/libssl-dev for the rust+avm compiles;
     # rsync + xdelta3 for backup and restore; nftables for the resurrection-test netjail.
     _grow "Installing OS prerequisites (git, python3-venv/dev, build-essential, pkg-config, libssl-dev, rsync, xdelta3, nftables)…"
     _root apt-get update -y >/dev/null 2>&1 || _warn "apt-get update had warnings (continuing)."

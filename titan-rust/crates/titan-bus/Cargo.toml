@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Main bus broker for Titan microkernel v2 Phase C — B.2 protocol byte-identical port of Python BusSocketServer"
+description = "Titan's message bus: the broker every part of him is connected to"
 
 [dependencies]
 titan-core = { path = "../titan-core" }

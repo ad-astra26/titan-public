@@ -92,3 +92,14 @@ def test_a_new_titan_is_reached_only_from_his_own_machine(example):
     """
     import ipaddress
     assert ipaddress.ip_address(example["api"]["host"]).is_loopback
+
+
+def test_nobody_outside_reaches_him_unless_the_settings_say_so():
+    """The settings name the address; where one is missing, three places in Python and the kernel opened his door to
+    everybody.
+    """
+    import re
+    left = [str(f.relative_to(ROOT)) for f in (ROOT / "titan_hcl").rglob("*.py") if re.search(r"""\.get\(\s*["']host["'],\s*["']0\.0\.0\.0""", f.read_text())]
+    assert not left
+    kernel = (ROOT / "titan-rust/crates/titan-kernel-rs/src/kernel.rs").read_text()
+    assert "IpAddr::from([0u8" not in kernel and 'unwrap_or_else(|| "0.0.0.0"' not in kernel, "its own test: api_listen_ip"

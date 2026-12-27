@@ -1503,7 +1503,6 @@
 "social_delegate.max_queue_size" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
 "social_delegate.min_confidence" = {type="float", constraint="0..1", reload="hot", owner=["social_worker"], sensitive=false}
 "social_delegate.min_vocabulary" = {type="int", constraint=">=0", reload="hot", owner=["social_worker"], sensitive=false}
-"social_delegate.self_titan_id" = {type="str", constraint="", reload="hot", owner=["social_worker"], sensitive=false}
 "sphere_clock.balance_threshold" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "sphere_clock.base_contraction_speed" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "sphere_clock.min_radius" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}

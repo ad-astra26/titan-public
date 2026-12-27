@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build_titan_rust.sh — build Phase C Rust binaries
+# build_titan_rust.sh — build Titan's Rust programs
 #
 # Modes:
 #   debug   — fast iteration, glibc-dynamic, target/debug/

@@ -2,9 +2,7 @@
 /**
  * irys_upload_daemon.js — Long-running Irys SDK helper for backup pipeline.
  *
- * Phase 5 chunk 5E (rFP_phase_c_enhancements §3B.2, 2026-05-19).
- *
- * Pre-5E pattern: `scripts/irys_upload.js` is spawned per call. Each spawn
+ * Before it, `scripts/irys_upload.js` was started for every call. Each spawn
  * loads @irys/sdk (~250 ms), constructs an Irys client (~500-800 ms RPC ping
  * + balance query), then exits. Across a baseline event that ships 3 tiers
  * × 1+ tarballs each plus a balance check and a fund check, that's

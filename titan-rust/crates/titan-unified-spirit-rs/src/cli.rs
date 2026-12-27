@@ -34,7 +34,7 @@ impl LogLevel {
 #[derive(Debug, Parser)]
 #[command(
     name = "titan-unified-spirit-rs",
-    about = "Titan microkernel v2 — Rust L1b unified-spirit binary (SELF orchestrator)",
+    about = "Titan's unified spirit: joins his six parts into one self",
     long_about = None,
     version,
 )]

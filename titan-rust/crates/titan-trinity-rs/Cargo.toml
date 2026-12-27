@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Trinity substrate L1a binary — Schumann clocks + fast bus + topology + sphere clocks. Supervised by titan-kernel-rs."
+description = "The ground his trinity stands on: Schumann clocks, fast bus, topology and sphere clocks"
 build = "build.rs"
 
 [lib]

@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "titan-kernel-rs — Rust L0 microkernel binary for Titan microkernel v2 Phase C"
+description = "Titan's kernel: starts his parts and keeps them alive"
 
 [[bin]]
 name = "titan-kernel-rs"

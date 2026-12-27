@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Inner-body trinity daemon — 7.83 Hz Schumann tick, reads sensor_cache + topology_lower, applies filter_down + ground_up, writes inner_body_5d.bin, publishes BODY_STATE (src=inner). C-S5 §10.5 chunk C5-2 + SPEC §9.A."
+description = "His inner body: five values, 7.83 times a second"
 
 [[bin]]
 name = "titan-inner-body-rs"

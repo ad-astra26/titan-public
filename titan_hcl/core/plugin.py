@@ -339,7 +339,7 @@ class TitanHCL:
             app = self._observatory_app
             if app is None:
                 return
-            host = api_cfg.get("host", "0.0.0.0")
+            host = api_cfg.get("host", "127.0.0.1")
             env_port = os.environ.get("TITAN_API_PORT")
             port = int(env_port) if env_port else int(api_cfg.get("port", 7777))
             uvi_config = uvicorn.Config(

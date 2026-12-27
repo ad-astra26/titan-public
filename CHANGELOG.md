@@ -125,7 +125,7 @@ subsystems came up, and it **chatted** end-to-end via the TC² console._
 ### Fixed
 
 - **A fresh install now boots.** Every Rust daemon's `--titan-id` accepted only
-  `T1`/`T2`/`T3` (the maintainer's own fleet), so a new Titan installed with the
+  three fixed names, so a new Titan installed with the
   default id `titan` exited immediately. The kernel and all daemons now accept a
   **free-form, path-safe id** (`[A-Za-z0-9_-]`, 1–32 chars) via a single shared
   validator. Per-Titan isolation (shared-memory namespace, bus socket, identity)
@@ -168,7 +168,7 @@ canonical, recallable memory._
 
 - **Genesis art** no longer crashes on a base58 pubkey seed (it was parsed as
   hex).
-- **Fresh installs default the Titan id to `titan`** (was `T1`).
+- **Fresh installs default the Titan id to `titan`**.
 - **Network config is written per the chosen mode** — a devnet Titan no longer
   boots with mainnet config.
 
@@ -193,7 +193,7 @@ IPv4 fix so the Observatory shows live data immediately._
 
 ## v0.0.3 — 2026-05-29 (pre-release)
 
-_Validated live on a fresh DigitalOcean 2 vCPU / 4 GB box: `v0.0.2` installed,
+_Validated live on a fresh small server (2 processors, 4 GB): `v0.0.2` installed,
 booted, and **chatted** end-to-end (Ollama Cloud, OVG-signed), with every
 persistent store growing. Driving that test surfaced four more real-world gaps,
 all fixed here, plus first-class Observatory support._

@@ -145,7 +145,7 @@ async fn main() -> ExitCode {
                         ));
                         info!(
                             event = "BODY_CYCLE_SPAWNED",
-                            "substrate body cycle task spawned (plan )"
+                            "substrate body cycle task spawned"
                         );
                         Some(task)
                     }

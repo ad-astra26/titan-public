@@ -389,7 +389,7 @@ fn conformance_g5_2_gains_from_titan_params_toml() {
     );
     assert!(
         (mind_cfg.k_drive - 0.40).abs() < 1e-6,
-        "mind k_drive — PLAN bump (got {})",
+        "mind k_drive (got {})",
         mind_cfg.k_drive
     );
     assert!(

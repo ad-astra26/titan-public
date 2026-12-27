@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "CGN slot lifecycle for Titan microkernel v2 Phase C — kernel creates ONLY cgn_live_weights.bin per SPEC §18.2"
+description = "The shared-memory slot of his concept network's live weights"
 
 [dependencies]
 titan-core = { path = "../titan-core" }

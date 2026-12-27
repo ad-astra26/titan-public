@@ -633,7 +633,8 @@ impl KernelChildSupervisor {
                         EscalationDecision::Terminate => {
                             error!(
                                 child = name,
-                                "Terminate policy: kernel will exit with code 64 → systemd cascades fresh tree per step 6b"
+                                "Terminate policy: kernel will exit with code 64 \
+                                 → systemd cascades fresh tree"
                             );
                             self.terminate_requested.store(true, Ordering::Release);
                             self.shutdown.cancel();

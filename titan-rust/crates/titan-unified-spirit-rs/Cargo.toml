@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "titan-unified-spirit-rs — Rust L1b unified-spirit binary for Titan microkernel v2 Phase C C-S4"
+description = "His unified spirit: joins his six parts into one self"
 
 [[bin]]
 name = "titan-unified-spirit-rs"

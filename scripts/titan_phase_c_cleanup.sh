@@ -1,23 +1,15 @@
 #!/bin/bash
-# titan_phase_c_cleanup.sh — Generic hard cleanup for a Phase C (kernel-rs) Titan.
+# Clears what a stopped Titan left behind. The service runs it before every start and after every stop.
 #
-#   TITAN_ID    — the Titan id (e.g. T1). Default: T1 (matches
-#                 titan_hcl.core.state_registry.resolve_titan_id's fallback).
-#   TITAN_ROOT  — the install root (the cloned repo). Default: the repo this
-#                 script lives in (two dirs up from scripts/).
+#   TITAN_ID    — his id. Default: the same as titan_hcl.core.state_registry.resolve_titan_id falls back to.
+#   TITAN_ROOT  — the folder he is installed in. Default: the one this script lies in.
 #
-# Wired as ExecStartPre + ExecStopPost in the generated `titan.service`
-# (idempotent — runs on every service start/stop, clean or unclean). Mirrors
-# t1_phase_c_cleanup.sh's four concerns:
-#   1. Python multiprocessing-spawn orphans (no pdeathsig from the panic'd parent).
-#   2. Stale data/titan_hcl.pid that aborts the freshly-spawned titan_hcl.
-#   3. Stale UNIX sockets from the previous kernel generation.
-#   4. Stale /dev/shm/titan_<ID>/ slot files (kernel rebuilds from L0 snapshot;
-#      half-written slot bytes from a panic must NOT persist — durable state is
-#      in data/snapshots/, never /dev/shm).
+#   1. Python processes whose parent died without them.
+#   2. data/titan_hcl.pid, which would stop the next start.
+#   3. The sockets of the last kernel.
+#   4. /dev/shm/titan_<ID>/: the kernel builds it again from its snapshot; a half-written slot must not live on.
 #
-# A single-Titan tester box has no sibling Titan, so the cwd-scoped pkill
-# patterns here are unambiguous.
+# Only processes that run inside TITAN_ROOT are touched, so another Titan on the same machine is safe.
 set -u
 
 TITAN_ID="${TITAN_ID:-T1}"

@@ -183,7 +183,10 @@ async fn the_process_the_children_and_the_memory_stay_and_no_beat_is_lost_or_rep
         "... is seen by a reader from before the renewals: {beats:?}, {newest}"
     );
     println!("longest time between two beats over three renewals: {longest:?}");
-    assert!(longest < Duration::from_secs(2), "SPEC §12.B: {longest:?}");
+    assert!(
+        longest < Duration::from_secs(2),
+        "nobody waits longer than two seconds: {longest:?}"
+    );
     // (The bus drops a client that has gone when it next writes to it.)
     until("as few descriptors as before", || {
         (descriptors(kernel.pid()).len() <= open.len()).then_some(())

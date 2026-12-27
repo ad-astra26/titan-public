@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Shared library for the 6 trinity daemons (Phase C C-S5 + C-S6) — tick scheduler, slot I/O, content-hash gating, filter_apply + ground_up primitives, adoption msgpack vectors"
+description = "What the six programs of body, mind and spirit share: ticks, slots, filters, grounding"
 
 [dependencies]
 titan-core = { path = "../titan-core" }

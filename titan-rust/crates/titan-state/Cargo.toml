@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Shm slot registry for Titan microkernel v2 Phase C — SeqLock writer/reader + 18 spec'd slots + D04 symlink"
+description = "The shared-memory slots his state lives in: one writer, many readers"
 
 [dependencies]
 titan-core = { path = "../titan-core" }

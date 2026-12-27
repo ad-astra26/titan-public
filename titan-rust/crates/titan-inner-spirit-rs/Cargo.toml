@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Inner-spirit trinity daemon — 70.47 Hz Schumann tick (×9 body, the full Schumann spectrum), reads inner_body_5d + inner_mind_15d (Observer Principle G8), reads sensor_cache_inner_spirit, writes inner_spirit_45d.bin (SAT/CHIT/ANANDA), publishes SPIRIT_STATE + INNER_SPIRIT_FILTER_DOWN (LOCAL cascade with observer-dim masking per G8). C-S5 §10.5 chunk C5-4 + SPEC §9.A."
+description = "His inner spirit: forty-five values, 70.47 times a second"
 
 [[bin]]
 name = "titan-inner-spirit-rs"

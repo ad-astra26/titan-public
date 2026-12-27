@@ -34,7 +34,7 @@ impl LogLevel {
 #[derive(Debug, Parser)]
 #[command(
     name = "titan-kernel-rs",
-    about = "Titan microkernel v2 — Rust L0 kernel binary",
+    about = "Titan's kernel: starts his parts and keeps them alive",
     long_about = None,
     version,
 )]

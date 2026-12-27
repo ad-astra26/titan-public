@@ -990,11 +990,10 @@ monoculture_pressure_frac = 0.65          # dominant_primitive / total
 [social_delegate]
 enabled = true
 # Which Titans can delegate posts through this instance
-accepted_titans = ["T2", "T3"]
-# Shared auth secret between Titans (pre-shared key for kin-protocol calls).
-# Belt-and-suspenders alongside ed25519 signatures — override per-deployment
-# in config.toml with a strong random value. Empty = feature disabled.
-kin_secret = "titan_social_kin_v1"
+accepted_titans = []
+# The password they send with it. Empty = nobody can. A real one belongs into ~/.titan/secrets.toml, never here:
+# this file is public.
+kin_secret = ""
 # Quality gates for delegated posts
 min_vocabulary = 50              # Must know 50+ words to post text
 min_confidence = 0.5             # Minimum composition confidence
@@ -1003,7 +1002,6 @@ max_posts_per_titan_per_day = 2
 art_only_vocabulary_threshold = 30
 # Queue config
 max_queue_size = 10
-self_titan_id = "T1"
 
 [cgn]
 # CGN Cognitive Kernel — standalone Guardian module

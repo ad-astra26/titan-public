@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Shared primitives for Titan microkernel v2 Phase C — frame, authkey, identity, supervisor, atomic-write, shm SeqLock, bus specs"
+description = "What all of Titan's Rust programs share: frames, keys, identity, supervision, atomic writes, shared memory, message catalogue"
 
 [dependencies]
 # Sync I/O + concurrency primitives (kept minimal; binaries add tokio)

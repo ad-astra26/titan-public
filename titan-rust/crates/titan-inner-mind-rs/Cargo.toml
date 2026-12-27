@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Inner-mind trinity daemon — 23.49 Hz Schumann tick (×3 body), reads sensor_cache + topology_lower, applies filter_down to mind[0:15], applies ground_up to mind[10:15] WILLING ONLY (G10), writes inner_mind_15d.bin, publishes MIND_STATE (src=inner). C-S5 §10.5 chunk C5-3 + SPEC §9.A."
+description = "His inner mind: fifteen values, 23.49 times a second"
 
 [[bin]]
 name = "titan-inner-mind-rs"

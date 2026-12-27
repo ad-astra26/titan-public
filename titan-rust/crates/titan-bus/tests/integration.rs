@@ -415,7 +415,7 @@ async fn reply_only_subscriber_silently_skipped_on_broadcast() {
         tokio::time::timeout(Duration::from_millis(300), recv_frame(&mut rpc_reply_queue)).await;
     assert!(
         reply_read.is_err(),
-        "reply_only=true subscriber received broadcast — D-SPEC-42 contract broken: {:?}",
+        "reply_only=true subscriber received a broadcast: {:?}",
         reply_read
     );
 

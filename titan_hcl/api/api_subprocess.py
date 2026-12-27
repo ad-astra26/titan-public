@@ -268,7 +268,7 @@ def api_subprocess_main(recv_queue, send_queue, name: str, config: dict) -> None
     # MODULE_READY emit DELETED — api readiness is its SHM slot (api_main
     # ModuleStateWriter), not a bus broadcast.
     import uvicorn
-    host = api_cfg.get("host", "0.0.0.0")
+    host = api_cfg.get("host", "127.0.0.1")
     # TITAN_API_PORT env var override for shadow kernel boot
     # (titan_hcl.py sets it from --shadow-port). Falls back to config
     # api.port for normal boots.
