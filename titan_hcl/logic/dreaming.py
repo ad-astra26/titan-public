@@ -448,7 +448,7 @@ class DreamingEngine:
         if not inner_state:
             return
         inner_state.is_dreaming = True
-        inner_state.cycle_count += 1
+        inner_state.cycle_count = self._cycle_count + 1   # the number of his life (dreaming_state.json), not counted from the last start
         inner_state.last_cycle_ts = time.time()
         self._last_transition_ts = time.time()
 

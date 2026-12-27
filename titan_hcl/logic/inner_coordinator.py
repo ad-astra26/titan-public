@@ -512,12 +512,6 @@ class InnerTrinityCoordinator:
                     "dims=%s cluster_sizes=%s peak_sig=%s",
                     self.inner.cycle_count if self.inner else 0,
                     len(_distilled), _dims, _sizes, _sigs)
-            # Prune stale insights every 10th cycle
-            if self.inner and self.inner.cycle_count % 10 == 0:
-                try:
-                    self._e_mem.prune_stale()
-                except Exception:
-                    pass
 
     def get_stats(self) -> dict:
         """Coordinator statistics."""

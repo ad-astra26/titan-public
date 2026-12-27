@@ -26,7 +26,7 @@ def _cosine_sim(a, b) -> float:
 
 
 class ExperientialMemory:
-    """Dream-distilled insight store with bookmarking and self-governed retention."""
+    """Dream-distilled insight store with bookmarking. Nothing in it is ever deleted."""
 
     # Auto-bookmark thresholds
     AUTO_BOOKMARK_SIGNIFICANCE = 0.8
@@ -34,16 +34,9 @@ class ExperientialMemory:
     IDENTITY_FIRE_THRESHOLD = 0.5
     IDENTITY_FIRE_MIN_COUNT = 2
 
-    # Retention base (in π-clusters ≈ 7 human days at ~21 min/cluster)
-    BASE_RETENTION_CLUSTERS = 480
-    MAX_RETENTION_MULTIPLIER = 5.0
-
-    def __init__(self, db_path: str, developmental_age_fn=None):
-        """Args: db_path: SQLite database file path. developmental_age_fn: Callable returning current π-cluster count. If
-        None, retention window uses BASE_RETENTION_CLUSTERS.
-        """
+    def __init__(self, db_path: str):
+        """Args: db_path: SQLite database file path."""
         self._db_path = db_path
-        self._dev_age_fn = developmental_age_fn
         self._lock = threading.RLock()
         os.makedirs(os.path.dirname(db_path) if os.path.dirname(db_path) else ".", exist_ok=True)
         self._conn = sqlite3.connect(db_path, timeout=10, check_same_thread=False)
@@ -249,47 +242,6 @@ class ExperientialMemory:
             ).fetchone()
         return row["avg_sig"] if row and row["avg_sig"] is not None else 0.0
 
-    def compute_retention_window(self) -> int:
-        """Retention window in π-clusters. Grows with maturity."""
-        dev_age = self._dev_age_fn() if self._dev_age_fn else 100
-        maturity = max(1, dev_age)
-        growth = 1.0 + math.log(max(1, maturity / 50.0))
-        return int(self.BASE_RETENTION_CLUSTERS * min(growth, self.MAX_RETENTION_MULTIPLIER))
-
-    def prune_stale(self):
-        """Three-tier retention pruning."""
-        window = self.compute_retention_window()
-        with self._lock:
-            # Use max dream_cycle as proxy for current developmental position
-            row = self._conn.execute(
-                "SELECT MAX(dream_cycle) as max_cycle FROM experiential_memory"
-            ).fetchone()
-            current_cycle = row["max_cycle"] if row and row["max_cycle"] is not None else 0
-
-            cutoff_ordinary = current_cycle - window
-            cutoff_recalled = current_cycle - (window * 2)
-
-            # Prune ordinary (never recalled, not bookmarked)
-            c1 = self._conn.execute(
-                "DELETE FROM experiential_memory "
-                "WHERE dream_cycle < ? AND bookmarked = 0 AND recall_count = 0",
-                (cutoff_ordinary,)
-            )
-            # Prune old recalled (but not bookmarked)
-            c2 = self._conn.execute(
-                "DELETE FROM experiential_memory "
-                "WHERE dream_cycle < ? AND bookmarked = 0 AND recall_count > 0",
-                (cutoff_recalled,)
-            )
-            self._conn.commit()
-
-            pruned = (c1.rowcount or 0) + (c2.rowcount or 0)
-        if pruned > 0:
-            logger.info(
-                "[e_mem] Pruned %d stale dreams (window=%d, ordinary_cutoff=%d, recalled_cutoff=%d)",
-                pruned, window, cutoff_ordinary, cutoff_recalled)
-        return pruned
-
     def count(self) -> int:
         """Total stored insights."""
         with self._lock:
@@ -320,7 +272,6 @@ class ExperientialMemory:
             "bookmarked": _safe(self.count_bookmarked, 0),
             "recall_ratio": round(_safe(self.get_recall_ratio, 0.0), 3),
             "dream_quality": round(_safe(self.get_dream_quality, 0.0), 3),
-            "retention_window": _safe(self.compute_retention_window, self.BASE_RETENTION_CLUSTERS),
         }
 
     def close(self):

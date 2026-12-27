@@ -1635,11 +1635,8 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
             ArcPuzzlePlugin, LanguageLearningPlugin,
             CreativeExpressionPlugin, CommunicationPlugin,
             KnowledgePlugin, SelfModelPlugin, MetaReasoningPlugin)
-        _dev_age_fn = (lambda: pi_monitor.developmental_age) if pi_monitor else (
-            lambda: 0)
         e_mem = ExperientialMemory(
             db_path="./data/experiential_memory.db",
-            developmental_age_fn=_dev_age_fn,
         )
         exp_orchestrator = ExperienceOrchestrator(
             e_mem=e_mem, cognee_memory=None,

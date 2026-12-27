@@ -6,10 +6,9 @@ import pytest
 from titan_hcl.logic.experiential_memory import ExperientialMemory, _cosine_sim
 
 
-def _fresh(tmp_path, name, dev_age=100):
+def _fresh(tmp_path, name):
     return ExperientialMemory(
         db_path=str(tmp_path / f"{name}.db"),
-        developmental_age_fn=lambda: dev_age,
     )
 
 
@@ -119,52 +118,6 @@ class TestBookmarking:
         assert mem.count_bookmarked() == 1
 
 
-class TestRetention:
-
-    def test_retention_window_grows_with_age(self, tmp_path):
-        mem_young = _fresh(tmp_path, "ret1", dev_age=50)
-        mem_old = _fresh(tmp_path, "ret2", dev_age=1000)
-        assert mem_old.compute_retention_window() > mem_young.compute_retention_window()
-
-    def test_prune_ordinary_dreams(self, tmp_path):
-        mem = _fresh(tmp_path, "ret3", dev_age=100)
-        # Store old ordinary dream
-        mem.store_insight(_make_insight(sig=0.3), dream_cycle=1)
-        # Store recent dream
-        mem.store_insight(_make_insight(sig=0.3), dream_cycle=9999)
-        assert mem.count() == 2
-
-        pruned = mem.prune_stale()
-        assert pruned == 1
-        assert mem.count() == 1  # Only recent one remains
-
-    def test_prune_keeps_recalled_longer(self, tmp_path):
-        mem = _fresh(tmp_path, "ret4", dev_age=100)
-        # Store old dream that was recalled
-        row_id = mem.store_insight(_make_insight(sig=0.3, tensor=[1.0, 0.0]), dream_cycle=1)
-        mem.recall_by_state([1.0, 0.0], top_k=1)  # Increment recall_count
-
-        # Store a very recent dream to set max_cycle high
-        mem.store_insight(_make_insight(sig=0.3), dream_cycle=600)
-
-        # Prune: ordinary cutoff = 600 - 480 = 120, recalled cutoff = 600 - 960 = -360
-        # Dream at cycle 1 is recalled → uses 2× window → cutoff -360 → NOT pruned
-        pruned = mem.prune_stale()
-        assert pruned == 0  # Recalled dream survives
-
-    def test_prune_never_removes_bookmarked(self, tmp_path):
-        mem = _fresh(tmp_path, "ret5", dev_age=100)
-        # Store old bookmarked dream
-        mem.store_insight(_make_insight(sig=0.9), dream_cycle=1)  # Auto-bookmarked
-        # Store recent dream to set max_cycle high
-        mem.store_insight(_make_insight(sig=0.3), dream_cycle=9999)
-
-        pruned = mem.prune_stale()
-        # Bookmarked dream should survive, only ordinary at cycle 1 would be pruned
-        # but it's bookmarked so it survives
-        assert mem.count_bookmarked() == 1
-
-
 class TestQualityMetrics:
 
     def test_recall_ratio(self, tmp_path):
@@ -194,7 +147,6 @@ class TestQualityMetrics:
         assert "bookmarked" in stats
         assert "recall_ratio" in stats
         assert "dream_quality" in stats
-        assert "retention_window" in stats
         assert stats["total"] == 1
         assert stats["bookmarked"] == 1  # Auto-bookmarked (sig=0.9)
 
