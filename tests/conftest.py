@@ -499,7 +499,7 @@ _LOOKING = {"systemctl": {"is-active", "is-enabled", "is-failed", "is-system-run
 _sudo_dir = _tempfile.mkdtemp(prefix="titan_tests_no_sudo_")
 _sudo_asked = os.path.join(_sudo_dir, "asked")
 with open(os.path.join(_sudo_dir, "sudo"), "w") as _f:
-    _f.write(f'#!/bin/sh\necho "sudo $*" >> "{_sudo_asked}"\necho "a test may not change this machine" >&2\nexit 97\n')
+    _f.write(f'#!/bin/sh\n[ "$*" = "-n true" ] && exec /usr/bin/sudo -n true\necho "sudo $*" >> "{_sudo_asked}"\necho "a test may not change this machine" >&2\nexit 97\n')
 os.chmod(os.path.join(_sudo_dir, "sudo"), 0o755)
 os.environ["PATH"] = _sudo_dir + os.pathsep + os.environ.get("PATH", "")
 _atexit.register(_shutil.rmtree, _sudo_dir, True)
@@ -512,6 +512,8 @@ def _changes_the_machine(command) -> bool:
     if not words:
         return False
     name = os.path.basename(words[0])
+    if words[1:] == ["-n", "true"]:
+        return False                                         # "may I, without a password?" changes nothing
     if name == "sudo":
         return _which(words[0]) in (None, "/usr/bin/sudo", os.path.join(_sudo_dir, "sudo"))       # not a stand-in of the test's own
     verb = next((w for w in words[1:] if not w.startswith("-") or w == "--version"), "")
@@ -542,6 +544,48 @@ def _no_test_changes_this_machine():
     if refused:
         pytest.fail("this test would have changed this machine (refused): " + "; ".join(sorted(set(refused))[:6]) + ". Replace the function that gives the "
                     "command; for a child process put a stand-in for `sudo` first in its PATH.", pytrace=False)
+
+
+_OPERATORS_FOLDER = os.path.join(os.path.realpath(os.path.expanduser("~")), ".titan")       # bound now: a test may give itself another home
+_WRITING = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+_FOLDER_WRITES = frozenset({"os.rename", "os.mkdir", "os.remove", "os.rmdir", "os.truncate", "os.symlink", "os.link", "os.chmod", "os.utime",
+                            "shutil.rmtree", "shutil.copyfile", "shutil.move", "sqlite3.connect"})
+_folder_refusals = None          # the running test's refused writes; None between tests
+
+
+def _folder_audit(event, args):
+    if event == "open":
+        paths = args[:1] if isinstance(args[2], int) and args[2] & _WRITING else ()
+    elif event == "shutil.copyfile":
+        paths = args[1:]                                     # a copy OUT of it is a read
+    elif event in _FOLDER_WRITES:
+        paths = args
+    else:
+        return
+    for path in paths:
+        if not isinstance(path, (str, bytes, os.PathLike)):
+            continue
+        path = _fsdecode(path)
+        if not (path == _OPERATORS_FOLDER or path.startswith(_OPERATORS_FOLDER + "/")) or (event == "os.mkdir" and _isdir(path)) \
+                or (event == "sqlite3.connect" and "mode=ro" in path):
+            continue
+        if _folder_refusals is not None:
+            _folder_refusals.append(f"{event} {path}")
+        raise PermissionError(f"a test process wrote into the operator's own folder: {event} {path} (refused)")
+
+
+sys.addaudithook(_folder_audit)
+
+
+@pytest.fixture(autouse=True)
+def _no_writes_into_the_operators_folder():
+    global _folder_refusals
+    _folder_refusals = refused = []
+    yield
+    _folder_refusals = None
+    if refused:
+        pytest.fail("this test wrote into the operator's own ~/.titan (refused): " + "; ".join(sorted(set(refused))[:6])
+                    + ". Give the product a folder under tmp_path, or set HOME for the test.", pytrace=False)
 
 
 _CONFIG_FILE = os.path.join(_REPO_ROOT, "titan_hcl", "config.toml")

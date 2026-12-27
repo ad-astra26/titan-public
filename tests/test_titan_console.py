@@ -27,7 +27,8 @@ def _ctx(tmp_path, *, run=None, http=None, token=None, titan_id="T1",
         install_root=tmp_path, titan_id=titan_id,
         run=run or (lambda argv, **k: (0, "", "")),
         http=http or (lambda *a, **k: (0, b"")),
-        token=token, secrets_path=secrets_path, internal_key=internal_key,
+        token=token, secrets_path=secrets_path or tmp_path / ".titan" / "secrets.toml",      # beside it: the paired phones
+        internal_key=internal_key,
     )
 
 
