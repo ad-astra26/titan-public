@@ -162,7 +162,8 @@ def run_console_phase(state: dict, install_root: Path, *, user: str,
         (["cp", str(tmp), str(UNIT_DEST)], f"install {UNIT_NAME}"),
         (["chmod", "644", str(UNIT_DEST)], "set unit perms 0644"),
         (["systemctl", "daemon-reload"], "reload systemd"),
-        (["systemctl", "enable", "--now", UNIT_NAME], "enable + start Console Agent"),
+        (["systemctl", "enable", UNIT_NAME], "start the console with the machine"),
+        (["systemctl", "restart", UNIT_NAME], "start the console now"),
     ]
     for cmd, explain in steps:
         if _sudo(cmd, explain=explain) != 0:

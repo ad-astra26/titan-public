@@ -230,21 +230,19 @@ def run_systemd_phase(state: dict, install_root: Path, mode: Mode, *,
     tmp.write_text(unit_text)
 
     # Ask whether to start now (interactive only; --default auto-starts). The unit
-    # is enabled either way (boot-start); "start now" just adds `--now`.
+    # is enabled either way (boot-start). "Start now" is a restart: `enable --now` leaves a running Titan as he is, with the old
+    # service and the old code.
     start_now = True
     if prompter is not None and not default and keypair.exists():
         start_now = prompter.confirm(
             "start_titan_now", "Your Titan is ready — start it now?", default_yes=True)
 
-    enable_step = (
-        (["systemctl", "enable", "--now", UNIT_NAME], "enable (start on boot) and start Titan now")
-        if start_now else
-        (["systemctl", "enable", UNIT_NAME], "enable Titan to start on boot (not starting now)"))
     steps = [
         (["cp", str(tmp), str(UNIT_DEST)], f"install the unit file to {UNIT_DEST}"),
         (["chmod", "644", str(UNIT_DEST)], "set unit perms to 0644"),
         (["systemctl", "daemon-reload"], "reload systemd so it sees the new unit"),
-        enable_step,
+        (["systemctl", "enable", UNIT_NAME], "start Titan with the machine"),
+        *([(["systemctl", "restart", UNIT_NAME], "start Titan now")] if start_now else []),
     ]
     for cmd, explain in steps:
         rc = _sudo(cmd, explain=explain).returncode

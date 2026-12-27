@@ -95,6 +95,17 @@ def run_diagnostic(*, api_port: int = DEFAULT_API_PORT) -> int:
 # ── upgrade ──────────────────────────────────────────────────────────────────
 
 
+def _start_anew(st: dict, root: Path, mode: Mode, api_port: int) -> int:
+    """His services as this version writes them, each started again: Titan, his console if there is one, his
+    channels.
+    """
+    user = getpass.getuser()
+    done = run_systemd_phase(st, root, mode, default=False, api_port=api_port)
+    if console.UNIT_DEST.exists():
+        done += console.run_console_phase(st, root, user=user)
+    return 1 if _render(done + run_channels_phase(root, user=user)) else 0
+
+
 def run_upgrade(*, tag: str | None, build_rust: bool, api_port: int = DEFAULT_API_PORT) -> int:
     root = resolve_install_root()
     st = install_state.load()
@@ -132,9 +143,7 @@ def run_upgrade(*, tag: str | None, build_rust: bool, api_port: int = DEFAULT_AP
         return 1
 
     # 5. regenerate the units + restart + health-gate (reuse the install phases)
-    rc = _render(run_systemd_phase(st, root, mode, default=False, api_port=api_port)
-                 + run_channels_phase(root, user=getpass.getuser()))
-    return 1 if rc else 0
+    return _start_anew(st, root, mode, api_port)
 
 
 # ── repair ───────────────────────────────────────────────────────────────────
@@ -163,9 +172,7 @@ def run_repair(*, api_port: int = DEFAULT_API_PORT) -> int:
         _render(bres)
 
     # regenerate + re-enable + restart the units + health-gate
-    rc = _render(run_systemd_phase(st, root, mode, default=False, api_port=api_port)
-                 + run_channels_phase(root, user=getpass.getuser()))
-    return 1 if rc else 0
+    return _start_anew(st, root, mode, api_port)
 
 
 # ── uninstall ────────────────────────────────────────────────────────────────
