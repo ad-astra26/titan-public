@@ -453,7 +453,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
                 "(pending_registry=%s, RECALL operator=%s)",
                 sum(1 for v in _rr.values() if v), len(_rr),
                 "wired" if _pending_reg is not None else "None",
-                "EngineRecall (INV-Syn-22)" if _engine_recall is not None
+                "EngineRecall" if _engine_recall is not None
                 else "legacy")
         except Exception as _rdr_err:
             logger.warning(

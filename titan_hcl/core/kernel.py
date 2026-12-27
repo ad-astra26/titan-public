@@ -949,7 +949,7 @@ class TitanKernel:
         os.environ[ENV_BUS_KEYPAIR_PATH] = str(self.soul.wallet_path)
 
         logger.info(
-            "[TitanKernel] bus_socket client started (SPEC §9.B compliant: "
+            "[TitanKernel] bus_socket client started ("
             "1 connection × %d names) on %s",
             1 + len(all_aliases), sock_path)
 

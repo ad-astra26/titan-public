@@ -1458,7 +1458,7 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
         _shm_bank = ShmReaderBank(titan_id)
     except Exception as _bank_err:  # noqa: BLE001
         logger.warning(
-            "[synthesis_worker] ShmReaderBank init failed — INV-Syn-13 gate "
+            "[synthesis_worker] ShmReaderBank init failed — the gate for proofs "
             "uses balance_sol_baseline (no live balance): %s", _bank_err)
 
     _state_writer = None

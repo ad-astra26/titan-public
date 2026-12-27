@@ -214,7 +214,7 @@ def _load_manifest(titan_id: str, install_root: str, manifest_path: str | None):
     print("  *** No manifest available. ***")
     print("  A fresh-box resurrection needs the Maker's off-site manifest copy:")
     print(f"      --manifest /path/to/{canonical_name}")
-    print("  (On-chain manifest-pointer discovery is a SPEC §24.13 follow-up.)")
+    print("  (It is not looked for on the chain yet.)")
     sys.exit(1)
 
 

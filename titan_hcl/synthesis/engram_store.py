@@ -787,7 +787,7 @@ class EngramStore:
                              key="synthesis.engram_store.axes_sink_soft_fail", throttle=100)
         logger.info(
             "[EngramStore] population groundedness recomputed: %d/%d Engrams "
-            "(percentile-blend, §7.D%s) — %d/%d scalars actually MOVED "
+            "(percentile-blend%s) — %d/%d scalars actually MOVED "
             "(|Δ|>%.0e); writes batched, writer-sliced",
             n, len(rows),
             "; fluent live" if fluent_lookup is not None else "",

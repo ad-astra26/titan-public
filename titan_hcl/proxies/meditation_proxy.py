@@ -63,8 +63,7 @@ class MeditationProxy:
 
         logger.info(
             "[MeditationProxy] initialized SHM-direct reader — "
-            "titan_id=%s shm_root=%s (slot=%s per Preamble G18 + "
-            "rFP_titan_hcl_l2_separation_strategy §4.D)",
+            "titan_id=%s shm_root=%s slot=%s",
             self._titan_id, self._shm_root, MEDITATION_STATE_SLOT)
 
     # ── Lifecycle ────────────────────────────────────────────────────

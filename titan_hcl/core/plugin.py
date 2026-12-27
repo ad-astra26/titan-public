@@ -1258,7 +1258,7 @@ class TitanHCL:
         elif api_subprocess_active:
             logger.info(
                 "[TitanHCL] API subprocess mode active — "
-                "legacy _start_observatory skipped (Microkernel v2 §A.4)")
+                "legacy _start_observatory skipped")
 
         logger.warning("[TitanHCL] [BOOT_TRACE] calling _boot_agency() now")
         self._boot_agency()

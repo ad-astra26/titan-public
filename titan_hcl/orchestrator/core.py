@@ -1125,8 +1125,8 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
             elif bp == "lazy":
                 lazy.append(n)
                 logger.warning(
-                    "[Orchestrator] Module '%s' has autostart=True + boot_priority=lazy — requires LAZY modules to be "
-                    "pre-activated via instead. Skipping autostart.", n)
+                    "[Orchestrator] Module '%s' has autostart=True + boot_priority=lazy: the boot rules require LAZY modules to be "
+                    "activated on demand instead. Skipping autostart.", n)
             else:
                 logger.warning(
                     "[Orchestrator] Module '%s' has unknown boot_priority=%r — defaulting to MANDATORY",
