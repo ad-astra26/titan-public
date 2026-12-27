@@ -32,7 +32,7 @@ class TestDreamInboxBound(unittest.TestCase):
         src = inspect.getsource(TitanHCL.__init__)
         self.assertNotIn("self._dream_inbox", src,
                          "plugin.__init__ must not own _dream_inbox — "
-                         "dream_state_worker owns it (G21, D-SPEC-56)")
+                         "dream_state_worker owns it")
 
     def test_deque_evicts_oldest_at_overflow(self):
         """deque(maxlen=256) auto-evicts oldest when exceeding bound."""

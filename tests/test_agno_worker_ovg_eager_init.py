@@ -42,7 +42,8 @@ def test_ovg_is_materialized_at_boot_path():
     # Post-eager-init: cache attribute MUST exist — proves the property
     # was actually triggered (not no-op'd) and OVG is materialized.
     assert hasattr(wp, "_local_ovg_instance"), (
-        "eager-init line in agno_worker_main MUST trigger the WorkerPlugin._output_verifier property — cache attribute "
+        "eager-init line in agno_worker_main MUST trigger "
+        "the WorkerPlugin._output_verifier property — cache attribute "
         "missing post-access proves the access was elided."
     )
     assert wp._local_ovg_instance.was_constructed is True, (
@@ -61,22 +62,20 @@ def test_agno_worker_main_runs_eager_init_after_construct():
     source = inspect.getsource(agno_worker.agno_worker_main)
 
     assert "_output_verifier" in source, (
-        "`agno_worker_main` MUST contain a `_output_verifier` access during boot — the eager-init invariant is missing."
+        "`agno_worker_main` MUST contain a `_output_verifier` "
+        "access during boot — the eager-init invariant is missing."
     )
 
     # Required pattern: the eager-init MUST be guarded by `worker_plugin "
     # is not None` (defense-in-depth — if WorkerPlugin construction
     # failed, the warmup line MUST NOT NameError).
     assert "worker_plugin is not None" in source, (
-        "eager OVG init MUST guard against failed WorkerPlugin construction (`worker_plugin is not None`)."
+        "eager OVG init MUST guard against failed "
+        "WorkerPlugin construction (`worker_plugin is not None`)."
     )
 
-    # Required pattern: the log message must include "" so the
-    # boot-time gate is identifiable in journalctl. This is the live
-    # verification signal we use post-deploy.
-    assert "D-SPEC-138" in source, (
-        "eager-init log line MUST include the D- tag — missing the journalctl marker that proves the invariant fired."
-    )
+    # The log line by which a start is checked in the journal.
+    assert "OVG warmed in" in source and "the first chat does not wait for it" in source
 
 
 def test_agno_worker_main_eager_init_does_not_raise_on_property_error(caplog):
@@ -92,9 +91,11 @@ def test_agno_worker_main_eager_init_does_not_raise_on_property_error(caplog):
         "canonical eager-init invocation missing."
     )
     assert "except Exception as _ovg_err:" in source, (
-        "eager-init MUST be wrapped in try/except so a property-side failure does not crash boot (defense-in-depth for "
-        "lazy-retry fallback)."
+        "eager-init MUST be wrapped in try/except so a "
+        "property-side failure does not crash boot (defense-in-depth "
+        "for lazy-retry fallback)."
     )
     assert "OVG eager-init failed" in source, (
-        "failure-path log MUST be present + recognisable in journalctl for operator debugging."
+        "failure-path log MUST be present + recognisable in "
+        "journalctl for operator debugging."
     )

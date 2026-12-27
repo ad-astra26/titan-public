@@ -1493,7 +1493,8 @@ def agno_worker_main(recv_queue, send_queue, name: str,
             ovg_start = time.time()
             _ = worker_plugin._output_verifier  # triggers lazy init now, at boot
             logger.info(
-                "[AgnoWorker] OVG warmed in %.0fms (eager init at boot; closes first-chat cold-start cascade)",
+                "[AgnoWorker] OVG warmed in %.0fms (eager init at boot — "
+                "so the first chat does not wait for it)",
                 (time.time() - ovg_start) * 1000,
             )
             _OVG_READY = True
