@@ -24,6 +24,7 @@ NOT_IN_THE_EXAMPLE = {
     "stealth_sage.ollama_host": NOBODY_READS_IT,
     "stealth_sage.ollama_model": NOBODY_READS_IT,
     "synthesis.recall.augment_chat": NOBODY_READS_IT,
+    "inference.ollama_cloud_fast_model": "optional: absent = the light model, also when that one runs on your machine",
     "inference.venice_fast_model": PROVIDER_DEFAULT,
     "inference.venice_heavy_model": PROVIDER_DEFAULT,
     "inference.venice_light_model": PROVIDER_DEFAULT,

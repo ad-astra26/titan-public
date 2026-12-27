@@ -115,8 +115,7 @@ ollama_cloud_base_url = "https://ollama.com/v1"
 ollama_cloud_light_model = "gemma4:31b"
 # Main Model — Primary model for thoughtful, detailed replies.
 ollama_cloud_heavy_model = "gemma4:31b"
-# Fast Model — Model for greetings and other very short answers.
-ollama_cloud_fast_model = "gemma4:31b"
+# (Greetings use the light model. A faster one for them: ollama_cloud_fast_model = "…")
 
 # --- Under load ---
 # Many people at once: keeps the chat model warm and can move work to a faster model.

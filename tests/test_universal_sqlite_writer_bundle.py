@@ -39,12 +39,12 @@ def test_inner_memory_full_canonical_config():
 
 
 @pytest.mark.parametrize("section,expected_db", [
-    ("persistence_social_graph", "social_graph.db"),
-    ("persistence_events_teacher", "events_teacher.db"),
-    ("persistence_consciousness", "consciousness.db"),
+    ("persistence.social_graph", "social_graph.db"),
+    ("persistence.events_teacher", "events_teacher.db"),
+    ("persistence.consciousness", "consciousness.db"),
 ])
 def test_new_writer_sections_loadable_canonical_default(section, expected_db):
-    """Each new [persistence_*] section loads cleanly + defaults to canonical."""
+    """Each [persistence.*] section loads cleanly + defaults to canonical."""
     cfg = IMWConfig.from_titan_config_section(section)
     assert cfg.enabled is True, f"{section} must be enabled by default"
     assert cfg.mode == "canonical", (

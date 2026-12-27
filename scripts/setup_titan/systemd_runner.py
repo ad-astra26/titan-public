@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import getpass
 import json
-import re
 import subprocess
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+from .config_update import bring_up_to_date
 from .modes import Mode
 from .preflight import Result
 from .ui import cprint
@@ -47,33 +47,6 @@ def keypair_path(install_root: Path) -> Path:
 
 def cleanup_script(install_root: Path) -> Path:
     return install_root / "scripts" / "titan_phase_c_cleanup.sh"
-
-
-def microkernel_override(titan_id: str) -> Path:
-    """Per-Titan runtime override read by the kernel (wins over config.toml base)."""
-    return Path.home() / ".titan" / f"microkernel_{titan_id}.toml"
-
-
-def ensure_l0_rust_override(titan_id: str) -> Result:
-    """turn ON the Rust L0 compute path for this install."""
-    ov = microkernel_override(titan_id)
-    ov.parent.mkdir(parents=True, exist_ok=True)
-    text = ov.read_text() if ov.exists() else ""
-    if re.search(r"(?m)^\s*l0_rust_enabled\s*=\s*true\b", text):
-        return Result("microkernel", "ok",
-                      f"{ov} → l0_rust_enabled=true (already set)")
-    if re.search(r"(?m)^\s*l0_rust_enabled\s*=", text):
-        text = re.sub(r"(?m)^(\s*l0_rust_enabled\s*=).*$",
-                      r"\1 true", text, count=1)
-    elif re.search(r"(?m)^\s*\[microkernel\]\s*$", text):
-        text = re.sub(r"(?m)^(\s*\[microkernel\]\s*)$",
-                      r"\1\nl0_rust_enabled = true", text, count=1)
-    else:
-        text = (text.rstrip() + "\n\n" if text.strip() else "") \
-            + "[microkernel]\nl0_rust_enabled = true\n"
-    ov.write_text(text)
-    return Result("microkernel", "ok",
-                  f"{ov} → l0_rust_enabled=true (Phase C L0 active)")
 
 
 # ── unit rendering ──────────────────────────────────────────────────────────
@@ -219,10 +192,10 @@ def run_systemd_phase(state: dict, install_root: Path, mode: Mode, *,
     # zip-download of the release would not).
     cleanup_script(install_root).chmod(0o755)
 
-    # enable the Rust L0 compute path BEFORE first start, else the kernel
-    # boots with L0 dark (no IQL training, no dreams/meditation). Always-on for a
-    # setup_titan install since it ships the Rust binaries.
-    results.append(ensure_l0_rust_override(titan_id))
+    # His settings fit the version that is about to start: the kernel refuses an unknown one.
+    results.append(bring_up_to_date(install_root))
+    if results[-1].severity == "fail":
+        return results
 
     unit_text = render_unit(install_root=install_root, titan_id=titan_id, user=user)
     cprint(f"  Installing {UNIT_NAME} (Titan {titan_id}, user {user}) → {UNIT_DEST}",

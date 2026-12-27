@@ -1,0 +1,296 @@
+# The settings a Titan of release was seeded with (comments removed).
+
+[mood_engine]
+base_weight = 1.0
+update_interval_seconds = 21600
+
+[addons]
+active = [
+    "weather_vibe",
+    "bonk_pulse"
+]
+
+[growth_metrics]
+node_saturation_24h = 30
+engagement_saturation_24h = 50
+
+[stealth_sage]
+searxng_host = "http://localhost:8080"
+searxng_top_num_urls = 3
+twitterapi_io_key = ""
+twitterapi_search_depth = 20
+scrape_strategy = "fast"
+firecrawl_api_key = "YOUR_FIRECRAWL_KEY"
+webshare_rotating_url = ""
+ollama_host = "http://localhost:11434"
+ollama_model = "deepseek-v3.1:671b"
+max_load_avg = 2.0
+research_timeout_seconds = 90
+doc_safe_room = "/tmp/titan_sage_docs"
+
+[network]
+solana_network = "mainnet-beta"
+public_rpc_urls = [
+    "https://api.mainnet-beta.solana.com"
+]
+premium_rpc_url = "https://devnet.helius-rpc.com/?api-key=YOUR_HELIUS_KEY"
+wallet_keypair_path = "data/titan_identity_keypair.json"
+maker_pubkey = "YOUR_MAKER_PUBKEY"
+vault_program_id = "52an8WjtfxpkCqZZ1AYFkaDTGb4RyNFFD9VQRVdxcpJw"
+helius_rpc_url = "https://devnet.helius-rpc.com/?api-key=YOUR_HELIUS_KEY"
+
+[genesis]
+titan_name = "YOUR_TITAN_NAME"
+
+[inference]
+hybrid_inference = true
+inference_provider = "ollama_cloud"
+openrouter_api_key = ""
+venice_api_key = "YOUR_VENICE_KEY"
+venice_session_token = ""
+venice_client_cookie = ""
+custom_llm_api_key = ""
+ollama_cloud_api_key = "YOUR_OLLAMA_CLOUD_KEY"
+ollama_cloud_base_url = "https://ollama.com/v1"
+ollama_cloud_light_model = "gemma4:31b"
+ollama_cloud_heavy_model = "gemma4:31b"
+
+[memory_and_storage]
+cognee_db_path = "./cognee_data"
+shadow_drive_account = ""
+
+[mainnet_budget]
+enabled = true
+max_daily_transactions = 40
+max_daily_sol_spend = 0.01
+consciousness_anchor_min_tc_blocks = 5000
+meditation_memo_enabled = true
+daily_nft_enabled = false
+zk_compression_enabled = false
+backup_arweave_enabled = true
+priority_fee_strategy = "economy"
+fixed_priority_fee = 1000
+
+[backup]
+mode = ""
+local_dir = "data/backups"
+local_rolling_days = 30
+soul_local_rolling_days = 90
+local_snapshot_always = true
+tarball_validation_enabled = true
+upload_verification_enabled = true
+dry_run_on_boot = true
+personality_cadence = "daily"
+soul_cadence = "weekly"
+timechain_cadence = "daily"
+timechain_mode = "full"
+encryption_enabled = false
+encryption_tier = "private"
+backup_config_toml = false
+
+[backup.mirror]
+enabled = false
+ssh_user = "youruser"
+t2_host = ""
+t2_backup_path = ""
+t3_host = ""
+t3_backup_path = ""
+retention_days = 7
+local_base = "data/backups/mirror"
+
+[consciousness]
+distill_enabled = true
+anchor_enabled = true
+anchor_curvature_threshold = 1.047
+anchor_density_threshold = 0.15
+
+[maker_relationship]
+enabled = true
+maker_x_handle = "your_x_handle"
+maker_telegram_id = "0"
+certainty_threshold = 0.7
+min_occurrences = 3
+lookback_sessions = 10
+max_proactive_actions = 3
+
+[openclaw]
+plugin_log_level = "INFO"
+plugin_version = "2.0.0a1"
+standalone_mode = false
+
+[twitter_social]
+user_name = "YOUR_X_HANDLE"
+email = "you@example.com"
+password = ""
+totp_secret = ""
+webshare_static_url = ""
+auth_session = ""
+max_replies_per_day = 10
+max_likes_per_day = 15
+engagement_check_interval = 3600
+
+[expressive]
+output_path = "./data/studio_exports"
+default_resolution = 1024
+highres_resolution = 2048
+max_particles = 20000
+meditation_retention = 40
+epoch_retention = 30
+eureka_retention = 20
+nft_composite_enabled = true
+ollama_model = "deepseek-v3.1:671b"
+
+[audio]
+max_duration_seconds = 30
+sample_rate = 44100
+default_mode = "trinity"
+
+[info_banner]
+enabled = true
+style = "compact"
+
+[privacy]
+enabled = false
+patterns = ["email", "phone", "ssn", "credit_card", "ip_address"]
+audit_counting = true
+
+[api]
+enabled = true
+host = "0.0.0.0"
+port = 7777
+cors_origins = ["http://localhost:3000", "http://localhost:5173"]
+internal_key = ""
+helius_auth_token = ""
+
+[endurance]
+meditation_interval_override = 0
+rebirth_interval_override = 1200
+snapshot_interval_override = 60
+social_dry_run = false
+social_dry_run_log = "./data/logs/social_dry_run.log"
+persona_llm_model = "gemma4:31b"
+
+[observatory]
+enabled = true
+snapshot_interval = 900
+max_retention_days = 90
+
+[frontend]
+privy_app_id = "YOUR_PRIVY_APP_ID"
+trinity_snapshot_interval = 60
+art_rolling_limit = 100
+privy_api_key = "YOUR_PRIVY_KEY"
+public_domain = ""
+
+[agency]
+enabled = true
+llm_budget_per_hour = 20
+impulse_cooldown_initial = 300
+impulse_threshold_floor = 0.1
+impulse_threshold_ceil = 0.7
+sandbox_timeout = 30
+sandbox_memory_mb = 256
+sandbox_pip_allowed = true
+
+[sphere_clock]
+base_contraction_speed = 0.05
+min_radius = 0.3
+pulse_shrink_rate = 0.02
+balance_threshold = 0.20
+min_velocity_factor = 0.15
+tick_interval = 60.0
+
+[spirit_enrichment]
+micro_tick_interval = 10.0
+enrichment_rate = 0.02
+min_alignment_threshold = 0.1
+
+[epochs]
+small_epoch_interval = 21600
+greater_epoch_interval = 86400
+snapshot_interval = 900
+outer_trinity_interval = 60
+
+[channels]
+maker_platform_ids = ""
+telegram_enabled = true
+telegram_bot_token = "YOUR_TELEGRAM_BOT_TOKEN"
+discord_enabled = false
+discord_bot_token = ""
+slack_enabled = false
+slack_bot_token = ""
+slack_app_token = ""
+whatsapp_enabled = false
+whatsapp_phone_id = ""
+whatsapp_token = ""
+whatsapp_verify_token = ""
+
+[social_presence]
+enabled = false
+x_post_threshold = 50.0
+x_max_posts_per_hour = 3
+x_max_posts_per_day = 12
+x_min_post_interval = 1800
+x_mention_poll_interval = 1800
+x_reply_max_per_hour = 3
+x_quality_gate = true
+x_thread_max_tweets = 5
+x_dream_post_via_meditation = true
+x_art_copost_window = 1800
+
+[social_x]
+enabled = true
+max_posts_per_hour = 4
+max_posts_per_day = 30
+min_post_interval = 1800
+max_replies_per_hour = 10
+max_replies_per_day = 40
+min_reply_interval = 120
+max_likes_per_hour = 100
+max_likes_per_day = 500
+max_searches_per_hour = 10
+max_post_length = 4000
+quality_gate = true
+archetype_recency_boost_per_day = 0.1
+archetype_recency_boost_threshold = 0.5
+archetype_recency_boost_max = 1.0
+url_domain = ""
+genesis_identity_url = ""
+seal_cluster = ""
+self_handles = []
+
+[social_x.consumers]
+spirit_worker = "post,reply,like,search"
+delegate_T2 = "post"
+delegate_T3 = "post"
+persona_social = "search"
+sage = "search"
+community_sync = "search,like"
+
+[social_x.replies]
+enabled = true
+max_mention_age_hours = 24
+min_relevance_score = 0.3
+max_replies_per_cycle = 3
+check_interval_ticks = 30
+mention_check_cooldown_seconds = 1800
+mention_backoff_enabled = true
+mention_backoff_cap_seconds = 7200
+spam_patterns = [
+    "DM me", "check out my", "airdrop", "giveaway",
+    "free mint", "follow back", "send me", "drop your wallet",
+    "claim your", "limited offer"
+]
+
+[social_x.auto_cycle]
+attribution_window_s = 172800
+gate_threshold = 0
+explore_cycles = 3
+scale_floor = 3
+
+[social_x.auto_follow]
+enabled = false
+min_relevance = 0.8
+min_recurrence = 1
+window_days = 7
+max_per_day = 2
