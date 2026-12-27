@@ -84,3 +84,11 @@ def test_he_is_not_told_that_he_is_one_of_ours(example):
 
 def test_nothing_goes_out_to_x_before_someone_switches_it_on(example):
     assert example["social_x"]["enabled"] is False and example["social_x"]["auto_follow"]["enabled"] is False
+
+
+def test_a_new_titan_is_reached_only_from_his_own_machine(example):
+    """Reading his API is open to everybody who reaches the port (`api/outside_door.py`): on a rented server that was
+    the whole internet.
+    """
+    import ipaddress
+    assert ipaddress.ip_address(example["api"]["host"]).is_loopback

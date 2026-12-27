@@ -47,3 +47,28 @@ def test_first_installation_and_upgrade_install_the_same_way(monkeypatch, tmp_pa
     (first, env), (upgrade, env2) = seen
     assert first == upgrade and phases.TORCH_CPU_INDEX in first
     assert env["CMAKE_BUILD_PARALLEL_LEVEL"] == env2["CMAKE_BUILD_PARALLEL_LEVEL"] == str(phases.compile_jobs())
+
+
+#: These two run with Titan's own Python, after it is there: the question screen (the installer goes on without it) and the search settings.
+WITH_TITANS_PYTHON = {"tui", "searxng_settings"}
+
+
+@pytest.mark.parametrize("module", sorted(p.stem for p in (ROOT / "scripts" / "setup_titan").glob("*.py")))
+def test_the_installer_needs_nothing_but_the_systems_python(module):
+    """It runs before anything of his is installed. `-S`: Python without any installed package."""
+    if module in WITH_TITANS_PYTHON:
+        pytest.skip("runs with Titan's own Python")
+    import subprocess
+    r = subprocess.run([sys.executable, "-S", "-c", f"import importlib; importlib.import_module('scripts.setup_titan.{module}')"
+                        if module != "__main__" else "import scripts.setup_titan.__main__"], cwd=ROOT, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-600:]
+
+
+def test_nobody_calls_these_two_in_the_installers_own_process():
+    callers = {}
+    for path in (ROOT / "scripts" / "setup_titan").glob("*.py"):
+        for name in re.findall(r"^\s*(?:from \.(\w+) import|from (?:\.|scripts\.setup_titan|setup_titan) import (\w+))", path.read_text(), re.M):
+            hit = next(n for n in name if n)
+            if hit in WITH_TITANS_PYTHON:
+                callers.setdefault(hit, []).append(path.name)
+    assert callers == {"tui": ["__main__.py"]}, callers

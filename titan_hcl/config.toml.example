@@ -377,7 +377,8 @@ audit_counting = true
 # Tip: Required for the companion app to connect.
 enabled = true
 # API Bind Address — Network address the API server listens on.
-host = "0.0.0.0"
+# Tip: "127.0.0.1" = only this machine. With "0.0.0.0" everybody who reaches the port can read his state and what he remembers.
+host = "127.0.0.1"
 # API Port — Network port the API server uses.
 port = 7777
 # Allowed Origins — Websites permitted to connect to the API.

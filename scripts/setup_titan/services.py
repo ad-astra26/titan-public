@@ -1,7 +1,7 @@
 """research runtime services: OCR system deps + the SearXNG search service (9)."""
 from __future__ import annotations
 
-import secrets
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -12,6 +12,8 @@ from .ui import cprint
 SEARXNG_IMAGE = "searxng/searxng:latest"
 SEARXNG_CONTAINER = "searxng"
 SEARXNG_PORT = 8080
+#: With sudo: whoever installs is not in the `docker` group, and joining it would need a new login (and is as good as root).
+DOCKER = ("sudo", "docker")
 OCR_APT_DEPS = ("libmagic1", "poppler-utils", "tesseract-ocr")
 # docker.io = the container runtime for SearXNG.
 RUNTIME_APT_DEPS = ("docker.io",)
@@ -33,9 +35,9 @@ def _capture(cmd) -> str:
 
 def _container_state(name: str) -> str:
     """'running' | 'stopped' | 'absent' for a docker container by name."""
-    if name in _capture(["docker", "ps", "--format", "{{.Names}}"]).split():
+    if name in _capture([*DOCKER, "ps", "--format", "{{.Names}}"]).split():
         return "running"
-    if name in _capture(["docker", "ps", "-a", "--format", "{{.Names}}"]).split():
+    if name in _capture([*DOCKER, "ps", "-a", "--format", "{{.Names}}"]).split():
         return "stopped"
     return "absent"
 
@@ -48,12 +50,13 @@ def _ensure_searxng_settings(install_root: Path) -> Path:
     cfg_dir.mkdir(parents=True, exist_ok=True)
     settings = cfg_dir / "settings.yml"
     if not settings.exists():
-        # The ONE generator (scripts/setup_titan/searxng_settings.py). A fresh install has no proxy credential, so the
-        # route is `reference`: the engines that answer a server address directly. World-readable on purpose: the
-        # container reads it as its own user, and without a credential it holds nothing but the service's own key.
-        from scripts.setup_titan import searxng_settings as _render
-        _render.write(settings, _render.settings(secret_key=secrets.token_hex(32), credential=None,
-                                                 port=SEARXNG_PORT), mode=0o644)
+        # The ONE generator, run with Titan's own Python: it needs PyYAML, which the system's Python (this process) has not got. A
+        # fresh install has no proxy credential, so the route is `reference`: the engines that answer a server address directly, and the
+        # file holds nothing but the service's own key: the container may read it as its own user.
+        env = {k: v for k, v in os.environ.items() if not k.endswith("PROXY_CREDENTIAL")}
+        subprocess.run([str(install_root / "test_env" / "bin" / "python"), "-m", "scripts.setup_titan.searxng_settings",
+                        "--out", str(settings), "--port", str(SEARXNG_PORT), "--readable"],
+                       check=True, cwd=str(install_root), env=env)
     return cfg_dir
 
 
@@ -83,11 +86,13 @@ def run_services_phase(install_root: Path, *, minimal: bool = False) -> list[Res
 
     if shutil.which("docker") is None:
         return results + [Result("searxng", "fail", "docker not on PATH after install",
-                                 "Ensure docker.io installed + your user can run docker "
-                                 "(sudo usermod -aG docker $USER; re-login). Then re-run with --resume.")]
+                                 "Install it: sudo apt-get install -y docker.io. Then re-run with --resume.")]
 
     # 2. SearXNG settings (JSON format on) + idempotent container.
-    cfg_dir = _ensure_searxng_settings(install_root)
+    try:
+        cfg_dir = _ensure_searxng_settings(install_root)
+    except (OSError, subprocess.CalledProcessError) as e:
+        return results + [Result("searxng", "fail", f"its settings could not be written: {e}", "Then re-run with --resume.")]
     state = _container_state(SEARXNG_CONTAINER)
     if state == "running":
         results.append(Result("searxng", "ok",
@@ -97,10 +102,10 @@ def run_services_phase(install_root: Path, *, minimal: bool = False) -> list[Res
     cprint(f"  Starting SearXNG ({SEARXNG_IMAGE}) on :{SEARXNG_PORT}…", role="text_strong")
     try:
         if state == "stopped":
-            _run(["docker", "start", SEARXNG_CONTAINER])
+            _run([*DOCKER, "start", SEARXNG_CONTAINER])
         else:
-            _run(["docker", "run", "-d", "--name", SEARXNG_CONTAINER,
-                  "--restart=unless-stopped", "-p", f"{SEARXNG_PORT}:{SEARXNG_PORT}",
+            _run([*DOCKER, "run", "-d", "--name", SEARXNG_CONTAINER,
+                  "--restart=unless-stopped", "-p", f"127.0.0.1:{SEARXNG_PORT}:{SEARXNG_PORT}",
                   "-v", f"{cfg_dir}:/etc/searxng", SEARXNG_IMAGE])
     except subprocess.CalledProcessError as e:
         verb = "start" if state == "stopped" else "run"

@@ -90,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--readable", action="store_true", help="the container's user may read it (refused with a credential)")
     args = ap.parse_args(argv)
     credential = next((os.environ[k].strip() for k in _CREDENTIAL_ENVS if (os.environ.get(k) or "").strip()), None)
     try:
@@ -97,7 +98,10 @@ def main(argv: list[str] | None = None) -> int:
     except Refused as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
-    write(args.out, doc, mode=0o600)
+    if args.readable and credential:
+        print("refused: a file with a credential is readable by its owner only", file=sys.stderr)
+        return 2
+    write(args.out, doc, mode=0o644 if args.readable else 0o600)
     print(f"wrote {args.out} route={route_of(doc)} general={'through the exit' if credential else 'disabled'} "
           f"reference=direct")
     return 0

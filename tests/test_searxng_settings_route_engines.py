@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
+from pathlib import Path
 
 import pytest
 import yaml
@@ -66,6 +68,9 @@ def test_main_writes_a_private_file_keeps_the_secret_key_and_prints_no_credentia
 def test_the_installer_writes_its_settings_through_the_same_generator(tmp_path):
     """The installer is the product call-site on a fresh Titan: no second, hand-kept template."""
     from scripts.setup_titan import services as svc
+    (tmp_path / "test_env" / "bin").mkdir(parents=True)                 # as the step before leaves it: his own Python, and the code
+    (tmp_path / "test_env" / "bin" / "python").symlink_to(sys.executable)
+    (tmp_path / "scripts").symlink_to(Path(svc.__file__).resolve().parents[1])
     cfg_dir = svc._ensure_searxng_settings(tmp_path)
     doc = yaml.safe_load((cfg_dir / "settings.yml").read_text())
     eng = _engines(doc)
@@ -74,3 +79,16 @@ def test_the_installer_writes_its_settings_through_the_same_generator(tmp_path):
     first = (cfg_dir / "settings.yml").read_text()
     svc._ensure_searxng_settings(tmp_path)                              # a re-run keeps the file
     assert (cfg_dir / "settings.yml").read_text() == first
+
+
+def test_a_file_with_a_credential_is_never_made_readable_for_others(tmp_path, monkeypatch, capsys):
+    """The installer asks for a readable file (the container reads it as its own user); that is right only while
+    there is no credential in it.
+    """
+    out = tmp_path / "settings.yml"
+    monkeypatch.setenv(r.CREDENTIAL_ENV, CRED)
+    assert r.main(["--out", str(out), "--readable"]) == 2 and not out.exists()
+    assert "s3cretpw" not in "".join(capsys.readouterr())
+    monkeypatch.delenv(r.CREDENTIAL_ENV)
+    monkeypatch.delenv("PROXY_CREDENTIAL", raising=False)
+    assert r.main(["--out", str(out), "--readable"]) == 0 and stat.S_IMODE(out.stat().st_mode) == 0o644
