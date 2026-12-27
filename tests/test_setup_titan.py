@@ -443,14 +443,6 @@ def test_observatory_phase_module_is_retired():
         importlib.import_module("setup_titan.observatory")
 
 
-def test_comms_phase_does_not_set_observatory_flag(monkeypatch):
-    _capture_secrets(monkeypatch)
-    state: dict = {}
-    sp = ScriptedPrompter({"telegram_bot_token": _TG, "enable_x": False})
-    comms.run_comms_phase(default=False, state=state, prompter=sp)
-    assert "observatory_enabled" not in state
-
-
 # ── CLI surface ──────────────────────────────────────────────────────────────
 
 
@@ -481,12 +473,10 @@ def test_mode_specs_consistent():
 
 # ──.2 — Prompter seam (shared by CLI stdin + Textual TUI) ──────────────
 
-from setup_titan import comms, prompts  # noqa: E402
+from setup_titan import prompts  # noqa: E402
 from setup_titan.prompts import Prompter, ScriptedPrompter, StdinPrompter  # noqa: E402
 
 _TG = "12345678:" + "A" * 30           # valid BotFather-shaped token
-_UUID = "12345678-1234-1234-1234-123456789abc"
-_WEBSHARE = "http://user:pass@203.0.113.10:8080/"
 
 
 def test_both_prompters_satisfy_protocol():
@@ -541,36 +531,6 @@ def test_scripted_prompter_missing_key_raises():
 def test_scripted_prompter_until_rejects_invalid_value():
     with pytest.raises(ValueError):
         ScriptedPrompter({"k": "garbage"}).until("k", "?", validate=lambda s: False, hint="bad")
-
-
-def _capture_secrets(monkeypatch):
-    """Redirect comms.upsert_secret into a recorder (never touch ~/.titan)."""
-    rec: list[tuple] = []
-    monkeypatch.setattr(comms, "upsert_secret", lambda *a, **k: rec.append(a))
-    return rec
-
-
-def test_comms_phase_via_scripted_telegram_only(monkeypatch):
-    rec = _capture_secrets(monkeypatch)
-    state: dict = {}
-    sp = ScriptedPrompter({"telegram_bot_token": _TG, "enable_x": False})
-    results = comms.run_comms_phase(default=False, state=state, prompter=sp)
-    names = {r.name: r for r in results}
-    assert names["telegram"].severity == "ok"
-    assert names["x_social"].detail.startswith("skipped")
-    assert ("channels", "telegram_bot_token", _TG) in rec
-
-
-def test_comms_phase_via_scripted_full_optins(monkeypatch):
-    rec = _capture_secrets(monkeypatch)
-    state: dict = {}
-    sp = ScriptedPrompter({"telegram_bot_token": _TG, "enable_x": True,
-                           "twitterapi_key": _UUID, "webshare_url": _WEBSHARE})
-    results = comms.run_comms_phase(default=False, state=state, prompter=sp)
-    names = {r.name: r for r in results}
-    assert names["x_social"].severity == "ok"
-    assert ("stealth_sage", "twitterapi_io_key", _UUID) in rec
-    assert ("twitter_social", "webshare_static_url", _WEBSHARE) in rec
 
 
 # ── backup-config phase ────────────────────
@@ -805,8 +765,14 @@ def test_wizard_local_submit_collects_answers():
     assert mode is Mode.LOCAL
     assert answers["telegram_bot_token"] == _TG
     assert seed == {}                      # local mode collects no on-chain creds
-    assert answers["enable_x"] is False
+    assert answers["enable_telegram"] is True and "enable_x" not in answers
     assert "enable_observatory" not in answers
+
+
+def test_wizard_goes_on_without_telegram():
+    res = _drive_wizard("mode_local", {"inf_key": "x" * 25})
+    assert res is not None, "Telegram is a choice"
+    assert res[1]["enable_telegram"] is False and "telegram_bot_token" not in res[1]
 
 
 def test_wizard_devnet_seeds_wallet_and_rpc():

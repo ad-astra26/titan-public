@@ -6,9 +6,9 @@ from typing import Optional
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import (Button, Footer, Header, Input, Label, RadioButton,
-                             RadioSet, Static, Switch)
+                             RadioSet, Static)
 
-from .comms import TELEGRAM_TOKEN_RE, TWITTERAPI_KEY_RE, WEBSHARE_URL_RE
+from .comms import TELEGRAM_TOKEN_RE
 from .inference import is_ollama_cloud_key, is_openrouter_key, ollama_alive, OLLAMA_DEFAULT_HOST
 from .modes import Mode, spec_for
 from .phases import looks_like_solana_pubkey
@@ -88,23 +88,12 @@ class InstallWizard(App):
                     yield RadioButton("OpenRouter (openrouter.ai — many models)", id="inf_openrouter")
                 yield Input(placeholder="API key (for the hosted provider)", password=True, id="inf_key")
 
-            # 4 — Telegram (required)
+            # 4 — Telegram (a choice)
             with _Field(classes="qcard"):
-                yield Label("4 · Telegram bot token (required)", classes="qtitle")
-                yield Static("Titan is always reachable via /chat on Telegram. Get a token from "
-                             "@BotFather → /newbot.", classes="qhelp")
+                yield Label("4 · Telegram bot token (leave empty to skip)", classes="qtitle")
+                yield Static("You can always talk to him in his console. To let him answer on Telegram too, get a token "
+                             "from @BotFather → /newbot. Whoever finds the bot can write to it.", classes="qhelp")
                 yield Input(placeholder="<numeric_id>:<alphanumeric secret>", password=True, id="telegram")
-
-            # 5 — X (opt-in)
-            with _Field(classes="qcard"):
-                with Horizontal():
-                    yield Switch(value=False, id="x_on")
-                    yield Label("5 · Enable X (Twitter) posting  —  needs twitterapi.io + Webshare",
-                                classes="qtitle")
-                with _Field(id="x_fields"):
-                    yield Input(placeholder="twitterapi.io API key (UUID)", password=True, id="x_key")
-                    yield Input(placeholder="Webshare static URL (http://user:pass@host:port/)",
-                                password=True, id="x_url")
 
             yield Static("", id="error", classes="qerror")
             with Horizontal(id="actions"):
@@ -117,9 +106,6 @@ class InstallWizard(App):
 
     # ── reactivity ──────────────────────────────────────────────────────────
     def on_radio_set_changed(self, event: RadioSet.Changed) -> None:
-        self._sync_visibility()
-
-    def on_switch_changed(self, event: Switch.Changed) -> None:
         self._sync_visibility()
 
     def _selected_mode(self) -> Mode:
@@ -141,7 +127,6 @@ class InstallWizard(App):
         self.query_one("#onchain").display = on_chain
         # API key only for hosted providers
         self.query_one("#inf_key").display = self._inference_choice() != "local"
-        self.query_one("#x_fields").display = self.query_one("#x_on", Switch).value
 
     # ── submit ────────────────────────────────────────────────────────────
     def _fail(self, msg: str) -> None:
@@ -189,24 +174,13 @@ class InstallWizard(App):
                 answers["inference_provider_choice"] = "1"
                 answers["ollama_cloud_key"] = key
 
-        # Telegram (required)
+        # Telegram (a choice)
         token = self.query_one("#telegram", Input).value.strip()
-        if not TELEGRAM_TOKEN_RE.match(token):
+        if token and not TELEGRAM_TOKEN_RE.match(token):
             return self._fail("Telegram token format: '<numeric_id>:<alphanumeric>' (≥30-char secret).")
-        answers["telegram_bot_token"] = token
-
-        # X (opt-in)
-        x_on = self.query_one("#x_on", Switch).value
-        answers["enable_x"] = x_on
-        if x_on:
-            x_key = self.query_one("#x_key", Input).value.strip()
-            x_url = self.query_one("#x_url", Input).value.strip()
-            if not TWITTERAPI_KEY_RE.match(x_key):
-                return self._fail("twitterapi.io key must be UUID format (8-4-4-4-12 hex).")
-            if not WEBSHARE_URL_RE.match(x_url):
-                return self._fail("Webshare URL format: http://user:pass@host:port/")
-            answers["twitterapi_key"] = x_key
-            answers["webshare_url"] = x_url
+        answers["enable_telegram"] = bool(token)
+        if token:
+            answers["telegram_bot_token"] = token
 
         self._result = (mode, answers, state_seed)
         self.exit(self._result)

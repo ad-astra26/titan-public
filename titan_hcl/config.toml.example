@@ -467,7 +467,7 @@ outer_trinity_interval = 60
 
 [channels]
 # Communication channel adapters — enable and configure each channel below.
-# Start all enabled channels: python scripts/start_channels.py
+# The service titan-channels.service carries the messages. After a change here: python3 -m scripts.setup_titan repair
 
 # --- Maker Access ---
 # Maker IDs — Platform IDs allowed to run Maker-only commands.
@@ -475,8 +475,8 @@ maker_platform_ids = ""   # e.g. "tg_123456789" — your own platform user ID(s)
 
 # --- Telegram ---
 # Telegram — Lets Titan chat through Telegram.
-telegram_enabled = true
-telegram_bot_token = "YOUR_TELEGRAM_BOT_TOKEN"
+telegram_enabled = false
+telegram_bot_token = ""
 # Get a bot token from @BotFather on Telegram
 
 # --- Discord ---

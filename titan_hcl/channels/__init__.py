@@ -52,7 +52,8 @@ async def forward_to_titan(
         "session_id": session_id,
         "user_id": user_id,
     }
-    headers: dict[str, str] = {}
+    # Who writes: he goes by this header, never by the name in the body.
+    headers: dict[str, str] = {"X-Titan-User-Id": user_id}
     internal_key = _load_internal_key()
     if internal_key:
         headers["X-Titan-Internal-Key"] = internal_key

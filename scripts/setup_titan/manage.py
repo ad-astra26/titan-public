@@ -1,12 +1,15 @@
 """Lifecycle management commands — diagnostic / upgrade / repair / uninstall."""
 from __future__ import annotations
 
+import getpass
 import shutil
 import subprocess
 from pathlib import Path
 
 from . import state as install_state
 from .binaries import build_release_binaries, fetch_release_binaries, run_binaries_phase
+from . import channels, console
+from .channels import run_channels_phase
 from .modes import Mode
 from .preflight import Result
 from .systemd_runner import (
@@ -33,6 +36,11 @@ def resolve_install_root() -> Path:
 
 def _venv_python(root: Path) -> Path:
     return root / "test_env" / "bin" / "python"
+
+
+def pip_install_titan(pip: Path, root: Path) -> int:
+    from .phases import pip_install_titan as install
+    return install(pip, root)
 
 
 def _render(results: list[Result]) -> int:
@@ -106,7 +114,7 @@ def run_upgrade(*, tag: str | None, build_rust: bool, api_port: int = DEFAULT_AP
     pip = root / "test_env" / "bin" / "pip"
     if pip.exists():
         cprint("  Refreshing Python dependencies (pip install -e .)…", role="text_strong")
-        if subprocess.run([str(pip), "install", "-e", str(root)]).returncode:
+        if pip_install_titan(pip, root):
             return _render([Result("upgrade", "fail", "pip install -e . failed",
                                    "Inspect the pip output above.")])
 
@@ -116,8 +124,9 @@ def run_upgrade(*, tag: str | None, build_rust: bool, api_port: int = DEFAULT_AP
     if _render(bres):
         return 1
 
-    # 5. regenerate the unit + restart + health-gate (reuse the install phase)
-    rc = _render(run_systemd_phase(st, root, mode, default=False, api_port=api_port))
+    # 5. regenerate the units + restart + health-gate (reuse the install phases)
+    rc = _render(run_systemd_phase(st, root, mode, default=False, api_port=api_port)
+                 + run_channels_phase(root, user=getpass.getuser()))
     return 1 if rc else 0
 
 
@@ -146,8 +155,9 @@ def run_repair(*, api_port: int = DEFAULT_API_PORT) -> int:
     else:
         _render(bres)
 
-    # regenerate + re-enable + restart the unit + health-gate
-    rc = _render(run_systemd_phase(st, root, mode, default=False, api_port=api_port))
+    # regenerate + re-enable + restart the units + health-gate
+    rc = _render(run_systemd_phase(st, root, mode, default=False, api_port=api_port)
+                 + run_channels_phase(root, user=getpass.getuser()))
     return 1 if rc else 0
 
 
@@ -173,9 +183,10 @@ def run_uninstall(*, purge: bool, assume_yes: bool = False) -> int:
                 cprint("  Aborted — nothing deleted.", role="success")
                 return 1
 
-    # 1. disable + stop the unit, remove it
-    _sudo(["systemctl", "disable", "--now", UNIT_NAME], explain="stop + disable Titan")
-    _sudo(["rm", "-f", str(UNIT_DEST)], explain=f"remove the unit file {UNIT_DEST}")
+    # 1. disable + stop his three services, remove them
+    for unit, dest in ((channels.UNIT_NAME, channels.UNIT_DEST), (console.UNIT_NAME, console.UNIT_DEST), (UNIT_NAME, UNIT_DEST)):
+        _sudo(["systemctl", "disable", "--now", unit], explain=f"stop + disable {unit}")
+        _sudo(["rm", "-f", str(dest)], explain=f"remove the unit file {dest}")
     _sudo(["systemctl", "daemon-reload"], explain="reload systemd after removing the unit")
 
     # 2. runtime cleanup (shm, sockets, pid) via the generic cleanup script

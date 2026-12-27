@@ -13,6 +13,7 @@ from . import state as install_state
 from . import toolchain
 from .backup_config import run_backup_config_phase
 from .binaries import run_binaries_phase
+from .channels import run_channels_phase
 from .comms import run_comms_phase
 from .console import run_console_phase
 from .config_seed import run_config_seed_phase
@@ -186,6 +187,24 @@ def _seed_embedding_gguf(install_root: Path, py: Path) -> list[Result]:
     return results
 
 
+def compile_jobs(meminfo: Path = Path("/proc/meminfo"), cores: int | None = None) -> int:
+    """How many compilers may run at once: one per core, but no more than one per free GB of memory."""
+    cores = cores or len(os.sched_getaffinity(0))
+    try:
+        free_kb = next(int(ln.split()[1]) for ln in meminfo.read_text().splitlines() if ln.startswith("MemAvailable:"))
+    except (OSError, StopIteration, ValueError):
+        return 1
+    return max(1, min(cores, free_kb // (1024 * 1024)))
+
+
+def pip_install_titan(pip: Path, install_root: Path, *, extra: str = "") -> int:
+    """The one way Titan's packages are installed (first time, upgrade, research): torch without the 5 GB for
+    graphics cards.
+    """
+    return subprocess.run([str(pip), "install", "--extra-index-url", TORCH_CPU_INDEX, "-e", f"{install_root}{extra}"],
+                          env={**os.environ, "CMAKE_BUILD_PARALLEL_LEVEL": str(compile_jobs())}).returncode
+
+
 def _pip_install_research(pip: Path, install_root: Path, *, minimal: bool) -> list[Result]:
     """Install the `[research]` extra (Crawl4AI · unstructured · OCR libs) into the venv with the CPU torch index
     (never CUDA). Skipped under `--minimal`. `knowledge_worker` + `SageRecorder` depend on this.
@@ -196,11 +215,8 @@ def _pip_install_research(pip: Path, install_root: Path, *, minimal: bool) -> li
                        "Re-run without --minimal for Crawl4AI + unstructured (knowledge/Sage).")]
     cprint("  Installing the research pipeline ([research] — Crawl4AI · unstructured · OCR libs), "
            "CPU wheels only…", role="text_strong")
-    try:
-        subprocess.check_call([str(pip), "install", "--extra-index-url", TORCH_CPU_INDEX,
-                               "-e", f"{install_root}[research]"])
-    except subprocess.CalledProcessError as e:
-        return [Result("research", "fail", f"[research] install exited {e.returncode}",
+    if rc := pip_install_titan(pip, install_root, extra="[research]"):
+        return [Result("research", "fail", f"[research] install exited {rc}",
                        "Inspect the pip output above; re-run (or use --minimal to skip the research stack).")]
     return [Result("research", "ok",
                    "research pipeline installed (Crawl4AI · unstructured · html2text · CPU-only)")]
@@ -232,11 +248,8 @@ def run_venv_phase(install_root: Path, *, minimal: bool = False) -> list[Result]
 
     cprint("  Installing Titan core dependencies (pip install -e .) — this can take several minutes…",
            role="text_strong")
-    try:
-        subprocess.check_call([str(pip), "install", "--extra-index-url", TORCH_CPU_INDEX,
-                               "-e", str(install_root)])
-    except subprocess.CalledProcessError as e:
-        return [Result("pip", "fail", f"pip install exited {e.returncode}",
+    if rc := pip_install_titan(pip, install_root):
+        return [Result("pip", "fail", f"pip install exited {rc}",
                        "Inspect the pip output above; common causes: network, missing build tools (gcc).")]
     results.append(Result("pip", "ok", "core dependencies installed (CPU torch wheel)"))
 
@@ -309,6 +322,8 @@ def run_phases(*, state: dict, mode: Mode, install_root: Path, default: bool,
              lambda: run_systemd_phase(state, install_root, mode, default=default, prompter=prompter)),
             (PhaseDef("phase_console", "TC² Console Agent (owner UI)", "W8", None),
              lambda: run_console_phase(state, install_root, user=getpass.getuser())),
+            (PhaseDef("phase_channels", "Channels (Telegram and others)", "W1.d", None),
+             lambda: run_channels_phase(install_root, user=getpass.getuser())),
         ]
         return _walk(phases, state)
 
@@ -334,8 +349,8 @@ def run_phases(*, state: dict, mode: Mode, install_root: Path, default: bool,
         (PhaseDef("phase_4", "Inference autodetect", "W1.c", None),
          lambda: run_inference_phase(default=default, install_root=install_root, prompter=prompter,
                                      provider=inference_provider, key=inference_key)),
-        (PhaseDef("phase_5", "Comms (Telegram / X)", "W1.d", None),
-         lambda: run_comms_phase(default=default, state=state, prompter=prompter)),
+        (PhaseDef("phase_5", "Comms (Telegram)", "W1.d", None),
+         lambda: run_comms_phase(install_root=install_root, default=default, prompter=prompter)),
         (PhaseDef("phase_identity", "Genesis identity (name · Maker · directives)", "W1.f", None),
          lambda: run_genesis_inputs_phase(install_root, mode, state,
                                           prompter=prompter, default=default,
@@ -348,9 +363,11 @@ def run_phases(*, state: dict, mode: Mode, install_root: Path, default: bool,
          lambda: run_systemd_phase(state, install_root, mode, default=default, prompter=prompter)),
         (PhaseDef("phase_console", "TC² Console Agent (owner UI — the sole shipped front-end)", "W8", None),
          lambda: run_console_phase(state, install_root, user=getpass.getuser())),
+        (PhaseDef("phase_channels", "Channels (Telegram and others)", "W1.d", None),
+         lambda: run_channels_phase(install_root, user=getpass.getuser())),
     ]
     if simulate:
-        phases = [p for p in phases if p[0].id not in ("phase_7", "phase_console")]
+        phases = [p for p in phases if p[0].id not in ("phase_7", "phase_console", "phase_channels")]
         phases.append(
             (PhaseDef("phase_simready", "Mainnet-readiness summary", "RFP §8/G7", None),
              lambda: [Result("readiness", "ok",
