@@ -90,6 +90,7 @@ def test_the_first_line_answers_and_the_second_is_left_alone(two, ask):
     asked, = first.asked
     assert (asked["model"], asked["key"]) == ("google/gemma-4-31b-it", "Bearer one") and not second.asked
     assert asked["reasoning"] == {"enabled": False} and asked["provider"]["data_collection"] == "deny"
+    assert 0 < asked["provider"]["max_price"]["prompt"] <= 0.2, "no house that asks three times as much for the same"
     assert asked["max_tokens"] > 0
 
 

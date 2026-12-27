@@ -25,6 +25,7 @@ _AT_OPENROUTER = {
 }
 #: Among the houses that serve a model: the fastest, none that keeps what he says for training, none that serves it cut down to 4 bits.
 _ROUTING = {"sort": "throughput", "data_collection": "deny", "quantizations": ["fp8", "fp16", "bf16", "unknown"]}
+_AT_MOST = {"google/gemma-4-31b-it": {"prompt": 0.20, "completion": 0.60}}
 
 #: How much of the time somebody waits belongs to the first line when there is one behind it: of 15 s, 9 and 6.
 FIRST_SHARE = 0.6
@@ -63,7 +64,8 @@ class Line:
         """What this line wants beside the common fields. `model` is its own name for it."""
         if not self.extra:
             return {}
-        return {**self.extra, "reasoning": {"effort": "low"} if model.rsplit("/", 1)[-1].startswith("gpt-oss") else {"enabled": False}}
+        routing = {**self.extra["provider"], **({"max_price": _AT_MOST[model]} if model in _AT_MOST else {})}
+        return {**self.extra, "provider": routing, "reasoning": {"effort": "low"} if model.rsplit("/", 1)[-1].startswith("gpt-oss") else {"enabled": False}}
 
     @property
     def resting(self) -> bool:
