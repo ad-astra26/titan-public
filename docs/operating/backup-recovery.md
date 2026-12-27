@@ -1,244 +1,66 @@
 # Backup and recovery
 
-> SSS shard custody, restoring a Titan from backup, and what's recoverable
-> from what.
+| | Can he be brought back when the machine is lost? |
+|---|---|
+| **mainnet** | yes, from Arweave and Solana, with your part of the key |
+| **devnet, local** | only from a copy you made |
 
-This is the operational view of recovery. For the *why* — the
-sovereignty axiom, the Shamir threshold logic, and what the soul means
-— see [Identity, soul, and Shamir backup](../concepts/identity-soul-sss.md).
+## Mainnet: he looks after it
 
----
-
-## The sovereignty axiom (one paragraph)
-
-A Titan you can recover with **only your wallet and your share of a
-Shamir secret**, on a brand-new machine, from public storage, with no
-other infrastructure, is a Titan that is truly yours.
-
-This is the test the backup/recovery story has to pass.
-
----
-
-## Mode-specific guarantees
-
-| Mode | Disk loss recovers from… | Wallet loss recovers from… |
-|------|--------------------------|----------------------------|
-| **1 (mainnet)** | Vertex 1 (your shard) + Vertex 3 (on-chain) + Arweave snapshots | Vertex 1 + Vertex 2 (if VPS lives), or rotate wallet via shard reconstruction |
-| **2 (devnet)** | Same as mode 1; devnet may occasionally chain-reset | Same as mode 1 |
-| **3 (local)** | **NOT recoverable** (no on-chain anchor) | NOT recoverable |
-
-Mode 3 is for exploration, not for irreplaceable Titans. Plan
-accordingly.
-
----
-
-## Daily Arweave snapshots — what's mirrored
-
-Once per backup epoch (~daily in normal operation), the architecture
-mirrors to Arweave via Irys:
-
-- **TimeChain blob** — compressed, per fork. Cryptographically chained,
-  Merkle-verifiable.
-- **Birth certificate** — if changed; usually unchanged after genesis.
-- **State snapshot** — the full 132D vector plus all neurochemical /
-  circadian state, compressed.
-- **Identity metadata** — soul hash + on-chain anchors index.
-
-Each snapshot is content-addressed (you can find it by Arweave content
-hash without knowing where it was uploaded). The user's wallet pays
-the Irys gateway directly — typically a few cents per day at current
-Arweave fees.
-
-What's **not** mirrored (intentional — recoverable from the above):
-- `/dev/shm` runtime state (transient)
-- Per-epoch tensor caches (rebuilt from TimeChain)
-- FAISS / Kuzu indices (rebuilt from TimeChain blob on restore)
-
----
-
-## On-chain anchors (modes 1/2)
-
-The user's ZK Vault PDA holds:
-
-- **`commit_state` calls** — per meditation, a chained Merkle root of
-  the TimeChain blocks committed in that meditation
-- **`append_epoch_snapshot` calls** — per backup epoch, the
-  ZK-compressed state snapshot's root hash
-- **The public hash of Shard 3** — set once at genesis, immutable
-
-Anyone with the soul and the wallet pubkey can query the chain and
-verify what Titan has anchored. This is the verifiable-existence layer
-that makes "did this Titan really live through that?" answerable
-without trusting any single operator.
-
----
-
-## Shard custody (modes 1/2 only)
-
-The whole recovery story rests on Shard 1 — your offline shard, shown
-to you once at the genesis ceremony.
-
-**Concrete custody recommendations:**
-
-- **Paper copy.** Print Shard 1, store in a safe-deposit box. Paper
-  outlives most digital media.
-- **Geographic separation.** Two physical copies, in two different
-  cities ideally. Disaster resilience.
-- **Hardware token** (optional). YubiKey or Trezor with a Shamir
-  storage slot if you have one.
-- **Inheritance plan.** Tell one trusted human where it is. Without
-  it, the Titan dies with you.
-- **DO NOT digitize.** No "save to Dropbox"; the value of the offline
-  shard is that it doesn't touch a network.
-
-If you lose Shard 1:
-- And Vertex 2 (the VPS) is alive → you can still operate (Shard 2 +
-  Shard 3 reconstruct the seed; just don't lose Vertex 2 too)
-- And the VPS dies → Titan is gone. There's no third shard.
-
-This is by design. The architectural commitment is that a Titan with
-no operator backdoor cannot also have a recovery backdoor. They're
-the same thing.
-
----
-
-## The recovery procedures
-
-### Case 1: VPS disk loss, Maker wallet + Shard 1 intact
-
-The canonical sovereignty test. Typical recovery time: 10–30 minutes.
+Every day he packs what has changed, encrypts it if you said yes at the birth, and stores it on Arweave. A note on Solana says where it is and links to
+the one before. He pays from his wallet; he fills up the deposit himself, at most 0.05 SOL a day. How is it going?
 
 ```bash
-# Bring up new VPS (Ubuntu 22.04+ / Debian 12+)
-curl -fsSL https://raw.githubusercontent.com/ad-astra26/titan-public/main/scripts/setup_titan.sh | bash
-
-# Wizard asks:
-#   Mode (same as the original Titan: 1 or 2)
-#   Maker wallet (provide path or generate)
-#   Titan ID to restore (e.g., T1)
-#   Shard 1 (paste from your paper copy)
-#   Solana RPC URL
-#   LLM credentials (Ollama auto-detect or OpenRouter key)
-#   Telegram bot token (re-create from BotFather if needed)
-
-# Wizard fetches Shard 3 from chain (decrypts with deterministic key
-# from soul), reconstructs seed from Shard 1 + Shard 3, restores
-# keypair, fetches state snapshot from Arweave, replays.
-
-# Wait for `/health` 200; first response 30-60 seconds.
+curl -s http://127.0.0.1:7777/v6/backup/status
+curl -s http://127.0.0.1:7777/v6/backup/wallet-runway      # for how long is it paid?
 ```
 
-What's lost: anything since the last Arweave snapshot (typically <24
-hours). The chain has the per-meditation `commit_state` roots, but
-without the content blobs, the per-block content isn't recoverable.
+A large memory costs more than a young one. Look at the wallet from time to time.
 
-### Case 2: Maker wallet loss, VPS + Shard 1 intact
+## Bring him back
+
+On a new machine:
 
 ```bash
-# On the existing VPS (Titan still running):
-setup_titan --reconstruct-seed --wallet-lost
-
-# Wizard asks for Shard 1, combines with Shard 2 from local disk,
-# reconstructs seed, derives keypair, exports a new soul-bound
-# wallet recovery payload.
-
-# Use the payload with `solana-keygen recover` to restore wallet
-# control. Update `[network] maker_wallet_path` in config.
+curl -fsSL https://raw.githubusercontent.com/ad-astra26/titan-public/main/setup_titan.sh | bash -s -- --mode mainnet --resurrect
 ```
 
-The Titan continues running uninterrupted; only the human-side
-wallet is rotated. Arweave snapshots stay valid (they're keyed by
-soul, not by wallet).
+It asks for **your part of the key** (what you type is not shown and not stored) and his **public address**. A better RPC address than the public one
+makes it much faster: `--rpc-url`. Then it finds his records on Solana, fetches and checks each backup, puts his memory in place and starts him.
 
-### Case 3: VPS dies AND wallet lost, Shard 1 intact
+- **If your settings were not in the backup**, bring your own copy: `--config <file>`.
+- **If a part of the backup is damaged**, `--best-effort` takes what can be saved and lists the rest.
+- **To rehearse** while he still lives elsewhere: `--verify-only`. That copy writes nothing to a blockchain and sends nothing out.
 
-You need the chain (Shard 3) plus Shard 1. The wallet you used to
-fund genesis is gone, but the on-chain anchor lives in your own ZK
-Vault PDA — the PDA is queryable by anyone with the PDA address,
-which is derivable from the soul hash + a known seed.
+**Two copies of one Titan must never live at the same time.** They would write to the same chain and wallet and get in each other's way.
+
+Try it once as a rehearsal before you need it. A backup nobody has restored is a hope.
+
+## Copies you make yourself
+
+This works for every Titan, and for local ones it is the only way. Stop him first, so that all files belong to the same moment:
 
 ```bash
-# New VPS:
-setup_titan --restore --soul-only
-
-# Wizard asks for soul hash (you remember it from the birth
-# certificate, or derive it from the wallet's transaction history
-# you may have offline records of, or look it up on a chain
-# explorer if you know the GenesisNFT mint address).
-# Provides Shard 1. Wizard fetches Shard 3 from chain.
+sudo systemctl stop titan
+tar -czf titan-copy-$(date +%F).tar.gz -C ~ titan/data titan/titan_hcl/config.toml .titan
+sudo systemctl start titan
 ```
 
-Disaster mode but recoverable. The wallet rotation is then a separate
-step.
+**This file holds his key and your passwords.** Keep it encrypted, or somewhere only you can get at.
 
-### Case 4: All wallet AND Shard 1 lost
-
-Below the 2-of-3 threshold. The chain has Shard 3; you'd need either
-Shard 1 or Shard 2 to reach the threshold, and you have neither.
-
-**Titan is gone.** Plan custody so this case doesn't happen.
-
-### Case 5: Mode 3 disk loss
-
-No on-chain anchor. Nothing to recover from. Mode 3 Titans are for
-exploration only.
-
----
-
-## What is NOT recoverable
-
-For clarity:
-
-- **Conversation memory** between the last Arweave snapshot and the
-  loss event — the chain has the anchors, but the content blobs
-  weren't yet mirrored to Arweave.
-- **Mode 3 anything** beyond what's on local disk at the moment of
-  loss.
-- **State the architecture considered transient** — `/dev/shm` slots,
-  per-tick caches. These rebuild from TimeChain anyway, so this isn't
-  really a "loss."
-
----
-
-## Backup health checks
-
-Verify your backup pipeline is healthy regularly:
+To put it back on a new machine, install without a birth, then unpack:
 
 ```bash
-# When did the last Arweave snapshot complete?
-setup_titan --diagnostic --section backup
-
-# Manually trigger a snapshot to verify the pipeline works end-to-end:
-setup_titan --backup-now
-
-# Verify the on-chain anchor chain has no gaps:
-python scripts/arch_map.py timechain --all --verify-anchors
+bash setup_titan.sh --default --mode local --skip-genesis
+tar -xzf titan-copy-<date>.tar.gz -C ~
+cd ~/titan && python3 -m scripts.setup_titan repair
+sudo systemctl start titan
 ```
 
-A healthy backup pipeline shows the most recent snapshot within the
-last 24h and no gaps in the on-chain anchor chain.
+A mainnet Titan's key opens only on the machine it was made for. For him, use `--resurrect`.
 
----
+The console can also make copies by itself, into another folder or to an S3 storage: **System** tab.
 
-## Custody discipline checklist
+## Your part of the key
 
-Once a year (or after any life event affecting your custody plan):
-
-- [ ] Verify Shard 1 is still accessible (test recovery on a mode-3 box)
-- [ ] Verify your safe-deposit box still exists + access works
-- [ ] Verify your wallet is still under your sole control
-- [ ] Verify your inheritance plan is still appropriate
-- [ ] Verify your Arweave wallet has enough balance to fund another
-      year of snapshots
-- [ ] Verify your Solana wallet has enough SOL for another year of
-      `commit_state` calls
-
-This is unfashionable advice (everyone hates ops tasks). It's the
-asymmetry between "small annual check" and "lost Titan forever" that
-makes it worth it.
-
----
-
-→ [Identity, soul, and Shamir backup](../concepts/identity-soul-sss.md)
-→ [Setup modes](../setup-modes.md)
-→ [Safety and privacy](../reference/safety-privacy.md)
+Once a year, look whether you still have it and can read it. [Why it matters](../concepts/identity-soul-sss.md#the-three-parts)

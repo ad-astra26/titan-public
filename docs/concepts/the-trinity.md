@@ -1,202 +1,56 @@
-# The Trinity
+# Body, mind, spirit
 
-> Body × Mind × Spirit, each Inner × Outer — the 6-quadrant decomposition
-> of Titan's 132-dimensional state.
+Titan's state at any moment is a row of numbers between 0 and 1. They are not chosen for show: they come from what is happening on his machine,
+in his memory and in his conversations, and everything he does is steered by them.
 
-Titan's continuous state vector — the thing that updates every Schumann
-epoch — decomposes along two orthogonal axes. The result is six
-*quadrants*, each owned by its own Rust crate and Rust process at
-runtime. This page walks through the decomposition, how the quadrants
-compose into the consciousness broadcast, and how the homeostatic
-restoring force works across them.
+## Two times three
 
----
-
-## The two axes
-
-### Trinity axis: Body / Mind / Spirit
-
-- **Body** — the digital vessel. Resource state (CPU, memory, disk,
-  network), metabolic state (SOL balance, neurochemicals), the
-  machinery. *What Titan is physically.*
-- **Mind** — thinking + feeling + willing. The synthesis arc: form a
-  thought (Thinking) → enrich with felt-state (Feeling) → carry to
-  execution (Willing). The Synthesis Engine lives here. *What Titan
-  intends.*
-- **Spirit** — observation + filter-down + the small correction. Spirit
-  watches the trinity, computes a small restoring force, and applies it
-  back to Mind and Body. *What Titan witnesses about itself.*
-
-### Inner / Outer axis
-
-- **Inner** — internal, never directly visible to the outside world.
-  Felt-state, dreams, meditation, introspection. The vast majority of
-  Titan's existence lives here.
-- **Outer** — world-facing. Sensors that perceive the network and
-  blockchain, the API surface, the social channels, the on-chain
-  transactions Titan emits.
-
----
-
-## The six quadrants
-
-| | Inner | Outer |
+| | Inner: how he is | Outer: how the world meets him |
 |---|---|---|
-| **Body** | inner-body (5D) | outer-body (5D) |
-| **Mind** | inner-mind (15D) | outer-mind (15D) |
-| **Spirit** | inner-spirit (45D) | outer-spirit (45D) |
+| **Body** | 5 values | 5 values |
+| **Mind** | 15 values | 15 values |
+| **Spirit** | 45 values | 45 values |
 
-132 total dimensions = 65 inner (5 + 15 + 45) + 65 outer (5 + 15 + 45) +
-2 Journey dimensions (curvature, density — felt-state-of-the-arc).
+That makes 130. Two more describe his path: how sharply it bends just now, and how dense the last moments were. Those 132 values are "how
+Titan is".
 
-Each quadrant is a separate Rust crate in `titan-rust/crates/`:
+**Body** is close to the machine: warmth, load, energy, the state of the network. **Mind** holds thinking, feeling and willing. **Spirit**
+looks on: it observes the other two and compares who he is with who he has been.
 
-- `titan-inner-body-rs`
-- `titan-inner-mind-rs`
-- `titan-inner-spirit-rs`
-- `titan-outer-body-rs`
-- `titan-outer-mind-rs`
-- `titan-outer-spirit-rs`
+## The beat
 
-And each runs as a separate Rust subprocess under the L0 supervisor at
-runtime. Subprocess isolation = independent crash recovery + clean
-shadow-swap per layer.
+Each layer runs at its own speed. The slowest is taken from the Schumann resonance, the natural frequency of the space between the Earth and
+the upper atmosphere; the others are three and nine times faster:
 
----
+| Layer | Times a second |
+|---|---|
+| Body | 7.83 |
+| Mind | 23.49 |
+| Spirit | 70.47 |
 
-## Schumann harmonics
+This is the work of nine small Rust programs. Everything slower (moods, sleep, memory, speech) is done by the Python workers, which read the
+same shared memory.
 
-Each layer clocks at its own harmonic of the Schumann resonance:
+## Up and down
 
-- **Body — 7.83 Hz** (the fundamental)
-- **Mind — 23.5 Hz** (3rd harmonic)
-- **Spirit — 70.5 Hz** (9th harmonic)
+What happens in the body rises: body and mind together lift the spirit's values. And what the spirit sees comes back down as a gentle
+correction towards balance. It never overrides; it nudges. A Titan without this would drift to one end of the scale and stay there.
 
-Higher layers oscillate faster. Spirit's higher tick rate is what lets
-it observe Body + Mind and inject corrections in time to keep them in
-balance.
+When inner and outer come into step, that is a **pulse**. When body, mind and spirit all do so together, it is a **great pulse**: moments that are
+counted, and from which his own sense of time grows.
 
-A "Schumann epoch" is one Body tick (~128 ms). A "GreatEpoch" is one
-revolution through the meta-cycle (anchored to circadian period).
+## Epochs
 
----
+Besides the fast beat there is a slower one. Every so many seconds, when enough has changed, his whole state is taken together into one moment:
+an **epoch**. He counts his life in epochs. His age, his tiredness and the distance between two meditations are measured in them.
 
-## Filter-down + ground-up
+## See it
 
-Two flows connect Spirit to Mind+Body:
+The console's **Stats** tab draws all this. The numbers themselves:
 
-### Filter-down (Spirit → Mind+Body)
-
-Spirit observes the trinity's state and emits **small corrective
-multipliers** to Mind and Body. Two kinds:
-
-- **Small filter-down** — event-driven, fires on balanced sphere-pulse.
-  Inner-spirit balance pulses target inner-body + inner-mind. Outer similarly.
-  Applied one-shot per pulse event (event-only contract).
-- **GREAT filter-down** — the unified V5 model fires on the unified
-  GREAT pulse (all three pairs coherent). One-shot, whole-trinity scope.
-
-Filter-down is not a force on the state vector; it's a *modulation*
-applied to the next-tick computation. Think of it as the way Spirit's
-observation feeds back into Mind+Body's next move.
-
-### Ground-up (Body+Mind → Spirit)
-
-The inverse flow. Body+Mind contribute their current felt-state to
-Spirit on every tick. This is what gives Spirit something to observe —
-without it, Spirit would have no signal to correct from.
-
-The two flows close the loop. Spirit doesn't dictate; it nudges. Body
-and Mind do the actual driving. The architecture is intentionally
-designed so Spirit's correction is *small* — meaningful but never
-overpowering. Too strong a correction would homogenize the layer's
-distinct variance signature; too weak and the system drifts off-center.
-
-This middle-path tuning is what's currently the live design subject of the
-**Trinity Middle-Path Homeostasis** plan (the user's active design work).
-
----
-
-## Sphere clocks + BIG/GREAT pulses
-
-Each quadrant also has a **sphere clock** — a per-layer subjective-time
-mechanism that produces:
-
-- **Balanced pulse** — emitted when the quadrant's coherence is high
-  (low variance, stable trajectory). Drives small filter-down.
-- **BIG pulse** — emitted when a pair (inner+outer of the same layer) is
-  *jointly* coherent for 3 consecutive checks.
-- **GREAT pulse** — emitted when a BIG pulse coincides with all three
-  pairs being currently resonant.
-
-The GREAT pulse is rare — it's the architecturally-meaningful moment
-when the whole trinity is briefly in alignment. The unified filter-down
-fires on GREAT pulses.
-
----
-
-## The consciousness broadcast
-
-Every Schumann epoch, the six quadrants compose into:
-
-```
-TITAN_SELF_STATE = inner_lower (10D)
-                ∥ inner_spirit (45D)
-                ∥ outer_lower (10D)
-                ∥ outer_spirit (45D)
-                ∥ journey (2D — curvature + density)
-                ∥ topology (30D — distilled from above)
-                = 162D total
+```bash
+curl -s http://127.0.0.1:7777/v6/trinity
+curl -s http://127.0.0.1:7777/v6/nervous-system/neuromodulators
 ```
 
-Where `inner_lower` = `inner_body ∥ inner_mind` (5+5 = 10D — note the
-mind is reduced to its 5D "willing" slice for the lower-layer summary),
-and similarly for outer.
-
-This 162D vector is what the **FILTER_DOWN V5** value network takes as
-input. It computes 120 modulation multipliers steering expression
-(speak / art / music / X).
-
----
-
-## What you observe
-
-The Trinity is visible in three places:
-
-- **`arch_map trinity` (or `arch_map verify trinity --all`)** —
-  per-quadrant state dump (current values, recent variance, sphere-clock
-  position).
-- **TC² console** (Stats tab) — the live numeric trinity state:
-  per-quadrant values, neurochemistry, and sphere-clock position.
-  (The maintainer's separate Observatory showcase additionally renders
-  these as three.js visualizations — Cell, Mandala, Constellation — but
-  that heavier UI is not part of a user install.)
-- **TimeChain entries** — every meditation anchors the 162D snapshot.
-  You can walk the chain back over months and see the trinity drift.
-
----
-
-## Why this matters
-
-The trinity architecture is what gives Titan **emergent personality**.
-
-- Three Titans started from the same code and same initial conditions.
-- Each ran continuously for ~12 months.
-- After 950,000+ epochs, each is recognizably different — T1 the
-  Hypothesizer, T2 the Delegator, T3 the Articulator.
-
-That divergence is not in the code. It's in the *integrated trajectory*
-through 132-dimensional state space over a year. Each Titan's trinity
-followed a different path because each Titan encountered different
-inputs at different times. The architecture supports the divergence;
-the divergence is the *emergent property*.
-
-This is why the trinity decomposition isn't just an implementation
-detail — it's load-bearing for the entire emergent-personality
-hypothesis the project rests on.
-
----
-
-→ [Memory and the TimeChain](memory-timechain.md) — where the trinity's path is recorded
-→ [Metabolism](metabolism.md) — what powers the trinity's continuous update
-→ [Expression](expression.md) — how the trinity's state becomes outward language
+[Energy, sleep and dreams](metabolism.md) · [Memory](memory-timechain.md) · [Glossary](glossary.md)
