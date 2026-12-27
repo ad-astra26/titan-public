@@ -143,6 +143,7 @@
 "inference.ollama_cloud_heavy_models" = {type="list", constraint="", reload="hot", owner=["agno_worker", "llm", "synthesis"], sensitive=false}
 "inference.ollama_cloud_light_models" = {type="list", constraint="", reload="hot", owner=["agno_worker", "llm", "synthesis"], sensitive=false}
 "inference.openrouter_api_key" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=true}
+"inference.openrouter_base_url" = {type="str", constraint="", reload="restart_required", owner=["agno_worker", "llm"], sensitive=false}
 "inference.venice_api_key" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=true}
 "inference.venice_client_cookie" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=true}
 "inference.venice_fast_model" = {type="str", constraint="", reload="hot", owner=["agno_worker", "llm"], sensitive=false}

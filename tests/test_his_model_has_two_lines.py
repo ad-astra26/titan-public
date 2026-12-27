@@ -177,3 +177,13 @@ def test_each_call_says_what_it_cost(two, caplog):
 def test_no_chat_model_is_without_an_upper_length(name):
     model = get_provider(name, {f"{name}_api_key": "k", "custom_llm_api_key": "k"}).get_agno_model()
     assert model.max_tokens
+
+
+def test_the_kernel_knows_every_setting_the_lines_read():
+    import re
+    import tomllib
+    from pathlib import Path
+    known = tomllib.loads((Path(lines.__file__).parents[1] / "config_schema.toml").read_text())
+    known = {k for table in known.values() if isinstance(table, dict) for k in table} | set(known)
+    read = set(re.findall(r'cfg\.get\("(\w+)"', Path(lines.__file__).read_text())) - {"api_key"}
+    assert {"openrouter_base_url", "inference_backup"} <= read and {f"inference.{k}" for k in read} <= known, "the kernel refuses to boot on a setting its schema does not have"

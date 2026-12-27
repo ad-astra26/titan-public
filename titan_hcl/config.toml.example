@@ -105,6 +105,7 @@ inference_backup = ""
 # internal_inference_provider = "ollama_cloud"
 # OpenRouter API key. It serves the models named below; any model of theirs works by its full name there ("google/gemma-4-31b-it").
 openrouter_api_key = ""
+openrouter_base_url = "https://openrouter.ai/api/v1"
 # Venice AI API key (paid API credits — alternative to session auth)
 venice_api_key = "YOUR_VENICE_KEY"
 # Venice session auth (Pro plan — no API credits needed)
