@@ -198,8 +198,8 @@ def felt_teaching_worker_main(recv_queue, send_queue, name: str,
     provider = None
     try:
         inference_cfg = (get_params("inference") or {})
-        from titan_hcl.inference import any_key, get_provider as _get_provider, resolve_internal_provider_name
-        if any_key(inference_cfg):
+        from titan_hcl.inference import has_a_model, get_provider as _get_provider, resolve_internal_provider_name
+        if has_a_model(inference_cfg):
             provider = _get_provider(
                 resolve_internal_provider_name(inference_cfg), inference_cfg)
     except Exception as e:  # noqa: BLE001

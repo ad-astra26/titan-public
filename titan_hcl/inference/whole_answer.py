@@ -57,7 +57,7 @@ class WholeAnswerModel(OpenAILike):
 
     async def ainvoke(self, *args, **kwargs):
         asked = _lines.in_order(self.lines, True) or self.lines[:1]
-        deadline = time.monotonic() + (asked[0].patience(self.answer_within_s) if asked else self.answer_within_s)
+        deadline = _lines.give_up_at(asked[0] if asked else None, self.answer_within_s)
         if not asked:
             return await self._whole_answer(deadline, *args, **kwargs)
         for line in asked:

@@ -5,7 +5,7 @@ from typing import Any, Callable
 
 from .base import InferenceProvider
 from .venice import VeniceProvider, VeniceSessionProvider
-from .lines import any_key
+from .lines import lines as _lines
 from .openrouter import OpenRouterProvider
 from .ollama_cloud import OllamaCloudProvider, TASK_MODEL_MAP, get_model_for_task
 from .custom import CustomProvider
@@ -15,7 +15,7 @@ __all__ = [
     "VeniceProvider",
     "VeniceSessionProvider",
     "OpenRouterProvider",
-    "any_key",
+    "has_a_model",
     "OllamaCloudProvider",
     "CustomProvider",
     "get_provider",
@@ -65,3 +65,11 @@ def resolve_internal_provider_name(cfg: dict[str, Any] | None = None) -> str:
             "(no hardcoded default)."
         )
     return name
+
+
+def has_a_model(cfg: dict[str, Any]) -> bool:
+    """Is there a model for his own work? A cloud needs a key, a server of one's own does not."""
+    name = resolve_internal_provider_name(cfg)
+    if name in ("ollama_cloud", "openrouter"):
+        return any(line.key for line in _lines(cfg, name, ""))
+    return bool(getattr(get_provider(name, cfg), "_api_key", True))

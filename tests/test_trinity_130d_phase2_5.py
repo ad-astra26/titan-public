@@ -1,7 +1,9 @@
 """tests/test_trinity_130d_phase2_5.py — closure unit tests."""
 from __future__ import annotations
 
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -740,9 +742,9 @@ class TestL4PerInputToDimMapping:
         assert full == block_state
 
     def test_partial_reason_classifier(self):
-        # Import the arch_map diagnostic (defined alongside the classifier).
-        import sys
-        from pathlib import Path
+        # A tool for those who develop him; an installation has none.
+        if not (Path(__file__).parent.parent / "scripts" / "arch_map.py").exists():
+            pytest.skip("the classifier is part of a tool for his developers")
         sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
         try:
             from arch_map import _dim_live_partial_reason

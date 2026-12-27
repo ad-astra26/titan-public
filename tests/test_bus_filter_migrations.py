@@ -197,7 +197,7 @@ def test_state_register_filter_matches_process_bus_message_chain():
         })
         assert flt == expected, (
             f"state_register filter drift: expected {expected}, got {flt}. "
-            f"Run scripts/migrate_bus_filters.py and re-extract.")
+            "If the subscription changed on purpose, change it here too.")
     finally:
         sr.stop()
 

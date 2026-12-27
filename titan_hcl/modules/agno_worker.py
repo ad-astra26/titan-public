@@ -559,6 +559,20 @@ def _what_he_said(run_output) -> str:
     return str(run_output.content if hasattr(run_output, "content") else run_output)
 
 
+#: Of the time the API waits for him: what he needs after the model, to speak in its place, to check and to send.
+_AFTER_THE_MODEL_S = 5.0
+
+
+def _somebody_waits(payload: dict) -> None:
+    """This turn's model has until the API gives up, counted from the moment the question was sent: what he did
+    before asking it is part of the wait. Otherwise a slow model outlasts the API, and instead of his own words an
+    error is all that arrives.
+    """
+    from titan_hcl.inference.lines import NEEDED_BY
+    gone = max(0.0, time.time() - float(payload.get("ts") or time.time()))
+    NEEDED_BY.set(time.monotonic() + max(0.0, float(payload.get("timeout") or 90.0) - gone - _AFTER_THE_MODEL_S))
+
+
 async def _in_his_own_words() -> str:
     def say():
         from titan_hcl.logic.felt_words import without_a_model     # only now: it brings 23 MB, and most days it is not needed
@@ -573,6 +587,7 @@ async def _handle_chat_request(msg: dict, agent, worker_plugin, send_queue,
     enter_request_scope()
 
     payload = msg.get("payload", {}) or {}
+    _somebody_waits(payload)
     src = msg.get("src", "")
     rid = msg.get("rid")
     request_id = payload.get("request_id", rid or "")
@@ -956,6 +971,7 @@ async def _handle_chat_stream_request(msg: dict, agent, worker_plugin,
     enter_request_scope()
 
     payload = msg.get("payload", {}) or {}
+    _somebody_waits(payload)
     src = msg.get("src", "")
     rid = msg.get("rid")
     request_id = payload.get("request_id", rid or "")

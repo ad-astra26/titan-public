@@ -1,5 +1,7 @@
 """Tests for the Output Verification Gate (OVG)."""
 
+from pathlib import Path
+
 import pytest
 from titan_hcl.logic.output_verifier import (
     OutputVerifier, OVGResult,
@@ -37,7 +39,7 @@ class TestDirectiveGate:
         assert any("Sovereign Integrity" in v for v in violations)
 
     def test_internal_path_leak_blocked(self):
-        ok, violations = self.ov._check_directives("My code is in /home/youruser/projects")
+        ok, violations = self.ov._check_directives(f"My code is in {Path.home()}/projects")
         assert not ok
         assert any("Sovereign Integrity" in v for v in violations)
 

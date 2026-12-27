@@ -7,6 +7,7 @@ from typing import Any, AsyncIterator, Optional
 
 import httpx
 
+from .lines import needs_none
 from .base import InferenceProvider
 
 logger = logging.getLogger(__name__)
@@ -20,11 +21,11 @@ class CustomProvider(InferenceProvider):
 
     def __init__(self, cfg: dict[str, Any]):
         """Build from [inference] config block."""
-        self._api_key = cfg.get("custom_llm_api_key", cfg.get("api_key", ""))
         self._model = cfg.get("custom_model_id", _DEFAULT_MODEL)
         self._base_url = cfg.get(
             "custom_base_url", _DEFAULT_BASE_URL
         ).rstrip("/")
+        self._api_key = cfg.get("custom_llm_api_key") or cfg.get("api_key") or needs_none(self._base_url)
         self._provider_name = cfg.get("custom_provider_name", "CustomLLM")
         self._model_class_map = {
             "fast":  cfg.get("custom_fast_model",  self._model),

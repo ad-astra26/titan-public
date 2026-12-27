@@ -15,6 +15,20 @@ logger = logging.getLogger(__name__)
 #: Set by whoever asks a model while a person waits.
 A_PERSON_WAITS: ContextVar[bool] = ContextVar("a_person_waits", default=False)
 
+#: Until when (`time.monotonic()`) somebody waits for what is being asked. Later nobody hears the answer, however patient a line may be.
+NEEDED_BY: ContextVar[Optional[float]] = ContextVar("needed_by", default=None)
+
+
+@contextlib.contextmanager
+def needed_within(seconds: float):
+    """What is asked in here is of no use after `seconds`."""
+    before = NEEDED_BY.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        NEEDED_BY.reset(before)
+
+
 #: What a model is called at OpenRouter. A name with a "/" is one of theirs already, so any other model of theirs can stand in the config as it is.
 _AT_OPENROUTER = {
     "gemma4:31b": "google/gemma-4-31b-it",
@@ -33,7 +47,7 @@ _AT_MOST = {"google/gemma-4-31b-it": {"prompt": 0.20, "completion": 0.60}}
 FIRST_SHARE = 0.6
 
 #: How long a model on the user's own machine may take for one answer, whoever asks. An ordinary processor reads some 50 to 100 tokens a second, and what
-#: he brings to a conversation is a few thousand. Below the 90 s after which the API gives up (`AgnoBridgeClient`).
+#: he brings to a conversation is a few thousand. Never longer than somebody waits for it (`NEEDED_BY`).
 AT_HOME_S = 80.0
 
 #: When the first line says that its key's limit or its credit is used up (402, 403), something may be running away. The second line then answers
@@ -123,7 +137,7 @@ def lines(cfg: dict[str, Any], first: str, main_model: str) -> list[Line]:
     ollama = str(cfg.get("ollama_cloud_base_url") or "https://ollama.com/v1").rstrip("/").replace("://api.ollama.com", "://ollama.com")
     named = frozenset(filter(None, (cfg.get("ollama_cloud_light_model"), cfg.get("ollama_cloud_heavy_model"))))
     known = {
-        "ollama_cloud": lambda: Line("ollama_cloud", ollama, cfg.get("ollama_cloud_api_key") or "", main_model, has=named),
+        "ollama_cloud": lambda: Line("ollama_cloud", ollama, cfg.get("ollama_cloud_api_key") or needs_none(ollama), main_model, has=named),
         "openrouter": lambda: Line("openrouter", str(cfg.get("openrouter_base_url") or "https://openrouter.ai/api/v1").rstrip("/"),
                                    cfg.get("openrouter_api_key") or "", main_model, _AT_OPENROUTER,
                                    extra={"provider": _ROUTING, "usage": {"include": True}}, called=_CALLED),
@@ -138,8 +152,12 @@ def lines(cfg: dict[str, Any], first: str, main_model: str) -> list[Line]:
     return [front] + ([second] if second and second.key else [])
 
 
-def any_key(cfg: dict[str, Any]) -> bool:
-    return bool(cfg.get("ollama_cloud_api_key") or cfg.get("openrouter_api_key"))
+def needs_none(url: str) -> str:
+    """What to send as the key when there is none: a server of one's own does not look at it, but the client refuses
+    an empty one. "" for a cloud, where a missing key must be seen as missing.
+    """
+    host = urlsplit(url).hostname or ""
+    return "" if host == "ollama.com" or host.endswith(".ollama.com") or host == "api.openai.com" else "none"
 
 
 def in_order(lines_: list[Line], a_person_waits: bool) -> list[Line]:
@@ -151,6 +169,13 @@ def in_order(lines_: list[Line], a_person_waits: bool) -> list[Line]:
         logger.warning("[Lines] %s is spent and the line behind it has stood in %d times today: no more", first.name, ANSWERS_WHEN_SPENT)
         behind = []
     return [ln for ln in [first, *behind] if not ln.resting]
+
+
+def give_up_at(line: Optional[Line], seconds: float) -> float:
+    """When to stop waiting for `line`, where a cloud would get `seconds`."""
+    needed = NEEDED_BY.get()
+    at = time.monotonic() + (line.patience(seconds) if line else seconds)
+    return at if needed is None else min(at, needed)
 
 
 def asks(lines_: list[Line], line: Line) -> None:

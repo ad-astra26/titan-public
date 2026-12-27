@@ -159,7 +159,7 @@ def test_without_a_second_line_nothing_changes(two):
     first, second = two
     first.way = 503
     assert _asks_for_a_person(_he(two, inference_backup="")) == "" and not second.asked
-    assert [ln.name for ln in _he(two, ollama_cloud_api_key="")._lines] == ["openrouter"], "a line without a key is none"
+    assert [ln.name for ln in _he(two, ollama_cloud_api_key="", ollama_cloud_base_url="https://ollama.com/v1")._lines] == ["openrouter"], "a cloud without a key is none"
 
 
 def test_his_size_classes_are_found_at_the_first_line(two):

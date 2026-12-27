@@ -87,15 +87,12 @@ def run_diagnostic(*, api_port: int = DEFAULT_API_PORT) -> int:
         for line in (logs.stdout or logs.stderr or "(no journal access)").splitlines()[-15:]:
             print(f"      {line}")
 
-    # 3. deep view via the existing dev tool (wrapped, clearly labelled advanced)
+    # 3. for his developers: the deep view of a tool that an installation does not have
     py = _venv_python(root)
     arch_map = root / "scripts" / "arch_map.py"
     if py.exists() and arch_map.exists():
         cprint("\n  Advanced (arch_map health) ─────────────────────────────", role="text_muted")
         subprocess.run([str(py), str(arch_map), "health", "--titan", titan_id], cwd=str(root))
-    else:
-        cprint("\n  (Install the venv to unlock the advanced `arch_map health` view.)",
-               role="text_muted")
     return 0
 
 

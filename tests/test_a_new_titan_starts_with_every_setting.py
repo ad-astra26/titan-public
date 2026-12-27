@@ -43,7 +43,8 @@ def test_every_declared_setting_is_in_the_example_or_has_a_reason(example, decla
 
 
 def test_the_list_of_reasons_is_not_stale(example, declared):
-    gone = sorted(set(NOT_IN_THE_EXAMPLE) - declared)
+    one_titans_own = {k for k in NOT_IN_THE_EXAMPLE if re.search(r"\.T\d\.", k)}          # declared only where that Titan lives
+    gone = sorted(set(NOT_IN_THE_EXAMPLE) - declared - one_titans_own)
     there = sorted(set(NOT_IN_THE_EXAMPLE) & set(_flatten(example)))
     assert not gone and not there, f"no longer declared: {gone}; in the example after all: {there}"
 

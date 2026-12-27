@@ -15,8 +15,8 @@ class TestOuterMindTensor15D:
         "(trinity dim formula source reframe to widen substrate signal). Legacy assertion expected result[1]/[4] > 0.7 "
         "from a single assessment_stats injection; current derives knowledge retrieval / communication clarity from "
         "multi-source substrate (mean_score is one of several inputs, not the dominant signal). Live behavior verified "
-        "via /v6/trinity/outer + arch_map services. Re-enable once dim-source mix is replayed into a fresh fixture "
-        "(separate session, scope = test rewrite not code change)."
+        "via /v6/trinity/outer. Re-enable once dim-source mix is replayed into a fresh fixture (separate session, "
+        "scope = test rewrite not code change)."
     ))
     def test_thinking_from_assessment(self):
         from titan_hcl.logic.outer_mind_tensor import collect_outer_mind_15d

@@ -71,7 +71,7 @@ def _run_consciousness_epoch(consciousness: dict, body_state: dict, mind_state: 
             logger.warning(
                 "[SpiritWorker] Consciousness epoch %d collapsing to 67D — "
                 "outer_state missing outer_mind_15d=%s outer_spirit_45d=%s. "
-                "Investigate: arch_map symmetries --titan <T> + grep "
+                "Investigate: grep "
                 "OUTER_TRINITY producer.",
                 epoch_id,
                 ostate.get("outer_mind_15d") is not None,

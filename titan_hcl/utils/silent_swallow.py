@@ -49,7 +49,7 @@ def swallow_warn(prefix: str, exc: BaseException, *,
     if is_first or is_throttled:
         log.warning(
             "%s — %s (count=%d, key=%s, throttle=%d). "
-            "See arch_map silent-swallows --runtime + warning_monitor.",
+            "All of them: GET /v4/warning-monitor.",
             prefix, msg_str, count, k, throttle,
             exc_info=first_warn_exc_info,
         )

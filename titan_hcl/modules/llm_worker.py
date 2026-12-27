@@ -7,6 +7,7 @@ import time
 from titan_hcl import bus
 from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
+from titan_hcl.inference.lines import needed_within
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +54,8 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
     ollama_cloud = None
     try:
-        from titan_hcl.inference import any_key, get_provider, resolve_internal_provider_name
-        if any_key(config):
+        from titan_hcl.inference import has_a_model, get_provider, resolve_internal_provider_name
+        if has_a_model(config):
             ollama_cloud = get_provider(
                 resolve_internal_provider_name(config), config)
             logger.info(
@@ -286,7 +287,8 @@ def _handle_distill(msg: dict, ollama_cloud, send_queue, name: str,
         if temperature_override is not None:
             # Reserved for future provider API support; currently no-op.
             pass
-        result = loop.run_until_complete(ollama_cloud.distill(**kwargs))
+        with needed_within(left):
+            result = loop.run_until_complete(ollama_cloud.distill(**kwargs))
 
         if post_hook:
             # llm_pipeline.verify_post_async gates the output via OVG.
@@ -353,8 +355,8 @@ def _handle_score(msg: dict, ollama_cloud, send_queue, name: str,
             score_kwargs["model"] = model_override
         # OllamaCloudProvider.score is positional (prompt, model, timeout)
         # per the no-shim retirement direction.
-        score_value = loop.run_until_complete(
-            ollama_cloud.score(**score_kwargs))
+        with needed_within(left):
+            score_value = loop.run_until_complete(ollama_cloud.score(**score_kwargs))
         _send_msg(send_queue, bus.LLM_SCORE_RESPONSE, name, src, {
             "score": float(score_value),
             "model": model_override or "",

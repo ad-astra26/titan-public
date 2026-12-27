@@ -171,6 +171,7 @@ class AgnoBridgeClient:
             "claims_sub": claims_sub,
             "ip_hash": ip_hash,
             "prefer_streaming": False,
+            "timeout": self._timeout,
             "ts": time.time(),
         }
         if not self._send_request(rid, bus.CHAT_REQUEST, payload):
@@ -231,6 +232,7 @@ class AgnoBridgeClient:
             "ip_hash": ip_hash,
             "stream": True,
             "prefer_streaming": True,
+            "timeout": self._timeout,
             "ts": time.time(),
         }
         if not self._send_request(rid, bus.CHAT_STREAM_REQUEST, payload):
