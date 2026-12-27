@@ -1,5 +1,8 @@
-# Titan Configuration — EXAMPLE
-# Copy to config.toml and fill in your credentials
+# Titan's settings
+# The installer copies this file to config.toml and fills in what you answered. By hand: copy it yourself.
+# Keys and passwords belong into ~/.titan/secrets.toml (same sections, same names), not in here.
+# Titan refuses to start on a setting he does not know, so a typing mistake is named instead of ignored.
+# How it is ordered: first what you may want to choose, at the end the parts that are fine as they are.
 
 [mood_engine]
 # Mood Weight — How strongly Titan's mood shifts over time.
@@ -47,12 +50,6 @@ firecrawl_api_key = "YOUR_FIRECRAWL_KEY"
 # Research Proxy — Optional proxy for anonymous research; empty uses your server.
 webshare_rotating_url = ""  # http://USER:PASS@rotating.proxy.webshare.io:80/
 
-# --- Local Inference (Ollama) — REMOVED 2026-08-25 ---
-# Titan's summaries//skill-scoring/haiku all run on Ollama CLOUD (see
-# [inference] ollama_cloud_*), which calls https://ollama.com/v1 DIRECTLY — it
-# never proxied through localhost:11434. The keys `ollama_host` and
-# `ollama_model` are deleted rather than blanked: they had no live reader.
-
 # --- Resource Management ---
 # Research Load Limit — Skips deep research when the server is too busy.
 # Tip: Protects performance under heavy load.
@@ -72,11 +69,8 @@ public_rpc_urls = [
 ]
 # Premium Gateway — Optional faster blockchain gateway; empty uses public ones.
 premium_rpc_url = "https://devnet.helius-rpc.com/?api-key=YOUR_HELIUS_KEY"
-# Titan's sovereign identity keypair — the SAME keypair the Rust kernel derives
-# the bus authkey from (kernel.rs B2 uses data_dir/titan_identity_keypair.json),
-# so Python workers and the kernel agree on the HKDF authkey. Genesis writes this
-# file (local/devnet: plaintext; mainnet: provide your own keypair / restore).
-# A path beginning with ~ is expanded; a relative path resolves against the repo.
+# Titan's identity keypair. The kernel and all workers use this one file. The installer writes it; on mainnet you may
+# bring your own. A path beginning with ~ is expanded; a relative path starts at the repository.
 wallet_keypair_path = "data/titan_identity_keypair.json"
 # Maker Wallet — Your Solana wallet address that Titan recognizes as its Maker.
 maker_pubkey = "YOUR_MAKER_PUBKEY"
@@ -98,11 +92,8 @@ hybrid_inference = true
 inference_provider = "ollama_cloud"
 # Second line — answers a waiting person, with the same model, when the first is down. "" = none. ("openrouter" / "ollama_cloud")
 inference_backup = ""
-# Internal-ops provider (distillation, meditation scoring, synthesis proposers,
-# perturbation) — OPTIONAL. When unset, internal ops follow `inference_provider`
-# above. Set this only to pin internal ops to a provider independent of the
-# user-facing chat provider. (No hardcoded provider literals live in code.)
-# internal_inference_provider = "ollama_cloud"
+# Inner Work Provider — Another provider for his own thinking (dreams, summaries). "" = the same as for talking.
+internal_inference_provider = ""
 # OpenRouter API key. It serves the models named below; any model of theirs works by its full name there ("google/gemma-4-31b-it").
 openrouter_api_key = ""
 openrouter_base_url = "https://openrouter.ai/api/v1"
@@ -116,8 +107,7 @@ venice_session_token = ""
 venice_client_cookie = ""
 # Custom/fallback LLM API key (OpenAI-compatible)
 custom_llm_api_key = ""
-# Ollama Cloud API (OpenAI-compatible) for internal operations
-# Replaces local Ollama phi3:mini for meditation scoring, guardian veto, haiku, etc.
+# Ollama Cloud API key
 ollama_cloud_api_key = "YOUR_OLLAMA_CLOUD_KEY"
 # Cloud AI Address — Web address of Titan's cloud AI service.
 ollama_cloud_base_url = "https://ollama.com/v1"
@@ -125,25 +115,27 @@ ollama_cloud_base_url = "https://ollama.com/v1"
 ollama_cloud_light_model = "gemma4:31b"
 # Main Model — Primary model for thoughtful, detailed replies.
 ollama_cloud_heavy_model = "gemma4:31b"
+# Fast Model — Model for greetings and other very short answers.
+ollama_cloud_fast_model = "gemma4:31b"
 
-# ── Load-adaptive inference routing ──
-# Keeps multi-user chat responsive under concurrency. (A) keepalive keeps the chat
-# model warm on Ollama Cloud so a concurrency burst never pays the ~60s cold-start
-# tax; (B) the bandit router (Phase B) offloads to fast fallback models under load.
-# Defaults make A active + B inert until Phase B ships.
+# --- Under load ---
+# Many people at once: keeps the chat model warm and can move work to a faster model.
+# Alone with your Titan you do not need it; keepalive_enabled = false then saves some calls.
 [inference.autoscale]
-# Phase A — keepalive warmth (LIVE)
+# Keep Warm — Small calls that keep the chat model loaded while somebody talks.
 keepalive_enabled       = true
 keepalive_model         = "gemma4:31b"   # the chat model to keep warm
 keepalive_interval_s    = 25.0           # ping cadence while chat-active
 keepalive_idle_after_s  = 120.0          # only keepalive within this window of last chat
 keepalive_scale_with_load = true         # warm ~recent-peak in_flight units (not just 1)
-ladder_warm_cap         = 8              # max concurrent warm pings per tick
-# Phase B — bandit router (NOT YET LIVE — leave false until Phase B ships)
+ladder_warm_cap         = 8              # most warming calls at once
+keepalive_ladder        = true           # warm the second model too
+keepalive_always_warm   = false          # true = also when nobody talks (costs calls all day)
+provider_max_concurrent = 8              # most calls to the provider at the same time
+# Model Router — Moves work to a faster model when the first is slow.
 router_enabled          = false
 model_ladder            = ["gemma4:31b", "gpt-oss:20b"]
-# Named here as history only. composite-reward weights (chat = latency-tight;
-# task = quality-tight)
+# What counts when a model is chosen: speed for talking, quality for tasks.
 w_latency_chat = 0.6
 w_quality_chat = 0.3
 w_cost_chat = 0.1
@@ -159,6 +151,19 @@ explore_eps = 0.08
 min_samples = 20
 min_dwell_s = 20.0
 router_state_path = "data/inference_router_state.json"
+min_quality_samples = 15
+quality_alpha = 0.2
+# How heavy a task is judged to be, from its length, turns and time.
+heaviness_threshold = 0.5
+heaviness_w_tokens = 0.25
+heaviness_w_turns = 0.4
+heaviness_w_duration = 0.25
+heaviness_w_goal_class = 0.1
+heaviness_tokens_cap = 6000.0
+heaviness_turns_cap = 8.0
+heaviness_duration_cap_s = 600.0
+heaviness_quality_boost = 1.0
+heaviness_latency_relax = 1.5
 
 [memory_and_storage]
 # Memory Location — Folder where Titan stores its graph memory.
@@ -181,12 +186,12 @@ consciousness_anchor_min_tc_blocks = 5000
 meditation_memo_enabled = true        # Vault commit + memo during meditation
 # Daily NFT — Mints a daily memory NFT on-chain.
 # Tip: Costs SOL; leave off unless wanted.
-daily_nft_enabled = false             # MyDay NFT — enable after discussion
+daily_nft_enabled = false
 # ZK Compression — Uses compressed on-chain storage to save costs.
-zk_compression_enabled = false        # ZK batch/snapshot — enable after vault fully utilized
+zk_compression_enabled = false
 # Permanent Backups — Stores Titan's backups permanently on Arweave.
 # Tip: Adds ongoing storage costs.
-backup_arweave_enabled = true         # Real Arweave uploads
+backup_arweave_enabled = true         # Uploads happen only on mainnet and need a funded deposit
 # Transaction Fees — How Titan sets blockchain fees: economy, market, or fixed.
 # Tip: "economy" is cheapest but may confirm slower.
 priority_fee_strategy = "economy"
@@ -201,10 +206,7 @@ mode = ""
 local_dir = "data/backups"
 # Daily Backup Retention — How many days of daily backups to keep.
 local_rolling_days = 30
-# ZK-compressed audit trail — fire a Light-Protocol `append_epoch_snapshot`
-# compressed account on each HEAD backup event, in addition to the commit_state
-# Merkle root. Per-Titan switch; default OFF. Status (switch + last tx +
-# parse-back verify) is surfaced on the health ZK_COMPRESSION readout.
+# Compressed Audit Trail — Also writes a small compressed on-chain record of each backup.
 zk_compressed_audit_enabled = false
 # Soul Backup Retention — How many days of weekly soul backups to keep.
 soul_local_rolling_days = 90
@@ -225,6 +227,14 @@ soul_cadence = "weekly"
 timechain_cadence = "daily"
 # Timechain Backup Mode — Whether timechain backups are full or incremental.
 timechain_mode = "full"
+# One Backup Path — All parts of a backup in one event with one checksum.
+unified_v2_enabled = true
+# Small Daily Steps — Between full backups only what changed is saved.
+chained_incrementals = true
+# Loose Days — Days kept as single files before they go into the month's archive.
+monthly_archive_loose_days = 7
+# Months Kept — How many monthly archives stay on this machine.
+monthly_archive_retention_months = 12
 
 # Encrypt Backups — Locks new backups so only you can recover them.
 # Tip: Turn on for privacy; recoverable via your keys.
@@ -232,24 +242,12 @@ encryption_enabled = false
 # Encryption Level — How protected encrypted backups are: private, public, or sealed.
 encryption_tier = "private"
 
-# include titan_hcl/config.toml in the PERSONALITY (daily) backup tier, so a
-# sovereign resurrection restores a FULLY-configured Titan that boots ready
-# (inference/comms/all settings come from the restored config — no re-prompt).
-# Default OFF here (the installer turns it ON for a mainnet install and strongly
-# recommends encryption_enabled=true, so config.toml ships as CIPHERTEXT on
-# Arweave). 🚨 If you enable this WITHOUT encryption, your config.toml — including
-# any credentials you put in it — is uploaded to Arweave in the clear. Leave false
-# to opt out; then keep your own copy of config.toml and supply it (alongside
-# Shard-1) when running the resurrection protocol.
+# Settings In The Backup — Puts config.toml into the backup, so a restored Titan starts without questions.
+# Tip: only together with encryption. Without it, everything you typed in here is public on Arweave for ever.
 backup_config_toml = false
 
-# Irys auto-funding — keeps the Arweave/Irys deposit topped up so on-chain backups
-# never stall for lack of funds. Read via the backup SHM slot
-# (get_params("backup")["fund"]). Bounded + safe: a NO-OP on devnet (the
-# ChainProvider devnet guard), and on mainnet every top-up is trimmed to the daily
-# cap and recorded to an audit log. 🚨 On a MAINNET Titan this spends real SOL from
-# the operator wallet when the deposit runway drops below min_runway_days — leave
-# enabled=true to keep backups self-sustaining, or set false to fund manually.
+# Keeps the deposit for permanent backups filled. Does nothing on devnet.
+# On mainnet it spends real SOL from Titan's wallet, never more than daily_cap_sol a day; false = you fill it yourself.
 [backup.fund]
 enabled = true
 # Top up when the estimated Irys runway falls below this many days.
@@ -264,6 +262,7 @@ avg_uploads_per_day = 3.0
 # fees). Enforced by the BackupOrchestrator wallet-reserve step.
 meditation_reserve_sol = 0.01
 
+# For several Titans: one machine keeps copies of the others' backups.
 [backup.mirror]
 # Off-Host Mirror — Copies other Titans' backups to this one for safety.
 enabled = false
@@ -281,6 +280,10 @@ t3_backup_path = ""
 retention_days = 7
 # Mirror Folder — Local folder where mirrored backups are stored.
 local_base = "data/backups/mirror"
+# Mirror Window — Only files of the last this-many hours are fetched.
+pull_recent_hours = 48
+# Mirror Patience — Longest time for one copy, in seconds.
+rsync_timeout_sec = 900
 
 [consciousness]
 # Narrate State — Lets Titan describe its inner state in words.
@@ -320,8 +323,8 @@ standalone_mode = false
 user_name = "YOUR_X_HANDLE"
 # X Account Email — Email tied to Titan's X account.
 email = "you@example.com"
-password = ""  # keep in config.toml only, never in this example
-totp_secret = ""  # 2FA seed — keep in config.toml only, never example
+password = ""  # belongs into ~/.titan/secrets.toml
+totp_secret = ""  # 2FA seed, belongs into ~/.titan/secrets.toml
 
 # --- Proxy ---
 # REQUIRED: Static Residential Proxy URL for session stability
@@ -331,7 +334,6 @@ webshare_static_url = ""  # http://USER:PASS@HOST:PORT
 # --- Session Management ---
 # X Session — Saved X login session, filled in automatically.
 auth_session = ""  # populated by plugin after first login
-
 
 [expressive]
 # --- Titan Studio: Centralized Expressive Engine ---
@@ -345,8 +347,6 @@ highres_resolution = 2048
 max_particles = 20000
 # NFT Art — Builds high-res composite art for NFT minting.
 nft_composite_enabled = true
-# Haiku/reflections resolve their model through [inference] ollama_cloud_* like
-# everything else.
 
 [audio]
 # --- Titan Audio Generation ---
@@ -383,7 +383,7 @@ host = "0.0.0.0"
 port = 7777
 # Allowed Origins — Websites permitted to connect to the API.
 cors_origins = ["http://localhost:3000", "http://localhost:5173"]  # add your own domain(s)
-# Internal API key for scripts/endurance tests (bypasses Privy JWT auth)
+# Internal API key for scripts and tests on this machine (no wallet login needed)
 internal_key = ""  # generate: python -c "import secrets; print(secrets.token_urlsafe(32))"
 # Helius webhook auth token (optional, for webhook payload verification)
 helius_auth_token = ""
@@ -502,11 +502,11 @@ whatsapp_token = ""
 whatsapp_verify_token = ""
 # WhatsApp Business API via Meta Developer Portal or Twilio
 
-# --- Urge-Driven X Social Presence (LEGACY — replaced by [social_x] gateway v3) ---
+# --- The old X posting: replaced by [social_x], kept switched off ---
 [social_presence]
 # Legacy Social — Old X-posting system; replaced by the newer one.
 # Tip: Leave off; use the Social X settings instead.
-enabled = false                    # DISABLED — replaced by [social_x] gateway
+enabled = false
 # Legacy Post Urge — Urge level needed to post (legacy system).
 x_post_threshold = 50.0
 # Legacy Hourly Posts — Max posts per hour (legacy system).
@@ -528,43 +528,41 @@ x_dream_post_via_meditation = true
 # Legacy Art Co-Post — Window for posting art alongside text, in seconds (legacy).
 x_art_copost_window = 1800
 
-# ── Social X Gateway v3 — single class, single DB, single API point ──
+# --- X (Twitter) ---
 [social_x]
-# X Posting — Master switch for Titan's X/Twitter activity.
-# Tip: Turn on to let Titan post, reply, and engage on X.
-enabled = true                      # Master switch — DISABLED until v3 verified
-# Posts Per Hour — Most X posts allowed per hour across all Titans.
-max_posts_per_hour = 4              # Global hourly cap (T1:2 + T2:1 + T3:1)
-# Posts Per Day — Most X posts allowed per day across all Titans.
-max_posts_per_day = 30              # ~10 per Titan per day
+# X Posting — Master switch for Titan's X activity.
+# Tip: off until you have an X account for him and access to X. The service he used for reading X (twitterapi.io) has
+# ended; support for the official X API is not finished yet.
+enabled = false
+# Posts Per Hour — Most X posts per hour.
+max_posts_per_hour = 2
+# Posts Per Day — Most X posts per day.
+max_posts_per_day = 10
 # Minimum Post Gap — Shortest time between any two posts, in seconds.
-min_post_interval = 1800            # 30 min between any two posts (any Titan)
-# ── Fleet coordination — the 3 Titans share ONE
-#    @your_x_handle account but post standalone from separate boxes (no cross-box channel). ──
-# Fleet post budget (SOFT ceiling): each box counts account-wide tweets on the shared
-# timeline before posting → self-limits the account with zero coordination (±small overshoot).
-fleet_max_posts_per_day = 12        # fleet-wide cap across ALL Titans (well under X's ~24/day line)
-fleet_max_posts_per_hour = 3        # fleet-wide hourly cap
-# Author-partition roster — deterministic sha256(author)%N owner; only the owning Titan
-# engages a given human (cross-Titan tag-dedup). MUST be identical on every box + include
-# every posting Titan (a mismatch silently disables engagement → startup WARN fires).
-engagement_fleet = ["T1", "T2", "T3"]
-engagement_partition_enabled = true # kill-switch only (=false reverts to per-box, multi-tag risk)
-author_cooldown_seconds = 86400     # 24h — owner won't re-engage the same author within this window
-# ── FX.5 credit-spend safeguards (twitterapi.io) ──
-# Programmatic login: OFF — we post via a browser-session cookie (auth_token+ct0 in
-# secrets.auth_session); programmatic user_login_v2 is Twitter-throttled + 500cr/call.
+min_post_interval = 1800
+# --- Several Titans with one X account ---
+# Shared Limits — Together they post at most this much; each looks at the shared timeline before a post.
+fleet_max_posts_per_day = 12
+fleet_max_posts_per_hour = 3
+# Share People — true: each person is answered by one of them only. All must then have the same list of names below.
+# Tip: with one Titan leave it off, or he leaves people to brothers who do not exist.
+engagement_partition_enabled = false
+engagement_fleet = []
+# Person Cooldown — He does not write to the same person again within this time, in seconds.
+author_cooldown_seconds = 86400
+# --- Cost of reading X ---
+# Password Login — Logs in with name and password. Off: he uses the saved browser session.
 programmatic_login_enabled = false
-# Credit-floor safeguard: a periodic FREE balance check (/oapi/my/info). Below the
-# hibernate floor the whole fleet auto-stops X spend + alerts the Maker; below the
-# alert floor it just warns. Auto-resumes when credits recover. (Fixes the silent
-# run-to-zero that blacked out the fleet ~23h.)
-credit_alert_floor = 20000          # warn the Maker below this
-credit_hibernate_floor = 2000       # auto-hibernate ALL X spend below this
-credit_check_interval_seconds = 900 # how often to check the balance (15 min; free call)
-# Replies Per Hour — Most X replies allowed per hour across all Titans.
-max_replies_per_hour = 10           # Global (T1:6 + T2:2 + T3:2)
-# Replies Per Day — Most X replies allowed per day across all Titans.
+# Credit Alert — Tells you when the balance falls below this.
+credit_alert_floor = 20000
+# Credit Stop — Below this he stops all paid X calls until it is filled again.
+credit_hibernate_floor = 2000
+credit_check_interval_seconds = 900
+# X Premium — Your account has X Premium. Without it posts are limited to 280 characters.
+x_premium_enabled = false
+# Replies Per Hour — Most X replies per hour.
+max_replies_per_hour = 6
+# Replies Per Day — Most X replies per day.
 max_replies_per_day = 40
 # Minimum Reply Gap — Shortest time between any two replies, in seconds.
 min_reply_interval = 120            # 2 min between any two replies
@@ -575,7 +573,7 @@ max_likes_per_day = 500
 # Searches Per Hour — Most X searches allowed per hour.
 max_searches_per_hour = 10
 # Max Post Length — Longest X post Titan will write, in characters.
-max_post_length = 4000              # X Premium (up to 25K, 4K practical limit)
+max_post_length = 4000              # counts only with X Premium
 # Post Quality Gate — Filters out low-quality posts before they go live.
 # Tip: Recommended to leave on.
 quality_gate = true
@@ -594,34 +592,13 @@ seal_cluster = ""
 # Own Accounts — Titan's own X handles, which it never engages with.
 self_handles = []
 
-# Per-Titan hourly limits (personality pacing — T1 most active, T3 quietest)
-[social_x.limits.T1]
-# T1 Posts/Hour — Hourly post limit for the first Titan.
-max_posts_per_hour = 2
-# T1 Replies/Hour — Hourly reply limit for the first Titan.
-max_replies_per_hour = 6
-
-[social_x.limits.T2]
-# T2 Posts/Hour — Hourly post limit for the second Titan.
-max_posts_per_hour = 1
-# T2 Replies/Hour — Hourly reply limit for the second Titan.
-max_replies_per_hour = 2
-
-[social_x.limits.T3]
-# T3 Posts/Hour — Hourly post limit for the third Titan.
-max_posts_per_hour = 1
-# T3 Replies/Hour — Hourly reply limit for the third Titan.
-max_replies_per_hour = 2
-
 # Consumer permissions: each consumer = "comma,separated,allowed,actions"
 # Unregistered consumers are BLOCKED. Set to "" to block all actions.
 [social_x.consumers]
 # Spirit Worker Permissions — X actions the spirit worker is allowed to do.
 spirit_worker = "post,reply,like,search"
-# T2 Delegate Permissions — X actions allowed for the second Titan delegate.
-delegate_T2 = "post"
-# T3 Delegate Permissions — X actions allowed for the third Titan delegate.
-delegate_T3 = "post"
+# Social Worker Permissions — X actions allowed for the worker that writes his posts.
+social_worker = "post,reply,like,search"
 # Persona Permissions — X actions allowed for the persona system.
 persona_social = "search"
 # Research Permissions — X actions allowed for the research engine.
@@ -653,31 +630,23 @@ spam_patterns = [
     "claim your", "limited offer"
 ]
 
-# C3 — conversion-anchored adaptive cycle. events_teacher scores each paid cycle
-# source (follower/vocab/wide) by POST-CONVERSION over a trailing window (+2
-# converted / −1 otherwise), then GATES (skip below threshold unless
-# exploration-due) and SCALES (result count) the fetch — a persistent
-# non-converter drifts out emergently. No static cron cut.
+# Which of his three sources for X (people he follows, his own words, broad topics) is worth its cost: a source that never
+# led to a conversation is asked less often, and tried again now and then.
 [social_x.auto_cycle]
 # Conversion Window — How far back to credit a post for engagement, in seconds.
-attribution_window_s = 172800   # 48h conversion lookback (on POST time, not storage)
+attribution_window_s = 172800   # 48 hours
 # Source Gate — Score a source needs to keep being used.
-gate_threshold = 1              # FX.5 credit-spend: 0→1 — fetch only PROVEN converters (score≥1) + explore-due; skips neutral/non-converting sources (advanced_search is 36% of spend @ 300cr/call). explore_cycles=3 still re-probes gated sources, so never blind.
+gate_threshold = 1
 # Re-Probe Rate — How often to retry a paused source, in cycles.
 explore_cycles = 3              # re-probe each gated source within N windows (never blind)
 # Probe Result Count — Results fetched when re-probing a paused source.
 scale_floor = 3                 # explore-probe result count (converter gets full topic_search_count)
 
-# plan X-post PART B4 — organic auto-follow: grow the CURATED following toward
-# recurring high-relevance voices (so B3's non-followed engagements become
-# followed relationships over time). Every follow goes through
-# SocialXGateway.follow() (audited + metered). 🚨 DISABLED by default — a follow
-# is a NEW OUTWARD MAINNET ACTION; verify the follow endpoint's exact effect
-# (one manual follow, confirm on X) before flipping enabled=true.
+# Lets him follow people he often finds relevant. Off: following is visible to everybody, so decide it yourself.
 [social_x.auto_follow]
 # Auto-Follow — Lets Titan follow relevant new voices on X.
 # Tip: Off by default; following spends a live X action.
-enabled = false           # master switch — keep false until the endpoint is verified live
+enabled = false
 # Follow Relevance — How relevant an account must be to be followed.
 min_relevance = 0.8       # author must appear at relevance ≥ this (the quality bar) …
 # Follow Recurrence — How often an account must appear before following.
@@ -686,6 +655,480 @@ min_recurrence = 1
 window_days = 7           # … within this lookback window
 # Follows Per Day — Most new accounts Titan follows per day.
 max_per_day = 2           # hard daily follow cap (gateway also enforces a backstop)
-# Candidates come from felt_experiences.author_id (captured at search time by
-# events_teacher._fetch_topic_search). Voices without a captured user_id (legacy
-# rows / follower_timeline) are skipped until re-seen.
+
+# ─── Fine as they are ─────────────────────────────────────────────────────────────
+# Change these only when you know why.
+
+# How long and how deep he answers. The first style that fits a message is used, so the general one stands last.
+[chat]
+# Default Chat Style — Fallback conversation style when no specific one matches.
+default_tier = "casual"
+# Default Model Tier — Which model strength is used by default in chat.
+default_model_class = "heavy"
+# Log Chat Routing — Records which chat style each message was assigned.
+# Tip: Useful for debugging; can be turned off normally.
+classifier_log_decisions = false
+# Enrichment Cache — Reuses slowly changing background of an answer for a moment.
+enrichment_cache_enabled = true
+# Several At Once — Several people can talk to him at the same time.
+concurrent_chat_enabled = true
+
+[chat.features]
+# Chat Features — List of optional abilities chat styles can load.
+known = [
+  "directives",
+  "felt_state",
+  "cgn_grounding",
+  "cgn_social_action",
+  "user_recognition",
+  "topic_memory",
+  "reasoning_chain",
+  "gatekeeper_state",
+  "tools",
+  "history",
+]
+
+[[chat.tiers]]
+# Chat Style Name — Name of a conversation style, like greeting or reasoning.
+name = "greeting"
+# Style Model Tier — Which model strength this conversation style uses.
+model_class = "fast"
+# Style Reply Cap — Maximum reply length for this conversation style.
+max_tokens = 100
+# Style Reply Guidance — Hint shaping reply length and tone for this style.
+reply_guidance = "1-2 short sentences (~40 words)."
+# Style Length Trigger — Max message length that triggers this style.
+detect.max_chars = 50
+# Style Match Patterns — Message patterns that trigger this conversation style.
+detect.regex_any = [
+  "^\\s*(hi|hello|hey|yo|sup|greetings|good (morning|afternoon|evening))\\b",
+  "^\\s*(how are you|what's up|wassup)\\??\\s*$",
+]
+# Style Features — Which abilities this conversation style loads.
+features = ["directives"]
+
+[[chat.tiers]]
+# Chat Style Name — Name of a conversation style, like greeting or reasoning.
+name = "personal"
+# Style Model Tier — Which model strength this conversation style uses.
+model_class = "heavy"
+# Style Reply Cap — Maximum reply length for this conversation style.
+max_tokens = 600
+# Style Reply Guidance — Hint shaping reply length and tone for this style.
+reply_guidance = "A short paragraph (~250 words) - recognition plus brief context."
+# Style Match Patterns — Message patterns that trigger this conversation style.
+detect.regex_any = [
+  "\\b(do you (know|remember)|have we (met|talked|spoken)|recognize me)\\b",
+  "\\b(my name is|i'?m\\s+\\w+|remember me)\\b",
+]
+# Topic Recall Patterns — Patterns that make Titan recall past discussion topics.
+detect.topic_memory_regex = [
+  "\\b(remember (talking|discussing|chatting) (about|with))\\b",
+  "\\b(what (did|do) (we|you) (talk|discuss|say) about)\\b",
+]
+# Style Features — Which abilities this conversation style loads.
+features = ["directives", "felt_state", "history", "user_recognition", "cgn_social_action", "grounded_router", "topic_memory"]
+
+[[chat.tiers]]
+# Chat Style Name — Name of a conversation style, like greeting or reasoning.
+name = "reasoning"
+# Style Model Tier — Which model strength this conversation style uses.
+model_class = "heavy"
+# Style Reply Cap — Maximum reply length for this conversation style.
+max_tokens = 1300
+# Style Reply Guidance — Hint shaping reply length and tone for this style.
+reply_guidance = "Answer as fully as the topic deserves - focused paragraphs; be thorough but finish cleanly, up to ~700 words."
+# Style Match Patterns — Message patterns that trigger this conversation style.
+detect.regex_any = [
+  "\\b(why|explain|how does|how do|analyze|compare|reason|think (about|through))\\b",
+  "\\b(what (if|would happen)|could you|can you (help|figure))\\b",
+  "\\?.+\\?",
+]
+# Style Features — Which abilities this conversation style loads.
+features = [
+  "directives", "felt_state", "history",
+  "cgn_grounding", "cgn_social_action", "user_recognition", "topic_memory",
+  "reasoning_chain", "gatekeeper_state", "tools", "grounded_router",
+]
+
+[[chat.tiers]]
+# Chat Style Name — Name of a conversation style, like greeting or reasoning.
+name = "casual"
+# Style Model Tier — Which model strength this conversation style uses.
+model_class = "heavy"
+# Style Reply Cap — Maximum reply length for this conversation style.
+max_tokens = 500
+# Style Reply Guidance — Hint shaping reply length and tone for this style.
+reply_guidance = "A brief, conversational reply - a short paragraph or two (~200 words)."
+# Style Length Trigger — Max message length that triggers this style.
+detect.max_chars = 200
+# Style Features — Which abilities this conversation style loads.
+features = ["directives", "felt_state", "history", "grounded_router", "topic_memory"]
+
+# One writer per database: no two processes ever write the same file.
+[persistence]
+# Safe Writes — Routes memory writes through a single safe handler.
+# Tip: Leave on to prevent data corruption.
+enabled = true
+# Write Mode — How memory writes are handled internally.
+mode = "canonical"
+
+# Write Transport — Internal channel used to deliver memory writes.
+transport = "unix_socket"
+# Write Socket — Internal address for the memory write service.
+socket_path = "data/run/imw.sock"
+# Write Log — File path for the memory write-ahead log.
+wal_path = "data/run/imw.wal"
+# Journal Folder — Folder for memory write journals.
+journal_dir = "data/run"
+# Inner Memory DB — Main database file for Titan's inner memory.
+db_path = "data/inner_memory.db"
+# Backup Memory DB — Secondary copy used for safe testing of writes.
+shadow_db_path = "data/inner_memory_shadow.db"
+
+# Write Batch Window — How long writes are grouped before saving, in milliseconds.
+batch_window_ms = 10
+# Max Batch Size — Largest group of writes saved at once.
+max_batch_size = 100
+# Fast Write Path — Allows a quicker but less-isolated write route.
+fast_path_enabled = false
+# Write Wait Time — How long a write waits if the database is busy, in seconds.
+busy_timeout_sec = 30.0
+# Write Log Cap — Max size of the write log before cleanup, in MB.
+service_wal_max_mb = 64
+
+# Pending Writes Cap — Max writes one source can have in progress.
+max_in_flight_per_caller = 1000
+# Connect Timeout — How long to wait connecting to the write service, in seconds.
+connect_timeout_sec = 5.0
+# Reconnect Min Wait — Shortest wait before retrying a lost connection, in ms.
+reconnect_backoff_min_ms = 100
+# Reconnect Max Wait — Longest wait before retrying a lost connection, in ms.
+reconnect_backoff_max_ms = 5000
+# Direct Fallback — Seconds before bypassing the write service; 0 means never.
+direct_fallback_after_sec = 0
+
+# Shared-Memory Tables — Tables served from fast shared memory; empty for none.
+shm_tables = []
+# Managed Tables — Memory tables routed through the safe write service.
+tables_canonical = [
+    "self_insights",
+    "self_predictions",
+    "hormone_snapshots",
+    "program_fires",
+    "action_chains",
+    "action_chains_step",
+    "creative_works",
+    "event_markers",
+    "visual_autobiography",
+    "vocabulary",
+    "chain_archive",
+    "meta_wisdom",
+    "composition_history",
+    "teacher_sessions",
+    "grammar_patterns",
+    "kin_encounters",
+    "kin_profiles",
+    "creative_journal",
+    "word_associations",
+    "knowledge_concepts",
+    "lessons",
+    "lesson_checks",
+]
+
+# The same for the dashboard's history.
+[persistence.observatory]
+enabled = true
+mode = "canonical"
+transport = "unix_socket"
+socket_path = "data/run/observatory_writer.sock"
+wal_path = "data/run/observatory_writer.wal"
+journal_dir = "data/run"
+db_path = "data/observatory.db"
+shadow_db_path = "data/observatory_shadow.db"
+batch_window_ms = 10
+max_batch_size = 100
+fast_path_enabled = false
+busy_timeout_sec = 30.0
+service_wal_max_mb = 64
+max_in_flight_per_caller = 1000
+connect_timeout_sec = 5.0
+reconnect_backoff_min_ms = 100
+reconnect_backoff_max_ms = 5000
+direct_fallback_after_sec = 0
+shm_tables = []
+tables_canonical = [
+    "trinity_snapshots",
+    "growth_snapshots",
+    "vital_snapshots",
+    "event_log",
+    "expressive_archive",
+    "guardian_log",
+    "v4_snapshots",
+    "reflex_log",
+    "neuromod_history",
+    "hormonal_history",
+    "expression_history",
+    "dreaming_history",
+    "training_history",
+    "clock_history",
+]
+
+# The same for the people he knows.
+[persistence.social_graph]
+enabled = true
+mode = "canonical"
+transport = "unix_socket"
+socket_path = "data/run/social_graph_writer.sock"
+wal_path = "data/run/social_graph_writer.wal"
+journal_dir = "data/run"
+db_path = "data/social_graph.db"
+shadow_db_path = "data/social_graph_shadow.db"
+batch_window_ms = 10
+max_batch_size = 100
+fast_path_enabled = false
+busy_timeout_sec = 30.0
+service_wal_max_mb = 64
+max_in_flight_per_caller = 1000
+connect_timeout_sec = 5.0
+reconnect_backoff_min_ms = 100
+reconnect_backoff_max_ms = 5000
+direct_fallback_after_sec = 0
+shm_tables = []
+tables_canonical = [
+    "user_profiles",
+    "social_edges",
+    "donations",
+    "inspirations",
+    "engagement_ledger",
+    "titan_social_preferences",
+    "community_registry",
+]
+
+# The same for what he learned from others.
+[persistence.events_teacher]
+enabled = true
+mode = "canonical"
+transport = "unix_socket"
+socket_path = "data/run/events_teacher_writer.sock"
+wal_path = "data/run/events_teacher_writer.wal"
+journal_dir = "data/run"
+db_path = "data/events_teacher.db"
+shadow_db_path = "data/events_teacher_shadow.db"
+batch_window_ms = 10
+max_batch_size = 100
+fast_path_enabled = false
+busy_timeout_sec = 30.0
+service_wal_max_mb = 64
+max_in_flight_per_caller = 1000
+connect_timeout_sec = 5.0
+reconnect_backoff_min_ms = 100
+reconnect_backoff_max_ms = 5000
+direct_fallback_after_sec = 0
+shm_tables = []
+tables_canonical = [
+    "felt_experiences",
+    "follower_interactions",
+    "engagement_snapshots",
+    "window_log",
+    "user_valence",
+    "engagement_reciprocity",
+]
+
+# The same for his epochs.
+[persistence.consciousness]
+enabled = true
+mode = "canonical"
+transport = "unix_socket"
+socket_path = "data/run/consciousness_writer.sock"
+wal_path = "data/run/consciousness_writer.wal"
+journal_dir = "data/run"
+db_path = "data/consciousness.db"
+shadow_db_path = "data/consciousness_shadow.db"
+batch_window_ms = 10
+max_batch_size = 100
+fast_path_enabled = false
+busy_timeout_sec = 30.0
+service_wal_max_mb = 64
+max_in_flight_per_caller = 1000
+connect_timeout_sec = 5.0
+reconnect_backoff_min_ms = 100
+reconnect_backoff_max_ms = 5000
+direct_fallback_after_sec = 0
+shm_tables = []
+tables_canonical = [
+    "epochs",
+]
+
+[events_teacher]
+# Learn When Tired — Reads X even when his energy is low.
+ignore_metabolic_gate = false
+# Smart Sourcing — Lets Titan prioritize the best social-content sources.
+adaptive_cycle_enabled = true
+# Grounded Terms — How many well-known terms feed search queries.
+dynamic_grounded_top_n = 2
+# Recent Terms — How many recent terms feed search queries.
+dynamic_recent_top_n = 1
+# Use Last Sentence — Pulls a keyword from Titan's last spoken sentence.
+dynamic_sentence_keyword = true
+# Search Topics — Broad topics Titan searches when other sources run dry.
+# Tip: Customize to steer what Titan discovers on X.
+wide_topic_keywords = "#AI,#consciousness,#spiritual,#blockchain,#solana,#emergence,#cognition,#sentience"
+
+# Results Per Search — How many results each topic search returns.
+topic_search_count = 7
+# Tweets Per Account — How many recent tweets to read per top account.
+follower_timeline_count = 3
+# Accounts Per Cycle — How many accounts to check each cycle.
+follower_timeline_n_to_check = 1
+# Engagement Check Rate — Checks own engagement once every this-many cycles.
+engagement_check_every_n_cycles = 4
+
+[voice]
+# Channel Voice Guards — Applies different speaking rules per channel.
+dual_mode_enabled = true
+# X Fact Guard — Blocks unfounded public speculation on X.
+# Tip: When off, it only logs instead of blocking.
+x_grounding_enforced = false
+# X Confidence Bar — Confidence required before Titan speaks publicly on a topic.
+x_grounding_threshold = 0.5
+# X Topic Cooldown — Wait before re-checking a topic's grounding, in seconds.
+x_grounding_cooldown_secs = 3600
+
+[microkernel]
+# Worker Spawning — Launches background workers in the optimized mode.
+spawn_graduated_workers_enabled = true
+# Rust Core — Runs Titan on the high-performance Rust core.
+# Tip: Always on; the only supported architecture.
+l0_rust_enabled = true
+# Fast Body State — Experimental fast shared-memory for body state.
+shm_body_fast_enabled = false
+# Fast Mind State — Experimental fast shared-memory for mind state.
+shm_mind_fast_enabled = false
+# Social Worker — Dedicated worker that handles all X-posting.
+social_worker_enabled = true
+
+[cgn]
+# Grounded Learning — Enables Titan's grounded reinforcement learning.
+cgn_iql_enabled = true
+
+[synthesis.spine_export]
+# Knowledge Export — How often his knowledge is written out for other processes, in seconds.
+throttle_enabled = true
+min_interval_s = 240.0
+
+[synthesis.boot_wiring]
+# Late Connection — A part that could not connect at a busy start is tried again later, this many times.
+deferred_rewire_enabled = true
+max_deferred_attempts = 15
+
+[synthesis.decision_authority]
+# Smart Routing — Lets Titan decide how to handle each message intelligently.
+enabled = true
+# Nonsense Check Rate — How often Titan probes for gibberish, every N decisions.
+gibberish_probe_every = 25
+
+[synthesis.self_learning]
+# Self-Learning — Lets Titan learn from its own decisions over time.
+# Tip: Core to Titan's growth; keep on.
+enabled = true
+# Learning Rate — How fast Titan adjusts its decision policy.
+policy_lr = 0.01
+# Reward Smoothing — How smoothly Titan averages its rewards.
+baseline_alpha = 0.05
+# Exploration Rate — How often Titan tries new approaches, in seconds.
+explore_interval_s = 120.0
+# Explore Floor — No longer used; exploring does not depend on his energy.
+explore_chi_floor = 0.30
+# Explore Quiet Window — Pauses background exploration during a chat, in seconds.
+explore_chat_quiet_s = 15.0
+# Macro Threshold — Wins needed before a learned shortcut is adopted.
+macro_min_wins = 5
+
+# Honest Uncertainty — Rewards Titan for admitting when it doesn't know.
+# Tip: Supports honesty over guessing.
+idk_oracle_enabled = true
+# Honest IDK Reward — Reward for correctly saying it doesn't know.
+idk_verified_reward = 0.15
+# Wrong IDK Penalty — Penalty for saying it doesn't know when it should.
+idk_unverified_penalty = -0.5
+# Learn From Actions — Lets Titan learn from its own tasks, not just chats.
+oml_autonomous_experience_enabled = true
+# Retry Attempts — How many times Titan retries a task to get it right.
+p8_max_attempts = 3
+# Task Correctness Weight — How much verified-correct task outcomes count.
+autonomous_oracle_reward_weight = 1.0
+# Task Completion Weight — How much completing a task counts toward learning.
+task_completion_reward_weight = 1.0
+# Curious Research — Looks up on his own what he meets often and understands least.
+research_curiosity_enabled = true
+# Curiosity Reward Weight — How much a grounded-concept research attempt counts.
+curiosity_research_reward_weight = 0.5
+# Curiosity Evidence Floor — Min chars of research evidence to count as substantive.
+curiosity_min_evidence_chars = 80
+# Reuse Reward — Using a skill he already has counts as a success.
+skill_reuse_reward_enabled = true
+# Reuse Reward Weight — How much that success counts.
+curiosity_reuse_weight = 0.5
+# Inner Dialogue — He guesses how he will feel, looks, and learns from the difference.
+inner_turn_enabled = true
+inner_voice_enabled = true
+inner_dialogue_turns = 2
+inner_drive_alpha = 0.01
+inner_drive_beta = 0.02
+inner_drive_ceil = 0.80
+inner_drive_dna_bias = 0.0
+inner_drive_floor = 0.10
+inner_drive_theta0 = 0.35
+inner_iql_steps = 10
+inner_iql_window = 256
+inner_metabolic_drain_floor = 0.6
+inner_persist_every = 1
+inner_policy_lr = 0.01
+inner_predictor_lr = 0.3
+inner_voice_max_tokens = 200
+inner_voice_temperature = 0.8
+inner_voice_timeout_s = 20.0
+inner_w_d = 0.5
+inner_w_delta = 0.5
+# Learn From Failures — Lets Titan revisit past failures to master them.
+failure_replay_enabled = true
+# Failure Review Rate — How often Titan revisits failures, in seconds.
+failure_replay_interval_s = 180.0
+# Failure Retry Cap — Most times Titan revisits the same failure.
+failure_replay_max_revisits = 3
+# Failure Solved Reward — Reward for finally solving a past failure.
+failure_replay_solved_reward = 1.0
+# Failure Quiet Window — Pauses failure review during a chat, in seconds.
+failure_replay_chat_quiet_s = 45.0
+# Adaptive Teacher — Lets Titan's inner teacher adjust to its progress.
+teacher_coadaptive_enabled = true
+# Teacher Sensitivity — How strongly the teacher responds to self-progress.
+teacher_relself_gain = 1.0
+# Teacher Smoothing — How smoothly the teacher tracks progress.
+teacher_relself_ema_alpha = 0.1
+# Teacher Judge Floor — Minimum weight given to the teacher's judgment.
+teacher_judge_weight_floor = 0.3
+# Teacher Authority Growth — How fast the teacher's authority grows with mastery.
+teacher_authority_rise_gain = 1.0
+
+[social_x.cache]
+# X Cache — Reuses recent X data to cut API calls and cost.
+enabled = true
+# Cache Size — How many X responses to keep cached.
+max_size = 256
+# Mentions Cache Time — How long cached mentions stay fresh, in seconds.
+ttl_user_mentions = 300
+# Own Tweets Cache Time — How long cached own-tweets stay fresh, in seconds.
+ttl_user_last_tweets = 600
+# Search Cache Time — How long cached searches stay fresh, in seconds.
+ttl_tweet_advanced_search = 300
+# Followers Cache Time — How long cached follower lists stay fresh, in seconds.
+ttl_user_followers = 600
+# Following Cache Time — How long cached following lists stay fresh, in seconds.
+ttl_user_following = 600
+# Never remembered: posting, logging in, sharing, liking.
+ttl_create_tweet_v2 = 0
+ttl_user_login_v2 = 0
+ttl_create_retweet = 0
+ttl_create_like_v2 = 0

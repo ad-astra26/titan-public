@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.settings_not_in_the_example import NOT_IN_THE_EXAMPLE
+
 REPO = Path(__file__).resolve().parent.parent
 PARAMS_PATH = REPO / "titan_hcl" / "titan_params.toml"
 SCHEMA_PATH = REPO / "titan_hcl" / "config_schema.toml"
@@ -86,12 +88,9 @@ def test_schema_covers_all_keys(schema, params_keys, config_keys):
     sch_params = set(schema["params"])
     sch_config = set(schema["config"])
 
-    fleet_extra = {"synthesis.user_id_hash_salt", "genesis.titan_name",
-                   # secrets-only (the Maker alert token; ~/.titan/secrets.toml)
-                   "console.telegram_bot_token",
-                   # per-Titan synthesis canary flags — only present in canary boxes'
-                   # config.toml (folded from the retired microkernel override, (6))
-                   "synthesis.fork_gc_live", "synthesis.recall.augment_chat"}
+    # Declared but in no settings file, each with its reason: `tests/settings_not_in_the_example.py`.
+    # `genesis.titan_name` is written by the installer; a Titan born before that has no such line.
+    fleet_extra = set(NOT_IN_THE_EXAMPLE) | {"genesis.titan_name"}
 
     missing_p = params_keys - sch_params
     missing_c = config_keys - sch_config
