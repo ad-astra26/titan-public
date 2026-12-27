@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import getpass
+import json
 import shutil
 import subprocess
+import sys
+import urllib.request
 from pathlib import Path
 
 from . import state as install_state
@@ -25,6 +28,10 @@ from .systemd_runner import (
 from .ui import cprint, section
 
 
+RELEASES_PAGE = "https://github.com/ad-astra26/titan-public/releases"
+RELEASES_API = "https://api.github.com/repos/ad-astra26/titan-public/releases?per_page=1"
+
+
 def resolve_install_root() -> Path:
     """Install root from state, else the repo this package lives in."""
     st = install_state.load()
@@ -38,11 +45,11 @@ def _venv_python(root: Path) -> Path:
     return root / "test_env" / "bin" / "python"
 
 
-def pip_install_titan(pip: Path, root: Path) -> int:
+def pip_install_titan(pip: Path, root: Path, *, look_only: bool = False) -> int:
     """Everything he has to the tested state: the research packages too, when they are installed."""
     from .phases import pip_install_titan as install
     has_research = any((pip.parents[1] / "lib").glob("python3*/site-packages/unstructured"))
-    return install(pip, root, extra="[research]" if has_research else "")
+    return install(pip, root, extra="[research]" if has_research else "", look_only=look_only)
 
 
 def _render(results: list[Result]) -> int:
@@ -106,44 +113,93 @@ def _start_anew(st: dict, root: Path, mode: Mode, api_port: int) -> int:
     return 1 if _render(done + run_channels_phase(root, user=user)) else 0
 
 
-def run_upgrade(*, tag: str | None, build_rust: bool, api_port: int = DEFAULT_API_PORT) -> int:
+def _get_ready(root: Path, tag: str, build_rust: bool) -> tuple[Path | None, list[Result]]:
+    """The version `tag`, whole, in a folder beside him: code, tested programs, and packages that can be had. He is
+    not touched.
+    """
+    def no(why: str, then: str) -> tuple[None, list[Result]]:
+        return None, [Result("upgrade", "fail", f"{why}. Nothing was changed; he runs on.", then)]
+
+    def git(*args: str, **how) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(root), *args], **how)
+
+    if not (root / ".git").exists():
+        return no(f"{root} was not made with git, so no other version can be fetched into it", "Install him again beside it and restore his data: docs/operating/backup-recovery.md")
+    if git("diff", "--quiet", "HEAD").returncode:
+        return no("the code has changes of your own", f"See them: git -C {root} diff. Put them into a branch, then run the upgrade again.")
+    if git("fetch", "--depth", "1", "origin", tag).returncode:
+        return no(f"the version {tag} could not be fetched", f"Is it there? {RELEASES_PAGE}")
+    ready = root / ".next"
+    shutil.rmtree(ready, ignore_errors=True)
+    ready.mkdir()
+    code = git("archive", "FETCH_HEAD", stdout=subprocess.PIPE)
+    if code.returncode or subprocess.run(["tar", "-x", "-C", str(ready)], input=code.stdout).returncode:
+        return no("the new code could not be unpacked", "Is the disk full? df -h")
+    got = build_release_binaries(ready) if build_rust else fetch_release_binaries(ready, tag)
+    if any(r.severity == "fail" for r in got):
+        return None, got + no("his programs of that version are not complete", "Try again, or build them: --build-rust")[1]
+    pip = root / "test_env" / "bin" / "pip"
+    if pip.exists() and pip_install_titan(pip, ready, look_only=True):
+        return no("the Python packages of that version cannot be had", "Look at what pip says above, then try again.")
+    return ready, got
+
+
+def _swap(root: Path, ready: Path) -> bool:
+    """From the version that ran to the one in `ready`. If it cannot be finished, the old one is put back; False
+    then. He is stopped before and after.
+    """
+    before = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    pip, done = root / "test_env" / "bin" / "pip", False
+    try:
+        if subprocess.run(["git", "-C", str(root), "checkout", "-q", "FETCH_HEAD"]).returncode == 0 and not (pip.exists() and pip_install_titan(pip, root)):
+            (root / "bin").mkdir(exist_ok=True)
+            for program in (ready / "bin").iterdir():
+                program.replace(root / "bin" / program.name)
+            done = True
+    finally:                                            # also when somebody presses Ctrl+C
+        if not done:
+            subprocess.run(["git", "-C", str(root), "checkout", "-q", before])
+            _sudo(["systemctl", "start", UNIT_NAME], explain="start Titan again as he was")
+    return done
+
+
+def newest_release() -> str | None:
+    """The tag of the newest release, the way `setup_titan.sh` finds it. None: nobody answered."""
+    try:
+        with urllib.request.urlopen(RELEASES_API, timeout=20) as r:
+            return json.load(r)[0]["tag_name"]
+    except (OSError, ValueError, LookupError):
+        return None
+
+
+def run_upgrade(*, tag: str | None, build_rust: bool) -> int:
+    """To the version `tag`, or to the newest. What can fail is done while he runs; he is away only while the
+    versions are swapped.
+    """
     root = resolve_install_root()
-    st = install_state.load()
-    mode = Mode(st["mode"]) if st.get("mode") else Mode.LOCAL
-    section(f"Upgrade — {root}" + (f" → {tag}" if tag else " (binaries refresh only)"))
+    section(f"Upgrade — {root}")
 
     env = root / "test_env"
     if env.exists() and not (env / "lib" / "python{}.{}".format(*PYTHON)).exists():
         return _render([Result("upgrade", "fail", "his packages are tested with Python 3.12, and test_env was made with another. Nothing was changed; he runs on.",
                                f"On Ubuntu 24.04 move {env} away and run the installer again: it makes a new one and keeps his data and identity.")])
+    tag = tag or newest_release()
+    if not tag:
+        return _render([Result("upgrade", "fail", "GitHub did not say which version is the newest. Nothing was changed; he runs on.",
+                               f"Look at {RELEASES_PAGE} and name it: upgrade --tag vX.Y.Z")])
 
-    # 1. stop the running service so files/binaries can be swapped safely
-    _sudo(["systemctl", "stop", UNIT_NAME], explain="stop Titan before upgrading")
-
-    # 2. git update to the requested ref (skip if no tag given — binary-only refresh)
-    if tag and (root / ".git").exists():
-        cprint(f"  Fetching {tag}…", role="text_strong")
-        if subprocess.run(["git", "-C", str(root), "fetch", "--depth", "1", "origin", tag]).returncode \
-           or subprocess.run(["git", "-C", str(root), "checkout", "-q", "FETCH_HEAD"]).returncode:
-            return _render([Result("upgrade", "fail", f"git update to {tag} failed",
-                                   "Resolve the git error above (local edits? detached state?).")])
-
-    # 3. refresh Python deps
-    pip = root / "test_env" / "bin" / "pip"
-    if pip.exists():
-        cprint("  Bringing the Python packages to the tested versions…", role="text_strong")
-        if pip_install_titan(pip, root):
-            return _render([Result("upgrade", "fail", "the Python packages could not be installed",
-                                   "Inspect the pip output above.")])
-
-    # 4. refresh the Rust binaries (force re-acquire, not the install-time skip)
-    cprint("  Refreshing Rust daemons…", role="text_strong")
-    bres = build_release_binaries(root) if build_rust else fetch_release_binaries(root, tag or "main")
-    if _render(bres):
+    cprint(f"  Getting {tag} ready. He runs on meanwhile…", role="text_strong")
+    ready, said = _get_ready(root, tag, build_rust)
+    if not ready:
+        _render(said)
         return 1
-
-    # 5. regenerate the units + restart + health-gate (reuse the install phases)
-    return _start_anew(st, root, mode, api_port)
+    _sudo(["systemctl", "stop", UNIT_NAME], explain="stop Titan; he saves himself")
+    if not _swap(root, ready):
+        return _render([Result("upgrade", "fail", f"{tag} could not be put in place. The version before is back, and he was started again.", "Look at the messages above.")])
+    shutil.rmtree(ready, ignore_errors=True)
+    install_state.save({**install_state.load(), "tag": tag})
+    # The new version finishes the work: it knows its own settings and services; this command is still the old one.
+    return subprocess.run([sys.executable, "-m", "scripts.setup_titan", "repair"], cwd=str(root)).returncode
 
 
 # ── repair ───────────────────────────────────────────────────────────────────

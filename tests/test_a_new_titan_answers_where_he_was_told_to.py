@@ -97,18 +97,18 @@ def test_the_installer_runs_it_after_he_is_started(monkeypatch, tmp_path, resurr
     assert walked.index("phase_channels") > walked.index("phase_7")
 
 
-@pytest.mark.parametrize("command", ["run_upgrade", "run_repair"])
-def test_upgrade_and_repair_keep_it_running(monkeypatch, tmp_path, command):
+def test_repair_keeps_it_running(monkeypatch, tmp_path):
+    """An upgrade ends with the repair of the new version (`test_an_upgrade_never_leaves_him_off.py`)."""
     seen = []
     (tmp_path / "bin").mkdir()
     monkeypatch.setattr(manage, "resolve_install_root", lambda: tmp_path)
     monkeypatch.setattr(manage.install_state, "load", lambda: {"mode": "local"})
     monkeypatch.setattr(manage, "_sudo", lambda *a, **k: _Done())
-    for name in ("fetch_release_binaries", "run_binaries_phase", "run_systemd_phase"):
+    for name in ("run_binaries_phase", "run_systemd_phase"):
         monkeypatch.setattr(manage, name, lambda *a, **k: [])
     monkeypatch.setattr(manage, "run_channels_phase", lambda root, *, user: seen.append(root) or [])
     monkeypatch.setattr(manage.console, "UNIT_DEST", tmp_path / "none.service")      # not the console of this machine
-    getattr(manage, command)(**({"tag": None, "build_rust": False} if command == "run_upgrade" else {}))
+    manage.run_repair()
     assert seen == [tmp_path]
 
 

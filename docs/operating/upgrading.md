@@ -2,15 +2,17 @@
 
 ```bash
 cd ~/titan
-python3 -m scripts.setup_titan upgrade --tag v0.1.0
+python3 -m scripts.setup_titan upgrade
 ```
 
-Which version is the newest is on the [releases page](https://github.com/ad-astra26/titan-public/releases). Read its notes first.
+This takes the newest version; `--tag v0.1.0` takes that one. What is new stands on the [releases page](https://github.com/ad-astra26/titan-public/releases).
+Read it first.
 
 ## What happens
 
-1. He is stopped and saves himself.
-2. The code of that version is fetched, then its Python packages and Rust programs. Each program is checked against its published checksum.
+1. While he runs on, the code of that version and its Rust programs are fetched into a folder beside him. Each program is checked against its published
+   checksum, and the command looks whether all Python packages can be had. If anything is missing, it says so and changes nothing.
+2. He is stopped and saves himself. Code, packages and programs are swapped. If that fails, the version before comes back and he is started again.
 3. Your settings are brought up to date: new ones are added, your values stay, the old file is kept beside it.
 4. He is started, and the command waits until he answers.
 
@@ -20,12 +22,8 @@ He is away for a few minutes. His memory, his key and his secrets are not touche
 
 - **Copy what cannot be replaced**, at least the first times: [how](backup-recovery.md#copies-you-make-yourself).
 - **Own changes in the code** stop the upgrade. Put them into a branch of their own.
-- **Coming from v0.0.x?** Those versions started from settings that are no longer valid. The upgrade repairs your file; no need to do it by hand. The
-  command in the old version does not do this yet, so run it once more after the upgrade:
-
-  ```bash
-  python3 -m scripts.setup_titan repair
-  ```
+- **Coming from v0.0.x?** Run the upgrade twice. The first time it is still the old command, which does not know the new settings and may end with an
+  error; the second time it is the new one and brings everything in order.
 
 ## Back to the version before
 

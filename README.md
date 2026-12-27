@@ -75,7 +75,7 @@ Run these in `~/titan`:
 ```bash
 python3 -m scripts.setup_titan diagnostic    # how is he?
 python3 -m scripts.setup_titan config        # look at or change a setting
-python3 -m scripts.setup_titan upgrade --tag v0.1.0
+python3 -m scripts.setup_titan upgrade
 python3 -m scripts.setup_titan uninstall     # keeps his memory; --purge deletes it
 ```
 

@@ -362,8 +362,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("diagnostic", help="User-friendly live health report").set_defaults(func=cmd_diagnostic)
 
-    pu = sub.add_parser("upgrade", help="In-place upgrade: git pull @ tag + refresh binaries + restart")
-    pu.add_argument("--tag", default=None, help="Release tag to upgrade to (e.g. v0.0.2).")
+    pu = sub.add_parser("upgrade", help="To a newer version: fetched and checked while he runs, then swapped")
+    pu.add_argument("--tag", default=None, help="The version, e.g. v0.1.0 (default: the newest).")
     pu.add_argument("--build-rust", action="store_true",
                     help="Compile the Rust daemons from source instead of downloading.")
     pu.set_defaults(func=cmd_upgrade)

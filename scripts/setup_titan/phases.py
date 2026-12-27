@@ -197,12 +197,14 @@ def compile_jobs(meminfo: Path = Path("/proc/meminfo"), cores: int | None = None
     return max(1, min(cores, free_kb // (1024 * 1024)))
 
 
-def pip_install_titan(pip: Path, install_root: Path, *, extra: str = "") -> int:
+def pip_install_titan(pip: Path, install_root: Path, *, extra: str = "", look_only: bool = False) -> int:
     """The one way Titan's packages are installed (first time, upgrade, research): exactly the tested ones, each with
     its checksum, then he himself.
     """
     lock = install_root / "requirements" / ("research.lock" if extra else "base.lock")
     packages = [str(pip), "install", "--extra-index-url", TORCH_CPU_INDEX, "--require-hashes", "-r", str(lock)]
+    if look_only:                                       # can they be had? What is missing is downloaded, nothing is installed
+        return subprocess.run([*packages, "--dry-run"]).returncode
     himself = [str(pip), "install", "--no-deps", "-e", str(install_root)]
     env = {**os.environ, "CMAKE_BUILD_PARALLEL_LEVEL": str(compile_jobs())}
     return subprocess.run(packages, env=env).returncode or subprocess.run(himself, env=env).returncode

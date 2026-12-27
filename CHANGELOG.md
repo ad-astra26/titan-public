@@ -9,8 +9,8 @@ _The first release meant for other people. Everything a stranger meets has been 
 conversation, the settings, the way up from an older version. And half a year of Titan's own life has gone into it: we watched one of them live, found what
 did not work, and repaired it._
 
-**Coming from v0.0.x?** Run the upgrade, then once `python3 -m scripts.setup_titan repair`: the settings of those versions are no longer valid, and this
-brings them up to date. Your values and his memory stay.
+**Coming from v0.0.x?** Run the upgrade twice: `python3 -m scripts.setup_titan upgrade --tag v0.1.0`. The first time it is still the old command and may end
+with an error; the second time the new one brings settings, packages and services in order. Your values and his memory stay.
 
 ### Installing him
 
@@ -18,6 +18,8 @@ brings them up to date. Your values and his memory stay.
   search service.
 - **A new Titan starts with every setting he needs,** each one explained. Several parts of him were switched off without a word before, because their
   settings were missing.
+- **An upgrade gets everything ready while he runs.** He is stopped only for the swap, and if that fails, the version before comes back. The old command
+  stopped him first and could leave him switched off.
 - **Older settings are brought up to date** by `upgrade` and `repair`; a copy of the old file is kept.
 - **Every Titan gets the packages we tested,** each with its checksum, instead of the newest ones of the day. He needs Python 3.12 now, which Ubuntu 24.04
   has, and 6 GB of memory.
